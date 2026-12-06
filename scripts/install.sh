@@ -71,17 +71,33 @@ info "Platform: ${OS} ${ARCH}"
 
 # ─── Step 1: Runtime dependencies (libkrunfw + gvproxy) ──────────────────────
 
-# Resolve "latest" to the most recent release tag, including prereleases.
-# Required because GitHub's /releases/latest/ redirect only matches stable
-# (non-prerelease) releases — if the repo has only prereleases, the /latest/
-# URL returns 404. Used for both the runtime deps and the nanosb CLI binary.
+# Resolve "latest" to the newest stable product release. SDK releases share
+# this repository but are not product installers, so ignore `sdk-*` tags.
+# Fall back to the newest non-SDK prerelease when no stable release exists.
 resolve_latest_tag() {
+    local tag
+    tag="$(
+        curl -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${RELEASE_REPO}/releases/latest" \
+            2>/dev/null \
+            | grep -m1 '"tag_name":' \
+            | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' \
+            || true
+    )"
+    if [[ -n "$tag" ]]; then
+        printf '%s\n' "$tag"
+        return 0
+    fi
+
     curl -fsSL \
         -H "Accept: application/vnd.github+json" \
         "https://api.github.com/repos/${RELEASE_REPO}/releases" \
         2>/dev/null \
-        | grep -m1 '"tag_name":' \
-        | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/'
+        | grep '"tag_name":' \
+        | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' \
+        | grep -v '^sdk-' \
+        | head -n 1
 }
 
 install_deps() {
