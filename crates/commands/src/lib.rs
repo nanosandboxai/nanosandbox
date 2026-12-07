@@ -1142,29 +1142,45 @@ pub fn complete(input: &str, ctx: &CompletionCtx) -> Vec<Completion> {
     if rest.contains(char::is_whitespace) {
         return Vec::new();
     }
-    let candidates: Vec<(String, String)> = match cmd {
-        "/kill" | "/close" | "/open" | "/focus" => ctx
+    // (label, detail, inserted argument, extra prefix key)
+    let candidates: Vec<(String, String, String, Option<String>)> = match cmd {
+        // `/focus` only accepts a panel index; the others accept names too.
+        "/focus" => ctx
             .panels
             .iter()
-            .map(|(i, n)| (n.clone(), format!("panel {i}")))
+            .map(|(i, n)| {
+                (
+                    n.clone(),
+                    format!("panel {i}"),
+                    i.to_string(),
+                    Some(i.to_string()),
+                )
+            })
+            .collect(),
+        "/kill" | "/close" | "/open" => ctx
+            .panels
+            .iter()
+            .map(|(i, n)| (n.clone(), format!("panel {i}"), n.clone(), None))
             .collect(),
         "/add" => ctx
             .agents
             .iter()
-            .map(|a| (a.clone(), "agent".to_string()))
+            .map(|a| (a.clone(), "agent".to_string(), a.clone(), None))
             .collect(),
         "/theme" => ctx
             .themes
             .iter()
-            .map(|t| (t.clone(), "theme".to_string()))
+            .map(|t| (t.clone(), "theme".to_string(), t.clone(), None))
             .collect(),
         _ => return Vec::new(),
     };
     candidates
         .into_iter()
-        .filter(|(label, _)| label.starts_with(rest))
-        .map(|(label, detail)| Completion {
-            insert: format!("{cmd} {label}"),
+        .filter(|(label, _, _, key)| {
+            label.starts_with(rest) || key.as_deref().is_some_and(|k| k.starts_with(rest))
+        })
+        .map(|(label, detail, arg, _)| Completion {
+            insert: format!("{cmd} {arg}"),
             label,
             detail,
         })
@@ -2680,7 +2696,9 @@ mod tests {
     fn complete_argument_prefix_filters() {
         let got = complete("/focus co", &ctx());
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].insert, "/focus codex");
+        assert_eq!(got[0].insert, "/focus 1");
+        assert_eq!(got[0].label, "codex");
+        assert_eq!(complete("/focus 1", &ctx())[0].insert, "/focus 1");
     }
 
     #[test]
@@ -2689,6 +2707,22 @@ mod tests {
         assert_eq!(got[0].insert, "/add goose");
         let got = complete("/theme n", &ctx());
         assert_eq!(got[0].insert, "/theme nord");
+    }
+
+    #[test]
+    fn complete_inserts_parseable_lines() {
+        for prefix in ["/kill ", "/close ", "/open ", "/focus ", "/add ", "/theme "] {
+            let got = complete(prefix, &ctx());
+            assert!(!got.is_empty(), "{prefix}");
+            for c in got {
+                assert!(
+                    matches!(parse(&c.insert), ParseResult::Ok(_)),
+                    "'{}' does not parse: {:?}",
+                    c.insert,
+                    parse(&c.insert)
+                );
+            }
+        }
     }
 
     #[test]
