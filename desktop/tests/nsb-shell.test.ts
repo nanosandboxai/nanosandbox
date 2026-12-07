@@ -38,7 +38,13 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       return 1;
     },
     paneChangedFiles: async () => [],
-    paneMcp: async () => []
+    paneMcp: async () => [],
+    recentProjects: async () => [{ path: "/Users/me/code/app", last_used_ms: Date.now() - 2 * 3_600_000 }],
+    agentsCatalog: async () => [],
+    agentAddCommand: async () => "/add claude",
+    projectStatus: async () => "git, clean",
+    envKeys: async () => [],
+    paletteComplete: async () => []
   };
 });
 
@@ -127,20 +133,23 @@ describe("nsb-shell", () => {
     el.remove();
   });
 
-  // Sketch `tpl-title`: project switcher, centred ⌕ search with ⌘K, coral New agent;
-  // the last two arrive in Task 9 and are inert until then.
+  // Sketch `tpl-title`: project switcher, centred ⌕ search with ⌘K (opens the
+  // palette), coral New agent (opens the sheet).
   it("title_bar_matches_the_sketch", async () => {
     boot.next = bootstrapFixture();
     const el = await mount();
     const root = el.shadowRoot;
     const proj = root?.querySelector<HTMLButtonElement>(".titlebar .proj");
-    expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("◇ No project ▾");
+    // No pane focused: the most recent project (recent.json) names it.
+    await vi.waitFor(() => expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("◇ app ▾"));
     expect(proj?.title).toBe(SOON.project);
     const search = root?.querySelector<HTMLElement>(".titlebar .search");
     expect(search?.textContent?.replace(/\s+/g, " ").trim()).toBe("⌕ Search sandboxes, run /commands… ⌘K");
-    expect(search?.title).toBe(SOON.palette);
     const add = root?.querySelector<HTMLButtonElement>(".titlebar .btn.primary");
-    expect([add?.textContent?.trim(), add?.disabled, add?.title]).toEqual(["＋ New agent", true, SOON.newAgent]);
+    expect([add?.textContent?.trim(), add?.disabled]).toEqual(["＋ New agent", false]);
+    // The search box sits in the middle column of the title bar's grid.
+    const bar = root?.querySelector<HTMLElement>(".titlebar");
+    expect([...(bar?.children ?? [])].map((c) => c.className)).toEqual(["left", "search", "right"]);
     // The focused pane's project names the switcher.
     root?.querySelector("nsb-workspace")?.dispatchEvent(
       new CustomEvent("nsb-focus-project", { detail: "/Users/me/code/nanosandbox", bubbles: true, composed: true })
@@ -148,6 +157,41 @@ describe("nsb-shell", () => {
     await el.updateComplete;
     expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("◇ nanosandbox ▾");
     expect(projectName("/a/b/")).toBe("b");
+    el.remove();
+  });
+
+  it("opens_new_agent_and_the_palette_from_the_title_bar_and_keys", async () => {
+    boot.next = bootstrapFixture();
+    const el = await mount();
+    await vi.waitFor(() => expect(el.recentEntries.length).toBe(1));
+    const root = el.shadowRoot;
+    root?.querySelector<HTMLButtonElement>(".titlebar .btn.primary")?.click();
+    await el.updateComplete;
+    // The sheet starts in the most recent project.
+    expect(el.sheet).toEqual({ project: "/Users/me/code/app" });
+    expect(root?.querySelector(".scrim nsb-new-agent")).not.toBeNull();
+    root?.querySelector("nsb-new-agent")?.dispatchEvent(new CustomEvent("nsb-close", { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(root?.querySelector("nsb-new-agent")).toBeNull();
+
+    root?.querySelector<HTMLButtonElement>(".titlebar .search")?.click();
+    await el.updateComplete;
+    expect(root?.querySelector(".scrim nsb-palette")).not.toBeNull();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", metaKey: true }));
+    await el.updateComplete;
+    expect(root?.querySelector("nsb-palette")).toBeNull();
+    expect(root?.querySelector("nsb-new-agent")).not.toBeNull();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true }));
+    await el.updateComplete;
+    expect(el.palette).toBe("");
+    // A palette view jump closes it and switches the view.
+    root?.querySelector("nsb-palette")?.dispatchEvent(
+      new CustomEvent("nsb-palette-action", { detail: { kind: "view", view: "sandboxes" }, bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    expect([el.palette, el.view]).toEqual([null, "sandboxes"]);
+    // Recent projects reach the empty Workspace with a relative time.
+    expect(el.recentProjects).toEqual([{ path: "/Users/me/code/app", when: "2h ago" }]);
     el.remove();
   });
 

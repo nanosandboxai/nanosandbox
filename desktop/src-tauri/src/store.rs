@@ -20,6 +20,10 @@ pub enum PaneMode {
     Headless,
 }
 
+/// The `Loading` step a pane shows while its terminal attaches; the WebView
+/// opens the terminal in this step (not during a create's earlier steps).
+pub const ATTACH_STEP: &str = "Attaching terminal";
+
 /// A pane's connection state (driven by the PTY bridge and agent creation).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "kind")]
@@ -172,7 +176,7 @@ impl Store {
             branch: new.branch,
             mode: new.mode,
             status: PaneStatus::Loading {
-                step: "Attaching terminal".into(),
+                step: ATTACH_STEP.into(),
             },
         });
         self.focused = self.panes.len() - 1;

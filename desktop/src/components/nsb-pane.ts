@@ -288,7 +288,7 @@ export class NsbPane extends LitElement {
     const url = this.authUrl;
     if (!url) return nothing;
     return html`<nsb-toast
-      heading="Sign-in link detected"
+      heading=${this.pane?.agent ? `Sign-in link detected · ${this.pane.agent}` : "Sign-in link detected"}
       .body=${this.notice ?? url}
       .actions=${[
         { label: "Open in browser", run: () => void this.open(url) },

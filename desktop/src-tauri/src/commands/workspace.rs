@@ -78,6 +78,48 @@ impl Workspace {
         id
     }
 
+    /// Add a pane for an agent that is still being created: it shows
+    /// `Loading { step }` (so its terminal does not open yet).
+    pub fn add_creating(&self, pane: NewPane, step: &str) -> u32 {
+        let id = self.add(pane, None);
+        self.set_status(
+            id,
+            PaneStatus::Loading {
+                step: step.to_string(),
+            },
+        );
+        id
+    }
+
+    /// Whether pane `id` still exists.
+    pub fn has_pane(&self, id: u32) -> bool {
+        self.lock().store.get(id).is_some()
+    }
+
+    /// Hand a created agent's project clone to pane `id` (so `/kill` tears it
+    /// down and `workspace.json` saves it) and show the clone's branch.
+    /// Returns the mount back when the pane is gone.
+    pub fn set_project(
+        &self,
+        id: u32,
+        project: Option<ProjectMount>,
+    ) -> Result<(), Option<Box<ProjectMount>>> {
+        let Some(mount) = project else {
+            return if self.has_pane(id) { Ok(()) } else { Err(None) };
+        };
+        let base = mount.worktree_base.as_deref().and_then(clone_head);
+        let branch = nanosb_host::agent::mount_branch(&mount);
+        let mut inner = self.lock();
+        let Some(pane) = inner.store.panes.iter_mut().find(|p| p.id == id) else {
+            return Err(Some(Box::new(mount)));
+        };
+        if branch.is_some() {
+            pane.branch = branch;
+        }
+        inner.projects.insert(id, PaneProject { mount, base });
+        Ok(())
+    }
+
     /// The state `workspace.json` holds (status is re-derived on restore).
     pub fn persisted(&self) -> PersistedWorkspace {
         let inner = self.lock();
@@ -292,7 +334,9 @@ pub enum Plan {
     Theme(Option<String>),
     Env(Option<(String, String)>),
     Branches,
-    Diff { stat: bool },
+    Diff {
+        stat: bool,
+    },
     Status,
     ToggleDrawer,
     McpList,
@@ -300,6 +344,8 @@ pub enum Plan {
     AgentShow,
     Lifecycle(SandboxAction, Option<String>),
     ClearHistory,
+    /// `/add …`: create an agent into a new pane (like New agent).
+    AddAgent(Box<crate::new_agent::NewAgentReq>),
     Unsupported(String),
 }
 
@@ -319,9 +365,10 @@ pub fn plan(cmd: Command) -> Plan {
         Command::Help => Plan::Help,
         Command::Close { target } => Plan::Hide(target),
         Command::Open { target } => Plan::Show(target),
-        Command::AddAgent { .. } => {
-            unsupported("use New agent (⌘N) — arrives in a later task")
-        }
+        cmd @ Command::AddAgent { .. } => match crate::new_agent::NewAgentReq::from_command(cmd) {
+            Some(req) => Plan::AddAgent(Box::new(req)),
+            None => unsupported("not an /add command"),
+        },
         Command::Focus { panel } => Plan::Focus(panel),
         Command::McpToggle | Command::Sandboxes => Plan::ToggleDrawer,
         Command::McpList => Plan::McpList,
@@ -359,7 +406,7 @@ pub fn plan(cmd: Command) -> Plan {
             "applying agent commits is not available in the desktop app yet: use `nanosb` /apply",
         ),
         Command::Project { .. } | Command::Projects { .. } => unsupported(
-            "projects are chosen per agent in New agent (⌘N) — arrives in a later task",
+            "projects are chosen per agent in New agent (⌘N)",
         ),
         Command::Theme { name } => Plan::Theme(name),
         Command::SkillsList => Plan::SkillsList,
@@ -368,7 +415,7 @@ pub fn plan(cmd: Command) -> Plan {
         ),
         Command::AgentShow => Plan::AgentShow,
         Command::AgentList | Command::AgentInfo { .. } => {
-            unsupported("the agent catalog arrives with New agent (⌘N) in a later task")
+            unsupported("the agent catalog is in New agent (⌘N)")
         }
         Command::ClearHistory => Plan::ClearHistory,
     }
@@ -900,6 +947,10 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
             message(format!("{action:?} '{sandbox}': done."))
         }
         Plan::ClearHistory => CommandOutcome::ClearHistory,
+        Plan::AddAgent(req) => {
+            super::agents::start_create(app, *req)?;
+            CommandOutcome::Workspace
+        }
     })
 }
 
@@ -1180,7 +1231,15 @@ mod tests {
                 ParseResult::Ok(cmd) => cmd,
                 other => panic!("'{sample}' ({}) does not parse: {other:?}", entry.pattern),
             };
-            match plan(cmd) {
+            let is_add = matches!(cmd, Command::AddAgent { .. });
+            let planned = plan(cmd);
+            if is_add {
+                assert!(
+                    matches!(planned, Plan::AddAgent(_)),
+                    "/add must run agent_create, got {planned:?}"
+                );
+            }
+            match planned {
                 Plan::Unsupported(reason) => {
                     assert!(
                         !reason.trim().is_empty(),
@@ -1199,14 +1258,16 @@ mod tests {
     }
 
     #[test]
-    fn add_points_at_new_agent_until_it_lands() {
-        let ParseResult::Ok(cmd) = parse("/add claude") else {
+    fn add_creates_an_agent() {
+        let ParseResult::Ok(cmd) = parse("/add claude --model opus --headless -p fix it") else {
             panic!("parse")
         };
-        assert_eq!(
-            plan(cmd),
-            Plan::Unsupported("use New agent (⌘N) — arrives in a later task".into())
-        );
+        let Plan::AddAgent(req) = plan(cmd) else {
+            panic!("/add must create an agent")
+        };
+        assert_eq!(req.agent, "claude");
+        assert_eq!(req.model.as_deref(), Some("opus"));
+        assert_eq!(req.headless_prompt.as_deref(), Some("fix it"));
     }
 
     #[test]

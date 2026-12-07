@@ -34,3 +34,14 @@ export function duration(ms: number): string {
   if (h < 24) return `${h}h`;
   return `${Math.floor(h / 24)}d`;
 }
+
+/** How long ago `ms` (epoch) was, for lists: `just now`, `2h ago`, `yesterday`, `3d ago`; 0 → null. */
+export function ago(ms: number, now: number): string | null {
+  if (ms <= 0) return null;
+  const s = Math.max(0, Math.floor((now - ms) / 1000));
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86_400) return `${Math.floor(s / 3600)}h ago`;
+  if (s < 2 * 86_400) return "yesterday";
+  return `${Math.floor(s / 86_400)}d ago`;
+}

@@ -1,0 +1,120 @@
+// Pure helpers for the ⌘K palette (no DOM, no IPC).
+import type { Pane } from "./ipc/bindings/Pane";
+import type { PaletteItem } from "./ipc/bindings/PaletteItem";
+import type { SandboxRow } from "./ipc/bindings/SandboxRow";
+import { duration } from "./format";
+import { shortId } from "./panes";
+
+/** What choosing a row does. */
+export type PaletteAction =
+  | { kind: "run"; line: string }
+  | { kind: "fill"; line: string }
+  | { kind: "view"; view: string }
+  | { kind: "sandbox"; name: string };
+
+export interface PaletteRow {
+  label: string;
+  detail: string;
+  action: PaletteAction;
+}
+
+export interface PaletteGroupRows {
+  title: string;
+  rows: PaletteRow[];
+}
+
+/** A view the palette can jump to, with its shortcut. */
+export interface GoToView {
+  key: string;
+  title: string;
+  shortcut?: string;
+}
+
+/** `/kill [n|name]` takes optional arguments; `/exec <cmd>` needs one. */
+function needsArgument(pattern: string): boolean {
+  return /\s</.test(pattern);
+}
+
+/** `panel 0 · running 14m` for a pane argument. */
+export function paneDetail(index: number, pane: Pane | undefined, row: SandboxRow | undefined, now: number): string {
+  if (!pane) return `panel ${index}`;
+  let state: string;
+  switch (pane.status.kind) {
+    case "Loading":
+      state = "starting";
+      break;
+    case "Connected": {
+      const up = row?.started_at_ms ? duration(now - row.started_at_ms) : null;
+      state = up ? `running ${up}` : "running";
+      break;
+    }
+    case "Exited":
+      state = "exited";
+      break;
+    case "Error":
+      state = "failed";
+      break;
+  }
+  return `panel ${index} · ${state}`;
+}
+
+/** Text matched against go-to targets: the query without a leading `/`. */
+function needle(query: string): string {
+  return query.trim().replace(/^\//, "").toLowerCase();
+}
+
+/**
+ * Group the backend's completions (Commands, Arguments for /x) and add the
+ * Go to targets (views and sandboxes whose name, image or shortcut match).
+ */
+export function paletteGroups(
+  query: string,
+  items: readonly PaletteItem[],
+  panes: readonly Pane[],
+  sandboxes: readonly SandboxRow[],
+  views: readonly GoToView[],
+  now: number
+): PaletteGroupRows[] {
+  const groups: PaletteGroupRows[] = [];
+  const commands = items.filter((i) => i.group === "Command");
+  if (commands.length > 0) {
+    groups.push({
+      title: "Commands",
+      rows: commands.map((c) => ({
+        label: c.label,
+        detail: c.detail,
+        action: needsArgument(c.label) ? { kind: "fill", line: `${c.insert} ` } : { kind: "run", line: c.insert }
+      }))
+    });
+  }
+  const args = items.filter((i) => i.group === "Argument");
+  if (args.length > 0) {
+    groups.push({
+      title: `Arguments for ${args[0].command ?? ""}`.trim(),
+      rows: args.map((a) => {
+        const index = panes.findIndex((p) => p.id === a.pane_id);
+        const pane = index >= 0 ? panes[index] : undefined;
+        const row = pane ? sandboxes.find((s) => s.name === pane.sandbox) : undefined;
+        return {
+          label: pane?.agent ? `${pane.agent} · ${shortId(pane)}` : a.label,
+          detail: pane ? paneDetail(index, pane, row, now) : a.detail,
+          action: { kind: "run", line: a.insert }
+        };
+      })
+    });
+  }
+  const q = needle(query);
+  if (q !== "" || query.trim() === "") {
+    const rows: PaletteRow[] = [];
+    for (const v of views) {
+      if (v.title.toLowerCase().includes(q)) rows.push({ label: v.title, detail: v.shortcut ?? "", action: { kind: "view", view: v.key } });
+    }
+    for (const s of sandboxes) {
+      if (q !== "" && (s.name.toLowerCase().includes(q) || s.image.toLowerCase().includes(q))) {
+        rows.push({ label: s.name, detail: `sandbox · ${s.image.replace(/^.*\//, "")}`, action: { kind: "sandbox", name: s.name } });
+      }
+    }
+    if (rows.length > 0) groups.push({ title: "Go to", rows: rows.slice(0, 8) });
+  }
+  return groups;
+}

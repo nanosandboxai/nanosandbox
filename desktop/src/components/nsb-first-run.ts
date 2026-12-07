@@ -18,9 +18,6 @@ export interface RecentProject {
 /** Capabilities the desktop has views for; a missing one gets a `○` line. */
 export const DESKTOP_CAPABILITIES: readonly string[] = ["logs", "metrics", "fs", "volumes", "secrets", "snapshots", "images"];
 
-/** Tooltip of the New agent button until Task 9 lands. */
-export const NEW_AGENT_SOON = "New agent arrives in Task 9";
-
 const SOURCE: Record<RuntimeSource, string> = {
   Running: "running",
   SpawnedBundled: "bundled",
@@ -60,7 +57,8 @@ function splitPath(path: string): [string, string] {
  * The empty Workspace (sketch screen 6 `#first`): the ◇ mark, "No agents
  * running", New agent / Browse sandboxes, recent projects (hidden when
  * none), and the runtime/capability check. Fires `nsb-navigate` (detail:
- * ViewKey) from Browse sandboxes.
+ * ViewKey) from Browse sandboxes, and `nsb-new-agent` (detail: the sheet's
+ * prefill, `{ project }` for a recent project) from New agent / a project.
  */
 export class NsbFirstRun extends LitElement {
   static properties = {
@@ -142,6 +140,19 @@ export class NsbFirstRun extends LitElement {
       padding: 7px 14px;
       font-size: 13px;
     }
+    button.it {
+      width: 100%;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      text-align: left;
+      font-family: inherit;
+      line-height: inherit;
+      cursor: pointer;
+    }
+    button.it:hover {
+      background: rgba(var(--accent-rgb), 0.06);
+    }
     .it + .it {
       border-top: 1px solid var(--border-subtle);
     }
@@ -172,6 +183,16 @@ export class NsbFirstRun extends LitElement {
     this.dispatchEvent(new CustomEvent<ViewKey>("nsb-navigate", { detail: "sandboxes", bubbles: true, composed: true }));
   }
 
+  private newAgent(project?: string): void {
+    this.dispatchEvent(
+      new CustomEvent<{ project?: string }>("nsb-new-agent", {
+        detail: project === undefined ? {} : { project },
+        bubbles: true,
+        composed: true
+      })
+    );
+  }
+
   private renderRecent() {
     if (this.recent.length === 0) return nothing;
     return html`<div class="label">Recent projects</div>
@@ -179,9 +200,9 @@ export class NsbFirstRun extends LitElement {
         ${this.recent.map((p) => {
           const [name, dir] = splitPath(p.path);
           const detail = [dir, p.detail].filter((v): v is string => !!v).join(" · ");
-          return html`<div class="it" title=${p.path}>
+          return html`<button class="it" title=${`New agent in ${p.path}`} @click=${() => this.newAgent(p.path)}>
             <code>${name}</code><span class="d">${detail}</span>${p.when ? html`<span class="k d">${p.when}</span>` : nothing}
-          </div>`;
+          </button>`;
         })}
       </div>`;
   }
@@ -192,7 +213,7 @@ export class NsbFirstRun extends LitElement {
       <h3>No agents running</h3>
       <div>Start an agent in a microVM, or open an existing sandbox.</div>
       <div class="cta">
-        <button class="btn primary" disabled title=${NEW_AGENT_SOON}>＋ New agent ⌘N</button>
+        <button class="btn primary" @click=${() => this.newAgent()}>＋ New agent ⌘N</button>
         <button class="btn" @click=${() => this.browse()}>Browse sandboxes ⌘2</button>
       </div>
       <div class="more">

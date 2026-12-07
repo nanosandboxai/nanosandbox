@@ -20,6 +20,11 @@ import type { EnvVar } from "./bindings/EnvVar";
 import type { McpServer } from "./bindings/McpServer";
 import type { PaneKilled } from "./bindings/PaneKilled";
 import type { WorkspaceSnapshot } from "./bindings/WorkspaceSnapshot";
+import type { AgentOption } from "./bindings/AgentOption";
+import type { NewAgentReq } from "./bindings/NewAgentReq";
+import type { PaletteItem } from "./bindings/PaletteItem";
+import type { ProviderStatus } from "./bindings/ProviderStatus";
+import type { RecentProject as RecentProjectEntry } from "./bindings/RecentProject";
 
 export const RUNTIME_EVENT = "app://runtime";
 export const SANDBOXES_EVENT = "app://sandboxes";
@@ -239,4 +244,41 @@ export function paneMcp(id: number): Promise<McpServer[]> {
 
 export function paneSkills(id: number): Promise<string[]> {
   return call<string[]>("pane_skills", { id });
+}
+
+// ── new agent & palette ───────────────────────────────────────────────────
+
+/** The agents the New agent sheet offers (credential keys with a configured flag; never values). */
+export function agentsCatalog(): Promise<AgentOption[]> {
+  return call<AgentOption[]>("agents_catalog");
+}
+
+/** Validate and start creating an agent; resolves to its (loading) pane id. */
+export function agentCreate(req: NewAgentReq): Promise<number> {
+  return call<number>("agent_create", { req });
+}
+
+/** The `/add …` line equivalent to `req`. */
+export function agentAddCommand(req: NewAgentReq): Promise<string> {
+  return call<string>("agent_add_command", { req });
+}
+
+/** Recent projects (`$NANOSB_HOME/desktop/recent.json`), most recent first. */
+export function recentProjects(): Promise<RecentProjectEntry[]> {
+  return call<RecentProjectEntry[]>("recent_projects");
+}
+
+/** `git, clean` / `git, 3 changed` / `no git` for a project path. */
+export function projectStatus(project: string): Promise<string> {
+  return call<string>("project_status", { project });
+}
+
+/** ⌘K palette: slash commands and their arguments for `input`. */
+export function paletteComplete(input: string): Promise<PaletteItem[]> {
+  return call<PaletteItem[]>("palette_complete", { input });
+}
+
+/** Whether the app's environment has each key (names only, never values). */
+export function envKeys(keys: string[]): Promise<ProviderStatus[]> {
+  return call<ProviderStatus[]>("env_keys", { keys });
 }

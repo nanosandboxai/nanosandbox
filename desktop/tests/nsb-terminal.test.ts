@@ -170,6 +170,9 @@ describe("restored panes", () => {
     expect(canOpenTerminal({ kind: "Loading", step: "Waiting for runtime" })).toBe(false);
     expect(canOpenTerminal({ kind: "Loading", step: "Reattaching terminal" })).toBe(true);
     expect(canOpenTerminal({ kind: "Loading", step: "Attaching terminal" })).toBe(true);
+    // An agent still being created has no terminal to open yet.
+    expect(canOpenTerminal({ kind: "Loading", step: "Cloning project" })).toBe(false);
+    expect(canOpenTerminal({ kind: "Loading", step: "Booting microVM" })).toBe(false);
     expect(canOpenTerminal({ kind: "Exited", code: 0 })).toBe(false);
     expect(canOpenTerminal({ kind: "Connected" })).toBe(true);
     expect(canOpenTerminal({ kind: "Error", msg: "x" })).toBe(true);

@@ -3485,6 +3485,7 @@ dependencies = [
 name = "nanosb-desktop"
 version = "0.3.0"
 dependencies = [
+ "anyhow",
  "chrono",
  "libc",
  "nanosb-client",

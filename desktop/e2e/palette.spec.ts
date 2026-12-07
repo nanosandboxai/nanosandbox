@@ -1,0 +1,26 @@
+import { expect, test } from "@playwright/test";
+
+test("slash_k_lists_kill", async ({ page }) => {
+  await page.goto("/?mock=ws");
+  await page.getByRole("button", { name: /Search sandboxes, run \/commands/ }).click();
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await expect(palette).toBeVisible();
+  await palette.getByRole("textbox").fill("/k");
+  const options = palette.getByRole("option");
+  await expect(options.first()).toContainText("/kill [n|name]");
+  await expect(options.first()).toContainText("Kill sandbox & remove panel");
+  await expect(palette).toContainText("Arguments for /kill");
+  await expect(palette.getByRole("option", { name: /claude · a3f9c1/ })).toContainText("panel 0 · running");
+});
+
+test("cmd_k_opens_and_a_view_jump_closes_it", async ({ page }) => {
+  await page.goto("/?mock=ws");
+  // The shell is mounted (fonts load first).
+  await expect(page.getByRole("button", { name: "＋ New agent" }).first()).toBeVisible();
+  await page.keyboard.press("Meta+k");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await palette.getByRole("textbox").fill("sandb");
+  await palette.getByRole("option", { name: /Sandboxes/ }).first().click();
+  await expect(palette).toBeHidden();
+  await expect(page.locator("nsb-sandboxes")).toBeVisible();
+});

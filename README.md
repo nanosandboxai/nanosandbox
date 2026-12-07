@@ -19,7 +19,7 @@ sandboxes (via [libkrun](https://github.com/containers/libkrun)).
 | `registries/` | Open-source MCP registry sources, agent VM images |
 | `install-deps/` | Runtime dependency (libkrunfw + gvproxy) installer |
 | `guest/` | In-guest exec agent (linux/aarch64, cross-compiled) |
-| `desktop/` | Nanosandbox Desktop app (Tauri 2 + Lit; early preview: shell, runtime manager, Sandboxes view, Workspace pane grid with the TUI's slash commands and `/kill` project teardown). `desktop/src-tauri` is the `nanosb-desktop` crate (protocol client only, no FFI) |
+| `desktop/` | Nanosandbox Desktop app (Tauri 2 + Lit; early preview: shell, runtime manager, Sandboxes view, Workspace pane grid with the TUI's slash commands and `/kill` project teardown, New agent sheet (`/add` as a form, ⌘N) and ⌘K command palette). `desktop/src-tauri` is the `nanosb-desktop` crate (protocol client only, no FFI) |
 | `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports |
 | `examples/` | Runnable sample sandboxes (`sandbox.yml`) across all agent types |
 | `scripts/`, `test/` | Install/packaging scripts and shell-based CLI/config tests |

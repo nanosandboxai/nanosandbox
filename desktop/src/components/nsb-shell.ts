@@ -8,6 +8,8 @@ import {
   onRuntime,
   onSandboxes,
   paneAttach,
+  projectBranches,
+  recentProjects,
   sandboxesList,
   toApiError,
   viewVisibility
@@ -18,14 +20,21 @@ import { applyPatch, runningCount, startingCount } from "../sandboxes";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { AppBootstrap } from "../ipc/bindings/AppBootstrap";
 import type { RuntimeUpdate } from "../ipc/bindings/RuntimeUpdate";
-import { majorMinor } from "../format";
+import { ago, majorMinor } from "../format";
+import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
+import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
+import type { GoToView, PaletteAction } from "../palette";
+import type { NsbSandboxes } from "./nsb-sandboxes";
+import type { NsbWorkspace } from "./nsb-workspace";
+import "./nsb-new-agent";
+import "./nsb-palette";
 import { RAIL_ITEMS, SETTINGS_ITEM, type ViewKey } from "./nsb-rail";
 import "./nsb-rail";
 import "./nsb-statusbar";
 import "./nsb-sandboxes";
 import "./nsb-workspace";
 import type { OpenTerminalDetail } from "./nsb-sandbox-drawer";
-import { NEW_AGENT_SOON, type RecentProject } from "./nsb-first-run";
+import type { RecentProject } from "./nsb-first-run";
 
 /** Banner text for a helper outside protocol 1.x (version unknown → omitted). */
 export function incompatibleMessage(runtimeVersion: string | null): string {
@@ -40,12 +49,39 @@ const COMING: Partial<Record<ViewKey, string>> = {
   secrets: "Secrets arrive in Task 10."
 };
 
-/** Tooltips of sketch controls whose behaviour a later task delivers. */
+/** Tooltips of sketch controls whose behaviour is elsewhere. */
 export const SOON = {
-  newAgent: NEW_AGENT_SOON,
-  palette: "The ⌘K command palette arrives in Task 9",
-  project: "Switching projects arrives with New agent (Task 9)"
+  project: "Projects are chosen per agent: New agent (⌘N)"
 } as const;
+
+/** Views the palette's Go to group offers, with their shortcuts. */
+export const GO_TO_VIEWS: readonly GoToView[] = [
+  { key: "workspace", title: "Workspace", shortcut: "⌘1" },
+  { key: "sandboxes", title: "Sandboxes", shortcut: "⌘2" },
+  ...[...RAIL_ITEMS.slice(2), SETTINGS_ITEM].map((i) => ({ key: i.key, title: i.title }))
+];
+
+/** How many recent projects the empty Workspace lists (sketch screen 6). */
+const RECENT_SHOWN = 5;
+
+/**
+ * Recent projects from `recent.json` as the empty Workspace lists them, with
+ * each project's count of agent branches (`nanosb/*`, review refs) when known.
+ */
+export function recentList(entries: readonly RecentProjectEntry[], now: number, branches: ReadonlyMap<string, number> = new Map()): RecentProject[] {
+  return entries.slice(0, RECENT_SHOWN).map((e) => {
+    const item: RecentProject = { path: e.path };
+    const n = branches.get(e.path) ?? 0;
+    if (n > 0) item.detail = `${n} branch${n === 1 ? "" : "es"}`;
+    const when = ago(e.last_used_ms, now);
+    if (when) item.when = when;
+    return item;
+  });
+}
+
+function isView(key: string): key is ViewKey {
+  return GO_TO_VIEWS.some((v) => v.key === key);
+}
 
 /** Last path segment of a project path (`~/code/app` → `app`). */
 export function projectName(path: string): string {
@@ -60,7 +96,10 @@ export class NsbShell extends LitElement {
     view: {},
     drawLights: { type: Boolean },
     recentProjects: { attribute: false },
+    recentEntries: { attribute: false },
     focusProject: { state: true },
+    sheet: { attribute: false },
+    palette: { attribute: false },
     sandboxes: { attribute: false },
     metrics: { attribute: false },
     sandboxesError: { attribute: false },
@@ -75,8 +114,14 @@ export class NsbShell extends LitElement {
    * ones (macOS overlay title bar); only the dev mock draws them.
    */
   drawLights = false;
-  /** Recent projects for the empty Workspace (none until Task 9 records them). */
+  /** Recent projects for the empty Workspace. */
   recentProjects: RecentProject[] = [];
+  /** `recent.json` as read (the New agent sheet's Project list). */
+  recentEntries: RecentProjectEntry[] = [];
+  /** The open New agent sheet's prefill, or null when closed. */
+  sheet: Partial<NewAgentReq> | null = null;
+  /** The open palette's initial query, or null when closed. */
+  palette: string | null = null;
   /** The focused pane's project path, for the project switcher. */
   focusProject: string | null = null;
   /** Every sandbox, kept current by `app://sandboxes` patches. */
@@ -91,6 +136,7 @@ export class NsbShell extends LitElement {
   private unlisten: UnlistenFn[] = [];
   private focused = true;
   private reported = "";
+  private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
   private readonly onFocusChange = () => {
     this.focused = document.hasFocus() && document.visibilityState !== "hidden";
     this.reportVisibility();
@@ -99,6 +145,7 @@ export class NsbShell extends LitElement {
   static styles = css`
     ${boxSizing}
     :host {
+      position: relative;
       display: grid;
       grid-template-rows: 38px auto 1fr 24px;
       height: 100vh;
@@ -154,12 +201,31 @@ export class NsbShell extends LitElement {
       color: var(--text);
       font-weight: 500;
     }
+    /* The sketch's search box sits where its flex layout puts it: centred
+       between the traffic lights + "◇ nanosandbox · main ▾" switcher
+       (50 + 12 + 164.66 px) and New agent. Reserving that width keeps the box
+       there whatever the project's name (8b had it ~20 px left). */
+    .left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex: none;
+      min-width: 226.66px;
+    }
+    .right {
+      display: flex;
+      flex: none;
+    }
     .search {
       margin-left: auto;
       margin-right: auto;
       width: 380px;
+      max-width: 100%;
       min-width: 0;
       display: flex;
+      cursor: pointer;
+      text-align: left;
+      font-family: var(--sans);
       align-items: center;
       gap: 8px;
       padding: 4px 10px;
@@ -264,12 +330,28 @@ export class NsbShell extends LitElement {
       font-size: 12.5px;
       text-align: center;
     }
+    .scrim {
+      position: absolute;
+      inset: 38px 0 24px 0;
+      z-index: 30;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      padding-top: 70px;
+      background: var(--scrim);
+      backdrop-filter: blur(2px);
+      -webkit-backdrop-filter: blur(2px);
+    }
+    .scrim.sheet {
+      overflow: auto;
+    }
   `;
 
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener("focus", this.onFocusChange);
     window.addEventListener("blur", this.onFocusChange);
+    window.addEventListener("keydown", this.onKey);
     document.addEventListener("visibilitychange", this.onFocusChange);
     void this.subscribe();
     void this.load();
@@ -279,6 +361,7 @@ export class NsbShell extends LitElement {
     super.disconnectedCallback();
     window.removeEventListener("focus", this.onFocusChange);
     window.removeEventListener("blur", this.onFocusChange);
+    window.removeEventListener("keydown", this.onKey);
     document.removeEventListener("visibilitychange", this.onFocusChange);
     for (const un of this.unlisten) un();
     this.unlisten = [];
@@ -336,9 +419,116 @@ export class NsbShell extends LitElement {
       this.bootstrap = await appBootstrap();
       this.error = null;
       void this.loadSandboxes();
+      void this.loadRecent();
     } catch (err) {
       this.error = toApiError(err);
     }
+  }
+
+  /** (Re)read `recent.json`. */
+  async loadRecent(): Promise<void> {
+    try {
+      this.recentEntries = await recentProjects();
+    } catch (err) {
+      console.warn(`nanosb: could not read recent projects: ${toApiError(err).message}`);
+      return;
+    }
+    this.recentProjects = recentList(this.recentEntries, Date.now());
+    // Branch counts are extra detail: a project that is gone or not git
+    // simply shows none.
+    const counts = new Map<string, number>();
+    await Promise.all(
+      this.recentEntries.slice(0, RECENT_SHOWN).map(async (e) => {
+        try {
+          counts.set(e.path, (await projectBranches(e.path)).length);
+        } catch (err) {
+          console.info(`nanosb: no branch count for ${e.path}: ${toApiError(err).message}`);
+        }
+      })
+    );
+    this.recentProjects = recentList(this.recentEntries, Date.now(), counts);
+  }
+
+  // ── New agent sheet & palette ──────────────────────────────────────────
+
+  /** ⌘N New agent, ⌘K palette (any view). */
+  private handleKey(e: KeyboardEvent): void {
+    if (!e.metaKey || e.altKey || e.ctrlKey || e.shiftKey) return;
+    const key = e.key.toLowerCase();
+    if (key === "n") {
+      e.preventDefault();
+      this.openSheet();
+    } else if (key === "k") {
+      e.preventDefault();
+      this.openPalette("");
+    }
+  }
+
+  openSheet(prefill: Partial<NewAgentReq> = {}): void {
+    this.palette = null;
+    const project = prefill.project ?? this.focusProject ?? this.recentEntries[0]?.path ?? null;
+    this.sheet = { project, ...prefill };
+  }
+
+  openPalette(query: string): void {
+    this.sheet = null;
+    this.palette = query;
+  }
+
+  private workspace(): NsbWorkspace | null {
+    return this.shadowRoot?.querySelector<NsbWorkspace>("nsb-workspace") ?? null;
+  }
+
+  private async onPaletteAction(a: PaletteAction): Promise<void> {
+    this.palette = null;
+    switch (a.kind) {
+      case "run":
+      case "fill":
+        this.view = "workspace";
+        await this.workspace()?.run(a.line);
+        return;
+      case "view":
+        if (isView(a.view)) this.view = a.view;
+        return;
+      case "sandbox": {
+        this.view = "sandboxes";
+        await this.updateComplete;
+        const table = this.shadowRoot?.querySelector<NsbSandboxes>("nsb-sandboxes");
+        if (table) table.selected = a.name;
+        return;
+      }
+    }
+  }
+
+  private onCreated(): void {
+    this.sheet = null;
+    this.view = "workspace";
+    void this.loadRecent();
+  }
+
+  private renderOverlay() {
+    if (this.sheet !== null) {
+      return html`<div class="scrim sheet" @click=${(e: Event) => e.target === e.currentTarget && (this.sheet = null)}>
+        <nsb-new-agent
+          .initial=${this.sheet}
+          .recent=${this.recentEntries}
+          @nsb-close=${() => (this.sheet = null)}
+          @nsb-created=${() => this.onCreated()}
+        ></nsb-new-agent>
+      </div>`;
+    }
+    if (this.palette !== null) {
+      return html`<div class="scrim" @click=${(e: Event) => e.target === e.currentTarget && (this.palette = null)}>
+        <nsb-palette
+          .query=${this.palette}
+          .sandboxes=${this.sandboxes}
+          .views=${GO_TO_VIEWS}
+          @nsb-close=${() => (this.palette = null)}
+          @nsb-palette-action=${(e: CustomEvent<PaletteAction>) => void this.onPaletteAction(e.detail)}
+        ></nsb-palette>
+      </div>`;
+    }
+    return nothing;
   }
 
   applyRuntimeUpdate(update: RuntimeUpdate): void {
@@ -436,16 +626,20 @@ export class NsbShell extends LitElement {
   render() {
     return html`
       <header class="titlebar" data-tauri-drag-region>
-        <div class="lights" data-tauri-drag-region aria-hidden="true">
-          ${this.drawLights ? html`<i></i><i></i><i></i>` : nothing}
+        <div class="left" data-tauri-drag-region>
+          <div class="lights" data-tauri-drag-region aria-hidden="true">
+            ${this.drawLights ? html`<i></i><i></i><i></i>` : nothing}
+          </div>
+          <button class="proj soon" disabled title=${SOON.project}>
+            ◇ <b>${this.currentProject() ?? "No project"}</b> ▾
+          </button>
         </div>
-        <button class="proj soon" disabled title=${SOON.project}>
-          ◇ <b>${this.currentProject() ?? "No project"}</b> ▾
-        </button>
-        <div class="search" role="search" aria-disabled="true" title=${SOON.palette} data-tauri-drag-region>
+        <button class="search" title="Command palette (⌘K)" @click=${() => this.openPalette("")}>
           ⌕ Search sandboxes, run /commands… <span class="kbd">⌘K</span>
+        </button>
+        <div class="right" data-tauri-drag-region>
+          <button class="btn primary" title="New agent (⌘N)" @click=${() => this.openSheet()}>＋ New agent</button>
         </div>
-        <button class="btn primary soon" disabled title=${SOON.newAgent}>＋ New agent</button>
       </header>
       ${this.renderBanner()}
       <div class="body">
@@ -465,6 +659,8 @@ export class NsbShell extends LitElement {
             .sandboxes=${this.sandboxes}
             @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}
             @nsb-focus-project=${(e: CustomEvent<string | null>) => (this.focusProject = e.detail)}
+            @nsb-open-palette=${(e: CustomEvent<string>) => this.openPalette(e.detail)}
+            @nsb-new-agent=${(e: CustomEvent<Partial<NewAgentReq>>) => this.openSheet(e.detail)}
           ></nsb-workspace>
           ${this.renderView()}
         </main>
@@ -475,6 +671,7 @@ export class NsbShell extends LitElement {
         .running=${this.bootstrap ? runningCount(this.sandboxes) : null}
         .starting=${startingCount(this.sandboxes)}
       ></nsb-statusbar>
+      ${this.renderOverlay()}
     `;
   }
 }

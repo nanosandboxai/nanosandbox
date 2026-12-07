@@ -1,5 +1,5 @@
-import { LitElement, css, html, nothing } from "lit";
-import { boxSizing } from "../styles/shared";
+import { LitElement, html, nothing } from "lit";
+import { workspaceStyles } from "./nsb-workspace.styles";
 import { repeat } from "lit/directives/repeat.js";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { CommandOutcome } from "../ipc/bindings/CommandOutcome";
@@ -43,8 +43,10 @@ interface Output {
  * The Workspace (sketch screen 1): toolbar, the auto-tiling pane grid, the
  * footer slash-command input, and the right drawer (`nsb-ws-drawer`). With no
  * panes it shows the empty state (sketch screen 6, `nsb-first-run`). Fires
- * `nsb-navigate` (detail: ViewKey) and `nsb-focus-project` (detail: the
- * focused pane's project path or null).
+ * `nsb-navigate` (detail: ViewKey), `nsb-focus-project` (detail: the
+ * focused pane's project path or null) and `nsb-open-palette` (detail: the
+ * query, `/` when “/” is typed into the empty footer input); the empty
+ * state's `nsb-new-agent` bubbles through.
  *
  * Panes are never re-parented and stay mounted while hidden, zoomed out or
  * while another view shows (the shell hides this element with CSS), so their
@@ -83,157 +85,7 @@ export class NsbWorkspace extends LitElement {
   private reportedProject: string | null | undefined = undefined;
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
 
-  static styles = css`
-    ${boxSizing}
-    :host {
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-      min-width: 0;
-      flex: 1;
-    }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      border: 1px solid var(--border);
-      background: var(--bg-elevated);
-      color: var(--text);
-      border-radius: 6px;
-      padding: 5px 10px;
-      font: 500 12px var(--sans);
-      cursor: pointer;
-      white-space: nowrap;
-    }
-    .btn:disabled {
-      opacity: 0.5;
-      cursor: default;
-    }
-    .btn.danger {
-      background: var(--err);
-      border-color: var(--err);
-      color: #fff;
-    }
-    .ws {
-      flex: 1;
-      min-height: 0;
-      display: grid;
-      grid-template-columns: 1fr 240px;
-    }
-    .ws.nodrawer {
-      grid-template-columns: 1fr;
-    }
-    .col {
-      display: flex;
-      flex-direction: column;
-      min-height: 0;
-      min-width: 0;
-    }
-    .grid {
-      flex: 1;
-      display: grid;
-      gap: 6px;
-      padding: 6px;
-      min-height: 0;
-    }
-    .grid > nsb-pane[hidden] {
-      display: none;
-    }
-    .out {
-      margin: 0 6px 6px;
-      max-height: 40%;
-      overflow: auto;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      background: var(--bg-surface);
-      position: relative;
-    }
-    .out pre {
-      margin: 0;
-      padding: 8px 30px 8px 10px;
-      font: 11.5px/1.45 var(--mono);
-      color: var(--text-subtle);
-      white-space: pre-wrap;
-    }
-    .out.error pre {
-      color: var(--err);
-    }
-    .out button {
-      position: absolute;
-      top: 4px;
-      right: 6px;
-      border: 0;
-      background: transparent;
-      color: var(--text-muted);
-      cursor: pointer;
-    }
-    .input {
-      margin: 0 6px 6px;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 7px 10px;
-      background: var(--bg-input);
-      color: var(--text-muted);
-      font: 12px var(--mono);
-    }
-    .input .kbd {
-      font: 11px var(--mono);
-      padding: 0 5px;
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      color: var(--text-muted);
-    }
-    .input .t {
-      color: var(--accent);
-    }
-    .input input {
-      flex: 1;
-      min-width: 0;
-      border: 0;
-      outline: 0;
-      padding: 0;
-      background: transparent;
-      color: inherit;
-      font: inherit;
-      caret-color: var(--text);
-    }
-    .input input::placeholder {
-      color: var(--text-muted);
-    }
-    .scrim {
-      position: fixed;
-      inset: 0;
-      z-index: 20;
-      display: grid;
-      place-items: center;
-      background: var(--scrim);
-    }
-    .dialog {
-      width: min(420px, 90vw);
-      padding: 16px;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      background: var(--bg-elevated);
-      color: var(--text);
-    }
-    .dialog h3 {
-      margin: 0 0 8px;
-      font-size: 14px;
-    }
-    .dialog p {
-      margin: 0 0 14px;
-      font-size: 12.5px;
-      color: var(--text-subtle);
-    }
-    .dialog .row {
-      display: flex;
-      justify-content: flex-end;
-      gap: 8px;
-    }
-  `;
+  static styles = workspaceStyles;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -317,7 +169,8 @@ export class NsbWorkspace extends LitElement {
   private handleKey(e: KeyboardEvent): void {
     if (!this.active) return;
     const key = workspaceKey(e);
-    if (!key) return;
+    // ⌘K opens the palette: the shell handles it in every view.
+    if (!key || key.kind === "palette") return;
     e.preventDefault();
     e.stopPropagation();
     const focused = this.snapshot.focused;
@@ -341,9 +194,6 @@ export class NsbWorkspace extends LitElement {
       case "kill":
         if (focused !== null) this.askKill(focused);
         return;
-      case "palette":
-        this.focusInput();
-        return;
     }
   }
 
@@ -351,7 +201,7 @@ export class NsbWorkspace extends LitElement {
     this.dispatchEvent(new CustomEvent<ViewKey>("nsb-navigate", { detail: view, bubbles: true, composed: true }));
   }
 
-  /** Put the cursor in the footer slash input (⌘K until the palette lands). */
+  /** Put the cursor in the footer slash input. */
   focusInput(prefill?: string): void {
     const input = this.renderRoot.querySelector<HTMLInputElement>(".input input");
     if (!input) return;
@@ -420,7 +270,11 @@ export class NsbWorkspace extends LitElement {
 
   private onInputKey(e: KeyboardEvent): void {
     const input = e.target as HTMLInputElement;
-    if (e.key === "Enter") {
+    if (e.key === "/" && input.value === "" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      // Typing “/” in the empty input opens the palette pre-filled (sketch note).
+      e.preventDefault();
+      this.dispatchEvent(new CustomEvent<string>("nsb-open-palette", { detail: "/", bubbles: true, composed: true }));
+    } else if (e.key === "Enter") {
       const line = input.value.trim();
       if (!line) return;
       input.value = "";

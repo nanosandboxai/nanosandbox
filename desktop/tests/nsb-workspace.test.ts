@@ -74,7 +74,7 @@ vi.mock("../src/components/nsb-pane", () => {
 
 const { NsbWorkspace, shownPanes, workspaceKey } = await import("../src/components/nsb-workspace");
 const { gridLayout } = await import("../src/grid");
-const { NEW_AGENT_SOON, runtimeChecks } = await import("../src/components/nsb-first-run");
+const { runtimeChecks } = await import("../src/components/nsb-first-run");
 const { UPLOAD_SOON } = await import("../src/components/nsb-ws-drawer");
 
 function pane(id: number, extra: Partial<Pane> = {}): Pane {
@@ -247,8 +247,8 @@ describe("nsb-workspace", () => {
     expect(ipc.calls).toContain('commandRun("/zoom")');
     await run("/help", { kind: "Message", text: "Available commands:" });
     expect(text(el)).toContain("Available commands:");
-    await run("/add claude", { kind: "Unsupported", reason: "use New agent (⌘N) — arrives in a later task" });
-    expect(text(el)).toContain("Not available in the desktop app: use New agent (⌘N)");
+    await run("/mounts", { kind: "Unsupported", reason: "mounts are not shown in the desktop app yet" });
+    expect(text(el)).toContain("Not available in the desktop app: mounts are not shown");
     await run("/kill", { kind: "ConfirmKill", pane_id: 2, label: "codex" });
     expect(el.shadowRoot?.querySelector('[role="alertdialog"]')?.textContent).toContain("Kill codex?");
     await run("hello", { kind: "Input", pane_id: 2, text: "hello" });
@@ -326,10 +326,14 @@ describe("nsb-workspace", () => {
     expect(root?.querySelector("h3")?.textContent).toBe("No agents running");
     const ctas = [...(root?.querySelectorAll<HTMLButtonElement>(".cta .btn") ?? [])];
     expect(ctas.map((b) => [b.textContent, b.disabled])).toEqual([
-      ["＋ New agent ⌘N", true],
+      ["＋ New agent ⌘N", false],
       ["Browse sandboxes ⌘2", false]
     ]);
-    expect(ctas[0]?.title).toBe(NEW_AGENT_SOON);
+    // New agent (and a recent project, below) open the sheet via the shell.
+    const sheets: unknown[] = [];
+    el.addEventListener("nsb-new-agent", (e) => sheets.push((e as CustomEvent<unknown>).detail));
+    ctas[0]?.click();
+    expect(sheets).toEqual([{}]);
     // No recent.json yet: the list is hidden.
     expect(root?.textContent).not.toContain("Recent projects");
     const checks = [...(root?.querySelectorAll(".checks div") ?? [])].map((d) => d.textContent?.replace(/\s+/g, " ").trim());
@@ -351,6 +355,8 @@ describe("nsb-workspace", () => {
     const item = [...(root?.querySelectorAll(".it > *") ?? [])].map((c) => c.textContent);
     expect(item).toEqual(["nanosandbox", "~/devdone-labs · 2 branches", "2h ago"]);
     expect(root?.textContent).toContain("Recent projects");
+    root?.querySelector<HTMLButtonElement>("button.it")?.click();
+    expect(sheets).toEqual([{}, { project: "~/devdone-labs/nanosandbox" }]);
     el.remove();
   });
 

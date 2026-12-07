@@ -3,6 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import type { WorkspaceSnapshot } from "../src/ipc/bindings/WorkspaceSnapshot";
+import type { AgentOption } from "../src/ipc/bindings/AgentOption";
+import type { PaletteItem } from "../src/ipc/bindings/PaletteItem";
+import { emptyRequest } from "../src/new-agent";
 import { MOCK_MARKER, installMock, isMockScreen } from "../src/ipc/mock";
 import mainSource from "../src/main.ts?raw";
 import packageJson from "../package.json?raw";
@@ -10,7 +13,7 @@ import assertNoMock from "../scripts/assert-no-mock.mjs?raw";
 
 afterEach(() => clearMocks());
 
-// The dev-only sketch mock (`?mock=ws|sb|first`) feeds the sketch's own sample data.
+// The dev-only sketch mock (`?mock=ws|sb|first|new|pal`) feeds the sketch's own sample data.
 describe("dev mock IPC", () => {
   it("serves_the_sketch_panes_and_sandboxes", async () => {
     expect(installMock("ws")).toBe("ws");
@@ -36,6 +39,23 @@ describe("dev mock IPC", () => {
     clearMocks();
     expect(isMockScreen("nope")).toBe(false);
     expect(installMock("nope")).toBeNull();
+  });
+
+  it("serves_the_new_agent_sheet_and_palette_screens", async () => {
+    expect(installMock("new")).toBe("new");
+    const catalog = await invoke<AgentOption[]>("agents_catalog");
+    expect(catalog.map((a) => a.label)).toEqual(["Claude Code", "Codex", "Goose", "OpenCode"]);
+    const line = await invoke<string>("agent_add_command", {
+      req: { ...emptyRequest("claude"), model: "claude-opus-4", project: "~/devdone-labs/nanosandbox", use_env: ["GITHUB_TOKEN"] }
+    });
+    expect(line).toBe("/add claude --model claude-opus-4 --project ~/devdone-labs/nanosandbox --use-env GITHUB_TOKEN");
+    const id = await invoke<number>("agent_create", { req: emptyRequest("codex") });
+    const snap = await invoke<WorkspaceSnapshot>("workspace_snapshot");
+    expect(snap.panes.find((p) => p.id === id)?.status).toEqual({ kind: "Loading", step: "Cloning project" });
+    clearMocks();
+    expect(installMock("pal")).toBe("pal");
+    const items = await invoke<PaletteItem[]>("palette_complete", { input: "/k" });
+    expect(items.map((i) => i.label)).toEqual(["/kill [n|name]", "claude-a3f9c1", "codex-7be210", "goose-c41d08"]);
   });
 
   // The production build drops the mock: main.ts only imports it under

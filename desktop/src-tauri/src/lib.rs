@@ -7,8 +7,10 @@ pub mod agents;
 pub mod commands;
 pub mod dto;
 pub mod error;
+pub mod new_agent;
 pub mod persist;
 pub mod pty_bridge;
+pub mod recent;
 pub mod reconcile;
 pub mod runtime_mgr;
 pub mod store;
@@ -83,6 +85,13 @@ pub fn run() {
             commands::workspace::pane_env_set,
             commands::workspace::pane_mcp,
             commands::workspace::pane_skills,
+            commands::agents::agents_catalog,
+            commands::agents::agent_create,
+            commands::agents::agent_add_command,
+            commands::agents::env_keys,
+            commands::agents::recent_projects,
+            commands::agents::project_status,
+            commands::palette::palette_complete,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| {

@@ -1,0 +1,1016 @@
+//! The New agent flow (sheet, `/add` in the footer and palette): the request,
+//! its equivalent `/add …` line, validation, the agent config, and the
+//! create orchestration around `nanosb_host::agent::create_agent`.
+//!
+//! [`prepare`] validates and builds the config without side effects (so the
+//! sheet gets an error before any pane appears). [`run_create`] then drives
+//! the blocking create for a pane that already shows `Loading`, and
+//! [`finish_create`] wires the result into the Workspace: the pane command
+//! (`desktop-pane.json`), the project clone, recent projects. Any failure
+//! after the sandbox exists stops it and tears its clone down.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use nanosb_commands::{Command, SUPPORTED_AGENTS};
+use nanosb_host::agent::{CreateAgent, CreateStep, CreatedAgent};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::agents::{kill_and_teardown, SandboxKiller};
+use crate::commands::pty::{PaneCommand, PANE_COMMAND_FILE};
+use crate::commands::workspace::Workspace;
+use crate::dto::label_keys;
+use crate::error::{ApiError, ApiErrorCode};
+use crate::store::{NewPane, PaneMode, PaneStatus};
+
+/// A New agent request: the sheet's form, or a parsed `/add` line.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct NewAgentReq {
+    pub agent: String,
+    pub model: Option<String>,
+    #[ts(type = "string | null")]
+    pub project: Option<PathBuf>,
+    pub branch: Option<String>,
+    pub name: Option<String>,
+    /// Set → headless (`--headless -p <prompt>`); unset → interactive.
+    pub headless_prompt: Option<String>,
+    /// vCPUs; `None` = the agent's default. Not expressible in `/add`.
+    pub cpus: Option<u32>,
+    /// Memory in MiB; `None` = the agent's default. Not expressible in `/add`.
+    pub memory_mb: Option<u32>,
+    /// Sandbox lifetime; `None` = no timeout.
+    #[ts(type = "number | null")]
+    pub timeout_secs: Option<u64>,
+    /// `default` | `accept-edits` | `allow-all`.
+    pub permissions: Option<String>,
+    /// Environment key NAMES to pass from the app's environment (never values).
+    pub use_env: Vec<String>,
+    #[ts(type = "string | null")]
+    pub env_file: Option<PathBuf>,
+    pub image: Option<String>,
+    pub tag: Option<String>,
+    pub run_as_root: bool,
+}
+
+impl NewAgentReq {
+    /// The equivalent `/add …` line. `nanosb_commands::parse` reads it back
+    /// to the same request ([`Self::from_command`]), except `cpus` and
+    /// `memory_mb`, which `/add` has no flags for. `-p` goes last: it takes
+    /// the rest of the line.
+    pub fn to_add_command(&self) -> String {
+        let mut parts: Vec<String> = vec!["/add".into(), self.agent.clone()];
+        let mut flag = |name: &str, value: Option<String>| {
+            if let Some(v) = value {
+                parts.push(name.to_string());
+                parts.push(v);
+            }
+        };
+        flag("--image", self.image.clone());
+        flag("--tag", self.tag.clone());
+        flag("--model", self.model.clone());
+        flag(
+            "--project",
+            self.project.as_ref().map(|p| p.display().to_string()),
+        );
+        flag("--branch", self.branch.clone());
+        flag("--name", self.name.clone());
+        flag("--timeout", self.timeout_secs.map(|t| t.to_string()));
+        flag("--permissions", self.permissions.clone());
+        flag(
+            "--env-file",
+            self.env_file.as_ref().map(|p| p.display().to_string()),
+        );
+        for key in &self.use_env {
+            flag("--use-env", Some(key.clone()));
+        }
+        if self.run_as_root {
+            parts.push("--run-as-root".into());
+        }
+        if let Some(prompt) = &self.headless_prompt {
+            parts.push("--headless".into());
+            parts.push("-p".into());
+            parts.push(prompt.clone());
+        }
+        parts.join(" ")
+    }
+
+    /// The request a parsed `/add` stands for (`None` for any other command).
+    pub fn from_command(cmd: Command) -> Option<Self> {
+        let Command::AddAgent {
+            agent,
+            image,
+            tag,
+            project,
+            branch,
+            name,
+            auto_mode,
+            interactive: _,
+            prompt,
+            model,
+            use_env,
+            env_file,
+            run_as_root,
+            timeout,
+            permissions,
+        } = cmd
+        else {
+            return None;
+        };
+        Some(Self {
+            agent,
+            model,
+            project: project.map(PathBuf::from),
+            branch,
+            name,
+            headless_prompt: if auto_mode { prompt } else { None },
+            cpus: None,
+            memory_mb: None,
+            timeout_secs: timeout,
+            permissions,
+            use_env,
+            env_file: env_file.map(PathBuf::from),
+            image,
+            tag,
+            run_as_root,
+        })
+    }
+
+    fn headless(&self) -> bool {
+        self.headless_prompt.is_some()
+    }
+}
+
+// ── Validation ────────────────────────────────────────────────────────────
+
+/// Agents that can sign in through the browser from an interactive terminal
+/// (the pane opens the sign-in link). Mirrors `src/tui/validation.rs`.
+pub const BROWSER_LOGIN_AGENTS: &[&str] = &[
+    "claude", "codex", "gemini", "cursor", "goose", "opencode", "crush", "aider",
+];
+
+/// The credential keys `agent` (with `model`) accepts — any one is enough.
+/// Empty when it needs none (an OAuth-only provider, a custom image).
+pub fn credential_keys(agent: &str, model: Option<&str>) -> Vec<String> {
+    if let Some(r) = model.and_then(|m| sandbox::providers::resolve(agent, m)) {
+        if r.oauth {
+            return Vec::new();
+        }
+        if !r.keys.is_empty() {
+            return r.keys;
+        }
+    }
+    sandbox::providers::accepted_keys(agent)
+}
+
+/// Why `agent` cannot start with `env`, or `None` when it can. Missing
+/// credentials are fatal only where the agent cannot sign in through the
+/// browser: agents without a browser flow, and every headless run (no
+/// terminal to sign in from). Interactive browser-login agents start and
+/// sign in from the pane, like the TUI's advisory validation.
+pub fn missing_credentials(
+    agent: &str,
+    model: Option<&str>,
+    headless: bool,
+    env: &HashMap<String, String>,
+) -> Option<String> {
+    let keys = credential_keys(agent, model);
+    if keys.is_empty() || keys.iter().any(|k| env.contains_key(k)) {
+        return None;
+    }
+    let browser = BROWSER_LOGIN_AGENTS.contains(&agent);
+    if browser && !headless {
+        return None;
+    }
+    let why = if browser {
+        "A headless agent cannot sign in through the browser."
+    } else {
+        "This agent has no browser sign-in."
+    };
+    Some(format!(
+        "Agent '{agent}' is missing credentials: set one of {} in the environment the app was started from (then pick it under Secrets), or use an env file. {why}",
+        keys.join(", ")
+    ))
+}
+
+fn conflict(message: impl Into<String>) -> ApiError {
+    ApiError::new(ApiErrorCode::Conflict, message)
+}
+
+/// `KEY=value` lines of an env file, with the TUI's guards (no symlinks, a
+/// regular file, at most 1 MiB).
+pub fn parse_env_file(path: &Path) -> Result<Vec<(String, String)>, String> {
+    const MAX_ENV_FILE: u64 = 1 << 20;
+    let shown = path.display();
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(format!("env file '{shown}' is a symlink; refusing"))
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!("env file '{shown}' is not a regular file"))
+        }
+        Ok(meta) if meta.len() > MAX_ENV_FILE => {
+            return Err(format!(
+                "env file '{shown}' is too large ({} bytes; max {MAX_ENV_FILE})",
+                meta.len()
+            ))
+        }
+        Ok(_) => {}
+        Err(e) => return Err(format!("failed to access env file '{shown}': {e}")),
+    }
+    let content = std::fs::read_to_string(path)
+        .map_err(|e| format!("failed to read env file '{shown}': {e}"))?;
+    Ok(content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect())
+}
+
+/// The agent's environment, like the TUI's `/add`: the env file, then the
+/// agent's credential keys found in the app's environment, then Goose's
+/// provider/model, then the explicitly picked `use_env` keys.
+pub fn agent_env(
+    req: &NewAgentReq,
+    host: &dyn Fn(&str) -> Option<String>,
+) -> Result<HashMap<String, String>, ApiError> {
+    let mut env = HashMap::new();
+    if let Some(file) = &req.env_file {
+        env.extend(parse_env_file(file).map_err(conflict)?);
+    }
+    for key in sandbox::providers::accepted_keys(&req.agent) {
+        if let Some(v) = host(&key) {
+            env.entry(key).or_insert(v);
+        }
+    }
+    if req.agent == "goose" {
+        nanosb_host::agent::resolve_goose_env(&mut env, req.model.as_deref());
+    }
+    let mut missing = Vec::new();
+    for key in &req.use_env {
+        match host(key) {
+            Some(v) => {
+                env.insert(key.clone(), v);
+            }
+            None => missing.push(key.as_str()),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(conflict(format!(
+            "environment key(s) not found in the app's environment: {}",
+            missing.join(", ")
+        )));
+    }
+    Ok(env)
+}
+
+// ── Config ────────────────────────────────────────────────────────────────
+
+/// A validated request, ready for [`run_create`].
+pub struct Prepared {
+    pub config: sandbox::AgentSandboxConfig,
+    pub name: String,
+    pub pane: NewPane,
+}
+
+/// A fresh sandbox name for `agent`: `<agent>-<8 hex>` (like the TUI).
+pub fn generate_name(agent: &str) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default(),
+    );
+    h.write_u32(std::process::id());
+    let slug: String = agent
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | '0'..='9' | '-' => c,
+            'A'..='Z' => c.to_ascii_lowercase(),
+            _ => '-',
+        })
+        .take(55)
+        .collect();
+    let slug = slug.trim_matches('-');
+    let slug = if slug.is_empty() { "sandbox" } else { slug };
+    format!("{slug}-{:08x}", h.finish() as u32)
+}
+
+/// `~/x` → `$HOME/x`.
+fn expand_home(path: &Path) -> PathBuf {
+    match (path.strip_prefix("~"), std::env::var_os("HOME")) {
+        (Ok(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
+/// Validate `req` and build its agent config (no side effects).
+/// `host` reads the app's environment; `auto_sync` is the user's git-sync
+/// setting (clone branch created in the source repo up front or at teardown).
+pub fn prepare(
+    req: &NewAgentReq,
+    host: &dyn Fn(&str) -> Option<String>,
+    auto_sync: bool,
+) -> Result<Prepared, ApiError> {
+    let agent = req.agent.trim();
+    if agent.is_empty() {
+        return Err(conflict("choose an agent"));
+    }
+    if req.image.is_none() && !SUPPORTED_AGENTS.contains(&agent) {
+        return Err(conflict(format!(
+            "unknown agent '{agent}' (supported: {}); use a custom image for others",
+            SUPPORTED_AGENTS.join(", ")
+        )));
+    }
+    let permissions = req
+        .permissions
+        .as_deref()
+        .map(str::parse::<sandbox::Permissions>)
+        .transpose()
+        .map_err(conflict)?;
+    if req
+        .headless_prompt
+        .as_deref()
+        .is_some_and(|p| p.trim().is_empty())
+    {
+        return Err(conflict("a headless agent needs a prompt (-p)"));
+    }
+    let model = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty());
+
+    let env = agent_env(req, host)?;
+    if let Some(msg) = missing_credentials(agent, model, req.headless(), &env) {
+        return Err(conflict(msg));
+    }
+
+    let image_ref = match (&req.image, &req.tag) {
+        (Some(img), _) => img.clone(),
+        (None, Some(tag)) => format!("{agent}:{tag}"),
+        (None, None) => agent.to_string(),
+    };
+    let agent_type = agent.parse::<sandbox::AgentType>().ok();
+    let compute =
+        agent_type
+            .map(sandbox::agent_compute_for)
+            .unwrap_or(sandbox::AgentComputeDefaults {
+                cpus: 2,
+                memory_mb: 2048,
+            });
+    let name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| generate_name(agent));
+    let project = req.project.as_deref().map(expand_home);
+
+    let mut b = sandbox::AgentSandboxConfig::builder()
+        .image(sandbox::normalize_image(&image_ref))
+        .cpus(req.cpus.unwrap_or(compute.cpus))
+        .memory_mb(req.memory_mb.unwrap_or(compute.memory_mb))
+        .run_as_root(req.run_as_root)
+        .name(&name)
+        .interactive(!req.headless());
+    if let Some(t) = req.timeout_secs {
+        b = b.timeout_secs(u32::try_from(t).unwrap_or(u32::MAX));
+    }
+    if let Some(p) = &project {
+        b = b.project(p, req.branch.as_deref());
+    }
+    let mut config = b.build();
+    config.agent_type = agent_type;
+    config.model = model.map(str::to_string);
+    if req.headless() {
+        config.auto_mode = true;
+        config.prompt = req.headless_prompt.clone();
+        config.permissions = sandbox::Permissions::AllowAll;
+    }
+    if let Some(p) = permissions {
+        config.permissions = p;
+    }
+    if let Some(proj) = config.sandbox.project.as_mut() {
+        proj.auto_sync = auto_sync;
+    }
+    config.sandbox.env.extend(env);
+    // What the Sandboxes view shows (`nanosb.branch` is set once cloned).
+    let labels = &mut config.sandbox.labels;
+    labels.insert(label_keys::AGENT.into(), agent.to_string());
+    if let Some(m) = model {
+        labels.insert(label_keys::MODEL.into(), m.to_string());
+    }
+    if let Some(p) = &project {
+        labels.insert(label_keys::PROJECT.into(), p.display().to_string());
+    }
+
+    let pane = NewPane {
+        sandbox: name.clone(),
+        agent: Some(agent.to_string()),
+        display_name: req.name.clone().filter(|n| !n.trim().is_empty()),
+        model: model.map(str::to_string),
+        project: project.as_ref().map(|p| p.display().to_string()),
+        branch: req.branch.clone(),
+        mode: if req.headless() {
+            PaneMode::Headless
+        } else {
+            PaneMode::Interactive
+        },
+    };
+    Ok(Prepared { config, name, pane })
+}
+
+// ── Create ────────────────────────────────────────────────────────────────
+
+/// The pane's `Loading` step for a create step.
+pub fn step_label(step: CreateStep) -> &'static str {
+    match step {
+        CreateStep::Cloning => "Cloning project",
+        CreateStep::Planning => "Preparing sandbox",
+        CreateStep::Booting => "Booting microVM",
+        CreateStep::WaitingExec => "Starting agent",
+    }
+}
+
+/// The first step a new pane shows.
+pub fn first_step(prepared: &Prepared) -> &'static str {
+    step_label(if prepared.config.sandbox.project.is_some() {
+        CreateStep::Cloning
+    } else {
+        CreateStep::Planning
+    })
+}
+
+/// Everything [`run_create`] needs from the app, as seams for tests.
+pub struct CreateEnv<'a> {
+    pub ws: &'a Workspace,
+    /// `$NANOSB_HOME/sandboxes`.
+    pub sandboxes_root: PathBuf,
+    /// `$NANOSB_HOME/desktop/recent.json`.
+    pub recent_file: PathBuf,
+    pub killer: &'a (dyn SandboxKiller + Sync),
+    /// Broadcast the workspace after a change.
+    pub notify: &'a (dyn Fn() + Sync),
+    pub now_ms: u64,
+}
+
+/// Drive the blocking create for pane `pane_id` (already `Loading`): report
+/// each step on the pane, then [`finish_create`]. A failure shows on the pane
+/// as `Error` (the host has already stopped a sandbox that failed after its
+/// spawn, and torn its clone down).
+pub fn run_create(
+    env: &CreateEnv<'_>,
+    pane_id: u32,
+    prepared: Prepared,
+    exe: PathBuf,
+    create: &dyn Fn(CreateAgent) -> anyhow::Result<CreatedAgent>,
+) -> Result<(), ApiError> {
+    let (tx, rx) = std::sync::mpsc::channel::<CreateStep>();
+    let req = CreateAgent {
+        config: prepared.config,
+        name: prepared.name,
+        exe,
+        on_progress: Some(Box::new(move |step| {
+            // The receiver outlives the create; a closed channel only means
+            // the pane stopped listening.
+            tx.send(step).ok();
+        })),
+        branch_label: Some(label_keys::BRANCH.to_string()),
+    };
+    let result = std::thread::scope(|s| {
+        let progress = s.spawn(move || {
+            for step in rx.iter() {
+                set_loading(env, pane_id, step_label(step));
+            }
+        });
+        let result = create(req);
+        // `req` (and its sender) was moved into `create` and dropped there.
+        progress.join().ok();
+        result
+    });
+    match result {
+        Ok(created) => finish_create(env, pane_id, created),
+        Err(e) => {
+            let msg = format!("{e:#}");
+            if env
+                .ws
+                .set_status(pane_id, PaneStatus::Error { msg: msg.clone() })
+            {
+                (env.notify)();
+            }
+            Err(ApiError::internal(msg))
+        }
+    }
+}
+
+fn set_loading(env: &CreateEnv<'_>, pane_id: u32, step: &str) {
+    let status = PaneStatus::Loading {
+        step: step.to_string(),
+    };
+    if env.ws.set_status(pane_id, status) {
+        (env.notify)();
+    }
+}
+
+/// Wire a created agent into pane `pane_id`: write its interactive command
+/// to `<sandbox_dir>/desktop-pane.json`, hand the project clone to the
+/// Workspace (`/kill` tears it down, `workspace.json` saves it), record the
+/// project as recent, and let the pane attach its terminal. If the pane was
+/// closed meanwhile or the pane command cannot be written, the sandbox is
+/// killed and its clone torn down, and the error is returned (and shown on
+/// the pane, if it still exists).
+pub fn finish_create(
+    env: &CreateEnv<'_>,
+    pane_id: u32,
+    created: CreatedAgent,
+) -> Result<(), ApiError> {
+    let CreatedAgent {
+        name,
+        project,
+        exec_pty,
+        ..
+    } = created;
+    let undo = |mut project: Option<sandbox::ProjectMount>, why: String| -> ApiError {
+        let cleanup = match kill_and_teardown(env.killer, &name, project.as_mut()) {
+            Ok(t) => t.message(&name),
+            Err(e) => format!("Killing '{name}' failed too: {}", e.message),
+        };
+        let msg = format!("{why} {cleanup}");
+        if env
+            .ws
+            .set_status(pane_id, PaneStatus::Error { msg: msg.clone() })
+        {
+            (env.notify)();
+        }
+        ApiError::internal(msg)
+    };
+
+    if !env.ws.has_pane(pane_id) {
+        return Err(undo(
+            project,
+            format!("The pane for '{name}' was closed while it was created."),
+        ));
+    }
+    if let Some((_sock, program, args)) = exec_pty {
+        let dir = env.sandboxes_root.join(&name);
+        if let Err(e) = write_pane_command(&dir, &PaneCommand { program, args }) {
+            return Err(undo(
+                project,
+                format!("Could not write {PANE_COMMAND_FILE} for '{name}': {e}."),
+            ));
+        }
+    }
+    let source = project
+        .as_ref()
+        .map(|p| p.source_path.display().to_string());
+    if let Err(project) = env.ws.set_project(pane_id, project) {
+        return Err(undo(
+            project.map(|p| *p),
+            format!("The pane for '{name}' was closed while it was created."),
+        ));
+    }
+    if let Some(source) = source {
+        if let Err(e) = crate::recent::record(&env.recent_file, &source, env.now_ms) {
+            eprintln!("nanosb-desktop: cannot update recent projects: {e}");
+        }
+    }
+    env.ws.set_status(
+        pane_id,
+        PaneStatus::Loading {
+            step: crate::store::ATTACH_STEP.into(),
+        },
+    );
+    (env.notify)();
+    Ok(())
+}
+
+fn write_pane_command(dir: &Path, cmd: &PaneCommand) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let json = serde_json::to_vec(cmd)?;
+    let tmp = dir.join(format!(".{PANE_COMMAND_FILE}.tmp"));
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, dir.join(PANE_COMMAND_FILE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nanosb_commands::{parse, ParseResult};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    fn req(agent: &str) -> NewAgentReq {
+        NewAgentReq {
+            agent: agent.into(),
+            ..NewAgentReq::default()
+        }
+    }
+
+    fn roundtrip(r: &NewAgentReq) -> NewAgentReq {
+        let line = r.to_add_command();
+        match parse(&line) {
+            ParseResult::Ok(cmd) => NewAgentReq::from_command(cmd).expect("an /add command"),
+            other => panic!("'{line}' does not parse: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn to_add_command_roundtrips() {
+        // The parser checks that `--project` exists (and makes it absolute).
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let cases = [
+            req("claude"),
+            NewAgentReq {
+                model: Some("claude-opus-4".into()),
+                project: Some(a.path().to_path_buf()),
+                use_env: vec!["GITHUB_TOKEN".into()],
+                ..req("claude")
+            },
+            NewAgentReq {
+                model: Some("openrouter/anthropic/claude-sonnet-4.5".into()),
+                project: Some(b.path().to_path_buf()),
+                branch: Some("feature/x".into()),
+                name: Some("reviewer".into()),
+                timeout_secs: Some(3600),
+                permissions: Some("accept-edits".into()),
+                use_env: vec!["OPENROUTER_API_KEY".into(), "GITHUB_TOKEN".into()],
+                env_file: Some("/tmp/agent.env".into()),
+                run_as_root: true,
+                ..req("goose")
+            },
+            NewAgentReq {
+                image: Some("ghcr.io/me/agent:1".into()),
+                headless_prompt: Some("bump deps and run tests".into()),
+                ..req("myagent")
+            },
+            NewAgentReq {
+                tag: Some("rc11".into()),
+                permissions: Some("allow-all".into()),
+                headless_prompt: Some("fix the --headless flag".into()),
+                ..req("codex")
+            },
+        ];
+        for r in &cases {
+            assert_eq!(&roundtrip(r), r, "{}", r.to_add_command());
+        }
+        assert_eq!(
+            cases[1].to_add_command(),
+            format!(
+                "/add claude --model claude-opus-4 --project {} --use-env GITHUB_TOKEN",
+                a.path().display()
+            )
+        );
+    }
+
+    #[test]
+    fn resources_have_no_add_flags() {
+        let r = NewAgentReq {
+            cpus: Some(4),
+            memory_mb: Some(8192),
+            ..req("claude")
+        };
+        assert_eq!(r.to_add_command(), "/add claude");
+        assert_eq!(roundtrip(&r), req("claude"));
+    }
+
+    fn no_env(_: &str) -> Option<String> {
+        None
+    }
+
+    #[test]
+    fn create_rejects_missing_provider_key() {
+        // Headless: no terminal to sign in from, so a missing key is fatal.
+        let headless = NewAgentReq {
+            headless_prompt: Some("fix the tests".into()),
+            ..req("claude")
+        };
+        let err = prepare(&headless, &no_env, false).err().expect("rejected");
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+        assert!(err.message.contains("ANTHROPIC_API_KEY"), "{}", err.message);
+        assert!(
+            err.message.contains("CLAUDE_CODE_OAUTH_TOKEN"),
+            "{}",
+            err.message
+        );
+
+        // An agent without browser sign-in is rejected even interactively.
+        let err = prepare(&req("oh-my-claude"), &no_env, false)
+            .err()
+            .expect("rejected");
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+        assert!(err.message.contains("ANTHROPIC_API_KEY"), "{}", err.message);
+
+        // Interactive claude may sign in through the browser (TUI advisory).
+        assert!(prepare(&req("claude"), &no_env, false).is_ok());
+        // An OAuth token in the app's environment satisfies the headless run.
+        let oauth = |k: &str| (k == "CLAUDE_CODE_OAUTH_TOKEN").then(|| "t".to_string());
+        assert!(prepare(&headless, &oauth, false).is_ok());
+    }
+
+    #[test]
+    fn use_env_passes_names_and_rejects_unknown_keys() {
+        let host = |k: &str| (k == "GITHUB_TOKEN").then(|| "ghp_x".to_string());
+        let ok = NewAgentReq {
+            use_env: vec!["GITHUB_TOKEN".into()],
+            ..req("claude")
+        };
+        let p = prepare(&ok, &host, false).unwrap();
+        assert_eq!(
+            p.config.sandbox.env.get("GITHUB_TOKEN").map(String::as_str),
+            Some("ghp_x")
+        );
+        let bad = NewAgentReq {
+            use_env: vec!["NOPE".into()],
+            ..req("claude")
+        };
+        let err = prepare(&bad, &host, false).err().expect("rejected");
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+        assert!(err.message.contains("NOPE"));
+    }
+
+    #[test]
+    fn prepare_labels_the_sandbox_and_builds_the_pane() {
+        let host = |k: &str| (k == "ANTHROPIC_API_KEY").then(|| "sk".to_string());
+        let r = NewAgentReq {
+            model: Some("claude-opus-4".into()),
+            project: Some("/code/app".into()),
+            ..req("claude")
+        };
+        let p = prepare(&r, &host, true).unwrap();
+        let labels = &p.config.sandbox.labels;
+        assert_eq!(
+            labels.get(label_keys::AGENT).map(String::as_str),
+            Some("claude")
+        );
+        assert_eq!(
+            labels.get(label_keys::MODEL).map(String::as_str),
+            Some("claude-opus-4")
+        );
+        assert_eq!(
+            labels.get(label_keys::PROJECT).map(String::as_str),
+            Some("/code/app")
+        );
+        assert!(p.name.starts_with("claude-") && p.name.len() == "claude-".len() + 8);
+        assert_eq!(p.config.sandbox.name, p.name);
+        assert!(p.config.interactive);
+        assert_eq!(p.config.model.as_deref(), Some("claude-opus-4"));
+        assert_eq!(p.config.agent_type, Some(sandbox::AgentType::Claude));
+        let proj = p.config.sandbox.project.as_ref().unwrap();
+        assert!(proj.auto_sync);
+        assert_eq!(p.pane.sandbox, p.name);
+        assert_eq!(p.pane.mode, PaneMode::Interactive);
+        assert_eq!(first_step(&p), "Cloning project");
+    }
+
+    /// Records kills; `Sync` so the create's progress thread can share it.
+    struct FakeKiller(Mutex<Vec<String>>);
+
+    impl SandboxKiller for FakeKiller {
+        fn kill(&self, sandbox: &str) -> Result<(), ApiError> {
+            self.0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(sandbox.to_string());
+            Ok(())
+        }
+    }
+
+    struct Harness {
+        ws: Workspace,
+        root: tempfile::TempDir,
+        killer: FakeKiller,
+        notified: AtomicUsize,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            Self {
+                ws: Workspace::default(),
+                root: tempfile::tempdir().unwrap(),
+                killer: FakeKiller(Mutex::new(Vec::new())),
+                notified: AtomicUsize::new(0),
+            }
+        }
+
+        fn run(&self, f: impl FnOnce(&CreateEnv<'_>)) {
+            let notify = || {
+                self.notified.fetch_add(1, Ordering::SeqCst);
+            };
+            let env = CreateEnv {
+                ws: &self.ws,
+                sandboxes_root: self.root.path().join("sandboxes"),
+                recent_file: self.root.path().join("desktop/recent.json"),
+                killer: &self.killer,
+                notify: &notify,
+                now_ms: 42,
+            };
+            f(&env);
+        }
+
+        fn status(&self, id: u32) -> Option<PaneStatus> {
+            self.ws
+                .snapshot()
+                .panes
+                .into_iter()
+                .find(|p| p.id == id)
+                .map(|p| p.status)
+        }
+
+        fn killed(&self) -> Vec<String> {
+            self.killer
+                .0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        }
+    }
+
+    fn prepared(name: &str) -> Prepared {
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = name.into();
+        Prepared {
+            config,
+            name: name.into(),
+            pane: NewPane {
+                sandbox: name.into(),
+                agent: Some("claude".into()),
+                ..NewPane::default()
+            },
+        }
+    }
+
+    fn created(name: &str, project: Option<sandbox::ProjectMount>) -> CreatedAgent {
+        CreatedAgent {
+            name: name.into(),
+            pid: 1,
+            project,
+            exec_pty: Some((
+                PathBuf::from("/x/exec.sock"),
+                "claude".into(),
+                vec!["--model".into(), "opus".into()],
+            )),
+        }
+    }
+
+    fn fake_mount(source: &str) -> sandbox::ProjectMount {
+        sandbox::ProjectMount {
+            source_path: PathBuf::from(source),
+            layout: sandbox::ProjectLayout::NoGit,
+            worktree_base: None,
+            created_branches: vec![(PathBuf::from(source), "nanosb/a3f9c1d2".into())],
+            deferred_branch: None,
+        }
+    }
+
+    #[test]
+    fn create_reports_steps_and_wires_the_pane() {
+        let h = Harness::new();
+        let p = prepared("claude-a3f9c1d2");
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        let seen: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
+        h.run(|env| {
+            run_create(env, id, p, PathBuf::from("/bin/nanosb-runtime"), &|r| {
+                // The host gets the exe and the branch label (ruling 2a).
+                seen.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push((r.exe.display().to_string(), r.branch_label.clone()));
+                if let Some(cb) = &r.on_progress {
+                    cb(CreateStep::Booting);
+                }
+                Ok(created(&r.name, Some(fake_mount("/code/app"))))
+            })
+            .unwrap();
+        });
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![(
+                "/bin/nanosb-runtime".to_string(),
+                Some(label_keys::BRANCH.to_string())
+            )]
+        );
+        // desktop-pane.json holds the agent's interactive command (ruling 2b).
+        let cmd =
+            crate::commands::pty::pane_command(&h.root.path().join("sandboxes/claude-a3f9c1d2"))
+                .unwrap();
+        assert_eq!(
+            cmd,
+            PaneCommand {
+                program: "claude".into(),
+                args: vec!["--model".into(), "opus".into()]
+            }
+        );
+        // The clone belongs to the pane (ruling 2c): /kill tears it down and
+        // workspace.json saves it; the pane shows its branch.
+        let saved = h.ws.persisted();
+        let pane = &saved.panes[0];
+        assert_eq!(pane.branch.as_deref(), Some("nanosb/a3f9c1d2"));
+        assert!(pane.project_clone.is_some(), "persisted with its clone");
+        assert!(h.ws.take_project(id).is_some());
+        // The pane attaches its terminal now.
+        assert_eq!(
+            h.status(id),
+            Some(PaneStatus::Loading {
+                step: crate::store::ATTACH_STEP.into()
+            })
+        );
+        // Recent projects record the source path.
+        let recent = crate::recent::read(&h.root.path().join("desktop/recent.json"));
+        assert_eq!(recent[0].path, "/code/app");
+        assert_eq!(recent[0].last_used_ms, 42);
+        assert!(h.killed().is_empty());
+        assert!(
+            h.notified.load(Ordering::SeqCst) >= 2,
+            "steps and result broadcast"
+        );
+    }
+
+    #[test]
+    fn a_failed_create_shows_on_the_pane() {
+        let h = Harness::new();
+        let p = prepared("claude-deadbeef");
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        h.run(|env| {
+            let err = run_create(env, id, p, PathBuf::from("x"), &|_| {
+                Err(anyhow::anyhow!(
+                    "Supervisor did not start: timed out (the supervisor was stopped and the project clone removed)"
+                ))
+            })
+            .unwrap_err();
+            assert!(err.message.contains("Supervisor did not start"));
+        });
+        match h.status(id) {
+            Some(PaneStatus::Error { msg }) => assert!(msg.contains("clone removed"), "{msg}"),
+            other => panic!("expected Error, got {other:?}"),
+        }
+        assert!(h.killed().is_empty(), "the host already cleaned up");
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    #[test]
+    fn a_failure_after_the_sandbox_exists_kills_it_and_tears_down_the_clone() {
+        let h = Harness::new();
+        let src = tempfile::tempdir().unwrap();
+        git(src.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(src.path().join("README"), "hi").unwrap();
+        git(src.path(), &["add", "README"]);
+        git(src.path(), &["commit", "-q", "-m", "init"]);
+        let mut pm = sandbox::ProjectMount::detect(src.path()).unwrap();
+        let clone = pm
+            .setup("fail0001", &sandbox::BranchStrategy::Auto)
+            .unwrap();
+
+        // The pane command cannot be written: `sandboxes/<name>` is a file.
+        std::fs::create_dir_all(h.root.path().join("sandboxes")).unwrap();
+        std::fs::write(h.root.path().join("sandboxes/claude-fail0001"), "x").unwrap();
+        let p = prepared("claude-fail0001");
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        h.run(|env| {
+            let err = finish_create(env, id, created("claude-fail0001", Some(pm))).unwrap_err();
+            assert!(err.message.contains(PANE_COMMAND_FILE), "{}", err.message);
+        });
+        assert_eq!(h.killed(), vec!["claude-fail0001".to_string()]);
+        assert!(!clone.exists(), "clone torn down");
+        assert!(matches!(h.status(id), Some(PaneStatus::Error { .. })));
+        assert!(h.ws.take_project(id).is_none());
+    }
+
+    #[test]
+    fn a_pane_closed_during_the_create_kills_the_new_sandbox() {
+        let h = Harness::new();
+        let p = prepared("claude-gone0001");
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        h.ws.drop_pane(id);
+        h.run(|env| {
+            let err = finish_create(env, id, created("claude-gone0001", None)).unwrap_err();
+            assert!(err.message.contains("was closed"), "{}", err.message);
+        });
+        assert_eq!(h.killed(), vec!["claude-gone0001".to_string()]);
+    }
+
+    #[test]
+    fn generated_names_are_unique_slugs() {
+        let a = generate_name("Oh My Claude!");
+        assert!(a.starts_with("oh-my-claude-"), "{a}");
+        assert_ne!(generate_name("claude"), generate_name("claude"));
+    }
+}

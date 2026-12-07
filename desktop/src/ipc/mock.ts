@@ -1,10 +1,11 @@
 // Dev-only mock IPC for visual parity with desktop/design/sketches/index.html.
 //
 // Loaded only from `main.ts` under `import.meta.env.DEV` when the URL has
-// `?mock=ws|sb|first`, so `vite build` drops it (scripts/assert-no-mock.mjs
+// `?mock=ws|sb|first|new|pal`, so `vite build` drops it (scripts/assert-no-mock.mjs
 // checks dist/ for MOCK_MARKER). It answers every IPC command with the same
 // sample data the sketch shows: claude a3f9c1 / codex 7be210 / goose c41d08
-// (loading) / opencode 91aa4e (headless), and the six Sandboxes rows.
+// (loading) / opencode 91aa4e (headless), the six Sandboxes rows, the New
+// agent sheet's four agents, and the palette's `/k` completions.
 import { Channel } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
@@ -17,19 +18,24 @@ import type { MetricsEvent } from "./bindings/MetricsEvent";
 import type { Pane } from "./bindings/Pane";
 import type { SandboxRow } from "./bindings/SandboxRow";
 import type { WorkspaceSnapshot } from "./bindings/WorkspaceSnapshot";
+import type { AgentOption } from "./bindings/AgentOption";
+import type { NewAgentReq } from "./bindings/NewAgentReq";
+import type { PaletteItem } from "./bindings/PaletteItem";
+import type { RecentProject as RecentProjectEntry } from "./bindings/RecentProject";
 import { METRICS_EVENT, WORKSPACE_EVENT } from "./client";
 import type { NsbShell } from "../components/nsb-shell";
 import type { NsbSandboxes } from "../components/nsb-sandboxes";
 import type { NsbWorkspace } from "../components/nsb-workspace";
-import type { RecentProject } from "../components/nsb-first-run";
 
 /** A string only this module contains; the build asserts dist/ lacks it. */
 export const MOCK_MARKER = "nsb-dev-mock-ipc";
 
-export type MockScreen = "ws" | "sb" | "first";
+export type MockScreen = "ws" | "sb" | "first" | "new" | "pal";
+
+const SCREENS: readonly MockScreen[] = ["ws", "sb", "first", "new", "pal"];
 
 export function isMockScreen(value: string): value is MockScreen {
-  return value === "ws" || value === "sb" || value === "first";
+  return (SCREENS as readonly string[]).includes(value);
 }
 
 const MIB = 1024 ** 2;
@@ -73,6 +79,15 @@ const METRICS: Record<string, { cpu: number[]; mem: number; disk: number }> = {
 
 const GOOSE_STEPS = ["Pulled image goose:1.12 (cached)", "Cloned project → nanosb/c41d08", "Booting microVM… 1.4s"];
 
+/** Grid rows × cols for `n` shown panes (as `store.rs` `grid_dims`). */
+function grid(n: number): { rows: number; cols: number } {
+  if (n <= 1) return { rows: n, cols: n };
+  if (n === 2) return { rows: 1, cols: 2 };
+  if (n <= 4) return { rows: 2, cols: 2 };
+  if (n <= 6) return { rows: 2, cols: 3 };
+  return { rows: 3, cols: 3 };
+}
+
 function pane(id: number, over: Partial<Pane> & Pick<Pane, "sandbox">): Pane {
   return {
     id,
@@ -88,7 +103,12 @@ function pane(id: number, over: Partial<Pane> & Pick<Pane, "sandbox">): Pane {
 }
 
 function workspace(screen: MockScreen): WorkspaceSnapshot {
-  if (screen === "first") return { panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0 };
+  if (screen === "first" || screen === "new") return { panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0 };
+  if (screen === "pal") {
+    // The palette lists the sketch's three panes as /kill arguments.
+    const ws = workspace("ws");
+    return { ...ws, panes: ws.panes.slice(0, 3), hidden: [], ...grid(3) };
+  }
   return {
     panes: [
       pane(1, { sandbox: "claude-a3f9c1", agent: "claude", model: "opus-4", branch: "nanosb/a3f9c1" }),
@@ -155,6 +175,9 @@ const OUTPUT: Record<number, string> = {
     ]) + HIDE_CURSOR
 };
 
+/** The palette screen's sign-in toast (sketch screen 4): claude prints its OAuth link. */
+const SIGN_IN = "\r\nhttps://claude.ai/oauth/authorize?code=true&client_id=9d1c250a&state=nsb\r\n\r\n";
+
 const FILES: ChangedFile[] = [
   { status: "M", path: "crates/host/src/supervisor/client.rs" },
   { status: "M", path: "crates/host/src/lib.rs" },
@@ -166,11 +189,95 @@ const MCP: McpServer[] = [
   { name: "context7", enabled: true, command: "context7-mcp" }
 ];
 
-const RECENT: RecentProject[] = [
-  { path: PROJECT, detail: "2 branches", when: "2h ago" },
-  { path: "~/devdone-labs/cloud", when: "yesterday" },
-  { path: "~/devdone-labs/nanosandbox-shim", when: "3d ago" }
+const HOUR = 3_600_000;
+
+function recentEntries(now: number): RecentProjectEntry[] {
+  return [
+    { path: PROJECT, last_used_ms: now - 2 * HOUR },
+    { path: "~/devdone-labs/cloud", last_used_ms: now - 26 * HOUR },
+    { path: "~/devdone-labs/nanosandbox-shim", last_used_ms: now - 74 * HOUR }
+  ];
+}
+
+/** Sketch screen 3's agent cards (only ANTHROPIC_API_KEY, OPENAI_API_KEY and GITHUB_TOKEN are "configured"). */
+const CONFIGURED = new Set(["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN"]);
+
+function option(name: string, label: string, provider: string | null, keys: string[], models: string[]): AgentOption {
+  return {
+    name,
+    label,
+    provider,
+    providers: keys.map((key) => ({ key, configured: CONFIGURED.has(key) })),
+    models,
+    default_model: models[0] ?? null,
+    cpus: 2,
+    memory_mb: 2048,
+    browser_sign_in: true
+  };
+}
+
+const CATALOG: AgentOption[] = [
+  option("claude", "Claude Code", "anthropic", ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"], ["claude-opus-4", "claude-sonnet-4-5"]),
+  option("codex", "Codex", "openai", ["CODEX_API_KEY", "OPENAI_API_KEY"], ["gpt-5", "gpt-5.4-mini"]),
+  option("goose", "Goose", "openrouter", ["ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"], []),
+  option("opencode", "OpenCode", null, ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"], [])
+].map((a) => (a.name === "goose" || a.name === "opencode" ? { ...a, providers: a.providers.map((p) => ({ ...p, configured: false })) } : a));
+
+/** Mirror of `NewAgentReq::to_add_command` (the mock has no Rust). */
+function addCommand(r: NewAgentReq): string {
+  const parts = ["/add", r.agent];
+  const flag = (name: string, v: string | number | null) => {
+    if (v !== null) parts.push(name, String(v));
+  };
+  flag("--image", r.image);
+  flag("--tag", r.tag);
+  flag("--model", r.model);
+  flag("--project", r.project);
+  flag("--branch", r.branch);
+  flag("--name", r.name);
+  flag("--timeout", r.timeout_secs);
+  flag("--permissions", r.permissions);
+  flag("--env-file", r.env_file);
+  for (const k of r.use_env) flag("--use-env", k);
+  if (r.run_as_root) parts.push("--run-as-root");
+  if (r.headless_prompt !== null) parts.push("--headless", "-p", r.headless_prompt);
+  return parts.join(" ");
+}
+
+/** A few `/help` entries, enough for the sketch's `/k`. */
+const HELP: [string, string][] = [
+  ["/add <agent>", "Add an agent panel"],
+  ["/kill [n|name]", "Kill sandbox & remove panel"],
+  ["/close [n|name]", "Hide a panel"],
+  ["/open [n|name]", "Show a hidden panel"],
+  ["/zoom", "Zoom the focused panel"],
+  ["/theme <name>", "Switch the theme"],
+  ["/help", "Show help"]
 ];
+
+function paletteItems(input: string, panes: Pane[]): PaletteItem[] {
+  const q = input.trim();
+  if (!q.startsWith("/")) return [];
+  const [cmd, rest] = q.includes(" ") ? [q.slice(0, q.indexOf(" ")), q.slice(q.indexOf(" ") + 1).trim()] : [q, null];
+  const args = (name: string, prefix: string): PaletteItem[] =>
+    ["/kill", "/close", "/open"].includes(name)
+      ? panes
+          .filter((p) => p.sandbox.startsWith(prefix))
+          .map((p, i) => ({ group: "Argument", insert: `${name} ${p.sandbox}`, label: p.sandbox, detail: `panel ${i}`, command: name, pane_id: p.id }))
+      : [];
+  if (rest !== null) return args(cmd, rest);
+  const commands: PaletteItem[] = HELP.filter(([pattern]) => pattern.split(" ")[0].startsWith(cmd)).map(([pattern, detail]) => ({
+    group: "Command",
+    insert: pattern.split(" ")[0],
+    label: pattern,
+    detail,
+    command: null,
+    pane_id: null
+  }));
+  return commands.length > 0 ? [...commands, ...args(commands[0].insert, "")] : [];
+}
+
+const CREATE_STEPS = ["Cloning project", "Preparing sandbox", "Booting microVM", "Starting agent"];
 
 // ── IPC ──────────────────────────────────────────────────────────────────
 
@@ -193,10 +300,26 @@ function unsupported(cmd: string): ApiError {
 class MockBackend {
   private snap: WorkspaceSnapshot;
   private readonly rows: SandboxRow[];
+  private nextId = 6;
 
   constructor(private readonly screen: MockScreen) {
     this.snap = workspace(screen);
     this.rows = sandboxes(Date.now());
+  }
+
+  /** `agent_create`: a new pane walks the create steps, then connects. */
+  private create(req: NewAgentReq): number {
+    const id = this.nextId++;
+    const name = `${req.agent}-${id.toString(16).padStart(6, "0")}`;
+    const p = pane(id, { sandbox: name, agent: req.agent, model: req.model, project: req.project, mode: req.headless_prompt === null ? "Interactive" : "Headless", status: { kind: "Loading", step: CREATE_STEPS[0] } });
+    void this.update((s) => ({ ...s, panes: [...s.panes, p], focused: id, ...grid(s.panes.length + 1 - s.hidden.length) }));
+    void (async () => {
+      for (const step of CREATE_STEPS.slice(1)) {
+        await delay(400);
+        await this.setStatus(id, { kind: "Loading", step });
+      }
+    })();
+    return id;
   }
 
   private update(fn: (s: WorkspaceSnapshot) => WorkspaceSnapshot): Promise<void> {
@@ -210,7 +333,7 @@ class MockBackend {
 
   /** Walk the loading pane through the sketch's steps. */
   async playLoading(): Promise<void> {
-    if (this.screen === "first") return;
+    if (this.screen === "first" || this.screen === "new") return;
     for (const step of GOOSE_STEPS.slice(1)) {
       await delay(60);
       await this.setStatus(3, { kind: "Loading", step });
@@ -229,7 +352,7 @@ class MockBackend {
   }
 
   private ptyOpen(paneId: number, channel: unknown): { pane_id: number } {
-    const out = OUTPUT[paneId];
+    const out = paneId === 1 && this.screen === "pal" ? `${OUTPUT[1]}${SIGN_IN}` : OUTPUT[paneId];
     if (out && channel instanceof Channel) {
       const bytes = new TextEncoder().encode(out);
       setTimeout(() => internals().runCallback(channel.id, { index: 0, message: bytes.buffer }), 20);
@@ -283,6 +406,22 @@ class MockBackend {
         return { removed: [], failed: [] };
       case "command_run":
         return { kind: "Message", text: `(mock) ${String(args.input)}` } satisfies CommandOutcome;
+      case "agents_catalog":
+        return CATALOG;
+      case "agent_add_command":
+        return addCommand(args.req as NewAgentReq);
+      case "agent_create":
+        return this.create(args.req as NewAgentReq);
+      case "recent_projects":
+        return recentEntries(Date.now());
+      case "project_status":
+        return "git, clean";
+      case "project_branches":
+        return args.project === PROJECT ? ["nanosb/a3f9c1", "nanosb/7be210"] : [];
+      case "env_keys":
+        return (Array.isArray(args.keys) ? args.keys : []).map((key) => ({ key: String(key), configured: CONFIGURED.has(String(key)) }));
+      case "palette_complete":
+        return paletteItems(String(args.input ?? ""), this.snap.panes);
       default:
         throw unsupported(cmd);
     }
@@ -295,7 +434,7 @@ class MockBackend {
  */
 export function installMock(value: string): MockScreen | null {
   if (!isMockScreen(value)) {
-    console.warn(`nanosb: unknown ?mock=${value} (use ws, sb or first)`);
+    console.warn(`nanosb: unknown ?mock=${value} (use ${SCREENS.join(", ")})`);
     return null;
   }
   const backend = new MockBackend(value);
@@ -308,7 +447,6 @@ export function installMock(value: string): MockScreen | null {
 /** Put the mounted shell into the sketch screen's state. */
 export async function showScreen(shell: NsbShell, screen: MockScreen): Promise<void> {
   shell.drawLights = true;
-  if (screen === "first") shell.recentProjects = RECENT;
   if (screen === "sb") shell.view = "sandboxes";
   await shell.updateComplete;
   if (screen === "sb") {
@@ -318,5 +456,13 @@ export async function showScreen(shell: NsbShell, screen: MockScreen): Promise<v
   if (screen === "ws") {
     await delay(300);
     shell.shadowRoot?.querySelector<NsbWorkspace>("nsb-workspace")?.focusInput("/zoom");
+  }
+  if (screen === "new") {
+    await delay(100);
+    shell.openSheet({ use_env: ["GITHUB_TOKEN"] });
+  }
+  if (screen === "pal") {
+    await delay(300);
+    shell.openPalette("/k");
   }
 }

@@ -28,14 +28,16 @@ export const REATTACH_STEP = "Reattaching terminal";
 const FINAL_STEPS: readonly string[] = [WAITING_STEP, ATTACH_STEP, REATTACH_STEP];
 
 /**
- * Whether the pane's terminal may open its session now. Not while a restored
- * pane waits for the runtime, and not for a sandbox that already exited
+ * Whether the pane's terminal may open its session now: once it is
+ * attaching (or reattaching). Not while a restored pane waits for the
+ * runtime, not while its agent is still being created (`Cloning project`,
+ * `Booting microVM`, …), and not for a sandbox that already exited
  * (`/reconnect` still opens it on request).
  */
 export function canOpenTerminal(status: PaneStatus): boolean {
   switch (status.kind) {
     case "Loading":
-      return status.step !== WAITING_STEP;
+      return status.step === ATTACH_STEP || status.step === REATTACH_STEP;
     case "Exited":
       return false;
     case "Connected":
