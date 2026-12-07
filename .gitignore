@@ -28,8 +28,10 @@ Thumbs.db
 # Agent session state (local tooling)
 .omo/
 
-# Desktop app (separate project, built independently)
-desktop/
+# Desktop app build output (sources are tracked; see docs/superpowers/specs/2026-12-07-desktop-app-design.md)
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/gen/
 
 # Cross-compiled guest binaries (built on demand)
 guest/crates/exec-agent/target/
