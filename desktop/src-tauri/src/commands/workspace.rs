@@ -160,13 +160,13 @@ impl Workspace {
             .collect()
     }
 
-    /// Remove a pane whose sandbox no longer exists. Its clone (if any) is
-    /// left on disk for the orphan reconcile.
-    pub fn drop_pane(&self, id: u32) {
+    /// Remove a pane whose sandbox no longer exists; returns its project
+    /// clone (if any), which the caller tears down on that evidence.
+    pub fn drop_pane(&self, id: u32) -> Option<ProjectMount> {
         let mut inner = self.lock();
         inner.store.remove(id);
-        inner.projects.remove(&id);
         inner.env.remove(&id);
+        inner.projects.remove(&id).map(|p| p.mount)
     }
 
     /// Take a pane's project clone out (for teardown).

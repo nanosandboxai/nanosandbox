@@ -20,12 +20,12 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use nanosb_client::SandboxClient;
-use nanosb_host::gitcmd::{has_real_git_dir, host_git};
 use sandbox::{GitRepo, ProjectLayout, ProjectMount};
 use serde::{Deserialize, Serialize};
 
 use crate::commands::workspace::Workspace;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::reconcile::{reconcile_orphans, teardown_dropped, ReconcileCtx};
 use crate::store::PaneMode;
 
 /// The only `workspace.json` schema this build reads and writes.
@@ -481,6 +481,9 @@ pub struct RestoreReport {
     pub exited: Vec<u32>,
     /// Sandboxes that no longer exist; their panes were removed.
     pub dropped: Vec<String>,
+    /// The saved clones of the dropped panes: the proof (sandbox `NotFound`)
+    /// that lets [`crate::reconcile::teardown_dropped`] remove them.
+    pub dropped_clones: Vec<PersistedClone>,
     /// Panes the runtime could not answer for; they keep waiting.
     pub unresolved: usize,
 }
@@ -505,210 +508,16 @@ pub fn restore_panes(ws: &Workspace, probe: &dyn SandboxProbe) -> RestoreReport 
                 report.exited.push(id);
             }
             Ok(Liveness::Missing) => {
-                ws.drop_pane(id);
+                if let Some(mount) = ws.drop_pane(id) {
+                    report
+                        .dropped_clones
+                        .push(PersistedClone::from_mount(&mount, None));
+                }
                 report.dropped.push(sandbox);
             }
             Err(e) => {
                 eprintln!("nanosb-desktop: cannot restore pane for '{sandbox}': {e}");
                 report.unresolved += 1;
-            }
-        }
-    }
-    report
-}
-
-// ── Orphan reconcile ──────────────────────────────────────────────────────
-
-/// Inputs to [`reconcile_orphans`].
-pub struct ReconcileCtx<'a> {
-    /// Projects the desktop knows (persisted panes, `recent.json`).
-    pub projects: &'a [PathBuf],
-    /// Clone dirs a current pane references; never touched.
-    pub referenced: &'a HashSet<PathBuf>,
-    /// `$NANOSB_HOME/sandboxes`: each sandbox's `config.json` names the clone
-    /// it mounts.
-    pub sandboxes_root: &'a Path,
-    /// A clone younger than this may belong to an agent still being created.
-    pub min_age: Duration,
-}
-
-/// What [`reconcile_orphans`] did.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct ReconcileReport {
-    /// Clones torn down (work committed and fetched back first).
-    pub torn_down: Vec<PathBuf>,
-    /// Orphans that could not be torn down, and why (left in place).
-    pub failed: Vec<(PathBuf, String)>,
-}
-
-impl ReconcileReport {
-    /// The startup notice, or `None` when there was nothing to do.
-    pub fn notice(&self) -> Option<String> {
-        if self.torn_down.is_empty() && self.failed.is_empty() {
-            return None;
-        }
-        let mut lines = Vec::new();
-        if !self.torn_down.is_empty() {
-            lines.push(format!(
-                "Cleaned up {} leftover project clone{} from agents that no longer exist (their work was committed and fetched back to the project):",
-                self.torn_down.len(),
-                if self.torn_down.len() == 1 { "" } else { "s" },
-            ));
-            lines.extend(self.torn_down.iter().map(|c| format!("  {}", c.display())));
-        }
-        if !self.failed.is_empty() {
-            lines.push("Could not clean up (left in place; try `nanosb cleanup`):".to_string());
-            lines.extend(
-                self.failed
-                    .iter()
-                    .map(|(c, why)| format!("  {}: {why}", c.display())),
-            );
-        }
-        Some(lines.join("\n"))
-    }
-}
-
-/// `git rev-parse --abbrev-ref HEAD` in a clone.
-fn clone_branch(clone: &Path) -> Result<String, String> {
-    if !has_real_git_dir(clone) {
-        return Err(format!("{} is not a git clone", clone.display()));
-    }
-    let out = host_git()
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(clone)
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
-    let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if out.status.success() && !branch.is_empty() && branch != "HEAD" {
-        Ok(branch)
-    } else {
-        Err(format!("cannot read the branch of {}", clone.display()))
-    }
-}
-
-/// A mount that can tear down the clone at `clone` of the project `source`.
-fn mount_for_clone(source: &Path, clone: &Path) -> Result<ProjectMount, String> {
-    let mut mount = ProjectMount::detect(source)?;
-    mount.worktree_base = Some(clone.to_path_buf());
-    match &mount.layout {
-        ProjectLayout::SingleRepo { repo_path, .. } => {
-            mount.created_branches = vec![(repo_path.clone(), clone_branch(clone)?)];
-        }
-        ProjectLayout::MultiRepo { repos, .. } => {
-            // One branch per sub-repo clone, aligned with `repos`; a repo
-            // with no clone gets an empty name, which teardown skips.
-            mount.created_branches = repos
-                .iter()
-                .map(|r| {
-                    let branch = clone_branch(&clone.join(&r.relative_path)).unwrap_or_default();
-                    (r.absolute_path.clone(), branch)
-                })
-                .collect();
-        }
-        ProjectLayout::NoGit => {
-            return Err(
-                "the project is not a git repository, so the work cannot be fetched back".into(),
-            )
-        }
-    }
-    Ok(mount)
-}
-
-/// Sandboxes (by directory name) whose saved config mentions `clone`.
-fn owners_of(clone: &Path, configs: &[(String, String)]) -> Vec<String> {
-    let needle = clone.to_string_lossy();
-    configs
-        .iter()
-        .filter(|(_, text)| text.contains(needle.as_ref()))
-        .map(|(name, _)| name.clone())
-        .collect()
-}
-
-/// `(sandbox, config text)` for every sandbox directory.
-fn sandbox_configs(root: &Path) -> Vec<(String, String)> {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?;
-            let mut text = String::new();
-            for file in ["config.json", "deploy.json"] {
-                if let Ok(t) = std::fs::read_to_string(e.path().join(file)) {
-                    text.push_str(&t);
-                }
-            }
-            Some((name, text))
-        })
-        .collect()
-}
-
-fn age_of(path: &Path) -> Option<Duration> {
-    let meta = std::fs::metadata(path).ok()?;
-    let t = meta.created().or_else(|_| meta.modified()).ok()?;
-    t.elapsed().ok()
-}
-
-/// Tear down project clones of the known `projects` whose sandbox is gone.
-///
-/// A clone is an orphan only when no current pane references it, no saved TUI
-/// session references it, it is older than `min_age`, and no sandbox that
-/// still exists (running *or* stopped) mounts it. When the runtime cannot
-/// answer for an owner the clone is left alone — never guess.
-pub fn reconcile_orphans(
-    ctx: &ReconcileCtx<'_>,
-    probe: &dyn SandboxProbe,
-    clones_dir: &dyn Fn(&Path) -> PathBuf,
-) -> ReconcileReport {
-    let mut report = ReconcileReport::default();
-    let configs = sandbox_configs(ctx.sandboxes_root);
-    let mut seen_projects = HashSet::new();
-    for project in ctx.projects {
-        let Ok(source) = project.canonicalize() else {
-            continue; // moved or deleted: nothing to fetch back into
-        };
-        if !seen_projects.insert(source.clone()) {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(clones_dir(&source)) else {
-            continue;
-        };
-        let sessions: Vec<PathBuf> = sandbox::Session::list(&source)
-            .iter()
-            .flat_map(|e| e.session.panels.iter())
-            .filter_map(|p| p.clone_path.clone())
-            .collect();
-        let mut clones: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        clones.sort();
-        for clone in clones {
-            if ctx.referenced.contains(&clone)
-                || sessions.iter().any(|s| s.starts_with(&clone))
-                || age_of(&clone).is_some_and(|a| a < ctx.min_age)
-            {
-                continue;
-            }
-            let mut owner_alive = false;
-            for owner in owners_of(&clone, &configs) {
-                match probe.liveness(&owner) {
-                    Ok(Liveness::Missing) => {}
-                    Ok(_) => owner_alive = true,
-                    Err(e) => {
-                        eprintln!("nanosb-desktop: cannot check '{owner}' for reconcile: {e}");
-                        owner_alive = true;
-                    }
-                }
-            }
-            if owner_alive {
-                continue;
-            }
-            match mount_for_clone(&source, &clone).and_then(|mut m| m.teardown()) {
-                Ok(()) => report.torn_down.push(clone),
-                Err(why) => report.failed.push((clone, why)),
             }
         }
     }
@@ -797,13 +606,15 @@ fn run_startup(app: &tauri::AppHandle, home: &Path) {
     // Known before restore drops panes: their clones are what reconcile
     // exists for.
     let mut projects = ws.known_projects();
+    let mut dropped_clones = Vec::new();
     let probe = loop {
         match crate::commands::app::refresh_runtime(app) {
             Ok(status) if status.compatible => {
                 match ProtocolProbe::connect(&status.helper_socket) {
                     Ok(probe) => {
-                        let report = restore_panes(&ws, &probe);
-                        if report != RestoreReport::default() {
+                        let mut report = restore_panes(&ws, &probe);
+                        dropped_clones.append(&mut report.dropped_clones);
+                        if report != RestoreReport::default() || !dropped_clones.is_empty() {
                             crate::commands::workspace::emit(app);
                         }
                         if report.unresolved == 0 {
@@ -821,8 +632,13 @@ fn run_startup(app: &tauri::AppHandle, home: &Path) {
         std::thread::sleep(RUNTIME_RETRY);
     };
     projects.extend(read_recent_projects(&desktop_dir(home).join(RECENT_FILE)));
-    let referenced = ws.referenced_clones();
-    let report = reconcile_orphans(
+    let mut referenced = ws.referenced_clones();
+    // Evidence 1: panes whose sandbox the runtime said does not exist.
+    let mut report = teardown_dropped(&dropped_clones, &referenced);
+    // Anything it could not remove must not be retried (or listed) below.
+    referenced.extend(report.failed.iter().map(|(c, _)| c.clone()));
+    // Evidence 2: clones whose owning sandboxes are all proven gone.
+    report.merge(reconcile_orphans(
         &ReconcileCtx {
             projects: &projects,
             referenced: &referenced,
@@ -831,7 +647,7 @@ fn run_startup(app: &tauri::AppHandle, home: &Path) {
         },
         &probe,
         &sandbox::project::clones_dir,
-    );
+    ));
     if let Some(notice) = report.notice() {
         crate::commands::app::notify(app, notice);
     }
@@ -843,7 +659,6 @@ mod tests {
     use crate::commands::workspace::Workspace;
     use crate::store::{NewPane, PaneStatus};
     use std::collections::HashMap;
-    use std::process::Command;
     use std::sync::{Arc, Mutex};
 
     fn pane(id: u32, sandbox: &str) -> PersistedPane {
@@ -1105,196 +920,13 @@ mod tests {
         );
     }
 
-    // ── clones ────────────────────────────────────────────────────────────
-
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@t")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@t")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    }
-
-    fn repo() -> tempfile::TempDir {
-        let tmp = tempfile::tempdir().unwrap();
-        git(tmp.path(), &["init", "-q", "-b", "main"]);
-        std::fs::write(tmp.path().join("README"), "hi").unwrap();
-        git(tmp.path(), &["add", "README"]);
-        git(tmp.path(), &["commit", "-q", "-m", "init"]);
-        tmp
-    }
-
-    fn with_clone(id: &str) -> (tempfile::TempDir, ProjectMount, PathBuf) {
-        let src = repo();
-        let mut pm = ProjectMount::detect(src.path()).unwrap();
-        let clone = pm.setup(id, &sandbox::BranchStrategy::Auto).unwrap();
-        (src, pm, clone)
-    }
-
-    /// Tear down a leftover clone if a test failed before reconcile did.
-    struct CloneGuard(PathBuf);
-    impl Drop for CloneGuard {
-        fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.0).ok();
-        }
-    }
-
-    fn reconcile(
-        projects: &[PathBuf],
-        referenced: &HashSet<PathBuf>,
-        sandboxes_root: &Path,
-        min_age: Duration,
-        probe: &dyn SandboxProbe,
-    ) -> ReconcileReport {
-        reconcile_orphans(
-            &ReconcileCtx {
-                projects,
-                referenced,
-                sandboxes_root,
-                min_age,
-            },
-            probe,
-            &sandbox::project::clones_dir,
-        )
-    }
-
-    fn sandbox_mounting(root: &Path, name: &str, clone: &Path) {
-        let dir = root.join(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("config.json"),
-            format!(r#"{{"mounts":[{{"host_path":"{}"}}]}}"#, clone.display()),
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn reconcile_tears_down_orphan_clone() {
-        let (src, _pm, clone) = with_clone("orphan01");
-        let _guard = CloneGuard(clone.clone());
-        std::fs::write(clone.join("agent-work.txt"), "left behind").unwrap();
-        let sandboxes = tempfile::tempdir().unwrap();
-        // The sandbox that mounted it is gone: its directory is, too.
-        let report = reconcile(
-            &[src.path().to_path_buf()],
-            &HashSet::new(),
-            sandboxes.path(),
-            Duration::ZERO,
-            &FakeProbe::of(vec![]),
-        );
-        assert_eq!(report.failed, vec![]);
-        assert_eq!(report.torn_down.len(), 1, "{report:?}");
-        assert!(!clone.exists(), "clone removed");
-        let files = git(
-            src.path(),
-            &["show", "--name-only", "--format=%s", "refs/nanosb/orphan01"],
-        );
-        assert!(
-            files.contains("agent-work.txt"),
-            "work fetched back: {files}"
-        );
-        let notice = report.notice().unwrap();
-        assert!(notice.contains("orphan01"), "{notice}");
-    }
-
-    #[test]
-    fn reconcile_leaves_a_stopped_sandboxs_clone_alone() {
-        let (src, _pm, clone) = with_clone("stopped01");
-        let _guard = CloneGuard(clone.clone());
-        let sandboxes = tempfile::tempdir().unwrap();
-        sandbox_mounting(sandboxes.path(), "nanosb-claude-stop", &clone);
-        let probe = FakeProbe::of(vec![(
-            "nanosb-claude-stop",
-            Ok(Liveness::Stopped { code: Some(0) }),
-        )]);
-        let report = reconcile(
-            &[src.path().to_path_buf()],
-            &HashSet::new(),
-            sandboxes.path(),
-            Duration::ZERO,
-            &probe,
-        );
-        assert_eq!(report, ReconcileReport::default());
-        assert!(clone.exists(), "a stopped sandbox can be restarted");
-
-        // An owner the runtime cannot answer for is not guessed about either.
-        let probe = FakeProbe::of(vec![(
-            "nanosb-claude-stop",
-            Err(ApiError::runtime_unavailable("down")),
-        )]);
-        let report = reconcile(
-            &[src.path().to_path_buf()],
-            &HashSet::new(),
-            sandboxes.path(),
-            Duration::ZERO,
-            &probe,
-        );
-        assert_eq!(report, ReconcileReport::default());
-        assert!(clone.exists());
-
-        // But when the sandbox is gone from the runtime, the clone is an orphan.
-        let report = reconcile(
-            &[src.path().to_path_buf()],
-            &HashSet::new(),
-            sandboxes.path(),
-            Duration::ZERO,
-            &FakeProbe::of(vec![]),
-        );
-        assert_eq!(report.torn_down.len(), 1, "{report:?}");
-        assert!(!clone.exists());
-    }
-
-    #[test]
-    fn reconcile_leaves_pane_referenced_and_young_clones_alone() {
-        let (src, _pm, clone) = with_clone("pane0001");
-        let _guard = CloneGuard(clone.clone());
-        let sandboxes = tempfile::tempdir().unwrap();
-        let projects = [src.path().to_path_buf()];
-
-        let referenced: HashSet<PathBuf> = [clone.clone()].into();
-        let report = reconcile(
-            &projects,
-            &referenced,
-            sandboxes.path(),
-            Duration::ZERO,
-            &FakeProbe::of(vec![]),
-        );
-        assert_eq!(report, ReconcileReport::default());
-        assert!(clone.exists(), "a persisted pane still references it");
-
-        // A clone this young may belong to an agent still being created.
-        let report = reconcile(
-            &projects,
-            &HashSet::new(),
-            sandboxes.path(),
-            Duration::from_secs(3600),
-            &FakeProbe::of(vec![]),
-        );
-        assert_eq!(report, ReconcileReport::default());
-        assert!(clone.exists());
-
-        // Unknown projects are never scanned.
-        let report = reconcile(
-            &[],
-            &HashSet::new(),
-            sandboxes.path(),
-            Duration::ZERO,
-            &FakeProbe::of(vec![]),
-        );
-        assert_eq!(report, ReconcileReport::default());
-        assert!(clone.exists());
-    }
-
     #[test]
     fn a_persisted_clone_still_tears_down_after_a_relaunch() {
-        let (src, pm, clone) = with_clone("relaunch");
-        let _guard = CloneGuard(clone.clone());
+        use crate::reconcile::test_support::{git, make_clone, mount_of, repo};
+        let src = repo();
+        let root = tempfile::tempdir().unwrap();
+        let clone = make_clone(src.path(), root.path(), "relaunch");
+        let pm = mount_of(src.path(), &clone);
         std::fs::write(clone.join("agent-work.txt"), "done").unwrap();
         let before = Workspace::default();
         let id = before.add(

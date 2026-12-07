@@ -9,6 +9,7 @@ pub mod dto;
 pub mod error;
 pub mod persist;
 pub mod pty_bridge;
+pub mod reconcile;
 pub mod runtime_mgr;
 pub mod store;
 pub mod watchers;
