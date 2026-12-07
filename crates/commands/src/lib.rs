@@ -204,7 +204,7 @@ pub const THEME_NAMES: &[&str] = &[
 ];
 
 /// Supported agent names for `/add`.
-const SUPPORTED_AGENTS: &[&str] = &[
+pub const SUPPORTED_AGENTS: &[&str] = &[
     "claude",
     "goose",
     "codex",
