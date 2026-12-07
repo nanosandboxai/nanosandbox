@@ -10,3 +10,22 @@ export function majorMinor(version: string): string {
   const m = /^(\d+)\.(\d+)/.exec(version);
   return m ? `${m[1]}.${m[2]}` : version;
 }
+
+const MIB = 1024 ** 2;
+
+/** Bytes for tables: `96 MB`, `1.1 GB` (binary units, short labels). */
+export function bytes(n: number): string {
+  if (n >= GIB) return `${(n / GIB).toFixed(1)} GB`;
+  return `${Math.round(n / MIB)} MB`;
+}
+
+/** Elapsed milliseconds as `2s`, `14m`, `2h`, `3d`. */
+export function duration(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h`;
+  return `${Math.floor(h / 24)}d`;
+}

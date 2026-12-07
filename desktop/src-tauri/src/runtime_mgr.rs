@@ -228,6 +228,15 @@ impl RuntimeMonitor {
         }
     }
 
+    /// The last known status, if the helper was reachable and compatible at
+    /// the last refresh. `None` while it is unavailable (the watcher idles).
+    pub fn status(&self) -> Option<RuntimeStatus> {
+        let last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        last.as_ref()
+            .and_then(|u| u.status.clone())
+            .filter(|s| s.compatible)
+    }
+
     /// [`ensure`] and call `emit` iff the outcome differs from the last one.
     pub fn refresh(&self, emit: impl FnOnce(&RuntimeUpdate)) -> Result<RuntimeStatus, ApiError> {
         self.refresh_with(&DetachedSpawner, emit)

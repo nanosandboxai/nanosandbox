@@ -51,3 +51,26 @@ impl std::fmt::Display for ApiError {
 }
 
 impl std::error::Error for ApiError {}
+
+impl From<nanosb_client::Error> for ApiError {
+    fn from(e: nanosb_client::Error) -> Self {
+        use nanosb_client::Error;
+        use nanosb_protocol::ErrorCode as P;
+        let code = match &e {
+            Error::Connect(_) | Error::Io(_) | Error::Timeout(_) => {
+                ApiErrorCode::RuntimeUnavailable
+            }
+            Error::Unsupported(_) => ApiErrorCode::Unsupported,
+            Error::Protocol(p) => match p.code {
+                P::NotFound => ApiErrorCode::NotFound,
+                P::InvalidState => ApiErrorCode::Conflict,
+                P::Unsupported => ApiErrorCode::Unsupported,
+                P::IncompatibleVersion => ApiErrorCode::RuntimeIncompatible,
+                P::Transport | P::Timeout => ApiErrorCode::RuntimeUnavailable,
+                _ => ApiErrorCode::Internal,
+            },
+            Error::Unexpected(_) => ApiErrorCode::Internal,
+        };
+        Self::new(code, e.to_string())
+    }
+}

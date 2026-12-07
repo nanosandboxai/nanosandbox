@@ -23,11 +23,14 @@ const DOT: Record<ConnectionState, string> = {
 export class NsbStatusbar extends LitElement {
   static properties = {
     bootstrap: { attribute: false },
-    error: { attribute: false }
+    error: { attribute: false },
+    running: { type: Number }
   };
 
   bootstrap: AppBootstrap | null = null;
   error: ApiError | null = null;
+  /** Running sandboxes, or `null` before the list is known. */
+  running: number | null = null;
 
   static styles = css`
     :host {
@@ -107,6 +110,7 @@ export class NsbStatusbar extends LitElement {
     return html`
       <span><span class="dot ${DOT[state]}"></span>${this.renderRuntime()}</span>
       <span>${state}</span>
+      ${this.running === null ? nothing : html`<span>${this.running} running</span>`}
       <span class="r">
         ${host ? html`<span>CPU ${host.cpu_count} cores</span>${this.renderMemory(host)}` : nothing}
       </span>

@@ -1,0 +1,258 @@
+//! Sandboxes view commands: list, per-sandbox actions, prune, metrics
+//! subscription and visibility reporting. All protocol calls are blocking, so
+//! each runs on `spawn_blocking`.
+
+use nanosb_client::SandboxClient;
+use tauri::{AppHandle, Manager, State};
+
+use crate::dto::{PruneFailure, PruneReport, SandboxAction, SandboxRow, SandboxRowState};
+use crate::error::{ApiError, ApiErrorCode};
+use crate::runtime_mgr::{RuntimeMonitor, RuntimeStatus};
+use crate::watchers::{rows_from_infos, Watchers};
+
+/// The capability a [`SandboxAction`] needs beyond base lifecycle, if any.
+pub fn required_capability(action: SandboxAction) -> Option<&'static str> {
+    match action {
+        SandboxAction::Pause | SandboxAction::Resume => Some("pause"),
+        SandboxAction::Restart => Some("restart"),
+        SandboxAction::Stop | SandboxAction::Kill | SandboxAction::Remove => None,
+    }
+}
+
+/// `Unsupported` when the helper does not advertise what `action` needs.
+pub fn check_capability(capabilities: &[String], action: SandboxAction) -> Result<(), ApiError> {
+    match required_capability(action) {
+        Some(cap) if !capabilities.iter().any(|c| c == cap) => Err(ApiError::new(
+            ApiErrorCode::Unsupported,
+            format!("the runtime does not advertise the `{cap}` capability"),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Names `prune` removes: every sandbox that is stopped or in error.
+pub fn prune_candidates(rows: &[SandboxRow]) -> Vec<String> {
+    rows.iter()
+        .filter(|r| matches!(r.state, SandboxRowState::Stopped | SandboxRowState::Error))
+        .map(|r| r.name.clone())
+        .collect()
+}
+
+/// Remove each name in order, collecting failures instead of stopping at the
+/// first.
+pub fn prune_with(
+    names: Vec<String>,
+    mut remove: impl FnMut(&str) -> Result<(), ApiError>,
+) -> PruneReport {
+    let mut report = PruneReport::default();
+    for name in names {
+        match remove(&name) {
+            Ok(()) => report.removed.push(name),
+            Err(error) => report.failed.push(PruneFailure { name, error }),
+        }
+    }
+    report
+}
+
+/// Status of the connected helper: the cached one, else ensure it.
+fn current_status(app: &AppHandle) -> Result<RuntimeStatus, ApiError> {
+    let monitor = app.state::<RuntimeMonitor>();
+    match monitor.status() {
+        Some(s) => Ok(s),
+        None => super::app::refresh_runtime(app),
+    }
+}
+
+fn connect(app: &AppHandle) -> Result<(SandboxClient, RuntimeStatus), ApiError> {
+    let status = current_status(app)?;
+    if !status.compatible {
+        return Err(ApiError::new(
+            ApiErrorCode::RuntimeIncompatible,
+            "the runtime speaks an unsupported protocol version",
+        ));
+    }
+    let client = SandboxClient::connect(&status.helper_socket)?;
+    Ok((client, status))
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| ApiError::internal(format!("task failed: {e}")))?
+}
+
+/// Every sandbox the runtime owns (running or not). Also becomes the watcher's
+/// baseline so later `app://sandboxes` patches apply on top of this list.
+#[tauri::command]
+pub async fn sandboxes_list(app: AppHandle) -> Result<Vec<SandboxRow>, ApiError> {
+    blocking(move || {
+        let (client, _) = connect(&app)?;
+        let rows = rows_from_infos(&client.list(true)?);
+        app.state::<Watchers>().set_baseline(rows.clone());
+        Ok(rows)
+    })
+    .await
+}
+
+/// Run one lifecycle action. Pause/resume/restart require their capability.
+#[tauri::command]
+pub async fn sandbox_action(
+    app: AppHandle,
+    name: String,
+    action: SandboxAction,
+) -> Result<(), ApiError> {
+    blocking(move || {
+        let (client, status) = connect(&app)?;
+        check_capability(&status.capabilities, action)?;
+        let sb = client.sandbox(name);
+        match action {
+            SandboxAction::Stop => sb.stop(false)?,
+            SandboxAction::Kill => sb.kill()?,
+            SandboxAction::Pause => sb.pause()?,
+            SandboxAction::Resume => sb.resume()?,
+            SandboxAction::Restart => sb.restart()?,
+            SandboxAction::Remove => sb.remove(false)?,
+        }
+        app.state::<Watchers>().nudge();
+        Ok(())
+    })
+    .await
+}
+
+/// Remove every stopped/error sandbox, one after another, reporting each
+/// failure rather than stopping at the first.
+#[tauri::command]
+pub async fn sandboxes_prune_stopped(app: AppHandle) -> Result<PruneReport, ApiError> {
+    blocking(move || {
+        let (client, _) = connect(&app)?;
+        let names = prune_candidates(&rows_from_infos(&client.list(true)?));
+        let report = prune_with(names, |n| {
+            client.sandbox(n).remove(false).map_err(ApiError::from)
+        });
+        app.state::<Watchers>().nudge();
+        Ok(report)
+    })
+    .await
+}
+
+/// Replace the set of sandboxes whose live metrics the visible rows show.
+#[tauri::command]
+pub fn metrics_subscribe(watchers: State<'_, Watchers>, names: Vec<String>) {
+    watchers.set_metrics(names);
+}
+
+/// The WebView reports which view is showing and whether the window has focus;
+/// the watcher polls fast only when Sandboxes is visible and focused.
+#[tauri::command]
+pub fn view_visibility(watchers: State<'_, Watchers>, view: String, focused: bool) {
+    watchers.set_visibility(view == "sandboxes", focused);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    fn row(name: &str, state: SandboxRowState) -> SandboxRow {
+        SandboxRow {
+            name: name.into(),
+            image: "img".into(),
+            agent: None,
+            model: None,
+            state,
+            exit_code: None,
+            ports: Vec::new(),
+            project: None,
+            branch: None,
+            started_at_ms: None,
+            labels: BTreeMap::new(),
+        }
+    }
+
+    fn caps(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn pause_resume_restart_are_capability_gated() {
+        let base = caps(&["lifecycle", "metrics"]);
+        for a in [
+            SandboxAction::Pause,
+            SandboxAction::Resume,
+            SandboxAction::Restart,
+        ] {
+            let e = check_capability(&base, a).unwrap_err();
+            assert_eq!(e.code, ApiErrorCode::Unsupported, "{a:?}");
+        }
+        for a in [
+            SandboxAction::Stop,
+            SandboxAction::Kill,
+            SandboxAction::Remove,
+        ] {
+            assert!(check_capability(&base, a).is_ok(), "{a:?}");
+        }
+        let full = caps(&["lifecycle", "pause", "restart"]);
+        assert!(check_capability(&full, SandboxAction::Pause).is_ok());
+        assert!(check_capability(&full, SandboxAction::Resume).is_ok());
+        assert!(check_capability(&full, SandboxAction::Restart).is_ok());
+        assert!(check_capability(&caps(&["pause"]), SandboxAction::Restart).is_err());
+    }
+
+    #[test]
+    fn prune_targets_only_stopped_and_error() {
+        let rows = [
+            row("a", SandboxRowState::Running),
+            row("b", SandboxRowState::Stopped),
+            row("c", SandboxRowState::Error),
+            row("d", SandboxRowState::Starting),
+            row("e", SandboxRowState::Paused),
+        ];
+        assert_eq!(prune_candidates(&rows), vec!["b", "c"]);
+    }
+
+    #[test]
+    fn prune_continues_past_failures_in_order() {
+        let mut seen = Vec::new();
+        let report = prune_with(vec!["a".into(), "b".into(), "c".into()], |n| {
+            seen.push(n.to_string());
+            if n == "b" {
+                Err(ApiError::new(ApiErrorCode::Conflict, "busy"))
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(seen, vec!["a", "b", "c"], "sequential, none skipped");
+        assert_eq!(report.removed, vec!["a", "c"]);
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.failed[0].name, "b");
+        assert_eq!(report.failed[0].error.code, ApiErrorCode::Conflict);
+    }
+
+    #[test]
+    fn client_errors_map_to_api_codes() {
+        use nanosb_client::Error;
+        use nanosb_protocol::{ErrorCode, ProtocolError};
+        let nf = Error::Protocol(ProtocolError::new(ErrorCode::NotFound, "x"));
+        assert_eq!(ApiError::from(nf).code, ApiErrorCode::NotFound);
+        let st = Error::Protocol(ProtocolError::new(ErrorCode::InvalidState, "x"));
+        assert_eq!(ApiError::from(st).code, ApiErrorCode::Conflict);
+        assert_eq!(
+            ApiError::from(Error::connect("no socket")).code,
+            ApiErrorCode::RuntimeUnavailable
+        );
+        assert_eq!(
+            ApiError::from(Error::Unsupported("pause".into())).code,
+            ApiErrorCode::Unsupported
+        );
+    }
+
+    #[test]
+    fn action_deserializes_from_lowercase_names() {
+        let a: SandboxAction = serde_json::from_str("\"restart\"").unwrap();
+        assert_eq!(a, SandboxAction::Restart);
+        assert!(serde_json::from_str::<SandboxAction>("\"explode\"").is_err());
+    }
+}

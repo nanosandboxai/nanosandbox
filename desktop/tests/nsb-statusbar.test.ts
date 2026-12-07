@@ -43,3 +43,16 @@ describe("nsb-statusbar", () => {
     el.remove();
   });
 });
+
+describe("nsb-statusbar running count", () => {
+  it("shows_running_sandboxes_once_known", async () => {
+    const el = await mount();
+    el.bootstrap = bootstrapFixture();
+    await el.updateComplete;
+    expect(text(el)).not.toContain("running");
+    el.running = 3;
+    await el.updateComplete;
+    expect(text(el)).toContain("3 running");
+    el.remove();
+  });
+});

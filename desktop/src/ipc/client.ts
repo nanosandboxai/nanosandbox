@@ -6,8 +6,15 @@ import type { ApiError } from "./bindings/ApiError";
 import type { ApiErrorCode } from "./bindings/ApiErrorCode";
 import type { AppBootstrap } from "./bindings/AppBootstrap";
 import type { RuntimeUpdate } from "./bindings/RuntimeUpdate";
+import type { MetricsEvent } from "./bindings/MetricsEvent";
+import type { PruneReport } from "./bindings/PruneReport";
+import type { SandboxAction } from "./bindings/SandboxAction";
+import type { SandboxRow } from "./bindings/SandboxRow";
+import type { SandboxesPatch } from "./bindings/SandboxesPatch";
 
 export const RUNTIME_EVENT = "app://runtime";
+export const SANDBOXES_EVENT = "app://sandboxes";
+export const METRICS_EVENT = "app://metrics";
 
 const API_ERROR_CODES: readonly ApiErrorCode[] = [
   "RuntimeUnavailable",
@@ -54,4 +61,47 @@ export async function appBootstrap(): Promise<AppBootstrap> {
 export async function onRuntime(cb: (update: RuntimeUpdate) => void): Promise<UnlistenFn> {
   if (!inTauri()) return () => {};
   return listen<RuntimeUpdate>(RUNTIME_EVENT, (event) => cb(event.payload));
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!inTauri()) {
+    throw { code: "RuntimeUnavailable", message: "not running inside the desktop app" } satisfies ApiError;
+  }
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (err) {
+    throw toApiError(err);
+  }
+}
+
+export function sandboxesList(): Promise<SandboxRow[]> {
+  return call<SandboxRow[]>("sandboxes_list");
+}
+
+export function sandboxAction(name: string, action: SandboxAction): Promise<void> {
+  return call<void>("sandbox_action", { name, action });
+}
+
+export function sandboxesPruneStopped(): Promise<PruneReport> {
+  return call<PruneReport>("sandboxes_prune_stopped");
+}
+
+/** Replace the set of sandboxes whose live metrics are wanted. */
+export function metricsSubscribe(names: string[]): Promise<void> {
+  return call<void>("metrics_subscribe", { names });
+}
+
+/** Tell the backend which view shows and whether the window is focused. */
+export function viewVisibility(view: string, focused: boolean): Promise<void> {
+  return call<void>("view_visibility", { view, focused });
+}
+
+export async function onSandboxes(cb: (patch: SandboxesPatch) => void): Promise<UnlistenFn> {
+  if (!inTauri()) return () => {};
+  return listen<SandboxesPatch>(SANDBOXES_EVENT, (event) => cb(event.payload));
+}
+
+export async function onMetrics(cb: (m: MetricsEvent) => void): Promise<UnlistenFn> {
+  if (!inTauri()) return () => {};
+  return listen<MetricsEvent>(METRICS_EVENT, (event) => cb(event.payload));
 }

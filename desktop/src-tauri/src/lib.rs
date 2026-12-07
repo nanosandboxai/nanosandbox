@@ -7,6 +7,7 @@ pub mod commands;
 pub mod dto;
 pub mod error;
 pub mod runtime_mgr;
+pub mod watchers;
 
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ pub fn run() {
     let monitor = RuntimeMonitor::new(RuntimeCfg::from_env(runtime_mgr::bundled_runtime_path()));
     tauri::Builder::default()
         .manage(monitor)
+        .manage(watchers::Watchers::default())
         .setup(|app| {
             let handle = app.handle().clone();
             std::thread::Builder::new()
@@ -31,9 +33,17 @@ pub fn run() {
                     std::thread::sleep(MONITOR_INTERVAL);
                     commands::app::refresh_runtime(&handle).ok();
                 })?;
+            watchers::Watchers::spawn(app.handle().clone())?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![commands::app::app_bootstrap])
+        .invoke_handler(tauri::generate_handler![
+            commands::app::app_bootstrap,
+            commands::sandboxes::sandboxes_list,
+            commands::sandboxes::sandbox_action,
+            commands::sandboxes::sandboxes_prune_stopped,
+            commands::sandboxes::metrics_subscribe,
+            commands::sandboxes::view_visibility,
+        ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {
             eprintln!("nanosb-desktop: failed to run: {e}");

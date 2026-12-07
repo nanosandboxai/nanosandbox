@@ -1,6 +1,18 @@
 import { LitElement, css, html, nothing } from "lit";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { appBootstrap, onRuntime, toApiError } from "../ipc/client";
+import {
+  appBootstrap,
+  metricsSubscribe,
+  onMetrics,
+  onRuntime,
+  onSandboxes,
+  sandboxesList,
+  toApiError,
+  viewVisibility
+} from "../ipc/client";
+import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
+import type { SandboxRow } from "../ipc/bindings/SandboxRow";
+import { applyPatch, runningCount } from "../sandboxes";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { AppBootstrap } from "../ipc/bindings/AppBootstrap";
 import type { RuntimeUpdate } from "../ipc/bindings/RuntimeUpdate";
@@ -8,6 +20,7 @@ import { majorMinor } from "../format";
 import { RAIL_ITEMS, SETTINGS_ITEM, type ViewKey } from "./nsb-rail";
 import "./nsb-rail";
 import "./nsb-statusbar";
+import "./nsb-sandboxes";
 
 /** Banner text for a helper outside protocol 1.x (version unknown → omitted). */
 export function incompatibleMessage(runtimeVersion: string | null): string {
@@ -20,14 +33,26 @@ export class NsbShell extends LitElement {
   static properties = {
     bootstrap: { attribute: false },
     error: { attribute: false },
-    view: {}
+    view: {},
+    sandboxes: { attribute: false },
+    metrics: { attribute: false }
   };
 
   bootstrap: AppBootstrap | null = null;
   error: ApiError | null = null;
   view: ViewKey = "workspace";
+  /** Every sandbox, kept current by `app://sandboxes` patches. */
+  sandboxes: SandboxRow[] = [];
+  /** Latest live metrics by sandbox name (`app://metrics`). */
+  metrics: Record<string, MetricsEvent> = {};
 
-  private unlisten: UnlistenFn | null = null;
+  private unlisten: UnlistenFn[] = [];
+  private focused = true;
+  private reported = "";
+  private readonly onFocusChange = () => {
+    this.focused = document.hasFocus() && document.visibilityState !== "hidden";
+    this.reportVisibility();
+  };
 
   static styles = css`
     :host {
@@ -116,6 +141,10 @@ export class NsbShell extends LitElement {
       grid-template-columns: 52px 1fr;
       min-height: 0;
     }
+    main.fill {
+      display: flex;
+      place-items: initial;
+    }
     main {
       min-width: 0;
       min-height: 0;
@@ -139,20 +168,55 @@ export class NsbShell extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    window.addEventListener("focus", this.onFocusChange);
+    window.addEventListener("blur", this.onFocusChange);
+    document.addEventListener("visibilitychange", this.onFocusChange);
     void this.subscribe();
     void this.load();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.unlisten?.();
-    this.unlisten = null;
+    window.removeEventListener("focus", this.onFocusChange);
+    window.removeEventListener("blur", this.onFocusChange);
+    document.removeEventListener("visibilitychange", this.onFocusChange);
+    for (const un of this.unlisten) un();
+    this.unlisten = [];
   }
 
   private async subscribe(): Promise<void> {
-    const unlisten = await onRuntime((u) => this.applyRuntimeUpdate(u));
-    if (this.isConnected) this.unlisten = unlisten;
-    else unlisten();
+    const unlisteners = await Promise.all([
+      onRuntime((u) => this.applyRuntimeUpdate(u)),
+      onSandboxes((patch) => (this.sandboxes = applyPatch(this.sandboxes, patch))),
+      onMetrics((m) => (this.metrics = { ...this.metrics, [m.name]: m }))
+    ]);
+    if (this.isConnected) this.unlisten = unlisteners;
+    else for (const un of unlisteners) un();
+  }
+
+  protected updated(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has("view")) {
+      this.reportVisibility();
+      // The table that owned the metrics subscription is gone.
+      if (changed.get("view") === "sandboxes") void metricsSubscribe([]).catch(() => {});
+    }
+  }
+
+  /** Tell the backend which view shows and whether the window has focus. */
+  private reportVisibility(): void {
+    const key = `${this.view}:${this.focused}`;
+    if (key === this.reported) return;
+    this.reported = key;
+    void viewVisibility(this.view, this.focused).catch(() => {});
+  }
+
+  /** (Re)load the full list; later patches apply on top of it. */
+  async loadSandboxes(): Promise<void> {
+    try {
+      this.sandboxes = await sandboxesList();
+    } catch {
+      // Runtime unavailable: the banner explains; the list refills on recovery.
+    }
   }
 
   /** Fetch the bootstrap (ensures the runtime helper). */
@@ -160,6 +224,7 @@ export class NsbShell extends LitElement {
     try {
       this.bootstrap = await appBootstrap();
       this.error = null;
+      void this.loadSandboxes();
     } catch (err) {
       this.error = toApiError(err);
     }
@@ -171,8 +236,10 @@ export class NsbShell extends LitElement {
       return;
     }
     if (update.status && this.bootstrap) {
+      const recovered = this.error !== null;
       this.bootstrap = { ...this.bootstrap, runtime: update.status };
       this.error = null;
+      if (recovered) void this.loadSandboxes();
     } else if (update.status) {
       void this.load();
     }
@@ -196,6 +263,14 @@ export class NsbShell extends LitElement {
   }
 
   private renderView() {
+    if (this.view === "sandboxes") {
+      return html`<nsb-sandboxes
+        .rows=${this.sandboxes}
+        .metrics=${this.metrics}
+        .capabilities=${this.bootstrap?.runtime.capabilities ?? []}
+        @nsb-visible-names=${(e: CustomEvent<string[]>) => void metricsSubscribe(e.detail).catch(() => {})}
+      ></nsb-sandboxes>`;
+    }
     const item = [...RAIL_ITEMS, SETTINGS_ITEM].find((i) => i.key === this.view);
     const title = item ? item.title : "";
     const hint = this.view === "workspace" ? "No agents yet. Agent terminals appear here." : "Nothing to show yet.";
@@ -212,9 +287,13 @@ export class NsbShell extends LitElement {
       ${this.renderBanner()}
       <div class="body">
         <nsb-rail .active=${this.view} @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}></nsb-rail>
-        <main>${this.renderView()}</main>
+        <main class=${this.view === "sandboxes" ? "fill" : ""}>${this.renderView()}</main>
       </div>
-      <nsb-statusbar .bootstrap=${this.bootstrap} .error=${this.error}></nsb-statusbar>
+      <nsb-statusbar
+        .bootstrap=${this.bootstrap}
+        .error=${this.error}
+        .running=${this.bootstrap ? runningCount(this.sandboxes) : null}
+      ></nsb-statusbar>
     `;
   }
 }

@@ -2,7 +2,9 @@
 //! `desktop/src/ipc/bindings/` (by `cargo test -p nanosb-desktop`) so the
 //! WebView's types cannot drift from the Rust side.
 
-use serde::Serialize;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::error::ApiError;
@@ -10,6 +12,111 @@ use crate::runtime_mgr::RuntimeStatus;
 
 /// Event name carrying a [`RuntimeUpdate`] whenever the helper status changes.
 pub const RUNTIME_EVENT: &str = "app://runtime";
+
+/// Event name carrying a [`SandboxesPatch`] whenever the sandbox list changes.
+pub const SANDBOXES_EVENT: &str = "app://sandboxes";
+/// Event name carrying a [`MetricsEvent`] for each subscribed sandbox.
+pub const METRICS_EVENT: &str = "app://metrics";
+
+/// Label keys the desktop reads from `SandboxInfo.labels`. The protocol has no
+/// agent/model/project/branch fields; a creator that wants them shown writes
+/// these labels. Absent label → the field is `None` (never guessed).
+pub mod label_keys {
+    pub const AGENT: &str = "nanosb.agent";
+    pub const MODEL: &str = "nanosb.model";
+    pub const PROJECT: &str = "nanosb.project";
+    pub const BRANCH: &str = "nanosb.branch";
+}
+
+/// Lifecycle state shown in the table. The protocol reports
+/// starting/running/stopped/error; `Paused` is reserved for helpers that
+/// report it (none do today).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum SandboxRowState {
+    Starting,
+    Running,
+    Stopped,
+    Error,
+    Paused,
+}
+
+/// One sandbox as the Sandboxes view renders it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SandboxRow {
+    pub name: String,
+    pub image: String,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub state: SandboxRowState,
+    pub exit_code: Option<i32>,
+    /// `host->guest/proto` strings. The list protocol does not carry published
+    /// ports, so this is empty until it does.
+    pub ports: Vec<String>,
+    pub project: Option<String>,
+    pub branch: Option<String>,
+    /// Unix epoch milliseconds of the last start, if known.
+    #[ts(type = "number | null")]
+    pub started_at_ms: Option<u64>,
+    pub labels: BTreeMap<String, String>,
+}
+
+/// Incremental change to the sandbox list. Empty patches are never emitted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SandboxesPatch {
+    pub upserted: Vec<SandboxRow>,
+    pub removed: Vec<String>,
+}
+
+impl SandboxesPatch {
+    pub fn is_empty(&self) -> bool {
+        self.upserted.is_empty() && self.removed.is_empty()
+    }
+}
+
+/// Payload of [`METRICS_EVENT`].
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct MetricsEvent {
+    pub name: String,
+    pub cpu_pct: f64,
+    #[ts(type = "number")]
+    pub mem_bytes: u64,
+    #[ts(type = "number")]
+    pub disk_bytes: u64,
+}
+
+/// What `sandbox_action` can do to one sandbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum SandboxAction {
+    Stop,
+    Kill,
+    Pause,
+    Resume,
+    Restart,
+    Remove,
+}
+
+/// One sandbox `sandboxes_prune_stopped` could not remove.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct PruneFailure {
+    pub name: String,
+    pub error: ApiError,
+}
+
+/// Outcome of `sandboxes_prune_stopped`: every candidate is attempted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct PruneReport {
+    pub removed: Vec<String>,
+    pub failed: Vec<PruneFailure>,
+}
 
 /// Host resources from `nanosb_host::capacity` (every field best-effort).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
