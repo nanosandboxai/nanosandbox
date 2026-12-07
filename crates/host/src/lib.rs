@@ -8,6 +8,7 @@
 pub mod agent;
 pub mod capacity;
 pub mod deploy;
+pub mod gitcmd;
 pub mod lock;
 pub mod spec;
 pub mod supervisor;

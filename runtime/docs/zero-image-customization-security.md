@@ -36,7 +36,7 @@ The agent has a RW virtiofs share over its clone, so it can rewrite the clone's
 clone, which made agent-controlled config a host-code-execution vector
 (`core.fsmonitor`). This is now closed:
 
-- **All host git calls** go through `src/tui/gitcmd.rs::host_git()`, which
+- **All host git calls** go through `crates/host/src/gitcmd.rs::host_git()` (re-exported as `nanosb_cli::gitcmd`), which
   disables `core.fsmonitor`, `core.hooksPath`, `core.pager/editor/sshCommand/
   gitProxy/askPass/alternateRefsCommand`, `core.attributesFile`, `diff.external`,
   `uploadpack.packObjectsHook`, plus `--no-optional-locks`. Covers the sidebar
