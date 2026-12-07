@@ -110,12 +110,27 @@ fn capabilities() -> Vec<Capability> {
     ]
 }
 
+/// Bind the helper socket, unless a live helper already answers on it.
+///
+/// Returns `Ok(None)` when a connection to `socket` succeeds: another helper
+/// (started by another front end) owns it and must not be replaced. Only a
+/// stale file (nothing accepting) is unlinked before binding.
+fn bind_unless_served(socket: &Path) -> std::io::Result<Option<UnixListener>> {
+    if socket.exists() && UnixStream::connect(socket).is_ok() {
+        return Ok(None);
+    }
+    let _ = std::fs::remove_file(socket);
+    UnixListener::bind(socket).map(Some)
+}
+
 fn serve(socket: &Path) -> anyhow::Result<()> {
     if let Some(parent) = socket.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let _ = std::fs::remove_file(socket);
-    let listener = UnixListener::bind(socket)?;
+    let Some(listener) = bind_unless_served(socket)? else {
+        eprintln!("nanosb-runtime: already serving on {}", socket.display());
+        return Ok(());
+    };
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600));
@@ -849,7 +864,39 @@ fn stop_sandbox(name: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::security_rejection;
+    use super::{bind_unless_served, security_rejection};
+
+    #[test]
+    fn serve_leaves_a_live_helper_socket_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("helper.sock");
+        let live = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert!(bind_unless_served(&socket).unwrap().is_none());
+        assert!(
+            socket.exists(),
+            "the live helper's socket must not be unlinked"
+        );
+        drop(live);
+    }
+
+    #[test]
+    fn serve_replaces_a_stale_socket_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("helper.sock");
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        assert!(socket.exists(), "stale socket file left behind");
+        let listener = bind_unless_served(&socket).unwrap();
+        assert!(listener.is_some(), "a stale file must be replaced");
+        assert!(std::os::unix::net::UnixStream::connect(&socket).is_ok());
+    }
+
+    #[test]
+    fn serve_binds_a_fresh_path() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(bind_unless_served(&dir.path().join("helper.sock"))
+            .unwrap()
+            .is_some());
+    }
     use nanosb_protocol::{ErrorCode, SandboxSpec, SecurityContext};
 
     #[test]

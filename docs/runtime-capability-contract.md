@@ -55,6 +55,13 @@ here" rather than retrying. See §3.3.
 - The runtime helper binary is **`nanosb-runtime`** (`src/bin/nanosb_runtime.rs`).
   It serves the protocol on a local socket and is the only process a consumer
   needs to speak to.
+- `nanosb-runtime serve [--socket PATH]` is idempotent. If a live helper
+  already accepts connections on the socket, it prints
+  `nanosb-runtime: already serving on <path>` and exits 0 without unlinking the
+  socket. It removes the socket file and rebinds only when the file is stale,
+  meaning nothing is accepting on it. Front ends that start the helper on demand,
+  such as the desktop app, also serialize their start-up through an exclusive
+  `flock` on `$NANOSB_HOME/helper.spawn.lock`.
 - The **supervisor** for a sandbox is a separate process; control flows over
   `$NANOSB_HOME/<sandbox>/control.sock` (see `supervisor::client`).
 
