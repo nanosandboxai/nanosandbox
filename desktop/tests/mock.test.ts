@@ -48,7 +48,11 @@ describe("dev mock IPC", () => {
     const line = await invoke<string>("agent_add_command", {
       req: { ...emptyRequest("claude"), model: "claude-opus-4", project: "~/devdone-labs/nanosandbox", use_env: ["GITHUB_TOKEN"] }
     });
-    expect(line).toBe("/add claude --model claude-opus-4 --project ~/devdone-labs/nanosandbox --use-env GITHUB_TOKEN");
+    expect(line).toBe("/add claude --model claude-opus-4 --project /Users/me/devdone-labs/nanosandbox --use-env GITHUB_TOKEN");
+    await expect(invoke("agent_add_command", { req: { ...emptyRequest("claude"), name: "code review" } })).rejects.toEqual({
+      code: "Conflict",
+      message: "Can't be expressed as a single /add line: name contains spaces"
+    });
     const id = await invoke<number>("agent_create", { req: emptyRequest("codex") });
     const snap = await invoke<WorkspaceSnapshot>("workspace_snapshot");
     expect(snap.panes.find((p) => p.id === id)?.status).toEqual({ kind: "Loading", step: "Cloning project" });

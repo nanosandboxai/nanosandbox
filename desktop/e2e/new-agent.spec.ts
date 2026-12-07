@@ -6,7 +6,8 @@ test("submit_shows_loading_pane", async ({ page }) => {
   const sheet = page.getByRole("dialog", { name: "New agent sandbox" });
   await expect(sheet).toBeVisible();
   // The sheet starts in the most recent project and previews the /add line.
-  await expect(sheet.locator(".cmdline")).toContainText("$ /add claude --model claude-opus-4 --project ~/devdone-labs/nanosandbox");
+  // `~` is expanded: the shared parser needs an absolute --project.
+  await expect(sheet.locator(".cmdline")).toContainText("$ /add claude --model claude-opus-4 --project /Users/me/devdone-labs/nanosandbox");
   await sheet.getByRole("radio", { name: /Codex/ }).click();
   await expect(sheet.locator(".cmdline")).toContainText("/add codex --model gpt-5");
 
@@ -17,6 +18,18 @@ test("submit_shows_loading_pane", async ({ page }) => {
   await expect(pane).toHaveCount(1);
   await expect(pane).toContainText("Cloning project");
   await expect(pane).toContainText("Booting microVM");
+});
+
+test("a_value_with_spaces_shows_a_note_instead_of_a_broken_line", async ({ page }) => {
+  await page.goto("/?mock=first");
+  await page.getByRole("button", { name: "＋ New agent" }).first().click();
+  const sheet = page.getByRole("dialog", { name: "New agent sandbox" });
+  await sheet.getByLabel("Branch").fill("my branch");
+  await sheet.getByLabel("Branch").press("Tab");
+  const note = sheet.getByRole("note");
+  await expect(note).toContainText("Can't be expressed as a single /add line: branch contains spaces");
+  await expect(note.getByRole("button", { name: /copy/ })).toBeDisabled();
+  await expect(sheet.locator("code")).toHaveCount(0);
 });
 
 test("cmd_n_opens_and_escape_closes_the_sheet", async ({ page }) => {

@@ -223,22 +223,29 @@ const CATALOG: AgentOption[] = [
   option("opencode", "OpenCode", null, ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"], [])
 ].map((a) => (a.name === "goose" || a.name === "opencode" ? { ...a, providers: a.providers.map((p) => ({ ...p, configured: false })) } : a));
 
-/** Mirror of `NewAgentReq::to_add_command` (the mock has no Rust). */
+/** The mock's home directory, for `~` expansion. */
+const MOCK_HOME = "/Users/me";
+
+/** Mirror of `NewAgentReq::to_add_command` (the mock has no Rust): a value with spaces has no line. */
 function addCommand(r: NewAgentReq): string {
   const parts = ["/add", r.agent];
-  const flag = (name: string, v: string | number | null) => {
-    if (v !== null) parts.push(name, String(v));
+  const flag = (field: string, name: string, v: string | number | null) => {
+    if (v === null) return;
+    if (/\s/.test(String(v))) {
+      throw { code: "Conflict", message: `Can't be expressed as a single /add line: ${field} contains spaces` } satisfies ApiError;
+    }
+    parts.push(name, String(v));
   };
-  flag("--image", r.image);
-  flag("--tag", r.tag);
-  flag("--model", r.model);
-  flag("--project", r.project);
-  flag("--branch", r.branch);
-  flag("--name", r.name);
-  flag("--timeout", r.timeout_secs);
-  flag("--permissions", r.permissions);
-  flag("--env-file", r.env_file);
-  for (const k of r.use_env) flag("--use-env", k);
+  flag("image", "--image", r.image);
+  flag("tag", "--tag", r.tag);
+  flag("model", "--model", r.model);
+  flag("project", "--project", r.project?.startsWith("~/") ? `${MOCK_HOME}${r.project.slice(1)}` : r.project);
+  flag("branch", "--branch", r.branch);
+  flag("name", "--name", r.name);
+  flag("timeout", "--timeout", r.timeout_secs);
+  flag("permissions", "--permissions", r.permissions);
+  flag("env file", "--env-file", r.env_file);
+  for (const k of r.use_env) flag("secret", "--use-env", k);
   if (r.run_as_root) parts.push("--run-as-root");
   if (r.headless_prompt !== null) parts.push("--headless", "-p", r.headless_prompt);
   return parts.join(" ");

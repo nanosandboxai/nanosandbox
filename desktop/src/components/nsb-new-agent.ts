@@ -36,6 +36,7 @@ export class NsbNewAgent extends LitElement {
     req: { state: true },
     memoryGb: { state: true },
     command: { state: true },
+    commandNote: { state: true },
     projectInfo: { state: true },
     envStatus: { state: true },
     error: { state: true },
@@ -55,6 +56,11 @@ export class NsbNewAgent extends LitElement {
   memoryGb = "";
   /** The `/add …` preview. */
   command = "";
+  /**
+   * Why the form has no `/add` line (a value with spaces: the shared parser
+   * has no quoting), shown instead of a broken line; copy is disabled.
+   */
+  commandNote: string | null = null;
   projectInfo: string | null = null;
   /** Configured flag per picked `use_env` key. */
   envStatus: Record<string, boolean> = {};
@@ -294,12 +300,23 @@ export class NsbNewAgent extends LitElement {
       border-radius: 6px;
       font: 11.5px/1.45 var(--mono);
       color: var(--text-muted);
-      overflow-wrap: anywhere;
+      overflow-wrap: break-word;
     }
     .cmdline code {
       font: inherit;
     }
+    /* Wrap between tokens only, never inside one such as --use-env. */
+    .cmdline .tok {
+      white-space: nowrap;
+    }
     /* Floats on the command's last line, like the sketch. */
+    .cmdline.note {
+      font-family: var(--sans);
+    }
+    .cmdline button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
     .cmdline button {
       float: right;
       margin-left: 10px;
@@ -416,10 +433,15 @@ export class NsbNewAgent extends LitElement {
     const seq = ++this.commandSeq;
     agentAddCommand(this.req)
       .then((line) => {
-        if (seq === this.commandSeq) this.command = line;
+        if (seq !== this.commandSeq) return;
+        this.command = line;
+        this.commandNote = null;
       })
       .catch((err: unknown) => {
-        if (seq === this.commandSeq) this.command = `(preview unavailable: ${toApiError(err).message})`;
+        if (seq !== this.commandSeq) return;
+        const e = toApiError(err);
+        this.command = "";
+        this.commandNote = e.code === "Conflict" ? e.message : `Preview unavailable: ${e.message}`;
       });
     if (!patch || "project" in patch) void this.loadProjectInfo();
     if (!patch || "use_env" in patch) void this.loadEnvStatus();
@@ -622,7 +644,9 @@ export class NsbNewAgent extends LitElement {
           : nothing}
       </div>
       ${this.renderAgents()} ${this.renderForm()}
-      <div class="cmdline"><code>$ ${this.command}</code> <button @click=${() => void this.copyCommand()}>⧉ copy</button></div>
+      ${this.commandNote === null
+        ? html`<div class="cmdline"><code>$ ${this.command.split(" ").map((t) => html`<span class="tok">${t}</span> `)}</code><button @click=${() => void this.copyCommand()}>⧉ copy</button></div>`
+        : html`<div class="cmdline note" role="note">${this.commandNote} <button disabled title="Nothing to copy">⧉ copy</button></div>`}
       ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
       <footer>
         <button class="btn ghost" @click=${() => this.close()}>Cancel</button>

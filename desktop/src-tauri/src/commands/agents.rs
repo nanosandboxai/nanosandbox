@@ -199,10 +199,13 @@ pub async fn agent_create(app: AppHandle, req: NewAgentReq) -> Result<u32, ApiEr
     blocking(move || start_create(&app, req)).await
 }
 
-/// The `/add …` line equivalent to the sheet's form.
+/// The `/add …` line equivalent to the sheet's form, or a `Conflict` whose
+/// message is the note to show when the form has no single `/add` line
+/// (a value with spaces).
 #[tauri::command]
-pub fn agent_add_command(req: NewAgentReq) -> String {
+pub fn agent_add_command(req: NewAgentReq) -> Result<String, ApiError> {
     req.to_add_command()
+        .map_err(|e| ApiError::new(ApiErrorCode::Conflict, e.to_string()))
 }
 
 /// Whether the app's environment has each key (names only; never values).

@@ -58,42 +58,72 @@ impl NewAgentReq {
     /// The equivalent `/add …` line. `nanosb_commands::parse` reads it back
     /// to the same request ([`Self::from_command`]), except `cpus` and
     /// `memory_mb`, which `/add` has no flags for. `-p` goes last: it takes
-    /// the rest of the line.
-    pub fn to_add_command(&self) -> String {
-        let mut parts: Vec<String> = vec!["/add".into(), self.agent.clone()];
-        let mut flag = |name: &str, value: Option<String>| {
-            if let Some(v) = value {
-                parts.push(name.to_string());
-                parts.push(v);
+    /// the rest of the line. A leading `~/` in the project is expanded (as
+    /// [`prepare`] does; the parser does not). The parser splits on
+    /// whitespace with no quoting, so a value containing whitespace cannot be
+    /// written: that returns [`Unrepresentable`] instead of a broken line.
+    pub fn to_add_command(&self) -> Result<String, Unrepresentable> {
+        let check = |field: &'static str, v: &str| {
+            if v.chars().any(char::is_whitespace) {
+                Err(Unrepresentable { field })
+            } else {
+                Ok(())
             }
         };
-        flag("--image", self.image.clone());
-        flag("--tag", self.tag.clone());
-        flag("--model", self.model.clone());
+        let mut parts: Vec<String> = vec!["/add".into()];
+        check("agent", &self.agent)?;
+        parts.push(self.agent.clone());
+        let mut flag = |field: &'static str, name: &str, value: Option<String>| match value {
+            Some(v) => {
+                check(field, &v)?;
+                parts.push(name.to_string());
+                parts.push(v);
+                Ok(())
+            }
+            None => Ok(()),
+        };
+        flag("image", "--image", self.image.clone())?;
+        flag("tag", "--tag", self.tag.clone())?;
+        flag("model", "--model", self.model.clone())?;
         flag(
+            "project",
             "--project",
-            self.project.as_ref().map(|p| p.display().to_string()),
-        );
-        flag("--branch", self.branch.clone());
-        flag("--name", self.name.clone());
-        flag("--timeout", self.timeout_secs.map(|t| t.to_string()));
-        flag("--permissions", self.permissions.clone());
+            self.project
+                .as_deref()
+                .map(|p| expand_home(p).display().to_string()),
+        )?;
+        flag("branch", "--branch", self.branch.clone())?;
+        flag("name", "--name", self.name.clone())?;
         flag(
+            "timeout",
+            "--timeout",
+            self.timeout_secs.map(|t| t.to_string()),
+        )?;
+        flag("permissions", "--permissions", self.permissions.clone())?;
+        flag(
+            "env file",
             "--env-file",
             self.env_file.as_ref().map(|p| p.display().to_string()),
-        );
+        )?;
         for key in &self.use_env {
-            flag("--use-env", Some(key.clone()));
+            flag("secret", "--use-env", Some(key.clone()))?;
         }
         if self.run_as_root {
             parts.push("--run-as-root".into());
         }
         if let Some(prompt) = &self.headless_prompt {
+            // `-p` takes the rest of the line, re-joined with single spaces
+            // and with surrounding quotes stripped: only such a prompt
+            // reads back unchanged.
+            let normalized = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+            if normalized != *prompt || prompt.starts_with('"') || prompt.ends_with('"') {
+                return Err(Unrepresentable { field: "prompt" });
+            }
             parts.push("--headless".into());
             parts.push("-p".into());
             parts.push(prompt.clone());
         }
-        parts.join(" ")
+        Ok(parts.join(" "))
     }
 
     /// The request a parsed `/add` stands for (`None` for any other command).
@@ -139,6 +169,31 @@ impl NewAgentReq {
 
     fn headless(&self) -> bool {
         self.headless_prompt.is_some()
+    }
+}
+
+/// A request that has no `/add` line: the shared parser splits on
+/// whitespace and has no quoting, so `field` (which contains whitespace)
+/// cannot be written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unrepresentable {
+    pub field: &'static str,
+}
+
+impl std::fmt::Display for Unrepresentable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.field == "prompt" {
+            write!(
+                f,
+                "Can't be expressed as a single /add line: the prompt has line breaks, repeated spaces or surrounding quotes"
+            )
+        } else {
+            write!(
+                f,
+                "Can't be expressed as a single /add line: {} contains spaces",
+                self.field
+            )
+        }
     }
 }
 
@@ -614,7 +669,7 @@ mod tests {
     }
 
     fn roundtrip(r: &NewAgentReq) -> NewAgentReq {
-        let line = r.to_add_command();
+        let line = r.to_add_command().expect("representable");
         match parse(&line) {
             ParseResult::Ok(cmd) => NewAgentReq::from_command(cmd).expect("an /add command"),
             other => panic!("'{line}' does not parse: {other:?}"),
@@ -659,10 +714,10 @@ mod tests {
             },
         ];
         for r in &cases {
-            assert_eq!(&roundtrip(r), r, "{}", r.to_add_command());
+            assert_eq!(&roundtrip(r), r, "{:?}", r.to_add_command());
         }
         assert_eq!(
-            cases[1].to_add_command(),
+            cases[1].to_add_command().unwrap(),
             format!(
                 "/add claude --model claude-opus-4 --project {} --use-env GITHUB_TOKEN",
                 a.path().display()
@@ -677,8 +732,94 @@ mod tests {
             memory_mb: Some(8192),
             ..req("claude")
         };
-        assert_eq!(r.to_add_command(), "/add claude");
+        assert_eq!(r.to_add_command().unwrap(), "/add claude");
         assert_eq!(roundtrip(&r), req("claude"));
+    }
+
+    #[test]
+    fn to_add_command_expands_tilde() {
+        let home = std::env::var("HOME").expect("HOME is set for tests");
+        let r = NewAgentReq {
+            project: Some("~/devdone-labs/nanosandbox".into()),
+            ..req("claude")
+        };
+        assert_eq!(
+            r.to_add_command().unwrap(),
+            format!("/add claude --project {home}/devdone-labs/nanosandbox")
+        );
+        // An existing directory under ~ reads back (absolute) through the parser.
+        let dir = tempfile::tempdir_in(&home).unwrap();
+        let rel = dir.path().strip_prefix(&home).unwrap();
+        let tilde = NewAgentReq {
+            project: Some(PathBuf::from("~").join(rel)),
+            ..req("claude")
+        };
+        assert_eq!(roundtrip(&tilde).project.as_deref(), Some(dir.path()));
+    }
+
+    #[test]
+    fn to_add_command_refuses_values_with_spaces() {
+        let spaced = tempfile::Builder::new()
+            .prefix("my project ")
+            .tempdir()
+            .unwrap();
+        let cases = [
+            (
+                "project",
+                NewAgentReq {
+                    project: Some(spaced.path().to_path_buf()),
+                    ..req("claude")
+                },
+            ),
+            (
+                "env file",
+                NewAgentReq {
+                    env_file: Some("/tmp/my env".into()),
+                    ..req("claude")
+                },
+            ),
+            (
+                "name",
+                NewAgentReq {
+                    name: Some("code review".into()),
+                    ..req("claude")
+                },
+            ),
+            (
+                "branch",
+                NewAgentReq {
+                    branch: Some("a b".into()),
+                    ..req("claude")
+                },
+            ),
+            (
+                "secret",
+                NewAgentReq {
+                    use_env: vec!["A B".into()],
+                    ..req("claude")
+                },
+            ),
+            (
+                "prompt",
+                NewAgentReq {
+                    headless_prompt: Some("two\nlines".into()),
+                    ..req("claude")
+                },
+            ),
+        ];
+        for (field, r) in cases {
+            let err = r.to_add_command().expect_err(field);
+            assert_eq!(err.field, field);
+            let note = err.to_string();
+            assert!(
+                note.starts_with("Can't be expressed as a single /add line"),
+                "{note}"
+            );
+        }
+        assert_eq!(
+            Unrepresentable { field: "project" }.to_string(),
+            "Can't be expressed as a single /add line: project contains spaces"
+        );
     }
 
     fn no_env(_: &str) -> Option<String> {
