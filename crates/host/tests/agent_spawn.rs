@@ -197,6 +197,7 @@ fn create_agent_plans_spawns_and_waits_for_exec_channel() {
         name: "create-agent-test".to_string(),
         exe: stub.clone(),
         on_progress: Some(Box::new(move |s| seen.lock().unwrap().push(s))),
+        branch_label: None,
     })
     .unwrap();
 
@@ -281,10 +282,129 @@ fn create_agent_ignores_stale_stopped_state() {
         name: "stale-state-test".to_string(),
         exe: stub,
         on_progress: None,
+        branch_label: None,
     });
     let created = created.expect("stale stopped state must not fail create_agent");
     assert_eq!(created.name, "stale-state-test");
 
+    std::env::remove_var("NANOSB_ADMISSION");
+    std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+    std::env::remove_var("NANOSB_HOME");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A failure after the spawn (here: the sandbox reports `error`) stops the
+/// supervisor and tears down the project clone, and the clone's branch was
+/// written as a label into `config.json` before the spawn.
+#[test]
+fn create_agent_cleans_up_when_the_sandbox_fails_after_spawn() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tmp_dir("fail-after-spawn");
+    let home = tmp.join("home");
+    let guest_bin = tmp.join("guest-bin");
+    std::fs::create_dir_all(&guest_bin).unwrap();
+    std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
+    // Clones live under $HOME/.nanosandbox/clones: keep them in the tmp dir.
+    let real_home = std::env::var_os("HOME");
+    std::env::set_var("HOME", tmp.join("user"));
+    std::env::set_var("NANOSB_HOME", &home);
+    std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+    std::env::set_var("NANOSB_ADMISSION", "off");
+
+    let project = tmp.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    git(&project, &["init", "-q", "-b", "main"]);
+    std::fs::write(project.join("README"), "hi").unwrap();
+    git(&project, &["add", "README"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+
+    // Stub supervisor: the sandbox fails to start.
+    let stub = tmp.join("stub-supervisor.sh");
+    write_script(
+        &stub,
+        &format!(
+            "dir=\"{home}/sandboxes/$2\"\n\
+             printf '%s' '{{\"sandbox_name\":\"'\"$2\"'\",\"state\":\"error\",\"pid\":null,\
+             \"exit_code\":1,\"started_at\":\"now\",\"config_hash\":\"x\"}}' > \"$dir/state.json\"\n",
+            home = home.display(),
+        ),
+    );
+
+    let mut config = sandbox::AgentSandboxConfig::default();
+    config.sandbox.image = "claude".to_string();
+    config.agent_type = Some(sandbox::AgentType::Claude);
+    config.interactive = true;
+    config
+        .sandbox
+        .labels
+        .insert("nanosb.agent".to_string(), "claude".to_string());
+    config.sandbox.project = Some(runtime_config::ProjectConfig {
+        path: project.clone(),
+        branch: None,
+        mount_point: "/home/developer".to_string(),
+        auto_sync: true,
+    });
+
+    let err = match create_agent(CreateAgent {
+        config,
+        name: "fail-after-spawn-test".to_string(),
+        exe: stub,
+        on_progress: None,
+        branch_label: Some("nanosb.branch".to_string()),
+    }) {
+        Ok(_) => panic!("a sandbox in `error` must fail the create"),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains("Supervisor did not start"), "{err}");
+    assert!(
+        err.contains("the supervisor was stopped and the project clone removed"),
+        "{err}"
+    );
+
+    // The labels reached config.json (what the helper reports), branch included.
+    let cfg: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(home.join("sandboxes/fail-after-spawn-test/config.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cfg["labels"]["nanosb.agent"], "claude");
+    let branch = cfg["labels"]["nanosb.branch"].as_str().unwrap().to_string();
+    assert!(branch.starts_with("nanosb/"), "{branch}");
+
+    // No clone is left behind.
+    let clones = tmp.join("user/.nanosandbox/clones");
+    let leftover: Vec<_> = std::fs::read_dir(&clones)
+        .map(|d| {
+            d.flatten()
+                .flat_map(|hash| {
+                    std::fs::read_dir(hash.path())
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                })
+                .map(|e| e.path())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(leftover.is_empty(), "leftover clones: {leftover:?}");
+
+    match real_home {
+        Some(h) => std::env::set_var("HOME", h),
+        None => std::env::remove_var("HOME"),
+    }
     std::env::remove_var("NANOSB_ADMISSION");
     std::env::remove_var("NANOSB_GUEST_BIN_DIR");
     std::env::remove_var("NANOSB_HOME");

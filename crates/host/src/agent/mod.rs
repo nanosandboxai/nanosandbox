@@ -7,6 +7,7 @@
 //! [`materialize_plan`], [`prepare_agent_spawn`] and
 //! [`spawn_supervisor_with_pid`].
 
+mod abort;
 mod env;
 mod plan;
 mod project;
@@ -45,6 +46,30 @@ pub struct CreateAgent {
     /// Supervisor executable (see [`supervisor_exe_default`]).
     pub exe: PathBuf,
     pub on_progress: Option<Box<dyn Fn(CreateStep) + Send>>,
+    /// Label key to set to the project clone's branch once it is cloned
+    /// (the branch is only known then), e.g. `nanosb.branch`. Other labels go
+    /// in `config.sandbox.labels`; they reach `config.json`, which the runtime
+    /// helper reports as `SandboxInfo.labels`.
+    pub branch_label: Option<String>,
+}
+
+/// The branch a project clone works on (`nanosb/<id>` unless named), if any.
+pub fn mount_branch(pm: &sandbox::ProjectMount) -> Option<String> {
+    pm.created_branches
+        .first()
+        .map(|(_, b)| b.clone())
+        .or_else(|| pm.deferred_branch.as_ref().map(|(_, b)| b.clone()))
+}
+
+/// Set `key` to the clone's branch in `labels` (no clone or no key: no-op).
+fn label_branch(
+    labels: &mut std::collections::HashMap<String, String>,
+    key: Option<&str>,
+    project: Option<&sandbox::ProjectMount>,
+) {
+    if let (Some(key), Some(branch)) = (key, project.and_then(mount_branch)) {
+        labels.insert(key.to_string(), branch);
+    }
 }
 
 /// A created, running agent sandbox.
@@ -66,14 +91,16 @@ pub struct CreatedAgent {
 /// Fails if a sandbox with this name is still running; a finished one's
 /// leftover `state.json` is cleared first so it cannot be mistaken for the new
 /// supervisor's state. The project clone is torn down if a step before the
-/// spawn fails; once the
-/// supervisor is spawned it may be using the clone, so it is left in place.
+/// spawn fails; if a step after the spawn fails, the supervisor is stopped
+/// first (it may be using the clone), then the clone is torn down — nothing
+/// is leaked.
 pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     let CreateAgent {
         mut config,
         name,
         exe,
         on_progress,
+        branch_label,
     } = req;
     let progress = |step| {
         if let Some(cb) = &on_progress {
@@ -107,6 +134,11 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     }
     let mut project = setup_project_mount(&config.sandbox)
         .map_err(|e| anyhow::anyhow!("Failed to set up project mount: {}", e))?;
+    label_branch(
+        &mut config.sandbox.labels,
+        branch_label.as_deref(),
+        project.as_ref(),
+    );
 
     progress(CreateStep::Planning);
     let prepared = (|| {
@@ -136,12 +168,18 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
             return Err(anyhow::anyhow!("Failed to spawn supervisor: {}", e));
         }
     };
-    wait_for_running(&name, SUPERVISOR_START_TIMEOUT_SECS)
-        .map_err(|e| anyhow::anyhow!("Supervisor did not start: {}", e))?;
-
-    if prepared.exec_pty.is_some() {
-        progress(CreateStep::WaitingExec);
-        wait_for_exec_channel(&name, SUPERVISOR_START_TIMEOUT_SECS)?;
+    let started = wait_for_running(&name, SUPERVISOR_START_TIMEOUT_SECS)
+        .map_err(|e| anyhow::anyhow!("Supervisor did not start: {}", e))
+        .and_then(|()| {
+            if prepared.exec_pty.is_some() {
+                progress(CreateStep::WaitingExec);
+                wait_for_exec_channel(&name, SUPERVISOR_START_TIMEOUT_SECS)?;
+            }
+            Ok(())
+        });
+    if let Err(e) = started {
+        let cleanup = abort::abort_spawned(&abort::ControlStopper::default(), &name, pid, project);
+        return Err(anyhow::anyhow!("{e} ({cleanup})"));
     }
 
     Ok(CreatedAgent {
@@ -150,4 +188,53 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         project,
         exec_pty: prepared.exec_pty,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    fn mount(created: &[&str], deferred: Option<&str>) -> sandbox::ProjectMount {
+        sandbox::ProjectMount {
+            source_path: PathBuf::from("/src"),
+            layout: sandbox::ProjectLayout::NoGit,
+            worktree_base: None,
+            created_branches: created
+                .iter()
+                .map(|b| (PathBuf::from("/src"), b.to_string()))
+                .collect(),
+            deferred_branch: deferred.map(|b| (PathBuf::from("/src"), b.to_string())),
+        }
+    }
+
+    #[test]
+    fn mount_branch_is_the_created_or_deferred_branch() {
+        assert_eq!(
+            mount_branch(&mount(&["nanosb/a3f9c1d2"], None)).as_deref(),
+            Some("nanosb/a3f9c1d2")
+        );
+        assert_eq!(
+            mount_branch(&mount(&[], Some("feature/x"))).as_deref(),
+            Some("feature/x")
+        );
+        assert_eq!(mount_branch(&mount(&[], None)), None);
+    }
+
+    #[test]
+    fn branch_label_is_set_only_with_a_key_and_a_clone() {
+        let pm = mount(&["nanosb/7be21000"], None);
+        let mut labels = HashMap::new();
+        label_branch(&mut labels, Some("nanosb.branch"), Some(&pm));
+        assert_eq!(
+            labels.get("nanosb.branch").map(String::as_str),
+            Some("nanosb/7be21000")
+        );
+
+        let mut none = HashMap::new();
+        label_branch(&mut none, None, Some(&pm));
+        label_branch(&mut none, Some("nanosb.branch"), None);
+        assert!(none.is_empty());
+    }
 }
