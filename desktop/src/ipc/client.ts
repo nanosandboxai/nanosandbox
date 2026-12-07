@@ -25,6 +25,16 @@ import type { NewAgentReq } from "./bindings/NewAgentReq";
 import type { PaletteItem } from "./bindings/PaletteItem";
 import type { ProviderStatus } from "./bindings/ProviderStatus";
 import type { RecentProject as RecentProjectEntry } from "./bindings/RecentProject";
+import type { FsEntryDto } from "./bindings/FsEntryDto";
+import type { FsPreview } from "./bindings/FsPreview";
+import type { LogEvent } from "./bindings/LogEvent";
+import type { LogLineDto } from "./bindings/LogLineDto";
+import type { LogsHandle } from "./bindings/LogsHandle";
+import type { SecretName } from "./bindings/SecretName";
+import type { SnapshotRow } from "./bindings/SnapshotRow";
+import type { UploadHandle } from "./bindings/UploadHandle";
+import type { UploadProgress } from "./bindings/UploadProgress";
+import type { VolumeRow } from "./bindings/VolumeRow";
 
 export const RUNTIME_EVENT = "app://runtime";
 export const SANDBOXES_EVENT = "app://sandboxes";
@@ -281,4 +291,106 @@ export function paletteComplete(input: string): Promise<PaletteItem[]> {
 /** Whether the app's environment has each key (names only, never values). */
 export function envKeys(keys: string[]): Promise<ProviderStatus[]> {
   return call<ProviderStatus[]>("env_keys", { keys });
+}
+
+// ── sandbox drawer: logs, files, snapshots, secrets ───────────────────────
+
+export const UPLOAD_EVENT = "app://upload";
+
+/** What a file preview asks for (the backend caps reads at 1 MiB). */
+export const FS_PREVIEW_BYTES = 1024 * 1024;
+
+/**
+ * Follow a sandbox's logs, resuming after `cursor` (the last line shown) when
+ * given. Call `logsStop` with the handle when the tab goes away.
+ */
+export function logsFollow(sandbox: string, cursor: string | null, onEvent: (ev: LogEvent) => void): Promise<LogsHandle> {
+  const channel = new Channel<LogEvent>(onEvent);
+  return call<LogsHandle>("logs_follow", { sandbox, cursor, onLine: channel });
+}
+
+export function logsStop(handle: LogsHandle): Promise<void> {
+  return call<void>("logs_stop", { handle });
+}
+
+/** The last `n` (≤ 50) log lines (the Overview's Recent logs). */
+export function logsRecent(sandbox: string, n: number): Promise<LogLineDto[]> {
+  return call<LogLineDto[]>("logs_recent", { sandbox, n });
+}
+
+export function fsList(sandbox: string, path: string): Promise<FsEntryDto[]> {
+  return call<FsEntryDto[]>("fs_list", { sandbox, path });
+}
+
+/** A file's first `maxBytes` (capped at 1 MiB by the backend). */
+export function fsRead(sandbox: string, path: string, maxBytes: number): Promise<FsPreview> {
+  return call<FsPreview>("fs_read", { sandbox, path, maxBytes });
+}
+
+/** Upload host files/folders into `dest`; progress arrives on `app://upload`. */
+export function fsUpload(sandbox: string, hostPaths: string[], dest: string): Promise<UploadHandle> {
+  return call<UploadHandle>("fs_upload", { sandbox, hostPaths, dest });
+}
+
+export async function onUpload(cb: (p: UploadProgress) => void): Promise<UnlistenFn> {
+  if (!inTauri()) return () => {};
+  return listen<UploadProgress>(UPLOAD_EVENT, (event) => cb(event.payload));
+}
+
+export function snapshotList(sandbox: string): Promise<SnapshotRow[]> {
+  return call<SnapshotRow[]>("snapshot_list", { sandbox });
+}
+
+export function snapshotCreate(sandbox: string): Promise<SnapshotRow> {
+  return call<SnapshotRow>("snapshot_create", { sandbox });
+}
+
+export function snapshotRestore(snapshot: string, sandbox: string): Promise<void> {
+  return call<void>("snapshot_restore", { snapshot, sandbox });
+}
+
+/** Fork `snapshot` into a new sandbox; resolves to its name. */
+export function snapshotFork(snapshot: string, sandbox: string): Promise<string> {
+  return call<string>("snapshot_fork", { snapshot, sandbox });
+}
+
+export function snapshotRemove(snapshot: string): Promise<void> {
+  return call<void>("snapshot_remove", { snapshot });
+}
+
+/** Snapshot `sandbox` now and fork it; resolves to the new sandbox's name. */
+export function sandboxFork(sandbox: string): Promise<string> {
+  return call<string>("sandbox_fork", { sandbox });
+}
+
+/** Secret names only — the runtime never returns values. */
+export function secretList(sandbox: string): Promise<SecretName[]> {
+  return call<SecretName[]>("secret_list", { sandbox });
+}
+
+export function secretSet(sandbox: string, key: string, value: string): Promise<void> {
+  return call<void>("secret_set", { sandbox, key, value });
+}
+
+export function secretRemove(sandbox: string, key: string): Promise<void> {
+  return call<void>("secret_remove", { sandbox, key });
+}
+
+// ── volumes ───────────────────────────────────────────────────────────────
+
+export function volumeList(): Promise<VolumeRow[]> {
+  return call<VolumeRow[]>("volume_list");
+}
+
+export function volumeCreate(name: string, quotaBytes: number | null): Promise<VolumeRow> {
+  return call<VolumeRow>("volume_create", { name, quotaBytes });
+}
+
+export function volumeRemove(name: string): Promise<void> {
+  return call<void>("volume_remove", { name });
+}
+
+/** Reveal the volume's backing directory in the file manager. */
+export function volumeBrowse(name: string): Promise<void> {
+  return call<void>("volume_browse", { name });
 }

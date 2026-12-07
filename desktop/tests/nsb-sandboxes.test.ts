@@ -21,7 +21,6 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
 });
 
 const { IMPORT_SOON, NsbSandboxes, SPARK_SAMPLES, sparkHeight } = await import("../src/components/nsb-sandboxes");
-const { DRAWER_SOON } = await import("../src/components/nsb-sandbox-drawer");
 const { applyPatch, filterRows, runningCount } = await import("../src/sandboxes");
 
 function row(name: string, state: SandboxRow["state"], over: Partial<SandboxRow> = {}): SandboxRow {
@@ -213,21 +212,13 @@ describe("nsb-sandboxes", () => {
     expect(t).toContain("12%");
     expect(t).toContain("812 MB");
     expect(t).toContain("2.0 GB");
-    // Sketch drawer: five tabs (Overview active; the rest arrive in Task 10),
-    // Recent logs block, and Snapshot / Fork / Pause / Kill.
-    const tabs = [...(drawer?.shadowRoot?.querySelectorAll(".dtabs span") ?? [])];
-    expect(tabs.map((t) => [t.textContent, t.className, t.getAttribute("title")])).toEqual([
-      ["Overview", "on", null],
-      ["Logs", "", DRAWER_SOON.tabs],
-      ["Files", "", DRAWER_SOON.tabs],
-      ["Snapshots", "", DRAWER_SOON.tabs],
-      ["Env", "", DRAWER_SOON.tabs]
-    ]);
-    expect(t).toContain("Recent logs");
+    // A runtime with base lifecycle only: the Logs/Files/Snapshots/Env tabs,
+    // Recent logs and Snapshot/Fork are hidden (each needs its capability).
+    const tabs = [...(drawer?.shadowRoot?.querySelectorAll(".dtabs button") ?? [])];
+    expect(tabs.map((t) => [t.textContent?.trim(), t.className])).toEqual([["Overview", "on"]]);
+    expect(t).not.toContain("Recent logs");
     const actions = [...(drawer?.shadowRoot?.querySelectorAll<HTMLButtonElement>(".actions .btn") ?? [])];
     expect(actions.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([
-      ["Snapshot", true],
-      ["Fork", true],
       ["Pause", true],
       ["Kill", false]
     ]);

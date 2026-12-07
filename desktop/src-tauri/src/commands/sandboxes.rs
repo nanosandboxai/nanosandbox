@@ -30,6 +30,19 @@ pub fn check_capability(capabilities: &[String], action: SandboxAction) -> Resul
     }
 }
 
+/// `Unsupported` unless the helper advertises `cap`. Every drawer and
+/// Volumes command checks its capability before touching the runtime.
+pub fn require_cap(capabilities: &[String], cap: &str) -> Result<(), ApiError> {
+    if capabilities.iter().any(|c| c == cap) {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            ApiErrorCode::Unsupported,
+            format!("the runtime does not advertise the `{cap}` capability"),
+        ))
+    }
+}
+
 /// Names `prune` removes: every sandbox that is stopped or in error.
 pub fn prune_candidates(rows: &[SandboxRow]) -> Vec<String> {
     rows.iter()
@@ -63,7 +76,7 @@ pub(crate) fn current_status(app: &AppHandle) -> Result<RuntimeStatus, ApiError>
     }
 }
 
-fn connect(app: &AppHandle) -> Result<(SandboxClient, RuntimeStatus), ApiError> {
+pub(crate) fn connect(app: &AppHandle) -> Result<(SandboxClient, RuntimeStatus), ApiError> {
     let status = current_status(app)?;
     if !status.compatible {
         return Err(ApiError::new(
@@ -75,7 +88,7 @@ fn connect(app: &AppHandle) -> Result<(SandboxClient, RuntimeStatus), ApiError> 
     Ok((client, status))
 }
 
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     tauri::async_runtime::spawn_blocking(f)

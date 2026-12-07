@@ -1,0 +1,169 @@
+import { LitElement, css, html, nothing } from "lit";
+import { boxSizing } from "../styles/shared";
+import { secretList, secretRemove, secretSet, toApiError } from "../ipc/client";
+import type { SecretName } from "../ipc/bindings/SecretName";
+import { validSecretKey } from "../drawer";
+import { drawerStyles } from "./drawer.styles";
+import { requestConfirm } from "./confirm";
+
+/** How a stored value is shown: never the value itself. */
+export const MASK = "••••••••";
+
+/**
+ * Drawer Env tab: the sandbox's runtime secret store. Names only come back
+ * from the runtime; a value is typed into a password field, sent once and
+ * cleared.
+ */
+export class NsbDrawerEnv extends LitElement {
+  static properties = {
+    sandbox: {},
+    keys: { state: true },
+    key: { state: true },
+    error: { state: true },
+    note: { state: true },
+    busy: { state: true }
+  };
+
+  sandbox = "";
+  keys: SecretName[] = [];
+  /** The new secret's name (the value lives only in the password input). */
+  key = "";
+  error: string | null = null;
+  note: string | null = null;
+  busy = false;
+
+  static styles = css`
+    ${boxSizing}
+    ${drawerStyles}
+    :host {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+    }
+    form {
+      display: flex;
+      gap: 6px;
+    }
+    form input {
+      flex: 1;
+    }
+    .sub {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+  `;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    void this.load();
+  }
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has("sandbox") && changed.get("sandbox") !== undefined && this.isConnected) {
+      this.note = null;
+      void this.load();
+    }
+  }
+
+  async load(): Promise<void> {
+    try {
+      this.keys = await secretList(this.sandbox);
+      this.error = null;
+    } catch (err) {
+      this.error = toApiError(err).message;
+    }
+  }
+
+  private valueInput(): HTMLInputElement | null {
+    return this.renderRoot.querySelector<HTMLInputElement>('input[type="password"]');
+  }
+
+  /** Send the typed value once, then clear the field. */
+  async submit(e?: Event): Promise<void> {
+    e?.preventDefault();
+    const input = this.valueInput();
+    const value = input?.value ?? "";
+    const key = this.key.trim();
+    if (input) input.value = "";
+    if (!validSecretKey(key)) {
+      this.error = `'${key}' is not a valid name (letters, digits and _, not starting with a digit).`;
+      return;
+    }
+    if (value === "") {
+      this.error = "Type a value.";
+      return;
+    }
+    this.busy = true;
+    try {
+      await secretSet(this.sandbox, key, value);
+      this.key = "";
+      this.note = `${key} set.`;
+      this.error = null;
+    } catch (err) {
+      this.error = toApiError(err).message;
+    } finally {
+      this.busy = false;
+    }
+    await this.load();
+  }
+
+  private removeSecret(key: string): void {
+    requestConfirm(this, {
+      title: `Remove ${key}?`,
+      body: `The secret is removed from ${this.sandbox}'s secret store. This cannot be undone.`,
+      label: "Remove",
+      run: async () => {
+        await secretRemove(this.sandbox, key);
+        this.note = `${key} removed.`;
+        await this.load();
+      }
+    });
+  }
+
+  render() {
+    return html`
+      <div>
+        <h4>Secrets</h4>
+        <div class="sub">Runtime secret store · values are never shown</div>
+      </div>
+      ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
+      ${this.note ? html`<div class="note" role="status">${this.note}</div>` : nothing}
+      ${this.keys.length === 0
+        ? html`<div class="empty">No secrets in ${this.sandbox}.</div>`
+        : html`<table>
+            <thead><tr><th>Key</th><th>Value</th><th></th></tr></thead>
+            <tbody>
+              ${this.keys.map(
+                (s) => html`<tr>
+                  <td><span class="mono">${s.key}</span></td>
+                  <td class="muted">${MASK}</td>
+                  <td><span class="rowact"><button aria-label="Remove ${s.key}" title="Remove" @click=${() => this.removeSecret(s.key)}>✕</button></span></td>
+                </tr>`
+              )}
+            </tbody>
+          </table>`}
+      <form @submit=${(e: Event) => void this.submit(e)}>
+        <input
+          class="field"
+          aria-label="Secret name"
+          placeholder="NAME"
+          autocomplete="off"
+          spellcheck="false"
+          .value=${this.key}
+          @input=${(e: Event) => (this.key = (e.target as HTMLInputElement).value)}
+        />
+        <input class="field" type="password" aria-label="Secret value" placeholder="value" autocomplete="off" />
+        <button class="btn" type="submit" ?disabled=${this.busy}>Set</button>
+      </form>
+    `;
+  }
+}
+
+customElements.define("nsb-drawer-env", NsbDrawerEnv);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "nsb-drawer-env": NsbDrawerEnv;
+  }
+}

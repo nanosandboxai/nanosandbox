@@ -7,17 +7,23 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 |--------|--------|-----|
 | 1 · Workspace (`#ws`) | `ws-sketch.png` | `ws-app.png` (`?mock=ws`) |
 | 2 · Sandboxes (`#sb`) | `sb-sketch.png` | `sb-app.png` (`?mock=sb`) |
+| 2 · Sandboxes, drawer Logs tab | `sb-logs-sketch.png` (the sketch draws Overview only) | `sb-logs-app.png` (`?mock=sb&tab=logs`) |
+| 5 · Images & Volumes (`#vol`), Volumes half | `vol-sketch.png` | `vol-app.png` (`?mock=vol`) |
 | 3 · New agent (`#new`) | `new-sketch.png` | `new-app.png` (`?mock=new`) |
 | 4 · ⌘K palette (`#pal`) | `pal-sketch.png` | `pal-app.png` (`?mock=pal`) |
 | 6 · First run (`#first`) | `first-sketch.png` | `first-app.png` (`?mock=first`) |
 
-Screen 5 (Images & Volumes) is built in Tasks 10–11 and gets its pair then.
+The Images half of screen 5 is built in Task 11. The sketch draws no Logs,
+Files, Snapshots or Env tab, so those reuse its visual language: the `.logs`
+block (log stream, file preview), `.kv`, the `table`/`th`/`td`/`.rowact`
+styles and `.btn` (`src/components/drawer.styles.ts`). `?mock=sb&tab=` takes
+`logs`, `files`, `snapshots` or `env`.
 
 ## Reproducing
 
 ```bash
 npm --prefix desktop run dev
-# app:    http://localhost:1420/?mock=ws   (or sb, first, new, pal)
+# app:    http://localhost:1420/?mock=ws   (or sb, sb&tab=logs, vol, first, new, pal)
 # sketch: http://localhost:1420/design/sketches/index.html (keys 1–7 switch screens)
 ```
 
@@ -48,8 +54,15 @@ inconsistency inside the sketch. No value is invented to close a gap.
 | Footer input | blinking block after `/zoom` | text caret | It is a real `<input>`. |
 | Sandboxes table | `opencode · headless` | `opencode` | A row's agent column is `agent · model`; the headless flag is not a model. |
 | Sandboxes rows | `▸ ⏸ ✕` | `▸ ⏸ ✕`, ⏸ dimmed | Pause needs the runtime's `pause` capability, which the sketch's own capability list (screen 6) does not include; the tooltip says why. Stop moved to the drawer's ⋯ menu. |
-| Sandbox drawer | id, resources, permissions, mounts, network | image, state, started, uptime, project, branch, ports, labels | Only `SandboxRow` fields exist; inspect data arrives with Task 10. |
-| Sandbox drawer | Recent logs lines | "Log streaming arrives with the Logs tab (Task 10)." | No logs IPC yet. Logs/Files/Snapshots/Env tabs and Snapshot/Fork are inert until Task 10 (tooltips). |
+| Sandboxes table | columns sized to their content | same x positions (`COLUMN_WIDTHS`, `table-layout: fixed`) | The sketch's widths are fixed as percentages of its 714 px table, so Name, Agent / image, State, CPU, Mem, Ports, Uptime start where the sketch's do (56 / 190 / 345 / 429 / 498 / 566 / 652 px at 1180×720). Like the sketch, the 714 px table is 14 px wider than the space beside the drawer; the overflow scrolls instead of being clipped. |
+| Sandbox drawer | id, resources, permissions, mounts, network | image, state, started, uptime, project, branch, ports, labels | Only `SandboxRow` fields exist; the protocol's `SandboxInfo` has no resources, permissions, mounts or network. |
+| Sandbox drawer | Recent logs `12:01:02 supervisor  state …` | `12:01:02 system  state …` (last 4 lines, `logs_recent`) | The source column is the protocol's `LogSource` (`stdout` / `stderr` / `pty` / `system`); the runtime has no per-component name. Lines with no timestamp show `--:--:--`. |
+| Sandbox drawer | — | Snapshot / Fork hidden without `snapshots`; each tab hidden without its capability (`logs`, `fs`, `snapshots`, `secrets`) | Capability gating (spec §4.1). Fork = snapshot now + fork into `<name>-fork-<4 hex>` (stopped). Results and errors show under the buttons. |
+| Logs tab (not drawn) | — | toolbar "Following · N lines" + Resume / Clear, then the `.logs` block filling the drawer | Follows `logs_follow` (newest 500 lines, then live); leaving the tab, picking another sandbox or closing the drawer stops the stream (`logs_stop`); Resume continues after the last line's cursor. |
+| Files tab (not drawn) | — | breadcrumb path + Upload…, Name / Size table, preview in a `.logs` block | Preview reads at most 1 MiB. Upload… (file picker) or dropping files on the window uploads into the current directory with a progress line; limits as the TUI (100 MB per file, no symlinks). |
+| Snapshots / Env tabs (not drawn) | — | `table` + `.rowact` (Restore · Fork · ✕ / ✕), Snapshot now, a NAME + password form | Restore needs the sandbox stopped; Restore, delete and secret removal ask first. Secret values are never shown (`••••••••`); a typed value is sent once and the field is cleared. |
+| Volumes | under the Images table, head at x 72 | its own page (Volumes rail item), head at x 68 | Images is Task 11; the Volumes page lines up with the other page heads. Columns use the sketch's measured widths (`VOLUME_COLUMNS`), so Name / Backing / Size / Mounted in start at the sketch's x. |
+| Volumes | 3 · 2.1 GB, `pg-data disk-image · ext4` | same (mock data) | The runtime serves volume verbs through a running sandbox: with none running, the page says so instead of listing. "Mounted in" comes from each sandbox's `config.json` mounts. Browse reveals the backing directory in Finder. |
 | Sandbox drawer | Pause enabled | Pause dimmed | Same capability reason as the rows. |
 | Sandboxes head | Import sandbox.yml | same look, inert | No task in the desktop plan builds import yet (tooltip says so). |
 | First run | recent projects listed | listed from `recent.json` | Written on every successful create (`[{path, last_used_ms}]`, max 20); "2 branches" is the project's `nanosb/*` branch count (`project_branches`). Hidden when empty. A row opens New agent in that project. |

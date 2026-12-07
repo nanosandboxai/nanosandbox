@@ -24,16 +24,20 @@ import {
   type SandboxActionDetail
 } from "./nsb-sandbox-drawer";
 import "./nsb-sandbox-drawer";
-
-interface Confirm {
-  title: string;
-  body: string;
-  label: string;
-  run: () => Promise<void>;
-}
+import { confirmStyles, renderConfirm, type Confirm } from "./confirm";
 
 /** Tooltip of Import sandbox.yml: no task in the desktop plan builds it yet. */
 export const IMPORT_SOON = "Importing a sandbox.yml is not built yet (not scheduled in Tasks 9–12)";
+
+/**
+ * Column widths (%) measured from the sketch's Sandboxes table (screen 2:
+ * 133.7 / 155.1 / 84.2 / 69.2 / 67.9 / 86.1 / 63.4 / 54.3 px of 713.9 px),
+ * so every column starts where the sketch's does.
+ */
+export const COLUMN_WIDTHS = [18.73, 21.73, 11.79, 9.69, 9.51, 12.06, 8.88, 7.61] as const;
+
+/** The sketch table's natural width (px); narrower windows scroll it. */
+export const TABLE_MIN_WIDTH = 714;
 
 /** CPU samples kept per sandbox for the table's sparkline. */
 export const SPARK_SAMPLES = 5;
@@ -83,6 +87,7 @@ export class NsbSandboxes extends LitElement {
 
   static styles = css`
     ${boxSizing}
+    ${confirmStyles}
     :host {
       display: flex;
       flex-direction: column;
@@ -186,6 +191,8 @@ export class NsbSandboxes extends LitElement {
     }
     table {
       width: 100%;
+      min-width: ${TABLE_MIN_WIDTH}px;
+      table-layout: fixed;
       border-collapse: collapse;
       font-size: 12.5px;
     }
@@ -201,6 +208,11 @@ export class NsbSandboxes extends LitElement {
       padding: 9px 12px;
       border-bottom: 1px solid var(--border-subtle);
       white-space: nowrap;
+    }
+    /* Fixed columns: a long name or image is cut, not spread over its neighbours. */
+    td:nth-child(-n + 2) {
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     tbody tr {
       cursor: pointer;
@@ -313,38 +325,6 @@ export class NsbSandboxes extends LitElement {
       font-size: 12px;
       background: rgba(241, 76, 76, 0.1);
       color: var(--err);
-    }
-    .scrim {
-      position: absolute;
-      inset: 0;
-      background: var(--scrim);
-      display: flex;
-      justify-content: center;
-      align-items: flex-start;
-      padding-top: 90px;
-      z-index: 5;
-    }
-    .dialog {
-      width: 380px;
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 16px 18px;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
-    }
-    .dialog h3 {
-      margin: 0 0 6px;
-      font-size: 15px;
-    }
-    .dialog p {
-      margin: 0 0 14px;
-      color: var(--text-subtle);
-      font-size: 12.5px;
-    }
-    .dialog .row {
-      display: flex;
-      justify-content: flex-end;
-      gap: 8px;
     }
   `;
 
@@ -494,18 +474,11 @@ export class NsbSandboxes extends LitElement {
   }
 
   private renderConfirm() {
-    const c = this.confirm;
-    if (!c) return nothing;
-    return html`<div class="scrim" @click=${() => (this.confirm = null)}>
-      <div class="dialog" role="alertdialog" aria-label=${c.title} @click=${(e: Event) => e.stopPropagation()}>
-        <h3>${c.title}</h3>
-        <p>${c.body}</p>
-        <div class="row">
-          <button class="btn" @click=${() => (this.confirm = null)}>Cancel</button>
-          <button class="btn danger" @click=${() => void this.confirmed()}>${c.label}</button>
-        </div>
-      </div>
-    </div>`;
+    return renderConfirm(
+      this.confirm,
+      () => (this.confirm = null),
+      () => void this.confirmed()
+    );
   }
 
   render() {
@@ -544,6 +517,7 @@ export class NsbSandboxes extends LitElement {
           ${rows.length === 0
             ? html`<div class="empty">${this.rows.length === 0 ? "No sandboxes yet." : "No sandboxes match this filter."}</div>`
             : html`<table>
+                <colgroup>${COLUMN_WIDTHS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
                 <thead><tr><th>Name</th><th>Agent / image</th><th>State</th><th>CPU</th><th>Mem</th><th>Ports</th><th>Uptime</th><th></th></tr></thead>
                 <tbody>${rows.map((r) => this.renderRow(r))}</tbody>
               </table>`}
@@ -556,6 +530,7 @@ export class NsbSandboxes extends LitElement {
               .now=${this.now}
               @nsb-action=${(e: CustomEvent<SandboxActionDetail>) => this.requestAction(e.detail.name, e.detail.action)}
               @nsb-close=${() => (this.selected = null)}
+              @nsb-confirm=${(e: CustomEvent<Confirm>) => (this.confirm = e.detail)}
             ></nsb-sandbox-drawer>`
           : nothing}
       </div>

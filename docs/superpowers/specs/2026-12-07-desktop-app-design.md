@@ -204,9 +204,16 @@ in `desktop/design/parity/`):
   modified files (`git status` of the clone), MCP, skills.
 - **Sandboxes:** table (name, agent/image, state, CPU, RAM, ports, project,
   uptime) with bulk actions; row → detail drawer with tabs Overview, Logs,
-  Files (fs_list/read; drag-drop upload = `fs_copy_from_host`), Snapshots,
-  Env/Secrets. "Open terminal" sends it to the Workspace.
+  Files (fs_list/read, preview ≤ 1 MiB; drag-drop or Upload… streams host
+  files with `fs_write_stream` — the app opens each with `O_NOFOLLOW`, skips
+  symlinks inside dropped folders and applies the TUI's 100 MB per-file
+  limit, so the runtime never resolves a host path), Snapshots, Env/Secrets
+  (names only; values go one way, into the runtime). Each tab is hidden when
+  the runtime lacks its capability. "Open terminal" sends it to the Workspace.
 - **Images / Volumes:** tables; Images is read-only until §5.5 verbs exist.
+  The helper serves volume verbs through a sandbox's supervisor, so the
+  Volumes view lists through the first running sandbox (and says so when none
+  runs).
 - **New agent sheet:** agent picker → model (from provider catalog) →
   project + branch → resources/permissions → env/secrets → Create. Equivalent to
   `/add` flags; shows the generated command line for copy.

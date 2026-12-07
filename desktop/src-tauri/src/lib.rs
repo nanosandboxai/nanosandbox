@@ -44,7 +44,9 @@ pub fn run() {
         .manage(commands::pty::PtyPanes::default())
         .manage(workspace)
         .manage(commands::app::Notices::default())
+        .manage(commands::logs::LogStreams::default())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let handle = app.handle().clone();
             std::thread::Builder::new()
@@ -92,6 +94,25 @@ pub fn run() {
             commands::agents::recent_projects,
             commands::agents::project_status,
             commands::palette::palette_complete,
+            commands::logs::logs_follow,
+            commands::logs::logs_stop,
+            commands::logs::logs_recent,
+            commands::fs::fs_list,
+            commands::fs::fs_read,
+            commands::fs::fs_upload,
+            commands::snapshots::snapshot_list,
+            commands::snapshots::snapshot_create,
+            commands::snapshots::snapshot_restore,
+            commands::snapshots::snapshot_fork,
+            commands::snapshots::snapshot_remove,
+            commands::snapshots::sandbox_fork,
+            commands::secrets::secret_list,
+            commands::secrets::secret_set,
+            commands::secrets::secret_remove,
+            commands::volumes::volume_list,
+            commands::volumes::volume_create,
+            commands::volumes::volume_remove,
+            commands::volumes::volume_browse,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| {

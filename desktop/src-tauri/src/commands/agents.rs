@@ -1,6 +1,7 @@
 //! New agent IPC: the agent catalog, creating an agent into a new pane, the
 //! sheet's `/add` preview, project status and recent projects.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -15,6 +16,8 @@ use crate::new_agent::{
 };
 use crate::persist::{desktop_dir, RECENT_FILE};
 use crate::recent::{self, RecentProject};
+
+use super::secrets::{names_or_empty, RuntimeSecretNames};
 
 /// One credential key an agent accepts, and whether the app's environment
 /// has it. Never carries the value.
@@ -110,6 +113,34 @@ fn host_has(key: &str) -> bool {
     std::env::var_os(key).is_some_and(|v| !v.is_empty())
 }
 
+/// A key is configured when the app's environment has it **or** the
+/// runtime's secret store does. A GUI-launched macOS app gets almost no shell
+/// environment, so the store is often the only place a key shows up.
+pub fn configured_in<'a>(
+    env: &'a dyn Fn(&str) -> bool,
+    store: &'a BTreeSet<String>,
+) -> impl Fn(&str) -> bool + 'a {
+    move |key| env(key) || store.contains(key)
+}
+
+/// Key names in the runtime's secret stores (empty, logged, when the runtime
+/// is unreachable: the environment still counts).
+fn runtime_secret_names(app: &AppHandle) -> BTreeSet<String> {
+    match super::sandboxes::connect(app) {
+        Ok((client, status)) => names_or_empty(&RuntimeSecretNames {
+            client: &client,
+            capabilities: &status.capabilities,
+        }),
+        Err(e) => {
+            eprintln!(
+                "nanosb-desktop: runtime secret names unavailable: {}",
+                e.message
+            );
+            BTreeSet::new()
+        }
+    }
+}
+
 fn host_value(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.is_empty())
 }
@@ -187,10 +218,16 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     Ok(id)
 }
 
-/// The agents the sheet offers.
+/// The agents the sheet offers; a key counts as configured when the app's
+/// environment or the runtime's secret store has it.
 #[tauri::command]
-pub async fn agents_catalog() -> Result<Vec<AgentOption>, ApiError> {
-    blocking(|| Ok(catalog(&host_has))).await
+pub async fn agents_catalog(app: AppHandle) -> Result<Vec<AgentOption>, ApiError> {
+    blocking(move || {
+        let store = runtime_secret_names(&app);
+        let has = configured_in(&host_has, &store);
+        Ok(catalog(&has))
+    })
+    .await
 }
 
 /// Create an agent into a new pane (see [`start_create`]).
@@ -208,15 +245,22 @@ pub fn agent_add_command(req: NewAgentReq) -> Result<String, ApiError> {
         .map_err(|e| ApiError::new(ApiErrorCode::Conflict, e.to_string()))
 }
 
-/// Whether the app's environment has each key (names only; never values).
+/// Whether the app's environment or the runtime's secret store has each key
+/// (names only; never values).
 #[tauri::command]
-pub fn env_keys(keys: Vec<String>) -> Vec<ProviderStatus> {
-    keys.into_iter()
-        .map(|key| ProviderStatus {
-            configured: host_has(&key),
-            key,
-        })
-        .collect()
+pub async fn env_keys(app: AppHandle, keys: Vec<String>) -> Result<Vec<ProviderStatus>, ApiError> {
+    blocking(move || {
+        let store = runtime_secret_names(&app);
+        let has = configured_in(&host_has, &store);
+        Ok(keys
+            .into_iter()
+            .map(|key| ProviderStatus {
+                configured: has(&key),
+                key,
+            })
+            .collect())
+    })
+    .await
 }
 
 /// Recent projects, most recent first.
@@ -287,6 +331,42 @@ mod tests {
         );
         let omc = cat.iter().find(|a| a.name == "oh-my-claude").unwrap();
         assert!(!omc.browser_sign_in);
+    }
+
+    struct FakeStore(Result<BTreeSet<String>, ApiError>);
+
+    impl super::super::secrets::SecretNames for FakeStore {
+        fn secret_names(&self) -> Result<BTreeSet<String>, ApiError> {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn keys_in_the_runtime_secret_store_count_as_configured() {
+        let store = names_or_empty(&FakeStore(Ok(BTreeSet::from([
+            "OPENAI_API_KEY".to_string()
+        ]))));
+        // The GUI app's environment has nothing.
+        let env = |_: &str| false;
+        let cat = catalog(&configured_in(&env, &store));
+        let codex = cat.iter().find(|a| a.name == "codex").unwrap();
+        let status = |k: &str| {
+            codex
+                .providers
+                .iter()
+                .find(|p| p.key == k)
+                .map(|p| p.configured)
+        };
+        assert_eq!(status("OPENAI_API_KEY"), Some(true), "from the store");
+        assert_eq!(status("CODEX_API_KEY"), Some(false));
+
+        // Env alone still counts; a store that cannot answer adds nothing.
+        let broken = names_or_empty(&FakeStore(Err(ApiError::runtime_unavailable("down"))));
+        assert!(broken.is_empty());
+        let env = |k: &str| k == "CODEX_API_KEY";
+        let has = configured_in(&env, &broken);
+        assert!(has("CODEX_API_KEY"));
+        assert!(!has("OPENAI_API_KEY"));
     }
 
     #[test]

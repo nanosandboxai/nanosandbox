@@ -1,14 +1,16 @@
 // Dev-only mock IPC for visual parity with desktop/design/sketches/index.html.
 //
 // Loaded only from `main.ts` under `import.meta.env.DEV` when the URL has
-// `?mock=ws|sb|first|new|pal`, so `vite build` drops it (scripts/assert-no-mock.mjs
+// `?mock=ws|sb|vol|first|new|pal` (plus `&tab=logs|files|snapshots|env` on
+// `sb`), so `vite build` drops it (scripts/assert-no-mock.mjs
 // checks dist/ for MOCK_MARKER). It answers every IPC command with the same
 // sample data the sketch shows: claude a3f9c1 / codex 7be210 / goose c41d08
 // (loading) / opencode 91aa4e (headless), the six Sandboxes rows, the New
-// agent sheet's four agents, and the palette's `/k` completions.
+// agent sheet's four agents, the palette's `/k` completions, and the drawer
+// tabs' / Volumes data (src/ipc/mock-drawer.ts).
 import { Channel } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
-import { mockIPC } from "@tauri-apps/api/mocks";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { ApiError } from "./bindings/ApiError";
 import type { AppBootstrap } from "./bindings/AppBootstrap";
 import type { ChangedFile } from "./bindings/ChangedFile";
@@ -23,6 +25,8 @@ import type { NewAgentReq } from "./bindings/NewAgentReq";
 import type { PaletteItem } from "./bindings/PaletteItem";
 import type { RecentProject as RecentProjectEntry } from "./bindings/RecentProject";
 import { METRICS_EVENT, WORKSPACE_EVENT } from "./client";
+import { drawerHandle } from "./mock-drawer";
+import type { DrawerTab } from "../drawer";
 import type { NsbShell } from "../components/nsb-shell";
 import type { NsbSandboxes } from "../components/nsb-sandboxes";
 import type { NsbWorkspace } from "../components/nsb-workspace";
@@ -30,9 +34,16 @@ import type { NsbWorkspace } from "../components/nsb-workspace";
 /** A string only this module contains; the build asserts dist/ lacks it. */
 export const MOCK_MARKER = "nsb-dev-mock-ipc";
 
-export type MockScreen = "ws" | "sb" | "first" | "new" | "pal";
+export type MockScreen = "ws" | "sb" | "vol" | "first" | "new" | "pal";
 
-const SCREENS: readonly MockScreen[] = ["ws", "sb", "first", "new", "pal"];
+const SCREENS: readonly MockScreen[] = ["ws", "sb", "vol", "first", "new", "pal"];
+
+const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots", "env"];
+
+/** The drawer tab `?tab=` asks for on the `sb` screen. */
+export function mockTab(value: string | null): DrawerTab {
+  return TABS.find((t) => t === value) ?? "overview";
+}
 
 export function isMockScreen(value: string): value is MockScreen {
   return (SCREENS as readonly string[]).includes(value);
@@ -429,8 +440,11 @@ class MockBackend {
         return (Array.isArray(args.keys) ? args.keys : []).map((key) => ({ key: String(key), configured: CONFIGURED.has(String(key)) }));
       case "palette_complete":
         return paletteItems(String(args.input ?? ""), this.snap.panes);
-      default:
-        throw unsupported(cmd);
+      default: {
+        const v = drawerHandle(cmd, args, (channel, index, message) => internals().runCallback(channel, { index, message }));
+        if (v === undefined) throw unsupported(cmd);
+        return v;
+      }
     }
   }
 }
@@ -445,6 +459,7 @@ export function installMock(value: string): MockScreen | null {
     return null;
   }
   const backend = new MockBackend(value);
+  mockWindows("main");
   mockIPC((cmd, args) => backend.handle(cmd, (args ?? {}) as Record<string, unknown>), { shouldMockEvents: true });
   void backend.playLoading();
   console.info(`nanosb: ${MOCK_MARKER} serving the "${value}" sketch screen`);
@@ -452,13 +467,19 @@ export function installMock(value: string): MockScreen | null {
 }
 
 /** Put the mounted shell into the sketch screen's state. */
-export async function showScreen(shell: NsbShell, screen: MockScreen): Promise<void> {
+export async function showScreen(shell: NsbShell, screen: MockScreen, tab: DrawerTab = "overview"): Promise<void> {
   shell.drawLights = true;
   if (screen === "sb") shell.view = "sandboxes";
+  if (screen === "vol") shell.view = "volumes";
   await shell.updateComplete;
   if (screen === "sb") {
     const table = shell.shadowRoot?.querySelector<NsbSandboxes>("nsb-sandboxes");
-    if (table) table.selected = "claude-a3f9c1";
+    if (table) {
+      table.selected = "claude-a3f9c1";
+      await table.updateComplete;
+      const drawer = table.shadowRoot?.querySelector("nsb-sandbox-drawer");
+      if (drawer) drawer.tab = tab;
+    }
   }
   if (screen === "ws") {
     await delay(300);
