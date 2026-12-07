@@ -1,0 +1,16 @@
+[package]
+name = "nanosb-commands"
+version.workspace = true
+edition = "2021"
+description = "Shared slash-command parser, help table and completion (no TUI, no FFI)"
+license = "Apache-2.0"
+repository = "https://github.com/nanosandboxai/nanosandbox"
+authors = ["DevDone Labs"]
+
+[lib]
+name = "nanosb_commands"
+path = "src/lib.rs"
+
+[dependencies]
+# FFI-free (`vm` feature off): only used for `sandbox::Permissions` parsing.
+sandbox = { path = "../../sandbox/crates/sandbox", default-features = false }

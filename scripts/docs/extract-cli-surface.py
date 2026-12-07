@@ -3,7 +3,7 @@
 
 Reads the clap definitions in ``src/main.rs`` (subcommands, long/short flags,
 global flags, aliases, nested subcommands) and the TUI slash-command surface in
-``src/tui/commands.rs`` (``HELP_ENTRIES`` + the slash-command parser literals)
+``crates/commands/src/lib.rs`` (``HELP_ENTRIES`` + the slash-command parser literals)
 and writes ``scripts/docs/cli-surface.json``.
 
 Deterministic: the same source files always produce the same JSON (no
@@ -20,7 +20,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CLI_RS = os.path.join(ROOT, "src", "main.rs")
-TUI_RS = os.path.join(ROOT, "src", "tui", "commands.rs")
+TUI_RS = os.path.join(ROOT, "crates", "commands", "src", "lib.rs")
 DEFAULT_OUT = os.path.join(ROOT, "scripts", "docs", "cli-surface.json")
 
 
@@ -343,7 +343,7 @@ def main():
         "about": "Machine-readable CLI + TUI surface for docs-accuracy checks.",
         "sources": {
             "cli": "src/main.rs",
-            "tui": "src/tui/commands.rs",
+            "tui": "crates/commands/src/lib.rs",
             "extractor": "scripts/docs/extract-cli-surface.py",
         },
         "cli": build_cli(tokenize(read(CLI_RS))),

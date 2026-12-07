@@ -2133,3 +2133,11 @@ async fn spawn_supervisor_panel_reports_project_mount_failure() {
         _ => panic!("second event must be SandboxFailed"),
     }
 }
+
+#[test]
+fn theme_names_match_parser_theme_names() {
+    assert_eq!(super::theme::ALL_THEME_NAMES, commands::THEME_NAMES);
+    for n in commands::THEME_NAMES {
+        assert!(n.parse::<super::theme::ThemeName>().is_ok(), "{n}");
+    }
+}

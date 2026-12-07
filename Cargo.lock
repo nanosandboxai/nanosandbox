@@ -2168,6 +2168,7 @@ dependencies = [
  "libc",
  "log",
  "nanosb-client",
+ "nanosb-commands",
  "nanosb-host",
  "nanosb-protocol",
  "png",
@@ -2198,6 +2199,13 @@ dependencies = [
  "nanosb-protocol",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "nanosb-commands"
+version = "0.3.0"
+dependencies = [
+ "sandbox",
 ]
 
 [[package]]

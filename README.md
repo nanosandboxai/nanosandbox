@@ -11,6 +11,7 @@ sandboxes (via [libkrun](https://github.com/containers/libkrun)).
 | `crates/protocol` | Versioned NDJSON protocol types (source of truth for the wire) |
 | `crates/client` | `SandboxClient` + live conformance tests |
 | `crates/conformance` | CI-safe protocol conformance harness |
+| `crates/commands` | Shared slash-command parser, help table, completion (no TUI, no FFI) |
 | `crates/host` | Thin host layer: supervisor client + state, shared agent create path (no TUI, no FFI) |
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` holds the FFI-free config types |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |

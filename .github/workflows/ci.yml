@@ -91,7 +91,7 @@ jobs:
       - name: Sandbox builds without libkrun (no-vm)
         run: |
           cargo test -p sandbox --no-default-features --test no_vm
-          scripts/check-no-ffi.sh sandbox nanosb-host
+          scripts/check-no-ffi.sh sandbox nanosb-host nanosb-commands
 
       - name: Unit tests (runtime)
         run: cargo test -p runtime --lib

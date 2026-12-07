@@ -2,7 +2,7 @@
 """check-docs-surface.py — accuracy checks for docs/** markdown.
 
 Checks (against ``scripts/docs/cli-surface.json``, regenerated from
-:file:`src/main.rs` + :file:`src/tui/commands.rs`):
+:file:`src/main.rs` + :file:`crates/commands/src/lib.rs`):
 
 1. Every ``nanosb <subcommand>`` invocation inside fenced code blocks must name
    a real subcommand (aliases like ``nanosb delete`` resolve via the aliases).

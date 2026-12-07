@@ -5,7 +5,7 @@
 #   1. Surface-based checks via scripts/docs/check-docs-surface.py, which
 #      validates fenced-block commands/flags, relative links, and the
 #      Windows/WHPX/HCS platform guard against scripts/docs/cli-surface.json
-#      (regenerated from src/main.rs + src/tui/commands.rs).
+#      (regenerated from src/main.rs + crates/commands/src/lib.rs).
 #   2. Grep-based spot checks on README + component docs (below).
 #
 # Usage: scripts/check-docs.sh [DOCS_DIR]

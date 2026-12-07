@@ -51,7 +51,7 @@ check "Cargo.toml [workspace.package] version is 9.9.9" \
 check "Cargo.lock workspace members are 9.9.9" \
   awk '
     /^name = "nanosb-cli"/ || /^name = "nanosandbox"/ || /^name = "nanosb-protocol"/ || \
-    /^name = "nanosb-client"/ || /^name = "nanosb-host"/ || /^name = "nanosb-conformance"/ || \
+    /^name = "nanosb-client"/ || /^name = "nanosb-host"/ || /^name = "nanosb-commands"/ || /^name = "nanosb-conformance"/ || \
     /^name = "sandbox"/ || /^name = "gateway"/ || /^name = "runtime"/ || \
     /^name = "runtime-config"/ || /^name = "libkrun-sys"/ {
       want=1; next
