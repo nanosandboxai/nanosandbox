@@ -75,8 +75,13 @@ place to see and clean up everything the runtime owns.
 - **PTY output is a UTF-8 `String` inside NDJSON** (`GuestEvent::Stdout {
   data: String }`), and `ExecPtySession::send_input` uses
   `from_utf8_lossy`. Throughput is fine, but multi-byte sequences split across
-  chunks can be mangled; the plan adds an additive `data_base64` field behind a
-  capability if the spike confirms it (§6).
+  chunks can be mangled. **DSK-6 spike result:** the lossy step is in the guest
+  exec-agent (`guest/crates/exec-agent/src/main.rs`, `from_utf8_lossy` per
+  4096-byte read); the host passes the string through unchanged, so a host-side
+  `data_base64` field cannot recover the bytes and was not added. The fix is a
+  guest-only, protocol-compatible change (carry incomplete UTF-8 between reads)
+  tracked as a follow-up; the desktop bridge already carries split sequences
+  correctly once the guest stops replacing them.
 - **`ExecPtySession` is one blocking connection** where `send_input` waits for
   an ack while reading. The desktop needs a reader/writer split
   (`ExecPtySession::split()`), added to `crates/client`.
