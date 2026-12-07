@@ -1,0 +1,153 @@
+# Exec channel (host ↔ in-guest exec agent)
+
+The exec channel is the **private** link between the host and the guest
+`exec-agent` (`guest/crates/exec-agent`). It carries `nanosb exec`, the TUI's
+interactive agent terminals, guest filesystem calls and uploads. It is not the
+public NDJSON protocol ([`protocol.md`](protocol.md)); SDKs never speak it
+directly.
+
+- **Transport.** The agent listens on vsock port 1024 inside the guest. libkrun
+  bridges it to the host unix socket `<sandbox_dir>/exec.sock`. The supervisor
+  chmods that socket to `0600` as soon as it appears.
+- **Admission.** The agent serves only connections whose vsock peer is the host
+  (CID 2). Connections from inside the guest (loopback CID 1) are closed. See
+  [`../architecture/terminal-transport-security.md`](../architecture/terminal-transport-security.md).
+- **Concurrency.** Each connection is served on its own thread, up to 64 at
+  once. Connection 65 receives a v1 `error` event, `exec agent busy: too many
+  connections`, and is closed. The host maps that to `ExecError::Busy`, which
+  it retries.
+- **Implementations.** The guest is `guest/crates/exec-agent/src/{serve,wire,process,session}.rs`.
+  The host is `runtime/crates/runtime/src/exec.rs` (`ExecClient`). The shared
+  codec is `crates/protocol/src/exec_v2.rs`, with `utf8_carry.rs` beside it.
+
+## Version negotiation
+
+Every connection starts in **v1**. A v2-capable host sends this as its first
+v1 frame:
+
+```json
+{"type": "hello", "versions": [2, 1]}
+```
+
+| Guest | Reply (v1 frame) | Then |
+|---|---|---|
+| v2 agent | `{"type":"hello_ack","version":2}` | both sides switch to v2 framing |
+| pre-v2 agent | `{"type":"error","message":…}` (it cannot parse the frame) | the host continues **in v1 on the same connection** |
+
+So a new host works with an old guest, and an old host (which never sends
+`hello`) works with a new guest. Set `NANOSB_EXEC_PROTOCOL=1` on the host to
+never offer v2; this is an escape hatch. `ExecClient::probe()` performs the
+handshake alone. The supervisor uses it as the readiness signal, and the result
+is recorded as `exec_ready` in `state.json`.
+
+## v1 framing
+
+Each frame is a `u32` little-endian length followed by that many bytes of JSON.
+The maximum frame is 64 MiB in both directions. The host rejects a larger
+length from the header alone, without allocating.
+
+| Direction | Frame |
+|---|---|
+| host → guest | `ExecRequest` `{command, args, shell, cwd?, env, timeout_secs, rlimits, tty, cols, rows}` starts a command |
+| host → guest | control: `{"type":"stdin","data":…,"data_b64"?:…}`, `stdin_close`, `signal {signal}`, `resize {cols,rows}`, `kill` |
+| host → guest | `FsRequest` (see [`protocol.md` §8](protocol.md#8-guest-filesystem-frames)) |
+| guest → host | `started {pid}`, `stdout {data}`, `stderr {data}`, `exit {code}`, `error {message}`, `FsResponse` |
+
+v1 strings are JSON, so they can't carry arbitrary bytes:
+
+- **Output.** The guest decodes output with a carry-over UTF-8 decoder
+  (`Utf8Carry`). A character split across reads is sent whole, and only bytes
+  that really are invalid become `U+FFFD`.
+- **Input.** When stdin bytes are not valid UTF-8, the host also sends
+  `data_b64` (the exact bytes, base64). A guest that knows the field writes
+  those bytes. An older guest ignores it and writes the lossy `data`.
+
+## v2 framing
+
+Each frame is `[kind: u8][flags: u8][len: u32 LE][payload]`. `flags` is
+reserved and set to 0. The header and payload are always written with a single
+`write`, so writers never interleave.
+
+| Kind | Code | Dir | Payload |
+|---|---|---|---|
+| `REQ` | `0x01` | h→g | JSON `ExecRequest` |
+| `STDIN` | `0x02` | h→g | raw bytes |
+| `STDOUT` | `0x03` | g→h | raw bytes (PTY output in tty mode) |
+| `STDERR` | `0x04` | g→h | raw bytes |
+| `RESIZE` | `0x05` | h→g | JSON `{cols, rows}` |
+| `SIGNAL` | `0x06` | h→g | JSON `{signal}` |
+| `EXIT` | `0x07` | g→h | JSON `{code}` |
+| `ERROR` | `0x08` | g→h | JSON `{message}` |
+| `STARTED` | `0x09` | g→h | JSON `{pid}` |
+| `STDIN_CLOSE` | `0x0A` | h→g | — |
+| `KILL` | `0x0B` | h→g | — |
+| `FS_REQ` / `FS_RESP` | `0x10` / `0x11` | h→g / g→h | JSON `FsRequest` / `FsResponse` |
+| `FS_DATA` / `FS_END` | `0x12` / `0x13` | — | reserved (not used yet) |
+| `SESSION_OPEN` | `0x20` | h→g | JSON `{request: ExecRequest, policy: DetachPolicy}` |
+| `SESSION_ATTACH` | `0x21` | h→g | JSON `{id, since}` |
+| `SESSION_DETACH` | `0x22` | h→g | — |
+| `SESSION_LIST` | `0x23` | h→g | — (reply `SESSION_LIST_RESP`) |
+| `SESSION_CLOSE` | `0x24` | h→g | JSON `{id}` (reply `SESSION_INFO`) |
+| `SESSION_INFO` | `0x25` | g→h | JSON `SessionInfo {id, pid, offset, ring_start, exited?, attached}` |
+| `SESSION_LIST_RESP` | `0x26` | g→h | JSON `{sessions: [SessionInfo]}` |
+
+There are three payload limits:
+
+- Data kinds: 4 MiB.
+- `FS_REQ`/`FS_RESP`: 64 MiB.
+- Every other kind: 64 KiB.
+
+A header over the limit closes the connection before the body is read. An
+unknown kind gets an `ERROR` reply and the connection keeps serving. The host
+skips unknown kinds it receives. These codes are pinned by
+`v2_kind_codes_are_pinned`.
+
+Host filesystem calls (`fs_*`, uploads) still use v1 framing. `FS_REQ` exists
+so a v2 connection can make them, and streamed `FS_DATA` is reserved for later.
+
+## Persistent sessions (v2)
+
+A plain `REQ` command is bound to its connection: it is SIGKILLed when the
+connection closes. A **session** (`SESSION_OPEN`) outlives its connection:
+
+- **Replay ring.** Output also goes into a 1 MiB ring buffer. `offset` counts
+  every output byte the session has produced, and `ring_start` is the offset of
+  the oldest byte still held.
+- **Detach.** When the connection closes or sends `SESSION_DETACH`, the process
+  keeps running.
+- **Attach.** `SESSION_ATTACH {id, since}` replies with `SESSION_INFO`, then
+  every byte after `since` that is still in the ring, then the exit code if the
+  process already exited, then live output. While the replay is sent, live
+  output is held back, so nothing is duplicated or reordered.
+- **Detach policy.** `{"mode":"keep_running","idle_limit_secs":N}` kills the
+  process after N seconds detached (0 = never). `{"mode":"kill_after","grace_secs":N}`
+  kills it N seconds after the last detach. A reaper runs every second.
+- **Exited sessions.** A session that has exited and is detached is forgotten
+  after 5 minutes.
+- **Process groups.** A tty session's process group is killed as a whole, so no
+  orphan keeps the PTY open.
+
+The TUI opens every interactive agent as a session with
+`keep_running { idle_limit_secs: NANOSB_SESSION_IDLE_SECS }` (default 3600). It
+re-attaches at three points:
+
+- **Transient disconnect.** It attaches to the panel's session id from the last
+  offset it displayed, so only the missed output is replayed.
+- **`/reconnect`.** The screen is cleared, so it replays from `ring_start`.
+- **Fresh attach to a running sandbox (e.g. after the TUI was killed).** It picks
+  up the newest live, detached session with a full replay, instead of starting a
+  second agent.
+
+If the session is gone, or the guest predates v2, the TUI starts a new agent as
+before.
+
+## Compatibility matrix
+
+| Host \ Guest | v1 agent (≤ 0.3.x) | v2 agent |
+|---|---|---|
+| ≤ 0.3.x host | v1 | v1 (no `hello` sent) |
+| current host | v1 after the `hello` error; no sessions (TUI falls back to plain exec) | v2 with sessions |
+
+Local CLI, the cloud node agent (`nanosb supervise --spec -`) and the
+containerd shim all reach the guest through this same `ExecClient`. None of
+them builds exec frames itself, so all three negotiate identically.
