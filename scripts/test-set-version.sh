@@ -15,7 +15,8 @@ trap 'rm -rf "$TMP"' EXIT
 # --- build a minimal repo skeleton in $TMP ----------------------------------
 mkdir -p "$TMP/scripts" \
          "$TMP/sdk/python" "$TMP/sdk/typescript" "$TMP/sdk/java" "$TMP/sdk/rust" \
-         "$TMP/guest/crates/exec-agent" "$TMP/crates/client"
+         "$TMP/guest/crates/exec-agent" "$TMP/crates/client" \
+         "$TMP/desktop/src-tauri"
 
 cp "$REPO_ROOT/scripts/set-version.sh" "$TMP/scripts/set-version.sh"
 cp "$REPO_ROOT/Cargo.toml"              "$TMP/Cargo.toml"
@@ -26,6 +27,9 @@ cp "$REPO_ROOT/sdk/java/pom.xml"                   "$TMP/sdk/java/pom.xml"
 cp "$REPO_ROOT/sdk/rust/Cargo.toml"                "$TMP/sdk/rust/Cargo.toml"
 cp "$REPO_ROOT/guest/crates/exec-agent/Cargo.toml" "$TMP/guest/crates/exec-agent/Cargo.toml"
 cp "$REPO_ROOT/crates/client/Cargo.toml"          "$TMP/crates/client/Cargo.toml"
+cp "$REPO_ROOT/desktop/package.json"               "$TMP/desktop/package.json"
+cp "$REPO_ROOT/desktop/package-lock.json"          "$TMP/desktop/package-lock.json"
+cp "$REPO_ROOT/desktop/src-tauri/tauri.conf.json"  "$TMP/desktop/src-tauri/tauri.conf.json"
 
 # --- run set-version.sh against the temp copy -------------------------------
 "$TMP/scripts/set-version.sh" 9.9.9
@@ -52,6 +56,7 @@ check "Cargo.lock workspace members are 9.9.9" \
   awk '
     /^name = "nanosb-cli"/ || /^name = "nanosandbox"/ || /^name = "nanosb-protocol"/ || \
     /^name = "nanosb-client"/ || /^name = "nanosb-host"/ || /^name = "nanosb-commands"/ || /^name = "nanosb-conformance"/ || \
+    /^name = "nanosb-desktop"/ || \
     /^name = "sandbox"/ || /^name = "gateway"/ || /^name = "runtime"/ || \
     /^name = "runtime-config"/ || /^name = "libkrun-sys"/ {
       want=1; next
@@ -80,6 +85,21 @@ check "guest/crates/exec-agent/Cargo.toml version is 9.9.9" \
 
 check "sdk/rust/Cargo.toml still uses version.workspace = true" \
   grep -q '^version\.workspace = true' "$TMP/sdk/rust/Cargo.toml"
+
+check "desktop/package.json version is 9.9.9" \
+  grep -q '^  "version": "9.9.9"' "$TMP/desktop/package.json"
+
+check "desktop/src-tauri/tauri.conf.json version is 9.9.9" \
+  grep -q '^  "version": "9.9.9"' "$TMP/desktop/src-tauri/tauri.conf.json"
+
+check "desktop/package-lock.json root versions are 9.9.9 (deps untouched)" \
+  awk '
+    /^  "version": / && !t { t=1; top = ($0 ~ /"9.9.9"/) }
+    /^    "": \{/ { inr=1 }
+    inr && /^      "version": / { root = ($0 ~ /"9.9.9"/); inr=0 }
+    /"version": "9.9.9"/ { n++ }
+    END { exit !(top && root && n == 2) }
+  ' "$TMP/desktop/package-lock.json"
 
 # --- prerelease versions must be accepted (release candidates) --------------
 "$TMP/scripts/set-version.sh" 9.9.9-rc1

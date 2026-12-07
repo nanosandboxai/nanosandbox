@@ -21,6 +21,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # desktop/src-tauri (nanosb-desktop) is a workspace member; Tauri needs
+      # the WebKitGTK stack to build on Linux.
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
 
@@ -51,6 +59,14 @@ jobs:
 
       - name: Install build dependencies
         run: bash runtime/scripts/ci/install-deps-apt.sh
+
+      # desktop/src-tauri (nanosb-desktop) is a workspace member; Tauri needs
+      # the WebKitGTK stack to build on Linux.
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.94.0
@@ -91,13 +107,47 @@ jobs:
       - name: Sandbox builds without libkrun (no-vm)
         run: |
           cargo test -p sandbox --no-default-features --test no_vm
-          scripts/check-no-ffi.sh sandbox nanosb-host nanosb-commands
+          scripts/check-no-ffi.sh sandbox nanosb-host nanosb-commands nanosb-desktop
 
       - name: Unit tests (runtime)
         run: cargo test -p runtime --lib
 
       - name: Unit tests (protocol)
         run: cargo test -p nanosb-protocol
+
+      - name: Unit tests (desktop core)
+        run: cargo test -p nanosb-desktop
+
+      - name: Desktop IPC bindings are up to date
+        run: |
+          if [ -n "$(git status --porcelain -- desktop/src/ipc/bindings)" ]; then
+            echo "::error::desktop/src/ipc/bindings is stale; run cargo test -p nanosb-desktop and commit"
+            git status --porcelain -- desktop/src/ipc/bindings
+            exit 1
+          fi
+
+  desktop-frontend:
+    name: Desktop frontend (Vitest + build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install
+        run: npm --prefix desktop ci
+
+      - name: Unit tests
+        run: npm --prefix desktop test
+
+      - name: Type-check and build
+        run: npm --prefix desktop run build
 
   host-layer:
     name: Host layer (FFI/TUI-free)
