@@ -135,6 +135,13 @@ impl Connection {
         }
     }
 
+    /// Take the connection apart into its write half and its buffered read
+    /// half (plus the read scratch buffer). Both halves refer to the same
+    /// socket, so a frame buffered by the reader is never lost.
+    pub(crate) fn into_parts(self) -> (UnixStream, BufReader<UnixStream>, String) {
+        (self.stream, self.reader, self.scratch)
+    }
+
     /// Disable read timeouts (for long-lived streams).
     pub fn clear_read_timeout(&mut self) -> Result<()> {
         self.stream.set_read_timeout(None)?;

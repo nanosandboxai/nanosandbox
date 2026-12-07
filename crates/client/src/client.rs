@@ -1258,6 +1258,110 @@ impl ExecPtySession {
     }
 }
 
+impl ExecPtySession {
+    /// Split the session into an independent reader and writer so output can
+    /// be read on one thread while input/resize frames are written from
+    /// another. Events buffered by an earlier `send_input`/`resize` ack wait
+    /// are handed to the reader first.
+    ///
+    /// After a split the writer no longer waits for acks: the supervisor's
+    /// `ok` replies arrive on the read side and [`PtyReader::next`] drops them;
+    /// an input failure surfaces there as an `Err`.
+    pub fn split(self) -> Result<(PtyReader, PtyWriter)> {
+        let (stream, reader, scratch) = self.conn.into_parts();
+        Ok((
+            PtyReader {
+                reader,
+                scratch,
+                pending: self.pending,
+                ended: false,
+            },
+            PtyWriter { stream },
+        ))
+    }
+}
+
+/// The read half of a split [`ExecPtySession`].
+pub struct PtyReader {
+    reader: std::io::BufReader<std::os::unix::net::UnixStream>,
+    scratch: String,
+    pending: std::collections::VecDeque<GuestEvent>,
+    ended: bool,
+}
+
+impl PtyReader {
+    /// Block for the next guest event. The terminal event (`exit` or `error`)
+    /// is returned once, then `None`; `None` also on EOF (the stream was
+    /// closed, e.g. by [`PtyWriter::shutdown`]). Acks for writer frames are
+    /// consumed silently; an error frame (e.g. a failed input write) is `Err`.
+    // Fallible (`Result<Option<_>>`), so it cannot be `Iterator::next`.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Result<Option<GuestEvent>> {
+        if self.ended {
+            return Ok(None);
+        }
+        if let Some(ev) = self.pending.pop_front() {
+            self.ended = is_stream_end(&ev);
+            return Ok(Some(ev));
+        }
+        loop {
+            let frame =
+                nanosb_protocol::read_message::<_, Response>(&mut self.reader, &mut self.scratch)?;
+            match frame {
+                None => {
+                    self.ended = true;
+                    return Ok(None);
+                }
+                Some(Response::Guest(ev)) => {
+                    self.ended = is_stream_end(&ev);
+                    return Ok(Some(ev));
+                }
+                Some(Response::Error(e)) => return Err(Error::Protocol(e)),
+                // `ok` acks for frames the writer sent, and anything else
+                // a newer helper may interleave.
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+/// The write half of a split [`ExecPtySession`]: fire-and-forget frames.
+pub struct PtyWriter {
+    stream: std::os::unix::net::UnixStream,
+}
+
+impl PtyWriter {
+    /// Send raw bytes to the guest process's stdin.
+    ///
+    /// The wire carries stdin as a JSON string, so invalid UTF-8 (only a
+    /// binary paste can produce it; terminal keystrokes are UTF-8) is replaced
+    /// with U+FFFD — the same lossy conversion as
+    /// [`ExecPtySession::send_input`].
+    pub fn input(&mut self, bytes: &[u8]) -> Result<()> {
+        let data = String::from_utf8_lossy(bytes).into_owned();
+        nanosb_protocol::write_message(&mut self.stream, &ExecInput { data })?;
+        Ok(())
+    }
+
+    /// Resize the exec PTY.
+    pub fn resize(&mut self, cols: u16, rows: u16) -> Result<()> {
+        nanosb_protocol::write_message(&mut self.stream, &ExecResize { cols, rows })?;
+        Ok(())
+    }
+
+    /// Close the session's socket in both directions. The supervisor treats
+    /// the hang-up as "client gone" and kills the guest process; a reader
+    /// blocked in [`PtyReader::next`] returns `None`.
+    pub fn shutdown(&self) -> Result<()> {
+        match self.stream.shutdown(std::net::Shutdown::Both) {
+            Ok(()) => Ok(()),
+            // Already closed by the peer: nothing left to shut down.
+            Err(e) if e.kind() == std::io::ErrorKind::NotConnected => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
 /// The default `$NANOSB_HOME` root, exposed for SDK parity.
 pub fn home() -> PathBuf {
     nanosb_home()
@@ -1577,6 +1681,120 @@ mod tests {
         assert_eq!(
             sb.volume_fs("data").unwrap(),
             nanosb_home().join("volumes").join("data")
+        );
+    }
+
+    /// A reactive exec-pty server: echoes each `exec_input` as stdout after
+    /// acking it, and ends the stream with `exit 7` after a resize. Unlike
+    /// [`FakeHelper`] it only produces output in response to input, so a reader
+    /// blocked on the socket proves the writer can make progress concurrently.
+    fn echo_pty_server() -> (PathBuf, std::thread::JoinHandle<()>) {
+        use nanosb_protocol::{read_message, write_message};
+        use std::io::BufReader;
+        use std::os::unix::net::UnixListener;
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("nanosb-echo-pty-{}-{n}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let handle = std::thread::spawn(move || {
+            // Connection 1: `connect`'s capability handshake. Connection 2: the session.
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut w = stream.try_clone().unwrap();
+                let mut r = BufReader::new(stream);
+                let mut scratch = String::new();
+                let ok = || Response::Ok {
+                    version: "1".into(),
+                };
+                while let Ok(Some(req)) = read_message::<_, Request>(&mut r, &mut scratch) {
+                    let out: Vec<Response> = match req {
+                        Request::Hello(_) => vec![Response::HelloOk(HelloResponse {
+                            protocol: nanosb_protocol::PROTOCOL_VERSION.to_string(),
+                            helper_version: "test".into(),
+                            capabilities: Capability::all().to_vec(),
+                        })],
+                        Request::ExecStream(_) => vec![ok()],
+                        Request::ExecInput { data } => vec![
+                            ok(),
+                            Response::Guest(GuestEvent::Stdout {
+                                data: format!("echo:{data}"),
+                            }),
+                        ],
+                        Request::ExecResize { .. } => {
+                            vec![ok(), Response::Guest(GuestEvent::Exit { code: 7 })]
+                        }
+                        _ => vec![],
+                    };
+                    for resp in out {
+                        write_message(&mut w, &resp).unwrap();
+                    }
+                }
+            }
+        });
+        (path, handle)
+    }
+
+    #[test]
+    fn split_reader_writer_interleave() {
+        let (path, server) = echo_pty_server();
+        let c = SandboxClient::connect(&path).unwrap();
+        let session = c.sandbox("a").exec_pty(ExecRequest::new("cat")).unwrap();
+        let (mut reader, mut writer) = session.split().unwrap();
+        // The reader blocks on the socket before any output exists.
+        let reading = std::thread::spawn(move || {
+            let mut events = Vec::new();
+            while let Some(ev) = reader.next().unwrap() {
+                events.push(ev);
+            }
+            events
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        writer.input(b"hi").unwrap();
+        writer.resize(80, 24).unwrap();
+        let events = reading.join().unwrap();
+        assert_eq!(
+            events,
+            vec![
+                GuestEvent::Stdout {
+                    data: "echo:hi".into()
+                },
+                GuestEvent::Exit { code: 7 },
+            ]
+        );
+        drop(writer);
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn split_keeps_events_buffered_during_an_ack_wait() {
+        let h = FakeHelper::start();
+        h.push_script(r#"{"type":"ok","version":"1"}"#); // exec_stream ack
+        h.push_script(r#"{"type":"guest","event":"stdout","data":"early"}"#);
+        h.push_script(r#"{"type":"ok","version":"1"}"#); // send_input ack
+        h.push_script(r#"{"type":"guest","event":"stdout","data":"late"}"#);
+        h.push_script(r#"{"type":"guest","event":"exit","code":0}"#);
+        let c = SandboxClient::connect(h.path()).unwrap();
+        let mut session = c.sandbox("a").exec_pty(ExecRequest::new("cat")).unwrap();
+        session.send_input(b"x").unwrap(); // buffers "early" while waiting for the ack
+        let (mut reader, _writer) = session.split().unwrap();
+        let mut out = Vec::new();
+        while let Some(ev) = reader.next().unwrap() {
+            out.push(ev);
+        }
+        assert_eq!(
+            out,
+            vec![
+                GuestEvent::Stdout {
+                    data: "early".into()
+                },
+                GuestEvent::Stdout {
+                    data: "late".into()
+                },
+                GuestEvent::Exit { code: 0 },
+            ]
         );
     }
 }
