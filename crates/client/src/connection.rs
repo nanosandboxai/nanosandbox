@@ -26,10 +26,16 @@ pub struct Connection {
 impl Connection {
     /// Dial `path` and complete the `hello` handshake.
     pub fn dial(path: &Path) -> Result<Self> {
+        Self::dial_with_timeout(path, DEFAULT_TIMEOUT)
+    }
+
+    /// [`Connection::dial`] with a custom read/write timeout (covers the
+    /// handshake and every later call on this connection).
+    pub fn dial_with_timeout(path: &Path, timeout: Duration) -> Result<Self> {
         let stream = UnixStream::connect(path)
             .map_err(|e| Error::connect(format!("{}: {e}", path.display())))?;
-        stream.set_read_timeout(Some(DEFAULT_TIMEOUT)).ok();
-        stream.set_write_timeout(Some(DEFAULT_TIMEOUT)).ok();
+        stream.set_read_timeout(Some(timeout)).ok();
+        stream.set_write_timeout(Some(timeout)).ok();
         let reader = BufReader::new(stream.try_clone()?);
         let mut conn = Self {
             stream,

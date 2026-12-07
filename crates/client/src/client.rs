@@ -35,6 +35,8 @@ pub enum Backend {
 pub struct SandboxClient {
     backend: Backend,
     caps: Vec<Capability>,
+    /// Per-call read/write timeout; `None` keeps the 30 s default.
+    timeout: Option<Duration>,
 }
 
 impl SandboxClient {
@@ -54,6 +56,7 @@ impl SandboxClient {
                 sandbox: None,
             },
             caps,
+            timeout: None,
         })
     }
 
@@ -77,6 +80,7 @@ impl SandboxClient {
                 sandbox: Some(name),
             },
             caps,
+            timeout: None,
         })
     }
 
@@ -87,6 +91,7 @@ impl SandboxClient {
                 endpoint: endpoint.into(),
             },
             caps: Vec::new(),
+            timeout: None,
         }
     }
 
@@ -124,7 +129,18 @@ impl SandboxClient {
     /// Open a fresh negotiated connection.
     fn open(&self) -> Result<Connection> {
         let (socket, _) = self.socket()?;
-        Connection::dial(socket)
+        match self.timeout {
+            Some(t) => Connection::dial_with_timeout(socket, t),
+            None => Connection::dial(socket),
+        }
+    }
+
+    /// A copy of this client whose calls (including the `hello` handshake)
+    /// time out after `timeout` instead of 30 s. Streams clear the read
+    /// timeout themselves and are unaffected.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
     }
 
     /// Resolve a `name` for a request: use the explicit name, else the socket's

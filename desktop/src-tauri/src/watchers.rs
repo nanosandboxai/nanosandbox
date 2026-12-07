@@ -8,8 +8,9 @@
 //! resumes by itself once [`RuntimeMonitor`] reports a compatible helper again.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use nanosb_protocol::{SandboxInfo, SandboxState};
 use tauri::{AppHandle, Emitter, Manager};
@@ -18,7 +19,11 @@ use crate::dto::{
     label_keys, MetricsEvent, SandboxRow, SandboxRowState, SandboxesPatch, METRICS_EVENT,
     SANDBOXES_EVENT,
 };
+use crate::error::ApiError;
 use crate::runtime_mgr::RuntimeMonitor;
+
+/// Per-call timeout on the metrics path: a hung sandbox costs at most this.
+pub const METRICS_CALL_TIMEOUT: Duration = Duration::from_millis(1000);
 
 /// Poll period while the window is focused and the Sandboxes view is showing.
 pub const FAST_INTERVAL: Duration = Duration::from_millis(1000);
@@ -107,8 +112,12 @@ struct State {
     prev: Vec<SandboxRow>,
     /// Names whose metrics the visible rows want.
     metrics: Vec<String>,
-    /// Poll now instead of waiting out the interval.
+    /// List now instead of waiting out the interval.
     poke: bool,
+    /// Sample metrics now instead of waiting out the interval.
+    metrics_poke: bool,
+    /// Round-robin position into `metrics` for the next tick.
+    metrics_cursor: usize,
 }
 
 /// Shared watcher state (Tauri-managed). One instance, one thread.
@@ -131,6 +140,7 @@ impl Watchers {
         s.sandboxes_visible = sandboxes_visible;
         s.focused = focused;
         s.poke = true;
+        s.metrics_poke = true;
         self.wake.notify_all();
     }
 
@@ -148,7 +158,8 @@ impl Watchers {
             .into_iter()
             .filter(|n| seen.insert(n.clone()))
             .collect();
-        s.poke = true;
+        s.metrics_cursor = 0;
+        s.metrics_poke = true;
         self.wake.notify_all();
     }
 
@@ -164,7 +175,10 @@ impl Watchers {
 
     /// Ask for a poll as soon as possible (after an action).
     pub fn nudge(&self) {
-        self.lock().poke = true;
+        let mut s = self.lock();
+        s.poke = true;
+        s.metrics_poke = true;
+        drop(s);
         self.wake.notify_all();
     }
 
@@ -176,7 +190,7 @@ impl Watchers {
         patch
     }
 
-    /// Block until the next poll is due (interval elapsed or poked).
+    /// Block until the next list poll is due (interval elapsed or poked).
     fn wait_next(&self) {
         let mut s = self.lock();
         let interval = poll_interval(s.sandboxes_visible, s.focused);
@@ -190,56 +204,194 @@ impl Watchers {
         s.poke = false;
     }
 
-    /// Spawn the watcher thread for the app's lifetime.
+    /// Like [`Watchers::wait_next`] for the metrics worker.
+    fn wait_next_metrics(&self) {
+        let mut s = self.lock();
+        let interval = poll_interval(s.sandboxes_visible, s.focused);
+        if !s.metrics_poke {
+            let (g, _) = self
+                .wake
+                .wait_timeout_while(s, interval, |st| !st.metrics_poke)
+                .unwrap_or_else(|p| p.into_inner());
+            s = g;
+        }
+        s.metrics_poke = false;
+    }
+
+    /// The next names to sample, rotating from where the last tick stopped.
+    fn metrics_batch(&self) -> Vec<String> {
+        let s = self.lock();
+        let n = s.metrics.len();
+        (0..n)
+            .map(|i| s.metrics[(s.metrics_cursor + i) % n].clone())
+            .collect()
+    }
+
+    fn advance_metrics_cursor(&self, by: usize) {
+        let mut s = self.lock();
+        if !s.metrics.is_empty() {
+            s.metrics_cursor = (s.metrics_cursor + by) % s.metrics.len();
+        }
+    }
+
+    /// Spawn the list watcher and the metrics worker (one thread each, for the
+    /// app's lifetime). The list thread never waits on metrics.
     pub fn spawn(app: AppHandle) -> std::io::Result<()> {
+        let factory: Arc<dyn Fn() -> Option<Box<dyn Source>> + Send + Sync> = {
+            let app = app.clone();
+            Arc::new(move || ProtoSource::connect(&app))
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let (app, factory, stop) = (app.clone(), factory.clone(), stop.clone());
+            std::thread::Builder::new()
+                .name("sandboxes-watcher".into())
+                .spawn(move || {
+                    let watchers = app.state::<Watchers>();
+                    list_loop(&watchers, &*factory, &stop, &|p| {
+                        emit(&app, SANDBOXES_EVENT, p)
+                    });
+                })?;
+        }
         std::thread::Builder::new()
-            .name("sandboxes-watcher".into())
+            .name("metrics-worker".into())
             .spawn(move || {
                 let watchers = app.state::<Watchers>();
-                loop {
-                    watchers.wait_next();
-                    poll_once(&app, &watchers);
-                }
+                metrics_loop(&watchers, &*factory, &stop, &|m| {
+                    emit(&app, METRICS_EVENT, m)
+                });
             })
             .map(|_| ())
     }
 }
 
-/// One poll: list → diff → emit, then sample subscribed metrics. Idles (does
-/// nothing) while the runtime is unavailable or incompatible.
-fn poll_once(app: &AppHandle, watchers: &Watchers) {
-    let Some(status) = app.state::<RuntimeMonitor>().status() else {
-        return;
-    };
-    let Ok(client) = nanosb_client::SandboxClient::connect(&status.helper_socket) else {
+fn emit<T: serde::Serialize + Clone>(app: &AppHandle, event: &str, payload: &T) {
+    if let Err(e) = app.emit(event, payload) {
+        eprintln!("nanosb-desktop: failed to emit {event}: {e}");
+    }
+}
+
+/// What the watcher threads read from the runtime (faked in tests).
+pub trait Source {
+    fn list(&self) -> Result<Vec<SandboxRow>, ApiError>;
+    fn metrics_supported(&self) -> bool;
+    fn metrics(&self, name: &str) -> Result<MetricsEvent, ApiError>;
+}
+
+/// Creates a [`Source`], or `None` while the runtime is unavailable.
+type SourceFactory = dyn Fn() -> Option<Box<dyn Source>> + Send + Sync;
+
+/// The real source: the helper socket via `nanosb-client`. Metrics use a
+/// client with a short timeout so a hung sandbox cannot stall the worker.
+struct ProtoSource {
+    list: nanosb_client::SandboxClient,
+    metrics: nanosb_client::SandboxClient,
+    metrics_supported: bool,
+}
+
+impl ProtoSource {
+    fn connect(app: &AppHandle) -> Option<Box<dyn Source>> {
+        let status = app.state::<RuntimeMonitor>().status()?;
+        let list = nanosb_client::SandboxClient::connect(&status.helper_socket).ok()?;
+        Some(Box::new(Self {
+            metrics: list.clone().with_timeout(METRICS_CALL_TIMEOUT),
+            list,
+            metrics_supported: status.capabilities.iter().any(|c| c == "metrics"),
+        }))
+    }
+}
+
+impl Source for ProtoSource {
+    fn list(&self) -> Result<Vec<SandboxRow>, ApiError> {
+        Ok(rows_from_infos(&self.list.list(true)?))
+    }
+
+    fn metrics_supported(&self) -> bool {
+        self.metrics_supported
+    }
+
+    fn metrics(&self, name: &str) -> Result<MetricsEvent, ApiError> {
+        let m = self.metrics.sandbox(name).metrics()?;
+        Ok(MetricsEvent {
+            name: name.to_string(),
+            cpu_pct: m.cpu_percent,
+            mem_bytes: m.memory_used_bytes,
+            disk_bytes: m.disk_used_bytes,
+        })
+    }
+}
+
+/// List → diff → emit forever (until `stop`). Idles while the runtime is
+/// unavailable; never touches metrics.
+fn list_loop(
+    watchers: &Watchers,
+    factory: &SourceFactory,
+    stop: &AtomicBool,
+    emit_patch: &dyn Fn(&SandboxesPatch),
+) {
+    while !stop.load(Ordering::Relaxed) {
+        watchers.wait_next();
+        list_tick(watchers, factory, emit_patch);
+    }
+}
+
+fn list_tick(watchers: &Watchers, factory: &SourceFactory, emit_patch: &dyn Fn(&SandboxesPatch)) {
+    let Some(source) = factory() else {
         return;
     };
     // A failed list leaves the baseline alone; the next tick retries.
-    if let Ok(infos) = client.list(true) {
-        let patch = watchers.advance(rows_from_infos(&infos));
+    if let Ok(rows) = source.list() {
+        let patch = watchers.advance(rows);
         if !patch.is_empty() {
-            if let Err(e) = app.emit(SANDBOXES_EVENT, &patch) {
-                eprintln!("nanosb-desktop: failed to emit {SANDBOXES_EVENT}: {e}");
-            }
+            emit_patch(&patch);
         }
     }
-    if !status.capabilities.iter().any(|c| c == "metrics") {
+}
+
+/// Sample metrics for the subscribed names, on its own thread.
+fn metrics_loop(
+    watchers: &Watchers,
+    factory: &SourceFactory,
+    stop: &AtomicBool,
+    emit_metrics: &dyn Fn(&MetricsEvent),
+) {
+    while !stop.load(Ordering::Relaxed) {
+        watchers.wait_next_metrics();
+        metrics_tick(watchers, factory, emit_metrics);
+    }
+}
+
+/// One metrics pass, round-robin from the saved cursor and time-boxed to the
+/// poll interval: names not reached this tick go first on the next.
+fn metrics_tick(
+    watchers: &Watchers,
+    factory: &SourceFactory,
+    emit_metrics: &dyn Fn(&MetricsEvent),
+) {
+    let batch = watchers.metrics_batch();
+    if batch.is_empty() {
         return;
     }
-    for name in watchers.metrics_names() {
+    let Some(source) = factory() else {
+        return;
+    };
+    if !source.metrics_supported() {
+        return;
+    }
+    let budget = watchers.interval();
+    let started = Instant::now();
+    let mut done = 0;
+    for name in &batch {
+        if started.elapsed() >= budget {
+            break;
+        }
+        done += 1;
         // The sandbox may have stopped since the list; skip it quietly.
-        if let Ok(m) = client.sandbox(name.clone()).metrics() {
-            let event = MetricsEvent {
-                name,
-                cpu_pct: m.cpu_percent,
-                mem_bytes: m.memory_used_bytes,
-                disk_bytes: m.disk_used_bytes,
-            };
-            if let Err(e) = app.emit(METRICS_EVENT, &event) {
-                eprintln!("nanosb-desktop: failed to emit {METRICS_EVENT}: {e}");
-            }
+        if let Ok(event) = source.metrics(name) {
+            emit_metrics(&event);
         }
     }
+    watchers.advance_metrics_cursor(done);
 }
 
 #[cfg(test)]
@@ -372,5 +524,98 @@ mod tests {
         assert!(monitor.status().is_none(), "never refreshed");
         assert!(monitor.refresh(|_| {}).is_err());
         assert!(monitor.status().is_none(), "refresh failed");
+    }
+
+    /// Rows come from a shared cell; `metrics` sleeps `metrics_delay`.
+    struct FakeSource {
+        rows: Arc<Mutex<Vec<SandboxRow>>>,
+        metrics_delay: Duration,
+    }
+
+    impl Source for FakeSource {
+        fn list(&self) -> Result<Vec<SandboxRow>, ApiError> {
+            Ok(self.rows.lock().unwrap().clone())
+        }
+        fn metrics_supported(&self) -> bool {
+            true
+        }
+        fn metrics(&self, name: &str) -> Result<MetricsEvent, ApiError> {
+            std::thread::sleep(self.metrics_delay);
+            Ok(MetricsEvent {
+                name: name.into(),
+                cpu_pct: 1.0,
+                mem_bytes: 1,
+                disk_bytes: 1,
+            })
+        }
+    }
+
+    #[test]
+    fn list_not_blocked_by_slow_metrics() {
+        let rows = Arc::new(Mutex::new(rows(&[("a", SandboxState::Running)])));
+        let factory: Arc<SourceFactory> = {
+            let rows = rows.clone();
+            Arc::new(move || {
+                Some(Box::new(FakeSource {
+                    rows: rows.clone(),
+                    // Longer than the 1 s fast list interval.
+                    metrics_delay: Duration::from_millis(1500),
+                }) as Box<dyn Source>)
+            })
+        };
+        let watchers = Arc::new(Watchers::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ptx, prx) = std::sync::mpsc::channel::<SandboxesPatch>();
+        let (mtx, mrx) = std::sync::mpsc::channel::<MetricsEvent>();
+
+        let list = {
+            let (w, f, s) = (watchers.clone(), factory.clone(), stop.clone());
+            std::thread::spawn(move || {
+                list_loop(&w, &*f, &s, &|p| {
+                    let _ = ptx.send(p.clone());
+                })
+            })
+        };
+        let metrics = {
+            let (w, f, s) = (watchers.clone(), factory.clone(), stop.clone());
+            std::thread::spawn(move || {
+                metrics_loop(&w, &*f, &s, &|m| {
+                    let _ = mtx.send(m.clone());
+                })
+            })
+        };
+
+        watchers.set_metrics(vec!["a".into(), "b".into()]);
+        watchers.set_visibility(true, true);
+        let first = prx.recv_timeout(Duration::from_millis(500)).unwrap();
+        assert_eq!(first.upserted.len(), 1);
+
+        // Metrics are mid-call (1.5 s); a state flip must still show up fast.
+        *rows.lock().unwrap() = self::rows(&[("a", SandboxState::Stopped)]);
+        watchers.nudge();
+        let second = prx.recv_timeout(Duration::from_millis(500)).unwrap();
+        assert_eq!(second.upserted[0].state, SandboxRowState::Stopped);
+        assert!(mrx.try_recv().is_err(), "metrics call is still in flight");
+
+        stop.store(true, Ordering::Relaxed);
+        watchers.nudge();
+        list.join().unwrap();
+        metrics.join().unwrap();
+        // The time box (1 s interval) stops after the first slow call, so the
+        // worker never walks the whole list of hung names in one tick.
+        assert!(mrx.try_iter().count() <= 2);
+    }
+
+    #[test]
+    fn metrics_batch_rotates_from_the_cursor() {
+        let w = Watchers::default();
+        w.set_metrics(vec!["a".into(), "b".into(), "c".into()]);
+        assert_eq!(w.metrics_batch(), vec!["a", "b", "c"]);
+        w.advance_metrics_cursor(1);
+        assert_eq!(w.metrics_batch(), vec!["b", "c", "a"]);
+        w.advance_metrics_cursor(2);
+        assert_eq!(w.metrics_batch(), vec!["a", "b", "c"]);
+        w.set_metrics(vec!["x".into()]);
+        assert_eq!(w.metrics_batch(), vec!["x"]);
     }
 }
