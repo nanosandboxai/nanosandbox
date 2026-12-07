@@ -1914,11 +1914,73 @@ impl ProjectMount {
     /// Get a mount configuration for the clone, if one has been set up.
     ///
     /// Returns a VirtioFs mount pointing the clone to the given container path.
-    pub fn mount_config(&self, container_path: &str) -> Option<runtime::Mount> {
+    pub fn mount_config(&self, container_path: &str) -> Option<runtime_config::Mount> {
         self.worktree_base
             .as_ref()
-            .map(|base| runtime::Mount::virtiofs(base.clone(), container_path))
+            .map(|base| runtime_config::Mount::virtiofs(base.clone(), container_path))
     }
+}
+
+/// Progress callback type (identical to `runtime::ProgressFn`, defined here so
+/// the project-mount path stays FFI-free).
+pub type ProgressFn = dyn Fn(&str) + Send + Sync;
+
+/// Detect and set up the project mount declared by `config.project`.
+///
+/// Mutates `config.mounts` to include the virtiofs mount. Returns the
+/// `ProjectMount` so the caller can manage its lifecycle (teardown on destroy).
+pub fn setup_project_mount(
+    config: &mut runtime_config::SandboxConfig,
+    on_progress: Option<&ProgressFn>,
+) -> crate::error::Result<Option<ProjectMount>> {
+    let Some(proj_config) = config.project.clone() else {
+        return Ok(None);
+    };
+
+    if let Some(cb) = on_progress {
+        cb("Setting up project...");
+    }
+
+    // Generate a per-mount id independent of the VM's uuid — ProjectMount uses
+    // this purely for branch/clone naming and doesn't need to match sandbox.id.
+    let id = uuid::Uuid::new_v4().to_string();
+
+    let mut pm = ProjectMount::detect(&proj_config.path).map_err(|e| {
+        tracing::error!(mount_id = %id, "Project detection failed: {}", e);
+        crate::error::Error::ProjectMount(format!("Project detection failed: {}", e))
+    })?;
+
+    let strategy = match &proj_config.branch {
+        Some(name) => BranchStrategy::Named(name.clone()),
+        None => BranchStrategy::Auto,
+    };
+
+    let wt_path = if proj_config.auto_sync {
+        pm.setup(&id, &strategy).map_err(|e| {
+            tracing::error!(mount_id = %id, "Project clone setup failed: {}", e);
+            crate::error::Error::ProjectMount(format!("Project clone setup failed: {}", e))
+        })?
+    } else {
+        pm.setup_deferred(&id, &strategy).map_err(|e| {
+            tracing::error!(mount_id = %id, "Project clone setup (deferred) failed: {}", e);
+            crate::error::Error::ProjectMount(format!(
+                "Project clone setup (deferred) failed: {}",
+                e
+            ))
+        })?
+    };
+
+    tracing::info!(
+        "Project mounted: {} -> {}",
+        wt_path.display(),
+        proj_config.mount_point
+    );
+
+    if let Some(mount) = pm.mount_config(&proj_config.mount_point) {
+        config.mounts.push(mount);
+    }
+
+    Ok(Some(pm))
 }
 
 #[cfg(test)]
@@ -2485,7 +2547,7 @@ mod tests {
         let mount = mount.unwrap();
         assert_eq!(mount.container_path, "/workspace");
         assert!(!mount.readonly);
-        assert_eq!(mount.mount_type, runtime::MountType::VirtioFs);
+        assert_eq!(mount.mount_type, runtime_config::MountType::VirtioFs);
         assert!(mount.host_path.exists());
         // Clone should have a proper .git directory
         assert!(clone_dir.join(".git").is_dir());

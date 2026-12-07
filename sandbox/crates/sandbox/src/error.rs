@@ -21,7 +21,12 @@ pub enum Error {
     #[error("Agent restart failed: {0}")]
     AgentRestartError(String),
 
+    /// Project mount setup failed
+    #[error("Project mount error: {0}")]
+    ProjectMount(String),
+
     /// Runtime error (from runtime)
+    #[cfg(feature = "vm")]
     #[error("Runtime error: {0}")]
     Runtime(#[from] runtime::Error),
 

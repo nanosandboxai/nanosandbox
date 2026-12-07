@@ -26,9 +26,9 @@
 //!
 //! # Conversion seam
 //!
-//! [`PlannedMount`] is a local type with a `readonly` field that `runtime::Mount`
+//! [`PlannedMount`] is a local type with a `readonly` field that `runtime_config::Mount`
 //! does not expose as a separate concept (it has `readonly` on the struct).
-//! Conversion to `runtime::Mount` is via `Into<runtime::Mount>`.
+//! Conversion to `runtime_config::Mount` is via `Into<runtime_config::Mount>`.
 
 mod agent_cmd;
 mod config_gen;
@@ -197,12 +197,12 @@ mod tests {
         );
 
         let config = AgentSandboxConfig {
-            sandbox: runtime::SandboxConfig {
+            sandbox: runtime_config::SandboxConfig {
                 name: "test-sandbox".to_string(),
                 image: "test:latest".to_string(),
                 cpus: 2,
                 memory_mb: 4096,
-                ..runtime::SandboxConfig::default()
+                ..runtime_config::SandboxConfig::default()
             },
             mcp_servers: mcp.clone(),
             agent: Some("python-developer".to_string()),

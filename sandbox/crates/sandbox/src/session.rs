@@ -432,7 +432,7 @@ mod tests {
                 display_name: None,
                 sandbox_short_id: "abcd1234".to_string(),
                 config: crate::config::AgentSandboxConfig {
-                    sandbox: runtime::SandboxConfig::builder()
+                    sandbox: runtime_config::SandboxConfig::builder()
                         .name("test")
                         .image("test:latest")
                         .build(),

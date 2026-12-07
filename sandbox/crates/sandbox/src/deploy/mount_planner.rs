@@ -48,8 +48,8 @@ use crate::config::{AgentSandboxConfig, AgentType};
 
 /// A planned mount for virtiofs delivery.
 ///
-/// This is a local type with a `readonly` field. Convert to `runtime::Mount`
-/// via `Into<runtime::Mount>`.
+/// This is a local type with a `readonly` field. Convert to `runtime_config::Mount`
+/// via `Into<runtime_config::Mount>`.
 #[derive(Debug, Clone)]
 pub struct PlannedMount {
     /// Host path (under `~/.nanosandbox/sandboxes/{name}/` or user-specified).
@@ -60,11 +60,11 @@ pub struct PlannedMount {
     pub readonly: bool,
 }
 
-impl From<PlannedMount> for runtime::Mount {
+impl From<PlannedMount> for runtime_config::Mount {
     fn from(pm: PlannedMount) -> Self {
-        let mut mount = runtime::Mount {
-            mount_type: runtime::MountType::VirtioFs,
-            ..runtime::Mount::bind(pm.host_path, pm.guest_path)
+        let mut mount = runtime_config::Mount {
+            mount_type: runtime_config::MountType::VirtioFs,
+            ..runtime_config::Mount::bind(pm.host_path, pm.guest_path)
         };
         mount.readonly = pm.readonly;
         mount
@@ -428,10 +428,10 @@ mod tests {
 
     fn make_config(agent_type: Option<AgentType>) -> AgentSandboxConfig {
         AgentSandboxConfig {
-            sandbox: runtime::SandboxConfig {
+            sandbox: runtime_config::SandboxConfig {
                 name: "test".to_string(),
                 image: "test:latest".to_string(),
-                ..runtime::SandboxConfig::default()
+                ..runtime_config::SandboxConfig::default()
             },
             agent_type,
             ..AgentSandboxConfig::default()
@@ -610,7 +610,7 @@ mod tests {
     #[test]
     fn test_plan_with_workspace_at_custom_mount_point_keeps_state_mounts() {
         let mut config = make_config(Some(AgentType::Claude));
-        config.sandbox.project = Some(runtime::ProjectConfig {
+        config.sandbox.project = Some(runtime_config::ProjectConfig {
             path: PathBuf::from("/home/user/project"),
             branch: None,
             mount_point: "/srv/project".to_string(),
@@ -1052,10 +1052,10 @@ mod tests {
             guest_path: "/guest/path".to_string(),
             readonly: true,
         };
-        let rm: runtime::Mount = pm.into();
+        let rm: runtime_config::Mount = pm.into();
         assert_eq!(rm.host_path, PathBuf::from("/host/path"));
         assert_eq!(rm.container_path, "/guest/path");
         assert!(rm.readonly);
-        assert_eq!(rm.mount_type, runtime::MountType::VirtioFs);
+        assert_eq!(rm.mount_type, runtime_config::MountType::VirtioFs);
     }
 }

@@ -136,6 +136,15 @@ cargo test -p sandbox
 cargo build --release -p nanosb-cli --bin nanosb-runtime
 ```
 
+### Cargo features
+
+The `sandbox` crate has a default `vm` feature that links the libkrun-backed
+`runtime` crate and exposes `AgentSandbox` / `Sandbox`, `validation`,
+`handle_boot_vm_subprocess` and the `runtime` re-exports (`ImageManager`,
+`Runtime`, ...). FFI-free consumers (e.g. the desktop app via `crates/host`)
+use `default-features = false` to get config parsing, `DeployPlanner`,
+providers, and `project::setup_project_mount` without libkrun.
+
 ## Supported Agent Types
 
 The SDK supports the following agent types, selectable via `sandbox.yml`

@@ -13,11 +13,14 @@ categories = ["development-tools"]
 crate-type = ["rlib"]
 
 [features]
-default = []
+default = ["vm"]
+# Link the libkrun-backed VM runtime (AgentSandbox, Sandbox, boot, validation).
+# Disable for FFI-free consumers (e.g. the desktop app / crates/host).
+vm = ["dep:runtime"]
 
 [dependencies]
-# Runtime (VM engine) — local path inside the monorepo workspace.
-runtime = { path = "../../../runtime/crates/runtime" }
+# Runtime (VM engine) — local path inside the monorepo workspace. Optional: `vm` feature.
+runtime = { path = "../../../runtime/crates/runtime", optional = true }
 # FFI-free config/types (image normalization, SandboxConfig, ...).
 runtime-config = { path = "../../../runtime/crates/runtime-config" }
 

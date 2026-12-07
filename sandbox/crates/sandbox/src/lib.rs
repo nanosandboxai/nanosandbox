@@ -12,6 +12,7 @@
 #![allow(missing_docs)]
 #![warn(clippy::all)]
 
+#[cfg(feature = "vm")]
 pub mod agent_sandbox;
 pub mod agents_registry;
 pub mod config;
@@ -20,17 +21,24 @@ pub mod error;
 pub mod project;
 pub mod projects;
 pub mod providers;
+#[cfg(feature = "vm")]
 pub mod sandbox;
 pub mod secrets;
 pub mod session;
 pub mod settings;
 
-// Re-exports from runtime (pure microVM types).
-// Note: runtime::SandboxConfig is intentionally NOT re-exported at the top level;
+// Re-exports of FFI-free config types (always available).
+// Note: SandboxConfig is intentionally NOT re-exported at the top level;
 // nanosandbox::SandboxConfig is the agent-layer AgentSandboxConfig (see below).
+pub use runtime_config::{
+    Mount, MountType, NetworkConfig, NetworkMode, NetworkScope, PortMapping, ProjectConfig,
+    RegistryConfig,
+};
+
+// Re-exports from runtime (libkrun-backed; `vm` feature only).
+#[cfg(feature = "vm")]
 pub use runtime::{
-    ImageManager, ImageRef, Mount, MountType, NetworkConfig, NetworkMode, NetworkScope, OciBundle,
-    PortMapping, ProgressFn, ProjectConfig, PulledImage, RegistryConfig, Runtime, SandboxInfo,
+    ImageManager, ImageRef, OciBundle, ProgressFn, PulledImage, Runtime, SandboxInfo,
     SandboxRegistry, SandboxStatus,
 };
 
@@ -40,9 +48,11 @@ pub use gateway::{ExecOptions, ExecResult, GatewayClient, OutputChunk, Stream};
 
 // VM boot subprocess entry point (macOS HVF workaround — re-invokes nanosb as a
 // clean single-threaded process before Tokio starts, so hv_vm_create() succeeds).
+#[cfg(feature = "vm")]
 pub use runtime::runtime::handle_boot_vm_subprocess;
 
 // System prerequisite validation (KVM/HVF availability checks).
+#[cfg(feature = "vm")]
 pub mod validation {
     pub use runtime::runtime::validation::{
         validate_runtime_prerequisites_detailed, ValidationResult,
@@ -51,6 +61,7 @@ pub mod validation {
 
 // The public Sandbox type is AgentSandbox — has MCP/skills/bootstrap methods.
 // The inner vm-level sandbox is accessible via AgentSandbox::inner().
+#[cfg(feature = "vm")]
 pub use crate::agent_sandbox::AgentSandbox as Sandbox;
 pub use crate::project::{BranchStrategy, GitRepo, ProjectLayout, ProjectMount};
 

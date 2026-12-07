@@ -413,7 +413,7 @@ pub struct ResolvedAgentConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentSandboxConfig {
     /// VM-level sandbox configuration.
-    pub sandbox: runtime::SandboxConfig,
+    pub sandbox: runtime_config::SandboxConfig,
     /// MCP server definitions.
     pub mcp_servers: HashMap<String, McpServerConfig>,
     /// Agent definition name from registry.
@@ -451,7 +451,7 @@ pub struct AgentSandboxConfig {
 impl Default for AgentSandboxConfig {
     fn default() -> Self {
         Self {
-            sandbox: runtime::SandboxConfig::default(),
+            sandbox: runtime_config::SandboxConfig::default(),
             mcp_servers: HashMap::new(),
             agent: None,
             skills: Vec::new(),
@@ -511,7 +511,7 @@ impl AgentSandboxConfigBuilder {
         self
     }
     pub fn project(mut self, path: impl Into<std::path::PathBuf>, branch: Option<&str>) -> Self {
-        self.config.sandbox.project = Some(runtime::ProjectConfig {
+        self.config.sandbox.project = Some(runtime_config::ProjectConfig {
             path: path.into(),
             branch: branch.map(String::from),
             mount_point: "/home/developer".to_string(),
