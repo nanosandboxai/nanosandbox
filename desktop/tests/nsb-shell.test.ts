@@ -5,7 +5,9 @@ import type { AppBootstrap } from "../src/ipc/bindings/AppBootstrap";
 
 const boot = vi.hoisted(() => ({
   next: null as AppBootstrap | null,
-  error: { code: "RuntimeUnavailable", message: "no helper on helper.sock" } as ApiError
+  error: { code: "RuntimeUnavailable", message: "no helper on helper.sock" } as ApiError,
+  listError: null as ApiError | null,
+  visibilityError: null as ApiError | null
 }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
@@ -16,7 +18,14 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       if (!boot.next) throw boot.error;
       return boot.next;
     },
-    onRuntime: async () => () => {}
+    onRuntime: async () => () => {},
+    sandboxesList: async () => {
+      if (boot.listError) throw boot.listError;
+      return [];
+    },
+    viewVisibility: async () => {
+      if (boot.visibilityError) throw boot.visibilityError;
+    }
   };
 });
 
@@ -72,6 +81,32 @@ describe("nsb-shell", () => {
     rail?.shadowRoot?.querySelector<HTMLButtonElement>('button[title="Sandboxes"]')?.click();
     await el.updateComplete;
     expect(el.view).toBe("sandboxes");
+    el.remove();
+  });
+
+  it("shows_a_banner_when_loading_sandboxes_fails_and_retries", async () => {
+    boot.next = bootstrapFixture();
+    boot.listError = { code: "Internal", message: "list exploded" };
+    const el = await mount();
+    await vi.waitFor(() => expect(el.sandboxesError?.message).toBe("list exploded"));
+    await el.updateComplete;
+    expect(text(el)).toContain("Could not load sandboxes: list exploded");
+    boot.listError = null;
+    el.shadowRoot?.querySelector<HTMLButtonElement>(".banner button")?.click();
+    await vi.waitFor(() => expect(el.sandboxesError).toBeNull());
+    await el.updateComplete;
+    expect(text(el)).not.toContain("Could not load sandboxes");
+    el.remove();
+  });
+
+  it("warns_when_the_visibility_report_fails", async () => {
+    boot.next = bootstrapFixture();
+    boot.visibilityError = { code: "Internal", message: "no backend" };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const el = await mount();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining("view_visibility(workspace, true) failed: no backend")));
+    warn.mockRestore();
+    boot.visibilityError = null;
     el.remove();
   });
 });

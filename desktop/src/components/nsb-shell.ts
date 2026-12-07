@@ -35,7 +35,8 @@ export class NsbShell extends LitElement {
     error: { attribute: false },
     view: {},
     sandboxes: { attribute: false },
-    metrics: { attribute: false }
+    metrics: { attribute: false },
+    sandboxesError: { attribute: false }
   };
 
   bootstrap: AppBootstrap | null = null;
@@ -45,6 +46,8 @@ export class NsbShell extends LitElement {
   sandboxes: SandboxRow[] = [];
   /** Latest live metrics by sandbox name (`app://metrics`). */
   metrics: Record<string, MetricsEvent> = {};
+  /** Why the last `sandboxes_list` failed, shown in a banner. */
+  sandboxesError: ApiError | null = null;
 
   private unlisten: UnlistenFn[] = [];
   private focused = true;
@@ -198,7 +201,7 @@ export class NsbShell extends LitElement {
     if (changed.has("view")) {
       this.reportVisibility();
       // The table that owned the metrics subscription is gone.
-      if (changed.get("view") === "sandboxes") void metricsSubscribe([]).catch(() => {});
+      if (changed.get("view") === "sandboxes") this.subscribeMetrics([]);
     }
   }
 
@@ -207,15 +210,26 @@ export class NsbShell extends LitElement {
     const key = `${this.view}:${this.focused}`;
     if (key === this.reported) return;
     this.reported = key;
-    void viewVisibility(this.view, this.focused).catch(() => {});
+    viewVisibility(this.view, this.focused).catch((err: unknown) => {
+      // Reported again on the next change; until then the watcher keeps its old rate.
+      this.reported = "";
+      console.warn(`nanosb: view_visibility(${this.view}, ${this.focused}) failed: ${toApiError(err).message}`);
+    });
+  }
+
+  private subscribeMetrics(names: string[]): void {
+    metricsSubscribe(names).catch((err: unknown) => {
+      console.warn(`nanosb: metrics_subscribe(${names.length} names) failed: ${toApiError(err).message}`);
+    });
   }
 
   /** (Re)load the full list; later patches apply on top of it. */
   async loadSandboxes(): Promise<void> {
     try {
       this.sandboxes = await sandboxesList();
-    } catch {
-      // Runtime unavailable: the banner explains; the list refills on recovery.
+      this.sandboxesError = null;
+    } catch (err) {
+      this.sandboxesError = toApiError(err);
     }
   }
 
@@ -255,6 +269,12 @@ export class NsbShell extends LitElement {
         <button class="btn ghost" @click=${() => void this.load()}>Retry</button>
       </div>`;
     }
+    if (this.sandboxesError) {
+      return html`<div class="banner err" role="alert">
+        <span>Could not load sandboxes: ${this.sandboxesError.message}</span>
+        <button class="btn ghost" @click=${() => void this.loadSandboxes()}>Retry</button>
+      </div>`;
+    }
     const rt = this.bootstrap?.runtime;
     if (rt && !rt.compatible) {
       return html`<div class="banner warn" role="alert">${incompatibleMessage(rt.runtime_version)}</div>`;
@@ -268,7 +288,7 @@ export class NsbShell extends LitElement {
         .rows=${this.sandboxes}
         .metrics=${this.metrics}
         .capabilities=${this.bootstrap?.runtime.capabilities ?? []}
-        @nsb-visible-names=${(e: CustomEvent<string[]>) => void metricsSubscribe(e.detail).catch(() => {})}
+        @nsb-visible-names=${(e: CustomEvent<string[]>) => this.subscribeMetrics(e.detail)}
       ></nsb-sandboxes>`;
     }
     const item = [...RAIL_ITEMS, SETTINGS_ITEM].find((i) => i.key === this.view);
