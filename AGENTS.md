@@ -49,6 +49,9 @@ cargo test -p runtime --lib
 # Workspace checks (what CI runs)
 cargo check -p nanosb-cli -p sandbox -p gateway -p runtime
 
+# Assert crates stay libkrun-free with --no-default-features (CI runs this)
+scripts/check-no-ffi.sh sandbox
+
 # Format and lint
 cargo fmt --all
 cargo clippy --workspace -- -D warnings

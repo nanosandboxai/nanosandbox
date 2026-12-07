@@ -88,6 +88,11 @@ jobs:
       - name: Unit tests (sandbox SDK + gateway)
         run: cargo test -p sandbox -p gateway
 
+      - name: Sandbox builds without libkrun (no-vm)
+        run: |
+          cargo test -p sandbox --no-default-features --test no_vm
+          scripts/check-no-ffi.sh sandbox
+
       - name: Unit tests (runtime)
         run: cargo test -p runtime --lib
 
