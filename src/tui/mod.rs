@@ -3,6 +3,7 @@
 pub mod app;
 pub mod commands;
 pub mod event;
+pub mod frame_pacer;
 pub mod grid;
 pub mod host_capacity;
 pub mod renderer;
@@ -14,5 +15,7 @@ pub mod theme;
 pub mod upload;
 pub mod validation;
 
+#[cfg(test)]
+pub(crate) mod test_support;
 #[cfg(test)]
 mod vm_test;

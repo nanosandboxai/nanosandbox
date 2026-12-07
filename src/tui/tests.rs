@@ -2083,3 +2083,506 @@ fn resolve_agent_configs_errors_on_unknown_skill_with_registry() {
         .to_string()
         .contains("definitely-not-a-skill"));
 }
+
+// ── TTY-3 (#291): split exec PTY reader/writer ───────────────────────────────
+
+mod exec_pty_split {
+    use std::time::{Duration, Instant};
+
+    use tokio::sync::mpsc;
+
+    use super::super::event::AppEvent;
+    use super::super::terminal::connect_exec_pty;
+    use super::super::test_support::{spawn_fake_exec_agent, FakeScript, Histogram};
+
+    async fn connect(
+        path: std::path::PathBuf,
+    ) -> (
+        super::super::terminal::SshTerminalHandle,
+        mpsc::UnboundedReceiver<AppEvent>,
+    ) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let h = connect_exec_pty(path, "sh".into(), vec![], 80, 24, 7, tx)
+            .await
+            .expect("connect");
+        (h, rx)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exec_pty_keystroke_reaches_silent_agent_fast() {
+        let agent = spawn_fake_exec_agent(FakeScript::Silent);
+        let (h, _rx) = connect(agent.path.clone()).await;
+        let mut hist = Histogram::default();
+        for i in 0..50 {
+            let before = agent.received_len();
+            let t0 = Instant::now();
+            h.write_tx.send(vec![b'x']).unwrap();
+            assert!(agent.wait_for_frames(before + 1, Duration::from_secs(2)));
+            hist.push(agent.received.lock().unwrap()[before].0 - t0);
+            tokio::time::sleep(Duration::from_millis(1 + i % 7)).await;
+        }
+        assert!(
+            hist.p50() < Duration::from_millis(5),
+            "median keystroke latency {:?} (must not wait on a read timeout)",
+            hist.p50()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exec_pty_resize_while_streaming_and_idle() {
+        let agent = spawn_fake_exec_agent(FakeScript::Burst {
+            total: 2 << 20,
+            chunk: 4096,
+        });
+        let (h, mut rx) = connect(agent.path.clone()).await;
+        // While the burst is streaming.
+        h.resize_tx.send((100, 30)).unwrap();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
+                Ok(Some(AppEvent::TerminalData { data, .. })) if data == b"END-MARKER" => break,
+                Ok(Some(_)) => {}
+                other => panic!("stream ended early: {:?}", other.is_ok()),
+            }
+        }
+        // While idle.
+        h.resize_tx.send((120, 40)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while agent.resizes().len() < 2 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(agent.resizes(), vec![(100, 30), (120, 40)]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exec_pty_paste_1mib_in_order() {
+        let agent = spawn_fake_exec_agent(FakeScript::Silent);
+        let (h, _rx) = connect(agent.path.clone()).await;
+        let mut expected = String::new();
+        for i in 0..256 {
+            let piece: String =
+                std::iter::repeat_n(char::from(b'a' + (i % 26) as u8), 4096).collect();
+            expected.push_str(&piece);
+            h.write_tx.send(piece.into_bytes()).unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while agent.stdin_data().len() < expected.len() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(agent.stdin_data(), expected);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exec_pty_threads_exit_when_handle_dropped() {
+        let agent = spawn_fake_exec_agent(FakeScript::Silent);
+        let (h, mut rx) = connect(agent.path.clone()).await;
+        drop(h);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !agent.eof.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert!(
+            agent.eof.load(std::sync::atomic::Ordering::SeqCst),
+            "agent never saw EOF after the panel dropped its handle"
+        );
+        // The reader reports the end of the session and its task finishes.
+        let ev = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .expect("reader did not finish");
+        assert!(matches!(
+            ev,
+            Some(AppEvent::SshDisconnected { .. }) | None
+        ));
+    }
+
+    /// TTY-9 (#297) item 1: a hostile guest announcing a 4 GiB frame is
+    /// rejected from the header alone; the attach fails with an error the
+    /// panel can show, and nothing is allocated.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exec_pty_oversized_frame_is_rejected() {
+        let agent = spawn_fake_exec_agent(FakeScript::OversizedLen);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let t0 = Instant::now();
+        let err = connect_exec_pty(agent.path.clone(), "sh".into(), vec![], 80, 24, 7, tx)
+            .await
+            .err()
+            .expect("attach must fail");
+        assert!(err.contains("too large"), "{err}");
+        assert!(t0.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exec_pty_split_frame_does_not_desync() {
+        let agent = spawn_fake_exec_agent(FakeScript::SplitFrame {
+            delay: Duration::from_millis(200),
+        });
+        let (_h, mut rx) = connect(agent.path.clone()).await;
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            match tokio::time::timeout(Duration::from_secs(3), rx.recv()).await {
+                Ok(Some(AppEvent::TerminalData { data, .. })) => got.push(data),
+                Ok(Some(AppEvent::SshDisconnected { error, .. })) => {
+                    panic!("session lost: {:?}", error)
+                }
+                Ok(Some(_)) => {}
+                other => panic!("no data: timed out = {}", other.is_err()),
+            }
+        }
+        assert_eq!(got, vec![b"first".to_vec(), b"second".to_vec()]);
+    }
+}
+
+// ── TTY-2 (#290): redraw on terminal output with frame pacing ────────────────
+
+mod frame_pacing {
+    use std::time::Duration;
+
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use tokio::sync::mpsc;
+
+    use super::super::app::{AgentPanel, App, PanelMode};
+    use super::super::event::AppEvent;
+    use super::super::frame_pacer::FramePacer;
+    use super::super::run::drive;
+    use super::super::terminal::SshTerminal;
+    use super::screen_text;
+
+    struct Rig {
+        app: App,
+        terminal: Terminal<TestBackend>,
+        tx: mpsc::UnboundedSender<AppEvent>,
+        rx: mpsc::UnboundedReceiver<AppEvent>,
+        pacer: FramePacer,
+        panel_id: u64,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let mut app = App::new();
+            let mut panel = AgentPanel::new("claude");
+            panel.mode = PanelMode::Terminal;
+            panel.terminal = Some(SshTerminal::new(100, 20));
+            let panel_id = panel.panel_id;
+            app.panels.push(panel);
+            app.focused_panel = 0;
+            app.show_welcome = false;
+            let (tx, rx) = mpsc::unbounded_channel();
+            Rig {
+                app,
+                terminal: Terminal::new(TestBackend::new(120, 40)).unwrap(),
+                tx,
+                rx,
+                pacer: FramePacer::default(),
+                panel_id,
+            }
+        }
+
+        fn data(&self, bytes: &[u8]) {
+            self.tx
+                .send(AppEvent::TerminalData {
+                    panel_id: self.panel_id,
+                    data: bytes.to_vec(),
+                })
+                .unwrap();
+        }
+
+        /// Run the real main loop for `ms` of (paused) time.
+        async fn run_for(&mut self, ms: u64) {
+            let fut = drive(
+                &mut self.terminal,
+                &mut self.app,
+                &mut self.rx,
+                &self.tx,
+                &mut self.pacer,
+            );
+            let r = tokio::time::timeout(Duration::from_millis(ms), fut).await;
+            assert!(r.is_err(), "drive exited early: {:?}", r.ok());
+        }
+
+        fn draws(&mut self) -> usize {
+            self.terminal.get_frame().count()
+        }
+
+        fn screen(&self) -> String {
+            screen_text(self.terminal.backend().buffer())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn terminal_data_triggers_draw_without_tick() {
+        let mut rig = Rig::new();
+        rig.run_for(50).await; // settle: initial frame
+        let before = rig.draws();
+        rig.data(b"echo-x");
+        // Well under the 250 ms Tick; no Tick task exists in this test at all.
+        rig.run_for(20).await;
+        assert!(
+            rig.draws() > before,
+            "terminal output did not trigger a draw"
+        );
+        assert!(rig.screen().contains("echo-x"), "{}", rig.screen());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn burst_of_1000_chunks_bounded_draws() {
+        let mut rig = Rig::new();
+        rig.run_for(50).await;
+        let before = rig.draws();
+        for _ in 0..999 {
+            rig.data(b".");
+        }
+        rig.data(b"\r\nEND-MARKER");
+        rig.run_for(100).await;
+        let draws = rig.draws() - before;
+        assert!(
+            (1..=3).contains(&draws),
+            "1000 queued chunks caused {draws} draws"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn last_chunk_of_burst_is_rendered() {
+        let mut rig = Rig::new();
+        rig.run_for(50).await;
+        // Two bursts inside one frame interval: the second lands while the
+        // pacer defers, and must still be drawn with no further event.
+        rig.data(b"first-burst ");
+        rig.run_for(1).await;
+        rig.data(b"END-MARKER");
+        rig.run_for(100).await;
+        assert!(rig.screen().contains("END-MARKER"), "{}", rig.screen());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn url_split_across_chunks_detected_once() {
+        let mut rig = Rig::new();
+        rig.run_for(50).await;
+        rig.data(b"Open https://claude.ai/oauth/auth");
+        rig.data(b"orize?client_id=abc&state=");
+        // Agents print a prompt after the URL; a URL that ends the screen is
+        // deferred as possibly incomplete (existing extractor behavior).
+        rig.data(b"xyz\r\n\r\nPaste code here if prompted >");
+        rig.run_for(50).await;
+        let panel = &rig.app.panels[0];
+        assert_eq!(panel.pending_urls.len(), 1, "{:?}", panel.pending_urls);
+        let (url, _) = panel.pending_urls.values().next().unwrap();
+        assert_eq!(
+            url,
+            "https://claude.ai/oauth/authorize?client_id=abc&state=xyz"
+        );
+        assert!(!panel.url_scan_dirty);
+    }
+}
+
+// ── TTY-8 (#296) / TTY-6 (#294): persistent exec sessions, exact bytes ─────
+
+mod exec_sessions {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::sync::mpsc;
+
+    use super::super::app::{AgentPanel, App, PanelMode};
+    use super::super::event::AppEvent;
+    use super::super::run::handle_event;
+    use super::super::terminal::{
+        connect_exec_pty, connect_exec_pty_resume, ExecSessionTrack, SshTerminalHandle,
+    };
+    use super::super::test_support::{spawn_fake_exec_agent, spawn_fake_session_agent, FakeScript};
+
+    /// Collect `TerminalData` until `needle` shows up (or 3 s pass).
+    async fn read_until(rx: &mut mpsc::UnboundedReceiver<AppEvent>, needle: &[u8]) -> Vec<u8> {
+        let mut seen = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !seen.windows(needle.len()).any(|w| w == needle) {
+            let ev = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .unwrap_or_else(|_| panic!("never saw {:?}; got {:?}", needle, seen))
+                .expect("channel open");
+            if let AppEvent::TerminalData { data, .. } = ev {
+                seen.extend_from_slice(&data);
+            }
+        }
+        seen
+    }
+
+    async fn open(
+        path: std::path::PathBuf,
+        resume: Option<Arc<ExecSessionTrack>>,
+    ) -> (SshTerminalHandle, mpsc::UnboundedReceiver<AppEvent>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let h = connect_exec_pty_resume(path, "claude".into(), vec![], 80, 24, 3, tx, resume)
+            .await
+            .expect("connect");
+        (h, rx)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn new_panel_opens_a_persistent_session() {
+        let agent = spawn_fake_session_agent();
+        let (h, mut rx) = open(agent.path.clone(), None).await;
+        let track = h.exec_session.clone().expect("session-capable guest");
+        assert_eq!(track.id, "s1");
+        h.write_tx.send(b"abc".to_vec()).unwrap();
+        read_until(&mut rx, b"abc").await;
+        assert_eq!(agent.opens(), 1);
+        assert!(agent.wait(Duration::from_secs(2), |_| track.offset() == 3));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reconnect_attaches_by_id_and_replays_only_missed_output() {
+        let agent = spawn_fake_session_agent();
+        let (h, mut rx) = open(agent.path.clone(), None).await;
+        let track = h.exec_session.clone().unwrap();
+        h.write_tx.send(b"abc".to_vec()).unwrap();
+        read_until(&mut rx, b"abc").await;
+        assert!(agent.wait(Duration::from_secs(2), |_| track.offset() == 3));
+
+        drop(h); // connection lost; the agent keeps running in the guest
+        assert!(agent.wait(Duration::from_secs(2), |a| !a.is_attached()));
+        agent.inject(b"late-output");
+
+        let (h2, mut rx2) = open(agent.path.clone(), Some(track.clone())).await;
+        let seen = read_until(&mut rx2, b"late-output").await;
+        assert!(!seen.windows(3).any(|w| w == b"abc"), "old output replayed");
+        assert_eq!(agent.opens(), 1, "no second agent process");
+        assert_eq!(agent.attaches(), vec![("s1".to_string(), 3)]);
+        assert_eq!(h2.exec_session.unwrap().id, "s1");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reconnect_falls_back_when_session_gone() {
+        let agent = spawn_fake_session_agent();
+        let (h, _rx) = open(agent.path.clone(), None).await;
+        let track = h.exec_session.clone().unwrap();
+        drop(h);
+        assert!(agent.wait(Duration::from_secs(2), |a| !a.is_attached()));
+        agent.forget_session();
+
+        let (h2, _rx2) = open(agent.path.clone(), Some(track)).await;
+        assert!(h2.exec_session.is_some());
+        assert_eq!(agent.opens(), 2, "a fresh agent is started");
+        assert!(agent.attaches().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fresh_attach_adopts_detached_session_with_full_replay() {
+        // A TUI that was killed left its agent running detached.
+        let agent = spawn_fake_session_agent();
+        let (h, mut rx) = open(agent.path.clone(), None).await;
+        h.write_tx.send(b"screen-state".to_vec()).unwrap();
+        read_until(&mut rx, b"screen-state").await;
+        drop(h);
+        assert!(agent.wait(Duration::from_secs(2), |a| !a.is_attached()));
+
+        let (h2, mut rx2) = open(agent.path.clone(), None).await;
+        read_until(&mut rx2, b"screen-state").await;
+        assert_eq!(agent.opens(), 1);
+        assert_eq!(agent.attaches(), vec![("s1".to_string(), 0)]);
+        assert_eq!(h2.exec_session.unwrap().offset(), 12);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn old_guest_runs_agent_without_session() {
+        let agent = spawn_fake_exec_agent(FakeScript::EchoStdin);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let h = connect_exec_pty(agent.path.clone(), "sh".into(), vec![], 80, 24, 3, tx)
+            .await
+            .expect("connect");
+        assert!(h.exec_session.is_none());
+        h.write_tx.send(b"v1-ok".to_vec()).unwrap();
+        read_until(&mut rx, b"v1-ok").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exec_pty_non_utf8_input_reaches_agent_exact() {
+        let agent = spawn_fake_session_agent();
+        let (h, _rx) = open(agent.path.clone(), None).await;
+        let bytes = vec![0xff, 0x1b, b'[', 0x80, 0xc3];
+        h.write_tx.send(bytes.clone()).unwrap();
+        assert!(agent.wait(Duration::from_secs(2), |a| a.stdin() == bytes));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exec_pty_non_utf8_input_reaches_v1_agent_as_b64() {
+        let agent = spawn_fake_exec_agent(FakeScript::Silent);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let h = connect_exec_pty(agent.path.clone(), "sh".into(), vec![], 80, 24, 3, tx)
+            .await
+            .expect("connect");
+        h.write_tx.send(vec![0xff, b'q']).unwrap();
+        assert!(agent.wait_for_frames(1, Duration::from_secs(2)));
+        let frame = agent.received.lock().unwrap()[0].1.clone();
+        assert_eq!(
+            nanosb_protocol::base64_decode(frame["data_b64"].as_str().unwrap()).unwrap(),
+            vec![0xff, b'q']
+        );
+    }
+
+    #[tokio::test]
+    async fn ssh_connected_records_exec_session() {
+        let mut app = App::new();
+        let mut panel = AgentPanel::new("claude");
+        panel.mode = PanelMode::Loading;
+        let panel_id = panel.panel_id;
+        app.panels.push(panel);
+        let (write_tx, _w) = mpsc::unbounded_channel();
+        let (resize_tx, _r) = mpsc::unbounded_channel();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let handle = SshTerminalHandle {
+            write_tx,
+            resize_tx,
+            exec_session: Some(Arc::new(ExecSessionTrack::new("s7", 99))),
+        };
+        let _ = handle_event(
+            &mut app,
+            AppEvent::SshConnected { panel_id, handle },
+            &tx,
+        )
+        .await;
+        let track = app.panels[0].exec_session.clone().expect("recorded");
+        assert_eq!((track.id.as_str(), track.offset()), ("s7", 99));
+        assert_eq!(app.panels[0].mode, PanelMode::Terminal);
+    }
+
+    /// TTY-4 (#292): the first attach goes out immediately once the
+    /// supervisor reports ready (was a fixed 300 ms sleep, then 1 s steps).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn attach_attempts_immediately_on_supervisor_ready() {
+        let agent = spawn_fake_session_agent();
+        let mut app = App::new();
+        let panel = AgentPanel::new("claude");
+        let panel_id = panel.panel_id;
+        app.panels.push(panel);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let t0 = tokio::time::Instant::now();
+        let _ = handle_event(
+            &mut app,
+            AppEvent::SupervisorReady {
+                panel_id,
+                name: "sb-test".into(),
+                short_id: "abc".into(),
+                project_mount: None,
+                exec_pty: Some((agent.path.clone(), "claude".into(), vec![])),
+            },
+            &tx,
+        )
+        .await;
+        loop {
+            let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .expect("attach within 2 s")
+                .expect("channel open");
+            if let AppEvent::SshConnected { handle, .. } = ev {
+                assert_eq!(handle.exec_session.unwrap().id, "s1");
+                break;
+            }
+        }
+        assert!(
+            t0.elapsed() < Duration::from_millis(200),
+            "attach took {:?}",
+            t0.elapsed()
+        );
+    }
+}
+
