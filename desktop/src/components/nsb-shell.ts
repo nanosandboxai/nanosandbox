@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
+import { boxSizing } from "../styles/shared";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   appBootstrap,
@@ -13,7 +14,7 @@ import {
 } from "../ipc/client";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
-import { applyPatch, runningCount } from "../sandboxes";
+import { applyPatch, runningCount, startingCount } from "../sandboxes";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { AppBootstrap } from "../ipc/bindings/AppBootstrap";
 import type { RuntimeUpdate } from "../ipc/bindings/RuntimeUpdate";
@@ -24,6 +25,7 @@ import "./nsb-statusbar";
 import "./nsb-sandboxes";
 import "./nsb-workspace";
 import type { OpenTerminalDetail } from "./nsb-sandbox-drawer";
+import { NEW_AGENT_SOON, type RecentProject } from "./nsb-first-run";
 
 /** Banner text for a helper outside protocol 1.x (version unknown → omitted). */
 export function incompatibleMessage(runtimeVersion: string | null): string {
@@ -31,12 +33,34 @@ export function incompatibleMessage(runtimeVersion: string | null): string {
   return `${which} is incompatible with this app (needs protocol 1.x). Update Nanosandbox.`;
 }
 
-/** App window: 38 px title bar, 52 px rail, main view, 24 px status bar. */
+/** What the not-yet-built views say, and which task delivers them. */
+const COMING: Partial<Record<ViewKey, string>> = {
+  images: "Images arrive in Task 11.",
+  volumes: "Volumes arrive in Task 10.",
+  secrets: "Secrets arrive in Task 10."
+};
+
+/** Tooltips of sketch controls whose behaviour a later task delivers. */
+export const SOON = {
+  newAgent: NEW_AGENT_SOON,
+  palette: "The ⌘K command palette arrives in Task 9",
+  project: "Switching projects arrives with New agent (Task 9)"
+} as const;
+
+/** Last path segment of a project path (`~/code/app` → `app`). */
+export function projectName(path: string): string {
+  return path.replace(/\/+$/, "").split("/").pop() || path;
+}
+
+/** App window (sketch `.win`): 38 px title bar, 52 px rail, main view, 24 px status bar. */
 export class NsbShell extends LitElement {
   static properties = {
     bootstrap: { attribute: false },
     error: { attribute: false },
     view: {},
+    drawLights: { type: Boolean },
+    recentProjects: { attribute: false },
+    focusProject: { state: true },
     sandboxes: { attribute: false },
     metrics: { attribute: false },
     sandboxesError: { attribute: false },
@@ -46,6 +70,15 @@ export class NsbShell extends LitElement {
   bootstrap: AppBootstrap | null = null;
   error: ApiError | null = null;
   view: ViewKey = "workspace";
+  /**
+   * Draw the traffic lights in the title bar. The real window gets native
+   * ones (macOS overlay title bar); only the dev mock draws them.
+   */
+  drawLights = false;
+  /** Recent projects for the empty Workspace (none until Task 9 records them). */
+  recentProjects: RecentProject[] = [];
+  /** The focused pane's project path, for the project switcher. */
+  focusProject: string | null = null;
   /** Every sandbox, kept current by `app://sandboxes` patches. */
   sandboxes: SandboxRow[] = [];
   /** Latest live metrics by sandbox name (`app://metrics`). */
@@ -64,6 +97,7 @@ export class NsbShell extends LitElement {
   };
 
   static styles = css`
+    ${boxSizing}
     :host {
       display: grid;
       grid-template-rows: 38px auto 1fr 24px;
@@ -79,15 +113,52 @@ export class NsbShell extends LitElement {
       border-bottom: 1px solid var(--border-subtle);
       background: var(--bg-header);
       user-select: none;
+      -webkit-user-select: none;
+      min-width: 0;
     }
-    .brand {
-      font-weight: 600;
+    /* Room for the macOS traffic lights (native, overlaid on this bar). */
+    .lights {
+      display: flex;
+      gap: 7px;
+      width: 50px;
+      flex: none;
+    }
+    .lights i {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      display: block;
+    }
+    .lights i:nth-child(1) {
+      background: #ff5f57;
+    }
+    .lights i:nth-child(2) {
+      background: #febc2e;
+    }
+    .lights i:nth-child(3) {
+      background: #28c840;
+    }
+    .proj {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: transparent;
       color: var(--text-subtle);
-      font-size: 12px;
+      font: 12px/1.45 var(--sans);
+      white-space: nowrap;
+    }
+    .proj b {
+      color: var(--text);
+      font-weight: 500;
     }
     .search {
-      margin: 0 auto;
-      width: min(380px, 50%);
+      margin-left: auto;
+      margin-right: auto;
+      width: 380px;
+      min-width: 0;
       display: flex;
       align-items: center;
       gap: 8px;
@@ -97,6 +168,8 @@ export class NsbShell extends LitElement {
       background: var(--bg-input);
       color: var(--text-muted);
       font-size: 12px;
+      white-space: nowrap;
+      overflow: hidden;
     }
     .kbd {
       margin-left: auto;
@@ -104,27 +177,37 @@ export class NsbShell extends LitElement {
       padding: 0 5px;
       border: 1px solid var(--border);
       border-radius: 4px;
+      color: var(--text-muted);
     }
     .btn {
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      border: 1px solid var(--accent);
-      background: var(--accent);
-      color: #1a0a0c;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text);
       border-radius: 6px;
       padding: 5px 10px;
       font: 500 12px var(--sans);
       white-space: nowrap;
+      cursor: pointer;
     }
-    .btn:disabled {
-      opacity: 0.5;
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #1a0a0c;
     }
     .btn.ghost {
       background: transparent;
-      border-color: var(--border);
-      color: var(--text);
-      cursor: pointer;
+    }
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    /* Shown as the sketch draws it; inert until the task named in its title. */
+    .soon:disabled {
+      opacity: 1;
+      cursor: default;
     }
     .banner {
       display: flex;
@@ -146,9 +229,13 @@ export class NsbShell extends LitElement {
       margin-left: auto;
     }
     .body {
+      grid-row: 3;
       display: grid;
       grid-template-columns: 52px 1fr;
       min-height: 0;
+    }
+    nsb-statusbar {
+      grid-row: 4;
     }
     main.fill {
       display: flex;
@@ -162,7 +249,7 @@ export class NsbShell extends LitElement {
       min-height: 0;
       display: grid;
       place-items: center;
-      color: var(--text-muted);
+      color: var(--text);
     }
     main h2 {
       margin: 0 0 6px;
@@ -173,6 +260,7 @@ export class NsbShell extends LitElement {
     }
     main p {
       margin: 0;
+      color: var(--text-muted);
       font-size: 12.5px;
       text-align: center;
     }
@@ -318,6 +406,12 @@ export class NsbShell extends LitElement {
     }
   }
 
+  /** The project switcher's label: the focused pane's project, else the most recent one. */
+  private currentProject(): string | null {
+    const path = this.focusProject ?? this.recentProjects[0]?.path ?? null;
+    return path ? projectName(path) : null;
+  }
+
   private mainClass(): string {
     return this.view === "sandboxes" || this.view === "workspace" ? "fill" : "";
   }
@@ -336,23 +430,42 @@ export class NsbShell extends LitElement {
     }
     const item = [...RAIL_ITEMS, SETTINGS_ITEM].find((i) => i.key === this.view);
     const title = item ? item.title : "";
-    return html`<div><h2>${title}</h2><p>Nothing to show yet.</p></div>`;
+    return html`<div><h2>${title}</h2><p>${COMING[this.view] ?? "Nothing to show yet."}</p></div>`;
   }
 
   render() {
     return html`
       <header class="titlebar" data-tauri-drag-region>
-        <span class="brand">Nanosandbox</span>
-        <div class="search" aria-disabled="true">⌕ Search sandboxes, run /commands… <span class="kbd">⌘K</span></div>
-        <button class="btn" disabled>＋ New agent</button>
+        <div class="lights" data-tauri-drag-region aria-hidden="true">
+          ${this.drawLights ? html`<i></i><i></i><i></i>` : nothing}
+        </div>
+        <button class="proj soon" disabled title=${SOON.project}>
+          ◇ <b>${this.currentProject() ?? "No project"}</b> ▾
+        </button>
+        <div class="search" role="search" aria-disabled="true" title=${SOON.palette} data-tauri-drag-region>
+          ⌕ Search sandboxes, run /commands… <span class="kbd">⌘K</span>
+        </div>
+        <button class="btn primary soon" disabled title=${SOON.newAgent}>＋ New agent</button>
       </header>
       ${this.renderBanner()}
       <div class="body">
-        <nsb-rail .active=${this.view} @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}></nsb-rail>
+        <nsb-rail
+          .active=${this.view}
+          .badge=${this.bootstrap ? runningCount(this.sandboxes) : null}
+          @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}
+        ></nsb-rail>
         <main class=${this.mainClass()}>
           <!-- Always rendered, only hidden on other views, so panes (their
                terminals and agents) keep running across view switches. -->
-          <nsb-workspace ?hidden=${this.view !== "workspace"} .active=${this.view === "workspace"}></nsb-workspace>
+          <nsb-workspace
+            ?hidden=${this.view !== "workspace"}
+            .active=${this.view === "workspace"}
+            .runtime=${this.bootstrap?.runtime ?? null}
+            .recentProjects=${this.recentProjects}
+            .sandboxes=${this.sandboxes}
+            @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}
+            @nsb-focus-project=${(e: CustomEvent<string | null>) => (this.focusProject = e.detail)}
+          ></nsb-workspace>
           ${this.renderView()}
         </main>
       </div>
@@ -360,6 +473,7 @@ export class NsbShell extends LitElement {
         .bootstrap=${this.bootstrap}
         .error=${this.error}
         .running=${this.bootstrap ? runningCount(this.sandboxes) : null}
+        .starting=${startingCount(this.sandboxes)}
       ></nsb-statusbar>
     `;
   }

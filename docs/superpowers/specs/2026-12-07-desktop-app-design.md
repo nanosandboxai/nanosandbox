@@ -187,11 +187,17 @@ web components, Vite, vanilla TS, xterm.js + `@xterm/addon-webgl` + fit +
 unicode11 + web-links**. No React/Vue — keeps bundle small (<300 KB JS gz
 excluding xterm).
 
-Screens (see sketches in `desktop/design/sketches/index.html`):
+Screens (see sketches in `desktop/design/sketches/index.html` — the binding
+visual spec; side-by-side parity screenshots and the remaining differences are
+in `desktop/design/parity/`):
 
-- **Shell:** 56 px icon rail (Workspace, Sandboxes, Images, Volumes, Settings),
-  title bar with project switcher, 24 px status bar (runtime version, host
-  CPU/RAM capacity from `host::capacity`, running count, connection state).
+- **Shell:** 52 px icon rail (Workspace, Sandboxes, Images, Volumes, Secrets,
+  Settings; running-count badge on Sandboxes), 38 px title bar (macOS overlay
+  title bar with the traffic lights, project switcher, ⌘K search, New agent),
+  24 px status bar (runtime + protocol version with a connection dot,
+  running/starting counts, host CPU/RAM from `host::capacity`, admission
+  headroom — values the runtime does not report yet show as "—"). Inter and
+  JetBrains Mono are bundled (`desktop/src/assets/fonts`), never fetched.
 - **Workspace** (home): TUI grid parity — auto-tiling 1/2/2×2/3×2…, pane header
   (agent, name, sandbox id, branch, status dot, ⋯ menu), zoom (⌘⏎), hide,
   focus ring, headless panes show streamed output read-only. Right drawer:
@@ -354,9 +360,10 @@ Measure with a bench harness (`yes | head -c 200M` in guest) before considering
 ```
 desktop/
   package.json  vite.config.ts  index.html
-  src/            Lit components, styles/tokens.css, ipc/ (generated types)
+  src/            Lit components, styles/{tokens,fonts}.css, assets/fonts, ipc/ (generated types; dev-only mock.ts)
   src-tauri/      Cargo.toml (workspace member), src/{main,commands,store,pty_bridge,watchers,agents,runtime_mgr,dto}.rs
-  design/sketches/ HTML sketches
+  design/sketches/ HTML sketches (binding visual spec)
+  design/parity/   sketch-vs-app screenshots + remaining differences
 ```
 
 `desktop/src-tauri` joins the root Cargo workspace and versions from `VERSION`

@@ -107,7 +107,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
   };
 });
 
-const { NsbPane, canOpenTerminal, paneStatusText, shortId } = await import("../src/components/nsb-pane");
+const { NsbPane, canOpenTerminal, loadingSteps, paneStatusText, shortId } = await import("../src/components/nsb-pane");
 const { AckBatcher, AuthUrlScanner } = await import("../src/components/nsb-terminal");
 
 const enc = new TextEncoder();
@@ -399,6 +399,60 @@ describe("nsb-terminal", () => {
     expect(el.shadowRoot?.querySelectorAll(".act button")).toHaveLength(3);
     el.remove();
   });
+
+  // Sketch screen 1 `.ph`: dot, bold agent, mono id, violet branch chip, model chip, ⤢ ⊖ ⋯.
+  it("header_has_the_sketch_branch_and_model_chips", async () => {
+    const el = await mountPane("claude-a3f9c1");
+    const root = el.shadowRoot;
+    expect(root?.querySelector(".ph .dot")?.className).toBe("dot ");
+    expect(root?.querySelector(".ph .n")?.textContent).toBe("claude");
+    expect(root?.querySelector(".ph .m")?.textContent).toBe("a3f9c1");
+    expect(root?.querySelector(".ph .chip.br")?.textContent).toBe("nanosb/a3f9c1");
+    expect([...(root?.querySelectorAll(".ph .chip:not(.br)") ?? [])].map((c) => c.textContent)).toEqual(["opus-4"]);
+    expect([...(root?.querySelectorAll(".act button") ?? [])].map((b) => b.textContent)).toEqual(["⤢", "⊖", "⋯"]);
+    el.remove();
+  });
+
+  // Sketch: the loading pane lists ✓ done (green), ◌ current (amber), ○ pending steps.
+  it("loading_pane_lists_its_steps_and_only_the_more_action", async () => {
+    const el = await mountPane("goose-c41d08");
+    const base = el.pane;
+    if (!base) throw new Error("no pane");
+    for (const step of ["Pulled image goose:1.12 (cached)", "Cloned project → nanosb/c41d08", "Booting microVM… 1.4s"]) {
+      el.pane = { ...base, status: { kind: "Loading", step } };
+      await el.updateComplete;
+    }
+    const root = el.shadowRoot;
+    const steps = [...(root?.querySelectorAll(".steps div") ?? [])].map((d) => [d.className, d.textContent]);
+    expect(steps).toEqual([
+      ["done", "✓ Pulled image goose:1.12 (cached)"],
+      ["done", "✓ Cloned project → nanosb/c41d08"],
+      ["now", "◌ Booting microVM… 1.4s"],
+      ["pending", "○ Attaching terminal"]
+    ]);
+    expect(root?.querySelector(".ph .dot")?.className).toBe("dot w");
+    expect([...(root?.querySelectorAll(".ph .chip") ?? [])].map((c) => c.textContent)).toEqual(["starting"]);
+    expect([...(root?.querySelectorAll(".act button") ?? [])].map((b) => b.textContent)).toEqual(["⋯"]);
+    // Connected: the step list goes away and the terminal shows.
+    el.pane = { ...base, status: { kind: "Connected" } };
+    await el.updateComplete;
+    expect(root?.querySelector(".steps")).toBeNull();
+    expect(el.steps).toEqual([]);
+    el.remove();
+  });
+
+  it("headless_exited_pane_shows_the_headless_chip_and_an_idle_dot", async () => {
+    const el = await mountPane("opencode-91aa4e");
+    const base = el.pane;
+    if (!base) throw new Error("no pane");
+    el.pane = { ...base, agent: "opencode", branch: null, model: null, mode: "Headless", status: { kind: "Exited", code: 0 } };
+    await el.updateComplete;
+    const root = el.shadowRoot;
+    expect(root?.querySelector(".ph .m")?.textContent).toBe("91aa4e");
+    expect(root?.querySelector(".ph .dot")?.className).toBe("dot i");
+    expect([...(root?.querySelectorAll(".ph .chip") ?? [])].map((c) => c.textContent)).toEqual(["headless"]);
+    el.remove();
+  });
 });
 
 describe("AckBatcher", () => {
@@ -460,5 +514,18 @@ describe("pane header helpers", () => {
     expect(shortId({ sandbox: "nanosb-claude-1", branch: "nanosb/a3f9c1" })).toBe("a3f9c1");
     expect(shortId({ sandbox: "nanosb-claude-1", branch: "feature/x" })).toBe("nanosb-claude-1");
     expect(shortId({ sandbox: "sb", branch: null })).toBe("sb");
+    // Without a nanosb/ branch, the agent prefix of the sandbox name is dropped.
+    expect(shortId({ sandbox: "opencode-91aa4e", branch: null, agent: "opencode" })).toBe("91aa4e");
+    expect(shortId({ sandbox: "opencode", branch: null, agent: "opencode" })).toBe("opencode");
+  });
+
+  it("lists_loading_steps_with_attach_pending", () => {
+    expect(loadingSteps(["a", "b"], "b")).toEqual([
+      { label: "a", state: "done" },
+      { label: "b", state: "now" },
+      { label: "Attaching terminal", state: "pending" }
+    ]);
+    expect(loadingSteps([], "Attaching terminal")).toEqual([{ label: "Attaching terminal", state: "now" }]);
+    expect(loadingSteps([], "Waiting for runtime")).toEqual([{ label: "Waiting for runtime", state: "now" }]);
   });
 });

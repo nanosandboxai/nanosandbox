@@ -20,7 +20,8 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
   };
 });
 
-const { NsbSandboxes } = await import("../src/components/nsb-sandboxes");
+const { IMPORT_SOON, NsbSandboxes, SPARK_SAMPLES, sparkHeight } = await import("../src/components/nsb-sandboxes");
+const { DRAWER_SOON } = await import("../src/components/nsb-sandbox-drawer");
 const { applyPatch, filterRows, runningCount } = await import("../src/sandboxes");
 
 function row(name: string, state: SandboxRow["state"], over: Partial<SandboxRow> = {}): SandboxRow {
@@ -121,28 +122,70 @@ describe("nsb-sandboxes", () => {
     el.remove();
   });
 
-  it("confirms_before_kill_and_hides_unsupported_actions", async () => {
+  it("confirms_before_kill_and_disables_unsupported_actions", async () => {
     ipc.actions.length = 0;
     const el = await mount([row("a", "running")], ["lifecycle"]);
-    const labels = [...(el.shadowRoot?.querySelectorAll(".rowact button") ?? [])].map((b) => b.textContent?.trim());
-    expect(labels).toEqual(["Stop", "Kill"]);
+    const buttons = () => [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>(".rowact button") ?? [])];
+    // Sketch `.rowact`: ▸ ⏸ ✕ for a running sandbox.
+    expect(buttons().map((b) => [b.textContent?.trim(), b.getAttribute("aria-label"), b.disabled])).toEqual([
+      ["▸", "Open terminal a", false],
+      ["⏸", "Pause a", true],
+      ["✕", "Kill a", false]
+    ]);
+    expect(buttons()[1]?.title).toBe("Pause needs a runtime with the `pause` capability");
 
-    click(el, ".rowact button", "Kill");
+    click(el, '.rowact button[aria-label="Kill a"]');
     await el.updateComplete;
     expect(el.shadowRoot?.textContent).toContain("Kill a?");
     expect(ipc.actions).toEqual([]);
     click(el, ".dialog .btn.danger");
     await vi.waitFor(() => expect(ipc.actions).toEqual([["a", "kill"]]));
 
-    // Stop needs no confirmation.
-    click(el, ".rowact button", "Stop");
-    await vi.waitFor(() => expect(ipc.actions).toContainEqual(["a", "stop"]));
+    // ▸ opens the terminal (the shell attaches a pane).
+    const opened: string[] = [];
+    el.addEventListener("nsb-open-terminal", (e) => opened.push((e as CustomEvent<{ name: string }>).detail.name));
+    click(el, '.rowact button[aria-label="Open terminal a"]');
+    expect(opened).toEqual(["a"]);
     el.remove();
 
     const full = await mount([row("a", "running")], ["lifecycle", "pause"]);
-    const withPause = [...(full.shadowRoot?.querySelectorAll(".rowact button") ?? [])].map((b) => b.textContent?.trim());
-    expect(withPause).toEqual(["Stop", "Pause", "Kill"]);
+    click(full, '.rowact button[aria-label="Pause a"]');
+    await vi.waitFor(() => expect(ipc.actions).toContainEqual(["a", "pause"]));
     full.remove();
+
+    const stopped = await mount([row("old", "stopped", { exit_code: 0 })], ["lifecycle"]);
+    const labels = [...(stopped.shadowRoot?.querySelectorAll(".rowact button") ?? [])].map((b) => b.textContent?.trim());
+    expect(labels).toEqual(["↻", "✕"]);
+    expect(stopped.shadowRoot?.textContent).toContain("exited 0");
+    stopped.remove();
+  });
+
+  // Sketch screen 2: page head, filter field + segmented control, 8 columns, sparkline.
+  it("renders_the_sketch_table", async () => {
+    const el = await mount([row("claude-a3f9c1", "running", { agent: "claude", model: "opus-4" }), row("old", "stopped")]);
+    const root = el.shadowRoot;
+    const heads = [...(root?.querySelectorAll("thead th") ?? [])].map((th) => th.textContent);
+    expect(heads).toEqual(["Name", "Agent / image", "State", "CPU", "Mem", "Ports", "Uptime", ""]);
+    const head = [...(root?.querySelectorAll(".pagehead .btn") ?? [])] as HTMLButtonElement[];
+    expect(head.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([
+      ["Import sandbox.yml", true],
+      ["Prune stopped", false]
+    ]);
+    expect(head[0]?.title).toBe(IMPORT_SOON);
+    expect([...(root?.querySelectorAll(".seg button") ?? [])].map((b) => b.textContent)).toEqual(["All", "Running", "Stopped", "Agents"]);
+    expect(root?.querySelector(".field input")?.getAttribute("placeholder")).toBe("Filter by name, agent, label…");
+
+    // Each metrics update adds a sparkline sample (at most SPARK_SAMPLES).
+    for (const cpu of [7, 23, 13, 33, 12, 50]) {
+      el.metrics = { "claude-a3f9c1": { name: "claude-a3f9c1", cpu_pct: cpu, mem_bytes: 812 * 1024 ** 2, disk_bytes: 0 } };
+      await el.updateComplete;
+    }
+    const bars = [...(root?.querySelectorAll("tbody tr:first-child .spark i") ?? [])].map((i) => i.getAttribute("style"));
+    expect(bars).toHaveLength(SPARK_SAMPLES);
+    expect(bars.at(-1)).toBe(`height:${sparkHeight(50)}px`);
+    expect(root?.querySelector("tbody tr:first-child")?.textContent).toContain("50%");
+    expect([sparkHeight(0), sparkHeight(12), sparkHeight(40), sparkHeight(90)]).toEqual([2, 6, 14, 14]);
+    el.remove();
   });
 
   it("prunes_after_confirmation", async () => {
@@ -170,6 +213,29 @@ describe("nsb-sandboxes", () => {
     expect(t).toContain("12%");
     expect(t).toContain("812 MB");
     expect(t).toContain("2.0 GB");
+    // Sketch drawer: five tabs (Overview active; the rest arrive in Task 10),
+    // Recent logs block, and Snapshot / Fork / Pause / Kill.
+    const tabs = [...(drawer?.shadowRoot?.querySelectorAll(".dtabs span") ?? [])];
+    expect(tabs.map((t) => [t.textContent, t.className, t.getAttribute("title")])).toEqual([
+      ["Overview", "on", null],
+      ["Logs", "", DRAWER_SOON.tabs],
+      ["Files", "", DRAWER_SOON.tabs],
+      ["Snapshots", "", DRAWER_SOON.tabs],
+      ["Env", "", DRAWER_SOON.tabs]
+    ]);
+    expect(t).toContain("Recent logs");
+    const actions = [...(drawer?.shadowRoot?.querySelectorAll<HTMLButtonElement>(".actions .btn") ?? [])];
+    expect(actions.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([
+      ["Snapshot", true],
+      ["Fork", true],
+      ["Pause", true],
+      ["Kill", false]
+    ]);
+    // Stop lives in the ⋯ menu.
+    drawer?.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')?.click();
+    await (drawer as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    const menu = [...(drawer?.shadowRoot?.querySelectorAll(".menu button") ?? [])].map((b) => b.textContent?.trim());
+    expect(menu).toEqual(["Stop", "Close details"]);
     const open = drawer?.shadowRoot?.querySelector<HTMLButtonElement>("button.primary");
     expect(open?.disabled).toBe(false);
     const opened: string[] = [];

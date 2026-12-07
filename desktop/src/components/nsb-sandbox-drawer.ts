@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
+import { boxSizing } from "../styles/shared";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { SandboxAction } from "../ipc/bindings/SandboxAction";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
@@ -29,23 +30,6 @@ export function dotClass(state: SandboxRow["state"]): string {
   }
 }
 
-/** Which actions the drawer/table offer for a row, given helper capabilities. */
-export function availableActions(row: SandboxRow, capabilities: readonly string[]): SandboxAction[] {
-  const pause = capabilities.includes("pause");
-  const restart = capabilities.includes("restart");
-  switch (row.state) {
-    case "running":
-      return ["stop", ...(pause ? (["pause"] as const) : []), "kill"];
-    case "starting":
-      return ["kill"];
-    case "paused":
-      return [...(pause ? (["resume"] as const) : []), "kill"];
-    case "stopped":
-    case "error":
-      return [...(restart ? (["restart"] as const) : []), "remove"];
-  }
-}
-
 export const ACTION_LABEL: Record<SandboxAction, string> = {
   stop: "Stop",
   kill: "Kill",
@@ -55,24 +39,93 @@ export const ACTION_LABEL: Record<SandboxAction, string> = {
   remove: "Remove"
 };
 
+/** Tooltips of sketch controls whose behaviour a later task delivers. */
+export const DRAWER_SOON = {
+  tabs: "Logs, Files, Snapshots and Env arrive in Task 10",
+  snapshot: "Snapshots arrive in Task 10",
+  fork: "Forking from a snapshot arrives in Task 10",
+  logs: "Log streaming arrives with the Logs tab (Task 10)."
+} as const;
+
+/** The detail tabs (sketch `.dtabs`); only Overview exists before Task 10. */
+export const DRAWER_TABS = ["Overview", "Logs", "Files", "Snapshots", "Env"] as const;
+
+/** One action button: a sandbox action, or opening its terminal. */
+export interface ActionButton {
+  action: SandboxAction | "open";
+  label: string;
+  /** Why it is unavailable (shown as its tooltip), if it is. */
+  disabled: string | null;
+}
+
+const OPEN: ActionButton = { action: "open", label: "Open terminal", disabled: null };
+
+function needsCap(action: SandboxAction, capabilities: readonly string[], cap: string): ActionButton {
+  const label = ACTION_LABEL[action];
+  const ok = capabilities.includes(cap);
+  return { action, label, disabled: ok ? null : `${label} needs a runtime with the \`${cap}\` capability` };
+}
+
 /**
- * Overview tab of the detail drawer. Fires `nsb-action`, `nsb-open-terminal`
- * and `nsb-close`.
+ * The state's main actions, as the sketch lays them out (row: `▸ ⏸ ✕` for a
+ * running sandbox, `↻ ✕` for a stopped one; the drawer: Pause/Kill). An action
+ * the runtime lacks is shown disabled with the reason; Stop lives in the
+ * drawer's ⋯ menu.
+ */
+export function primaryActions(row: SandboxRow, capabilities: readonly string[]): ActionButton[] {
+  const kill: ActionButton = { action: "kill", label: ACTION_LABEL.kill, disabled: null };
+  switch (row.state) {
+    case "running":
+      return [needsCap("pause", capabilities, "pause"), kill];
+    case "starting":
+      return [kill];
+    case "paused":
+      return [needsCap("resume", capabilities, "pause"), kill];
+    case "stopped":
+    case "error":
+      return [needsCap("restart", capabilities, "restart"), { action: "remove", label: ACTION_LABEL.remove, disabled: null }];
+  }
+}
+
+/** Row actions: open terminal (running only), then the primary actions. */
+export function rowActions(row: SandboxRow, capabilities: readonly string[]): ActionButton[] {
+  return [...(row.state === "running" ? [OPEN] : []), ...primaryActions(row, capabilities)];
+}
+
+/** The glyph a table row shows for an action (sketch `.rowact`). */
+export const ACTION_GLYPH: Record<SandboxAction | "open", string> = {
+  open: "▸",
+  stop: "■",
+  pause: "⏸",
+  resume: "▶",
+  restart: "↻",
+  kill: "✕",
+  remove: "✕"
+};
+
+/**
+ * The 420 px sandbox detail drawer (sketch screen 2 `.drawer`): header with
+ * Open terminal and a ⋯ menu (Stop, Close), the tabs (Overview; the rest
+ * arrive in Task 10), metric cards, facts, recent logs and the actions.
+ * Fires `nsb-action`, `nsb-open-terminal` and `nsb-close`.
  */
 export class NsbSandboxDrawer extends LitElement {
   static properties = {
     row: { attribute: false },
     metrics: { attribute: false },
     capabilities: { attribute: false },
-    now: { type: Number }
+    now: { type: Number },
+    menuOpen: { state: true }
   };
 
+  menuOpen = false;
   row: SandboxRow | null = null;
   metrics: MetricsEvent | null = null;
   capabilities: string[] = [];
   now = Date.now();
 
   static styles = css`
+    ${boxSizing}
     :host {
       display: flex;
       flex-direction: column;
@@ -105,8 +158,8 @@ export class NsbSandboxDrawer extends LitElement {
       margin-top: 4px;
     }
     .dot {
-      width: 8px;
-      height: 8px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
       background: var(--ok);
       flex: none;
@@ -135,12 +188,16 @@ export class NsbSandboxDrawer extends LitElement {
       color: var(--text);
       border-bottom: 2px solid var(--accent);
     }
+    .dtabs span[aria-disabled="true"] {
+      cursor: default;
+    }
     .dbody {
       padding: 14px 16px;
       display: flex;
       flex-direction: column;
       gap: 14px;
       overflow: auto;
+      min-height: 0;
     }
     .cards {
       display: grid;
@@ -172,14 +229,36 @@ export class NsbSandboxDrawer extends LitElement {
       color: var(--text-muted);
     }
     .kv span:nth-child(even) {
-      word-break: break-all;
+      overflow-wrap: anywhere;
     }
     .mono {
       font: 11.5px var(--mono);
+      color: var(--text-subtle);
+    }
+    h4 {
+      margin: 0 0 6px;
+      font-size: 11px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      font-weight: 600;
+    }
+    .logs {
+      font: 11.5px/1.6 var(--mono);
+      background: var(--bg-term);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      color: var(--text-muted);
+      white-space: pre-wrap;
+      overflow: hidden;
     }
     .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       border: 1px solid var(--border);
-      background: transparent;
+      background: var(--bg-elevated);
       color: var(--text);
       border-radius: 6px;
       padding: 5px 10px;
@@ -199,10 +278,44 @@ export class NsbSandboxDrawer extends LitElement {
       opacity: 0.5;
       cursor: default;
     }
+    /* Shown as the sketch draws it; inert until the task named in its title. */
+    .btn.soon:disabled {
+      opacity: 1;
+    }
     .actions {
       display: flex;
       gap: 6px;
       flex-wrap: wrap;
+    }
+    .more {
+      position: relative;
+    }
+    .menu {
+      position: absolute;
+      top: 30px;
+      right: 0;
+      z-index: 5;
+      min-width: 140px;
+      display: flex;
+      flex-direction: column;
+      padding: 4px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg-elevated);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    .menu button {
+      text-align: left;
+      border: 0;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text);
+      padding: 5px 8px;
+      font: 12px var(--sans);
+      cursor: pointer;
+    }
+    .menu button:hover {
+      background: var(--bg-input);
     }
   `;
 
@@ -241,6 +354,29 @@ export class NsbSandboxDrawer extends LitElement {
     return out;
   }
 
+  private close(): void {
+    this.menuOpen = false;
+    this.dispatchEvent(new CustomEvent("nsb-close", { bubbles: true, composed: true }));
+  }
+
+  private renderMenu(row: SandboxRow) {
+    if (!this.menuOpen) return nothing;
+    return html`<div class="menu" role="menu">
+      ${row.state === "running"
+        ? html`<button
+            role="menuitem"
+            @click=${() => {
+              this.menuOpen = false;
+              this.emit("stop");
+            }}
+          >
+            Stop
+          </button>`
+        : nothing}
+      <button role="menuitem" @click=${() => this.close()}>Close details</button>
+    </div>`;
+  }
+
   render() {
     const row = this.row;
     if (!row) return nothing;
@@ -261,23 +397,45 @@ export class NsbSandboxDrawer extends LitElement {
             >
               Open terminal
             </button>
-            <button class="btn" aria-label="Close details" @click=${() => this.dispatchEvent(new CustomEvent("nsb-close", { bubbles: true, composed: true }))}>✕</button>
+            <span class="more">
+              <button class="btn" aria-label="More actions" aria-haspopup="menu" @click=${() => (this.menuOpen = !this.menuOpen)}>⋯</button>
+              ${this.renderMenu(row)}
+            </span>
           </span>
         </div>
         <div class="sub">${subtitle.length > 0 ? subtitle.join(" · ") : row.image}</div>
       </div>
-      <div class="dtabs"><span class="on">Overview</span></div>
+      <div class="dtabs" role="tablist">
+        ${DRAWER_TABS.map((t, i) =>
+          i === 0
+            ? html`<span class="on" role="tab" aria-selected="true">${t}</span>`
+            : html`<span role="tab" aria-selected="false" aria-disabled="true" title=${DRAWER_SOON.tabs}>${t}</span>`
+        )}
+      </div>
       <div class="dbody">
         <div class="cards">
           <div class="card"><div class="l">CPU</div><div class="v">${live && m ? `${Math.round(m.cpu_pct)}%` : "—"}</div></div>
           <div class="card"><div class="l">Memory</div><div class="v">${live && m ? bytes(m.mem_bytes) : "—"}</div></div>
           <div class="card"><div class="l">Disk</div><div class="v">${m ? bytes(m.disk_bytes) : "—"}</div></div>
         </div>
-        <div class="kv">${this.facts(row).map(([k, v]) => html`<span>${k}</span><span class="mono">${v}</span>`)}</div>
+        <div class="kv">${this.facts(row).map(([k, v]) => html`<span>${k}</span><span>${v}</span>`)}</div>
+        <div>
+          <h4>Recent logs</h4>
+          <div class="logs">${DRAWER_SOON.logs}</div>
+        </div>
         <div class="actions">
-          ${availableActions(row, this.capabilities).map(
-            (a) => html`<button class="btn ${a === "kill" || a === "remove" ? "danger" : ""}" @click=${() => this.emit(a)}>${ACTION_LABEL[a]}</button>`
-          )}
+          <button class="btn soon" disabled title=${DRAWER_SOON.snapshot}>Snapshot</button>
+          <button class="btn soon" disabled title=${DRAWER_SOON.fork}>Fork</button>
+          ${primaryActions(row, this.capabilities).map(
+            (a) => html`<button
+              class="btn ${a.action === "kill" || a.action === "remove" ? "danger" : ""}"
+              ?disabled=${a.disabled !== null}
+              title=${a.disabled ?? `${a.label} ${row.name}`}
+              @click=${() => a.action !== "open" && this.emit(a.action)}
+            >
+              ${a.label}
+            </button>`
+        )}
         </div>
       </div>
     `;

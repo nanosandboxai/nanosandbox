@@ -5,6 +5,11 @@ export function gib(bytes: number): string {
   return (bytes / GIB).toFixed(1);
 }
 
+/** Bytes as GiB with one decimal, dropping a trailing `.0`: `9.1`, `24`. */
+export function gibShort(bytes: number): string {
+  return gib(bytes).replace(/\.0$/, "");
+}
+
 /** `1.4.2` → `1.4`; anything else is returned unchanged. */
 export function majorMinor(version: string): string {
   const m = /^(\d+)\.(\d+)/.exec(version);

@@ -57,7 +57,7 @@ vi.mock("../src/components/nsb-pane", () => {
   return { NsbPane: FakePane };
 });
 
-const { NsbShell } = await import("../src/components/nsb-shell");
+const { NsbShell, SOON, projectName } = await import("../src/components/nsb-shell");
 
 async function mount(): Promise<InstanceType<typeof NsbShell>> {
   const el = document.createElement("nsb-shell") as InstanceType<typeof NsbShell>;
@@ -99,6 +99,55 @@ describe("nsb-shell", () => {
     await vi.waitFor(() => expect(el.error).toBeNull());
     await el.updateComplete;
     expect(text(el)).not.toContain("Runtime unavailable");
+    el.remove();
+  });
+
+  // Sketch `tpl-rail`: five items, a spacer, Settings; coral bar on the active
+  // one; the Sandboxes badge counts running sandboxes.
+  it("rail_has_the_sketch_items_and_badge", async () => {
+    boot.next = bootstrapFixture();
+    const el = await mount();
+    const rail = el.shadowRoot?.querySelector("nsb-rail");
+    const items = [...(rail?.shadowRoot?.querySelectorAll("button") ?? [])];
+    expect(items.map((b) => b.title)).toEqual(["Workspace", "Sandboxes", "Images", "Volumes", "Secrets", "Settings"]);
+    expect(items[0]?.className).toBe("on");
+    expect(rail?.shadowRoot?.querySelector(".sp")).not.toBeNull();
+    expect(items.every((b) => b.querySelector("svg"))).toBe(true);
+    expect(rail?.shadowRoot?.querySelector(".badge")).toBeNull(); // nothing running
+    el.sandboxes = [
+      { name: "a", image: "i", agent: null, model: null, state: "running", exit_code: null, ports: [], project: null, branch: null, started_at_ms: null, labels: {} },
+      { name: "b", image: "i", agent: null, model: null, state: "starting", exit_code: null, ports: [], project: null, branch: null, started_at_ms: null, labels: {} }
+    ];
+    await el.updateComplete;
+    await (rail as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    expect(items[1]?.querySelector(".badge")?.textContent).toBe("1");
+    const bar = el.shadowRoot?.querySelector("nsb-statusbar");
+    await (bar as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    expect(bar?.shadowRoot?.textContent).toContain("1 running · 1 starting");
+    el.remove();
+  });
+
+  // Sketch `tpl-title`: project switcher, centred ⌕ search with ⌘K, coral New agent;
+  // the last two arrive in Task 9 and are inert until then.
+  it("title_bar_matches_the_sketch", async () => {
+    boot.next = bootstrapFixture();
+    const el = await mount();
+    const root = el.shadowRoot;
+    const proj = root?.querySelector<HTMLButtonElement>(".titlebar .proj");
+    expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("◇ No project ▾");
+    expect(proj?.title).toBe(SOON.project);
+    const search = root?.querySelector<HTMLElement>(".titlebar .search");
+    expect(search?.textContent?.replace(/\s+/g, " ").trim()).toBe("⌕ Search sandboxes, run /commands… ⌘K");
+    expect(search?.title).toBe(SOON.palette);
+    const add = root?.querySelector<HTMLButtonElement>(".titlebar .btn.primary");
+    expect([add?.textContent?.trim(), add?.disabled, add?.title]).toEqual(["＋ New agent", true, SOON.newAgent]);
+    // The focused pane's project names the switcher.
+    root?.querySelector("nsb-workspace")?.dispatchEvent(
+      new CustomEvent("nsb-focus-project", { detail: "/Users/me/code/nanosandbox", bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("◇ nanosandbox ▾");
+    expect(projectName("/a/b/")).toBe("b");
     el.remove();
   });
 

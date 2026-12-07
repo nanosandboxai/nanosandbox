@@ -1,10 +1,11 @@
 import { LitElement, css, html, nothing } from "lit";
+import { boxSizing } from "../styles/shared";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { Pane } from "../ipc/bindings/Pane";
-import type { PaneStatus } from "../ipc/bindings/PaneStatus";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
 import { toApiError } from "../ipc/client";
+import { canOpenTerminal, isWebUrl, loadingSteps, paneStatusText, shortId, statusDot } from "../panes";
 import type { NsbTerminal } from "./nsb-terminal";
 import "./nsb-terminal";
 import "./nsb-toast";
@@ -17,64 +18,16 @@ export interface PaneActionDetail {
   action: PaneAction;
 }
 
-/** Header status text for a pane. */
-export function paneStatusText(status: PaneStatus): string {
-  switch (status.kind) {
-    case "Loading":
-      return status.step;
-    case "Connected":
-      return "live";
-    case "Exited":
-      return status.code !== null ? `exited ${status.code}` : "disconnected";
-    case "Error":
-      return `failed: ${status.msg}`;
-  }
-}
-
-/** `Loading` step of a restored pane waiting for the runtime (`persist.rs` `WAITING_STEP`). */
-export const WAITING_STEP = "Waiting for runtime";
-
-/**
- * Whether the pane's terminal may open its session now. Not while a restored
- * pane waits for the runtime, and not for a sandbox that already exited
- * (`/reconnect` still opens it on request).
- */
-export function canOpenTerminal(status: PaneStatus): boolean {
-  switch (status.kind) {
-    case "Loading":
-      return status.step !== WAITING_STEP;
-    case "Exited":
-      return false;
-    case "Connected":
-    case "Error":
-      return true;
-  }
-}
-
-/** Status-dot modifier class (sketch: none = live, w = starting, i = idle, e = error). */
-export function statusDot(status: PaneStatus): string {
-  switch (status.kind) {
-    case "Loading":
-      return "w";
-    case "Connected":
-      return "";
-    case "Exited":
-      return "i";
-    case "Error":
-      return "e";
-  }
-}
-
-/** The short id shown next to the agent: `nanosb/<id>` → `<id>`, else the sandbox name. */
-export function shortId(pane: Pick<Pane, "sandbox" | "branch">): string {
-  const m = pane.branch?.match(/^nanosb\/(.+)$/);
-  return m ? m[1] : pane.sandbox;
-}
-
-/** Only web URLs are handed to the OS opener (the capability allows nothing else). */
-export function isWebUrl(url: string): boolean {
-  return /^https?:\/\//i.test(url);
-}
+export {
+  ATTACH_STEP,
+  WAITING_STEP,
+  canOpenTerminal,
+  isWebUrl,
+  loadingSteps,
+  paneStatusText,
+  shortId,
+  statusDot
+} from "../panes";
 
 /**
  * One workspace pane (sketch `.pane` / `.ph`): header with status dot, agent,
@@ -89,7 +42,8 @@ export class NsbPane extends LitElement {
     zoomed: { type: Boolean, reflect: true },
     menuOpen: { state: true },
     authUrl: { state: true },
-    notice: { state: true }
+    notice: { state: true },
+    steps: { state: true }
   };
 
   pane: Pane | null = null;
@@ -100,8 +54,11 @@ export class NsbPane extends LitElement {
   authUrl: string | null = null;
   /** Outcome of the last toast action (e.g. a failed open). */
   notice: string | null = null;
+  /** `Loading` steps seen so far, oldest first (the step list's done items). */
+  steps: string[] = [];
 
   static styles = css`
+    ${boxSizing}
     :host {
       display: flex;
       flex-direction: column;
@@ -171,10 +128,13 @@ export class NsbPane extends LitElement {
       color: var(--accent-2);
       border-color: rgba(139, 123, 255, 0.35);
     }
+    .chip.e {
+      color: var(--err);
+    }
     .act {
       margin-left: auto;
       display: flex;
-      gap: 6px;
+      gap: 4px;
       color: var(--text-muted);
       position: relative;
     }
@@ -183,8 +143,8 @@ export class NsbPane extends LitElement {
       background: transparent;
       color: inherit;
       cursor: pointer;
-      font: 13px var(--sans);
-      padding: 0 3px;
+      font: 12px var(--sans);
+      padding: 0;
     }
     .act button:hover {
       color: var(--text);
@@ -216,10 +176,46 @@ export class NsbPane extends LitElement {
     .menu button.danger {
       color: var(--err);
     }
+    .body {
+      flex: 1;
+      position: relative;
+      display: flex;
+      min-height: 0;
+    }
     nsb-terminal {
       flex: 1;
     }
+    .loading {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 8px 10px;
+      background: var(--bg-term);
+      color: var(--text-muted);
+      font-family: var(--sans);
+    }
+    .steps {
+      font-size: 12px;
+      line-height: 2;
+    }
+    .steps .done {
+      color: var(--ok);
+    }
+    .steps .now {
+      color: var(--warn);
+    }
   `;
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (!changed.has("pane")) return;
+    const status = this.pane?.status;
+    if (status?.kind !== "Loading") {
+      if (this.steps.length > 0) this.steps = [];
+    } else if (this.steps[this.steps.length - 1] !== status.step) {
+      this.steps = [...this.steps.filter((s) => s !== status.step), status.step];
+    }
+  }
 
   private get terminal(): NsbTerminal | null {
     return this.renderRoot.querySelector("nsb-terminal");
@@ -314,35 +310,66 @@ export class NsbPane extends LitElement {
     </div>`;
   }
 
+  private renderChips(pane: Pane) {
+    if (pane.status.kind === "Loading") return html`<span class="chip">starting</span>`;
+    const headless = pane.mode === "Headless";
+    // A headless pane shows its exit in the output; an interactive one in the header.
+    const status =
+      pane.status.kind === "Error" || (pane.status.kind === "Exited" && !headless)
+        ? html`<span class="chip ${pane.status.kind === "Error" ? "e" : ""}" title=${paneStatusText(pane.status)}
+            >${paneStatusText(pane.status)}</span
+          >`
+        : nothing;
+    return html`
+      ${pane.branch ? html`<span class="chip br">${pane.branch}</span>` : nothing}
+      ${pane.model ? html`<span class="chip">${pane.model}</span>` : nothing}
+      ${headless ? html`<span class="chip">headless</span>` : nothing}
+      ${status}
+    `;
+  }
+
+  private renderSteps(pane: Pane) {
+    if (pane.status.kind !== "Loading") return nothing;
+    const glyph = { done: "✓", now: "◌", pending: "○" } as const;
+    return html`<div class="loading" role="status">
+      <div class="steps">
+        ${loadingSteps(this.steps, pane.status.step).map((s) => html`<div class=${s.state}>${glyph[s.state]} ${s.label}</div>`)}
+      </div>
+    </div>`;
+  }
+
   render() {
     const pane = this.pane;
     if (!pane) return nothing;
+    const loading = pane.status.kind === "Loading";
     return html`
       <div class="ph" @mousedown=${() => !this.focused && this.act("focus")}>
         <span class="dot ${statusDot(pane.status)}"></span>
         <span class="n">${pane.display_name ?? pane.agent ?? pane.sandbox}</span>
         <span class="m">${shortId(pane)}</span>
-        ${pane.branch ? html`<span class="chip br">${pane.branch}</span>` : nothing}
-        ${pane.model ? html`<span class="chip">${pane.model}</span>` : nothing}
-        ${pane.mode === "Headless" ? html`<span class="chip">headless</span>` : nothing}
-        ${pane.status.kind === "Connected" ? nothing : html`<span class="m status">${paneStatusText(pane.status)}</span>`}
+        ${this.renderChips(pane)}
         <span class="act">
-          <button aria-label="Zoom" title="Zoom (⌘⏎)" @click=${() => this.act("zoom")}>⤢</button>
-          <button aria-label="Hide" title="Hide (⌘W)" @click=${() => this.act("hide")}>⊖</button>
+          ${loading
+            ? nothing
+            : html`<button aria-label="Zoom" title="Zoom (⌘⏎)" @click=${() => this.act("zoom")}>⤢</button>
+                <button aria-label="Hide" title="Hide (⌘W)" @click=${() => this.act("hide")}>⊖</button>`}
           <button aria-label="More" title="More" aria-haspopup="menu" @click=${() => (this.menuOpen = !this.menuOpen)}>⋯</button>
           ${this.renderMenu()}
         </span>
       </div>
-      <nsb-terminal
-        .sandbox=${pane.sandbox}
-        .paneId=${pane.id}
-        .active=${canOpenTerminal(pane.status)}
-        @focusin=${() => !this.focused && this.act("focus")}
-        @nsb-auth-url=${(e: CustomEvent<string>) => this.onAuthUrl(e.detail)}
-        @nsb-open-url=${(e: CustomEvent<string>) => void this.open(e.detail)}
-        @nsb-pty-exit=${(e: CustomEvent<PtyExit>) => e.stopPropagation()}
-        @nsb-pty-error=${(e: CustomEvent<ApiError>) => e.stopPropagation()}
-      ></nsb-terminal>
+      <div class="body">
+        <nsb-terminal
+          .sandbox=${pane.sandbox}
+          .paneId=${pane.id}
+          .active=${canOpenTerminal(pane.status)}
+          @focusin=${() => !this.focused && this.act("focus")}
+          @nsb-auth-url=${(e: CustomEvent<string>) => this.onAuthUrl(e.detail)}
+          @nsb-open-url=${(e: CustomEvent<string>) => void this.open(e.detail)}
+          @nsb-pty-exit=${(e: CustomEvent<PtyExit>) => e.stopPropagation()}
+          @nsb-pty-error=${(e: CustomEvent<ApiError>) => e.stopPropagation()}
+        ></nsb-terminal>
+        ${this.renderSteps(pane)}
+      </div>
       ${this.renderToast()}
     `;
   }

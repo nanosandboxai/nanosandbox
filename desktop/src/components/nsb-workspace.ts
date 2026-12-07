@@ -1,59 +1,38 @@
 import { LitElement, css, html, nothing } from "lit";
+import { boxSizing } from "../styles/shared";
 import { repeat } from "lit/directives/repeat.js";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import type { ChangedFile } from "../ipc/bindings/ChangedFile";
 import type { CommandOutcome } from "../ipc/bindings/CommandOutcome";
-import type { McpServer } from "../ipc/bindings/McpServer";
 import type { Pane } from "../ipc/bindings/Pane";
+import type { RuntimeStatus } from "../ipc/bindings/RuntimeStatus";
+import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { WorkspaceSnapshot } from "../ipc/bindings/WorkspaceSnapshot";
 import {
   commandRun,
   onNotice,
   onWorkspace,
-  paneChangedFiles,
-  paneDiff,
-  paneEnvList,
   paneFocus,
   paneHide,
   paneKill,
-  paneMcp,
   paneZoom,
   startupNotices,
   toApiError,
   workspaceSnapshot
 } from "../ipc/client";
 import { gridLayout } from "../grid";
+import { EMPTY_SNAPSHOT, shownPanes, workspaceKey } from "../workspace";
 import { isTheme, themeSet } from "../theme";
 import type { NsbPane, PaneActionDetail } from "./nsb-pane";
+import type { RecentProject } from "./nsb-first-run";
+import type { ViewKey } from "./nsb-rail";
+import type { ShowDetail } from "./nsb-ws-drawer";
+import type { BarAction } from "./nsb-ws-bar";
 import "./nsb-pane";
+import "./nsb-first-run";
+import "./nsb-ws-bar";
+import "./nsb-ws-drawer";
 
-export const EMPTY_SNAPSHOT: WorkspaceSnapshot = { panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0 };
-
-/** Panes the grid shows, in order: the zoomed one alone, else every non-hidden pane. */
-export function shownPanes(snap: WorkspaceSnapshot): Pane[] {
-  if (snap.zoomed !== null) return snap.panes.filter((p) => p.id === snap.zoomed);
-  return snap.panes.filter((p) => !snap.hidden.includes(p.id));
-}
-
-/** A keyboard shortcut the workspace handles, or null. */
-export type WorkspaceKey =
-  | { kind: "focus"; index: number }
-  | { kind: "zoom" }
-  | { kind: "hide" }
-  | { kind: "kill" }
-  | { kind: "palette" };
-
-/** ⌘1–9 focus, ⌘⏎ zoom, ⌘W hide, ⌘⇧K kill, ⌘K palette. */
-export function workspaceKey(e: Pick<KeyboardEvent, "metaKey" | "shiftKey" | "altKey" | "ctrlKey" | "key">): WorkspaceKey | null {
-  if (!e.metaKey || e.altKey || e.ctrlKey) return null;
-  const key = e.key.toLowerCase();
-  if (!e.shiftKey && /^[1-9]$/.test(key)) return { kind: "focus", index: Number(key) - 1 };
-  if (!e.shiftKey && key === "enter") return { kind: "zoom" };
-  if (!e.shiftKey && key === "w") return { kind: "hide" };
-  if (e.shiftKey && key === "k") return { kind: "kill" };
-  if (!e.shiftKey && key === "k") return { kind: "palette" };
-  return null;
-}
+export { EMPTY_SNAPSHOT, shownPanes, workspaceKey, type WorkspaceKey } from "../workspace";
 
 interface Output {
   text: string;
@@ -61,9 +40,11 @@ interface Output {
 }
 
 /**
- * The Workspace (sketch screen 1): the auto-tiling pane grid, the footer
- * slash-command input, and the right drawer with the focused pane's facts,
- * changed files, diff/env actions and MCP servers.
+ * The Workspace (sketch screen 1): toolbar, the auto-tiling pane grid, the
+ * footer slash-command input, and the right drawer (`nsb-ws-drawer`). With no
+ * panes it shows the empty state (sketch screen 6, `nsb-first-run`). Fires
+ * `nsb-navigate` (detail: ViewKey) and `nsb-focus-project` (detail: the
+ * focused pane's project path or null).
  *
  * Panes are never re-parented and stay mounted while hidden, zoomed out or
  * while another view shows (the shell hides this element with CSS), so their
@@ -73,13 +54,12 @@ export class NsbWorkspace extends LitElement {
   static properties = {
     snapshot: { attribute: false },
     active: { type: Boolean },
+    runtime: { attribute: false },
+    recentProjects: { attribute: false },
+    sandboxes: { attribute: false },
     drawer: { state: true },
     output: { state: true },
-    confirmKill: { state: true },
-    files: { state: true },
-    filesError: { state: true },
-    mcp: { state: true },
-    showHidden: { state: true }
+    confirmKill: { state: true }
   };
 
   snapshot: WorkspaceSnapshot = EMPTY_SNAPSHOT;
@@ -88,10 +68,11 @@ export class NsbWorkspace extends LitElement {
   drawer = true;
   output: Output | null = null;
   confirmKill: { id: number; label: string } | null = null;
-  files: ChangedFile[] = [];
-  filesError: string | null = null;
-  mcp: McpServer[] = [];
-  showHidden = false;
+  /** The connected runtime, for the empty state's capability check. */
+  runtime: RuntimeStatus | null = null;
+  recentProjects: RecentProject[] = [];
+  /** Every sandbox (from the shell), for the drawer's uptime. */
+  sandboxes: SandboxRow[] = [];
 
   private history: string[] = [];
   private historyAt = 0;
@@ -99,10 +80,11 @@ export class NsbWorkspace extends LitElement {
   private unlistenNotice: UnlistenFn | null = null;
   /** Notices already shown (the live event and the startup list can overlap). */
   private readonly notices = new Set<string>();
-  private drawerFor: number | null = null;
+  private reportedProject: string | null | undefined = undefined;
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
 
   static styles = css`
+    ${boxSizing}
     :host {
       display: flex;
       flex-direction: column;
@@ -110,48 +92,16 @@ export class NsbWorkspace extends LitElement {
       min-width: 0;
       flex: 1;
     }
-    .ws-bar {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 8px 12px;
-      border-bottom: 1px solid var(--border-subtle);
-      font-size: 12px;
-      color: var(--text-muted);
-      position: relative;
-    }
-    .tabs {
-      display: flex;
-      gap: 2px;
-    }
-    .tab {
-      padding: 4px 10px;
-      border-radius: 6px;
-      color: var(--text-muted);
-      border: 0;
-      background: transparent;
-      font: 12px var(--sans);
-      cursor: pointer;
-    }
-    .tab.on {
-      background: var(--bg-elevated);
-      color: var(--text);
-    }
-    .bar-actions {
-      margin-left: auto;
-      display: flex;
-      gap: 6px;
-    }
     .btn {
       display: inline-flex;
       align-items: center;
       gap: 6px;
       border: 1px solid var(--border);
-      background: transparent;
+      background: var(--bg-elevated);
       color: var(--text);
       border-radius: 6px;
-      padding: 4px 10px;
-      font: 12px var(--sans);
+      padding: 5px 10px;
+      font: 500 12px var(--sans);
       cursor: pointer;
       white-space: nowrap;
     }
@@ -163,27 +113,6 @@ export class NsbWorkspace extends LitElement {
       background: var(--err);
       border-color: var(--err);
       color: #fff;
-    }
-    .hidden-list {
-      position: absolute;
-      right: 12px;
-      top: 38px;
-      z-index: 6;
-      display: flex;
-      flex-direction: column;
-      padding: 4px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--bg-elevated);
-    }
-    .hidden-list button {
-      text-align: left;
-      border: 0;
-      background: transparent;
-      color: var(--text);
-      padding: 5px 8px;
-      font: 12px var(--sans);
-      cursor: pointer;
     }
     .ws {
       flex: 1;
@@ -209,20 +138,6 @@ export class NsbWorkspace extends LitElement {
     }
     .grid > nsb-pane[hidden] {
       display: none;
-    }
-    .empty {
-      flex: 1;
-      display: grid;
-      place-items: center;
-      text-align: center;
-      color: var(--text-muted);
-      font-size: 12.5px;
-    }
-    .empty h2 {
-      margin: 0 0 6px;
-      font-size: 15px;
-      font-weight: 600;
-      color: var(--text-subtle);
     }
     .out {
       margin: 0 6px 6px;
@@ -261,69 +176,31 @@ export class NsbWorkspace extends LitElement {
       border-radius: 8px;
       padding: 7px 10px;
       background: var(--bg-input);
+      color: var(--text-muted);
       font: 12px var(--mono);
+    }
+    .input .kbd {
+      font: 11px var(--mono);
+      padding: 0 5px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--text-muted);
     }
     .input .t {
       color: var(--accent);
     }
     .input input {
       flex: 1;
+      min-width: 0;
       border: 0;
       outline: 0;
+      padding: 0;
       background: transparent;
-      color: var(--text);
+      color: inherit;
       font: inherit;
+      caret-color: var(--text);
     }
-    .side {
-      border-left: 1px solid var(--border-subtle);
-      padding: 12px;
-      overflow: auto;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      min-height: 0;
-    }
-    .side h4 {
-      margin: 0 0 6px;
-      font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--text-muted);
-      font-weight: 600;
-    }
-    .kv {
-      display: grid;
-      grid-template-columns: auto 1fr;
-      gap: 3px 10px;
-      font-size: 12px;
-    }
-    .kv span {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .kv span:nth-child(odd) {
-      color: var(--text-muted);
-    }
-    .files div {
-      font: 11.5px var(--mono);
-      display: flex;
-      gap: 8px;
-      padding: 2px 0;
-      color: var(--text-subtle);
-    }
-    .files .M {
-      color: var(--warn);
-    }
-    .files .A,
-    .files .\\? {
-      color: var(--ok);
-    }
-    .files .D {
-      color: var(--err);
-    }
-    .note {
-      font-size: 12px;
+    .input input::placeholder {
       color: var(--text-muted);
     }
     .scrim {
@@ -410,9 +287,11 @@ export class NsbWorkspace extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
-    if (changed.has("snapshot") && this.snapshot.focused !== this.drawerFor) {
-      this.drawerFor = this.snapshot.focused;
-      void this.loadDrawer();
+    if (!changed.has("snapshot")) return;
+    const project = this.focusedPane()?.project ?? null;
+    if (project !== this.reportedProject) {
+      this.reportedProject = project;
+      this.dispatchEvent(new CustomEvent<string | null>("nsb-focus-project", { detail: project, bubbles: true, composed: true }));
     }
   }
 
@@ -444,6 +323,11 @@ export class NsbWorkspace extends LitElement {
     const focused = this.snapshot.focused;
     switch (key.kind) {
       case "focus": {
+        // The empty state's "Browse sandboxes ⌘2".
+        if (this.snapshot.panes.length === 0 && key.index === 1) {
+          this.navigate("sandboxes");
+          return;
+        }
         const pane = shownPanes({ ...this.snapshot, zoomed: null })[key.index];
         if (pane) void this.focusPane(pane.id, true);
         return;
@@ -461,6 +345,10 @@ export class NsbWorkspace extends LitElement {
         this.focusInput();
         return;
     }
+  }
+
+  private navigate(view: ViewKey): void {
+    this.dispatchEvent(new CustomEvent<ViewKey>("nsb-navigate", { detail: view, bubbles: true, composed: true }));
   }
 
   /** Put the cursor in the footer slash input (⌘K until the palette lands). */
@@ -495,6 +383,20 @@ export class NsbWorkspace extends LitElement {
         return;
       case "kill":
         this.askKill(d.id);
+        return;
+    }
+  }
+
+  private onBar(a: BarAction): void {
+    switch (a.kind) {
+      case "zoom":
+        paneZoom(a.id).catch((err: unknown) => this.report("Zoom failed", err));
+        return;
+      case "drawer":
+        this.drawer = !this.drawer;
+        return;
+      case "show":
+        void this.focusPane(a.id, true);
         return;
     }
   }
@@ -600,90 +502,14 @@ export class NsbWorkspace extends LitElement {
 
   // ── drawer ──────────────────────────────────────────────────────────────
 
-  private async loadDrawer(): Promise<void> {
-    const pane = this.focusedPane();
-    this.files = [];
-    this.filesError = null;
-    this.mcp = [];
-    if (!pane) return;
-    const id = pane.id;
-    try {
-      const files = await paneChangedFiles(id);
-      if (this.snapshot.focused === id) this.files = files;
-    } catch (err) {
-      if (this.snapshot.focused === id) this.filesError = toApiError(err).message;
-    }
-    if (!pane.project) return;
-    try {
-      const mcp = await paneMcp(id);
-      if (this.snapshot.focused === id) this.mcp = mcp;
-    } catch (err) {
-      // No sandbox.yml (or no entry for this sandbox) is normal: show none.
-      console.info(`nanosb: no MCP servers for pane ${id}: ${toApiError(err).message}`);
-    }
-  }
-
-  private async viewDiff(id: number): Promise<void> {
-    try {
-      this.show(await paneDiff(id));
-    } catch (err) {
-      this.report("Diff failed", err);
-    }
-  }
-
-  private async viewEnv(id: number): Promise<void> {
-    try {
-      const vars = await paneEnvList(id);
-      this.show(
-        vars.length === 0
-          ? "No environment variables set.\nUse /env KEY=VALUE to set one."
-          : ["Environment variables:", ...vars.map((v) => `  ${v.key}=${v.masked}`)].join("\n")
-      );
-    } catch (err) {
-      this.report("Env failed", err);
-    }
-  }
-
   private renderDrawer() {
     if (!this.drawer) return nothing;
     const pane = this.focusedPane();
-    if (!pane) return html`<aside class="side"><p class="note">Focus a pane to see its sandbox.</p></aside>`;
-    return html`<aside class="side">
-      <div>
-        <h4>${pane.agent ?? pane.sandbox} · ${pane.sandbox}</h4>
-        <div class="kv">
-          <span>project</span><span title=${pane.project ?? ""}>${pane.project?.split("/").pop() ?? "—"}</span>
-          <span>branch</span><span>${pane.branch ?? "—"}</span>
-          <span>model</span><span>${pane.model ?? "—"}</span>
-          <span>mode</span><span>${pane.mode === "Headless" ? "headless" : "interactive"}</span>
-        </div>
-      </div>
-      <div class="files">
-        <h4>Changed files · ${this.files.length} <button class="btn" style="padding:0 6px" title="Refresh" @click=${() => void this.loadDrawer()}>↻</button></h4>
-        ${this.filesError
-          ? html`<p class="note">${this.filesError}</p>`
-          : this.files.length === 0
-            ? html`<p class="note">No changes.</p>`
-            : this.files.map((f) => html`<div><span class=${f.status}>${f.status}</span>${f.path}</div>`)}
-      </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button class="btn" @click=${() => void this.viewDiff(pane.id)}>View diff</button>
-        <button class="btn" disabled title="Arrives with the Sandboxes drawer's Files tab">Upload…</button>
-        <button class="btn" @click=${() => void this.viewEnv(pane.id)}>Env</button>
-      </div>
-      <div>
-        <h4>MCP · ${this.mcp.length}</h4>
-        ${this.mcp.length === 0
-          ? html`<p class="note">None in sandbox.yml.</p>`
-          : html`<div class="kv">
-              ${this.mcp.map(
-                (s) => html`<span>${s.name}</span><span style="color:${s.enabled ? "var(--ok)" : "var(--text-muted)"}"
-                    >${s.enabled ? "enabled" : "disabled"}</span
-                  >`
-              )}
-            </div>`}
-      </div>
-    </aside>`;
+    return html`<nsb-ws-drawer
+      .pane=${pane}
+      .row=${pane ? (this.sandboxes.find((r) => r.name === pane.sandbox) ?? null) : null}
+      @nsb-show=${(e: CustomEvent<ShowDetail>) => this.show(e.detail.text, e.detail.error)}
+    ></nsb-ws-drawer>`;
   }
 
   // ── render ──────────────────────────────────────────────────────────────
@@ -714,33 +540,6 @@ export class NsbWorkspace extends LitElement {
     </div>`;
   }
 
-  private renderBar() {
-    const snap = this.snapshot;
-    const hidden = snap.panes.filter((p) => snap.hidden.includes(p.id));
-    const zoomed = snap.zoomed !== null;
-    return html`<div class="ws-bar">
-      <div class="tabs">
-        <button class="tab ${zoomed ? "" : "on"}" @click=${() => zoomed && snap.zoomed !== null && void paneZoom(snap.zoomed).catch((err: unknown) => this.report("Zoom failed", err))}>Grid</button>
-        <button class="tab ${zoomed ? "on" : ""}" ?disabled=${snap.focused === null} @click=${() => !zoomed && snap.focused !== null && void paneZoom(snap.focused).catch((err: unknown) => this.report("Zoom failed", err))}>Zoom</button>
-      </div>
-      <span class="count">${snap.panes.length} ${snap.panes.length === 1 ? "panel" : "panels"} · ${hidden.length} hidden</span>
-      <span class="bar-actions">
-        <button class="btn" ?disabled=${hidden.length === 0} @click=${() => (this.showHidden = !this.showHidden)}>Show hidden (${hidden.length})</button>
-        <button class="btn" title="Toggle the side drawer (/mcp)" @click=${() => (this.drawer = !this.drawer)}>☰</button>
-      </span>
-      ${this.showHidden && hidden.length > 0
-        ? html`<div class="hidden-list">
-            ${hidden.map(
-              (p) => html`<button @click=${() => {
-                this.showHidden = false;
-                void this.focusPane(p.id, true);
-              }}>${p.agent ?? p.sandbox} · ${p.sandbox}</button>`
-            )}
-          </div>`
-        : nothing}
-    </div>`;
-  }
-
   private renderConfirm() {
     const c = this.confirmKill;
     if (!c) return nothing;
@@ -759,26 +558,29 @@ export class NsbWorkspace extends LitElement {
     </div>`;
   }
 
+  private renderOutput() {
+    if (!this.output) return nothing;
+    return html`<div class="out ${this.output.error ? "error" : ""}" role="status">
+      <pre>${this.output.text}</pre>
+      <button aria-label="Dismiss" @click=${() => (this.output = null)}>✕</button>
+    </div>`;
+  }
+
   render() {
-    const empty = this.snapshot.panes.length === 0;
+    if (this.snapshot.panes.length === 0) {
+      // Sketch screen 6: the empty state fills the view (no toolbar, drawer or footer).
+      return html`<nsb-first-run .runtime=${this.runtime} .recent=${this.recentProjects}></nsb-first-run>
+        ${this.renderOutput()}`;
+    }
     return html`
-      ${this.renderBar()}
+      <nsb-ws-bar
+        .snapshot=${this.snapshot}
+        .drawer=${this.drawer}
+        @nsb-bar=${(e: CustomEvent<BarAction>) => this.onBar(e.detail)}
+      ></nsb-ws-bar>
       <div class="ws ${this.drawer ? "" : "nodrawer"}">
         <div class="col">
-          ${empty
-            ? html`<div class="empty">
-                <div>
-                  <h2>Workspace</h2>
-                  <p>No agents yet. Open a terminal from Sandboxes; New agent (⌘N) arrives soon.</p>
-                </div>
-              </div>`
-            : this.renderGrid()}
-          ${this.output
-            ? html`<div class="out ${this.output.error ? "error" : ""}" role="status">
-                <pre>${this.output.text}</pre>
-                <button aria-label="Dismiss" @click=${() => (this.output = null)}>✕</button>
-              </div>`
-            : nothing}
+          ${this.renderGrid()} ${this.renderOutput()}
           <label class="input">
             <span class="t">›</span>
             <input
@@ -788,6 +590,7 @@ export class NsbWorkspace extends LitElement {
               autocomplete="off"
               @keydown=${(e: KeyboardEvent) => this.onInputKey(e)}
             />
+            <span class="kbd">↵</span>
           </label>
         </div>
         ${this.renderDrawer()}

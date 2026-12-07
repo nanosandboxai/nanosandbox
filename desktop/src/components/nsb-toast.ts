@@ -1,4 +1,5 @@
 import { LitElement, css, html } from "lit";
+import { boxSizing } from "../styles/shared";
 
 export interface ToastAction {
   label: string;
@@ -18,6 +19,7 @@ export class NsbToast extends LitElement {
   actions: ToastAction[] = [];
 
   static styles = css`
+    ${boxSizing}
     :host {
       position: absolute;
       right: 14px;

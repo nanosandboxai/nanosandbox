@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
+import { boxSizing } from "../styles/shared";
 import { sandboxAction, sandboxesPruneStopped, toApiError } from "../ipc/client";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { SandboxAction } from "../ipc/bindings/SandboxAction";
@@ -13,7 +14,15 @@ import {
   runningCount,
   type SandboxFilter
 } from "../sandboxes";
-import { ACTION_LABEL, availableActions, dotClass, type SandboxActionDetail } from "./nsb-sandbox-drawer";
+import {
+  ACTION_GLYPH,
+  ACTION_LABEL,
+  dotClass,
+  rowActions,
+  type ActionButton,
+  type OpenTerminalDetail,
+  type SandboxActionDetail
+} from "./nsb-sandbox-drawer";
 import "./nsb-sandbox-drawer";
 
 interface Confirm {
@@ -21,6 +30,17 @@ interface Confirm {
   body: string;
   label: string;
   run: () => Promise<void>;
+}
+
+/** Tooltip of Import sandbox.yml: no task in the desktop plan builds it yet. */
+export const IMPORT_SOON = "Importing a sandbox.yml is not built yet (not scheduled in Tasks 9–12)";
+
+/** CPU samples kept per sandbox for the table's sparkline. */
+export const SPARK_SAMPLES = 5;
+
+/** Sparkline bar height (px, 2–14) for a CPU percentage; 40 % and up is full. */
+export function sparkHeight(pct: number): number {
+  return 2 + Math.round(12 * Math.min(1, Math.max(0, pct) / 40));
 }
 
 /** Actions that destroy state and need a confirmation first. */
@@ -42,7 +62,8 @@ export class NsbSandboxes extends LitElement {
     selected: {},
     now: { type: Number },
     confirm: { state: true },
-    notice: { state: true }
+    notice: { state: true },
+    cpuHistory: { state: true }
   };
 
   rows: SandboxRow[] = [];
@@ -54,16 +75,20 @@ export class NsbSandboxes extends LitElement {
   now = Date.now();
   confirm: Confirm | null = null;
   notice: string | null = null;
+  /** The last SPARK_SAMPLES CPU readings per sandbox (from `metrics` updates). */
+  cpuHistory: Record<string, number[]> = {};
 
   private lastNames = "";
   private tick: ReturnType<typeof setInterval> | null = null;
 
   static styles = css`
+    ${boxSizing}
     :host {
       display: flex;
       flex-direction: column;
       min-height: 0;
       min-width: 0;
+      flex: 1;
       align-self: stretch;
       justify-self: stretch;
       position: relative;
@@ -94,17 +119,37 @@ export class NsbSandboxes extends LitElement {
       padding: 0 16px 10px;
       align-items: center;
     }
-    input {
+    .field {
+      display: flex;
+      align-items: center;
+      gap: 4px;
       border: 1px solid var(--border);
       background: var(--bg-input);
       border-radius: 6px;
       padding: 5px 10px;
-      color: var(--text);
-      font: 12px var(--sans);
-      min-width: 220px;
+      color: var(--text-muted);
+      font-size: 12px;
+      width: 220px;
     }
-    input:focus-visible {
-      outline: 1px solid var(--border-focus);
+    .field:focus-within {
+      border-color: var(--border-focus);
+    }
+    .field input {
+      flex: 1;
+      width: 0;
+      min-width: 0;
+      border: 0;
+      outline: 0;
+      padding: 0;
+      background: transparent;
+      color: var(--text);
+      font: 12px/1.45 var(--sans);
+    }
+    .field input::placeholder {
+      color: var(--text-muted);
+    }
+    .field input::-webkit-search-cancel-button {
+      -webkit-appearance: none;
     }
     .seg {
       display: flex;
@@ -114,7 +159,7 @@ export class NsbSandboxes extends LitElement {
     }
     .seg button {
       padding: 4px 10px;
-      font: 12px var(--sans);
+      font: 12px/1.45 var(--sans);
       color: var(--text-muted);
       background: transparent;
       border: 0;
@@ -137,6 +182,7 @@ export class NsbSandboxes extends LitElement {
       overflow: auto;
       padding: 0 4px;
       min-width: 0;
+      min-height: 0;
     }
     table {
       width: 100%;
@@ -193,32 +239,66 @@ export class NsbSandboxes extends LitElement {
     .dot.i {
       background: var(--idle);
     }
+    .spark {
+      display: inline-flex;
+      align-items: flex-end;
+      gap: 1px;
+      height: 14px;
+      vertical-align: middle;
+      margin-right: 6px;
+    }
+    .spark i {
+      width: 2px;
+      background: var(--text-muted);
+      border-radius: 1px;
+    }
     .rowact {
+      color: var(--text-muted);
       display: flex;
-      gap: 8px;
+      gap: 4px;
       justify-content: flex-end;
     }
-    .rowact button,
-    .btn {
-      border: 1px solid var(--border);
+    .rowact button {
+      border: 0;
+      padding: 0;
       background: transparent;
-      color: var(--text);
-      border-radius: 6px;
-      padding: 3px 8px;
-      font: 500 11.5px var(--sans);
+      color: inherit;
+      font: 12.5px var(--sans);
       cursor: pointer;
     }
-    .btn {
-      padding: 5px 10px;
-      font-size: 12px;
+    .rowact button:hover:enabled {
+      color: var(--text);
     }
-    .rowact button.danger,
+    .rowact button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-elevated);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font: 500 12px var(--sans);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn.ghost {
+      background: transparent;
+    }
     .btn.danger {
       color: var(--err);
     }
     .btn:disabled {
       opacity: 0.5;
       cursor: default;
+    }
+    /* Shown as the sketch draws it; inert until the task named in its title. */
+    .btn.soon:disabled {
+      opacity: 1;
     }
     .empty {
       padding: 40px 16px;
@@ -282,6 +362,17 @@ export class NsbSandboxes extends LitElement {
   /** Apply a backend patch to the rows (the shell does the same to its copy). */
   applyPatch(patch: SandboxesPatch): void {
     this.rows = applyPatch(this.rows, patch);
+  }
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (!changed.has("metrics")) return;
+    const before = changed.get("metrics") as Record<string, MetricsEvent> | undefined;
+    const next = { ...this.cpuHistory };
+    for (const [name, m] of Object.entries(this.metrics)) {
+      if (before?.[name] === m) continue;
+      next[name] = [...(next[name] ?? []), m.cpu_pct].slice(-SPARK_SAMPLES);
+    }
+    this.cpuHistory = next;
   }
 
   get visibleRows(): SandboxRow[] {
@@ -352,24 +443,50 @@ export class NsbSandboxes extends LitElement {
     if (c) await this.run(c.run);
   }
 
+  private rowAction(row: SandboxRow, a: ActionButton): void {
+    if (a.action === "open") {
+      this.dispatchEvent(
+        new CustomEvent<OpenTerminalDetail>("nsb-open-terminal", { detail: { name: row.name }, bubbles: true, composed: true })
+      );
+    } else {
+      this.requestAction(row.name, a.action);
+    }
+  }
+
+  private renderCpu(row: SandboxRow, m: MetricsEvent | undefined) {
+    if (row.state !== "running" || !m) return html`<td class="muted">—</td>`;
+    const samples = this.cpuHistory[row.name] ?? [m.cpu_pct];
+    return html`<td>
+      <span class="spark" aria-hidden="true">${samples.map((p) => html`<i style="height:${sparkHeight(p)}px"></i>`)}</span
+      >${Math.round(m.cpu_pct)}%
+    </td>`;
+  }
+
   private renderRow(row: SandboxRow) {
     const m = this.metrics[row.name];
     const live = row.state === "running";
     const agent = row.agent ? [row.agent, row.model].filter(Boolean).join(" · ") : row.image;
-    const status = isStopped(row) && row.exit_code !== null ? `${row.state} ${row.exit_code}` : row.state;
+    const status = isStopped(row) && row.exit_code !== null ? `${row.state === "stopped" ? "exited" : row.state} ${row.exit_code}` : row.state;
     const uptime = (live || row.state === "starting") && row.started_at_ms !== null ? duration(this.now - row.started_at_ms) : "—";
     return html`<tr class=${row.name === this.selected ? "sel" : ""} @click=${() => (this.selected = row.name)}>
       <td><b>${row.name}</b></td>
       <td><span class="mono">${agent}</span></td>
       <td><span class="st"><span class="dot ${dotClass(row.state)}"></span>${status}</span></td>
-      <td class=${live && m ? "" : "muted"}>${live && m ? `${Math.round(m.cpu_pct)}%` : "—"}</td>
+      ${this.renderCpu(row, m)}
       <td class=${live && m ? "" : "muted"}>${live && m ? bytes(m.mem_bytes) : "—"}</td>
-      <td class=${row.ports.length > 0 ? "" : "muted"}><span class="mono">${row.ports.length > 0 ? row.ports.join(", ") : "—"}</span></td>
-      <td>${uptime}</td>
+      ${row.ports.length > 0 ? html`<td><span class="mono">${row.ports.join(", ")}</span></td>` : html`<td class="muted">—</td>`}
+      <td class=${uptime === "—" ? "muted" : ""}>${uptime}</td>
       <td @click=${(e: Event) => e.stopPropagation()}>
         <span class="rowact">
-          ${availableActions(row, this.capabilities).map(
-            (a) => html`<button class=${a === "kill" || a === "remove" ? "danger" : ""} title="${ACTION_LABEL[a]} ${row.name}" @click=${() => this.requestAction(row.name, a)}>${ACTION_LABEL[a]}</button>`
+          ${rowActions(row, this.capabilities).map(
+            (a) => html`<button
+              aria-label="${a.label} ${row.name}"
+              title=${a.disabled ?? `${a.label} ${row.name}`}
+              ?disabled=${a.disabled !== null}
+              @click=${() => this.rowAction(row, a)}
+            >
+              ${ACTION_GLYPH[a.action]}
+            </button>`
           )}
         </span>
       </td>
@@ -400,17 +517,21 @@ export class NsbSandboxes extends LitElement {
         <h2>Sandboxes</h2>
         <span class="sub">${this.rows.length} total · ${runningCount(this.rows)} running</span>
         <div class="r">
+          <button class="btn ghost soon" disabled title=${IMPORT_SOON}>Import sandbox.yml</button>
           <button class="btn" ?disabled=${stopped === 0} @click=${() => this.requestPrune()}>Prune stopped</button>
         </div>
       </div>
       <div class="filters">
-        <input
-          type="search"
-          placeholder="Filter by name, agent, label…"
-          aria-label="Filter sandboxes"
-          .value=${this.query}
-          @input=${(e: Event) => (this.query = (e.target as HTMLInputElement).value)}
-        />
+        <label class="field">
+          <span aria-hidden="true">⌕</span>
+          <input
+            type="search"
+            placeholder="Filter by name, agent, label…"
+            aria-label="Filter sandboxes"
+            .value=${this.query}
+            @input=${(e: Event) => (this.query = (e.target as HTMLInputElement).value)}
+          />
+        </label>
         <div class="seg" role="group" aria-label="State filter">
           ${FILTERS.map(
             (f) => html`<button class=${f.key === this.filter ? "on" : ""} aria-pressed=${f.key === this.filter} @click=${() => (this.filter = f.key)}>${f.label}</button>`

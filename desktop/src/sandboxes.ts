@@ -28,6 +28,10 @@ export function runningCount(rows: readonly SandboxRow[]): number {
   return rows.filter((r) => r.state === "running").length;
 }
 
+export function startingCount(rows: readonly SandboxRow[]): number {
+  return rows.filter((r) => r.state === "starting").length;
+}
+
 function matchesQuery(row: SandboxRow, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;

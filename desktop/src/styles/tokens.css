@@ -10,6 +10,7 @@
   --bg-header: #15121b;
   --bg-input: #1e1c26;
   --bg-term: #0c0b11;
+  --term-fg: #d7d3de;
   --accent: #ff6b6b;
   --accent-2: #8b7bff;
   --accent-rgb: 255, 107, 107;
@@ -36,6 +37,7 @@
   --bg-header: #ebe4dd;
   --bg-input: #ffffff;
   --bg-term: #ffffff;
+  --term-fg: #1c1917;
   --accent: #e85555;
   --accent-2: #8b7bff;
   --accent-rgb: 232, 85, 85;
@@ -61,6 +63,7 @@
     --bg-header: #ebe4dd;
     --bg-input: #ffffff;
     --bg-term: #ffffff;
+    --term-fg: #1c1917;
     --accent: #e85555;
     --accent-2: #8b7bff;
     --accent-rgb: 232, 85, 85;

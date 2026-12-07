@@ -74,6 +74,8 @@ vi.mock("../src/components/nsb-pane", () => {
 
 const { NsbWorkspace, shownPanes, workspaceKey } = await import("../src/components/nsb-workspace");
 const { gridLayout } = await import("../src/grid");
+const { NEW_AGENT_SOON, runtimeChecks } = await import("../src/components/nsb-first-run");
+const { UPLOAD_SOON } = await import("../src/components/nsb-ws-drawer");
 
 function pane(id: number, extra: Partial<Pane> = {}): Pane {
   return {
@@ -111,8 +113,22 @@ function panes(el: HTMLElement): HTMLElement[] {
   return Array.from(el.shadowRoot?.querySelectorAll<HTMLElement>("nsb-pane") ?? []);
 }
 
+/** Text of `el`'s shadow tree, including nested components' shadow trees. */
+function deep(root: ShadowRoot | null | undefined): string {
+  if (!root) return "";
+  let out = root.textContent ?? "";
+  for (const child of root.querySelectorAll("*")) out += ` ${deep(child.shadowRoot)}`;
+  return out;
+}
+
 function text(el: HTMLElement): string {
-  return (el.shadowRoot?.textContent ?? "").replace(/\s+/g, " ");
+  return deep(el.shadowRoot).replace(/\s+/g, " ");
+}
+
+function sub<T extends HTMLElement>(el: HTMLElement, tag: string): T {
+  const found = el.shadowRoot?.querySelector<T>(tag);
+  if (!found) throw new Error(`no ${tag}`);
+  return found;
 }
 
 function key(init: KeyboardEventInit): void {
@@ -250,6 +266,96 @@ describe("nsb-workspace", () => {
     expect(text(el)).toContain("src/lib.rs");
     expect(text(el)).toContain("nanosb/a3f9c1");
     el.remove();
+  });
+
+  // Sketch screen 1 `.side`: "<agent> · <id>" facts, changed files with coloured
+  // status letters, View diff / Upload… / Env, MCP list.
+  it("renders_the_sketch_side_drawer", async () => {
+    const el = await mount(snap(1, { panes: [pane(1, { branch: "nanosb/a3f9c1", project: "/p/nanosandbox" })] }));
+    const drawer = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-drawer");
+    await vi.waitFor(() => expect(drawer.shadowRoot?.querySelector(".files .M")?.textContent).toBe("M"));
+    const titles = [...(drawer.shadowRoot?.querySelectorAll("h4") ?? [])].map((h) => h.textContent?.replace(/\s+/g, " ").trim());
+    expect(titles).toEqual(["claude · a3f9c1", "Changed files · 1 ↻", "MCP · 0"]);
+    const buttons = [...(drawer.shadowRoot?.querySelectorAll<HTMLButtonElement>(".actions .btn") ?? [])];
+    expect(buttons.map((b) => [b.textContent, b.disabled])).toEqual([
+      ["View diff", false],
+      ["Upload…", true],
+      ["Env", false]
+    ]);
+    expect(buttons[1]?.title).toBe(UPLOAD_SOON);
+    el.remove();
+  });
+
+  // Sketch `.ws-bar`: Grid/Zoom tabs, "N panels · M hidden", Layout ▾, Show hidden (n).
+  it("renders_the_sketch_toolbar", async () => {
+    const el = await mount(snap(5, { hidden: [5] }));
+    const bar = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-bar");
+    const t = deep(bar.shadowRoot).replace(/\s+/g, " ");
+    expect(t).toContain("Grid Zoom");
+    expect(t).toContain("4 panels · 1 hidden");
+    expect(t).toContain("⊞ Layout ▾");
+    expect(t).toContain("Show hidden (1)");
+    // Layout ▾ toggles the side drawer (same as /mcp).
+    bar.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.click();
+    await bar.updateComplete;
+    [...(bar.shadowRoot?.querySelectorAll<HTMLButtonElement>(".menu button") ?? [])].find((b) => b.textContent?.includes("Side drawer"))?.click();
+    await el.updateComplete;
+    expect(el.drawer).toBe(false);
+    expect(el.shadowRoot?.querySelector("nsb-ws-drawer")).toBeNull();
+    el.remove();
+  });
+
+  // Sketch screen 6: the empty Workspace.
+  it("renders_the_first_run_empty_state", async () => {
+    const el = await mount(snap(0));
+    el.runtime = {
+      helper_socket: "/home/u/.nanosandbox/helper.sock",
+      runtime_version: "0.3.0",
+      protocol_version: "1.0.0",
+      capabilities: ["lifecycle", "exec_pty", "logs", "metrics", "fs", "volumes", "secrets", "snapshots"],
+      source: "SpawnedBundled",
+      compatible: true,
+      runtime_exe: null
+    };
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector("nsb-ws-bar")).toBeNull();
+    expect(el.shadowRoot?.querySelector(".input")).toBeNull();
+    const first = sub<HTMLElement & { updateComplete: Promise<boolean>; recent: unknown[] }>(el, "nsb-first-run");
+    await first.updateComplete;
+    const root = first.shadowRoot;
+    expect(root?.querySelector("h3")?.textContent).toBe("No agents running");
+    const ctas = [...(root?.querySelectorAll<HTMLButtonElement>(".cta .btn") ?? [])];
+    expect(ctas.map((b) => [b.textContent, b.disabled])).toEqual([
+      ["＋ New agent ⌘N", true],
+      ["Browse sandboxes ⌘2", false]
+    ]);
+    expect(ctas[0]?.title).toBe(NEW_AGENT_SOON);
+    // No recent.json yet: the list is hidden.
+    expect(root?.textContent).not.toContain("Recent projects");
+    const checks = [...(root?.querySelectorAll(".checks div") ?? [])].map((d) => d.textContent?.replace(/\s+/g, " ").trim());
+    expect(checks).toEqual([
+      "✓ nanosb-runtime 0.3.0 (bundled) · helper.sock",
+      "✓ protocol 1.0 · lifecycle exec_pty logs metrics fs volumes secrets snapshots",
+      "○ images — not advertised by this runtime"
+    ]);
+
+    // Browse sandboxes (and ⌘2 while empty) navigate to Sandboxes.
+    const views: string[] = [];
+    el.addEventListener("nsb-navigate", (e) => views.push((e as CustomEvent<string>).detail));
+    ctas[1]?.click();
+    key({ key: "2", metaKey: true });
+    expect(views).toEqual(["sandboxes", "sandboxes"]);
+
+    first.recent = [{ path: "~/devdone-labs/nanosandbox", detail: "2 branches", when: "2h ago" }];
+    await first.updateComplete;
+    const item = [...(root?.querySelectorAll(".it > *") ?? [])].map((c) => c.textContent);
+    expect(item).toEqual(["nanosandbox", "~/devdone-labs · 2 branches", "2h ago"]);
+    expect(root?.textContent).toContain("Recent projects");
+    el.remove();
+  });
+
+  it("checks_say_when_the_runtime_is_missing_or_incompatible", () => {
+    expect(runtimeChecks(null)).toEqual([{ ok: false, text: "nanosb-runtime — not connected" }]);
   });
 
   it("shows_background_notices_once", async () => {

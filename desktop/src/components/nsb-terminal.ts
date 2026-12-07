@@ -1,5 +1,6 @@
 import { LitElement, css, html, unsafeCSS } from "lit";
-import { Terminal } from "@xterm/xterm";
+import { boxSizing } from "../styles/shared";
+import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -99,15 +100,21 @@ function concat(chunks: Uint8Array[]): Uint8Array {
   return out;
 }
 
-/** xterm colours from the current theme tokens. */
-function xtermTheme(el: Element): { background: string; foreground: string; cursor: string; selectionBackground: string } {
+/** xterm colours from the current theme tokens (sketch `.term`). */
+function xtermTheme(el: Element): ITheme {
   const css = getComputedStyle(el);
   const v = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
   return {
     background: v("--bg-term", "#0c0b11"),
-    foreground: v("--text", "#d7d3de"),
-    cursor: v("--accent", "#ff6b6b"),
-    selectionBackground: "#8b7bff55"
+    foreground: v("--term-fg", "#d7d3de"),
+    cursor: v("--text", "#f0eded"),
+    cursorAccent: v("--bg-term", "#0c0b11"),
+    selectionBackground: "#8b7bff55",
+    red: v("--err", "#f14c4c"),
+    green: v("--ok", "#6ee7b7"),
+    yellow: v("--warn", "#fcd34d"),
+    magenta: v("--accent-2", "#8b7bff"),
+    brightBlack: v("--text-muted", "#8f8999")
   };
 }
 
@@ -174,6 +181,7 @@ export class NsbTerminal extends LitElement {
   };
 
   static styles = [
+    boxSizing,
     unsafeCSS(xtermCss),
     css`
       :host {
@@ -185,7 +193,7 @@ export class NsbTerminal extends LitElement {
       }
       .host {
         position: absolute;
-        inset: 8px 4px 4px 10px;
+        inset: 8px 10px;
       }
     `
   ];
