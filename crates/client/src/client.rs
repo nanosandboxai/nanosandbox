@@ -816,6 +816,34 @@ impl Sandbox {
         Ok(())
     }
 
+    /// Open a log follow stream that can be ended from another thread: read
+    /// lines with [`LogStream::next`], and call [`LogStreamCloser::close`]
+    /// (from [`LogStream::closer`]) to hang up — a reader blocked in `next`
+    /// then returns `None` promptly.
+    pub fn logs_stream(
+        &self,
+        tail: Option<usize>,
+        cursor: Option<u64>,
+        source: Option<LogSource>,
+    ) -> Result<LogStream> {
+        let mut conn = self.client.open()?;
+        conn.clear_read_timeout()?;
+        conn.call_stream(&Logs(LogsSpec {
+            name: self.name_arg()?,
+            follow: true,
+            tail,
+            cursor,
+            source,
+        }))?;
+        let (stream, reader, scratch) = conn.into_parts();
+        Ok(LogStream {
+            stream,
+            reader,
+            scratch,
+            ended: false,
+        })
+    }
+
     // ── filesystem ─────────────────────────────────────────────────────
 
     fn fs_path(&self, path: &str) -> Result<FsPathSpec> {
@@ -932,6 +960,55 @@ impl Sandbox {
             }
         }
         Ok(())
+    }
+
+    /// Write everything `reader` yields to `path` as one `fs_write_stream`,
+    /// `chunk_size` bytes per frame, calling `on_progress` with the running
+    /// total after each acknowledged chunk. Returns the bytes written.
+    pub fn fs_write_from_reader<R, F>(
+        &self,
+        path: &str,
+        mut reader: R,
+        chunk_size: usize,
+        mut on_progress: F,
+    ) -> Result<u64>
+    where
+        R: std::io::Read,
+        F: FnMut(u64),
+    {
+        let mut conn = self.client.open()?;
+        conn.call_stream(&FsWriteStream(FsWriteStreamSpec {
+            name: self.name_arg()?,
+            path: path.to_string(),
+            append: false,
+            mode: None,
+        }))?;
+        let mut buf = vec![0u8; chunk_size.max(1)];
+        let mut next = read_full(&mut reader, &mut buf)?;
+        let mut total = 0u64;
+        loop {
+            let chunk = buf[..next].to_vec();
+            // Read ahead so the last chunk carries `eof`.
+            let after = if next == 0 {
+                0
+            } else {
+                read_full(&mut reader, &mut buf)?
+            };
+            let eof = after == 0;
+            match conn.call(&FsData {
+                data_base64: nanosb_protocol::base64_encode(&chunk),
+                eof,
+            })? {
+                Response::Ok { .. } => {}
+                other => return Err(Error::unexpected(format!("{other:?}"))),
+            }
+            total += chunk.len() as u64;
+            on_progress(total);
+            if eof {
+                return Ok(total);
+            }
+            next = after;
+        }
     }
 
     /// List a directory.
@@ -1362,6 +1439,78 @@ impl PtyWriter {
     }
 }
 
+/// Fill `buf` from `reader` (fewer bytes only at end of input).
+fn read_full(reader: &mut impl std::io::Read, buf: &mut [u8]) -> Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match reader.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(n)
+}
+
+/// A follow stream of log lines (see [`Sandbox::logs_stream`]).
+pub struct LogStream {
+    stream: std::os::unix::net::UnixStream,
+    reader: std::io::BufReader<std::os::unix::net::UnixStream>,
+    scratch: String,
+    ended: bool,
+}
+
+impl LogStream {
+    /// Block for the next line. `None` once the stream is done or closed
+    /// (by the helper, or by a [`LogStreamCloser`]).
+    // Fallible (`Result<Option<_>>`), so it cannot be `Iterator::next`.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Result<Option<LogLine>> {
+        while !self.ended {
+            match nanosb_protocol::read_message::<_, Response>(&mut self.reader, &mut self.scratch)
+            {
+                Ok(Some(Response::Event(StreamEvent::Log(line)))) => return Ok(Some(line)),
+                Ok(Some(Response::Event(StreamEvent::Done))) | Ok(None) => self.ended = true,
+                Ok(Some(Response::Error(e))) => {
+                    self.ended = true;
+                    return Err(Error::Protocol(e));
+                }
+                Ok(Some(_)) => {}
+                Err(e) => {
+                    self.ended = true;
+                    return Err(e.into());
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// A handle that ends this stream from another thread.
+    pub fn closer(&self) -> Result<LogStreamCloser> {
+        Ok(LogStreamCloser {
+            stream: self.stream.try_clone()?,
+        })
+    }
+}
+
+/// Ends a [`LogStream`] from another thread.
+pub struct LogStreamCloser {
+    stream: std::os::unix::net::UnixStream,
+}
+
+impl LogStreamCloser {
+    /// Shut the stream's socket down in both directions; a reader blocked in
+    /// [`LogStream::next`] returns promptly.
+    pub fn close(&self) -> Result<()> {
+        match self.stream.shutdown(std::net::Shutdown::Both) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotConnected => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
 /// The default `$NANOSB_HOME` root, exposed for SDK parity.
 pub fn home() -> PathBuf {
     nanosb_home()
@@ -1409,6 +1558,55 @@ mod tests {
             reqs.iter().any(|r| r.contains(r#""type":"restart""#)),
             "{reqs:?}"
         );
+    }
+
+    fn log_event(cursor: u64, data: &str) -> Response {
+        Response::Event(StreamEvent::Log(LogLine {
+            cursor,
+            timestamp_ms: 0,
+            source: LogSource::Stdout,
+            data: data.into(),
+        }))
+    }
+
+    #[test]
+    fn a_closed_log_stream_ends_promptly() {
+        let h = FakeHelper::start();
+        h.push_script(r#"{"type":"ok","version":"1"}"#);
+        h.push_response(&log_event(7, "hello"));
+        // No `done`: the stream stays open until the client hangs up.
+        let c = SandboxClient::connect(h.path()).unwrap();
+        let mut stream = c.sandbox("box").logs_stream(None, Some(7), None).unwrap();
+        assert_eq!(stream.next().unwrap().unwrap().data, "hello");
+        let closer = stream.closer().unwrap();
+        let reader = std::thread::spawn(move || stream.next());
+        std::thread::sleep(Duration::from_millis(50));
+        closer.close().unwrap();
+        let start = Instant::now();
+        let end = reader.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(matches!(end, Ok(None) | Err(_)), "{end:?}");
+        assert!(h.requests()[0].contains(r#""cursor":7"#));
+    }
+
+    #[test]
+    fn fs_write_from_reader_streams_chunks_with_progress() {
+        let h = FakeHelper::start();
+        for _ in 0..4 {
+            h.push_script(r#"{"type":"ok","version":"1"}"#);
+        }
+        let c = SandboxClient::connect(h.path()).unwrap();
+        let mut seen = Vec::new();
+        let n = c
+            .sandbox("box")
+            .fs_write_from_reader("/tmp/f", &b"abcdefgh"[..], 3, |t| seen.push(t))
+            .unwrap();
+        assert_eq!(n, 8);
+        assert_eq!(seen, vec![3, 6, 8]);
+        let reqs = h.requests();
+        assert!(reqs[0].contains(r#""type":"fs_write_stream""#), "{reqs:?}");
+        assert!(reqs[3].contains(r#""eof":true"#), "{reqs:?}");
+        assert!(reqs[2].contains(r#""eof":false"#), "{reqs:?}");
     }
 
     #[test]
