@@ -1492,12 +1492,17 @@ async fn forward_oauth_callback_port(panel: &mut AgentPanel, url: &str) {
 /// Mirrors `nanosb run`'s next-mode path: plan the deploy, materialize mounts
 /// and config files, spawn the detached supervisor, wait for it to report
 /// `Running`, then emit `AppEvent::SupervisorReady` so the panel attaches.
-async fn spawn_supervisor_panel(
+///
+/// The plan / materialize / spawn / project-mount steps are the shared
+/// `nanosb_host::agent` implementation (also behind `create_agent`, the desktop
+/// entry point); this wrapper only adds the TUI's async waiting and events.
+pub(crate) async fn spawn_supervisor_panel(
     config: sandbox::AgentSandboxConfig,
     panel_id: u64,
     tx: &tokio::sync::mpsc::UnboundedSender<AppEvent>,
 ) {
     use crate::deploy;
+    use nanosb_host::agent;
 
     let name = config.sandbox.name.clone();
     let sandbox_dir = supervisor_sandbox_dir(&name);
@@ -1507,128 +1512,33 @@ async fn spawn_supervisor_panel(
         message: "Planning deploy...".into(),
     });
 
-    let project_mount = if config.sandbox.project.is_some() {
-        let mut rc_for_mount = config.sandbox.clone();
-        match sandbox::sandbox::setup_project_mount(&mut rc_for_mount, None) {
-            Ok(pm) => pm,
-            Err(e) => {
-                let _ = tx.send(AppEvent::SandboxFailed {
-                    panel_id,
-                    error: format!("Failed to set up project mount: {}", e),
-                });
-                return;
-            }
+    let mut project_mount = match agent::setup_project_mount(&config.sandbox) {
+        Ok(pm) => pm,
+        Err(e) => {
+            let _ = tx.send(AppEvent::SandboxFailed {
+                panel_id,
+                error: format!("Failed to set up project mount: {}", e),
+            });
+            return;
         }
-    } else {
-        None::<sandbox::ProjectMount>
     };
 
-    let (plan, rc) = match deploy::deploy_plan_for(&config, &sandbox_dir) {
-        Ok(pair) => pair,
+    let prepared = (|| {
+        let (plan, rc) = agent::deploy_plan_for(&config, &sandbox_dir)
+            .map_err(|e| anyhow::anyhow!("Failed to plan deploy: {}", e))?;
+        agent::materialize_plan(&sandbox_dir, &plan)
+            .map_err(|e| anyhow::anyhow!("Failed to materialize deploy plan: {}", e))?;
+        agent::prepare_agent_spawn(&config, &name, &sandbox_dir, &plan, rc)
+    })();
+    let prepared = match prepared {
+        Ok(p) => p,
         Err(e) => {
-            if let Some(mut pm) = project_mount {
+            if let Some(pm) = project_mount.as_mut() {
                 let _ = pm.teardown();
             }
             let _ = tx.send(AppEvent::SandboxFailed {
                 panel_id,
-                error: format!("Failed to plan deploy: {}", e),
-            });
-            return;
-        }
-    };
-    if let Err(e) = deploy::materialize_plan(&sandbox_dir, &plan) {
-        if let Some(mut pm) = project_mount {
-            let _ = pm.teardown();
-        }
-        let _ = tx.send(AppEvent::SandboxFailed {
-            panel_id,
-            error: format!("Failed to materialize deploy plan: {}", e),
-        });
-        return;
-    }
-
-    let mut rc = rc;
-
-    // Interactive mode: the real TTY comes from the in-guest exec agent's PTY,
-    // not the VM console (krun_add_console_port_tty is unusable here). Stage the
-    // agent, bridge a host vsock socket, and make it PID 1 so the panel can run
-    // the agent through `ExecClient` with a PTY.
-    let mut interactive_exec: Option<(String, Vec<String>)> = None;
-    let mut exec_agent_mount: Option<runtime::config::ExtraMount> = None;
-    if config.interactive {
-        // The program the panel launches over the PTY. An explicit
-        // `sandbox.command` (e.g. a shell for tests) overrides the agent command.
-        let (program, args) = match &config.sandbox.command {
-            Some(c) => (c.clone(), config.sandbox.command_args.clone()),
-            None => (
-                plan.agent_command.binary.clone(),
-                plan.agent_command.args.clone(),
-            ),
-        };
-        let agent_dir = sandbox_dir.join("agent");
-        match deploy::stage_exec_agent(&agent_dir) {
-            Ok(guest_path) => {
-                let exec_sock = sandbox_dir.join("exec.sock");
-                let _ = std::fs::remove_file(&exec_sock);
-                rc.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
-                rc.vsock_port = Some(deploy::EXEC_VSOCK_PORT);
-                rc.command = Some(guest_path);
-                rc.command_args = vec![deploy::EXEC_VSOCK_PORT.to_string()];
-                exec_agent_mount = Some(runtime::config::ExtraMount {
-                    tag: "agent".to_string(),
-                    host_path: agent_dir.to_string_lossy().to_string(),
-                    target: "/agent".to_string(),
-                    readonly: false,
-                });
-                interactive_exec = Some((program, args));
-            }
-            Err(e) => {
-                if let Some(mut pm) = project_mount {
-                    let _ = pm.teardown();
-                }
-                let _ = tx.send(AppEvent::SandboxFailed {
-                    panel_id,
-                    error: format!("Interactive mode needs the exec agent: {}", e),
-                });
-                return;
-            }
-        }
-    }
-
-    let config_json = match serde_json::to_string(&rc) {
-        Ok(json) => json,
-        Err(e) => {
-            let _ = tx.send(AppEvent::SandboxFailed {
-                panel_id,
-                error: format!("Failed to serialize config: {}", e),
-            });
-            return;
-        }
-    };
-    let (config_json, boot_env_json) = match deploy::extract_boot_env(&config_json) {
-        Ok(pair) => pair,
-        Err(e) => {
-            let _ = tx.send(AppEvent::SandboxFailed {
-                panel_id,
-                error: format!("Failed to prepare boot env: {}", e),
-            });
-            return;
-        }
-    };
-    let mut extra_mounts = deploy::extra_mounts_from_plan(&plan);
-    if let Some(mount) = exec_agent_mount {
-        // Mount the exec agent FIRST: the guest init aborts the whole extra-mount
-        // loop on the first failure, and agent-state mounts (e.g.
-        // /home/developer/.claude) fail on images that lack that home dir. The
-        // agent mount target (/agent) always resolves, so it must not be skipped.
-        extra_mounts.insert(0, mount);
-    }
-    let extra_mounts_json = match serde_json::to_string(&extra_mounts) {
-        Ok(json) => json,
-        Err(e) => {
-            let _ = tx.send(AppEvent::SandboxFailed {
-                panel_id,
-                error: format!("Failed to serialize mounts: {}", e),
+                error: e.to_string(),
             });
             return;
         }
@@ -1639,15 +1549,9 @@ async fn spawn_supervisor_panel(
         message: "Booting microVM...".into(),
     });
 
-    let origin = deploy::Origin::cli(Vec::new(), Vec::new());
-    if let Err(e) = deploy::spawn_supervisor(
-        &name,
-        &config_json,
-        &extra_mounts_json,
-        &boot_env_json,
-        &origin.to_json(),
-        rc.timeout_secs,
-    ) {
+    if let Err(e) = deploy::supervisor_exe_default()
+        .and_then(|exe| agent::spawn_supervisor_with_pid(&exe, &prepared.spawn))
+    {
         let _ = tx.send(AppEvent::SandboxFailed {
             panel_id,
             error: format!("Failed to spawn supervisor: {}", e),
@@ -1667,14 +1571,12 @@ async fn spawn_supervisor_panel(
     }
 
     let short_id = name.chars().take(8).collect::<String>();
-    let exec_pty =
-        interactive_exec.map(|(program, args)| (sandbox_dir.join("exec.sock"), program, args));
     let _ = tx.send(AppEvent::SupervisorReady {
         panel_id,
         name,
         short_id,
         project_mount,
-        exec_pty,
+        exec_pty: prepared.exec_pty,
     });
 }
 

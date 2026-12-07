@@ -14,7 +14,8 @@ use super::app::{AgentPanel, App, ChatMessage, MessageRole, PanelMode};
 use super::commands::{self, Command, ParseResult};
 use super::event::AppEvent;
 use super::run::{
-    handle_command, handle_event, plan_reconnect, resolve_agent_configs, ReconnectPlan,
+    handle_command, handle_event, plan_reconnect, resolve_agent_configs, spawn_supervisor_panel,
+    ReconnectPlan,
 };
 use super::terminal::SshTerminal;
 use super::theme::ThemeName;
@@ -2082,4 +2083,53 @@ fn resolve_agent_configs_errors_on_unknown_skill_with_registry() {
         .unwrap_err()
         .to_string()
         .contains("definitely-not-a-skill"));
+}
+
+// ── Supervisor spawn path (shared nanosb_host::agent create path) ────────────
+
+/// The TUI's spawn flow runs on the shared `nanosb_host::agent` pieces; a
+/// project-mount failure must still emit "Planning deploy..." first, then the
+/// unchanged `SandboxFailed` text, and never reach the supervisor spawn.
+#[tokio::test]
+async fn spawn_supervisor_panel_reports_project_mount_failure() {
+    let missing =
+        std::env::temp_dir().join(format!("nanosb-tui-missing-project-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&missing);
+    let mut config = sandbox::AgentSandboxConfig::default();
+    config.sandbox.name = "tui-project-mount-fail".to_string();
+    config.sandbox.image = "claude".to_string();
+    config.agent_type = Some(sandbox::AgentType::Claude);
+    config.sandbox.project = Some(runtime::config::ProjectConfig {
+        path: missing,
+        branch: None,
+        mount_point: sandbox::deploy::GUEST_HOME.to_string(),
+        auto_sync: false,
+    });
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    spawn_supervisor_panel(config, 7, &tx).await;
+    drop(tx);
+
+    let mut events = Vec::new();
+    while let Some(ev) = rx.recv().await {
+        events.push(ev);
+    }
+    assert_eq!(events.len(), 2, "expected Creating + Failed only");
+    match &events[0] {
+        AppEvent::SandboxCreating { panel_id, message } => {
+            assert_eq!(*panel_id, 7);
+            assert_eq!(message, "Planning deploy...");
+        }
+        _ => panic!("first event must be SandboxCreating"),
+    }
+    match &events[1] {
+        AppEvent::SandboxFailed { panel_id, error } => {
+            assert_eq!(*panel_id, 7);
+            assert!(
+                error.starts_with("Failed to set up project mount: Failed to create sandbox: "),
+                "unexpected error text: {error}"
+            );
+        }
+        _ => panic!("second event must be SandboxFailed"),
+    }
 }

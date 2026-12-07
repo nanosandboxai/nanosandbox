@@ -132,7 +132,7 @@ pulling in the TUI or the VM engine (libkrun FFI):
 
 ```
 nanosb-protocol  (pure wire types)
-  └─ nanosb-host (spec→config, deploy, supervisor client/state; no TUI, no FFI)
+  └─ nanosb-host (spec→config, deploy, agent create path, supervisor client/state; no TUI, no FFI)
        └─ nanosb-cli (adds TUI)   ·   runtime (engine, libkrun FFI)
 ```
 
@@ -150,6 +150,15 @@ Target consumer dependencies: **`nanosb-protocol` + `nanosb-host` only**.
   `deploy` helpers (`EXEC_VSOCK_PORT`, `stage_exec_agent`, `Origin`,
   `extract_boot_env`). `nanosb-cli` re-exports them for compatibility. The
   engine-coupled `sandbox` (`AgentSandbox`, `runtime::Sandbox`) stays in the CLI.
+- ✅ **DSK-2** — the agent create path lives in `nanosb_host::agent`
+  (`crates/host/src/agent/`): `deploy_plan_for`, `materialize_plan`,
+  `extra_mounts_from_plan`, `prepare_agent_spawn`, project-mount setup,
+  `spawn_supervisor_with_pid` / `spawn_supervisor_foreground` (explicit
+  supervisor executable; `supervisor_exe_default()` = `NANOSB_BINARY_PATH`, else
+  the current executable), and the blocking `create_agent` orchestration. It
+  depends on `sandbox` with `default-features = false`, so it links no libkrun
+  (`scripts/check-no-ffi.sh sandbox nanosb-host`). The TUI and `src/deploy.rs`
+  call into it; the desktop app uses `create_agent`.
 - ✅ **H4** — TUI deps gated behind the optional `tui` feature; the `runtime-host`
   profile builds with no TUI dependencies.
 - ✅ **H5** (completed by Epic 11 M2/M3) — `nanosb supervise --foreground
@@ -174,4 +183,4 @@ supervisor control — with no TUI and no libkrun.
 | Wire protocol | `docs/protocol/protocol.md`, `crates/protocol` |
 | Capabilities / handshake | `crates/protocol/src/hello.rs` |
 | Config types (FFI-free) | `runtime/crates/runtime-config/src/lib.rs` |
-| Host layer (client/state/spec/deploy) | `crates/host/src/` |
+| Host layer (client/state/spec/deploy/agent create path) | `crates/host/src/` |

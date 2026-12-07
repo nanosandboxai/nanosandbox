@@ -1,0 +1,189 @@
+//! Supervisor spawning with an explicit supervisor executable, plus the
+//! agent-specific spawn payload (interactive exec agent, boot env, mounts).
+
+use std::path::{Path, PathBuf};
+
+use crate::deploy::{extract_boot_env, stage_exec_agent, Origin, SupervisorSpawn, EXEC_VSOCK_PORT};
+
+/// The supervisor executable used when the caller does not supply one:
+/// `NANOSB_BINARY_PATH` when set and non-empty, else the current executable.
+///
+/// Tests run under the cargo test harness binary, which does not know the
+/// `__supervise` subcommand; honoring `NANOSB_BINARY_PATH` (as the runtime
+/// does) lets them spawn the real `nanosb` binary.
+pub fn supervisor_exe_default() -> anyhow::Result<PathBuf> {
+    match std::env::var("NANOSB_BINARY_PATH") {
+        Ok(path) if !path.is_empty() => Ok(PathBuf::from(path)),
+        _ => Ok(std::env::current_exe()?),
+    }
+}
+
+/// Spawn a detached supervisor process via `exe` and return its pid. The child
+/// is re-parented to init; use [`spawn_supervisor_foreground`] when the caller
+/// must own and reap it.
+pub fn spawn_supervisor_with_pid(exe: &Path, sp: &SupervisorSpawn) -> anyhow::Result<u32> {
+    let child = spawn_supervisor_child(exe, sp, false)?;
+    let pid = child.id();
+    drop(child);
+    Ok(pid)
+}
+
+/// Spawn the supervisor via `exe` as a live child of the caller (no `setsid`,
+/// no `drop`), so an external parent (the shim) owns and reaps it. Used by
+/// `nanosb supervise --foreground`.
+pub fn spawn_supervisor_foreground(
+    exe: &Path,
+    sp: &SupervisorSpawn,
+) -> anyhow::Result<std::process::Child> {
+    spawn_supervisor_child(exe, sp, true)
+}
+
+fn spawn_supervisor_child(
+    exe: &Path,
+    sp: &SupervisorSpawn,
+    foreground: bool,
+) -> anyhow::Result<std::process::Child> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(sp.sandbox_dir.join("logs"))?;
+    let config_path = sp.sandbox_dir.join("config.json");
+    std::fs::write(&config_path, &sp.config_json)?;
+    let deploy = serde_json::json!({
+        "config_json": sp.config_json,
+        "extra_mounts_json": sp.extra_mounts_json,
+    });
+    let deploy_path = sp.sandbox_dir.join("deploy.json");
+    std::fs::write(&deploy_path, deploy.to_string())?;
+    let origin_path = sp.sandbox_dir.join("origin.json");
+    std::fs::write(&origin_path, &sp.origin_json)?;
+    let supervisor_log_path = sp.sandbox_dir.join("logs").join("supervisor.log");
+    let supervisor_log = std::fs::File::create(&supervisor_log_path)?;
+    for path in [
+        &config_path,
+        &deploy_path,
+        &origin_path,
+        &supervisor_log_path,
+    ] {
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+    }
+    let supervisor_log_err = supervisor_log.try_clone()?;
+
+    let (need_mb, need_cpus) = sandbox_resources(&sp.config_json);
+    crate::capacity::reserve(&sp.name, need_mb, need_cpus).map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("__supervise")
+        .arg(&sp.name)
+        .arg(&sp.config_json)
+        .arg("--extra-mounts-json")
+        .arg(&sp.extra_mounts_json)
+        .arg("--timeout-secs")
+        .arg(sp.timeout_secs.to_string())
+        .env("NANOSB_BOOT_ENV", &sp.boot_env_json)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(supervisor_log))
+        .stderr(std::process::Stdio::from(supervisor_log_err));
+    if foreground {
+        cmd.arg("--foreground");
+    }
+    match cmd.spawn() {
+        Ok(child) => Ok(child),
+        Err(e) => {
+            crate::capacity::release_reservation(&sp.name);
+            Err(anyhow::anyhow!("failed to spawn supervisor: {}", e))
+        }
+    }
+}
+
+/// Extract `(memory_mb, cpus)` from a serialized sandbox config JSON.
+fn sandbox_resources(config_json: &str) -> (u64, u32) {
+    let v: serde_json::Value = serde_json::from_str(config_json).unwrap_or_default();
+    let memory_mb = v.get("memory_mb").and_then(|x| x.as_u64()).unwrap_or(0);
+    let cpus = v.get("cpus").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+    (memory_mb, cpus)
+}
+
+/// The exec-PTY wiring of an interactive agent: the host exec socket, and the
+/// program + args the panel runs over the PTY.
+pub type ExecPty = (PathBuf, String, Vec<String>);
+
+/// A ready-to-spawn agent sandbox: the supervisor payload plus, for an
+/// interactive agent, how to launch it over the exec PTY.
+#[derive(Debug, Clone)]
+pub struct AgentSpawn {
+    pub spawn: SupervisorSpawn,
+    pub exec_pty: Option<ExecPty>,
+}
+
+/// Build the supervisor payload for a planned agent sandbox.
+///
+/// Interactive mode: the real TTY comes from the in-guest exec agent's PTY, not
+/// the VM console (krun_add_console_port_tty is unusable here). Stage the agent,
+/// bridge a host vsock socket, and make it PID 1 so the caller can run the
+/// agent through `ExecClient` with a PTY. Env is split off into the boot env so
+/// secrets never hit disk or the supervisor command line.
+pub fn prepare_agent_spawn(
+    config: &sandbox::AgentSandboxConfig,
+    name: &str,
+    sandbox_dir: &Path,
+    plan: &sandbox::deploy::DeployPlan,
+    mut rc: runtime_config::SandboxConfig,
+) -> anyhow::Result<AgentSpawn> {
+    let mut interactive_exec: Option<(String, Vec<String>)> = None;
+    let mut exec_agent_mount: Option<runtime_config::ExtraMount> = None;
+    if config.interactive {
+        // The program launched over the PTY. An explicit `sandbox.command`
+        // (e.g. a shell for tests) overrides the agent command.
+        let (program, args) = match &config.sandbox.command {
+            Some(c) => (c.clone(), config.sandbox.command_args.clone()),
+            None => (
+                plan.agent_command.binary.clone(),
+                plan.agent_command.args.clone(),
+            ),
+        };
+        let agent_dir = sandbox_dir.join("agent");
+        let guest_path = stage_exec_agent(&agent_dir)
+            .map_err(|e| anyhow::anyhow!("Interactive mode needs the exec agent: {}", e))?;
+        let exec_sock = sandbox_dir.join("exec.sock");
+        let _ = std::fs::remove_file(&exec_sock);
+        rc.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
+        rc.vsock_port = Some(EXEC_VSOCK_PORT);
+        rc.command = Some(guest_path);
+        rc.command_args = vec![EXEC_VSOCK_PORT.to_string()];
+        exec_agent_mount = Some(runtime_config::ExtraMount {
+            tag: "agent".to_string(),
+            host_path: agent_dir.to_string_lossy().to_string(),
+            target: "/agent".to_string(),
+            readonly: false,
+        });
+        interactive_exec = Some((program, args));
+    }
+
+    let config_json = serde_json::to_string(&rc)
+        .map_err(|e| anyhow::anyhow!("Failed to serialize config: {}", e))?;
+    let (config_json, boot_env_json) = extract_boot_env(&config_json)
+        .map_err(|e| anyhow::anyhow!("Failed to prepare boot env: {}", e))?;
+    let mut extra_mounts = super::extra_mounts_from_plan(plan);
+    if let Some(mount) = exec_agent_mount {
+        // Mount the exec agent FIRST: the guest init aborts the whole extra-mount
+        // loop on the first failure, and agent-state mounts (e.g.
+        // /home/developer/.claude) fail on images that lack that home dir. The
+        // agent mount target (/agent) always resolves, so it must not be skipped.
+        extra_mounts.insert(0, mount);
+    }
+    let extra_mounts_json = serde_json::to_string(&extra_mounts)
+        .map_err(|e| anyhow::anyhow!("Failed to serialize mounts: {}", e))?;
+
+    Ok(AgentSpawn {
+        spawn: SupervisorSpawn {
+            name: name.to_string(),
+            sandbox_dir: sandbox_dir.to_path_buf(),
+            config_json,
+            extra_mounts_json,
+            boot_env_json,
+            origin_json: Origin::cli(Vec::new(), Vec::new()).to_json(),
+            timeout_secs: rc.timeout_secs,
+        },
+        exec_pty: interactive_exec
+            .map(|(program, args)| (sandbox_dir.join("exec.sock"), program, args)),
+    })
+}

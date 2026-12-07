@@ -2218,8 +2218,10 @@ dependencies = [
  "libc",
  "nanosb-protocol",
  "runtime-config",
+ "sandbox",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

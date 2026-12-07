@@ -17,6 +17,11 @@ serde_json = "1"
 nanosb-protocol = { path = "../protocol" }
 runtime-config = { path = "../../runtime/crates/runtime-config" }
 anyhow = "1"
+# FFI-free agent config/deploy planning (no libkrun: `vm` feature off).
+sandbox = { path = "../../sandbox/crates/sandbox", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
