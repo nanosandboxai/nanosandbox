@@ -63,7 +63,10 @@ pub struct CreatedAgent {
 /// channel (interactive agents). Blocks for up to
 /// [`SUPERVISOR_START_TIMEOUT_SECS`] per wait.
 ///
-/// The project clone is torn down if a step before the spawn fails; once the
+/// Fails if a sandbox with this name is still running; a finished one's
+/// leftover `state.json` is cleared first so it cannot be mistaken for the new
+/// supervisor's state. The project clone is torn down if a step before the
+/// spawn fails; once the
 /// supervisor is spawned it may be using the clone, so it is left in place.
 pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     let CreateAgent {
@@ -79,6 +82,25 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     };
     config.sandbox.name = name.clone();
     let sandbox_dir = crate::supervisor::sandboxes_root().join(&name);
+
+    // A sandbox dir reused from an earlier sandbox of the same name may hold a
+    // terminal `state.json`; `wait_for_running` would read that stale state
+    // before the new supervisor writes `Starting` and fail spuriously. Refuse a
+    // live sandbox, and clear the leftover state of a finished one.
+    let client = crate::supervisor::client::SupervisorClient::new(&name);
+    if client.is_running() {
+        anyhow::bail!("sandbox '{}' is already running", name);
+    }
+    match std::fs::remove_file(sandbox_dir.join("state.json")) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(anyhow::anyhow!(
+                "failed to clear stale sandbox state: {}",
+                e
+            ))
+        }
+    }
 
     if config.sandbox.project.is_some() {
         progress(CreateStep::Cloning);

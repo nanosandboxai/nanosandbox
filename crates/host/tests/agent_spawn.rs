@@ -235,3 +235,58 @@ fn create_agent_plans_spawns_and_waits_for_exec_channel() {
     std::env::remove_var("NANOSB_HOME");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn create_agent_ignores_stale_stopped_state() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tmp_dir("stale");
+    let home = tmp.join("home");
+    let guest_bin = tmp.join("guest-bin");
+    std::fs::create_dir_all(&guest_bin).unwrap();
+    std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
+    std::env::set_var("NANOSB_HOME", &home);
+    std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+    std::env::set_var("NANOSB_ADMISSION", "off");
+
+    // A previous sandbox with this name left a terminal state behind.
+    let sandbox_dir = home.join("sandboxes/stale-state-test");
+    std::fs::create_dir_all(&sandbox_dir).unwrap();
+    std::fs::write(
+        sandbox_dir.join("state.json"),
+        r#"{"sandbox_name":"stale-state-test","state":"stopped","pid":null,"exit_code":0,"started_at":"old","config_hash":"x","exited_at_ms":1}"#,
+    )
+    .unwrap();
+
+    // Stub supervisor: report Running only after a delay, so the stale
+    // `stopped` state is what a racing reader would see first.
+    let stub = tmp.join("stub-supervisor.sh");
+    write_script(
+        &stub,
+        &format!(
+            "dir=\"{home}/sandboxes/$2\"\nsleep 1\n\
+             printf '%s' '{{\"sandbox_name\":\"'\"$2\"'\",\"state\":\"running\",\"pid\":1,\
+             \"exit_code\":null,\"started_at\":\"now\",\"config_hash\":\"x\"}}' > \"$dir/state.json\"\n\
+             : > \"$dir/exec.sock\"\n",
+            home = home.display(),
+        ),
+    );
+
+    let mut config = sandbox::AgentSandboxConfig::default();
+    config.sandbox.image = "claude".to_string();
+    config.agent_type = Some(sandbox::AgentType::Claude);
+    config.interactive = true;
+
+    let created = create_agent(CreateAgent {
+        config,
+        name: "stale-state-test".to_string(),
+        exe: stub,
+        on_progress: None,
+    });
+    let created = created.expect("stale stopped state must not fail create_agent");
+    assert_eq!(created.name, "stale-state-test");
+
+    std::env::remove_var("NANOSB_ADMISSION");
+    std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+    std::env::remove_var("NANOSB_HOME");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
