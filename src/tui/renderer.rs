@@ -459,7 +459,7 @@ fn render_status_bar(frame: &mut Frame, area: Rect, app: &App) {
                 Span::raw(" global bar  "),
                 Span::styled("Tab", Style::new().fg(theme.accent)),
                 Span::raw(" next tab  "),
-                Span::styled("SSH Terminal", Style::new().fg(theme.success)),
+                Span::styled("Terminal", Style::new().fg(theme.success)),
                 Span::raw("  "),
                 Span::styled("^F", Style::new().fg(theme.accent)),
                 Span::raw(if app.zoomed { " restore" } else { " maximize" }),
@@ -1088,7 +1088,7 @@ fn render_panel(
     }
 
     // Track panel size unconditionally so last_terminal_size is correct
-    // even during Loading mode (before SSH connects).
+    // even during Loading mode (before the terminal attaches).
     let cols = inner_area.width;
     let rows = inner_area.height;
     if (cols, rows) != panel.last_terminal_size {

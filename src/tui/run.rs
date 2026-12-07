@@ -889,7 +889,7 @@ pub async fn handle_event(
                     };
                     match result {
                         Ok(handle) => {
-                            let _ = tx.send(AppEvent::SshConnected { panel_id, handle });
+                            let _ = tx.send(AppEvent::TerminalConnected { panel_id, handle });
                             return;
                         }
                         Err(e) => {
@@ -897,7 +897,7 @@ pub async fn handle_event(
                         }
                     }
                 }
-                let _ = tx.send(AppEvent::SshDisconnected {
+                let _ = tx.send(AppEvent::TerminalDisconnected {
                     panel_id,
                     error: Some(format!(
                         "Console attach failed after {} attempts: {}",
@@ -913,7 +913,7 @@ pub async fn handle_event(
                 }
             }
         }
-        AppEvent::SshConnected { panel_id, handle } => {
+        AppEvent::TerminalConnected { panel_id, handle } => {
             if let Some(panel_idx) = app.panel_index_by_id(panel_id) {
                 if let Some(panel) = app.panels.get_mut(panel_idx) {
                     if handle.exec_session.is_some() {
@@ -928,7 +928,7 @@ pub async fn handle_event(
                     } else {
                         // Fresh connection: create new terminal.
                         let (cols, rows) = panel.last_terminal_size;
-                        panel.terminal = Some(super::terminal::SshTerminal::new(cols, rows));
+                        panel.terminal = Some(super::terminal::PanelTerminal::new(cols, rows));
                         panel.terminal_handle = Some(handle);
                     }
                     panel.mode = if panel.auto_mode {
@@ -986,7 +986,7 @@ pub async fn handle_event(
                 }
             }
         }
-        AppEvent::SshDisconnected { panel_id, error } => {
+        AppEvent::TerminalDisconnected { panel_id, error } => {
             let Some(panel_idx) = app.panel_index_by_id(panel_id) else {
                 return EventOutcome::Continue;
             };
@@ -1012,7 +1012,7 @@ pub async fn handle_event(
                 // Mark the headless state as completed/error and clean up terminal resources.
                 if let Some(panel) = app.panels.get_mut(panel_idx) {
                     // Only update status if not already marked completed/error
-                    // (ExitStatus + Eof/Close both fire SshDisconnected).
+                    // (ExitStatus + Eof/Close both fire TerminalDisconnected).
                     if let Some(ref mut hs) = panel.headless_state {
                         if hs.status != "completed" && hs.status != "error" {
                             if let Some(ref err) = error {
@@ -1858,7 +1858,7 @@ pub(crate) fn plan_reconnect(panel: &AgentPanel) -> ReconnectPlan {
 
 /// Spawn a background task that re-attaches to `panel_id`'s supervised
 /// sandbox after `delay` via the same console/exec path as the initial attach.
-/// On success it sends `AppEvent::SshConnected` (the handler resets the retry
+/// On success it sends `AppEvent::TerminalConnected` (the handler resets the retry
 /// counter); on failure it sends `AppEvent::ConsoleReadError` so the handler
 /// can retry within the bounded budget or give up.
 fn spawn_panel_reconnect(
@@ -1898,7 +1898,7 @@ fn spawn_panel_reconnect(
         };
         match result {
             Ok(handle) => {
-                let _ = tx.send(AppEvent::SshConnected { panel_id, handle });
+                let _ = tx.send(AppEvent::TerminalConnected { panel_id, handle });
             }
             Err(e) => {
                 let _ = tx.send(AppEvent::ConsoleReadError {
@@ -2790,10 +2790,10 @@ pub(crate) async fn handle_command(
                             match result {
                                 Ok(handle) => {
                                     let _ =
-                                        tx.send(AppEvent::SshConnected { panel_id, handle });
+                                        tx.send(AppEvent::TerminalConnected { panel_id, handle });
                                 }
                                 Err(e) => {
-                                    let _ = tx.send(AppEvent::SshDisconnected {
+                                    let _ = tx.send(AppEvent::TerminalDisconnected {
                                         panel_id,
                                         error: Some(format!("Console reconnect failed: {}", e)),
                                     });
@@ -5380,7 +5380,7 @@ fn add_agent(
     panel.model = model.map(String::from);
 
     // Credentials are not validated up front: the agent's own error output is
-    // surfaced in the panel (see the SshDisconnected handler), which is a more
+    // surfaced in the panel (see the TerminalDisconnected handler), which is a more
     // accurate reason than a pre-flight hint, and avoids a blocking popup.
 
     // Build sandbox config.

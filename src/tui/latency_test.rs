@@ -96,7 +96,7 @@ async fn baseline_keystroke_to_echo_rendered_fake() {
     use super::app::{AgentPanel, App, PanelMode};
     use super::frame_pacer::FramePacer;
     use super::run::drive;
-    use super::terminal::SshTerminal;
+    use super::terminal::PanelTerminal;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
@@ -105,7 +105,7 @@ async fn baseline_keystroke_to_echo_rendered_fake() {
     let mut app = App::new();
     let mut panel = AgentPanel::new("claude");
     panel.mode = PanelMode::Terminal;
-    panel.terminal = Some(SshTerminal::new(100, 20));
+    panel.terminal = Some(PanelTerminal::new(100, 20));
     let panel_id = panel.panel_id;
     let handle = connect_exec_pty(
         agent.path.clone(),

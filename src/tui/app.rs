@@ -13,7 +13,7 @@ use sandbox::Sandbox;
 use ratatui::layout::Rect;
 
 use super::commands::{self, Command, ParseResult};
-use super::terminal::{SshTerminal, SshTerminalHandle};
+use super::terminal::{PanelTerminal, TerminalHandle};
 use super::text_input::TextInput;
 
 /// Default duration for status-bar messages and system popups: 12 ticks × 250ms ≈ 3s.
@@ -325,9 +325,9 @@ pub struct AgentPanel {
     /// Last rendered input width (set by renderer, used by key handler for cursor movement).
     pub last_input_width: u16,
     /// Embedded terminal state (vt100 parser + screen buffer).
-    pub terminal: Option<SshTerminal>,
+    pub terminal: Option<PanelTerminal>,
     /// Handle for sending keystrokes and resize events to the agent session.
-    pub terminal_handle: Option<SshTerminalHandle>,
+    pub terminal_handle: Option<TerminalHandle>,
     /// Last rendered terminal area (cols, rows) for resize detection.
     pub last_terminal_size: (u16, u16),
     /// URL dedup keys already opened in the host browser.

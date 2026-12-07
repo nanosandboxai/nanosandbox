@@ -16,7 +16,7 @@ use super::event::AppEvent;
 use super::run::{
     handle_command, handle_event, plan_reconnect, resolve_agent_configs, ReconnectPlan,
 };
-use super::terminal::SshTerminal;
+use super::terminal::PanelTerminal;
 use super::theme::ThemeName;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -118,7 +118,7 @@ fn frame_panel_terminal() {
     let mut app = App::new();
     let mut panel = AgentPanel::new("claude");
     panel.mode = PanelMode::Terminal;
-    let mut term = SshTerminal::new(80, 24);
+    let mut term = PanelTerminal::new(80, 24);
     term.process_bytes(b"hello-term");
     panel.terminal = Some(term);
     app.panels.push(panel);
@@ -137,7 +137,7 @@ fn terminal_panel_default_background_is_theme_black() {
     let mut app = App::new();
     let mut panel = AgentPanel::new("claude");
     panel.mode = PanelMode::Terminal;
-    let mut term = SshTerminal::new(80, 24);
+    let mut term = PanelTerminal::new(80, 24);
     term.process_bytes(b"hello-term");
     panel.terminal = Some(term);
     app.panels.push(panel);
@@ -178,7 +178,7 @@ fn frame_agent_tabs() {
     for name in &["alpha-panel", "beta-panel", "gamma-panel"] {
         let mut panel = AgentPanel::new(name);
         panel.mode = PanelMode::Terminal;
-        let mut term = SshTerminal::new(40, 12);
+        let mut term = PanelTerminal::new(40, 12);
         term.process_bytes(b"active-term-content");
         panel.terminal = Some(term);
         app.panels.push(panel);
@@ -411,7 +411,7 @@ fn frame_focus_border() {
     for name in &["alpha", "beta"] {
         let mut panel = AgentPanel::new(name);
         panel.mode = PanelMode::Terminal;
-        let mut term = SshTerminal::new(40, 12);
+        let mut term = PanelTerminal::new(40, 12);
         term.process_bytes(b"content");
         panel.terminal = Some(term);
         app.panels.push(panel);
@@ -451,7 +451,7 @@ fn frame_tab_switches_active_panel() {
     for (name, content) in [("alpha", "AAA-content"), ("beta", "BBB-content")] {
         let mut panel = AgentPanel::new(name);
         panel.mode = PanelMode::Terminal;
-        let mut term = SshTerminal::new(40, 12);
+        let mut term = PanelTerminal::new(40, 12);
         term.process_bytes(content.as_bytes());
         panel.terminal = Some(term);
         app.panels.push(panel);
@@ -522,7 +522,7 @@ fn frame_tab_strip_top_padding() {
     for name in &["alpha-panel", "beta-panel"] {
         let mut panel = AgentPanel::new(name);
         panel.mode = PanelMode::Terminal;
-        let mut term = SshTerminal::new(40, 12);
+        let mut term = PanelTerminal::new(40, 12);
         term.process_bytes(b"content");
         panel.terminal = Some(term);
         app.panels.push(panel);
@@ -1745,7 +1745,7 @@ async fn terminal_data_routes_to_surviving_panel_after_middle_removal() {
     // Give each panel a terminal so TerminalData is processed.
     for p in app.panels.iter_mut() {
         p.mode = PanelMode::Terminal;
-        p.terminal = Some(SshTerminal::new(80, 24));
+        p.terminal = Some(PanelTerminal::new(80, 24));
     }
 
     // Remove the middle panel (id 2).
@@ -1812,7 +1812,7 @@ async fn console_read_error_keeps_panel_and_reconnects() {
     let mut panel = AgentPanel::new("claude");
     panel.set_supervisor("sbox-1".into());
     panel.mode = PanelMode::Terminal;
-    panel.terminal = Some(SshTerminal::new(80, 24));
+    panel.terminal = Some(PanelTerminal::new(80, 24));
     app.push_panel(panel);
     let panel_id = app.panels[0].panel_id;
 
@@ -1847,7 +1847,7 @@ async fn console_read_error_keeps_panel_and_reconnects() {
 }
 
 #[tokio::test]
-async fn ssh_disconnected_keeps_panel_with_reason_when_supervisor_dead() {
+async fn terminal_disconnected_keeps_panel_with_reason_when_supervisor_dead() {
     let (tx, _rx) = mpsc::unbounded_channel();
     let mut app = App::new();
     let mut panel = AgentPanel::new("claude");
@@ -1858,7 +1858,7 @@ async fn ssh_disconnected_keeps_panel_with_reason_when_supervisor_dead() {
 
     handle_event(
         &mut app,
-        AppEvent::SshDisconnected {
+        AppEvent::TerminalDisconnected {
             panel_id,
             error: Some("agent exited with code 1".into()),
         },
@@ -1885,7 +1885,7 @@ async fn agent_exit_keeps_frozen_screen_and_records_reason() {
     let mut app = App::new();
     let mut panel = AgentPanel::new("claude");
     panel.mode = PanelMode::Terminal;
-    let mut term = SshTerminal::new(40, 12);
+    let mut term = PanelTerminal::new(40, 12);
     term.process_bytes(b"Error: OPENAI_API_KEY is not set\r\n");
     panel.terminal = Some(term);
     panel.set_supervisor("sbox-1".into());
@@ -1894,7 +1894,7 @@ async fn agent_exit_keeps_frozen_screen_and_records_reason() {
 
     handle_event(
         &mut app,
-        AppEvent::SshDisconnected {
+        AppEvent::TerminalDisconnected {
             panel_id,
             error: Some("agent exited with code 1".into()),
         },
@@ -1925,7 +1925,7 @@ async fn agent_exit_keeps_frozen_screen_and_records_reason() {
 }
 
 #[tokio::test]
-async fn ssh_disconnected_keeps_panel_when_supervisor_alive() {
+async fn terminal_disconnected_keeps_panel_when_supervisor_alive() {
     ensure_fake_running_supervisor();
     let (tx, _rx) = mpsc::unbounded_channel();
     let mut app = App::new();
@@ -1937,7 +1937,7 @@ async fn ssh_disconnected_keeps_panel_when_supervisor_alive() {
 
     handle_event(
         &mut app,
-        AppEvent::SshDisconnected {
+        AppEvent::TerminalDisconnected {
             panel_id,
             error: None,
         },
@@ -2031,7 +2031,7 @@ fn frame_panel_card_has_no_title_duplicate() {
     let mut app = App::new();
     let mut panel = AgentPanel::new("claude");
     panel.mode = PanelMode::Terminal;
-    let mut term = SshTerminal::new(40, 12);
+    let mut term = PanelTerminal::new(40, 12);
     term.process_bytes(b"hello-body");
     panel.terminal = Some(term);
     app.panels.push(panel);
@@ -2098,7 +2098,7 @@ mod exec_pty_split {
     async fn connect(
         path: std::path::PathBuf,
     ) -> (
-        super::super::terminal::SshTerminalHandle,
+        super::super::terminal::TerminalHandle,
         mpsc::UnboundedReceiver<AppEvent>,
     ) {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -2190,7 +2190,7 @@ mod exec_pty_split {
             .expect("reader did not finish");
         assert!(matches!(
             ev,
-            Some(AppEvent::SshDisconnected { .. }) | None
+            Some(AppEvent::TerminalDisconnected { .. }) | None
         ));
     }
 
@@ -2220,7 +2220,7 @@ mod exec_pty_split {
         while got.len() < 2 {
             match tokio::time::timeout(Duration::from_secs(3), rx.recv()).await {
                 Ok(Some(AppEvent::TerminalData { data, .. })) => got.push(data),
-                Ok(Some(AppEvent::SshDisconnected { error, .. })) => {
+                Ok(Some(AppEvent::TerminalDisconnected { error, .. })) => {
                     panic!("session lost: {:?}", error)
                 }
                 Ok(Some(_)) => {}
@@ -2244,7 +2244,7 @@ mod frame_pacing {
     use super::super::event::AppEvent;
     use super::super::frame_pacer::FramePacer;
     use super::super::run::drive;
-    use super::super::terminal::SshTerminal;
+    use super::super::terminal::PanelTerminal;
     use super::screen_text;
 
     struct Rig {
@@ -2261,7 +2261,7 @@ mod frame_pacing {
             let mut app = App::new();
             let mut panel = AgentPanel::new("claude");
             panel.mode = PanelMode::Terminal;
-            panel.terminal = Some(SshTerminal::new(100, 20));
+            panel.terminal = Some(PanelTerminal::new(100, 20));
             let panel_id = panel.panel_id;
             app.panels.push(panel);
             app.focused_panel = 0;
@@ -2386,7 +2386,7 @@ mod exec_sessions {
     use super::super::event::AppEvent;
     use super::super::run::handle_event;
     use super::super::terminal::{
-        connect_exec_pty, connect_exec_pty_resume, ExecSessionTrack, SshTerminalHandle,
+        connect_exec_pty, connect_exec_pty_resume, ExecSessionTrack, TerminalHandle,
     };
     use super::super::test_support::{spawn_fake_exec_agent, spawn_fake_session_agent, FakeScript};
 
@@ -2409,7 +2409,7 @@ mod exec_sessions {
     async fn open(
         path: std::path::PathBuf,
         resume: Option<Arc<ExecSessionTrack>>,
-    ) -> (SshTerminalHandle, mpsc::UnboundedReceiver<AppEvent>) {
+    ) -> (TerminalHandle, mpsc::UnboundedReceiver<AppEvent>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let h = connect_exec_pty_resume(path, "claude".into(), vec![], 80, 24, 3, tx, resume)
             .await
@@ -2520,7 +2520,7 @@ mod exec_sessions {
     }
 
     #[tokio::test]
-    async fn ssh_connected_records_exec_session() {
+    async fn terminal_connected_records_exec_session() {
         let mut app = App::new();
         let mut panel = AgentPanel::new("claude");
         panel.mode = PanelMode::Loading;
@@ -2529,14 +2529,14 @@ mod exec_sessions {
         let (write_tx, _w) = mpsc::unbounded_channel();
         let (resize_tx, _r) = mpsc::unbounded_channel();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let handle = SshTerminalHandle {
+        let handle = TerminalHandle {
             write_tx,
             resize_tx,
             exec_session: Some(Arc::new(ExecSessionTrack::new("s7", 99))),
         };
         let _ = handle_event(
             &mut app,
-            AppEvent::SshConnected { panel_id, handle },
+            AppEvent::TerminalConnected { panel_id, handle },
             &tx,
         )
         .await;
@@ -2573,7 +2573,7 @@ mod exec_sessions {
                 .await
                 .expect("attach within 2 s")
                 .expect("channel open");
-            if let AppEvent::SshConnected { handle, .. } = ev {
+            if let AppEvent::TerminalConnected { handle, .. } = ev {
                 assert_eq!(handle.exec_session.unwrap().id, "s1");
                 break;
             }
@@ -2586,3 +2586,29 @@ mod exec_sessions {
     }
 }
 
+// ── TTY-10 (#298): no SSH wording for the exec-backed terminal ─────────────
+
+#[test]
+fn terminal_status_bar_and_help_do_not_mention_ssh() {
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    panel.mode = PanelMode::Terminal;
+    panel.terminal = Some(PanelTerminal::new(80, 20));
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    app.show_welcome = false;
+    app.input_focus = super::app::InputFocus::Panel;
+    let text = render_screen(&mut app, 120, 30);
+    assert!(
+        text.contains("Terminal"),
+        "status bar shows the terminal mode:\n{text}"
+    );
+    assert!(!text.contains("SSH"), "no SSH wording on screen:\n{text}");
+
+    let reconnect = commands::HELP_ENTRIES
+        .iter()
+        .find(|e| e.pattern.starts_with("/reconnect"))
+        .expect("/reconnect help entry");
+    assert_eq!(reconnect.description, "Reconnect the panel's terminal");
+    assert!(!commands::format_help().contains("SSH"));
+}

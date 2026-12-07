@@ -12,7 +12,7 @@ use super::event::AppEvent;
 ///
 /// Holds the virtual terminal screen buffer that is rendered by
 /// `tui_term::widget::PseudoTerminal` in the renderer.
-pub struct SshTerminal {
+pub struct PanelTerminal {
     /// vt100 parser maintaining the terminal screen state.
     parser: vt100::Parser,
     /// Current terminal dimensions (cols, rows).
@@ -23,7 +23,7 @@ pub struct SshTerminal {
     auto_scroll: bool,
 }
 
-impl SshTerminal {
+impl PanelTerminal {
     /// Create a new terminal with the given dimensions.
     pub fn new(cols: u16, rows: u16) -> Self {
         Self {
@@ -174,7 +174,7 @@ pub fn query_responses(screen: &vt100::Screen, data: &[u8]) -> Vec<Vec<u8>> {
 ///
 /// Stored in `AgentPanel` — used to send keystrokes and resize events
 /// to the background exec reader/writer tasks.
-pub struct SshTerminalHandle {
+pub struct TerminalHandle {
     /// Send raw bytes (keystrokes) to the exec channel.
     pub write_tx: mpsc::UnboundedSender<Vec<u8>>,
     /// Send resize notifications (cols, rows) to the exec channel.
@@ -292,7 +292,7 @@ pub async fn connect_console(
     rows: u16,
     panel_id: u64,
     tx: mpsc::UnboundedSender<AppEvent>,
-) -> Result<SshTerminalHandle, String> {
+) -> Result<TerminalHandle, String> {
     use crate::supervisor::client::{AttachConnection, SupervisorClient};
     use crate::supervisor::AttachFrame;
     use std::io::Write;
@@ -363,11 +363,11 @@ pub async fn connect_console(
                 } else {
                     None
                 };
-                let _ = tx_read.send(AppEvent::SshDisconnected { panel_id, error });
+                let _ = tx_read.send(AppEvent::TerminalDisconnected { panel_id, error });
                 break;
             }
             Ok(None) => {
-                let _ = tx_read.send(AppEvent::SshDisconnected {
+                let _ = tx_read.send(AppEvent::TerminalDisconnected {
                     panel_id,
                     error: None,
                 });
@@ -388,7 +388,7 @@ pub async fn connect_console(
         }
     });
 
-    Ok(SshTerminalHandle {
+    Ok(TerminalHandle {
         write_tx,
         resize_tx,
         exec_session: None,
@@ -411,7 +411,7 @@ pub async fn connect_exec_pty(
     rows: u16,
     panel_id: u64,
     tx: mpsc::UnboundedSender<AppEvent>,
-) -> Result<SshTerminalHandle, String> {
+) -> Result<TerminalHandle, String> {
     connect_exec_pty_resume(exec_sock, program, args, cols, rows, panel_id, tx, None).await
 }
 
@@ -429,7 +429,7 @@ pub async fn connect_exec_pty_resume(
     panel_id: u64,
     tx: mpsc::UnboundedSender<AppEvent>,
     resume: Option<std::sync::Arc<ExecSessionTrack>>,
-) -> Result<SshTerminalHandle, String> {
+) -> Result<TerminalHandle, String> {
     use runtime::exec::{ExecClient, ExecOptions, RawExecEvent};
 
     if !exec_sock.exists() {
@@ -514,7 +514,7 @@ pub async fn connect_exec_pty_resume(
                 Ok(None) => None,
                 Err(e) => Some(e.to_string()),
             };
-            let _ = tx_read.send(AppEvent::SshDisconnected {
+            let _ = tx_read.send(AppEvent::TerminalDisconnected {
                 panel_id,
                 error: disconnect,
             });
@@ -523,7 +523,7 @@ pub async fn connect_exec_pty_resume(
         }
     });
 
-    Ok(SshTerminalHandle {
+    Ok(TerminalHandle {
         write_tx,
         resize_tx,
         exec_session,
@@ -1127,7 +1127,7 @@ mod tests {
 
     #[test]
     fn test_terminal_new_and_resize() {
-        let mut term = SshTerminal::new(80, 24);
+        let mut term = PanelTerminal::new(80, 24);
         assert_eq!(term.size, (80, 24));
         term.resize(120, 40);
         assert_eq!(term.size, (120, 40));
@@ -1135,7 +1135,7 @@ mod tests {
 
     #[test]
     fn test_terminal_process_bytes() {
-        let mut term = SshTerminal::new(80, 24);
+        let mut term = PanelTerminal::new(80, 24);
         term.process_bytes(b"hello world");
         let screen = term.screen();
         let contents = screen.contents();
