@@ -80,6 +80,8 @@ pub const PROTOCOL_MAX_EXCLUSIVE: &str = "2.0.0";
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 const SPAWN_WAIT: Duration = Duration::from_secs(3);
 const SPAWN_POLL: Duration = Duration::from_millis(50);
+/// Cross-process lock serializing helper spawns, relative to `$NANOSB_HOME`.
+pub const SPAWN_LOCK_FILE: &str = "helper.spawn.lock";
 
 impl RuntimeCfg {
     /// The real configuration: `$NANOSB_HOME/helper.sock`, `NANOSB_RUNTIME_BIN`,
@@ -128,29 +130,17 @@ pub fn ensure(cfg: &RuntimeCfg) -> Result<RuntimeStatus, ApiError> {
 ///    compatible or not — it is never replaced.
 /// 2. A socket that accepts but does not answer is reported unavailable, not
 ///    replaced (spawning would unlink another client's socket).
-/// 3. Only when nothing is listening: resolve `nanosb-runtime`, spawn it
-///    detached and wait up to `cfg.spawn_wait` for `hello`.
+/// 3. Only when nothing is listening: take the cross-process
+///    `$NANOSB_HOME/helper.spawn.lock`, re-probe (another app instance, the
+///    TUI or an SDK may have started one meanwhile — then it is `Running`),
+///    and only then resolve `nanosb-runtime`, spawn it detached and wait up to
+///    `cfg.spawn_wait` for `hello`. The lock is held until `hello` answers, so
+///    at most one front end spawns per `$NANOSB_HOME`.
 pub fn ensure_with(cfg: &RuntimeCfg, spawner: &dyn Spawner) -> Result<RuntimeStatus, ApiError> {
     let resolved = resolve_runtime(cfg);
     let exe = resolved.as_ref().map(|(p, _)| p.clone());
-    match probe(&cfg.helper_socket, cfg.probe_timeout) {
-        Probe::Hello(h) => return Ok(status(cfg, h, RuntimeSource::Running, exe)),
-        Probe::Refused(why) => {
-            return Err(ApiError::new(
-                ApiErrorCode::RuntimeIncompatible,
-                format!(
-                    "the helper on {} refused this app's protocol range: {why}",
-                    cfg.helper_socket.display()
-                ),
-            ))
-        }
-        Probe::Listening(why) => {
-            return Err(ApiError::runtime_unavailable(format!(
-                "a helper is listening on {} but did not complete hello: {why}",
-                cfg.helper_socket.display()
-            )))
-        }
-        Probe::Absent => {}
+    if let Some(found) = existing_helper(cfg, exe) {
+        return found;
     }
 
     let Some((exe, source)) = resolved else {
@@ -161,6 +151,15 @@ pub fn ensure_with(cfg: &RuntimeCfg, spawner: &dyn Spawner) -> Result<RuntimeSta
             cfg.nanosb_home.join("bin").join(RUNTIME_BIN_NAME).display()
         )));
     };
+
+    let lock_path = cfg.nanosb_home.join(SPAWN_LOCK_FILE);
+    let _spawn_lock = nanosb_host::lock::lock_exclusive(&lock_path).map_err(|e| {
+        ApiError::runtime_unavailable(format!("cannot lock {}: {e}", lock_path.display()))
+    })?;
+    if let Some(found) = existing_helper(cfg, Some(exe.clone())) {
+        return found;
+    }
+
     spawner.spawn(&exe, &cfg.helper_socket).map_err(|e| {
         ApiError::runtime_unavailable(format!("failed to start {}: {e}", exe.display()))
     })?;
@@ -182,6 +181,28 @@ pub fn ensure_with(cfg: &RuntimeCfg, spawner: &dyn Spawner) -> Result<RuntimeSta
     }
 }
 
+/// Probe the socket; `None` means nothing is listening (safe to spawn).
+fn existing_helper(
+    cfg: &RuntimeCfg,
+    exe: Option<PathBuf>,
+) -> Option<Result<RuntimeStatus, ApiError>> {
+    match probe(&cfg.helper_socket, cfg.probe_timeout) {
+        Probe::Absent => None,
+        Probe::Hello(h) => Some(Ok(status(cfg, h, RuntimeSource::Running, exe))),
+        Probe::Refused(why) => Some(Err(ApiError::new(
+            ApiErrorCode::RuntimeIncompatible,
+            format!(
+                "the helper on {} refused this app's protocol range: {why}",
+                cfg.helper_socket.display()
+            ),
+        ))),
+        Probe::Listening(why) => Some(Err(ApiError::runtime_unavailable(format!(
+            "a helper is listening on {} but did not complete hello: {why}",
+            cfg.helper_socket.display()
+        )))),
+    }
+}
+
 /// The executable used to spawn sandbox supervisors
 /// (`<exe> __supervise …`): the resolved helper, else `nanosb-runtime` on `PATH`.
 pub fn supervisor_exe(status: &RuntimeStatus) -> PathBuf {
@@ -191,9 +212,9 @@ pub fn supervisor_exe(status: &RuntimeStatus) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(RUNTIME_BIN_NAME))
 }
 
-/// Serializes [`ensure`] calls (two concurrent spawns would make the second
-/// helper unlink the first's socket) and remembers the last result so status
-/// changes can be broadcast once (`app://runtime`).
+/// Remembers the last [`ensure`] result so status changes are broadcast once
+/// (`app://runtime`), and serializes this process's refreshes. Spawns across
+/// processes are serialized by the `helper.spawn.lock` flock in [`ensure_with`].
 pub struct RuntimeMonitor {
     cfg: RuntimeCfg,
     last: Mutex<Option<RuntimeUpdate>>,
@@ -344,249 +365,5 @@ impl Spawner for DetachedSpawner {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use nanosb_client::testserver::FakeHelper;
-    use nanosb_protocol::PROTOCOL_VERSION;
-
-    /// Records spawns; optionally "starts" a fake helper on the socket.
-    #[derive(Default)]
-    struct RecordingSpawner {
-        calls: Mutex<Vec<(PathBuf, PathBuf)>>,
-        start_fake: bool,
-        started: Mutex<Vec<FakeHelper>>,
-    }
-
-    impl Spawner for RecordingSpawner {
-        fn spawn(&self, exe: &Path, socket: &Path) -> io::Result<()> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((exe.to_path_buf(), socket.to_path_buf()));
-            if self.start_fake {
-                let h = FakeHelper::bind(socket.to_path_buf(), PROTOCOL_VERSION, "0.3.0-test");
-                self.started.lock().unwrap().push(h);
-            }
-            Ok(())
-        }
-    }
-
-    fn cfg(dir: &Path, socket: &Path, bundled: Option<PathBuf>) -> RuntimeCfg {
-        RuntimeCfg {
-            helper_socket: socket.to_path_buf(),
-            nanosb_home: dir.join("home"),
-            runtime_bin_env: None,
-            path_env: Some(OsString::new()),
-            bundled,
-            probe_timeout: Duration::from_millis(500),
-            spawn_wait: Duration::from_secs(3),
-        }
-    }
-
-    fn executable_mode(path: &Path) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    fn executable(path: &Path) -> PathBuf {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, "#!/bin/sh\n").unwrap();
-        executable_mode(path);
-        path.to_path_buf()
-    }
-
-    #[test]
-    fn reuses_running_compatible_helper() {
-        let dir = tempfile::tempdir().unwrap();
-        let h = FakeHelper::with_version("0.3.0");
-        let spawner = RecordingSpawner::default();
-        let st = ensure_with(&cfg(dir.path(), h.path(), None), &spawner).unwrap();
-        assert_eq!(st.source, RuntimeSource::Running);
-        assert!(st.compatible);
-        assert_eq!(st.runtime_version, "0.3.0");
-        assert_eq!(st.protocol_version, PROTOCOL_VERSION);
-        assert!(spawner.calls.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn incompatible_helper_is_reported_not_replaced() {
-        let dir = tempfile::tempdir().unwrap();
-        let h = FakeHelper::with_protocol("2.1.0", "9.0.0");
-        let bundled = executable(&dir.path().join("bundle/nanosb-runtime"));
-        let spawner = RecordingSpawner::default();
-        let st = ensure_with(&cfg(dir.path(), h.path(), Some(bundled)), &spawner).unwrap();
-        assert!(!st.compatible);
-        assert_eq!(st.protocol_version, "2.1.0");
-        assert_eq!(st.runtime_version, "9.0.0");
-        assert_eq!(st.source, RuntimeSource::Running);
-        assert_eq!(spawner.calls.lock().unwrap().len(), 0);
-        assert!(h.path().exists(), "the other client's socket must survive");
-    }
-
-    #[test]
-    fn helper_refusing_hello_is_incompatible_not_replaced() {
-        use nanosb_protocol::{write_message, ErrorCode, ProtocolError, Response};
-        use std::io::BufRead;
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("helper.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            std::io::BufReader::new(conn.try_clone().unwrap())
-                .read_line(&mut line)
-                .unwrap();
-            let err = ProtocolError::new(ErrorCode::IncompatibleVersion, "client range");
-            write_message(&mut conn, &Response::Error(err)).unwrap();
-        });
-        let bundled = executable(&dir.path().join("bundle/nanosb-runtime"));
-        let spawner = RecordingSpawner::default();
-        let err = ensure_with(&cfg(dir.path(), &socket, Some(bundled)), &spawner).unwrap_err();
-        server.join().unwrap();
-        assert_eq!(err.code, ApiErrorCode::RuntimeIncompatible, "{err:?}");
-        assert!(spawner.calls.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn spawns_bundled_when_none_listening() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("helper.sock");
-        let bundled = executable(&dir.path().join("bundle/nanosb-runtime"));
-        let spawner = RecordingSpawner {
-            start_fake: true,
-            ..Default::default()
-        };
-        let st = ensure_with(&cfg(dir.path(), &socket, Some(bundled.clone())), &spawner).unwrap();
-        let calls = spawner.calls.lock().unwrap().clone();
-        assert_eq!(calls, vec![(bundled.clone(), socket.clone())]);
-        assert_eq!(st.source, RuntimeSource::SpawnedBundled);
-        assert!(st.compatible);
-        assert_eq!(st.runtime_exe.as_deref(), Some(bundled.as_path()));
-        assert_eq!(supervisor_exe(&st), bundled);
-    }
-
-    #[test]
-    fn capabilities_are_exposed() {
-        let dir = tempfile::tempdir().unwrap();
-        let h = FakeHelper::start();
-        let st = ensure_with(
-            &cfg(dir.path(), h.path(), None),
-            &RecordingSpawner::default(),
-        )
-        .unwrap();
-        assert!(st.capabilities.iter().any(|c| c == "lifecycle"), "{st:?}");
-    }
-
-    #[test]
-    fn installed_runtime_wins_over_bundled() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("helper.sock");
-        let bundled = executable(&dir.path().join("bundle/nanosb-runtime"));
-        let installed = executable(&dir.path().join("home/bin/nanosb-runtime"));
-        let spawner = RecordingSpawner {
-            start_fake: true,
-            ..Default::default()
-        };
-        let st = ensure_with(&cfg(dir.path(), &socket, Some(bundled)), &spawner).unwrap();
-        assert_eq!(st.source, RuntimeSource::SpawnedInstalled);
-        assert_eq!(spawner.calls.lock().unwrap()[0].0, installed);
-    }
-
-    #[test]
-    fn resolution_order_is_env_home_path_bundled() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("helper.sock");
-        let env_bin = executable(&dir.path().join("env/nanosb-runtime"));
-        let home_bin = executable(&dir.path().join("home/bin/nanosb-runtime"));
-        let path_bin = executable(&dir.path().join("path/nanosb-runtime"));
-        let bundled = executable(&dir.path().join("bundle/nanosb-runtime"));
-        let mut c = cfg(dir.path(), &socket, Some(bundled.clone()));
-        c.runtime_bin_env = Some(env_bin.clone());
-        c.path_env = Some(dir.path().join("path").into_os_string());
-        assert_eq!(
-            resolve_runtime(&c),
-            Some((env_bin, RuntimeSource::SpawnedInstalled))
-        );
-        c.runtime_bin_env = None;
-        assert_eq!(
-            resolve_runtime(&c),
-            Some((home_bin.clone(), RuntimeSource::SpawnedInstalled))
-        );
-        std::fs::remove_file(&home_bin).unwrap();
-        assert_eq!(
-            resolve_runtime(&c),
-            Some((path_bin.clone(), RuntimeSource::SpawnedInstalled))
-        );
-        std::fs::remove_file(&path_bin).unwrap();
-        assert_eq!(
-            resolve_runtime(&c),
-            Some((bundled, RuntimeSource::SpawnedBundled))
-        );
-        c.bundled = None;
-        assert_eq!(resolve_runtime(&c), None);
-    }
-
-    #[test]
-    fn nothing_listening_and_nothing_installed_is_runtime_unavailable() {
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("helper.sock");
-        let spawner = RecordingSpawner::default();
-        let err = ensure_with(&cfg(dir.path(), &socket, None), &spawner).unwrap_err();
-        assert_eq!(err.code, crate::error::ApiErrorCode::RuntimeUnavailable);
-        assert!(spawner.calls.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn monitor_emits_only_on_status_change() {
-        let dir = tempfile::tempdir().unwrap();
-        let h = FakeHelper::with_version("0.3.0");
-        let mon = RuntimeMonitor::new(cfg(dir.path(), h.path(), None));
-        let spawner = RecordingSpawner::default();
-        let mut emitted = Vec::new();
-        mon.refresh_with(&spawner, |u| emitted.push(u.clone()))
-            .unwrap();
-        mon.refresh_with(&spawner, |u| emitted.push(u.clone()))
-            .unwrap();
-        assert_eq!(emitted.len(), 1, "unchanged status must not re-emit");
-        drop(h);
-        let err = mon
-            .refresh_with(&spawner, |u| emitted.push(u.clone()))
-            .unwrap_err();
-        assert_eq!(err.code, crate::error::ApiErrorCode::RuntimeUnavailable);
-        assert_eq!(emitted.len(), 2);
-        assert!(emitted[1].status.is_none() && emitted[1].error.is_some());
-    }
-
-    #[test]
-    fn detached_spawner_runs_serve_with_the_socket() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("args");
-        let script = dir.path().join("fake-runtime");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\necho \"$@\" > {}.tmp && mv {0}.tmp {0}\n",
-                out.display()
-            ),
-        )
-        .unwrap();
-        executable_mode(&script);
-        let socket = dir.path().join("helper.sock");
-        DetachedSpawner.spawn(&script, &socket).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !out.exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let args = std::fs::read_to_string(&out).unwrap();
-        assert_eq!(args.trim(), format!("serve --socket {}", socket.display()));
-    }
-
-    #[test]
-    fn compatible_range_is_protocol_1x() {
-        assert!(is_compatible("1.0.0"));
-        assert!(is_compatible("1.7.2"));
-        assert!(!is_compatible("2.0.0"));
-        assert!(!is_compatible("2.1.0"));
-        assert!(!is_compatible("0.9.0"));
-    }
-}
+#[path = "runtime_mgr_tests.rs"]
+mod tests;

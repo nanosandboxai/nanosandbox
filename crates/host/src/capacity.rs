@@ -157,26 +157,8 @@ fn fresh_reservation(dir: &std::path::Path) -> Option<(u64, u32)> {
     Some((mb, cpus))
 }
 
-#[cfg(unix)]
 fn lock_admission() -> Option<std::fs::File> {
-    use std::os::unix::io::AsRawFd;
-    let path = nanosb_home().join("admission.lock");
-    let f = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)
-        .ok()?;
-    let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
-    if rc != 0 {
-        return None;
-    }
-    Some(f)
-}
-
-#[cfg(not(unix))]
-fn lock_admission() -> Option<std::fs::File> {
-    None
+    crate::lock::lock_exclusive(&nanosb_home().join("admission.lock")).ok()
 }
 
 /// Admit `name` and atomically record a short-lived reservation so concurrent

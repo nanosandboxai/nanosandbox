@@ -8,5 +8,6 @@
 pub mod agent;
 pub mod capacity;
 pub mod deploy;
+pub mod lock;
 pub mod spec;
 pub mod supervisor;
