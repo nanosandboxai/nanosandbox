@@ -1,0 +1,43 @@
+/* Design tokens, copied from desktop/design/sketches/index.html (:root). */
+:root {
+  --bg-app: #08070d;
+  --bg-surface: #121018;
+  --bg-elevated: #1a1722;
+  --bg-header: #15121b;
+  --bg-input: #1e1c26;
+  --bg-term: #0c0b11;
+  --accent: #ff6b6b;
+  --accent-2: #8b7bff;
+  --accent-rgb: 255, 107, 107;
+  --text: #f0eded;
+  --text-subtle: #c9c4d4;
+  --text-muted: #8f8999;
+  --ok: #6ee7b7;
+  --warn: #fcd34d;
+  --err: #f14c4c;
+  --idle: #7a7388;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-subtle: rgba(255, 255, 255, 0.05);
+  --border-focus: rgba(255, 107, 107, 0.55);
+  --scrim: rgba(8, 7, 13, 0.72);
+  --sans: Inter, system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: var(--bg-app);
+  color: var(--text);
+  font: 13px/1.45 var(--sans);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}

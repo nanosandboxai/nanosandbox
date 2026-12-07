@@ -35,10 +35,22 @@ impl FakeHelper {
 
     /// Start a fake helper advertising `version` and all capabilities.
     pub fn with_version(version: &str) -> Self {
+        Self::with_protocol(PROTOCOL_VERSION, version)
+    }
+
+    /// Start a fake helper that negotiates protocol `protocol` (e.g. an
+    /// incompatible `"2.1.0"`) and reports helper build `version`.
+    pub fn with_protocol(protocol: &str, version: &str) -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let path =
             std::env::temp_dir().join(format!("nanosb-fake-{}-{}.sock", std::process::id(), n));
+        Self::bind(path, protocol, version)
+    }
+
+    /// Start a fake helper listening on `path` (replacing any stale file),
+    /// negotiating `protocol` and reporting helper build `version`.
+    pub fn bind(path: PathBuf, protocol: &str, version: &str) -> Self {
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).expect("bind fake helper socket");
         listener.set_nonblocking(true).expect("set nonblocking");
@@ -51,8 +63,9 @@ impl FakeHelper {
         let r = Arc::clone(&requests);
         let s = Arc::clone(&stop);
         let v = version.clone();
+        let proto = protocol.to_string();
         let handle = std::thread::spawn(move || {
-            serve(listener, q, r, v, s);
+            serve(listener, q, r, &proto, v, s);
         });
 
         Self {
@@ -102,9 +115,9 @@ impl Drop for FakeHelper {
     }
 }
 
-fn hello_response(version: &str) -> Response {
+fn hello_response(protocol: &str, version: &str) -> Response {
     Response::HelloOk(HelloResponse {
-        protocol: PROTOCOL_VERSION.to_string(),
+        protocol: protocol.to_string(),
         helper_version: version.to_string(),
         capabilities: Capability::all().to_vec(),
     })
@@ -114,12 +127,13 @@ fn serve(
     listener: UnixListener,
     queue: Arc<Mutex<VecDeque<String>>>,
     requests: Arc<Mutex<Vec<String>>>,
+    protocol: &str,
     version: String,
     stop: Arc<Mutex<bool>>,
 ) {
     while !*stop.lock().unwrap() {
         match listener.accept() {
-            Ok((stream, _)) => handle_conn(stream, &queue, &requests, &version, &stop),
+            Ok((stream, _)) => handle_conn(stream, &queue, &requests, protocol, &version, &stop),
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
@@ -132,6 +146,7 @@ fn handle_conn(
     stream: UnixStream,
     queue: &Arc<Mutex<VecDeque<String>>>,
     requests: &Arc<Mutex<Vec<String>>>,
+    protocol: &str,
     version: &str,
     stop: &Arc<Mutex<bool>>,
 ) {
@@ -147,7 +162,7 @@ fn handle_conn(
         }
         match read_message::<_, Request>(&mut reader, &mut scratch) {
             Ok(Some(Request::Hello(_))) => {
-                let resp = hello_response(version);
+                let resp = hello_response(protocol, version);
                 if write_message(&mut writer, &resp).is_err() {
                     return;
                 }

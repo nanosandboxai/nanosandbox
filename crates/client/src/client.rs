@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use nanosb_protocol::{
     Capability, ExecDefaultRequest, ExecRequest, ExecResult, FsEntry, FsMkdirSpec, FsPathSpec,
-    FsStat, FsTransferSpec, FsWriteSpec, FsWriteStreamSpec, GuestEvent, LogLine, LogSource,
-    LogsSpec, Metrics, ModifySpec, MountSpec,
+    FsStat, FsTransferSpec, FsWriteSpec, FsWriteStreamSpec, GuestEvent, HelloResponse, LogLine,
+    LogSource, LogsSpec, Metrics, ModifySpec, MountSpec,
     Request::{self, *},
     Response, SandboxInfo, SandboxList, SandboxSpec, SandboxState, SecretEntry, SnapshotInfo,
     StreamEvent, VolumeInfo, VolumeSpec,
@@ -55,6 +55,14 @@ impl SandboxClient {
             },
             caps,
         })
+    }
+
+    /// Probe `socket` with a bounded `hello` and return the helper's versions
+    /// and capabilities without enforcing protocol compatibility (see
+    /// [`crate::connection::probe_hello`]). `Err(Error::Connect(_))` means
+    /// nothing is listening.
+    pub fn probe(socket: &std::path::Path, timeout: Duration) -> Result<HelloResponse> {
+        crate::connection::probe_hello(socket, timeout)
     }
 
     /// Connect to a specific sandbox's control socket.
@@ -1243,6 +1251,23 @@ pub fn home() -> PathBuf {
 mod tests {
     use super::*;
     use crate::testserver::FakeHelper;
+
+    #[test]
+    fn probe_reports_an_out_of_range_helper_without_rejecting_it() {
+        let h = FakeHelper::with_protocol("2.1.0", "9.0.0");
+        let hello = SandboxClient::probe(h.path(), Duration::from_millis(500)).unwrap();
+        assert_eq!(hello.protocol, "2.1.0");
+        assert_eq!(hello.helper_version, "9.0.0");
+        assert!(hello.supports(Capability::Lifecycle));
+    }
+
+    #[test]
+    fn probe_of_a_missing_socket_is_a_connect_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = SandboxClient::probe(&dir.path().join("none.sock"), Duration::from_millis(500))
+            .unwrap_err();
+        assert!(matches!(err, Error::Connect(_)), "{err:?}");
+    }
 
     #[test]
     fn client_handshakes_and_pings() {

@@ -1,0 +1,37 @@
+[package]
+name = "nanosb-desktop"
+version.workspace = true
+edition = "2021"
+description = "Nanosandbox Desktop: Tauri app shell over the nanosandbox protocol (no FFI)"
+license = "Apache-2.0"
+repository = "https://github.com/nanosandboxai/nanosandbox"
+authors = ["DevDone Labs"]
+publish = false
+
+[lib]
+name = "nanosb_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nanosb-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.7.6", features = [] }
+
+[dependencies]
+# The desktop app talks to the runtime only over the protocol; it must never
+# link libkrun (scripts/check-no-ffi.sh nanosb-desktop).
+nanosb-protocol = { path = "../../crates/protocol" }
+nanosb-client = { path = "../../crates/client" }
+nanosb-host = { path = "../../crates/host" }
+tauri = { version = "=2.12.7", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ts-rs = "=12.0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

@@ -18,6 +18,8 @@ members = [
     "crates/commands",
     # Language SDKs.
     "sdk/rust",
+    # Desktop app (Tauri 2) Rust core; protocol client only, no FFI.
+    "desktop/src-tauri",
 ]
 resolver = "2"
 

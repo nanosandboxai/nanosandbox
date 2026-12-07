@@ -136,6 +136,36 @@ impl Connection {
     }
 }
 
+/// Probe a helper socket: dial it, send `hello` with an open-ended protocol
+/// range, and return the helper's reply **without** checking that its protocol
+/// version is one this client speaks. Front ends use this to tell "nothing is
+/// listening" ([`Error::Connect`]) apart from "a helper is listening but is
+/// incompatible" (an `Ok` whose `protocol` is out of range), so they can report
+/// the incompatible helper instead of replacing it. Every read/write is bounded
+/// by `timeout`.
+pub fn probe_hello(path: &Path, timeout: Duration) -> Result<HelloResponse> {
+    let stream = UnixStream::connect(path)
+        .map_err(|e| Error::connect(format!("{}: {e}", path.display())))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    let mut writer = stream.try_clone()?;
+    let mut reader = BufReader::new(stream);
+    let mut hello = HelloRequest::new(nanosb_protocol::CLIENT_NAME, PROTOCOL_VERSION);
+    hello.protocol_min = "0.0.0".to_string();
+    hello.protocol_max = PROBE_PROTOCOL_MAX.to_string();
+    write_message(&mut writer, &Request::Hello(hello))?;
+    let mut scratch = String::new();
+    match read_message::<_, Response>(&mut reader, &mut scratch)? {
+        Some(Response::HelloOk(h)) => Ok(h),
+        Some(Response::Error(e)) => Err(Error::Protocol(e)),
+        Some(other) => Err(Error::unexpected(format!("{other:?}"))),
+        None => Err(Error::Unexpected("connection closed".into())),
+    }
+}
+
+/// Upper bound sent by [`probe_hello`]: high enough that any helper answers.
+const PROBE_PROTOCOL_MAX: &str = "65535.65535.65535";
+
 /// Resolve the default helper daemon socket path (`$HOME/.nanosandbox/helper.sock`).
 pub fn default_helper_socket() -> PathBuf {
     nanosb_home().join(nanosb_protocol::HELPER_SOCKET_FILE)
