@@ -30,7 +30,7 @@ place to see and clean up everything the runtime owns.
 
 ### Non-goals (v1)
 
-- Windows support (runtime is macOS + Linux).
+- Windows: not supported (runtime is macOS + Linux only).
 - Cloud sandboxes (protocol has `SandboxClient::cloud`; UI for it is later).
 - A visual `sandbox.yml` editor beyond a "New sandbox from file" import.
 - Replacing the TUI. Both front ends ship.
