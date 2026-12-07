@@ -333,6 +333,15 @@ fn open_blocking(
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<PtyHandle, ApiError> {
+    // Loading first (also on a reconnect), so the open's outcome below can
+    // only replace it — never a fast exit the reader thread already reported.
+    workspace::report_status(
+        &app,
+        pane_id,
+        PaneStatus::Loading {
+            step: "Attaching terminal".into(),
+        },
+    );
     let res = open_session(app.clone(), pane_id, sandbox, cols, rows, on_data);
     let status = match &res {
         Ok(_) => PaneStatus::Connected,
@@ -340,7 +349,7 @@ fn open_blocking(
             msg: e.message.clone(),
         },
     };
-    workspace::report_status(&app, pane_id, status);
+    workspace::report_open_status(&app, pane_id, status);
     res
 }
 

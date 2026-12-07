@@ -85,6 +85,20 @@ impl Workspace {
             None => false,
         }
     }
+
+    /// Set the outcome of opening a pane's terminal, but only while the pane
+    /// is still `Loading`: the session's reader thread starts inside the open
+    /// and may already have reported a fast exit, which must not be
+    /// overwritten by `Connected`. `false` when nothing changed.
+    pub fn set_open_status(&self, id: u32, status: PaneStatus) -> bool {
+        match self.lock().store.get_mut(id) {
+            Some(p) if matches!(p.status, PaneStatus::Loading { .. }) => {
+                p.status = status;
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 /// `HEAD` of a clone, if it is a real repository.
@@ -113,6 +127,13 @@ fn emit(app: &AppHandle) {
 /// Unknown panes (closed meanwhile) are ignored.
 pub fn report_status(app: &AppHandle, id: u32, status: PaneStatus) {
     if app.state::<Workspace>().set_status(id, status) {
+        emit(app);
+    }
+}
+
+/// Record how opening a pane's terminal went ([`Workspace::set_open_status`]).
+pub fn report_open_status(app: &AppHandle, id: u32, status: PaneStatus) {
+    if app.state::<Workspace>().set_open_status(id, status) {
         emit(app);
     }
 }
@@ -1201,6 +1222,34 @@ mod tests {
         git(src.path(), &["branch", "other"]);
         let b = branches(src.path()).unwrap();
         assert_eq!(b, vec!["nanosb/def".to_string(), "nanosb/abc".to_string()]);
+    }
+
+    #[test]
+    fn fast_exit_is_not_overwritten_by_connected() {
+        let ws = Workspace::default();
+        let id = ws.add(NewPane::default(), None);
+        let status = |ws: &Workspace| ws.lock().store.get(id).map(|p| p.status.clone());
+        // pty_open: Loading → the reader thread reports a fast exit → the
+        // open returns and reports Connected, which must not win.
+        ws.set_status(
+            id,
+            PaneStatus::Loading {
+                step: "Attaching terminal".into(),
+            },
+        );
+        assert!(ws.set_status(id, PaneStatus::Exited { code: Some(0) }));
+        assert!(!ws.set_open_status(id, PaneStatus::Connected));
+        assert_eq!(status(&ws), Some(PaneStatus::Exited { code: Some(0) }));
+        // A reconnect goes back to Loading, so its open does connect.
+        ws.set_status(
+            id,
+            PaneStatus::Loading {
+                step: "Attaching terminal".into(),
+            },
+        );
+        assert!(ws.set_open_status(id, PaneStatus::Connected));
+        assert_eq!(status(&ws), Some(PaneStatus::Connected));
+        assert!(!ws.set_open_status(99, PaneStatus::Connected));
     }
 
     #[test]
