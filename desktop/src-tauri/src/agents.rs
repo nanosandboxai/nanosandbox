@@ -1,0 +1,203 @@
+//! Agent lifecycle on the desktop side: `/kill` = protocol `kill`, then the
+//! TUI's project teardown (auto-commit the clone, fetch it back to the source
+//! repo's `refs/nanosb/<id>`, remove the clone).
+
+use std::path::PathBuf;
+
+use nanosb_client::SandboxClient;
+use sandbox::ProjectMount;
+use serde::Serialize;
+use ts_rs::TS;
+
+use crate::error::{ApiError, ApiErrorCode};
+
+/// Stops a sandbox (a seam so the kill path is testable without a helper).
+pub trait SandboxKiller {
+    fn kill(&self, sandbox: &str) -> Result<(), ApiError>;
+}
+
+/// Protocol `kill` through the runtime helper.
+pub struct ProtocolKiller {
+    pub helper_socket: PathBuf,
+}
+
+impl SandboxKiller for ProtocolKiller {
+    fn kill(&self, sandbox: &str) -> Result<(), ApiError> {
+        let client = SandboxClient::connect(&self.helper_socket)?;
+        client.sandbox(sandbox.to_string()).kill()?;
+        Ok(())
+    }
+}
+
+/// What happened to the pane's project clone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(tag = "kind")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum Teardown {
+    /// Auto-committed, fetched back to the source repo, clone removed.
+    Done { clone: String },
+    /// The pane has no known clone (e.g. attached to an existing sandbox).
+    NoClone,
+    /// Teardown failed; the clone is left in place.
+    Failed { error: String },
+}
+
+impl Teardown {
+    /// The user-facing result line for killing `sandbox`.
+    pub fn message(&self, sandbox: &str) -> String {
+        match self {
+            Teardown::Done { clone } => format!(
+                "Killed '{sandbox}'. Work was committed and fetched back to the project; clone {clone} removed."
+            ),
+            Teardown::NoClone => format!(
+                "Killed '{sandbox}'. This pane has no project clone on record, so teardown was skipped (`nanosb cleanup` reclaims leftover clones)."
+            ),
+            Teardown::Failed { error } => format!(
+                "Killed '{sandbox}', but the project teardown failed: {error}. The clone was left in place."
+            ),
+        }
+    }
+}
+
+/// Kill `sandbox`, then tear down its project clone (if any). A sandbox that
+/// is already gone (`NotFound`) still gets its clone torn down; any other
+/// kill failure returns the error and leaves the clone alone, because the
+/// supervisor may still be using it.
+pub fn kill_and_teardown(
+    killer: &dyn SandboxKiller,
+    sandbox: &str,
+    project: Option<&mut ProjectMount>,
+) -> Result<Teardown, ApiError> {
+    match killer.kill(sandbox) {
+        Ok(()) => {}
+        Err(e) if e.code == ApiErrorCode::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let Some(pm) = project else {
+        return Ok(Teardown::NoClone);
+    };
+    let clone = pm.worktree_base.clone();
+    Ok(match (pm.teardown(), clone) {
+        (Ok(()), Some(clone)) => Teardown::Done {
+            clone: clone.display().to_string(),
+        },
+        (Ok(()), None) => Teardown::NoClone,
+        (Err(error), _) => Teardown::Failed { error },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::path::Path;
+    use std::process::Command;
+
+    /// Records kills instead of talking to a helper.
+    struct FakeKiller {
+        killed: RefCell<Vec<String>>,
+        result: fn() -> Result<(), ApiError>,
+    }
+
+    impl FakeKiller {
+        fn ok() -> Self {
+            Self {
+                killed: RefCell::new(Vec::new()),
+                result: || Ok(()),
+            }
+        }
+    }
+
+    impl SandboxKiller for FakeKiller {
+        fn kill(&self, sandbox: &str) -> Result<(), ApiError> {
+            self.killed.borrow_mut().push(sandbox.to_string());
+            (self.result)()
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn repo_with_clone(id: &str) -> (tempfile::TempDir, sandbox::ProjectMount, std::path::PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        git(tmp.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(tmp.path().join("README"), "hi").unwrap();
+        git(tmp.path(), &["add", "README"]);
+        git(tmp.path(), &["commit", "-q", "-m", "init"]);
+        let mut pm = sandbox::ProjectMount::detect(tmp.path()).unwrap();
+        let clone = pm.setup(id, &sandbox::BranchStrategy::Auto).unwrap();
+        (tmp, pm, clone)
+    }
+
+    #[test]
+    fn kill_tears_down_dirty_clone() {
+        let (src, mut pm, clone) = repo_with_clone("a3f9c1d2");
+        std::fs::write(clone.join("agent-work.txt"), "done").unwrap();
+        let killer = FakeKiller::ok();
+
+        let outcome = kill_and_teardown(&killer, "nanosb-claude-a3f9", Some(&mut pm)).unwrap();
+
+        assert_eq!(
+            *killer.killed.borrow(),
+            vec!["nanosb-claude-a3f9".to_string()]
+        );
+        assert_eq!(
+            outcome,
+            Teardown::Done {
+                clone: clone.display().to_string()
+            }
+        );
+        assert!(!clone.exists(), "clone removed");
+        // The agent's work is auto-committed and fetched back to the source
+        // repo under the pane's branch (`nanosb/a3f9c1d2` → refs/nanosb/a3f9c1d2).
+        let files = git(
+            src.path(),
+            &["show", "--name-only", "--format=%s", "refs/nanosb/a3f9c1d2"],
+        );
+        assert!(files.contains("agent-work.txt"), "{files}");
+        assert!(files.contains("auto-save"), "{files}");
+    }
+
+    #[test]
+    fn kill_without_a_known_clone_skips_teardown() {
+        let killer = FakeKiller::ok();
+        let outcome = kill_and_teardown(&killer, "sb", None).unwrap();
+        assert_eq!(outcome, Teardown::NoClone);
+        assert!(outcome.message("sb").contains("no project clone"));
+    }
+
+    #[test]
+    fn a_sandbox_that_is_already_gone_still_tears_down() {
+        let (_src, mut pm, clone) = repo_with_clone("gone0001");
+        let killer = FakeKiller {
+            killed: RefCell::new(Vec::new()),
+            result: || Err(ApiError::new(ApiErrorCode::NotFound, "no sandbox")),
+        };
+        let outcome = kill_and_teardown(&killer, "sb", Some(&mut pm)).unwrap();
+        assert!(matches!(outcome, Teardown::Done { .. }));
+        assert!(!clone.exists());
+    }
+
+    #[test]
+    fn a_failed_kill_keeps_the_clone() {
+        let (_src, mut pm, clone) = repo_with_clone("keep0001");
+        let killer = FakeKiller {
+            killed: RefCell::new(Vec::new()),
+            result: || Err(ApiError::runtime_unavailable("helper down")),
+        };
+        let err = kill_and_teardown(&killer, "sb", Some(&mut pm)).unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::RuntimeUnavailable);
+        assert!(clone.exists(), "the supervisor may still be using it");
+    }
+}

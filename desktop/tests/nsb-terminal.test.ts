@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { Pane } from "../src/ipc/bindings/Pane";
 import type { PtyExit } from "../src/ipc/bindings/PtyExit";
 
 // A stand-in for xterm.js: happy-dom has no canvas/WebGL, and these tests are
@@ -10,6 +11,13 @@ const xterm = vi.hoisted(() => {
     rows = 24;
     written: (string | Uint8Array)[] = [];
     unicode = { activeVersion: "6" };
+    options: Record<string, unknown> = {};
+    buffer = {
+      active: {
+        length: 2,
+        getLine: (i: number) => ({ translateToString: () => ["hello", "world   "][i] ?? "" })
+      }
+    };
     dataHandler: ((s: string) => void) | null = null;
     binaryHandler: ((s: string) => void) | null = null;
     disposed = false;
@@ -61,10 +69,13 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 const ipc = vi.hoisted(() => ({
   opened: [] as { paneId: number; sandbox: string; cols: number; rows: number }[],
   onData: null as ((b: Uint8Array) => void) | null,
-  onExit: null as ((e: PtyExit) => void) | null,
+  onExit: null as ((e: { pane_id: number; code: number | null; error: string | null; bytes: number }) => void) | null,
   inputs: [] as number[][],
-  acks: 0,
-  closed: [] as number[]
+  resizes: [] as [number, number][],
+  acks: [] as number[],
+  closed: [] as number[],
+  /** When set, ptyOpen waits for this promise (an open in flight). */
+  gate: null as Promise<void> | null
 }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
@@ -74,18 +85,21 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     ptyOpen: async (paneId: number, sandbox: string, cols: number, rows: number, onData: (b: Uint8Array) => void) => {
       ipc.opened.push({ paneId, sandbox, cols, rows });
       ipc.onData = onData;
+      if (ipc.gate) await ipc.gate;
       return { pane_id: paneId };
     },
     ptyInput: async (_paneId: number, data: Uint8Array) => {
       ipc.inputs.push(Array.from(data));
     },
-    ptyAck: async (_paneId: number, bytes: number) => {
-      ipc.acks += bytes;
+    ptyAck: async (_paneId: number, total: number) => {
+      ipc.acks.push(total);
     },
     ptyClose: async (paneId: number) => {
       ipc.closed.push(paneId);
     },
-    ptyResize: async () => {},
+    ptyResize: async (_paneId: number, cols: number, rows: number) => {
+      ipc.resizes.push([cols, rows]);
+    },
     onPtyExit: async (cb: (e: PtyExit) => void) => {
       ipc.onExit = cb;
       return () => {};
@@ -93,7 +107,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
   };
 });
 
-const { NsbPane, paneStatus } = await import("../src/components/nsb-pane");
+const { NsbPane, paneStatusText, shortId } = await import("../src/components/nsb-pane");
 const { AckBatcher, AuthUrlScanner } = await import("../src/components/nsb-terminal");
 
 const enc = new TextEncoder();
@@ -105,14 +119,47 @@ function feed(bytes: Uint8Array): void {
   onData(bytes);
 }
 
+let nextId = 100;
+
+function paneFixture(sandbox: string): Pane {
+  return {
+    id: ++nextId,
+    sandbox,
+    agent: "claude",
+    display_name: null,
+    model: "opus-4",
+    project: null,
+    branch: "nanosb/a3f9c1",
+    mode: "Interactive",
+    status: { kind: "Connected" }
+  };
+}
+
 async function mountPane(sandbox = "claude-a"): Promise<InstanceType<typeof NsbPane>> {
+  ipc.onData = null;
   const el = document.createElement("nsb-pane") as InstanceType<typeof NsbPane>;
-  el.sandbox = sandbox;
+  el.pane = paneFixture(sandbox);
   document.body.append(el);
   await el.updateComplete;
   await vi.waitFor(() => expect(ipc.onData).not.toBeNull());
   return el;
 }
+
+function lastTerm(): InstanceType<typeof xterm.FakeTerminal> {
+  const t = xterm.FakeTerminal.last;
+  if (!t) throw new Error("no terminal");
+  return t;
+}
+
+function writtenText(): string {
+  const dec = new TextDecoder();
+  return lastTerm()
+    .written.map((w) => (typeof w === "string" ? w : dec.decode(w)))
+    .join("");
+}
+
+/** Let pending promise callbacks run. */
+const tick = () => new Promise((r) => setTimeout(r, 0));
 
 function paneText(el: HTMLElement): string {
   return (el.shadowRoot?.textContent ?? "").replace(/\s+/g, " ");
@@ -120,7 +167,6 @@ function paneText(el: HTMLElement): string {
 
 describe("nsb-terminal", () => {
   it("opens_a_session_and_writes_output_bytes", async () => {
-    ipc.onData = null;
     const el = await mountPane();
     expect(ipc.opened.at(-1)).toMatchObject({ sandbox: "claude-a", cols: 80, rows: 24 });
     feed(enc.encode("hello ─"));
@@ -130,7 +176,6 @@ describe("nsb-terminal", () => {
   });
 
   it("sends_keystrokes_as_utf8_and_binary_as_bytes", async () => {
-    ipc.onData = null;
     ipc.inputs = [];
     const el = await mountPane();
     const term = xterm.FakeTerminal.last;
@@ -143,7 +188,6 @@ describe("nsb-terminal", () => {
   });
 
   it("offers_a_detected_sign_in_link_in_a_toast", async () => {
-    ipc.onData = null;
     opener.opened = [];
     const el = await mountPane();
     feed(enc.encode("Open https://claude.ai/oauth/authorize?code=true to sign in\r\n"));
@@ -157,25 +201,152 @@ describe("nsb-terminal", () => {
     el.remove();
   });
 
-  it("shows_the_exit_code_and_closes_the_session_on_removal", async () => {
-    ipc.onData = null;
+  it("closes_the_session_on_removal_but_not_after_exit", async () => {
     ipc.closed = [];
     const el = await mountPane();
     const paneId = ipc.opened.at(-1)?.paneId ?? -1;
-    ipc.onExit?.({ pane_id: paneId + 1000, code: 1, error: null }); // another pane: ignored
-    await el.updateComplete;
-    expect(paneText(el)).toContain("live");
+    ipc.onExit?.({ pane_id: paneId + 1000, code: 1, error: null, bytes: 0 }); // another pane: ignored
     el.remove();
+    await tick();
     expect(ipc.closed).toEqual([paneId]);
 
-    ipc.onData = null;
     const el2 = await mountPane();
     const id2 = ipc.opened.at(-1)?.paneId ?? -1;
-    ipc.onExit?.({ pane_id: id2, code: 3, error: null });
-    await el2.updateComplete;
-    expect(paneText(el2)).toContain("exited 3");
+    ipc.onExit?.({ pane_id: id2, code: 3, error: null, bytes: 0 });
+    expect(writtenText()).toContain("[process exited with code 3]");
     el2.remove();
+    await tick();
     expect(ipc.closed).toEqual([paneId]); // an ended session is not closed again
+  });
+
+  it("moving_the_terminal_keeps_its_session", async () => {
+    ipc.closed = [];
+    const el = await mountPane();
+    const other = document.createElement("div");
+    document.body.append(other);
+    other.append(el); // re-insert in the same task
+    await tick();
+    expect(ipc.closed).toEqual([]);
+    expect(lastTerm().disposed).toBe(false);
+    el.remove();
+    other.remove();
+    await tick();
+    expect(ipc.closed).toHaveLength(1);
+  });
+
+  // Ruling 2a: keystrokes typed while pty_open is in flight are sent after it.
+  it("keystrokes_typed_before_open_are_sent_after_it_in_order", async () => {
+    ipc.inputs = [];
+    let release = () => {};
+    ipc.gate = new Promise<void>((r) => (release = r));
+    const el = await mountPane();
+    lastTerm().dataHandler?.("ab");
+    lastTerm().dataHandler?.("c\r");
+    await tick();
+    expect(ipc.inputs).toEqual([]);
+    release();
+    ipc.gate = null;
+    await vi.waitFor(() => expect(ipc.inputs).toEqual([[0x61, 0x62, 0x63, 0x0d]]));
+    lastTerm().dataHandler?.("d");
+    await vi.waitFor(() => expect(ipc.inputs).toHaveLength(2));
+    el.remove();
+  });
+
+  // Ruling 2a: a resize during the open is applied once it resolves.
+  it("a_resize_during_open_is_applied_after_it", async () => {
+    ipc.resizes = [];
+    let release = () => {};
+    ipc.gate = new Promise<void>((r) => (release = r));
+    const el = await mountPane();
+    expect(ipc.opened.at(-1)).toMatchObject({ cols: 80, rows: 24 });
+    const term = lastTerm();
+    term.cols = 120;
+    term.rows = 40;
+    const terminal = el.shadowRoot?.querySelector("nsb-terminal") as unknown as { scheduleResize(): void };
+    terminal.scheduleResize();
+    await new Promise((r) => setTimeout(r, 80)); // past the debounce
+    expect(ipc.resizes).toEqual([]);
+    release();
+    ipc.gate = null;
+    await vi.waitFor(() => expect(ipc.resizes).toEqual([[120, 40]]));
+    el.remove();
+  });
+
+  // Ruling 2d: an exit before pty_open resolves leaves the pane exited.
+  it("an_exit_before_open_resolves_leaves_the_pane_exited", async () => {
+    ipc.inputs = [];
+    ipc.closed = [];
+    let release = () => {};
+    ipc.gate = new Promise<void>((r) => (release = r));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const el = await mountPane();
+    const paneId = ipc.opened.at(-1)?.paneId ?? -1;
+    ipc.onExit?.({ pane_id: paneId, code: 0, error: null, bytes: 0 });
+    release();
+    ipc.gate = null;
+    await tick();
+    lastTerm().dataHandler?.("x");
+    await tick();
+    expect(ipc.inputs).toEqual([]);
+    expect(writtenText()).toContain("[process exited with code 0]");
+    el.remove();
+    await tick();
+    expect(ipc.closed).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  // Ruling 2d: the exit line follows every byte sent before the exit.
+  it("the_exit_line_renders_after_output_sent_before_it", async () => {
+    const el = await mountPane();
+    const paneId = ipc.opened.at(-1)?.paneId ?? -1;
+    feed(enc.encode("12345"));
+    ipc.onExit?.({ pane_id: paneId, code: 7, error: null, bytes: 10 });
+    expect(writtenText()).not.toContain("[process");
+    feed(enc.encode("67890"));
+    expect(writtenText()).toMatch(/1234567890\r\n.*\[process exited with code 7\]/);
+    el.remove();
+  });
+
+  // Ruling 2b: a writer-thread failure arrives as PtyExit.error and is shown.
+  it("a_writer_failure_is_shown_in_the_exit_line", async () => {
+    const el = await mountPane();
+    const paneId = ipc.opened.at(-1)?.paneId ?? -1;
+    ipc.onExit?.({ pane_id: paneId, code: null, error: "terminal input failed: broken pipe", bytes: 0 });
+    expect(writtenText()).toContain("[process disconnected: terminal input failed: broken pipe]");
+    el.remove();
+  });
+
+  it("acks_the_cumulative_rendered_total", async () => {
+    ipc.acks = [];
+    const el = await mountPane();
+    feed(new Uint8Array(300 * 1024));
+    feed(new Uint8Array(10));
+    await vi.waitFor(() => expect(ipc.acks).toEqual([300 * 1024, 300 * 1024 + 10]));
+    el.remove();
+  });
+
+  it("copies_the_buffer_text", async () => {
+    const el = await mountPane();
+    const writes: string[] = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (t: string) => void writes.push(t) }
+    });
+    await el.copy();
+    expect(writes).toEqual(["hello\nworld"]);
+    el.remove();
+  });
+
+  it("renders_the_sketch_header", async () => {
+    const el = await mountPane("nanosb-claude-1");
+    const text = paneText(el);
+    expect(text).toContain("claude");
+    expect(text).toContain("a3f9c1");
+    expect(text).toContain("nanosb/a3f9c1");
+    expect(text).toContain("opus-4");
+    expect(el.shadowRoot?.querySelectorAll(".act button")).toHaveLength(3);
+    el.remove();
   });
 });
 
@@ -189,7 +360,24 @@ describe("AckBatcher", () => {
     acks.add(40);
     expect(sent).toEqual([120]);
     acks.add(7);
-    await vi.waitFor(() => expect(sent).toEqual([120, 7]));
+    await vi.waitFor(() => expect(sent).toEqual([120, 127]));
+    acks.dispose();
+  });
+
+  // Ruling 2c: totals are cumulative, so losing one ack loses nothing.
+  it("acks_are_cumulative_so_a_lost_ack_is_repaired", () => {
+    const sent: number[] = [];
+    let drop = true;
+    const acks = new AckBatcher((n) => {
+      if (drop) drop = false; // the first ack is lost in transit
+      else sent.push(n);
+    }, 10, 1000);
+    acks.add(10);
+    acks.add(10);
+    expect(sent).toEqual([20]); // covers the lost 10 as well
+    acks.reset();
+    acks.add(10);
+    expect(sent).toEqual([20, 10]); // a new session counts from 0
     acks.dispose();
   });
 });
@@ -208,11 +396,18 @@ describe("AuthUrlScanner", () => {
   });
 });
 
-describe("paneStatus", () => {
-  it("describes_each_state", () => {
-    expect(paneStatus("live", null, null)).toBe("live");
-    expect(paneStatus("exited", { pane_id: 1, code: 0, error: null }, null)).toBe("exited 0");
-    expect(paneStatus("exited", { pane_id: 1, code: null, error: null }, null)).toBe("disconnected");
-    expect(paneStatus("failed", null, { code: "NotFound", message: "no sandbox" })).toBe("failed: no sandbox");
+describe("pane header helpers", () => {
+  it("describes_each_status", () => {
+    expect(paneStatusText({ kind: "Connected" })).toBe("live");
+    expect(paneStatusText({ kind: "Exited", code: 0 })).toBe("exited 0");
+    expect(paneStatusText({ kind: "Exited", code: null })).toBe("disconnected");
+    expect(paneStatusText({ kind: "Error", msg: "no sandbox" })).toBe("failed: no sandbox");
+    expect(paneStatusText({ kind: "Loading", step: "Booting microVM" })).toBe("Booting microVM");
+  });
+
+  it("derives_the_short_id_from_the_branch", () => {
+    expect(shortId({ sandbox: "nanosb-claude-1", branch: "nanosb/a3f9c1" })).toBe("a3f9c1");
+    expect(shortId({ sandbox: "nanosb-claude-1", branch: "feature/x" })).toBe("nanosb-claude-1");
+    expect(shortId({ sandbox: "sb", branch: null })).toBe("sb");
   });
 });

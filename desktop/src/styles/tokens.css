@@ -1,5 +1,9 @@
-/* Design tokens, copied from desktop/design/sketches/index.html (:root). */
+/* Design tokens, copied from desktop/design/sketches/index.html (:root).
+   Dark is the default; light comes from the earlier desktop branch's
+   tokens.css (feature/project-session-launcher-72). `data-theme` on <html>
+   picks one: dark | light | system (follows the OS). */
 :root {
+  color-scheme: dark;
   --bg-app: #08070d;
   --bg-surface: #121018;
   --bg-elevated: #1a1722;
@@ -22,6 +26,56 @@
   --scrim: rgba(8, 7, 13, 0.72);
   --sans: Inter, system-ui, sans-serif;
   --mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-app: #faf9f7;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f3f0ed;
+  --bg-header: #ebe4dd;
+  --bg-input: #ffffff;
+  --bg-term: #ffffff;
+  --accent: #e85555;
+  --accent-2: #8b7bff;
+  --accent-rgb: 232, 85, 85;
+  --text: #1c1917;
+  --text-subtle: #44403c;
+  --text-muted: #78716c;
+  --ok: #059669;
+  --warn: #d97706;
+  --err: #dc2626;
+  --idle: #a8a29e;
+  --border: rgba(28, 25, 23, 0.1);
+  --border-subtle: rgba(28, 25, 23, 0.06);
+  --border-focus: rgba(232, 85, 85, 0.55);
+  --scrim: rgba(250, 249, 247, 0.8);
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    color-scheme: light;
+    --bg-app: #faf9f7;
+    --bg-surface: #ffffff;
+    --bg-elevated: #f3f0ed;
+    --bg-header: #ebe4dd;
+    --bg-input: #ffffff;
+    --bg-term: #ffffff;
+    --accent: #e85555;
+    --accent-2: #8b7bff;
+    --accent-rgb: 232, 85, 85;
+    --text: #1c1917;
+    --text-subtle: #44403c;
+    --text-muted: #78716c;
+    --ok: #059669;
+    --warn: #d97706;
+    --err: #dc2626;
+    --idle: #a8a29e;
+    --border: rgba(28, 25, 23, 0.1);
+    --border-subtle: rgba(28, 25, 23, 0.06);
+    --border-focus: rgba(232, 85, 85, 0.55);
+    --scrim: rgba(250, 249, 247, 0.8);
+  }
 }
 
 * {

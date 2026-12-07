@@ -2,6 +2,10 @@
 
 /**
  * Payload of [`PTY_EXIT_EVENT`]. `code` is `None` when the stream closed
- * without an exit status; `error` says why the stream failed, if it did.
+ * without an exit status; `error` says why the stream failed, if it did
+ * (including a failed keystroke/resize write). `bytes` is the total output
+ * sent on the pane's channel, so the WebView can show the exit only after
+ * rendering everything before it (the event and the channel are not ordered
+ * with each other).
  */
-export type PtyExit = { pane_id: number, code: number | null, error: string | null, };
+export type PtyExit = { pane_id: number, code: number | null, error: string | null, bytes: number, };

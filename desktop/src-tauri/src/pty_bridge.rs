@@ -168,6 +168,15 @@ impl Bridge {
         self.shared.cv.notify_all();
     }
 
+    /// The consumer has processed `total` bytes since the bridge started.
+    /// Cumulative, so a lost or reordered ack cannot permanently shrink the
+    /// in-flight headroom: the next one resyncs it (the max wins).
+    pub fn ack_total(&self, total: u64) {
+        let mut st = self.shared.lock();
+        st.stats.acked = st.stats.acked.max(total.min(st.stats.sent));
+        self.shared.cv.notify_all();
+    }
+
     /// Stop delivering: buffered output is dropped and [`Bridge::run`]
     /// returns at the next chunk it pulls.
     pub fn stop(&self) {
@@ -517,6 +526,26 @@ mod tests {
         }
         bridge.stop();
         assert_eq!(runner.join().unwrap(), None);
+    }
+
+    #[test]
+    fn cumulative_ack_resyncs_after_a_lost_ack() {
+        let bridge = Bridge::new();
+        let (sink, _, _) = Recorder::new(None);
+        bridge.run(synthetic(300_000, 4096), sink).unwrap();
+        let sent = bridge.stats().sent;
+        assert_eq!(sent, 300_000);
+        bridge.ack_total(100_000);
+        // The ack for the next 100 000 bytes is lost; the following one
+        // carries the cumulative total, so headroom is fully restored.
+        bridge.ack_total(300_000);
+        assert_eq!(bridge.stats().acked, 300_000);
+        // A stale (reordered) total never shrinks it.
+        bridge.ack_total(100_000);
+        assert_eq!(bridge.stats().acked, 300_000);
+        // A total past what was sent is clamped.
+        bridge.ack_total(u64::MAX);
+        assert_eq!(bridge.stats().acked, sent);
     }
 
     #[test]

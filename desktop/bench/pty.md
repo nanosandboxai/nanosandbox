@@ -9,6 +9,12 @@ Path under test: guest PTY → exec-agent → supervisor `control.sock`
 `Utf8Carry` → coalescing buffer (`desktop/src-tauri/src/pty_bridge.rs`) →
 `tauri::ipc::Channel` (raw `ArrayBuffer`) → `xterm.write(Uint8Array)`.
 
+Flow control: the WebView acknowledges the **cumulative** number of bytes it
+has rendered (`pty_ack(pane_id, total)`); the bridge keeps the maximum, so a
+lost or reordered ack is repaired by the next one. `PtyExit.bytes` is the total
+sent on the channel, and the pane writes its exit line only after that many
+bytes have arrived.
+
 ## 1. Synthetic bridge bench (in-process, no VM) — run
 
 Pushes 200 MiB through `Bridge::run` as 4 KiB reads (the guest exec-agent's read

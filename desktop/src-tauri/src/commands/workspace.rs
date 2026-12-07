@@ -1,0 +1,1267 @@
+//! Workspace commands: the pane grid ([`crate::store`]), slash commands typed
+//! in the footer (`command_run`, parsed by `nanosb_commands::parse` exactly
+//! like the TUI), `/kill` with project teardown ([`crate::agents`]), and the
+//! side drawer's data (changed files, diff, branches, env, MCP, skills).
+//!
+//! Every change to the store is broadcast as a [`WorkspaceSnapshot`] on
+//! [`WORKSPACE_EVENT`].
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+use nanosb_commands::{format_help, parse, Command, ParseResult};
+use nanosb_host::gitcmd::{has_real_git_dir, host_git};
+use sandbox::ProjectMount;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager};
+use ts_rs::TS;
+
+use crate::agents::{kill_and_teardown, ProtocolKiller, Teardown};
+use crate::dto::SandboxAction;
+use crate::error::{ApiError, ApiErrorCode};
+use crate::store::{NewPane, PaneStatus, Store, WorkspaceSnapshot};
+
+/// Event name carrying a [`WorkspaceSnapshot`] whenever the workspace changes.
+pub const WORKSPACE_EVENT: &str = "app://workspace";
+
+/// Themes the desktop has (`/theme` and the Settings toggle).
+pub const DESKTOP_THEMES: &[&str] = &["dark", "light", "system"];
+
+/// A pane's project clone, kept so `/kill` can tear it down and the drawer
+/// can show its changes.
+pub struct PaneProject {
+    pub mount: ProjectMount,
+    /// Clone `HEAD` when the pane was created (`/diff` base).
+    pub base: Option<String>,
+}
+
+#[derive(Default)]
+struct Inner {
+    store: Store,
+    projects: HashMap<u32, PaneProject>,
+    /// `/env` assignments per pane (kept for the pane's next restart, like
+    /// the TUI's panel env).
+    env: HashMap<u32, BTreeMap<String, String>>,
+}
+
+/// The workspace, managed by Tauri.
+#[derive(Default)]
+pub struct Workspace {
+    inner: Mutex<Inner>,
+}
+
+impl Workspace {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn snapshot(&self) -> WorkspaceSnapshot {
+        self.lock().store.snapshot()
+    }
+
+    /// Add a pane (with its project clone, if the creator made one).
+    pub fn add(&self, pane: NewPane, project: Option<ProjectMount>) -> u32 {
+        // Read the clone's HEAD before taking the lock (it runs git).
+        let project = project.map(|mount| {
+            let base = mount.worktree_base.as_deref().and_then(clone_head);
+            PaneProject { mount, base }
+        });
+        let mut inner = self.lock();
+        let id = inner.store.add(pane);
+        if let Some(project) = project {
+            inner.projects.insert(id, project);
+        }
+        id
+    }
+
+    /// Set a pane's status; `false` when the pane is gone.
+    pub fn set_status(&self, id: u32, status: PaneStatus) -> bool {
+        match self.lock().store.get_mut(id) {
+            Some(p) => {
+                p.status = status;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// `HEAD` of a clone, if it is a real repository.
+fn clone_head(clone: &Path) -> Option<String> {
+    if !has_real_git_dir(clone) {
+        return None;
+    }
+    let out = host_git()
+        .args(["rev-parse", "HEAD"])
+        .current_dir(clone)
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn emit(app: &AppHandle) {
+    let snap = app.state::<Workspace>().snapshot();
+    if let Err(e) = app.emit(WORKSPACE_EVENT, &snap) {
+        eprintln!("nanosb-desktop: failed to emit {WORKSPACE_EVENT}: {e}");
+    }
+}
+
+/// Record a pane's terminal status (from the PTY bridge) and broadcast it.
+/// Unknown panes (closed meanwhile) are ignored.
+pub fn report_status(app: &AppHandle, id: u32, status: PaneStatus) {
+    if app.state::<Workspace>().set_status(id, status) {
+        emit(app);
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| ApiError::internal(format!("task failed: {e}")))?
+}
+
+// ── Slash commands ────────────────────────────────────────────────────────
+
+/// What a parsed slash command does on the desktop. [`plan`] matches every
+/// [`Command`] variant explicitly (no catch-all), so a new TUI command fails
+/// to compile here until it is mapped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Plan {
+    Help,
+    Focus(usize),
+    Hide(Option<String>),
+    Show(Option<String>),
+    Zoom,
+    Kill(Option<String>),
+    Copy,
+    Reconnect,
+    Theme(Option<String>),
+    Env(Option<(String, String)>),
+    Branches,
+    Diff { stat: bool },
+    Status,
+    ToggleDrawer,
+    McpList,
+    SkillsList,
+    AgentShow,
+    Lifecycle(SandboxAction, Option<String>),
+    ClearHistory,
+    Unsupported(String),
+}
+
+fn unsupported(reason: &str) -> Plan {
+    Plan::Unsupported(reason.to_string())
+}
+
+/// Map a parsed command to its desktop handler.
+pub fn plan(cmd: Command) -> Plan {
+    match cmd {
+        Command::Quit => unsupported(
+            "the desktop app has no session to suspend: close the window to quit (agents keep running)",
+        ),
+        Command::Destroy => unsupported(
+            "full cleanup is not available in the desktop app: kill agents with /kill or from the Sandboxes view",
+        ),
+        Command::Help => Plan::Help,
+        Command::Close { target } => Plan::Hide(target),
+        Command::Open { target } => Plan::Show(target),
+        Command::AddAgent { .. } => {
+            unsupported("use New agent (⌘N) — arrives in a later task")
+        }
+        Command::Focus { panel } => Plan::Focus(panel),
+        Command::McpToggle | Command::Sandboxes => Plan::ToggleDrawer,
+        Command::McpList => Plan::McpList,
+        Command::Env { assignment } => Plan::Env(assignment),
+        Command::Kill { panel } => Plan::Kill(panel),
+        Command::Reconnect => Plan::Reconnect,
+        Command::Copy => Plan::Copy,
+        Command::Zoom => Plan::Zoom,
+        Command::Branches => Plan::Branches,
+        Command::Sync { .. } => unsupported(
+            "git sync is not available in the desktop app yet: /kill fetches the agent's work back, or use `nanosb` /sync",
+        ),
+        Command::Diff { stat } => Plan::Diff { stat },
+        Command::Status => Plan::Status,
+        Command::Discard => unsupported(
+            "discarding a clone is not available in the desktop app yet: use `nanosb` /discard",
+        ),
+        Command::Mounts => unsupported(
+            "mounts are not shown in the desktop app yet: see the sandbox in the Sandboxes view",
+        ),
+        Command::Exec { .. } => {
+            unsupported("type the command in the pane's terminal instead")
+        }
+        Command::Logs { .. } => {
+            unsupported("sandbox logs arrive with the Sandboxes drawer's Logs tab")
+        }
+        Command::Stop { target } => Plan::Lifecycle(SandboxAction::Stop, target),
+        Command::Restart { target } => Plan::Lifecycle(SandboxAction::Restart, target),
+        Command::Pause { target } => Plan::Lifecycle(SandboxAction::Pause, target),
+        Command::Resume { target } => Plan::Lifecycle(SandboxAction::Resume, target),
+        Command::Disk | Command::Gc { .. } => {
+            unsupported("disk usage and gc are not available in the desktop app yet: use `nanosb`")
+        }
+        Command::Apply { .. } => unsupported(
+            "applying agent commits is not available in the desktop app yet: use `nanosb` /apply",
+        ),
+        Command::Project { .. } | Command::Projects { .. } => unsupported(
+            "projects are chosen per agent in New agent (⌘N) — arrives in a later task",
+        ),
+        Command::Theme { name } => Plan::Theme(name),
+        Command::SkillsList => Plan::SkillsList,
+        Command::SkillsShow { .. } => unsupported(
+            "skill details are not available in the desktop app yet: /skills lists them",
+        ),
+        Command::AgentShow => Plan::AgentShow,
+        Command::AgentList | Command::AgentInfo { .. } => {
+            unsupported("the agent catalog arrives with New agent (⌘N) in a later task")
+        }
+        Command::ClearHistory => Plan::ClearHistory,
+    }
+}
+
+/// Result of `command_run`, for the footer to act on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(tag = "kind")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum CommandOutcome {
+    /// Text to show (help, lists, diffs, results).
+    Message { text: String },
+    /// The layout changed; a snapshot was broadcast.
+    Workspace,
+    /// `/kill`: ask the user, then call `pane_kill`.
+    ConfirmKill { pane_id: u32, label: String },
+    /// `/copy`: copy the pane's terminal buffer (WebView-side).
+    Copy { pane_id: u32 },
+    /// `/reconnect`: reopen the pane's terminal.
+    Reconnect { pane_id: u32 },
+    /// `/theme`: apply a desktop theme (`dark` | `light` | `system`).
+    Theme { theme: String },
+    /// `/mcp`, `/sandboxes`: toggle the side drawer.
+    ToggleDrawer,
+    /// `/clearhistory`: forget the footer's command history.
+    ClearHistory,
+    /// Plain text (not a command) for the focused pane, like the TUI.
+    Input { pane_id: u32, text: String },
+    /// Not a valid command (the parser's message).
+    Invalid { message: String },
+    /// A valid command the desktop does not handle, and why.
+    Unsupported { reason: String },
+}
+
+fn message(text: impl Into<String>) -> CommandOutcome {
+    CommandOutcome::Message { text: text.into() }
+}
+
+/// Desktop theme for a `/theme` name: the desktop's own names, or the TUI's
+/// two nanosandbox themes.
+pub fn desktop_theme(name: &str) -> Option<&'static str> {
+    match name {
+        "dark" | "nanosandbox" => Some("dark"),
+        "light" | "nanosandbox-light" => Some("light"),
+        "system" => Some("system"),
+        _ => None,
+    }
+}
+
+/// `/theme dark|light|system` — desktop names the shared parser does not
+/// know. Everything else goes through `nanosb_commands::parse`.
+fn desktop_theme_command(input: &str) -> Option<&'static str> {
+    let mut parts = input.split_whitespace();
+    if parts.next() != Some("/theme") {
+        return None;
+    }
+    let name = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    match name {
+        "dark" | "light" | "system" => desktop_theme(name),
+        _ => None,
+    }
+}
+
+/// Mask an env value like the TUI's `/env` list.
+pub fn mask_env_value(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() > 8 {
+        let head: String = chars[..4].iter().collect();
+        let tail: String = chars[chars.len() - 4..].iter().collect();
+        format!("{head}...{tail}")
+    } else {
+        "****".to_string()
+    }
+}
+
+/// One `git status --porcelain` entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct ChangedFile {
+    /// `M` | `A` | `D` | `R` | `?`
+    pub status: String,
+    pub path: String,
+}
+
+/// Parse `git status --porcelain` (v1) output.
+pub fn parse_porcelain(out: &str) -> Vec<ChangedFile> {
+    out.lines()
+        .filter(|l| l.len() > 3)
+        .map(|l| {
+            let (xy, rest) = l.split_at(2);
+            let status = if xy == "??" {
+                "?"
+            } else if xy.contains('R') {
+                "R"
+            } else if xy.contains('A') {
+                "A"
+            } else if xy.contains('D') {
+                "D"
+            } else {
+                "M"
+            };
+            let path = rest.trim_start();
+            // Renames read `old -> new`; show the new path.
+            let path = path.rsplit(" -> ").next().unwrap_or(path);
+            ChangedFile {
+                status: status.to_string(),
+                path: path.trim_matches('"').to_string(),
+            }
+        })
+        .collect()
+}
+
+/// One `/env` entry with its value masked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct EnvVar {
+    pub key: String,
+    pub masked: String,
+}
+
+/// One MCP server from `sandbox.yml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct McpServer {
+    pub name: String,
+    pub enabled: bool,
+    pub command: String,
+}
+
+/// The `sandbox.yml` entry for a pane: the one named like the sandbox or the
+/// pane's display name, else the only entry.
+fn pane_config(project: &Path, names: &[&str]) -> Result<sandbox::SandboxConfig, ApiError> {
+    let file = sandbox::config::file::find_sandbox_file(project).ok_or_else(|| {
+        ApiError::new(
+            ApiErrorCode::NotFound,
+            format!("no sandbox.yml in {}", project.display()),
+        )
+    })?;
+    let mut entries = sandbox::config::file::load_sandbox_file(&file)
+        .map_err(|e| ApiError::new(ApiErrorCode::Conflict, e))?;
+    if let Some(i) = entries.iter().position(|(key, cfg)| {
+        names
+            .iter()
+            .any(|n| *n == key || *n == cfg.sandbox.name.as_str())
+    }) {
+        return Ok(entries.swap_remove(i).1);
+    }
+    if entries.len() == 1 {
+        if let Some((_, cfg)) = entries.pop() {
+            return Ok(cfg);
+        }
+    }
+    Err(ApiError::new(
+        ApiErrorCode::NotFound,
+        format!("{} has no entry for this sandbox", file.display()),
+    ))
+}
+
+fn mcp_rows(cfg: &sandbox::SandboxConfig) -> Vec<McpServer> {
+    let mut rows: Vec<McpServer> = cfg
+        .mcp_servers
+        .iter()
+        .map(|(name, s)| McpServer {
+            name: name.clone(),
+            enabled: s.enabled,
+            command: std::iter::once(s.command.as_str())
+                .chain(s.args.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" "),
+        })
+        .collect();
+    rows.sort_by(|a, b| a.name.cmp(&b.name));
+    rows
+}
+
+fn not_found(id: u32) -> ApiError {
+    ApiError::new(ApiErrorCode::NotFound, format!("no pane {id}"))
+}
+
+fn no_clone() -> ApiError {
+    ApiError::new(ApiErrorCode::NotFound, "no project clone for this pane")
+}
+
+/// Where a pane's work lives: its clone, the `/diff` base, and the source
+/// repo's review ref (`refs/nanosb/<id>`).
+struct CloneInfo {
+    clone: PathBuf,
+    base: Option<String>,
+    review: Option<(PathBuf, String)>,
+}
+
+fn clone_of(ws: &Workspace, id: u32) -> Result<CloneInfo, ApiError> {
+    let inner = ws.lock();
+    inner.store.get(id).ok_or_else(|| not_found(id))?;
+    let project = inner.projects.get(&id).ok_or_else(no_clone)?;
+    Ok(CloneInfo {
+        clone: project.mount.worktree_base.clone().ok_or_else(no_clone)?,
+        base: project.base.clone(),
+        review: project.mount.review_target(),
+    })
+}
+
+fn refuse_unreal_git(clone: &Path) -> Result<(), ApiError> {
+    if has_real_git_dir(clone) {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            "refusing: clone .git is not a real directory",
+        ))
+    }
+}
+
+/// `git status --porcelain` in the pane's clone (the TUI sidebar's list).
+pub fn changed_files(ws: &Workspace, id: u32) -> Result<Vec<ChangedFile>, ApiError> {
+    let CloneInfo { clone, .. } = clone_of(ws, id)?;
+    refuse_unreal_git(&clone)?;
+    let out = host_git()
+        .args(["status", "--porcelain"])
+        .current_dir(&clone)
+        .output()
+        .map_err(|e| ApiError::internal(format!("git status: {e}")))?;
+    if !out.status.success() {
+        return Err(ApiError::internal(format!(
+            "git status failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(parse_porcelain(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// `/diff [--stat]`, like the TUI: the source repo's `refs/nanosb/<id>`
+/// against the base first, else the (hardened) clone-local diff.
+pub fn diff(ws: &Workspace, id: u32, stat: bool) -> Result<String, ApiError> {
+    let CloneInfo {
+        clone,
+        base,
+        review,
+    } = clone_of(ws, id)?;
+    refuse_unreal_git(&clone)?;
+    let base = base.ok_or_else(|| {
+        ApiError::new(
+            ApiErrorCode::Conflict,
+            "no base commit recorded for this pane",
+        )
+    })?;
+    let run = |repo: &Path, range: &str| -> Option<String> {
+        let mut cmd = host_git();
+        cmd.args(["diff", "--no-ext-diff", "--no-textconv"]);
+        cmd.arg(if stat { "--stat" } else { "--name-status" });
+        let out = cmd.arg(range).current_dir(repo).output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let text = review
+        .as_ref()
+        .and_then(|(src, r)| run(src, &format!("{base}..{r}")))
+        .or_else(|| run(&clone, &format!("{base}..HEAD")))
+        .ok_or_else(|| ApiError::internal("git diff failed"))?;
+    Ok(if text.trim().is_empty() {
+        "No changes since base.".to_string()
+    } else {
+        text
+    })
+}
+
+/// `/branches`: the nanosb branches and review refs in a project.
+pub fn branches(project: &Path) -> Result<Vec<String>, ApiError> {
+    let out = host_git()
+        .args([
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/nanosb/",
+            "refs/nanosb/",
+        ])
+        .current_dir(project)
+        .output()
+        .map_err(|e| ApiError::internal(format!("git for-each-ref: {e}")))?;
+    if !out.status.success() {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            format!(
+                "not a git project: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+fn env_list(ws: &Workspace, id: u32) -> Result<Vec<EnvVar>, ApiError> {
+    let inner = ws.lock();
+    inner.store.get(id).ok_or_else(|| not_found(id))?;
+    Ok(inner
+        .env
+        .get(&id)
+        .map(|env| {
+            env.iter()
+                .map(|(k, v)| EnvVar {
+                    key: k.clone(),
+                    masked: mask_env_value(v),
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+fn env_set(ws: &Workspace, id: u32, key: String, value: String) -> Result<(), ApiError> {
+    if key.is_empty() || key.contains('=') {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            "invalid variable name",
+        ));
+    }
+    let mut inner = ws.lock();
+    inner.store.get(id).ok_or_else(|| not_found(id))?;
+    inner.env.entry(id).or_default().insert(key, value);
+    Ok(())
+}
+
+/// The pane's `sandbox.yml` entry (needs a project).
+fn config_for(ws: &Workspace, id: u32) -> Result<sandbox::SandboxConfig, ApiError> {
+    let (project, names) = {
+        let inner = ws.lock();
+        let p = inner.store.get(id).ok_or_else(|| not_found(id))?;
+        let project = p.project.clone().ok_or_else(|| {
+            ApiError::new(
+                ApiErrorCode::NotFound,
+                "this pane has no project (no sandbox.yml)",
+            )
+        })?;
+        let mut names = vec![p.sandbox.clone()];
+        names.extend(p.display_name.clone());
+        (project, names)
+    };
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    pane_config(Path::new(&project), &names)
+}
+
+fn lines(title: &str, items: impl IntoIterator<Item = String>, empty: &str) -> String {
+    let items: Vec<String> = items.into_iter().collect();
+    if items.is_empty() {
+        return empty.to_string();
+    }
+    let mut out = vec![title.to_string()];
+    out.extend(items.into_iter().map(|i| format!("  {i}")));
+    out.join("\n")
+}
+
+/// The pane a command targets (`None` = focused).
+fn target(ws: &Workspace, t: Option<&str>) -> Result<u32, ApiError> {
+    ws.lock().store.resolve_target(t).ok_or_else(|| {
+        ApiError::new(
+            ApiErrorCode::NotFound,
+            match t {
+                Some(t) => format!("no pane matching '{t}'"),
+                None => "no pane focused".to_string(),
+            },
+        )
+    })
+}
+
+fn pane_label(ws: &Workspace, id: u32) -> String {
+    let inner = ws.lock();
+    inner
+        .store
+        .get(id)
+        .map(|p| {
+            p.display_name
+                .clone()
+                .or_else(|| p.agent.clone())
+                .unwrap_or_else(|| p.sandbox.clone())
+        })
+        .unwrap_or_default()
+}
+
+/// Run one planned command. Layout changes are broadcast by the caller.
+fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
+    let ws = app.state::<Workspace>();
+    let ws: &Workspace = &ws;
+    Ok(match plan {
+        Plan::Help => message(format_help()),
+        Plan::Unsupported(reason) => CommandOutcome::Unsupported { reason },
+        Plan::Focus(n) => {
+            let mut inner = ws.lock();
+            let id = inner
+                .store
+                .panes
+                .get(n)
+                .map(|p| p.id)
+                .ok_or_else(|| ApiError::new(ApiErrorCode::NotFound, format!("no pane {n}")))?;
+            inner.store.focus(id)?;
+            CommandOutcome::Workspace
+        }
+        Plan::Hide(t) => {
+            let id = target(ws, t.as_deref())?;
+            ws.lock().store.hide(id)?;
+            CommandOutcome::Workspace
+        }
+        Plan::Show(t) => {
+            let id = match t {
+                Some(t) => Some(target(ws, Some(&t))?),
+                None => None,
+            };
+            ws.lock().store.show(id)?;
+            CommandOutcome::Workspace
+        }
+        Plan::Zoom => {
+            let id = target(ws, None)?;
+            ws.lock().store.zoom(id)?;
+            CommandOutcome::Workspace
+        }
+        Plan::Kill(t) => {
+            let pane_id = target(ws, t.as_deref())?;
+            CommandOutcome::ConfirmKill {
+                pane_id,
+                label: pane_label(ws, pane_id),
+            }
+        }
+        Plan::Copy => CommandOutcome::Copy {
+            pane_id: target(ws, None)?,
+        },
+        Plan::Reconnect => CommandOutcome::Reconnect {
+            pane_id: target(ws, None)?,
+        },
+        Plan::Theme(None) => message(format!(
+            "Themes: {} (also nanosandbox = dark, nanosandbox-light = light)",
+            DESKTOP_THEMES.join(", ")
+        )),
+        Plan::Theme(Some(name)) => match desktop_theme(&name) {
+            Some(theme) => CommandOutcome::Theme {
+                theme: theme.to_string(),
+            },
+            None => CommandOutcome::Unsupported {
+                reason: format!(
+                    "the desktop app has the themes {}; '{name}' is TUI-only",
+                    DESKTOP_THEMES.join(", ")
+                ),
+            },
+        },
+        Plan::Env(None) => {
+            let id = target(ws, None)?;
+            message(lines(
+                "Environment variables:",
+                env_list(ws, id)?
+                    .into_iter()
+                    .map(|v| format!("{}={}", v.key, v.masked)),
+                "No environment variables set.\nUse /env KEY=VALUE to set one.",
+            ))
+        }
+        Plan::Env(Some((key, value))) => {
+            let id = target(ws, None)?;
+            env_set(ws, id, key.clone(), value)?;
+            message(format!("Set {key}. It applies when the sandbox restarts."))
+        }
+        Plan::Branches => {
+            let id = target(ws, None)?;
+            let project = ws.lock().store.get(id).and_then(|p| p.project.clone());
+            let project = project
+                .ok_or_else(|| ApiError::new(ApiErrorCode::NotFound, "this pane has no project"))?;
+            message(lines(
+                "Nanosb branches:",
+                branches(Path::new(&project))?,
+                "No nanosb branches found.",
+            ))
+        }
+        Plan::Diff { stat } => message(diff(ws, target(ws, None)?, stat)?),
+        Plan::Status => {
+            let id = target(ws, None)?;
+            message(lines(
+                "Changed files:",
+                changed_files(ws, id)?
+                    .into_iter()
+                    .map(|f| format!("{} {}", f.status, f.path)),
+                "Clone is clean.",
+            ))
+        }
+        Plan::ToggleDrawer => CommandOutcome::ToggleDrawer,
+        Plan::McpList => {
+            let cfg = config_for(ws, target(ws, None)?)?;
+            message(lines(
+                "MCP Servers (from sandbox.yml):",
+                mcp_rows(&cfg).into_iter().map(|s| {
+                    let state = if s.enabled { "enabled" } else { "disabled" };
+                    format!("{} [{state}]  {}", s.name, s.command)
+                }),
+                "No MCP servers configured in sandbox.yml.",
+            ))
+        }
+        Plan::SkillsList => {
+            let mut skills = config_for(ws, target(ws, None)?)?.skills;
+            skills.sort();
+            message(lines(
+                "Skills (from sandbox.yml):",
+                skills,
+                "No skills configured in sandbox.yml.",
+            ))
+        }
+        Plan::AgentShow => {
+            let id = target(ws, None)?;
+            let inner = ws.lock();
+            let p = inner.store.get(id).ok_or_else(|| not_found(id))?;
+            message(format!(
+                "Agent: {}\nSandbox: {}\nModel: {}\nProject: {}\nBranch: {}",
+                p.agent.as_deref().unwrap_or("—"),
+                p.sandbox,
+                p.model.as_deref().unwrap_or("—"),
+                p.project.as_deref().unwrap_or("—"),
+                p.branch.as_deref().unwrap_or("—"),
+            ))
+        }
+        Plan::Lifecycle(action, t) => {
+            let id = target(ws, t.as_deref())?;
+            let sandbox = ws
+                .lock()
+                .store
+                .get(id)
+                .map(|p| p.sandbox.clone())
+                .ok_or_else(|| not_found(id))?;
+            super::sandboxes::run_action(app, &sandbox, action)?;
+            message(format!("{action:?} '{sandbox}': done."))
+        }
+        Plan::ClearHistory => CommandOutcome::ClearHistory,
+    })
+}
+
+/// Run a line typed in the footer: a slash command (parsed exactly like the
+/// TUI) or plain text for the focused pane.
+pub fn run_input(app: &AppHandle, input: &str) -> Result<CommandOutcome, ApiError> {
+    let input = input.trim();
+    if let Some(theme) = desktop_theme_command(input) {
+        return Ok(CommandOutcome::Theme {
+            theme: theme.to_string(),
+        });
+    }
+    match parse(input) {
+        ParseResult::Ok(cmd) => {
+            let out = execute(app, plan(cmd))?;
+            if out == CommandOutcome::Workspace {
+                emit(app);
+            }
+            Ok(out)
+        }
+        ParseResult::Err(message) => Ok(CommandOutcome::Invalid { message }),
+        ParseResult::NotACommand => {
+            let ws = app.state::<Workspace>();
+            let pane_id = target(&ws, None)?;
+            Ok(CommandOutcome::Input {
+                pane_id,
+                text: input.to_string(),
+            })
+        }
+    }
+}
+
+// ── IPC ───────────────────────────────────────────────────────────────────
+
+/// Open a pane on an existing sandbox (Sandboxes → Open terminal).
+#[derive(Debug, Clone, Deserialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct AttachPane {
+    pub sandbox: String,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub project: Option<String>,
+    pub branch: Option<String>,
+}
+
+/// Result of `pane_kill`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct PaneKilled {
+    pub teardown: Teardown,
+    pub message: String,
+}
+
+#[tauri::command]
+pub fn workspace_snapshot(ws: tauri::State<'_, Workspace>) -> WorkspaceSnapshot {
+    ws.snapshot()
+}
+
+/// Show `req.sandbox` in a pane: focuses the existing pane for it, else adds
+/// one. Returns the pane id (also its terminal id). An attached pane has no
+/// project clone on record, so `/kill` will not tear one down.
+#[tauri::command]
+pub fn pane_attach(app: AppHandle, req: AttachPane) -> Result<u32, ApiError> {
+    let ws = app.state::<Workspace>();
+    let existing = ws.lock().store.find_sandbox(&req.sandbox);
+    let id = match existing {
+        Some(id) => {
+            ws.lock().store.focus(id)?;
+            id
+        }
+        None => ws.add(
+            NewPane {
+                sandbox: req.sandbox,
+                agent: req.agent,
+                model: req.model,
+                project: req.project,
+                branch: req.branch,
+                ..NewPane::default()
+            },
+            None,
+        ),
+    };
+    emit(&app);
+    Ok(id)
+}
+
+fn layout_op(
+    app: &AppHandle,
+    f: impl FnOnce(&mut Store) -> Result<(), ApiError>,
+) -> Result<(), ApiError> {
+    f(&mut app.state::<Workspace>().lock().store)?;
+    emit(app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn pane_focus(app: AppHandle, id: u32) -> Result<(), ApiError> {
+    layout_op(&app, |s| s.focus(id))
+}
+
+#[tauri::command]
+pub fn pane_zoom(app: AppHandle, id: u32) -> Result<(), ApiError> {
+    layout_op(&app, |s| s.zoom(id).map(|_| ()))
+}
+
+/// Hide a pane; its sandbox and terminal keep running.
+#[tauri::command]
+pub fn pane_hide(app: AppHandle, id: u32) -> Result<(), ApiError> {
+    layout_op(&app, |s| s.hide(id))
+}
+
+#[tauri::command]
+pub fn pane_show(app: AppHandle, id: u32) -> Result<(), ApiError> {
+    layout_op(&app, |s| s.show(Some(id)).map(|_| ()))
+}
+
+/// `/kill`: protocol `kill` → project teardown (auto-commit, fetch back,
+/// remove the clone) → close the terminal and remove the pane. On a failed
+/// kill the pane and its clone stay.
+#[tauri::command]
+pub async fn pane_kill(app: AppHandle, id: u32) -> Result<PaneKilled, ApiError> {
+    blocking(move || {
+        let ws = app.state::<Workspace>();
+        let sandbox = ws
+            .lock()
+            .store
+            .get(id)
+            .map(|p| p.sandbox.clone())
+            .ok_or_else(|| not_found(id))?;
+        let status = super::sandboxes::current_status(&app)?;
+        let killer = ProtocolKiller {
+            helper_socket: status.helper_socket,
+        };
+        let mut project = ws.lock().projects.remove(&id);
+        let teardown =
+            match kill_and_teardown(&killer, &sandbox, project.as_mut().map(|p| &mut p.mount)) {
+                Ok(t) => t,
+                Err(e) => {
+                    if let Some(p) = project {
+                        ws.lock().projects.insert(id, p);
+                    }
+                    return Err(e);
+                }
+            };
+        app.state::<super::pty::PtyPanes>().close(id);
+        {
+            let mut inner = ws.lock();
+            inner.store.remove(id);
+            inner.env.remove(&id);
+        }
+        emit(&app);
+        app.state::<crate::watchers::Watchers>().nudge();
+        let message = teardown.message(&sandbox);
+        Ok(PaneKilled { teardown, message })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn command_run(app: AppHandle, input: String) -> Result<CommandOutcome, ApiError> {
+    blocking(move || run_input(&app, &input)).await
+}
+
+#[tauri::command]
+pub async fn pane_changed_files(app: AppHandle, id: u32) -> Result<Vec<ChangedFile>, ApiError> {
+    blocking(move || changed_files(&app.state::<Workspace>(), id)).await
+}
+
+#[tauri::command]
+pub async fn pane_diff(app: AppHandle, id: u32) -> Result<String, ApiError> {
+    blocking(move || diff(&app.state::<Workspace>(), id, false)).await
+}
+
+#[tauri::command]
+pub async fn project_branches(project: String) -> Result<Vec<String>, ApiError> {
+    blocking(move || branches(Path::new(&project))).await
+}
+
+#[tauri::command]
+pub fn pane_env_list(ws: tauri::State<'_, Workspace>, id: u32) -> Result<Vec<EnvVar>, ApiError> {
+    env_list(&ws, id)
+}
+
+#[tauri::command]
+pub fn pane_env_set(
+    ws: tauri::State<'_, Workspace>,
+    id: u32,
+    key: String,
+    value: String,
+) -> Result<(), ApiError> {
+    env_set(&ws, id, key, value)
+}
+
+#[tauri::command]
+pub async fn pane_mcp(app: AppHandle, id: u32) -> Result<Vec<McpServer>, ApiError> {
+    blocking(move || config_for(&app.state::<Workspace>(), id).map(|c| mcp_rows(&c))).await
+}
+
+#[tauri::command]
+pub async fn pane_skills(app: AppHandle, id: u32) -> Result<Vec<String>, ApiError> {
+    blocking(move || {
+        let mut skills = config_for(&app.state::<Workspace>(), id)?.skills;
+        skills.sort();
+        Ok(skills)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nanosb_commands::HELP_ENTRIES;
+
+    /// A concrete invocation for every advertised command pattern, keyed by
+    /// the pattern's leading literal words.
+    const SAMPLES: &[(&str, &str)] = &[
+        ("/add", "/add claude"),
+        ("/sandboxes", "/sandboxes"),
+        ("/focus", "/focus 0"),
+        ("/close", "/close"),
+        ("/open", "/open"),
+        ("/kill", "/kill"),
+        ("/copy", "/copy"),
+        ("/zoom", "/zoom"),
+        ("/theme", "/theme nanosandbox-light"),
+        ("/env", "/env"),
+        ("/reconnect", "/reconnect"),
+        ("/branches", "/branches"),
+        ("/mcp", "/mcp"),
+        ("/mcp list", "/mcp list"),
+        ("/skills", "/skills"),
+        ("/skills show", "/skills show review"),
+        ("/agent", "/agent"),
+        ("/agent list", "/agent list"),
+        ("/agent show", "/agent show claude"),
+        ("/clearhistory", "/clearhistory"),
+        ("/projects", "/projects"),
+        ("/projects forget", "/projects forget /tmp/p"),
+        ("/diff", "/diff --stat"),
+        ("/status", "/status"),
+        ("/sync", "/sync"),
+        ("/discard", "/discard"),
+        ("/mounts", "/mounts"),
+        ("/exec", "/exec ls -la"),
+        ("/logs", "/logs 20"),
+        ("/stop", "/stop"),
+        ("/restart", "/restart"),
+        ("/pause", "/pause"),
+        ("/resume", "/resume"),
+        ("/disk", "/disk"),
+        ("/gc", "/gc"),
+        ("/apply", "/apply"),
+        ("/project", "/project"),
+        ("/quit", "/quit"),
+        ("/destroy", "/destroy"),
+    ];
+
+    /// `"/skills show <name>"` → `"/skills show"`.
+    fn literal_prefix(pattern: &str) -> String {
+        pattern
+            .split_whitespace()
+            .take_while(|t| !t.starts_with('<') && !t.starts_with('['))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn every_help_entry_is_handled() {
+        let mut checked = 0;
+        for entry in HELP_ENTRIES.iter().filter(|e| e.pattern.starts_with('/')) {
+            let key = literal_prefix(entry.pattern);
+            let sample = SAMPLES
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, s)| *s)
+                .unwrap_or_else(|| panic!("no sample for help entry '{}'", entry.pattern));
+            let cmd = match parse(sample) {
+                ParseResult::Ok(cmd) => cmd,
+                other => panic!("'{sample}' ({}) does not parse: {other:?}", entry.pattern),
+            };
+            match plan(cmd) {
+                Plan::Unsupported(reason) => {
+                    assert!(
+                        !reason.trim().is_empty(),
+                        "'{sample}' unsupported without a reason"
+                    )
+                }
+                handled => {
+                    // A real handler: nothing to assert beyond not falling
+                    // through (plan() has no catch-all arm).
+                    let _ = handled;
+                }
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, SAMPLES.len(), "a sample has no help entry");
+    }
+
+    #[test]
+    fn add_points_at_new_agent_until_it_lands() {
+        let ParseResult::Ok(cmd) = parse("/add claude") else {
+            panic!("parse")
+        };
+        assert_eq!(
+            plan(cmd),
+            Plan::Unsupported("use New agent (⌘N) — arrives in a later task".into())
+        );
+    }
+
+    #[test]
+    fn quit_and_destroy_never_close_the_app() {
+        for input in ["/quit", "/q", "/destroy"] {
+            let ParseResult::Ok(cmd) = parse(input) else {
+                panic!("{input}")
+            };
+            assert!(matches!(plan(cmd), Plan::Unsupported(_)), "{input}");
+        }
+    }
+
+    #[test]
+    fn panel_commands_map_to_store_operations() {
+        let p = |s: &str| match parse(s) {
+            ParseResult::Ok(c) => plan(c),
+            other => panic!("{s}: {other:?}"),
+        };
+        assert_eq!(p("/focus 2"), Plan::Focus(2));
+        assert_eq!(p("/close 1"), Plan::Hide(Some("1".into())));
+        assert_eq!(p("/open"), Plan::Show(None));
+        assert_eq!(p("/kill codex"), Plan::Kill(Some("codex".into())));
+        assert_eq!(p("/zoom"), Plan::Zoom);
+        assert_eq!(p("/diff --stat"), Plan::Diff { stat: true });
+        assert_eq!(
+            p("/restart 0"),
+            Plan::Lifecycle(SandboxAction::Restart, Some("0".into()))
+        );
+    }
+
+    #[test]
+    fn theme_names_map_to_desktop_themes() {
+        assert_eq!(desktop_theme_command("/theme light"), Some("light"));
+        assert_eq!(desktop_theme_command("/theme system"), Some("system"));
+        assert_eq!(desktop_theme_command("/theme dracula"), None);
+        assert_eq!(desktop_theme("nanosandbox"), Some("dark"));
+        assert_eq!(desktop_theme("nanosandbox-light"), Some("light"));
+        assert_eq!(desktop_theme("dracula"), None);
+    }
+
+    #[test]
+    fn env_values_are_masked_like_the_tui() {
+        assert_eq!(mask_env_value("sk-ant-1234567890"), "sk-a...7890");
+        assert_eq!(mask_env_value("short"), "****");
+        assert_eq!(mask_env_value("ééééééééé"), "éééé...éééé", "char-safe");
+    }
+
+    #[test]
+    fn porcelain_statuses_are_normalized() {
+        let out = " M src/a.rs\nM  src/b.rs\nA  new.rs\n D gone.rs\nR  old.rs -> moved.rs\n?? scratch.txt\n";
+        let files = parse_porcelain(out);
+        let got: Vec<(&str, &str)> = files
+            .iter()
+            .map(|f| (f.status.as_str(), f.path.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("M", "src/a.rs"),
+                ("M", "src/b.rs"),
+                ("A", "new.rs"),
+                ("D", "gone.rs"),
+                ("R", "moved.rs"),
+                ("?", "scratch.txt"),
+            ]
+        );
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    #[test]
+    fn drawer_reads_the_clone_status_and_diff() {
+        let src = tempfile::tempdir().unwrap();
+        git(src.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(src.path().join("README"), "hi").unwrap();
+        git(src.path(), &["add", "README"]);
+        git(src.path(), &["commit", "-q", "-m", "init"]);
+        let mut pm = ProjectMount::detect(src.path()).unwrap();
+        let clone = pm
+            .setup("drawer01", &sandbox::BranchStrategy::Auto)
+            .unwrap();
+
+        let ws = Workspace::default();
+        let id = ws.add(
+            NewPane {
+                sandbox: "sb".into(),
+                project: Some(src.path().display().to_string()),
+                ..NewPane::default()
+            },
+            Some(pm),
+        );
+        std::fs::write(clone.join("README"), "changed").unwrap();
+        std::fs::write(clone.join("new.txt"), "x").unwrap();
+        let files = changed_files(&ws, id).unwrap();
+        assert_eq!(
+            files,
+            vec![
+                ChangedFile {
+                    status: "M".into(),
+                    path: "README".into()
+                },
+                ChangedFile {
+                    status: "?".into(),
+                    path: "new.txt".into()
+                },
+            ]
+        );
+        git(&clone, &["add", "-A"]);
+        git(&clone, &["commit", "-q", "-m", "work"]);
+        let d = diff(&ws, id, false).unwrap();
+        assert!(d.contains("README") && d.contains("new.txt"), "{d}");
+
+        // A pane with no clone says so.
+        let other = ws.add(NewPane::default(), None);
+        assert_eq!(
+            changed_files(&ws, other).unwrap_err().code,
+            ApiErrorCode::NotFound
+        );
+    }
+
+    #[test]
+    fn branches_lists_review_refs() {
+        let src = tempfile::tempdir().unwrap();
+        git(src.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(src.path().join("f"), "x").unwrap();
+        git(src.path(), &["add", "f"]);
+        git(src.path(), &["commit", "-q", "-m", "init"]);
+        git(src.path(), &["update-ref", "refs/nanosb/abc", "HEAD"]);
+        git(src.path(), &["branch", "nanosb/def"]);
+        git(src.path(), &["branch", "other"]);
+        let b = branches(src.path()).unwrap();
+        assert_eq!(b, vec!["nanosb/def".to_string(), "nanosb/abc".to_string()]);
+    }
+
+    #[test]
+    fn env_is_kept_per_pane_and_masked() {
+        let ws = Workspace::default();
+        let id = ws.add(NewPane::default(), None);
+        env_set(&ws, id, "TOKEN".into(), "abcdefghijkl".into()).unwrap();
+        assert_eq!(
+            env_list(&ws, id).unwrap(),
+            vec![EnvVar {
+                key: "TOKEN".into(),
+                masked: "abcd...ijkl".into()
+            }]
+        );
+        assert!(env_set(&ws, id, "A=B".into(), "x".into()).is_err());
+        assert_eq!(env_list(&ws, 99).unwrap_err().code, ApiErrorCode::NotFound);
+    }
+
+    #[test]
+    fn mcp_and_skills_come_from_sandbox_yml() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("sandbox.yml"),
+            r#"
+sandboxes:
+  reviewer:
+    type: claude
+    image: ghcr.io/nanosandboxai/claude:latest
+    skills: [tests, lint]
+    mcp:
+      github:
+        command: npx
+        args: ["-y", "gh-mcp"]
+"#,
+        )
+        .unwrap();
+        let ws = Workspace::default();
+        let id = ws.add(
+            NewPane {
+                sandbox: "reviewer".into(),
+                project: Some(dir.path().display().to_string()),
+                ..NewPane::default()
+            },
+            None,
+        );
+        let cfg = config_for(&ws, id).unwrap();
+        assert_eq!(
+            mcp_rows(&cfg),
+            vec![McpServer {
+                name: "github".into(),
+                enabled: true,
+                command: "npx -y gh-mcp".into()
+            }]
+        );
+        let mut skills = cfg.skills;
+        skills.sort();
+        assert_eq!(skills, vec!["lint".to_string(), "tests".to_string()]);
+        let none = ws.add(NewPane::default(), None);
+        assert_eq!(
+            config_for(&ws, none).unwrap_err().code,
+            ApiErrorCode::NotFound
+        );
+    }
+}

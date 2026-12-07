@@ -55,7 +55,7 @@ pub fn prune_with(
 }
 
 /// Status of the connected helper: the cached one, else ensure it.
-fn current_status(app: &AppHandle) -> Result<RuntimeStatus, ApiError> {
+pub(crate) fn current_status(app: &AppHandle) -> Result<RuntimeStatus, ApiError> {
     let monitor = app.state::<RuntimeMonitor>();
     match monitor.status() {
         Some(s) => Ok(s),
@@ -103,22 +103,29 @@ pub async fn sandbox_action(
     name: String,
     action: SandboxAction,
 ) -> Result<(), ApiError> {
-    blocking(move || {
-        let (client, status) = connect(&app)?;
-        check_capability(&status.capabilities, action)?;
-        let sb = client.sandbox(name);
-        match action {
-            SandboxAction::Stop => sb.stop(false)?,
-            SandboxAction::Kill => sb.kill()?,
-            SandboxAction::Pause => sb.pause()?,
-            SandboxAction::Resume => sb.resume()?,
-            SandboxAction::Restart => sb.restart()?,
-            SandboxAction::Remove => sb.remove(false)?,
-        }
-        app.state::<Watchers>().nudge();
-        Ok(())
-    })
-    .await
+    blocking(move || run_action(&app, &name, action)).await
+}
+
+/// One lifecycle action on `name` (blocking); also used by the Workspace's
+/// `/stop`, `/restart`, `/pause`, `/resume`.
+pub(crate) fn run_action(
+    app: &AppHandle,
+    name: &str,
+    action: SandboxAction,
+) -> Result<(), ApiError> {
+    let (client, status) = connect(app)?;
+    check_capability(&status.capabilities, action)?;
+    let sb = client.sandbox(name.to_string());
+    match action {
+        SandboxAction::Stop => sb.stop(false)?,
+        SandboxAction::Kill => sb.kill()?,
+        SandboxAction::Pause => sb.pause()?,
+        SandboxAction::Resume => sb.resume()?,
+        SandboxAction::Restart => sb.restart()?,
+        SandboxAction::Remove => sb.remove(false)?,
+    }
+    app.state::<Watchers>().nudge();
+    Ok(())
 }
 
 /// Remove every stopped/error sandbox, one after another, reporting each

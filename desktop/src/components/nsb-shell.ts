@@ -1,5 +1,4 @@
 import { LitElement, css, html, nothing } from "lit";
-import { keyed } from "lit/directives/keyed.js";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   appBootstrap,
@@ -7,6 +6,7 @@ import {
   onMetrics,
   onRuntime,
   onSandboxes,
+  paneAttach,
   sandboxesList,
   toApiError,
   viewVisibility
@@ -22,7 +22,7 @@ import { RAIL_ITEMS, SETTINGS_ITEM, type ViewKey } from "./nsb-rail";
 import "./nsb-rail";
 import "./nsb-statusbar";
 import "./nsb-sandboxes";
-import "./nsb-pane";
+import "./nsb-workspace";
 import type { OpenTerminalDetail } from "./nsb-sandbox-drawer";
 
 /** Banner text for a helper outside protocol 1.x (version unknown → omitted). */
@@ -40,7 +40,7 @@ export class NsbShell extends LitElement {
     sandboxes: { attribute: false },
     metrics: { attribute: false },
     sandboxesError: { attribute: false },
-    terminal: { attribute: false }
+    actionError: { attribute: false }
   };
 
   bootstrap: AppBootstrap | null = null;
@@ -52,11 +52,8 @@ export class NsbShell extends LitElement {
   metrics: Record<string, MetricsEvent> = {};
   /** Why the last `sandboxes_list` failed, shown in a banner. */
   sandboxesError: ApiError | null = null;
-  /**
-   * The sandbox whose terminal fills the Workspace. Temporary single-pane
-   * Workspace content until the pane grid lands.
-   */
-  terminal: string | null = null;
+  /** Why the last user action (e.g. opening a terminal) failed. */
+  actionError: ApiError | null = null;
 
   private unlisten: UnlistenFn[] = [];
   private focused = true;
@@ -157,11 +154,8 @@ export class NsbShell extends LitElement {
       display: flex;
       place-items: initial;
     }
-    main.pad {
-      padding: 10px;
-    }
-    main.pad > nsb-pane {
-      flex: 1;
+    main > nsb-workspace[hidden] {
+      display: none;
     }
     main {
       min-width: 0;
@@ -290,6 +284,12 @@ export class NsbShell extends LitElement {
         <button class="btn ghost" @click=${() => void this.loadSandboxes()}>Retry</button>
       </div>`;
     }
+    if (this.actionError) {
+      return html`<div class="banner err" role="alert">
+        <span>${this.actionError.message}</span>
+        <button class="btn ghost" @click=${() => (this.actionError = null)}>Dismiss</button>
+      </div>`;
+    }
     const rt = this.bootstrap?.runtime;
     if (rt && !rt.compatible) {
       return html`<div class="banner warn" role="alert">${incompatibleMessage(rt.runtime_version)}</div>`;
@@ -297,39 +297,46 @@ export class NsbShell extends LitElement {
     return nothing;
   }
 
-  /** Show `name`'s terminal in the Workspace. */
-  openTerminal(name: string): void {
-    this.terminal = name;
-    this.view = "workspace";
+  /**
+   * Show `name`'s terminal in the Workspace: attach a pane (or focus the one
+   * already showing it), with agent/model/project/branch from its labels.
+   */
+  async openTerminal(name: string): Promise<void> {
+    const row = this.sandboxes.find((r) => r.name === name);
+    try {
+      await paneAttach({
+        sandbox: name,
+        agent: row?.agent ?? null,
+        model: row?.model ?? null,
+        project: row?.project ?? null,
+        branch: row?.branch ?? null
+      });
+      this.actionError = null;
+      this.view = "workspace";
+    } catch (err) {
+      this.actionError = toApiError(err);
+    }
   }
 
   private mainClass(): string {
-    if (this.view === "sandboxes") return "fill";
-    if (this.view === "workspace" && this.terminal) return "fill pad";
-    return "";
+    return this.view === "sandboxes" || this.view === "workspace" ? "fill" : "";
   }
 
+  /** The non-Workspace view's content (the Workspace itself is in `render`). */
   private renderView() {
-    if (this.view === "workspace" && this.terminal) {
-      const name = this.terminal;
-      return keyed(
-        name,
-        html`<nsb-pane .sandbox=${name} @nsb-close=${() => (this.terminal = null)}></nsb-pane>`
-      );
-    }
+    if (this.view === "workspace") return nothing;
     if (this.view === "sandboxes") {
       return html`<nsb-sandboxes
         .rows=${this.sandboxes}
         .metrics=${this.metrics}
         .capabilities=${this.bootstrap?.runtime.capabilities ?? []}
         @nsb-visible-names=${(e: CustomEvent<string[]>) => this.subscribeMetrics(e.detail)}
-        @nsb-open-terminal=${(e: CustomEvent<OpenTerminalDetail>) => this.openTerminal(e.detail.name)}
+        @nsb-open-terminal=${(e: CustomEvent<OpenTerminalDetail>) => void this.openTerminal(e.detail.name)}
       ></nsb-sandboxes>`;
     }
     const item = [...RAIL_ITEMS, SETTINGS_ITEM].find((i) => i.key === this.view);
     const title = item ? item.title : "";
-    const hint = this.view === "workspace" ? "No agents yet. Agent terminals appear here." : "Nothing to show yet.";
-    return html`<div><h2>${title}</h2><p>${hint}</p></div>`;
+    return html`<div><h2>${title}</h2><p>Nothing to show yet.</p></div>`;
   }
 
   render() {
@@ -342,7 +349,12 @@ export class NsbShell extends LitElement {
       ${this.renderBanner()}
       <div class="body">
         <nsb-rail .active=${this.view} @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}></nsb-rail>
-        <main class=${this.mainClass()}>${this.renderView()}</main>
+        <main class=${this.mainClass()}>
+          <!-- Always rendered, only hidden on other views, so panes (their
+               terminals and agents) keep running across view switches. -->
+          <nsb-workspace ?hidden=${this.view !== "workspace"} .active=${this.view === "workspace"}></nsb-workspace>
+          ${this.renderView()}
+        </main>
       </div>
       <nsb-statusbar
         .bootstrap=${this.bootstrap}

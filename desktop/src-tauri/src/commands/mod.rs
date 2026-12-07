@@ -3,3 +3,4 @@
 pub mod app;
 pub mod pty;
 pub mod sandboxes;
+pub mod workspace;

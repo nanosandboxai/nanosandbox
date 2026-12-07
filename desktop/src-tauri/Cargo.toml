@@ -25,6 +25,10 @@ tauri-build = { version = "=2.7.6", features = [] }
 nanosb-protocol = { path = "../../crates/protocol" }
 nanosb-client = { path = "../../crates/client" }
 nanosb-host = { path = "../../crates/host" }
+nanosb-commands = { path = "../../crates/commands" }
+# FFI-free (`vm` feature off): project clones (`ProjectMount`) and
+# `sandbox.yml` parsing.
+sandbox = { path = "../../sandbox/crates/sandbox", default-features = false }
 tauri = { version = "=2.12.7", features = [] }
 # Opens detected sign-in links in the default browser (http/https only; see
 # capabilities/default.json).

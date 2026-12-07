@@ -10,53 +10,56 @@ import { onPtyExit, ptyAck, ptyClose, ptyInput, ptyOpen, ptyResize, toApiError }
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
 import { extractUrls, offerableAuthUrls, urlDedupKey } from "../urls";
+import { THEME_EVENT } from "../theme";
 
 /** Acknowledge rendered output once this much is pending (or after ACK_DELAY_MS). */
 const ACK_BYTES = 256 * 1024;
 const ACK_DELAY_MS = 20;
 /** Debounce for PTY resizes while the pane is being resized. */
 const RESIZE_DEBOUNCE_MS = 50;
-
-let nextPaneId = 1;
-
-/** A fresh id for a terminal pane (unique for this WebView's lifetime). */
-export function allocatePaneId(): number {
-  return nextPaneId++;
-}
+/** Keystrokes kept while the session is opening (a paste larger than this is cut). */
+const MAX_PENDING_INPUT = 1024 * 1024;
 
 /**
- * Accumulates rendered byte counts and acknowledges them in batches, so flow
- * control costs one IPC call per ~256 KiB rather than one per write.
+ * Counts rendered bytes and acknowledges the cumulative total in batches, so
+ * flow control costs one IPC call per ~256 KiB rather than one per write, and
+ * a lost ack is repaired by the next one (the backend keeps the max).
  */
 export class AckBatcher {
-  private pending = 0;
+  private total = 0;
+  private sent = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
-    private readonly send: (bytes: number) => void,
+    private readonly send: (total: number) => void,
     private readonly threshold = ACK_BYTES,
     private readonly delayMs = ACK_DELAY_MS
   ) {}
 
   add(bytes: number): void {
-    this.pending += bytes;
-    if (this.pending >= this.threshold) this.flush();
+    this.total += bytes;
+    if (this.total - this.sent >= this.threshold) this.flush();
     else if (this.timer === null) this.timer = setTimeout(() => this.flush(), this.delayMs);
   }
 
   flush(): void {
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
-    if (this.pending === 0) return;
-    const n = this.pending;
-    this.pending = 0;
-    this.send(n);
+    if (this.total === this.sent) return;
+    this.sent = this.total;
+    this.send(this.total);
+  }
+
+  /** Start over for a new session (its byte count starts at 0). */
+  reset(): void {
+    this.dispose();
+    this.total = 0;
+    this.sent = 0;
   }
 
   dispose(): void {
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
-    this.pending = 0;
   }
 }
 
@@ -85,10 +88,43 @@ export class AuthUrlScanner {
   }
 }
 
+/** Concatenate buffered keystrokes into one write (keeps their order). */
+function concat(chunks: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
+}
+
+/** xterm colours from the current theme tokens. */
+function xtermTheme(el: Element): { background: string; foreground: string; cursor: string; selectionBackground: string } {
+  const css = getComputedStyle(el);
+  const v = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
+  return {
+    background: v("--bg-term", "#0c0b11"),
+    foreground: v("--text", "#d7d3de"),
+    cursor: v("--accent", "#ff6b6b"),
+    selectionBackground: "#8b7bff55"
+  };
+}
+
 /**
- * One xterm.js terminal bound to an exec-pty session in `sandbox`.
- * Fires `nsb-auth-url` (detail: url), `nsb-pty-exit` (detail: PtyExit) and
- * `nsb-pty-error` (detail: ApiError).
+ * One xterm.js terminal bound to an exec-pty session in `sandbox`, keyed by
+ * the workspace pane id. Fires `nsb-auth-url` (detail: url), `nsb-pty-exit`
+ * (detail: PtyExit) and `nsb-pty-error` (detail: ApiError).
+ *
+ * Lifecycle rules:
+ * - keystrokes typed while the session opens are buffered and sent after it
+ *   opens; a resize during the open is applied right after it;
+ * - an exit that arrives before the open resolves leaves the pane exited
+ *   (no later input or close);
+ * - the exit line is written only after every output byte sent before the
+ *   exit has arrived (`PtyExit.bytes`);
+ * - moving the element (re-insertion in the same task) keeps the session;
+ *   only a real removal closes it.
  */
 export class NsbTerminal extends LitElement {
   static properties = {
@@ -97,7 +133,7 @@ export class NsbTerminal extends LitElement {
   };
 
   sandbox = "";
-  paneId = allocatePaneId();
+  paneId = 0;
 
   private term: Terminal | null = null;
   private fit: FitAddon | null = null;
@@ -105,12 +141,25 @@ export class NsbTerminal extends LitElement {
   private resizeTimer: ReturnType<typeof setTimeout> | null = null;
   private unlistenExit: UnlistenFn | null = null;
   private opened = false;
+  private exited = false;
   private closed = false;
+  /** Bumped per open so late output of an earlier session is ignored. */
+  private session = 0;
+  /** The terminal's current size, and the size the backend last got. */
   private size = { cols: 0, rows: 0 };
+  private sentSize = { cols: 0, rows: 0 };
+  private pendingInput: Uint8Array[] = [];
+  private pendingInputBytes = 0;
+  /** Output bytes received this session, and an exit waiting for the rest. */
+  private received = 0;
+  private pendingExit: PtyExit | null = null;
   private readonly scanner = new AuthUrlScanner();
-  private readonly acks = new AckBatcher((n) => {
-    ptyAck(this.paneId, n).catch((err: unknown) => this.warn("pty_ack", err));
+  private readonly acks = new AckBatcher((total) => {
+    ptyAck(this.paneId, total).catch((err: unknown) => this.warn("pty_ack", err));
   });
+  private readonly onTheme = () => {
+    if (this.term) this.term.options.theme = xtermTheme(this);
+  };
 
   static styles = [
     unsafeCSS(xtermCss),
@@ -143,7 +192,7 @@ export class NsbTerminal extends LitElement {
       fontSize: 12,
       lineHeight: 1.2,
       scrollback: 5000,
-      theme: { background: "#0c0b11", foreground: "#d7d3de", cursor: "#ff6b6b", selectionBackground: "#8b7bff55" }
+      theme: xtermTheme(this)
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -167,8 +216,8 @@ export class NsbTerminal extends LitElement {
 
     this.observer = new ResizeObserver(() => this.scheduleResize());
     this.observer.observe(this);
-    void this.open();
-    term.focus();
+    window.addEventListener(THEME_EVENT, this.onTheme);
+    void this.listenAndOpen();
   }
 
   /** WebGL renderer; on failure or context loss xterm's DOM renderer takes over. */
@@ -182,37 +231,98 @@ export class NsbTerminal extends LitElement {
     }
   }
 
-  private async open(): Promise<void> {
+  private async listenAndOpen(): Promise<void> {
     const unlisten = await onPtyExit((exit) => this.handleExit(exit));
     if (this.closed) {
       unlisten();
       return;
     }
     this.unlistenExit = unlisten;
+    await this.open();
+  }
+
+  private async open(): Promise<void> {
+    const session = ++this.session;
+    this.opened = false;
+    this.exited = false;
+    this.received = 0;
+    this.pendingExit = null;
+    this.acks.reset();
+    this.sentSize = { ...this.size };
     try {
-      await ptyOpen(this.paneId, this.sandbox, this.size.cols, this.size.rows, (bytes) => this.output(bytes));
-      if (this.closed) {
-        this.closeSession();
-        return;
-      }
-      this.opened = true;
+      await ptyOpen(this.paneId, this.sandbox, this.sentSize.cols, this.sentSize.rows, (bytes) => {
+        if (session === this.session) this.output(bytes);
+      });
     } catch (err) {
-      this.fail(toApiError(err));
+      if (session === this.session) this.fail(toApiError(err));
+      return;
     }
+    if (session !== this.session) return;
+    if (this.closed) {
+      this.closeSession();
+      return;
+    }
+    if (this.exited) {
+      // The process ended before the open resolved: nothing to send to.
+      this.dropPendingInput();
+      return;
+    }
+    this.opened = true;
+    if (this.pendingInput.length > 0) {
+      const bytes = concat(this.pendingInput);
+      this.dropPendingInput();
+      this.sendInput(bytes);
+    }
+    if (this.size.cols !== this.sentSize.cols || this.size.rows !== this.sentSize.rows) this.sendResize();
+  }
+
+  /** Reopen the session (`/reconnect`). */
+  async reconnect(): Promise<void> {
+    if (this.closed) return;
+    this.term?.write("\r\n\x1b[2m[reconnecting…]\x1b[0m\r\n");
+    await this.open();
   }
 
   private output(bytes: Uint8Array): void {
+    this.received += bytes.length;
     const term = this.term;
-    if (!term) return;
-    term.write(bytes, () => this.acks.add(bytes.length));
-    for (const url of this.scanner.scan(bytes)) {
-      this.dispatchEvent(new CustomEvent<string>("nsb-auth-url", { detail: url, bubbles: true, composed: true }));
+    if (term) {
+      term.write(bytes, () => this.acks.add(bytes.length));
+      for (const url of this.scanner.scan(bytes)) {
+        this.dispatchEvent(new CustomEvent<string>("nsb-auth-url", { detail: url, bubbles: true, composed: true }));
+      }
     }
+    this.finishExit();
   }
 
   private input(bytes: Uint8Array): void {
-    if (!this.opened) return;
+    if (this.exited || this.closed) return;
+    if (!this.opened) {
+      if (this.pendingInputBytes + bytes.length > MAX_PENDING_INPUT) return;
+      this.pendingInput.push(bytes);
+      this.pendingInputBytes += bytes.length;
+      return;
+    }
+    this.sendInput(bytes);
+  }
+
+  /** Send keystrokes/text to the session (also used for footer plain text). */
+  sendText(text: string): void {
+    this.input(new TextEncoder().encode(text));
+  }
+
+  private sendInput(bytes: Uint8Array): void {
     ptyInput(this.paneId, bytes).catch((err: unknown) => this.warn("pty_input", err));
+  }
+
+  private dropPendingInput(): void {
+    this.pendingInput = [];
+    this.pendingInputBytes = 0;
+  }
+
+  private sendResize(): void {
+    this.sentSize = { ...this.size };
+    ptyResize(this.paneId, this.size.cols, this.size.rows).catch((err: unknown) => this.warn("pty_resize", err));
   }
 
   private scheduleResize(): void {
@@ -222,16 +332,28 @@ export class NsbTerminal extends LitElement {
       const term = this.term;
       if (!term || !this.fit) return;
       this.fit.fit();
-      if (term.cols === this.size.cols && term.rows === this.size.rows) return;
       this.size = { cols: term.cols, rows: term.rows };
+      // Before the open resolves the size is applied right after it.
       if (!this.opened) return;
-      ptyResize(this.paneId, term.cols, term.rows).catch((err: unknown) => this.warn("pty_resize", err));
+      if (term.cols === this.sentSize.cols && term.rows === this.sentSize.rows) return;
+      this.sendResize();
     }, RESIZE_DEBOUNCE_MS);
   }
 
   private handleExit(exit: PtyExit): void {
     if (exit.pane_id !== this.paneId) return;
     this.opened = false;
+    this.exited = true;
+    this.dropPendingInput();
+    this.pendingExit = exit;
+    this.finishExit();
+  }
+
+  /** Show a pending exit once all output sent before it has arrived. */
+  private finishExit(): void {
+    const exit = this.pendingExit;
+    if (!exit || this.received < exit.bytes) return;
+    this.pendingExit = null;
     this.acks.flush();
     const what = exit.code !== null ? `exited with code ${exit.code}` : "disconnected";
     this.term?.write(`\r\n\x1b[2m[process ${what}${exit.error ? `: ${exit.error}` : ""}]\x1b[0m\r\n`);
@@ -239,6 +361,8 @@ export class NsbTerminal extends LitElement {
   }
 
   private fail(error: ApiError): void {
+    this.exited = true;
+    this.dropPendingInput();
     this.term?.write(`\x1b[31m${error.message}\x1b[0m\r\n`);
     this.dispatchEvent(new CustomEvent<ApiError>("nsb-pty-error", { detail: error, bubbles: true, composed: true }));
   }
@@ -255,14 +379,34 @@ export class NsbTerminal extends LitElement {
     this.term?.focus();
   }
 
+  /** The terminal's text (scrollback included), for `/copy`. */
+  bufferText(): string {
+    const buf = this.term?.buffer.active;
+    if (!buf) return "";
+    const lines: string[] = [];
+    for (let i = 0; i < buf.length; i++) lines.push(buf.getLine(i)?.translateToString(true) ?? "");
+    return lines.join("\n").replace(/\s+$/, "");
+  }
+
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    // A move (removed and re-inserted in the same task) keeps the session.
+    queueMicrotask(() => {
+      if (!this.isConnected) this.teardown();
+    });
+  }
+
+  private teardown(): void {
+    if (this.closed) return;
     this.closed = true;
     if (this.opened) this.closeSession();
     this.opened = false;
+    this.session++;
+    this.dropPendingInput();
     this.observer?.disconnect();
     this.observer = null;
     if (this.resizeTimer !== null) clearTimeout(this.resizeTimer);
+    window.removeEventListener(THEME_EVENT, this.onTheme);
     this.acks.dispose();
     this.unlistenExit?.();
     this.unlistenExit = null;

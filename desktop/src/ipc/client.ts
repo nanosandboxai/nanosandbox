@@ -13,6 +13,13 @@ import type { SandboxRow } from "./bindings/SandboxRow";
 import type { SandboxesPatch } from "./bindings/SandboxesPatch";
 import type { PtyExit } from "./bindings/PtyExit";
 import type { PtyHandle } from "./bindings/PtyHandle";
+import type { AttachPane } from "./bindings/AttachPane";
+import type { ChangedFile } from "./bindings/ChangedFile";
+import type { CommandOutcome } from "./bindings/CommandOutcome";
+import type { EnvVar } from "./bindings/EnvVar";
+import type { McpServer } from "./bindings/McpServer";
+import type { PaneKilled } from "./bindings/PaneKilled";
+import type { WorkspaceSnapshot } from "./bindings/WorkspaceSnapshot";
 
 export const RUNTIME_EVENT = "app://runtime";
 export const SANDBOXES_EVENT = "app://sandboxes";
@@ -136,8 +143,9 @@ export function ptyResize(paneId: number, cols: number, rows: number): Promise<v
   return call<void>("pty_resize", { paneId, cols, rows });
 }
 
-export function ptyAck(paneId: number, bytes: number): Promise<void> {
-  return call<void>("pty_ack", { paneId, bytes });
+/** Flow control: the cumulative number of output bytes rendered since open. */
+export function ptyAck(paneId: number, total: number): Promise<void> {
+  return call<void>("pty_ack", { paneId, total });
 }
 
 export function ptyClose(paneId: number): Promise<void> {
@@ -147,4 +155,74 @@ export function ptyClose(paneId: number): Promise<void> {
 export async function onPtyExit(cb: (exit: PtyExit) => void): Promise<UnlistenFn> {
   if (!inTauri()) return () => {};
   return listen<PtyExit>(PTY_EXIT_EVENT, (event) => cb(event.payload));
+}
+
+// ── workspace ─────────────────────────────────────────────────────────────
+
+export const WORKSPACE_EVENT = "app://workspace";
+
+export function workspaceSnapshot(): Promise<WorkspaceSnapshot> {
+  return call<WorkspaceSnapshot>("workspace_snapshot");
+}
+
+export async function onWorkspace(cb: (snap: WorkspaceSnapshot) => void): Promise<UnlistenFn> {
+  if (!inTauri()) return () => {};
+  return listen<WorkspaceSnapshot>(WORKSPACE_EVENT, (event) => cb(event.payload));
+}
+
+/** Show `req.sandbox` in a pane (reusing an existing one); returns its id. */
+export function paneAttach(req: AttachPane): Promise<number> {
+  return call<number>("pane_attach", { req });
+}
+
+export function paneFocus(id: number): Promise<void> {
+  return call<void>("pane_focus", { id });
+}
+
+export function paneZoom(id: number): Promise<void> {
+  return call<void>("pane_zoom", { id });
+}
+
+export function paneHide(id: number): Promise<void> {
+  return call<void>("pane_hide", { id });
+}
+
+export function paneShow(id: number): Promise<void> {
+  return call<void>("pane_show", { id });
+}
+
+export function paneKill(id: number): Promise<PaneKilled> {
+  return call<PaneKilled>("pane_kill", { id });
+}
+
+export function commandRun(input: string): Promise<CommandOutcome> {
+  return call<CommandOutcome>("command_run", { input });
+}
+
+export function paneChangedFiles(id: number): Promise<ChangedFile[]> {
+  return call<ChangedFile[]>("pane_changed_files", { id });
+}
+
+export function paneDiff(id: number): Promise<string> {
+  return call<string>("pane_diff", { id });
+}
+
+export function projectBranches(project: string): Promise<string[]> {
+  return call<string[]>("project_branches", { project });
+}
+
+export function paneEnvList(id: number): Promise<EnvVar[]> {
+  return call<EnvVar[]>("pane_env_list", { id });
+}
+
+export function paneEnvSet(id: number, key: string, value: string): Promise<void> {
+  return call<void>("pane_env_set", { id, key, value });
+}
+
+export function paneMcp(id: number): Promise<McpServer[]> {
+  return call<McpServer[]>("pane_mcp", { id });
+}
+
+export function paneSkills(id: number): Promise<string[]> {
+  return call<string[]>("pane_skills", { id });
 }

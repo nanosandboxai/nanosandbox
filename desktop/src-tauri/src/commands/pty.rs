@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use nanosb_client::protocol::{ExecRequest, GuestEvent};
 use nanosb_client::{PtyReader, PtyWriter, SandboxClient};
@@ -23,6 +23,9 @@ use ts_rs::TS;
 
 use crate::error::{ApiError, ApiErrorCode};
 use crate::pty_bridge::{Bridge, PtyItem, PtySink};
+use crate::store::PaneStatus;
+
+use super::workspace;
 
 /// Event name carrying a [`PtyExit`] when a pane's process ends.
 pub const PTY_EXIT_EVENT: &str = "app://pty-exit";
@@ -42,13 +45,41 @@ pub struct PtyHandle {
 }
 
 /// Payload of [`PTY_EXIT_EVENT`]. `code` is `None` when the stream closed
-/// without an exit status; `error` says why the stream failed, if it did.
+/// without an exit status; `error` says why the stream failed, if it did
+/// (including a failed keystroke/resize write). `bytes` is the total output
+/// sent on the pane's channel, so the WebView can show the exit only after
+/// rendering everything before it (the event and the channel are not ordered
+/// with each other).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct PtyExit {
     pub pane_id: u32,
     pub code: Option<i32>,
     pub error: Option<String>,
+    #[ts(type = "number")]
+    pub bytes: u64,
+}
+
+/// The [`PtyExit`] for a finished bridge run. A stream error wins over the
+/// writer's failure (it is the root cause); otherwise a writer failure
+/// explains why the stream ended.
+pub fn exit_event(
+    pane_id: u32,
+    end: Result<Option<PtyItem>, String>,
+    writer_failure: Option<String>,
+    bytes: u64,
+) -> PtyExit {
+    let (code, error) = match end {
+        Ok(Some(PtyItem::End { code, error })) => (code, error),
+        Ok(_) => (None, None),
+        Err(e) => (None, Some(e)),
+    };
+    PtyExit {
+        pane_id,
+        code,
+        error: error.or(writer_failure),
+        bytes,
+    }
 }
 
 /// Contents of [`PANE_COMMAND_FILE`]: the agent's interactive PTY command.
@@ -154,6 +185,41 @@ enum WriterMsg {
     Resize(u16, u16),
 }
 
+/// The write half of a pane's session (a seam for tests).
+pub trait PtyWrite {
+    fn input(&mut self, bytes: &[u8]) -> Result<(), String>;
+    fn resize(&mut self, cols: u16, rows: u16) -> Result<(), String>;
+    /// Hang up both directions (the supervisor kills the guest process).
+    fn shutdown(&mut self) -> Result<(), String>;
+}
+
+impl PtyWrite for PtyWriter {
+    fn input(&mut self, bytes: &[u8]) -> Result<(), String> {
+        PtyWriter::input(self, bytes).map_err(|e| e.to_string())
+    }
+    fn resize(&mut self, cols: u16, rows: u16) -> Result<(), String> {
+        PtyWriter::resize(self, cols, rows).map_err(|e| e.to_string())
+    }
+    fn shutdown(&mut self) -> Result<(), String> {
+        PtyWriter::shutdown(self).map_err(|e| e.to_string())
+    }
+}
+
+/// Why a pane's writer thread stopped early, read by the reader thread when it
+/// reports the exit.
+#[derive(Clone, Default)]
+pub struct WriterFailure(Arc<Mutex<Option<String>>>);
+
+impl WriterFailure {
+    fn set(&self, msg: String) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(msg);
+    }
+
+    pub fn take(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+}
+
 struct Pane {
     /// Distinguishes a reopened pane from the one a finishing thread owned.
     generation: u64,
@@ -186,7 +252,7 @@ impl PtyPanes {
     }
 
     /// Drop a pane: its writer thread shuts the socket down.
-    fn close(&self, pane_id: u32) -> bool {
+    pub(crate) fn close(&self, pane_id: u32) -> bool {
         match self.lock().remove(&pane_id) {
             Some(pane) => {
                 pane.bridge.stop();
@@ -216,14 +282,21 @@ fn not_open(pane_id: u32) -> ApiError {
     )
 }
 
-fn writer_loop(mut writer: PtyWriter, rx: mpsc::Receiver<WriterMsg>) {
+/// Own the pane's writer: forward keystrokes and resizes in order. On a
+/// failed write, record why (it reaches the WebView in [`PtyExit::error`]) and
+/// hang up so the reader sees the end of the stream.
+fn writer_loop(mut writer: impl PtyWrite, rx: mpsc::Receiver<WriterMsg>, failure: WriterFailure) {
     for msg in rx.iter() {
         let res = match msg {
-            WriterMsg::Input(bytes) => writer.input(&bytes),
-            WriterMsg::Resize(cols, rows) => writer.resize(cols, rows),
+            WriterMsg::Input(bytes) => writer
+                .input(&bytes)
+                .map_err(|e| format!("terminal input failed: {e}")),
+            WriterMsg::Resize(cols, rows) => writer
+                .resize(cols, rows)
+                .map_err(|e| format!("terminal resize failed: {e}")),
         };
         if let Err(e) = res {
-            eprintln!("nanosb-desktop: terminal write failed: {e}");
+            failure.set(e);
             break;
         }
     }
@@ -260,6 +333,33 @@ fn open_blocking(
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<PtyHandle, ApiError> {
+    let res = open_session(app.clone(), pane_id, sandbox, cols, rows, on_data);
+    let status = match &res {
+        Ok(_) => PaneStatus::Connected,
+        Err(e) => PaneStatus::Error {
+            msg: e.message.clone(),
+        },
+    };
+    workspace::report_status(&app, pane_id, status);
+    res
+}
+
+/// The workspace status for a finished session.
+pub fn exit_status(exit: &PtyExit) -> PaneStatus {
+    match (&exit.error, exit.code) {
+        (Some(msg), _) => PaneStatus::Error { msg: msg.clone() },
+        (None, code) => PaneStatus::Exited { code },
+    }
+}
+
+fn open_session(
+    app: AppHandle,
+    pane_id: u32,
+    sandbox: String,
+    cols: u16,
+    rows: u16,
+    on_data: Channel<InvokeResponseBody>,
+) -> Result<PtyHandle, ApiError> {
     let cmd = pane_command(&nanosb_client::sandbox_dir(&sandbox))?;
     let client = SandboxClient::for_sandbox(&sandbox)?;
     let session = client
@@ -271,9 +371,11 @@ fn open_blocking(
     let generation = panes.generation();
     let bridge = Bridge::new();
     let (tx, rx) = mpsc::channel();
+    let failure = WriterFailure::default();
+    let writer_failure = failure.clone();
     std::thread::Builder::new()
         .name(format!("pty-write-{pane_id}"))
-        .spawn(move || writer_loop(writer, rx))
+        .spawn(move || writer_loop(writer, rx, writer_failure))
         .map_err(|e| ApiError::internal(format!("spawn terminal writer: {e}")))?;
     if let Some(old) = panes.lock().insert(
         pane_id,
@@ -290,12 +392,9 @@ fn open_blocking(
     let spawned = std::thread::Builder::new()
         .name(format!("pty-read-{pane_id}"))
         .spawn(move || {
-            let end = bridge.run(|| next_item(&mut reader), ChannelSink(on_data));
-            let (code, error) = match end {
-                Ok(Some(PtyItem::End { code, error })) => (code, error),
-                Ok(_) => (None, None),
-                Err(e) => (None, Some(e.to_string())),
-            };
+            let end = bridge
+                .run(|| next_item(&mut reader), ChannelSink(on_data))
+                .map_err(|e| e.to_string());
             // A pane the WebView closed or reopened does not want this exit.
             if !app_for_thread
                 .state::<PtyPanes>()
@@ -303,11 +402,8 @@ fn open_blocking(
             {
                 return;
             }
-            let exit = PtyExit {
-                pane_id,
-                code,
-                error,
-            };
+            let exit = exit_event(pane_id, end, failure.take(), bridge.stats().sent);
+            workspace::report_status(&app_for_thread, pane_id, exit_status(&exit));
             if let Err(e) = app_for_thread.emit(PTY_EXIT_EVENT, &exit) {
                 eprintln!("nanosb-desktop: failed to emit {PTY_EXIT_EVENT}: {e}");
             }
@@ -336,12 +432,13 @@ pub fn pty_resize(
     panes.send(pane_id, WriterMsg::Resize(cols.max(1), rows.max(1)))
 }
 
-/// The WebView finished rendering `bytes` more bytes of a pane's output
-/// (flow control for the bridge; see [`crate::pty_bridge`]).
+/// The WebView has rendered `total` bytes of a pane's output since it opened
+/// (flow control for the bridge; see [`crate::pty_bridge`]). Cumulative, so a
+/// lost ack is repaired by the next one.
 #[tauri::command]
-pub fn pty_ack(panes: State<'_, PtyPanes>, pane_id: u32, bytes: u32) {
+pub fn pty_ack(panes: State<'_, PtyPanes>, pane_id: u32, total: u64) {
     if let Some(pane) = panes.lock().get(&pane_id) {
-        pane.bridge.ack(u64::from(bytes));
+        pane.bridge.ack_total(total);
     }
 }
 
@@ -432,6 +529,88 @@ mod tests {
                 error: Some("boom".into())
             })
         );
+    }
+
+    /// A writer whose `input` fails; records what reached it.
+    #[derive(Default)]
+    struct FailingWriter {
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl PtyWrite for FailingWriter {
+        fn input(&mut self, _: &[u8]) -> Result<(), String> {
+            self.log.lock().unwrap().push("input".into());
+            Err("broken pipe".into())
+        }
+        fn resize(&mut self, cols: u16, rows: u16) -> Result<(), String> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("resize {cols}x{rows}"));
+            Ok(())
+        }
+        fn shutdown(&mut self) -> Result<(), String> {
+            self.log.lock().unwrap().push("shutdown".into());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn writer_failure_is_recorded_and_hangs_up() {
+        let writer = FailingWriter::default();
+        let log = Arc::clone(&writer.log);
+        let failure = WriterFailure::default();
+        let (tx, rx) = mpsc::channel();
+        tx.send(WriterMsg::Resize(80, 24)).unwrap();
+        tx.send(WriterMsg::Input(b"x".to_vec())).unwrap();
+        tx.send(WriterMsg::Resize(90, 30)).unwrap(); // never reached
+        writer_loop(writer, rx, failure.clone());
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["resize 80x24", "input", "shutdown"]
+        );
+        assert_eq!(
+            failure.take().as_deref(),
+            Some("terminal input failed: broken pipe")
+        );
+    }
+
+    #[test]
+    fn exit_event_surfaces_writer_failure_and_byte_total() {
+        // The stream ended without its own error: the writer's failure is why.
+        let exit = exit_event(
+            4,
+            Ok(Some(PtyItem::End {
+                code: None,
+                error: None,
+            })),
+            Some("terminal input failed: broken pipe".into()),
+            1234,
+        );
+        assert_eq!(
+            exit,
+            PtyExit {
+                pane_id: 4,
+                code: None,
+                error: Some("terminal input failed: broken pipe".into()),
+                bytes: 1234,
+            }
+        );
+        // A stream error wins over the writer's (it is the root cause).
+        let exit = exit_event(
+            4,
+            Ok(Some(PtyItem::End {
+                code: Some(2),
+                error: Some("socket reset".into()),
+            })),
+            Some("terminal input failed: broken pipe".into()),
+            0,
+        );
+        assert_eq!(exit.error.as_deref(), Some("socket reset"));
+        assert_eq!(exit.code, Some(2));
+        // Bridge failure (flusher panic) is an error too.
+        let exit = exit_event(4, Err("pty flusher panicked".into()), None, 0);
+        assert_eq!(exit.error.as_deref(), Some("pty flusher panicked"));
     }
 
     #[test]

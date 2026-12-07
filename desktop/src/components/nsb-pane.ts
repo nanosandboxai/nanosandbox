@@ -1,23 +1,54 @@
 import { LitElement, css, html, nothing } from "lit";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ApiError } from "../ipc/bindings/ApiError";
+import type { Pane } from "../ipc/bindings/Pane";
+import type { PaneStatus } from "../ipc/bindings/PaneStatus";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
 import { toApiError } from "../ipc/client";
+import type { NsbTerminal } from "./nsb-terminal";
 import "./nsb-terminal";
 import "./nsb-toast";
 
-export type PaneState = "live" | "exited" | "failed";
+/** What a pane header asks the workspace to do. */
+export type PaneAction = "focus" | "zoom" | "hide" | "kill";
+
+export interface PaneActionDetail {
+  id: number;
+  action: PaneAction;
+}
 
 /** Header status text for a pane. */
-export function paneStatus(state: PaneState, exit: PtyExit | null, error: ApiError | null): string {
-  switch (state) {
-    case "live":
+export function paneStatusText(status: PaneStatus): string {
+  switch (status.kind) {
+    case "Loading":
+      return status.step;
+    case "Connected":
       return "live";
-    case "exited":
-      return exit?.code !== null && exit?.code !== undefined ? `exited ${exit.code}` : "disconnected";
-    case "failed":
-      return error ? `failed: ${error.message}` : "failed";
+    case "Exited":
+      return status.code !== null ? `exited ${status.code}` : "disconnected";
+    case "Error":
+      return `failed: ${status.msg}`;
   }
+}
+
+/** Status-dot modifier class (sketch: none = live, w = starting, i = idle, e = error). */
+export function statusDot(status: PaneStatus): string {
+  switch (status.kind) {
+    case "Loading":
+      return "w";
+    case "Connected":
+      return "";
+    case "Exited":
+      return "i";
+    case "Error":
+      return "e";
+  }
+}
+
+/** The short id shown next to the agent: `nanosb/<id>` → `<id>`, else the sandbox name. */
+export function shortId(pane: Pick<Pane, "sandbox" | "branch">): string {
+  const m = pane.branch?.match(/^nanosb\/(.+)$/);
+  return m ? m[1] : pane.sandbox;
 }
 
 /** Only web URLs are handed to the OS opener (the capability allows nothing else). */
@@ -26,23 +57,25 @@ export function isWebUrl(url: string): boolean {
 }
 
 /**
- * Terminal pane chrome (sketch `.pane` / `.ph` / `.term`) around one
- * `nsb-terminal`. Offers detected sign-in links in a toast. Fires `nsb-close`.
+ * One workspace pane (sketch `.pane` / `.ph`): header with status dot, agent,
+ * short id, branch and model chips and ⤢ ⊖ ⋯ actions, around one
+ * `nsb-terminal`. Fires `nsb-pane-action` (detail: PaneActionDetail). Offers
+ * detected sign-in links in a toast.
  */
 export class NsbPane extends LitElement {
   static properties = {
-    sandbox: {},
-    state: { attribute: false },
-    exit: { attribute: false },
-    error: { attribute: false },
-    authUrl: { attribute: false },
-    notice: { attribute: false }
+    pane: { attribute: false },
+    focused: { type: Boolean, reflect: true },
+    zoomed: { type: Boolean, reflect: true },
+    menuOpen: { state: true },
+    authUrl: { state: true },
+    notice: { state: true }
   };
 
-  sandbox = "";
-  state: PaneState = "live";
-  exit: PtyExit | null = null;
-  error: ApiError | null = null;
+  pane: Pane | null = null;
+  focused = false;
+  zoomed = false;
+  menuOpen = false;
   /** A detected sign-in link awaiting the user's choice. */
   authUrl: string | null = null;
   /** Outcome of the last toast action (e.g. a failed open). */
@@ -60,7 +93,7 @@ export class NsbPane extends LitElement {
       overflow: hidden;
       position: relative;
     }
-    :host(:focus-within) {
+    :host([focused]) {
       border-color: var(--border-focus);
       box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.15);
     }
@@ -74,12 +107,17 @@ export class NsbPane extends LitElement {
       background: var(--bg-header);
       border-bottom: 1px solid var(--border-subtle);
       font-size: 12px;
+      min-width: 0;
     }
     .dot {
       width: 7px;
       height: 7px;
+      flex: none;
       border-radius: 50%;
       background: var(--ok);
+    }
+    .dot.w {
+      background: var(--warn);
     }
     .dot.i {
       background: var(--idle);
@@ -89,6 +127,7 @@ export class NsbPane extends LitElement {
     }
     .n {
       font-weight: 600;
+      white-space: nowrap;
     }
     .m {
       color: var(--text-muted);
@@ -97,27 +136,104 @@ export class NsbPane extends LitElement {
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .chip {
+      font: 10.5px var(--mono);
+      padding: 0 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      color: var(--text-subtle);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 160px;
+    }
+    .chip.br {
+      color: var(--accent-2);
+      border-color: rgba(139, 123, 255, 0.35);
+    }
     .act {
       margin-left: auto;
       display: flex;
-      gap: 10px;
+      gap: 6px;
       color: var(--text-muted);
+      position: relative;
     }
     .act button {
       border: 0;
       background: transparent;
       color: inherit;
       cursor: pointer;
-      font: 12px var(--sans);
-      padding: 0 2px;
+      font: 13px var(--sans);
+      padding: 0 3px;
     }
     .act button:hover {
       color: var(--text);
+    }
+    .menu {
+      position: absolute;
+      top: 22px;
+      right: 0;
+      z-index: 5;
+      min-width: 150px;
+      display: flex;
+      flex-direction: column;
+      padding: 4px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--bg-elevated);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    .menu button {
+      text-align: left;
+      padding: 5px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      color: var(--text);
+    }
+    .menu button:hover {
+      background: var(--bg-input);
+    }
+    .menu button.danger {
+      color: var(--err);
     }
     nsb-terminal {
       flex: 1;
     }
   `;
+
+  private get terminal(): NsbTerminal | null {
+    return this.renderRoot.querySelector("nsb-terminal");
+  }
+
+  private act(action: PaneAction): void {
+    const id = this.pane?.id;
+    if (id === undefined) return;
+    this.menuOpen = false;
+    this.dispatchEvent(
+      new CustomEvent<PaneActionDetail>("nsb-pane-action", { detail: { id, action }, bubbles: true, composed: true })
+    );
+  }
+
+  /** Give the terminal keyboard focus. */
+  focusTerminal(): void {
+    this.terminal?.focusTerminal();
+  }
+
+  /** `/reconnect`: reopen the terminal session. */
+  reconnect(): Promise<void> {
+    return this.terminal?.reconnect() ?? Promise.resolve();
+  }
+
+  /** `/copy`: copy the terminal's text to the clipboard. */
+  async copy(): Promise<void> {
+    const text = this.terminal?.bufferText() ?? "";
+    await navigator.clipboard.writeText(text);
+  }
+
+  /** Plain text typed in the footer, sent like the TUI does (with Enter). */
+  sendText(text: string): void {
+    this.terminal?.sendText(`${text}\r`);
+  }
 
   private onAuthUrl(url: string): void {
     this.authUrl = url;
@@ -134,12 +250,21 @@ export class NsbPane extends LitElement {
     }
   }
 
-  private async copy(url: string): Promise<void> {
+  private async copyUrl(url: string): Promise<void> {
     try {
       await navigator.clipboard.writeText(url);
       this.notice = "Copied to the clipboard.";
     } catch (err) {
       this.notice = `Could not copy: ${toApiError(err).message}`;
+    }
+  }
+
+  private async copyOutput(): Promise<void> {
+    this.menuOpen = false;
+    try {
+      await this.copy();
+    } catch (err) {
+      console.warn(`nanosb: copy failed: ${toApiError(err).message}`);
     }
   }
 
@@ -151,35 +276,51 @@ export class NsbPane extends LitElement {
       .body=${this.notice ?? url}
       .actions=${[
         { label: "Open in browser", run: () => void this.open(url) },
-        { label: "Copy", run: () => void this.copy(url) }
+        { label: "Copy", run: () => void this.copyUrl(url) }
       ]}
       @nsb-dismiss=${() => (this.authUrl = null)}
     ></nsb-toast>`;
   }
 
+  private renderMenu() {
+    if (!this.menuOpen) return nothing;
+    return html`<div class="menu" role="menu">
+      <button role="menuitem" @click=${() => {
+        this.menuOpen = false;
+        void this.reconnect();
+      }}>Reconnect</button>
+      <button role="menuitem" @click=${() => void this.copyOutput()}>Copy output</button>
+      <button role="menuitem" class="danger" @click=${() => this.act("kill")}>Kill…</button>
+    </div>`;
+  }
+
   render() {
-    const dot = this.state === "live" ? "" : this.state === "failed" ? "e" : "i";
+    const pane = this.pane;
+    if (!pane) return nothing;
     return html`
-      <div class="ph">
-        <span class="dot ${dot}"></span>
-        <span class="n">${this.sandbox}</span>
-        <span class="m">${paneStatus(this.state, this.exit, this.error)}</span>
+      <div class="ph" @mousedown=${() => !this.focused && this.act("focus")}>
+        <span class="dot ${statusDot(pane.status)}"></span>
+        <span class="n">${pane.display_name ?? pane.agent ?? pane.sandbox}</span>
+        <span class="m">${shortId(pane)}</span>
+        ${pane.branch ? html`<span class="chip br">${pane.branch}</span>` : nothing}
+        ${pane.model ? html`<span class="chip">${pane.model}</span>` : nothing}
+        ${pane.mode === "Headless" ? html`<span class="chip">headless</span>` : nothing}
+        ${pane.status.kind === "Connected" ? nothing : html`<span class="m status">${paneStatusText(pane.status)}</span>`}
         <span class="act">
-          <button aria-label="Close terminal" title="Close terminal" @click=${() => this.dispatchEvent(new CustomEvent("nsb-close", { bubbles: true, composed: true }))}>✕</button>
+          <button aria-label="Zoom" title="Zoom (⌘⏎)" @click=${() => this.act("zoom")}>⤢</button>
+          <button aria-label="Hide" title="Hide (⌘W)" @click=${() => this.act("hide")}>⊖</button>
+          <button aria-label="More" title="More" aria-haspopup="menu" @click=${() => (this.menuOpen = !this.menuOpen)}>⋯</button>
+          ${this.renderMenu()}
         </span>
       </div>
       <nsb-terminal
-        .sandbox=${this.sandbox}
+        .sandbox=${pane.sandbox}
+        .paneId=${pane.id}
+        @focusin=${() => !this.focused && this.act("focus")}
         @nsb-auth-url=${(e: CustomEvent<string>) => this.onAuthUrl(e.detail)}
         @nsb-open-url=${(e: CustomEvent<string>) => void this.open(e.detail)}
-        @nsb-pty-exit=${(e: CustomEvent<PtyExit>) => {
-          this.exit = e.detail;
-          this.state = "exited";
-        }}
-        @nsb-pty-error=${(e: CustomEvent<ApiError>) => {
-          this.error = e.detail;
-          this.state = "failed";
-        }}
+        @nsb-pty-exit=${(e: CustomEvent<PtyExit>) => e.stopPropagation()}
+        @nsb-pty-error=${(e: CustomEvent<ApiError>) => e.stopPropagation()}
       ></nsb-terminal>
       ${this.renderToast()}
     `;

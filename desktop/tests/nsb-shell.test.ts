@@ -7,7 +7,9 @@ const boot = vi.hoisted(() => ({
   next: null as AppBootstrap | null,
   error: { code: "RuntimeUnavailable", message: "no helper on helper.sock" } as ApiError,
   listError: null as ApiError | null,
-  visibilityError: null as ApiError | null
+  visibilityError: null as ApiError | null,
+  attached: [] as unknown[],
+  onWorkspace: null as ((s: unknown) => void) | null
 }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
@@ -25,15 +27,31 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     },
     viewVisibility: async () => {
       if (boot.visibilityError) throw boot.visibilityError;
-    }
+    },
+    onWorkspace: async (cb: (s: unknown) => void) => {
+      boot.onWorkspace = cb;
+      return () => {};
+    },
+    workspaceSnapshot: async () => ({ panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0 }),
+    paneAttach: async (req: unknown) => {
+      boot.attached.push(req);
+      return 1;
+    },
+    paneChangedFiles: async () => [],
+    paneMcp: async () => []
   };
 });
 
 // The terminal pane has its own tests (nsb-terminal.test.ts); here it is a
-// placeholder so the shell's Workspace wiring can be checked without xterm.
+// placeholder (counting disconnects) so the shell's Workspace wiring can be
+// checked without xterm.
+const panes = vi.hoisted(() => ({ disconnects: 0 }));
 vi.mock("../src/components/nsb-pane", () => {
   class FakePane extends HTMLElement {
-    sandbox = "";
+    pane: unknown = null;
+    disconnectedCallback() {
+      panes.disconnects++;
+    }
   }
   customElements.define("nsb-pane", FakePane);
   return { NsbPane: FakePane };
@@ -120,23 +138,76 @@ describe("nsb-shell", () => {
     el.remove();
   });
 
-  it("opens_a_full_size_terminal_in_the_workspace_and_closes_it", async () => {
+  it("opens_a_terminal_as_a_workspace_pane", async () => {
     boot.next = bootstrapFixture();
+    boot.attached = [];
     const el = await mount();
+    el.sandboxes = [
+      {
+        name: "claude-a",
+        image: "claude",
+        agent: "claude",
+        model: "opus-4",
+        state: "running",
+        exit_code: null,
+        ports: [],
+        project: "/p/app",
+        branch: "nanosb/a3f9c1",
+        started_at_ms: null,
+        labels: {}
+      }
+    ];
     el.view = "sandboxes";
     await el.updateComplete;
     el.shadowRoot
       ?.querySelector("nsb-sandboxes")
       ?.dispatchEvent(new CustomEvent("nsb-open-terminal", { detail: { name: "claude-a" }, bubbles: true, composed: true }));
-    await el.updateComplete;
-    expect(el.view).toBe("workspace");
-    const pane = el.shadowRoot?.querySelector("nsb-pane") as (HTMLElement & { sandbox: string }) | null;
-    expect(pane?.sandbox).toBe("claude-a");
-    expect(el.shadowRoot?.querySelector("main")?.classList.contains("fill")).toBe(true);
-    pane?.dispatchEvent(new CustomEvent("nsb-close", { bubbles: true, composed: true }));
-    await el.updateComplete;
-    expect(el.shadowRoot?.querySelector("nsb-pane")).toBeNull();
-    expect(text(el)).toContain("No agents yet");
+    await vi.waitFor(() => expect(el.view).toBe("workspace"));
+    expect(boot.attached).toEqual([
+      { sandbox: "claude-a", agent: "claude", model: "opus-4", project: "/p/app", branch: "nanosb/a3f9c1" }
+    ]);
+    el.remove();
+  });
+
+  // Ruling 1: switching views never unmounts panes (no pty_close, agent keeps running).
+  it("panes_stay_mounted_across_view_switches", async () => {
+    boot.next = bootstrapFixture();
+    panes.disconnects = 0;
+    const el = await mount();
+    const ws = el.shadowRoot?.querySelector("nsb-workspace");
+    await vi.waitFor(() => expect(boot.onWorkspace).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 0));
+    boot.onWorkspace?.({
+      panes: [
+        {
+          id: 1,
+          sandbox: "claude-a",
+          agent: "claude",
+          display_name: null,
+          model: null,
+          project: null,
+          branch: null,
+          mode: "Interactive",
+          status: { kind: "Connected" }
+        }
+      ],
+      focused: 1,
+      zoomed: null,
+      hidden: [],
+      rows: 1,
+      cols: 1
+    });
+    await (ws as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    const pane = ws?.shadowRoot?.querySelector("nsb-pane");
+    expect(pane).not.toBeNull();
+    for (const view of ["sandboxes", "images", "workspace", "settings", "workspace"] as const) {
+      el.view = view;
+      await el.updateComplete;
+      expect(el.shadowRoot?.querySelector("nsb-workspace")).toBe(ws);
+      expect(ws?.hasAttribute("hidden")).toBe(view !== "workspace");
+    }
+    expect(ws?.shadowRoot?.querySelector("nsb-pane")).toBe(pane);
+    expect(panes.disconnects).toBe(0);
     el.remove();
   });
 });
