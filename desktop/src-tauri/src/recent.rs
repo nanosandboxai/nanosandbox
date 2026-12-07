@@ -29,28 +29,31 @@ pub struct RecentProject {
 /// Serializes this process's read-modify-write of `recent.json`.
 static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-/// The recent projects in `file`, most recent first. Missing or unreadable →
-/// none; bare strings (an older shape) read as `last_used_ms: 0`.
+/// The recent projects in `file`, most recent first. Missing → none; an
+/// unreadable or unparseable file → none, with a warning (see
+/// [`record`], which backs such a file up before writing). Bare strings (an
+/// older shape) read as `last_used_ms: 0`.
 pub fn read(file: &Path) -> Vec<RecentProject> {
-    let bytes = match std::fs::read(file) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+    match read_checked(file) {
+        Ok(list) => list,
         Err(e) => {
             eprintln!("nanosb-desktop: cannot read {}: {e}", file.display());
-            return Vec::new();
+            Vec::new()
         }
+    }
+}
+
+/// Like [`read`], but an existing file that cannot be read or is not a JSON
+/// array is an error (missing is `Ok(empty)`).
+fn read_checked(file: &Path) -> Result<Vec<RecentProject>, String> {
+    let bytes = match std::fs::read(file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
     };
-    let items: Vec<serde_json::Value> = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!(
-                "nanosb-desktop: {} is not a JSON array: {e}",
-                file.display()
-            );
-            return Vec::new();
-        }
-    };
-    items
+    let items: Vec<serde_json::Value> =
+        serde_json::from_slice(&bytes).map_err(|e| format!("not a JSON array: {e}"))?;
+    Ok(items
         .into_iter()
         .filter_map(|v| match v {
             serde_json::Value::String(path) => Some(RecentProject {
@@ -59,14 +62,36 @@ pub fn read(file: &Path) -> Vec<RecentProject> {
             }),
             other => serde_json::from_value(other).ok(),
         })
-        .collect()
+        .collect())
+}
+
+/// `recent.json` → `recent.json.bak`.
+fn backup_path(file: &Path) -> std::path::PathBuf {
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(".bak");
+    file.with_file_name(name)
 }
 
 /// Put `path` first in `file` (used at `now_ms`), dropping its older entry
-/// and anything past [`MAX_RECENT`]. Atomic: tmp file, fsync, rename.
+/// and anything past [`MAX_RECENT`]. Atomic: tmp file, fsync, rename. A
+/// file that cannot be read or parsed is never overwritten silently: it is
+/// moved to `recent.json.bak` (replacing an older backup) with a warning,
+/// and the new list starts empty (like `workspace.json`'s handling).
 pub fn record(file: &Path, path: &str, now_ms: u64) -> std::io::Result<Vec<RecentProject>> {
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let mut list = read(file);
+    let mut list = match read_checked(file) {
+        Ok(list) => list,
+        Err(e) => {
+            let bak = backup_path(file);
+            std::fs::rename(file, &bak)?;
+            eprintln!(
+                "nanosb-desktop: {} was unreadable ({e}); moved it to {} and started a new list",
+                file.display(),
+                bak.display()
+            );
+            Vec::new()
+        }
+    };
     list.retain(|r| r.path != path);
     list.insert(
         0,
@@ -176,6 +201,27 @@ mod tests {
         );
         std::fs::write(&file, "not json").unwrap();
         assert!(read(&file).is_empty());
+    }
+
+    #[test]
+    fn record_backs_up_unparseable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent.json");
+        let bak = dir.path().join("recent.json.bak");
+        std::fs::write(&bak, "an older backup").unwrap();
+        std::fs::write(&file, "{ not json").unwrap();
+
+        let list = record(&file, "/code/a", 7).unwrap();
+        assert_eq!(list.len(), 1);
+        // The unreadable history is kept aside (replacing the older backup),
+        // not overwritten.
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), "{ not json");
+        assert_eq!(read(&file), list);
+
+        // A readable file is updated in place; the backup is left alone.
+        record(&file, "/code/b", 8).unwrap();
+        assert_eq!(read(&file).len(), 2);
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), "{ not json");
     }
 
     #[test]
