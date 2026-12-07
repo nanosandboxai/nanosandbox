@@ -4,9 +4,6 @@
 //! (`secret_set`). Nothing returned to the WebView carries a value:
 //! [`SecretName`] has no value field, whatever the runtime answers.
 
-use std::collections::BTreeSet;
-
-use nanosb_client::protocol::SandboxState;
 use nanosb_client::SandboxClient;
 use serde::Serialize;
 use tauri::AppHandle;
@@ -93,54 +90,6 @@ pub fn remove(
     Ok(())
 }
 
-/// Secret names known to the runtime (a seam for the agent catalog).
-pub trait SecretNames {
-    fn secret_names(&self) -> Result<BTreeSet<String>, ApiError>;
-}
-
-/// The runtime's secret stores: in this runtime each running sandbox has its
-/// own, so this is the union of their names. Without the `secrets`
-/// capability it is empty.
-pub struct RuntimeSecretNames<'a> {
-    pub client: &'a SandboxClient,
-    pub capabilities: &'a [String],
-}
-
-impl SecretNames for RuntimeSecretNames<'_> {
-    fn secret_names(&self) -> Result<BTreeSet<String>, ApiError> {
-        if require_cap(self.capabilities, "secrets").is_err() {
-            return Ok(BTreeSet::new());
-        }
-        let mut names = BTreeSet::new();
-        for info in self.client.list(false)? {
-            if info.state != SandboxState::Running {
-                continue;
-            }
-            match list(self.client, self.capabilities, &info.name) {
-                Ok(keys) => names.extend(keys.into_iter().map(|k| k.key)),
-                // One sandbox stopping mid-scan must not hide the others.
-                Err(e) => eprintln!(
-                    "nanosb-desktop: secret names of '{}' unavailable: {}",
-                    info.name, e.message
-                ),
-            }
-        }
-        Ok(names)
-    }
-}
-
-/// Secret names, or none (logged) when the runtime cannot say: the catalog
-/// still works from the environment alone.
-pub fn names_or_empty(store: &dyn SecretNames) -> BTreeSet<String> {
-    store.secret_names().unwrap_or_else(|e| {
-        eprintln!(
-            "nanosb-desktop: runtime secret names unavailable: {}",
-            e.message
-        );
-        BTreeSet::new()
-    })
-}
-
 #[tauri::command]
 pub async fn secret_list(app: AppHandle, sandbox: String) -> Result<Vec<SecretName>, ApiError> {
     blocking(move || {
@@ -176,7 +125,7 @@ pub async fn secret_remove(app: AppHandle, sandbox: String, key: String) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use nanosb_client::protocol::{Response, SandboxInfo, SandboxList, SecretEntry};
+    use nanosb_client::protocol::{Response, SecretEntry};
     use nanosb_client::testserver::FakeHelper;
 
     use super::*;
@@ -242,57 +191,5 @@ mod tests {
         for k in ["", "9A", "A-B", "A B", "Ä"] {
             assert!(!valid_key(k), "{k}");
         }
-    }
-
-    fn info(name: &str, state: SandboxState) -> SandboxInfo {
-        SandboxInfo {
-            name: name.into(),
-            state,
-            image: "img".into(),
-            pid: None,
-            exit_code: None,
-            started_at: None,
-            config_hash: None,
-            detached: false,
-            ephemeral: false,
-            labels: Default::default(),
-        }
-    }
-
-    #[test]
-    fn runtime_secret_names_union_running_sandboxes() {
-        let h = FakeHelper::start();
-        h.push_response(&Response::List(SandboxList {
-            sandboxes: vec![
-                info("a", SandboxState::Running),
-                info("b", SandboxState::Stopped),
-                info("c", SandboxState::Running),
-            ],
-            next_cursor: None,
-        }));
-        h.push_response(&secrets(&[("OPENAI_API_KEY", None)]));
-        h.push_response(&secrets(&[
-            ("GITHUB_TOKEN", None),
-            ("OPENAI_API_KEY", None),
-        ]));
-        let client = SandboxClient::connect(h.path()).unwrap();
-        let caps = caps();
-        let names = RuntimeSecretNames {
-            client: &client,
-            capabilities: &caps,
-        }
-        .secret_names()
-        .unwrap();
-        assert_eq!(
-            names.into_iter().collect::<Vec<_>>(),
-            vec!["GITHUB_TOKEN", "OPENAI_API_KEY"]
-        );
-        let none = RuntimeSecretNames {
-            client: &client,
-            capabilities: &["lifecycle".to_string()],
-        }
-        .secret_names()
-        .unwrap();
-        assert!(none.is_empty());
     }
 }
