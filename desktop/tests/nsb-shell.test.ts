@@ -29,6 +29,16 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
   };
 });
 
+// The terminal pane has its own tests (nsb-terminal.test.ts); here it is a
+// placeholder so the shell's Workspace wiring can be checked without xterm.
+vi.mock("../src/components/nsb-pane", () => {
+  class FakePane extends HTMLElement {
+    sandbox = "";
+  }
+  customElements.define("nsb-pane", FakePane);
+  return { NsbPane: FakePane };
+});
+
 const { NsbShell } = await import("../src/components/nsb-shell");
 
 async function mount(): Promise<InstanceType<typeof NsbShell>> {
@@ -107,6 +117,26 @@ describe("nsb-shell", () => {
     await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining("view_visibility(workspace, true) failed: no backend")));
     warn.mockRestore();
     boot.visibilityError = null;
+    el.remove();
+  });
+
+  it("opens_a_full_size_terminal_in_the_workspace_and_closes_it", async () => {
+    boot.next = bootstrapFixture();
+    const el = await mount();
+    el.view = "sandboxes";
+    await el.updateComplete;
+    el.shadowRoot
+      ?.querySelector("nsb-sandboxes")
+      ?.dispatchEvent(new CustomEvent("nsb-open-terminal", { detail: { name: "claude-a" }, bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(el.view).toBe("workspace");
+    const pane = el.shadowRoot?.querySelector("nsb-pane") as (HTMLElement & { sandbox: string }) | null;
+    expect(pane?.sandbox).toBe("claude-a");
+    expect(el.shadowRoot?.querySelector("main")?.classList.contains("fill")).toBe(true);
+    pane?.dispatchEvent(new CustomEvent("nsb-close", { bubbles: true, composed: true }));
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector("nsb-pane")).toBeNull();
+    expect(text(el)).toContain("No agents yet");
     el.remove();
   });
 });

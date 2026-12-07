@@ -26,6 +26,9 @@ nanosb-protocol = { path = "../../crates/protocol" }
 nanosb-client = { path = "../../crates/client" }
 nanosb-host = { path = "../../crates/host" }
 tauri = { version = "=2.12.7", features = [] }
+# Opens detected sign-in links in the default browser (http/https only; see
+# capabilities/default.json).
+tauri-plugin-opener = "=2.7.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ts-rs = "=12.0.1"

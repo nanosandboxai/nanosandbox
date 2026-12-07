@@ -4,6 +4,11 @@ import type { SandboxAction } from "../ipc/bindings/SandboxAction";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { bytes, duration } from "../format";
 
+/** Detail of `nsb-open-terminal`: the sandbox to open a terminal in. */
+export interface OpenTerminalDetail {
+  name: string;
+}
+
 export interface SandboxActionDetail {
   name: string;
   action: SandboxAction;
@@ -50,7 +55,10 @@ export const ACTION_LABEL: Record<SandboxAction, string> = {
   remove: "Remove"
 };
 
-/** Overview tab of the detail drawer. Fires `nsb-action` and `nsb-close`. */
+/**
+ * Overview tab of the detail drawer. Fires `nsb-action`, `nsb-open-terminal`
+ * and `nsb-close`.
+ */
 export class NsbSandboxDrawer extends LitElement {
   static properties = {
     row: { attribute: false },
@@ -209,6 +217,16 @@ export class NsbSandboxDrawer extends LitElement {
     );
   }
 
+  private openTerminal(name: string) {
+    this.dispatchEvent(
+      new CustomEvent<OpenTerminalDetail>("nsb-open-terminal", {
+        detail: { name },
+        bubbles: true,
+        composed: true
+      })
+    );
+  }
+
   private facts(row: SandboxRow): [string, string][] {
     const out: [string, string][] = [["image", row.image], ["state", row.state]];
     if (row.exit_code !== null) out.push(["exit code", String(row.exit_code)]);
@@ -235,8 +253,14 @@ export class NsbSandboxDrawer extends LitElement {
           <span class="dot ${dotClass(row.state)}"></span>
           <h3>${row.name}</h3>
           <span class="r">
-            <!-- Wired up when terminals land (Workspace). -->
-            <button class="btn primary" disabled title="Available with the Workspace terminals">Open terminal</button>
+            <button
+              class="btn primary"
+              ?disabled=${!live}
+              title=${live ? "Open a terminal in this sandbox" : "The sandbox is not running"}
+              @click=${() => this.openTerminal(row.name)}
+            >
+              Open terminal
+            </button>
             <button class="btn" aria-label="Close details" @click=${() => this.dispatchEvent(new CustomEvent("nsb-close", { bubbles: true, composed: true }))}>✕</button>
           </span>
         </div>

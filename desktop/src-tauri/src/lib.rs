@@ -6,6 +6,7 @@
 pub mod commands;
 pub mod dto;
 pub mod error;
+pub mod pty_bridge;
 pub mod runtime_mgr;
 pub mod watchers;
 
@@ -25,6 +26,8 @@ pub fn run() {
     tauri::Builder::default()
         .manage(monitor)
         .manage(watchers::Watchers::default())
+        .manage(commands::pty::PtyPanes::default())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let handle = app.handle().clone();
             std::thread::Builder::new()
@@ -43,6 +46,11 @@ pub fn run() {
             commands::sandboxes::sandboxes_prune_stopped,
             commands::sandboxes::metrics_subscribe,
             commands::sandboxes::view_visibility,
+            commands::pty::pty_open,
+            commands::pty::pty_input,
+            commands::pty::pty_resize,
+            commands::pty::pty_ack,
+            commands::pty::pty_close,
         ])
         .run(tauri::generate_context!())
         .unwrap_or_else(|e| {

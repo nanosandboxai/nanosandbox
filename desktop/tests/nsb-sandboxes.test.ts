@@ -171,7 +171,21 @@ describe("nsb-sandboxes", () => {
     expect(t).toContain("812 MB");
     expect(t).toContain("2.0 GB");
     const open = drawer?.shadowRoot?.querySelector<HTMLButtonElement>("button.primary");
-    expect(open?.disabled).toBe(true);
+    expect(open?.disabled).toBe(false);
+    const opened: string[] = [];
+    el.addEventListener("nsb-open-terminal", (e) => opened.push((e as CustomEvent<{ name: string }>).detail.name));
+    open?.click();
+    expect(opened).toEqual(["claude-a"]);
+    el.remove();
+  });
+
+  it("disables_open_terminal_for_a_stopped_sandbox", async () => {
+    const el = await mount([row("old", "stopped")]);
+    click(el, "tbody tr");
+    await el.updateComplete;
+    const drawer = el.shadowRoot?.querySelector("nsb-sandbox-drawer");
+    await (drawer as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+    expect(drawer?.shadowRoot?.querySelector<HTMLButtonElement>("button.primary")?.disabled).toBe(true);
     el.remove();
   });
 });
