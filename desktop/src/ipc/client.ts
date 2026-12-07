@@ -170,6 +170,20 @@ export async function onWorkspace(cb: (snap: WorkspaceSnapshot) => void): Promis
   return listen<WorkspaceSnapshot>(WORKSPACE_EVENT, (event) => cb(event.payload));
 }
 
+export const NOTICE_EVENT = "app://notice";
+
+/** Background notices (e.g. leftover clones cleaned up at launch), live. */
+export async function onNotice(cb: (text: string) => void): Promise<UnlistenFn> {
+  if (!inTauri()) return () => {};
+  return listen<string>(NOTICE_EVENT, (event) => cb(event.payload));
+}
+
+/** Notices raised before the page loaded (cleared once read). */
+export async function startupNotices(): Promise<string[]> {
+  if (!inTauri()) return [];
+  return call<string[]>("startup_notices");
+}
+
 /** Show `req.sandbox` in a pane (reusing an existing one); returns its id. */
 export function paneAttach(req: AttachPane): Promise<number> {
   return call<number>("pane_attach", { req });

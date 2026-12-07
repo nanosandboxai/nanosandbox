@@ -8,6 +8,7 @@ import type { Pane } from "../ipc/bindings/Pane";
 import type { WorkspaceSnapshot } from "../ipc/bindings/WorkspaceSnapshot";
 import {
   commandRun,
+  onNotice,
   onWorkspace,
   paneChangedFiles,
   paneDiff,
@@ -17,6 +18,7 @@ import {
   paneKill,
   paneMcp,
   paneZoom,
+  startupNotices,
   toApiError,
   workspaceSnapshot
 } from "../ipc/client";
@@ -94,6 +96,9 @@ export class NsbWorkspace extends LitElement {
   private history: string[] = [];
   private historyAt = 0;
   private unlisten: UnlistenFn | null = null;
+  private unlistenNotice: UnlistenFn | null = null;
+  /** Notices already shown (the live event and the startup list can overlap). */
+  private readonly notices = new Set<string>();
   private drawerFor: number | null = null;
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
 
@@ -364,6 +369,8 @@ export class NsbWorkspace extends LitElement {
     window.removeEventListener("keydown", this.onKey, true);
     this.unlisten?.();
     this.unlisten = null;
+    this.unlistenNotice?.();
+    this.unlistenNotice = null;
   }
 
   private async subscribe(): Promise<void> {
@@ -378,6 +385,28 @@ export class NsbWorkspace extends LitElement {
     } catch (err) {
       this.show(`Could not load the workspace: ${toApiError(err).message}`, true);
     }
+    await this.subscribeNotices();
+  }
+
+  /** Background notices: live ones, then any raised before this page loaded. */
+  private async subscribeNotices(): Promise<void> {
+    const unlisten = await onNotice((text) => this.notice(text));
+    if (!this.isConnected) {
+      unlisten();
+      return;
+    }
+    this.unlistenNotice = unlisten;
+    try {
+      for (const text of await startupNotices()) this.notice(text);
+    } catch (err) {
+      console.warn(`nanosb: could not read startup notices: ${toApiError(err).message}`);
+    }
+  }
+
+  private notice(text: string): void {
+    if (this.notices.has(text)) return;
+    this.notices.add(text);
+    this.show(text);
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {

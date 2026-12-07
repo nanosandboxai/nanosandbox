@@ -107,7 +107,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
   };
 });
 
-const { NsbPane, paneStatusText, shortId } = await import("../src/components/nsb-pane");
+const { NsbPane, canOpenTerminal, paneStatusText, shortId } = await import("../src/components/nsb-pane");
 const { AckBatcher, AuthUrlScanner } = await import("../src/components/nsb-terminal");
 
 const enc = new TextEncoder();
@@ -164,6 +164,57 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 function paneText(el: HTMLElement): string {
   return (el.shadowRoot?.textContent ?? "").replace(/\s+/g, " ");
 }
+
+describe("restored panes", () => {
+  it("only_connect_when_the_runtime_answered_and_the_sandbox_lives", () => {
+    expect(canOpenTerminal({ kind: "Loading", step: "Waiting for runtime" })).toBe(false);
+    expect(canOpenTerminal({ kind: "Loading", step: "Reattaching terminal" })).toBe(true);
+    expect(canOpenTerminal({ kind: "Loading", step: "Attaching terminal" })).toBe(true);
+    expect(canOpenTerminal({ kind: "Exited", code: 0 })).toBe(false);
+    expect(canOpenTerminal({ kind: "Connected" })).toBe(true);
+    expect(canOpenTerminal({ kind: "Error", msg: "x" })).toBe(true);
+  });
+
+  it("waits_for_the_runtime_then_reattaches_once", async () => {
+    ipc.onData = null;
+    ipc.opened = [];
+    const el = document.createElement("nsb-pane") as InstanceType<typeof NsbPane>;
+    const p = paneFixture("claude-r");
+    el.pane = { ...p, status: { kind: "Loading", step: "Waiting for runtime" } };
+    document.body.append(el);
+    await el.updateComplete;
+    await tick();
+    await tick();
+    expect(ipc.opened).toEqual([]);
+    expect(paneText(el)).toContain("Waiting for runtime");
+
+    el.pane = { ...p, status: { kind: "Loading", step: "Reattaching terminal" } };
+    await el.updateComplete;
+    await vi.waitFor(() => expect(ipc.opened).toHaveLength(1));
+    // Later status changes do not open a second session.
+    el.pane = { ...p, status: { kind: "Connected" } };
+    await el.updateComplete;
+    await tick();
+    expect(ipc.opened).toHaveLength(1);
+    el.remove();
+  });
+
+  it("an_exited_sandbox_never_opens_but_reconnect_does", async () => {
+    ipc.onData = null;
+    ipc.opened = [];
+    const el = document.createElement("nsb-pane") as InstanceType<typeof NsbPane>;
+    el.pane = { ...paneFixture("claude-x"), status: { kind: "Exited", code: 1 } };
+    document.body.append(el);
+    await el.updateComplete;
+    await tick();
+    await tick();
+    expect(ipc.opened).toEqual([]);
+    expect(paneText(el)).toContain("exited 1");
+    await el.reconnect();
+    expect(ipc.opened).toHaveLength(1);
+    el.remove();
+  });
+});
 
 describe("nsb-terminal", () => {
   it("opens_a_session_and_writes_output_bytes", async () => {

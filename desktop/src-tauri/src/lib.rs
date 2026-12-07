@@ -7,6 +7,7 @@ pub mod agents;
 pub mod commands;
 pub mod dto;
 pub mod error;
+pub mod persist;
 pub mod pty_bridge;
 pub mod runtime_mgr;
 pub mod store;
@@ -25,6 +26,12 @@ const MONITOR_INTERVAL: Duration = Duration::from_secs(5);
 /// Build and run the app.
 pub fn run() {
     let monitor = RuntimeMonitor::new(RuntimeCfg::from_env(runtime_mgr::bundled_runtime_path()));
+    // Closing the app never kills sandboxes: rebuild the grid from the last
+    // run's workspace.json (panes wait for the runtime, then reattach).
+    let home = nanosb_host::supervisor::nanosb_home();
+    let loaded = persist::load_workspace(&home);
+    let workspace = commands::workspace::Workspace::from_persisted(loaded.workspace);
+    let load_warning = loaded.warning;
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder.menu(macos_menu);
@@ -32,7 +39,8 @@ pub fn run() {
         .manage(monitor)
         .manage(watchers::Watchers::default())
         .manage(commands::pty::PtyPanes::default())
-        .manage(commands::workspace::Workspace::default())
+        .manage(workspace)
+        .manage(commands::app::Notices::default())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let handle = app.handle().clone();
@@ -43,10 +51,12 @@ pub fn run() {
                     commands::app::refresh_runtime(&handle).ok();
                 })?;
             watchers::Watchers::spawn(app.handle().clone())?;
+            persist::start(app.handle(), home, load_warning)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::app::app_bootstrap,
+            commands::app::startup_notices,
             commands::sandboxes::sandboxes_list,
             commands::sandboxes::sandbox_action,
             commands::sandboxes::sandboxes_prune_stopped,
@@ -73,10 +83,22 @@ pub fn run() {
             commands::workspace::pane_mcp,
             commands::workspace::pane_skills,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .unwrap_or_else(|e| {
-            eprintln!("nanosb-desktop: failed to run: {e}");
+            eprintln!("nanosb-desktop: failed to build: {e}");
             std::process::exit(1);
+        })
+        .run(|app, event| {
+            // Save the last state before the process goes (the debounce
+            // window may still be open).
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                if let Some(persister) = tauri::Manager::try_state::<persist::Persister>(app) {
+                    persister.flush();
+                }
+            }
         });
 }
 

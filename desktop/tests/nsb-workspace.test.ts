@@ -6,7 +6,9 @@ import type { WorkspaceSnapshot } from "../src/ipc/bindings/WorkspaceSnapshot";
 const ipc = vi.hoisted(() => ({
   calls: [] as string[],
   outcome: { kind: "Workspace" } as CommandOutcome,
-  onWorkspace: null as ((s: WorkspaceSnapshot) => void) | null
+  onWorkspace: null as ((s: WorkspaceSnapshot) => void) | null,
+  onNotice: null as ((text: string) => void) | null,
+  startup: [] as string[]
 }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
@@ -20,6 +22,11 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       ipc.onWorkspace = cb;
       return () => {};
     },
+    onNotice: async (cb: (text: string) => void) => {
+      ipc.onNotice = cb;
+      return () => {};
+    },
+    startupNotices: async () => ipc.startup,
     workspaceSnapshot: async () => ({ panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0 }),
     paneFocus: record("paneFocus"),
     paneZoom: record("paneZoom"),
@@ -242,6 +249,20 @@ describe("nsb-workspace", () => {
     await vi.waitFor(() => expect(text(el)).toContain("Changed files · 1"));
     expect(text(el)).toContain("src/lib.rs");
     expect(text(el)).toContain("nanosb/a3f9c1");
+    el.remove();
+  });
+
+  it("shows_background_notices_once", async () => {
+    ipc.startup = ["Cleaned up 1 leftover project clone"];
+    const el = await mount(snap(1));
+    await vi.waitFor(() => expect(text(el)).toContain("Cleaned up 1 leftover project clone"));
+    // The same notice arriving live as well is not shown twice; a new one is.
+    ipc.onNotice?.("Cleaned up 1 leftover project clone");
+    ipc.onNotice?.("Another notice");
+    await el.updateComplete;
+    expect(text(el)).toContain("Another notice");
+    expect(text(el)).not.toContain("Cleaned up");
+    ipc.startup = [];
     el.remove();
   });
 });

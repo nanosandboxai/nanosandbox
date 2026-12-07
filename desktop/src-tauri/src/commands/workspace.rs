@@ -6,7 +6,7 @@
 //! Every change to the store is broadcast as a [`WorkspaceSnapshot`] on
 //! [`WORKSPACE_EVENT`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -20,7 +20,10 @@ use ts_rs::TS;
 use crate::agents::{kill_and_teardown, ProtocolKiller, Teardown};
 use crate::dto::SandboxAction;
 use crate::error::{ApiError, ApiErrorCode};
-use crate::store::{NewPane, PaneStatus, Store, WorkspaceSnapshot};
+use crate::persist::{
+    PersistedClone, PersistedPane, PersistedWorkspace, Persister, SCHEMA_VERSION, WAITING_STEP,
+};
+use crate::store::{NewPane, Pane, PaneStatus, Store, WorkspaceSnapshot};
 
 /// Event name carrying a [`WorkspaceSnapshot`] whenever the workspace changes.
 pub const WORKSPACE_EVENT: &str = "app://workspace";
@@ -75,6 +78,127 @@ impl Workspace {
         id
     }
 
+    /// The state `workspace.json` holds (status is re-derived on restore).
+    pub fn persisted(&self) -> PersistedWorkspace {
+        let inner = self.lock();
+        let store = &inner.store;
+        PersistedWorkspace {
+            version: SCHEMA_VERSION,
+            panes: store
+                .panes
+                .iter()
+                .map(|p| PersistedPane {
+                    id: p.id,
+                    sandbox: p.sandbox.clone(),
+                    agent: p.agent.clone(),
+                    display_name: p.display_name.clone(),
+                    mode: p.mode,
+                    model: p.model.clone(),
+                    project: p.project.clone(),
+                    branch: p.branch.clone(),
+                    project_clone: inner
+                        .projects
+                        .get(&p.id)
+                        .map(|pp| PersistedClone::from_mount(&pp.mount, pp.base.clone())),
+                })
+                .collect(),
+            focused: store.focused_id(),
+            zoomed: store.snapshot().zoomed,
+            hidden: store.hidden_in_order().to_vec(),
+        }
+    }
+
+    /// Rebuild the workspace from `workspace.json`. Every pane starts
+    /// `Loading` ([`WAITING_STEP`]) until the runtime says what became of its
+    /// sandbox ([`crate::persist::restore_panes`]); project clones are
+    /// restored so `/kill` still tears them down.
+    pub fn from_persisted(saved: PersistedWorkspace) -> Self {
+        let mut panes = Vec::new();
+        let mut projects = HashMap::new();
+        for p in saved.panes {
+            if let Some(clone) = &p.project_clone {
+                projects.insert(
+                    p.id,
+                    PaneProject {
+                        mount: clone.to_mount(),
+                        base: clone.base.clone(),
+                    },
+                );
+            }
+            panes.push(Pane {
+                id: p.id,
+                sandbox: p.sandbox,
+                agent: p.agent,
+                display_name: p.display_name,
+                model: p.model,
+                project: p.project,
+                branch: p.branch,
+                mode: p.mode,
+                status: PaneStatus::Loading {
+                    step: WAITING_STEP.into(),
+                },
+            });
+        }
+        let store = Store::restore(panes, saved.focused, saved.zoomed, &saved.hidden);
+        Self {
+            inner: Mutex::new(Inner {
+                store,
+                projects,
+                env: HashMap::new(),
+            }),
+        }
+    }
+
+    /// `(id, sandbox)` of panes still waiting for the runtime.
+    pub fn waiting_panes(&self) -> Vec<(u32, String)> {
+        self.lock()
+            .store
+            .panes
+            .iter()
+            .filter(|p| matches!(&p.status, PaneStatus::Loading { step } if step == WAITING_STEP))
+            .map(|p| (p.id, p.sandbox.clone()))
+            .collect()
+    }
+
+    /// Remove a pane whose sandbox no longer exists. Its clone (if any) is
+    /// left on disk for the orphan reconcile.
+    pub fn drop_pane(&self, id: u32) {
+        let mut inner = self.lock();
+        inner.store.remove(id);
+        inner.projects.remove(&id);
+        inner.env.remove(&id);
+    }
+
+    /// Take a pane's project clone out (for teardown).
+    pub fn take_project(&self, id: u32) -> Option<ProjectMount> {
+        self.lock().projects.remove(&id).map(|p| p.mount)
+    }
+
+    /// Clone directories current panes reference.
+    pub fn referenced_clones(&self) -> HashSet<PathBuf> {
+        self.lock()
+            .projects
+            .values()
+            .filter_map(|p| p.mount.worktree_base.clone())
+            .collect()
+    }
+
+    /// Host projects of the panes (their source repos), for the orphan
+    /// reconcile.
+    pub fn known_projects(&self) -> Vec<PathBuf> {
+        let inner = self.lock();
+        let mut out: Vec<PathBuf> = inner
+            .store
+            .panes
+            .iter()
+            .filter_map(|p| p.project.as_deref().map(PathBuf::from))
+            .chain(inner.projects.values().map(|p| p.mount.source_path.clone()))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// Set a pane's status; `false` when the pane is gone.
     pub fn set_status(&self, id: u32, status: PaneStatus) -> bool {
         match self.lock().store.get_mut(id) {
@@ -116,10 +240,14 @@ fn clone_head(clone: &Path) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn emit(app: &AppHandle) {
+/// Broadcast the workspace and schedule it to be saved.
+pub(crate) fn emit(app: &AppHandle) {
     let snap = app.state::<Workspace>().snapshot();
     if let Err(e) = app.emit(WORKSPACE_EVENT, &snap) {
         eprintln!("nanosb-desktop: failed to emit {WORKSPACE_EVENT}: {e}");
+    }
+    if let Some(persister) = app.try_state::<Persister>() {
+        persister.touch();
     }
 }
 

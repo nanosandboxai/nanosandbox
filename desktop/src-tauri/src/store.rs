@@ -5,14 +5,14 @@
 
 use std::collections::BTreeSet;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::error::{ApiError, ApiErrorCode};
 
 /// Interactive panes run the agent on a TTY; headless panes show streamed
 /// output read-only.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub enum PaneMode {
     #[default]
@@ -125,6 +125,39 @@ fn unknown(id: u32) -> ApiError {
 }
 
 impl Store {
+    /// Rebuild a store from saved panes (ids kept, never reused: new ids
+    /// continue after the highest). `focused`/`zoomed` that name no pane fall
+    /// back to the first pane / no zoom; unknown `hidden` ids are dropped.
+    pub fn restore(
+        panes: Vec<Pane>,
+        focused: Option<u32>,
+        zoomed: Option<u32>,
+        hidden: &[u32],
+    ) -> Self {
+        let index = |id: u32| panes.iter().position(|p| p.id == id);
+        let focused_idx = focused.and_then(index).unwrap_or(0);
+        let zoomed_idx = zoomed.and_then(index);
+        let hidden_order: Vec<u32> = hidden
+            .iter()
+            .copied()
+            .filter(|id| index(*id).is_some())
+            .collect();
+        Store {
+            last_id: panes.iter().map(|p| p.id).max().unwrap_or(0),
+            hidden: hidden_order.iter().copied().collect(),
+            hidden_order,
+            focused: focused_idx,
+            zoomed: zoomed_idx,
+            panes,
+        }
+    }
+
+    /// Hidden pane ids, oldest hidden first (what `/open` with no target pops
+    /// from the end of).
+    pub fn hidden_in_order(&self) -> &[u32] {
+        &self.hidden_order
+    }
+
     /// Add a pane at the end and focus it. Returns its id.
     pub fn add(&mut self, new: NewPane) -> u32 {
         self.last_id += 1;
@@ -535,6 +568,34 @@ mod tests {
             "sandbox name"
         );
         assert_eq!(s.resolve_target(Some("nope")), None);
+    }
+
+    #[test]
+    fn restore_keeps_ids_layout_and_hide_order() {
+        let (mut s, ids) = store_with(4);
+        s.hide(ids[2]).unwrap();
+        s.hide(ids[0]).unwrap();
+        s.zoom(ids[3]).unwrap();
+        let r = Store::restore(
+            s.panes.clone(),
+            s.focused_id(),
+            s.snapshot().zoomed,
+            s.hidden_in_order(),
+        );
+        assert_eq!(r.snapshot(), s.snapshot());
+        assert_eq!(r.hidden_in_order(), &[ids[2], ids[0]]);
+        let mut r = r;
+        assert_eq!(r.add(pane("new")), 5, "ids continue after the highest");
+        assert_eq!(r.show(None).unwrap(), ids[0], "newest hidden shows first");
+    }
+
+    #[test]
+    fn restore_ignores_ids_that_no_longer_exist() {
+        let (s, ids) = store_with(2);
+        let r = Store::restore(s.panes.clone(), Some(99), Some(98), &[97, ids[1]]);
+        assert_eq!(r.focused_id(), Some(ids[0]));
+        assert_eq!(r.snapshot().zoomed, None);
+        assert_eq!(r.hidden_in_order(), &[ids[1]]);
     }
 
     #[test]

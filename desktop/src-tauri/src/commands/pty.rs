@@ -333,15 +333,19 @@ fn open_blocking(
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<PtyHandle, ApiError> {
-    // Loading first (also on a reconnect), so the open's outcome below can
-    // only replace it — never a fast exit the reader thread already reported.
-    workspace::report_status(
-        &app,
+    // Drop any existing session first, then go back to Loading: the old
+    // session's reader thread (still running after a reconnect or reattach)
+    // must find its generation gone, or its late exit would mark the new
+    // session Exited. Loading is written before the open, so the open's
+    // outcome below can only replace it — never a fast exit the new reader
+    // thread already reported.
+    if reset_for_open(
+        &app.state::<PtyPanes>(),
+        &app.state::<workspace::Workspace>(),
         pane_id,
-        PaneStatus::Loading {
-            step: "Attaching terminal".into(),
-        },
-    );
+    ) {
+        workspace::emit(&app);
+    }
     let res = open_session(app.clone(), pane_id, sandbox, cols, rows, on_data);
     let status = match &res {
         Ok(_) => PaneStatus::Connected,
@@ -351,6 +355,18 @@ fn open_blocking(
     };
     workspace::report_open_status(&app, pane_id, status);
     res
+}
+
+/// Close `pane_id`'s current session (if any) **before** marking the pane
+/// `Loading`. `false` when the pane is gone.
+pub(crate) fn reset_for_open(panes: &PtyPanes, ws: &workspace::Workspace, pane_id: u32) -> bool {
+    panes.close(pane_id);
+    ws.set_status(
+        pane_id,
+        PaneStatus::Loading {
+            step: "Attaching terminal".into(),
+        },
+    )
 }
 
 /// The workspace status for a finished session.
@@ -461,6 +477,39 @@ pub fn pty_close(panes: State<'_, PtyPanes>, pane_id: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnect_closes_the_old_session_before_loading() {
+        use crate::store::NewPane;
+        let ws = workspace::Workspace::default();
+        let id = ws.add(NewPane::default(), None);
+        ws.set_status(id, PaneStatus::Connected);
+        let panes = PtyPanes::default();
+        let old = panes.generation();
+        let (tx, _rx) = mpsc::channel();
+        panes.lock().insert(
+            id,
+            Pane {
+                generation: old,
+                writer: tx,
+                bridge: Bridge::new(),
+            },
+        );
+
+        assert!(reset_for_open(&panes, &ws, id));
+        assert!(panes.lock().get(&id).is_none(), "old session closed");
+        let status = ws.snapshot().panes[0].status.clone();
+        assert_eq!(
+            status,
+            PaneStatus::Loading {
+                step: "Attaching terminal".into()
+            }
+        );
+        // The old session's reader finishing now is told it was replaced, so
+        // it reports nothing and cannot mark the new session Exited.
+        assert!(!panes.close_generation(id, old));
+        assert!(!reset_for_open(&panes, &ws, 99), "unknown pane");
+    }
 
     #[test]
     fn pane_command_defaults_to_a_login_shell() {

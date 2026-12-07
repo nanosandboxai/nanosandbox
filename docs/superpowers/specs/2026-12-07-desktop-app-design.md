@@ -165,6 +165,19 @@ Rust `store` is the source of truth for panes/layout (same rules as the TUI's
 Pane ↔ sandbox mapping is persisted (`$NANOSB_HOME/desktop/workspace.json`) so
 reopening the app rebuilds the grid and reattaches every live sandbox.
 
+`workspace.json` (`version: 1`) holds `{ panes: [{ id, sandbox, agent,
+display_name, mode, model, project, branch, project_clone }], focused, zoomed,
+hidden }`; `project_clone` is the pane's `ProjectMount` in saved form, so
+`/kill` after a relaunch still tears the clone down. It is written atomically
+(tmp + fsync + rename, debounced 250 ms, flushed on exit). A corrupt or
+unknown-version file is moved to `workspace.json.bak` and the app starts empty.
+On launch every pane waits ("Waiting for runtime") until the runtime answers;
+then a running sandbox reattaches, a stopped one shows as exited, and one that
+is gone is dropped. Clones of the known projects (saved panes,
+`desktop/recent.json`) whose sandbox no longer exists and that no pane or
+saved TUI session references are torn down, and the result is shown as a
+notice.
+
 ## 5. Components
 
 ### 5.1 Frontend

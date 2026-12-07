@@ -31,6 +31,26 @@ export function paneStatusText(status: PaneStatus): string {
   }
 }
 
+/** `Loading` step of a restored pane waiting for the runtime (`persist.rs` `WAITING_STEP`). */
+export const WAITING_STEP = "Waiting for runtime";
+
+/**
+ * Whether the pane's terminal may open its session now. Not while a restored
+ * pane waits for the runtime, and not for a sandbox that already exited
+ * (`/reconnect` still opens it on request).
+ */
+export function canOpenTerminal(status: PaneStatus): boolean {
+  switch (status.kind) {
+    case "Loading":
+      return status.step !== WAITING_STEP;
+    case "Exited":
+      return false;
+    case "Connected":
+    case "Error":
+      return true;
+  }
+}
+
 /** Status-dot modifier class (sketch: none = live, w = starting, i = idle, e = error). */
 export function statusDot(status: PaneStatus): string {
   switch (status.kind) {
@@ -316,6 +336,7 @@ export class NsbPane extends LitElement {
       <nsb-terminal
         .sandbox=${pane.sandbox}
         .paneId=${pane.id}
+        .active=${canOpenTerminal(pane.status)}
         @focusin=${() => !this.focused && this.act("focus")}
         @nsb-auth-url=${(e: CustomEvent<string>) => this.onAuthUrl(e.detail)}
         @nsb-open-url=${(e: CustomEvent<string>) => void this.open(e.detail)}

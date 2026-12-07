@@ -129,11 +129,19 @@ function xtermTheme(el: Element): { background: string; foreground: string; curs
 export class NsbTerminal extends LitElement {
   static properties = {
     sandbox: {},
-    paneId: { type: Number }
+    paneId: { type: Number },
+    active: { type: Boolean }
   };
 
   sandbox = "";
   paneId = 0;
+  /**
+   * Whether the session may open. A restored pane that waits for the runtime
+   * or whose sandbox exited is not `active` until it should connect; the
+   * first time it becomes active the session opens. (`/reconnect` always
+   * opens.)
+   */
+  active = true;
 
   private term: Terminal | null = null;
   private fit: FitAddon | null = null;
@@ -141,6 +149,10 @@ export class NsbTerminal extends LitElement {
   private resizeTimer: ReturnType<typeof setTimeout> | null = null;
   private unlistenExit: UnlistenFn | null = null;
   private opened = false;
+  /** The exit listener is registered (an open may now begin). */
+  private listening = false;
+  /** An open was started at least once. */
+  private everOpened = false;
   private exited = false;
   private closed = false;
   /** Bumped per open so late output of an earlier session is ignored. */
@@ -220,6 +232,12 @@ export class NsbTerminal extends LitElement {
     void this.listenAndOpen();
   }
 
+  protected updated(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has("active") && this.active && this.listening && !this.everOpened && !this.closed) {
+      void this.open();
+    }
+  }
+
   /** WebGL renderer; on failure or context loss xterm's DOM renderer takes over. */
   private loadWebgl(term: Terminal): void {
     try {
@@ -238,10 +256,12 @@ export class NsbTerminal extends LitElement {
       return;
     }
     this.unlistenExit = unlisten;
-    await this.open();
+    this.listening = true;
+    if (this.active) await this.open();
   }
 
   private async open(): Promise<void> {
+    this.everOpened = true;
     const session = ++this.session;
     this.opened = false;
     this.exited = false;
