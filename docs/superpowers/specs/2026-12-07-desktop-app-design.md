@@ -232,6 +232,67 @@ code path as the TUI** without linking libkrun. **Decided by the user: (i).**
 Phase 0 spike either way: confirm the plan → supervisor spawn path can be made
 FFI-free (where `sandbox` touches `runtime` beyond `runtime-config`).
 
+#### Spike result (DSK-0): FFI-free create path
+
+Verdict: **feasible with a feature gate; no blocker.** Experiment (reverted, not
+committed): `runtime` made `optional = true` behind `vm = ["dep:runtime"]`
+(default on), then `cargo check -p sandbox --no-default-features`. The first
+attempt gave 64 errors across 8 files, all `unresolved runtime`/type-inference
+fallout from it. After the edits below, `cargo check -p sandbox
+--no-default-features` and `cargo test -p sandbox --no-default-features`
+(307 tests) pass, `cargo tree` shows no `libkrun-sys` or `runtime` crate, and
+`cargo check -p sandbox -p nanosb-cli` (default features) still builds.
+
+Classification: (a) swap to `runtime_config` (it already exports `Mount`,
+`MountType`, `NetworkConfig`, `NetworkMode`, `NetworkScope`, `PortMapping`,
+`ProjectConfig`, `RegistryConfig`, `RuntimeMode`, `SandboxConfig`,
+`WorkspaceMode`, `ExtraMount`, `ConsoleSpec`); (b) gate behind `vm`; (c) needs
+a move.
+
+| Site | Uses | Class |
+|------|------|-------|
+| `lib.rs:31` re-export block | `Mount, MountType, NetworkConfig, NetworkMode, NetworkScope, PortMapping, ProjectConfig, RegistryConfig` | (a) |
+| `lib.rs:31` re-export block | `ImageManager, ImageRef, OciBundle, ProgressFn, PulledImage, Runtime, SandboxInfo, SandboxRegistry, SandboxStatus` | (b); note `ImageRef` is **not** in `runtime-config` (defined in `runtime::image`), so it is gated, not (a) |
+| `lib.rs:43` `handle_boot_vm_subprocess`, `lib.rs:47` `validation` | boot/prereq FFI | (b) |
+| `lib.rs` `pub mod agent_sandbox`, `pub mod sandbox`, `Sandbox` alias | `AgentSandbox`, `Sandbox` (`agent_sandbox.rs`, `sandbox.rs`, 40+ errors) | (b) |
+| `error.rs:26` | `Error::Runtime(#[from] runtime::Error)` | (b) variant gated |
+| `config/file.rs:7` | `Mount, MountType, NetworkConfig, NetworkMode, NetworkScope, PortMapping, ProjectConfig, SandboxConfig, WorkspaceMode` | (a) |
+| `config/mod.rs:416,454,514` | `SandboxConfig`, `ProjectConfig` | (a) |
+| `deploy/mount_planner.rs:63-67` (+ tests) | `Mount`, `MountType` | (a) |
+| `deploy/mod.rs:200`, `session.rs:435` (tests) | `SandboxConfig` | (a) |
+| `project.rs:1917,1920` (+ test) | `Mount` | (a) |
+| `sandbox.rs:468` `setup_project_mount` | `ProjectMount` + `runtime::Error::SandboxCreationFailed`, `ProgressFn`; called by the TUI at `src/tui/run.rs:1512` as `sandbox::sandbox::setup_project_mount` | (c) lives in a (b) module; must be moved or re-homed ungated (needs an FFI-free error type in place of `runtime::Error`) |
+
+Without `vm`: `DeployPlanner::plan` and the whole `deploy` module,
+`agents_registry`, `providers` and `project::ProjectMount` all compile
+unchanged (no source edits needed in them beyond the (a) swaps above).
+
+`src/deploy.rs` (`deploy_plan_for`, `materialize_plan`,
+`extra_mounts_from_plan`) reaches no FFI-only item: it uses only
+`runtime::config::*` (the `runtime-config` re-export) and the ungated
+`sandbox::{deploy, AgentSandboxConfig, AgentType, ResolvedAgentConfig,
+McpServerConfig, Permissions}`. It needs only its `runtime::config` paths
+repointed to `runtime_config` when it moves into `crates/host`.
+
+Findings that change Task 1/2 scope (neither is a blocker):
+
+1. **`gateway` pulls `runtime` transitively.** `sandbox/crates/gateway/Cargo.toml`
+   declares `runtime`, but no `gateway` source references it. Until that unused
+   dependency is removed, `sandbox --no-default-features` still links
+   `libkrun-sys` (verified with `cargo tree -i libkrun-sys`). Removing the line
+   is sufficient. This must be part of Task 1.
+2. **`setup_project_mount` (class c)** is the only real code move. Options:
+   (A, recommended) move it to `project.rs` (ungated), returning
+   `crate::error::Result` with a new ungated error variant (or
+   `anyhow`), keep a `#[cfg(feature = "vm")]` wrapper in `sandbox.rs` mapping
+   to `runtime::Error`, and repoint `src/tui/run.rs:1512`; (B) leave it in the
+   gated module and have `crates/host` reimplement the
+   `detect`/`setup`/`mount_config` sequence (duplicates logic, risks TUI/desktop
+   drift; not recommended).
+3. `SandboxInfo`, `SandboxStatus`, `SandboxRegistry` are gated with `vm`;
+   host-side code must use the protocol types instead (as `crates/host`
+   already does).
+
 ### 5.5 Protocol additions (additive, capability-gated)
 
 Required for full console parity; each lands in `crates/protocol`, the helper,
