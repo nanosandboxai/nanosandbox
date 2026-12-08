@@ -154,9 +154,9 @@ fn env0_parsing_keeps_only_known_non_empty_names() {
 
 #[test]
 fn login_shell_import_filters_and_reports_failures() {
-    let ok = FakeShell(Ok(
-        b"SHELL=/bin/zsh\0OPENAI_API_KEY=o\0AWS_SECRET=x\0".to_vec()
-    ));
+    let ok = FakeShell(Ok(with_marker(
+        b"SHELL=/bin/zsh\0OPENAI_API_KEY=o\0AWS_SECRET=x\0",
+    )));
     let vars = import_login_shell(&ok, LOGIN_SHELL_TIMEOUT).unwrap();
     assert_eq!(vars.keys().collect::<Vec<_>>(), vec!["OPENAI_API_KEY"]);
 
@@ -171,10 +171,97 @@ fn login_shell_import_filters_and_reports_failures() {
         Some("/bin/zsh did not finish within 3 s")
     );
 
-    let no_nul = FakeShell(Ok(b"OPENAI_API_KEY=o\n".to_vec()));
+    let no_nul = FakeShell(Ok(with_marker(b"OPENAI_API_KEY=o\n")));
     assert!(import_login_shell(&no_nul, LOGIN_SHELL_TIMEOUT)
         .unwrap_err()
         .contains("-0"));
+    let no_marker = FakeShell(Ok(b"OPENAI_API_KEY=o\0".to_vec()));
+    assert!(import_login_shell(&no_marker, LOGIN_SHELL_TIMEOUT)
+        .unwrap_err()
+        .contains("did not print its environment"));
+}
+
+fn with_marker(env: &[u8]) -> Vec<u8> {
+    [ENV_MARKER, env].concat()
+}
+
+#[test]
+fn profile_noise_before_marker_is_ignored() {
+    // A profile that prints without a newline would otherwise glue its text
+    // onto the first variable's name.
+    let noisy = FakeShell(Ok([
+        b"Welcome! OPENROUTER_API_KEY=fake-from-motd".as_slice(),
+        ENV_MARKER,
+        b"OPENAI_API_KEY=o\0".as_slice(),
+    ]
+    .concat()));
+    let vars = import_login_shell(&noisy, LOGIN_SHELL_TIMEOUT).unwrap();
+    assert_eq!(
+        vars,
+        HashMap::from([("OPENAI_API_KEY".to_string(), "o".to_string())])
+    );
+    // The real script prints exactly the marker the parser looks for.
+    let home = tempfile::tempdir().unwrap();
+    let mut sh = Command::new("/bin/sh");
+    sh.args(["-c", LOGIN_SHELL_SCRIPT])
+        .env_clear()
+        .env("HOME", home.path())
+        .env("OPENAI_API_KEY", "o");
+    let out = run_with_timeout(sh, Duration::from_secs(5)).unwrap();
+    assert!(out.windows(ENV_MARKER.len()).any(|w| w == ENV_MARKER));
+}
+
+/// Whether `pid` is still alive (a zombie counts as gone once reaped).
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks for existence.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+#[test]
+fn login_shell_import_times_out_when_background_child_holds_stdout() {
+    let home = tempfile::tempdir().unwrap();
+    let pidfile = home.path().join("bg.pid");
+    // Like `cmd &` in .zprofile: the shell exits at once, its background
+    // child keeps the inherited stdout open.
+    let mut sh = Command::new("/bin/sh");
+    sh.args([
+        "-c",
+        "sleep 30 & echo $! > \"$HOME/bg.pid\"; printf '\\0NSB_ENV_START\\0OPENAI_API_KEY=o\\0'",
+    ])
+    .env("HOME", home.path());
+    let started = Instant::now();
+    let err = run_with_timeout(sh, Duration::from_millis(500)).unwrap_err();
+    assert!(err.contains("kept its output open"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(5), "did not hang");
+    let pid: i32 = std::fs::read_to_string(&pidfile)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let gone = (0..100).any(|_| {
+        if alive(pid) {
+            std::thread::sleep(Duration::from_millis(20));
+            false
+        } else {
+            true
+        }
+    });
+    if !gone {
+        // Never leave the child behind, even when the assertion fails.
+        // SAFETY: plain syscall on the pid this test started.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    assert!(gone, "the background child was killed with the group");
+}
+
+#[test]
+fn login_shell_output_is_capped() {
+    let mut big = Command::new("/bin/sh");
+    big.args(["-c", "head -c 3000000 /dev/zero"]);
+    let started = Instant::now();
+    let err = run_with_timeout(big, Duration::from_secs(5)).unwrap_err();
+    assert!(err.contains("more than 1024 KiB"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 #[test]

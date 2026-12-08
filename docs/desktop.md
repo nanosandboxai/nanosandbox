@@ -331,10 +331,15 @@ Every choice is saved by the Rust core to `settings.json` (see
   test can touch the real Keychain / Secret Service.
 - Only provider key names the catalog knows can be saved, removed or imported.
 - *Import from login shell* is **off by default**. When on, the app runs
-  `$SHELL -l -c 'env -0'` once at launch (and when the switch is turned on),
-  stdin closed, with a 3 s timeout (killed after it), and keeps **only** the
-  provider key names the catalog knows — not the rest of the environment.
-  A failure (timeout, non-zero exit, an `env` without `-0`) is shown as a
+  `$SHELL -l -c` once at launch (and when the switch is turned on) with a
+  script that prints a marker and then `env -0`, so whatever the profile
+  prints first is ignored. The shell runs with stdin closed in its own process
+  group; the 3 s timeout covers both the shell and its output closing (a
+  background job the profile started may keep stdout open), at most 1 MiB of
+  output is read, and the whole group is killed afterwards (or on timeout).
+  It keeps **only** the provider key names the catalog knows — not the rest
+  of the environment.
+  A failure (timeout, oversized output, non-zero exit, no marker, an `env` without `-0`) is shown as a
   notice and on the page. Turning it off forgets what it imported.
 
 ### Workspace layouts

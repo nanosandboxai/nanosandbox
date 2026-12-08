@@ -352,7 +352,8 @@ pub trait ShellRunner {
     fn run(&self, timeout: Duration) -> Result<Vec<u8>, String>;
 }
 
-/// `$SHELL -l -c 'env -0'` (stdin closed, stderr discarded).
+/// `$SHELL -l -c '<marker>; env -0'` (stdin closed, stderr discarded, own
+/// process group).
 pub struct LoginShell {
     pub shell: String,
 }
@@ -372,49 +373,99 @@ impl LoginShell {
 impl ShellRunner for LoginShell {
     fn run(&self, timeout: Duration) -> Result<Vec<u8>, String> {
         let mut cmd = Command::new(&self.shell);
-        cmd.args(["-l", "-c", "env -0"]);
+        cmd.args(["-l", "-c", LOGIN_SHELL_SCRIPT]);
         run_with_timeout(cmd, timeout)
     }
 }
 
-/// Run `cmd`, collect its stdout, and kill it if it outlives `timeout`.
+/// Printed before `env -0` so whatever the profile prints first is ignored.
+pub const ENV_MARKER: &[u8] = b"\0NSB_ENV_START\0";
+/// What the login shell runs: the marker, then the environment.
+pub const LOGIN_SHELL_SCRIPT: &str = "printf '\\0NSB_ENV_START\\0'; env -0";
+/// The most output the import reads from the shell.
+pub const MAX_SHELL_OUTPUT: u64 = 1 << 20;
+
+/// Kill every process in group `pgid` (the shell and anything its profile
+/// started); a group that is already gone is fine.
+fn kill_group(pgid: u32) {
+    if let Ok(pgid) = libc::pid_t::try_from(pgid) {
+        // SAFETY: plain syscall; a negative pid addresses the process group.
+        unsafe {
+            libc::kill(-pgid, libc::SIGKILL);
+        }
+    }
+}
+
+/// Run `cmd` in its own process group, collect at most [`MAX_SHELL_OUTPUT`]
+/// bytes of stdout, and give up at `timeout` — counting both the command
+/// and its output closing (a background child the profile started may keep
+/// stdout open after the shell exits). On timeout, an oversized output, or
+/// once the output is read, the whole group is killed.
 pub fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>, String> {
+    use std::os::unix::process::CommandExt;
     let shown = cmd.get_program().to_string_lossy().into_owned();
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
         .map_err(|e| format!("could not start {shown}: {e}"))?;
-    let Some(mut stdout) = child.stdout.take() else {
-        child.kill().ok();
+    let pgid = child.id();
+    let fail = |child: &mut std::process::Child, msg: String| {
+        kill_group(pgid);
         child.wait().ok();
-        return Err(format!("{shown} has no stdout"));
+        Err(msg)
     };
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        stdout.read_to_end(&mut buf).map(|_| buf)
-    });
+    let Some(stdout) = child.stdout.take() else {
+        return fail(&mut child, format!("{shown} has no stdout"));
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("login-shell-read".into())
+        .spawn(move || {
+            let mut buf = Vec::new();
+            let res = stdout
+                .take(MAX_SHELL_OUTPUT + 1)
+                .read_to_end(&mut buf)
+                .map(|_| buf);
+            // The receiver may have given up already.
+            tx.send(res).ok();
+        });
+    if let Err(e) = spawned {
+        return fail(&mut child, format!("could not read {shown}'s output: {e}"));
+    }
     let deadline = Instant::now() + timeout;
+    let timed_out = || format!("{shown} did not finish within {} s", timeout.as_secs_f32());
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() >= deadline => {
-                child.kill().ok();
-                child.wait().ok();
-                return Err(format!(
-                    "{shown} did not finish within {} s",
-                    timeout.as_secs_f32()
-                ));
-            }
+            Ok(None) if Instant::now() >= deadline => return fail(&mut child, timed_out()),
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(format!("waiting for {shown}: {e}")),
+            Err(e) => return fail(&mut child, format!("waiting for {shown}: {e}")),
         }
     };
-    let out = reader
-        .join()
-        .map_err(|_| format!("reading {shown}'s output failed"))?
-        .map_err(|e| format!("reading {shown}'s output: {e}"))?;
+    let out = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => return fail(&mut child, format!("reading {shown}'s output: {e}")),
+        Err(_) => {
+            return fail(
+                &mut child,
+                format!(
+                    "{} (a process it started kept its output open)",
+                    timed_out()
+                ),
+            )
+        }
+    };
+    // Nothing the profile left running outlives the import.
+    kill_group(pgid);
+    if out.len() as u64 > MAX_SHELL_OUTPUT {
+        return Err(format!(
+            "{shown} printed more than {} KiB",
+            MAX_SHELL_OUTPUT / 1024
+        ));
+    }
     if !status.success() {
         return Err(format!("{shown} exited with {status}"));
     }
@@ -434,16 +485,21 @@ pub fn parse_env0(bytes: &[u8], known: &BTreeMap<String, Vec<String>>) -> HashMa
         .collect()
 }
 
-/// Run the login shell once and keep only the known provider key names.
+/// Run the login shell once and keep only the known provider key names
+/// printed after [`ENV_MARKER`].
 pub fn import_login_shell(
     runner: &dyn ShellRunner,
     timeout: Duration,
 ) -> Result<HashMap<String, String>, String> {
     let out = runner.run(timeout)?;
-    if !out.contains(&0) && !out.is_empty() {
+    let Some(at) = out.windows(ENV_MARKER.len()).position(|w| w == ENV_MARKER) else {
+        return Err("the login shell did not print its environment".into());
+    };
+    let env = &out[at + ENV_MARKER.len()..];
+    if !env.contains(&0) && !env.is_empty() {
         return Err("the login shell's env does not support -0".into());
     }
-    Ok(parse_env0(&out, &known_keys()))
+    Ok(parse_env0(env, &known_keys()))
 }
 
 #[cfg(test)]
