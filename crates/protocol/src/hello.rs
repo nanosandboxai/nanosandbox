@@ -73,6 +73,15 @@ impl Capability {
         ]
     }
 
+    /// Whether this capability is advertised only to a client that sent
+    /// `accept_unknown_capabilities: true`. Rust clients up to and including
+    /// 0.3.0 (the `nanosb` CLI/TUI, the Rust SDK) reject a capability string
+    /// they do not know in `hello_ok`; every capability added after 0.3.0 is
+    /// therefore withheld from a hello that did not opt in.
+    pub fn requires_opt_in(self) -> bool {
+        matches!(self, Capability::Images)
+    }
+
     /// Stable wire string.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -109,6 +118,13 @@ pub struct HelloRequest {
     pub protocol_min: String,
     /// Inclusive upper bound of protocol versions the client understands.
     pub protocol_max: String,
+    /// The client ignores capability strings it does not know, so the helper
+    /// may advertise capabilities added after 0.3.0
+    /// ([`Capability::requires_opt_in`]). Absent (older clients) means
+    /// `false`: those clients reject unknown capabilities and get the 0.3.0
+    /// list. Additive; never changes the protocol version.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accept_unknown_capabilities: bool,
 }
 
 impl HelloRequest {
@@ -118,7 +134,20 @@ impl HelloRequest {
             sdk_version: env!("CARGO_PKG_VERSION").to_string(),
             protocol_min: protocol.to_string(),
             protocol_max: protocol.to_string(),
+            // This crate's `HelloResponse` drops unknown capabilities.
+            accept_unknown_capabilities: true,
         }
+    }
+
+    /// The capabilities to advertise to this client out of `offered`:
+    /// everything when it opted in to unknown capabilities, else only those
+    /// a 0.3.0 client knows.
+    pub fn negotiate(&self, offered: &[Capability]) -> Vec<Capability> {
+        offered
+            .iter()
+            .copied()
+            .filter(|c| self.accept_unknown_capabilities || !c.requires_opt_in())
+            .collect()
     }
 
     /// Whether this client's range intersects a single server version.
@@ -254,6 +283,33 @@ mod tests {
             Capability::Images
         );
         assert!(Capability::all().contains(&Capability::Images));
+    }
+
+    #[test]
+    fn opt_in_capabilities_are_withheld_from_old_clients() {
+        // A pre-0.3.1 client's hello has no `accept_unknown_capabilities`.
+        let old: HelloRequest = serde_json::from_str(
+            r#"{"client":"nanosb-client","sdk_version":"0.3.0","protocol_min":"1.0.0","protocol_max":"1.0.0"}"#,
+        )
+        .unwrap();
+        assert!(!old.accept_unknown_capabilities);
+        let offered = [Capability::Lifecycle, Capability::Images];
+        assert_eq!(old.negotiate(&offered), vec![Capability::Lifecycle]);
+
+        // Clients built from this crate opt in and see everything.
+        let new = HelloRequest::new("nanosb-client", "1.0.0");
+        assert!(new.accept_unknown_capabilities);
+        assert_eq!(new.negotiate(&offered), offered.to_vec());
+        let wire = serde_json::to_string(&new).unwrap();
+        assert!(
+            wire.contains(r#""accept_unknown_capabilities":true"#),
+            "{wire}"
+        );
+
+        // Every capability a 0.3.0 client knew is still sent to it.
+        for c in Capability::all() {
+            assert_eq!(c.requires_opt_in(), *c == Capability::Images, "{c:?}");
+        }
     }
 
     #[test]

@@ -64,7 +64,9 @@ These are the observable behaviours of `nanosb-conformance serve` (see
 
 - **`hello` is auto-answered.** The server replies to every `hello` frame with
   `{"type":"hello_ok","protocol":"1.0.0","helper_version":"...","capabilities":[...]}`
-  using the scenario's `capabilities`. `hello` is never a step.
+  using the scenario's `capabilities`, minus those added after 0.3.0 (such as
+  `images`) when the `hello` did not send `accept_unknown_capabilities: true`.
+  `hello` is never a step.
 - **Steps are matched in order.** The server keeps a cursor into `steps`. Each
   incoming request is matched against the first step at or after the cursor
   whose `expect` matches (a step with no `expect` matches anything). A match

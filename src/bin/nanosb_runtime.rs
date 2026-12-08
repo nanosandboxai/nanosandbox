@@ -185,7 +185,9 @@ fn handle(stream: UnixStream) -> anyhow::Result<()> {
             let ok = Response::HelloOk(HelloResponse {
                 protocol: PROTOCOL_VERSION.to_string(),
                 helper_version: HELPER_VERSION.to_string(),
-                capabilities: capabilities(),
+                // Capabilities added after 0.3.0 only for clients that
+                // ignore unknown ones (older Rust clients reject them).
+                capabilities: hello.negotiate(&capabilities()),
             });
             write_message(&mut writer, &ok)?;
             continue;
@@ -1051,6 +1053,49 @@ fn stop_sandbox(name: &str) {
 #[cfg(test)]
 mod tests {
     use super::{bind_unless_served, relay_fs_write, security_rejection};
+
+    /// Send `hello` to a helper connection and return the advertised
+    /// capability strings.
+    fn hello_caps(hello: serde_json::Value) -> Vec<String> {
+        use std::io::{BufRead, Write};
+        let (mut client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let t = std::thread::spawn(move || super::handle(server));
+        writeln!(client, "{hello}").unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(client.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        drop(client);
+        let _ = t.join();
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["type"], "hello_ok", "{line}");
+        v["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// Rust clients up to 0.3.0 reject unknown capabilities: an old-style
+    /// hello gets the 0.3.0 list, a client that opts in gets `images`.
+    #[test]
+    fn images_is_advertised_only_to_opted_in_clients() {
+        let v = nanosb_protocol::PROTOCOL_VERSION;
+        let old = serde_json::json!({
+            "type": "hello", "client": "nanosb-client", "sdk_version": "0.3.0",
+            "protocol_min": v, "protocol_max": v,
+        });
+        let caps = hello_caps(old);
+        assert!(caps.contains(&"lifecycle".to_string()), "{caps:?}");
+        assert!(!caps.contains(&"images".to_string()), "{caps:?}");
+
+        let new = serde_json::to_value(nanosb_protocol::Request::Hello(
+            nanosb_protocol::HelloRequest::new("nanosb-client", v),
+        ))
+        .unwrap();
+        assert!(hello_caps(new).contains(&"images".to_string()));
+    }
 
     /// Regression: the helper relayed only the sandbox's side of
     /// `fs_write_stream`, so the client's `fs_data` frames were never read and

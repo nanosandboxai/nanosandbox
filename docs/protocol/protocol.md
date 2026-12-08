@@ -47,7 +47,8 @@ check capabilities before calling an optional verb.
   "client": "nanosb-sdk-python",
   "sdk_version": "0.1.0",
   "protocol_min": "1.0.0",
-  "protocol_max": "1.0.0"
+  "protocol_max": "1.0.0",
+  "accept_unknown_capabilities": true
 }
 ```
 
@@ -55,6 +56,11 @@ check capabilities before calling an optional verb.
 - `sdk_version` — client version (informational).
 - `protocol_min` / `protocol_max` — inclusive range of protocol versions the
   client understands. The helper negotiates a version in the intersection.
+- `accept_unknown_capabilities` — optional, default `false`. `true` says the
+  client ignores capability strings it does not know, so the helper may
+  advertise capabilities added after 0.3.0 (today: `images`). A hello without
+  it gets only the capabilities a 0.3.0 client knows. Additive: it never
+  changes the protocol version.
 
 ### `hello_ok` response
 
@@ -92,13 +98,15 @@ Clients gate optional verbs on these. The full set (`Capability::all()`):
 | `images` | `image_list` / `image_pull` / `image_remove` / `image_prune` — advertised by the `nanosb-runtime` helper only, never by a sandbox supervisor |
 
 Clients must **ignore capability strings they do not know**: new
-capabilities are additive and never change the protocol version. The Rust
-reference client (`nanosb-protocol`) does so from this release on;
-already-shipped Rust clients (`nanosb-protocol` ≤ 0.3.0 — the `nanosb`
-CLI/TUI, the Rust SDK, the desktop app) reject an unknown capability in
-`hello_ok`, so a helper that advertises `images` needs Rust clients from this
-release or later. The other language SDKs keep capabilities as plain strings
-and already tolerate unknown ones.
+capabilities are additive and never change the protocol version. Rust clients
+up to and including 0.3.0 (`nanosb-protocol` ≤ 0.3.0 — the `nanosb` CLI/TUI,
+the Rust SDK) reject an unknown capability in `hello_ok`, so the helper
+withholds every capability added after 0.3.0 (today: `images`) unless the
+`hello` sent `accept_unknown_capabilities: true`. Clients built from this
+release on (`HelloRequest::new` in `nanosb-protocol`, and so `nanosb-client`,
+the Rust SDK, the desktop app and the CLI) opt in. The other language SDKs
+keep capabilities as plain strings and tolerate unknown ones; they may send
+`accept_unknown_capabilities: true` to see `images`.
 
 Version comparison is numeric segment-by-segment (`cmp_version`); a client's
 range intersects a server version via `version_in_range`.

@@ -139,7 +139,18 @@ fn handle_conn(
         };
         let ty = req.get("type").and_then(Value::as_str).unwrap_or("");
         if ty == "hello" {
-            if write_message(&mut writer, &hello_response(&caps)).is_err() {
+            // Like the helper: capabilities added after 0.3.0 only for a
+            // client that opted in to unknown ones.
+            let opted_in = req
+                .get("accept_unknown_capabilities")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let advertised: Vec<Capability> = caps
+                .iter()
+                .copied()
+                .filter(|c| opted_in || !c.requires_opt_in())
+                .collect();
+            if write_message(&mut writer, &hello_response(&advertised)).is_err() {
                 return;
             }
             continue;
@@ -376,6 +387,32 @@ mod tests {
         assert_eq!(
             h.capabilities,
             vec![Capability::Lifecycle, Capability::Exec]
+        );
+    }
+
+    /// An old-style hello (no `accept_unknown_capabilities`) does not get
+    /// capabilities added after 0.3.0; a new one does.
+    #[test]
+    fn hello_withholds_opt_in_capabilities_from_old_clients() {
+        let s = scenario_with(vec![], vec!["lifecycle", "images"]);
+        let server = ConformanceServer::start(s, None, None).unwrap();
+        let (mut stream, mut reader) = connect(server.path());
+        let old = serde_json::json!({
+            "type": "hello", "client": "old", "sdk_version": "0.3.0",
+            "protocol_min": PROTOCOL_VERSION, "protocol_max": PROTOCOL_VERSION,
+        });
+        write_message(&mut stream, &old).unwrap();
+        let mut scratch = String::new();
+        let raw: Value = read_message(&mut reader, &mut scratch).unwrap().unwrap();
+        assert_eq!(raw["capabilities"], serde_json::json!(["lifecycle"]));
+
+        let (mut stream, mut reader) = connect(server.path());
+        let Response::HelloOk(h) = hello(&mut stream, &mut reader) else {
+            panic!("expected hello_ok");
+        };
+        assert_eq!(
+            h.capabilities,
+            vec![Capability::Lifecycle, Capability::Images]
         );
     }
 
