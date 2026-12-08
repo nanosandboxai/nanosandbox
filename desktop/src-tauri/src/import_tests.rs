@@ -508,3 +508,39 @@ fn desktop_import_never_sets_process_env() {
         "set after"
     );
 }
+
+#[test]
+fn recreated_entry_switches_its_existing_pane_to_headless() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("sandbox.yml");
+    std::fs::write(&file, "sandboxes:\n  web:\n    image: alpine\n").unwrap();
+    let h = Harness {
+        ws: Workspace::default(),
+        root: tempfile::tempdir().unwrap(),
+        notified: AtomicUsize::new(0),
+    };
+    // An interactive pane already shows "web" (e.g. attached from the table).
+    let id = h.ws.add(
+        crate::store::NewPane {
+            sandbox: "web".into(),
+            mode: PaneMode::Interactive,
+            ..Default::default()
+        },
+        None,
+    );
+    h.ws.set_status(id, crate::store::PaneStatus::Connected);
+    let apply = |_: &ApplyPlan| -> Result<Option<u32>, ApplyFailure> { Ok(Some(5)) };
+    let (res, _) = h.run(&file, &["web"], &apply);
+    let results = res.unwrap();
+    assert_eq!(results[0].pane_id, Some(id), "the existing pane is reused");
+    let panes = h.ws.snapshot().panes;
+    assert_eq!(panes.len(), 1);
+    assert_eq!(panes[0].mode, PaneMode::Headless, "no exec PTY after apply");
+    assert_eq!(
+        panes[0].status,
+        crate::store::PaneStatus::Loading {
+            step: crate::store::ATTACH_STEP.into()
+        },
+        "the log view (re)attaches"
+    );
+}

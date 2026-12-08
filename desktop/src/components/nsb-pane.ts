@@ -6,9 +6,11 @@ import type { ApiError } from "../ipc/bindings/ApiError";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
 import { toApiError } from "../ipc/client";
-import { canOpenTerminal, isWebUrl, loadingSteps, paneStatusText, shortId, statusDot } from "../panes";
+import { canFollowLogs, canOpenTerminal, isAttaching, isWebUrl, loadingSteps, paneStatusText, shortId, statusDot } from "../panes";
 import type { NsbTerminal } from "./nsb-terminal";
+import type { NsbLogView } from "./nsb-log-view";
 import "./nsb-terminal";
+import "./nsb-log-view";
 import "./nsb-toast";
 
 /** What a pane header asks the workspace to do. */
@@ -41,6 +43,8 @@ export class NsbPane extends LitElement {
     pane: { attribute: false },
     focused: { type: Boolean, reflect: true },
     zoomed: { type: Boolean, reflect: true },
+    // Reactive so a hidden headless pane stops following its logs.
+    hidden: { type: Boolean, reflect: true },
     menuOpen: { state: true },
     authUrl: { state: true },
     notice: { state: true },
@@ -222,6 +226,15 @@ export class NsbPane extends LitElement {
     return this.renderRoot.querySelector("nsb-terminal");
   }
 
+  private get logView(): NsbLogView | null {
+    return this.renderRoot.querySelector("nsb-log-view");
+  }
+
+  /** Headless panes (no exec PTY) show the sandbox's logs read-only. */
+  private get headless(): boolean {
+    return this.pane?.mode === "Headless";
+  }
+
   private act(action: PaneAction): void {
     const id = this.pane?.id;
     if (id === undefined) return;
@@ -238,17 +251,20 @@ export class NsbPane extends LitElement {
 
   /** `/reconnect`: reopen the terminal session. */
   reconnect(): Promise<void> {
+    if (this.headless) return this.logView?.restart() ?? Promise.resolve();
     return this.terminal?.reconnect() ?? Promise.resolve();
   }
 
   /** `/copy`: copy the terminal's text to the clipboard. */
   async copy(): Promise<void> {
-    const text = this.terminal?.bufferText() ?? "";
+    const text = (this.headless ? this.logView?.text() : this.terminal?.bufferText()) ?? "";
     await navigator.clipboard.writeText(text);
   }
 
   /** Plain text typed in the footer, sent like the TUI does (with Enter). */
   sendText(text: string): void {
+    // A headless pane is read-only.
+    if (this.headless) return;
     this.terminal?.sendText(`${text}\r`);
   }
 
@@ -312,8 +328,8 @@ export class NsbPane extends LitElement {
   }
 
   private renderChips(pane: Pane) {
-    if (pane.status.kind === "Loading") return html`<span class="chip">starting</span>`;
     const headless = pane.mode === "Headless";
+    if (pane.status.kind === "Loading" && !(headless && isAttaching(pane.status))) return html`<span class="chip">starting</span>`;
     // A headless pane shows its exit in the output; an interactive one in the header.
     const status =
       pane.status.kind === "Error" || (pane.status.kind === "Exited" && !headless)
@@ -331,6 +347,8 @@ export class NsbPane extends LitElement {
 
   private renderSteps(pane: Pane) {
     if (pane.status.kind !== "Loading") return nothing;
+    // The log view is already showing: nothing to wait for.
+    if (pane.mode === "Headless" && isAttaching(pane.status)) return nothing;
     const glyph = { done: "✓", now: "◌", pending: "○" } as const;
     return html`<div class="loading" role="status">
       <div class="steps">
@@ -345,7 +363,7 @@ export class NsbPane extends LitElement {
     const loading = pane.status.kind === "Loading";
     return html`
       <div class="ph" @mousedown=${() => !this.focused && this.act("focus")}>
-        <span class="dot ${statusDot(pane.status)}"></span>
+        <span class="dot ${pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status)}"></span>
         <span class="n">${pane.display_name ?? pane.agent ?? pane.sandbox}</span>
         <span class="m">${shortId(pane)}</span>
         ${this.renderChips(pane)}
@@ -359,7 +377,9 @@ export class NsbPane extends LitElement {
         </span>
       </div>
       <div class="body">
-        <nsb-terminal
+        ${pane.mode === "Headless"
+          ? html`<nsb-log-view .sandbox=${pane.sandbox} .active=${canFollowLogs(pane.status) && !this.hidden}></nsb-log-view>`
+          : html`<nsb-terminal
           .sandbox=${pane.sandbox}
           .paneId=${pane.id}
           .active=${canOpenTerminal(pane.status)}
@@ -368,7 +388,7 @@ export class NsbPane extends LitElement {
           @nsb-open-url=${(e: CustomEvent<string>) => void this.open(e.detail)}
           @nsb-pty-exit=${(e: CustomEvent<PtyExit>) => e.stopPropagation()}
           @nsb-pty-error=${(e: CustomEvent<ApiError>) => e.stopPropagation()}
-        ></nsb-terminal>
+        ></nsb-terminal>`}
         ${this.renderSteps(pane)}
       </div>
       ${this.renderToast()}

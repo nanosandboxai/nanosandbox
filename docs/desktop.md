@@ -218,7 +218,7 @@ listed in a notice; `nanosb cleanup` stays the manual fallback.
 
 | View | What it does |
 |---|---|
-| Workspace (⌘1) | The pane grid, the slash-command input and the side drawer (focused pane's facts, changed files, View diff, **Upload…**, Env, MCP). Upload… sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the drawer, the result in the output area |
+| Workspace (⌘1) | The pane grid (interactive panes run the agent in a terminal; **headless** panes — headless New agents and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the slash-command input and the side drawer (focused pane's facts, changed files, View diff, **Upload…**, Env, MCP). Upload… sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the drawer, the result in the output area |
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, the detail drawer (Overview, Logs, Files, Snapshots, Env), and [Import sandbox.yml](#import-sandboxyml) |
 | Images, Volumes | The shared image cache; volumes (through a running sandbox) |
 | Secrets | Secret **names** across every running sandbox (Name / Sandbox / ✕ remove, with a confirm), ＋ Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new agents read provider keys from the app's environment. With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name |
@@ -270,9 +270,10 @@ drops) deploys a manifest exactly like `nanosb apply -f <file>`:
   reason. A failure does not stop the other entries; a sandbox whose start
   failed after its supervisor was spawned is stopped again, so nothing is
   left half-made. Each started sandbox gets a Workspace pane the app owns
-  (`/destroy` may remove it), headless because `nanosb apply` boots the agent
-  as the VM's command with no exec PTY; the projects they mount become recent
-  projects.
+  (`/destroy` may remove it; an existing pane for that sandbox is reused).
+  The pane is *headless* — `nanosb apply` boots the agent as the VM's command
+  with no exec PTY — so it follows the sandbox's logs read-only (see
+  [Views](#views)); the projects they mount become recent projects.
 - The app adds the New agent labels (`nanosb.agent`, `nanosb.model`,
   `nanosb.project`) so the Sandboxes view shows them. `nanosb.*` labels and
   the env are not part of the config hash (one shared function,
@@ -405,12 +406,8 @@ driver, so the screen flows are covered by Playwright against the mock IPC.
 - **`/destroy` and older panes.** Panes restored from a `workspace.json`
   written before the app recorded which agents it created count as attached,
   so `/destroy` keeps them (use `/kill`).
-- **Imported sandboxes have no terminal.** `nanosb apply` (and so Import
-  sandbox.yml) starts the agent as the VM's command without the exec agent,
-  so an imported sandbox's pane cannot attach a terminal (the same holds for
-  headless New agent panes); use the Sandboxes drawer's Logs tab. An import
-  cannot be cancelled once Apply starts (each entry waits up to 5 minutes for
-  its sandbox to run).
+- **An import cannot be cancelled** once Apply starts (each entry waits up
+  to 5 minutes for its sandbox to run).
 - **Unsigned releases.** Without the Apple secrets the macOS build is ad-hoc
   signed and not notarized (see [Install](#install)).
 - **AppImage / mounted `.dmg`.** The bundled helper is started detached and

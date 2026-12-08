@@ -26,6 +26,7 @@ import type { WorkspaceSnapshot } from "./bindings/WorkspaceSnapshot";
 import type { AgentOption } from "./bindings/AgentOption";
 import type { NewAgentReq } from "./bindings/NewAgentReq";
 import type { PaletteItem } from "./bindings/PaletteItem";
+import type { LogLineDto } from "./bindings/LogLineDto";
 import type { RecentProject as RecentProjectEntry } from "./bindings/RecentProject";
 import { METRICS_EVENT, WORKSPACE_EVENT } from "./client";
 import { drawerHandle } from "./mock-drawer";
@@ -132,7 +133,7 @@ function workspace(screen: MockScreen): WorkspaceSnapshot {
       pane(1, { sandbox: "claude-a3f9c1", agent: "claude", model: "opus-4", branch: "nanosb/a3f9c1" }),
       pane(2, { sandbox: "codex-7be210", agent: "codex", model: "gpt-5", branch: "nanosb/7be210" }),
       pane(3, { sandbox: "goose-c41d08", agent: "goose", model: "sonnet", branch: "nanosb/c41d08", status: { kind: "Loading", step: GOOSE_STEPS[0] } }),
-      pane(4, { sandbox: "opencode-91aa4e", agent: "opencode", mode: "Headless" }),
+      pane(4, { sandbox: "opencode-91aa4e", agent: "opencode", mode: "Headless", status: { kind: "Exited", code: 0 } }),
       pane(5, { sandbox: "web-preview" })
     ],
     focused: 1,
@@ -182,16 +183,20 @@ const OUTPUT: Record<number, string> = {
       "{d:• Edited} docs/runtime-setup.md {g:(+34 -2)}",
       "",
       "{y:▌} Working (12s · esc to interrupt)"
-    ]) + HIDE_CURSOR,
-  4:
-    ansi([
-      '{d:[headless] -p "bump deps and run tests"}',
-      "{d:12:04:11} updating Cargo.lock",
-      "{d:12:04:38} cargo test --workspace",
-      "{d:12:06:02} {g:✓ exited 0} · 3 files changed",
-      "{d:            → Review diff   Keep sandbox   Kill}"
     ]) + HIDE_CURSOR
 };
+
+/** The headless pane's log stream (the sketch's pane 4 text, as log lines). */
+function headlessLogs(): LogLineDto[] {
+  const at = (hh: number, mm: number, ss: number) => new Date().setHours(hh, mm, ss, 0);
+  const lines: [number, string, string][] = [
+    [at(12, 4, 2), "system", '[headless] -p "bump deps and run tests"'],
+    [at(12, 4, 11), "stdout", "updating Cargo.lock"],
+    [at(12, 4, 38), "stdout", "cargo test --workspace"],
+    [at(12, 6, 2), "system", "✓ exited 0 · 3 files changed"]
+  ];
+  return lines.map(([t, source, data], i) => ({ cursor: String(i + 1), timestamp_ms: t, source, data }));
+}
 
 /** The palette screen's sign-in toast (sketch screen 4): claude prints its OAuth link. */
 const SIGN_IN = "\r\nhttps://claude.ai/oauth/authorize?code=true&client_id=9d1c250a&state=nsb\r\n\r\n";
@@ -393,8 +398,6 @@ class MockBackend {
     if (out && channel instanceof Channel) {
       const bytes = new TextEncoder().encode(out);
       setTimeout(() => internals().runCallback(channel.id, { index: 0, message: bytes.buffer }), 20);
-      // The headless run has finished: it shows as exited once its output is in.
-      if (paneId === 4) setTimeout(() => void this.setStatus(4, { kind: "Exited", code: 0 }), 80);
     }
     return { pane_id: paneId };
   }
@@ -471,6 +474,13 @@ class MockBackend {
         const page = this.pages.handle(cmd, args);
         if (page !== undefined) return page;
         const send = (channel: number, index: number, message: unknown) => internals().runCallback(channel, { index, message });
+        if (cmd === "logs_follow" && args.sandbox === "opencode-91aa4e" && args.onLine instanceof Channel) {
+          const ch = args.onLine.id;
+          const after = typeof args.cursor === "string" ? Number(args.cursor) : 0;
+          const lines = headlessLogs().filter((l) => Number(l.cursor) > after);
+          setTimeout(() => lines.forEach((line, i) => send(ch, i, { kind: "Line", line })), 20);
+          return { id: 4 };
+        }
         const imported = importHandle(cmd, args, send, (sandbox, agent, model) => this.importPane(sandbox, agent, model));
         if (imported !== undefined) return imported;
         const v = drawerHandle(cmd, args, (channel, index, message) => internals().runCallback(channel, { index, message }));

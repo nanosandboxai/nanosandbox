@@ -281,6 +281,18 @@ impl Workspace {
         }
     }
 
+    /// Switch pane `id` to `mode` (e.g. headless once its sandbox was
+    /// recreated without an exec PTY); `false` when the pane is gone.
+    pub fn set_mode(&self, id: u32, mode: crate::store::PaneMode) -> bool {
+        match self.lock().store.get_mut(id) {
+            Some(p) => {
+                p.mode = mode;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// `/kill` pane `id`: kill its sandbox, tear down its project clone and
     /// remove the pane. On a failed kill the pane and its clone stay. The
     /// caller closes the pane's terminal. Returns `(sandbox, teardown)`.

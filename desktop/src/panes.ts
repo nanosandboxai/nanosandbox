@@ -46,6 +46,21 @@ export function canOpenTerminal(status: PaneStatus): boolean {
   }
 }
 
+/** Whether a `Loading` status is only the terminal (or log view) attaching. */
+export function isAttaching(status: PaneStatus): boolean {
+  return status.kind === "Loading" && (status.step === ATTACH_STEP || status.step === REATTACH_STEP);
+}
+
+/**
+ * Whether a headless pane's log view follows the sandbox's logs: once the
+ * sandbox exists (attaching, live, failed, or exited — its output stays
+ * readable), not while a restored pane waits for the runtime or its agent
+ * is still being created.
+ */
+export function canFollowLogs(status: PaneStatus): boolean {
+  return status.kind !== "Loading" || isAttaching(status);
+}
+
 /** Status-dot modifier class (sketch: none = live, w = starting, i = idle, e = error). */
 export function statusDot(status: PaneStatus): string {
   switch (status.kind) {

@@ -406,12 +406,23 @@ pub struct ImportEnv<'a> {
 /// [`nanosb_host::apply::apply_planned`] with abort-on-failure).
 pub type ApplyFn<'a> = dyn Fn(&ApplyPlan) -> Result<Option<u32>, ApplyFailure> + 'a;
 
-/// The pane showing sandbox `name`: an existing one, else a new pane the
-/// desktop owns (`/destroy` may remove it). Apply boots the agent as the
-/// VM's command, with no exec PTY, so the pane is headless.
+/// The pane showing sandbox `name`: an existing one (switched to headless),
+/// else a new pane the desktop owns (`/destroy` may remove it). Apply boots
+/// the agent as the VM's command, with no exec PTY, so the pane is headless:
+/// it follows the sandbox's logs read-only.
 fn pane_for(env: &ImportEnv<'_>, c: &sandbox::AgentSandboxConfig) -> u32 {
     let name = &c.sandbox.name;
     if let Some(p) = env.ws.panes().into_iter().find(|p| &p.sandbox == name) {
+        // The sandbox was (re)started by apply, without an exec PTY: the pane
+        // shows its logs read-only from now on (its old terminal is gone).
+        env.ws.set_mode(p.id, PaneMode::Headless);
+        env.ws.set_status(
+            p.id,
+            crate::store::PaneStatus::Loading {
+                step: crate::store::ATTACH_STEP.into(),
+            },
+        );
+        (env.notify)();
         return p.id;
     }
     let id = env.ws.add(

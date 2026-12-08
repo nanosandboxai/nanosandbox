@@ -12,7 +12,9 @@ protocol capability the runtime lacks show a notice instead of failing.
 
 ## Workspace
 
-Each pane is one sandbox's terminal. Panes tile automatically (1, 2, 2×2,
+Each pane is one sandbox's terminal — or, for a *headless* agent (a headless
+New agent, or a sandbox started by Import sandbox.yml), its output: the
+sandbox's logs, read-only and followed live while the pane is shown. Panes tile automatically (1, 2, 2×2,
 3×2…), exactly like the TUI grid. A pane header shows the agent, name, sandbox
 id, branch and a status dot.
 
