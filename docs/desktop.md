@@ -298,9 +298,22 @@ Every choice is saved by the Rust core to `settings.json` (see
   from, its socket and capabilities (read-only: the helper is shared, so there
   is no restart), the outdated-runtime warning, and the data folders
   (`$NANOSB_HOME`, `$NANOSB_HOME/desktop` with `workspace.json`, `recent.json`
-  and `settings.json`, `$NANOSB_HOME/sandboxes`) with *Reveal* / *Copy*.
-- **Terminal & appearance** — the theme (Dark / Light / System) and the
-  keyboard shortcuts with this platform's modifier.
+  and `settings.json`, `$NANOSB_HOME/sandboxes`) with *Reveal* / *Copy*;
+  **Disk usage** under `$NANOSB_HOME` as a bar by directory (`/disk`'s
+  `clones`, `sandboxes`, `sessions`, `bundles`, `images` via
+  `storage_summary`, plus the free space on that disk); the **Image cache**
+  size (the sum of `image_list`, only with the runtime's `images` capability);
+  and **Cleanup**: *Preview cleanup* runs `/gc --dry-run` and *Clean up…* runs
+  `/gc` with its existing confirm — both only ever touch stopped sandboxes the
+  app created (no new destructive path).
+- **Terminal & appearance** — the theme (Dark / Light / System, also `/theme`;
+  saved in `settings.json` — the value earlier versions kept in the WebView's
+  `localStorage` is moved there once, `appearance.theme_migrated`), the
+  default Workspace layout (Tabs / Grid: the layout of a workspace that starts
+  with no panes; the Workspace's own toggle still switches), the terminal
+  font size (10–20 px), scrollback (1,000–100,000 lines) and cursor (block /
+  bar / underline, blink) — applied live to every open terminal and to new
+  ones — and the keyboard shortcuts with this platform's modifier.
 - **About** — the logo, app and runtime versions, licence and links (opened in
   the browser).
 
@@ -329,7 +342,8 @@ Every choice is saved by the Rust core to `settings.json` (see
 The toolbar's **Tabs | Grid | Zoom** (and `⊞ Layout ▾` → Tabs / Auto grid)
 picks how the visible panes show; the choice is kept in the Rust store with
 the focus and zoom, sent in every workspace snapshot, set with `layout_set`
-and saved in `workspace.json` (`layout`).
+and saved in `workspace.json` (`layout`). A workspace that starts with no
+panes opens in Settings → Terminal & appearance → *Default workspace layout*.
 
 - **Tabs** (the default; the TUI's `render_tabs_and_panel`) — a 28 px tab
   strip under the toolbar with one tab per *visible* pane (status dot, bold

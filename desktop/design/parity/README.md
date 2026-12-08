@@ -15,7 +15,7 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 | 4 · ⌘K palette (`#pal`) | `pal-sketch.png` | `pal-app.png` (stub screen `pal`) |
 | 6 · First run (`#first`) | `first-sketch.png` | `first-app.png` (stub screen `first`) |
 | Secrets page | — (not drawn) | `secrets-app.png` (stub screen `secrets`) |
-| Settings page | — (not drawn) | `settings-app.png` (stub screen `settings`) |
+| 7 · Settings (`#set`, Variant A of `settings-variants.html`) | `settings-sketch.png` (Provider keys) | `settings-keys-app.png`, `settings-defaults-app.png`, `settings-storage-app.png`, `settings-terminal-app.png`, `settings-about-app.png` (stub screen `settings`, one per section; `NSB_PARITY=1 npx playwright test e2e/settings.spec.ts -g parity`) |
 | Import sandbox.yml sheet | — (not drawn; New sandbox's sheet style) | `import-app.png` (stub screen `import`) |
 
 The sketch draws no Logs,
@@ -24,11 +24,11 @@ block (log stream, file preview), `.kv`, the `table`/`th`/`td`/`.rowact`
 styles and `.btn` (`src/components/drawer.styles.ts`). The stub's `sb` screen
 takes a drawer tab: `logs`, `files`, `snapshots` or `env`.
 
-The sketch draws no Secrets or Settings page either. They use the same
-language: the page head (`h2` + `.sub`, buttons right) and `table` of the
-Volumes page for Secrets; `.card` sections with `.kv`, `.seg` (theme), `.btn`
-and the drawer's `.rowact` (Reveal · Copy) for Settings. No sketch PNG pairs
-with them.
+The sketch draws no Secrets page either: it uses the page head (`h2` +
+`.sub`, buttons right) and `table` of the Volumes page. Settings is sketch
+screen 7, the chosen Variant A of `settings-variants.html` (kept as the
+decision record): the 220 px sub-navigation with *Find a setting*, and one
+section of `.card`s with 170 px label `.row`s at a time.
 
 ## Reproducing
 
@@ -103,4 +103,5 @@ inconsistency inside the sketch. No value is invented to close a gap.
 | Images | banner and rows together ("Data below is illustrative") | `img-app.png`: rows, no banner; `img-nocap-app.png`: banner, no rows | The sketch draws the no-capability banner over sample data. The app never shows invented data: with the `images` capability it lists the real cache and hides the banner, without it it shows the banner ("Preview — needs the `images` protocol capability …", the sketch's amber box) and lists nothing, with Pull… / Prune unused disabled. So the app's table starts 45 px higher (y 89) than the sketch's (y 134); head, buttons and every column x match (68 / 134 / 1000 / 1062; columns 56 / 476 / 638 / 780 / 948 / 1084 via `IMAGE_COLUMNS`). |
 | Images | `7 cached · 6.4 GB` over six rows (3.9 GB) | `7 cached · 6.4 GB` over seven rows | The subtitle is computed from the rows. The stub adds `ghcr.io/nanosandboxai/opencode:latest` (2.5 GB, used by the stub's `opencode-91aa4e`), the seventh image the sketch's own head counts; the six sketch rows keep their order (sorted by the Image column). |
 | Images | Tag in sans (the sketch's `td.mono` rule does not match its `td .mono` CSS) | Tag in mono | The sketch's markup marks the Tag cell `mono` and the task asks for it; unlike Volumes' Backing, Tag keeps the monospace face. |
+| Settings | sample rows, a filter box drawn as text | the stub's data; *Find a setting* is a real input | The stub serves the variant's four provider keys (the real catalog lists every key the agents accept, about a dozen) and the sketch's disk usage. Sandbox defaults list the stub catalog's four agents; the app lists every agent. The sketch's Sandbox defaults draw 4 GB memory as an example; the stub starts from the built-in defaults. |
 | Images | `⟳ ✕` as text | `⟳` re-pull, `✕` remove buttons | ⟳ pulls the image again with progress; ✕ and Prune unused ask first (an image a sandbox uses needs "Remove anyway"; the runtime refuses while one of them runs). Pull… opens a reference field with a progress line and Cancel. |

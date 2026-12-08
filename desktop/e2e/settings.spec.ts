@@ -66,3 +66,38 @@ test("provider_keys_never_show_a_value", async ({ page }) => {
   await expect(view.getByRole("region", { name: "Environment" })).toContainText("sandbox env-file → app env → login shell → Keychain");
   await expect(view.getByRole("switch", { name: "Import from login shell" })).toHaveAttribute("aria-checked", "true");
 });
+
+test("runtime_storage_shows_usage_and_previews_cleanup", async ({ page }) => {
+  const view = await openSettings(page, "storage");
+  const usage = view.getByRole("region", { name: "Disk usage" });
+  await expect(usage.locator(".total")).toHaveText("10.5 GB");
+  await expect(usage.locator(".legend")).toContainText("Images 4.2 GB");
+  await expect(usage).toContainText("200.0 GB free on this disk");
+  await view.getByRole("button", { name: "Preview cleanup" }).click();
+  await expect(view.getByRole("region", { name: "Cleanup" })).toContainText("gc dry run");
+  await view.getByRole("button", { name: "Clean up…" }).click();
+  await expect(view.getByRole("alertdialog")).toBeVisible();
+  await view.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
+  await expect(view.getByRole("alertdialog")).toBeHidden();
+});
+
+test("terminal_settings_save_and_persist", async ({ page }) => {
+  const view = await openSettings(page, "terminal");
+  await view.getByRole("group", { name: "Cursor style" }).getByRole("button", { name: "Bar" }).click();
+  await expect(view.getByRole("group", { name: "Cursor style" }).getByRole("button", { name: "Bar" })).toHaveAttribute("aria-pressed", "true");
+  await view.getByLabel("Font size").fill("16");
+  await view.getByLabel("Font size").dispatchEvent("change");
+  await expect(view.locator('[data-setting="Font size"]')).toContainText("16 px");
+  await view.getByRole("group", { name: "Default workspace layout" }).getByRole("button", { name: "Grid" }).click();
+  await expect(view.getByRole("group", { name: "Default workspace layout" }).getByRole("button", { name: "Grid" })).toHaveAttribute("aria-pressed", "true");
+});
+
+// Parity captures for desktop/design/parity (NSB_PARITY=1 npx playwright test e2e/settings.spec.ts).
+for (const section of ["keys", "defaults", "storage", "terminal", "about"]) {
+  test(`parity_settings_${section}`, async ({ page }) => {
+    test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
+    await openSettings(page, section);
+    await page.waitForTimeout(600);
+    await page.screenshot({ path: `design/parity/settings-${section}-app.png` });
+  });
+}

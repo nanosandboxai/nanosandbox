@@ -63,6 +63,48 @@ pub struct SettingsSnapshot {
     pub docs: String,
 }
 
+/// One slice of the disk-usage bar (`/disk`'s directories).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct StorageCategory {
+    /// `clones`, `sandboxes`, `sessions`, `bundles`, `images`.
+    pub label: String,
+    #[ts(type = "number")]
+    pub bytes: u64,
+}
+
+/// Settings → Runtime & storage's disk usage: `/disk`'s sizes under
+/// `$NANOSB_HOME` and the free space on its disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct StorageSummary {
+    pub home: String,
+    /// Largest first; directories that do not exist are left out.
+    pub categories: Vec<StorageCategory>,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    #[ts(type = "number | null")]
+    pub disk_free_bytes: Option<u64>,
+}
+
+/// The disk usage under `home` (the same scan as `/disk`).
+pub fn storage(home: &Path, disk_free_bytes: Option<u64>) -> StorageSummary {
+    let mut categories: Vec<StorageCategory> = nanosb_host::disk::usage(home)
+        .into_iter()
+        .map(|(label, bytes)| StorageCategory {
+            label: label.to_string(),
+            bytes,
+        })
+        .collect();
+    categories.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.label.cmp(&b.label)));
+    StorageSummary {
+        home: show(home),
+        total_bytes: categories.iter().map(|c| c.bytes).sum(),
+        categories,
+        disk_free_bytes,
+    }
+}
+
 fn show(p: &Path) -> String {
     p.display().to_string()
 }
@@ -108,6 +150,19 @@ pub async fn settings_snapshot(app: AppHandle) -> Result<SettingsSnapshot, ApiEr
         Ok(snapshot(
             &nanosb_host::supervisor::nanosb_home(),
             current_status(&app),
+        ))
+    })
+    .await
+}
+
+/// Disk usage under `$NANOSB_HOME` (walks the directories: off the main
+/// thread).
+#[tauri::command]
+pub async fn storage_summary() -> Result<StorageSummary, ApiError> {
+    blocking(|| {
+        Ok(storage(
+            &nanosb_host::supervisor::nanosb_home(),
+            nanosb_host::capacity::HostCapacity::detect().disk_free_bytes,
         ))
     })
     .await
@@ -187,6 +242,35 @@ mod tests {
             s.runtime_error.map(|e| (e.code, e.message)),
             Some((ApiErrorCode::RuntimeUnavailable, "no helper".to_string()))
         );
+    }
+
+    #[test]
+    fn storage_sums_the_disk_categories_largest_first() {
+        let home = tempfile::tempdir().unwrap();
+        let put = |dir: &str, bytes: usize| {
+            let d = home.path().join(dir);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("f"), vec![0u8; bytes]).unwrap();
+        };
+        put("images", 3000);
+        put("sandboxes", 1000);
+        put("clones", 2000);
+        std::fs::create_dir_all(home.path().join("desktop")).unwrap();
+        let s = storage(home.path(), Some(42));
+        let cats: Vec<(&str, u64)> = s
+            .categories
+            .iter()
+            .map(|c| (c.label.as_str(), c.bytes))
+            .collect();
+        assert_eq!(
+            cats,
+            vec![("images", 3000), ("clones", 2000), ("sandboxes", 1000)]
+        );
+        assert_eq!(s.total_bytes, 6000);
+        assert_eq!(s.disk_free_bytes, Some(42));
+        let empty = storage(&home.path().join("nope"), None);
+        assert!(empty.categories.is_empty());
+        assert_eq!(empty.total_bytes, 0);
     }
 
     #[test]

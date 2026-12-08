@@ -6,6 +6,7 @@ import type { ProviderKeyRow } from "../../src/ipc/bindings/ProviderKeyRow";
 import type { ProviderKeys } from "../../src/ipc/bindings/ProviderKeys";
 import type { Settings } from "../../src/ipc/bindings/Settings";
 import type { SettingsView } from "../../src/ipc/bindings/SettingsView";
+import type { StorageSummary } from "../../src/ipc/bindings/StorageSummary";
 import { defaultSettings } from "../../src/settings";
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
@@ -45,6 +46,21 @@ function keyRows(): ProviderKeyRow[] {
     { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"], source: "LoginShell", in_keychain: false },
     { key: "GEMINI_API_KEY", used_by: ["gemini"], source: "Missing", in_keychain: false }
   ];
+}
+
+const GIB = 1024 ** 3;
+const MIB = 1024 ** 2;
+
+/** The sketch's disk usage (screen 7, Runtime & storage). */
+function storage(): StorageSummary {
+  const categories = [
+    { label: "images", bytes: 4.2 * GIB },
+    { label: "sandboxes", bytes: 3.2 * GIB },
+    { label: "clones", bytes: 2.1 * GIB },
+    { label: "sessions", bytes: 640 * MIB },
+    { label: "bundles", bytes: 420 * MIB }
+  ];
+  return { home: "/Users/me/.nanosandbox", categories, total_bytes: categories.reduce((s, c) => s + c.bytes, 0), disk_free_bytes: 200 * GIB };
 }
 
 export class SettingsStub {
@@ -87,6 +103,8 @@ export class SettingsStub {
         return { settings: this.value, notices: [] } satisfies SettingsView;
       case "settings_set":
         return this.set((args.patch ?? null) as Json);
+      case "storage_summary":
+        return storage();
       case "provider_keys":
         return this.providerKeys();
       case "provider_key_set":

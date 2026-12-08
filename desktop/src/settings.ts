@@ -3,6 +3,7 @@
 // value and announces every change with a window `nsb-settings` event so
 // terminals, the theme and the New sandbox sheet can follow.
 import type { Settings } from "./ipc/bindings/Settings";
+import type { TerminalSettings } from "./ipc/bindings/TerminalSettings";
 import { toApiError } from "./ipc/client";
 import { settingsGet, settingsSet, type SettingsPatch } from "./ipc/settings";
 
@@ -69,4 +70,9 @@ export function onSettings(cb: (s: Settings) => void): () => void {
 export function resetSettingsForTests(value: Settings = defaultSettings()): void {
   current = value;
   loadNotices = [];
+}
+
+/** xterm options for Settings → Terminal (applied to new and open terminals). */
+export function xtermOptions(t: TerminalSettings): { fontSize: number; scrollback: number; cursorStyle: TerminalSettings["cursor_style"]; cursorBlink: boolean } {
+  return { fontSize: t.font_size, scrollback: t.scrollback, cursorStyle: t.cursor_style, cursorBlink: t.cursor_blink };
 }

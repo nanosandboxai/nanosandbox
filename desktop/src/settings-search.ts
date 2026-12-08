@@ -65,6 +65,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   entry("terminal", "Appearance", "look"),
   entry("terminal", "Theme", "dark", "light", "system", "appearance", "colour", "color"),
   entry("terminal", "Default workspace layout", "tabs", "grid", "layout", "workspace"),
+  entry("terminal", "Terminal", "xterm"),
   entry("terminal", "Font size", "font", "text size", "px", "zoom"),
   entry("terminal", "Scrollback", "lines", "history", "buffer"),
   entry("terminal", "Cursor", "blink", "block", "bar", "underline", "caret"),

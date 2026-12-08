@@ -21,7 +21,8 @@ const xterm = vi.hoisted(() => {
     dataHandler: ((s: string) => void) | null = null;
     binaryHandler: ((s: string) => void) | null = null;
     disposed = false;
-    constructor() {
+    constructor(opts: Record<string, unknown> = {}) {
+      this.options = { ...opts };
       FakeTerminal.last = this;
     }
     loadAddon(addon: { activate?: (t: FakeTerminal) => void }) {
@@ -227,6 +228,20 @@ describe("nsb-terminal", () => {
     const term = xterm.FakeTerminal.last;
     expect(term?.written.at(-1)).toEqual(enc.encode("hello ─"));
     el.remove();
+  });
+
+  it("applies_terminal_settings_to_new_and_open_terminals", async () => {
+    const { resetSettingsForTests, defaultSettings, SETTINGS_EVENT } = await import("../src/settings");
+    const base = defaultSettings();
+    resetSettingsForTests({ ...base, terminal: { font_size: 14, scrollback: 20000, cursor_style: "bar", cursor_blink: false } });
+    const el = await mountPane();
+    expect(lastTerm().options).toMatchObject({ fontSize: 14, scrollback: 20000, cursorStyle: "bar", cursorBlink: false });
+    const next = { ...base, terminal: { font_size: 18, scrollback: 1000, cursor_style: "underline" as const, cursor_blink: true } };
+    resetSettingsForTests(next);
+    window.dispatchEvent(new CustomEvent(SETTINGS_EVENT, { detail: next }));
+    expect(lastTerm().options).toMatchObject({ fontSize: 18, scrollback: 1000, cursorStyle: "underline", cursorBlink: true });
+    el.remove();
+    resetSettingsForTests();
   });
 
   it("sends_keystrokes_as_utf8_and_binary_as_bytes", async () => {

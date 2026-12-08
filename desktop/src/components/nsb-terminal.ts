@@ -12,6 +12,7 @@ import type { ApiError } from "../ipc/bindings/ApiError";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
 import { extractUrls, offerableAuthUrls, urlDedupKey } from "../urls";
 import { THEME_EVENT } from "../theme";
+import { onSettings, settings, xtermOptions } from "../settings";
 
 /** Acknowledge rendered output once this much is pending (or after ACK_DELAY_MS). */
 const ACK_BYTES = 256 * 1024;
@@ -179,6 +180,20 @@ export class NsbTerminal extends LitElement {
   private readonly onTheme = () => {
     if (this.term) this.term.options.theme = xtermTheme(this);
   };
+  private unlistenSettings: (() => void) | null = null;
+
+  /** Settings → Terminal, live: font size, scrollback, cursor (refit on a new size). */
+  private applySettings(): void {
+    const term = this.term;
+    if (!term) return;
+    const next = xtermOptions(settings().terminal);
+    const resize = term.options.fontSize !== next.fontSize;
+    if (resize) term.options.fontSize = next.fontSize;
+    if (term.options.scrollback !== next.scrollback) term.options.scrollback = next.scrollback;
+    if (term.options.cursorStyle !== next.cursorStyle) term.options.cursorStyle = next.cursorStyle;
+    if (term.options.cursorBlink !== next.cursorBlink) term.options.cursorBlink = next.cursorBlink;
+    if (resize) this.scheduleResize();
+  }
 
   static styles = [
     boxSizing,
@@ -207,11 +222,9 @@ export class NsbTerminal extends LitElement {
     if (!host) return;
     const term = new Terminal({
       allowProposedApi: true, // unicode11
-      cursorBlink: true,
+      ...xtermOptions(settings().terminal),
       fontFamily: getComputedStyle(this).getPropertyValue("--mono").trim() || "ui-monospace, monospace",
-      fontSize: 12,
       lineHeight: 1.2,
-      scrollback: 5000,
       theme: xtermTheme(this)
     });
     const fit = new FitAddon();
@@ -237,6 +250,7 @@ export class NsbTerminal extends LitElement {
     this.observer = new ResizeObserver(() => this.scheduleResize());
     this.observer.observe(this);
     window.addEventListener(THEME_EVENT, this.onTheme);
+    this.unlistenSettings = onSettings(() => this.applySettings());
     void this.listenAndOpen();
   }
 
@@ -435,6 +449,8 @@ export class NsbTerminal extends LitElement {
     this.observer = null;
     if (this.resizeTimer !== null) clearTimeout(this.resizeTimer);
     window.removeEventListener(THEME_EVENT, this.onTheme);
+    this.unlistenSettings?.();
+    this.unlistenSettings = null;
     this.acks.dispose();
     this.unlistenExit?.();
     this.unlistenExit = null;

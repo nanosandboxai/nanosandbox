@@ -164,6 +164,7 @@ pub fn run() {
             commands::images::image_prune,
             commands::settings::settings_snapshot,
             commands::settings::settings_reveal,
+            commands::settings::storage_summary,
             commands::prefs::settings_get,
             commands::prefs::settings_set,
             commands::keys::provider_keys,

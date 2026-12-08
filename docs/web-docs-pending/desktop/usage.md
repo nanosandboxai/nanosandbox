@@ -198,9 +198,14 @@ matching setting and highlights it. Everything you change is saved at once in
   never restarts it) and the folders it uses (`~/.nanosandbox`,
   `~/.nanosandbox/desktop` with `workspace.json`, `recent.json` and
   `settings.json`, and `~/.nanosandbox/sandboxes` with each sandbox's logs),
-  each with *Reveal* and *Copy*.
-- **Terminal & appearance** — the theme (Dark / Light / System) and the
-  keyboard shortcuts.
+  each with *Reveal* and *Copy*; how much disk Nanosandbox uses, by folder,
+  and the size of the image cache; and *Preview cleanup* / *Clean up…*, which
+  remove only stopped sandboxes the app created (the same as `/gc`, and it
+  asks first).
+- **Terminal & appearance** — the theme (Dark / Light / System), the layout a
+  new workspace opens in (Tabs or Grid), the terminal font size, scrollback
+  and cursor (changes apply to open terminals right away), and the keyboard
+  shortcuts.
 - **About** — the version, runtime version, licence and links.
 
 ## After a restart
