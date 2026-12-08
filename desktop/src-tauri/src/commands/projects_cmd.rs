@@ -130,7 +130,7 @@ pub fn projects_table(stores: &ProjectStores, now: u64) -> CommandOutcome {
         columns: project_columns(),
         rows: project_rows(&items, now),
         note: items.is_empty().then(|| {
-            "No projects registered. Use /project <path> or New agent to add one.".to_string()
+            "No projects registered. Use /project <path> or New sandbox to add one.".to_string()
         }),
     }
 }

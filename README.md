@@ -19,7 +19,7 @@ sandboxes (via [libkrun](https://github.com/containers/libkrun)).
 | `registries/` | Open-source MCP registry sources, agent VM images |
 | `install-deps/` | Runtime dependency (libkrunfw + gvproxy) installer |
 | `guest/` | In-guest exec agent (linux/aarch64, cross-compiled) |
-| `desktop/` | Nanosandbox Desktop app (Tauri 2 + Lit; see [`docs/desktop.md`](docs/desktop.md)): runtime manager with the bundled runtime, Workspace (agent panes as tabs, the default, or a grid) with the TUI's slash commands and `/kill` project teardown, Sandboxes view with a detail drawer (logs, files with upload, snapshots, secrets), Images and Volumes views, New agent sheet (`/add` as a form, ⌘N) and ⌘K command palette. `desktop/src-tauri` is the `nanosb-desktop` crate (protocol client only, no FFI) |
+| `desktop/` | Nanosandbox Desktop app (Tauri 2 + Lit; see [`docs/desktop.md`](docs/desktop.md)): runtime manager with the bundled runtime, Workspace (agent panes as tabs, the default, or a grid) with the TUI's slash commands and `/kill` project teardown, Sandboxes view with a detail drawer (logs, files with upload, snapshots, secrets), Images and Volumes views, New sandbox sheet (`/add` as a form, ⌘N) and ⌘K command palette. `desktop/src-tauri` is the `nanosb-desktop` crate (protocol client only, no FFI) |
 | `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports |
 | `examples/` | Runnable sample sandboxes (`sandbox.yml`) across all agent types |
 | `scripts/`, `test/` | Install/packaging scripts and shell-based CLI/config tests |
@@ -157,7 +157,7 @@ Notes:
 for the same sandboxes: a Workspace (agent panes as tabs like the TUI, or a
 grid) with the TUI's slash commands,
 a Sandboxes table with a detail drawer (logs, files, snapshots, secrets),
-Images, Volumes, a New agent sheet (⌘N) and a ⌘K command palette. It is a
+Images, Volumes, a New sandbox sheet (⌘N) and a ⌘K command palette. It is a
 protocol client only (no FFI) and shares the `nanosb-runtime` helper with the
 TUI and the SDKs; closing it never stops sandboxes, and reopening reattaches
 their panes.

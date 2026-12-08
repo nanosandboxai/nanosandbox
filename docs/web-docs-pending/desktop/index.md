@@ -10,7 +10,7 @@ in nanosandbox microVMs. It gives you:
 - a **Sandboxes** table (state, CPU, RAM, ports, project, uptime) with a
   detail drawer: logs, files (browse, preview, upload), snapshots and secrets;
 - **Images** (list, pull with progress, remove, prune) and **Volumes** views;
-- a **New agent** sheet — everything `/add` can do, as a form (⌘N);
+- a **New sandbox** sheet — everything `/add` can do, as a form (⌘N);
 - a **⌘K command palette** with every TUI slash command.
 
 The app talks to the same `nanosb-runtime` helper and sandbox supervisors as
@@ -64,7 +64,7 @@ Both live under `$NANOSB_HOME/desktop/` when `NANOSB_HOME` is set.
 - Terminal output can mangle a multi-byte character split across two reads
   inside the guest (a guest exec-agent fix is planned).
 - On macOS, apps started from Finder or the Dock do not see variables exported
-  in your shell profile: "pass from environment" in the New agent sheet will
+  in your shell profile: "pass from environment" in the New sandbox sheet will
   not find API keys set only in `~/.zshrc`. Use an env file or secrets, or
   start the app from a terminal.
 - The Volumes view needs at least one running sandbox.

@@ -23,7 +23,7 @@ export interface CreatedDetail {
 }
 
 /**
- * The New agent sheet (sketch screen 3 `#new`): `/add` as a form. Agent
+ * The New sandbox sheet (sketch screen 3 `#new`): `/add` as a form. Agent
  * cards, then model / project / branch / mode / resources / permissions /
  * secrets, the equivalent `/add …` line, and Create. Secrets are key NAMES
  * only (configured provider keys shown with ●; values never reach the page).
@@ -635,7 +635,7 @@ export class NsbNewAgent extends LitElement {
   render() {
     const chosen = this.option() !== undefined;
     return html`<div role="dialog" aria-modal="true" aria-labelledby="new-title">
-      <header><h3 id="new-title">New agent sandbox</h3><span class="kbd">esc</span></header>
+      <header><h3 id="new-title">New sandbox</h3><span class="kbd">esc</span></header>
       <div class="stepper">
         <span class=${chosen ? "done" : "on"}>${chosen ? "✓ " : ""}Agent</span>
         <span class=${chosen && !this.busy ? "on" : this.busy ? "done" : ""}>${this.busy ? "✓ " : ""}Configure</span>

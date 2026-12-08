@@ -250,8 +250,8 @@ export class NsbWorkspace extends LitElement {
     if (id !== null) void this.focusPane(id, true);
   }
 
-  /** A palette app action (Next tab, Layout: Grid, …). */
-  runAction(action: AppAction): void {
+  /** A palette app action on the Workspace (Next tab, Layout: Grid, …). */
+  runAction(action: Exclude<AppAction, "newSandbox">): void {
     if (action === "nextTab" || action === "prevTab") this.cycleTab(action === "nextTab" ? 1 : -1);
     else void this.setLayout(action === "layoutTabs" ? "tabs" : "grid");
   }

@@ -6,7 +6,7 @@ import { duration } from "./format";
 import { shortId } from "./panes";
 
 /** An app action the palette offers (not a slash command). */
-export type AppAction = "nextTab" | "prevTab" | "layoutTabs" | "layoutGrid";
+export type AppAction = "newSandbox" | "nextTab" | "prevTab" | "layoutTabs" | "layoutGrid";
 
 /** What choosing a row does. */
 export type PaletteAction =
@@ -41,9 +41,10 @@ export interface ActionItem {
   action: AppAction;
 }
 
-/** The Workspace's app actions, with the platform's shortcuts. */
+/** The app actions (New sandbox, the Workspace's tabs and layout), with the platform's shortcuts. */
 export function appActions(mac: boolean): ActionItem[] {
   return [
+    { title: "New sandbox", shortcut: mac ? "⌘N" : "Ctrl+Shift+N", action: "newSandbox" },
     { title: "Next tab", shortcut: mac ? "⌘⇧]" : "Ctrl+Tab", action: "nextTab" },
     { title: "Previous tab", shortcut: mac ? "⌘⇧[" : "Ctrl+Shift+Tab", action: "prevTab" },
     { title: "Layout: Tabs", action: "layoutTabs" },

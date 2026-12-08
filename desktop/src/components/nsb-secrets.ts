@@ -9,7 +9,7 @@ import { confirmStyles, renderConfirm, type Confirm } from "./confirm";
 
 /** The model, said plainly (page info line). */
 export const SECRETS_MODEL =
-  "Secrets live in a running sandbox's memory and are lost when it stops. New agents read provider keys from the app's environment.";
+  "Secrets live in a running sandbox's memory and are lost when it stops. New sandboxes read provider keys from the app's environment.";
 
 /** Why ＋ Set secret is disabled with no running sandbox. */
 export const SET_NEEDS_RUNNING = "Start a sandbox first: secrets live in a running sandbox's memory.";
@@ -243,7 +243,7 @@ export class NsbSecrets extends LitElement {
   private renderTable() {
     if (!this.loaded) return nothing;
     if (this.data.sandboxes.length === 0) {
-      return html`<div class="empty">${this.error ? "" : "No running sandbox, so no secrets. Start one from Sandboxes or ＋ New agent."}</div>`;
+      return html`<div class="empty">${this.error ? "" : "No running sandbox, so no secrets. Start one from Sandboxes or ＋ New sandbox."}</div>`;
     }
     if (this.data.rows.length === 0) return html`<div class="empty">No secrets set in the running sandboxes.</div>`;
     return html`<table>

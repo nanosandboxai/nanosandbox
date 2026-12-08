@@ -101,7 +101,10 @@ describe("palette groups", () => {
       }
     ]);
     expect(paletteGroups("grid", [], [], [], [], now, appActions(false))[0].rows.map((r) => r.label)).toEqual(["Layout: Grid"]);
-    expect(appActions(false).map((a) => a.shortcut)).toEqual(["Ctrl+Tab", "Ctrl+Shift+Tab", undefined, undefined]);
+    expect(appActions(false).map((a) => a.shortcut)).toEqual(["Ctrl+Shift+N", "Ctrl+Tab", "Ctrl+Shift+Tab", undefined, undefined]);
+    expect(paletteGroups("new", [], [], [], [], now, appActions(true))).toEqual([
+      { title: "Actions", rows: [{ label: "New sandbox", detail: "⌘N", action: { kind: "app", action: "newSandbox" } }] }
+    ]);
     // A /command query lists commands only.
     expect(paletteGroups("/t", [], [], [], [], now, appActions(true))).toEqual([]);
   });

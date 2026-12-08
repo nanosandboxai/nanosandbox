@@ -31,7 +31,7 @@ test("settings_shows_runtime_paths_and_keymap", async ({ page }) => {
   await expect(runtime).toContainText("/Users/me/.nanosandbox/helper.sock");
   await expect(runtime.getByRole("button")).toHaveCount(0);
   await expect(view.getByRole("region", { name: "Paths" })).toContainText("/Users/me/.nanosandbox/desktop");
-  await expect(view.getByRole("region", { name: "Keyboard" })).toContainText("New agent");
+  await expect(view.getByRole("region", { name: "Keyboard" })).toContainText("New sandbox");
   await view.getByRole("button", { name: "Light" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });

@@ -107,9 +107,9 @@ export class NsbShell extends LitElement {
   drawLights = false;
   /** Recent projects for the empty Workspace. */
   recentProjects: RecentProject[] = [];
-  /** `recent.json` as read (the New agent sheet's Project list). */
+  /** `recent.json` as read (the New sandbox sheet's Project list). */
   recentEntries: RecentProjectEntry[] = [];
-  /** The open New agent sheet's prefill, or null when closed. */
+  /** The open New sandbox sheet's prefill, or null when closed. */
   sheet: Partial<NewAgentReq> | null = null;
   /** The open palette's initial query, or null when closed. */
   palette: string | null = null;
@@ -351,7 +351,7 @@ export class NsbShell extends LitElement {
 
   // ── New agent sheet & palette ──────────────────────────────────────────
 
-  /** ⌘N New agent, ⌘K palette (any view); Ctrl+Shift+N / Ctrl+Shift+P on Linux. */
+  /** ⌘N New sandbox, ⌘K palette (any view); Ctrl+Shift+N / Ctrl+Shift+P on Linux. */
   private handleKey(e: KeyboardEvent): void {
     const key = appKey(e);
     if (key?.kind === "newAgent") {
@@ -390,6 +390,10 @@ export class NsbShell extends LitElement {
         if (isView(a.view)) this.view = a.view;
         return;
       case "app":
+        if (a.action === "newSandbox") {
+          this.openSheet();
+          return;
+        }
         this.view = "workspace";
         this.workspace()?.runAction(a.action);
         return;

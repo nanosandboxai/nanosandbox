@@ -99,7 +99,7 @@ export function keymap(mac: boolean = isMac()): KeyBinding[] {
     { keys: k("W"), action: "Hide the focused pane (it keeps running)" },
     { keys: k("K", true), action: "Kill the focused pane's sandbox (asks first)" },
     { keys: paletteShortcut(mac), action: "Command palette" },
-    { keys: k("N"), action: "New agent" },
+    { keys: k("N"), action: "New sandbox" },
     { keys: "/", action: "Open the palette with a /command (empty Workspace input)" }
   ];
 }

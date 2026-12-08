@@ -4,7 +4,7 @@ Nanosandbox Desktop is a native app (Tauri 2 + Lit + xterm.js) for running
 and watching AI coding agents in nanosandbox microVMs: agent panes as tabs
 (the default, like the TUI) or an auto-tiling grid, with the TUI's slash
 commands, a Sandboxes table with a detail drawer, Images,
-Volumes, Secrets, Settings, a title-bar project switcher, a New agent sheet
+Volumes, Secrets, Settings, a title-bar project switcher, a New sandbox sheet
 and a ⌘K command palette. It is a **protocol
 client only**: it never links libkrun (`scripts/check-no-ffi.sh
 nanosb-desktop`) and talks to the same `nanosb-runtime` helper and sandbox
@@ -144,7 +144,7 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 |---|---|
 | `runtime_mgr` | Find / probe / spawn the `nanosb-runtime` helper; protocol range `>=1.0.0, <2.0.0`; capabilities gate UI |
 | `bundled` | First-launch staging of the bundled runtime files into `$NANOSB_HOME` |
-| `new_agent`, `agents` | New agent (`/add` as a form) over the shared FFI-free create path (`nanosb_host::agent::create_agent`); `/kill` + project-clone teardown |
+| `new_agent`, `agents` | New sandbox (`/add` as a form) over the shared FFI-free create path (`nanosb_host::agent::create_agent`); `/kill` + project-clone teardown |
 | `import`, `commands::import` | Import sandbox.yml (`import_preview`, `import_apply`): the `nanosb apply` path shared with the CLI (`nanosb_host::apply`) |
 | `pty_bridge`, `commands::pty` | Terminal fast path: supervisor `exec_pty` → coalesced bytes → `tauri::ipc::Channel` → `xterm.write` (see `desktop/bench/pty.md`) |
 | `store`, `commands::workspace` | Pane state and layout (Tabs / Grid, TUI layout parity), slash commands via `crates/commands` |
@@ -219,10 +219,10 @@ listed in a notice; `nanosb cleanup` stays the manual fallback.
 
 | View | What it does |
 |---|---|
-| Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — headless New agents and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the slash-command input and the side drawer (focused pane's facts, changed files, View diff, **Upload…**, Env, MCP). Upload… sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the drawer, the result in the output area |
+| Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the slash-command input and the side drawer (focused pane's facts, changed files, View diff, **Upload…**, Env, MCP). Upload… sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the drawer, the result in the output area |
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, the detail drawer (Overview, Logs, Files, Snapshots, Env), and [Import sandbox.yml](#import-sandboxyml) |
 | Images, Volumes | The shared image cache; volumes (through a running sandbox) |
-| Secrets | Secret **names** across every running sandbox (Name / Sandbox / ✕ remove, with a confirm), ＋ Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new agents read provider keys from the app's environment. With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name |
+| Secrets | Secret **names** across every running sandbox (Name / Sandbox / ✕ remove, with a confirm), ＋ Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new sandboxes read provider keys from the app's environment. With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name |
 | Settings (gear) | Appearance (Dark / Light / System), Runtime (runtime + protocol version, where the helper came from, socket, executable, capabilities — read-only: the helper is shared, so there is no restart), Paths (`$NANOSB_HOME`, `$NANOSB_HOME/desktop`, `$NANOSB_HOME/sandboxes` with Reveal / Copy), Keyboard (the keymap with this platform's modifier), About (version from `VERSION`, licence, links) |
 
 ### Workspace layouts
@@ -307,7 +307,7 @@ drops) deploys a manifest exactly like `nanosb apply -f <file>`:
   The pane is *headless* — `nanosb apply` boots the agent as the VM's command
   with no exec PTY — so it follows the sandbox's logs read-only (see
   [Views](#views)); the projects they mount become recent projects.
-- The app adds the New agent labels (`nanosb.agent`, `nanosb.model`,
+- The app adds the New sandbox labels (`nanosb.agent`, `nanosb.model`,
   `nanosb.project`) so the Sandboxes view shows them. `nanosb.*` labels and
   the env are not part of the config hash (one shared function,
   `nanosb_host::apply::config_hash`, used by the supervisor and by apply), so
@@ -331,7 +331,7 @@ they touch and run only on *yes*.
 | Command | Desktop |
 |---|---|
 | `/help` | Lists every command |
-| `/add <agent> …` | Creates the agent into a new pane, like New agent (⌘N). With `--image` and a name that is not a supported agent (`/add shell --image alpine:latest`), the pane runs a login shell (`/bin/sh -l`) |
+| `/add <agent> …` | Creates the agent into a new pane, like New sandbox (⌘N). With `--image` and a name that is not a supported agent (`/add shell --image alpine:latest`), the pane runs a login shell (`/bin/sh -l`) |
 | `/sandboxes`, `/mcp` | Toggle the side drawer |
 | `/mcp list`, `/skills` | The focused pane's `sandbox.yml` MCP servers / skills |
 | `/skills show <name>` | The skill's description, version, tags and content (agents registry) |
@@ -352,7 +352,7 @@ they touch and run only on *yes*.
 | `/logs [n]` | Opens the Sandboxes view on the focused pane's sandbox, Logs tab, starting with its last *n* lines (default 50, at most 2000) |
 | `/stop`, `/restart`, `/pause`, `/resume` | Lifecycle of the targeted pane's sandbox |
 | `/disk` | Sizes of `$NANOSB_HOME/{clones,sandboxes,sessions,bundles,images}` |
-| `/gc --dry-run` | The stopped sandboxes **the app created** (New agent, `/add`, an import that created or recreated it — including ones whose panes were since killed, closed or hidden, and only while the sandbox dir is still the one the app created: same inode, birth time and `state.json` `started_at` as when it was created) whose state directory `/gc` would remove: sandbox, directory, size. Same scan as the TUI's `/gc` and `nanosb gc` under `$NANOSB_HOME/sandboxes` with its fail-safe liveness (only dirs proven stopped), filtered to the app's created set. A line says how many other stopped sandboxes, not created by the app, are left alone (`nanosb gc` is the host-wide cleanup). Nothing is removed |
+| `/gc --dry-run` | The stopped sandboxes **the app created** (New sandbox, `/add`, an import that created or recreated it — including ones whose panes were since killed, closed or hidden, and only while the sandbox dir is still the one the app created: same inode, birth time and `state.json` `started_at` as when it was created) whose state directory `/gc` would remove: sandbox, directory, size. Same scan as the TUI's `/gc` and `nanosb gc` under `$NANOSB_HOME/sandboxes` with its fail-safe liveness (only dirs proven stopped), filtered to the app's created set. A line says how many other stopped sandboxes, not created by the app, are left alone (`nanosb gc` is the host-wide cleanup). Nothing is removed |
 | `/gc` | **Confirm** listing every sandbox and directory it will remove (and any pane still open on one), then scans again and removes only those still created by the app (fingerprint matching) and still proven stopped, with a per-sandbox result row. A sandbox opened in a pane after the confirm is kept ("opened in a pane after confirm"). A pane the confirm named that is open on a removed sandbox closes and its project clone is torn down (work fetched back first). Sandboxes the app did not create are never listed or touched, even when stopped; clone trees are never removed |
 | `/projects` | The TUI's registered projects (`~/.nanosandbox/projects.json`) and the app's `recent.json`, as one list |
 | `/projects forget <path>` | Removes the project from both lists; the title-bar switcher refreshes |
@@ -366,7 +366,7 @@ they touch and run only on *yes*.
 
 | macOS | Linux | Action |
 |---|---|---|
-| ⌘N | Ctrl+Shift+N | New agent sheet |
+| ⌘N | Ctrl+Shift+N | New sandbox sheet |
 | ⌘K | Ctrl+Shift+P | Command palette (every TUI slash command + navigation) |
 | `/` | `/` | In the empty Workspace command input: palette pre-filled with `/` |
 | ⌘1 – ⌘9 | Ctrl+Shift+1 – Ctrl+Shift+9 | Select tab 1–9 / focus pane 1–9 (Workspace) |
@@ -482,7 +482,7 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   partial sequences correctly).
 - **Provider keys from the shell are not visible on macOS.** An app started
   from Finder/Dock does not inherit the login shell's environment, so
-  "pass from environment" in the New agent sheet does not see keys exported in
+  "pass from environment" in the New sandbox sheet does not see keys exported in
   `~/.zshrc`. Use an env file or secrets, or start the app from a terminal.
 - **Volumes need a running sandbox.** The helper serves volume verbs through a
   sandbox's supervisor, so the Volumes view lists through the first running

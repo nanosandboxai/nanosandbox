@@ -162,7 +162,7 @@ td .muted{color:var(--text-muted)}
   <button data-s="tabs" class="on">1 · Workspace · Tabs</button>
   <button data-s="ws">1b · Workspace · Grid</button>
   <button data-s="sb">2 · Sandboxes</button>
-  <button data-s="new">3 · New agent</button>
+  <button data-s="new">3 · New sandbox</button>
   <button data-s="pal">4 · ⌘K palette</button>
   <button data-s="vol">5 · Images &amp; Volumes</button>
   <button data-s="first">6 · First run</button>
@@ -198,7 +198,7 @@ td .muted{color:var(--text-muted)}
     <div class="lights"><i></i><i></i><i></i></div>
     <div class="proj">◇ <b>nanosandbox</b> <span class="muted">· main</span> ▾</div>
     <div class="search">⌕ Search sandboxes, run /commands… <span class="kbd" style="margin-left:auto">⌘K</span></div>
-    <span class="btn primary">＋ New agent</span>
+    <span class="btn primary">＋ New sandbox</span>
   </header>
 </template>
 <template id="tpl-status">
@@ -374,13 +374,13 @@ td .muted{color:var(--text-muted)}
 </section>
 
 <!-- 3 NEW AGENT -->
-<section class="screen" id="new" data-note="“＋ New agent” = /add with a form. Agent → model (from the provider catalog) → project/branch → resources. The exact /add command line is shown so CLI and GUI stay teachable from each other. Env/secret keys come from the runtime secret store, never typed in plain text.">
+<section class="screen" id="new" data-note="“＋ New sandbox” = /add with a form. Agent → model (from the provider catalog) → project/branch → resources. The exact /add command line is shown so CLI and GUI stay teachable from each other. Env/secret keys come from the runtime secret store, never typed in plain text.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div><div class="main"><div class="empty"></div></div></div>
   <div slot="status"></div>
   <div class="scrim"><div class="sheet">
-    <header><h3>New agent sandbox</h3><span style="margin-left:auto" class="kbd">esc</span></header>
+    <header><h3>New sandbox</h3><span style="margin-left:auto" class="kbd">esc</span></header>
     <div class="stepper"><span class="done">✓ Agent</span><span class="on">Configure</span><span>Review</span></div>
     <div class="agents">
       <div class="ag on"><b>Claude Code</b><span>anthropic · oauth ✓</span></div>
@@ -469,7 +469,7 @@ td .muted{color:var(--text-muted)}
       <div style="font-size:34px;color:var(--accent)">◇</div>
       <h3>No agents running</h3>
       <div>Start an agent in a microVM, or open an existing sandbox.</div>
-      <div style="display:flex;gap:8px;justify-content:center;margin:16px 0 22px"><span class="btn primary">＋ New agent ⌘N</span><span class="btn">Browse sandboxes ⌘2</span></div>
+      <div style="display:flex;gap:8px;justify-content:center;margin:16px 0 22px"><span class="btn primary">＋ New sandbox ⌘N</span><span class="btn">Browse sandboxes ⌘2</span></div>
       <div style="text-align:left;width:420px;margin:0 auto">
         <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Recent projects</div>
         <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden">

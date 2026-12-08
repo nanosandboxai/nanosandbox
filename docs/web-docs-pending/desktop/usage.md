@@ -13,7 +13,7 @@ protocol capability the runtime lacks show a notice instead of failing.
 ## Workspace
 
 Each pane is one sandbox's terminal — or, for a *headless* agent (a headless
-New agent, or a sandbox started by Import sandbox.yml), its output: the
+New sandbox, or a sandbox started by Import sandbox.yml), its output: the
 sandbox's logs, read-only and followed live while the pane is shown. A pane
 header shows the agent, name, sandbox id, branch and a status dot.
 
@@ -72,7 +72,7 @@ launch.
 
 | macOS | Linux | Action |
 |---|---|---|
-| ⌘N | Ctrl+Shift+N | New agent |
+| ⌘N | Ctrl+Shift+N | New sandbox |
 | ⌘K | Ctrl+Shift+P | Command palette |
 | ⌘1 – ⌘9 | Ctrl+Shift+1 – Ctrl+Shift+9 | Select tab 1–9 (focus pane 1–9) |
 | ⌘⇧] or Ctrl+Tab | Ctrl+Tab or Ctrl+Shift+PageDown | Next tab |
@@ -90,7 +90,7 @@ terminal pane, and plain Tab always does on both platforms. Settings → Keyboar
 The title bar shows the selected project as `◇ <name> · <branch> ▾`. Its
 menu offers *All projects*, your recent projects and *Open folder…*. With a
 project selected, the Workspace shows only that project's panes (the others
-keep running) and New agent starts in it. The choice is remembered.
+keep running) and New sandbox starts in it. The choice is remembered.
 
 ### Side drawer
 
@@ -101,7 +101,7 @@ servers from `sandbox.yml`. *Upload…* copies host files into the sandbox at
 `/home/developer/.uploads` (the same folder as the TUI's uploads, created if
 missing; 100 MB per file, symlinks skipped), with progress in the drawer.
 
-## New agent
+## New sandbox
 
 The sheet covers everything `/add` does: agent, model (from the provider
 catalog), project and branch, CPUs/memory, timeout, permissions, environment

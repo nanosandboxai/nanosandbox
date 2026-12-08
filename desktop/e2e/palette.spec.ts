@@ -16,7 +16,7 @@ test("slash_k_lists_kill", async ({ page }) => {
 test("cmd_k_opens_and_a_view_jump_closes_it", async ({ page }) => {
   await page.goto("/?mock=ws");
   // The shell is mounted (fonts load first).
-  await expect(page.getByRole("button", { name: "＋ New agent" }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "＋ New sandbox" }).first()).toBeVisible();
   await page.keyboard.press("Meta+k");
   const palette = page.getByRole("dialog", { name: "Command palette" });
   await palette.getByRole("textbox").fill("sandb");

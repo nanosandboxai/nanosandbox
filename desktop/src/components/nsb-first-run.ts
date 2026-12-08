@@ -56,10 +56,10 @@ function splitPath(path: string): [string, string] {
 
 /**
  * The empty Workspace (sketch screen 6 `#first`): the ◇ mark, "No agents
- * running", New agent / Browse sandboxes, recent projects (hidden when
+ * running", New sandbox / Browse sandboxes, recent projects (hidden when
  * none), and the runtime/capability check. Fires `nsb-navigate` (detail:
  * ViewKey) from Browse sandboxes, and `nsb-new-agent` (detail: the sheet's
- * prefill, `{ project }` for a recent project) from New agent / a project.
+ * prefill, `{ project }` for a recent project) from New sandbox / a project.
  */
 export class NsbFirstRun extends LitElement {
   static properties = {
@@ -201,7 +201,7 @@ export class NsbFirstRun extends LitElement {
         ${this.recent.map((p) => {
           const [name, dir] = splitPath(p.path);
           const detail = [dir, p.detail].filter((v): v is string => !!v).join(" · ");
-          return html`<button class="it" title=${`New agent in ${p.path}`} @click=${() => this.newAgent(p.path)}>
+          return html`<button class="it" title=${`New sandbox in ${p.path}`} @click=${() => this.newAgent(p.path)}>
             <code>${name}</code><span class="d">${detail}</span>${p.when ? html`<span class="k d">${p.when}</span>` : nothing}
           </button>`;
         })}
@@ -214,7 +214,7 @@ export class NsbFirstRun extends LitElement {
       <h3>No agents running</h3>
       <div>Start an agent in a microVM, or open an existing sandbox.</div>
       <div class="cta">
-        <button class="btn primary" @click=${() => this.newAgent()}>＋ New agent ${shortcut("N")}</button>
+        <button class="btn primary" @click=${() => this.newAgent()}>＋ New sandbox ${shortcut("N")}</button>
         <button class="btn" @click=${() => this.browse()}>Browse sandboxes ${shortcut("2")}</button>
       </div>
       <div class="more">

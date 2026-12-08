@@ -607,10 +607,10 @@ describe("nsb-workspace", () => {
     expect(root?.querySelector("h3")?.textContent).toBe("No agents running");
     const ctas = [...(root?.querySelectorAll<HTMLButtonElement>(".cta .btn") ?? [])];
     expect(ctas.map((b) => [b.textContent, b.disabled])).toEqual([
-      [`＋ New agent ${shortcut("N")}`, false],
+      [`＋ New sandbox ${shortcut("N")}`, false],
       [`Browse sandboxes ${shortcut("2")}`, false]
     ]);
-    // New agent (and a recent project, below) open the sheet via the shell.
+    // New sandbox (and a recent project, below) open the sheet via the shell.
     const sheets: unknown[] = [];
     el.addEventListener("nsb-new-agent", (e) => sheets.push((e as CustomEvent<unknown>).detail));
     ctas[0]?.click();

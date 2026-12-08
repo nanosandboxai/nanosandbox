@@ -24,7 +24,7 @@ export function switcherProjects(pill: ProjectPill | null, recent: readonly Rece
 /**
  * The 38 px title bar (sketch `tpl-title`): traffic-light room, the project
  * switcher (a dropdown of All projects, recent projects and Open folder…),
- * the centred ⌕ search box and ＋ New agent. Fires `nsb-select-project`
+ * the centred ⌕ search box and ＋ New sandbox. Fires `nsb-select-project`
  * (detail: path or null for all), `nsb-open-folder`, `nsb-open-palette` and
  * `nsb-new-agent`.
  */
@@ -103,7 +103,7 @@ export class NsbTitlebar extends LitElement {
     }
     /* The sketch's search box sits where its flex layout puts it: centred
        between the traffic lights + "◇ nanosandbox · main ▾" switcher
-       (50 + 12 + 164.66 px) and New agent. Reserving that width keeps the box
+       (50 + 12 + 164.66 px) and New sandbox. Reserving that width keeps the box
        there whatever the project's name. */
     .left {
       display: flex;
@@ -268,7 +268,7 @@ export class NsbTitlebar extends LitElement {
         ⌕ Search sandboxes, run /commands… <span class="kbd">${paletteShortcut()}</span>
       </button>
       <div class="right" data-tauri-drag-region>
-        <button class="btn primary" title="New agent (${shortcut("N")})" @click=${() => this.fire("nsb-new-agent", {})}>＋ New agent</button>
+        <button class="btn primary" title="New sandbox (${shortcut("N")})" @click=${() => this.fire("nsb-new-agent", {})}>＋ New sandbox</button>
       </div>
     `;
   }
