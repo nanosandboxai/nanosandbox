@@ -232,22 +232,22 @@ selection is saved in `workspace.json`.
 
 ## Keymap
 
-| Keys | Action |
-|---|---|
-| ⌘N | New agent sheet |
-| ⌘K | Command palette (every TUI slash command + navigation) |
-| `/` in the empty Workspace command input | Palette pre-filled with `/` |
-| ⌘1 – ⌘9 | Focus pane 1–9 (Workspace) |
-| ⌘⏎ | Zoom / unzoom the focused pane |
-| ⌘W | Hide the focused pane (TUI `/close`; the window is closed with its button, ⌘Q quits) |
-| ⌘⇧K | Kill the focused pane's sandbox (with project teardown) |
-| ↑ / ↓ in the command input | Command history |
-| Esc in the command input | Dismiss the command's output |
+| macOS | Linux | Action |
+|---|---|---|
+| ⌘N | Ctrl+Shift+N | New agent sheet |
+| ⌘K | Ctrl+Shift+P | Command palette (every TUI slash command + navigation) |
+| `/` | `/` | In the empty Workspace command input: palette pre-filled with `/` |
+| ⌘1 – ⌘9 | Ctrl+Shift+1 – Ctrl+Shift+9 | Focus pane 1–9 (Workspace) |
+| ⌘⏎ | Ctrl+Shift+Enter | Zoom / unzoom the focused pane |
+| ⌘W | Ctrl+Shift+W | Hide the focused pane (TUI `/close`; the window is closed with its button, ⌘Q quits) |
+| ⌘⇧K | Ctrl+Shift+K | Kill the focused pane's sandbox (with project teardown) |
+| ↑ / ↓ | ↑ / ↓ | Command history (command input) |
+| Esc | Esc | Dismiss the command's output (command input) |
 
-⌘ is the Command key on macOS (Ctrl stays with the terminal there). On Linux
-the same shortcuts take **Ctrl** (or the Super/Meta key): Ctrl+N, Ctrl+K,
-Ctrl+1 – Ctrl+9, Ctrl+⏎, Ctrl+W, Ctrl+Shift+K. The app shows the platform's
-modifier in tooltips, the palette and Settings → Keyboard (see limitations).
+On macOS Ctrl stays with the terminal; on Linux every plain Ctrl key
+(Ctrl+W, Ctrl+K, Ctrl+N, …) reaches the terminal pane, which is why the app's
+shortcuts there are Ctrl+Shift. The app shows the platform's keys in
+tooltips, the palette and Settings → Keyboard.
 
 ## Performance budgets
 
@@ -301,11 +301,6 @@ driver, so the screen flows are covered by Playwright against the mock IPC.
   `$NANOSB_HOME/sandboxes` without a readable `config.json` makes image
   listing (and removal) answer an error instead of guessing which images are
   in use; remove the stray directory to recover.
-- **On Linux the app's Ctrl shortcuts win over the terminal's.** While the
-  Workspace shows, Ctrl+W, Ctrl+K, Ctrl+N and Ctrl+1–9 go to the app, so a
-  shell's Ctrl+W (delete word), Ctrl+K (kill line) and Ctrl+N (next history)
-  do not reach a pane. The Super/Meta key works as the modifier too, where
-  the window manager does not reserve it.
 - **Unsigned releases.** Without the Apple secrets the macOS build is ad-hoc
   signed and not notarized (see [Install](#install)).
 - **AppImage / mounted `.dmg`.** The bundled helper is started detached and

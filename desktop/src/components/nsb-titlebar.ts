@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
 import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import type { RecentProject } from "../ipc/bindings/RecentProject";
-import { shortcut } from "../keymap";
+import { paletteShortcut, shortcut } from "../keymap";
 
 /** Last path segment of a project path (`~/code/app` → `app`). */
 export function projectName(path: string): string {
@@ -264,8 +264,8 @@ export class NsbTitlebar extends LitElement {
         </button>
         ${this.renderMenu()}
       </div>
-      <button class="search" title="Command palette (${shortcut("K")})" @click=${() => this.fire("nsb-open-palette", "")}>
-        ⌕ Search sandboxes, run /commands… <span class="kbd">${shortcut("K")}</span>
+      <button class="search" title="Command palette (${paletteShortcut()})" @click=${() => this.fire("nsb-open-palette", "")}>
+        ⌕ Search sandboxes, run /commands… <span class="kbd">${paletteShortcut()}</span>
       </button>
       <div class="right" data-tauri-drag-region>
         <button class="btn primary" title="New agent (${shortcut("N")})" @click=${() => this.fire("nsb-new-agent", {})}>＋ New agent</button>

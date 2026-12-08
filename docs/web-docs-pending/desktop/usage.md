@@ -28,21 +28,18 @@ launch.
 
 ### Keyboard shortcuts
 
-| Keys | Action |
-|---|---|
-| ⌘N | New agent |
-| ⌘K | Command palette |
-| ⌘1 – ⌘9 | Focus pane 1–9 |
-| ⌘⏎ | Zoom / unzoom the focused pane |
-| ⌘W | Hide the focused pane (like `/close`) |
-| ⌘⇧K | Kill the focused pane's sandbox |
-| ↑ / ↓ (command input) | Command history |
+| macOS | Linux | Action |
+|---|---|---|
+| ⌘N | Ctrl+Shift+N | New agent |
+| ⌘K | Ctrl+Shift+P | Command palette |
+| ⌘1 – ⌘9 | Ctrl+Shift+1 – Ctrl+Shift+9 | Focus pane 1–9 |
+| ⌘⏎ | Ctrl+Shift+Enter | Zoom / unzoom the focused pane |
+| ⌘W | Ctrl+Shift+W | Hide the focused pane (like `/close`) |
+| ⌘⇧K | Ctrl+Shift+K | Kill the focused pane's sandbox |
+| ↑ / ↓ | ↑ / ↓ | Command history (command input) |
 
-On Linux, use **Ctrl** in place of ⌘ (Ctrl+N, Ctrl+K, Ctrl+1 – Ctrl+9,
-Ctrl+⏎, Ctrl+W, Ctrl+Shift+K; the Super key also works). While the
-Workspace shows, these reach the app rather than the terminal, so a shell's
-own Ctrl+W / Ctrl+K / Ctrl+N do not reach a pane. Settings → Keyboard lists
-the shortcuts with your platform's modifier.
+On Linux, plain Ctrl keys (Ctrl+W, Ctrl+K, Ctrl+N, …) always go to the
+terminal pane. Settings → Keyboard lists the shortcuts for your platform.
 
 ### Project switcher
 

@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { bootstrapFixture } from "./fixtures";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { bootstrapFixture, setPlatform } from "./fixtures";
 import type { ApiError } from "../src/ipc/bindings/ApiError";
 import type { AppBootstrap } from "../src/ipc/bindings/AppBootstrap";
 
@@ -101,6 +101,8 @@ function text(el: HTMLElement): string {
 }
 
 describe("nsb-shell", () => {
+  beforeEach(() => setPlatform("mac"));
+
   it("shows_incompatible_banner", async () => {
     boot.next = bootstrapFixture({ runtime_version: "2.1.4", protocol_version: "2.1.0", compatible: false });
     const el = await mount();
@@ -170,7 +172,7 @@ describe("nsb-shell", () => {
     expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("◇ nanosandbox · main ▾");
     expect(proj?.disabled).toBe(false);
     const search = root?.querySelector<HTMLElement>(".search");
-    expect(search?.textContent?.replace(/\s+/g, " ").trim()).toMatch(/^⌕ Search sandboxes, run \/commands… (⌘|Ctrl\+)K$/);
+    expect(search?.textContent?.replace(/\s+/g, " ").trim()).toBe("⌕ Search sandboxes, run /commands… ⌘K");
     const add = root?.querySelector<HTMLButtonElement>(".btn.primary");
     expect([add?.textContent?.trim(), add?.disabled]).toEqual(["＋ New agent", false]);
     // The search box sits in the middle column of the title bar.
@@ -274,6 +276,27 @@ describe("nsb-shell", () => {
     expect([el.palette, el.view]).toEqual([null, "sandboxes"]);
     // Recent projects reach the empty Workspace with a relative time.
     expect(el.recentProjects).toEqual([{ path: "/Users/me/code/app", when: "2h ago" }]);
+    el.remove();
+  });
+
+  it("linux_ctrl_shift_p_opens_palette", async () => {
+    setPlatform("linux");
+    boot.next = bootstrapFixture();
+    const el = await mount();
+    const plain = new KeyboardEvent("keydown", { key: "k", ctrlKey: true, cancelable: true });
+    window.dispatchEvent(plain);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", ctrlKey: true }));
+    await el.updateComplete;
+    expect([el.palette, el.sheet, plain.defaultPrevented]).toEqual([null, null, false]);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "P", ctrlKey: true, shiftKey: true }));
+    await el.updateComplete;
+    expect(el.palette).toBe("");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "N", ctrlKey: true, shiftKey: true }));
+    await el.updateComplete;
+    expect([el.palette, el.sheet !== null]).toEqual([null, true]);
+    const bar = titlebar(el);
+    await bar.updateComplete;
+    expect(bar.shadowRoot?.querySelector(".search .kbd")?.textContent).toBe("Ctrl+Shift+P");
     el.remove();
   });
 

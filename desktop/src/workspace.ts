@@ -1,7 +1,7 @@
 // Pure helpers for the Workspace view (no DOM, no IPC).
 import type { Pane } from "./ipc/bindings/Pane";
 import type { WorkspaceSnapshot } from "./ipc/bindings/WorkspaceSnapshot";
-import { isMac, modHeld } from "./keymap";
+import { appKey, isMac } from "./keymap";
 
 export const EMPTY_SNAPSHOT: WorkspaceSnapshot = { panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0 };
 
@@ -20,21 +20,16 @@ export type WorkspaceKey =
   | { kind: "palette" };
 
 /**
- * ⌘1–9 focus, ⌘⏎ zoom, ⌘W hide, ⌘⇧K kill, ⌘K palette — Ctrl (or Meta)
- * instead of ⌘ when not on macOS (`keymap.ts`).
+ * ⌘1–9 focus, ⌘⏎ zoom, ⌘W hide, ⌘⇧K kill, ⌘K palette on macOS;
+ * Ctrl+Shift+1–9 / Enter / W / K (kill) / P (palette) on Linux
+ * (`keymap.ts`). Plain Ctrl keys are never the app's: they reach the pane.
  */
 export function workspaceKey(
-  e: Pick<KeyboardEvent, "metaKey" | "shiftKey" | "altKey" | "ctrlKey" | "key">,
+  e: Pick<KeyboardEvent, "metaKey" | "shiftKey" | "altKey" | "ctrlKey" | "key"> & { code?: string },
   mac: boolean = isMac()
 ): WorkspaceKey | null {
-  if (!modHeld(e, mac) || e.altKey) return null;
-  const key = e.key.toLowerCase();
-  if (!e.shiftKey && /^[1-9]$/.test(key)) return { kind: "focus", index: Number(key) - 1 };
-  if (!e.shiftKey && key === "enter") return { kind: "zoom" };
-  if (!e.shiftKey && key === "w") return { kind: "hide" };
-  if (e.shiftKey && key === "k") return { kind: "kill" };
-  if (!e.shiftKey && key === "k") return { kind: "palette" };
-  return null;
+  const k = appKey(e, mac);
+  return k === null || k.kind === "newAgent" ? null : k;
 }
 
 /** Grid (rows, cols) for `n` shown panes: the TUI's auto-tiling (store.rs `grid_dims`). */

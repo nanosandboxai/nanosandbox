@@ -24,3 +24,12 @@ export function bootstrapFixture(overrides: Partial<AppBootstrap["runtime"]> = {
     }
   };
 }
+
+/** Make `isMac()` (src/keymap.ts) see macOS or Linux. */
+export function setPlatform(platform: "mac" | "linux"): void {
+  Object.defineProperty(navigator, "platform", { value: platform === "mac" ? "MacIntel" : "Linux x86_64", configurable: true });
+  Object.defineProperty(navigator, "userAgent", {
+    value: platform === "mac" ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)" : "Mozilla/5.0 (X11; Linux x86_64)",
+    configurable: true
+  });
+}

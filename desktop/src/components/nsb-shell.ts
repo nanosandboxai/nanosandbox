@@ -28,7 +28,7 @@ import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/Recent
 import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { GoToView, PaletteAction } from "../palette";
-import { modHeld, shortcut } from "../keymap";
+import { appKey, shortcut } from "../keymap";
 import type { NsbSandboxes } from "./nsb-sandboxes";
 import type { NsbWorkspace } from "./nsb-workspace";
 import "./nsb-new-agent";
@@ -351,14 +351,13 @@ export class NsbShell extends LitElement {
 
   // ── New agent sheet & palette ──────────────────────────────────────────
 
-  /** ⌘N New agent, ⌘K palette (any view); Ctrl on Linux. */
+  /** ⌘N New agent, ⌘K palette (any view); Ctrl+Shift+N / Ctrl+Shift+P on Linux. */
   private handleKey(e: KeyboardEvent): void {
-    if (!modHeld(e) || e.altKey || e.shiftKey) return;
-    const key = e.key.toLowerCase();
-    if (key === "n") {
+    const key = appKey(e);
+    if (key?.kind === "newAgent") {
       e.preventDefault();
       this.openSheet();
-    } else if (key === "k") {
+    } else if (key?.kind === "palette") {
       e.preventDefault();
       this.openPalette("");
     }

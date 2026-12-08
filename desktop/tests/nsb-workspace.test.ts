@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setPlatform } from "./fixtures";
 import type { CommandOutcome } from "../src/ipc/bindings/CommandOutcome";
 import type { Pane } from "../src/ipc/bindings/Pane";
 import type { WorkspaceSnapshot } from "../src/ipc/bindings/WorkspaceSnapshot";
@@ -89,7 +90,7 @@ vi.mock("../src/components/nsb-pane", () => {
 
 const { NsbWorkspace, projectView, shownPanes, workspaceKey } = await import("../src/components/nsb-workspace");
 const { gridDims } = await import("../src/workspace");
-const { keymap, modHeld, shortcut } = await import("../src/keymap");
+const { keymap, modHeld, paletteShortcut, shortcut } = await import("../src/keymap");
 const { gridLayout } = await import("../src/grid");
 const { runtimeChecks } = await import("../src/components/nsb-first-run");
 const { WORKSPACE_UPLOAD_DEST } = await import("../src/components/nsb-ws-drawer");
@@ -153,6 +154,9 @@ function key(init: KeyboardEventInit): void {
 }
 
 describe("nsb-workspace", () => {
+  // ⌘ shortcuts by default; the Linux tests switch to Ctrl+Shift.
+  beforeEach(() => setPlatform("mac"));
+
   it("renders_2x2_for_four_panes", async () => {
     const el = await mount(snap(4));
     const grid = el.shadowRoot?.querySelector<HTMLElement>(".grid");
@@ -218,20 +222,72 @@ describe("nsb-workspace", () => {
     expect(k({ key: "K", shiftKey: true })).toEqual({ kind: "kill" });
     expect(k({ key: "k" })).toEqual({ kind: "palette" });
     expect(k({ key: "k", metaKey: false })).toBeNull();
-    // Linux: Ctrl (or Meta) is the modifier; macOS: ⌘ only (Ctrl is the terminal's).
+    // Linux: Ctrl+Shift is the modifier (Shift+digit arrives as `!` with code Digit1);
+    // macOS: ⌘ only (Ctrl is the terminal's).
     const linux = (init: Partial<KeyboardEvent>) =>
-      workspaceKey({ metaKey: false, shiftKey: false, altKey: false, ctrlKey: true, key: "", ...init }, false);
+      workspaceKey({ metaKey: false, shiftKey: true, altKey: false, ctrlKey: true, key: "", ...init }, false);
     const mac = (init: Partial<KeyboardEvent>) =>
       workspaceKey({ metaKey: false, shiftKey: false, altKey: false, ctrlKey: true, key: "", ...init }, true);
-    expect(linux({ key: "3" })).toEqual({ kind: "focus", index: 2 });
-    expect(linux({ key: "K", shiftKey: true })).toEqual({ kind: "kill" });
-    expect(linux({ key: "w", ctrlKey: false, metaKey: true })).toEqual({ kind: "hide" });
+    expect(linux({ key: "#", code: "Digit3" })).toEqual({ kind: "focus", index: 2 });
+    expect(linux({ key: "Enter" })).toEqual({ kind: "zoom" });
+    expect(linux({ key: "W" })).toEqual({ kind: "hide" });
+    expect(linux({ key: "K" })).toEqual({ kind: "kill" });
+    expect(linux({ key: "P" })).toEqual({ kind: "palette" });
+    expect(linux({ key: "W", ctrlKey: false, metaKey: true })).toBeNull();
     expect(mac({ key: "w" })).toBeNull();
     expect(mac({ key: "w", ctrlKey: false, metaKey: true })).toEqual({ kind: "hide" });
-    expect(modHeld({ metaKey: true, ctrlKey: true }, true)).toBe(false);
-    expect([shortcut("K", { mac: true }), shortcut("K", { shift: true, mac: false })]).toEqual(["⌘K", "Ctrl+Shift+K"]);
+    expect(modHeld({ metaKey: true, ctrlKey: true, shiftKey: false }, true)).toBe(false);
+    expect([shortcut("K", { mac: true }), shortcut("K", { shift: true, mac: false }), shortcut("W", { mac: false })]).toEqual([
+      "⌘K",
+      "Ctrl+Shift+K",
+      "Ctrl+Shift+W"
+    ]);
+    expect([paletteShortcut(true), paletteShortcut(false)]).toEqual(["⌘K", "Ctrl+Shift+P"]);
     expect(keymap(true).map((b) => b.keys)).toEqual(["⌘1–⌘9", "⌘⏎", "⌘W", "⌘⇧K", "⌘K", "⌘N", "/"]);
-    expect(keymap(false)[0]?.keys).toBe("Ctrl+1–Ctrl+9");
+    expect(keymap(false).map((b) => b.keys)).toEqual([
+      "Ctrl+Shift+1–Ctrl+Shift+9",
+      "Ctrl+Shift+Enter",
+      "Ctrl+Shift+W",
+      "Ctrl+Shift+K",
+      "Ctrl+Shift+P",
+      "Ctrl+Shift+N",
+      "/"
+    ]);
+  });
+
+  it("linux_plain_ctrl_reaches_terminal", async () => {
+    setPlatform("linux");
+    for (const k of ["w", "k", "n", "1", "Enter", "p"]) {
+      expect(workspaceKey({ metaKey: false, shiftKey: false, altKey: false, ctrlKey: true, key: k })).toBeNull();
+    }
+    ipc.calls = [];
+    const el = await mount(snap(3));
+    const events = ["w", "k", "n", "1"].map(
+      (k) => new KeyboardEvent("keydown", { key: k, ctrlKey: true, bubbles: true, cancelable: true })
+    );
+    for (const ev of events) window.dispatchEvent(ev);
+    await new Promise((r) => setTimeout(r, 0));
+    await el.updateComplete;
+    // Nothing consumed: the keys go on to the focused terminal.
+    expect(events.map((e) => e.defaultPrevented)).toEqual([false, false, false, false]);
+    expect(ipc.calls).toEqual([]);
+    expect(el.shadowRoot?.querySelector('[role="alertdialog"]')).toBeNull();
+    el.remove();
+  });
+
+  it("linux_ctrl_shift_k_kills", async () => {
+    setPlatform("linux");
+    ipc.calls = [];
+    const el = await mount(snap(2));
+    key({ key: "K", ctrlKey: true, shiftKey: true });
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[role="alertdialog"]')?.textContent).toContain("Kill claude?");
+    // …and Ctrl+Shift+2 / Ctrl+Shift+W drive focus and hide.
+    el.shadowRoot?.querySelector<HTMLButtonElement>(".dialog .btn:not(.danger)")?.click();
+    key({ key: "@", code: "Digit2", ctrlKey: true, shiftKey: true });
+    key({ key: "W", ctrlKey: true, shiftKey: true });
+    await vi.waitFor(() => expect(ipc.calls).toEqual(["paneFocus(2)", "paneHide(1)"]));
+    el.remove();
   });
 
   it("drives_focus_zoom_and_hide_from_the_keyboard", async () => {
