@@ -100,7 +100,7 @@ export class SettingsStub {
   handle(cmd: string, args: Record<string, unknown>): unknown {
     switch (cmd) {
       case "settings_get":
-        return { settings: this.value, notices: [] } satisfies SettingsView;
+        return { settings: this.value, notices: [], read_only: false } satisfies SettingsView;
       case "settings_set":
         return this.set((args.patch ?? null) as Json);
       case "storage_summary":

@@ -4,7 +4,7 @@ import { settingsSnapshot, toApiError } from "../ipc/client";
 import type { Settings } from "../ipc/bindings/Settings";
 import type { SettingsSnapshot } from "../ipc/bindings/SettingsSnapshot";
 import { SECTIONS, findSettings, isSection, visibleSections, type SettingsSection } from "../settings-search";
-import { onSettings, settings } from "../settings";
+import { onSettings, settings, settingsReadOnly } from "../settings";
 import "./nsb-settings-defaults";
 import "./nsb-settings-keys";
 import "./nsb-settings-storage";
@@ -252,6 +252,7 @@ export class NsbSettings extends LitElement {
     const title = SECTIONS.find((s) => s.key === this.section)?.title ?? "";
     return html`${this.renderNav()}
       <div class="content" aria-label=${title}>
+        ${settingsReadOnly() ? html`<div class="notice" role="alert">Settings were saved by a newer Nanosandbox — changes can't be saved here.</div>` : nothing}
         ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}${this.renderSection()}
       </div>`;
   }

@@ -22,10 +22,16 @@ export function defaultSettings(): Settings {
 
 let current: Settings = defaultSettings();
 let loadNotices: string[] = [];
+let readOnly = false;
 
 /** The current settings (the built-ins until {@link loadSettings} ran). */
 export function settings(): Settings {
   return current;
+}
+
+/** settings.json was saved by a newer Nanosandbox: shown, but changes can't be saved. */
+export function settingsReadOnly(): boolean {
+  return readOnly;
 }
 
 /** What was wrong with the saved settings.json (each value now uses its default). */
@@ -43,6 +49,7 @@ export async function loadSettings(): Promise<Settings> {
     const view = await settingsGet();
     current = view.settings;
     loadNotices = view.notices;
+    readOnly = view.read_only;
   } catch (err) {
     loadNotices = [`Could not read the settings, using the built-in ones: ${toApiError(err).message}`];
     console.warn(`nanosb: ${loadNotices[0]}`);
@@ -70,6 +77,7 @@ export function onSettings(cb: (s: Settings) => void): () => void {
 export function resetSettingsForTests(value: Settings = defaultSettings()): void {
   current = value;
   loadNotices = [];
+  readOnly = false;
 }
 
 /** xterm options for Settings → Terminal (applied to new and open terminals). */

@@ -254,6 +254,20 @@ describe("nsb-settings", () => {
   });
 });
 
+describe("read-only settings", () => {
+  it("says_changes_cannot_be_saved_when_a_newer_app_wrote_the_file", async () => {
+    const b = backend();
+    stubIpc({
+      settings_get: () => ({ settings: b.settings, notices: ["Settings were saved by a newer Nanosandbox"], read_only: true }),
+      settings_snapshot: () => SNAP,
+      agents_catalog: () => CATALOG
+    });
+    await loadSettings();
+    const el = await mount("defaults");
+    expect(text(el.shadowRoot?.querySelector('.content > [role="alert"]'))).toBe("Settings were saved by a newer Nanosandbox — changes can't be saved here.");
+  });
+});
+
 describe("sandbox defaults section", () => {
   it("saves_each_change_and_resets", async () => {
     const b = backend();

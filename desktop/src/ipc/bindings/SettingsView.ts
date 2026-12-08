@@ -5,4 +5,9 @@ import type { Settings } from "./Settings";
  * What `settings_get` returns: the settings, and what was wrong with the
  * saved file (each such value now uses its built-in default).
  */
-export type SettingsView = { settings: Settings, notices: Array<string>, };
+export type SettingsView = { settings: Settings, notices: Array<string>, 
+/**
+ * The file was written by a newer app (a higher `version`): its known
+ * values are used, but this app never writes it.
+ */
+read_only: boolean, };

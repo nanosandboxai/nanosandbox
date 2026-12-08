@@ -79,16 +79,39 @@ fn corrupt_file_moves_to_bak_and_uses_defaults() {
 }
 
 #[test]
-fn newer_version_is_set_aside() {
+fn newer_version_is_read_only_and_not_set_aside() {
     let dir = tempfile::tempdir().unwrap();
-    let file = write(
-        dir.path(),
-        r#"{"version": 99, "terminal": {"font_size": 14}}"#,
-    );
+    let text =
+        r#"{"version": 99, "terminal": {"font_size": 14, "ligatures": true}, "sync": {"x": 1}}"#;
+    let file = write(dir.path(), text);
     let view = load(&file);
-    assert_eq!(view.settings, Settings::default());
-    assert!(view.notices[0].contains("unsupported version 99"));
-    assert!(dir.path().join("settings.json.bak").exists());
+    assert!(view.read_only);
+    assert_eq!(
+        view.settings.terminal.font_size, 14,
+        "known values are used"
+    );
+    assert!(
+        view.notices[0].contains("saved by a newer Nanosandbox"),
+        "{:?}",
+        view.notices
+    );
+    assert!(
+        !dir.path().join("settings.json.bak").exists(),
+        "not set aside"
+    );
+
+    let store = SettingsStore::open(file.clone());
+    let err = store
+        .update(&json!({"terminal": {"font_size": 16}}))
+        .unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    assert!(err.message.contains("newer Nanosandbox"), "{}", err.message);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        text,
+        "never rewritten"
+    );
+    assert!(store.view().read_only);
 }
 
 #[test]
@@ -102,6 +125,30 @@ fn unknown_fields_are_tolerated() {
     assert!(view.notices.is_empty(), "{:?}", view.notices);
     assert_eq!(view.settings.terminal.font_size, 14);
     assert!(file.exists(), "a tolerable file stays where it is");
+}
+
+#[test]
+fn unknown_fields_survive_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(
+        dir.path(),
+        r#"{"version": 1, "sync": {"enabled": true}, "terminal": {"font_size": 14, "ligatures": true}, "defaults": {"gpu": "auto"}}"#,
+    );
+    let store = SettingsStore::open(file.clone());
+    assert!(!store.view().read_only);
+    store
+        .update(&json!({"terminal": {"font_size": 16}}))
+        .unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved["sync"], json!({"enabled": true}));
+    assert_eq!(saved["terminal"]["ligatures"], json!(true));
+    assert_eq!(saved["terminal"]["font_size"], json!(16));
+    assert_eq!(saved["defaults"]["gpu"], json!("auto"));
+    // A patch may still reset an unknown field explicitly.
+    store.update(&json!({"sync": null})).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert!(saved.get("sync").is_none());
+    assert_eq!(saved["terminal"]["ligatures"], json!(true));
 }
 
 #[test]

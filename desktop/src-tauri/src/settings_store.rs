@@ -6,10 +6,12 @@
 //! fsync, rename, fsync the directory).
 //!
 //! Loading is lenient: a missing file is the built-in defaults; an
-//! unreadable or corrupt file, or one a newer app wrote, is moved to
-//! `settings.json.bak` and the defaults are used; unknown fields are
-//! ignored; a field with a wrong type or an out-of-range value falls back to
-//! its built-in value. Each fallback is a notice the user sees.
+//! unreadable or corrupt file is moved to `settings.json.bak` and the
+//! defaults are used; a file a newer app wrote (a higher `version`) is read
+//! for the values this app knows but never written (read-only); unknown
+//! fields are kept and written back unchanged; a field with a wrong type or
+//! an out-of-range value falls back to its built-in value. Each fallback is a
+//! notice the user sees.
 //!
 //! Secrets are never stored here: provider key values live in the OS
 //! keychain ([`crate::keys`]).
@@ -76,6 +78,11 @@ pub struct SandboxDefaults {
     /// `default` | `accept-edits` | `allow-all`; `None` = `default`.
     pub permissions: Option<String>,
     pub project: ProjectDefault,
+    /// Fields this app does not know (a newer app wrote them): kept as they
+    /// are and written back unchanged.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: Map<String, Value>,
 }
 
 /// Provider keys: where agent creation may look besides the app's own
@@ -87,6 +94,11 @@ pub struct KeySettings {
     /// Run the login shell once at launch and import the known provider key
     /// names from it (off by default).
     pub import_login_shell: bool,
+    /// Fields this app does not know (a newer app wrote them): kept as they
+    /// are and written back unchanged.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: Map<String, Value>,
 }
 
 /// xterm's cursor shapes.
@@ -111,6 +123,11 @@ pub struct TerminalSettings {
     pub scrollback: u32,
     pub cursor_style: CursorStyle,
     pub cursor_blink: bool,
+    /// Fields this app does not know (a newer app wrote them): kept as they
+    /// are and written back unchanged.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: Map<String, Value>,
 }
 
 impl Default for TerminalSettings {
@@ -120,6 +137,7 @@ impl Default for TerminalSettings {
             scrollback: 5_000,
             cursor_style: CursorStyle::Block,
             cursor_blink: true,
+            extra: Map::new(),
         }
     }
 }
@@ -146,6 +164,11 @@ pub struct AppearanceSettings {
     /// The theme the WebView used to keep in `localStorage` has been moved
     /// here (done once).
     pub theme_migrated: bool,
+    /// Fields this app does not know (a newer app wrote them): kept as they
+    /// are and written back unchanged.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: Map<String, Value>,
 }
 
 /// `settings.json`. Never holds a secret.
@@ -158,6 +181,11 @@ pub struct Settings {
     pub keys: KeySettings,
     pub terminal: TerminalSettings,
     pub appearance: AppearanceSettings,
+    /// Fields this app does not know (a newer app wrote them): kept as they
+    /// are and written back unchanged.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: Map<String, Value>,
 }
 
 impl Default for Settings {
@@ -168,6 +196,7 @@ impl Default for Settings {
             keys: KeySettings::default(),
             terminal: TerminalSettings::default(),
             appearance: AppearanceSettings::default(),
+            extra: Map::new(),
         }
     }
 }
@@ -179,6 +208,9 @@ impl Default for Settings {
 pub struct SettingsView {
     pub settings: Settings,
     pub notices: Vec<String>,
+    /// The file was written by a newer app (a higher `version`): its known
+    /// values are used, but this app never writes it.
+    pub read_only: bool,
 }
 
 // ── Validation ────────────────────────────────────────────────────────────
@@ -302,6 +334,9 @@ fn lenient<T: Serialize + DeserializeOwned + Default>(
     serde_json::from_value(Value::Object(base)).unwrap_or_default()
 }
 
+/// The top-level keys [`Settings`] reads itself.
+const SECTION_KEYS: &[&str] = &["version", "defaults", "keys", "terminal", "appearance"];
+
 /// Settings from a parsed `settings.json` value (lenient; see the module doc).
 pub fn from_value(value: &Value) -> (Settings, Vec<String>) {
     let mut notices = Vec::new();
@@ -311,6 +346,14 @@ pub fn from_value(value: &Value) -> (Settings, Vec<String>) {
         keys: lenient("keys", value.get("keys"), &mut notices),
         terminal: lenient("terminal", value.get("terminal"), &mut notices),
         appearance: lenient("appearance", value.get("appearance"), &mut notices),
+        extra: match value {
+            Value::Object(fields) => fields
+                .iter()
+                .filter(|(k, _)| !SECTION_KEYS.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            _ => Map::new(),
+        },
     };
     notices.extend(s.sanitize());
     (s, notices)
@@ -347,6 +390,7 @@ pub fn load(file: &Path) -> SettingsView {
     let defaults = |notice: Option<String>| SettingsView {
         settings: Settings::default(),
         notices: notice.into_iter().collect(),
+        read_only: false,
     };
     let bytes = match std::fs::read(file) {
         Ok(b) => b,
@@ -358,25 +402,34 @@ pub fn load(file: &Path) -> SettingsView {
         Ok(_) => return defaults(Some(set_aside(file, "is not a JSON object"))),
         Err(e) => return defaults(Some(set_aside(file, &format!("is not valid JSON ({e})")))),
     };
-    match value.get("version").map(Value::as_u64) {
-        None => {}
-        Some(Some(v)) if v <= u64::from(SETTINGS_VERSION) => {}
-        Some(Some(v)) => {
-            return defaults(Some(set_aside(
-                file,
-                &format!("has unsupported version {v} (this app reads version {SETTINGS_VERSION})"),
-            )))
-        }
+    let newer = match value.get("version").map(Value::as_u64) {
+        None => None,
+        Some(Some(v)) if v <= u64::from(SETTINGS_VERSION) => None,
+        Some(Some(v)) => Some(v),
         Some(None) => return defaults(Some(set_aside(file, "has a version that is not a number"))),
-    }
+    };
     let (settings, notices) = from_value(&value);
+    let mut notices: Vec<String> = notices
+        .into_iter()
+        .map(|n| format!("settings.json: {n}"))
+        .collect();
+    if let Some(v) = newer {
+        // Never set aside or overwrite what a newer app wrote: read the
+        // values this app knows, and refuse to save.
+        notices.insert(0, newer_message(v));
+    }
     SettingsView {
         settings,
-        notices: notices
-            .into_iter()
-            .map(|n| format!("settings.json: {n}"))
-            .collect(),
+        notices,
+        read_only: newer.is_some(),
     }
+}
+
+/// Why a file written by a newer app is read-only here.
+fn newer_message(version: u64) -> String {
+    format!(
+        "Settings were saved by a newer Nanosandbox (settings.json version {version}; this app reads version {SETTINGS_VERSION}) — changes can't be saved here"
+    )
 }
 
 /// Write `settings` to `file` atomically (mode 0600).
@@ -482,6 +535,15 @@ impl SettingsStore {
     /// values).
     pub fn update(&self, patch: &Value) -> Result<Settings, ApiError> {
         let mut cur = self.lock();
+        if cur.read_only {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                format!(
+                    "{} was saved by a newer Nanosandbox; this app can't save changes to it",
+                    self.file.display()
+                ),
+            ));
+        }
         let next = patched(&cur.settings, patch)?;
         write_atomic(&self.file, &next).map_err(|e| {
             ApiError::internal(format!("could not save {}: {e}", self.file.display()))
