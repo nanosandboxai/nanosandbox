@@ -93,7 +93,6 @@ impl Workspace {
     /// `Loading { step }` (so its terminal does not open yet).
     pub fn add_creating(&self, pane: NewPane, step: &str) -> u32 {
         let id = self.add(pane, None);
-        self.lock().created.insert(id);
         self.set_status(
             id,
             PaneStatus::Loading {
@@ -351,6 +350,16 @@ impl Workspace {
         inner.store.get(id).ok_or_else(|| not_found(id))?;
         inner.sync_override.insert(id, on);
         Ok(())
+    }
+
+    /// Record that the desktop created pane `id`'s agent. Called only once
+    /// the create succeeded and the pane holds its project (never for a
+    /// failed create: its sandbox name may belong to someone else).
+    pub(crate) fn mark_created(&self, id: u32) {
+        let mut inner = self.lock();
+        if inner.store.get(id).is_some() {
+            inner.created.insert(id);
+        }
     }
 
     /// Whether the desktop created pane `id`'s agent (see `Inner::created`).

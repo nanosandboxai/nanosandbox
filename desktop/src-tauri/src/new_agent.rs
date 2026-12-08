@@ -631,6 +631,10 @@ pub fn finish_create(
             format!("The pane for '{name}' was closed while it was created."),
         ));
     }
+    // Only now is the sandbox known to be this pane's own: `/destroy` may
+    // kill it. A failed create never marks it (the name may be someone
+    // else's running sandbox).
+    env.ws.mark_created(pane_id);
     if let Some(source) = source {
         if let Err(e) = crate::recent::record(&env.recent_file, &source, env.now_ms) {
             eprintln!("nanosb-desktop: cannot update recent projects: {e}");
@@ -1071,6 +1075,45 @@ mod tests {
             h.notified.load(Ordering::SeqCst) >= 2,
             "steps and result broadcast"
         );
+        assert!(h.ws.is_created(id), "a successful create is destroyable");
+    }
+
+    #[test]
+    fn failed_create_is_not_destroyable() {
+        let h = Harness::new();
+        // New agent / `/add` named an already-running foreign sandbox.
+        let p = prepared("someone-elses");
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        assert!(!h.ws.is_created(id), "not before the create finishes");
+        h.run(|env| {
+            run_create(env, id, p, PathBuf::from("x"), &|_| {
+                Err(anyhow::anyhow!("sandbox someone-elses is already running"))
+            })
+            .unwrap_err();
+        });
+        assert!(matches!(h.status(id), Some(PaneStatus::Error { .. })));
+        assert!(!h.ws.is_created(id));
+        assert!(
+            !h.ws.persisted().panes[0].created,
+            "not persisted as created"
+        );
+        assert!(
+            matches!(
+                crate::commands::projects_cmd::ask_destroy(&h.ws),
+                crate::commands::workspace::CommandOutcome::Message { .. }
+            ),
+            "/destroy lists nothing"
+        );
+
+        // A failure after the spawn (pane command not writable) does not mark it either.
+        std::fs::create_dir_all(h.root.path().join("sandboxes")).unwrap();
+        std::fs::write(h.root.path().join("sandboxes/claude-fail0002"), "x").unwrap();
+        let p = prepared("claude-fail0002");
+        let id2 = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        h.run(|env| {
+            finish_create(env, id2, created("claude-fail0002", None)).unwrap_err();
+        });
+        assert!(!h.ws.is_created(id2));
     }
 
     #[test]

@@ -184,7 +184,9 @@ fn destroy_fixture() -> (tempfile::TempDir, Workspace, [u32; 3], std::path::Path
     };
     let with_clone = ws.add_creating(pane("sb-clone"), "Starting");
     ws.set_project(with_clone, Some(pm)).ok().unwrap();
+    ws.mark_created(with_clone);
     let plain = ws.add_creating(pane("sb-plain"), "Starting");
+    ws.mark_created(plain);
     let attached = ws.add(pane("someone-elses"), None);
     (tmp, ws, [with_clone, plain, attached], clone)
 }
