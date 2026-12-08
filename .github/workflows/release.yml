@@ -986,8 +986,9 @@ jobs:
       - build-cli-macos
       - build-exec-agent
       - build-sdk-bundles
-      - build-desktop-macos
-      - build-desktop-linux
+    # The desktop installers are attached afterwards by `publish-desktop`
+    # (best-effort): a desktop build failure never blocks the CLI, SDK and
+    # runtime release.
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
@@ -1038,16 +1039,10 @@ jobs:
           find artifacts/release-linux-amd64 artifacts/release-linux-arm64 artifacts/release-darwin-arm64 \
             -type f \( -name '*.tar.gz' -o -name 'checksums-*.sha256' -o -name 'nanosandbox-runtime-*.tar.gz.sha256' \) -exec cp {} release/ \;
 
-          # Desktop app installers (macOS .dmg, Linux .deb + .AppImage)
-          cp artifacts/desktop-darwin-arm64/nanosandbox-desktop-darwin-arm64.dmg release/
-          cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.deb release/
-          cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.AppImage release/
-          chmod +x release/nanosandbox-desktop-linux-amd64.AppImage
-
           chmod +x release/install.sh release/uninstall.sh release/install-deps.sh release/uninstall-deps.sh
 
           # Final combined checksums
-          (cd release && sha256sum ./*.tar.gz ./*.sh ./*.dmg ./*.deb ./*.AppImage > checksums.sha256)
+          (cd release && sha256sum ./*.tar.gz ./*.sh > checksums.sha256)
 
           echo "=== Release files ==="
           ls -la release/
@@ -1069,3 +1064,42 @@ jobs:
             --generate-notes \
             $PRERELEASE_FLAG \
             release/*
+
+  # ─── Job 6b: Desktop installers — attached to the published release ───
+  # Best-effort until a release dry run has exercised the desktop jobs: it
+  # runs only after `publish` succeeded, so a desktop failure leaves the CLI,
+  # SDK and runtime release intact (the release just lacks the installers).
+  publish-desktop:
+    name: Attach desktop installers
+    needs:
+      - publish
+      - build-desktop-macos
+      - build-desktop-linux
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - name: Download desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: artifacts
+
+      - name: Stage installers
+        run: |
+          mkdir -p release
+          cp artifacts/desktop-darwin-arm64/nanosandbox-desktop-darwin-arm64.dmg release/
+          cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.deb release/
+          cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.AppImage release/
+          chmod +x release/nanosandbox-desktop-linux-amd64.AppImage
+          (cd release && sha256sum ./*.dmg ./*.deb ./*.AppImage > checksums-desktop.sha256)
+          ls -la release/
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG_NAME="${GITHUB_REF#refs/tags/}"
+          gh release upload "$TAG_NAME" release/* --clobber

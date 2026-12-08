@@ -113,7 +113,12 @@ hardened runtime and secure timestamp.
 by the same workflow, stages them, builds the installers, gates the app binary
 at 15 MB, and attaches `nanosandbox-desktop-darwin-arm64.dmg`,
 `nanosandbox-desktop-linux-amd64.deb` and
-`nanosandbox-desktop-linux-amd64.AppImage` to the release (with checksums).
+`nanosandbox-desktop-linux-amd64.AppImage` to the release (with their own
+`checksums-desktop.sha256`). The installers are attached by a separate
+`publish-desktop` job that runs only after `publish` succeeded, so a failing
+desktop build never blocks the CLI, SDK and runtime release. They are
+**best-effort until a release dry run has exercised these jobs**: a release
+without them is still complete for everything else.
 macOS signing and notarization are driven by repository secrets:
 
 | Secret | Used for |
