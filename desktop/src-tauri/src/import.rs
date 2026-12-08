@@ -407,10 +407,12 @@ pub struct ImportEnv<'a> {
 pub type ApplyFn<'a> = dyn Fn(&ApplyPlan) -> Result<Option<u32>, ApplyFailure> + 'a;
 
 /// The pane showing sandbox `name`: an existing one (switched to headless),
-/// else a new pane the desktop owns (`/destroy` may remove it). Apply boots
-/// the agent as the VM's command, with no exec PTY, so the pane is headless:
-/// it follows the sandbox's logs read-only.
-fn pane_for(env: &ImportEnv<'_>, c: &sandbox::AgentSandboxConfig) -> u32 {
+/// else a new pane. Apply boots the agent as the VM's command, with no exec
+/// PTY, so the pane is headless: it follows the sandbox's logs read-only.
+/// Only when the import `created` the sandbox (created or recreated it —
+/// not merely started an existing one) is it the desktop's: `/destroy` may
+/// kill it and the desktop's `/gc` may collect it.
+fn pane_for(env: &ImportEnv<'_>, c: &sandbox::AgentSandboxConfig, created: bool) -> u32 {
     let name = &c.sandbox.name;
     if let Some(p) = env.ws.panes().into_iter().find(|p| &p.sandbox == name) {
         // The sandbox was (re)started by apply, without an exec PTY: the pane
@@ -422,6 +424,10 @@ fn pane_for(env: &ImportEnv<'_>, c: &sandbox::AgentSandboxConfig) -> u32 {
                 step: crate::store::ATTACH_STEP.into(),
             },
         );
+        if created {
+            // Re-materialized: a fresh creation fingerprint.
+            env.ws.mark_created(p.id, &env.sandboxes_root);
+        }
         (env.notify)();
         return p.id;
     }
@@ -441,7 +447,9 @@ fn pane_for(env: &ImportEnv<'_>, c: &sandbox::AgentSandboxConfig) -> u32 {
         },
         None,
     );
-    env.ws.mark_created(id, &env.sandboxes_root);
+    if created {
+        env.ws.mark_created(id, &env.sandboxes_root);
+    }
     (env.notify)();
     id
 }
@@ -518,7 +526,8 @@ pub fn run_import(
                             eprintln!("nanosb-desktop: cannot update recent projects: {e}");
                         }
                     }
-                    Some(pane_for(env, c))
+                    let created = matches!(p.action, ApplyAction::Created | ApplyAction::Recreated);
+                    Some(pane_for(env, c, created))
                 };
                 ImportResult {
                     name,

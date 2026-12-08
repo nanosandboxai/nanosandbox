@@ -547,3 +547,56 @@ fn recreated_entry_switches_its_existing_pane_to_headless() {
         "the log view (re)attaches"
     );
 }
+
+/// An import that only *started* an existing stopped sandbox (made by the
+/// CLI) did not create it: its pane is not the app's (`/destroy` keeps it)
+/// and the desktop's `/gc` never collects it.
+#[test]
+fn import_started_is_not_created() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = fixture(tmp.path());
+    std::fs::write(
+        &file,
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("  broken:\n    type: codex\n    auto_mode: true\n", ""),
+    )
+    .unwrap();
+    let h = Harness {
+        ws: Workspace::default(),
+        root: tempfile::tempdir().unwrap(),
+        notified: AtomicUsize::new(0),
+    };
+    let root = h.root.path().join("sandboxes");
+    // `nanosb apply` made `web` earlier; it is stopped with this config.
+    let cli = sandbox::load_sandbox_files_isolated(std::slice::from_ref(&file))
+        .unwrap()
+        .0;
+    let (_, web) = cli.iter().find(|(_, c)| c.sandbox.name == "web").unwrap();
+    let p = nanosb_host::apply::plan_apply(web, &root.join("web"), false).unwrap();
+    write_state(&root, "web", &config_hash(&p.config_json));
+    // ... and `db` does not exist yet: the import creates it.
+    let apply = |p: &ApplyPlan| -> Result<Option<u32>, ApplyFailure> {
+        write_state(&root, &p.name, "h");
+        Ok(Some(9))
+    };
+    let (res, _) = h.run(&file, &["web", "db"], &apply);
+    let results = res.unwrap();
+    let outcome = |n: &str| results.iter().find(|r| r.name == n).unwrap().clone();
+    assert_eq!(outcome("web").outcome, ImportOutcome::Started);
+    assert_eq!(outcome("db").outcome, ImportOutcome::Created);
+    let web_pane = outcome("web")
+        .pane_id
+        .expect("a started sandbox gets a pane");
+    let db_pane = outcome("db").pane_id.unwrap();
+    assert!(!h.ws.is_created(web_pane), "started, not created");
+    assert!(h.ws.is_created(db_pane));
+    let created = h.ws.created_sandboxes();
+    assert!(!created.contains_key("web"), "{created:?}");
+    assert!(created.contains_key("db"));
+    let c = crate::commands::gc::candidates(h.root.path(), &created, std::time::SystemTime::now());
+    assert!(
+        !c.mine.contains(&root.join("web")),
+        "the desktop's /gc never lists it"
+    );
+}

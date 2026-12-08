@@ -269,8 +269,11 @@ drops) deploys a manifest exactly like `nanosb apply -f <file>`:
   a row per entry: created / recreated / started / skipped / failed with the
   reason. A failure does not stop the other entries; a sandbox whose start
   failed after its supervisor was spawned is stopped again, so nothing is
-  left half-made. Each started sandbox gets a Workspace pane the app owns
-  (`/destroy` may remove it; an existing pane for that sandbox is reused).
+  left half-made. Each started sandbox gets a Workspace pane (an existing
+  pane for that sandbox is reused). The app owns it — `/destroy` may remove
+  it and `/gc` may later collect it — only when the import *created* or
+  *recreated* the sandbox; one it merely *started* (an existing stopped
+  sandbox, e.g. from `nanosb apply`) stays the CLI's.
   The pane is *headless* — `nanosb apply` boots the agent as the VM's command
   with no exec PTY — so it follows the sandbox's logs read-only (see
   [Views](#views)); the projects they mount become recent projects.
