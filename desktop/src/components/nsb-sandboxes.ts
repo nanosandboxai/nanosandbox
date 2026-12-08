@@ -20,6 +20,7 @@ import {
   dotClass,
   rowActions,
   type ActionButton,
+  type NsbSandboxDrawer,
   type OpenTerminalDetail,
   type SandboxActionDetail
 } from "./nsb-sandbox-drawer";
@@ -479,6 +480,18 @@ export class NsbSandboxes extends LitElement {
       () => (this.confirm = null),
       () => void this.confirmed()
     );
+  }
+
+  /** `/logs n`: select `name` and show its drawer's Logs tab with the last `tail` lines. */
+  async openLogs(name: string, tail: number): Promise<void> {
+    if (!this.rows.some((r) => r.name === name)) {
+      this.notice = `${name} is not in the sandbox list, so its logs cannot be shown.`;
+      return;
+    }
+    this.notice = null;
+    this.selected = name;
+    await this.updateComplete;
+    await this.renderRoot.querySelector<NsbSandboxDrawer>("nsb-sandbox-drawer")?.showLogs(tail);
   }
 
   render() {

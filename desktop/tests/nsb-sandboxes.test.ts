@@ -3,7 +3,8 @@ import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 
 const ipc = vi.hoisted(() => ({
   actions: [] as [string, string][],
-  pruned: 0
+  pruned: 0,
+  follows: [] as [string, number | null][]
 }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
@@ -16,7 +17,13 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     sandboxesPruneStopped: async () => {
       ipc.pruned += 1;
       return { removed: ["old"], failed: [] };
-    }
+    },
+    logsFollow: async (sandbox: string, _cursor: string | null, _on: unknown, tail: number | null = null) => {
+      ipc.follows.push([sandbox, tail]);
+      return { id: ipc.follows.length };
+    },
+    logsStop: async () => {},
+    logsRecent: async () => []
   };
 });
 
@@ -61,6 +68,22 @@ function click(el: HTMLElement, selector: string, text?: string): void {
 }
 
 describe("nsb-sandboxes", () => {
+  it("slash_logs_selects_the_sandbox_and_opens_its_logs_tab", async () => {
+    ipc.follows = [];
+    const el = await mount([row("web", "running"), row("db", "running")], ["lifecycle", "logs"]);
+    await el.openLogs("db", 20);
+    expect(el.selected).toBe("db");
+    await vi.waitFor(() => expect(ipc.follows).toEqual([["db", 20]]));
+    const drawer = el.shadowRoot?.querySelector("nsb-sandbox-drawer");
+    expect(drawer?.tab).toBe("logs");
+
+    await el.openLogs("gone", 5);
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector(".notice")?.textContent).toContain("gone is not in the sandbox list");
+    expect(el.selected).toBe("db");
+    el.remove();
+  });
+
   it("applies_patch_and_filters", async () => {
     const el = await mount([
       row("claude-a", "running", { agent: "claude", model: "opus-4" }),

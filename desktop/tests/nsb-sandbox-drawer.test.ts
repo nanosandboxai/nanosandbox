@@ -20,7 +20,7 @@ const VOLUMES: VolumeRow[] = [
 
 const ipc = vi.hoisted(() => ({
   calls: [] as unknown[][],
-  follows: [] as { cursor: string | null; onEvent: (ev: LogEvent) => void }[],
+  follows: [] as { cursor: string | null; onEvent: (ev: LogEvent) => void; tail?: number | null }[],
   stopped: [] as number[]
 }));
 
@@ -34,8 +34,8 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     };
   return {
     ...real,
-    logsFollow: async (sandbox: string, cursor: string | null, onEvent: (ev: LogEvent) => void) => {
-      ipc.follows.push({ cursor, onEvent });
+    logsFollow: async (sandbox: string, cursor: string | null, onEvent: (ev: LogEvent) => void, tail: number | null = null) => {
+      ipc.follows.push({ cursor, onEvent, tail });
       ipc.calls.push(["logsFollow", sandbox, cursor]);
       return { id: ipc.follows.length };
     },
@@ -222,6 +222,29 @@ describe("nsb-sandbox-drawer tabs", () => {
     [...(logs.shadowRoot?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent?.trim() === "Resume")?.click();
     await vi.waitFor(() => expect(ipc.follows.length).toBe(2));
     expect(ipc.follows[1].cursor).toBe("1");
+    el.remove();
+  });
+
+  it("slash_logs_opens_the_logs_tab_with_its_tail", async () => {
+    ipc.follows = [];
+    ipc.stopped = [];
+    const el = await mountDrawer();
+    await el.showLogs(20);
+    const logs = sub<Lit>(el, "nsb-drawer-logs");
+    await settle(logs);
+    expect(sub<HTMLButtonElement & Lit>(el, '.dtabs [aria-selected="true"]').textContent?.trim()).toBe("Logs");
+    expect(ipc.follows.map((f) => [f.cursor, f.tail])).toEqual([[null, 20]]);
+    // Again on the open tab: the stream starts over with the new tail.
+    await el.showLogs(100);
+    await vi.waitFor(() => expect(ipc.follows.map((f) => f.tail)).toEqual([20, 100]));
+    expect(ipc.stopped).toEqual([1]);
+    // A resume continues after its cursor: no tail.
+    ipc.follows[1].onEvent({ kind: "Line", line: LINES[1] });
+    ipc.follows[1].onEvent({ kind: "End", error: null });
+    await logs.updateComplete;
+    [...(logs.shadowRoot?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent?.trim() === "Resume")?.click();
+    await vi.waitFor(() => expect(ipc.follows.length).toBe(3));
+    expect([ipc.follows[2].cursor, ipc.follows[2].tail]).toEqual(["1", null]);
     el.remove();
   });
 

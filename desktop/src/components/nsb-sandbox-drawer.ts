@@ -12,6 +12,7 @@ import { shortId } from "./nsb-drawer-snapshots";
 import "./nsb-drawer-env";
 import "./nsb-drawer-files";
 import "./nsb-drawer-logs";
+import type { NsbDrawerLogs } from "./nsb-drawer-logs";
 import "./nsb-drawer-snapshots";
 
 /** Detail of `nsb-open-terminal`: the sandbox to open a terminal in. */
@@ -117,6 +118,7 @@ export class NsbSandboxDrawer extends LitElement {
     capabilities: { attribute: false },
     now: { type: Number },
     tab: {},
+    logTail: { attribute: false },
     menuOpen: { state: true },
     recent: { state: true },
     note: { state: true },
@@ -130,6 +132,8 @@ export class NsbSandboxDrawer extends LitElement {
   capabilities: string[] = [];
   now = Date.now();
   tab: DrawerTab = "overview";
+  /** History lines the Logs tab starts with (`/logs n`); null = the default. */
+  logTail: number | null = null;
   /** The Overview's Recent logs (null until loaded). */
   recent: LogLineDto[] | null = null;
   note: string | null = null;
@@ -303,6 +307,16 @@ export class NsbSandboxDrawer extends LitElement {
     }
   }
 
+  /** `/logs n`: show the Logs tab, starting with the last `tail` lines. */
+  async showLogs(tail: number): Promise<void> {
+    const already = this.tab === "logs";
+    this.logTail = tail;
+    this.tab = "logs";
+    await this.updateComplete;
+    // A Logs tab already showing keeps its stream: start it over with the new tail.
+    if (already) this.renderRoot.querySelector<NsbDrawerLogs>("nsb-drawer-logs")?.restart();
+  }
+
   private async loadRecent(name: string): Promise<void> {
     this.recent = null;
     if (!this.has("logs")) return;
@@ -440,7 +454,7 @@ export class NsbSandboxDrawer extends LitElement {
       case "overview":
         return this.renderOverview(row);
       case "logs":
-        return html`<nsb-drawer-logs .sandbox=${row.name}></nsb-drawer-logs>`;
+        return html`<nsb-drawer-logs .sandbox=${row.name} .tail=${this.logTail}></nsb-drawer-logs>`;
       case "files":
         return html`<nsb-drawer-files .sandbox=${row.name}></nsb-drawer-files>`;
       case "snapshots":

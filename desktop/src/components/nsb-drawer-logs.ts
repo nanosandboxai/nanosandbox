@@ -18,12 +18,15 @@ const FLUSH_MS = 50;
 export class NsbDrawerLogs extends LitElement {
   static properties = {
     sandbox: {},
+    tail: { attribute: false },
     lines: { state: true },
     ended: { state: true },
     error: { state: true }
   };
 
   sandbox = "";
+  /** History lines a fresh follow starts with (`/logs n`); null = the runtime default. */
+  tail: number | null = null;
   lines: LogLineDto[] = [];
   /** Why the stream ended (`""` for a clean end), or null while following. */
   ended: string | null = null;
@@ -86,9 +89,14 @@ export class NsbDrawerLogs extends LitElement {
     this.ended = null;
     this.error = null;
     try {
-      const handle = await logsFollow(this.sandbox, cursor, (ev) => {
-        if (gen === this.gen) this.onEvent(ev);
-      });
+      const handle = await logsFollow(
+        this.sandbox,
+        cursor,
+        (ev) => {
+          if (gen === this.gen) this.onEvent(ev);
+        },
+        cursor === null ? this.tail : null
+      );
       if (gen !== this.gen) {
         // Stopped (or restarted) while opening: end this one now.
         void this.release(handle);
@@ -98,6 +106,14 @@ export class NsbDrawerLogs extends LitElement {
     } catch (err) {
       if (gen === this.gen) this.error = toApiError(err).message;
     }
+  }
+
+  /** Start over from the last `tail` lines (`/logs n` on a tab already showing). */
+  restart(): void {
+    this.stop();
+    this.lines = [];
+    this.cursor = null;
+    void this.start(null);
   }
 
   /** Stop the stream (idempotent). */

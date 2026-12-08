@@ -8,7 +8,8 @@
 // (loading) / opencode 91aa4e (headless), the six Sandboxes rows, the New
 // agent sheet's four agents, the palette's `/k` completions, and the drawer
 // tabs' / Volumes data (src/ipc/mock-drawer.ts), and the Secrets / Settings
-// pages, project switcher and upload progress (src/ipc/mock-pages.ts).
+// pages, project switcher and upload progress (src/ipc/mock-pages.ts), and
+// the slash commands' tables, details and confirms (src/ipc/mock-commands.ts).
 import { Channel } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -27,6 +28,8 @@ import type { PaletteItem } from "./bindings/PaletteItem";
 import type { RecentProject as RecentProjectEntry } from "./bindings/RecentProject";
 import { METRICS_EVENT, WORKSPACE_EVENT } from "./client";
 import { drawerHandle } from "./mock-drawer";
+import { mockCommand, mockConfirm } from "./mock-commands";
+import type { ConfirmAction } from "./bindings/ConfirmAction";
 import { PagesMock } from "./mock-pages";
 import type { DrawerTab } from "../drawer";
 import type { NsbShell } from "../components/nsb-shell";
@@ -432,8 +435,12 @@ class MockBackend {
         return this.update((s) => ({ ...s, hidden: s.hidden.filter((h) => h !== id) }));
       case "sandboxes_prune_stopped":
         return { removed: [], failed: [] };
-      case "command_run":
-        return { kind: "Message", text: `(mock) ${String(args.input)}` } satisfies CommandOutcome;
+      case "command_run": {
+        const focused = this.snap.panes.find((p) => p.id === this.snap.focused) ?? null;
+        return mockCommand(String(args.input), focused?.id ?? null, focused?.sandbox ?? null) satisfies CommandOutcome;
+      }
+      case "command_confirm":
+        return mockConfirm(args.action as ConfirmAction);
       case "agents_catalog":
         return CATALOG;
       case "agent_add_command":

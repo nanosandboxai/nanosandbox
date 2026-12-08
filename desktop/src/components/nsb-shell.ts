@@ -30,7 +30,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { GoToView, PaletteAction } from "../palette";
 import { appKey, shortcut } from "../keymap";
 import type { NsbSandboxes } from "./nsb-sandboxes";
-import type { NsbWorkspace } from "./nsb-workspace";
+import type { NsbWorkspace, OpenLogsDetail } from "./nsb-workspace";
 import "./nsb-new-agent";
 import "./nsb-palette";
 import { RAIL_ITEMS, SETTINGS_ITEM, type ViewKey } from "./nsb-rail";
@@ -399,6 +399,19 @@ export class NsbShell extends LitElement {
     }
   }
 
+  /** `/logs n`: show the Sandboxes view with `sandbox`'s Logs tab. */
+  async openLogs(d: OpenLogsDetail): Promise<void> {
+    this.view = "sandboxes";
+    await this.updateComplete;
+    await this.shadowRoot?.querySelector<NsbSandboxes>("nsb-sandboxes")?.openLogs(d.sandbox, d.tail);
+  }
+
+  /** `/projects forget`, `/project <n|path>`: reload the recent list and the selection. */
+  private onProjectsChanged(): void {
+    void this.loadRecent();
+    void this.loadProject();
+  }
+
   private onCreated(): void {
     this.sheet = null;
     this.view = "workspace";
@@ -528,6 +541,8 @@ export class NsbShell extends LitElement {
             @nsb-focus-project=${(e: CustomEvent<string | null>) => (this.focusProject = e.detail)}
             @nsb-open-palette=${(e: CustomEvent<string>) => this.openPalette(e.detail)}
             @nsb-new-agent=${(e: CustomEvent<Partial<NewAgentReq>>) => this.openSheet(e.detail)}
+            @nsb-open-logs=${(e: CustomEvent<OpenLogsDetail>) => void this.openLogs(e.detail)}
+            @nsb-projects-changed=${() => this.onProjectsChanged()}
           ></nsb-workspace>
           ${renderPage(this.view, {
             capabilities: this.bootstrap?.runtime.capabilities ?? [],

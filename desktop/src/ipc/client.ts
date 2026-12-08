@@ -16,6 +16,7 @@ import type { PtyHandle } from "./bindings/PtyHandle";
 import type { AttachPane } from "./bindings/AttachPane";
 import type { ChangedFile } from "./bindings/ChangedFile";
 import type { CommandOutcome } from "./bindings/CommandOutcome";
+import type { ConfirmAction } from "./bindings/ConfirmAction";
 import type { EnvVar } from "./bindings/EnvVar";
 import type { McpServer } from "./bindings/McpServer";
 import type { PaneKilled } from "./bindings/PaneKilled";
@@ -236,6 +237,11 @@ export function commandRun(input: string): Promise<CommandOutcome> {
   return call<CommandOutcome>("command_run", { input });
 }
 
+/** Run a destructive command the user confirmed (`/discard`, `/apply --force`, `/destroy`). */
+export function commandConfirm(action: ConfirmAction): Promise<CommandOutcome> {
+  return call<CommandOutcome>("command_confirm", { action });
+}
+
 export function paneChangedFiles(id: number): Promise<ChangedFile[]> {
   return call<ChangedFile[]>("pane_changed_files", { id });
 }
@@ -312,9 +318,15 @@ export const FS_PREVIEW_BYTES = 1024 * 1024;
  * Follow a sandbox's logs, resuming after `cursor` (the last line shown) when
  * given. Call `logsStop` with the handle when the tab goes away.
  */
-export function logsFollow(sandbox: string, cursor: string | null, onEvent: (ev: LogEvent) => void): Promise<LogsHandle> {
+/** Follow `sandbox`'s logs (after `cursor`; a fresh follow starts with the last `tail` lines, default 500). */
+export function logsFollow(
+  sandbox: string,
+  cursor: string | null,
+  onEvent: (ev: LogEvent) => void,
+  tail: number | null = null
+): Promise<LogsHandle> {
   const channel = new Channel<LogEvent>(onEvent);
-  return call<LogsHandle>("logs_follow", { sandbox, cursor, onLine: channel });
+  return call<LogsHandle>("logs_follow", { sandbox, cursor, tail, onLine: channel });
 }
 
 export function logsStop(handle: LogsHandle): Promise<void> {

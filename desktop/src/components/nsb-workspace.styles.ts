@@ -58,34 +58,6 @@ export const workspaceStyles = css`
   .grid > nsb-pane[hidden] {
     display: none;
   }
-  .out {
-    margin: 0 6px 6px;
-    max-height: 40%;
-    overflow: auto;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--bg-surface);
-    position: relative;
-  }
-  .out pre {
-    margin: 0;
-    padding: 8px 30px 8px 10px;
-    font: 11.5px/1.45 var(--mono);
-    color: var(--text-subtle);
-    white-space: pre-wrap;
-  }
-  .out.error pre {
-    color: var(--err);
-  }
-  .out button {
-    position: absolute;
-    top: 4px;
-    right: 6px;
-    border: 0;
-    background: transparent;
-    color: var(--text-muted);
-    cursor: pointer;
-  }
   .input {
     margin: 0 6px 6px;
     display: flex;

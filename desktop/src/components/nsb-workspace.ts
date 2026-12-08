@@ -8,6 +8,7 @@ import type { RuntimeStatus } from "../ipc/bindings/RuntimeStatus";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { WorkspaceSnapshot } from "../ipc/bindings/WorkspaceSnapshot";
 import {
+  commandConfirm,
   commandRun,
   onNotice,
   onWorkspace,
@@ -31,12 +32,15 @@ import "./nsb-pane";
 import "./nsb-first-run";
 import "./nsb-ws-bar";
 import "./nsb-ws-drawer";
+import "./nsb-cmd-output";
+import type { CmdConfirm, CmdResult } from "./nsb-cmd-output";
 
 export { EMPTY_SNAPSHOT, projectView, shownPanes, workspaceKey, type WorkspaceKey } from "../workspace";
 
-interface Output {
-  text: string;
-  error: boolean;
+/** Detail of `nsb-open-logs`: show `sandbox`'s Logs tab, starting with its last `tail` lines. */
+export interface OpenLogsDetail {
+  sandbox: string;
+  tail: number;
 }
 
 /**
@@ -45,8 +49,10 @@ interface Output {
  * panes it shows the empty state (sketch screen 6, `nsb-first-run`). Fires
  * `nsb-navigate` (detail: ViewKey), `nsb-focus-project` (detail: the
  * focused pane's project path or null) and `nsb-open-palette` (detail: the
- * query, `/` when “/” is typed into the empty footer input); the empty
- * state's `nsb-new-agent` bubbles through.
+ * query, `/` when “/” is typed into the empty footer input),
+ * `nsb-open-logs` (`/logs`, detail: OpenLogsDetail) and
+ * `nsb-projects-changed` (`/projects forget`, `/project <n|path>`); the
+ * empty state's `nsb-new-agent` bubbles through.
  *
  * With a project selected in the title bar (`project`), the grid, toolbar,
  * drawer and shortcuts show only that project's panes; the others stay
@@ -66,15 +72,18 @@ export class NsbWorkspace extends LitElement {
     project: { attribute: false },
     drawer: { state: true },
     output: { state: true },
-    confirmKill: { state: true }
+    confirmKill: { state: true },
+    confirmCmd: { state: true }
   };
 
   snapshot: WorkspaceSnapshot = EMPTY_SNAPSHOT;
   /** Whether the Workspace view is the one showing (keyboard shortcuts). */
   active = true;
   drawer = true;
-  output: Output | null = null;
+  output: CmdResult | null = null;
   confirmKill: { id: number; label: string } | null = null;
+  /** A destructive command (`/discard`, `/apply --force`, `/destroy`) awaiting its confirm. */
+  confirmCmd: CmdConfirm | null = null;
   /** The connected runtime, for the empty state's capability check. */
   runtime: RuntimeStatus | null = null;
   recentProjects: RecentProject[] = [];
@@ -170,7 +179,7 @@ export class NsbWorkspace extends LitElement {
   }
 
   private show(text: string, error = false): void {
-    this.output = { text, error };
+    this.output = { kind: "text", text, error };
   }
 
   private report(what: string, err: unknown): void {
@@ -365,6 +374,35 @@ export class NsbWorkspace extends LitElement {
       case "Unsupported":
         this.show(`Not available in the desktop app: ${o.reason}`, true);
         return;
+      case "Table":
+        this.output = { kind: "table", title: o.title, columns: o.columns, rows: o.rows, note: o.note };
+        return;
+      case "Details":
+        this.output = { kind: "details", title: o.title, fields: o.fields, body: o.body };
+        return;
+      case "Confirm":
+        this.confirmCmd = { action: o.action, title: o.title, body: o.body, items: o.items, confirm: o.confirm };
+        return;
+      case "OpenLogs":
+        this.output = null;
+        this.dispatchEvent(
+          new CustomEvent<OpenLogsDetail>("nsb-open-logs", { detail: { sandbox: o.sandbox, tail: o.tail }, bubbles: true, composed: true })
+        );
+        return;
+      case "ProjectsChanged":
+        this.show(o.text);
+        this.dispatchEvent(new CustomEvent("nsb-projects-changed", { bubbles: true, composed: true }));
+        return;
+    }
+  }
+
+  /** The user agreed to a destructive command: run it and show what happened. */
+  private async confirmed(c: CmdConfirm): Promise<void> {
+    this.confirmCmd = null;
+    try {
+      await this.apply(await commandConfirm(c.action));
+    } catch (err) {
+      this.report(c.confirm, err);
     }
   }
 
@@ -432,17 +470,24 @@ export class NsbWorkspace extends LitElement {
 
   private renderOutput() {
     if (!this.output) return nothing;
-    return html`<div class="out ${this.output.error ? "error" : ""}" role="status">
-      <pre>${this.output.text}</pre>
-      <button aria-label="Dismiss" @click=${() => (this.output = null)}>✕</button>
-    </div>`;
+    return html`<nsb-cmd-output class="out" .result=${this.output} @nsb-dismiss=${() => (this.output = null)}></nsb-cmd-output>`;
+  }
+
+  private renderCmdConfirm() {
+    const c = this.confirmCmd;
+    if (!c) return nothing;
+    return html`<nsb-cmd-confirm
+      .confirm=${c}
+      @nsb-cancel=${() => (this.confirmCmd = null)}
+      @nsb-confirm=${() => void this.confirmed(c)}
+    ></nsb-cmd-confirm>`;
   }
 
   render() {
     if (this.snapshot.panes.length === 0) {
       // Sketch screen 6: the empty state fills the view (no toolbar, drawer or footer).
       return html`<nsb-first-run .runtime=${this.runtime} .recent=${this.recentProjects}></nsb-first-run>
-        ${this.renderOutput()}`;
+        ${this.renderOutput()} ${this.renderCmdConfirm()}`;
     }
     return html`
       <nsb-ws-bar
@@ -467,7 +512,7 @@ export class NsbWorkspace extends LitElement {
         </div>
         ${this.renderDrawer()}
       </div>
-      ${this.renderConfirm()}
+      ${this.renderConfirm()} ${this.renderCmdConfirm()}
     `;
   }
 }

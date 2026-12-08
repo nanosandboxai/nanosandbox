@@ -8,6 +8,7 @@ import wsUploadRs from "../src-tauri/src/commands/ws_upload.rs?raw";
 const ipc = vi.hoisted(() => ({
   calls: [] as string[],
   outcome: { kind: "Workspace" } as CommandOutcome,
+  confirmed: { kind: "Message", text: "done" } as CommandOutcome,
   onWorkspace: null as ((s: WorkspaceSnapshot) => void) | null,
   onNotice: null as ((text: string) => void) | null,
   startup: [] as string[],
@@ -46,6 +47,10 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     commandRun: async (input: string) => {
       ipc.calls.push(`commandRun(${JSON.stringify(input)})`);
       return ipc.outcome;
+    },
+    commandConfirm: async (action: unknown) => {
+      ipc.calls.push(`commandConfirm(${JSON.stringify(action)})`);
+      return ipc.confirmed;
     },
     paneChangedFiles: async () => [{ status: "M", path: "src/lib.rs" }],
     paneMcp: async () => [],
@@ -335,8 +340,8 @@ describe("nsb-workspace", () => {
     expect(ipc.calls).toContain('commandRun("/zoom")');
     await run("/help", { kind: "Message", text: "Available commands:" });
     expect(text(el)).toContain("Available commands:");
-    await run("/mounts", { kind: "Unsupported", reason: "mounts are not shown in the desktop app yet" });
-    expect(text(el)).toContain("Not available in the desktop app: mounts are not shown");
+    await run("/exec ls", { kind: "Unsupported", reason: "type the command in the pane's terminal instead" });
+    expect(text(el)).toContain("Not available in the desktop app: type the command");
     await run("/kill", { kind: "ConfirmKill", pane_id: 2, label: "codex" });
     expect(el.shadowRoot?.querySelector('[role="alertdialog"]')?.textContent).toContain("Kill codex?");
     await run("hello", { kind: "Input", pane_id: 2, text: "hello" });
@@ -345,6 +350,91 @@ describe("nsb-workspace", () => {
     expect(document.documentElement.dataset.theme).toBe("light");
     await run("/copy", { kind: "Copy", pane_id: 1 });
     expect(fake.copies).toBe(1);
+    el.remove();
+  });
+
+  it("renders_tables_and_details_from_commands", async () => {
+    const el = await mount(snap(1));
+    ipc.outcome = {
+      kind: "Table",
+      title: "nanosb state disk usage",
+      columns: ["Directory", "Size"],
+      rows: [["clones", "1.0 KiB"]],
+      note: "Under /tmp/nsb"
+    };
+    await el.run("/disk");
+    await el.updateComplete;
+    const out = sub<HTMLElement>(el, "nsb-cmd-output");
+    await (out as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+    const cells = [...(out.shadowRoot?.querySelectorAll("th, td") ?? [])].map((c) => c.textContent);
+    expect(cells).toEqual(["Directory", "Size", "clones", "1.0 KiB"]);
+    expect(text(el)).toContain("Under /tmp/nsb");
+
+    ipc.outcome = {
+      kind: "Details",
+      title: "Skill: tdd",
+      fields: [{ key: "Version", value: "1.0" }],
+      body: "# TDD"
+    };
+    await el.run("/skills show tdd");
+    await el.updateComplete;
+    await (out as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+    const kv = [...(out.shadowRoot?.querySelectorAll(".kv span") ?? [])].map((c) => c.textContent);
+    expect(kv).toEqual(["Version", "1.0"]);
+    expect(out.shadowRoot?.querySelector(".body")?.textContent).toBe("# TDD");
+    out.shadowRoot?.querySelector<HTMLButtonElement>(".x")?.click();
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector("nsb-cmd-output")).toBeNull();
+    el.remove();
+  });
+
+  it("confirms_destructive_commands_before_running_them", async () => {
+    ipc.calls = [];
+    const el = await mount(snap(1));
+    ipc.outcome = {
+      kind: "Confirm",
+      action: { kind: "Discard", pane_id: 1 },
+      title: "Discard claude's changes?",
+      body: "The project clone is reset to its base commit.",
+      items: ["clone /c/a3f9c1", "reset --hard 4e1c2a9"],
+      confirm: "Discard"
+    };
+    await el.run("/discard");
+    await el.updateComplete;
+    const dlg = sub<HTMLElement>(el, "nsb-cmd-confirm");
+    await (dlg as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+    expect(dlg.shadowRoot?.querySelector('[role="alertdialog"] h3')?.textContent).toBe("Discard claude's changes?");
+    expect([...(dlg.shadowRoot?.querySelectorAll("li") ?? [])].map((l) => l.textContent)).toEqual(["clone /c/a3f9c1", "reset --hard 4e1c2a9"]);
+    // Cancel runs nothing.
+    dlg.shadowRoot?.querySelector<HTMLButtonElement>(".btn:not(.danger)")?.click();
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector("nsb-cmd-confirm")).toBeNull();
+    expect(ipc.calls.some((c) => c.startsWith("commandConfirm"))).toBe(false);
+
+    await el.run("/discard");
+    await el.updateComplete;
+    ipc.confirmed = { kind: "Message", text: "Discarded agent changes; clone reset to 4e1c2a9." };
+    const again = sub<HTMLElement>(el, "nsb-cmd-confirm");
+    await (again as unknown as { updateComplete: Promise<unknown> }).updateComplete;
+    again.shadowRoot?.querySelector<HTMLButtonElement>(".btn.danger")?.click();
+    await vi.waitFor(() => expect(ipc.calls).toContain('commandConfirm({"kind":"Discard","pane_id":1})'));
+    await vi.waitFor(() => expect(text(el)).toContain("Discarded agent changes; clone reset to 4e1c2a9."));
+    expect(el.shadowRoot?.querySelector("nsb-cmd-confirm")).toBeNull();
+    el.remove();
+  });
+
+  it("opens_logs_and_reports_project_changes_to_the_shell", async () => {
+    const el = await mount(snap(1));
+    const seen: unknown[] = [];
+    el.addEventListener("nsb-open-logs", (e) => seen.push((e as CustomEvent).detail));
+    el.addEventListener("nsb-projects-changed", () => seen.push("projects"));
+    ipc.outcome = { kind: "OpenLogs", sandbox: "sb-1", tail: 20 };
+    await el.run("/logs 20");
+    ipc.outcome = { kind: "ProjectsChanged", text: "Forgot project '/p'." };
+    await el.run("/projects forget /p");
+    await el.updateComplete;
+    expect(seen).toEqual([{ sandbox: "sb-1", tail: 20 }, "projects"]);
+    expect(text(el)).toContain("Forgot project '/p'.");
     el.remove();
   });
 
