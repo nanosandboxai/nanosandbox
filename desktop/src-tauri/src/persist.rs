@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::commands::workspace::Workspace;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::reconcile::{reconcile_orphans, teardown_dropped, ReconcileCtx};
-use crate::store::PaneMode;
+use crate::store::{Layout, PaneMode};
 
 /// The only `workspace.json` schema this build reads and writes.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -72,6 +72,10 @@ pub struct PersistedWorkspace {
     /// current dir on load).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub created_sandboxes: Vec<CreatedSandbox>,
+    /// The Workspace layout (`"tabs"` or `"grid"`). Optional and additive:
+    /// files without it load as Tabs, the default, still as version 1.
+    #[serde(default)]
+    pub layout: Layout,
 }
 
 /// One sandbox the desktop created, with its creation fingerprint.
@@ -136,6 +140,7 @@ impl Default for PersistedWorkspace {
             hidden: Vec::new(),
             project: None,
             created_sandboxes: Vec::new(),
+            layout: Layout::default(),
         }
     }
 }
@@ -757,6 +762,7 @@ mod tests {
             hidden: vec![1],
             project: None,
             created_sandboxes: Vec::new(),
+            layout: Layout::Grid,
         }
     }
 
@@ -795,6 +801,48 @@ mod tests {
         assert_eq!(raw["version"], 1);
         assert_eq!(raw["panes"][0]["sandbox"], "sb-a");
         assert_eq!(raw["hidden"], serde_json::json!([1]));
+    }
+
+    /// A `workspace.json` from before the layout existed opens in Tabs (the
+    /// default); the field is additive, so it stays version 1.
+    #[test]
+    fn old_workspace_loads_as_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(WORKSPACE_FILE);
+        let old = r#"{"version":1,"panes":[{"id":1,"sandbox":"sb-a"}],
+            "focused":1,"zoomed":null,"hidden":[]}"#;
+        std::fs::write(&file, old).unwrap();
+        let loaded = load(&file);
+        assert_eq!(loaded.warning, None, "still version 1");
+        assert_eq!(loaded.workspace.layout, Layout::Tabs);
+        let ws = Workspace::from_persisted(loaded.workspace);
+        assert_eq!(ws.snapshot().layout, Layout::Tabs);
+    }
+
+    /// `layout_set` is saved with the workspace and restored on the next
+    /// start.
+    #[test]
+    fn layout_set_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(WORKSPACE_FILE);
+        let ws = Workspace::default();
+        ws.add(
+            NewPane {
+                sandbox: "sb-a".into(),
+                ..NewPane::default()
+            },
+            None,
+        );
+        assert_eq!(ws.persisted().layout, Layout::Tabs);
+        ws.set_layout(Layout::Grid);
+        write_atomic(&file, &ws.persisted()).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(raw["layout"], "grid");
+        let restored = Workspace::from_persisted(load(&file).workspace);
+        assert_eq!(restored.snapshot().layout, Layout::Grid);
+        restored.set_layout(Layout::Tabs);
+        assert_eq!(restored.persisted().layout, Layout::Tabs);
     }
 
     /// The created set (with fingerprints) survives a save/load and its

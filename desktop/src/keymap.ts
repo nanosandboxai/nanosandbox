@@ -24,6 +24,7 @@ export function modHeld(e: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "shiftKey
 /** A shortcut the app handles (Workspace keys plus the global ones). */
 export type AppKey =
   | { kind: "focus"; index: number }
+  | { kind: "tab"; step: 1 | -1 }
   | { kind: "zoom" }
   | { kind: "hide" }
   | { kind: "kill" }
@@ -38,14 +39,19 @@ function digit(e: Keys): number | null {
 
 /**
  * The app shortcut `e` is, or null (then the key belongs to the page or the
- * terminal). macOS: ⌘1–9, ⌘⏎, ⌘W, ⌘⇧K, ⌘K, ⌘N. Linux: Ctrl+Shift+1–9,
- * +Enter, +W, +K (kill), +P (palette), +N.
+ * terminal). Both: Ctrl+Tab / Ctrl+Shift+Tab (next / previous tab). macOS:
+ * ⌘1–9, ⌘⇧] / ⌘⇧[, ⌘⏎, ⌘W, ⌘⇧K, ⌘K, ⌘N. Linux: Ctrl+Shift+1–9,
+ * +PageDown / +PageUp, +Enter, +W, +K (kill), +P (palette), +N. Plain Tab
+ * is never the app's.
  */
 export function appKey(e: Keys, mac: boolean = isMac()): AppKey | null {
+  if (e.key === "Tab" && e.ctrlKey && !e.metaKey && !e.altKey) return { kind: "tab", step: e.shiftKey ? -1 : 1 };
   if (!modHeld(e, mac) || e.altKey) return null;
   const key = e.key.toLowerCase();
   const n = digit(e);
   if (mac) {
+    if (e.shiftKey && (e.code === "BracketRight" || e.key === "}" || e.key === "]")) return { kind: "tab", step: 1 };
+    if (e.shiftKey && (e.code === "BracketLeft" || e.key === "{" || e.key === "[")) return { kind: "tab", step: -1 };
     if (!e.shiftKey && n !== null) return { kind: "focus", index: n - 1 };
     if (!e.shiftKey && key === "enter") return { kind: "zoom" };
     if (!e.shiftKey && key === "w") return { kind: "hide" };
@@ -55,6 +61,8 @@ export function appKey(e: Keys, mac: boolean = isMac()): AppKey | null {
     return null;
   }
   if (n !== null) return { kind: "focus", index: n - 1 };
+  if (key === "pagedown") return { kind: "tab", step: 1 };
+  if (key === "pageup") return { kind: "tab", step: -1 };
   if (key === "enter") return { kind: "zoom" };
   if (key === "w") return { kind: "hide" };
   if (key === "k") return { kind: "kill" };
@@ -84,7 +92,9 @@ export interface KeyBinding {
 export function keymap(mac: boolean = isMac()): KeyBinding[] {
   const k = (key: string, shift = false) => shortcut(key, { shift, mac });
   return [
-    { keys: `${k("1")}–${k("9")}`, action: "Focus pane 1–9 (Workspace)" },
+    { keys: `${k("1")}–${k("9")}`, action: "Select tab 1–9 / focus pane 1–9 (Workspace)" },
+    { keys: mac ? "⌘⇧] · Ctrl+Tab" : "Ctrl+Tab · Ctrl+Shift+PageDown", action: "Next tab (focus the next pane)" },
+    { keys: mac ? "⌘⇧[ · Ctrl+Shift+Tab" : "Ctrl+Shift+Tab · Ctrl+Shift+PageUp", action: "Previous tab (focus the previous pane)" },
     { keys: k(mac ? "⏎" : "Enter"), action: "Zoom / unzoom the focused pane" },
     { keys: k("W"), action: "Hide the focused pane (it keeps running)" },
     { keys: k("K", true), action: "Kill the focused pane's sandbox (asks first)" },

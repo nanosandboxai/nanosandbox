@@ -1,14 +1,20 @@
 import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
+import type { Layout } from "../ipc/bindings/Layout";
 import type { WorkspaceSnapshot } from "../ipc/bindings/WorkspaceSnapshot";
+import { EMPTY_SNAPSHOT, currentPane } from "../workspace";
 
 /** What the toolbar asks the workspace to do. */
-export type BarAction = { kind: "zoom"; id: number } | { kind: "drawer" } | { kind: "show"; id: number };
+export type BarAction =
+  | { kind: "zoom"; id: number }
+  | { kind: "layout"; layout: Layout }
+  | { kind: "drawer" }
+  | { kind: "show"; id: number };
 
 /**
- * The Workspace toolbar (sketch `.ws-bar`): Grid/Zoom tabs, "N panels · M
- * hidden", `⊞ Layout ▾` (auto grid, side drawer toggle) and `Show hidden (n)`.
- * Fires `nsb-bar` (detail: BarAction).
+ * The Workspace toolbar (sketch `.ws-bar`): Tabs/Grid/Zoom, "N panels · M
+ * hidden", `⊞ Layout ▾` (Tabs or the auto grid, side drawer toggle) and
+ * `Show hidden (n)`. Fires `nsb-bar` (detail: BarAction).
  */
 export class NsbWsBar extends LitElement {
   static properties = {
@@ -18,7 +24,7 @@ export class NsbWsBar extends LitElement {
     layoutOpen: { state: true }
   };
 
-  snapshot: WorkspaceSnapshot = { panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0 };
+  snapshot: WorkspaceSnapshot = EMPTY_SNAPSHOT;
   /** Whether the side drawer shows. */
   drawer = true;
   showHidden = false;
@@ -125,10 +131,26 @@ export class NsbWsBar extends LitElement {
     this.dispatchEvent(new CustomEvent<BarAction>("nsb-bar", { detail, bubbles: true, composed: true }));
   }
 
+  private layoutItem(layout: Layout, label: string, title: string) {
+    const on = this.snapshot.layout === layout;
+    return html`<button
+      role="menuitemradio"
+      aria-checked=${on}
+      title=${title}
+      @click=${() => {
+        this.layoutOpen = false;
+        this.emit({ kind: "layout", layout });
+      }}
+    >
+      ${on ? "✓" : " "} ${label}
+    </button>`;
+  }
+
   private renderLayoutMenu() {
     if (!this.layoutOpen) return nothing;
     return html`<div class="menu" role="menu">
-      <button role="menuitemcheckbox" aria-checked="true" disabled title="The grid tiles panes automatically, like the TUI">✓ Auto grid</button>
+      ${this.layoutItem("tabs", "Tabs", "One tab per pane, the active one full size (like the TUI)")}
+      ${this.layoutItem("grid", "Auto grid", "Tile every pane automatically (the TUI's grid)")}
       <button
         role="menuitemcheckbox"
         aria-checked=${this.drawer}
@@ -164,14 +186,19 @@ export class NsbWsBar extends LitElement {
     const hidden = snap.panes.filter((p) => snap.hidden.includes(p.id));
     const shown = snap.panes.length - hidden.length;
     const zoomed = snap.zoomed;
-    const focused = snap.focused;
+    const focused = currentPane(snap);
+    const mode = (layout: Layout) => (zoomed === null && snap.layout === layout ? "on" : "");
     return html`
-      <div class="tabs">
-        <button class="tab ${zoomed === null ? "on" : ""}" @click=${() => zoomed !== null && this.emit({ kind: "zoom", id: zoomed })}>
+      <div class="tabs" role="group" aria-label="Layout">
+        <button class="tab ${mode("tabs")}" aria-pressed=${mode("tabs") === "on"} @click=${() => this.emit({ kind: "layout", layout: "tabs" })}>
+          Tabs
+        </button>
+        <button class="tab ${mode("grid")}" aria-pressed=${mode("grid") === "on"} @click=${() => this.emit({ kind: "layout", layout: "grid" })}>
           Grid
         </button>
         <button
           class="tab ${zoomed === null ? "" : "on"}"
+          aria-pressed=${zoomed !== null}
           ?disabled=${focused === null}
           @click=${() => zoomed === null && focused !== null && this.emit({ kind: "zoom", id: focused })}
         >

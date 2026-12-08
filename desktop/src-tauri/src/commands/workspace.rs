@@ -24,7 +24,7 @@ use crate::persist::{
     CreatedSandbox, CreationFingerprint, PersistedClone, PersistedPane, PersistedWorkspace,
     Persister, SCHEMA_VERSION, WAITING_STEP,
 };
-use crate::store::{NewPane, Pane, PaneStatus, Store, WorkspaceSnapshot};
+use crate::store::{Layout, NewPane, Pane, PaneStatus, Store, WorkspaceSnapshot};
 
 /// Event name carrying a [`WorkspaceSnapshot`] whenever the workspace changes.
 pub const WORKSPACE_EVENT: &str = "app://workspace";
@@ -168,6 +168,7 @@ impl Workspace {
             zoomed: store.snapshot().zoomed,
             hidden: store.hidden_in_order().to_vec(),
             project: inner.selected.clone(),
+            layout: store.layout,
             created_sandboxes: inner
                 .created_sandboxes
                 .iter()
@@ -182,6 +183,11 @@ impl Workspace {
     /// The project switcher's selection (`None` = all projects).
     pub fn selected_project(&self) -> Option<String> {
         self.lock().selected.clone()
+    }
+
+    /// Switch the Workspace between tabs and the grid.
+    pub fn set_layout(&self, layout: Layout) {
+        self.lock().store.set_layout(layout);
     }
 
     /// Select a project for the switcher (`None` = all projects).
@@ -224,7 +230,13 @@ impl Workspace {
                 },
             });
         }
-        let store = Store::restore(panes, saved.focused, saved.zoomed, &saved.hidden);
+        let store = Store::restore(
+            panes,
+            saved.focused,
+            saved.zoomed,
+            &saved.hidden,
+            saved.layout,
+        );
         Self {
             inner: Mutex::new(Inner {
                 store,
@@ -1421,6 +1433,15 @@ pub fn pane_zoom(app: AppHandle, id: u32) -> Result<(), ApiError> {
 #[tauri::command]
 pub fn pane_hide(app: AppHandle, id: u32) -> Result<(), ApiError> {
     layout_op(&app, |s| s.hide(id))
+}
+
+/// Show the Workspace as tabs or as the grid (saved in `workspace.json`).
+#[tauri::command]
+pub fn layout_set(app: AppHandle, layout: Layout) -> Result<(), ApiError> {
+    layout_op(&app, |s| {
+        s.set_layout(layout);
+        Ok(())
+    })
 }
 
 #[tauri::command]

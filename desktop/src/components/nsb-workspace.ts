@@ -4,12 +4,14 @@ import { repeat } from "lit/directives/repeat.js";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { CommandOutcome } from "../ipc/bindings/CommandOutcome";
 import type { Pane } from "../ipc/bindings/Pane";
+import type { Layout } from "../ipc/bindings/Layout";
 import type { RuntimeStatus } from "../ipc/bindings/RuntimeStatus";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { WorkspaceSnapshot } from "../ipc/bindings/WorkspaceSnapshot";
 import {
   commandConfirm,
   commandRun,
+  layoutSet,
   onNotice,
   onWorkspace,
   paneFocus,
@@ -21,14 +23,17 @@ import {
   workspaceSnapshot
 } from "../ipc/client";
 import { gridLayout } from "../grid";
-import { EMPTY_SNAPSHOT, projectView, shownPanes, workspaceKey } from "../workspace";
+import type { AppAction } from "../palette";
+import { EMPTY_SNAPSHOT, activeTab, adjacentTab, currentPane, projectView, shownPanes, visiblePanes, workspaceKey } from "../workspace";
 import { isTheme, themeSet } from "../theme";
 import type { NsbPane, PaneActionDetail } from "./nsb-pane";
 import type { RecentProject } from "./nsb-first-run";
 import type { ViewKey } from "./nsb-rail";
 import type { ShowDetail } from "./nsb-ws-drawer";
 import type { BarAction } from "./nsb-ws-bar";
+import type { TabAction, TabItem } from "./nsb-ws-tabs";
 import "./nsb-pane";
+import "./nsb-ws-tabs";
 import "./nsb-first-run";
 import "./nsb-ws-bar";
 import "./nsb-ws-drawer";
@@ -44,8 +49,10 @@ export interface OpenLogsDetail {
 }
 
 /**
- * The Workspace (sketch screen 1): toolbar, the auto-tiling pane grid, the
- * footer slash-command input, and the right drawer (`nsb-ws-drawer`). With no
+ * The Workspace (sketch screens 1 Tabs and 1b Grid): toolbar, the panes as tabs (the TUI's
+ * view and the default: a tab strip and the active pane full size) or as
+ * the auto-tiling grid, the footer slash-command input, and the right
+ * drawer (`nsb-ws-drawer`, following the active tab). With no
  * panes it shows the empty state (sketch screen 6, `nsb-first-run`). Fires
  * `nsb-navigate` (detail: ViewKey), `nsb-focus-project` (detail: the
  * focused pane's project path or null) and `nsb-open-palette` (detail: the
@@ -58,9 +65,10 @@ export interface OpenLogsDetail {
  * drawer and shortcuts show only that project's panes; the others stay
  * mounted (and running), just not placed.
  *
- * Panes are never re-parented and stay mounted while hidden, zoomed out or
- * while another view shows (the shell hides this element with CSS), so their
- * terminals keep running. Only a kill removes one.
+ * Panes are never re-parented and stay mounted while hidden, zoomed out, in
+ * a tab that is not active, or while another view shows (the shell hides
+ * this element with CSS), so their terminals keep running and switching
+ * tabs never closes or reopens a session. Only a kill removes one.
  */
 export class NsbWorkspace extends LitElement {
   static properties = {
@@ -172,9 +180,10 @@ export class NsbWorkspace extends LitElement {
     return projectView(this.snapshot, this.project);
   }
 
+  /** The pane the keyboard and drawer act on: the active tab, or the grid's focused pane. */
   private focusedPane(): Pane | null {
     const view = this.view();
-    const id = view.focused;
+    const id = currentPane(view);
     return id === null ? null : (view.panes.find((p) => p.id === id) ?? null);
   }
 
@@ -196,7 +205,7 @@ export class NsbWorkspace extends LitElement {
     e.preventDefault();
     e.stopPropagation();
     const view = this.view();
-    const focused = view.focused;
+    const focused = currentPane(view);
     switch (key.kind) {
       case "focus": {
         // The empty state's "Browse sandboxes ⌘2".
@@ -204,10 +213,13 @@ export class NsbWorkspace extends LitElement {
           this.navigate("sandboxes");
           return;
         }
-        const pane = shownPanes({ ...view, zoomed: null })[key.index];
+        const pane = visiblePanes(view)[key.index];
         if (pane) void this.focusPane(pane.id, true);
         return;
       }
+      case "tab":
+        this.cycleTab(key.step);
+        return;
       case "zoom":
         if (focused !== null) paneZoom(focused).catch((err: unknown) => this.report("Zoom failed", err));
         return;
@@ -230,6 +242,29 @@ export class NsbWorkspace extends LitElement {
     if (!input) return;
     if (prefill !== undefined) input.value = prefill;
     input.focus();
+  }
+
+  /** Activate the next (1) or previous (-1) tab, wrapping (Ctrl+Tab, the TUI's Tab). */
+  cycleTab(step: 1 | -1): void {
+    const id = adjacentTab(this.view(), step);
+    if (id !== null) void this.focusPane(id, true);
+  }
+
+  /** A palette app action (Next tab, Layout: Grid, …). */
+  runAction(action: AppAction): void {
+    if (action === "nextTab" || action === "prevTab") this.cycleTab(action === "nextTab" ? 1 : -1);
+    else void this.setLayout(action === "layoutTabs" ? "tabs" : "grid");
+  }
+
+  /** Show tabs or the grid; picking a layout also ends a zoom (the toolbar's Tabs | Grid | Zoom). */
+  async setLayout(layout: Layout): Promise<void> {
+    const zoomed = this.view().zoomed;
+    try {
+      if (zoomed !== null) await paneZoom(zoomed);
+      if (this.snapshot.layout !== layout) await layoutSet(layout);
+    } catch (err) {
+      this.report("Layout failed", err);
+    }
   }
 
   private async focusPane(id: number, terminal: boolean): Promise<void> {
@@ -264,6 +299,9 @@ export class NsbWorkspace extends LitElement {
     switch (a.kind) {
       case "zoom":
         paneZoom(a.id).catch((err: unknown) => this.report("Zoom failed", err));
+        return;
+      case "layout":
+        void this.setLayout(a.layout);
         return;
       case "drawer":
         this.drawer = !this.drawer;
@@ -420,9 +458,24 @@ export class NsbWorkspace extends LitElement {
 
   // ── render ──────────────────────────────────────────────────────────────
 
+  private onTab(a: TabAction): void {
+    if (a.kind === "select") void this.focusPane(a.id, true);
+    else paneHide(a.id).catch((err: unknown) => this.report("Hide failed", err));
+  }
+
+  /** The tab strip (Tabs layout): one tab per visible pane, numbered by its index among all panes. */
+  private renderTabs() {
+    const view = this.view();
+    if (view.layout !== "tabs") return nothing;
+    const all = this.snapshot.panes;
+    const tabs: TabItem[] = visiblePanes(view).map((pane) => ({ pane, index: all.findIndex((p) => p.id === pane.id) }));
+    return html`<nsb-ws-tabs .tabs=${tabs} .active=${activeTab(view)} @nsb-tab=${(e: CustomEvent<TabAction>) => this.onTab(e.detail)}></nsb-ws-tabs>`;
+  }
+
   private renderGrid() {
     const snap = this.snapshot;
     const view = this.view();
+    const current = currentPane(view);
     const shown = shownPanes(view);
     const layout = gridLayout(shown.length, view.rows, view.cols);
     const place = new Map(shown.map((p, i) => [p.id, layout.cells[i]]));
@@ -437,7 +490,7 @@ export class NsbWorkspace extends LitElement {
           return html`<nsb-pane
             data-id=${p.id}
             .pane=${p}
-            ?focused=${p.id === view.focused}
+            ?focused=${p.id === current}
             ?zoomed=${p.id === view.zoomed}
             ?hidden=${!cell}
             style=${style}
@@ -497,7 +550,7 @@ export class NsbWorkspace extends LitElement {
       ></nsb-ws-bar>
       <div class="ws ${this.drawer ? "" : "nodrawer"}">
         <div class="col">
-          ${this.renderGrid()} ${this.renderOutput()}
+          ${this.renderTabs()} ${this.renderGrid()} ${this.renderOutput()}
           <label class="input">
             <span class="t">›</span>
             <input

@@ -3,7 +3,7 @@ import type { AgentOption } from "../src/ipc/bindings/AgentOption";
 import type { Pane } from "../src/ipc/bindings/Pane";
 import type { PaletteItem } from "../src/ipc/bindings/PaletteItem";
 import { agentSubtitle, emptyRequest, gbToMb, isEnvKey, mbToGb, positiveInt, visibleAgents } from "../src/new-agent";
-import { paletteGroups } from "../src/palette";
+import { appActions, paletteGroups } from "../src/palette";
 import { ago } from "../src/format";
 
 function agent(name: string, provider: string | null, configured: string[] = []): AgentOption {
@@ -86,5 +86,23 @@ describe("palette groups", () => {
   it("fills_commands_that_need_an_argument", () => {
     const exec: PaletteItem = { group: "Command", insert: "/exec", label: "/exec <cmd>", detail: "Run", command: null, pane_id: null };
     expect(paletteGroups("/ex", [exec], [], [], [], now)[0].rows[0].action).toEqual({ kind: "fill", line: "/exec " });
+  });
+
+  it("offers_tab_and_layout_actions", () => {
+    const actions = paletteGroups("tab", [], [], [], [], now, appActions(true));
+    expect(actions).toEqual([
+      {
+        title: "Actions",
+        rows: [
+          { label: "Next tab", detail: "⌘⇧]", action: { kind: "app", action: "nextTab" } },
+          { label: "Previous tab", detail: "⌘⇧[", action: { kind: "app", action: "prevTab" } },
+          { label: "Layout: Tabs", detail: "", action: { kind: "app", action: "layoutTabs" } }
+        ]
+      }
+    ]);
+    expect(paletteGroups("grid", [], [], [], [], now, appActions(false))[0].rows.map((r) => r.label)).toEqual(["Layout: Grid"]);
+    expect(appActions(false).map((a) => a.shortcut)).toEqual(["Ctrl+Tab", "Ctrl+Shift+Tab", undefined, undefined]);
+    // A /command query lists commands only.
+    expect(paletteGroups("/t", [], [], [], [], now, appActions(true))).toEqual([]);
   });
 });

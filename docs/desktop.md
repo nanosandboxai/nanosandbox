@@ -1,8 +1,9 @@
 # Nanosandbox Desktop
 
 Nanosandbox Desktop is a native app (Tauri 2 + Lit + xterm.js) for running
-and watching AI coding agents in nanosandbox microVMs: a pane grid with the
-TUI's slash commands, a Sandboxes table with a detail drawer, Images,
+and watching AI coding agents in nanosandbox microVMs: agent panes as tabs
+(the default, like the TUI) or an auto-tiling grid, with the TUI's slash
+commands, a Sandboxes table with a detail drawer, Images,
 Volumes, Secrets, Settings, a title-bar project switcher, a New agent sheet
 and a ⌘K command palette. It is a **protocol
 client only**: it never links libkrun (`scripts/check-no-ffi.sh
@@ -146,7 +147,7 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | `new_agent`, `agents` | New agent (`/add` as a form) over the shared FFI-free create path (`nanosb_host::agent::create_agent`); `/kill` + project-clone teardown |
 | `import`, `commands::import` | Import sandbox.yml (`import_preview`, `import_apply`): the `nanosb apply` path shared with the CLI (`nanosb_host::apply`) |
 | `pty_bridge`, `commands::pty` | Terminal fast path: supervisor `exec_pty` → coalesced bytes → `tauri::ipc::Channel` → `xterm.write` (see `desktop/bench/pty.md`) |
-| `store`, `commands::workspace` | Pane grid state (TUI layout parity), slash commands via `crates/commands` |
+| `store`, `commands::workspace` | Pane state and layout (Tabs / Grid, TUI layout parity), slash commands via `crates/commands` |
 | `watchers` | Sandbox list poll (1 s while visible, 5 s hidden), per-row metrics |
 | `persist`, `recent`, `reconcile` | `workspace.json`, `recent.json`, launch-time restore and orphan-clone reconcile |
 | `commands::secrets` | Drawer Env tab and the Secrets page (`secrets_overview`): secret **names** per running sandbox; values only ever go into the runtime |
@@ -187,7 +188,7 @@ All under `$NANOSB_HOME/desktop/` (default `~/.nanosandbox/desktop/`):
 
 | File | Contents |
 |---|---|
-| `workspace.json` | `version: 1`; `{ panes: [{ id, sandbox, agent, display_name, mode, model, project, branch, project_clone, created }], focused, zoomed, hidden, project?, created_sandboxes? }` (`project`: the title bar's selected project, absent for "All projects"; `created_sandboxes`: `[{ name, ino, born_secs, born_nanos, started_at }]`, the sandboxes the app created with the fingerprint of their dir taken when they were created (inode, birth time — the inode change time where the platform has none — and `state.json`'s `started_at`), kept after their panes close and dropped once the dir is absent (checked on load and on every `/gc` scan) or the runtime says the sandbox is gone — the only sandboxes the app's `/gc` may remove, and only while every field still matches. Both optional, so older files load unchanged; for a file without `created_sandboxes`, panes it marked `created` are fingerprinted from their current dir on load, when it exists and is readable). Written atomically (tmp + fsync + rename), debounced 250 ms, flushed on exit. A corrupt or unknown-version file is moved to `workspace.json.bak` and the app starts empty |
+| `workspace.json` | `version: 1`; `{ panes: [{ id, sandbox, agent, display_name, mode, model, project, branch, project_clone, created }], focused, zoomed, hidden, project?, created_sandboxes?, layout? }` (`layout`: `"tabs"` (default) or `"grid"`, the Workspace layout — a file without it opens in Tabs; `project`: the title bar's selected project, absent for "All projects"; `created_sandboxes`: `[{ name, ino, born_secs, born_nanos, started_at }]`, the sandboxes the app created with the fingerprint of their dir taken when they were created (inode, birth time — the inode change time where the platform has none — and `state.json`'s `started_at`), kept after their panes close and dropped once the dir is absent (checked on load and on every `/gc` scan) or the runtime says the sandbox is gone — the only sandboxes the app's `/gc` may remove, and only while every field still matches. All three optional, so older files load unchanged; for a file without `created_sandboxes`, panes it marked `created` are fingerprinted from their current dir on load, when it exists and is readable). Written atomically (tmp + fsync + rename), debounced 250 ms, flushed on exit. A corrupt or unknown-version file is moved to `workspace.json.bak` and the app starts empty |
 | `recent.json` | Recent projects, `[{ path, last_used_ms }]`, most recent first, at most 20; written on every successful create |
 
 Closing the app never kills sandboxes. On launch every saved pane waits
@@ -218,16 +219,45 @@ listed in a notice; `nanosb cleanup` stays the manual fallback.
 
 | View | What it does |
 |---|---|
-| Workspace (⌘1) | The pane grid (interactive panes run the agent in a terminal; **headless** panes — headless New agents and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the slash-command input and the side drawer (focused pane's facts, changed files, View diff, **Upload…**, Env, MCP). Upload… sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the drawer, the result in the output area |
+| Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — headless New agents and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the slash-command input and the side drawer (focused pane's facts, changed files, View diff, **Upload…**, Env, MCP). Upload… sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the drawer, the result in the output area |
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, the detail drawer (Overview, Logs, Files, Snapshots, Env), and [Import sandbox.yml](#import-sandboxyml) |
 | Images, Volumes | The shared image cache; volumes (through a running sandbox) |
 | Secrets | Secret **names** across every running sandbox (Name / Sandbox / ✕ remove, with a confirm), ＋ Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new agents read provider keys from the app's environment. With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name |
 | Settings (gear) | Appearance (Dark / Light / System), Runtime (runtime + protocol version, where the helper came from, socket, executable, capabilities — read-only: the helper is shared, so there is no restart), Paths (`$NANOSB_HOME`, `$NANOSB_HOME/desktop`, `$NANOSB_HOME/sandboxes` with Reveal / Copy), Keyboard (the keymap with this platform's modifier), About (version from `VERSION`, licence, links) |
 
+### Workspace layouts
+
+The toolbar's **Tabs | Grid | Zoom** (and `⊞ Layout ▾` → Tabs / Auto grid)
+picks how the visible panes show; the choice is kept in the Rust store with
+the focus and zoom, sent in every workspace snapshot, set with `layout_set`
+and saved in `workspace.json` (`layout`).
+
+- **Tabs** (the default; the TUI's `render_tabs_and_panel`) — a 28 px tab
+  strip under the toolbar with one tab per *visible* pane (status dot, bold
+  name, mono short id; hidden panes have no tab) and the active pane full
+  size below it. The active tab is the focused pane when visible, else the
+  first visible one, and is underlined in the focus coral. When two visible
+  panes share a name every tab shows its pane index (`[n]`, as `/kill n`).
+  ✕ on a tab's hover hides the pane (same as ⌘W). The strip scrolls
+  sideways (fading at the edges) and never wraps; it stays while a pane is
+  zoomed. A new agent, an import or *Open terminal* adds a tab and
+  activates it; hiding or killing the active tab activates its neighbour
+  (TUI order). The side drawer and the keys follow the active tab, and the
+  project switcher filters the tabs.
+- **Grid** — the TUI's auto-tiling grid (1, 1×2, 2×2 with a full-width last
+  row, 2×3, then ⌈√n⌉ columns).
+- **Zoom** — the focused pane alone, in either layout.
+
+Every pane stays mounted whatever the layout: a tab that is not active keeps
+its terminal and PTY session open and its output keeps arriving (so the
+scrollback is complete); the terminal is resized when its tab shows again.
+Switching tabs or layouts never closes or reopens a session — only a kill
+does.
+
 **Project switcher.** The title bar's `◇ <project> · <branch> ▾` opens a menu
 of *All projects*, the recent projects (`recent.json`) and *Open folder…*.
 Selecting a project shows only panes whose project is that folder (the others
-keep running, just not placed; ⌘1–9 count the shown ones) and makes it New
+keep running, just not placed; ⌘1–9 and the tabs count the shown ones) and makes it New
 agent's default project; *All projects* clears it. The branch is the folder's
 own checked-out branch (omitted when the folder is not itself a git repo). The
 selection is saved in `workspace.json`.
@@ -339,7 +369,9 @@ they touch and run only on *yes*.
 | ⌘N | Ctrl+Shift+N | New agent sheet |
 | ⌘K | Ctrl+Shift+P | Command palette (every TUI slash command + navigation) |
 | `/` | `/` | In the empty Workspace command input: palette pre-filled with `/` |
-| ⌘1 – ⌘9 | Ctrl+Shift+1 – Ctrl+Shift+9 | Focus pane 1–9 (Workspace) |
+| ⌘1 – ⌘9 | Ctrl+Shift+1 – Ctrl+Shift+9 | Select tab 1–9 / focus pane 1–9 (Workspace) |
+| ⌘⇧] · Ctrl+Tab | Ctrl+Tab · Ctrl+Shift+PageDown | Next tab (focus the next visible pane, wrapping) |
+| ⌘⇧[ · Ctrl+Shift+Tab | Ctrl+Shift+Tab · Ctrl+Shift+PageUp | Previous tab |
 | ⌘⏎ | Ctrl+Shift+Enter | Zoom / unzoom the focused pane |
 | ⌘W | Ctrl+Shift+W | Hide the focused pane (TUI `/close`; the window is closed with its button, ⌘Q quits) |
 | ⌘⇧K | Ctrl+Shift+K | Kill the focused pane's sandbox (with project teardown) |
@@ -348,7 +380,9 @@ they touch and run only on *yes*.
 
 On macOS Ctrl stays with the terminal; on Linux every plain Ctrl key
 (Ctrl+W, Ctrl+K, Ctrl+N, …) reaches the terminal pane, which is why the app's
-shortcuts there are Ctrl+Shift. The app shows the platform's keys in
+shortcuts there are Ctrl+Shift. Plain Tab always reaches the terminal; only
+Ctrl+Tab is the app's. The palette also offers *Next tab*, *Previous tab*,
+*Layout: Tabs* and *Layout: Grid*. The app shows the platform's keys in
 tooltips, the palette and Settings → Keyboard.
 
 ## Performance budgets

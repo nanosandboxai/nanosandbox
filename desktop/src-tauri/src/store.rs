@@ -1,5 +1,5 @@
 //! Workspace layout state: the panes, which one is focused, zoomed or hidden,
-//! and the auto-tiling grid. Pure (no IPC, no protocol) — the same rules as
+//! the layout (tabs, the default, or the auto-tiling grid). Pure (no IPC, no protocol) — the same rules as
 //! the TUI's `App` panel list. The frontend renders [`WorkspaceSnapshot`]s and
 //! sends intents; it never owns this state.
 
@@ -23,6 +23,18 @@ pub enum PaneMode {
 /// The `Loading` step a pane shows while its terminal attaches; the WebView
 /// opens the terminal in this step (not during a create's earlier steps).
 pub const ATTACH_STEP: &str = "Attaching terminal";
+
+/// How the Workspace lays out its visible panes: one tab per pane with the
+/// active one full size (the TUI's view, and the default), or the
+/// auto-tiling grid ([`grid_dims`]). Zoom works the same in both.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum Layout {
+    #[default]
+    Tabs,
+    Grid,
+}
 
 /// A pane's connection state (driven by the PTY bridge and agent creation).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -66,8 +78,9 @@ pub struct NewPane {
 }
 
 /// What the frontend renders. Panes keep their creation order; `hidden`
-/// panes and, while one is zoomed, every other pane are not shown. `rows` ×
-/// `cols` is the grid for the shown panes ([`grid_dims`]).
+/// panes and, while one is zoomed, every other pane are not shown. In
+/// [`Layout::Tabs`] only the active tab ([`Store::active_tab`]) is placed.
+/// `rows` × `cols` is the grid for the placed panes ([`grid_dims`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct WorkspaceSnapshot {
@@ -77,6 +90,7 @@ pub struct WorkspaceSnapshot {
     pub hidden: Vec<u32>,
     pub rows: u32,
     pub cols: u32,
+    pub layout: Layout,
 }
 
 impl WorkspaceSnapshot {
@@ -122,6 +136,7 @@ pub struct Store {
     /// Hide order, newest last (`/open` with no target shows the newest).
     hidden_order: Vec<u32>,
     last_id: u32,
+    pub layout: Layout,
 }
 
 fn unknown(id: u32) -> ApiError {
@@ -137,6 +152,7 @@ impl Store {
         focused: Option<u32>,
         zoomed: Option<u32>,
         hidden: &[u32],
+        layout: Layout,
     ) -> Self {
         let index = |id: u32| panes.iter().position(|p| p.id == id);
         let focused_idx = focused.and_then(index).unwrap_or(0);
@@ -153,6 +169,7 @@ impl Store {
             focused: focused_idx,
             zoomed: zoomed_idx,
             panes,
+            layout,
         }
     }
 
@@ -224,6 +241,18 @@ impl Store {
         } else {
             None
         }
+    }
+
+    /// The tab the strip highlights (the TUI's `render_tabs_and_panel`): the
+    /// focused pane when visible, else the first visible; `None` when no
+    /// pane is visible.
+    pub fn active_tab(&self) -> Option<u32> {
+        self.focused_id()
+            .or_else(|| self.visible().first().map(|p| p.id))
+    }
+
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.layout = layout;
     }
 
     /// Focus `id`. A hidden pane is shown first.
@@ -366,10 +395,13 @@ impl Store {
 
     pub fn snapshot(&self) -> WorkspaceSnapshot {
         let zoomed = self.zoomed.and_then(|z| self.panes.get(z)).map(|p| p.id);
+        let visible = self.visible().len();
         let shown = if zoomed.is_some() {
             1
+        } else if self.layout == Layout::Tabs {
+            visible.min(1)
         } else {
-            self.visible().len()
+            visible
         };
         let (rows, cols) = grid_dims(shown);
         WorkspaceSnapshot {
@@ -379,233 +411,11 @@ impl Store {
             hidden: self.hidden.iter().copied().collect(),
             rows: rows as u32,
             cols: cols as u32,
+            layout: self.layout,
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn pane(sandbox: &str) -> NewPane {
-        NewPane {
-            sandbox: sandbox.into(),
-            agent: Some("claude".into()),
-            ..NewPane::default()
-        }
-    }
-
-    fn store_with(n: usize) -> (Store, Vec<u32>) {
-        let mut s = Store::default();
-        let ids = (0..n).map(|i| s.add(pane(&format!("sb-{i}")))).collect();
-        (s, ids)
-    }
-
-    /// `grid_dimensions` from `src/tui/grid.rs` as it was before the TUI
-    /// switched to tabs (f56fa0a^, the TUI's grid layout), verbatim.
-    fn tui_grid_dimensions(panel_count: usize) -> (usize, usize) {
-        match panel_count {
-            0 => (0, 0),
-            1 => (1, 1),
-            2 => (1, 2),
-            3 => (2, 2), // 2 top, 1 bottom full-width
-            4 => (2, 2),
-            5 => (2, 3), // 3 top, 2 bottom
-            6 => (2, 3),
-            n => {
-                let cols = (n as f64).sqrt().ceil() as usize;
-                let rows = n.div_ceil(cols);
-                (rows, cols)
-            }
-        }
-    }
-
-    #[test]
-    fn grid_matches_tui_for_1_to_12() {
-        for n in 1..=12 {
-            assert_eq!(grid_dims(n), tui_grid_dimensions(n), "{n} panes");
-        }
-        // The TUI's own test table.
-        let expected = [
-            (1, (1, 1)),
-            (2, (1, 2)),
-            (3, (2, 2)),
-            (4, (2, 2)),
-            (5, (2, 3)),
-            (6, (2, 3)),
-            (7, (3, 3)),
-            (9, (3, 3)),
-            (10, (3, 4)),
-            (12, (3, 4)),
-        ];
-        for (n, dims) in expected {
-            assert_eq!(grid_dims(n), dims, "{n} panes");
-        }
-        assert_eq!(grid_dims(0), (0, 0));
-    }
-
-    #[test]
-    fn ids_are_monotonic_and_never_reused() {
-        let (mut s, ids) = store_with(3);
-        assert_eq!(ids, vec![1, 2, 3]);
-        s.remove(3);
-        assert_eq!(s.add(pane("again")), 4);
-    }
-
-    #[test]
-    fn hide_then_show_restores_order() {
-        let (mut s, ids) = store_with(4);
-        s.hide(ids[1]).unwrap();
-        s.hide(ids[2]).unwrap();
-        let visible: Vec<u32> = s.visible().iter().map(|p| p.id).collect();
-        assert_eq!(visible, vec![ids[0], ids[3]]);
-        assert_eq!(s.snapshot().rows_cols(), (1, 2));
-        // `/open` with no target shows the most recently hidden pane first.
-        assert_eq!(s.show(None).unwrap(), ids[2]);
-        assert_eq!(s.show(Some(ids[1])).unwrap(), ids[1]);
-        let visible: Vec<u32> = s.visible().iter().map(|p| p.id).collect();
-        assert_eq!(visible, ids, "original order restored");
-        assert!(s.hidden.is_empty());
-        assert_eq!(s.focused_id(), Some(ids[1]), "showing a pane focuses it");
-        assert!(s.show(None).is_err(), "nothing hidden");
-    }
-
-    #[test]
-    fn zoom_toggles() {
-        let (mut s, ids) = store_with(3);
-        assert!(s.zoom(ids[1]).unwrap());
-        assert_eq!(s.zoomed, Some(1));
-        assert_eq!(s.focused_id(), Some(ids[1]));
-        assert_eq!(s.snapshot().zoomed, Some(ids[1]));
-        assert_eq!(s.snapshot().rows_cols(), (1, 1));
-        assert!(!s.zoom(ids[1]).unwrap(), "same pane again unzooms");
-        assert_eq!(s.zoomed, None);
-        assert_eq!(s.snapshot().rows_cols(), (2, 2));
-        // Zooming another pane moves the zoom; hiding the zoomed pane drops it.
-        s.zoom(ids[0]).unwrap();
-        assert!(s.zoom(ids[2]).unwrap());
-        assert_eq!(s.zoomed, Some(2));
-        s.hide(ids[2]).unwrap();
-        assert_eq!(s.zoomed, None);
-        // Removing a pane before the zoomed one keeps the zoom on the same pane.
-        s.zoom(ids[1]).unwrap();
-        s.remove(ids[0]);
-        assert_eq!(s.snapshot().zoomed, Some(ids[1]));
-    }
-
-    #[test]
-    fn focus_skips_hidden() {
-        let (mut s, ids) = store_with(4);
-        s.focus(ids[1]).unwrap();
-        s.hide(ids[1]).unwrap();
-        assert_eq!(
-            s.focused_id(),
-            Some(ids[2]),
-            "hiding moves focus to the next visible"
-        );
-        s.hide(ids[2]).unwrap();
-        assert_eq!(s.focused_id(), Some(ids[3]));
-        s.focus_next();
-        assert_eq!(s.focused_id(), Some(ids[0]), "wraps, skipping hidden");
-        s.focus_prev();
-        assert_eq!(s.focused_id(), Some(ids[3]));
-        // ⌘2 = second *visible* pane.
-        assert_eq!(s.focus_nth_visible(1), Some(ids[3]));
-        assert_eq!(s.focus_nth_visible(5), None);
-        s.hide(ids[0]).unwrap();
-        s.hide(ids[3]).unwrap();
-        assert_eq!(s.focused_id(), None, "nothing visible");
-        // Removing the focused pane focuses a visible neighbour.
-        s.show(Some(ids[0])).unwrap();
-        s.show(Some(ids[3])).unwrap();
-        s.focus(ids[3]).unwrap();
-        s.remove(ids[3]);
-        assert_eq!(s.focused_id(), Some(ids[0]));
-    }
-
-    #[test]
-    fn focusing_a_hidden_pane_shows_it() {
-        let (mut s, ids) = store_with(2);
-        s.hide(ids[0]).unwrap();
-        s.focus(ids[0]).unwrap();
-        assert!(s.hidden.is_empty());
-        assert_eq!(s.focused_id(), Some(ids[0]));
-    }
-
-    #[test]
-    fn unknown_ids_are_errors() {
-        let (mut s, _) = store_with(1);
-        assert!(s.focus(99).is_err());
-        assert!(s.zoom(99).is_err());
-        assert!(s.hide(99).is_err());
-        assert!(s.show(Some(99)).is_err());
-        assert!(s.remove(99).is_none());
-    }
-
-    #[test]
-    fn resolve_target_matches_tui_rules() {
-        let mut s = Store::default();
-        let a = s.add(NewPane {
-            sandbox: "nanosb-claude-1".into(),
-            agent: Some("claude".into()),
-            display_name: Some("Reviewer".into()),
-            ..NewPane::default()
-        });
-        let b = s.add(NewPane {
-            sandbox: "nanosb-codex-1".into(),
-            agent: Some("codex".into()),
-            ..NewPane::default()
-        });
-        s.focus(b).unwrap();
-        assert_eq!(s.resolve_target(None), Some(b), "None = focused");
-        assert_eq!(s.resolve_target(Some("0")), Some(a), "0-indexed");
-        assert_eq!(s.resolve_target(Some("7")), None);
-        assert_eq!(
-            s.resolve_target(Some("reviewer")),
-            Some(a),
-            "display name, any case"
-        );
-        assert_eq!(s.resolve_target(Some("CODEX")), Some(b), "agent name");
-        assert_eq!(
-            s.resolve_target(Some("nanosb-claude-1")),
-            Some(a),
-            "sandbox name"
-        );
-        assert_eq!(s.resolve_target(Some("nope")), None);
-    }
-
-    #[test]
-    fn restore_keeps_ids_layout_and_hide_order() {
-        let (mut s, ids) = store_with(4);
-        s.hide(ids[2]).unwrap();
-        s.hide(ids[0]).unwrap();
-        s.zoom(ids[3]).unwrap();
-        let r = Store::restore(
-            s.panes.clone(),
-            s.focused_id(),
-            s.snapshot().zoomed,
-            s.hidden_in_order(),
-        );
-        assert_eq!(r.snapshot(), s.snapshot());
-        assert_eq!(r.hidden_in_order(), &[ids[2], ids[0]]);
-        let mut r = r;
-        assert_eq!(r.add(pane("new")), 5, "ids continue after the highest");
-        assert_eq!(r.show(None).unwrap(), ids[0], "newest hidden shows first");
-    }
-
-    #[test]
-    fn restore_ignores_ids_that_no_longer_exist() {
-        let (s, ids) = store_with(2);
-        let r = Store::restore(s.panes.clone(), Some(99), Some(98), &[97, ids[1]]);
-        assert_eq!(r.focused_id(), Some(ids[0]));
-        assert_eq!(r.snapshot().zoomed, None);
-        assert_eq!(r.hidden_in_order(), &[ids[1]]);
-    }
-
-    #[test]
-    fn find_sandbox_reuses_the_existing_pane() {
-        let (s, ids) = store_with(2);
-        assert_eq!(s.find_sandbox("sb-1"), Some(ids[1]));
-        assert_eq!(s.find_sandbox("sb-9"), None);
-    }
-}
+#[path = "store_tests.rs"]
+mod tests;

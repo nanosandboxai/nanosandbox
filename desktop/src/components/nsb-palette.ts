@@ -4,12 +4,12 @@ import type { Pane } from "../ipc/bindings/Pane";
 import type { PaletteItem } from "../ipc/bindings/PaletteItem";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { paletteComplete, toApiError, workspaceSnapshot } from "../ipc/client";
-import { paletteGroups, type GoToView, type PaletteAction, type PaletteGroupRows } from "../palette";
+import { paletteGroups, type ActionItem, type GoToView, type PaletteAction, type PaletteGroupRows } from "../palette";
 
 /**
  * The ⌘K command palette (sketch screen 4 `#pal`): every TUI slash command
  * and its arguments (from the shared parser crate, via `palette_complete`),
- * plus Go to (views and sandboxes). ↑/↓ move, ↵ chooses, esc closes. Fires
+ * plus Go to (views and sandboxes) and app Actions (tabs, layout). ↑/↓ move, ↵ chooses, esc closes. Fires
  * `nsb-palette-action` (detail: {@link PaletteAction}) and `nsb-close`.
  */
 export class NsbPalette extends LitElement {
@@ -17,6 +17,7 @@ export class NsbPalette extends LitElement {
     query: {},
     sandboxes: { attribute: false },
     views: { attribute: false },
+    actions: { attribute: false },
     items: { state: true },
     panes: { state: true },
     selected: { state: true },
@@ -26,6 +27,8 @@ export class NsbPalette extends LitElement {
   query = "";
   sandboxes: SandboxRow[] = [];
   views: GoToView[] = [];
+  /** App actions (Next tab, Layout: Grid, …) offered when the query is not a /command. */
+  actions: ActionItem[] = [];
   items: PaletteItem[] = [];
   panes: Pane[] = [];
   selected = 0;
@@ -161,7 +164,7 @@ export class NsbPalette extends LitElement {
   }
 
   groups(): PaletteGroupRows[] {
-    return paletteGroups(this.query, this.items, this.panes, this.sandboxes, this.views, Date.now());
+    return paletteGroups(this.query, this.items, this.panes, this.sandboxes, this.views, Date.now(), this.actions);
   }
 
   private setQuery(q: string): void {
@@ -221,7 +224,7 @@ export class NsbPalette extends LitElement {
         ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
         ${groups.length === 0 && !this.error ? html`<div class="empty">No matches. ↵ runs the line as typed.</div>` : nothing}
         ${groups.map(
-          (g) => html`<div class="grp ${g.title === "Go to" ? "goto" : ""}">
+          (g) => html`<div class="grp ${g.title === "Go to" || g.title === "Actions" ? "goto" : ""}">
             <div class="gl">${g.title}</div>
             ${g.rows.map((r) => {
               const i = index++;

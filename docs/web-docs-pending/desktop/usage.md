@@ -14,9 +14,18 @@ protocol capability the runtime lacks show a notice instead of failing.
 
 Each pane is one sandbox's terminal — or, for a *headless* agent (a headless
 New agent, or a sandbox started by Import sandbox.yml), its output: the
-sandbox's logs, read-only and followed live while the pane is shown. Panes tile automatically (1, 2, 2×2,
-3×2…), exactly like the TUI grid. A pane header shows the agent, name, sandbox
-id, branch and a status dot.
+sandbox's logs, read-only and followed live while the pane is shown. A pane
+header shows the agent, name, sandbox id, branch and a status dot.
+
+**Tabs or grid.** By default the Workspace shows panes as **tabs**, like the
+TUI: a tab strip with one tab per visible pane (status dot, name, short id)
+and the active pane full size below it. Click a tab, press ⌘1–9 or Ctrl+Tab /
+Ctrl+Shift+Tab to switch; ✕ on a tab hides its pane. When two tabs share a
+name, each shows its pane number. Switch to **Grid** in the toolbar (or
+`⊞ Layout ▾`) to tile every pane automatically (1, 2, 2×2, 3×2…), exactly
+like the TUI grid; **Zoom** shows one pane alone in either layout. The choice
+is remembered. Panes in other tabs keep running and their output keeps
+arriving — switching never restarts a terminal.
 
 The command input at the bottom accepts every TUI slash command (`/add`,
 `/kill`, `/focus`, `/zoom`, `/diff`, `/sync`, `/apply`, `/logs`, `/projects`,
@@ -65,14 +74,16 @@ launch.
 |---|---|---|
 | ⌘N | Ctrl+Shift+N | New agent |
 | ⌘K | Ctrl+Shift+P | Command palette |
-| ⌘1 – ⌘9 | Ctrl+Shift+1 – Ctrl+Shift+9 | Focus pane 1–9 |
+| ⌘1 – ⌘9 | Ctrl+Shift+1 – Ctrl+Shift+9 | Select tab 1–9 (focus pane 1–9) |
+| ⌘⇧] or Ctrl+Tab | Ctrl+Tab or Ctrl+Shift+PageDown | Next tab |
+| ⌘⇧[ or Ctrl+Shift+Tab | Ctrl+Shift+Tab or Ctrl+Shift+PageUp | Previous tab |
 | ⌘⏎ | Ctrl+Shift+Enter | Zoom / unzoom the focused pane |
 | ⌘W | Ctrl+Shift+W | Hide the focused pane (like `/close`) |
 | ⌘⇧K | Ctrl+Shift+K | Kill the focused pane's sandbox |
 | ↑ / ↓ | ↑ / ↓ | Command history (command input) |
 
 On Linux, plain Ctrl keys (Ctrl+W, Ctrl+K, Ctrl+N, …) always go to the
-terminal pane. Settings → Keyboard lists the shortcuts for your platform.
+terminal pane, and plain Tab always does on both platforms. Settings → Keyboard lists the shortcuts for your platform.
 
 ### Project switcher
 
@@ -83,7 +94,8 @@ keep running) and New agent starts in it. The choice is remembered.
 
 ### Side drawer
 
-The drawer next to the grid shows the focused pane's project, branch, model
+The drawer next to the panes shows the focused pane's (in Tabs, the active
+tab's) project, branch, model
 and uptime, its changed files, *View diff*, *Upload…* and *Env*, and the MCP
 servers from `sandbox.yml`. *Upload…* copies host files into the sandbox at
 `/home/developer/.uploads` (the same folder as the TUI's uploads, created if

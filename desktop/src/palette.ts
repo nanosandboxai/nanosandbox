@@ -5,12 +5,16 @@ import type { SandboxRow } from "./ipc/bindings/SandboxRow";
 import { duration } from "./format";
 import { shortId } from "./panes";
 
+/** An app action the palette offers (not a slash command). */
+export type AppAction = "nextTab" | "prevTab" | "layoutTabs" | "layoutGrid";
+
 /** What choosing a row does. */
 export type PaletteAction =
   | { kind: "run"; line: string }
   | { kind: "fill"; line: string }
   | { kind: "view"; view: string }
-  | { kind: "sandbox"; name: string };
+  | { kind: "sandbox"; name: string }
+  | { kind: "app"; action: AppAction };
 
 export interface PaletteRow {
   label: string;
@@ -28,6 +32,23 @@ export interface GoToView {
   key: string;
   title: string;
   shortcut?: string;
+}
+
+/** An app action row: its label, shortcut and action. */
+export interface ActionItem {
+  title: string;
+  shortcut?: string;
+  action: AppAction;
+}
+
+/** The Workspace's app actions, with the platform's shortcuts. */
+export function appActions(mac: boolean): ActionItem[] {
+  return [
+    { title: "Next tab", shortcut: mac ? "⌘⇧]" : "Ctrl+Tab", action: "nextTab" },
+    { title: "Previous tab", shortcut: mac ? "⌘⇧[" : "Ctrl+Shift+Tab", action: "prevTab" },
+    { title: "Layout: Tabs", action: "layoutTabs" },
+    { title: "Layout: Grid", action: "layoutGrid" }
+  ];
 }
 
 /** `/kill [n|name]` takes optional arguments; `/exec <cmd>` needs one. */
@@ -64,8 +85,9 @@ function needle(query: string): string {
 }
 
 /**
- * Group the backend's completions (Commands, Arguments for /x) and add the
- * Go to targets (views and sandboxes whose name, image or shortcut match).
+ * Group the backend's completions (Commands, Arguments for /x), add the
+ * Go to targets (views and sandboxes whose name, image or shortcut match)
+ * and, unless the query is a /command, the matching app Actions.
  */
 export function paletteGroups(
   query: string,
@@ -73,7 +95,8 @@ export function paletteGroups(
   panes: readonly Pane[],
   sandboxes: readonly SandboxRow[],
   views: readonly GoToView[],
-  now: number
+  now: number,
+  actions: readonly ActionItem[] = []
 ): PaletteGroupRows[] {
   const groups: PaletteGroupRows[] = [];
   const commands = items.filter((i) => i.group === "Command");
@@ -115,6 +138,12 @@ export function paletteGroups(
       }
     }
     if (rows.length > 0) groups.push({ title: "Go to", rows: rows.slice(0, 8) });
+  }
+  if (!query.trim().startsWith("/")) {
+    const rows = actions
+      .filter((a) => a.title.toLowerCase().includes(q))
+      .map((a): PaletteRow => ({ label: a.title, detail: a.shortcut ?? "", action: { kind: "app", action: a.action } }));
+    if (rows.length > 0) groups.push({ title: "Actions", rows });
   }
   return groups;
 }

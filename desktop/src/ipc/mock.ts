@@ -1,7 +1,7 @@
 // Dev-only mock IPC for visual parity with desktop/design/sketches/index.html.
 //
 // Loaded only from `main.ts` under `import.meta.env.DEV` when the URL has
-// `?mock=ws|sb|vol|img|img-nocap|first|new|pal|secrets|settings|import` (plus `&tab=logs|files|snapshots|env` on
+// `?mock=ws|ws-grid|sb|vol|img|img-nocap|first|new|pal|secrets|settings|import` (plus `&tab=logs|files|snapshots|env` on
 // `sb`), so `vite build` drops it (scripts/assert-no-mock.mjs
 // checks dist/ for MOCK_MARKER). It answers every IPC command with the same
 // sample data the sketch shows: claude a3f9c1 / codex 7be210 / goose c41d08
@@ -38,13 +38,14 @@ import type { DrawerTab } from "../drawer";
 import type { NsbShell } from "../components/nsb-shell";
 import type { NsbSandboxes } from "../components/nsb-sandboxes";
 import type { NsbWorkspace } from "../components/nsb-workspace";
+import { gridDims } from "../workspace";
 
 /** A string only this module contains; the build asserts dist/ lacks it. */
 export const MOCK_MARKER = "nsb-dev-mock-ipc";
 
-export type MockScreen = "ws" | "sb" | "vol" | "img" | "img-nocap" | "first" | "new" | "pal" | "secrets" | "settings" | "import";
+export type MockScreen = "ws" | "ws-grid" | "sb" | "vol" | "img" | "img-nocap" | "first" | "new" | "pal" | "secrets" | "settings" | "import";
 
-const SCREENS: readonly MockScreen[] = ["ws", "sb", "vol", "img", "img-nocap", "first", "new", "pal", "secrets", "settings", "import"];
+const SCREENS: readonly MockScreen[] = ["ws", "ws-grid", "sb", "vol", "img", "img-nocap", "first", "new", "pal", "secrets", "settings", "import"];
 
 const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots", "env"];
 
@@ -98,13 +99,14 @@ const METRICS: Record<string, { cpu: number[]; mem: number; disk: number }> = {
 
 const GOOSE_STEPS = ["Pulled image goose:1.12 (cached)", "Cloned project → nanosb/c41d08", "Booting microVM… 1.4s"];
 
-/** Grid rows × cols for `n` shown panes (as `store.rs` `grid_dims`). */
-function grid(n: number): { rows: number; cols: number } {
-  if (n <= 1) return { rows: n, cols: n };
-  if (n === 2) return { rows: 1, cols: 2 };
-  if (n <= 4) return { rows: 2, cols: 2 };
-  if (n <= 6) return { rows: 2, cols: 3 };
-  return { rows: 3, cols: 3 };
+/**
+ * `s` with rows × cols for what it places (as `store.rs` `snapshot`): the
+ * zoomed pane or, in Tabs, the active tab alone; else every visible pane.
+ */
+function withDims(s: Omit<WorkspaceSnapshot, "rows" | "cols">): WorkspaceSnapshot {
+  const visible = s.panes.length - s.hidden.length;
+  const n = s.zoomed !== null ? 1 : s.layout === "tabs" ? Math.min(visible, 1) : visible;
+  return { ...s, ...gridDims(n) };
 }
 
 function pane(id: number, over: Partial<Pane> & Pick<Pane, "sandbox">): Pane {
@@ -122,13 +124,13 @@ function pane(id: number, over: Partial<Pane> & Pick<Pane, "sandbox">): Pane {
 }
 
 function workspace(screen: MockScreen): WorkspaceSnapshot {
-  if (screen === "first" || screen === "new") return { panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0 };
+  if (screen === "first" || screen === "new") return withDims({ panes: [], focused: null, zoomed: null, hidden: [], layout: "tabs" });
   if (screen === "pal") {
     // The palette lists the sketch's three panes as /kill arguments.
     const ws = workspace("ws");
-    return { ...ws, panes: ws.panes.slice(0, 3), hidden: [], ...grid(3) };
+    return withDims({ ...ws, panes: ws.panes.slice(0, 3), hidden: [] });
   }
-  return {
+  return withDims({
     panes: [
       pane(1, { sandbox: "claude-a3f9c1", agent: "claude", model: "opus-4", branch: "nanosb/a3f9c1" }),
       pane(2, { sandbox: "codex-7be210", agent: "codex", model: "gpt-5", branch: "nanosb/7be210" }),
@@ -139,9 +141,9 @@ function workspace(screen: MockScreen): WorkspaceSnapshot {
     focused: 1,
     zoomed: null,
     hidden: [5],
-    rows: 2,
-    cols: 2
-  };
+    // Sketch screen 1 is Tabs (the default), 1b the grid.
+    layout: screen === "ws-grid" ? "grid" : "tabs"
+  });
 }
 
 // ── terminal output (sketch `.term`, colours as 24-bit SGR) ─────────────────
@@ -323,6 +325,13 @@ function internals(): TauriInternals {
 
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** The visible pane after `id`, wrapping (store.rs `hide` moves focus there). */
+function nextVisible(s: WorkspaceSnapshot, id: number): number | null {
+  const at = s.panes.findIndex((p) => p.id === id);
+  const order = [...s.panes.slice(at + 1), ...s.panes.slice(0, at)];
+  return order.find((p) => p.id !== id && !s.hidden.includes(p.id))?.id ?? null;
+}
+
 function unsupported(cmd: string): ApiError {
   return { code: "Unsupported", message: `${cmd} is not mocked` };
 }
@@ -346,7 +355,7 @@ class MockBackend {
     const id = this.nextId++;
     const name = `${req.agent}-${id.toString(16).padStart(6, "0")}`;
     const p = pane(id, { sandbox: name, agent: req.agent, model: req.model, project: req.project, mode: req.headless_prompt === null ? "Interactive" : "Headless", status: { kind: "Loading", step: CREATE_STEPS[0] } });
-    void this.update((s) => ({ ...s, panes: [...s.panes, p], focused: id, ...grid(s.panes.length + 1 - s.hidden.length) }));
+    void this.update((s) => ({ ...s, panes: [...s.panes, p], focused: id }));
     void (async () => {
       for (const step of CREATE_STEPS.slice(1)) {
         await delay(400);
@@ -360,12 +369,12 @@ class MockBackend {
   private importPane(sandbox: string, agent: string | null, model: string | null): number {
     const id = this.nextId++;
     const p = pane(id, { sandbox, agent, model, project: null, mode: "Headless", status: { kind: "Loading", step: "Attaching terminal" } });
-    void this.update((s) => ({ ...s, panes: [...s.panes, p], ...grid(s.panes.length + 1 - s.hidden.length) }));
+    void this.update((s) => ({ ...s, panes: [...s.panes, p], focused: id }));
     return id;
   }
 
   private update(fn: (s: WorkspaceSnapshot) => WorkspaceSnapshot): Promise<void> {
-    this.snap = fn(this.snap);
+    this.snap = withDims(fn(this.snap));
     return emit(WORKSPACE_EVENT, this.snap);
   }
 
@@ -439,11 +448,13 @@ class MockBackend {
       case "pane_env_list":
         return [{ key: "GITHUB_TOKEN", masked: "ghp_****" }];
       case "pane_focus":
-        return this.update((s) => ({ ...s, focused: id }));
+        return this.update((s) => ({ ...s, focused: id, hidden: s.hidden.filter((h) => h !== id), zoomed: s.zoomed === null ? null : id }));
       case "pane_zoom":
         return this.update((s) => ({ ...s, zoomed: s.zoomed === id ? null : id, focused: id }));
       case "pane_hide":
-        return this.update((s) => ({ ...s, hidden: [...s.hidden, id], focused: s.focused === id ? null : s.focused }));
+        return this.update((s) => ({ ...s, hidden: [...s.hidden, id], focused: s.focused === id ? nextVisible(s, id) : s.focused }));
+      case "layout_set":
+        return this.update((s) => ({ ...s, layout: args.layout === "grid" ? "grid" : "tabs" }));
       case "pane_show":
         return this.update((s) => ({ ...s, hidden: s.hidden.filter((h) => h !== id) }));
       case "sandboxes_prune_stopped":
@@ -530,7 +541,7 @@ export async function showScreen(shell: NsbShell, screen: MockScreen, tab: Drawe
     const table = shell.shadowRoot?.querySelector<NsbSandboxes>("nsb-sandboxes");
     if (table) table.importPath = MOCK_MANIFEST;
   }
-  if (screen === "ws") {
+  if (screen === "ws" || screen === "ws-grid") {
     await delay(300);
     shell.shadowRoot?.querySelector<NsbWorkspace>("nsb-workspace")?.focusInput("/zoom");
   }

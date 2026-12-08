@@ -3,26 +3,76 @@ import type { Pane } from "./ipc/bindings/Pane";
 import type { WorkspaceSnapshot } from "./ipc/bindings/WorkspaceSnapshot";
 import { appKey, isMac } from "./keymap";
 
-export const EMPTY_SNAPSHOT: WorkspaceSnapshot = { panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0 };
+export const EMPTY_SNAPSHOT: WorkspaceSnapshot = { panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0, layout: "tabs" };
 
-/** Panes the grid shows, in order: the zoomed one alone, else every non-hidden pane. */
+/** Non-hidden panes in order: one tab each (zoom aside). */
+export function visiblePanes(snap: WorkspaceSnapshot): Pane[] {
+  return snap.panes.filter((p) => !snap.hidden.includes(p.id));
+}
+
+/**
+ * The active tab (the TUI's `render_tabs_and_panel`, store.rs
+ * `active_tab`): the focused pane when visible, else the first visible;
+ * null when nothing is visible.
+ */
+export function activeTab(snap: WorkspaceSnapshot): number | null {
+  const visible = visiblePanes(snap);
+  if (snap.focused !== null && visible.some((p) => p.id === snap.focused)) return snap.focused;
+  return visible[0]?.id ?? null;
+}
+
+/**
+ * The pane the keyboard, drawer and ring act on: the active tab in Tabs,
+ * the focused pane in the grid.
+ */
+export function currentPane(snap: WorkspaceSnapshot): number | null {
+  return snap.layout === "tabs" ? activeTab(snap) : snap.focused;
+}
+
+/** Panes placed on screen, in order: the zoomed one alone, the active tab in Tabs, else every visible pane. */
 export function shownPanes(snap: WorkspaceSnapshot): Pane[] {
   if (snap.zoomed !== null) return snap.panes.filter((p) => p.id === snap.zoomed);
-  return snap.panes.filter((p) => !snap.hidden.includes(p.id));
+  if (snap.layout === "tabs") {
+    const active = activeTab(snap);
+    return snap.panes.filter((p) => p.id === active);
+  }
+  return visiblePanes(snap);
+}
+
+/** The visible pane `step` tabs away from the current one, wrapping (Ctrl+Tab / Ctrl+Shift+Tab, the TUI's Tab). */
+export function adjacentTab(snap: WorkspaceSnapshot, step: 1 | -1): number | null {
+  const visible = visiblePanes(snap);
+  if (visible.length === 0) return null;
+  const at = visible.findIndex((p) => p.id === currentPane(snap));
+  if (at < 0) return visible[step === 1 ? 0 : visible.length - 1].id;
+  return visible[(at + step + visible.length) % visible.length].id;
+}
+
+/** The tab label: display name, else agent, else sandbox (the TUI's panel name). */
+export function tabName(p: Pane): string {
+  return p.display_name ?? p.agent ?? p.sandbox;
+}
+
+/** Whether two of `panes` share a tab label: then every tab shows its pane index (TUI `show_index`). */
+export function duplicateNames(panes: readonly Pane[]): boolean {
+  return new Set(panes.map(tabName)).size < panes.length;
 }
 
 /** A keyboard shortcut the workspace handles, or null. */
 export type WorkspaceKey =
   | { kind: "focus"; index: number }
+  | { kind: "tab"; step: 1 | -1 }
   | { kind: "zoom" }
   | { kind: "hide" }
   | { kind: "kill" }
   | { kind: "palette" };
 
 /**
- * ⌘1–9 focus, ⌘⏎ zoom, ⌘W hide, ⌘⇧K kill, ⌘K palette on macOS;
- * Ctrl+Shift+1–9 / Enter / W / K (kill) / P (palette) on Linux
- * (`keymap.ts`). Plain Ctrl keys are never the app's: they reach the pane.
+ * ⌘1–9 focus (select tab), ⌘⇧] / ⌘⇧[ next / previous tab, ⌘⏎ zoom, ⌘W
+ * hide, ⌘⇧K kill, ⌘K palette on macOS; Ctrl+Shift+1–9 / PageDown / PageUp
+ * / Enter / W / K (kill) / P (palette) on Linux; Ctrl+Tab / Ctrl+Shift+Tab
+ * on both (`keymap.ts`). Other plain Ctrl keys, and plain Tab, are never
+ * the app's: they reach the pane.
  */
 export function workspaceKey(
   e: Pick<KeyboardEvent, "metaKey" | "shiftKey" | "altKey" | "ctrlKey" | "key"> & { code?: string },
@@ -52,7 +102,7 @@ function sameProject(a: string | null, b: string): boolean {
  * The Workspace as the project switcher shows it: with a project selected,
  * only panes whose project is that project (hidden ones stay hidden; a
  * focus or zoom on a pane of another project is dropped) on a grid sized
- * for them. `null` = all projects, the snapshot unchanged.
+ * for them, or as their tabs. `null` = all projects, the snapshot unchanged.
  */
 export function projectView(snap: WorkspaceSnapshot, project: string | null): WorkspaceSnapshot {
   if (project === null) return snap;
@@ -60,12 +110,14 @@ export function projectView(snap: WorkspaceSnapshot, project: string | null): Wo
   const ids = new Set(panes.map((p) => p.id));
   const zoomed = snap.zoomed !== null && ids.has(snap.zoomed) ? snap.zoomed : null;
   const hidden = snap.hidden.filter((id) => ids.has(id));
-  const shown = zoomed !== null ? 1 : panes.length - hidden.length;
+  const visible = panes.length - hidden.length;
+  const shown = zoomed !== null ? 1 : snap.layout === "tabs" ? Math.min(visible, 1) : visible;
   return {
     panes,
     focused: snap.focused !== null && ids.has(snap.focused) ? snap.focused : null,
     zoomed,
     hidden,
-    ...gridDims(shown)
+    ...gridDims(shown),
+    layout: snap.layout
   };
 }

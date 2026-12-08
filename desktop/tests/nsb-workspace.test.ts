@@ -36,7 +36,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       return () => {};
     },
     startupNotices: async () => ipc.startup,
-    workspaceSnapshot: async () => ({ panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0 }),
+    workspaceSnapshot: async () => ({ panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0, layout: "tabs" }),
     paneFocus: record("paneFocus"),
     paneZoom: record("paneZoom"),
     paneHide: record("paneHide"),
@@ -120,7 +120,8 @@ function snap(n: number, extra: Partial<WorkspaceSnapshot> = {}): WorkspaceSnaps
   const panes = Array.from({ length: n }, (_, i) => pane(i + 1));
   const dims: Record<number, [number, number]> = { 0: [0, 0], 1: [1, 1], 2: [1, 2], 3: [2, 2], 4: [2, 2], 5: [2, 3], 6: [2, 3] };
   const [rows, cols] = dims[n] ?? [3, 3];
-  return { panes, focused: n > 0 ? 1 : null, zoomed: null, hidden: [], rows, cols, ...extra };
+  // These tests cover the grid; nsb-workspace-tabs.test.ts covers Tabs (the default).
+  return { panes, focused: n > 0 ? 1 : null, zoomed: null, hidden: [], rows, cols, layout: "grid", ...extra };
 }
 
 async function mount(s: WorkspaceSnapshot): Promise<InstanceType<typeof NsbWorkspace>> {
@@ -249,9 +250,21 @@ describe("nsb-workspace", () => {
       "Ctrl+Shift+W"
     ]);
     expect([paletteShortcut(true), paletteShortcut(false)]).toEqual(["⌘K", "Ctrl+Shift+P"]);
-    expect(keymap(true).map((b) => b.keys)).toEqual(["⌘1–⌘9", "⌘⏎", "⌘W", "⌘⇧K", "⌘K", "⌘N", "/"]);
+    expect(keymap(true).map((b) => b.keys)).toEqual([
+      "⌘1–⌘9",
+      "⌘⇧] · Ctrl+Tab",
+      "⌘⇧[ · Ctrl+Shift+Tab",
+      "⌘⏎",
+      "⌘W",
+      "⌘⇧K",
+      "⌘K",
+      "⌘N",
+      "/"
+    ]);
     expect(keymap(false).map((b) => b.keys)).toEqual([
       "Ctrl+Shift+1–Ctrl+Shift+9",
+      "Ctrl+Tab · Ctrl+Shift+PageDown",
+      "Ctrl+Shift+Tab · Ctrl+Shift+PageUp",
       "Ctrl+Shift+Enter",
       "Ctrl+Shift+W",
       "Ctrl+Shift+K",
@@ -548,18 +561,24 @@ describe("nsb-workspace", () => {
     el.remove();
   });
 
-  // Sketch `.ws-bar`: Grid/Zoom tabs, "N panels · M hidden", Layout ▾, Show hidden (n).
+  // Sketch `.ws-bar`: Tabs/Grid/Zoom, "N panels · M hidden", Layout ▾, Show hidden (n).
   it("renders_the_sketch_toolbar", async () => {
     const el = await mount(snap(5, { hidden: [5] }));
     const bar = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-bar");
     const t = deep(bar.shadowRoot).replace(/\s+/g, " ");
-    expect(t).toContain("Grid Zoom");
+    expect(t).toContain("Tabs Grid Zoom");
     expect(t).toContain("4 panels · 1 hidden");
     expect(t).toContain("⊞ Layout ▾");
     expect(t).toContain("Show hidden (1)");
-    // Layout ▾ toggles the side drawer (same as /mcp).
+    // Layout ▾ picks Tabs or the grid and toggles the side drawer (same as /mcp).
     bar.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.click();
     await bar.updateComplete;
+    const items = [...(bar.shadowRoot?.querySelectorAll<HTMLButtonElement>(".menu button") ?? [])];
+    expect(items.map((b) => [b.textContent?.replace(/\s+/g, " ").trim(), b.getAttribute("aria-checked")])).toEqual([
+      ["Tabs", "false"],
+      ["✓ Auto grid", "true"],
+      ["✓ Side drawer /mcp", "true"]
+    ]);
     [...(bar.shadowRoot?.querySelectorAll<HTMLButtonElement>(".menu button") ?? [])].find((b) => b.textContent?.includes("Side drawer"))?.click();
     await el.updateComplete;
     expect(el.drawer).toBe(false);

@@ -4,8 +4,9 @@
 Nanosandbox Desktop is a native app for running and watching AI coding agents
 in nanosandbox microVMs. It gives you:
 
-- a **Workspace** pane grid — one live terminal per agent, auto-tiled like the
-  TUI (1, 2, 2×2, 3×2…), with zoom, hide and the TUI's slash commands;
+- a **Workspace** — one live terminal per agent, as tabs like the TUI (the
+  default) or auto-tiled in a grid (1, 2, 2×2, 3×2…), with zoom, hide and the
+  TUI's slash commands;
 - a **Sandboxes** table (state, CPU, RAM, ports, project, uptime) with a
   detail drawer: logs, files (browse, preview, upload), snapshots and secrets;
 - **Images** (list, pull with progress, remove, prune) and **Volumes** views;
@@ -52,7 +53,7 @@ that runtime instead of its bundled one.
 
 | File | Contents |
 |---|---|
-| `~/.nanosandbox/desktop/workspace.json` | The pane grid: which sandbox each pane shows, focus, zoom, hidden panes, and each pane's project clone. A corrupt file is set aside as `workspace.json.bak` and the app starts empty. |
+| `~/.nanosandbox/desktop/workspace.json` | The Workspace: which sandbox each pane shows, focus, zoom, hidden panes, tabs or grid, and each pane's project clone. A corrupt file is set aside as `workspace.json.bak` and the app starts empty. |
 | `~/.nanosandbox/desktop/recent.json` | Recently used projects (up to 20). |
 
 Both live under `$NANOSB_HOME/desktop/` when `NANOSB_HOME` is set.

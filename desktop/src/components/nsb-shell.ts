@@ -27,8 +27,8 @@ import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
 import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import type { GoToView, PaletteAction } from "../palette";
-import { appKey, shortcut } from "../keymap";
+import { appActions, type GoToView, type PaletteAction } from "../palette";
+import { appKey, isMac, shortcut } from "../keymap";
 import type { NsbSandboxes } from "./nsb-sandboxes";
 import type { NsbWorkspace, OpenLogsDetail } from "./nsb-workspace";
 import "./nsb-new-agent";
@@ -389,6 +389,10 @@ export class NsbShell extends LitElement {
       case "view":
         if (isView(a.view)) this.view = a.view;
         return;
+      case "app":
+        this.view = "workspace";
+        this.workspace()?.runAction(a.action);
+        return;
       case "sandbox": {
         this.view = "sandboxes";
         await this.updateComplete;
@@ -435,6 +439,7 @@ export class NsbShell extends LitElement {
           .query=${this.palette}
           .sandboxes=${this.sandboxes}
           .views=${GO_TO_VIEWS}
+          .actions=${appActions(isMac())}
           @nsb-close=${() => (this.palette = null)}
           @nsb-palette-action=${(e: CustomEvent<PaletteAction>) => void this.onPaletteAction(e.detail)}
         ></nsb-palette>
