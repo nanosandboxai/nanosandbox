@@ -191,7 +191,23 @@ fn handle(stream: UnixStream) -> anyhow::Result<()> {
             continue;
         }
 
-        if let Err(e) = dispatch(&mut writer, req) {
+        let result = match req {
+            // The client streams `fs_data` frames after the opening ack, so
+            // this verb needs the client's side too (`dispatch` only relays
+            // the sandbox's responses).
+            Request::FsWriteStream(mut s) => match require_name(s.name.take()) {
+                Ok(n) => relay_fs_write(
+                    &mut reader,
+                    &mut writer,
+                    &sandbox_facing_socket(&n),
+                    &n,
+                    Request::FsWriteStream(s),
+                ),
+                Err(e) => Err(e),
+            },
+            req => dispatch(&mut writer, req),
+        };
+        if let Err(e) = result {
             let _ = write_message(
                 &mut writer,
                 &Response::Error(ProtocolError::internal(e.to_string())),
@@ -404,11 +420,6 @@ fn dispatch(writer: &mut UnixStream, req: Request) -> anyhow::Result<()> {
             let n = require_name(s.name.clone())?;
             s.name = None;
             proxy(writer, n, Request::FsWrite(s))
-        }
-        Request::FsWriteStream(mut s) => {
-            let n = require_name(s.name.clone())?;
-            s.name = None;
-            proxy(writer, n, Request::FsWriteStream(s))
         }
         Request::FsList(mut s) => {
             let n = require_name(s.name.clone())?;
@@ -808,6 +819,57 @@ fn proxy(writer: &mut UnixStream, name: String, req: Request) -> anyhow::Result<
     Ok(())
 }
 
+/// Relay a streamed fs write (`fs_write_stream`, then the client's `fs_data`
+/// frames) to the sandbox at `socket`: each frame goes up, its ack comes back
+/// down. Ends after the `eof` frame's ack, on an error or on either side's EOF.
+fn relay_fs_write(
+    client: &mut BufReader<UnixStream>,
+    writer: &mut UnixStream,
+    socket: &Path,
+    name: &str,
+    req: Request,
+) -> anyhow::Result<()> {
+    let stream = match UnixStream::connect(socket) {
+        Ok(s) => s,
+        Err(e) => {
+            return send(
+                writer,
+                &Response::Error(ProtocolError::invalid_state(format!(
+                    "sandbox '{name}' is not running ({e})"
+                ))),
+            )
+        }
+    };
+    let mut upstream_writer = stream.try_clone()?;
+    let mut upstream_reader = BufReader::new(stream);
+    let mut scratch = String::new();
+    write_message(
+        &mut upstream_writer,
+        &Request::Hello(nanosb_protocol::HelloRequest::new(
+            "nanosb-runtime",
+            PROTOCOL_VERSION,
+        )),
+    )?;
+    let _hello_ok = read_message::<_, Response>(&mut upstream_reader, &mut scratch)?;
+    let mut frame = req;
+    loop {
+        let last = matches!(frame, Request::FsData { eof: true, .. });
+        write_message(&mut upstream_writer, &frame)?;
+        let Some(resp) = read_message::<_, Response>(&mut upstream_reader, &mut scratch)? else {
+            return Ok(());
+        };
+        let failed = !matches!(resp, Response::Ok { .. });
+        send(writer, &resp)?;
+        if failed || last {
+            return Ok(());
+        }
+        frame = match read_message::<_, Request>(client, &mut scratch)? {
+            Some(f) => f,
+            None => return Ok(()),
+        };
+    }
+}
+
 /// A request that yields a multi-frame stream (an opening `ok` ack followed by
 /// events until a terminal frame), as opposed to a single response frame.
 fn request_streams(req: &Request) -> bool {
@@ -988,7 +1050,80 @@ fn stop_sandbox(name: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{bind_unless_served, security_rejection};
+    use super::{bind_unless_served, relay_fs_write, security_rejection};
+
+    /// Regression: the helper relayed only the sandbox's side of
+    /// `fs_write_stream`, so the client's `fs_data` frames were never read and
+    /// every upload through the helper hung until the client timed out.
+    #[test]
+    fn fs_write_stream_relays_the_clients_data_frames() {
+        use nanosb_protocol::{
+            base64_decode, base64_encode, read_message, write_message, FsWriteStreamSpec,
+            Request, Response,
+        };
+        use std::io::BufReader;
+        use std::os::unix::net::{UnixListener, UnixStream};
+
+        let ok = || Response::Ok {
+            version: "test".into(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        // A fake supervisor: hello, the stream request, then data until eof.
+        let sandbox = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut w = stream.try_clone().unwrap();
+            let mut r = BufReader::new(stream);
+            let mut s = String::new();
+            let hello: Request = read_message(&mut r, &mut s).unwrap().unwrap();
+            assert!(matches!(hello, Request::Hello(_)));
+            write_message(&mut w, &ok()).unwrap();
+            let open: Request = read_message(&mut r, &mut s).unwrap().unwrap();
+            assert!(matches!(open, Request::FsWriteStream(ref o) if o.name.is_none()));
+            write_message(&mut w, &ok()).unwrap();
+            let mut got = Vec::new();
+            loop {
+                match read_message::<_, Request>(&mut r, &mut s).unwrap().unwrap() {
+                    Request::FsData { data_base64, eof } => {
+                        got.extend(base64_decode(&data_base64).unwrap());
+                        write_message(&mut w, &ok()).unwrap();
+                        if eof {
+                            return got;
+                        }
+                    }
+                    other => panic!("unexpected {other:?}"),
+                }
+            }
+        });
+
+        let (mut app, helper_side) = UnixStream::pair().unwrap();
+        let relay = std::thread::spawn(move || {
+            let mut w = helper_side.try_clone().unwrap();
+            let mut r = BufReader::new(helper_side);
+            let req = Request::FsWriteStream(FsWriteStreamSpec {
+                name: None,
+                path: "/tmp/f".into(),
+                append: false,
+                mode: None,
+            });
+            relay_fs_write(&mut r, &mut w, &socket, "sb", req).unwrap();
+        });
+        let mut app_r = BufReader::new(app.try_clone().unwrap());
+        let mut s = String::new();
+        let mut ack = || read_message::<_, Response>(&mut app_r, &mut s).unwrap().unwrap();
+        assert!(matches!(ack(), Response::Ok { .. }), "open ack");
+        for (chunk, eof) in [(&b"hello "[..], false), (&b"world"[..], true)] {
+            let frame = Request::FsData {
+                data_base64: base64_encode(chunk),
+                eof,
+            };
+            write_message(&mut app, &frame).unwrap();
+            assert!(matches!(ack(), Response::Ok { .. }), "chunk ack");
+        }
+        relay.join().unwrap();
+        assert_eq!(sandbox.join().unwrap(), b"hello world");
+    }
 
     #[test]
     fn serve_leaves_a_live_helper_socket_alone() {
