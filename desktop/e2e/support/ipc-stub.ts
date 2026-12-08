@@ -1,59 +1,61 @@
-// Dev-only mock IPC for visual parity with desktop/design/sketches/index.html.
-//
-// Loaded only from `main.ts` under `import.meta.env.DEV` when the URL has
-// `?mock=ws|ws-grid|sb|vol|img|img-nocap|first|new|pal|secrets|settings|import` (plus `&tab=logs|files|snapshots|env` on
-// `sb`), so `vite build` drops it (scripts/assert-no-mock.mjs
-// checks dist/ for MOCK_MARKER). It answers every IPC command with the same
-// sample data the sketch shows: claude a3f9c1 / codex 7be210 / goose c41d08
+// Test-only IPC stub for the Playwright suites (and visual parity with
+// desktop/design/sketches/index.html). The app has no mock: this module lives
+// outside src/, is bundled by e2e/support/global-setup.ts and injected with
+// `page.addInitScript` (e2e/support/app.ts `openScreen`), where it replaces
+// `window.__TAURI_INTERNALS__` before the app boots. Screens:
+// ws|ws-grid|sb|vol|img|img-nocap|first|new|pal|secrets|settings|import (plus a
+// drawer tab, logs|files|snapshots|env, on `sb`). scripts/assert-no-mock.mjs
+// fails the build if STUB_MARKER ever reaches dist/. It answers every IPC
+// command with the same sample data the sketch shows: claude a3f9c1 / codex 7be210 / goose c41d08
 // (loading) / opencode 91aa4e (headless), the six Sandboxes rows, the New
 // agent sheet's four agents, the palette's `/k` completions, and the drawer
-// tabs' / Volumes data (src/ipc/mock-drawer.ts), and the Secrets / Settings
-// pages, project switcher and upload progress (src/ipc/mock-pages.ts), and
-// the slash commands' tables, details and confirms (src/ipc/mock-commands.ts),
-// and Import sandbox.yml's preview and apply (src/ipc/mock-import.ts).
-import { Channel } from "@tauri-apps/api/core";
+// tabs' / Volumes data (stub-drawer.ts), and the Secrets / Settings
+// pages, project switcher and upload progress (stub-pages.ts), and
+// the slash commands' tables, details and confirms (stub-commands.ts),
+// and Import sandbox.yml's preview and apply (stub-import.ts).
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { ApiError } from "./bindings/ApiError";
-import type { AppBootstrap } from "./bindings/AppBootstrap";
-import type { ChangedFile } from "./bindings/ChangedFile";
-import type { CommandOutcome } from "./bindings/CommandOutcome";
-import type { McpServer } from "./bindings/McpServer";
-import type { MetricsEvent } from "./bindings/MetricsEvent";
-import type { Pane } from "./bindings/Pane";
-import type { SandboxRow } from "./bindings/SandboxRow";
-import type { WorkspaceSnapshot } from "./bindings/WorkspaceSnapshot";
-import type { AgentOption } from "./bindings/AgentOption";
-import type { NewAgentReq } from "./bindings/NewAgentReq";
-import type { PaletteItem } from "./bindings/PaletteItem";
-import type { LogLineDto } from "./bindings/LogLineDto";
-import type { RecentProject as RecentProjectEntry } from "./bindings/RecentProject";
-import { METRICS_EVENT, WORKSPACE_EVENT } from "./client";
-import { drawerHandle } from "./mock-drawer";
-import { mockCommand, mockConfirm } from "./mock-commands";
-import type { ConfirmAction } from "./bindings/ConfirmAction";
-import { PagesMock } from "./mock-pages";
-import { MOCK_MANIFEST, importHandle } from "./mock-import";
-import type { DrawerTab } from "../drawer";
-import type { NsbShell } from "../components/nsb-shell";
-import type { NsbSandboxes } from "../components/nsb-sandboxes";
-import { gridDims } from "../workspace";
+import type { ApiError } from "../../src/ipc/bindings/ApiError";
+import type { AppBootstrap } from "../../src/ipc/bindings/AppBootstrap";
+import type { ChangedFile } from "../../src/ipc/bindings/ChangedFile";
+import type { CommandOutcome } from "../../src/ipc/bindings/CommandOutcome";
+import type { McpServer } from "../../src/ipc/bindings/McpServer";
+import type { MetricsEvent } from "../../src/ipc/bindings/MetricsEvent";
+import type { Pane } from "../../src/ipc/bindings/Pane";
+import type { SandboxRow } from "../../src/ipc/bindings/SandboxRow";
+import type { WorkspaceSnapshot } from "../../src/ipc/bindings/WorkspaceSnapshot";
+import type { AgentOption } from "../../src/ipc/bindings/AgentOption";
+import type { NewAgentReq } from "../../src/ipc/bindings/NewAgentReq";
+import type { PaletteItem } from "../../src/ipc/bindings/PaletteItem";
+import type { LogLineDto } from "../../src/ipc/bindings/LogLineDto";
+import type { RecentProject as RecentProjectEntry } from "../../src/ipc/bindings/RecentProject";
+import { METRICS_EVENT, WORKSPACE_EVENT } from "../../src/ipc/client";
+import { drawerHandle } from "./stub-drawer";
+import { stubCommand, stubConfirm } from "./stub-commands";
+import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
+import { PagesStub } from "./stub-pages";
+import { STUB_MANIFEST, importHandle } from "./stub-import";
+import { channelId } from "./channel";
+import type { DrawerTab } from "../../src/drawer";
+import type { NsbShell } from "../../src/components/nsb-shell";
+import type { NsbSandboxes } from "../../src/components/nsb-sandboxes";
+import { gridDims } from "../../src/workspace";
 
-/** A string only this module contains; the build asserts dist/ lacks it. */
-export const MOCK_MARKER = "nsb-dev-mock-ipc";
+/** A string only the stub contains; the build asserts dist/ lacks it. */
+export const STUB_MARKER = "nsb-dev-mock-ipc";
 
-export type MockScreen = "ws" | "ws-grid" | "sb" | "vol" | "img" | "img-nocap" | "first" | "new" | "pal" | "secrets" | "settings" | "import";
+export type StubScreen = "ws" | "ws-grid" | "sb" | "vol" | "img" | "img-nocap" | "first" | "new" | "pal" | "secrets" | "settings" | "import";
 
-const SCREENS: readonly MockScreen[] = ["ws", "ws-grid", "sb", "vol", "img", "img-nocap", "first", "new", "pal", "secrets", "settings", "import"];
+const SCREENS: readonly StubScreen[] = ["ws", "ws-grid", "sb", "vol", "img", "img-nocap", "first", "new", "pal", "secrets", "settings", "import"];
 
 const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots", "env"];
 
-/** The drawer tab `?tab=` asks for on the `sb` screen. */
-export function mockTab(value: string | null): DrawerTab {
+/** The drawer tab asked for on the `sb` screen (overview by default). */
+export function stubTab(value: string | null): DrawerTab {
   return TABS.find((t) => t === value) ?? "overview";
 }
 
-export function isMockScreen(value: string): value is MockScreen {
+export function isStubScreen(value: string): value is StubScreen {
   return (SCREENS as readonly string[]).includes(value);
 }
 
@@ -124,7 +126,7 @@ function pane(id: number, over: Partial<Pane> & Pick<Pane, "sandbox">): Pane {
   };
 }
 
-function workspace(screen: MockScreen): WorkspaceSnapshot {
+function workspace(screen: StubScreen): WorkspaceSnapshot {
   if (screen === "first" || screen === "new") return withDims({ panes: [], focused: null, zoomed: null, hidden: [], layout: "tabs" });
   if (screen === "pal") {
     // The palette lists the sketch's three panes as /kill arguments.
@@ -249,10 +251,10 @@ const CATALOG: AgentOption[] = [
   option("opencode", "OpenCode", null, ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"], [])
 ].map((a) => (a.name === "goose" || a.name === "opencode" ? { ...a, providers: a.providers.map((p) => ({ ...p, configured: false })) } : a));
 
-/** The mock's home directory, for `~` expansion. */
-const MOCK_HOME = "/Users/me";
+/** The stub's home directory, for `~` expansion. */
+const STUB_HOME = "/Users/me";
 
-/** Mirror of `NewAgentReq::to_add_command` (the mock has no Rust): a value with spaces has no line. */
+/** Mirror of `NewAgentReq::to_add_command` (the stub has no Rust): a value with spaces has no line. */
 function addCommand(r: NewAgentReq): string {
   const parts = ["/add", r.agent];
   const flag = (field: string, name: string, v: string | number | null) => {
@@ -265,7 +267,7 @@ function addCommand(r: NewAgentReq): string {
   flag("image", "--image", r.image);
   flag("tag", "--tag", r.tag);
   flag("model", "--model", r.model);
-  flag("project", "--project", r.project?.startsWith("~/") ? `${MOCK_HOME}${r.project.slice(1)}` : r.project);
+  flag("project", "--project", r.project?.startsWith("~/") ? `${STUB_HOME}${r.project.slice(1)}` : r.project);
   flag("branch", "--branch", r.branch);
   flag("name", "--name", r.name);
   flag("timeout", "--timeout", r.timeout_secs);
@@ -320,7 +322,7 @@ interface TauriInternals {
 
 function internals(): TauriInternals {
   const w = window as unknown as { __TAURI_INTERNALS__?: TauriInternals };
-  if (!w.__TAURI_INTERNALS__) throw new Error("mockIPC is not installed");
+  if (!w.__TAURI_INTERNALS__) throw new Error("the IPC stub is not installed");
   return w.__TAURI_INTERNALS__;
 }
 
@@ -334,21 +336,21 @@ function nextVisible(s: WorkspaceSnapshot, id: number): number | null {
 }
 
 function unsupported(cmd: string): ApiError {
-  return { code: "Unsupported", message: `${cmd} is not mocked` };
+  return { code: "Unsupported", message: `${cmd} is not stubbed` };
 }
 
-class MockBackend {
+class StubBackend {
   private snap: WorkspaceSnapshot;
   private readonly rows: SandboxRow[];
   private nextId = 6;
-  private readonly pages: PagesMock;
+  private readonly pages: PagesStub;
 
-  constructor(private readonly screen: MockScreen) {
+  constructor(private readonly screen: StubScreen) {
     this.snap = workspace(screen);
     this.rows = sandboxes(Date.now());
     // The sketch's title bar: "◇ nanosandbox · main ▾".
     const running = this.rows.filter((r) => r.state === "running").map((r) => r.name);
-    this.pages = new PagesMock(PROJECT, running, BOOTSTRAP);
+    this.pages = new PagesStub(PROJECT, running, BOOTSTRAP);
   }
 
   /** `agent_create`: a new pane walks the create steps, then connects. */
@@ -405,9 +407,10 @@ class MockBackend {
 
   private ptyOpen(paneId: number, channel: unknown): { pane_id: number } {
     const out = paneId === 1 && this.screen === "pal" ? `${OUTPUT[1]}${SIGN_IN}` : OUTPUT[paneId];
-    if (out && channel instanceof Channel) {
+    const ch = channelId(channel);
+    if (out && ch !== null) {
       const bytes = new TextEncoder().encode(out);
-      setTimeout(() => internals().runCallback(channel.id, { index: 0, message: bytes.buffer }), 20);
+      setTimeout(() => internals().runCallback(ch, { index: 0, message: bytes.buffer }), 20);
     }
     return { pane_id: paneId };
   }
@@ -465,10 +468,10 @@ class MockBackend {
         return { removed: [], failed: [] };
       case "command_run": {
         const focused = this.snap.panes.find((p) => p.id === this.snap.focused) ?? null;
-        return mockCommand(String(args.input), focused?.id ?? null, focused?.sandbox ?? null) satisfies CommandOutcome;
+        return stubCommand(String(args.input), focused?.id ?? null, focused?.sandbox ?? null) satisfies CommandOutcome;
       }
       case "command_confirm":
-        return mockConfirm(args.action as ConfirmAction);
+        return stubConfirm(args.action as ConfirmAction);
       case "agents_catalog":
         return CATALOG;
       case "agent_add_command":
@@ -489,8 +492,8 @@ class MockBackend {
         const page = this.pages.handle(cmd, args);
         if (page !== undefined) return page;
         const send = (channel: number, index: number, message: unknown) => internals().runCallback(channel, { index, message });
-        if (cmd === "logs_follow" && args.sandbox === "opencode-91aa4e" && args.onLine instanceof Channel) {
-          const ch = args.onLine.id;
+        const ch = channelId(args.onLine);
+        if (cmd === "logs_follow" && args.sandbox === "opencode-91aa4e" && ch !== null) {
           const after = typeof args.cursor === "string" ? Number(args.cursor) : 0;
           const lines = headlessLogs().filter((l) => Number(l.cursor) > after);
           setTimeout(() => lines.forEach((line, i) => send(ch, i, { kind: "Line", line })), 20);
@@ -508,24 +511,23 @@ class MockBackend {
 
 /**
  * Answer IPC with the sketch's sample data. Call before the shell mounts;
- * returns the screen, or null for an unknown `?mock=` value.
+ * returns the screen, or null for an unknown screen name.
  */
-export function installMock(value: string): MockScreen | null {
-  if (!isMockScreen(value)) {
-    console.warn(`nanosb: unknown ?mock=${value} (use ${SCREENS.join(", ")})`);
+export function installStub(value: string): StubScreen | null {
+  if (!isStubScreen(value)) {
+    console.warn(`nanosb: unknown stub screen ${value} (use ${SCREENS.join(", ")})`);
     return null;
   }
-  const backend = new MockBackend(value);
+  const backend = new StubBackend(value);
   mockWindows("main");
   mockIPC((cmd, args) => backend.handle(cmd, (args ?? {}) as Record<string, unknown>), { shouldMockEvents: true });
   void backend.playLoading();
-  console.info(`nanosb: ${MOCK_MARKER} serving the "${value}" sketch screen`);
+  console.info(`nanosb: ${STUB_MARKER} serving the "${value}" sketch screen`);
   return value;
 }
 
 /** Put the mounted shell into the sketch screen's state. */
-export async function showScreen(shell: NsbShell, screen: MockScreen, tab: DrawerTab = "overview"): Promise<void> {
-  shell.drawLights = true;
+export async function showScreen(shell: NsbShell, screen: StubScreen, tab: DrawerTab = "overview"): Promise<void> {
   if (screen === "sb" || screen === "import") shell.view = "sandboxes";
   if (screen === "vol") shell.view = "volumes";
   if (screen === "img" || screen === "img-nocap") shell.view = "images";
@@ -543,7 +545,7 @@ export async function showScreen(shell: NsbShell, screen: MockScreen, tab: Drawe
   }
   if (screen === "import") {
     const table = shell.shadowRoot?.querySelector<NsbSandboxes>("nsb-sandboxes");
-    if (table) table.importPath = MOCK_MANIFEST;
+    if (table) table.importPath = STUB_MANIFEST;
   }
   if (screen === "new") {
     await delay(100);

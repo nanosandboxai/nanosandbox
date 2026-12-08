@@ -175,7 +175,7 @@ npm --prefix desktop ci
 npm --prefix desktop run tauri dev     # run the app (dev)
 cargo test -p nanosb-desktop           # Rust core tests
 npm --prefix desktop test              # Vitest
-npm --prefix desktop run test:e2e      # Playwright (mock IPC)
+npm --prefix desktop run test:e2e      # Playwright (test-only IPC stub)
 ```
 
 Packaging, signing, the data files (`$NANOSB_HOME/desktop/workspace.json`,

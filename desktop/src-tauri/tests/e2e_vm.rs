@@ -17,7 +17,7 @@
 //!
 //! The WebView itself is not driven: Tauri's WebDriver (`tauri-driver`) has no
 //! macOS (WKWebView) driver, and the frontend flows are covered by Vitest and
-//! Playwright (`npm --prefix desktop run test:e2e`) against the mock IPC.
+//! Playwright (`npm --prefix desktop run test:e2e`) against a test-only IPC stub.
 //!
 //! ## Run command
 //!

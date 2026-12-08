@@ -62,7 +62,8 @@ cargo clippy -p nanosb-desktop --all-targets --no-deps -- -D warnings
 # Desktop app: frontend tests (Vitest) and production build (tsc + vite)
 npm --prefix desktop ci && npm --prefix desktop test
 npm --prefix desktop run build
-# Desktop app: browser tests (Playwright, against `vite` + the dev mock IPC;
+# Desktop app: browser tests (Playwright, against `vite` + a test-only IPC stub
+# injected by desktop/e2e/support — the app itself has no mock;
 # needs Playwright's Chromium: `npx --prefix desktop playwright install chromium`)
 npm --prefix desktop run test:e2e
 
@@ -91,10 +92,6 @@ scripts/tui-smoke.sh
 # packages CI installs: libwebkit2gtk-4.1-dev, libsoup-3.0-dev, …)
 npm --prefix desktop run tauri dev
 
-# Desktop UI against the sketch's sample data, in a plain browser (no Tauri,
-# no runtime): http://localhost:1420/?mock=ws|sb|first|new|pal. The mock IPC
-# (desktop/src/ipc/mock.ts) is dev-only; `npm run build` fails if it leaks.
-npm --prefix desktop run dev
 
 # Desktop VM end-to-end test (real runtime + microVM; like tui::vm_test)
 NANOSB_BINARY_PATH="$PWD/target/release/nanosb-runtime" \

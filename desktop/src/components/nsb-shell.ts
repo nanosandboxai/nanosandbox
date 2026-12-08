@@ -84,7 +84,6 @@ export class NsbShell extends LitElement {
     bootstrap: { attribute: false },
     error: { attribute: false },
     view: {},
-    drawLights: { type: Boolean },
     recentProjects: { attribute: false },
     recentEntries: { attribute: false },
     focusProject: { state: true },
@@ -100,11 +99,6 @@ export class NsbShell extends LitElement {
   bootstrap: AppBootstrap | null = null;
   error: ApiError | null = null;
   view: ViewKey = "workspace";
-  /**
-   * Draw the traffic lights in the title bar. The real window gets native
-   * ones (macOS overlay title bar); only the dev mock draws them.
-   */
-  drawLights = false;
   /** Recent projects for the empty Workspace. */
   recentProjects: RecentProject[] = [];
   /** `recent.json` as read (the New sandbox sheet's Project list). */
@@ -533,7 +527,6 @@ export class NsbShell extends LitElement {
     return html`
       <nsb-titlebar
         data-tauri-drag-region
-        ?drawLights=${this.drawLights}
         .pill=${this.project}
         .recent=${this.recentEntries}
         @nsb-select-project=${(e: CustomEvent<string | null>) => void this.selectProject(e.detail)}

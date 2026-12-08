@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
+import { openScreen } from "./support/app";
 
 test("drawer_tabs_show_logs_files_snapshots_and_env", async ({ page }) => {
-  await page.goto("/?mock=sb");
+  await openScreen(page, "sb");
   const drawer = page.locator("nsb-sandbox-drawer");
   await expect(drawer.getByRole("heading", { name: "claude-a3f9c1" })).toBeVisible();
   // Overview: Recent logs are real lines (the runtime's last four).
@@ -25,14 +26,14 @@ test("drawer_tabs_show_logs_files_snapshots_and_env", async ({ page }) => {
 });
 
 test("kill_asks_for_confirmation", async ({ page }) => {
-  await page.goto("/?mock=sb");
+  await openScreen(page, "sb");
   const drawer = page.locator("nsb-sandbox-drawer");
   await drawer.getByRole("button", { name: "Kill", exact: true }).click();
   await expect(page.getByRole("alertdialog", { name: "Kill claude-a3f9c1?" })).toBeVisible();
 });
 
 test("volumes_lists_and_confirms_remove", async ({ page }) => {
-  await page.goto("/?mock=vol");
+  await openScreen(page, "vol");
   const view = page.locator("nsb-volumes");
   await expect(view.getByRole("heading", { name: "Volumes" })).toBeVisible();
   await expect(view.locator(".sub")).toHaveText("3 · 2.1 GB");

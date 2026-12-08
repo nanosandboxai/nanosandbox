@@ -25,7 +25,7 @@ Tests:
 ```bash
 cargo test -p nanosb-desktop           # Rust core
 npm --prefix desktop test              # component tests (Vitest)
-npm --prefix desktop run test:e2e      # screen flows (Playwright, mocked IPC)
+npm --prefix desktop run test:e2e      # screen flows (Playwright, test-only IPC stub)
 ```
 
 ## Installers

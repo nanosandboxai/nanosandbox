@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
+import { openScreen } from "./support/app";
 
 type Page = import("@playwright/test").Page;
 
 const palette = (page: Page) => page.getByRole("dialog", { name: "Command palette" });
 
-/** Open the `ws` mock screen (Tabs, claude active). */
+/** Open the stub's `ws` screen (Tabs, claude active). */
 async function openWorkspace(page: Page): Promise<void> {
-  await page.goto("/?mock=ws");
+  await openScreen(page, "ws");
   await expect(page.locator("nsb-workspace").getByRole("tab", { selected: true })).toContainText("claude");
 }
 

@@ -76,13 +76,13 @@ describe("nsb-cmd-confirm", () => {
 // `/gc` only removes stopped sandboxes the desktop created: its confirm lists
 // each sandbox and dir, and every output names the stopped sandboxes it
 // leaves alone.
-const { mockCommand, mockConfirm } = await import("../src/ipc/mock-commands");
+const { stubCommand, stubConfirm } = await import("../e2e/support/stub-commands");
 
 describe("gc", () => {
   const OTHERS = /\d+ other stopped sandboxes not created by this app are left alone \(use `nanosb gc`\)\./;
 
   it("dry_run_names_the_sandboxes_it_leaves_alone", async () => {
-    const out = mockCommand("/gc --dry-run", 1, "claude-a3f9c1");
+    const out = stubCommand("/gc --dry-run", 1, "claude-a3f9c1");
     if (out.kind !== "Table") throw new Error(out.kind);
     const el = await mount<InstanceType<typeof NsbCmdOutput>>("nsb-cmd-output", (e) => {
       e.result = { kind: "table", title: out.title, columns: out.columns, rows: out.rows, note: out.note };
@@ -96,7 +96,7 @@ describe("gc", () => {
   });
 
   it("real_run_confirms_every_sandbox_and_dir", async () => {
-    const out = mockCommand("/gc", 1, "claude-a3f9c1");
+    const out = stubCommand("/gc", 1, "claude-a3f9c1");
     if (out.kind !== "Confirm") throw new Error(out.kind);
     expect(out.action).toEqual({ kind: "Gc", sandboxes: ["opencode-91aa4e"], pane_ids: [] });
     const el = await mount<InstanceType<typeof NsbCmdConfirm>>("nsb-cmd-confirm", (e) => {
@@ -116,7 +116,7 @@ describe("gc", () => {
     el.remove();
 
     // The confirmed run reports one row per sandbox, plus the same line.
-    const done = mockConfirm(out.action);
+    const done = stubConfirm(out.action);
     if (done.kind !== "Table") throw new Error(done.kind);
     expect(done.rows).toEqual([["opencode-91aa4e", "~/.nanosandbox/sandboxes/opencode-91aa4e", "Removed."]]);
     expect(done.note).toMatch(OTHERS);

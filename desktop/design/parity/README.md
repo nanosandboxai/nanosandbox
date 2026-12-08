@@ -5,24 +5,24 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 
 | Screen | Sketch | App |
 |--------|--------|-----|
-| 1 · Workspace · Tabs (`#tabs`, the default layout) | `ws-tabs-sketch.png` | `ws-tabs-app.png` (`?mock=ws`) |
-| 1b · Workspace · Grid (`#ws`) | `ws-sketch.png` | `ws-app.png` (`?mock=ws-grid`) |
-| 2 · Sandboxes (`#sb`) | `sb-sketch.png` | `sb-app.png` (`?mock=sb`) |
-| 2 · Sandboxes, drawer Logs tab | `sb-logs-sketch.png` (the sketch draws Overview only) | `sb-logs-app.png` (`?mock=sb&tab=logs`) |
-| 5 · Images & Volumes (`#vol`), Volumes half | `vol-sketch.png` | `vol-app.png` (`?mock=vol`) |
-| 5 · Images & Volumes (`#vol`), Images half | `img-sketch.png` | `img-app.png` (`?mock=img`, runtime advertises `images`) and `img-nocap-app.png` (`?mock=img-nocap`, it does not) |
-| 3 · New sandbox (`#new`) | `new-sketch.png` | `new-app.png` (`?mock=new`) |
-| 4 · ⌘K palette (`#pal`) | `pal-sketch.png` | `pal-app.png` (`?mock=pal`) |
-| 6 · First run (`#first`) | `first-sketch.png` | `first-app.png` (`?mock=first`) |
-| Secrets page | — (not drawn) | `secrets-app.png` (`?mock=secrets`) |
-| Settings page | — (not drawn) | `settings-app.png` (`?mock=settings`) |
-| Import sandbox.yml sheet | — (not drawn; New sandbox's sheet style) | `import-app.png` (`?mock=import`) |
+| 1 · Workspace · Tabs (`#tabs`, the default layout) | `ws-tabs-sketch.png` | `ws-tabs-app.png` (stub screen `ws`) |
+| 1b · Workspace · Grid (`#ws`) | `ws-sketch.png` | `ws-app.png` (stub screen `ws-grid`) |
+| 2 · Sandboxes (`#sb`) | `sb-sketch.png` | `sb-app.png` (stub screen `sb`) |
+| 2 · Sandboxes, drawer Logs tab | `sb-logs-sketch.png` (the sketch draws Overview only) | `sb-logs-app.png` (stub screen `sb`, tab `logs`) |
+| 5 · Images & Volumes (`#vol`), Volumes half | `vol-sketch.png` | `vol-app.png` (stub screen `vol`) |
+| 5 · Images & Volumes (`#vol`), Images half | `img-sketch.png` | `img-app.png` (stub screen `img`, runtime advertises `images`) and `img-nocap-app.png` (stub screen `img-nocap`, it does not) |
+| 3 · New sandbox (`#new`) | `new-sketch.png` | `new-app.png` (stub screen `new`) |
+| 4 · ⌘K palette (`#pal`) | `pal-sketch.png` | `pal-app.png` (stub screen `pal`) |
+| 6 · First run (`#first`) | `first-sketch.png` | `first-app.png` (stub screen `first`) |
+| Secrets page | — (not drawn) | `secrets-app.png` (stub screen `secrets`) |
+| Settings page | — (not drawn) | `settings-app.png` (stub screen `settings`) |
+| Import sandbox.yml sheet | — (not drawn; New sandbox's sheet style) | `import-app.png` (stub screen `import`) |
 
 The sketch draws no Logs,
 Files, Snapshots or Env tab, so those reuse its visual language: the `.logs`
 block (log stream, file preview), `.kv`, the `table`/`th`/`td`/`.rowact`
-styles and `.btn` (`src/components/drawer.styles.ts`). `?mock=sb&tab=` takes
-`logs`, `files`, `snapshots` or `env`.
+styles and `.btn` (`src/components/drawer.styles.ts`). The stub's `sb` screen
+takes a drawer tab: `logs`, `files`, `snapshots` or `env`.
 
 The sketch draws no Secrets or Settings page either. They use the same
 language: the page head (`h2` + `.sub`, buttons right) and `table` of the
@@ -32,20 +32,30 @@ with them.
 
 ## Reproducing
 
-```bash
-npm --prefix desktop run dev
-# app:    http://localhost:1420/?mock=ws   (or ws-grid, sb, sb&tab=logs, vol, img, img-nocap, first, new, pal, secrets, settings, import)
-# sketch: http://localhost:1420/design/sketches/index.html (keys 1–8 switch screens, in the nav's order)
-```
+The app has no mock: every screen runs on the real IPC. New screenshots come
+from either
 
-`?mock=` swaps the Tauri IPC for `src/ipc/mock.ts`, which serves the sketch's
-own sample data (claude a3f9c1, codex 7be210, goose c41d08 loading, opencode
-91aa4e headless, the six Sandboxes rows). It exists only under `vite dev`;
-`npm run build` fails if it reaches `dist/` (`scripts/assert-no-mock.mjs`).
-The PNGs were captured with headless Chrome (Playwright, `channel: "chrome"`) at device scale 1, the sketch with
-its nav/note hidden and the window frame's border and radius removed. In the
-app the mock draws the macOS traffic lights; the real window gets native ones
-(overlay title bar, `tauri.conf.json`).
+- **the real app** — `npm --prefix desktop run tauri dev` against an isolated
+  runtime home (`NANOSB_HOME=$(mktemp -d)`, so it never touches
+  `~/.nanosandbox`), with the sandboxes the screen needs; or
+- **the Playwright IPC stub** — `desktop/e2e/support/ipc-stub.ts` serves the
+  sketch's own sample data (claude a3f9c1, codex 7be210, goose c41d08 loading,
+  opencode 91aa4e headless, the six Sandboxes rows) on the screens named in the
+  table above. It is test-only: `global-setup.ts` bundles it and
+  `openScreen(page, screen, tab)` (`e2e/support/app.ts`) injects it with
+  `page.addInitScript` before the app boots. `npm run build` fails if it ever
+  reaches `dist/` (`scripts/assert-no-mock.mjs`).
+
+The sketch is served by `npm --prefix desktop run dev` at
+http://localhost:1420/design/sketches/index.html (keys 1–8 switch screens, in
+the nav's order).
+
+The PNGs here are kept as historical evidence: they were captured with
+headless Chrome (Playwright, `channel: "chrome"`) at device scale 1 from the
+former dev-only mock screens (now the stub's screens of the same names),
+the sketch with its nav/note hidden and the window frame's border and radius
+removed. Those app captures draw the macOS traffic lights; the app no longer
+does (the real window gets native ones: overlay title bar, `tauri.conf.json`).
 
 ## Remaining differences
 
@@ -54,10 +64,10 @@ inconsistency inside the sketch. No value is invented to close a gap.
 
 | Where | Sketch | App | Why |
 |-------|--------|-----|-----|
-| Title bar | `nanosandbox · main` | `nanosandbox · main` (`ws-app.png`, re-captured) | The switcher works: its menu lists All projects, `recent.json` and Open folder…; the pill is the selected project (saved in `workspace.json`) and its own checked-out branch (`project_current`, `git rev-parse --abbrev-ref HEAD`; "· branch" omitted when the folder is not a git repo), or "All projects". The mock selects `~/devdone-labs/nanosandbox` on `main`. |
+| Title bar | `nanosandbox · main` | `nanosandbox · main` (`ws-app.png`, re-captured) | The switcher works: its menu lists All projects, `recent.json` and Open folder…; the pill is the selected project (saved in `workspace.json`) and its own checked-out branch (`project_current`, `git rev-parse --abbrev-ref HEAD`; "· branch" omitted when the folder is not a git repo), or "All projects". The stub selects `~/devdone-labs/nanosandbox` on `main`. |
 | Title bar | — | search box at the sketch's x (464 px) | The left group reserves the sketch's switcher width (lights + "◇ nanosandbox · main ▾" = 226.66 px), so the box stays put whatever the project's name. |
 | Workspace tabs | no close control | ✕ over the tab's end on hover | Hides the pane (same as ⌘W, the TUI's `/close`); it overlays the tab so tabs keep the sketch's width. |
-| Workspace tabs | — | `[n]` after the short id when two tabs share a name | The TUI's `show_index`: then every tab shows its pane index (the mock's names are unique, so the captures have none). |
+| Workspace tabs | — | `[n]` after the short id when two tabs share a name | The TUI's `show_index`: then every tab shows its pane index (the stub's names are unique, so the captures have none). |
 | Workspace drawer | Upload… | Upload… (works) | Uploads the picked host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's folder, created first by `fs_upload_workspace`) with the Files tab's rules; progress shows under the buttons, the result in the output area. |
 | Rail badge, status bar, Sandboxes subtitle | 5 running | 4 running | The sketch's rows have 4 running, 1 starting, 1 exited; its "5 running" counts the starting one. The app counts `running` rows only and shows "· 1 starting" separately. |
 | Status bar | `CPU 38%` with meter, `admits 3 more` | `CPU —` (empty meter), `admits —` | No runtime verb reports host CPU usage or admission headroom; `app_bootstrap` has core count and memory only. Tooltips say so. RAM is real. |
@@ -65,7 +75,7 @@ inconsistency inside the sketch. No value is invented to close a gap.
 | Workspace drawer | MCP `running` | MCP `enabled` | `pane_mcp` reads `sandbox.yml` (enabled flag); there is no MCP process status. |
 | Workspace drawer | — | `↻` after "Changed files · N" | Refresh for the git status (existing behaviour, kept). |
 | Panes | terminal text as HTML, no wrap | xterm.js | Real terminals wrap at the pane width (codex's long `Read …` line wraps); box-drawing glyphs are drawn by xterm; the cursor is xterm's (hidden when the pane is not focused). |
-| Workspace, headless pane | `[headless] -p …` terminal text, `→ Review diff  Keep sandbox  Kill` | the sandbox's log lines (`time source text`, `ws-app.png` re-captured), no action row | A headless agent has no exec PTY, so the pane follows `logs_follow` read-only (`nsb-log-view`); the mock streams the sketch's text as log lines. Review diff / Keep / Kill stay in the header ⋯ menu and slash commands. |
+| Workspace, headless pane | `[headless] -p …` terminal text, `→ Review diff  Keep sandbox  Kill` | the sandbox's log lines (`time source text`, `ws-app.png` re-captured), no action row | A headless agent has no exec PTY, so the pane follows `logs_follow` read-only (`nsb-log-view`); the stub streams the sketch's text as log lines. Review diff / Keep / Kill stay in the header ⋯ menu and slash commands. |
 | Sandboxes table | `opencode · headless` | `opencode` | A row's agent column is `agent · model`; the headless flag is not a model. |
 | Sandboxes rows | `▸ ⏸ ✕` | `▸ ⏸ ✕`, ⏸ dimmed | Pause needs the runtime's `pause` capability, which the sketch's own capability list (screen 6) does not include; the tooltip says why. Stop moved to the drawer's ⋯ menu. |
 | Sandboxes table | columns sized to their content | same x positions (`COLUMN_WIDTHS`, `table-layout: fixed`) | The sketch's widths are fixed as percentages of its 714 px table, so Name, Agent / image, State, CPU, Mem, Ports, Uptime start where the sketch's do (56 / 190 / 345 / 429 / 498 / 566 / 652 px at 1180×720). Like the sketch, the 714 px table is 14 px wider than the space beside the drawer; the overflow scrolls instead of being clipped. |
@@ -76,14 +86,14 @@ inconsistency inside the sketch. No value is invented to close a gap.
 | Files tab (not drawn) | — | breadcrumb path + Upload…, Name / Size table, preview in a `.logs` block | Preview reads at most 1 MiB. Upload… (file picker) or dropping files on the window uploads into the current directory with a progress line; limits as the TUI (100 MB per file, no symlinks). |
 | Snapshots / Env tabs (not drawn) | — | `table` + `.rowact` (Restore · Fork · ✕ / ✕), Snapshot now, a NAME + password form | Restore needs the sandbox stopped; Restore, delete and secret removal ask first. Secret values are never shown (`••••••••`); a typed value is sent once and the field is cleared. |
 | Volumes | under the Images table, head at x 72 | its own page (Volumes rail item), head at x 68 | Images and Volumes are separate rail items; the Volumes page lines up with the other page heads. Columns use the sketch's measured widths (`VOLUME_COLUMNS`), so Name / Backing / Size / Mounted in start at the sketch's x. |
-| Volumes | 3 · 2.1 GB, `pg-data disk-image · ext4` | same (mock data) | The runtime serves volume verbs through a running sandbox: with none running, the page says so instead of listing. "Mounted in" comes from each sandbox's `config.json` mounts. Browse reveals the backing directory in Finder. |
+| Volumes | 3 · 2.1 GB, `pg-data disk-image · ext4` | same (stub data) | The runtime serves volume verbs through a running sandbox: with none running, the page says so instead of listing. "Mounted in" comes from each sandbox's `config.json` mounts. Browse reveals the backing directory in Finder. |
 | Sandbox drawer | Pause enabled | Pause dimmed | Same capability reason as the rows. |
-| Sandboxes head | Import sandbox.yml | same look, works | Opens a file picker (`*.yml`, `*.yaml`); a dropped file works too. The sketch has no import sheet: `import-app.png` (`?mock=import`) shows it in New sandbox's sheet style (720 px wide for the entry list) over the Sandboxes page — every entry of the repo's `examples/sandboxes/sandbox.yml` (cut to four) with key names, mounts, conflicts (`running` + `recreate` / `skip · unchanged`), `--force` and the equivalent `nanosb apply` line. |
+| Sandboxes head | Import sandbox.yml | same look, works | Opens a file picker (`*.yml`, `*.yaml`); a dropped file works too. The sketch has no import sheet: `import-app.png` (stub screen `import`) shows it in New sandbox's sheet style (720 px wide for the entry list) over the Sandboxes page — every entry of the repo's `examples/sandboxes/sandbox.yml` (cut to four) with key names, mounts, conflicts (`running` + `recreate` / `skip · unchanged`), `--force` and the equivalent `nanosb apply` line. |
 | First run | recent projects listed | listed from `recent.json` | Written on every successful create (`[{path, last_used_ms}]`, max 20); "2 branches" is the project's `nanosb/*` branch count (`project_branches`). Hidden when empty. A row opens New sandbox in that project. |
-| New sandbox | `anthropic · oauth ✓` | `anthropic · key ✓` | The card says `oauth ✓` only when an OAuth token (e.g. `CLAUDE_CODE_OAUTH_TOKEN`) is configured; the mock configures `ANTHROPIC_API_KEY` so the Secrets chips match the sketch. |
-| New sandbox | `--project ~/devdone-labs/nanosandbox` | `--project /Users/me/devdone-labs/nanosandbox` | `~` is expanded: the shared `/add` parser needs an existing absolute `--project` and does not expand `~` (the mock's home is `/Users/me`). A form value with spaces has no `/add` line (the parser has no quoting): the preview then shows "Can't be expressed as a single /add line: <field> contains spaces" with copy disabled. |
+| New sandbox | `anthropic · oauth ✓` | `anthropic · key ✓` | The card says `oauth ✓` only when an OAuth token (e.g. `CLAUDE_CODE_OAUTH_TOKEN`) is configured; the stub configures `ANTHROPIC_API_KEY` so the Secrets chips match the sketch. |
+| New sandbox | `--project ~/devdone-labs/nanosandbox` | `--project /Users/me/devdone-labs/nanosandbox` | `~` is expanded: the shared `/add` parser needs an existing absolute `--project` and does not expand `~` (the stub's home is `/Users/me`). A form value with spaces has no `/add` line (the parser has no quoting): the preview then shows "Can't be expressed as a single /add line: <field> contains spaces" with copy disabled. |
 | New sandbox | Permissions `workspace-write` | `default` | The runtime's levels are `default`, `accept-edits`, `allow-all` (`/add --permissions`). |
-| New sandbox | — | "All agents (N) ▾" in the stepper row | Shown only when the catalog has more than the four featured agents (the real catalog has 11; the mock has 4). |
+| New sandbox | — | "All agents (N) ▾" in the stepper row | Shown only when the catalog has more than the four featured agents (the real catalog has 11; the stub has 4). |
 | New sandbox | four cards only | four cards, Resources has no `/add` flag | cpus/memory change the sandbox but are not in the `/add` preview (the parser has no flags for them). |
 | Palette | `/keys` row | none | There is no `/keys` command (controller ruling 1); only real `HELP_ENTRIES` are listed. |
 | Palette | Go to: `Sandboxes ⌘2`, `pg-test` for `/k` | Go to: `Workspace ⌘1` | Go to matches the query (minus `/`) against view titles, sandbox names and images; for `/k` only "Workspace" contains "k". |
@@ -91,6 +101,6 @@ inconsistency inside the sketch. No value is invented to close a gap.
 | Palette | sign-in toast at the window's bottom right, above the scrim | in the claude pane, under the scrim | The toast stays the existing per-pane `nsb-toast` (heading now `Sign-in link detected · <agent>`), shown in the pane whose terminal printed the link. |
 | Symbol glyphs (◇ ⊖ ⤢ ⌕ ▾ ＋) | system fallback font | system fallback where unicode-range is honoured | The sketch loads Google's subsets of Inter; the app bundles the full Inter 4.1 with the same subset `unicode-range` (`src/styles/fonts.css`). Headless Chrome honours it (PNGs match); some embedded Chromium builds render these glyphs with Inter's own shapes instead. Subsetting the woff2 files would make it engine-independent. |
 | Images | banner and rows together ("Data below is illustrative") | `img-app.png`: rows, no banner; `img-nocap-app.png`: banner, no rows | The sketch draws the no-capability banner over sample data. The app never shows invented data: with the `images` capability it lists the real cache and hides the banner, without it it shows the banner ("Preview — needs the `images` protocol capability …", the sketch's amber box) and lists nothing, with Pull… / Prune unused disabled. So the app's table starts 45 px higher (y 89) than the sketch's (y 134); head, buttons and every column x match (68 / 134 / 1000 / 1062; columns 56 / 476 / 638 / 780 / 948 / 1084 via `IMAGE_COLUMNS`). |
-| Images | `7 cached · 6.4 GB` over six rows (3.9 GB) | `7 cached · 6.4 GB` over seven rows | The subtitle is computed from the rows. The mock adds `ghcr.io/nanosandboxai/opencode:latest` (2.5 GB, used by the mock's `opencode-91aa4e`), the seventh image the sketch's own head counts; the six sketch rows keep their order (sorted by the Image column). |
+| Images | `7 cached · 6.4 GB` over six rows (3.9 GB) | `7 cached · 6.4 GB` over seven rows | The subtitle is computed from the rows. The stub adds `ghcr.io/nanosandboxai/opencode:latest` (2.5 GB, used by the stub's `opencode-91aa4e`), the seventh image the sketch's own head counts; the six sketch rows keep their order (sorted by the Image column). |
 | Images | Tag in sans (the sketch's `td.mono` rule does not match its `td .mono` CSS) | Tag in mono | The sketch's markup marks the Tag cell `mono` and the task asks for it; unlike Volumes' Backing, Tag keeps the monospace face. |
 | Images | `⟳ ✕` as text | `⟳` re-pull, `✕` remove buttons | ⟳ pulls the image again with progress; ✕ and Prune unused ask first (an image a sandbox uses needs "Remove anyway"; the runtime refuses while one of them runs). Pull… opens a reference field with a progress line and Cancel. |

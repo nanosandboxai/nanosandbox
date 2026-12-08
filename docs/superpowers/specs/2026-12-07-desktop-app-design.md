@@ -373,7 +373,7 @@ Measure with a bench harness (`yes | head -c 200M` in guest) before considering
 ```
 desktop/
   package.json  vite.config.ts  index.html
-  src/            Lit components, styles/{tokens,fonts}.css, assets/fonts, ipc/ (generated types; dev-only mock.ts)
+  src/            Lit components, styles/{tokens,fonts}.css, assets/fonts, ipc/ (client + generated types; the Playwright IPC stub lives in e2e/support)
   src-tauri/      Cargo.toml (workspace member), src/{main,commands,store,pty_bridge,watchers,agents,runtime_mgr,dto}.rs
   design/sketches/ HTML sketches (binding visual spec)
   design/parity/   sketch-vs-app screenshots + remaining differences

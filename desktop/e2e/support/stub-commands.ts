@@ -1,16 +1,16 @@
-// Dev-only mock answers for `command_run` / `command_confirm` (see mock.ts):
+// Test-only stub answers for `command_run` / `command_confirm` (see ipc-stub.ts):
 // sample outcomes for the slash commands with their own UI surfaces —
 // `/logs` (drawer Logs tab), `/discard`, `/apply --force`, `/destroy` and
 // `/gc` (confirms), and the tables / details of `/disk`, `/mounts`,
 // `/projects`, `/agent list|show`, `/skills show`, `/gc --dry-run` and `/sync`.
-import type { CommandOutcome } from "./bindings/CommandOutcome";
-import type { ConfirmAction } from "./bindings/ConfirmAction";
+import type { CommandOutcome } from "../../src/ipc/bindings/CommandOutcome";
+import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
 
 const PROJECT = "~/devdone-labs/nanosandbox";
 const CLONE = "~/.nanosandbox/clones/8f3a/a3f9c1";
 
-/** What `command_run` answers for `input` in the mock, with `sandbox` focused. */
-export function mockCommand(input: string, paneId: number | null, sandbox: string | null): CommandOutcome {
+/** What `command_run` answers for `input` in the stub, with `sandbox` focused. */
+export function stubCommand(input: string, paneId: number | null, sandbox: string | null): CommandOutcome {
   const words = input.trim().split(/\s+/);
   const [cmd, arg] = words;
   const focused = paneId ?? 1;
@@ -159,11 +159,11 @@ export function mockCommand(input: string, paneId: number | null, sandbox: strin
       }
       break;
   }
-  return { kind: "Message", text: `(mock) ${input}` };
+  return { kind: "Message", text: `(stub) ${input}` };
 }
 
-/** What `command_confirm` answers in the mock. */
-export function mockConfirm(action: ConfirmAction): CommandOutcome {
+/** What `command_confirm` answers in the stub. */
+export function stubConfirm(action: ConfirmAction): CommandOutcome {
   switch (action.kind) {
     case "Discard":
       return { kind: "Message", text: "Discarded agent changes (in-guest reset to 4e1c2a9)." };
@@ -174,7 +174,7 @@ export function mockConfirm(action: ConfirmAction): CommandOutcome {
         kind: "Table",
         title: `Destroyed ${action.pane_ids.length} agent(s)`,
         columns: ["Agent", "Sandbox", "Result"],
-        rows: action.pane_ids.map((id) => [`pane ${id}`, "—", "(mock) killed"]),
+        rows: action.pane_ids.map((id) => [`pane ${id}`, "—", "(stub) killed"]),
         note: null
       };
     case "Gc":

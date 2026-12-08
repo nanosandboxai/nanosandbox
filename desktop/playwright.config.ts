@@ -1,9 +1,11 @@
 import { defineConfig } from "@playwright/test";
 
-// Browser tests of the WebView UI against `vite` with the dev-only mock IPC
-// (`?mock=<screen>`, src/ipc/mock.ts): no Tauri, no runtime.
+// Browser tests of the WebView UI against `vite`, with the test-only IPC stub
+// (e2e/support/ipc-stub.ts, bundled by global-setup.ts and injected by
+// `openScreen`): no Tauri, no runtime, and no stub in the app itself.
 export default defineConfig({
   testDir: "e2e",
+  globalSetup: "./e2e/support/global-setup.ts",
   fullyParallel: true,
   reporter: [["list"]],
   outputDir: "node_modules/.cache/playwright-results",

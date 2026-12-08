@@ -1,16 +1,16 @@
-// Dev-only mock data for the sandbox drawer tabs and the Volumes view
-// (imported only by src/ipc/mock.ts, so `vite build` drops it too). Values
+// Test-only stub data for the sandbox drawer tabs and the Volumes view
+// (see ipc-stub.ts). Values
 // follow the sketch: claude-a3f9c1's recent logs, screen 5's images and volumes.
-import { Channel } from "@tauri-apps/api/core";
-import type { FsEntryDto } from "./bindings/FsEntryDto";
-import type { FsPreview } from "./bindings/FsPreview";
-import type { LogEvent } from "./bindings/LogEvent";
-import type { LogLineDto } from "./bindings/LogLineDto";
-import type { SecretName } from "./bindings/SecretName";
-import type { SnapshotRow } from "./bindings/SnapshotRow";
-import type { VolumeRow } from "./bindings/VolumeRow";
-import type { ImagePullEvent } from "./bindings/ImagePullEvent";
-import type { ImageRow } from "./bindings/ImageRow";
+import { channelId } from "./channel";
+import type { FsEntryDto } from "../../src/ipc/bindings/FsEntryDto";
+import type { FsPreview } from "../../src/ipc/bindings/FsPreview";
+import type { LogEvent } from "../../src/ipc/bindings/LogEvent";
+import type { LogLineDto } from "../../src/ipc/bindings/LogLineDto";
+import type { SecretName } from "../../src/ipc/bindings/SecretName";
+import type { SnapshotRow } from "../../src/ipc/bindings/SnapshotRow";
+import type { VolumeRow } from "../../src/ipc/bindings/VolumeRow";
+import type { ImagePullEvent } from "../../src/ipc/bindings/ImagePullEvent";
+import type { ImageRow } from "../../src/ipc/bindings/ImageRow";
 
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
@@ -86,7 +86,7 @@ type Send = (channelId: number, index: number, message: unknown) => void;
 
 const DAY = 86_400_000;
 
-/** Screen 5's images (plus opencode, which the mock's opencode-91aa4e uses): 7 cached · 6.4 GB. */
+/** Screen 5's images (plus opencode, which the stub's opencode-91aa4e uses): 7 cached · 6.4 GB. */
 function images(now: number): ImageRow[] {
   const row = (reference: string, name: string, tag: string, bytes: number, used_by: string[], days: number): ImageRow => ({
     reference,
@@ -109,9 +109,10 @@ function images(now: number): ImageRow[] {
   ];
 }
 
-/** A mock pull: three layers stream in, then the pull completes. */
-function mockPull(channel: unknown, send: Send): void {
-  if (!(channel instanceof Channel)) return;
+/** A stub pull: three layers stream in, then the pull completes. */
+function stubPull(channel: unknown, send: Send): void {
+  const ch = channelId(channel);
+  if (ch === null) return;
   const layers = ["sha256:9a1f", "sha256:4c2e", "sha256:77d0"];
   const events: ImagePullEvent[] = [];
   for (const layer of layers) {
@@ -120,21 +121,21 @@ function mockPull(channel: unknown, send: Send): void {
     events.push({ kind: "Progress", layer, current: 24 * MIB, total: 24 * MIB, done: true });
   }
   events.push({ kind: "End", error: null, cancelled: false });
-  events.forEach((ev, i) => setTimeout(() => send(channel.id, i, ev), 60 * (i + 1)));
+  events.forEach((ev, i) => setTimeout(() => send(ch, i, ev), 60 * (i + 1)));
 }
 
 /**
  * Answer the drawer/Volumes/Images commands; `undefined` for any other command.
- * `send` delivers a channel message (the mock's `runCallback`).
+ * `send` delivers a channel message (the stub's `runCallback`).
  */
 export function drawerHandle(cmd: string, args: Record<string, unknown>, send: Send): unknown {
   switch (cmd) {
     case "logs_follow": {
-      const ch = args.onLine;
-      if (ch instanceof Channel) {
+      const ch = channelId(args.onLine);
+      if (ch !== null) {
         const after = typeof args.cursor === "string" ? Number(args.cursor) : -1;
         const lines = LOG_LINES.filter((l) => Number(l.cursor) > after);
-        setTimeout(() => lines.forEach((line, i) => send(ch.id, i, { kind: "Line", line } satisfies LogEvent)), 20);
+        setTimeout(() => lines.forEach((line, i) => send(ch, i, { kind: "Line", line } satisfies LogEvent)), 20);
       }
       return { id: 1 };
     }
@@ -170,7 +171,7 @@ export function drawerHandle(cmd: string, args: Record<string, unknown>, send: S
     case "image_list":
       return images(Date.now());
     case "image_pull":
-      mockPull(args.onEvent, send);
+      stubPull(args.onEvent, send);
       return { id: 1 };
     case "image_pull_cancel":
     case "image_remove":

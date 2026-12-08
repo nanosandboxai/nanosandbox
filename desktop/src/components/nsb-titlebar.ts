@@ -30,14 +30,11 @@ export function switcherProjects(pill: ProjectPill | null, recent: readonly Rece
  */
 export class NsbTitlebar extends LitElement {
   static properties = {
-    drawLights: { type: Boolean },
     pill: { attribute: false },
     recent: { attribute: false },
     open: { state: true }
   };
 
-  /** Draw the traffic lights (the dev mock; the real window has native ones). */
-  drawLights = false;
   /** The selected project, or null for all projects. */
   pill: ProjectPill | null = null;
   /** `recent.json`, most recent first. */
@@ -62,25 +59,8 @@ export class NsbTitlebar extends LitElement {
     }
     /* Room for the macOS traffic lights (native, overlaid on this bar). */
     .lights {
-      display: flex;
-      gap: 7px;
       width: 50px;
       flex: none;
-    }
-    .lights i {
-      width: 12px;
-      height: 12px;
-      border-radius: 50%;
-      display: block;
-    }
-    .lights i:nth-child(1) {
-      background: #ff5f57;
-    }
-    .lights i:nth-child(2) {
-      background: #febc2e;
-    }
-    .lights i:nth-child(3) {
-      background: #28c840;
     }
     .proj {
       display: flex;
@@ -252,7 +232,7 @@ export class NsbTitlebar extends LitElement {
     const pill = this.pill;
     return html`
       <div class="left" data-tauri-drag-region>
-        <div class="lights" data-tauri-drag-region aria-hidden="true">${this.drawLights ? html`<i></i><i></i><i></i>` : nothing}</div>
+        <div class="lights" data-tauri-drag-region aria-hidden="true"></div>
         <button
           class="proj"
           aria-haspopup="menu"

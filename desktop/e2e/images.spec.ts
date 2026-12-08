@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
+import { openScreen } from "./support/app";
 
 test("images_lists_the_cache_like_the_sketch", async ({ page }) => {
-  await page.goto("/?mock=img");
+  await openScreen(page, "img");
   const view = page.locator("nsb-images");
   await expect(view.getByRole("heading", { name: "Images" })).toBeVisible();
   await expect(view.locator(".sub")).toHaveText("7 cached · 6.4 GB");
@@ -11,7 +12,7 @@ test("images_lists_the_cache_like_the_sketch", async ({ page }) => {
 });
 
 test("images_pull_shows_progress_then_completes", async ({ page }) => {
-  await page.goto("/?mock=img");
+  await openScreen(page, "img");
   const view = page.locator("nsb-images");
   await view.getByRole("button", { name: "Pull…" }).click();
   await view.getByLabel("Image reference").fill("alpine:3.20");
@@ -21,7 +22,7 @@ test("images_pull_shows_progress_then_completes", async ({ page }) => {
 });
 
 test("images_remove_and_prune_confirm_first", async ({ page }) => {
-  await page.goto("/?mock=img");
+  await openScreen(page, "img");
   const view = page.locator("nsb-images");
   await view.getByRole("button", { name: "Remove docker.io/library/node:22-alpine" }).click();
   const dialog = page.getByRole("alertdialog", { name: "Remove image node:22-alpine?" });
@@ -32,7 +33,7 @@ test("images_remove_and_prune_confirm_first", async ({ page }) => {
 });
 
 test("images_without_the_capability_shows_the_preview_banner", async ({ page }) => {
-  await page.goto("/?mock=img-nocap");
+  await openScreen(page, "img-nocap");
   const view = page.locator("nsb-images");
   await expect(view.locator(".banner")).toContainText("Preview — needs the images protocol capability");
   await expect(view.locator("table")).toHaveCount(0);

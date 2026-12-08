@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
+import { openScreen } from "./support/app";
 
 test("secrets_lists_names_and_sets_one", async ({ page }) => {
-  await page.goto("/?mock=secrets");
+  await openScreen(page, "secrets");
   const view = page.locator("nsb-secrets");
   await expect(view.getByRole("heading", { name: "Secrets" })).toBeVisible();
   await expect(view.locator(".sub")).toHaveText("4 secrets · 4 running sandboxes · in memory");
@@ -23,7 +24,7 @@ test("secrets_lists_names_and_sets_one", async ({ page }) => {
 });
 
 test("settings_shows_runtime_paths_and_keymap", async ({ page }) => {
-  await page.goto("/?mock=settings");
+  await openScreen(page, "settings");
   const view = page.locator("nsb-settings");
   await expect(view.getByRole("heading", { name: "Settings" })).toBeVisible();
   const runtime = view.getByRole("region", { name: "Runtime" });
@@ -37,7 +38,7 @@ test("settings_shows_runtime_paths_and_keymap", async ({ page }) => {
 });
 
 test("project_switcher_filters_the_workspace", async ({ page }) => {
-  await page.goto("/?mock=ws");
+  await openScreen(page, "ws");
   const bar = page.locator("nsb-titlebar");
   const pill = bar.locator(".proj");
   await expect(pill).toHaveText(/◇ nanosandbox · main ▾/);
@@ -57,7 +58,7 @@ test("project_switcher_filters_the_workspace", async ({ page }) => {
 });
 
 test("workspace_drawer_uploads_with_progress", async ({ page }) => {
-  await page.goto("/?mock=ws");
+  await openScreen(page, "ws");
   const drawer = page.locator("nsb-ws-drawer");
   await drawer.getByRole("button", { name: "Upload…" }).click();
   await expect(page.locator("nsb-workspace .out")).toContainText("Uploaded 4.0 KB into claude-a3f9c1:/home/developer/.uploads");

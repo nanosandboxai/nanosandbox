@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
+import { openScreen } from "./support/app";
 
 test("import_sheet_previews_and_applies", async ({ page }) => {
-  await page.goto("/?mock=sb");
+  await openScreen(page, "sb");
   await page.getByRole("button", { name: "Import sandbox.yml" }).click();
   const sheet = page.getByRole("dialog", { name: "Import sandbox.yml" });
   await expect(sheet).toBeVisible();
@@ -48,7 +49,7 @@ test("import_sheet_previews_and_applies", async ({ page }) => {
 });
 
 test("escape_closes_the_import_sheet", async ({ page }) => {
-  await page.goto("/?mock=import");
+  await openScreen(page, "import");
   const sheet = page.getByRole("dialog", { name: "Import sandbox.yml" });
   await expect(sheet).toBeVisible();
   await page.keyboard.press("Escape");

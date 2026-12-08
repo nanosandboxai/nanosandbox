@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openScreen } from "./support/app";
 
 /** The sandbox of the pane whose xterm has the keyboard focus, or null. */
 function focusedPane(page: Page): Promise<string | null> {
@@ -16,7 +17,7 @@ function focusedPane(page: Page): Promise<string | null> {
 }
 
 test("tabs_default_and_switch_to_grid", async ({ page }) => {
-  await page.goto("/?mock=ws");
+  await openScreen(page, "ws");
   const ws = page.locator("nsb-workspace");
   // Tabs is the default: one tab per visible pane (web-preview is hidden), claude active.
   const strip = ws.getByRole("tablist", { name: "Panes" });
@@ -59,7 +60,7 @@ test("tabs_default_and_switch_to_grid", async ({ page }) => {
 });
 
 test("grid_screen_tiles_the_panes", async ({ page }) => {
-  await page.goto("/?mock=ws-grid");
+  await openScreen(page, "ws-grid");
   const ws = page.locator("nsb-workspace");
   await expect(ws.locator("nsb-pane:visible")).toHaveCount(4);
   await expect(ws.getByRole("tablist", { name: "Panes" })).toHaveCount(0);

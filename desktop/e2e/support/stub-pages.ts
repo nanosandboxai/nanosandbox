@@ -1,30 +1,29 @@
-// Dev-only mock data for the Secrets and Settings pages, the title bar's
-// project switcher, file pickers and upload progress (imported only by
-// src/ipc/mock.ts, so `vite build` drops it too).
+// Test-only stub data for the Secrets and Settings pages, the title bar's
+// project switcher, file pickers and upload progress (see ipc-stub.ts).
 import { emit } from "@tauri-apps/api/event";
-import type { AppBootstrap } from "./bindings/AppBootstrap";
-import type { ProjectPill } from "./bindings/ProjectPill";
-import type { SecretRow } from "./bindings/SecretRow";
-import type { SecretsOverview } from "./bindings/SecretsOverview";
-import type { SettingsSnapshot } from "./bindings/SettingsSnapshot";
-import type { UploadProgress } from "./bindings/UploadProgress";
-import { UPLOAD_EVENT } from "./client";
-import { MOCK_MANIFEST } from "./mock-import";
+import type { AppBootstrap } from "../../src/ipc/bindings/AppBootstrap";
+import type { ProjectPill } from "../../src/ipc/bindings/ProjectPill";
+import type { SecretRow } from "../../src/ipc/bindings/SecretRow";
+import type { SecretsOverview } from "../../src/ipc/bindings/SecretsOverview";
+import type { SettingsSnapshot } from "../../src/ipc/bindings/SettingsSnapshot";
+import type { UploadProgress } from "../../src/ipc/bindings/UploadProgress";
+import { UPLOAD_EVENT } from "../../src/ipc/client";
+import { STUB_MANIFEST } from "./stub-import";
 
 const HOME = "/Users/me/.nanosandbox";
 
 /** What "Open folder…" picks. */
-export const MOCK_FOLDER = "/Users/me/code/new-project";
+export const STUB_FOLDER = "/Users/me/code/new-project";
 /** What a file picker picks. */
-export const MOCK_FILES = ["/Users/me/notes.md"];
+export const STUB_FILES = ["/Users/me/notes.md"];
 
 function pill(path: string): ProjectPill {
   const name = path.replace(/\/+$/, "").split("/").pop() ?? path;
-  return { path, name, branch: path === MOCK_FOLDER ? null : "main" };
+  return { path, name, branch: path === STUB_FOLDER ? null : "main" };
 }
 
 /** Stateful page data: secrets set/removed and the selected project stick. */
-export class PagesMock {
+export class PagesStub {
   private secrets: SecretRow[] = [
     { sandbox: "claude-a3f9c1", key: "GITHUB_TOKEN" },
     { sandbox: "codex-7be210", key: "GITHUB_TOKEN" },
@@ -102,8 +101,8 @@ export class PagesMock {
         return this.selected === null ? null : pill(this.selected);
       case "plugin:dialog|open": {
         const options = (args.options ?? {}) as { directory?: boolean; filters?: { extensions: string[] }[] };
-        if (options.filters?.some((f) => f.extensions.includes("yml"))) return MOCK_MANIFEST;
-        return options.directory ? MOCK_FOLDER : MOCK_FILES;
+        if (options.filters?.some((f) => f.extensions.includes("yml"))) return STUB_MANIFEST;
+        return options.directory ? STUB_FOLDER : STUB_FILES;
       }
       case "fs_upload":
         return this.upload(String(args.sandbox), Array.isArray(args.hostPaths) ? args.hostPaths.map(String) : [], String(args.dest));

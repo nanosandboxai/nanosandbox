@@ -1,17 +1,17 @@
-// Dev-only mock data for Import sandbox.yml (`?mock=import`; imported only by
-// src/ipc/mock.ts, so `vite build` drops it too). The manifest is the repo's
+// Test-only stub data for Import sandbox.yml (the `import` screen; see
+// ipc-stub.ts). The manifest is the repo's
 // examples/sandboxes/sandbox.yml cut to four entries, against the sketch's
 // Sandboxes rows: web-preview runs unchanged, pg-test runs with an older config.
-import { Channel } from "@tauri-apps/api/core";
-import type { ImportEntry } from "./bindings/ImportEntry";
-import type { ImportEvent } from "./bindings/ImportEvent";
-import type { ImportPreview } from "./bindings/ImportPreview";
-import type { ImportResult } from "./bindings/ImportResult";
+import { channelId } from "./channel";
+import type { ImportEntry } from "../../src/ipc/bindings/ImportEntry";
+import type { ImportEvent } from "../../src/ipc/bindings/ImportEvent";
+import type { ImportPreview } from "../../src/ipc/bindings/ImportPreview";
+import type { ImportResult } from "../../src/ipc/bindings/ImportResult";
 
 const DIR = "/Users/me/devdone-labs/nanosandbox/examples/sandboxes";
 
-/** The manifest `?mock=import` opens and the file picker picks. */
-export const MOCK_MANIFEST = `${DIR}/sandbox.yml`;
+/** The manifest the `import` screen opens and the file picker picks. */
+export const STUB_MANIFEST = `${DIR}/sandbox.yml`;
 
 const KEYS = ["ANTHROPIC_API_KEY", "CURSOR_API_KEY", "GEMINI_API_KEY", "GITHUB_PERSONAL_ACCESS_TOKEN", "OPENAI_API_KEY"];
 
@@ -44,7 +44,7 @@ function preview(force: boolean): ImportPreview {
     entry({ name: "pg-test", image: "docker.io/library/postgres:17", cpus: 1, memory_mb: 1024, env_keys: ["POSTGRES_PASSWORD"], existing: "running", action: "recreate" }),
     entry({ name: "web-preview", image: "docker.io/library/node:22-alpine", cpus: 1, memory_mb: 512, env_keys: [], existing: "running", action: force ? "recreate" : "unchanged" })
   ];
-  return { file: MOCK_MANIFEST, dir: DIR, entries, error: null, can_apply: true };
+  return { file: STUB_MANIFEST, dir: DIR, entries, error: null, can_apply: true };
 }
 
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -74,7 +74,7 @@ export function importHandle(
   if (cmd === "import_preview") return preview(force);
   if (cmd !== "import_apply") return undefined;
   const selected = Array.isArray(args.selected) ? args.selected.map(String) : [];
-  const channel = args.onEvent instanceof Channel ? args.onEvent.id : null;
+  const channel = channelId(args.onEvent);
   let index = 0;
   const emit = (ev: ImportEvent) => {
     if (channel !== null) send(channel, index++, ev);

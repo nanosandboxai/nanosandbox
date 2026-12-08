@@ -1,4 +1,6 @@
-// Fails the build if the dev-only mock IPC (src/ipc/mock.ts) leaked into dist/.
+// Fails the build if the test-only IPC stub (e2e/support/ipc-stub.ts, which
+// carries MARKER) ever reaches dist/. The app has no mock of its own; this
+// guards against one being reintroduced.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -14,7 +16,7 @@ function files(dir) {
 
 const leaked = files(root).filter((f) => /\.(js|html|css|map)$/.test(f) && readFileSync(f, "utf8").includes(MARKER));
 if (leaked.length > 0) {
-  console.error(`assert-no-mock: the dev mock IPC is in the production build:\n  ${leaked.join("\n  ")}`);
+  console.error(`assert-no-mock: the test-only IPC stub is in the production build:\n  ${leaked.join("\n  ")}`);
   process.exit(1);
 }
-console.log("assert-no-mock: dist/ has no dev mock IPC");
+console.log("assert-no-mock: dist/ has no IPC stub");

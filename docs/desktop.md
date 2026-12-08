@@ -65,7 +65,7 @@ npm --prefix desktop run tauri dev        # app + vite dev server (hot reload)
 # Tests
 cargo test -p nanosb-desktop              # Rust core (no VM)
 npm --prefix desktop test                 # Vitest (components)
-npm --prefix desktop run test:e2e         # Playwright, vite + dev-only mock IPC (no Tauri, no VM)
+npm --prefix desktop run test:e2e         # Playwright, vite + test-only IPC stub (no Tauri, no VM)
 npm --prefix desktop run build            # type-check + production frontend build
 ```
 
@@ -443,7 +443,9 @@ NANOSB_BINARY_PATH="$PWD/target/release/nanosb-runtime" \
 ```
 
 It does not drive the WebView: Tauri's WebDriver has no macOS (WKWebView)
-driver, so the screen flows are covered by Playwright against the mock IPC.
+driver, so the screen flows are covered by Playwright against a test-only IPC
+stub (`desktop/e2e/support/`, injected with `page.addInitScript`; the app
+itself has no mock and every screen runs on the real IPC).
 
 `desktop/src-tauri/tests/live_vm.rs` (`#[ignore]`) runs against an already
 running sandbox (`NANOSB_LIVE_SANDBOX`, started with `--exec`): the Rust
@@ -484,7 +486,7 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
 
 - **Window flows not driven live.** See [Live verification](#live-verification-2026-12-08):
   the core, the terminals and the runtime were exercised against real
-  microVMs, the WebView only against the mock IPC; the packaged `.app` was not
+  microVMs, the WebView only against the Playwright IPC stub; the packaged `.app` was not
   run against a VM.
 - **Slow bulk terminal output.** A pane's PTY delivers 1.5–5.8 MB/s (budget
   20 MB/s); the app's bridge is not the limit, the guest PTY path is
