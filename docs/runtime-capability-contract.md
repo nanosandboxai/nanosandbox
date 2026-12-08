@@ -172,6 +172,14 @@ Target consumer dependencies: **`nanosb-protocol` + `nanosb-host` only**.
   depends on `sandbox` with `default-features = false`, so it links no libkrun
   (`scripts/check-no-ffi.sh sandbox nanosb-host`). The TUI and `src/deploy.rs`
   call into it; the desktop app uses `create_agent`.
+- ✅ **DSK-15** — the `nanosb apply` orchestration lives in
+  `nanosb_host::apply` (`crates/host/src/apply.rs`): `resolve_agent_configs`
+  (registry agents/skills), `plan_apply` (deploy plan + the
+  created/recreated/started/unchanged action from `state.json`'s config hash —
+  the `--dry-run` answer), and the blocking `apply_planned` (stop → materialize
+  → spawn with a `manifest` origin → wait for `Running`) behind an
+  `ApplyBackend` seam. `nanosb apply` and the desktop's Import sandbox.yml both
+  call it; `--prune` stays CLI-only.
 - ✅ **H4** — TUI deps gated behind the optional `tui` feature; the `runtime-host`
   profile builds with no TUI dependencies.
 - ✅ **H5** (completed by Epic 11 M2/M3) — `nanosb supervise --foreground

@@ -15,6 +15,7 @@ mod spawn;
 
 use std::path::PathBuf;
 
+pub(crate) use abort::{abort_spawned, ControlStopper};
 pub use env::resolve_goose_env;
 pub use plan::{deploy_plan_for, extra_mounts_from_plan, materialize_plan};
 pub use project::setup_project_mount;

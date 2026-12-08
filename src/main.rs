@@ -1059,10 +1059,6 @@ mod cli {
         Ok(vars)
     }
 
-    fn sha256_hex(data: &str) -> String {
-        nanosb_cli::deploy::sha256_hex(data)
-    }
-
     async fn wait_supervisor_stopped(
         client: &crate::supervisor::client::SupervisorClient,
         timeout_secs: u64,
@@ -1128,26 +1124,6 @@ mod cli {
         nanosb_cli::deploy::wait_supervisor_running(client, timeout_secs).await
     }
 
-    fn materialize_plan(
-        sandbox_dir: &std::path::Path,
-        plan: &sandbox::deploy::DeployPlan,
-    ) -> anyhow::Result<()> {
-        nanosb_cli::deploy::materialize_plan(sandbox_dir, plan)
-    }
-
-    fn extra_mounts_from_plan(
-        plan: &sandbox::deploy::DeployPlan,
-    ) -> Vec<runtime::config::ExtraMount> {
-        nanosb_cli::deploy::extra_mounts_from_plan(plan)
-    }
-
-    fn deploy_plan_for(
-        config: &sandbox::AgentSandboxConfig,
-        sandbox_dir: &std::path::Path,
-    ) -> anyhow::Result<(sandbox::deploy::DeployPlan, runtime::config::SandboxConfig)> {
-        nanosb_cli::deploy::deploy_plan_for(config, sandbox_dir)
-    }
-
     async fn cmd_apply(
         file: &str,
         prune: bool,
@@ -1192,30 +1168,12 @@ mod cli {
                 }
             }
 
+            // Plan + apply are shared with the desktop app's import
+            // (`nanosb_host::apply`).
             let sandbox_dir = SupervisorClient::new(&name).sandbox_dir().to_path_buf();
-            let (plan, rc) = deploy_plan_for(config, &sandbox_dir)?;
-            let config_json_full = serde_json::to_string(&rc)?;
-            let desired_hash = sha256_hex(&config_json_full);
-            let (config_json, boot_env_json) =
-                nanosb_cli::deploy::extract_boot_env(&config_json_full)?;
-            let extra_mounts_json = serde_json::to_string(&extra_mounts_from_plan(&plan))?;
-
-            let client = SupervisorClient::new(&name);
-            let state = client.read_state();
-            let running = client.is_running();
-
-            let action = if state.is_none() {
-                "created"
-            } else if force {
-                "recreated"
-            } else if state.as_ref().map(|s| s.config_hash.as_str()) != Some(desired_hash.as_str())
-            {
-                "recreated"
-            } else if running {
-                "unchanged"
-            } else {
-                "started"
-            };
+            let planned = nanosb_host::apply::plan_apply(config, &sandbox_dir, force)?;
+            let action = planned.action.as_str();
+            let image = planned.rc.image.clone();
 
             if verbose {
                 eprintln!("apply: {} -> {}", name, action);
@@ -1226,45 +1184,22 @@ mod cli {
                 continue;
             }
 
-            let outcome: anyhow::Result<()> = if action == "unchanged" {
-                Ok(())
-            } else {
-                let mut outcome: anyhow::Result<()> = Ok(());
-                if running {
-                    if let Err(e) = client.stop(true) {
-                        outcome = Err(anyhow::anyhow!("{}", e));
-                    }
-                    wait_supervisor_stopped(&client, 20).await;
-                }
-                if outcome.is_ok() && action != "started" {
-                    outcome = materialize_plan(&sandbox_dir, &plan);
-                }
-                if outcome.is_ok() {
-                    let origin = nanosb_cli::deploy::Origin::manifest(
-                        Some(path.to_string_lossy().to_string()),
-                        rc.env.keys().cloned().collect(),
-                    );
-                    outcome = spawn_supervisor(
-                        &name,
-                        &config_json,
-                        &extra_mounts_json,
-                        &boot_env_json,
-                        &origin.to_json(),
-                        rc.timeout_secs,
-                    );
-                }
-                if outcome.is_ok() {
-                    outcome = wait_supervisor_running(
-                        &client,
-                        nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
-                    )
-                    .await;
-                }
-                outcome
-            };
+            let manifest = path.to_string_lossy().to_string();
+            let outcome = tokio::task::spawn_blocking(move || {
+                nanosb_host::apply::apply_planned(
+                    &planned,
+                    &manifest,
+                    &nanosb_host::apply::SupervisorBackend::default(),
+                    false,
+                )
+                .map_err(|f| f.error)
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("apply task failed: {}", e))
+            .and_then(|r| r);
 
             match outcome {
-                Ok(()) => results.push((name, action.to_string(), rc.image.clone())),
+                Ok(_) => results.push((name, action.to_string(), image)),
                 Err(e) => {
                     any_error = true;
                     results.push((name, "error".to_string(), e.to_string()));

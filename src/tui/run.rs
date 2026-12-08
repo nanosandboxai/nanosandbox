@@ -5864,67 +5864,11 @@ fn build_session_from_app(
     })
 }
 
-/// Merge registry resolution (full agent or skills-only) into sandbox config for bootstrap.
-fn merge_resolved_agent_into_config(
-    config: &mut SandboxConfig,
-    mut resolved: sandbox::ResolvedAgentConfig,
-) {
-    // Merge: sandbox.yml MCPs override registry MCPs
-    for (name, mcp) in &config.mcp_servers {
-        resolved.mcp_servers.insert(name.clone(), mcp.clone());
-    }
-    config.mcp_servers = resolved.mcp_servers.clone();
-    resolved.auto_mode = config.auto_mode;
-    resolved.permissions = config.permissions;
-    resolved.agent_type = config.agent_type;
-    resolved.claude_settings = config.claude_settings.clone();
-    config.resolved_agent = Some(resolved);
-}
-
 /// Resolve agent definitions + skills from the registry for every sandbox
-/// config. An unknown skill is fatal: it would otherwise surface later as a
-/// microVM timeout, so bail before any microVM is created. The `(None, None)`
-/// no-registry hint stays non-fatal.
-pub fn resolve_agent_configs(
-    registry: Option<&sandbox::AgentsRegistryClient>,
-    sandbox_configs: Vec<(String, sandbox::AgentSandboxConfig)>,
-) -> anyhow::Result<Vec<(String, sandbox::AgentSandboxConfig)>> {
-    let mut resolved_configs: Vec<(String, sandbox::AgentSandboxConfig)> = Vec::new();
-    for (key, mut config) in sandbox_configs {
-        match (registry, config.agent.as_ref()) {
-            (Some(registry), Some(agent_name)) => {
-                match registry.resolve_full(agent_name, &config.skills) {
-                    Ok(resolved) => merge_resolved_agent_into_config(&mut config, resolved),
-                    Err(e) => {
-                        return Err(anyhow::anyhow!(
-                            "failed to resolve agent '{}': {}",
-                            agent_name,
-                            e
-                        ));
-                    }
-                }
-            }
-            (Some(registry), None) if !config.skills.is_empty() => {
-                match registry.resolve_skills_only(&config.skills) {
-                    Ok(resolved) => merge_resolved_agent_into_config(&mut config, resolved),
-                    Err(e) => {
-                        return Err(anyhow::anyhow!("failed to resolve sandbox skills: {}", e));
-                    }
-                }
-            }
-            (None, None) if !config.skills.is_empty() => {
-                eprintln!(
-                    "Warning: sandbox lists skills but no agents registry was found. \
-Set NANOSB_REGISTRY_PATH or install the registry at ~/.nanosandbox/registries/ \
-(sibling ../registries is also checked from the current directory)."
-                );
-            }
-            _ => {}
-        }
-        resolved_configs.push((key, config));
-    }
-    Ok(resolved_configs)
-}
+/// config. Moved to [`nanosb_host::apply::resolve_agent_configs`] (shared with
+/// `nanosb apply` and the desktop app's import); re-exported for existing
+/// callers.
+pub use nanosb_host::apply::resolve_agent_configs;
 
 /// The agents registry the TUI uses. Moved to
 /// [`sandbox::AgentsRegistryClient::load_default`] (shared with the desktop

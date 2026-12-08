@@ -2,10 +2,12 @@
 //!
 //! Protocol-facing supervisor client and state types that a host-side consumer
 //! (e.g. the containerd shim) needs, plus the agent create path shared by the
-//! TUI and the desktop app ([`agent`]), with **no TUI dependencies and no VM
+//! TUI and the desktop app ([`agent`]) and the `nanosb apply` orchestration
+//! shared by the CLI and the desktop app ([`apply`]), with **no TUI dependencies and no VM
 //! engine (libkrun FFI)**. See `docs/runtime-capability-contract.md`.
 
 pub mod agent;
+pub mod apply;
 pub mod capacity;
 pub mod clone_ops;
 pub mod deploy;

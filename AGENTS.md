@@ -17,7 +17,7 @@ tooling.
 | `crates/client` | `SandboxClient` + live conformance tests |
 | `crates/conformance` | CI-safe protocol conformance harness |
 | `crates/commands` | Shared slash-command parser, `HELP_ENTRIES`, completion (no TUI, no FFI; used by the TUI and the desktop palette) |
-| `crates/host` | Thin host layer: supervisor client + state, shared agent create path, clone git workflow (`clone_ops`: `/sync`, `/apply`, `/discard`, `/mounts`, commit poller) and `/disk`/`/gc` scan (`disk`) shared by the TUI and the desktop (no TUI, no FFI) |
+| `crates/host` | Thin host layer: supervisor client + state, shared agent create path, `nanosb apply` orchestration (`apply`, also the desktop's Import sandbox.yml), clone git workflow (`clone_ops`: `/sync`, `/apply`, `/discard`, `/mounts`, commit poller) and `/disk`/`/gc` scan (`disk`) shared by the TUI and the desktop (no TUI, no FFI) |
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` is the FFI-free config-types crate (re-exported as `runtime::config`) |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
 | `sdk/` | 8 language SDKs (Rust, Python, TypeScript/Node, Go, Ruby, Java, C#/.NET, Kotlin) + `conformance/` |
@@ -360,6 +360,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | Desktop New agent + ⌘K palette (`NewAgentReq` ⇄ `/add` line, credential check, labels `nanosb.{agent,model,project,branch}`, `desktop-pane.json`, recent projects `$NANOSB_HOME/desktop/recent.json` = `[{path, last_used_ms}]`, max 20) | `desktop/src-tauri/src/{new_agent,recent}.rs`, `desktop/src-tauri/src/commands/{agents,palette}.rs`, `desktop/src/components/{nsb-new-agent,nsb-palette}.ts`, `desktop/src/{new-agent,palette}.ts`, Playwright `desktop/e2e/` |
 | Desktop visual spec, parity screenshots, bundled fonts | `desktop/design/sketches/index.html`, `desktop/design/parity/README.md`, `desktop/src/styles/{tokens,fonts}.css`, `desktop/src/assets/fonts/README.md` |
 | Desktop Workspace (pane store + TUI grid parity `grid_dims`, slash command → desktop handler map `plan()`, `/kill` = protocol kill + `ProjectMount::teardown`, drawer git via `nanosb_host::gitcmd`) | `desktop/src-tauri/src/{store.rs,agents.rs,commands/workspace.rs}`, `desktop/src/components/{nsb-workspace,nsb-pane}.ts`, `desktop/src/grid.ts`, theme `desktop/src/theme.ts` + `desktop/src/styles/tokens.css` |
+| `nanosb apply` orchestration (plan/action/apply, registry resolution; CLI + desktop import) | `crates/host/src/apply.rs` (called by `src/main.rs` `cmd_apply`) |
 | Hardened host git for sandbox clones | `crates/host/src/gitcmd.rs` (re-exported as `nanosb_cli::gitcmd`) |
 | Clone git workflow + `/disk`/`/gc` (TUI and desktop) | `crates/host/src/{clone_ops,disk}.rs`; desktop handlers `desktop/src-tauri/src/commands/{workflow,inspect,projects_cmd}.rs` |
 | TUI tests (frames/handlers/E2E) | `src/tui/tests.rs` (ratatui `TestBackend`) + `src/tui/vm_test.rs` |

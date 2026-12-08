@@ -109,16 +109,7 @@ pub async fn wait_supervisor_running(
 }
 
 /// SHA-256 hex digest of a string (used for deploy config hashing).
-pub fn sha256_hex(data: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(data.as_bytes());
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{:02x}", b))
-        .collect()
-}
+pub use nanosb_host::apply::sha256_hex;
 
 #[cfg(test)]
 mod tests {
