@@ -177,7 +177,8 @@ Target consumer dependencies: **`nanosb-protocol` + `nanosb-host` only**.
   (registry agents/skills), `plan_apply` (deploy plan + the
   created/recreated/started/unchanged action from `state.json`'s config hash —
   `config_hash`, the one function the supervisor also records it with (env
-  and `nanosb.*` labels excluded) —
+  and `nanosb.*` labels excluded; a pre-upgrade `legacy_config_hash` of the
+  same config_json is accepted too) —
   the `--dry-run` answer), and the blocking `apply_planned` (stop → materialize
   → spawn with a `manifest` origin → wait for `Running`) behind an
   `ApplyBackend` seam. `nanosb apply` and the desktop's Import sandbox.yml both

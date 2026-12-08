@@ -57,3 +57,18 @@ fn apply_keeps_a_running_sandbox_with_env_unchanged() {
     let out = dry_run(home.path(), &file);
     assert!(out.contains("recreated"), "{out}");
 }
+
+#[test]
+fn apply_after_upgrade_keeps_a_running_sandbox_with_a_legacy_hash() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("sandbox.yml");
+    std::fs::write(&file, "sandboxes:\n  web:\n    image: alpine\n").unwrap();
+    let configs = sandbox::load_sandbox_files(std::slice::from_ref(&file)).unwrap();
+    let dir = home.path().join(".nanosandbox/sandboxes/web");
+    let plan = nanosb_host::apply::plan_apply(&configs[0].1, &dir, false).unwrap();
+    // A supervisor from before the upgrade hashed the raw config_json.
+    write_state(&dir, &nanosb_host::apply::sha256_hex(&plan.config_json));
+    let _sock = UnixListener::bind(dir.join("control.sock")).unwrap();
+    let out = dry_run(home.path(), &file);
+    assert!(out.contains("unchanged"), "{out}");
+}

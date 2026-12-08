@@ -282,8 +282,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         serde_json::from_str(&args.extra_mounts_json).unwrap_or_default();
 
     // The config hash `nanosb apply` compares against (one shared
-    // implementation: env and front-end labels excluded).
-    let config_hash = nanosb_host::apply::config_hash(&args.config_json);
+    // implementation: env and front-end labels excluded). Every state write
+    // below records it, replacing a pre-upgrade (legacy) hash of the same
+    // sandbox, so `plan_apply`'s legacy fallback is only needed until the
+    // sandbox's supervisor is next started.
+    let config_hash = recorded_config_hash(&args.config_json);
 
     let started_at = chrono::Utc::now().to_rfc3339();
     let supervisor_pid = Some(std::process::id() as i32);
@@ -674,6 +677,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     cleanup_after_stop(&sandbox_dir, ephemeral);
 
     std::process::exit(exit_code);
+}
+
+/// The config hash a supervisor records in `state.json`.
+fn recorded_config_hash(config_json: &str) -> String {
+    nanosb_host::apply::config_hash(config_json)
 }
 
 fn wait_for_guest_exec(sandbox_dir: &Path, config: &runtime::config::SandboxConfig) {
@@ -1442,6 +1450,20 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn supervisor_records_the_shared_config_hash() {
+        // The hash `nanosb apply` compares against (not the legacy raw one).
+        let json = r#"{"name":"web","image":"alpine","env":{},"labels":{"nanosb.agent":"x"}}"#;
+        assert_eq!(
+            super::recorded_config_hash(json),
+            nanosb_host::apply::config_hash(json)
+        );
+        assert_ne!(
+            super::recorded_config_hash(json),
+            nanosb_host::apply::legacy_config_hash(json)
+        );
+    }
+
     use super::*;
 
     #[test]

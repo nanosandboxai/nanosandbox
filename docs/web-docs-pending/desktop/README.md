@@ -22,7 +22,9 @@ its target path; drop that comment line when copying.
 No CLI command, flag, `sandbox.yml` field or environment variable changed with
 the desktop app. One CLI **behaviour** changed (DSK-15): `nanosb apply`'s config
 hash no longer includes the env or `nanosb.*` labels, so a running sandbox whose
-entry sets env stays *unchanged* (an env-only change needs `--force`). Add that
+entry sets env stays *unchanged* (an env-only change needs `--force`). The
+upgrade recreates nothing (the pre-upgrade hash is still accepted), except a
+sandbox the desktop app created before it, which a CLI apply recreates once. Add that
 to the `nanosb apply` entry in `content/docs/cli/commands.md` (wording: the
 "`nanosb apply`" paragraph after the command list in the root `README.md`). Source of truth for
 all of this: [`docs/desktop.md`](../../desktop.md) and

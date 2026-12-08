@@ -280,7 +280,10 @@ drops) deploys a manifest exactly like `nanosb apply -f <file>`:
   `nanosb_host::apply::config_hash`, used by the supervisor and by apply), so
   applying the same file from the CLI and from the app keeps a running,
   unchanged sandbox *unchanged* either way. An env-only change needs
-  `--force`.
+  `--force`. Upgrading recreates nothing: apply also accepts a pre-upgrade
+  supervisor's hash of the same config (`legacy_config_hash`). Only a sandbox
+  this app created before the change (its legacy hash included the `nanosb.*`
+  labels) is recreated once by a CLI `nanosb apply` of the same file.
 
 ## Slash commands
 

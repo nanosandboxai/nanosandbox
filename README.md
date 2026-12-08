@@ -293,8 +293,13 @@ sandbox recorded: *created* (no state), *recreated* (config changed, or
 the boot env, never in the config) or the desktop app's `nanosb.*` labels, so a
 running sandbox whose entry sets `env:` / `env_file` is now *unchanged* instead
 of always being stopped and recreated. An env-only change therefore needs
-`--force`. Sandboxes started before this change recorded the old hash and are
-recreated once by their next apply.
+`--force`.
+Upgrading does **not** recreate existing sandboxes: apply also accepts the
+hash a pre-upgrade supervisor recorded (the raw config, same bytes), and a
+supervisor started by this version records the new hash. The one exception:
+a sandbox the desktop app created before this change recorded its `nanosb.*`
+labels in that legacy hash, so a CLI apply of the same file sees a different
+config and recreates it once.
 
 ### Global Flags
 

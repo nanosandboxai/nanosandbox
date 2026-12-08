@@ -64,6 +64,17 @@ pub fn config_hash(config_json: &str) -> String {
     sha256_hex(&value.to_string())
 }
 
+/// The config hash supervisors recorded before [`config_hash`]: SHA-256 of
+/// the raw `config_json` they were handed. `nanosb apply` hands over the
+/// env-stripped `config_json` from the same serializer
+/// ([`extract_boot_env`]), so for an unchanged config these bytes are
+/// identical; [`plan_apply`] accepts it so the upgrade does not recreate
+/// running sandboxes. Supervisors started by this version record
+/// [`config_hash`] on every state write, so the fallback fades out.
+pub fn legacy_config_hash(config_json: &str) -> String {
+    sha256_hex(config_json)
+}
+
 /// Merge registry resolution (full agent or skills-only) into sandbox config for bootstrap.
 fn merge_resolved_agent_into_config(
     config: &mut sandbox::AgentSandboxConfig,
@@ -214,12 +225,16 @@ pub fn plan_apply(
     let client = SupervisorClient::at(sandbox_dir.to_path_buf());
     let state = client.read_state();
     let running = client.is_running();
-    let action = decide_action(
-        state.as_ref().map(|s| s.config_hash.as_str()),
-        &desired_hash,
-        running,
-        force,
-    );
+    // A pre-upgrade supervisor recorded the legacy hash of this very
+    // config_json: that is the same config.
+    let stored = state.as_ref().map(|s| {
+        if s.config_hash == legacy_config_hash(&config_json) {
+            desired_hash.as_str()
+        } else {
+            s.config_hash.as_str()
+        }
+    });
+    let action = decide_action(stored, &desired_hash, running, force);
     Ok(ApplyPlan {
         name: config.sandbox.name.clone(),
         sandbox_dir: sandbox_dir.to_path_buf(),

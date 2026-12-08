@@ -125,6 +125,41 @@ fn unchanged_running_entry_with_env_plans_unchanged() {
     );
 }
 
+#[test]
+fn legacy_hash_of_running_sandbox_plans_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    c.sandbox.env.insert("API_KEY".into(), "sekret".into());
+    let p = plan_apply(&c, &dir, false).unwrap();
+    // What a pre-upgrade supervisor recorded for the config_json apply handed it.
+    assert_eq!(
+        legacy_config_hash(&p.config_json),
+        sha256_hex(&p.config_json)
+    );
+    assert_ne!(legacy_config_hash(&p.config_json), p.desired_hash);
+    write_state(&dir, &sha256_hex(&p.config_json), SandboxState::Running);
+    let _sock = std::os::unix::net::UnixListener::bind(dir.join("control.sock")).unwrap();
+    let again = plan_apply(&c, &dir, false).unwrap();
+    assert!(again.running);
+    assert_eq!(
+        again.action,
+        ApplyAction::Unchanged,
+        "the upgrade recreates nothing"
+    );
+    assert_eq!(
+        plan_apply(&c, &dir, true).unwrap().action,
+        ApplyAction::Recreated,
+        "--force still recreates"
+    );
+    // A changed config is still a recreate.
+    c.sandbox.cpus += 1;
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Recreated
+    );
+}
+
 /// Records the backend calls.
 #[derive(Default)]
 struct Fake {
