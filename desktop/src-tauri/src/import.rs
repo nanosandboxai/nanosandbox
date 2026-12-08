@@ -1,0 +1,553 @@
+//! Import sandbox.yml (the Sandboxes page): preview a manifest, then deploy
+//! it exactly like `nanosb apply` through the shared
+//! [`nanosb_host::apply`] orchestration, and give each started sandbox a
+//! Workspace pane.
+//!
+//! [`preview`] resolves every entry on its own (so each gets its own
+//! validation error) and plans it against the saved sandbox state: the
+//! `nanosb apply --dry-run` answer. [`load_for_apply`] loads the file with
+//! the CLI's loader (one invalid entry refuses the whole file, as the CLI
+//! does) and [`run_import`] plans every selected entry before applying any,
+//! then applies them one by one. Env values never leave this module: the
+//! preview carries key names only.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use nanosb_host::apply::{plan_apply, ApplyAction, ApplyFailure, ApplyPlan};
+use serde::Serialize;
+use ts_rs::TS;
+
+use crate::commands::workspace::Workspace;
+use crate::dto::label_keys;
+use crate::error::{ApiError, ApiErrorCode};
+use crate::store::{NewPane, PaneMode};
+
+/// What applying an entry would do (`nanosb apply --dry-run`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum ImportAction {
+    Create,
+    Recreate,
+    Start,
+    Unchanged,
+}
+
+impl From<ApplyAction> for ImportAction {
+    fn from(a: ApplyAction) -> Self {
+        match a {
+            ApplyAction::Created => ImportAction::Create,
+            ApplyAction::Recreated => ImportAction::Recreate,
+            ApplyAction::Started => ImportAction::Start,
+            ApplyAction::Unchanged => ImportAction::Unchanged,
+        }
+    }
+}
+
+/// A sandbox of the same name that already exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum ExistingState {
+    Running,
+    Stopped,
+}
+
+/// One manifest entry as the preview sheet shows it. Never carries an env
+/// value: `env_keys` are names only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct ImportEntry {
+    /// The key under `sandboxes:`.
+    pub key: String,
+    /// The sandbox name (`name:` or the key).
+    pub name: String,
+    /// Agent type (`type:`) or registry agent (`agent:`).
+    pub agent: Option<String>,
+    pub image: Option<String>,
+    pub model: Option<String>,
+    pub interactive: bool,
+    pub auto_mode: bool,
+    /// Host project path (resolved against the file's directory).
+    pub project: Option<String>,
+    pub cpus: Option<u32>,
+    pub memory_mb: Option<u32>,
+    pub mcp: u32,
+    pub skills: u32,
+    /// Env key names (defaults + entry + env files), sorted.
+    pub env_keys: Vec<String>,
+    /// `host → guest` (` (ro)`), resolved like the CLI.
+    pub mounts: Vec<String>,
+    /// A sandbox of this name exists (and whether it runs).
+    pub existing: Option<ExistingState>,
+    /// What Apply does; `None` when the entry is invalid.
+    pub action: Option<ImportAction>,
+    pub error: Option<String>,
+}
+
+/// The preview sheet's content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct ImportPreview {
+    /// The manifest file.
+    pub file: String,
+    /// Its directory (relative paths resolve against it).
+    pub dir: String,
+    /// Entries sorted by name.
+    pub entries: Vec<ImportEntry>,
+    /// Why the file as a whole cannot be read or parsed.
+    pub error: Option<String>,
+    /// Every entry is valid (`nanosb apply` refuses a file with an invalid
+    /// entry).
+    pub can_apply: bool,
+}
+
+/// How an entry's apply ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum ImportOutcome {
+    Created,
+    Recreated,
+    Started,
+    /// Already running with this config: skipped.
+    Unchanged,
+    Failed,
+}
+
+/// One result row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct ImportResult {
+    pub name: String,
+    pub outcome: ImportOutcome,
+    /// The image (success) or the reason (failure).
+    pub detail: String,
+    /// The Workspace pane showing it.
+    pub pane_id: Option<u32>,
+}
+
+/// Progress of an apply, streamed to the sheet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(tag = "kind")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum ImportEvent {
+    Applying { name: String },
+    Done { result: ImportResult },
+}
+
+/// `host → guest` (` (ro)`).
+pub fn mount_label(host: &str, guest: &str, readonly: bool) -> String {
+    format!("{host} → {guest}{}", if readonly { " (ro)" } else { "" })
+}
+
+fn conflict(message: impl Into<String>) -> ApiError {
+    ApiError::new(ApiErrorCode::Conflict, message)
+}
+
+/// The manifest for `path`: the file itself, or a directory's
+/// `sandbox.yml` / `sandbox.yaml` (as `nanosb apply -f`).
+pub fn manifest_path(path: &Path) -> Result<PathBuf, ApiError> {
+    if path.is_dir() {
+        return sandbox::find_sandbox_file(path).ok_or_else(|| {
+            ApiError::new(
+                ApiErrorCode::NotFound,
+                format!("no sandbox.yml found in {}", path.display()),
+            )
+        });
+    }
+    if !path.exists() {
+        return Err(ApiError::new(
+            ApiErrorCode::NotFound,
+            format!("manifest not found: {}", path.display()),
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+/// The directory relative paths resolve against (as the CLI loader).
+fn config_dir(file: &Path) -> &Path {
+    file.parent().unwrap_or(Path::new("."))
+}
+
+/// Serializes manifest loads (see [`with_env_restored`]).
+static LOAD_LOCK: Mutex<()> = Mutex::new(());
+
+/// Run a manifest load and then unset the variables it added to the
+/// process environment. The shared loader exports `env_file` values so
+/// `${VAR}` in `env:` resolves; in the long-lived app they would otherwise
+/// linger (and show as configured keys, reach later creates and child
+/// processes).
+fn with_env_restored<T>(load: impl FnOnce() -> T) -> T {
+    let _guard = LOAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let before: std::collections::HashSet<OsString> = std::env::vars_os().map(|(k, _)| k).collect();
+    let out = load();
+    for (key, _) in std::env::vars_os() {
+        if !before.contains(&key) {
+            std::env::remove_var(&key);
+        }
+    }
+    out
+}
+
+/// The agent an entry runs: its `type:`, else its registry `agent:`.
+fn agent_name(c: &sandbox::AgentSandboxConfig) -> Option<String> {
+    c.agent_type
+        .map(|t| t.as_str().to_string())
+        .or_else(|| c.agent.clone())
+}
+
+/// Label the sandbox like New agent does, for the Sandboxes view.
+fn label(c: &mut sandbox::AgentSandboxConfig) {
+    let agent = agent_name(c);
+    let model = c.model.clone();
+    let project = c
+        .sandbox
+        .project
+        .as_ref()
+        .map(|p| p.path.display().to_string());
+    let labels = &mut c.sandbox.labels;
+    if let Some(a) = agent {
+        labels.insert(label_keys::AGENT.into(), a);
+    }
+    if let Some(m) = model {
+        labels.insert(label_keys::MODEL.into(), m);
+    }
+    if let Some(p) = project {
+        labels.insert(label_keys::PROJECT.into(), p);
+    }
+}
+
+/// One entry resolved on its own: `(key, name, config or error)`.
+type Resolved = (String, String, Result<sandbox::AgentSandboxConfig, String>);
+
+/// Parse `file` and resolve each entry separately (with the file's
+/// defaults), so every invalid entry gets its own error. `Err` = the file
+/// itself cannot be read or parsed.
+fn resolve_each(
+    file: &Path,
+    registry: Option<&sandbox::AgentsRegistryClient>,
+) -> Result<Vec<Resolved>, String> {
+    let content = std::fs::read_to_string(file)
+        .map_err(|e| format!("Failed to read {}: {}", file.display(), e))?;
+    let parsed = sandbox::config::file::parse_sandbox_file(&content)?;
+    let dir = config_dir(file);
+    let mut out: Vec<Resolved> = with_env_restored(|| {
+        parsed
+            .sandboxes
+            .iter()
+            .map(|(key, def)| {
+                let single = sandbox::SandboxFile {
+                    defaults: parsed.defaults.clone(),
+                    sandboxes: HashMap::from([(key.clone(), def.clone())]),
+                };
+                let config = sandbox::resolve_sandbox_configs(&single, dir)
+                    .and_then(|mut v| {
+                        v.pop()
+                            .ok_or_else(|| format!("Sandbox '{key}' did not resolve"))
+                    })
+                    .and_then(|entry| {
+                        nanosb_host::apply::resolve_agent_configs(registry, vec![entry])
+                            .map_err(|e| format!("{e:#}"))
+                    })
+                    .map(|mut v| v.remove(0).1);
+                let name = def.name.clone().unwrap_or_else(|| key.clone());
+                (key.clone(), name, config)
+            })
+            .collect()
+    });
+    // `nanosb apply` refuses a name defined twice.
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for (_, name, _) in &out {
+        *seen.entry(name.clone()).or_default() += 1;
+    }
+    for (_, name, config) in &mut out {
+        if seen[name.as_str()] > 1 && config.is_ok() {
+            *config = Err(format!("Sandbox name '{name}' is defined more than once"));
+        }
+    }
+    out.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(out)
+}
+
+fn invalid_entry(key: String, name: String, error: String) -> ImportEntry {
+    ImportEntry {
+        key,
+        name,
+        agent: None,
+        image: None,
+        model: None,
+        interactive: false,
+        auto_mode: false,
+        project: None,
+        cpus: None,
+        memory_mb: None,
+        mcp: 0,
+        skills: 0,
+        env_keys: Vec::new(),
+        mounts: Vec::new(),
+        existing: None,
+        action: None,
+        error: Some(error),
+    }
+}
+
+fn describe(key: String, c: &sandbox::AgentSandboxConfig) -> ImportEntry {
+    let mut env_keys: Vec<String> = c.sandbox.env.keys().cloned().collect();
+    env_keys.sort();
+    ImportEntry {
+        key,
+        name: c.sandbox.name.clone(),
+        agent: agent_name(c),
+        image: Some(c.sandbox.image.clone()),
+        model: c.model.clone(),
+        interactive: c.interactive,
+        auto_mode: c.auto_mode,
+        project: c
+            .sandbox
+            .project
+            .as_ref()
+            .map(|p| p.path.display().to_string()),
+        cpus: Some(c.sandbox.cpus),
+        memory_mb: Some(c.sandbox.memory_mb),
+        mcp: u32::try_from(c.mcp_servers.len()).unwrap_or(u32::MAX),
+        skills: u32::try_from(c.skills.len()).unwrap_or(u32::MAX),
+        env_keys,
+        mounts: c
+            .sandbox
+            .mounts
+            .iter()
+            .map(|m| {
+                mount_label(
+                    &m.host_path.display().to_string(),
+                    &m.container_path,
+                    m.readonly,
+                )
+            })
+            .collect(),
+        existing: None,
+        action: None,
+        error: None,
+    }
+}
+
+/// Preview `file` against the sandbox state under `sandboxes_root`.
+pub fn preview(
+    file: &Path,
+    force: bool,
+    registry: Option<&sandbox::AgentsRegistryClient>,
+    sandboxes_root: &Path,
+) -> Result<ImportPreview, ApiError> {
+    let mut preview = ImportPreview {
+        file: file.display().to_string(),
+        dir: config_dir(file).display().to_string(),
+        entries: Vec::new(),
+        error: None,
+        can_apply: false,
+    };
+    let resolved = match resolve_each(file, registry) {
+        Ok(r) => r,
+        Err(e) => {
+            preview.error = Some(e);
+            return Ok(preview);
+        }
+    };
+    for (key, name, config) in resolved {
+        let entry = match config {
+            Err(e) => invalid_entry(key, name, e),
+            Ok(mut c) => {
+                label(&mut c);
+                let mut entry = describe(key, &c);
+                match plan_apply(&c, &sandboxes_root.join(&c.sandbox.name), force) {
+                    Ok(p) => {
+                        entry.action = Some(p.action.into());
+                        entry.existing = match p.action {
+                            ApplyAction::Created => None,
+                            _ if p.running => Some(ExistingState::Running),
+                            _ => Some(ExistingState::Stopped),
+                        };
+                    }
+                    Err(e) => entry.error = Some(format!("{e:#}")),
+                }
+                entry
+            }
+        };
+        preview.entries.push(entry);
+    }
+    preview.can_apply =
+        !preview.entries.is_empty() && preview.entries.iter().all(|e| e.error.is_none());
+    Ok(preview)
+}
+
+/// Load `file` like `nanosb apply`: the CLI loader, then registry agents
+/// and skills; labelled for the Sandboxes view.
+pub fn load_for_apply(
+    file: &Path,
+    registry: Option<&sandbox::AgentsRegistryClient>,
+) -> Result<Vec<sandbox::AgentSandboxConfig>, ApiError> {
+    let configs = with_env_restored(|| sandbox::load_sandbox_files(&[file.to_path_buf()]))
+        .map_err(conflict)?;
+    let configs = nanosb_host::apply::resolve_agent_configs(registry, configs)
+        .map_err(|e| conflict(format!("{e:#}")))?;
+    Ok(configs
+        .into_iter()
+        .map(|(_, mut c)| {
+            label(&mut c);
+            c
+        })
+        .collect())
+}
+
+/// Everything [`run_import`] needs from the app, as seams for tests.
+pub struct ImportEnv<'a> {
+    pub ws: &'a Workspace,
+    /// `$NANOSB_HOME/sandboxes`.
+    pub sandboxes_root: PathBuf,
+    /// `$NANOSB_HOME/desktop/recent.json`.
+    pub recent_file: PathBuf,
+    /// Broadcast the workspace after a change.
+    pub notify: &'a (dyn Fn() + Sync),
+    pub now_ms: u64,
+}
+
+/// Applies one planned entry (the real one is
+/// [`nanosb_host::apply::apply_planned`] with abort-on-failure).
+pub type ApplyFn<'a> = dyn Fn(&ApplyPlan) -> Result<Option<u32>, ApplyFailure> + 'a;
+
+/// The pane showing sandbox `name`: an existing one, else a new pane the
+/// desktop owns (`/destroy` may remove it). Apply boots the agent as the
+/// VM's command, with no exec PTY, so the pane is headless.
+fn pane_for(env: &ImportEnv<'_>, c: &sandbox::AgentSandboxConfig) -> u32 {
+    let name = &c.sandbox.name;
+    if let Some(p) = env.ws.panes().into_iter().find(|p| &p.sandbox == name) {
+        return p.id;
+    }
+    let id = env.ws.add(
+        NewPane {
+            sandbox: name.clone(),
+            agent: agent_name(c),
+            display_name: None,
+            model: c.model.clone(),
+            project: c
+                .sandbox
+                .project
+                .as_ref()
+                .map(|p| p.path.display().to_string()),
+            branch: None,
+            mode: PaneMode::Headless,
+        },
+        None,
+    );
+    env.ws.mark_created(id);
+    (env.notify)();
+    id
+}
+
+/// Apply the `selected` entries of `configs` (from [`load_for_apply`]),
+/// in name order. Every entry is planned first: a planning error refuses
+/// the import before anything is applied. Then each is applied in turn
+/// (one failing does not stop the others; `apply` stops a supervisor whose
+/// start failed), reported on `on_event`, and every started sandbox gets a
+/// pane; the projects they mount become recent projects.
+pub fn run_import(
+    env: &ImportEnv<'_>,
+    file: &Path,
+    configs: Vec<sandbox::AgentSandboxConfig>,
+    force: bool,
+    selected: &[String],
+    apply: &ApplyFn<'_>,
+    on_event: &dyn Fn(ImportEvent),
+) -> Result<Vec<ImportResult>, ApiError> {
+    if selected.is_empty() {
+        return Err(conflict("select at least one sandbox to apply"));
+    }
+    let unknown: Vec<&str> = selected
+        .iter()
+        .filter(|s| !configs.iter().any(|c| &c.sandbox.name == *s))
+        .map(String::as_str)
+        .collect();
+    if !unknown.is_empty() {
+        return Err(conflict(format!(
+            "not defined in {}: {}",
+            file.display(),
+            unknown.join(", ")
+        )));
+    }
+    let mut chosen: Vec<sandbox::AgentSandboxConfig> = configs
+        .into_iter()
+        .filter(|c| selected.contains(&c.sandbox.name))
+        .collect();
+    chosen.sort_by(|a, b| a.sandbox.name.cmp(&b.sandbox.name));
+    let plans = chosen
+        .iter()
+        .map(|c| {
+            let name = &c.sandbox.name;
+            plan_apply(c, &env.sandboxes_root.join(name), force)
+                .map_err(|e| conflict(format!("{name}: {e:#}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut results = Vec::new();
+    for (c, p) in chosen.iter().zip(&plans) {
+        let name = c.sandbox.name.clone();
+        on_event(ImportEvent::Applying { name: name.clone() });
+        let result = match apply(p) {
+            Ok(_) => {
+                let (outcome, detail) = match p.action {
+                    ApplyAction::Created => (ImportOutcome::Created, c.sandbox.image.clone()),
+                    ApplyAction::Recreated => (ImportOutcome::Recreated, c.sandbox.image.clone()),
+                    ApplyAction::Started => (ImportOutcome::Started, c.sandbox.image.clone()),
+                    ApplyAction::Unchanged => (
+                        ImportOutcome::Unchanged,
+                        "already running with this config".to_string(),
+                    ),
+                };
+                let pane_id = if outcome == ImportOutcome::Unchanged {
+                    env.ws
+                        .panes()
+                        .into_iter()
+                        .find(|pane| pane.sandbox == name)
+                        .map(|pane| pane.id)
+                } else {
+                    if let Some(project) = &c.sandbox.project {
+                        let path = project.path.display().to_string();
+                        if let Err(e) = crate::recent::record(&env.recent_file, &path, env.now_ms) {
+                            eprintln!("nanosb-desktop: cannot update recent projects: {e}");
+                        }
+                    }
+                    Some(pane_for(env, c))
+                };
+                ImportResult {
+                    name,
+                    outcome,
+                    detail,
+                    pane_id,
+                }
+            }
+            Err(f) => {
+                let mut detail = format!("{:#}", f.error);
+                if let Some(pid) = f.spawned {
+                    detail.push_str(&format!(" (its supervisor, pid {pid}, is still running)"));
+                }
+                ImportResult {
+                    name,
+                    outcome: ImportOutcome::Failed,
+                    detail,
+                    pane_id: None,
+                }
+            }
+        };
+        on_event(ImportEvent::Done {
+            result: result.clone(),
+        });
+        results.push(result);
+    }
+    Ok(results)
+}
+
+#[cfg(test)]
+#[path = "import_tests.rs"]
+mod tests;

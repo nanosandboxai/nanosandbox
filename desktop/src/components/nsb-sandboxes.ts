@@ -25,10 +25,12 @@ import {
   type SandboxActionDetail
 } from "./nsb-sandbox-drawer";
 import "./nsb-sandbox-drawer";
+import { onManifestDrop, pickManifest } from "./nsb-import-sheet";
+import type { UnlistenFn } from "@tauri-apps/api/event";
 import { confirmStyles, renderConfirm, type Confirm } from "./confirm";
 
-/** Tooltip of Import sandbox.yml: no task in the desktop plan builds it yet. */
-export const IMPORT_SOON = "Importing a sandbox.yml is not built yet (not scheduled in Tasks 9–12)";
+/** Tooltip of Import sandbox.yml. */
+export const IMPORT_TITLE = "Preview and deploy a sandbox.yml like nanosb apply (or drop one on this page)";
 
 /**
  * Column widths (%) measured from the sketch's Sandboxes table (screen 2:
@@ -68,7 +70,8 @@ export class NsbSandboxes extends LitElement {
     now: { type: Number },
     confirm: { state: true },
     notice: { state: true },
-    cpuHistory: { state: true }
+    cpuHistory: { state: true },
+    importPath: { state: true }
   };
 
   rows: SandboxRow[] = [];
@@ -82,6 +85,9 @@ export class NsbSandboxes extends LitElement {
   notice: string | null = null;
   /** The last SPARK_SAMPLES CPU readings per sandbox (from `metrics` updates). */
   cpuHistory: Record<string, number[]> = {};
+  /** The manifest the Import sheet shows, or null when it is closed. */
+  importPath: string | null = null;
+  private unlistenDrop: UnlistenFn | null = null;
 
   private lastNames = "";
   private tick: ReturnType<typeof setInterval> | null = null;
@@ -310,8 +316,15 @@ export class NsbSandboxes extends LitElement {
       cursor: default;
     }
     /* Shown as the sketch draws it; inert until the task named in its title. */
-    .btn.soon:disabled {
-      opacity: 1;
+    /* The New agent sheet's scrim (between the title bar and status bar). */
+    .scrim.import {
+      position: fixed;
+      inset: 38px 0 24px 0;
+      padding-top: 70px;
+      overflow: auto;
+      z-index: 30;
+      backdrop-filter: blur(2px);
+      -webkit-backdrop-filter: blur(2px);
     }
     .empty {
       padding: 40px 16px;
@@ -332,12 +345,31 @@ export class NsbSandboxes extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this.tick = setInterval(() => (this.now = Date.now()), 5000);
+    // A dropped sandbox.yml opens the Import sheet, unless the drawer is open
+    // (its Files tab uploads dropped files).
+    void onManifestDrop((path) => {
+      if (this.selected === null) this.importPath = path;
+    })
+      .then((u) => (this.isConnected ? (this.unlistenDrop = u) : u()))
+      .catch((err: unknown) => (this.notice = `Drag-and-drop unavailable: ${toApiError(err).message}`));
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     if (this.tick) clearInterval(this.tick);
     this.tick = null;
+    this.unlistenDrop?.();
+    this.unlistenDrop = null;
+  }
+
+  /** Import sandbox.yml: pick a manifest, then show its preview sheet. */
+  async requestImport(): Promise<void> {
+    try {
+      const path = await pickManifest();
+      if (path !== null) this.importPath = path;
+    } catch (err) {
+      this.notice = toApiError(err).message;
+    }
   }
 
   /** Apply a backend patch to the rows (the shell does the same to its copy). */
@@ -503,7 +535,7 @@ export class NsbSandboxes extends LitElement {
         <h2>Sandboxes</h2>
         <span class="sub">${this.rows.length} total · ${runningCount(this.rows)} running</span>
         <div class="r">
-          <button class="btn ghost soon" disabled title=${IMPORT_SOON}>Import sandbox.yml</button>
+          <button class="btn ghost" title=${IMPORT_TITLE} @click=${() => void this.requestImport()}>Import sandbox.yml</button>
           <button class="btn" ?disabled=${stopped === 0} @click=${() => this.requestPrune()}>Prune stopped</button>
         </div>
       </div>
@@ -548,6 +580,11 @@ export class NsbSandboxes extends LitElement {
           : nothing}
       </div>
       ${this.renderConfirm()}
+      ${this.importPath !== null
+        ? html`<div class="scrim import" @click=${(e: Event) => e.target === e.currentTarget && (this.importPath = null)}>
+            <nsb-import-sheet .path=${this.importPath} @nsb-close=${() => (this.importPath = null)}></nsb-import-sheet>
+          </div>`
+        : nothing}
     `;
   }
 }

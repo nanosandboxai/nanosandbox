@@ -1,0 +1,419 @@
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+use nanosb_host::apply::{sha256_hex, ApplyFailure, ApplyPlan};
+use nanosb_host::supervisor::{SandboxState, SupervisorState};
+
+use super::*;
+use crate::commands::workspace::Workspace;
+use crate::store::PaneMode;
+
+/// The repo's sample manifest (relative `env_file` and mounts).
+fn examples() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/sandboxes")
+}
+
+/// A manifest in a temp dir: an env file with distinctive values, a
+/// relative project, and one invalid entry.
+fn fixture(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir.join("proj")).unwrap();
+    std::fs::write(
+        dir.join("agent.env"),
+        "IMPORT_TEST_TOKEN=tok-VALUE-1f2e\nIMPORT_TEST_OTHER=other-VALUE-9a8b\n",
+    )
+    .unwrap();
+    let file = dir.join("sandbox.yml");
+    std::fs::write(
+        &file,
+        r#"
+defaults:
+  image: claude
+  env_file: agent.env
+sandboxes:
+  web:
+    type: claude
+    interactive: true
+    model: claude-opus-4
+    project:
+      path: ./proj
+    env:
+      PLAIN: "plain-VALUE-77c1"
+    mcp:
+      memory:
+        command: npx
+        args: ["-y", "@modelcontextprotocol/server-memory"]
+  db:
+    image: postgres
+    cpus: 1
+    memory: 512
+  broken:
+    type: codex
+    auto_mode: true
+"#,
+    )
+    .unwrap();
+    file
+}
+
+fn write_state(root: &Path, name: &str, hash: &str) {
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let s = SupervisorState {
+        sandbox_name: name.into(),
+        state: SandboxState::Stopped,
+        pid: None,
+        exit_code: Some(0),
+        started_at: "t".into(),
+        config_hash: hash.into(),
+        exited_at_ms: None,
+        supervisor_pid: None,
+    };
+    std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
+}
+
+/// A live control socket makes the sandbox count as running.
+fn listen(root: &Path, name: &str) -> UnixListener {
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    UnixListener::bind(dir.join("control.sock")).unwrap()
+}
+
+fn entry<'a>(p: &'a ImportPreview, name: &str) -> &'a ImportEntry {
+    p.entries.iter().find(|e| e.name == name).unwrap()
+}
+
+#[test]
+fn import_preview_lists_entries_and_conflicts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = fixture(tmp.path());
+    let root = tmp.path().join("sandboxes");
+    write_state(&root, "db", "an-older-config");
+    let _sock = listen(&root, "db");
+
+    let p = preview(&file, false, None, &root).unwrap();
+    assert_eq!(p.file, file.display().to_string());
+    assert_eq!(p.dir, tmp.path().display().to_string());
+    assert_eq!(p.error, None);
+    let names: Vec<&str> = p.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["broken", "db", "web"], "sorted, every entry listed");
+
+    let web = entry(&p, "web");
+    assert_eq!(web.error, None);
+    assert_eq!(web.agent.as_deref(), Some("claude"));
+    assert_eq!(web.model.as_deref(), Some("claude-opus-4"));
+    assert!(web.interactive && !web.auto_mode);
+    assert_eq!(web.mcp, 1);
+    assert_eq!(web.action, Some(ImportAction::Create));
+    assert_eq!(web.existing, None);
+
+    let db = entry(&p, "db");
+    assert_eq!((db.cpus, db.memory_mb), (Some(1), Some(512)));
+    assert_eq!(db.existing, Some(ExistingState::Running));
+    assert_eq!(db.action, Some(ImportAction::Recreate), "config changed");
+
+    let broken = entry(&p, "broken");
+    assert!(
+        broken.error.as_deref().unwrap().contains("prompt"),
+        "{:?}",
+        broken.error
+    );
+    assert_eq!(broken.action, None);
+    assert!(
+        !p.can_apply,
+        "an invalid entry blocks apply, as nanosb apply"
+    );
+
+    // An unchanged running sandbox is skipped unless forced.
+    let configs = load_for_apply(&fixture(tmp.path()), None);
+    assert!(configs.is_err(), "the CLI loader refuses the whole file");
+    std::fs::write(
+        &file,
+        "sandboxes:\n  db:\n    image: postgres\n    cpus: 1\n    memory: 512\n",
+    )
+    .unwrap();
+    let configs = load_for_apply(&file, None).unwrap();
+    let planned = nanosb_host::apply::plan_apply(&configs[0], &root.join("db"), false).unwrap();
+    write_state(
+        &root,
+        "db",
+        &sha256_hex(&serde_json::to_string(&planned.rc).unwrap()),
+    );
+    let p = preview(&file, false, None, &root).unwrap();
+    assert_eq!(entry(&p, "db").action, Some(ImportAction::Unchanged));
+    assert!(p.can_apply);
+    let forced = preview(&file, true, None, &root).unwrap();
+    assert_eq!(entry(&forced, "db").action, Some(ImportAction::Recreate));
+}
+
+#[test]
+fn import_preview_reports_a_file_level_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("sandbox.yml");
+    std::fs::write(&file, "sandboxes:\n  a:\n    imagee: x\n").unwrap();
+    let p = preview(&file, false, None, &tmp.path().join("sb")).unwrap();
+    assert!(p.error.as_deref().unwrap().contains("imagee"));
+    assert!(p.entries.is_empty() && !p.can_apply);
+
+    let missing = manifest_path(&tmp.path().join("nope")).unwrap_err();
+    assert_eq!(missing.code, ApiErrorCode::NotFound);
+    assert_eq!(
+        manifest_path(tmp.path()).unwrap(),
+        file,
+        "a directory → its sandbox.yml"
+    );
+}
+
+#[test]
+fn import_resolves_relative_paths_like_cli() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = fixture(tmp.path());
+    std::fs::write(
+        &file,
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("  broken:\n    type: codex\n    auto_mode: true\n", ""),
+    )
+    .unwrap();
+    let root = tmp.path().join("sandboxes");
+    let cli = sandbox::load_sandbox_file(&file).unwrap();
+    let cli_web = &cli.iter().find(|(k, _)| k == "web").unwrap().1;
+    let p = preview(&file, false, None, &root).unwrap();
+    let web = entry(&p, "web");
+    let project = cli_web.sandbox.project.as_ref().unwrap().path.clone();
+    assert_eq!(project, tmp.path().join("./proj"));
+    assert_eq!(
+        web.project.as_deref(),
+        Some(project.display().to_string().as_str())
+    );
+    assert!(
+        web.env_keys.contains(&"IMPORT_TEST_TOKEN".to_string()),
+        "env_file relative to the file"
+    );
+
+    // The sample manifest: `env_file: sample.env` and `mounts: ./data`.
+    let file = manifest_path(&examples()).unwrap();
+    let cli = sandbox::load_sandbox_file(&file).unwrap();
+    let p = preview(&file, false, None, &root).unwrap();
+    assert_eq!(p.entries.len(), cli.len());
+    for (_, c) in &cli {
+        let e = entry(&p, &c.sandbox.name);
+        let mounts: Vec<String> = c
+            .sandbox
+            .mounts
+            .iter()
+            .map(|m| {
+                mount_label(
+                    &m.host_path.display().to_string(),
+                    &m.container_path,
+                    m.readonly,
+                )
+            })
+            .collect();
+        assert_eq!(e.mounts, mounts, "{}", c.sandbox.name);
+        let mut keys: Vec<&String> = c.sandbox.env.keys().collect();
+        keys.sort();
+        assert_eq!(e.env_keys.iter().collect::<Vec<_>>(), keys);
+    }
+    let net = entry(&p, "claude-net-mounts");
+    assert!(
+        net.mounts[0].starts_with(&examples().join("./data").display().to_string()),
+        "{:?}",
+        net.mounts
+    );
+}
+
+#[test]
+fn import_preview_never_exposes_env_values() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = fixture(tmp.path());
+    let p = preview(&file, false, None, &tmp.path().join("sb")).unwrap();
+    let json = serde_json::to_string(&p).unwrap();
+    for secret in ["tok-VALUE-1f2e", "other-VALUE-9a8b", "plain-VALUE-77c1"] {
+        assert!(!json.contains(secret), "{secret} leaked: {json}");
+    }
+    assert!(json.contains("IMPORT_TEST_TOKEN"), "names are shown");
+    let guard = LOAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    assert!(
+        std::env::var_os("IMPORT_TEST_TOKEN").is_none(),
+        "env-file values do not linger in the app's environment"
+    );
+    drop(guard);
+
+    let file = manifest_path(&examples()).unwrap();
+    let values: Vec<String> = sandbox::load_sandbox_file(&file)
+        .unwrap()
+        .into_iter()
+        .flat_map(|(_, c)| c.sandbox.env.into_values())
+        .filter(|v| v.len() > 3)
+        .collect();
+    assert!(!values.is_empty());
+    let json = serde_json::to_string(&preview(&file, false, None, &tmp.path().join("sb")).unwrap())
+        .unwrap();
+    for v in values {
+        assert!(!json.contains(&v), "a sample.env value leaked");
+    }
+}
+
+struct Harness {
+    ws: Workspace,
+    root: tempfile::TempDir,
+    notified: AtomicUsize,
+}
+
+impl Harness {
+    fn run(
+        &self,
+        file: &Path,
+        selected: &[&str],
+        apply: &ApplyFn<'_>,
+    ) -> (Result<Vec<ImportResult>, ApiError>, Vec<ImportEvent>) {
+        let notify = || {
+            self.notified.fetch_add(1, Ordering::SeqCst);
+        };
+        let env = ImportEnv {
+            ws: &self.ws,
+            sandboxes_root: self.root.path().join("sandboxes"),
+            recent_file: self.root.path().join("desktop/recent.json"),
+            notify: &notify,
+            now_ms: 7,
+        };
+        let events = Mutex::new(Vec::new());
+        let selected: Vec<String> = selected.iter().map(|s| s.to_string()).collect();
+        let res = load_for_apply(file, None).and_then(|configs| {
+            run_import(&env, file, configs, false, &selected, apply, &|e| {
+                events.lock().unwrap().push(e)
+            })
+        });
+        (res, events.into_inner().unwrap())
+    }
+}
+
+#[test]
+fn import_apply_reports_per_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = fixture(tmp.path());
+    std::fs::write(
+        &file,
+        std::fs::read_to_string(&file).unwrap().replace(
+            "  broken:\n    type: codex\n    auto_mode: true\n",
+            "  cache:\n    image: redis\n",
+        ),
+    )
+    .unwrap();
+    let h = Harness {
+        ws: Workspace::default(),
+        root: tempfile::tempdir().unwrap(),
+        notified: AtomicUsize::new(0),
+    };
+    let applied = Mutex::new(Vec::new());
+    let apply = |p: &ApplyPlan| -> Result<Option<u32>, ApplyFailure> {
+        applied
+            .lock()
+            .unwrap()
+            .push((p.name.clone(), p.rc.labels.clone()));
+        if p.name == "db" {
+            Err(ApplyFailure {
+                error: anyhow::anyhow!(
+                    "timed out waiting for sandbox to start (the supervisor was stopped)"
+                ),
+                spawned: None,
+            })
+        } else {
+            Ok(Some(9))
+        }
+    };
+
+    // Only the selected entries are applied, in name order.
+    let (res, events) = h.run(&file, &["web", "db"], &apply);
+    let results = res.unwrap();
+    let rows: Vec<(&str, ImportOutcome)> = results
+        .iter()
+        .map(|r| (r.name.as_str(), r.outcome))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("db", ImportOutcome::Failed),
+            ("web", ImportOutcome::Created)
+        ]
+    );
+    assert!(
+        results[0].detail.contains("timed out"),
+        "the reason is shown"
+    );
+    assert_eq!(results[0].pane_id, None, "no pane for a failure");
+
+    let applied = applied.into_inner().unwrap();
+    assert_eq!(applied.len(), 2);
+    let web_labels = &applied.iter().find(|(n, _)| n == "web").unwrap().1;
+    assert_eq!(
+        web_labels.get("nanosb.agent").map(String::as_str),
+        Some("claude")
+    );
+    assert_eq!(
+        web_labels.get("nanosb.model").map(String::as_str),
+        Some("claude-opus-4")
+    );
+
+    let panes = h.ws.snapshot().panes;
+    assert_eq!(panes.len(), 1);
+    let pane = &panes[0];
+    assert_eq!(results[1].pane_id, Some(pane.id));
+    assert_eq!(pane.sandbox, "web");
+    assert_eq!(pane.mode, PaneMode::Headless);
+    assert_eq!(
+        pane.project,
+        Some(tmp.path().join("./proj").display().to_string())
+    );
+    assert!(h.ws.is_created(pane.id), "marked only after success");
+    assert!(h.notified.load(Ordering::SeqCst) > 0);
+
+    let recent = crate::recent::read(&h.root.path().join("desktop/recent.json"));
+    assert_eq!(recent.len(), 1);
+    assert_eq!(
+        recent[0].path,
+        tmp.path().join("./proj").display().to_string()
+    );
+
+    let kinds: Vec<String> = events
+        .iter()
+        .map(|e| match e {
+            ImportEvent::Applying { name } => format!("applying {name}"),
+            ImportEvent::Done { result } => format!("done {}", result.name),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["applying db", "done db", "applying web", "done web"]
+    );
+}
+
+#[test]
+fn import_apply_refuses_before_touching_anything() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = fixture(tmp.path());
+    let h = Harness {
+        ws: Workspace::default(),
+        root: tempfile::tempdir().unwrap(),
+        notified: AtomicUsize::new(0),
+    };
+    let calls = AtomicUsize::new(0);
+    let apply = |_: &ApplyPlan| -> Result<Option<u32>, ApplyFailure> {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Ok(Some(1))
+    };
+    // `broken` is invalid: the whole file is refused, like `nanosb apply`.
+    let (res, _) = h.run(&file, &["web"], &apply);
+    assert_eq!(res.unwrap_err().code, ApiErrorCode::Conflict);
+
+    let file = tmp.path().join("ok.yml");
+    std::fs::write(&file, "sandboxes:\n  db:\n    image: postgres\n").unwrap();
+    let (res, _) = h.run(&file, &["nope"], &apply);
+    assert!(res.unwrap_err().message.contains("nope"));
+    let (res, _) = h.run(&file, &[], &apply);
+    assert_eq!(res.unwrap_err().code, ApiErrorCode::Conflict);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(h.ws.snapshot().panes.is_empty());
+}

@@ -104,6 +104,20 @@ row opens the drawer:
 Tabs the runtime does not support are hidden. *Open terminal* sends the
 sandbox to the Workspace.
 
+## Import sandbox.yml
+
+*Import sandbox.yml* on the Sandboxes page (or dropping a `.yml` file on the
+page) deploys a `sandbox.yml` exactly like `nanosb apply`. A preview lists
+each sandbox the file defines — agent, model, project, resources, MCP servers
+and skills, environment variable **names** (never values), mounts — with any
+validation error and what Apply will do: *create*, *recreate* (the config
+changed; a running sandbox is stopped first), *start* (stopped, unchanged) or
+*skip* (running, unchanged). *Recreate unchanged sandboxes too* is
+`nanosb apply --force`. Relative paths resolve against the file's directory.
+Apply shows a result row per sandbox (failures with the reason) and opens a
+Workspace pane for each one it starts. A file with an invalid entry cannot be
+applied, as with the CLI.
+
 ## Images and Volumes
 
 **Images** lists the shared image cache with the sandboxes using each image,

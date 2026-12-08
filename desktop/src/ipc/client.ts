@@ -37,6 +37,9 @@ import type { UploadHandle } from "./bindings/UploadHandle";
 import type { UploadProgress } from "./bindings/UploadProgress";
 import type { VolumeRow } from "./bindings/VolumeRow";
 import type { ImagePruneReport } from "./bindings/ImagePruneReport";
+import type { ImportEvent } from "./bindings/ImportEvent";
+import type { ImportPreview } from "./bindings/ImportPreview";
+import type { ImportResult } from "./bindings/ImportResult";
 import type { ImagePullEvent } from "./bindings/ImagePullEvent";
 import type { ImageRow } from "./bindings/ImageRow";
 import type { PullHandle } from "./bindings/PullHandle";
@@ -449,6 +452,19 @@ export function imageRemove(reference: string, force: boolean): Promise<void> {
 
 export function imagePrune(): Promise<ImagePruneReport> {
   return call<ImagePruneReport>("image_prune");
+}
+
+// ── import sandbox.yml ────────────────────────────────────────────────────
+
+/** Preview a sandbox.yml (a file or a directory holding one); key names only, never env values. */
+export function importPreview(path: string, force: boolean): Promise<ImportPreview> {
+  return call<ImportPreview>("import_preview", { path, force });
+}
+
+/** Apply the `selected` entries like `nanosb apply`; progress arrives on `onEvent`. */
+export function importApply(path: string, force: boolean, selected: string[], onEvent: (ev: ImportEvent) => void): Promise<ImportResult[]> {
+  const channel = new Channel<ImportEvent>(onEvent);
+  return call<ImportResult[]>("import_apply", { path, force, selected, onEvent: channel });
 }
 
 // ── settings & project switcher ───────────────────────────────────────────

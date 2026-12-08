@@ -27,7 +27,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
   };
 });
 
-const { IMPORT_SOON, NsbSandboxes, SPARK_SAMPLES, sparkHeight } = await import("../src/components/nsb-sandboxes");
+const { IMPORT_TITLE, NsbSandboxes, SPARK_SAMPLES, sparkHeight } = await import("../src/components/nsb-sandboxes");
 const { applyPatch, filterRows, runningCount } = await import("../src/sandboxes");
 
 function row(name: string, state: SandboxRow["state"], over: Partial<SandboxRow> = {}): SandboxRow {
@@ -190,10 +190,10 @@ describe("nsb-sandboxes", () => {
     expect(heads).toEqual(["Name", "Agent / image", "State", "CPU", "Mem", "Ports", "Uptime", ""]);
     const head = [...(root?.querySelectorAll(".pagehead .btn") ?? [])] as HTMLButtonElement[];
     expect(head.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([
-      ["Import sandbox.yml", true],
+      ["Import sandbox.yml", false],
       ["Prune stopped", false]
     ]);
-    expect(head[0]?.title).toBe(IMPORT_SOON);
+    expect(head[0]?.title).toBe(IMPORT_TITLE);
     expect([...(root?.querySelectorAll(".seg button") ?? [])].map((b) => b.textContent)).toEqual(["All", "Running", "Stopped", "Agents"]);
     expect(root?.querySelector(".field input")?.getAttribute("placeholder")).toBe("Filter by name, agent, label…");
 

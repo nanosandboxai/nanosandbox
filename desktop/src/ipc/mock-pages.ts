@@ -9,6 +9,7 @@ import type { SecretsOverview } from "./bindings/SecretsOverview";
 import type { SettingsSnapshot } from "./bindings/SettingsSnapshot";
 import type { UploadProgress } from "./bindings/UploadProgress";
 import { UPLOAD_EVENT } from "./client";
+import { MOCK_MANIFEST } from "./mock-import";
 
 const HOME = "/Users/me/.nanosandbox";
 
@@ -100,7 +101,8 @@ export class PagesMock {
         this.selected = typeof args.path === "string" ? args.path : null;
         return this.selected === null ? null : pill(this.selected);
       case "plugin:dialog|open": {
-        const options = (args.options ?? {}) as { directory?: boolean };
+        const options = (args.options ?? {}) as { directory?: boolean; filters?: { extensions: string[] }[] };
+        if (options.filters?.some((f) => f.extensions.includes("yml"))) return MOCK_MANIFEST;
         return options.directory ? MOCK_FOLDER : MOCK_FILES;
       }
       case "fs_upload":

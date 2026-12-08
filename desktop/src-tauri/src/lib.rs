@@ -8,6 +8,7 @@ pub mod bundled;
 pub mod commands;
 pub mod dto;
 pub mod error;
+pub mod import;
 pub mod new_agent;
 pub mod persist;
 pub mod pty_bridge;
@@ -125,6 +126,8 @@ pub fn run() {
             commands::volumes::volume_browse,
             commands::images::image_list,
             commands::images::image_pull,
+            commands::import::import_preview,
+            commands::import::import_apply,
             commands::images::image_pull_cancel,
             commands::images::image_remove,
             commands::images::image_prune,

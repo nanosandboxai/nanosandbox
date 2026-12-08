@@ -15,6 +15,7 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 | 6 · First run (`#first`) | `first-sketch.png` | `first-app.png` (`?mock=first`) |
 | Secrets page | — (not drawn) | `secrets-app.png` (`?mock=secrets`) |
 | Settings page | — (not drawn) | `settings-app.png` (`?mock=settings`) |
+| Import sandbox.yml sheet | — (not drawn; New agent's sheet style) | `import-app.png` (`?mock=import`) |
 
 The sketch draws no Logs,
 Files, Snapshots or Env tab, so those reuse its visual language: the `.logs`
@@ -32,7 +33,7 @@ with them.
 
 ```bash
 npm --prefix desktop run dev
-# app:    http://localhost:1420/?mock=ws   (or sb, sb&tab=logs, vol, img, img-nocap, first, new, pal, secrets, settings)
+# app:    http://localhost:1420/?mock=ws   (or sb, sb&tab=logs, vol, img, img-nocap, first, new, pal, secrets, settings, import)
 # sketch: http://localhost:1420/design/sketches/index.html (keys 1–7 switch screens)
 ```
 
@@ -74,7 +75,7 @@ inconsistency inside the sketch. No value is invented to close a gap.
 | Volumes | under the Images table, head at x 72 | its own page (Volumes rail item), head at x 68 | Images and Volumes are separate rail items; the Volumes page lines up with the other page heads. Columns use the sketch's measured widths (`VOLUME_COLUMNS`), so Name / Backing / Size / Mounted in start at the sketch's x. |
 | Volumes | 3 · 2.1 GB, `pg-data disk-image · ext4` | same (mock data) | The runtime serves volume verbs through a running sandbox: with none running, the page says so instead of listing. "Mounted in" comes from each sandbox's `config.json` mounts. Browse reveals the backing directory in Finder. |
 | Sandbox drawer | Pause enabled | Pause dimmed | Same capability reason as the rows. |
-| Sandboxes head | Import sandbox.yml | same look, inert | No task in the desktop plan builds import yet (tooltip says so). |
+| Sandboxes head | Import sandbox.yml | same look, works | Opens a file picker (`*.yml`, `*.yaml`); a dropped file works too. The sketch has no import sheet: `import-app.png` (`?mock=import`) shows it in New agent's sheet style (720 px wide for the entry list) over the Sandboxes page — every entry of the repo's `examples/sandboxes/sandbox.yml` (cut to four) with key names, mounts, conflicts (`running` + `recreate` / `skip · unchanged`), `--force` and the equivalent `nanosb apply` line. |
 | First run | recent projects listed | listed from `recent.json` | Written on every successful create (`[{path, last_used_ms}]`, max 20); "2 branches" is the project's `nanosb/*` branch count (`project_branches`). Hidden when empty. A row opens New agent in that project. |
 | New agent | `anthropic · oauth ✓` | `anthropic · key ✓` | The card says `oauth ✓` only when an OAuth token (e.g. `CLAUDE_CODE_OAUTH_TOKEN`) is configured; the mock configures `ANTHROPIC_API_KEY` so the Secrets chips match the sketch. |
 | New agent | `--project ~/devdone-labs/nanosandbox` | `--project /Users/me/devdone-labs/nanosandbox` | `~` is expanded: the shared `/add` parser needs an existing absolute `--project` and does not expand `~` (the mock's home is `/Users/me`). A form value with spaces has no `/add` line (the parser has no quoting): the preview then shows "Can't be expressed as a single /add line: <field> contains spaces" with copy disabled. |

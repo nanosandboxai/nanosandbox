@@ -1,7 +1,7 @@
 // Dev-only mock IPC for visual parity with desktop/design/sketches/index.html.
 //
 // Loaded only from `main.ts` under `import.meta.env.DEV` when the URL has
-// `?mock=ws|sb|vol|img|img-nocap|first|new|pal|secrets|settings` (plus `&tab=logs|files|snapshots|env` on
+// `?mock=ws|sb|vol|img|img-nocap|first|new|pal|secrets|settings|import` (plus `&tab=logs|files|snapshots|env` on
 // `sb`), so `vite build` drops it (scripts/assert-no-mock.mjs
 // checks dist/ for MOCK_MARKER). It answers every IPC command with the same
 // sample data the sketch shows: claude a3f9c1 / codex 7be210 / goose c41d08
@@ -9,7 +9,8 @@
 // agent sheet's four agents, the palette's `/k` completions, and the drawer
 // tabs' / Volumes data (src/ipc/mock-drawer.ts), and the Secrets / Settings
 // pages, project switcher and upload progress (src/ipc/mock-pages.ts), and
-// the slash commands' tables, details and confirms (src/ipc/mock-commands.ts).
+// the slash commands' tables, details and confirms (src/ipc/mock-commands.ts),
+// and Import sandbox.yml's preview and apply (src/ipc/mock-import.ts).
 import { Channel } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -31,6 +32,7 @@ import { drawerHandle } from "./mock-drawer";
 import { mockCommand, mockConfirm } from "./mock-commands";
 import type { ConfirmAction } from "./bindings/ConfirmAction";
 import { PagesMock } from "./mock-pages";
+import { MOCK_MANIFEST, importHandle } from "./mock-import";
 import type { DrawerTab } from "../drawer";
 import type { NsbShell } from "../components/nsb-shell";
 import type { NsbSandboxes } from "../components/nsb-sandboxes";
@@ -39,9 +41,9 @@ import type { NsbWorkspace } from "../components/nsb-workspace";
 /** A string only this module contains; the build asserts dist/ lacks it. */
 export const MOCK_MARKER = "nsb-dev-mock-ipc";
 
-export type MockScreen = "ws" | "sb" | "vol" | "img" | "img-nocap" | "first" | "new" | "pal" | "secrets" | "settings";
+export type MockScreen = "ws" | "sb" | "vol" | "img" | "img-nocap" | "first" | "new" | "pal" | "secrets" | "settings" | "import";
 
-const SCREENS: readonly MockScreen[] = ["ws", "sb", "vol", "img", "img-nocap", "first", "new", "pal", "secrets", "settings"];
+const SCREENS: readonly MockScreen[] = ["ws", "sb", "vol", "img", "img-nocap", "first", "new", "pal", "secrets", "settings", "import"];
 
 const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots", "env"];
 
@@ -349,6 +351,14 @@ class MockBackend {
     return id;
   }
 
+  /** `import_apply`: an applied entry's headless pane (apply has no exec PTY). */
+  private importPane(sandbox: string, agent: string | null, model: string | null): number {
+    const id = this.nextId++;
+    const p = pane(id, { sandbox, agent, model, project: null, mode: "Headless", status: { kind: "Loading", step: "Attaching terminal" } });
+    void this.update((s) => ({ ...s, panes: [...s.panes, p], ...grid(s.panes.length + 1 - s.hidden.length) }));
+    return id;
+  }
+
   private update(fn: (s: WorkspaceSnapshot) => WorkspaceSnapshot): Promise<void> {
     this.snap = fn(this.snap);
     return emit(WORKSPACE_EVENT, this.snap);
@@ -460,6 +470,9 @@ class MockBackend {
       default: {
         const page = this.pages.handle(cmd, args);
         if (page !== undefined) return page;
+        const send = (channel: number, index: number, message: unknown) => internals().runCallback(channel, { index, message });
+        const imported = importHandle(cmd, args, send, (sandbox, agent, model) => this.importPane(sandbox, agent, model));
+        if (imported !== undefined) return imported;
         const v = drawerHandle(cmd, args, (channel, index, message) => internals().runCallback(channel, { index, message }));
         if (v === undefined) throw unsupported(cmd);
         return v;
@@ -488,7 +501,7 @@ export function installMock(value: string): MockScreen | null {
 /** Put the mounted shell into the sketch screen's state. */
 export async function showScreen(shell: NsbShell, screen: MockScreen, tab: DrawerTab = "overview"): Promise<void> {
   shell.drawLights = true;
-  if (screen === "sb") shell.view = "sandboxes";
+  if (screen === "sb" || screen === "import") shell.view = "sandboxes";
   if (screen === "vol") shell.view = "volumes";
   if (screen === "img" || screen === "img-nocap") shell.view = "images";
   if (screen === "secrets") shell.view = "secrets";
@@ -502,6 +515,10 @@ export async function showScreen(shell: NsbShell, screen: MockScreen, tab: Drawe
       const drawer = table.shadowRoot?.querySelector("nsb-sandbox-drawer");
       if (drawer) drawer.tab = tab;
     }
+  }
+  if (screen === "import") {
+    const table = shell.shadowRoot?.querySelector<NsbSandboxes>("nsb-sandboxes");
+    if (table) table.importPath = MOCK_MANIFEST;
   }
   if (screen === "ws") {
     await delay(300);
