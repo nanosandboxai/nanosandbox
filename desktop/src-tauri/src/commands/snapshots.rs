@@ -106,6 +106,32 @@ pub fn fork_name(sandbox: &str, seed: u64) -> String {
     format!("{sandbox}-fork-{:04x}", seed & 0xffff)
 }
 
+/// A fork name no existing sandbox (`taken`) uses: [`fork_name`] with
+/// `seed`, then with the following seeds. Fails after 64 taken names rather
+/// than create over an existing sandbox.
+pub fn free_fork_name(
+    sandbox: &str,
+    seed: u64,
+    taken: &std::collections::HashSet<String>,
+) -> Result<String, ApiError> {
+    (0..64u64)
+        .map(|i| fork_name(sandbox, seed.wrapping_add(i)))
+        .find(|n| !taken.contains(n))
+        .ok_or_else(|| {
+            ApiError::new(
+                crate::error::ApiErrorCode::Conflict,
+                format!("no free fork name for '{sandbox}' (64 tried)"),
+            )
+        })
+}
+
+/// A collision-free fork name for `sandbox`, checked against every sandbox
+/// the runtime knows.
+fn new_fork_name(client: &SandboxClient, sandbox: &str) -> Result<String, ApiError> {
+    let taken = client.list(true)?.into_iter().map(|i| i.name).collect();
+    free_fork_name(sandbox, seed()?, &taken)
+}
+
 /// Materialise `snapshot` as the new sandbox `name`.
 pub fn fork(
     client: &SandboxClient,
@@ -132,11 +158,11 @@ pub fn remove(
     Ok(())
 }
 
-fn seed() -> u64 {
+fn seed() -> Result<u64, ApiError> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| u64::from(d.subsec_nanos()) ^ d.as_secs())
-        .unwrap_or_default()
+        .map_err(|e| ApiError::internal(format!("the system clock is before 1970: {e}")))
 }
 
 #[tauri::command]
@@ -181,7 +207,7 @@ pub async fn snapshot_fork(
 ) -> Result<String, ApiError> {
     blocking(move || {
         let (client, status) = connect(&app)?;
-        let name = fork_name(&sandbox, seed());
+        let name = new_fork_name(&client, &sandbox)?;
         fork(&client, &status.capabilities, &snapshot, &name)?;
         app.state::<Watchers>().nudge();
         Ok(name)
@@ -195,7 +221,7 @@ pub async fn sandbox_fork(app: AppHandle, sandbox: String) -> Result<String, Api
     blocking(move || {
         let (client, status) = connect(&app)?;
         let snap = create(&client, &status.capabilities, &sandbox)?;
-        let name = fork_name(&sandbox, seed());
+        let name = new_fork_name(&client, &sandbox)?;
         fork(&client, &status.capabilities, &snap.id, &name)?;
         app.state::<Watchers>().nudge();
         Ok(name)
@@ -296,5 +322,18 @@ mod tests {
     fn fork_names_are_derived_from_the_sandbox() {
         assert_eq!(fork_name("box", 0x1_2345), "box-fork-2345");
         assert_eq!(fork_name("box", 7), "box-fork-0007");
+    }
+
+    #[test]
+    fn fork_names_never_collide_with_existing_sandboxes() {
+        let none = std::collections::HashSet::new();
+        assert_eq!(free_fork_name("box", 7, &none).unwrap(), "box-fork-0007");
+        let taken: std::collections::HashSet<String> =
+            ["box-fork-0007".to_string(), "box-fork-0008".to_string()].into();
+        assert_eq!(free_fork_name("box", 7, &taken).unwrap(), "box-fork-0009");
+        let all: std::collections::HashSet<String> =
+            (0..64).map(|i| fork_name("box", 7 + i)).collect();
+        assert!(free_fork_name("box", 7, &all).is_err());
+        assert!(seed().is_ok());
     }
 }
