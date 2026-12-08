@@ -14,6 +14,7 @@ pub mod settings;
 pub mod snapshots;
 pub mod volumes;
 pub mod workspace;
+pub mod ws_upload;
 
 #[cfg(test)]
 mod tests {

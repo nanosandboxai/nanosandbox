@@ -340,6 +340,11 @@ export function fsUpload(sandbox: string, hostPaths: string[], dest: string): Pr
   return call<UploadHandle>("fs_upload", { sandbox, hostPaths, dest });
 }
 
+/** The Workspace drawer's upload: into the sandbox's uploads folder (created first). */
+export function fsUploadWorkspace(sandbox: string, hostPaths: string[]): Promise<UploadHandle> {
+  return call<UploadHandle>("fs_upload_workspace", { sandbox, hostPaths });
+}
+
 export async function onUpload(cb: (p: UploadProgress) => void): Promise<UnlistenFn> {
   if (!inTauri()) return () => {};
   return listen<UploadProgress>(UPLOAD_EVENT, (event) => cb(event.payload));

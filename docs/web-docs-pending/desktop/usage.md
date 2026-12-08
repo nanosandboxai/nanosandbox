@@ -53,8 +53,8 @@ keep running) and New agent starts in it. The choice is remembered.
 The drawer next to the grid shows the focused pane's project, branch, model
 and uptime, its changed files, *View diff*, *Upload…* and *Env*, and the MCP
 servers from `sandbox.yml`. *Upload…* copies host files into the sandbox at
-`/home/developer`, the agent's project folder (100 MB per file, symlinks
-skipped), with progress in the drawer.
+`/home/developer/.uploads` (the same folder as the TUI's uploads, created if
+missing; 100 MB per file, symlinks skipped), with progress in the drawer.
 
 ## New agent
 

@@ -3,6 +3,7 @@ import { setPlatform } from "./fixtures";
 import type { CommandOutcome } from "../src/ipc/bindings/CommandOutcome";
 import type { Pane } from "../src/ipc/bindings/Pane";
 import type { WorkspaceSnapshot } from "../src/ipc/bindings/WorkspaceSnapshot";
+import wsUploadRs from "../src-tauri/src/commands/ws_upload.rs?raw";
 
 const ipc = vi.hoisted(() => ({
   calls: [] as string[],
@@ -50,7 +51,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     paneMcp: async () => [],
     paneDiff: async () => "M\tsrc/lib.rs",
     paneEnvList: async () => [],
-    fsUpload: async (...args: unknown[]) => {
+    fsUploadWorkspace: async (...args: unknown[]) => {
       ipc.uploads.push(args);
       if (ipc.uploadError) throw ipc.uploadError;
       return { upload_id: 7 };
@@ -370,6 +371,8 @@ describe("nsb-workspace", () => {
       ["Env", false]
     ]);
     expect(buttons[1]?.title).toBe(`Upload host files into sb-1:${WORKSPACE_UPLOAD_DEST}`);
+    // The Rust command is the source of the folder; this copy must match it.
+    expect(wsUploadRs).toContain(`pub const UPLOAD_DIR: &str = "${WORKSPACE_UPLOAD_DEST}";`);
     el.remove();
   });
 
@@ -383,20 +386,24 @@ describe("nsb-workspace", () => {
     dialog.picked = ["/Users/me/notes.md", "/Users/me/data"];
     const upload = () => [...(drawer.shadowRoot?.querySelectorAll<HTMLButtonElement>(".actions .btn") ?? [])][1];
     upload()?.click();
-    await vi.waitFor(() => expect(ipc.uploads).toEqual([["sb-2", ["/Users/me/notes.md", "/Users/me/data"], "/home/developer"]]));
+    await vi.waitFor(() => expect(ipc.uploads).toEqual([["sb-2", ["/Users/me/notes.md", "/Users/me/data"]]]));
     await drawer.updateComplete;
     expect(upload()?.disabled).toBe(true);
-    const progress = { upload_id: 7, sandbox: "sb-2", file: "/home/developer/notes.md", sent: 50, total: 200, done: false, error: null, skipped: [] };
+    const progress = { upload_id: 7, sandbox: "sb-2", file: "/home/developer/.uploads/notes.md", sent: 50, total: 200, done: false, error: null, skipped: [] };
     ipc.onUpload?.({ ...progress, upload_id: 3 }); // another upload (the Files tab's): ignored
     ipc.onUpload?.(progress);
     await drawer.updateComplete;
     expect(drawer.shadowRoot?.querySelector('[role="status"]')?.textContent?.replace(/\s+/g, " ")).toContain("Uploading notes.md 25%");
     ipc.onUpload?.({ ...progress, sent: 200, done: true, skipped: ["/Users/me/data/link (symlink)"] });
     await el.updateComplete;
-    expect(text(el)).toContain("Uploaded 200 B into sb-2:/home/developer");
+    expect(text(el)).toContain("Uploaded 200 B into sb-2:/home/developer/.uploads");
     expect(text(el)).toContain("Skipped 1: /Users/me/data/link (symlink)");
     await drawer.updateComplete;
     expect(upload()?.disabled).toBe(false);
+    // The uploads folder could not be created: the reason is shown, nothing runs.
+    ipc.uploadError = { code: "Internal", message: "cannot create /home/developer/.uploads: permission denied" };
+    upload()?.click();
+    await vi.waitFor(() => expect(text(el)).toContain("Upload to sb-2 failed: cannot create /home/developer/.uploads: permission denied"));
     // A refused plan (e.g. a file over 100 MB) is shown, nothing runs.
     ipc.uploadError = { code: "Conflict", message: "big.iso is 120 MB; the limit is 100 MB" };
     upload()?.click();

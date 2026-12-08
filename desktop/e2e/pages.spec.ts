@@ -60,5 +60,5 @@ test("workspace_drawer_uploads_with_progress", async ({ page }) => {
   await page.goto("/?mock=ws");
   const drawer = page.locator("nsb-ws-drawer");
   await drawer.getByRole("button", { name: "Upload…" }).click();
-  await expect(page.locator("nsb-workspace .out")).toContainText("Uploaded 4.0 KB into claude-a3f9c1:/home/developer");
+  await expect(page.locator("nsb-workspace .out")).toContainText("Uploaded 4.0 KB into claude-a3f9c1:/home/developer/.uploads");
 });

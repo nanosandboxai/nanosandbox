@@ -416,39 +416,50 @@ pub async fn fs_upload(
         require_cap(&status.capabilities, "fs")?;
         let paths: Vec<PathBuf> = host_paths.into_iter().map(PathBuf::from).collect();
         let plan = plan_upload(&paths, &dest)?;
-        let upload_id = NEXT_UPLOAD.fetch_add(1, Ordering::Relaxed) + 1;
-        let handle = app.clone();
-        std::thread::Builder::new()
-            .name(format!("upload-{upload_id}"))
-            .spawn(move || {
-                let total = plan.total();
-                let mut progress = UploadProgress {
-                    upload_id,
-                    sandbox: sandbox.clone(),
-                    file: String::new(),
-                    sent: 0,
-                    total,
-                    done: false,
-                    error: None,
-                    skipped: plan.skipped.clone(),
-                };
-                let sb = client.sandbox(sandbox);
-                let result = run_upload(&sb, &plan, &mut |file, sent| {
-                    progress.file = file.to_string();
-                    progress.sent = sent;
-                    emit_progress(&handle, &progress);
-                });
-                progress.done = true;
-                match result {
-                    Ok(sent) => progress.sent = sent,
-                    Err(e) => progress.error = Some(e.message),
-                }
-                emit_progress(&handle, &progress);
-            })
-            .map_err(|e| ApiError::internal(format!("spawn upload: {e}")))?;
-        Ok(UploadHandle { upload_id })
+        spawn_upload(&app, client, sandbox, plan)
     })
     .await
+}
+
+/// Copy `plan` into `sandbox` on a background thread, with progress on
+/// [`UPLOAD_EVENT`]. Everything was checked before this is called.
+pub(crate) fn spawn_upload(
+    app: &AppHandle,
+    client: SandboxClient,
+    sandbox: String,
+    plan: UploadPlan,
+) -> Result<UploadHandle, ApiError> {
+    let upload_id = NEXT_UPLOAD.fetch_add(1, Ordering::Relaxed) + 1;
+    let handle = app.clone();
+    std::thread::Builder::new()
+        .name(format!("upload-{upload_id}"))
+        .spawn(move || {
+            let total = plan.total();
+            let mut progress = UploadProgress {
+                upload_id,
+                sandbox: sandbox.clone(),
+                file: String::new(),
+                sent: 0,
+                total,
+                done: false,
+                error: None,
+                skipped: plan.skipped.clone(),
+            };
+            let sb = client.sandbox(sandbox);
+            let result = run_upload(&sb, &plan, &mut |file, sent| {
+                progress.file = file.to_string();
+                progress.sent = sent;
+                emit_progress(&handle, &progress);
+            });
+            progress.done = true;
+            match result {
+                Ok(sent) => progress.sent = sent,
+                Err(e) => progress.error = Some(e.message),
+            }
+            emit_progress(&handle, &progress);
+        })
+        .map_err(|e| ApiError::internal(format!("spawn upload: {e}")))?;
+    Ok(UploadHandle { upload_id })
 }
 
 #[cfg(test)]

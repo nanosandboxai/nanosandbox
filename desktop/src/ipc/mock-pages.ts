@@ -105,6 +105,8 @@ export class PagesMock {
       }
       case "fs_upload":
         return this.upload(String(args.sandbox), Array.isArray(args.hostPaths) ? args.hostPaths.map(String) : [], String(args.dest));
+      case "fs_upload_workspace":
+        return this.upload(String(args.sandbox), Array.isArray(args.hostPaths) ? args.hostPaths.map(String) : [], "/home/developer/.uploads");
       default:
         return undefined;
     }

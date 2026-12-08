@@ -7,7 +7,7 @@ import type { McpServer } from "../ipc/bindings/McpServer";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { UploadProgress } from "../ipc/bindings/UploadProgress";
-import { fsUpload, onUpload, paneChangedFiles, paneDiff, paneEnvList, paneMcp, toApiError } from "../ipc/client";
+import { fsUploadWorkspace, onUpload, paneChangedFiles, paneDiff, paneEnvList, paneMcp, toApiError } from "../ipc/client";
 import { duration } from "../format";
 import { fileSize, percent } from "../drawer";
 import { shortId } from "../panes";
@@ -19,19 +19,20 @@ export interface ShowDetail {
 }
 
 /**
- * Where the drawer's Upload… puts files: the guest home, where an agent's
- * project clone is mounted (`sandbox::deploy::GUEST_HOME`), so the agent
- * sees them in its working tree.
+ * Where the drawer's Upload… puts files: the TUI's uploads folder. The Rust
+ * `commands::ws_upload::UPLOAD_DIR` is the source (it creates the folder
+ * first); a test keeps this copy equal to it.
  */
-export const WORKSPACE_UPLOAD_DEST = "/home/developer";
+export const WORKSPACE_UPLOAD_DEST = "/home/developer/.uploads";
 
 /**
  * The Workspace's 240 px right drawer (sketch `.side`): the focused pane's
  * facts, its changed files (`git status` of the project clone), View diff /
  * Upload… / Env, and the MCP servers from `sandbox.yml`. Fires `nsb-show`
  * (detail: ShowDetail) with diff/env/upload output and failures. Upload…
- * uses the Files tab's upload (same plan, size limit and symlink rules) into
- * [`WORKSPACE_UPLOAD_DEST`] of the focused pane's sandbox, with progress here.
+ * uses the Files tab's upload rules (same plan, size limit and symlink rules)
+ * into [`WORKSPACE_UPLOAD_DEST`] of the focused pane's sandbox (created
+ * first; a failure to create it is shown), with progress here.
  */
 export class NsbWsDrawer extends LitElement {
   static properties = {
@@ -219,7 +220,7 @@ export class NsbWsDrawer extends LitElement {
     if (!pane || paths.length === 0) return;
     this.starting = true;
     try {
-      const h = await fsUpload(pane.sandbox, paths, WORKSPACE_UPLOAD_DEST);
+      const h = await fsUploadWorkspace(pane.sandbox, paths);
       this.starting = false;
       this.upload = { upload_id: h.upload_id, sandbox: pane.sandbox, file: "", sent: 0, total: 0, done: false, error: null, skipped: [] };
       const seen = this.early.get(h.upload_id);

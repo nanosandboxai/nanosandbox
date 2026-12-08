@@ -103,6 +103,7 @@ pub fn run() {
             commands::fs::fs_list,
             commands::fs::fs_read,
             commands::fs::fs_upload,
+            commands::ws_upload::fs_upload_workspace,
             commands::snapshots::snapshot_list,
             commands::snapshots::snapshot_create,
             commands::snapshots::snapshot_restore,
