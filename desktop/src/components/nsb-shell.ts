@@ -34,6 +34,7 @@ import "./nsb-statusbar";
 import "./nsb-sandboxes";
 import "./nsb-workspace";
 import "./nsb-volumes";
+import "./nsb-images";
 import type { OpenTerminalDetail } from "./nsb-sandbox-drawer";
 import type { RecentProject } from "./nsb-first-run";
 
@@ -45,7 +46,6 @@ export function incompatibleMessage(runtimeVersion: string | null): string {
 
 /** What the not-yet-built views say, and which task delivers them. */
 const COMING: Partial<Record<ViewKey, string>> = {
-  images: "Images arrive in Task 11.",
   secrets: "Secrets are per sandbox: Sandboxes → a sandbox → Env."
 };
 
@@ -603,7 +603,9 @@ export class NsbShell extends LitElement {
   }
 
   private mainClass(): string {
-    return this.view === "sandboxes" || this.view === "workspace" || this.view === "volumes" ? "fill" : "";
+    return this.view === "sandboxes" || this.view === "workspace" || this.view === "volumes" || this.view === "images"
+      ? "fill"
+      : "";
   }
 
   /** The non-Workspace view's content (the Workspace itself is in `render`). */
@@ -617,6 +619,9 @@ export class NsbShell extends LitElement {
         @nsb-visible-names=${(e: CustomEvent<string[]>) => this.subscribeMetrics(e.detail)}
         @nsb-open-terminal=${(e: CustomEvent<OpenTerminalDetail>) => void this.openTerminal(e.detail.name)}
       ></nsb-sandboxes>`;
+    }
+    if (this.view === "images") {
+      return html`<nsb-images .capabilities=${this.bootstrap?.runtime.capabilities ?? []}></nsb-images>`;
     }
     if (this.view === "volumes") {
       return html`<nsb-volumes .capabilities=${this.bootstrap?.runtime.capabilities ?? []}></nsb-volumes>`;

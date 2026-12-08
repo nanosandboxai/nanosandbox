@@ -9,11 +9,12 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 | 2 · Sandboxes (`#sb`) | `sb-sketch.png` | `sb-app.png` (`?mock=sb`) |
 | 2 · Sandboxes, drawer Logs tab | `sb-logs-sketch.png` (the sketch draws Overview only) | `sb-logs-app.png` (`?mock=sb&tab=logs`) |
 | 5 · Images & Volumes (`#vol`), Volumes half | `vol-sketch.png` | `vol-app.png` (`?mock=vol`) |
+| 5 · Images & Volumes (`#vol`), Images half | `img-sketch.png` | `img-app.png` (`?mock=img`, runtime advertises `images`) and `img-nocap-app.png` (`?mock=img-nocap`, it does not) |
 | 3 · New agent (`#new`) | `new-sketch.png` | `new-app.png` (`?mock=new`) |
 | 4 · ⌘K palette (`#pal`) | `pal-sketch.png` | `pal-app.png` (`?mock=pal`) |
 | 6 · First run (`#first`) | `first-sketch.png` | `first-app.png` (`?mock=first`) |
 
-The Images half of screen 5 is built in Task 11. The sketch draws no Logs,
+The sketch draws no Logs,
 Files, Snapshots or Env tab, so those reuse its visual language: the `.logs`
 block (log stream, file preview), `.kv`, the `table`/`th`/`td`/`.rowact`
 styles and `.btn` (`src/components/drawer.styles.ts`). `?mock=sb&tab=` takes
@@ -23,7 +24,7 @@ styles and `.btn` (`src/components/drawer.styles.ts`). `?mock=sb&tab=` takes
 
 ```bash
 npm --prefix desktop run dev
-# app:    http://localhost:1420/?mock=ws   (or sb, sb&tab=logs, vol, first, new, pal)
+# app:    http://localhost:1420/?mock=ws   (or sb, sb&tab=logs, vol, img, img-nocap, first, new, pal)
 # sketch: http://localhost:1420/design/sketches/index.html (keys 1–7 switch screens)
 ```
 
@@ -61,7 +62,7 @@ inconsistency inside the sketch. No value is invented to close a gap.
 | Logs tab (not drawn) | — | toolbar "Following · N lines" + Resume / Clear, then the `.logs` block filling the drawer | Follows `logs_follow` (newest 500 lines, then live); leaving the tab, picking another sandbox or closing the drawer stops the stream (`logs_stop`); Resume continues after the last line's cursor. |
 | Files tab (not drawn) | — | breadcrumb path + Upload…, Name / Size table, preview in a `.logs` block | Preview reads at most 1 MiB. Upload… (file picker) or dropping files on the window uploads into the current directory with a progress line; limits as the TUI (100 MB per file, no symlinks). |
 | Snapshots / Env tabs (not drawn) | — | `table` + `.rowact` (Restore · Fork · ✕ / ✕), Snapshot now, a NAME + password form | Restore needs the sandbox stopped; Restore, delete and secret removal ask first. Secret values are never shown (`••••••••`); a typed value is sent once and the field is cleared. |
-| Volumes | under the Images table, head at x 72 | its own page (Volumes rail item), head at x 68 | Images is Task 11; the Volumes page lines up with the other page heads. Columns use the sketch's measured widths (`VOLUME_COLUMNS`), so Name / Backing / Size / Mounted in start at the sketch's x. |
+| Volumes | under the Images table, head at x 72 | its own page (Volumes rail item), head at x 68 | Images and Volumes are separate rail items; the Volumes page lines up with the other page heads. Columns use the sketch's measured widths (`VOLUME_COLUMNS`), so Name / Backing / Size / Mounted in start at the sketch's x. |
 | Volumes | 3 · 2.1 GB, `pg-data disk-image · ext4` | same (mock data) | The runtime serves volume verbs through a running sandbox: with none running, the page says so instead of listing. "Mounted in" comes from each sandbox's `config.json` mounts. Browse reveals the backing directory in Finder. |
 | Sandbox drawer | Pause enabled | Pause dimmed | Same capability reason as the rows. |
 | Sandboxes head | Import sandbox.yml | same look, inert | No task in the desktop plan builds import yet (tooltip says so). |
@@ -76,3 +77,7 @@ inconsistency inside the sketch. No value is invented to close a gap.
 | Palette, New agent | empty main area behind the scrim | the Workspace behind the scrim | The overlay covers the live view; the sketch draws an empty one. |
 | Palette | sign-in toast at the window's bottom right, above the scrim | in the claude pane, under the scrim | The toast stays the existing per-pane `nsb-toast` (heading now `Sign-in link detected · <agent>`), shown in the pane whose terminal printed the link. |
 | Symbol glyphs (◇ ⊖ ⤢ ⌕ ▾ ＋) | system fallback font | system fallback where unicode-range is honoured | The sketch loads Google's subsets of Inter; the app bundles the full Inter 4.1 with the same subset `unicode-range` (`src/styles/fonts.css`). Headless Chrome honours it (PNGs match); some embedded Chromium builds render these glyphs with Inter's own shapes instead. Subsetting the woff2 files would make it engine-independent. |
+| Images | banner and rows together ("Data below is illustrative") | `img-app.png`: rows, no banner; `img-nocap-app.png`: banner, no rows | The sketch draws the no-capability banner over sample data. The app never shows invented data: with the `images` capability it lists the real cache and hides the banner, without it it shows the banner ("Preview — needs the `images` protocol capability …", the sketch's amber box) and lists nothing, with Pull… / Prune unused disabled. So the app's table starts 45 px higher (y 89) than the sketch's (y 134); head, buttons and every column x match (68 / 134 / 1000 / 1062; columns 56 / 476 / 638 / 780 / 948 / 1084 via `IMAGE_COLUMNS`). |
+| Images | `7 cached · 6.4 GB` over six rows (3.9 GB) | `7 cached · 6.4 GB` over seven rows | The subtitle is computed from the rows. The mock adds `ghcr.io/nanosandboxai/opencode:latest` (2.5 GB, used by the mock's `opencode-91aa4e`), the seventh image the sketch's own head counts; the six sketch rows keep their order (sorted by the Image column). |
+| Images | Tag in sans (the sketch's `td.mono` rule does not match its `td .mono` CSS) | Tag in mono | The sketch's markup marks the Tag cell `mono` and the task asks for it; unlike Volumes' Backing, Tag keeps the monospace face. |
+| Images | `⟳ ✕` as text | `⟳` re-pull, `✕` remove buttons | ⟳ pulls the image again with progress; ✕ and Prune unused ask first (an image a sandbox uses needs "Remove anyway"; the runtime refuses while one of them runs). Pull… opens a reference field with a progress line and Cancel. |

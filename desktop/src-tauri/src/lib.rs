@@ -45,6 +45,7 @@ pub fn run() {
         .manage(workspace)
         .manage(commands::app::Notices::default())
         .manage(commands::logs::LogStreams::default())
+        .manage(commands::images::ImagePulls::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -113,6 +114,11 @@ pub fn run() {
             commands::volumes::volume_create,
             commands::volumes::volume_remove,
             commands::volumes::volume_browse,
+            commands::images::image_list,
+            commands::images::image_pull,
+            commands::images::image_pull_cancel,
+            commands::images::image_remove,
+            commands::images::image_prune,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| {

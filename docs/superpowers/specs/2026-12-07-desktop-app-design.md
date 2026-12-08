@@ -71,7 +71,8 @@ place to see and clean up everything the runtime owns.
 - **`sandbox` crate links libkrun** (`runtime` dep). The desktop must not link
   it; agent-aware spec building (agent registry, models/providers, project
   `git clone --local` mount) has to be reachable without FFI (see §5.4).
-- **No image verbs** in the protocol today. Images view needs new verbs (§5.5).
+- **No image verbs** in the protocol at design time; DSK-11 added them behind
+  the helper-only `images` capability (§5.5, `docs/protocol/protocol.md`).
 - **PTY output is a UTF-8 `String` inside NDJSON** (`GuestEvent::Stdout {
   data: String }`), and `ExecPtySession::send_input` uses
   `from_utf8_lossy`. Throughput is fine, but multi-byte sequences split across
@@ -210,7 +211,9 @@ in `desktop/design/parity/`):
   limit, so the runtime never resolves a host path), Snapshots, Env/Secrets
   (names only; values go one way, into the runtime). Each tab is hidden when
   the runtime lacks its capability. "Open terminal" sends it to the Workspace.
-- **Images / Volumes:** tables; Images is read-only until §5.5 verbs exist.
+- **Images / Volumes:** tables. Images lists, pulls (streamed progress,
+  cancellable), removes and prunes through the §5.5 verbs, and shows a
+  "needs the images capability" banner when the runtime does not advertise them.
   The helper serves volume verbs through a sandbox's supervisor, so the
   Volumes view lists through the first running sandbox (and says so when none
   runs).
@@ -330,13 +333,16 @@ Required for full console parity; each lands in `crates/protocol`, the helper,
 `docs/protocol/*`, and SDK conformance per AGENTS.md rules:
 
 - `images` capability: `image/list`, `image/pull` (streamed progress),
-  `image/remove`, `image/prune`.
+  `image/remove`, `image/prune`. **Landed (DSK-11)** as the wire verbs
+  `image_list` / `image_pull` / `image_remove` / `image_prune`, advertised by
+  the `nanosb-runtime` helper only; protocol version unchanged (additive).
 - `watch` capability (nice-to-have): `list_watch` streaming state changes, to
   replace polling.
 - Optional `pty_binary` capability: raw length-prefixed PTY frames on a side
   socket, only if measurement in §6 shows base64 NDJSON is the bottleneck.
 
-The app works without them (Images shows "requires runtime ≥ x.y").
+The app works without them (Images shows the "Preview — needs the images
+protocol capability" banner and lists nothing).
 
 ## 6. Performance budget
 

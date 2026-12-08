@@ -35,6 +35,10 @@ import type { SnapshotRow } from "./bindings/SnapshotRow";
 import type { UploadHandle } from "./bindings/UploadHandle";
 import type { UploadProgress } from "./bindings/UploadProgress";
 import type { VolumeRow } from "./bindings/VolumeRow";
+import type { ImagePruneReport } from "./bindings/ImagePruneReport";
+import type { ImagePullEvent } from "./bindings/ImagePullEvent";
+import type { ImageRow } from "./bindings/ImageRow";
+import type { PullHandle } from "./bindings/PullHandle";
 
 export const RUNTIME_EVENT = "app://runtime";
 export const SANDBOXES_EVENT = "app://sandboxes";
@@ -393,4 +397,30 @@ export function volumeRemove(name: string): Promise<void> {
 /** Reveal the volume's backing directory in the file manager. */
 export function volumeBrowse(name: string): Promise<void> {
   return call<void>("volume_browse", { name });
+}
+
+// ── images ────────────────────────────────────────────────────────────────
+
+export function imageList(): Promise<ImageRow[]> {
+  return call<ImageRow[]>("image_list");
+}
+
+/** Pull (or re-pull) `reference`; progress and the end arrive on `onEvent`. */
+export function imagePull(reference: string, onEvent: (ev: ImagePullEvent) => void): Promise<PullHandle> {
+  const channel = new Channel<ImagePullEvent>(onEvent);
+  return call<PullHandle>("image_pull", { reference, onEvent: channel });
+}
+
+/** Cancel a running pull (the runtime aborts it; nothing partial is kept). */
+export function imagePullCancel(handle: PullHandle): Promise<void> {
+  return call<void>("image_pull_cancel", { handle });
+}
+
+/** Remove a cached image; `force` also removes one stopped sandboxes use. */
+export function imageRemove(reference: string, force: boolean): Promise<void> {
+  return call<void>("image_remove", { reference, force });
+}
+
+export function imagePrune(): Promise<ImagePruneReport> {
+  return call<ImagePruneReport>("image_prune");
 }

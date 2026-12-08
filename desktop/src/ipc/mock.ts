@@ -1,7 +1,7 @@
 // Dev-only mock IPC for visual parity with desktop/design/sketches/index.html.
 //
 // Loaded only from `main.ts` under `import.meta.env.DEV` when the URL has
-// `?mock=ws|sb|vol|first|new|pal` (plus `&tab=logs|files|snapshots|env` on
+// `?mock=ws|sb|vol|img|img-nocap|first|new|pal` (plus `&tab=logs|files|snapshots|env` on
 // `sb`), so `vite build` drops it (scripts/assert-no-mock.mjs
 // checks dist/ for MOCK_MARKER). It answers every IPC command with the same
 // sample data the sketch shows: claude a3f9c1 / codex 7be210 / goose c41d08
@@ -34,9 +34,9 @@ import type { NsbWorkspace } from "../components/nsb-workspace";
 /** A string only this module contains; the build asserts dist/ lacks it. */
 export const MOCK_MARKER = "nsb-dev-mock-ipc";
 
-export type MockScreen = "ws" | "sb" | "vol" | "first" | "new" | "pal";
+export type MockScreen = "ws" | "sb" | "vol" | "img" | "img-nocap" | "first" | "new" | "pal";
 
-const SCREENS: readonly MockScreen[] = ["ws", "sb", "vol", "first", "new", "pal"];
+const SCREENS: readonly MockScreen[] = ["ws", "sb", "vol", "img", "img-nocap", "first", "new", "pal"];
 
 const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots", "env"];
 
@@ -384,7 +384,11 @@ class MockBackend {
     const id = typeof args.id === "number" ? args.id : -1;
     switch (cmd) {
       case "app_bootstrap":
-        return BOOTSTRAP;
+        // `img` adds the helper's `images` capability; `img-nocap` (and every
+        // other screen) is a runtime without it, like the sketch's screen 6.
+        return this.screen === "img"
+          ? { ...BOOTSTRAP, runtime: { ...BOOTSTRAP.runtime, capabilities: [...BOOTSTRAP.runtime.capabilities, "images"] } }
+          : BOOTSTRAP;
       case "sandboxes_list":
         return this.rows;
       case "workspace_snapshot":
@@ -471,6 +475,7 @@ export async function showScreen(shell: NsbShell, screen: MockScreen, tab: Drawe
   shell.drawLights = true;
   if (screen === "sb") shell.view = "sandboxes";
   if (screen === "vol") shell.view = "volumes";
+  if (screen === "img" || screen === "img-nocap") shell.view = "images";
   await shell.updateComplete;
   if (screen === "sb") {
     const table = shell.shadowRoot?.querySelector<NsbSandboxes>("nsb-sandboxes");

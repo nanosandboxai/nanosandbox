@@ -1,6 +1,6 @@
 // Dev-only mock data for the sandbox drawer tabs and the Volumes view
 // (imported only by src/ipc/mock.ts, so `vite build` drops it too). Values
-// follow the sketch: claude-a3f9c1's recent logs, screen 5's three volumes.
+// follow the sketch: claude-a3f9c1's recent logs, screen 5's images and volumes.
 import { Channel } from "@tauri-apps/api/core";
 import type { FsEntryDto } from "./bindings/FsEntryDto";
 import type { FsPreview } from "./bindings/FsPreview";
@@ -9,6 +9,8 @@ import type { LogLineDto } from "./bindings/LogLineDto";
 import type { SecretName } from "./bindings/SecretName";
 import type { SnapshotRow } from "./bindings/SnapshotRow";
 import type { VolumeRow } from "./bindings/VolumeRow";
+import type { ImagePullEvent } from "./bindings/ImagePullEvent";
+import type { ImageRow } from "./bindings/ImageRow";
 
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
@@ -82,8 +84,46 @@ export const VOLUMES: VolumeRow[] = [
 
 type Send = (channelId: number, index: number, message: unknown) => void;
 
+const DAY = 86_400_000;
+
+/** Screen 5's images (plus opencode, which the mock's opencode-91aa4e uses): 7 cached · 6.4 GB. */
+function images(now: number): ImageRow[] {
+  const row = (reference: string, name: string, tag: string, bytes: number, used_by: string[], days: number): ImageRow => ({
+    reference,
+    name,
+    tag,
+    digest: `sha256:${(name + tag).length.toString(16).padStart(4, "0")}e1f0`,
+    size_bytes: Math.round(bytes),
+    pulled_at_ms: now - days * DAY,
+    used_by
+  });
+  return [
+    row("ghcr.io/nanosandboxai/claude:latest", "ghcr.io/nanosandboxai/claude", "latest", 1.2 * GIB, ["claude-a3f9c1"], 2),
+    row("ghcr.io/nanosandboxai/codex:latest", "ghcr.io/nanosandboxai/codex", "latest", 1.1 * GIB, ["codex-7be210"], 2),
+    row("ghcr.io/nanosandboxai/goose:1.12", "ghcr.io/nanosandboxai/goose", "1.12", 980 * MIB, ["goose-c41d08"], 5),
+    row("ghcr.io/nanosandboxai/opencode:latest", "ghcr.io/nanosandboxai/opencode", "latest", 2.5 * GIB, ["opencode-91aa4e"], 2),
+    row("docker.io/library/node:22-alpine", "node", "22-alpine", 142 * MIB, ["web-preview"], 7),
+    row("docker.io/library/postgres:17", "postgres", "17", 438 * MIB, ["pg-test"], 8),
+    row("docker.io/library/ubuntu:24.04", "ubuntu", "24.04", 78 * MIB, [], 21)
+  ];
+}
+
+/** A mock pull: three layers stream in, then the pull completes. */
+function mockPull(channel: unknown, send: Send): void {
+  if (!(channel instanceof Channel)) return;
+  const layers = ["sha256:9a1f", "sha256:4c2e", "sha256:77d0"];
+  const events: ImagePullEvent[] = [];
+  for (const layer of layers) {
+    events.push({ kind: "Progress", layer, current: 0, total: 24 * MIB, done: false });
+    events.push({ kind: "Progress", layer, current: 12 * MIB, total: 24 * MIB, done: false });
+    events.push({ kind: "Progress", layer, current: 24 * MIB, total: 24 * MIB, done: true });
+  }
+  events.push({ kind: "End", error: null, cancelled: false });
+  events.forEach((ev, i) => setTimeout(() => send(channel.id, i, ev), 60 * (i + 1)));
+}
+
 /**
- * Answer the drawer/Volumes commands; `undefined` for any other command.
+ * Answer the drawer/Volumes/Images commands; `undefined` for any other command.
  * `send` delivers a channel message (the mock's `runCallback`).
  */
 export function drawerHandle(cmd: string, args: Record<string, unknown>, send: Send): unknown {
@@ -126,6 +166,16 @@ export function drawerHandle(cmd: string, args: Record<string, unknown>, send: S
       return SECRETS;
     case "volume_list":
       return VOLUMES;
+    case "image_list":
+      return images(Date.now());
+    case "image_pull":
+      mockPull(args.onEvent, send);
+      return { id: 1 };
+    case "image_pull_cancel":
+    case "image_remove":
+      return null;
+    case "image_prune":
+      return { removed: ["docker.io/library/ubuntu:24.04"], freed_bytes: 78 * MIB };
     default:
       return undefined;
   }
