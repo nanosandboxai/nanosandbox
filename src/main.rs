@@ -2636,8 +2636,8 @@ mod cli {
             }
         }
 
-        // 1. Dead supervisor dirs: only those proven stopped (a parseable
-        // terminal state.json and no answering control socket; see
+        // 1. Dead supervisor dirs: only those proven dead (stopped, crashed
+        // or never started, never with an answering control socket; see
         // `nanosb_host::disk::gc_may_be_live`), the same scan as the TUI's
         // and the desktop's /gc.
         let now = std::time::SystemTime::now();

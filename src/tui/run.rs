@@ -3091,7 +3091,7 @@ fn handle_disk_usage(app: &mut App) {
 /// Scans and checks liveness under one state root, `$NANOSB_HOME` (default
 /// `~/.nanosandbox`): scanning `$HOME/.nanosandbox` while checking liveness
 /// under `$NANOSB_HOME` could remove a running sandbox's directory. Only dirs
-/// proven stopped are removed (`nanosb_host::disk::gc_may_be_live`).
+/// proven dead are removed (`nanosb_host::disk::gc_may_be_live`).
 fn handle_gc(app: &mut App, dry_run: bool) {
     let root = nanosb_host::supervisor::nanosb_home();
     let scan = nanosb_host::disk::gc_scan(&root);

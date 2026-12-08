@@ -43,32 +43,17 @@ fn spawn_supervisor_child(
     sp: &SupervisorSpawn,
     foreground: bool,
 ) -> anyhow::Result<std::process::Child> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::create_dir_all(sp.sandbox_dir.join("logs"))?;
-    let config_path = sp.sandbox_dir.join("config.json");
-    std::fs::write(&config_path, &sp.config_json)?;
-    let deploy = serde_json::json!({
-        "config_json": sp.config_json,
-        "extra_mounts_json": sp.extra_mounts_json,
-    });
-    let deploy_path = sp.sandbox_dir.join("deploy.json");
-    std::fs::write(&deploy_path, deploy.to_string())?;
-    let origin_path = sp.sandbox_dir.join("origin.json");
-    std::fs::write(&origin_path, &sp.origin_json)?;
-    let supervisor_log_path = sp.sandbox_dir.join("logs").join("supervisor.log");
-    let supervisor_log = std::fs::File::create(&supervisor_log_path)?;
-    for path in [
-        &config_path,
-        &deploy_path,
-        &origin_path,
-        &supervisor_log_path,
-    ] {
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
-    }
-    let supervisor_log_err = supervisor_log.try_clone()?;
-
-    let (need_mb, need_cpus) = sandbox_resources(&sp.config_json);
-    crate::capacity::reserve(&sp.name, need_mb, need_cpus).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let supervisor_log = admit_then_write(sp, || {
+        let (need_mb, need_cpus) = sandbox_resources(&sp.config_json);
+        crate::capacity::reserve(&sp.name, need_mb, need_cpus).map_err(|e| anyhow::anyhow!("{e}"))
+    })?;
+    let supervisor_log_err = match supervisor_log.try_clone() {
+        Ok(f) => f,
+        Err(e) => {
+            crate::capacity::release_reservation(&sp.name);
+            return Err(e.into());
+        }
+    };
 
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("__supervise")
@@ -92,6 +77,46 @@ fn spawn_supervisor_child(
             Err(anyhow::anyhow!("failed to spawn supervisor: {}", e))
         }
     }
+}
+
+/// Admit the sandbox (`reserve`) **before** writing its `config.json`,
+/// `deploy.json`, `origin.json` and supervisor log, so an admission
+/// rejection leaves none of them behind (a config-only dir would look like a
+/// sandbox to reconcile and `nanosb gc`). A write failure after admission
+/// releases the reservation. Returns the open supervisor log.
+fn admit_then_write(
+    sp: &SupervisorSpawn,
+    reserve: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<std::fs::File> {
+    reserve()?;
+    write_spawn_files(sp).inspect_err(|_| crate::capacity::release_reservation(&sp.name))
+}
+
+/// Write the files a supervisor reads at start; returns its log file.
+fn write_spawn_files(sp: &SupervisorSpawn) -> anyhow::Result<std::fs::File> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(sp.sandbox_dir.join("logs"))?;
+    let config_path = sp.sandbox_dir.join("config.json");
+    std::fs::write(&config_path, &sp.config_json)?;
+    let deploy = serde_json::json!({
+        "config_json": sp.config_json,
+        "extra_mounts_json": sp.extra_mounts_json,
+    });
+    let deploy_path = sp.sandbox_dir.join("deploy.json");
+    std::fs::write(&deploy_path, deploy.to_string())?;
+    let origin_path = sp.sandbox_dir.join("origin.json");
+    std::fs::write(&origin_path, &sp.origin_json)?;
+    let supervisor_log_path = sp.sandbox_dir.join("logs").join("supervisor.log");
+    let supervisor_log = std::fs::File::create(&supervisor_log_path)?;
+    for path in [
+        &config_path,
+        &deploy_path,
+        &origin_path,
+        &supervisor_log_path,
+    ] {
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+    }
+    Ok(supervisor_log)
 }
 
 /// Extract `(memory_mb, cpus)` from a serialized sandbox config JSON.
@@ -186,4 +211,48 @@ pub fn prepare_agent_spawn(
         exec_pty: interactive_exec
             .map(|(program, args)| (sandbox_dir.join("exec.sock"), program, args)),
     })
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    fn spawn_in(dir: &Path) -> SupervisorSpawn {
+        SupervisorSpawn {
+            name: "nanosb-test-admit".into(),
+            sandbox_dir: dir.to_path_buf(),
+            config_json: r#"{"memory_mb":512,"cpus":1}"#.into(),
+            extra_mounts_json: "[]".into(),
+            boot_env_json: "{}".into(),
+            origin_json: "{}".into(),
+            timeout_secs: 30,
+        }
+    }
+
+    /// An admission rejection writes nothing: no config-only dir that
+    /// reconcile or `nanosb gc` would have to reason about.
+    #[test]
+    fn admission_rejection_leaves_nothing_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sandboxes/nanosb-test-admit");
+        let err =
+            admit_then_write(&spawn_in(&dir), || anyhow::bail!("VM cap reached")).unwrap_err();
+        assert!(err.to_string().contains("VM cap"), "{err}");
+        assert!(!dir.exists(), "nothing written on rejection");
+    }
+
+    #[test]
+    fn admitted_spawn_writes_its_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sandboxes/nanosb-test-admit");
+        admit_then_write(&spawn_in(&dir), || Ok(())).unwrap();
+        for f in [
+            "config.json",
+            "deploy.json",
+            "origin.json",
+            "logs/supervisor.log",
+        ] {
+            assert!(dir.join(f).exists(), "{f}");
+        }
+    }
 }

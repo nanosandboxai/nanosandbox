@@ -3508,6 +3508,7 @@ name = "nanosb-host"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "libc",
  "nanosb-protocol",
  "runtime-config",

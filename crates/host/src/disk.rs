@@ -74,8 +74,8 @@ pub fn usage_lines(usage: &[(&str, u64)]) -> Vec<String> {
 /// What `/gc` found under the state root.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GcScan {
-    /// `<root>/sandboxes/<name>` directories proven stopped
-    /// ([`gc_may_be_live`] is false).
+    /// `<root>/sandboxes/<name>` directories proven dead: stopped, crashed
+    /// or never started ([`gc_may_be_live`] is false).
     pub dead_dirs: Vec<PathBuf>,
     /// Directories under `<root>/clones` (reported, never removed by `/gc`).
     pub clone_trees: usize,
@@ -85,52 +85,187 @@ pub struct GcScan {
 /// sandbox dir: a supervisor may be starting, or briefly too busy to accept.
 pub const SOCKET_GRACE: Duration = Duration::from_secs(10 * 60);
 
+/// Process and clock facts gc's liveness check depends on: a seam so the
+/// PID-reuse and boot-time rules are testable.
+pub trait HostFacts {
+    /// Whether process `pid` exists: `Some(false)` only when `kill(pid, 0)`
+    /// fails with `ESRCH`; `Some(true)` when it succeeds or fails with
+    /// `EPERM`; `None` for anything else (cannot tell).
+    fn pid_alive(&self, pid: i32) -> Option<bool>;
+    /// When the host last booted; `None` when it cannot be read.
+    fn boot_time(&self) -> Option<SystemTime>;
+}
+
+/// [`HostFacts`] of the running host.
+pub struct SystemFacts;
+
+impl HostFacts for SystemFacts {
+    fn pid_alive(&self, pid: i32) -> Option<bool> {
+        if pid <= 0 {
+            return None;
+        }
+        // kill(pid, 0) sends no signal.
+        let rc = unsafe { libc::kill(pid, 0) };
+        if rc == 0 {
+            return Some(true);
+        }
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ESRCH) => Some(false),
+            Some(libc::EPERM) => Some(true),
+            _ => None,
+        }
+    }
+
+    fn boot_time(&self) -> Option<SystemTime> {
+        host_boot_time()
+    }
+}
+
+/// The host's boot time: `sysctl kern.boottime` on macOS.
+#[cfg(target_os = "macos")]
+pub fn host_boot_time() -> Option<SystemTime> {
+    let mut tv = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    let mut len = std::mem::size_of::<libc::timeval>();
+    let name = c"kern.boottime";
+    // SAFETY: `tv`/`len` describe a writable timeval-sized buffer.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            (&mut tv as *mut libc::timeval).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || tv.tv_sec <= 0 {
+        return None;
+    }
+    Some(
+        SystemTime::UNIX_EPOCH
+            + Duration::from_secs(tv.tv_sec as u64)
+            + Duration::from_micros(tv.tv_usec.max(0) as u64),
+    )
+}
+
+/// The host's boot time: `btime` in `/proc/stat` on Linux.
+#[cfg(target_os = "linux")]
+pub fn host_boot_time() -> Option<SystemTime> {
+    parse_proc_stat_btime(&std::fs::read_to_string("/proc/stat").ok()?)
+}
+
+/// The host's boot time (unknown on this platform).
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn host_boot_time() -> Option<SystemTime> {
+    None
+}
+
+/// `btime <secs>` from `/proc/stat` text.
+#[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+fn parse_proc_stat_btime(stat: &str) -> Option<SystemTime> {
+    let secs: u64 = stat
+        .lines()
+        .find_map(|l| l.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+}
+
 /// Whether gc must treat the sandbox dir `dir` as live (never collect it).
 /// Fail-safe: a dir is collectable only with positive evidence that its
-/// supervisor stopped — a readable, parseable `state.json` in a terminal
-/// state (`stopped` / `error`) and no answering `control.sock`. It is kept
-/// when ANY of:
+/// supervisor is gone, and any I/O error counts as "may be live". It is
+/// collectable (`false`) only when `control.sock` does not answer and one
+/// of these holds:
 ///
-/// - `control.sock` answers (or a non-terminal state's owner PID is alive,
-///   see [`SupervisorClient::is_running`](crate::supervisor::client::SupervisorClient::is_running));
-/// - `state.json` is missing, unreadable or unparseable;
-/// - `state.json` says a non-terminal state (`starting` / `running`) — the
-///   supervisor's own reconcile turns a stale one terminal;
-/// - `control.sock` exists, even if it does not answer, and the dir (or the
-///   socket) changed less than [`SOCKET_GRACE`] before `now`. An age that
-///   cannot be read counts as young;
-/// - whether `control.sock` exists cannot be told (an `lstat` error other
-///   than "not found").
+/// 1. **Stopped:** `state.json` parses to a terminal state (`stopped` /
+///    `error`) and there is no `control.sock` file, or both the dir and the
+///    socket file changed at least [`SOCKET_GRACE`] before `now`.
+/// 2. **Crashed:** `state.json` parses to a non-terminal state (`starting` /
+///    `running`), the dir and any `control.sock` file changed at least
+///    [`SOCKET_GRACE`] before `now`, and the supervisor is provably gone:
+///    its `started_at` is before the host's last boot (so a live process
+///    with the same PID is a reuse), or its `supervisor_pid` does not exist
+///    (`kill(pid, 0)` → `ESRCH`). A missing PID, a PID that exists after
+///    a same-boot start, or a boot time / `started_at` that cannot be read
+///    keep it.
+/// 3. **Never started:** there is no `state.json` (`NotFound`), no
+///    `control.sock` file, no `.reserving` admission marker younger than
+///    [`SOCKET_GRACE`], and the dir changed at least [`SOCKET_GRACE`]
+///    before `now` (a create that failed or was rejected).
+///
+/// An unreadable or unparseable `state.json`, an unreadable age, or an
+/// `lstat` error other than "not found" keep the dir.
 pub fn gc_may_be_live(dir: &Path, now: SystemTime) -> bool {
-    let client = crate::supervisor::client::SupervisorClient::at(dir.to_path_buf());
-    if client.is_running() {
+    gc_may_be_live_with(dir, now, &SystemFacts)
+}
+
+/// [`gc_may_be_live`] with the host facts injected.
+pub fn gc_may_be_live_with(dir: &Path, now: SystemTime, facts: &dyn HostFacts) -> bool {
+    let sock = dir.join("control.sock");
+    if std::os::unix::net::UnixStream::connect(&sock).is_ok() {
         return true;
     }
-    match client.read_state() {
-        Some(state) if !state.state.is_active() => {}
-        // Missing, unreadable, unparseable, or non-terminal.
-        _ => return true,
-    }
-    let sock = client.control_socket_path();
     // `symlink_metadata`: a socket file exists whatever it points at. Only
     // `NotFound` means there is none; any other error may hide a live one.
     let sock_meta = match socket_file(std::fs::symlink_metadata(&sock)) {
-        Ok(Some(m)) => m,
-        Ok(None) => return false,
+        Ok(m) => m,
         Err(()) => return true,
     };
-    let changed = |m: &std::fs::Metadata| m.modified().or_else(|_| m.created()).ok();
-    let youngest = [
-        std::fs::metadata(dir).ok().as_ref().and_then(changed),
-        changed(&sock_meta),
-    ];
-    if youngest.iter().any(Option::is_none) {
+    let Ok(dir_meta) = std::fs::metadata(dir) else {
+        return true;
+    };
+    // An age that cannot be read counts as young.
+    let old = |m: &std::fs::Metadata| {
+        m.modified()
+            .or_else(|_| m.created())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age >= SOCKET_GRACE)
+    };
+    let text = match std::fs::read_to_string(dir.join("state.json")) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Never started (3).
+            if sock_meta.is_some() || !old(&dir_meta) {
+                return true;
+            }
+            return match std::fs::symlink_metadata(dir.join(".reserving")) {
+                Ok(m) => !old(&m),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(_) => true,
+            };
+        }
+        Err(_) => return true,
+    };
+    let Ok(state) = serde_json::from_str::<crate::supervisor::SupervisorState>(&text) else {
+        return true;
+    };
+    if !state.state.is_active() {
+        // Stopped (1).
+        return match &sock_meta {
+            None => false,
+            Some(m) => !(old(&dir_meta) && old(m)),
+        };
+    }
+    // Crashed (2).
+    if !old(&dir_meta) || sock_meta.as_ref().is_some_and(|m| !old(m)) {
         return true;
     }
-    youngest.iter().flatten().any(|t| {
-        now.duration_since(*t)
-            .map_or(true, |age| age < SOCKET_GRACE)
-    })
+    let started_before_boot = chrono::DateTime::parse_from_rfc3339(&state.started_at)
+        .ok()
+        .map(SystemTime::from)
+        .zip(facts.boot_time())
+        .is_some_and(|(started, boot)| started < boot);
+    if started_before_boot {
+        return false;
+    }
+    match state.supervisor_pid {
+        Some(pid) if pid > 0 => facts.pid_alive(pid) != Some(false),
+        _ => true,
+    }
 }
 
 /// What an `lstat` of `control.sock` says: `Ok(Some(_))` a socket file
@@ -272,8 +407,7 @@ mod tests {
         dir
     }
 
-    /// No `state.json` (a supervisor still starting, or a half-written
-    /// dir): no evidence it stopped, so it is kept.
+    /// No `state.json` in a young dir (a supervisor still starting): kept.
     #[test]
     fn gc_skips_dir_without_state() {
         let root = tempfile::tempdir().unwrap();
@@ -294,8 +428,8 @@ mod tests {
         assert!(gc_scan(root.path()).dead_dirs.is_empty());
     }
 
-    /// A non-terminal state is kept even when its owner PID is gone (the
-    /// supervisor's own reconcile turns a stale one terminal).
+    /// A young non-terminal state is kept (a supervisor may be starting);
+    /// see the crashed-supervisor tests for when an old one is collected.
     #[test]
     fn gc_skips_non_terminal_state() {
         let root = tempfile::tempdir().unwrap();
@@ -384,6 +518,154 @@ mod tests {
             assert!(results[1].1.is_err(), "{:?}", results[1].1);
             assert!(stuck.is_dir());
         }
+    }
+
+    /// Facts for the crashed-supervisor rules.
+    struct Facts {
+        pid: Option<bool>,
+        boot: Option<SystemTime>,
+    }
+
+    impl HostFacts for Facts {
+        fn pid_alive(&self, _pid: i32) -> Option<bool> {
+            self.pid
+        }
+        fn boot_time(&self) -> Option<SystemTime> {
+            self.boot
+        }
+    }
+
+    fn running_state(started_at: &str, pid: Option<i32>) -> String {
+        serde_json::json!({
+            "sandbox_name": "s", "state": "running", "pid": null, "exit_code": null,
+            "started_at": started_at, "config_hash": "", "supervisor_pid": pid,
+        })
+        .to_string()
+    }
+
+    fn later() -> SystemTime {
+        SystemTime::now() + SOCKET_GRACE + Duration::from_secs(60)
+    }
+
+    const LONG_AGO: &str = "2020-01-01T00:00:00+00:00";
+
+    /// A crashed supervisor (non-terminal state, PID gone) is collected
+    /// once its dir is past the grace period; never while young.
+    #[test]
+    fn gc_collects_crashed_supervisor_with_dead_pid_after_grace() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = sandbox_dir(
+            root.path(),
+            "crashed",
+            Some(&running_state("now", Some(4242))),
+        );
+        let dead = Facts {
+            pid: Some(false),
+            boot: None,
+        };
+        assert!(gc_may_be_live_with(&dir, SystemTime::now(), &dead));
+        assert!(!gc_may_be_live_with(&dir, later(), &dead));
+        // A stale socket file must be past the grace too.
+        std::fs::write(dir.join("control.sock"), "").unwrap();
+        assert!(!gc_may_be_live_with(&dir, later(), &dead));
+    }
+
+    /// Same boot, PID still exists (or cannot be told), or no PID: kept.
+    #[test]
+    fn gc_keeps_crashed_state_unless_pid_provably_dead() {
+        let root = tempfile::tempdir().unwrap();
+        let boot = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000_000));
+        let started = "2025-01-01T00:00:00+00:00"; // after `boot`
+        let dir = sandbox_dir(root.path(), "s", Some(&running_state(started, Some(4242))));
+        for pid in [Some(true), None] {
+            assert!(gc_may_be_live_with(&dir, later(), &Facts { pid, boot }));
+        }
+        let nopid = sandbox_dir(root.path(), "nopid", Some(&running_state(started, None)));
+        let dead = Facts {
+            pid: Some(false),
+            boot,
+        };
+        assert!(gc_may_be_live_with(&nopid, later(), &dead));
+        // An unparseable started_at with a live PID: kept.
+        let garbled = sandbox_dir(root.path(), "g", Some(&running_state("???", Some(4242))));
+        assert!(gc_may_be_live_with(
+            &garbled,
+            later(),
+            &Facts {
+                pid: Some(true),
+                boot
+            }
+        ));
+    }
+
+    /// PID reuse: a supervisor started before the last boot is dead even if
+    /// some process now has its PID.
+    #[test]
+    fn gc_boot_time_defeats_pid_reuse() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = sandbox_dir(root.path(), "s", Some(&running_state(LONG_AGO, Some(1))));
+        let reused = Facts {
+            pid: Some(true),
+            boot: Some(SystemTime::now() - Duration::from_secs(3600)),
+        };
+        assert!(!gc_may_be_live_with(&dir, later(), &reused));
+        // Unknown boot time: fall back to the PID, which exists.
+        let unknown = Facts {
+            pid: Some(true),
+            boot: None,
+        };
+        assert!(gc_may_be_live_with(&dir, later(), &unknown));
+        // Still within the grace: kept whatever the boot time says.
+        assert!(gc_may_be_live_with(&dir, SystemTime::now(), &reused));
+    }
+
+    /// No state.json (a create that failed or was rejected): collected once
+    /// old, unless a socket file or a fresh admission marker says otherwise.
+    #[test]
+    fn gc_collects_never_started_dir_after_grace() {
+        let root = tempfile::tempdir().unwrap();
+        let facts = Facts {
+            pid: Some(true),
+            boot: None,
+        };
+        let dir = sandbox_dir(root.path(), "rejected", None);
+        std::fs::write(dir.join("config.json"), "{}").unwrap();
+        assert!(gc_may_be_live_with(&dir, SystemTime::now(), &facts));
+        assert!(!gc_may_be_live_with(&dir, later(), &facts));
+
+        let with_sock = sandbox_dir(root.path(), "sock", None);
+        std::fs::write(with_sock.join("control.sock"), "").unwrap();
+        assert!(gc_may_be_live_with(&with_sock, later(), &facts));
+
+        let reserving = sandbox_dir(root.path(), "reserving", None);
+        let marker = std::fs::File::create(reserving.join(".reserving")).unwrap();
+        // Make the marker young as of `later()`.
+        marker
+            .set_modified(SystemTime::now() + SOCKET_GRACE)
+            .unwrap();
+        assert!(gc_may_be_live_with(&reserving, later(), &facts));
+        marker.set_modified(SystemTime::now()).unwrap();
+        assert!(!gc_may_be_live_with(&reserving, later(), &facts));
+
+        // Unparseable state stays kept however old.
+        let garbled = sandbox_dir(root.path(), "garbled", Some("{not json"));
+        assert!(gc_may_be_live_with(&garbled, later(), &facts));
+    }
+
+    #[test]
+    fn boot_time_is_read() {
+        assert_eq!(
+            parse_proc_stat_btime("cpu 1 2 3\nbtime 1700000000\nprocesses 9\n"),
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000))
+        );
+        assert_eq!(parse_proc_stat_btime("cpu 1\n"), None);
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
+            let boot = host_boot_time().expect("boot time");
+            assert!(boot < SystemTime::now());
+        }
+        // This process is alive; PID 0 is not a process we can probe.
+        assert_eq!(SystemFacts.pid_alive(std::process::id() as i32), Some(true));
+        assert_eq!(SystemFacts.pid_alive(0), None);
     }
 
     /// A terminal state whose control socket still answers is kept.

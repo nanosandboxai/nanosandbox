@@ -28,11 +28,13 @@ sandbox the desktop app created before it, which a CLI apply recreates once. Add
 to the `nanosb apply` entry in `content/docs/cli/commands.md` (wording: the
 "`nanosb apply`" paragraph after the command list in the root `README.md`). A
 second CLI **behaviour** changed (DSK-17): `nanosb gc` and the TUI's `/gc` remove
-a sandbox dir only when it is proven stopped (a parseable terminal `state.json`
-and no answering `control.sock`; a dir with a missing/unparseable/non-terminal
-state, or a `control.sock` and a change in the last 10 minutes, is kept;
-`nanosb gc` reports each dir it cannot remove and exits non-zero; such kept
-dirs are removed explicitly with `nanosb rm <name>`). Add
+a sandbox dir only when its supervisor is proven gone (stopped; crashed — a
+non-terminal state unchanged for 10 minutes whose supervisor started before the
+last boot or whose PID no longer exists; or never started — no `state.json`, no
+socket, unchanged for 10 minutes), never while `control.sock` answers; an
+unparseable state or a young dir is kept; `nanosb gc` reports each dir it
+cannot remove and exits non-zero; kept dirs are removed explicitly with
+`nanosb rm <name>`). Add
 that to the `nanosb gc` entry in `content/docs/cli/commands.md` and the `/gc`
 entry in `content/docs/cli/tui-mode.md` (wording: the "fail-safe liveness"
 paragraph in the root `README.md`). Source of truth for

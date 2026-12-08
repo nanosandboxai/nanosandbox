@@ -621,18 +621,34 @@ sandbox's liveness in the same directory it would remove, and `nanosb gc` /
 clones.
 
 `/gc`, `nanosb gc` and the desktop app's `/gc` share one fail-safe liveness
-rule: a sandbox dir is removed only with positive evidence that it stopped —
-a readable, parseable `state.json` in a terminal state (`stopped` / `error`)
-and no answering `control.sock`. A dir is kept when its `state.json` is
-missing, unreadable, unparseable or non-terminal (`starting` / `running`), or
-when a `control.sock` exists (even one that does not answer) and the dir
-changed in the last 10 minutes, or when whether a `control.sock` exists cannot
-be told. `nanosb gc` also skips clone cleanup while any sandbox dir may be live
-by this rule, reports each dir it fails to remove, and exits non-zero when any
-removal failed. A dir gc keeps but that you know is dead — a supervisor that
-crashed with a `running` state, or a half-written dir without `state.json` —
-is removed explicitly with `nanosb rm <name>` (it refuses while the control
-socket answers or the owner PID is alive; `-f` stops it first).
+rule: a sandbox dir is removed only with positive evidence that its
+supervisor is gone, and never while its `control.sock` answers. That is one
+of:
+
+- **stopped** — a parseable `state.json` in a terminal state (`stopped` /
+  `error`), and either no `control.sock` file or one that, like the dir, has
+  not changed for 10 minutes;
+- **crashed** — a parseable `state.json` still in `starting` / `running`, the
+  dir (and any `control.sock` file) unchanged for 10 minutes, and the
+  supervisor provably dead: it started before the host's last boot (`sysctl
+  kern.boottime` on macOS, `btime` in `/proc/stat` on Linux — so a reused PID
+  cannot keep it), or its `supervisor_pid` no longer exists;
+- **never started** — no `state.json`, no `control.sock` file, no
+  `.reserving` admission marker younger than 10 minutes, and the dir unchanged
+  for 10 minutes (a create that failed).
+
+Anything else is kept: an unreadable or unparseable `state.json`, a
+non-terminal state whose PID still exists in the same boot (or has none), an
+age or `lstat` that cannot be read. **Behaviour change:** crashed sandboxes
+and never-started dirs used to be kept forever (and each one disabled
+`nanosb gc`'s clone cleanup); they are now collected once the 10-minute grace
+period has passed. An admission rejection no longer leaves a
+`config.json`-only dir behind (the budget is checked before any file is
+written). `nanosb gc` also skips clone cleanup while any sandbox dir may be
+live by this rule, reports each dir it fails to remove, and exits non-zero
+when any removal failed. A dir gc keeps but that you know is dead is removed
+explicitly with `nanosb rm <name>` (it refuses while the control socket
+answers or the owner PID is alive; `-f` stops it first).
 
 Other TUI commands: `/logs [n]` (console tail), `/stop [n|name]` (stop a
 sandbox, keep the panel), `/restart [n|name]` (re-boot it in place),
