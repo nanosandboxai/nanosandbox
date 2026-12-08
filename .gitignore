@@ -32,6 +32,9 @@ Thumbs.db
 desktop/node_modules/
 desktop/dist/
 desktop/src-tauri/gen/
+# Runtime sidecars/resources staged by scripts/desktop/bundle-sidecars.sh
+desktop/src-tauri/binaries/
+desktop/src-tauri/runtime/
 
 # Cross-compiled guest binaries (built on demand)
 guest/crates/exec-agent/target/

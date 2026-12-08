@@ -121,8 +121,10 @@ jobs:
         run: |
           set -euo pipefail
           test_home="$(mktemp -d)"
-          CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
-            HOME="$test_home" cargo test -p nanosb-desktop
+          # cargo/rustup live under the real HOME; keep finding them there.
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          HOME="$test_home" cargo test -p nanosb-desktop
           if [ -e "$test_home/.nanosandbox" ]; then
             echo "::error::desktop tests wrote into \$HOME/.nanosandbox"
             find "$test_home/.nanosandbox" | head -20
@@ -138,7 +140,7 @@ jobs:
           fi
 
   desktop-frontend:
-    name: Desktop frontend (Vitest + build)
+    name: Desktop frontend (Vitest + Playwright + build)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -159,6 +161,48 @@ jobs:
 
       - name: Type-check and build
         run: npm --prefix desktop run build
+
+      # Screen flows against vite + the dev-only mock IPC (no Tauri, no VM).
+      - name: Install Playwright browser
+        working-directory: desktop
+        run: npx playwright install --with-deps chromium
+
+      - name: Browser tests (Playwright)
+        run: npm --prefix desktop run test:e2e
+
+      # Spec budget: the app binary (excluding the bundled runtime) is <= 15 MB.
+      # Built like `tauri build` builds it (custom-protocol: the frontend in
+      # desktop/dist is embedded). CI has no macOS job, so this gates the Linux
+      # x86_64 build; the macOS arm64 binary is gated in release.yml.
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.94.0
+
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-desktop-release-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-desktop-release-cargo-
+
+      - name: Desktop release binary size (<= 15 MB, Linux x86_64)
+        run: |
+          set -euo pipefail
+          cargo build --release -p nanosb-desktop --features tauri/custom-protocol
+          size=$(stat -c %s target/release/nanosb-desktop)
+          echo "nanosb-desktop (release, Linux x86_64): $size bytes"
+          if [ "$size" -gt $((15 * 1024 * 1024)) ]; then
+            echo "::error::nanosb-desktop is $size bytes, over the 15 MB budget"
+            exit 1
+          fi
 
   host-layer:
     name: Host layer (FFI/TUI-free)

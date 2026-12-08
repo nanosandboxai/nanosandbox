@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "Run AI coding agents in hardware-isolated microVM sandboxes",
+    "license": "Apache-2.0",
+    "icon": ["icons/icon.png"],
+    "externalBin": ["binaries/nanosb-runtime", "binaries/gvproxy"],
+    "resources": {
+      "runtime/libs/*": "runtime/libs/",
+      "runtime/guest-bin/exec-agent": "runtime/guest-bin/exec-agent",
+      "runtime/entitlements.plist": "runtime/entitlements.plist"
+    },
+    "macOS": {
+      "entitlements": "entitlements.plist",
+      "minimumSystemVersion": "13.0"
+    }
+  }
+}

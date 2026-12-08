@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+#
+# bundle-sidecars.sh — stage the nanosandbox runtime into the desktop app bundle.
+#
+# Takes the SDK runtime bundle (scripts/sdk/build-runtime-bundle.sh output, or
+# any directory with the same layout such as an installed $NANOSB_HOME):
+#
+#   bin/nanosb-runtime     -> desktop/src-tauri/binaries/nanosb-runtime-<triple>  (Tauri externalBin)
+#   bin/gvproxy            -> desktop/src-tauri/binaries/gvproxy-<triple>         (Tauri externalBin)
+#   libs/libkrunfw.<N>.*   -> desktop/src-tauri/runtime/libs/                     (resource)
+#   guest-bin/exec-agent   -> desktop/src-tauri/runtime/guest-bin/exec-agent      (resource)
+#   entitlements.plist     -> desktop/src-tauri/runtime/entitlements.plist        (resource)
+#
+# `tauri build --config src-tauri/tauri.bundle.conf.json` then places the
+# sidecars next to the app executable (where runtime_mgr::bundled_runtime_path
+# looks) and the resources under <resource dir>/runtime/ (where
+# bundled::stage copies them into $NANOSB_HOME on first launch).
+#
+# Only the versioned firmware (libkrunfw.5.dylib / libkrunfw.so.5) is copied,
+# never an unversioned alias, so the installer does not carry it twice. The
+# source is only read, never modified.
+#
+# macOS signing (the copies, never the source), with the app's entitlements
+# (desktop/src-tauri/entitlements.plist: hypervisor + disable-library-validation):
+#   identity "-" (default)  ad-hoc
+#   a Developer ID identity hardened runtime + secure timestamp
+# Set it with --sign or APPLE_SIGNING_IDENTITY. Tauri re-signs the sidecars
+# with the same entitlements when it signs the .app; libkrunfw sits in
+# Resources, which Tauri does not sign, so it must be signed here for
+# notarization.
+#
+# Usage:
+#   scripts/desktop/bundle-sidecars.sh <runtime-bundle.tar.gz | dir> [--target TRIPLE] [--sign IDENTITY]
+#   scripts/desktop/bundle-sidecars.sh --clean
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
+tauri_dir="$repo_root/desktop/src-tauri"
+bin_out="$tauri_dir/binaries"
+res_out="$tauri_dir/runtime"
+
+if [ "${1:-}" = "--clean" ]; then
+  rm -rf "$bin_out" "$res_out"
+  echo "==> removed $bin_out and $res_out"
+  exit 0
+fi
+
+src="${1:-}"
+[ -n "$src" ] || { echo "usage: $0 <runtime-bundle.tar.gz | dir> [--target TRIPLE] [--sign IDENTITY]" >&2; exit 1; }
+shift
+
+target=""
+identity="${APPLE_SIGNING_IDENTITY:--}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --target) target="${2:?--target requires a TRIPLE}"; shift 2 ;;
+    --sign) identity="${2:?--sign requires an IDENTITY}"; shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 1 ;;
+  esac
+done
+
+if [ -z "$target" ]; then
+  target="$(rustc -vV | sed -n 's/^host: //p')"
+fi
+[ -n "$target" ] || { echo "bundle-sidecars: cannot determine the target triple (pass --target)" >&2; exit 1; }
+
+# ─── Source: tarball or directory ────────────────────────────────────────────
+staging=""
+cleanup() { [ -n "$staging" ] && rm -rf "$staging"; }
+trap cleanup EXIT
+if [ -f "$src" ]; then
+  staging="$(mktemp -d)"
+  tar xzf "$src" -C "$staging"
+  root="$staging"
+elif [ -d "$src" ]; then
+  root="$(cd "$src" && pwd)"
+else
+  echo "bundle-sidecars: $src is neither a runtime bundle tarball nor a directory" >&2
+  exit 1
+fi
+
+helper="$root/bin/nanosb-runtime"
+gvproxy="$root/bin/gvproxy"
+exec_agent="$root/guest-bin/exec-agent"
+entitlements="$root/entitlements.plist"
+[ -f "$entitlements" ] || entitlements="$repo_root/entitlements.plist"
+
+# Only the versioned soname the runtime loads (libkrunfw.5.dylib /
+# libkrunfw.so.5), and only real files: an unversioned alias would ship the
+# ~22 MB firmware twice.
+libs=()
+for f in "$root"/libs/libkrunfw.[0-9]*.dylib "$root"/libs/libkrunfw.so.[0-9]*; do
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  case "$(basename "$f")" in *.bak*) continue ;; esac
+  libs+=("$f")
+done
+
+missing=0
+for f in "$helper" "$gvproxy" "$exec_agent"; do
+  [ -x "$f" ] || { echo "bundle-sidecars: missing executable $f" >&2; missing=1; }
+done
+[ "${#libs[@]}" -gt 0 ] || { echo "bundle-sidecars: no libkrunfw under $root/libs/" >&2; missing=1; }
+[ -f "$entitlements" ] || { echo "bundle-sidecars: missing entitlements.plist" >&2; missing=1; }
+[ "$missing" -eq 0 ] || exit 1
+
+# ─── Stage ───────────────────────────────────────────────────────────────────
+rm -rf "$bin_out" "$res_out"
+mkdir -p "$bin_out" "$res_out/libs" "$res_out/guest-bin"
+cp "$helper" "$bin_out/nanosb-runtime-$target"
+cp "$gvproxy" "$bin_out/gvproxy-$target"
+cp "${libs[@]}" "$res_out/libs/"
+cp "$exec_agent" "$res_out/guest-bin/exec-agent"
+cp "$entitlements" "$res_out/entitlements.plist"
+chmod +x "$bin_out/nanosb-runtime-$target" "$bin_out/gvproxy-$target" "$res_out/guest-bin/exec-agent"
+
+# ─── Sign (macOS) ────────────────────────────────────────────────────────────
+case "$target" in
+  *-apple-darwin)
+    if ! command -v codesign >/dev/null 2>&1; then
+      echo "bundle-sidecars: codesign not found; cannot sign a macOS bundle" >&2
+      exit 1
+    fi
+    opts=(--force --sign "$identity")
+    if [ "$identity" = "-" ]; then
+      echo "==> ad-hoc signing sidecars with the hypervisor entitlement (no Developer ID identity)"
+    else
+      echo "==> signing sidecars with Developer ID identity (hardened runtime)"
+      opts+=(--options runtime --timestamp)
+    fi
+    for exe in "$bin_out/nanosb-runtime-$target" "$bin_out/gvproxy-$target"; do
+      codesign "${opts[@]}" --entitlements "$tauri_dir/entitlements.plist" "$exe"
+      codesign --verify --strict "$exe"
+    done
+    for lib in "$res_out"/libs/*; do
+      codesign "${opts[@]}" "$lib"
+      codesign --verify --strict "$lib"
+    done
+    ;;
+esac
+
+echo "==> staged runtime for $target from $src"
+ls -l "$bin_out" "$res_out" "$res_out/libs" "$res_out/guest-bin"

@@ -9,6 +9,8 @@ name: Release
 #   - the SDK runtime bundle `nanosandbox-runtime-<os>-<arch>.tar.gz` (+ .sha256),
 #     auto-provisioned by the language SDKs via scripts/sdk/ensure-runtime.sh
 #   - dependency installer scripts (install-deps.sh)
+#   - the desktop app: macOS arm64 .dmg, Linux x86_64 .deb + .AppImage
+#     (runtime bundled as sidecars; see docs/desktop.md)
 #   - checksums
 #
 # Architecture: build kernel bundles ONCE, share with all downstream jobs.
@@ -746,6 +748,233 @@ jobs:
           path: dist-archives/*.tar.gz
           retention-days: 7
 
+  # ─── Job 7a: Desktop app — macOS arm64 (.app in a .dmg) ───
+  # Bundles the SDK runtime (nanosb-runtime, gvproxy, libkrunfw, exec-agent)
+  # into the app via scripts/desktop/bundle-sidecars.sh. Signing is gated on
+  # secrets: with APPLE_CERTIFICATE + APPLE_CERTIFICATE_PASSWORD the app and its
+  # sidecars are signed with the Developer ID (hardened runtime); with APPLE_ID +
+  # APPLE_TEAM_ID + APPLE_APP_PASSWORD the .dmg is notarized and stapled.
+  # Without them the app is ad-hoc signed with the hypervisor entitlement and
+  # the job says so; nothing is skipped silently.
+  build-desktop-macos:
+    name: Build desktop app (macOS arm64)
+    runs-on: macos-latest
+    needs:
+      - build-runtime-macos
+    env:
+      HAS_APPLE_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+      HAS_APPLE_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Set version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          bash scripts/set-version.sh "${TAG_VERSION}"
+          grep '"version"' desktop/src-tauri/tauri.conf.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix desktop ci
+
+      - name: Download runtime artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-darwin-arm64
+          path: artifacts/runtime
+
+      - name: Import Developer ID certificate (gated)
+        if: env.HAS_APPLE_SIGNING == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/desktop-signing.keychain-db"
+          echo "$APPLE_CERTIFICATE" | openssl base64 -d -A -out "$RUNNER_TEMP/desktop-cert.p12"
+          security create-keychain -p "" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/desktop-cert.p12" -k "$KEYCHAIN" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN"
+          rm -f "$RUNNER_TEMP/desktop-cert.p12"
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN" | awk 'NR==1{print $2}')"
+          [ -n "$IDENTITY" ] || { echo "::error::no codesigning identity in APPLE_CERTIFICATE"; exit 1; }
+          echo "APPLE_SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+          echo "Signing the desktop app with the Developer ID identity"
+
+      - name: Ad-hoc signing (no Developer ID certificate)
+        if: env.HAS_APPLE_SIGNING != 'true'
+        run: |
+          echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+          echo "::warning::Desktop Developer ID signing skipped (APPLE_CERTIFICATE / APPLE_CERTIFICATE_PASSWORD not set); the app and its sidecars are ad-hoc signed with the hypervisor entitlement"
+
+      - name: Stage runtime sidecars
+        run: |
+          scripts/desktop/bundle-sidecars.sh \
+            artifacts/runtime/nanosandbox-runtime-darwin-arm64.tar.gz \
+            --target aarch64-apple-darwin --sign "$APPLE_SIGNING_IDENTITY"
+
+      # Tauri signs the .app (and re-signs the sidecars) with
+      # APPLE_SIGNING_IDENTITY and desktop/src-tauri/entitlements.plist.
+      # Notarization runs on the .dmg below, not inside tauri build.
+      - name: Build app + dmg
+        run: |
+          npm --prefix desktop run tauri -- build \
+            --config src-tauri/tauri.bundle.conf.json \
+            --target aarch64-apple-darwin --bundles app,dmg
+
+      - name: Check app binary size (<= 15 MB)
+        run: |
+          bin=target/aarch64-apple-darwin/release/nanosb-desktop
+          size=$(stat -f %z "$bin")
+          echo "nanosb-desktop: $size bytes"
+          if [ "$size" -gt $((15 * 1024 * 1024)) ]; then
+            echo "::error::nanosb-desktop is $size bytes, over the 15 MB budget"
+            exit 1
+          fi
+
+      - name: Verify signatures and entitlements
+        run: |
+          app="target/aarch64-apple-darwin/release/bundle/macos/Nanosandbox.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          for exe in nanosb-runtime gvproxy; do
+            codesign -d --entitlements - --xml "$app/Contents/MacOS/$exe" | grep -q com.apple.security.hypervisor \
+              || { echo "::error::$exe lacks the hypervisor entitlement"; exit 1; }
+          done
+          ls -la "$app/Contents/MacOS" "$app/Contents/Resources/runtime" \
+            "$app/Contents/Resources/runtime/libs" "$app/Contents/Resources/runtime/guest-bin"
+
+      - name: Notarize and staple (gated)
+        if: env.HAS_APPLE_NOTARY == 'true' && env.HAS_APPLE_SIGNING == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          dmg="$(ls target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)"
+          xcrun notarytool submit "$dmg" \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+
+      - name: Skip notarization (no Apple credentials)
+        if: env.HAS_APPLE_NOTARY != 'true' || env.HAS_APPLE_SIGNING != 'true'
+        run: echo "::warning::Desktop notarization skipped (needs APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_ID, APPLE_TEAM_ID and APPLE_APP_PASSWORD); Gatekeeper will block the downloaded app until the user allows it"
+
+      - name: Stage installer
+        run: |
+          mkdir -p dist
+          cp target/aarch64-apple-darwin/release/bundle/dmg/*.dmg dist/nanosandbox-desktop-darwin-arm64.dmg
+          size=$(stat -f %z dist/nanosandbox-desktop-darwin-arm64.dmg)
+          echo "installer: $size bytes"
+          if [ "$size" -gt $((40 * 1024 * 1024)) ]; then
+            echo "::warning::desktop installer is $size bytes, over the 40 MB budget (docs/desktop.md)"
+          fi
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-darwin-arm64
+          path: dist/
+          retention-days: 7
+
+  # ─── Job 7b: Desktop app — Linux x86_64 (.deb + .AppImage) ───
+  build-desktop-linux:
+    name: Build desktop app (Linux x86_64)
+    runs-on: ubuntu-latest
+    needs:
+      - build-runtime-linux
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev \
+            file
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.94.0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Set version from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          bash scripts/set-version.sh "${TAG_VERSION}"
+          grep '"version"' desktop/src-tauri/tauri.conf.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix desktop ci
+
+      - name: Download runtime artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-linux-amd64
+          path: artifacts/runtime
+
+      - name: Stage runtime sidecars
+        run: |
+          scripts/desktop/bundle-sidecars.sh \
+            artifacts/runtime/nanosandbox-runtime-linux-x86_64.tar.gz \
+            --target x86_64-unknown-linux-gnu
+
+      - name: Build deb + AppImage
+        env:
+          # linuxdeploy is itself an AppImage; runners have no FUSE.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          npm --prefix desktop run tauri -- build \
+            --config src-tauri/tauri.bundle.conf.json \
+            --target x86_64-unknown-linux-gnu --bundles deb,appimage
+
+      - name: Check app binary size (<= 15 MB)
+        run: |
+          bin=target/x86_64-unknown-linux-gnu/release/nanosb-desktop
+          size=$(stat -c %s "$bin")
+          echo "nanosb-desktop: $size bytes"
+          if [ "$size" -gt $((15 * 1024 * 1024)) ]; then
+            echo "::error::nanosb-desktop is $size bytes, over the 15 MB budget"
+            exit 1
+          fi
+
+      - name: Stage installers
+        run: |
+          mkdir -p dist
+          cp target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb dist/nanosandbox-desktop-linux-amd64.deb
+          cp target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage dist/nanosandbox-desktop-linux-amd64.AppImage
+          dpkg-deb -c dist/nanosandbox-desktop-linux-amd64.deb | grep -E 'nanosb-runtime|gvproxy|libkrunfw|exec-agent'
+          ls -la dist
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-linux-amd64
+          path: dist/
+          retention-days: 7
+
   # ─── Job 6: Publish — one GitHub release with everything ───
   publish:
     name: Publish release
@@ -757,6 +986,8 @@ jobs:
       - build-cli-macos
       - build-exec-agent
       - build-sdk-bundles
+      - build-desktop-macos
+      - build-desktop-linux
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
@@ -807,10 +1038,16 @@ jobs:
           find artifacts/release-linux-amd64 artifacts/release-linux-arm64 artifacts/release-darwin-arm64 \
             -type f \( -name '*.tar.gz' -o -name 'checksums-*.sha256' -o -name 'nanosandbox-runtime-*.tar.gz.sha256' \) -exec cp {} release/ \;
 
+          # Desktop app installers (macOS .dmg, Linux .deb + .AppImage)
+          cp artifacts/desktop-darwin-arm64/nanosandbox-desktop-darwin-arm64.dmg release/
+          cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.deb release/
+          cp artifacts/desktop-linux-amd64/nanosandbox-desktop-linux-amd64.AppImage release/
+          chmod +x release/nanosandbox-desktop-linux-amd64.AppImage
+
           chmod +x release/install.sh release/uninstall.sh release/install-deps.sh release/uninstall-deps.sh
 
           # Final combined checksums
-          (cd release && sha256sum ./*.tar.gz ./*.sh > checksums.sha256)
+          (cd release && sha256sum ./*.tar.gz ./*.sh ./*.dmg ./*.deb ./*.AppImage > checksums.sha256)
 
           echo "=== Release files ==="
           ls -la release/
