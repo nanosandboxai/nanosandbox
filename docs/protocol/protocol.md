@@ -397,6 +397,19 @@ refuse (`invalid_state`) when the helper's state root (`$NANOSB_HOME`) is not
 the image cache's root (`~/.nanosandbox`), since sandboxes under the other
 root would be invisible to `used_by`.
 
+**Cache lock.** Every pull — `image_pull` and the pull a sandbox create does —
+holds an advisory `flock` on `~/.nanosandbox/images.lock` **shared** from its
+cached-layer check through its manifest write (pulls are safe with each other:
+each blob lands by atomic rename). `image_remove` / `image_prune` take it
+**exclusively** and run the in-use scan and the deletions inside it, so a
+pull can never count a blob as cached that removal then deletes. Removal waits
+up to 10 s for running pulls, then answers `invalid_state` ("the image cache
+is busy"). Remaining window: after its pull, a create extracts the rootfs
+outside the lock; it is protected only because the sandbox's `config.json`
+already exists by then and marks the image in use. A sandbox created by a
+front end that pulls before writing `config.json` into this state dir is not
+protected during that gap.
+
 ### `StreamEvent`
 
 A generic stream event, tagged by `event`:

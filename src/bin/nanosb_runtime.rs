@@ -660,8 +660,12 @@ fn image_remove(writer: &mut UnixStream, reference: &str, force: bool) -> anyhow
     use nanosb_cli::images;
     let res = image_store().and_then(|store| {
         images::check_same_root(store.cache_root(), &nanosb_home())?;
-        let uses = images::sandbox_uses(&sandboxes_dir())?;
-        images::remove(&store, &uses, reference, force)
+        images::remove_locked(
+            &store,
+            || images::sandbox_uses(&sandboxes_dir()),
+            reference,
+            force,
+        )
     });
     match res {
         Ok(_) => send(
@@ -678,8 +682,7 @@ fn image_prune(writer: &mut UnixStream) -> anyhow::Result<()> {
     use nanosb_cli::images;
     let res = image_store().and_then(|store| {
         images::check_same_root(store.cache_root(), &nanosb_home())?;
-        let uses = images::sandbox_uses(&sandboxes_dir())?;
-        images::prune(&store, &uses)
+        images::prune_locked(&store, || images::sandbox_uses(&sandboxes_dir()))
     });
     match res {
         Ok(r) => send(writer, &Response::ImagePruned(r)),

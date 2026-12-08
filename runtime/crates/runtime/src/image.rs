@@ -209,6 +209,42 @@ impl Drop for TempFileGuard {
     }
 }
 
+/// `flock` `path` (created if missing): exclusive or shared, optionally
+/// non-blocking (`WouldBlock` when held). Released when the `File` drops.
+#[cfg(unix)]
+fn lock_cache(path: &Path, exclusive: bool, nonblocking: bool) -> std::io::Result<File> {
+    use std::os::unix::io::AsRawFd;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    let mut op = if exclusive {
+        libc::LOCK_EX
+    } else {
+        libc::LOCK_SH
+    };
+    if nonblocking {
+        op |= libc::LOCK_NB;
+    }
+    // SAFETY: `f` owns a valid open descriptor for the duration of the call.
+    if unsafe { libc::flock(f.as_raw_fd(), op) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(f)
+}
+
+#[cfg(not(unix))]
+fn lock_cache(_path: &Path, _exclusive: bool, _nonblocking: bool) -> std::io::Result<File> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "file locks require a unix host",
+    ))
+}
+
 fn report(
     on_progress: &Option<PullProgressFn>,
     digest: &str,
@@ -487,6 +523,38 @@ impl ImageManager {
             .unwrap_or_default()
     }
 
+    /// The advisory lock file guarding the cache's blobs and manifests:
+    /// pulls hold it shared, removal holds it exclusive.
+    pub fn cache_lock_path(&self) -> PathBuf {
+        self.cache_dir.join("images.lock")
+    }
+
+    /// Take the cache lock exclusively for a removal, waiting at most
+    /// `timeout` for running pulls. `Ok(None)` when it stayed busy.
+    pub fn try_lock_cache_exclusive(
+        &self,
+        timeout: std::time::Duration,
+    ) -> std::io::Result<Option<File>> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match lock_cache(&self.cache_lock_path(), true, true) {
+                Ok(f) => return Ok(Some(f)),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return Ok(None);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Take the cache lock shared (what a pull holds), blocking.
+    pub fn lock_cache_shared(&self) -> std::io::Result<File> {
+        lock_cache(&self.cache_lock_path(), false, false)
+    }
+
     /// Get the extracted layers directory
     pub fn extracted_dir(&self) -> PathBuf {
         self.cache_dir.join("extracted")
@@ -608,6 +676,16 @@ impl ImageManager {
                 .clone()
         };
         let _pull_guard = per_image_lock.lock().await;
+
+        // Hold the cache lock shared from the cached-layer check through the
+        // manifest write, so `image_remove`/`image_prune` (exclusive) can never
+        // delete a blob this pull counted as cached. Shared, because concurrent
+        // pulls are already safe with each other (atomic temp+rename per blob).
+        let lock_path = self.cache_lock_path();
+        let _cache_lock = tokio::task::spawn_blocking(move || lock_cache(&lock_path, false, false))
+            .await
+            .map_err(|e| Error::ImagePullFailed(format!("cache lock task: {e}")))?
+            .map_err(|e| Error::ImagePullFailed(format!("lock image cache: {e}")))?;
 
         let reference = image_ref.to_reference()?;
         let start = Instant::now();
@@ -1766,6 +1844,25 @@ mod tests {
             "a cancelled download must not leave its temp file"
         );
         assert!(kept.exists());
+    }
+
+    #[test]
+    fn removal_waits_for_a_pull_holding_the_cache_lock() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(dir.path().to_path_buf()).unwrap();
+        let pull = manager.lock_cache_shared().unwrap();
+        // Another pull may share it...
+        drop(manager.lock_cache_shared().unwrap());
+        // ...but a removal may not while the pull runs.
+        let busy = manager
+            .try_lock_cache_exclusive(std::time::Duration::from_millis(100))
+            .unwrap();
+        assert!(busy.is_none(), "removal must wait for the pull");
+        drop(pull);
+        let held = manager
+            .try_lock_cache_exclusive(std::time::Duration::from_millis(100))
+            .unwrap();
+        assert!(held.is_some());
     }
 
     #[tokio::test]

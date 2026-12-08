@@ -30,6 +30,48 @@ pub trait ImageStore {
     fn list(&self) -> anyhow::Result<Vec<CachedImage>>;
     /// Remove one cached image (by normalized reference); returns bytes freed.
     fn remove(&self, reference: &str) -> anyhow::Result<u64>;
+    /// Take the cache-wide lock exclusively (pulls hold it shared), waiting a
+    /// bounded time; `Ok(None)` when a pull kept it busy. Released on drop.
+    fn lock_for_removal(&self) -> anyhow::Result<Option<std::fs::File>>;
+}
+
+/// How long removal waits for running pulls before answering "busy" (below
+/// the client's 30 s call timeout).
+pub const REMOVAL_LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// Run `f` holding the cache lock exclusively, so the in-use scan inside it and
+/// the deletions that follow cannot interleave with a pull's cached-layer
+/// check and manifest write.
+fn with_removal_lock<T>(
+    store: &dyn ImageStore,
+    f: impl FnOnce() -> Result<T, ProtocolError>,
+) -> Result<T, ProtocolError> {
+    let Some(_guard) = store.lock_for_removal().map_err(store_err)? else {
+        return Err(ProtocolError::invalid_state(
+            "the image cache is busy: an image pull (or a sandbox create pulling its image) \
+             is in progress; try again when it finishes",
+        ));
+    };
+    f()
+}
+
+/// `image_remove` under the cache lock: `scan` (the in-use check) runs only
+/// once the lock is held.
+pub fn remove_locked(
+    store: &dyn ImageStore,
+    scan: impl FnOnce() -> Result<Vec<SandboxUse>, ProtocolError>,
+    reference: &str,
+    force: bool,
+) -> Result<u64, ProtocolError> {
+    with_removal_lock(store, || remove(store, &scan()?, reference, force))
+}
+
+/// `image_prune` under the cache lock (see [`remove_locked`]).
+pub fn prune_locked(
+    store: &dyn ImageStore,
+    scan: impl FnOnce() -> Result<Vec<SandboxUse>, ProtocolError>,
+) -> Result<ImagePruneResult, ProtocolError> {
+    with_removal_lock(store, || prune(store, &scan()?))
 }
 
 /// One sandbox's image reference, from its persisted config.
@@ -353,6 +395,10 @@ fn path_size(p: &Path) -> u64 {
 }
 
 impl ImageStore for RuntimeImageStore {
+    fn lock_for_removal(&self) -> anyhow::Result<Option<std::fs::File>> {
+        Ok(self.mgr.try_lock_cache_exclusive(REMOVAL_LOCK_WAIT)?)
+    }
+
     fn list(&self) -> anyhow::Result<Vec<CachedImage>> {
         Ok(self
             .infos()?
@@ -436,10 +482,24 @@ mod tests {
     use nanosb_protocol::ErrorCode;
     use std::sync::Mutex;
 
-    #[derive(Default)]
     struct FakeStore {
         images: Mutex<Vec<CachedImage>>,
         removed: Mutex<Vec<String>>,
+        /// A real cache (temp dir) for its lock file.
+        cache: runtime::ImageManager,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Default for FakeStore {
+        fn default() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            Self {
+                images: Mutex::default(),
+                removed: Mutex::default(),
+                cache: runtime::ImageManager::new(dir.path().to_path_buf()).unwrap(),
+                _dir: dir,
+            }
+        }
     }
 
     impl FakeStore {
@@ -470,6 +530,11 @@ mod tests {
             let img = images.remove(i);
             self.removed.lock().unwrap().push(img.reference);
             Ok(img.size_bytes)
+        }
+        fn lock_for_removal(&self) -> anyhow::Result<Option<std::fs::File>> {
+            Ok(self
+                .cache
+                .try_lock_cache_exclusive(Duration::from_millis(150))?)
         }
     }
 
@@ -621,6 +686,45 @@ mod tests {
             vec!["docker.io/library/node:20", "docker.io/library/py:3"]
         );
         assert_eq!(store.images.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn prune_waits_for_a_pull_holding_the_cache_lock() {
+        let store = FakeStore::with(&[("alpine:3.20", 10), ("node:20", 20)]);
+        // A pull in flight holds the cache lock shared.
+        let pull = store.cache.lock_cache_shared().unwrap();
+        let scanned = std::cell::Cell::new(false);
+        let scan = || {
+            scanned.set(true);
+            Ok(Vec::new())
+        };
+        let err = prune_locked(&store, scan).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidState);
+        assert!(err.message.contains("busy"), "{}", err.message);
+        assert!(!scanned.get(), "the in-use scan must run under the lock");
+        assert!(store.removed.lock().unwrap().is_empty());
+        let err = remove_locked(&store, || Ok(Vec::new()), "alpine:3.20", false).unwrap_err();
+        assert!(err.message.contains("busy"), "{}", err.message);
+
+        drop(pull);
+        let r = prune_locked(&store, || Ok(Vec::new())).unwrap();
+        assert_eq!(r.removed.len(), 2);
+    }
+
+    #[test]
+    fn a_failed_scan_removes_nothing() {
+        let store = FakeStore::with(&[("alpine:3.20", 10)]);
+        let err = prune_locked(&store, || Err(ProtocolError::io("EMFILE"))).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Io);
+        let err = remove_locked(
+            &store,
+            || Err(ProtocolError::io("EMFILE")),
+            "alpine:3.20",
+            false,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Io);
+        assert!(store.removed.lock().unwrap().is_empty());
     }
 
     #[test]
