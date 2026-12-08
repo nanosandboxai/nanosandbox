@@ -154,7 +154,7 @@ fn desktop_labels_do_not_change_hash() {
     )
     .unwrap();
     let dir = tmp.path().join("sb/web");
-    let cli = sandbox::load_sandbox_files_isolated(&[file.clone()])
+    let cli = sandbox::load_sandbox_files_isolated(std::slice::from_ref(&file))
         .unwrap()
         .0;
     let desktop = load_for_apply(&file, None).unwrap();
@@ -179,7 +179,7 @@ fn cli_then_desktop_apply_same_file_is_unchanged() {
     let root = tmp.path().join("sandboxes");
     // `nanosb apply` ran: each supervisor recorded the hash of the
     // config_json the CLI handed it (no desktop labels; env in the boot env).
-    let cli = sandbox::load_sandbox_files_isolated(&[file.clone()])
+    let cli = sandbox::load_sandbox_files_isolated(std::slice::from_ref(&file))
         .unwrap()
         .0;
     let mut socks = Vec::new();
@@ -226,7 +226,7 @@ fn import_resolves_relative_paths_like_cli() {
     )
     .unwrap();
     let root = tmp.path().join("sandboxes");
-    let cli = sandbox::load_sandbox_files_isolated(&[file.clone()])
+    let cli = sandbox::load_sandbox_files_isolated(std::slice::from_ref(&file))
         .unwrap()
         .0;
     let cli_web = &cli.iter().find(|(k, _)| k == "web").unwrap().1;
@@ -245,7 +245,7 @@ fn import_resolves_relative_paths_like_cli() {
 
     // The sample manifest: `env_file: sample.env` and `mounts: ./data`.
     let file = manifest_path(&examples()).unwrap();
-    let cli = sandbox::load_sandbox_files_isolated(&[file.clone()])
+    let cli = sandbox::load_sandbox_files_isolated(std::slice::from_ref(&file))
         .unwrap()
         .0;
     let p = preview(&file, false, None, &root).unwrap();
@@ -293,7 +293,7 @@ fn import_preview_never_exposes_env_values() {
     );
 
     let file = manifest_path(&examples()).unwrap();
-    let values: Vec<String> = sandbox::load_sandbox_files_isolated(&[file.clone()])
+    let values: Vec<String> = sandbox::load_sandbox_files_isolated(std::slice::from_ref(&file))
         .unwrap()
         .0
         .into_iter()

@@ -37,7 +37,7 @@ fn apply_keeps_a_running_sandbox_with_env_unchanged() {
         "sandboxes:\n  web:\n    image: alpine\n    env:\n      API_KEY: sekret\n",
     )
     .unwrap();
-    let configs = sandbox::load_sandbox_files(&[file.clone()]).unwrap();
+    let configs = sandbox::load_sandbox_files(std::slice::from_ref(&file)).unwrap();
     let dir = home.path().join(".nanosandbox/sandboxes/web");
     let plan = nanosb_host::apply::plan_apply(&configs[0].1, &dir, false).unwrap();
     assert!(plan.boot_env_json.contains("sekret"));

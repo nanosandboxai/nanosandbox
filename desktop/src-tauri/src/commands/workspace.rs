@@ -811,7 +811,7 @@ fn pane_config(project: &Path, names: &[&str]) -> Result<sandbox::SandboxConfig,
         )
     })?;
     // Isolated: never exports the file's env_file values into the app.
-    let mut entries = sandbox::load_sandbox_files_isolated(&[file.clone()])
+    let mut entries = sandbox::load_sandbox_files_isolated(std::slice::from_ref(&file))
         .map(|(entries, _)| entries)
         .map_err(|e| ApiError::new(ApiErrorCode::Conflict, e))?;
     if let Some(i) = entries.iter().position(|(key, cfg)| {
