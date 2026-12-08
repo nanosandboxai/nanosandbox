@@ -91,6 +91,15 @@ Clients gate optional verbs on these. The full set (`Capability::all()`):
 | `exec_pty` | tty `exec_stream` + live stdin/`exec_resize` frames |
 | `images` | `image_list` / `image_pull` / `image_remove` / `image_prune` — advertised by the `nanosb-runtime` helper only, never by a sandbox supervisor |
 
+Clients must **ignore capability strings they do not know**: new
+capabilities are additive and never change the protocol version. The Rust
+reference client (`nanosb-protocol`) does so from this release on;
+already-shipped Rust clients (`nanosb-protocol` ≤ 0.3.0 — the `nanosb`
+CLI/TUI, the Rust SDK, the desktop app) reject an unknown capability in
+`hello_ok`, so a helper that advertises `images` needs Rust clients from this
+release or later. The other language SDKs keep capabilities as plain strings
+and already tolerate unknown ones.
+
 Version comparison is numeric segment-by-segment (`cmp_version`); a client's
 range intersects a server version via `version_in_range`.
 

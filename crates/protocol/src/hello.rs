@@ -134,8 +134,23 @@ pub struct HelloResponse {
     pub protocol: String,
     /// Helper build version (informational).
     pub helper_version: String,
-    /// Verbs the helper implements.
+    /// Verbs the helper implements. Unknown capability strings (from a newer
+    /// helper) are ignored when parsing, so adding a capability never breaks
+    /// clients built from this version on.
+    #[serde(deserialize_with = "known_capabilities")]
     pub capabilities: Vec<Capability>,
+}
+
+/// Parse a capability list, dropping strings this version does not know.
+fn known_capabilities<'de, D>(de: D) -> Result<Vec<Capability>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let names: Vec<String> = Vec::deserialize(de)?;
+    Ok(names
+        .iter()
+        .filter_map(|n| Capability::all().iter().find(|c| c.as_str() == n).copied())
+        .collect())
 }
 
 impl HelloResponse {
@@ -202,7 +217,33 @@ mod tests {
             );
             assert!(Capability::all().contains(&cap));
         }
-        assert!(serde_json::from_str::<Capability>("\"not_a_capability\"").is_err());
+    }
+
+    #[test]
+    fn unknown_capabilities_are_ignored() {
+        // A newer helper advertising capabilities this client does not know
+        // must still negotiate; the unknown ones are dropped.
+        let hello: HelloResponse = serde_json::from_str(
+            r#"{"protocol":"1.0.0","helper_version":"9.9.9","capabilities":["lifecycle","teleport","images","x_future"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            hello.capabilities,
+            vec![Capability::Lifecycle, Capability::Images]
+        );
+        // Serialization of known capabilities is unchanged.
+        assert_eq!(
+            serde_json::to_string(&hello).unwrap(),
+            r#"{"protocol":"1.0.0","helper_version":"9.9.9","capabilities":["lifecycle","images"]}"#
+        );
+        // Also through the tagged `hello_ok` frame clients actually read.
+        let frame: crate::Response = serde_json::from_str(
+            r#"{"type":"hello_ok","protocol":"1.0.0","helper_version":"9","capabilities":["exec","teleport"]}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(frame, crate::Response::HelloOk(h) if h.capabilities == vec![Capability::Exec])
+        );
     }
 
     #[test]
