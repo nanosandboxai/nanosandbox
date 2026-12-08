@@ -10,15 +10,26 @@ test("import_sheet_previews_and_applies", async ({ page }) => {
   await expect(sheet).toContainText("ANTHROPIC_API_KEY");
   await expect(sheet.locator(".entry").filter({ hasText: "web-preview" })).toContainText("skip · unchanged");
   await expect(sheet.locator(".entry").filter({ hasText: "pg-test" })).toContainText("recreate");
+  // pg-test (a recreate) is not pre-selected, so no single CLI line matches yet.
+  await expect(sheet.locator(".cmdline")).toContainText("No single nanosb apply line");
+  await sheet.getByLabel("Apply pg-test").check();
   await expect(sheet.locator(".cmdline")).toContainText("$ nanosb apply -f /Users/me/devdone-labs/nanosandbox/examples/sandboxes/sandbox.yml");
 
   // --force turns the unchanged entry into a recreate.
   await sheet.getByLabel(/Recreate unchanged sandboxes too/).check();
-  await expect(sheet.locator(".entry").filter({ hasText: "web-preview" })).toContainText("recreate");
+  await expect(sheet.locator(".entry").filter({ hasText: "web-preview" })).toContainText("recreate — stops the running sandbox");
+  // …which is unticked until the user ticks it.
+  await expect(sheet.getByLabel("Apply web-preview")).not.toBeChecked();
+  await sheet.getByLabel("Apply web-preview").check();
   await expect(sheet.locator(".cmdline")).toContainText("--force");
   await sheet.getByLabel(/Recreate unchanged sandboxes too/).uncheck();
   await expect(sheet.locator(".entry").filter({ hasText: "web-preview" })).toContainText("skip · unchanged");
 
+  // A recreate stops the running sandbox: it is never pre-selected.
+  await expect(sheet.locator(".entry").filter({ hasText: "pg-test" })).toContainText("recreate — stops the running sandbox");
+  await sheet.getByLabel("Apply pg-test").uncheck();
+  await expect(sheet.getByRole("button", { name: "Apply 3 sandboxes" })).toBeVisible();
+  await sheet.getByLabel("Apply pg-test").check();
   await sheet.getByRole("button", { name: "Apply 4 sandboxes" }).click();
   await expect(sheet.getByRole("button", { name: "Done" })).toBeVisible();
   await expect(sheet.locator(".entry").filter({ hasText: "claude-fullstack" })).toContainText("✓ created");

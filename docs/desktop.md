@@ -254,8 +254,16 @@ drops) deploys a manifest exactly like `nanosb apply -f <file>`:
   first if it runs); a stopped one with the same config is *started*; a
   running one with the same config is *skipped*. *Recreate unchanged
   sandboxes too* is `--force` (off by default). `--prune` is not offered: it
-  would delete sandboxes that are not in the file. Unticking entries is
-  `--sandbox` (the sheet shows the equivalent `nanosb apply` line).
+  would delete sandboxes that are not in the file.
+- **A recreate is never pre-selected.** Entries that would be *recreated*
+  start unticked and say "recreate — stops the running sandbox" when one is
+  running; tick them to include them. Everything else valid starts ticked.
+- **The `nanosb apply` line is exact.** The sheet shows the command line that
+  does what Apply will do: `nanosb apply -f <file>` when every entry is ticked
+  (`--force` when checked; `--sandbox <name>` for a single one). When the
+  selection has no single CLI line (several but not all entries — e.g. a
+  recreate left unticked) the sheet says so instead of showing a line that
+  would do more.
 - **Apply** plans every selected entry before applying any, then applies them
   one by one through `nanosb_host::apply` (the code `nanosb apply` runs), with
   a row per entry: created / recreated / started / skipped / failed with the
@@ -266,9 +274,12 @@ drops) deploys a manifest exactly like `nanosb apply -f <file>`:
   as the VM's command with no exec PTY; the projects they mount become recent
   projects.
 - The app adds the New agent labels (`nanosb.agent`, `nanosb.model`,
-  `nanosb.project`) so the Sandboxes view shows them. They are part of the
-  config hash, so a later `nanosb apply` of the same file from the CLI sees a
-  changed config and recreates the sandbox (and vice versa).
+  `nanosb.project`) so the Sandboxes view shows them. `nanosb.*` labels and
+  the env are not part of the config hash (one shared function,
+  `nanosb_host::apply::config_hash`, used by the supervisor and by apply), so
+  applying the same file from the CLI and from the app keeps a running,
+  unchanged sandbox *unchanged* either way. An env-only change needs
+  `--force`.
 
 ## Slash commands
 

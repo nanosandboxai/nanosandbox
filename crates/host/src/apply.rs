@@ -32,6 +32,38 @@ pub fn sha256_hex(data: &str) -> String {
         .collect()
 }
 
+/// Label keys the desktop app adds for its own views (`nanosb.agent`, …):
+/// not part of a sandbox's configuration, so not part of [`config_hash`].
+pub const FRONT_END_LABEL_PREFIX: &str = "nanosb.";
+
+/// The configuration hash of a supervisor `config_json`: SHA-256 of the
+/// config without its `env` (secret values live in the boot env, never in
+/// `config_json`) and without front-end labels ([`FRONT_END_LABEL_PREFIX`]).
+///
+/// The ONE implementation: the supervisor records it in `state.json` and
+/// [`plan_apply`] compares against it, so the two cannot drift. A config
+/// that is not a JSON object hashes as-is.
+pub fn config_hash(config_json: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(config_json) else {
+        return sha256_hex(config_json);
+    };
+    let Some(obj) = value.as_object_mut() else {
+        return sha256_hex(config_json);
+    };
+    obj.remove("env");
+    let labels_empty = match obj.get_mut("labels").and_then(|l| l.as_object_mut()) {
+        Some(labels) => {
+            labels.retain(|k, _| !k.starts_with(FRONT_END_LABEL_PREFIX));
+            labels.is_empty()
+        }
+        None => false,
+    };
+    if labels_empty {
+        obj.remove("labels");
+    }
+    sha256_hex(&value.to_string())
+}
+
 /// Merge registry resolution (full agent or skills-only) into sandbox config for bootstrap.
 fn merge_resolved_agent_into_config(
     config: &mut sandbox::AgentSandboxConfig,
@@ -161,6 +193,8 @@ pub struct ApplyPlan {
     pub action: ApplyAction,
     /// The sandbox's supervisor was alive when planned.
     pub running: bool,
+    /// [`config_hash`] of `config_json` (what the supervisor will record).
+    pub desired_hash: String,
 }
 
 /// Plan one entry against the sandbox state in `sandbox_dir` (its state
@@ -172,8 +206,9 @@ pub fn plan_apply(
 ) -> anyhow::Result<ApplyPlan> {
     let (plan, rc) = crate::agent::deploy_plan_for(config, sandbox_dir)?;
     let config_json_full = serde_json::to_string(&rc)?;
-    let desired_hash = sha256_hex(&config_json_full);
     let (config_json, boot_env_json) = extract_boot_env(&config_json_full)?;
+    // What the supervisor will record for this config_json.
+    let desired_hash = config_hash(&config_json);
     let extra_mounts_json = serde_json::to_string(&crate::agent::extra_mounts_from_plan(&plan))?;
 
     let client = SupervisorClient::at(sandbox_dir.to_path_buf());
@@ -195,6 +230,7 @@ pub fn plan_apply(
         extra_mounts_json,
         action,
         running,
+        desired_hash,
     })
 }
 

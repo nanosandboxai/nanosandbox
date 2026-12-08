@@ -118,12 +118,46 @@ describe("nsb-import-sheet", () => {
     const boxes = [...(el.shadowRoot?.querySelectorAll<HTMLInputElement>(".entry input") ?? [])];
     expect(boxes.map((b) => [b.checked, b.disabled])).toEqual([
       [true, false],
-      [true, false],
+      [false, false],
       [false, true]
     ]);
+    expect(t).toContain("recreate — stops the running sandbox");
     const [, apply] = buttons(el);
     expect(apply.disabled).toBe(true);
     expect(t).toContain("nanosb apply refuses the whole file");
+    el.remove();
+  });
+
+  it("recreate_entries_are_not_preselected", async () => {
+    const el = await mount((force) =>
+      preview([
+        entry("new"),
+        entry("live", { existing: "running", action: force ? "recreate" : "unchanged" }),
+        entry("changed", { existing: "running", action: "recreate" }),
+        entry("old", { existing: "stopped", action: "recreate" })
+      ])
+    );
+    const checked = () => [...(el.shadowRoot?.querySelectorAll<HTMLInputElement>(".entry input") ?? [])].map((b) => b.checked);
+    expect(checked()).toEqual([true, true, false, false]);
+    expect(el.selected).toEqual(["new", "live"]);
+    const chip = el.shadowRoot?.querySelectorAll(".entry")[2]?.querySelector(".chip.recreate");
+    expect(chip?.textContent).toBe("recreate — stops the running sandbox");
+    expect(el.shadowRoot?.querySelectorAll(".entry")[3]?.querySelector(".chip.recreate")?.textContent).toBe("recreate");
+
+    // --force turns "live" into a recreate: it is unticked unless the user ticks it.
+    const force = el.shadowRoot?.querySelector<HTMLInputElement>(".opts input");
+    force!.checked = true;
+    force!.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(el.selected).toEqual(["new"]));
+    const changed = el.shadowRoot?.querySelectorAll<HTMLInputElement>(".entry input")[2];
+    changed!.checked = true;
+    changed!.dispatchEvent(new Event("change"));
+    await el.updateComplete;
+    expect(el.selected).toEqual(["new", "changed"]);
+    // An explicit tick survives a reload.
+    force!.checked = false;
+    force!.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(el.selected).toEqual(["new", "live", "changed"]));
     el.remove();
   });
 
@@ -137,6 +171,12 @@ describe("nsb-import-sheet", () => {
     force!.dispatchEvent(new Event("change"));
     await vi.waitFor(() => expect(text(el)).toContain("recreate"));
     expect(ipc.previews.at(-1)).toEqual(["/p", true]);
+    // Now a recreate: unticked until the user ticks it.
+    expect(el.shadowRoot?.querySelector(".cmdline")?.textContent).toBe("Select a sandbox to apply.");
+    const box = el.shadowRoot?.querySelector<HTMLInputElement>(".entry input");
+    box!.checked = true;
+    box!.dispatchEvent(new Event("change"));
+    await el.updateComplete;
     expect(el.shadowRoot?.querySelector(".cmdline")?.textContent).toBe("$ nanosb apply -f /p/sandbox.yml --force");
     el.remove();
   });

@@ -20,6 +20,10 @@ its target path; drop that comment line when copying.
 - `content/docs/architecture/_meta.json`: `"images": "Image cache (images capability)"`.
 
 No CLI command, flag, `sandbox.yml` field or environment variable changed with
-the desktop app, so `content/docs/cli/*` needs no update. Source of truth for
+the desktop app. One CLI **behaviour** changed (DSK-15): `nanosb apply`'s config
+hash no longer includes the env or `nanosb.*` labels, so a running sandbox whose
+entry sets env stays *unchanged* (an env-only change needs `--force`). Add that
+to the `nanosb apply` entry in `content/docs/cli/commands.md` (wording: the
+"`nanosb apply`" paragraph after the command list in the root `README.md`). Source of truth for
 all of this: [`docs/desktop.md`](../../desktop.md) and
 [`docs/protocol/protocol.md`](../../protocol/protocol.md) (`images`).

@@ -112,8 +112,12 @@ each sandbox the file defines — agent, model, project, resources, MCP servers
 and skills, environment variable **names** (never values), mounts — with any
 validation error and what Apply will do: *create*, *recreate* (the config
 changed; a running sandbox is stopped first), *start* (stopped, unchanged) or
-*skip* (running, unchanged). *Recreate unchanged sandboxes too* is
-`nanosb apply --force`. Relative paths resolve against the file's directory.
+*skip* (running, unchanged). A *recreate* is never ticked for you: it stops
+and replaces an existing sandbox, so tick it yourself. *Recreate unchanged
+sandboxes too* is `nanosb apply --force`. The sheet shows the exact
+`nanosb apply` command line for the selection (or says when there is none).
+Environment changes alone do not count as a config change — use *Recreate
+unchanged sandboxes too*. Relative paths resolve against the file's directory.
 Apply shows a result row per sandbox (failures with the reason) and opens a
 Workspace pane for each one it starts. A file with an invalid entry cannot be
 applied, as with the CLI.

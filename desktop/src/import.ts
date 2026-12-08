@@ -9,18 +9,28 @@ export function isManifestPath(path: string): boolean {
   return /\.ya?ml$/i.test(path);
 }
 
-/** The action chip's text: what Apply does to the entry. */
-export function actionLabel(action: ImportAction): string {
+/** The action chip's text: what Apply does to the entry (`existing`: a sandbox of that name). */
+export function actionLabel(action: ImportAction, existing: ImportEntry["existing"] = null): string {
   switch (action) {
     case "create":
       return "create";
     case "recreate":
-      return "recreate";
+      return existing === "running" ? "recreate — stops the running sandbox" : "recreate";
     case "start":
       return "start";
     case "unchanged":
       return "skip · unchanged";
   }
+}
+
+/**
+ * Whether an entry is ticked: never when invalid; else the user's explicit
+ * choice; else every entry except a `recreate` (which stops and replaces an
+ * existing sandbox, so it is never pre-selected).
+ */
+export function isSelected(e: ImportEntry, choice: Record<string, boolean>): boolean {
+  if (e.error !== null) return false;
+  return choice[e.name] ?? e.action !== "recreate";
 }
 
 /** The result chip's text after Apply. */

@@ -56,8 +56,7 @@ fn plan_apply_reads_the_saved_state() {
     assert!(!dir.exists(), "planning has no side effects");
 
     // Same config, stopped → started; `force` → recreated.
-    let desired = sha256_hex(&serde_json::to_string(&p.rc).unwrap());
-    write_state(&dir, &desired, SandboxState::Stopped);
+    write_state(&dir, &p.desired_hash, SandboxState::Stopped);
     assert_eq!(
         plan_apply(&config("web"), &dir, false).unwrap().action,
         ApplyAction::Started
@@ -70,6 +69,58 @@ fn plan_apply_reads_the_saved_state() {
     write_state(&dir, "other", SandboxState::Stopped);
     assert_eq!(
         plan_apply(&config("web"), &dir, false).unwrap().action,
+        ApplyAction::Recreated
+    );
+}
+
+#[test]
+fn config_hash_ignores_env_and_front_end_labels() {
+    let base = r#"{"name":"web","image":"alpine","env":{},"labels":{}}"#;
+    let h = config_hash(base);
+    assert_eq!(
+        h,
+        config_hash(r#"{"name":"web","image":"alpine","env":{"K":"v"}}"#)
+    );
+    assert_eq!(
+        h,
+        config_hash(r#"{"name":"web","image":"alpine","labels":{"nanosb.agent":"claude"}}"#)
+    );
+    assert_ne!(
+        h,
+        config_hash(r#"{"name":"web","image":"alpine","labels":{"team":"a"}}"#),
+        "user labels are configuration"
+    );
+    assert_ne!(h, config_hash(r#"{"name":"web","image":"debian"}"#));
+    assert_eq!(config_hash("not json"), sha256_hex("not json"));
+}
+
+#[test]
+fn unchanged_running_entry_with_env_plans_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    c.sandbox.env.insert("API_KEY".into(), "sekret".into());
+    let p = plan_apply(&c, &dir, false).unwrap();
+    // What the supervisor records for the config_json apply hands it.
+    write_state(&dir, &config_hash(&p.config_json), SandboxState::Running);
+    let _sock = std::os::unix::net::UnixListener::bind(dir.join("control.sock")).unwrap();
+    let again = plan_apply(&c, &dir, false).unwrap();
+    assert!(again.running);
+    assert_eq!(
+        again.action,
+        ApplyAction::Unchanged,
+        "env no longer forces a recreate"
+    );
+    // Env lives in the boot env, not the config: an env-only change needs
+    // `--force`. A real config change still recreates.
+    c.sandbox.env.insert("API_KEY".into(), "rotated".into());
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Unchanged
+    );
+    c.sandbox.cpus += 1;
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
         ApplyAction::Recreated
     );
 }

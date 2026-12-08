@@ -286,6 +286,16 @@ nanosb cache prune [--all]     # Reclaim disk space from image cache
 nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervisor (host/shim entrypoint)
 ```
 
+`nanosb apply` compares each entry with the config hash its running/stopped
+sandbox recorded: *created* (no state), *recreated* (config changed, or
+`--force`), *started* (stopped, unchanged) or *unchanged* (running, unchanged).
+**Behaviour change:** the hash no longer includes the env (env values travel in
+the boot env, never in the config) or the desktop app's `nanosb.*` labels, so a
+running sandbox whose entry sets `env:` / `env_file` is now *unchanged* instead
+of always being stopped and recreated. An env-only change therefore needs
+`--force`. Sandboxes started before this change recorded the old hash and are
+recreated once by their next apply.
+
 ### Global Flags
 
 | Flag | Description |

@@ -281,17 +281,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let extra_mounts: Vec<ExtraMount> =
         serde_json::from_str(&args.extra_mounts_json).unwrap_or_default();
 
-    // Compute config hash (simple SHA256 of the serialized config)
-    let config_hash = {
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        hasher.update(args.config_json.as_bytes());
-        hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{:02x}", b))
-            .collect::<String>()
-    };
+    // The config hash `nanosb apply` compares against (one shared
+    // implementation: env and front-end labels excluded).
+    let config_hash = nanosb_host::apply::config_hash(&args.config_json);
 
     let started_at = chrono::Utc::now().to_rfc3339();
     let supervisor_pid = Some(std::process::id() as i32);

@@ -8,7 +8,7 @@ import type { ImportEntry } from "../ipc/bindings/ImportEntry";
 import type { ImportEvent } from "../ipc/bindings/ImportEvent";
 import type { ImportPreview } from "../ipc/bindings/ImportPreview";
 import type { ImportResult } from "../ipc/bindings/ImportResult";
-import { actionLabel, applyCommand, entryExtras, entryMode, entryResources, entryTitle, isManifestPath, outcomeLabel, resultSummary } from "../import";
+import { actionLabel, applyCommand, entryExtras, entryMode, entryResources, entryTitle, isManifestPath, isSelected, outcomeLabel, resultSummary } from "../import";
 
 /** Ask for a sandbox.yml (null when cancelled). */
 export async function pickManifest(): Promise<string | null> {
@@ -60,8 +60,10 @@ export class NsbImportSheet extends LitElement {
   preview: ImportPreview | null = null;
   /** `--force`: recreate even when unchanged. Off by default. */
   force = false;
-  /** Entry names to apply (all valid ones by default). */
+  /** Entry names to apply (see `isSelected`: valid ones, never a recreate unless ticked). */
   selected: string[] = [];
+  /** The user's explicit ticks, kept across preview reloads (e.g. `--force`). */
+  private choice: Record<string, boolean> = {};
   phase: ImportPhase = "preview";
   /** The entry being applied now. */
   applying: string | null = null;
@@ -301,8 +303,7 @@ export class NsbImportSheet extends LitElement {
     try {
       const p = await importPreview(this.path, this.force);
       if (seq !== this.seq) return;
-      const valid = p.entries.filter((e) => e.error === null).map((e) => e.name);
-      this.selected = this.preview ? this.selected.filter((n) => valid.includes(n)) : valid;
+      this.selected = p.entries.filter((e) => isSelected(e, this.choice)).map((e) => e.name);
       this.preview = p;
       this.error = null;
     } catch (err) {
@@ -315,6 +316,7 @@ export class NsbImportSheet extends LitElement {
   }
 
   private toggle(name: string, on: boolean): void {
+    this.choice = { ...this.choice, [name]: on };
     this.selected = on ? [...this.selected, name] : this.selected.filter((n) => n !== name);
   }
 
@@ -353,7 +355,7 @@ export class NsbImportSheet extends LitElement {
     }
     if (this.applying === e.name) return html`<span class="chip">applying…</span>`;
     return html`${e.existing ? html`<span class="chip">${e.existing}</span>` : nothing}${e.action
-        ? html`<span class="chip ${e.action}">${actionLabel(e.action)}</span>`
+        ? html`<span class="chip ${e.action}">${actionLabel(e.action, e.existing)}</span>`
         : nothing}`;
   }
 
@@ -385,6 +387,7 @@ export class NsbImportSheet extends LitElement {
 
   private renderCommand(p: ImportPreview) {
     const all = p.entries.map((e) => e.name);
+    if (this.selected.length === 0) return html`<div class="cmdline note" role="note">Select a sandbox to apply.</div>`;
     const line = applyCommand(p.file, this.force, this.selected, all);
     return line
       ? html`<div class="cmdline">$ ${line}</div>`

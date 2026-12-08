@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use nanosb_host::apply::{sha256_hex, ApplyFailure, ApplyPlan};
+use nanosb_host::apply::{config_hash, ApplyFailure, ApplyPlan};
 use nanosb_host::supervisor::{SandboxState, SupervisorState};
 
 use super::*;
@@ -135,16 +135,65 @@ fn import_preview_lists_entries_and_conflicts() {
     .unwrap();
     let configs = load_for_apply(&file, None).unwrap();
     let planned = nanosb_host::apply::plan_apply(&configs[0], &root.join("db"), false).unwrap();
-    write_state(
-        &root,
-        "db",
-        &sha256_hex(&serde_json::to_string(&planned.rc).unwrap()),
-    );
+    write_state(&root, "db", &planned.desired_hash);
     let p = preview(&file, false, None, &root).unwrap();
     assert_eq!(entry(&p, "db").action, Some(ImportAction::Unchanged));
     assert!(p.can_apply);
     let forced = preview(&file, true, None, &root).unwrap();
     assert_eq!(entry(&forced, "db").action, Some(ImportAction::Recreate));
+}
+
+#[test]
+fn desktop_labels_do_not_change_hash() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("sandbox.yml");
+    std::fs::create_dir_all(tmp.path().join("proj")).unwrap();
+    std::fs::write(
+        &file,
+        "sandboxes:\n  web:\n    image: claude\n    type: claude\n    model: claude-opus-4\n    project:\n      path: ./proj\n",
+    )
+    .unwrap();
+    let dir = tmp.path().join("sb/web");
+    let cli = sandbox::load_sandbox_files_isolated(&[file.clone()])
+        .unwrap()
+        .0;
+    let desktop = load_for_apply(&file, None).unwrap();
+    assert!(desktop[0].sandbox.labels.contains_key("nanosb.agent"));
+    let a = nanosb_host::apply::plan_apply(&cli[0].1, &dir, false).unwrap();
+    let b = nanosb_host::apply::plan_apply(&desktop[0], &dir, false).unwrap();
+    assert_ne!(a.config_json, b.config_json, "the labels reach config.json");
+    assert_eq!(a.desired_hash, b.desired_hash, "but not the hash");
+}
+
+#[test]
+fn cli_then_desktop_apply_same_file_is_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = fixture(tmp.path());
+    std::fs::write(
+        &file,
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("  broken:\n    type: codex\n    auto_mode: true\n", ""),
+    )
+    .unwrap();
+    let root = tmp.path().join("sandboxes");
+    // `nanosb apply` ran: each supervisor recorded the hash of the
+    // config_json the CLI handed it (no desktop labels; env in the boot env).
+    let cli = sandbox::load_sandbox_files_isolated(&[file.clone()])
+        .unwrap()
+        .0;
+    let mut socks = Vec::new();
+    for (_, c) in &cli {
+        let name = &c.sandbox.name;
+        let p = nanosb_host::apply::plan_apply(c, &root.join(name), false).unwrap();
+        write_state(&root, name, &config_hash(&p.config_json));
+        socks.push(listen(&root, name));
+    }
+    let p = preview(&file, false, None, &root).unwrap();
+    for e in &p.entries {
+        assert_eq!(e.action, Some(ImportAction::Unchanged), "{}", e.name);
+        assert_eq!(e.existing, Some(ExistingState::Running));
+    }
 }
 
 #[test]
