@@ -17,7 +17,7 @@ tooling.
 | `crates/client` | `SandboxClient` + live conformance tests |
 | `crates/conformance` | CI-safe protocol conformance harness |
 | `crates/commands` | Shared slash-command parser, `HELP_ENTRIES`, completion (no TUI, no FFI; used by the TUI and the desktop palette) |
-| `crates/host` | Thin host layer: supervisor client + state, shared agent create path (no TUI, no FFI) |
+| `crates/host` | Thin host layer: supervisor client + state, shared agent create path, clone git workflow (`clone_ops`: `/sync`, `/apply`, `/discard`, `/mounts`, commit poller) and `/disk`/`/gc` scan (`disk`) shared by the TUI and the desktop (no TUI, no FFI) |
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` is the FFI-free config-types crate (re-exported as `runtime::config`) |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
 | `sdk/` | 8 language SDKs (Rust, Python, TypeScript/Node, Go, Ruby, Java, C#/.NET, Kotlin) + `conformance/` |
@@ -361,6 +361,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | Desktop visual spec, parity screenshots, bundled fonts | `desktop/design/sketches/index.html`, `desktop/design/parity/README.md`, `desktop/src/styles/{tokens,fonts}.css`, `desktop/src/assets/fonts/README.md` |
 | Desktop Workspace (pane store + TUI grid parity `grid_dims`, slash command → desktop handler map `plan()`, `/kill` = protocol kill + `ProjectMount::teardown`, drawer git via `nanosb_host::gitcmd`) | `desktop/src-tauri/src/{store.rs,agents.rs,commands/workspace.rs}`, `desktop/src/components/{nsb-workspace,nsb-pane}.ts`, `desktop/src/grid.ts`, theme `desktop/src/theme.ts` + `desktop/src/styles/tokens.css` |
 | Hardened host git for sandbox clones | `crates/host/src/gitcmd.rs` (re-exported as `nanosb_cli::gitcmd`) |
+| Clone git workflow + `/disk`/`/gc` (TUI and desktop) | `crates/host/src/{clone_ops,disk}.rs`; desktop handlers `desktop/src-tauri/src/commands/{workflow,inspect,projects_cmd}.rs` |
 | TUI tests (frames/handlers/E2E) | `src/tui/tests.rs` (ratatui `TestBackend`) + `src/tui/vm_test.rs` |
 | `sandbox.yml` schema / defaults | `sandbox/crates/sandbox/src/config/file.rs` + `config/mod.rs` |
 | Runtime `SandboxConfig` defaults | `runtime/crates/runtime/src/config/mod.rs` |

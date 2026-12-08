@@ -16,9 +16,33 @@ Each pane is one sandbox's terminal. Panes tile automatically (1, 2, 2×2,
 3×2…), exactly like the TUI grid. A pane header shows the agent, name, sandbox
 id, branch and a status dot.
 
-The command input at the bottom accepts the TUI's slash commands (`/add`,
-`/kill`, `/focus`, `/zoom`, `/close`, `/open`, `/diff`, `/restart`, …). Typing
-`/` in the empty input opens the palette pre-filled.
+The command input at the bottom accepts every TUI slash command (`/add`,
+`/kill`, `/focus`, `/zoom`, `/diff`, `/sync`, `/apply`, `/logs`, `/projects`,
+`/destroy`, …) except `/exec` (type it in the pane's terminal) and `/quit`
+(close the window). Typing `/` in the empty input opens the palette
+pre-filled. Results appear above the input as text, a table or key/value
+details.
+
+- **Git workflow.** `/sync on|off` turns auto-sync on or off for the focused
+  pane: new agent commits are fetched into your project as `refs/nanosb/<id>`
+  (never your branch). `/sync now` fetches immediately, `/sync --dry-run` says
+  what it would fetch. `/apply` fast-forwards your current branch to the
+  agent's commits; `/apply --force` (asks first) merges them.
+- **`/discard`** asks first, showing the clone and the base commit, then
+  resets the clone to that base — the agent's commits and changes are lost.
+- **`/logs [n]`** opens the Sandboxes view on the focused pane's sandbox with
+  its Logs tab, starting from the last *n* lines.
+- **`/mounts`, `/disk`, `/gc --dry-run`, `/agent list`, `/agent show <name>`,
+  `/skills show <name>`** show what the TUI shows, as tables and details.
+  The real `/gc` is not run from the app: it would also delete stopped
+  sandboxes the app did not create. Use `nanosb` for it.
+- **`/projects`** lists your projects (the TUI's list and the app's recent
+  ones); `/projects forget <path>` removes one; `/project <n|path>` selects a
+  project in the title bar.
+- **`/destroy`** asks first, listing every agent the app created, then kills
+  each one and tears down its project clone (work is fetched back first).
+  Sandboxes you only opened a terminal in are left alone, and the app stays
+  open.
 
 **Killing** a pane (`/kill` or ⌘⇧K) stops its sandbox and tears down its
 project clone: the agent's work is committed and fetched back into your

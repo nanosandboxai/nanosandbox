@@ -231,6 +231,50 @@ agent's default project; *All projects* clears it. The branch is the folder's
 own checked-out branch (omitted when the folder is not itself a git repo). The
 selection is saved in `workspace.json`.
 
+## Slash commands
+
+The Workspace command input runs every TUI slash command (parsed by the shared
+`crates/commands` parser, the TUI's `HELP_ENTRIES`), with the TUI's own code
+behind it (`nanosb_host::clone_ops` for the git workflow, `nanosb_host::disk`
+for `/disk` and `/gc`, `sandbox::AgentsRegistryClient::load_default` for the
+registry). Results show in the output area above the input — text, a table or
+key/value details; destructive commands open a confirm that lists exactly what
+they touch and run only on *yes*.
+
+| Command | Desktop |
+|---|---|
+| `/help` | Lists every command |
+| `/add <agent> …` | Creates the agent into a new pane, like New agent (⌘N) |
+| `/sandboxes`, `/mcp` | Toggle the side drawer |
+| `/mcp list`, `/skills` | The focused pane's `sandbox.yml` MCP servers / skills |
+| `/skills show <name>` | The skill's description, version, tags and content (agents registry) |
+| `/agent` | The focused pane's agent, sandbox, model, project, branch |
+| `/agent list`, `/agent show <name>` | Registry agents (table) / one agent's facts, skills, MCPs and prompt (first 300 characters) |
+| `/focus`, `/close`, `/open`, `/zoom`, `/copy`, `/reconnect` | Pane layout and terminal, as in the TUI |
+| `/kill [n]` | Confirm, then kill the sandbox and tear down its project clone |
+| `/env [KEY=VALUE]` | List (masked) / set the pane's env for its next restart |
+| `/theme [name]` | `dark` / `light` / `system` (the TUI's `nanosandbox`, `nanosandbox-light` map to dark / light) |
+| `/branches`, `/diff [--stat]`, `/status` | The project's `nanosb/*` branches and review refs, the agent's diff, the clone's changed files |
+| `/sync` | Auto-sync state, notify-on-commit and the clone branch. Default from `[gitsync]` in `~/.nanosandbox/config.toml` |
+| `/sync on` · `/sync off` | Per pane: a commit poller (every 3 s) fetches each new agent commit to the project's `refs/nanosb/<id>` (never your branch), or only announces it; notices appear in the output area |
+| `/sync now` · `/sync --dry-run` | Fetch the clone now / say what would be fetched |
+| `/apply` | Fast-forward your project's current branch to `refs/nanosb/<id>` |
+| `/apply --force` | **Confirm**, then merge (a merge commit when it cannot fast-forward) |
+| `/discard` | **Confirm** (clone path, base commit), then reset the clone to its base: in the guest over the protocol `exec` verb when the runtime has it, else a hardened host `git reset --hard` |
+| `/mounts` | The clone's mount (`RW host → /home/developer`) and its source repos |
+| `/logs [n]` | Opens the Sandboxes view on the focused pane's sandbox, Logs tab, starting with its last *n* lines (default 50, at most 2000) |
+| `/stop`, `/restart`, `/pause`, `/resume` | Lifecycle of the targeted pane's sandbox |
+| `/disk` | Sizes of `$NANOSB_HOME/{clones,sandboxes,sessions,bundles,images}` |
+| `/gc --dry-run` | The dead supervisor directories `/gc` would remove (nothing is removed) |
+| `/gc` | **Not available** — see [Known limitations](#known-limitations) |
+| `/projects` | The TUI's registered projects (`~/.nanosandbox/projects.json`) and the app's `recent.json`, as one list |
+| `/projects forget <path>` | Removes the project from both lists; the title-bar switcher refreshes |
+| `/project` · `/project <n\|path>` | The active project and the list / register the project (like the TUI) and select it in the title-bar switcher |
+| `/destroy` | **Confirm** listing every agent the app created (sandbox + clone), then kill each and tear down its clone, with a per-agent result. Panes attached to sandboxes the app did not create (Sandboxes → Open terminal) are kept and named in the confirm. The app stays open |
+| `/clearhistory` | Forget the input's command history |
+| `/exec …` | Not available: type the command in the pane's terminal |
+| `/quit` | Not available: close the window (agents keep running) |
+
 ## Keymap
 
 | macOS | Linux | Action |
@@ -302,6 +346,13 @@ driver, so the screen flows are covered by Playwright against the mock IPC.
   `$NANOSB_HOME/sandboxes` without a readable `config.json` makes image
   listing (and removal) answer an error instead of guessing which images are
   in use; remove the stray directory to recover.
+- **No real `/gc`.** The TUI's `/gc` deletes the state directory of every
+  sandbox on this host whose supervisor is not running — including stopped
+  sandboxes the app did not create (CLI, other front ends). The app does not
+  run it; `/gc --dry-run` lists what it would remove, and `nanosb` /gc does it.
+- **`/destroy` and older panes.** Panes restored from a `workspace.json`
+  written before the app recorded which agents it created count as attached,
+  so `/destroy` keeps them (use `/kill`).
 - **Unsigned releases.** Without the Apple secrets the macOS build is ad-hoc
   signed and not notarized (see [Install](#install)).
 - **AppImage / mounted `.dmg`.** The bundled helper is started detached and
