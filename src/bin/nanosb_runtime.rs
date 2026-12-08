@@ -646,8 +646,10 @@ fn image_store() -> Result<nanosb_cli::images::RuntimeImageStore, ProtocolError>
 
 fn image_list(writer: &mut UnixStream) -> anyhow::Result<()> {
     use nanosb_cli::images;
-    let res = image_store()
-        .and_then(|store| images::list(&store, &images::sandbox_uses(&sandboxes_dir())));
+    let res = image_store().and_then(|store| {
+        let uses = images::sandbox_uses(&sandboxes_dir())?;
+        images::list(&store, &uses)
+    });
     match res {
         Ok(images) => send(writer, &Response::Images { images }),
         Err(e) => send(writer, &Response::Error(e)),
@@ -657,12 +659,9 @@ fn image_list(writer: &mut UnixStream) -> anyhow::Result<()> {
 fn image_remove(writer: &mut UnixStream, reference: &str, force: bool) -> anyhow::Result<()> {
     use nanosb_cli::images;
     let res = image_store().and_then(|store| {
-        images::remove(
-            &store,
-            &images::sandbox_uses(&sandboxes_dir()),
-            reference,
-            force,
-        )
+        images::check_same_root(store.cache_root(), &nanosb_home())?;
+        let uses = images::sandbox_uses(&sandboxes_dir())?;
+        images::remove(&store, &uses, reference, force)
     });
     match res {
         Ok(_) => send(
@@ -677,8 +676,11 @@ fn image_remove(writer: &mut UnixStream, reference: &str, force: bool) -> anyhow
 
 fn image_prune(writer: &mut UnixStream) -> anyhow::Result<()> {
     use nanosb_cli::images;
-    let res = image_store()
-        .and_then(|store| images::prune(&store, &images::sandbox_uses(&sandboxes_dir())));
+    let res = image_store().and_then(|store| {
+        images::check_same_root(store.cache_root(), &nanosb_home())?;
+        let uses = images::sandbox_uses(&sandboxes_dir())?;
+        images::prune(&store, &uses)
+    });
     match res {
         Ok(r) => send(writer, &Response::ImagePruned(r)),
         Err(e) => send(writer, &Response::Error(e)),

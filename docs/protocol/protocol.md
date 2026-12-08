@@ -383,6 +383,20 @@ reports the bytes actually freed. `used_by` is computed from the sandbox
 configs in the helper's state dir. Supervisors answer these verbs
 `unsupported`.
 
+References are normalized the way sandbox configs are (`normalize_image`:
+agent short names such as `claude` resolve to the agent image registry, other
+bare names to `docker.io/library/`), so `image_pull claude` and a config that
+says `claude` name the same image.
+
+Removal **fails closed**: `image_remove` and `image_prune` answer an error and
+delete nothing when the helper cannot tell which images are in use — the
+sandboxes dir cannot be read (`io`), or a sandbox dir has a missing,
+unreadable or half-written `config.json` (`invalid_state`, naming the dir). A
+sandbox whose `state.json` cannot be parsed counts as running. They also
+refuse (`invalid_state`) when the helper's state root (`$NANOSB_HOME`) is not
+the image cache's root (`~/.nanosandbox`), since sandboxes under the other
+root would be invisible to `used_by`.
+
 ### `StreamEvent`
 
 A generic stream event, tagged by `event`:

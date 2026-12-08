@@ -42,44 +42,100 @@ pub struct SandboxUse {
     pub running: bool,
 }
 
-/// `alpine` → `docker.io/library/alpine:latest`; the same normal form the
-/// image cache records, so configs and cache entries compare equal.
+/// `alpine` → `docker.io/library/alpine:latest`, `claude` → the agent image
+/// registry's `…/claude:latest`: `runtime::config::normalize_image`
+/// (what every config writer applies, agent short names included) and then the
+/// image cache's own normal form, so configs and cache entries compare equal.
 pub fn normalize_reference(reference: &str) -> String {
-    ImageRef::parse(reference.trim())
+    let image = runtime::config::normalize_image(reference.trim());
+    ImageRef::parse(&image)
         .map(|r| r.full_ref())
-        .unwrap_or_else(|_| reference.trim().to_string())
+        .unwrap_or(image)
 }
 
-/// Every sandbox under `sandboxes_dir` with a `config.json` naming an image —
+/// Every sandbox under `sandboxes_dir` and the image its `config.json` names —
 /// running or stopped.
-pub fn sandbox_uses(sandboxes_dir: &Path) -> Vec<SandboxUse> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(sandboxes_dir) else {
-        return out;
+///
+/// Fails closed: removal decisions depend on this list being complete, so any
+/// error other than "no sandboxes dir" is returned, and so is a sandbox dir
+/// whose `config.json` is missing, unreadable or not valid JSON (e.g. a create
+/// in progress, or a half-written file). An unreadable or unparseable
+/// `state.json` counts as running.
+pub fn sandbox_uses(sandboxes_dir: &Path) -> Result<Vec<SandboxUse>, ProtocolError> {
+    let entries = match std::fs::read_dir(sandboxes_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(ProtocolError::io(format!(
+                "cannot read {} to find which sandboxes use which images: {e}",
+                sandboxes_dir.display()
+            )))
+        }
     };
-    for entry in entries.flatten() {
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            ProtocolError::io(format!("cannot read {}: {e}", sandboxes_dir.display()))
+        })?;
         let dir = entry.path();
-        let Some(image) = std::fs::read_to_string(dir.join("config.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .and_then(|v| v.get("image").and_then(|i| i.as_str()).map(String::from))
+        let is_dir = entry
+            .file_type()
+            .map_err(|e| ProtocolError::io(format!("cannot stat {}: {e}", dir.display())))?
+            .is_dir();
+        if !is_dir {
+            continue;
+        }
+        let unknown = |why: String| {
+            ProtocolError::invalid_state(format!(
+                "cannot tell which image sandbox dir {} uses ({why}); refusing to remove images. \
+                 Retry once its create finishes, or remove the stray directory",
+                dir.display()
+            ))
+        };
+        let config = std::fs::read_to_string(dir.join("config.json"))
+            .map_err(|e| unknown(format!("config.json: {e}")))?;
+        let config: serde_json::Value = serde_json::from_str(&config)
+            .map_err(|e| unknown(format!("config.json is not valid JSON: {e}")))?;
+        let Some(image) = config
+            .get("image")
+            .and_then(|i| i.as_str())
             .filter(|i| !i.is_empty())
         else {
-            continue;
+            continue; // a non-OCI rootfs: uses no cached image
         };
-        let running = std::fs::read_to_string(dir.join(nanosb_protocol::STATE_FILE))
-            .ok()
-            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            .and_then(|v| v.get("state").and_then(|s| s.as_str()).map(String::from))
-            .is_some_and(|s| s == "running" || s == "starting");
+        let running = match std::fs::read_to_string(dir.join(nanosb_protocol::STATE_FILE)) {
+            Ok(s) => serde_json::from_str::<serde_json::Value>(&s)
+                .ok()
+                .and_then(|v| v.get("state").and_then(|s| s.as_str()).map(String::from))
+                .is_none_or(|s| s == "running" || s == "starting"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => true,
+        };
         out.push(SandboxUse {
             sandbox: entry.file_name().to_string_lossy().into_owned(),
-            image: normalize_reference(&image),
+            image: normalize_reference(image),
             running,
         });
     }
     out.sort_by(|a, b| a.sandbox.cmp(&b.sandbox));
-    out
+    Ok(out)
+}
+
+/// Refuse removal when the helper's state root (`$NANOSB_HOME`) is not the
+/// image cache's root: sandboxes under the other root would be invisible to
+/// `used_by`, so their images could be deleted.
+pub fn check_same_root(cache_root: &Path, state_root: &Path) -> Result<(), ProtocolError> {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if canon(cache_root) == canon(state_root) {
+        Ok(())
+    } else {
+        Err(ProtocolError::invalid_state(format!(
+            "the image cache ({}) is shared with sandboxes outside this runtime's state root ({}, \
+             set by NANOSB_HOME), so it cannot tell which images are in use; refusing to remove images",
+            cache_root.display(),
+            state_root.display()
+        )))
+    }
 }
 
 fn users<'a>(uses: &'a [SandboxUse], reference: &str) -> Vec<&'a SandboxUse> {
@@ -270,6 +326,11 @@ impl RuntimeImageStore {
         ))
     }
 
+    /// The cache root (`~/.nanosandbox`).
+    pub fn cache_root(&self) -> &Path {
+        self.mgr.cache_dir()
+    }
+
     fn infos(&self) -> anyhow::Result<Vec<runtime::image::ImageInfo>> {
         // `ImageManager::list` is async in signature but does only std fs work.
         let rt = tokio::runtime::Builder::new_current_thread().build()?;
@@ -362,7 +423,8 @@ pub fn start_runtime_pull(reference: String) -> impl FnOnce(PullProgressFn) -> P
     move |progress| {
         Box::pin(async move {
             let mgr = runtime::ImageManager::with_default_cache_and_auth()?;
-            mgr.pull_with_progress(&reference, Some(progress)).await?;
+            mgr.pull_with_progress(&normalize_reference(&reference), Some(progress))
+                .await?;
             Ok(())
         })
     }
@@ -419,6 +481,73 @@ mod tests {
                 running: *r,
             })
             .collect()
+    }
+
+    #[test]
+    fn short_agent_name_normalizes_like_configs() {
+        // The agent registry prefix, not Docker Hub's `library/claude`.
+        let claude = normalize_reference("claude");
+        assert!(claude.starts_with("ghcr.io/nanosandboxai/"), "{claude}");
+        assert!(claude.ends_with("/claude:latest"), "{claude}");
+        assert_eq!(
+            normalize_reference("claude"),
+            normalize_reference(&runtime::config::normalize_image("claude"))
+        );
+        assert_eq!(normalize_reference("node:22"), "docker.io/library/node:22");
+    }
+
+    #[test]
+    fn unreadable_sandboxes_dir_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        // Missing dir: there are no sandboxes.
+        assert!(sandbox_uses(&dir.path().join("none")).unwrap().is_empty());
+        // A non-NotFound error (here: the path is a file) must not read as
+        // "no sandboxes", or prune would delete every image.
+        let file = dir.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        let err = sandbox_uses(&file).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Io);
+    }
+
+    #[test]
+    fn a_sandbox_without_a_readable_config_blocks_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let half = dir.path().join("half");
+        std::fs::create_dir_all(&half).unwrap();
+        std::fs::write(half.join("config.json"), r#"{"image":"alp"#).unwrap();
+        let err = sandbox_uses(dir.path()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidState);
+        assert!(err.message.contains("half"), "{}", err.message);
+
+        std::fs::remove_file(half.join("config.json")).unwrap();
+        let err = sandbox_uses(dir.path()).unwrap_err();
+        assert!(err.message.contains("half"), "{}", err.message);
+
+        // A non-OCI sandbox (no image) is fine.
+        std::fs::write(half.join("config.json"), r#"{"image":""}"#).unwrap();
+        assert!(sandbox_uses(dir.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_unparseable_state_counts_as_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().join("a");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("config.json"), r#"{"image":"alpine"}"#).unwrap();
+        std::fs::write(d.join("state.json"), "{trunc").unwrap();
+        assert!(sandbox_uses(dir.path()).unwrap()[0].running);
+        std::fs::remove_file(d.join("state.json")).unwrap();
+        assert!(!sandbox_uses(dir.path()).unwrap()[0].running);
+    }
+
+    #[test]
+    fn a_different_state_root_refuses_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        assert!(check_same_root(dir.path(), dir.path()).is_ok());
+        let err = check_same_root(dir.path(), other.path()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidState);
+        assert!(err.message.contains("NANOSB_HOME"), "{}", err.message);
     }
 
     #[test]
@@ -503,8 +632,7 @@ mod tests {
             std::fs::write(d.join("config.json"), format!(r#"{{"image":"{image}"}}"#)).unwrap();
             std::fs::write(d.join("state.json"), format!(r#"{{"state":"{state}"}}"#)).unwrap();
         }
-        std::fs::create_dir_all(dir.path().join("noconfig")).unwrap();
-        let u = sandbox_uses(dir.path());
+        let u = sandbox_uses(dir.path()).unwrap();
         assert_eq!(
             u,
             vec![
