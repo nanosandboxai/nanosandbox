@@ -298,7 +298,7 @@ they touch and run only on *yes*.
 | Command | Desktop |
 |---|---|
 | `/help` | Lists every command |
-| `/add <agent> …` | Creates the agent into a new pane, like New agent (⌘N) |
+| `/add <agent> …` | Creates the agent into a new pane, like New agent (⌘N). With `--image` and a name that is not a supported agent (`/add shell --image alpine:latest`), the pane runs a login shell (`/bin/sh -l`) |
 | `/sandboxes`, `/mcp` | Toggle the side drawer |
 | `/mcp list`, `/skills` | The focused pane's `sandbox.yml` MCP servers / skills |
 | `/skills show <name>` | The skill's description, version, tags and content (agents registry) |

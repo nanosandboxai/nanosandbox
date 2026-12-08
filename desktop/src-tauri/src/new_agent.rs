@@ -443,6 +443,14 @@ pub fn prepare(
     }
     let mut config = b.build();
     config.agent_type = agent_type;
+    // A custom image with no known agent (`/add shell --image alpine`) has no
+    // agent command; without one the deploy plan falls back to Claude's and
+    // the pane fails to spawn `claude`. Its pane runs a login shell instead.
+    if agent_type.is_none() && !req.headless() {
+        let (program, args) = crate::commands::pty::DEFAULT_PANE_COMMAND;
+        config.sandbox.command = Some(program.to_string());
+        config.sandbox.command_args = args.iter().map(|a| a.to_string()).collect();
+    }
     config.model = model.map(str::to_string);
     if req.headless() {
         config.auto_mode = true;
@@ -913,6 +921,36 @@ mod tests {
         assert_eq!(p.pane.sandbox, p.name);
         assert_eq!(p.pane.mode, PaneMode::Interactive);
         assert_eq!(first_step(&p), "Cloning project");
+    }
+
+    #[test]
+    fn a_custom_image_without_an_agent_runs_a_login_shell() {
+        let shell = NewAgentReq {
+            image: Some("alpine:latest".into()),
+            ..req("shell")
+        };
+        let p = prepare(&shell, &|_| None, false).unwrap();
+        assert_eq!(p.config.agent_type, None);
+        assert!(p.config.interactive);
+        assert_eq!(p.config.sandbox.command.as_deref(), Some("/bin/sh"));
+        assert_eq!(p.config.sandbox.command_args, vec!["-l".to_string()]);
+
+        // A known agent keeps its own command, even on a custom image.
+        let host = |k: &str| (k == "ANTHROPIC_API_KEY").then(|| "sk".to_string());
+        let claude = NewAgentReq {
+            image: Some("my/claude:dev".into()),
+            ..req("claude")
+        };
+        let p = prepare(&claude, &host, false).unwrap();
+        assert_eq!(p.config.sandbox.command, None);
+
+        // Headless keeps the agent command path (it needs a prompt anyway).
+        let headless = NewAgentReq {
+            headless_prompt: Some("hi".into()),
+            ..shell
+        };
+        let p = prepare(&headless, &|_| None, false).unwrap();
+        assert_eq!(p.config.sandbox.command, None);
     }
 
     /// Records kills; `Sync` so the create's progress thread can share it.
