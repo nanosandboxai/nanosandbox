@@ -220,6 +220,23 @@ jobs:
             exit 1
           fi
 
+  exec-agent:
+    name: Guest exec agent (unit tests)
+    # The in-guest agent is linux-only and outside the workspace, so the
+    # workspace jobs never build it; ubuntu-latest runs its tests natively.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.94.0
+
+      # Not `--locked`: the crate's own Cargo.lock still records the
+      # pre-0.3.0 package versions (release builds regenerate it too).
+      - name: Test exec-agent
+        run: cargo test --manifest-path guest/crates/exec-agent/Cargo.toml
+
   host-layer:
     name: Host layer (FFI/TUI-free)
     runs-on: ubuntu-latest
