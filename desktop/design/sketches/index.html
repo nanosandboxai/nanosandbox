@@ -146,6 +146,44 @@ td .muted{color:var(--text-muted)}
 .empty{flex:1;display:grid;place-items:center;text-align:center;color:var(--text-muted)}
 .empty h3{color:var(--text);font-size:15px;margin:10px 0 4px}
 
+/* Settings (Variant A "Sidebar sections", settings-variants.html) — scoped to .setA */
+.setA{display:grid;grid-template-columns:220px 1fr;height:100%;min-height:0}
+.setA nav{border-right:1px solid var(--border-subtle);padding:14px 10px;display:flex;flex-direction:column;gap:2px;background:var(--bg-surface)}
+.setA nav .find{margin:0 4px 10px;min-width:0;display:flex;align-items:center;gap:6px;color:var(--text-subtle)}
+.setA nav a{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:7px;color:var(--text-subtle);font-size:12.5px;cursor:pointer}
+.setA nav a .ic{width:22px;height:22px;border-radius:6px;display:grid;place-items:center;font-size:12px;color:#fff}
+.setA nav a.on{background:rgba(var(--accent-rgb),.12);color:var(--text)}
+.setA nav .sgrp{font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-muted);padding:12px 10px 4px}
+.setA .content{overflow:hidden;padding:18px 24px;display:none;flex-direction:column;gap:12px}
+.setA .content.on{display:flex}
+.setA .h2{font-size:16px;font-weight:600;margin:0}
+.setA .sub{color:var(--text-muted);font-size:12px}
+.setA .card{border:1px solid var(--border);border-radius:10px;background:var(--bg-surface);padding:14px 16px}
+.setA .card h4{margin:0 0 2px;font-size:13px;font-weight:600}
+.setA .card .hint{color:var(--text-muted);font-size:12px;margin:0 0 12px}
+.setA .row{display:grid;grid-template-columns:170px 1fr;gap:12px;align-items:center;padding:7px 0;border-top:1px solid var(--border-subtle)}
+.setA .row:first-of-type{border-top:0}
+.setA .row label{color:var(--text-subtle);font-size:12.5px}
+.setA .row .help{grid-column:2;color:var(--text-muted);font-size:11.5px;margin-top:-4px}
+.setA .field{min-width:0;display:inline-flex;align-items:center;gap:6px;color:var(--text-subtle)}
+.setA .seg{display:inline-flex}
+.setA .btn.sm{padding:3px 8px;font-size:11.5px}
+.setA .tog{width:30px;height:17px;border-radius:9px;background:var(--border);position:relative;display:inline-block;vertical-align:middle}
+.setA .tog::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:var(--text-muted)}
+.setA .tog.on{background:rgba(var(--accent-rgb),.55)}.setA .tog.on::after{left:15px;background:#fff}
+.setA .slider{display:inline-flex;align-items:center;gap:10px}.setA .slider .track{width:160px;height:4px;border-radius:2px;background:var(--border);position:relative}
+.setA .slider .track i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--accent)}.setA .slider .track b{position:absolute;top:-5px;width:14px;height:14px;border-radius:50%;background:#fff;border:2px solid var(--accent)}
+.setA .chip{font:10.5px var(--mono);padding:1px 6px;border-radius:4px;border:1px solid var(--border);color:var(--text-subtle);white-space:nowrap}
+.setA .chip.ok{color:var(--ok);border-color:rgba(110,231,183,.3)}.setA .chip.w{color:var(--warn);border-color:rgba(252,211,77,.3)}.setA .chip.e{color:var(--err);border-color:rgba(241,76,76,.3)}.setA .chip.v{color:var(--accent-2);border-color:rgba(139,123,255,.35)}
+.setA th{padding:6px 10px}.setA td{padding:8px 10px}
+.setA .mono{font-family:var(--mono);font-size:11.5px;color:var(--text-subtle)}
+.setA .bar{height:6px;border-radius:3px;background:var(--border);overflow:hidden;display:flex}.setA .bar i{display:block;height:100%}
+.setA .legend{display:flex;gap:14px;font-size:11.5px;color:var(--text-muted);margin-top:8px}
+.setA .legend span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:var(--c)}
+.setA .warnbox{border:1px solid rgba(252,211,77,.3);background:rgba(252,211,77,.06);border-radius:8px;padding:8px 12px;font-size:12px;color:var(--warn)}
+.setA a.link{color:var(--accent)}
+.setA .muted{color:var(--text-muted)}
+
 /* Architecture */
 .arch{width:1180px;max-width:100%;background:var(--bg-app);border:1px solid var(--border);border-radius:12px;padding:24px}
 .arch svg text{font-family:var(--sans)}
@@ -165,7 +203,8 @@ td .muted{color:var(--text-muted)}
   <button data-s="pal">4 · ⌘K palette</button>
   <button data-s="vol">5 · Images &amp; Volumes</button>
   <button data-s="first">6 · First run</button>
-  <button data-s="arch">7 · Architecture</button>
+  <button data-s="set">7 · Settings</button>
+  <button data-s="arch">8 · Architecture</button>
 </nav>
 <p class="sk-note" id="note"></p>
 
@@ -483,7 +522,133 @@ td .muted{color:var(--text-muted)}
 </div>
 </section>
 
-<!-- 7 ARCHITECTURE -->
+<!-- 7 SETTINGS (Variant A, the decision record is settings-variants.html) -->
+<section class="screen" id="set" data-note="Settings = Variant A “Sidebar sections” (settings-variants.html): a 220 px sub-navigation with a “Find a setting” filter (filters the list, jumps to the first matching setting and highlights it), grouped headers and coloured icon tiles; one section at a time on the right as cards of 170 px label rows. Everything is saved to $NANOSB_HOME/desktop/settings.json by the app's Rust core; provider key values live only in the OS keychain. Click a section to switch.">
+<div class="win" data-rail="set">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main"><div class="setA">
+      <nav>
+        <div class="field find">⌕ Find a setting</div>
+        <div class="sgrp">Sandboxes</div>
+        <a data-sec="defaults"><span class="ic" style="background:#3b82f6">▣</span>Sandbox defaults</a>
+        <a data-sec="keys" class="on"><span class="ic" style="background:#f59e0b">⚿</span>Provider keys</a>
+        <div class="sgrp">System</div>
+        <a data-sec="storage"><span class="ic" style="background:#10b981">◎</span>Runtime &amp; storage</a>
+        <a data-sec="terminal"><span class="ic" style="background:#8b5cf6">▤</span>Terminal &amp; appearance</a>
+        <div class="sgrp">App</div>
+        <a data-sec="about"><span class="ic" style="background:#ff6b6b">›_</span>About</a>
+      </nav>
+
+      <div class="content" data-sec="defaults">
+        <div><h2 class="h2">Sandbox defaults</h2><div class="sub">What New sandbox starts with. You can still change any of it per sandbox.</div></div>
+        <div class="card">
+          <h4>New sandbox</h4><p class="hint">Pre-filled in the New sandbox sheet.</p>
+          <div class="row"><label>Default agent</label><span><span class="field">Claude Code ▾</span></span></div>
+          <div class="row"><label>Project</label><span><span class="seg"><span class="on">Last used</span><span>Ask</span></span></span><span class="help">Last used: the selected or most recent project. Ask: start with no project.</span></div>
+        </div>
+        <div class="card">
+          <h4>Default model</h4><p class="hint">Per agent, from the provider catalog. “Agent default” lets the agent pick.</p>
+          <div class="row"><label>Claude Code</label><span><span class="field">claude-opus-4 ▾</span></span></div>
+          <div class="row"><label>Codex</label><span><span class="field">gpt-5 ▾</span></span></div>
+          <div class="row"><label>Goose</label><span><span class="field">Agent default ▾</span></span></div>
+          <div class="row"><label>OpenCode</label><span><span class="field">Agent default ▾</span></span></div>
+        </div>
+        <div class="card">
+          <h4>Resources &amp; policy</h4><p class="hint">Blank uses each agent's built-in value.</p>
+          <div class="row"><label>vCPUs</label><span><span class="field">agent default</span></span></div>
+          <div class="row"><label>Memory</label><span><span class="field">4 GB</span></span></div>
+          <div class="row"><label>Timeout</label><span><span class="field">no timeout</span></span></div>
+          <div class="row"><label>Permissions</label><span><span class="field">default ▾</span></span><span class="help">default · accept-edits · allow-all (<span class="mono">/add --permissions</span>)</span></div>
+        </div>
+      </div>
+
+      <div class="content on" data-sec="keys">
+        <div><h2 class="h2">Provider keys</h2><div class="sub">Keys agents use to reach model providers. Stored in your macOS Keychain — never shown again, never written to disk by the app.</div></div>
+        <div class="card">
+          <h4>Keys</h4><p class="hint">Status shows where each key comes from. New sandboxes use the first source found.</p>
+          <table>
+            <thead><tr><th>Key</th><th>Used by</th><th>Source</th><th></th></tr></thead>
+            <tbody>
+              <tr><td class="mono">ANTHROPIC_API_KEY</td><td>claude, goose</td><td><span class="chip ok">● Keychain</span></td><td style="text-align:right"><span class="btn sm ghost">Replace…</span> <span class="btn sm ghost danger">Remove</span></td></tr>
+              <tr><td class="mono">OPENAI_API_KEY</td><td>codex, aider</td><td><span class="chip v">● Environment</span></td><td style="text-align:right"><span class="btn sm ghost">Save to Keychain…</span></td></tr>
+              <tr><td class="mono">OPENROUTER_API_KEY</td><td>goose, opencode</td><td><span class="chip v">● Login shell</span></td><td style="text-align:right"><span class="btn sm ghost">Save to Keychain…</span></td></tr>
+              <tr><td class="mono">GEMINI_API_KEY</td><td>gemini</td><td><span class="chip e">○ Missing</span></td><td style="text-align:right"><span class="btn sm">Set…</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h4>Environment</h4><p class="hint">Apps opened from the Dock don't see your shell's variables.</p>
+          <div class="row"><label>Import from login shell</label><span><span class="tog on"></span> <span class="muted" style="margin-left:8px">Runs <span class="mono">$SHELL -l</span> once at launch · known key names only</span></span></div>
+          <div class="row"><label>Resolution order</label><span class="mono">sandbox env-file → app env → login shell → Keychain</span></div>
+        </div>
+      </div>
+
+      <div class="content" data-sec="storage">
+        <div><h2 class="h2">Runtime &amp; storage</h2><div class="sub">The shared runtime helper and what Nanosandbox keeps on disk.</div></div>
+        <div class="card">
+          <h4>Runtime</h4><p class="hint">One helper serves every front end on this NANOSB_HOME; the app never restarts it.</p>
+          <div class="row"><label>Version</label><span>0.3.0 · protocol 1.0.0</span></div>
+          <div class="row"><label>Source</label><span>Started by the app (bundled)</span></div>
+          <div class="row"><label>Helper socket</label><span class="mono">~/.nanosandbox/helper.sock</span></div>
+          <div class="row"><label>NANOSB_HOME</label><span><span class="mono">~/.nanosandbox</span> <span class="btn sm ghost">Reveal</span></span></div>
+        </div>
+        <div class="card">
+          <h4>Disk usage</h4><p class="hint">Everything under <span class="mono">~/.nanosandbox</span> · 200 GB free on this disk.</p>
+          <div style="font-size:20px;font-weight:600">10.6 GB</div>
+          <div class="bar" style="margin-top:10px"><i style="width:40%;background:#8b7bff"></i><i style="width:30%;background:#ff6b6b"></i><i style="width:20%;background:#6ee7b7"></i><i style="width:6%;background:#fcd34d"></i><i style="width:4%;background:#8f8999"></i></div>
+          <div class="legend"><span style="--c:#8b7bff">Images 4.2 GB</span><span style="--c:#ff6b6b">Sandboxes 3.2 GB</span><span style="--c:#6ee7b7">Clones 2.1 GB</span><span style="--c:#fcd34d">Sessions 640 MB</span><span style="--c:#8f8999">Bundles 420 MB</span></div>
+        </div>
+        <div class="card">
+          <h4>Cleanup</h4><p class="hint">Removes only stopped sandboxes this app created (<span class="mono">/gc</span>); asks first.</p>
+          <div style="display:flex;gap:8px"><span class="btn">Preview cleanup</span><span class="btn danger">Clean up…</span></div>
+        </div>
+      </div>
+
+      <div class="content" data-sec="terminal">
+        <div><h2 class="h2">Terminal &amp; appearance</h2><div class="sub">How the app and its terminals look. Changes apply right away.</div></div>
+        <div class="card">
+          <h4>Appearance</h4><p class="hint">Also <span class="mono">/theme dark|light|system</span>.</p>
+          <div class="row"><label>Theme</label><span><span class="seg"><span class="on">Dark</span><span>Light</span><span>System</span></span></span></div>
+          <div class="row"><label>Default workspace layout</label><span><span class="seg"><span class="on">Tabs</span><span>Grid</span></span></span><span class="help">For a new (empty) workspace; the Workspace's own toggle still switches.</span></div>
+        </div>
+        <div class="card">
+          <h4>Terminal</h4><p class="hint">Applies to every open terminal.</p>
+          <div class="row"><label>Font size</label><span class="slider"><span class="track"><i style="width:20%"></i><b style="left:17%"></b></span><span class="mono">12 px</span></span></div>
+          <div class="row"><label>Scrollback</label><span><span class="field mono">5 000</span> <span class="muted">lines</span></span></div>
+          <div class="row"><label>Cursor</label><span><span class="seg"><span class="on">Block</span><span>Bar</span><span>Underline</span></span> <span class="tog on" style="margin-left:8px"></span> <span class="muted">Blink</span></span></div>
+        </div>
+        <div class="card">
+          <h4>Keyboard shortcuts</h4>
+          <table><tbody>
+            <tr><td class="mono">⌘1–⌘9</td><td>Select tab 1–9 / focus pane 1–9</td></tr>
+            <tr><td class="mono">⌘K</td><td>Command palette</td></tr>
+            <tr><td class="mono">⌘N</td><td>New sandbox</td></tr>
+          </tbody></table>
+        </div>
+      </div>
+
+      <div class="content" data-sec="about">
+        <div><h2 class="h2">About</h2><div class="sub">Nanosandbox runs AI coding agents in hardware-isolated microVMs.</div></div>
+        <div class="card" style="display:flex;gap:14px;align-items:center">
+          <img src="../logo.svg" alt="Nanosandbox" width="48" height="48">
+          <div><div style="font-size:15px;font-weight:600">Nanosandbox</div><div class="sub">Version 0.3.0</div></div>
+        </div>
+        <div class="card">
+          <div class="row"><label>App version</label><span>0.3.0</span></div>
+          <div class="row"><label>Runtime</label><span>0.3.0 · protocol 1.0.0</span></div>
+          <div class="row"><label>Licence</label><span>Apache-2.0</span></div>
+          <div class="row"><label>Source</label><span><a class="link">github.com/nanosandboxai/nanosandbox</a></span></div>
+          <div class="row"><label>Docs</label><span><a class="link">nanosandboxai.github.io</a></span></div>
+        </div>
+      </div>
+    </div></div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 8 ARCHITECTURE -->
 <section class="screen" id="arch" data-note="Approach A: the app is just another protocol client — exactly like the 8 SDKs and the cloud shim. No new daemon, no TCP port. Sandboxes live under their own supervisors, so quitting the app never kills an agent.">
 <div class="arch">
 <svg viewBox="0 0 1130 560" width="100%">
@@ -557,6 +722,12 @@ document.querySelectorAll('.win').forEach(w=>{
   w.querySelector('[slot=rail]').replaceWith(r);
   w.querySelector('[slot=status]').replaceWith(tpl('tpl-status'));
 });
+// Settings sub-navigation (screen 7)
+document.querySelectorAll('.setA nav a').forEach(a=>a.addEventListener('click',()=>{
+  const sec=a.dataset.sec;
+  document.querySelectorAll('.setA nav a').forEach(x=>x.classList.toggle('on',x===a));
+  document.querySelectorAll('.setA .content').forEach(c=>c.classList.toggle('on',c.dataset.sec===sec));
+}));
 const note = document.getElementById('note');
 function show(id){
   document.querySelectorAll('.screen').forEach(s=>s.classList.toggle('on', s.id===id));

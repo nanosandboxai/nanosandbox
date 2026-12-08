@@ -47,7 +47,7 @@ from either
   reaches `dist/` (`scripts/assert-no-mock.mjs`).
 
 The sketch is served by `npm --prefix desktop run dev` at
-http://localhost:1420/design/sketches/index.html (keys 1–8 switch screens, in
+http://localhost:1420/design/sketches/index.html (keys 1–9 switch screens, in
 the nav's order).
 
 The PNGs here are kept as historical evidence: they were captured with
