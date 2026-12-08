@@ -82,6 +82,11 @@ body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-fon
 .files div{font:11.5px var(--mono);display:flex;gap:8px;padding:2px 0;color:var(--text-subtle)}
 .files .M{color:var(--warn)}.files .A{color:var(--ok)}.files .D{color:var(--err)}
 .kv{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;font-size:12px}.kv span:nth-child(odd){color:var(--text-muted)}
+.ptabs{height:28px;flex:none;display:flex;background:var(--bg-header);border-bottom:1px solid var(--border-subtle);font-size:12px;overflow:hidden}
+.ptab{position:relative;display:flex;align-items:center;gap:8px;padding:0 10px;border-right:1px solid var(--border-subtle);color:var(--text-muted);white-space:nowrap}
+.ptab .n{font-weight:600}.ptab .m{color:var(--text-muted);font:11px var(--mono)}
+.ptab.on{color:var(--text);background:var(--bg-term)}
+.ptab.on::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;background:var(--accent)}
 .input{margin:0 6px 6px;display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:8px;padding:7px 10px;background:var(--bg-input);color:var(--text-muted);font:12px var(--mono)}
 .input .t{color:var(--accent)}
 
@@ -154,7 +159,8 @@ td .muted{color:var(--text-muted)}
 
 <nav class="sk-nav" id="nav">
   <h1>Nanosandbox Desktop · sketches</h1>
-  <button data-s="ws" class="on">1 · Workspace</button>
+  <button data-s="tabs" class="on">1 · Workspace · Tabs</button>
+  <button data-s="ws">1b · Workspace · Grid</button>
   <button data-s="sb">2 · Sandboxes</button>
   <button data-s="new">3 · New agent</button>
   <button data-s="pal">4 · ⌘K palette</button>
@@ -207,14 +213,62 @@ td .muted{color:var(--text-muted)}
   </footer>
 </template>
 
-<!-- 1 WORKSPACE -->
-<section class="screen on" id="ws" data-note="Home screen = the TUI, in a window. Panels auto-tile like the TUI grid; focused pane gets the coral ring. Right drawer shows the focused sandbox's modified files (git status of its clone) and quick facts. The footer input keeps slash-command muscle memory — typing “/” opens the palette pre-filled.">
+<!-- 1 WORKSPACE · TABS (default) -->
+<section class="screen on" id="tabs" data-note="Home screen = the TUI, in a window, as tabs (the default, like the TUI): one tab per visible pane — status dot, name, short id — and the active pane full size below; the active tab gets the coral underline and its pane the coral ring. Tabs | Grid | Zoom (and Layout ▾) switch to the auto-tiling grid (1b). Inactive tabs keep running. ⌘1–9 / Ctrl+Tab switch tabs; ✕ on hover hides a pane. Right drawer shows the focused sandbox's modified files (git status of its clone) and quick facts. The footer input keeps slash-command muscle memory — typing “/” opens the palette pre-filled.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
     <div class="main">
       <div class="ws-bar">
-        <div class="tabs"><span class="tab on">Grid</span><span class="tab">Zoom</span></div>
+        <div class="tabs"><span class="tab on">Tabs</span><span class="tab">Grid</span><span class="tab">Zoom</span></div>
+        <span class="muted" style="color:var(--text-muted);font-size:12px">4 panels · 1 hidden</span>
+        <span style="margin-left:auto;display:flex;gap:6px"><span class="btn ghost">⊞ Layout ▾</span><span class="btn ghost">Show hidden (1)</span></span>
+      </div>
+      <div class="ws">
+        <div style="display:flex;flex-direction:column;min-height:0">
+        <div class="ptabs"><span class="ptab on"><span class="dot"></span><span class="n">claude</span><span class="m">a3f9c1</span></span><span class="ptab"><span class="dot"></span><span class="n">codex</span><span class="m">7be210</span></span><span class="ptab"><span class="dot w"></span><span class="n">goose</span><span class="m">c41d08</span></span><span class="ptab"><span class="dot i"></span><span class="n">opencode</span><span class="m">91aa4e</span></span></div>
+        <div class="grid" style="flex:1;grid-template-columns:1fr;grid-template-rows:1fr">
+          <div class="pane focus">
+            <div class="ph"><span class="dot"></span><span class="n">claude</span><span class="m">a3f9c1</span><span class="chip br">nanosb/a3f9c1</span><span class="chip">opus-4</span><span class="act">⤢ ⊖ ⋯</span></div>
+            <div class="term"><span class="d">╭─────────────────────────────────────────╮</span>
+<span class="d">│</span> <span class="p">✻</span> Welcome to Claude Code              <span class="d">│</span>
+<span class="d">╰─────────────────────────────────────────╯</span>
+<span class="p">&gt;</span> add a retry to the supervisor client
+<span class="g">●</span> Reading crates/host/src/supervisor/client.rs
+<span class="g">●</span> Update(client.rs)
+  <span class="d">⎿  Updated with 18 additions, 3 removals</span>
+<span class="g">●</span> Bash(cargo test -p nanosb-host)
+  <span class="d">⎿</span>  test result: <span class="g">ok</span>. 42 passed
+<span class="p">&gt;</span> <span class="cursor"></span></div>
+          </div>
+        </div>
+        <div class="input"><span class="t">›</span> /zoom<span class="cursor"></span><span style="margin-left:auto" class="kbd">↵</span></div>
+        </div>
+        <aside class="side">
+          <div><h4>claude · a3f9c1</h4>
+            <div class="kv"><span>project</span><span>nanosandbox</span><span>branch</span><span>nanosb/a3f9c1</span><span>resources</span><span>2 vCPU · 2 GB</span><span>uptime</span><span>14m</span></div></div>
+          <div class="files"><h4>Changed files · 3</h4>
+            <div><span class="M">M</span>crates/host/src/supervisor/client.rs</div>
+            <div><span class="M">M</span>crates/host/src/lib.rs</div>
+            <div><span class="A">A</span>crates/host/tests/retry.rs</div></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap"><span class="btn">View diff</span><span class="btn">Upload…</span><span class="btn">Env</span></div>
+          <div><h4>MCP · 2</h4><div class="kv"><span>github</span><span style="color:var(--ok)">running</span><span>context7</span><span style="color:var(--ok)">running</span></div></div>
+        </aside>
+      </div>
+    </div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 1b WORKSPACE · GRID -->
+<section class="screen" id="ws" data-note="The Grid layout (Tabs | Grid | Zoom): panels auto-tile like the TUI grid; focused pane gets the coral ring. Right drawer shows the focused sandbox's modified files (git status of its clone) and quick facts. The footer input keeps slash-command muscle memory — typing “/” opens the palette pre-filled.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="ws-bar">
+        <div class="tabs"><span class="tab">Tabs</span><span class="tab on">Grid</span><span class="tab">Zoom</span></div>
         <span class="muted" style="color:var(--text-muted);font-size:12px">4 panels · 1 hidden</span>
         <span style="margin-left:auto;display:flex;gap:6px"><span class="btn ghost">⊞ Layout ▾</span><span class="btn ghost">Show hidden (1)</span></span>
       </div>
@@ -514,7 +568,7 @@ function show(id){
 }
 document.getElementById('nav').addEventListener('click', e=>{ if(e.target.dataset.s) show(e.target.dataset.s) });
 document.addEventListener('keydown', e=>{ const n=+e.key; const b=document.querySelectorAll('#nav button')[n-1]; if(b) show(b.dataset.s) });
-let start='ws'; try{ start = localStorage.getItem('nsb-sketch') || 'ws' }catch(e){}
+let start='tabs'; try{ start = localStorage.getItem('nsb-sketch') || 'tabs' }catch(e){}
 show(start);
 </script>
 </body>

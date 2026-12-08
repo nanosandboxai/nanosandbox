@@ -5,7 +5,8 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 
 | Screen | Sketch | App |
 |--------|--------|-----|
-| 1 · Workspace (`#ws`) | `ws-sketch.png` | `ws-app.png` (`?mock=ws`) |
+| 1 · Workspace · Tabs (`#tabs`, the default layout) | `ws-tabs-sketch.png` | `ws-tabs-app.png` (`?mock=ws`) |
+| 1b · Workspace · Grid (`#ws`) | `ws-sketch.png` | `ws-app.png` (`?mock=ws-grid`) |
 | 2 · Sandboxes (`#sb`) | `sb-sketch.png` | `sb-app.png` (`?mock=sb`) |
 | 2 · Sandboxes, drawer Logs tab | `sb-logs-sketch.png` (the sketch draws Overview only) | `sb-logs-app.png` (`?mock=sb&tab=logs`) |
 | 5 · Images & Volumes (`#vol`), Volumes half | `vol-sketch.png` | `vol-app.png` (`?mock=vol`) |
@@ -33,8 +34,8 @@ with them.
 
 ```bash
 npm --prefix desktop run dev
-# app:    http://localhost:1420/?mock=ws   (or sb, sb&tab=logs, vol, img, img-nocap, first, new, pal, secrets, settings, import)
-# sketch: http://localhost:1420/design/sketches/index.html (keys 1–7 switch screens)
+# app:    http://localhost:1420/?mock=ws   (or ws-grid, sb, sb&tab=logs, vol, img, img-nocap, first, new, pal, secrets, settings, import)
+# sketch: http://localhost:1420/design/sketches/index.html (keys 1–8 switch screens, in the nav's order)
 ```
 
 `?mock=` swaps the Tauri IPC for `src/ipc/mock.ts`, which serves the sketch's
@@ -55,6 +56,8 @@ inconsistency inside the sketch. No value is invented to close a gap.
 |-------|--------|-----|-----|
 | Title bar | `nanosandbox · main` | `nanosandbox · main` (`ws-app.png`, re-captured) | The switcher works: its menu lists All projects, `recent.json` and Open folder…; the pill is the selected project (saved in `workspace.json`) and its own checked-out branch (`project_current`, `git rev-parse --abbrev-ref HEAD`; "· branch" omitted when the folder is not a git repo), or "All projects". The mock selects `~/devdone-labs/nanosandbox` on `main`. |
 | Title bar | — | search box at the sketch's x (464 px) | The left group reserves the sketch's switcher width (lights + "◇ nanosandbox · main ▾" = 226.66 px), so the box stays put whatever the project's name. |
+| Workspace tabs | no close control | ✕ over the tab's end on hover | Hides the pane (same as ⌘W, the TUI's `/close`); it overlays the tab so tabs keep the sketch's width. |
+| Workspace tabs | — | `[n]` after the short id when two tabs share a name | The TUI's `show_index`: then every tab shows its pane index (the mock's names are unique, so the captures have none). |
 | Workspace drawer | Upload… | Upload… (works) | Uploads the picked host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's folder, created first by `fs_upload_workspace`) with the Files tab's rules; progress shows under the buttons, the result in the output area. |
 | Rail badge, status bar, Sandboxes subtitle | 5 running | 4 running | The sketch's rows have 4 running, 1 starting, 1 exited; its "5 running" counts the starting one. The app counts `running` rows only and shows "· 1 starting" separately. |
 | Status bar | `CPU 38%` with meter, `admits 3 more` | `CPU —` (empty meter), `admits —` | No runtime verb reports host CPU usage or admission headroom; `app_bootstrap` has core count and memory only. Tooltips say so. RAM is real. |
