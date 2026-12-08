@@ -101,27 +101,165 @@ fn unchanged_running_entry_with_env_plans_unchanged() {
     let mut c = config("web");
     c.sandbox.env.insert("API_KEY".into(), "sekret".into());
     let p = plan_apply(&c, &dir, false).unwrap();
-    // What the supervisor records for the config_json apply hands it.
+    // What the supervisor records for the config_json and env apply hands it
+    // (no salt yet: the config hash alone).
     write_state(&dir, &config_hash(&p.config_json), SandboxState::Running);
     let _sock = std::os::unix::net::UnixListener::bind(dir.join("control.sock")).unwrap();
     let again = plan_apply(&c, &dir, false).unwrap();
     assert!(again.running);
-    assert_eq!(
-        again.action,
-        ApplyAction::Unchanged,
-        "env no longer forces a recreate"
-    );
-    // Env lives in the boot env, not the config: an env-only change needs
-    // `--force`. A real config change still recreates.
-    c.sandbox.env.insert("API_KEY".into(), "rotated".into());
-    assert_eq!(
-        plan_apply(&c, &dir, false).unwrap().action,
-        ApplyAction::Unchanged
-    );
+    assert_eq!(again.action, ApplyAction::Unchanged);
+    // A real config change still recreates.
     c.sandbox.cpus += 1;
     assert_eq!(
         plan_apply(&c, &dir, false).unwrap().action,
         ApplyAction::Recreated
+    );
+}
+
+/// The supervisor's recorded hash for `c` in `dir` (with its salt).
+fn record(c: &sandbox::AgentSandboxConfig, dir: &Path, state: SandboxState) {
+    let p = plan_apply(c, dir, false).unwrap();
+    let salt = read_env_salt(dir);
+    let h = recorded_hash(&p.config_json, &p.rc.env, salt.as_ref());
+    assert_eq!(h, p.desired_hash);
+    write_state(dir, &h, state);
+}
+
+#[test]
+fn env_change_recreates() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    c.sandbox.env.insert("API_KEY".into(), "sekret".into());
+    ensure_env_salt(&dir).unwrap();
+    record(&c, &dir, SandboxState::Running);
+    let _sock = std::os::unix::net::UnixListener::bind(dir.join("control.sock")).unwrap();
+    c.sandbox.env.insert("API_KEY".into(), "rotated".into());
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Recreated,
+        "env changes are detected again"
+    );
+    // An added variable too.
+    c.sandbox.env.insert("API_KEY".into(), "sekret".into());
+    c.sandbox.env.insert("OTHER".into(), "x".into());
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Recreated
+    );
+}
+
+#[test]
+fn same_env_is_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    c.sandbox.env.insert("B".into(), "2".into());
+    c.sandbox.env.insert("A".into(), "1".into());
+    ensure_env_salt(&dir).unwrap();
+    record(&c, &dir, SandboxState::Running);
+    let _sock = std::os::unix::net::UnixListener::bind(dir.join("control.sock")).unwrap();
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Unchanged
+    );
+    // Stopped with the same env: started, not recreated.
+    record(&c, &dir, SandboxState::Stopped);
+    drop(_sock);
+    let _ = std::fs::remove_file(dir.join("control.sock"));
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Started
+    );
+}
+
+#[test]
+fn missing_salt_is_unchanged() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    c.sandbox.env.insert("API_KEY".into(), "sekret".into());
+    // Recorded by a supervisor with a salt, then the salt went missing
+    // (or: recorded before env digests, then a salt appeared).
+    ensure_env_salt(&dir).unwrap();
+    record(&c, &dir, SandboxState::Running);
+    std::fs::remove_file(dir.join(ENV_SALT_FILE)).unwrap();
+    let _sock = std::os::unix::net::UnixListener::bind(dir.join("control.sock")).unwrap();
+    c.sandbox.env.insert("API_KEY".into(), "rotated".into());
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Unchanged,
+        "unknown env: no spurious recreate"
+    );
+    // A pre-digest hash (config only) with a salt present: also unknown.
+    write_state(
+        &dir,
+        &config_hash(&plan_apply(&c, &dir, false).unwrap().config_json),
+        SandboxState::Running,
+    );
+    ensure_env_salt(&dir).unwrap();
+    assert_eq!(
+        plan_apply(&c, &dir, false).unwrap().action,
+        ApplyAction::Unchanged
+    );
+}
+
+#[test]
+fn state_json_contains_no_env_values() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    let mut c = config("web");
+    c.sandbox
+        .env
+        .insert("API_KEY".into(), "sekret-value-123".into());
+    ensure_env_salt(&dir).unwrap();
+    record(&c, &dir, SandboxState::Running);
+    let state = std::fs::read_to_string(dir.join("state.json")).unwrap();
+    assert!(state.contains("+env:"), "{state}");
+    assert!(!state.contains("sekret-value-123"), "{state}");
+    assert!(!state.contains("API_KEY"), "{state}");
+}
+
+#[test]
+fn env_salt_is_private_and_stable() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("web");
+    assert_eq!(read_env_salt(&dir), None);
+    ensure_env_salt(&dir).unwrap();
+    let salt = read_env_salt(&dir).unwrap();
+    let mode = std::fs::metadata(dir.join(ENV_SALT_FILE))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    ensure_env_salt(&dir).unwrap();
+    assert_eq!(read_env_salt(&dir), Some(salt), "never replaced");
+    // A damaged salt is replaced.
+    std::fs::write(dir.join(ENV_SALT_FILE), "short").unwrap();
+    ensure_env_salt(&dir).unwrap();
+    assert!(read_env_salt(&dir).is_some());
+    // Different salts give different digests of the same env.
+    let other = root.path().join("other");
+    ensure_env_salt(&other).unwrap();
+    let env: std::collections::HashMap<String, String> =
+        [("K".to_string(), "v".to_string())].into();
+    assert_ne!(
+        env_digest(&read_env_salt(&dir).unwrap(), &env),
+        env_digest(&read_env_salt(&other).unwrap(), &env)
+    );
+}
+
+#[test]
+fn hmac_matches_rfc_4231() {
+    // RFC 4231 test case 2.
+    let mac: String = hmac_sha256(b"Jefe", b"what do ya want for nothing?")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        mac,
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
     );
 }
 

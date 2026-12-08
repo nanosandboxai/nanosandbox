@@ -75,6 +75,118 @@ pub fn legacy_config_hash(config_json: &str) -> String {
     sha256_hex(config_json)
 }
 
+/// Per-sandbox random key for the env digest (`<sandbox_dir>/env.salt`,
+/// 32 bytes, mode 0600). Created when a sandbox is materialized or its
+/// supervisor is spawned; never leaves the host.
+pub const ENV_SALT_FILE: &str = "env.salt";
+
+/// Separates [`config_hash`] from the env digest in a recorded hash.
+const ENV_HASH_SEP: &str = "+env:";
+
+/// HMAC-SHA256 (RFC 2104) of `msg` under `key`.
+pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    const BLOCK: usize = 64;
+    let mut k = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let pad = |byte: u8| k.map(|b| b ^ byte);
+    let mut inner = Sha256::new();
+    inner.update(pad(0x36));
+    inner.update(msg);
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(pad(0x5c));
+    outer.update(inner);
+    outer.finalize().into()
+}
+
+/// Keyed digest of an env map: HMAC-SHA256 under the sandbox's salt over the
+/// canonical (key-sorted JSON) map, as hex. Without the salt the digest
+/// reveals nothing about the values, so it may be stored in `state.json`.
+pub fn env_digest<'a>(
+    salt: &[u8; 32],
+    env: impl IntoIterator<Item = (&'a String, &'a String)>,
+) -> String {
+    let sorted: std::collections::BTreeMap<&String, &String> = env.into_iter().collect();
+    let canonical = serde_json::to_string(&sorted).unwrap_or_default();
+    hmac_sha256(salt, canonical.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The sandbox's env salt, when [`ENV_SALT_FILE`] holds exactly 32 bytes.
+pub fn read_env_salt(sandbox_dir: &Path) -> Option<[u8; 32]> {
+    std::fs::read(sandbox_dir.join(ENV_SALT_FILE))
+        .ok()?
+        .try_into()
+        .ok()
+}
+
+/// Create [`ENV_SALT_FILE`] (32 random bytes, 0600) unless it exists.
+pub fn ensure_env_salt(sandbox_dir: &Path) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = sandbox_dir.join(ENV_SALT_FILE);
+    if read_env_salt(sandbox_dir).is_some() {
+        return Ok(());
+    }
+    let mut salt = [0u8; 32];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut salt)?;
+    std::fs::create_dir_all(sandbox_dir)?;
+    let tmp = sandbox_dir.join(format!("{ENV_SALT_FILE}.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&tmp); // left by a crashed earlier attempt
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    f.write_all(&salt)?;
+    f.sync_all()?;
+    drop(f);
+    // `hard_link` fails when a salt already exists, so a concurrent creator
+    // never has its salt replaced; only a damaged (wrong-length) file is.
+    let res = match std::fs::hard_link(&tmp, &path) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if read_env_salt(sandbox_dir).is_some() {
+                Ok(())
+            } else {
+                std::fs::rename(&tmp, &path)
+            }
+        }
+        other => other,
+    };
+    let _ = std::fs::remove_file(&tmp);
+    res
+}
+
+/// The hash a supervisor records in `state.json`: [`config_hash`], plus
+/// `+env:<digest>` ([`env_digest`]) when the sandbox has an env salt. Env
+/// values never appear in it.
+pub fn recorded_hash<'a>(
+    config_json: &str,
+    env: impl IntoIterator<Item = (&'a String, &'a String)>,
+    salt: Option<&[u8; 32]>,
+) -> String {
+    let cfg = config_hash(config_json);
+    match salt {
+        Some(salt) => format!("{cfg}{ENV_HASH_SEP}{}", env_digest(salt, env)),
+        None => cfg,
+    }
+}
+
+/// `(config part, env digest)` of a recorded hash.
+fn split_recorded(hash: &str) -> (&str, Option<&str>) {
+    match hash.split_once(ENV_HASH_SEP) {
+        Some((cfg, env)) => (cfg, Some(env)),
+        None => (hash, None),
+    }
+}
+
 /// Merge registry resolution (full agent or skills-only) into sandbox config for bootstrap.
 fn merge_resolved_agent_into_config(
     config: &mut sandbox::AgentSandboxConfig,
@@ -204,7 +316,8 @@ pub struct ApplyPlan {
     pub action: ApplyAction,
     /// The sandbox's supervisor was alive when planned.
     pub running: bool,
-    /// [`config_hash`] of `config_json` (what the supervisor will record).
+    /// [`recorded_hash`] of `config_json` and the env under the sandbox's
+    /// current salt (what its supervisor records once the salt exists).
     pub desired_hash: String,
 }
 
@@ -218,17 +331,29 @@ pub fn plan_apply(
     let (plan, rc) = crate::agent::deploy_plan_for(config, sandbox_dir)?;
     let config_json_full = serde_json::to_string(&rc)?;
     let (config_json, boot_env_json) = extract_boot_env(&config_json_full)?;
-    // What the supervisor will record for this config_json.
-    let desired_hash = config_hash(&config_json);
+    // What the supervisor records for this config_json and env.
+    let salt = read_env_salt(sandbox_dir);
+    let desired_hash = recorded_hash(&config_json, &rc.env, salt.as_ref());
+    let (desired_cfg, desired_env) = split_recorded(&desired_hash);
     let extra_mounts_json = serde_json::to_string(&crate::agent::extra_mounts_from_plan(&plan))?;
 
     let client = SupervisorClient::at(sandbox_dir.to_path_buf());
     let state = client.read_state();
     let running = client.is_running();
-    // A pre-upgrade supervisor recorded the legacy hash of this very
-    // config_json: that is the same config.
+    // Same config when the config parts match, or a pre-upgrade supervisor
+    // recorded the legacy hash of this very config_json. Same env when both
+    // sides have an env digest and they match; a side without one (no salt
+    // yet, or recorded before env digests) is "unknown" and never forces a
+    // recreate.
     let stored = state.as_ref().map(|s| {
-        if s.config_hash == legacy_config_hash(&config_json) {
+        let (stored_cfg, stored_env) = split_recorded(&s.config_hash);
+        let same_config =
+            stored_cfg == desired_cfg || s.config_hash == legacy_config_hash(&config_json);
+        let same_env = match (stored_env, desired_env) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        };
+        if same_config && same_env {
             desired_hash.as_str()
         } else {
             s.config_hash.as_str()

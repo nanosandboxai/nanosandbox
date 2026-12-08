@@ -286,7 +286,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // below records it, replacing a pre-upgrade (legacy) hash of the same
     // sandbox, so `plan_apply`'s legacy fallback is only needed until the
     // sandbox's supervisor is next started.
-    let config_hash = recorded_config_hash(&args.config_json);
+    let config_hash = recorded_config_hash(&args.config_json, &config.env, &sandbox_dir);
 
     let started_at = chrono::Utc::now().to_rfc3339();
     let supervisor_pid = Some(std::process::id() as i32);
@@ -679,9 +679,16 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     std::process::exit(exit_code);
 }
 
-/// The config hash a supervisor records in `state.json`.
-fn recorded_config_hash(config_json: &str) -> String {
-    nanosb_host::apply::config_hash(config_json)
+/// The config hash a supervisor records in `state.json`: the config hash
+/// plus a keyed digest of the full env (config + boot env) under the
+/// sandbox's `env.salt`, when it has one. Never the env values.
+fn recorded_config_hash(
+    config_json: &str,
+    env: &std::collections::HashMap<String, String>,
+    sandbox_dir: &Path,
+) -> String {
+    let salt = nanosb_host::apply::read_env_salt(sandbox_dir);
+    nanosb_host::apply::recorded_hash(config_json, env, salt.as_ref())
 }
 
 fn wait_for_guest_exec(sandbox_dir: &Path, config: &runtime::config::SandboxConfig) {
@@ -1454,14 +1461,28 @@ mod tests {
     fn supervisor_records_the_shared_config_hash() {
         // The hash `nanosb apply` compares against (not the legacy raw one).
         let json = r#"{"name":"web","image":"alpine","env":{},"labels":{"nanosb.agent":"x"}}"#;
+        let dir = tempfile::tempdir().unwrap();
+        let env: std::collections::HashMap<String, String> =
+            [("API_KEY".to_string(), "sekret".to_string())].into();
+        // No salt (a sandbox from before env digests): the config hash alone.
         assert_eq!(
-            super::recorded_config_hash(json),
+            super::recorded_config_hash(json, &env, dir.path()),
             nanosb_host::apply::config_hash(json)
         );
         assert_ne!(
-            super::recorded_config_hash(json),
+            super::recorded_config_hash(json, &env, dir.path()),
             nanosb_host::apply::legacy_config_hash(json)
         );
+        // With a salt: the same as `plan_apply` computes, never the value.
+        nanosb_host::apply::ensure_env_salt(dir.path()).unwrap();
+        let salt = nanosb_host::apply::read_env_salt(dir.path());
+        let h = super::recorded_config_hash(json, &env, dir.path());
+        assert_eq!(
+            h,
+            nanosb_host::apply::recorded_hash(json, &env, salt.as_ref())
+        );
+        assert!(h.starts_with(&nanosb_host::apply::config_hash(json)));
+        assert!(!h.contains("sekret"));
     }
 
     use super::*;

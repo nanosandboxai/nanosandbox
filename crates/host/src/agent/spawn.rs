@@ -96,6 +96,9 @@ fn admit_then_write(
 fn write_spawn_files(sp: &SupervisorSpawn) -> anyhow::Result<std::fs::File> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(sp.sandbox_dir.join("logs"))?;
+    // Every front door gets an env salt, so the supervisor records an env
+    // digest `nanosb apply` can compare.
+    crate::apply::ensure_env_salt(&sp.sandbox_dir)?;
     let config_path = sp.sandbox_dir.join("config.json");
     std::fs::write(&config_path, &sp.config_json)?;
     let deploy = serde_json::json!({

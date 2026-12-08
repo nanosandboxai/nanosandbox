@@ -7,6 +7,8 @@ pub fn materialize_plan(
     plan: &sandbox::deploy::DeployPlan,
 ) -> anyhow::Result<()> {
     std::fs::create_dir_all(sandbox_dir)?;
+    // The key for the env digest `nanosb apply` compares (created once).
+    crate::apply::ensure_env_salt(sandbox_dir)?;
     for mount in &plan.mounts {
         let host = &mount.host_path;
         if host.starts_with(sandbox_dir) {

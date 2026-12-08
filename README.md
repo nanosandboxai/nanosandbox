@@ -290,11 +290,17 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 `nanosb apply` compares each entry with the config hash its running/stopped
 sandbox recorded: *created* (no state), *recreated* (config changed, or
 `--force`), *started* (stopped, unchanged) or *unchanged* (running, unchanged).
-**Behaviour change:** the hash no longer includes the env (env values travel in
-the boot env, never in the config) or the desktop app's `nanosb.*` labels, so a
-running sandbox whose entry sets `env:` / `env_file` is now *unchanged* instead
-of always being stopped and recreated. An env-only change therefore needs
-`--force`.
+**Behaviour change:** the config hash no longer includes the env values (they
+travel in the boot env, never in the config) or the desktop app's `nanosb.*`
+labels, so a running sandbox whose entry sets `env:` / `env_file` is now
+*unchanged* instead of always being stopped and recreated. Env changes are
+still detected: the recorded hash is the config hash plus an HMAC-SHA256 of
+the sorted env map keyed by a per-sandbox random salt
+(`<sandbox dir>/env.salt`, 32 bytes, mode 0600, created when the sandbox is
+created), so `state.json` never holds env values, and an entry whose env
+changed is *recreated*. A sandbox created before this has no salt yet: its env
+counts as unknown (never a spurious recreate) until its next recreate or start
+creates the salt.
 Upgrading does **not** recreate existing sandboxes: apply also accepts the
 hash a pre-upgrade supervisor recorded (the raw config, same bytes), and a
 supervisor started by this version records the new hash. The one exception:
