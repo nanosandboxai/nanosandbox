@@ -358,9 +358,10 @@ A budget is only marked met when it was measured.
 | App binary `nanosb-desktop` (release, frontend embedded, stripped) | ≤ 15 MB | 12,887,520 B (12.3 MiB), macOS arm64 (`--features tauri/custom-protocol`, as `tauri build` builds it; 12,826,240 B as signed in the `.app`) | **Met** (macOS). Linux x86_64 is gated in CI (`desktop-frontend` job) |
 | Installer, macOS arm64 `.dmg` incl. runtime sidecars | ≤ 40 MB | 27,318,752 B (26.1 MiB); the `.app` is 58.0 MiB unpacked | **Met** — sidecars taken from a locally installed 0.3.0 runtime (`scripts/desktop/bundle-sidecars.sh ~/.nanosandbox`), ad-hoc signed |
 | Linux `.deb` / `.AppImage` | — | not built locally | Not measured |
-| Idle RSS, 4 panes (excl. VMs) | ≤ 150 MB | app process with **0 panes**, no runtime: 97–105 MB RSS (WebKit's WebContent/Networking processes not included) | **Not measured** (needs a VM for 4 live panes) |
-| Cold start to interactive shell (runtime up) | ≤ 400 ms | not measured (needs a VM). Proxy: launch → main window on screen, no runtime: 241–311 ms warm (4 runs), 1503 ms on the very first launch of a fresh binary | **Not measured** |
-| Keystroke echo p95, PTY throughput | ≤ 5 ms, ≥ 20 MB/s | bridge only (no VM): see [`desktop/bench/pty.md`](../desktop/bench/pty.md) | End-to-end not measured |
+| Idle RSS, 4 panes (excl. VMs) | ≤ 150 MB | 4 live panes on 4 `alpine:latest` sandboxes, 30 s idle, release binary with the frontend embedded: app process **96.3 MB** RSS. WebKit's helper processes for the window add WebContent 77.9 MB, GPU 30.6 MB, Networking 9.5 MB (214 MB in all) | **Met for the app process**; not met if the WebKit processes are counted |
+| Cold start to interactive shell (runtime up) | ≤ 400 ms | launch → first output of a restored pane: **557–714 ms** warm (5 runs; all 4 panes 593–739 ms), 2151 ms on the very first launch of a fresh binary. Launch → first `app_bootstrap` IPC alone: 414–497 ms warm. Release binary, helper already running, 4 panes restored from `workspace.json` (`NANOSB_DESKTOP_TIMING=1`) | **Not met** |
+| Keystroke echo p95 | ≤ 5 ms | live, keystroke → its echo at the end of the app's Rust path (`exec_pty` → `PtyReader` → `Bridge`), 200 keys: p50 0.70 ms, **p95 1.28 ms**, p99 3.63 ms (p95 was 11.0 ms before the bridge flushed quiet output at once). The WebView's render is not included | **Met** for the core path; WebView half not measured |
+| PTY throughput | ≥ 20 MB/s | live, `yes \| head -c 200M` in a pane's PTY, bytes received at the end of the Rust path: **1.5–5.8 MB/s** (4 runs; bridge alone > 4 GB/s, non-TTY `exec` of the same output ~53 MB/s), see [`desktop/bench/pty.md`](../desktop/bench/pty.md) | **Not met** (guest PTY path) |
 
 ## End-to-end test (opt-in)
 
@@ -379,16 +380,58 @@ NANOSB_BINARY_PATH="$PWD/target/release/nanosb-runtime" \
 It does not drive the WebView: Tauri's WebDriver has no macOS (WKWebView)
 driver, so the screen flows are covered by Playwright against the mock IPC.
 
+`desktop/src-tauri/tests/live_vm.rs` (`#[ignore]`) runs against an already
+running sandbox (`NANOSB_LIVE_SANDBOX`, started with `--exec`): the Rust
+functions behind Sandboxes, Logs, Files (upload + preview), Snapshots,
+Volumes, Secrets, Images (list + pull), `/disk` and `/gc --dry-run` through the
+helper, and the terminal bench (echo latency, 200 MiB throughput, UTF-8):
+
+```bash
+NANOSB_LIVE_SANDBOX=<name> \
+  cargo test -p nanosb-desktop --release --test live_vm -- --ignored --nocapture --test-threads=1
+```
+
+`NANOSB_DESKTOP_TIMING=1` makes the app print startup marks (`main`, first
+`app_bootstrap`, each pane's first output) and per-keystroke echo latency to
+stderr; the cold-start figures above come from it.
+
+### Live verification (2026-12-08)
+
+On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
+`nanosb`/`nanosb-runtime` signed with the hypervisor entitlement, and
+`alpine:latest` sandboxes:
+
+- `src/tui/vm_test.rs` (all three tests) and `e2e_vm` pass.
+- `npm --prefix desktop run tauri dev`: the app started against the helper
+  and reattached 4 panes restored from `workspace.json`; every rebuild
+  restarted it and the panes reattached again (quit + relaunch), and the
+  sandboxes kept running after the app exited. The release binary was
+  relaunched six more times the same way.
+- `live_vm` passes against a live sandbox.
+- **Not exercised in the window itself:** the WebView could not be driven
+  (no WKWebView WebDriver, and no screen-control permission on the test
+  machine), so clicks, typing into xterm.js, the drawer tabs, palette
+  commands, Settings and the New agent sheet were checked only through the
+  Rust functions above, the e2e test and Playwright on the mock IPC. `/kill`
+  of a pane with a project clone (clone teardown) was not run live.
+
 ## Known limitations
 
-- **Not live-verified on a VM yet.** The packaged app, the opt-in
-  `e2e_vm` test and the 4-pane / cold-start budgets have not been run against
-  a real microVM.
+- **Window flows not driven live.** See [Live verification](#live-verification-2026-12-08):
+  the core, the terminals and the runtime were exercised against real
+  microVMs, the WebView only against the mock IPC; the packaged `.app` was not
+  run against a VM.
+- **Slow bulk terminal output.** A pane's PTY delivers 1.5–5.8 MB/s (budget
+  20 MB/s); the app's bridge is not the limit, the guest PTY path is
+  (follow-up in `guest/crates/exec-agent`).
+- **Cold start over budget.** A restored pane shows its first output
+  557–714 ms after launch (budget 400 ms); most of it is the WebView loading
+  before the first `app_bootstrap`.
 - **Lossy UTF-8 in terminals.** The guest exec agent decodes each PTY read
-  with `from_utf8_lossy`, so a multi-byte character split across two reads can
-  be mangled before it reaches the app (follow-up in
-  `guest/crates/exec-agent`; the app's own bridge carries partial sequences
-  correctly).
+  with `from_utf8_lossy`, so a multi-byte character split across two reads is
+  mangled before it reaches the app: live, 128–147 of 40000 `─` came back as
+  U+FFFD (follow-up in `guest/crates/exec-agent`; the app's own bridge carries
+  partial sequences correctly).
 - **Provider keys from the shell are not visible on macOS.** An app started
   from Finder/Dock does not inherit the login shell's environment, so
   "pass from environment" in the New agent sheet does not see keys exported in

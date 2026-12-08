@@ -41,37 +41,54 @@ is not the bottleneck; with a consumer slower than the producer the buffer sits
 at its 8 MiB cap and never above it (the reader blocks — `burst_memory_is_bounded`
 asserts this on every `cargo test`).
 
-## 2. Live end-to-end bench — NOT YET RUN (needs a VM)
+## 2. Live bench against a real microVM — run 2026-12-08
 
-Not run: the machine this was built on has no `libkrun.a`, so no sandbox boots.
-**The live budget is unverified.** Procedure:
+Machine: Apple M3 Pro, macOS 26.6. Runtime: this repo's release
+`nanosb`/`nanosb-runtime` (0.3.0), ad-hoc signed with the hypervisor
+entitlement, fresh `NANOSB_HOME`. Sandbox: `alpine:latest`, 1 vCPU, 512 MiB,
+started with `nanosb run --exec`; pane command `/bin/sh -l`, 120×40.
 
-1. Build and run the app: `npm --prefix desktop run tauri dev` with a runtime
-   that can boot sandboxes; create a sandbox (`nanosb run …`), open
-   Sandboxes → row → **Open terminal**.
-2. Throughput: in the pane run
+The WebView could not be driven (no WKWebView WebDriver, no screen-control
+permission), so the bench runs the app's own Rust path up to the WebView —
+`exec_pty` on the supervisor's `control.sock` → `PtyReader` → `Bridge` →
+a sink that acks every batch at once — as an opt-in test:
 
-   ```sh
-   time (yes | head -c 200M)
-   ```
+```bash
+NANOSB_LIVE_SANDBOX=<sandbox> \
+  cargo test -p nanosb-desktop --release --test live_vm live_pty_bench -- --ignored --nocapture
+```
 
-   Record wall time → MB/s (200 MB / seconds). Pass: ≥ 20 MB/s.
-3. Frame time: with the WebView inspector open (Safari Web Inspector on macOS:
-   Develop → Nanosandbox), record a Timeline during step 2. Pass: frames stay
-   ≤ 16.7 ms (60 fps), no long tasks > 50 ms.
-4. Keystroke echo: in the console, patch the pane to log
-   `performance.now()` at `term.onData` and at the next `on_data` callback;
-   type 200 characters at a shell prompt; report p50/p95. Record the target
-   alongside (spec §6).
-5. UTF-8 integrity (the spike's case): `printf '\xe2\x94\x80%.0s' {1..40000}`
-   must render 40000 `─` with no `�`. See "Known gap" — expected to FAIL today.
+| Measurement | Result | Budget |
+|---|---|---|
+| Keystroke echo, 200 keys (key written → its echo out of the bridge) | p50 0.70 ms, **p95 1.28 ms**, p99 3.63 ms, max 5.97 ms | p95 ≤ 5 ms — met (core path) |
+| Same, before the fix in `cf1c932` (bridge held the first byte for `FLUSH_INTERVAL`) | p50 10.38 ms, p95 11.01 ms, max 14.32 ms | not met |
+| `yes \| head -c 209715200` in the PTY, bytes out of the bridge (PTY turns `\n` into `\r\n`: 314,572,8xx B per run) | 5.8, 1.5, 4.3, 5.8 MB/s (4 runs; 54–207 s each) | ≥ 20 MB/s — **not met** |
+| Same output over non-TTY `nanosb exec` (no PTY), 50 MiB | ~53 MB/s | — |
+| `printf '\342\224\200%.0s' $(seq 1 40000)` | 39,939 / 39,947 `─` and 147 / 128 U+FFFD (2 runs) | 40000, no U+FFFD — **fails** (see Known gap) |
 
-Record results here with date, machine, runtime version, and sandbox image.
+Reading: the bridge moves > 4 GB/s (section 1) and non-TTY exec ~53 MB/s, so
+the PTY throughput limit is on the guest side of the PTY path (the exec
+agent's 4 KiB PTY reads, one `ExecEvent::Stdout` JSON frame each), not in the
+app. Not measured: the WebView half (xterm.js write/render, 60 fps frame
+time) — it needs the window driven (procedure below).
+
+Procedure for the WebView half (when the window can be driven):
+
+1. `npm --prefix desktop run tauri dev` with a runtime that can boot
+   sandboxes; open a pane (`/add shell --image alpine:latest`, or Sandboxes →
+   row → **Open terminal**).
+2. Throughput: in the pane run `time (yes | head -c 200M)`; 200 MB / seconds.
+3. Frame time: Safari Web Inspector (Develop → Nanosandbox) Timeline during
+   step 2; frames ≤ 16.7 ms, no long tasks > 50 ms.
+4. Keystroke echo: start the app with `NANOSB_DESKTOP_TIMING=1` (stderr shows
+   `echo pane=<id> us=<µs>` per keystroke, input reaching the core → next
+   output byte) and add the WebView's own `performance.now()` at
+   `term.onData` and at the next `on_data` callback for the full round trip.
 
 ## Known gap: guest-side UTF-8 lossiness
 
-Static analysis (no VM available) of the output path, every bytes→`String`
-conversion:
+Confirmed live on 2026-12-08 (section 2: 128–147 U+FFFD per 40000 `─`).
+Static analysis of the output path, every bytes→`String` conversion:
 
 | Step | File:line | Conversion | Lossy at chunk boundaries? |
 |---|---|---|---|
