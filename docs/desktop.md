@@ -219,7 +219,7 @@ listed in a notice; `nanosb cleanup` stays the manual fallback.
 
 | View | What it does |
 |---|---|
-| Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the slash-command input and the side drawer (focused pane's facts, changed files, View diff, **Upload…**, Env, MCP). Upload… sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the drawer, the result in the output area |
+| Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the side drawer (focused pane's facts, changed files, View diff, **Upload…**, Env, MCP). Upload… sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the drawer, the result in the output area |
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, the detail drawer (Overview, Logs, Files, Snapshots, Env), and [Import sandbox.yml](#import-sandboxyml) |
 | Images, Volumes | The shared image cache; volumes (through a running sandbox) |
 | Secrets | Secret **names** across every running sandbox (Name / Sandbox / ✕ remove, with a confirm), ＋ Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new sandboxes read provider keys from the app's environment. With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name |
@@ -320,12 +320,16 @@ drops) deploys a manifest exactly like `nanosb apply -f <file>`:
 
 ## Slash commands
 
-The Workspace command input runs every TUI slash command (parsed by the shared
+The command palette runs every TUI slash command (parsed by the shared
 `crates/commands` parser, the TUI's `HELP_ENTRIES`), with the TUI's own code
 behind it (`nanosb_host::clone_ops` for the git workflow, `nanosb_host::disk`
 for `/disk` and `/gc`, `sandbox::AgentsRegistryClient::load_default` for the
-registry). Results show in the output area above the input — text, a table or
-key/value details; destructive commands open a confirm that lists exactly what
+registry). Press `/` anywhere outside a terminal or text field to open the
+palette pre-filled with `/` (inside a terminal `/` is typed into the shell:
+use ⌘K / Ctrl+Shift+P, or click the title bar's search box); type the
+command and press ↵. The Workspace has no command line of its own — type
+into a pane's terminal directly. Results show in the output area under the
+panes — text, a table or key/value details; destructive commands open a confirm that lists exactly what
 they touch and run only on *yes*.
 
 | Command | Desktop |
@@ -358,7 +362,7 @@ they touch and run only on *yes*.
 | `/projects forget <path>` | Removes the project from both lists; the title-bar switcher refreshes |
 | `/project` · `/project <n\|path>` | The active project and the list / register the project (like the TUI) and select it in the title-bar switcher |
 | `/destroy` | **Confirm** listing every agent the app created (sandbox + clone), then kill each and tear down its clone, with a per-agent result. Panes attached to sandboxes the app did not create (Sandboxes → Open terminal) are kept and named in the confirm. The app stays open |
-| `/clearhistory` | Forget the input's command history |
+| `/clearhistory` | Nothing to forget: the app keeps no command history (says so) |
 | `/exec …` | Not available: type the command in the pane's terminal |
 | `/quit` | Not available: close the window (agents keep running) |
 
@@ -368,15 +372,13 @@ they touch and run only on *yes*.
 |---|---|---|
 | ⌘N | Ctrl+Shift+N | New sandbox sheet |
 | ⌘K | Ctrl+Shift+P | Command palette (every TUI slash command + navigation) |
-| `/` | `/` | In the empty Workspace command input: palette pre-filled with `/` |
+| `/` | `/` | Command palette pre-filled with `/` — outside a terminal or text field only (there `/` is typed normally) |
 | ⌘1 – ⌘9 | Ctrl+Shift+1 – Ctrl+Shift+9 | Select tab 1–9 / focus pane 1–9 (Workspace) |
 | ⌘⇧] · Ctrl+Tab | Ctrl+Tab · Ctrl+Shift+PageDown | Next tab (focus the next visible pane, wrapping) |
 | ⌘⇧[ · Ctrl+Shift+Tab | Ctrl+Shift+Tab · Ctrl+Shift+PageUp | Previous tab |
 | ⌘⏎ | Ctrl+Shift+Enter | Zoom / unzoom the focused pane |
 | ⌘W | Ctrl+Shift+W | Hide the focused pane (TUI `/close`; the window is closed with its button, ⌘Q quits) |
 | ⌘⇧K | Ctrl+Shift+K | Kill the focused pane's sandbox (with project teardown) |
-| ↑ / ↓ | ↑ / ↓ | Command history (command input) |
-| Esc | Esc | Dismiss the command's output (command input) |
 
 On macOS Ctrl stays with the terminal; on Linux every plain Ctrl key
 (Ctrl+W, Ctrl+K, Ctrl+N, …) reaches the terminal pane, which is why the app's

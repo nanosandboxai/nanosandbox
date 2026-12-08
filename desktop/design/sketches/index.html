@@ -87,8 +87,6 @@ body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-fon
 .ptab .n{font-weight:600}.ptab .m{color:var(--text-muted);font:11px var(--mono)}
 .ptab.on{color:var(--text);background:var(--bg-term)}
 .ptab.on::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;background:var(--accent)}
-.input{margin:0 6px 6px;display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:8px;padding:7px 10px;background:var(--bg-input);color:var(--text-muted);font:12px var(--mono)}
-.input .t{color:var(--accent)}
 
 /* Tables */
 .pagehead{display:flex;align-items:center;gap:10px;padding:14px 16px 10px}
@@ -214,7 +212,7 @@ td .muted{color:var(--text-muted)}
 </template>
 
 <!-- 1 WORKSPACE · TABS (default) -->
-<section class="screen on" id="tabs" data-note="Home screen = the TUI, in a window, as tabs (the default, like the TUI): one tab per visible pane — status dot, name, short id — and the active pane full size below; the active tab gets the coral underline and its pane the coral ring. Tabs | Grid | Zoom (and Layout ▾) switch to the auto-tiling grid (1b). Inactive tabs keep running. ⌘1–9 / Ctrl+Tab switch tabs; ✕ on hover hides a pane. Right drawer shows the focused sandbox's modified files (git status of its clone) and quick facts. The footer input keeps slash-command muscle memory — typing “/” opens the palette pre-filled.">
+<section class="screen on" id="tabs" data-note="Home screen = the TUI, in a window, as tabs (the default, like the TUI): one tab per visible pane — status dot, name, short id — and the active pane full size below; the active tab gets the coral underline and its pane the coral ring. Tabs | Grid | Zoom (and Layout ▾) switch to the auto-tiling grid (1b). Inactive tabs keep running. ⌘1–9 / Ctrl+Tab switch tabs; ✕ on hover hides a pane. Right drawer shows the focused sandbox's modified files (git status of its clone) and quick facts. No command line under the panes: you type into the terminal; “/” outside a terminal opens the ⌘K palette pre-filled with “/”.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -242,7 +240,6 @@ td .muted{color:var(--text-muted)}
 <span class="p">&gt;</span> <span class="cursor"></span></div>
           </div>
         </div>
-        <div class="input"><span class="t">›</span> /zoom<span class="cursor"></span><span style="margin-left:auto" class="kbd">↵</span></div>
         </div>
         <aside class="side">
           <div><h4>claude · a3f9c1</h4>
@@ -262,7 +259,7 @@ td .muted{color:var(--text-muted)}
 </section>
 
 <!-- 1b WORKSPACE · GRID -->
-<section class="screen" id="ws" data-note="The Grid layout (Tabs | Grid | Zoom): panels auto-tile like the TUI grid; focused pane gets the coral ring. Right drawer shows the focused sandbox's modified files (git status of its clone) and quick facts. The footer input keeps slash-command muscle memory — typing “/” opens the palette pre-filled.">
+<section class="screen" id="ws" data-note="The Grid layout (Tabs | Grid | Zoom): panels auto-tile like the TUI grid; focused pane gets the coral ring. Right drawer shows the focused sandbox's modified files (git status of its clone) and quick facts. No command line under the panes: you type into the terminal; “/” outside a terminal opens the ⌘K palette pre-filled with “/”.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -311,7 +308,6 @@ td .muted{color:var(--text-muted)}
 <span class="d">            → Review diff   Keep sandbox   Kill</span></div>
           </div>
         </div>
-        <div class="input"><span class="t">›</span> /zoom<span class="cursor"></span><span style="margin-left:auto" class="kbd">↵</span></div>
         </div>
         <aside class="side">
           <div><h4>claude · a3f9c1</h4>
@@ -404,7 +400,7 @@ td .muted{color:var(--text-muted)}
 </section>
 
 <!-- 4 PALETTE -->
-<section class="screen" id="pal" data-note="⌘K command palette = every TUI slash command (from HELP_ENTRIES, shared parser crate) plus navigation and sandbox search. Typing “/” in the workspace input opens it pre-filled. Arguments complete inline (panel names, agents, themes).">
+<section class="screen" id="pal" data-note="⌘K command palette = every TUI slash command (from HELP_ENTRIES, shared parser crate) plus navigation and sandbox search. Pressing “/” outside a terminal or text field opens it pre-filled with “/”. Arguments complete inline (panel names, agents, themes).">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div><div class="main"><div class="empty"></div></div></div>
@@ -478,6 +474,7 @@ td .muted{color:var(--text-muted)}
           <div class="it" style="border-top:1px solid var(--border-subtle)"><code>nanosandbox-shim</code><span class="d">~/devdone-labs</span><span class="k d">3d ago</span></div>
         </div>
         <div style="margin-top:16px;font:11.5px/1.8 var(--mono)"><span style="color:var(--ok)">✓</span> nanosb-runtime 0.3.0 (bundled) · helper.sock<br><span style="color:var(--ok)">✓</span> protocol 1.0 · lifecycle exec_pty logs metrics fs volumes secrets snapshots<br><span style="color:var(--warn)">○</span> images — not advertised by this runtime</div>
+        <div style="margin-top:14px;font-size:12px">Press <span class="kbd">/</span> for the command palette — every TUI /command.</div>
       </div>
     </div></div></div>
   </div>

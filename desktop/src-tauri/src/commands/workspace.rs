@@ -1,5 +1,5 @@
-//! Workspace commands: the pane grid ([`crate::store`]), slash commands typed
-//! in the footer (`command_run`, parsed by `nanosb_commands::parse` exactly
+//! Workspace commands: the panes and their layout ([`crate::store`]), slash commands typed
+//! in the palette (`command_run`, parsed by `nanosb_commands::parse` exactly
 //! like the TUI), `/kill` with project teardown ([`crate::agents`]), and the
 //! side drawer's data (changed files, diff, branches, env, MCP, skills).
 //!
@@ -710,7 +710,7 @@ pub fn plan(cmd: Command) -> Plan {
     }
 }
 
-/// Result of `command_run`, for the footer to act on.
+/// Result of `command_run`, for the Workspace to act on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "kind")]
 #[ts(export, export_to = "../src/ipc/bindings/")]
@@ -729,7 +729,7 @@ pub enum CommandOutcome {
     Theme { theme: String },
     /// `/mcp`, `/sandboxes`: toggle the side drawer.
     ToggleDrawer,
-    /// `/clearhistory`: forget the footer's command history.
+    /// `/clearhistory`: forget the command history (the desktop keeps none, and says so).
     ClearHistory,
     /// Plain text (not a command) for the focused pane, like the TUI.
     Input { pane_id: u32, text: String },
@@ -1327,7 +1327,7 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
     })
 }
 
-/// Run a line typed in the footer: a slash command (parsed exactly like the
+/// Run a line from the palette: a slash command (parsed exactly like the
 /// TUI) or plain text for the focused pane.
 pub fn run_input(app: &AppHandle, input: &str) -> Result<CommandOutcome, ApiError> {
     let input = input.trim();

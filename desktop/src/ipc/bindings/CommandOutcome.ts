@@ -3,7 +3,7 @@ import type { ConfirmAction } from "./ConfirmAction";
 import type { Field } from "./Field";
 
 /**
- * Result of `command_run`, for the footer to act on.
+ * Result of `command_run`, for the Workspace to act on.
  */
 export type CommandOutcome = { "kind": "Message", text: string, } | { "kind": "Workspace" } | { "kind": "ConfirmKill", pane_id: number, label: string, } | { "kind": "Copy", pane_id: number, } | { "kind": "Reconnect", pane_id: number, } | { "kind": "Theme", theme: string, } | { "kind": "ToggleDrawer" } | { "kind": "ClearHistory" } | { "kind": "Input", pane_id: number, text: string, } | { "kind": "Invalid", message: string, } | { "kind": "Table", title: string, columns: Array<string>, rows: Array<Array<string>>, note: string | null, } | { "kind": "Details", title: string, fields: Array<Field>, body: string | null, } | { "kind": "Confirm", action: ConfirmAction, title: string, body: string, 
 /**

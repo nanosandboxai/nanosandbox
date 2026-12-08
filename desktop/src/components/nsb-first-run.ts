@@ -178,6 +178,16 @@ export class NsbFirstRun extends LitElement {
     .checks .no {
       color: var(--warn);
     }
+    .hint {
+      margin-top: 14px;
+      font-size: 12px;
+    }
+    .hint .kbd {
+      font: 11px var(--mono);
+      padding: 0 5px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+    }
   `;
 
   private browse(): void {
@@ -224,6 +234,7 @@ export class NsbFirstRun extends LitElement {
             (l) => html`<div><span class=${l.ok ? "ok" : "no"}>${l.ok ? "✓" : "○"}</span> ${l.text}</div>`
           )}
         </div>
+        <div class="hint">Press <span class="kbd">/</span> for the command palette — every TUI /command.</div>
       </div>
     </div>`;
   }

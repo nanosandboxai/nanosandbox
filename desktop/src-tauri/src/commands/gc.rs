@@ -279,7 +279,7 @@ pub fn run_confirmed(
     }
 }
 
-/// Run `/gc [--dry-run]` from the footer.
+/// Run `/gc [--dry-run]` from the palette.
 pub fn run(app: &AppHandle, dry_run_only: bool) -> Result<CommandOutcome, ApiError> {
     let ws = app.state::<Workspace>();
     let root = nanosb_host::supervisor::nanosb_home();

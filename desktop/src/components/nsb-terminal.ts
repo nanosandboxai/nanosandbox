@@ -334,7 +334,7 @@ export class NsbTerminal extends LitElement {
     this.sendInput(bytes);
   }
 
-  /** Send keystrokes/text to the session (also used for footer plain text). */
+  /** Send keystrokes/text to the session (also used for a palette line that is not a /command). */
   sendText(text: string): void {
     this.input(new TextEncoder().encode(text));
   }

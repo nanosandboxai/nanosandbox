@@ -20,7 +20,7 @@ export interface CmdConfirm {
 }
 
 /**
- * The Workspace's command result panel (above the footer input): plain text,
+ * The Workspace's command result panel (under the panes): plain text,
  * a table (`/disk`, `/projects`, `/agent list`, `/mounts`, `/gc --dry-run`,
  * `/destroy`'s and `/gc`'s reports) or key/value details (`/skills show`, `/agent show`,
  * `/sync`), in the drawer's visual language. Fires `nsb-dismiss`.

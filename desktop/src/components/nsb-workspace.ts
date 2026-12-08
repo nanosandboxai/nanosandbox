@@ -51,12 +51,11 @@ export interface OpenLogsDetail {
 /**
  * The Workspace (sketch screens 1 Tabs and 1b Grid): toolbar, the panes as tabs (the TUI's
  * view and the default: a tab strip and the active pane full size) or as
- * the auto-tiling grid, the footer slash-command input, and the right
- * drawer (`nsb-ws-drawer`, following the active tab). With no
- * panes it shows the empty state (sketch screen 6, `nsb-first-run`). Fires
- * `nsb-navigate` (detail: ViewKey), `nsb-focus-project` (detail: the
- * focused pane's project path or null) and `nsb-open-palette` (detail: the
- * query, `/` when “/” is typed into the empty footer input),
+ * the auto-tiling grid, the output of the slash commands run from the
+ * palette, and the right drawer (`nsb-ws-drawer`, following the active
+ * tab). With no panes it shows the empty state (sketch screen 6,
+ * `nsb-first-run`). Fires `nsb-navigate` (detail: ViewKey),
+ * `nsb-focus-project` (detail: the focused pane's project path or null),
  * `nsb-open-logs` (`/logs`, detail: OpenLogsDetail) and
  * `nsb-projects-changed` (`/projects forget`, `/project <n|path>`); the
  * empty state's `nsb-new-agent` bubbles through.
@@ -100,8 +99,6 @@ export class NsbWorkspace extends LitElement {
   /** The title bar's selected project path; null = all projects. */
   project: string | null = null;
 
-  private history: string[] = [];
-  private historyAt = 0;
   private unlisten: UnlistenFn | null = null;
   private unlistenNotice: UnlistenFn | null = null;
   /** Notices already shown (the live event and the startup list can overlap). */
@@ -236,14 +233,6 @@ export class NsbWorkspace extends LitElement {
     this.dispatchEvent(new CustomEvent<ViewKey>("nsb-navigate", { detail: view, bubbles: true, composed: true }));
   }
 
-  /** Put the cursor in the footer slash input. */
-  focusInput(prefill?: string): void {
-    const input = this.renderRoot.querySelector<HTMLInputElement>(".input input");
-    if (!input) return;
-    if (prefill !== undefined) input.value = prefill;
-    input.focus();
-  }
-
   /** Activate the next (1) or previous (-1) tab, wrapping (Ctrl+Tab, the TUI's Tab). */
   cycleTab(step: 1 | -1): void {
     const id = adjacentTab(this.view(), step);
@@ -327,35 +316,9 @@ export class NsbWorkspace extends LitElement {
     }
   }
 
-  // ── footer ──────────────────────────────────────────────────────────────
+  // ── commands ────────────────────────────────────────────────────────────
 
-  private onInputKey(e: KeyboardEvent): void {
-    const input = e.target as HTMLInputElement;
-    if (e.key === "/" && input.value === "" && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      // Typing “/” in the empty input opens the palette pre-filled (sketch note).
-      e.preventDefault();
-      this.dispatchEvent(new CustomEvent<string>("nsb-open-palette", { detail: "/", bubbles: true, composed: true }));
-    } else if (e.key === "Enter") {
-      const line = input.value.trim();
-      if (!line) return;
-      input.value = "";
-      this.history.push(line);
-      this.historyAt = this.history.length;
-      void this.run(line);
-    } else if (e.key === "ArrowUp" && this.historyAt > 0) {
-      this.historyAt--;
-      input.value = this.history[this.historyAt] ?? "";
-      e.preventDefault();
-    } else if (e.key === "ArrowDown" && this.historyAt < this.history.length) {
-      this.historyAt++;
-      input.value = this.history[this.historyAt] ?? "";
-      e.preventDefault();
-    } else if (e.key === "Escape") {
-      this.output = null;
-    }
-  }
-
-  /** Run a footer line through `command_run` and act on the outcome. */
+  /** Run a palette line (a slash command) through `command_run` and act on the outcome. */
   async run(line: string): Promise<void> {
     let outcome: CommandOutcome;
     try {
@@ -399,9 +362,8 @@ export class NsbWorkspace extends LitElement {
         this.drawer = !this.drawer;
         return;
       case "ClearHistory":
-        this.history = [];
-        this.historyAt = 0;
-        this.show("Command history cleared.");
+        // The Workspace has no command line, so there is no history to forget.
+        this.show("No command history to clear: commands run from the palette are not kept.");
         return;
       case "Input":
         this.pane(o.pane_id)?.sendText(o.text);
@@ -538,7 +500,7 @@ export class NsbWorkspace extends LitElement {
 
   render() {
     if (this.snapshot.panes.length === 0) {
-      // Sketch screen 6: the empty state fills the view (no toolbar, drawer or footer).
+      // Sketch screen 6: the empty state fills the view (no toolbar or drawer).
       return html`<nsb-first-run .runtime=${this.runtime} .recent=${this.recentProjects}></nsb-first-run>
         ${this.renderOutput()} ${this.renderCmdConfirm()}`;
     }
@@ -551,17 +513,6 @@ export class NsbWorkspace extends LitElement {
       <div class="ws ${this.drawer ? "" : "nodrawer"}">
         <div class="col">
           ${this.renderTabs()} ${this.renderGrid()} ${this.renderOutput()}
-          <label class="input">
-            <span class="t">›</span>
-            <input
-              aria-label="Command"
-              placeholder="Type /help, a /command, or text for the focused pane"
-              spellcheck="false"
-              autocomplete="off"
-              @keydown=${(e: KeyboardEvent) => this.onInputKey(e)}
-            />
-            <span class="kbd">↵</span>
-          </label>
         </div>
         ${this.renderDrawer()}
       </div>

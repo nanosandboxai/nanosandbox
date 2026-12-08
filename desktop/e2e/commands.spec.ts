@@ -2,20 +2,38 @@ import { expect, test } from "@playwright/test";
 
 type Page = import("@playwright/test").Page;
 
-const footer = (page: Page) => page.locator("nsb-workspace").getByRole("textbox", { name: "Command" });
+const palette = (page: Page) => page.getByRole("dialog", { name: "Command palette" });
 
-/** Open the `ws` mock screen; it pre-fills "/zoom" (sketch parity) once loaded. */
+/** Open the `ws` mock screen (Tabs, claude active). */
 async function openWorkspace(page: Page): Promise<void> {
   await page.goto("/?mock=ws");
-  await expect(footer(page)).toHaveValue("/zoom");
+  await expect(page.locator("nsb-workspace").getByRole("tab", { selected: true })).toContainText("claude");
 }
 
-/** Type a slash command into the Workspace footer and run it. */
+/** Run a slash command the desktop way: `/` (outside a terminal) opens the palette pre-filled; type the rest, ↵. */
 async function run(page: Page, line: string): Promise<void> {
-  const input = footer(page);
+  await page.locator("nsb-ws-bar .count").click();
+  await page.keyboard.press("/");
+  const input = palette(page).getByRole("textbox");
+  await expect(input).toHaveValue("/");
   await input.fill(line);
   await input.press("Enter");
+  await expect(palette(page)).toBeHidden();
 }
+
+test("slash_opens_the_palette_outside_a_terminal_only", async ({ page }) => {
+  await openWorkspace(page);
+  // The Workspace has no command line.
+  await expect(page.locator("nsb-workspace").getByRole("textbox", { name: "Command" })).toHaveCount(0);
+  // In the terminal `/` is typed into the shell…
+  await page.locator("nsb-pane:visible nsb-terminal").click();
+  await page.keyboard.press("/");
+  await expect(palette(page)).toBeHidden();
+  // …outside it, it opens the palette with `/`.
+  await page.locator("nsb-ws-bar .count").click();
+  await page.keyboard.press("/");
+  await expect(palette(page).getByRole("textbox")).toHaveValue("/");
+});
 
 test("slash_logs_opens_the_sandbox_logs_tab", async ({ page }) => {
   await openWorkspace(page);

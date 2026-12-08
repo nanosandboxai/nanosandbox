@@ -1,4 +1,4 @@
-//! The New agent flow (sheet, `/add` in the footer and palette): the request,
+//! The New sandbox flow (sheet, `/add` in the palette): the request,
 //! its equivalent `/add …` line, validation, the agent config, and the
 //! create orchestration around `nanosb_host::agent::create_agent`.
 //!

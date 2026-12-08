@@ -65,7 +65,6 @@ inconsistency inside the sketch. No value is invented to close a gap.
 | Workspace drawer | MCP `running` | MCP `enabled` | `pane_mcp` reads `sandbox.yml` (enabled flag); there is no MCP process status. |
 | Workspace drawer | — | `↻` after "Changed files · N" | Refresh for the git status (existing behaviour, kept). |
 | Panes | terminal text as HTML, no wrap | xterm.js | Real terminals wrap at the pane width (codex's long `Read …` line wraps); box-drawing glyphs are drawn by xterm; the cursor is xterm's (hidden when the pane is not focused). |
-| Footer input | blinking block after `/zoom` | text caret | It is a real `<input>`. |
 | Workspace, headless pane | `[headless] -p …` terminal text, `→ Review diff  Keep sandbox  Kill` | the sandbox's log lines (`time source text`, `ws-app.png` re-captured), no action row | A headless agent has no exec PTY, so the pane follows `logs_follow` read-only (`nsb-log-view`); the mock streams the sketch's text as log lines. Review diff / Keep / Kill stay in the header ⋯ menu and slash commands. |
 | Sandboxes table | `opencode · headless` | `opencode` | A row's agent column is `agent · model`; the headless flag is not a model. |
 | Sandboxes rows | `▸ ⏸ ✕` | `▸ ⏸ ✕`, ⏸ dimmed | Pause needs the runtime's `pause` capability, which the sketch's own capability list (screen 6) does not include; the tooltip says why. Stop moved to the drawer's ⋯ menu. |

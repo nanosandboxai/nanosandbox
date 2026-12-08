@@ -82,6 +82,32 @@ export function paletteShortcut(mac: boolean = isMac()): string {
   return mac ? "⌘K" : "Ctrl+Shift+P";
 }
 
+/**
+ * Whether a key press comes from somewhere that types text: a terminal
+ * pane (xterm), an input, a textarea, a select or an editable element. Then
+ * a plain `/` is that text, not the palette.
+ */
+export function typingTarget(path: readonly EventTarget[]): boolean {
+  return path.some((t) => {
+    if (!(t instanceof HTMLElement)) return false;
+    const tag = t.tagName;
+    return (
+      tag === "INPUT" ||
+      tag === "TEXTAREA" ||
+      tag === "SELECT" ||
+      tag === "NSB-TERMINAL" ||
+      t.isContentEditable ||
+      t.getAttribute("contenteditable") === "true" ||
+      t.classList.contains("xterm")
+    );
+  });
+}
+
+/** Whether `e` is a plain `/` typed outside a terminal or text field: it opens the palette pre-filled with `/`. */
+export function slashOpensPalette(e: KeyboardEvent): boolean {
+  return e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !typingTarget(e.composedPath());
+}
+
 /** One row of the Settings page's keymap table. */
 export interface KeyBinding {
   keys: string;
@@ -100,6 +126,6 @@ export function keymap(mac: boolean = isMac()): KeyBinding[] {
     { keys: k("K", true), action: "Kill the focused pane's sandbox (asks first)" },
     { keys: paletteShortcut(mac), action: "Command palette" },
     { keys: k("N"), action: "New sandbox" },
-    { keys: "/", action: "Open the palette with a /command (empty Workspace input)" }
+    { keys: "/", action: "Command palette (outside a terminal)" }
   ];
 }

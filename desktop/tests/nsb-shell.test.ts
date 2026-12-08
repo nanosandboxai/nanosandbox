@@ -37,7 +37,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       boot.onWorkspace = cb;
       return () => {};
     },
-    workspaceSnapshot: async () => ({ panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0 }),
+    workspaceSnapshot: async () => ({ panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0, layout: "tabs" }),
     paneAttach: async (req: unknown) => {
       boot.attached.push(req);
       return 1;
@@ -79,6 +79,7 @@ vi.mock("../src/components/nsb-pane", () => {
 });
 
 const { NsbShell, projectName } = await import("../src/components/nsb-shell");
+const { typingTarget } = await import("../src/keymap");
 
 async function mount(): Promise<InstanceType<typeof NsbShell>> {
   const el = document.createElement("nsb-shell") as InstanceType<typeof NsbShell>;
@@ -403,7 +404,8 @@ describe("nsb-shell", () => {
       zoomed: null,
       hidden: [],
       rows: 1,
-      cols: 1
+      cols: 1,
+      layout: "tabs"
     });
     await (ws as unknown as { updateComplete: Promise<boolean> }).updateComplete;
     const pane = ws?.shadowRoot?.querySelector("nsb-pane");
@@ -416,6 +418,64 @@ describe("nsb-shell", () => {
     }
     expect(ws?.shadowRoot?.querySelector("nsb-pane")).toBe(pane);
     expect(panes.disconnects).toBe(0);
+    el.remove();
+  });
+
+  // `/` opens the palette pre-filled with `/` (the Workspace has no command line).
+  it("slash_outside_terminal_opens_palette", async () => {
+    boot.next = bootstrapFixture();
+    const el = await mount();
+    const slash = new KeyboardEvent("keydown", { key: "/", bubbles: true, composed: true, cancelable: true });
+    document.body.dispatchEvent(slash);
+    await el.updateComplete;
+    expect([el.palette, slash.defaultPrevented]).toEqual(["/", true]);
+    // With a modifier it is not the palette's.
+    el.palette = null;
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "/", metaKey: true, cancelable: true }));
+    await el.updateComplete;
+    expect(el.palette).toBeNull();
+    // The Workspace has no footer command line any more.
+    const ws = el.shadowRoot?.querySelector("nsb-workspace");
+    expect(ws?.shadowRoot?.querySelector("input")).toBeNull();
+    el.remove();
+  });
+
+  it("slash_in_terminal_reaches_shell", async () => {
+    boot.next = bootstrapFixture();
+    const el = await mount();
+    // xterm's DOM: a helper textarea inside `.xterm`.
+    const term = document.createElement("div");
+    term.className = "xterm";
+    const helper = document.createElement("textarea");
+    term.append(helper);
+    document.body.append(term);
+    const slash = new KeyboardEvent("keydown", { key: "/", bubbles: true, composed: true, cancelable: true });
+    helper.dispatchEvent(slash);
+    await el.updateComplete;
+    expect([el.palette, slash.defaultPrevented]).toEqual([null, false]);
+    expect(typingTarget([document.createElement("span"), term])).toBe(true);
+    term.remove();
+    el.remove();
+  });
+
+  it("slash_in_text_field_types", async () => {
+    boot.next = bootstrapFixture();
+    const el = await mount();
+    const field = document.createElement("input");
+    const editable = document.createElement("div");
+    editable.contentEditable = "true";
+    document.body.append(field, editable);
+    const events = [field, editable].map((t) => {
+      const ev = new KeyboardEvent("keydown", { key: "/", bubbles: true, composed: true, cancelable: true });
+      t.dispatchEvent(ev);
+      return ev;
+    });
+    await el.updateComplete;
+    expect([el.palette, ...events.map((e) => e.defaultPrevented)]).toEqual([null, false, false]);
+    expect(typingTarget([document.createElement("textarea")])).toBe(true);
+    expect(typingTarget([document.createElement("button"), document.body])).toBe(false);
+    field.remove();
+    editable.remove();
     el.remove();
   });
 });

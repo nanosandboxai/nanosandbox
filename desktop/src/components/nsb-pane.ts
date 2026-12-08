@@ -261,7 +261,7 @@ export class NsbPane extends LitElement {
     await navigator.clipboard.writeText(text);
   }
 
-  /** Plain text typed in the footer, sent like the TUI does (with Enter). */
+  /** Plain text run from the palette, sent like the TUI does (with Enter). */
   sendText(text: string): void {
     // A headless pane is read-only.
     if (this.headless) return;

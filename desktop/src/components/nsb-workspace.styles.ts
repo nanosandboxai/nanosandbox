@@ -1,7 +1,7 @@
 import { css } from "lit";
 import { boxSizing } from "../styles/shared";
 
-/** Styles of `nsb-workspace` (sketch screen 1: grid, footer input, kill dialog). */
+/** Styles of `nsb-workspace` (sketch screens 1 / 1b: tabs or grid, kill dialog). */
 export const workspaceStyles = css`
   ${boxSizing}
   :host {
@@ -57,42 +57,6 @@ export const workspaceStyles = css`
   }
   .grid > nsb-pane[hidden] {
     display: none;
-  }
-  .input {
-    margin: 0 6px 6px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 7px 10px;
-    background: var(--bg-input);
-    color: var(--text-muted);
-    font: 12px var(--mono);
-  }
-  .input .kbd {
-    font: 11px var(--mono);
-    padding: 0 5px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    color: var(--text-muted);
-  }
-  .input .t {
-    color: var(--accent);
-  }
-  .input input {
-    flex: 1;
-    min-width: 0;
-    border: 0;
-    outline: 0;
-    padding: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    caret-color: var(--text);
-  }
-  .input input::placeholder {
-    color: var(--text-muted);
   }
   .scrim {
     position: fixed;

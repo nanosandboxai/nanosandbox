@@ -27,12 +27,14 @@ like the TUI grid; **Zoom** shows one pane alone in either layout. The choice
 is remembered. Panes in other tabs keep running and their output keeps
 arriving — switching never restarts a terminal.
 
-The command input at the bottom accepts every TUI slash command (`/add`,
-`/kill`, `/focus`, `/zoom`, `/diff`, `/sync`, `/apply`, `/logs`, `/projects`,
-`/destroy`, …) except `/exec` (type it in the pane's terminal) and `/quit`
-(close the window). Typing `/` in the empty input opens the palette
-pre-filled. Results appear above the input as text, a table or key/value
-details.
+Press `/` (anywhere outside a terminal or a text field) to open the command
+palette pre-filled with `/`; inside a terminal, `/` is typed into the shell —
+use ⌘K (Ctrl+Shift+P on Linux) or click the search box in the title bar
+instead. The palette runs every TUI slash command (`/add`, `/kill`, `/focus`,
+`/zoom`, `/diff`, `/sync`, `/apply`, `/logs`, `/projects`, `/destroy`, …)
+except `/exec` (type it in the pane's terminal) and `/quit` (close the
+window). Results appear under the panes as text, a table or key/value
+details. To talk to an agent, type straight into its terminal.
 
 - **Git workflow.** `/sync on|off` turns auto-sync on or off for the focused
   pane: new agent commits are fetched into your project as `refs/nanosb/<id>`
@@ -80,7 +82,7 @@ launch.
 | ⌘⏎ | Ctrl+Shift+Enter | Zoom / unzoom the focused pane |
 | ⌘W | Ctrl+Shift+W | Hide the focused pane (like `/close`) |
 | ⌘⇧K | Ctrl+Shift+K | Kill the focused pane's sandbox |
-| ↑ / ↓ | ↑ / ↓ | Command history (command input) |
+| `/` | `/` | Command palette with `/` (outside a terminal or text field) |
 
 On Linux, plain Ctrl keys (Ctrl+W, Ctrl+K, Ctrl+N, …) always go to the
 terminal pane, and plain Tab always does on both platforms. Settings → Keyboard lists the shortcuts for your platform.

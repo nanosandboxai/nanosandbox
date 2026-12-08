@@ -28,7 +28,7 @@ import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/Recent
 import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { appActions, type GoToView, type PaletteAction } from "../palette";
-import { appKey, isMac, shortcut } from "../keymap";
+import { appKey, isMac, shortcut, slashOpensPalette } from "../keymap";
 import type { NsbSandboxes } from "./nsb-sandboxes";
 import type { NsbWorkspace, OpenLogsDetail } from "./nsb-workspace";
 import "./nsb-new-agent";
@@ -351,8 +351,17 @@ export class NsbShell extends LitElement {
 
   // ── New agent sheet & palette ──────────────────────────────────────────
 
-  /** ⌘N New sandbox, ⌘K palette (any view); Ctrl+Shift+N / Ctrl+Shift+P on Linux. */
+  /**
+   * ⌘N New sandbox, ⌘K palette (any view); Ctrl+Shift+N / Ctrl+Shift+P on
+   * Linux. A plain `/` outside a terminal or text field opens the palette
+   * pre-filled with `/`.
+   */
   private handleKey(e: KeyboardEvent): void {
+    if (this.sheet === null && this.palette === null && slashOpensPalette(e)) {
+      e.preventDefault();
+      this.openPalette("/");
+      return;
+    }
     const key = appKey(e);
     if (key?.kind === "newAgent") {
       e.preventDefault();
@@ -548,7 +557,6 @@ export class NsbShell extends LitElement {
             .project=${this.project?.path ?? null}
             @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}
             @nsb-focus-project=${(e: CustomEvent<string | null>) => (this.focusProject = e.detail)}
-            @nsb-open-palette=${(e: CustomEvent<string>) => this.openPalette(e.detail)}
             @nsb-new-agent=${(e: CustomEvent<Partial<NewAgentReq>>) => this.openSheet(e.detail)}
             @nsb-open-logs=${(e: CustomEvent<OpenLogsDetail>) => void this.openLogs(e.detail)}
             @nsb-projects-changed=${() => this.onProjectsChanged()}

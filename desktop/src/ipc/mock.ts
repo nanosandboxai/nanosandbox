@@ -37,7 +37,6 @@ import { MOCK_MANIFEST, importHandle } from "./mock-import";
 import type { DrawerTab } from "../drawer";
 import type { NsbShell } from "../components/nsb-shell";
 import type { NsbSandboxes } from "../components/nsb-sandboxes";
-import type { NsbWorkspace } from "../components/nsb-workspace";
 import { gridDims } from "../workspace";
 
 /** A string only this module contains; the build asserts dist/ lacks it. */
@@ -540,10 +539,6 @@ export async function showScreen(shell: NsbShell, screen: MockScreen, tab: Drawe
   if (screen === "import") {
     const table = shell.shadowRoot?.querySelector<NsbSandboxes>("nsb-sandboxes");
     if (table) table.importPath = MOCK_MANIFEST;
-  }
-  if (screen === "ws" || screen === "ws-grid") {
-    await delay(300);
-    shell.shadowRoot?.querySelector<NsbWorkspace>("nsb-workspace")?.focusInput("/zoom");
   }
   if (screen === "new") {
     await delay(100);
