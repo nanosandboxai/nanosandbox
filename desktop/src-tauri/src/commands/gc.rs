@@ -240,10 +240,15 @@ pub fn run_confirmed(
             on_pane_dropped(id);
             result.push_str(&format!(" Closed pane {label}"));
             if let Some(mount) = mount {
-                let saved = crate::persist::PersistedClone::from_mount(&mount, None);
+                let saved = crate::reconcile::DroppedClone {
+                    sandbox: name.clone(),
+                    clone: crate::persist::PersistedClone::from_mount(&mount, None),
+                };
                 let report = crate::reconcile::teardown_dropped(
                     std::slice::from_ref(&saved),
                     &ws.referenced_clones(),
+                    &root.join("sandboxes"),
+                    &crate::reconcile::tui_session_clones,
                 );
                 match report.failed.first() {
                     Some((clone, why)) => {

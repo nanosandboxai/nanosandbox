@@ -25,7 +25,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::commands::workspace::Workspace;
 use crate::error::{ApiError, ApiErrorCode};
-use crate::reconcile::{reconcile_orphans, teardown_dropped, ReconcileCtx};
+use crate::reconcile::{
+    reconcile_orphans, teardown_dropped, tui_session_clones, DroppedClone, ReconcileCtx,
+};
 use crate::store::{Layout, PaneMode};
 
 /// The only `workspace.json` schema this build reads and writes.
@@ -558,9 +560,10 @@ pub struct RestoreReport {
     pub exited: Vec<u32>,
     /// Sandboxes that no longer exist; their panes were removed.
     pub dropped: Vec<String>,
-    /// The saved clones of the dropped panes: the proof (sandbox `NotFound`)
-    /// that lets [`crate::reconcile::teardown_dropped`] remove them.
-    pub dropped_clones: Vec<PersistedClone>,
+    /// The saved clones of the dropped panes, with their sandbox: the
+    /// runtime's `NotFound` that, together with an absent sandbox directory,
+    /// lets [`crate::reconcile::teardown_dropped`] remove them.
+    pub dropped_clones: Vec<DroppedClone>,
     /// Panes the runtime could not answer for; they keep waiting.
     pub unresolved: usize,
 }
@@ -586,9 +589,10 @@ pub fn restore_panes(ws: &Workspace, probe: &dyn SandboxProbe) -> RestoreReport 
             }
             Ok(Liveness::Missing) => {
                 if let Some(mount) = ws.drop_pane(id) {
-                    report
-                        .dropped_clones
-                        .push(PersistedClone::from_mount(&mount, None));
+                    report.dropped_clones.push(DroppedClone {
+                        sandbox: sandbox.clone(),
+                        clone: PersistedClone::from_mount(&mount, None),
+                    });
                 }
                 report.dropped.push(sandbox);
             }
@@ -710,8 +714,15 @@ fn run_startup(app: &tauri::AppHandle, home: &Path) {
     };
     projects.extend(read_recent_projects(&desktop_dir(home).join(RECENT_FILE)));
     let mut referenced = ws.referenced_clones();
-    // Evidence 1: panes whose sandbox the runtime said does not exist.
-    let mut report = teardown_dropped(&dropped_clones, &referenced);
+    let sandboxes_root = home.join("sandboxes");
+    // Evidence 1: panes whose sandbox the runtime said does not exist (and
+    // whose sandbox directory is gone).
+    let mut report = teardown_dropped(
+        &dropped_clones,
+        &referenced,
+        &sandboxes_root,
+        &tui_session_clones,
+    );
     // Anything it could not remove must not be retried (or listed) below.
     referenced.extend(report.failed.iter().map(|(c, _)| c.clone()));
     // Evidence 2: clones whose owning sandboxes are all proven gone.
@@ -719,8 +730,9 @@ fn run_startup(app: &tauri::AppHandle, home: &Path) {
         &ReconcileCtx {
             projects: &projects,
             referenced: &referenced,
-            sandboxes_root: &home.join("sandboxes"),
+            sandboxes_root: &sandboxes_root,
             min_age: RECONCILE_MIN_AGE,
+            sessions: &tui_session_clones,
         },
         &probe,
         &sandbox::project::clones_dir,

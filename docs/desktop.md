@@ -200,15 +200,21 @@ reattaches, a stopped one shows as exited, and one that is gone is dropped.
 Removing an orphaned project clone (after committing its work and fetching it
 back to the source repo as `refs/nanosb/<id>`) is the one destructive action
 that runs unprompted at launch, so it acts only on **positive evidence that the
-clone's sandbox is gone**:
+clone's sandbox is gone**. A sandbox counts as gone only when its directory
+`$NANOSB_HOME/sandboxes/<name>` no longer exists: the runtime also answers
+`NotFound` for a directory with no readable `state.json` yet (a create in
+progress, a redeploy, an admission rejection), which is not proof.
 
 1. **Dropped pane** — a saved pane whose sandbox the runtime answered
-   `NotFound` for during restore; or
+   `NotFound` for during restore and whose sandbox directory is gone; or
 2. **Proven-missing owner** — at least one sandbox dir under
    `$NANOSB_HOME/sandboxes` names the clone in its saved config, every such
-   sandbox is `NotFound`, and every input was read without error.
+   sandbox is `NotFound` and its directory has since disappeared, and every
+   input was read without error. A `NotFound` owner whose directory still
+   exists leaves the clone listed as unattributed.
 
-It always skips clones a current pane or a saved TUI session references,
+It always skips clones a current pane or a saved TUI session references (a
+TUI session file that cannot be read or parsed blocks the teardown),
 clones younger than 10 minutes (or of unreadable age — an agent may still be
 being created), owners the runtime cannot answer for, and multi-repo clones
 whose branches cannot all be read. Only projects the app knows (saved panes,

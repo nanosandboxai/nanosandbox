@@ -5,18 +5,29 @@
 //! enough: a clone it cannot attribute is left alone and listed in the
 //! notice (`nanosb cleanup` is the manual fallback).
 //!
+//! A sandbox counts as gone **only** when its directory
+//! `<sandboxes_root>/<name>` does not exist (`symlink_metadata` is
+//! `NotFound`). A runtime `NotFound` alone is not enough: a directory with a
+//! config but no readable `state.json` (a create in progress, a supervisor
+//! not yet writing state, a redeploy, an admission rejection) also answers
+//! `NotFound`.
+//!
 //! A clone is torn down only when one of these holds:
 //!
 //! 1. **Dropped pane** ([`teardown_dropped`]): a persisted pane whose sandbox
-//!    the runtime answered `NotFound` for during restore. The saved
-//!    `project_clone` plus the sandbox name is the evidence.
+//!    the runtime answered `NotFound` for during restore **and** whose
+//!    sandbox directory is gone. The saved `project_clone` plus the sandbox
+//!    name is the evidence.
 //! 2. **Proven-missing owner** ([`reconcile_orphans`]): at least one sandbox
 //!    directory under `$NANOSB_HOME/sandboxes` names the clone in its saved
-//!    config, **every** such sandbox is `NotFound` per the runtime, and every
-//!    input was read without error.
+//!    config, **every** such sandbox is `NotFound` per the runtime **and** its
+//!    directory has since disappeared, and every input was read without
+//!    error. An owner the runtime calls `NotFound` whose directory still
+//!    exists makes the clone unattributed (listed, not torn down).
 //!
 //! In all cases it also skips clones that a current pane or a saved TUI
-//! session references, clones younger than the minimum age (or whose age
+//! session references (a TUI session file it cannot read or parse blocks the
+//! teardown: fail closed), clones younger than the minimum age (or whose age
 //! cannot be read: an agent may still be being created), owners the runtime
 //! cannot answer for, and multi-repo clones whose branches cannot all be read
 //! (teardown would delete the unfetched work).
@@ -42,6 +53,50 @@ pub struct ReconcileCtx<'a> {
     pub sandboxes_root: &'a Path,
     /// A clone younger than this may belong to an agent still being created.
     pub min_age: Duration,
+    /// Clone paths the saved TUI sessions of a project reference.
+    pub sessions: SessionClones<'a>,
+}
+
+/// Clone paths referenced by a project's saved TUI sessions. An `Err` (a
+/// session that cannot be read or parsed) blocks teardown for that project.
+pub type SessionClones<'a> = &'a dyn Fn(&Path) -> Result<Vec<PathBuf>, String>;
+
+/// [`SessionClones`] over the real TUI session store.
+pub fn tui_session_clones(project: &Path) -> Result<Vec<PathBuf>, String> {
+    Ok(sandbox::Session::try_list(project)?
+        .into_iter()
+        .flat_map(|s| s.panels.into_iter())
+        .filter_map(|p| p.clone_path)
+        .collect())
+}
+
+/// A pane dropped during restore: the sandbox the runtime answered
+/// `NotFound` for, and the pane's saved clone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedClone {
+    pub sandbox: String,
+    pub clone: PersistedClone,
+}
+
+/// Whether `<sandboxes_root>/<name>` is proven absent. Anything else (it
+/// exists, it cannot be stat'ed, the name is not a plain directory name)
+/// means "may still exist".
+pub fn sandbox_dir_gone(sandboxes_root: &Path, name: &str) -> bool {
+    let plain = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('\0');
+    plain
+        && matches!(
+            std::fs::symlink_metadata(sandboxes_root.join(name)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        )
+}
+
+/// Whether any of `sessions` (clone paths) lies under `clone`.
+fn session_references(sessions: &[PathBuf], clone: &Path) -> bool {
+    sessions.iter().any(|s| s.starts_with(clone))
 }
 
 /// What a reconcile did.
@@ -198,18 +253,54 @@ fn age_of(path: &Path) -> Option<Duration> {
 }
 
 /// Tear down the clones of panes dropped during restore because the runtime
-/// said their sandbox does not exist (evidence 1). A clone a current pane
-/// still references, or that is already gone, is skipped.
+/// said their sandbox does not exist (evidence 1). Torn down only when the
+/// sandbox directory is gone too; otherwise the clone is listed as
+/// unattributed. A clone a current pane or a saved TUI session still
+/// references, or that is already gone, is skipped; unreadable TUI sessions
+/// leave it in place (`failed`).
 pub fn teardown_dropped(
-    dropped: &[PersistedClone],
+    dropped: &[DroppedClone],
     referenced: &HashSet<PathBuf>,
+    sandboxes_root: &Path,
+    sessions: SessionClones<'_>,
 ) -> ReconcileReport {
     let mut report = ReconcileReport::default();
-    for saved in dropped {
+    for DroppedClone {
+        sandbox,
+        clone: saved,
+    } in dropped
+    {
         let Some(clone) = saved.worktree_base.clone() else {
             continue;
         };
         if referenced.contains(&clone) || !clone.exists() {
+            continue;
+        }
+        let mut projects = vec![saved.source_path.clone()];
+        if let Ok(canonical) = saved.source_path.canonicalize() {
+            if canonical != saved.source_path {
+                projects.push(canonical);
+            }
+        }
+        let mut in_session = false;
+        let mut unreadable = None;
+        for project in &projects {
+            match sessions(project) {
+                Ok(paths) => in_session |= session_references(&paths, &clone),
+                Err(why) => unreadable = Some(why),
+            }
+        }
+        if let Some(why) = unreadable {
+            report
+                .failed
+                .push((clone, format!("cannot read the saved TUI sessions: {why}")));
+            continue;
+        }
+        if in_session {
+            continue;
+        }
+        if !sandbox_dir_gone(sandboxes_root, sandbox) {
+            report.unattributed.push(clone);
             continue;
         }
         match saved.to_mount().teardown() {
@@ -247,11 +338,18 @@ pub fn reconcile_orphans(
         let Ok(entries) = std::fs::read_dir(clones_dir(&source)) else {
             continue;
         };
-        let sessions: Vec<PathBuf> = sandbox::Session::list(&source)
-            .iter()
-            .flat_map(|e| e.session.panels.iter())
-            .filter_map(|p| p.clone_path.clone())
-            .collect();
+        let sessions = match (ctx.sessions)(&source) {
+            Ok(s) => s,
+            Err(why) => {
+                // Fail closed: an unreadable session may reference a clone.
+                eprintln!(
+                    "nanosb-desktop: reconcile skipped {}: {why}",
+                    source.display()
+                );
+                report.unreadable = report.unreadable.take().or(Some(why));
+                continue;
+            }
+        };
         let mut clones: Vec<PathBuf> = entries
             .flatten()
             .map(|e| e.path())
@@ -260,7 +358,7 @@ pub fn reconcile_orphans(
         clones.sort();
         for clone in clones {
             if ctx.referenced.contains(&clone)
-                || sessions.iter().any(|s| s.starts_with(&clone))
+                || session_references(&sessions, &clone)
                 // An unreadable age is not "old": fail safe.
                 || age_of(&clone).is_none_or(|a| a < ctx.min_age)
             {
@@ -283,6 +381,15 @@ pub fn reconcile_orphans(
                 }
             }
             if !all_missing {
+                continue;
+            }
+            // The runtime's `NotFound` also covers a directory with no
+            // readable state yet: only a vanished directory proves it gone.
+            if !owners
+                .iter()
+                .all(|o| sandbox_dir_gone(ctx.sandboxes_root, o))
+            {
+                report.unattributed.push(clone);
                 continue;
             }
             match mount_for_clone(&source, &clone).and_then(|mut m| m.teardown()) {
@@ -372,6 +479,25 @@ mod tests {
         }
     }
 
+    /// Answers `Missing` and removes the sandbox dir as it does: the sandbox
+    /// was destroyed between the config scan and the probe.
+    struct DestroyingProbe(PathBuf);
+
+    impl SandboxProbe for DestroyingProbe {
+        fn liveness(&self, sandbox: &str) -> Result<Liveness, ApiError> {
+            let _ = std::fs::remove_dir_all(self.0.join(sandbox));
+            Ok(Liveness::Missing)
+        }
+    }
+
+    fn no_sessions(_: &Path) -> Result<Vec<PathBuf>, String> {
+        Ok(Vec::new())
+    }
+
+    fn unreadable_sessions(_: &Path) -> Result<Vec<PathBuf>, String> {
+        Err("cannot parse session-x.json".into())
+    }
+
     /// A temp world: a project, a private clones root and a sandboxes root.
     struct World {
         _tmp: tempfile::TempDir,
@@ -408,6 +534,16 @@ mod tests {
             min_age: Duration,
             probe: &dyn SandboxProbe,
         ) -> ReconcileReport {
+            self.run_with(referenced, min_age, probe, &no_sessions)
+        }
+
+        fn run_with(
+            &self,
+            referenced: &HashSet<PathBuf>,
+            min_age: Duration,
+            probe: &dyn SandboxProbe,
+            sessions: SessionClones<'_>,
+        ) -> ReconcileReport {
             let root = self.clones.clone();
             reconcile_orphans(
                 &ReconcileCtx {
@@ -415,6 +551,7 @@ mod tests {
                     referenced,
                     sandboxes_root: &self.sandboxes,
                     min_age,
+                    sessions,
                 },
                 probe,
                 &move |_| root.clone(),
@@ -437,10 +574,14 @@ mod tests {
         let w = World::new();
         let clone = w.clone("orphan01");
         std::fs::write(clone.join("agent-work.txt"), "left behind").unwrap();
-        // Proof: a sandbox config names the clone and the runtime says the
-        // sandbox does not exist.
+        // Proof: a sandbox config names the clone, the runtime says the
+        // sandbox does not exist, and its directory is gone by then.
         w.sandbox_mounting("nanosb-claude-gone", &clone);
-        let report = w.run(&HashSet::new(), Duration::ZERO, &FakeProbe::of(vec![]));
+        let report = w.run(
+            &HashSet::new(),
+            Duration::ZERO,
+            &DestroyingProbe(w.sandboxes.clone()),
+        );
         assert_eq!(report.failed, vec![]);
         assert_eq!(report.torn_down, vec![clone.clone()]);
         assert!(!clone.exists(), "clone removed");
@@ -500,10 +641,100 @@ mod tests {
         assert_eq!(report, ReconcileReport::default());
         assert!(clone.exists());
 
-        // Only when every owner is gone from the runtime is it an orphan.
+        // Every owner `NotFound` but their dirs remain: listed, kept.
         let report = w.run(&HashSet::new(), Duration::ZERO, &FakeProbe::of(vec![]));
+        assert_eq!(report.unattributed, vec![clone.clone()], "{report:?}");
+        assert!(clone.exists());
+
+        // Only when every owner is gone (runtime and dir) is it an orphan.
+        let report = w.run(
+            &HashSet::new(),
+            Duration::ZERO,
+            &DestroyingProbe(w.sandboxes.clone()),
+        );
         assert_eq!(report.torn_down.len(), 1, "{report:?}");
         assert!(!clone.exists());
+    }
+
+    #[test]
+    fn reconcile_keeps_clone_when_dir_exists_without_state() {
+        let w = World::new();
+        let clone = w.clone("nostate1");
+        // A sandbox dir with a config but no state.json (a create in
+        // progress, an admission rejection...): the runtime says NotFound.
+        w.sandbox_mounting("nanosb-claude-creating", &clone);
+        assert!(!w
+            .sandboxes
+            .join("nanosb-claude-creating/state.json")
+            .exists());
+        let report = w.run(&HashSet::new(), Duration::ZERO, &FakeProbe::of(vec![]));
+        assert!(report.torn_down.is_empty() && report.failed.is_empty());
+        assert_eq!(report.unattributed, vec![clone.clone()]);
+        assert!(clone.exists(), "an existing sandbox dir is not proof");
+    }
+
+    #[test]
+    fn unreadable_session_blocks_reconcile() {
+        let w = World::new();
+        let clone = w.clone("sessbad1");
+        w.sandbox_mounting("nanosb-claude-gone", &clone);
+        let report = w.run_with(
+            &HashSet::new(),
+            Duration::ZERO,
+            &DestroyingProbe(w.sandboxes.clone()),
+            &unreadable_sessions,
+        );
+        assert!(report.torn_down.is_empty(), "{report:?}");
+        assert!(report.unreadable.is_some());
+        assert!(clone.exists(), "an unreadable TUI session blocks teardown");
+
+        // Evidence 1 fails closed the same way.
+        let saved = PersistedClone::from_mount(&mount_of(&w.src, &clone), None);
+        let dropped = DroppedClone {
+            sandbox: "nanosb-claude-gone".into(),
+            clone: saved,
+        };
+        let report = teardown_dropped(
+            std::slice::from_ref(&dropped),
+            &HashSet::new(),
+            &w.sandboxes,
+            &unreadable_sessions,
+        );
+        assert!(report.torn_down.is_empty());
+        assert_eq!(report.failed.len(), 1, "{report:?}");
+        assert!(clone.exists());
+    }
+
+    #[test]
+    fn teardown_dropped_respects_tui_sessions() {
+        let w = World::new();
+        let clone = w.clone("tuisess1");
+        let saved = PersistedClone::from_mount(&mount_of(&w.src, &clone), None);
+        let dropped = DroppedClone {
+            sandbox: "nanosb-claude-gone".into(),
+            clone: saved,
+        };
+        let in_tui = clone.clone();
+        let report = teardown_dropped(
+            std::slice::from_ref(&dropped),
+            &HashSet::new(),
+            &w.sandboxes,
+            &move |_| Ok(vec![in_tui.clone()]),
+        );
+        assert_eq!(report, ReconcileReport::default());
+        assert!(clone.exists(), "a saved TUI session still references it");
+
+        // And through the orphan path too.
+        let in_tui = clone.clone();
+        w.sandbox_mounting("nanosb-claude-gone", &clone);
+        let report = w.run_with(
+            &HashSet::new(),
+            Duration::ZERO,
+            &DestroyingProbe(w.sandboxes.clone()),
+            &move |_| Ok(vec![in_tui.clone()]),
+        );
+        assert_eq!(report, ReconcileReport::default());
+        assert!(clone.exists());
     }
 
     #[test]
@@ -535,6 +766,7 @@ mod tests {
                 referenced: &HashSet::new(),
                 sandboxes_root: &w.sandboxes,
                 min_age: Duration::ZERO,
+                sessions: &no_sessions,
             },
             &none,
             &move |_| root.clone(),
@@ -599,8 +831,9 @@ mod tests {
                 referenced: &HashSet::new(),
                 sandboxes_root: &sandboxes,
                 min_age: Duration::ZERO,
+                sessions: &no_sessions,
             },
-            &FakeProbe::of(vec![]),
+            &DestroyingProbe(sandboxes.clone()),
             &move |_| root.clone(),
         );
         assert!(report.torn_down.is_empty(), "{report:?}");
@@ -614,15 +847,33 @@ mod tests {
         let w = World::new();
         let clone = w.clone("dropped1");
         std::fs::write(clone.join("agent-work.txt"), "kept").unwrap();
-        let saved = PersistedClone::from_mount(&mount_of(&w.src, &clone), None);
+        let saved = DroppedClone {
+            sandbox: "nanosb-claude-dropped".into(),
+            clone: PersistedClone::from_mount(&mount_of(&w.src, &clone), None),
+        };
+        let run = |referenced: &HashSet<PathBuf>| {
+            teardown_dropped(
+                std::slice::from_ref(&saved),
+                referenced,
+                &w.sandboxes,
+                &no_sessions,
+            )
+        };
 
         // Still referenced by a current pane: left alone.
         let referenced: HashSet<PathBuf> = [clone.clone()].into();
-        let report = teardown_dropped(std::slice::from_ref(&saved), &referenced);
-        assert_eq!(report, ReconcileReport::default());
+        assert_eq!(run(&referenced), ReconcileReport::default());
         assert!(clone.exists());
 
-        let report = teardown_dropped(std::slice::from_ref(&saved), &HashSet::new());
+        // The runtime said NotFound but the sandbox dir still exists (no
+        // readable state yet): not proof, only listed.
+        w.sandbox_mounting("nanosb-claude-dropped", &clone);
+        let report = run(&HashSet::new());
+        assert_eq!(report.unattributed, vec![clone.clone()]);
+        assert!(clone.exists());
+        std::fs::remove_dir_all(w.sandboxes.join("nanosb-claude-dropped")).unwrap();
+
+        let report = run(&HashSet::new());
         assert_eq!(report.torn_down, vec![clone.clone()]);
         assert!(!clone.exists());
         let files = git(
@@ -631,7 +882,6 @@ mod tests {
         );
         assert!(files.contains("agent-work.txt"), "{files}");
         // Already gone: nothing to do, nothing reported.
-        let report = teardown_dropped(std::slice::from_ref(&saved), &HashSet::new());
-        assert_eq!(report, ReconcileReport::default());
+        assert_eq!(run(&HashSet::new()), ReconcileReport::default());
     }
 }
