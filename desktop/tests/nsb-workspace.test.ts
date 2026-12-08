@@ -559,6 +559,11 @@ describe("nsb-workspace", () => {
     await first.updateComplete;
     const root = first.shadowRoot;
     expect(root?.querySelector("h3")?.textContent).toBe("No agents running");
+    // The Nanosandbox logo replaces the sketch's ◇ mark.
+    const logo = root?.querySelector<HTMLImageElement>("img.logo");
+    expect(logo?.getAttribute("src")).toMatch(/logo\.svg$|^data:image\/svg\+xml/);
+    expect(logo?.alt).toBe("Nanosandbox");
+    expect(root?.querySelector(".mark")).toBeNull();
     const ctas = [...(root?.querySelectorAll<HTMLButtonElement>(".cta .btn") ?? [])];
     expect(ctas.map((b) => [b.textContent, b.disabled])).toEqual([
       [`＋ New sandbox ${shortcut("N")}`, false],

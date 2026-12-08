@@ -91,6 +91,9 @@ describe("nsb-settings", () => {
     expect(keys).toEqual(keymap().map((k) => k.keys));
 
     const about = cells(section(el, "About"));
+    const logo = section(el, "About")?.querySelector<HTMLImageElement>("img.logo");
+    expect(logo?.getAttribute("src")).toMatch(/logo\.svg$|^data:image\/svg\+xml/);
+    expect(logo?.alt).toBe("Nanosandbox");
     expect(about).toContain("Version 0.3.0");
     expect(about).toContain("Licence Apache-2.0");
     section(el, "About")?.querySelector("a")?.click();

@@ -4,6 +4,7 @@ import { shortcut } from "../keymap";
 import type { RuntimeSource } from "../ipc/bindings/RuntimeSource";
 import type { RuntimeStatus } from "../ipc/bindings/RuntimeStatus";
 import { majorMinor } from "../format";
+import logoUrl from "../assets/logo.svg";
 import type { ViewKey } from "./nsb-rail";
 
 /** One entry of the empty Workspace's "Recent projects" list. */
@@ -55,7 +56,7 @@ function splitPath(path: string): [string, string] {
 }
 
 /**
- * The empty Workspace (sketch screen 6 `#first`): the ◇ mark, "No agents
+ * The empty Workspace (sketch screen 6 `#first`): the Nanosandbox logo, "No agents
  * running", New sandbox / Browse sandboxes, recent projects (hidden when
  * none), and the runtime/capability check. Fires `nsb-navigate` (detail:
  * ViewKey) from Browse sandboxes, and `nsb-new-agent` (detail: the sheet's
@@ -81,9 +82,11 @@ export class NsbFirstRun extends LitElement {
       min-height: 0;
       overflow: auto;
     }
-    .mark {
-      font-size: 34px;
-      color: var(--accent);
+    .logo {
+      display: block;
+      width: 56px;
+      height: 56px;
+      margin: 0 auto;
     }
     h3 {
       color: var(--text);
@@ -220,7 +223,7 @@ export class NsbFirstRun extends LitElement {
 
   render() {
     return html`<div>
-      <div class="mark" aria-hidden="true">◇</div>
+      <img class="logo" src=${logoUrl} alt="Nanosandbox" width="56" height="56" />
       <h3>No agents running</h3>
       <div>Start an agent in a microVM, or open an existing sandbox.</div>
       <div class="cta">

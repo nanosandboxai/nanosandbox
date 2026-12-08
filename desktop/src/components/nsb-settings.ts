@@ -9,6 +9,7 @@ import { THEMES, storedTheme, themeSet, type Theme } from "../theme";
 import { keymap } from "../keymap";
 import { outdatedMessage } from "../format";
 import { drawerStyles } from "./drawer.styles";
+import logoUrl from "../assets/logo.svg";
 
 /** How the Settings page names where the helper came from. */
 export const SOURCE_LABEL: Record<RuntimeSource, string> = {
@@ -96,6 +97,17 @@ export class NsbSettings extends LitElement {
     }
     .card.wide {
       grid-column: 1 / -1;
+    }
+    .about {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+    }
+    .about .logo {
+      flex: none;
+      width: 48px;
+      height: 48px;
+      margin: -4px 0 0 -4px;
     }
     .seg {
       display: inline-flex;
@@ -275,14 +287,17 @@ export class NsbSettings extends LitElement {
         </section>
         <section class="card" aria-label="About">
           <h4>About</h4>
-          ${s
-            ? html`<div class="kv">
-                <span>Version</span><span>${s.app_version}</span>
-                <span>Licence</span><span>${s.license}</span>
-                <span>Source</span><span><a @click=${() => void this.open(s.repository)}>${s.repository.replace(/^https:\/\//, "")}</a></span>
-                <span>Docs</span><span><a @click=${() => void this.open(s.docs)}>${s.docs.replace(/^https:\/\//, "")}</a></span>
-              </div>`
-            : nothing}
+          <div class="about">
+            <img class="logo" src=${logoUrl} alt="Nanosandbox" width="48" height="48" />
+            ${s
+              ? html`<div class="kv">
+                  <span>Version</span><span>${s.app_version}</span>
+                  <span>Licence</span><span>${s.license}</span>
+                  <span>Source</span><span><a @click=${() => void this.open(s.repository)}>${s.repository.replace(/^https:\/\//, "")}</a></span>
+                  <span>Docs</span><span><a @click=${() => void this.open(s.docs)}>${s.docs.replace(/^https:\/\//, "")}</a></span>
+                </div>`
+              : nothing}
+          </div>
         </section>
         <section class="card wide" aria-label="Runtime"><h4>Runtime</h4>${s ? this.renderRuntime(s) : nothing}</section>
         <section class="card wide" aria-label="Paths"><h4>Paths</h4>${s ? this.renderPaths(s) : nothing}</section>

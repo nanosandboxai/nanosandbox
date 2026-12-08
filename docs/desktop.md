@@ -79,6 +79,14 @@ The bundle config is a separate Tauri config merged at build time
 (`desktop/src-tauri/tauri.bundle.conf.json`), so plain `cargo build` /
 `cargo test` never need the sidecar files.
 
+The app icon set in `desktop/src-tauri/icons/` (PNG sizes, `icon.icns`,
+`icon.ico`; the window and dock icon) is generated from the brand logo
+`desktop/src/assets/logo.svg`, which the empty Workspace, Settings → About and
+the WebView favicon also show. After changing the logo, regenerate it from
+`desktop/` with `npx tauri icon src/assets/logo.svg -o <tmp>` and copy the
+desktop files (`icon.png`, `32x32.png`, `64x64.png`, `128x128.png`,
+`128x128@2x.png`, `icon.icns`, `icon.ico`) into `src-tauri/icons/`.
+
 ```bash
 # 1. Stage the runtime: an SDK runtime bundle tarball (scripts/sdk/build-runtime-bundle.sh)
 #    or a directory with the same layout (e.g. an installed $NANOSB_HOME).
@@ -247,7 +255,7 @@ listed in a notice; `nanosb cleanup` stays the manual fallback.
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, the detail drawer (Overview, Logs, Files, Snapshots, Env), and [Import sandbox.yml](#import-sandboxyml) |
 | Images, Volumes | The shared image cache; volumes (through a running sandbox) |
 | Secrets | Secret **names** across every running sandbox (Name / Sandbox / ✕ remove, with a confirm), ＋ Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new sandboxes read provider keys from the app's environment. With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name |
-| Settings (gear) | Appearance (Dark / Light / System), Runtime (runtime + protocol version, where the helper came from, socket, executable, capabilities — read-only: the helper is shared, so there is no restart), Paths (`$NANOSB_HOME`, `$NANOSB_HOME/desktop`, `$NANOSB_HOME/sandboxes` with Reveal / Copy), Keyboard (the keymap with this platform's modifier), About (version from `VERSION`, licence, links) |
+| Settings (gear) | Appearance (Dark / Light / System), Runtime (runtime + protocol version, where the helper came from, socket, executable, capabilities — read-only: the helper is shared, so there is no restart), Paths (`$NANOSB_HOME`, `$NANOSB_HOME/desktop`, `$NANOSB_HOME/sandboxes` with Reveal / Copy), Keyboard (the keymap with this platform's modifier), About (the Nanosandbox logo, version from `VERSION`, licence, links) |
 
 ### Workspace layouts
 
