@@ -13,8 +13,10 @@ client can use it.
 | `image_remove` | `{ reference, force }` | ok |
 | `image_prune` | — | `{ removed: [reference], freed_bytes }` |
 
-`ImageInfo` is `{ reference, digest, size_bytes, pulled_at_ms, used_by }`;
-`used_by` names the sandboxes (running or stopped) whose config uses the image.
+`ImageInfo` is `{ reference, digest, size_bytes, pulled_at_ms, used_by,
+used_by_unknown? }`; `used_by` names the sandboxes (running or stopped) whose
+config uses the image, and `used_by_unknown: true` says it may be incomplete (a
+sandbox directory has no readable `config.json` yet).
 A pull progress event is `{ layer, current, total, done }` per layer.
 
 ## Rules
@@ -37,8 +39,9 @@ A pull progress event is `{ layer, current, total, done }` per layer.
   removes every unused image and reports the bytes actually freed.
 - **Removal fails closed.** When the helper cannot tell which images are in
   use — the sandboxes directory is unreadable, or a sandbox directory has a
-  missing or half-written `config.json` — `image_list`, `image_remove`
-  and `image_prune` answer an error and delete nothing. A sandbox whose state
+  missing or half-written `config.json` — `image_remove` and `image_prune`
+  answer an error and delete nothing; `image_list` still lists, with
+  `used_by_unknown: true`. A sandbox whose state
   cannot be read counts as running. They also refuse when `$NANOSB_HOME` is not
   the image cache root.
 - **Cache lock.** Every pull holds `~/.nanosandbox/images.lock` shared;

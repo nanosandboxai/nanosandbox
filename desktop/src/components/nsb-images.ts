@@ -4,7 +4,18 @@ import { imageList, imagePrune, imagePull, imagePullCancel, imageRemove, toApiEr
 import type { ImageRow } from "../ipc/bindings/ImageRow";
 import type { PullHandle } from "../ipc/bindings/PullHandle";
 import { size } from "../drawer";
-import { applyPullEvent, imageSummary, newPull, pullTotals, pulledAgo, unusedImages, usedByLabel, validReference, type PullState } from "../images";
+import {
+  USED_BY_UNKNOWN_TITLE,
+  applyPullEvent,
+  imageSummary,
+  newPull,
+  pullTotals,
+  pulledAgo,
+  unusedImages,
+  usedByLabel,
+  validReference,
+  type PullState
+} from "../images";
 import { drawerStyles } from "./drawer.styles";
 import { confirmStyles, renderConfirm, type Confirm } from "./confirm";
 
@@ -320,7 +331,9 @@ export class NsbImages extends LitElement {
             <td title=${r.reference}><b>${r.name}</b></td>
             <td class="mono" title=${r.digest}>${r.tag}</td>
             <td>${size(r.size_bytes)}</td>
-            ${used ? html`<td title=${r.used_by.join(", ")}>${used}</td>` : html`<td class="muted">unused</td>`}
+            ${used
+              ? html`<td class=${r.used_by.length === 0 ? "muted" : ""} title=${r.used_by_unknown ? USED_BY_UNKNOWN_TITLE : r.used_by.join(", ")}>${used}</td>`
+              : html`<td class="muted">unused</td>`}
             <td>${pulledAgo(r.pulled_at_ms, now)}</td>
             <td>
               <span class="rowact">

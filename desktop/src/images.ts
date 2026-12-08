@@ -8,12 +8,21 @@ export function imageSummary(rows: readonly ImageRow[]): string {
   return `${rows.length} cached · ${size(rows.reduce((n, r) => n + r.size_bytes, 0))}`;
 }
 
-/** The Used by column: `1 sandbox`, `3 sandboxes`, or null (shown muted as `unused`). */
+/**
+ * The Used by column: `1 sandbox`, `3 sandboxes`, or null (shown muted as
+ * `unused`). When the runtime could not tell every sandbox's image
+ * (`used_by_unknown`): `unknown`, or `2 sandboxes + unknown`.
+ */
 export function usedByLabel(row: ImageRow): string | null {
   const n = row.used_by.length;
-  if (n === 0) return null;
-  return n === 1 ? "1 sandbox" : `${n} sandboxes`;
+  const known = n === 0 ? null : n === 1 ? "1 sandbox" : `${n} sandboxes`;
+  if (!row.used_by_unknown) return known;
+  return known ? `${known} + unknown` : "unknown";
 }
+
+/** The Used by cell's tooltip when usage is unknown. */
+export const USED_BY_UNKNOWN_TITLE =
+  "A sandbox directory has no readable config yet (a create in progress), so which images it uses is unknown; removal is refused until it is readable";
 
 /** The Pulled column: `just now`, `5h ago`, `2d ago`, `1w ago`; unknown → `—`. */
 export function pulledAgo(ms: number, now: number): string {
@@ -27,9 +36,9 @@ export function pulledAgo(ms: number, now: number): string {
   return `${Math.floor(d / 7)}w ago`;
 }
 
-/** Images no sandbox uses (what Prune unused removes). */
+/** Images no sandbox uses (what Prune unused removes); unknown usage is not unused. */
 export function unusedImages(rows: readonly ImageRow[]): ImageRow[] {
-  return rows.filter((r) => r.used_by.length === 0);
+  return rows.filter((r) => r.used_by.length === 0 && !r.used_by_unknown);
 }
 
 /** A pull's progress, summed over its layers. */

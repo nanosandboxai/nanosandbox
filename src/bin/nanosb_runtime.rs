@@ -668,8 +668,10 @@ fn image_store() -> Result<nanosb_cli::images::RuntimeImageStore, ProtocolError>
 fn image_list(writer: &mut UnixStream) -> anyhow::Result<()> {
     use nanosb_cli::images;
     let res = image_store().and_then(|store| {
-        let uses = images::sandbox_uses(&sandboxes_dir())?;
-        images::list(&store, &uses)
+        // Listing tolerates a config-less sandbox dir (a create in
+        // progress): `used_by` is then marked unknown. Removal fails closed.
+        let scan = images::scan_sandbox_uses(&sandboxes_dir())?;
+        images::list(&store, &scan.uses, !scan.unknown.is_empty())
     });
     match res {
         Ok(images) => send(writer, &Response::Images { images }),

@@ -95,7 +95,8 @@ function images(now: number): ImageRow[] {
     digest: `sha256:${(name + tag).length.toString(16).padStart(4, "0")}e1f0`,
     size_bytes: Math.round(bytes),
     pulled_at_ms: now - days * DAY,
-    used_by
+    used_by,
+    used_by_unknown: false
   });
   return [
     row("ghcr.io/nanosandboxai/claude:latest", "ghcr.io/nanosandboxai/claude", "latest", 1.2 * GIB, ["claude-a3f9c1"], 2),

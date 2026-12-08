@@ -19,4 +19,9 @@ tag: string, digest: string, size_bytes: number, pulled_at_ms: number,
 /**
  * Sandboxes (running or stopped) using the image.
  */
-used_by: Array<string>, };
+used_by: Array<string>, 
+/**
+ * `used_by` may be incomplete: some sandbox dir's image cannot be told
+ * (no readable `config.json` yet). The UI shows "unknown".
+ */
+used_by_unknown: boolean, };

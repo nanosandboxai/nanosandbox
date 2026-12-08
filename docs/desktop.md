@@ -508,10 +508,13 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
 - **Volumes need a running sandbox.** The helper serves volume verbs through a
   sandbox's supervisor, so the Volumes view lists through the first running
   sandbox and says so when none runs.
-- **`image_list` fails closed on a config-less sandbox dir.** A directory under
-  `$NANOSB_HOME/sandboxes` without a readable `config.json` makes image
-  listing (and removal) answer an error instead of guessing which images are
-  in use; remove the stray directory to recover.
+- **Image usage can be unknown.** While a directory under
+  `$NANOSB_HOME/sandboxes` has no readable `config.json` (a create in
+  progress, or a stray dir), the Images view still lists the cache but shows
+  Used by as "unknown" (or "N sandboxes + unknown"), never offers those images
+  to Prune unused, and the runtime refuses Remove / Prune instead of guessing
+  which images are in use; once the create finishes (or the stray directory is
+  removed) usage is known again.
 - **`/gc` only reclaims the app's own sandboxes.** It removes stopped
   sandboxes the app created and nothing else; stopped sandboxes from the CLI,
   the TUI or other front ends are counted, never removed — use `nanosb gc`

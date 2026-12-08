@@ -40,6 +40,9 @@ pub struct ImageRow {
     pub pulled_at_ms: u64,
     /// Sandboxes (running or stopped) using the image.
     pub used_by: Vec<String>,
+    /// `used_by` may be incomplete: some sandbox dir's image cannot be told
+    /// (no readable `config.json` yet). The UI shows "unknown".
+    pub used_by_unknown: bool,
 }
 
 /// `docker.io/library/node:22-alpine` → (`node`, `22-alpine`);
@@ -78,6 +81,7 @@ impl From<ImageInfo> for ImageRow {
             size_bytes: i.size_bytes,
             pulled_at_ms: i.pulled_at_ms,
             used_by: i.used_by,
+            used_by_unknown: i.used_by_unknown,
         }
     }
 }
@@ -401,6 +405,7 @@ mod tests {
             size_bytes: 7,
             pulled_at_ms: 9,
             used_by: used_by.iter().map(|s| s.to_string()).collect(),
+            used_by_unknown: false,
         }
     }
 
@@ -441,6 +446,18 @@ mod tests {
         assert_eq!(rows[1].used_by, vec!["web"]);
         assert_eq!(rows[2].name, "ubuntu");
         assert!(rows[2].used_by.is_empty());
+        assert!(!rows[2].used_by_unknown);
+
+        // A helper that cannot tell every sandbox's image says so.
+        let h = FakeHelper::start();
+        h.push_response(&Response::Images {
+            images: vec![ImageInfo {
+                used_by_unknown: true,
+                ..info("docker.io/library/ubuntu:24.04", &[])
+            }],
+        });
+        let c = SandboxClient::connect(h.path()).unwrap();
+        assert!(list(&c, &caps()).unwrap()[0].used_by_unknown);
     }
 
     #[test]

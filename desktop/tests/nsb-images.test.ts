@@ -9,7 +9,7 @@ const NOW = Date.now();
 
 function image(name: string, tag: string, bytes: number, used_by: string[], days: number): ImageRow {
   const reference = name.includes("/") ? `${name}:${tag}` : `docker.io/library/${name}:${tag}`;
-  return { reference, name, tag, digest: "sha256:d", size_bytes: bytes, pulled_at_ms: NOW - days * DAY, used_by };
+  return { reference, name, tag, digest: "sha256:d", size_bytes: bytes, pulled_at_ms: NOW - days * DAY, used_by, used_by_unknown: false };
 }
 
 const IMAGES: ImageRow[] = [
@@ -249,5 +249,15 @@ describe("images helpers", () => {
     expect(lib.imageSummary([])).toBe("0 cached · 0 MB");
     expect(lib.validReference(" alpine ")).toBe(true);
     expect(lib.validReference("a b")).toBe(false);
+  });
+
+  // A config-less sandbox dir (a create in progress): usage is unknown, and
+  // an unknown image is never offered for Prune unused.
+  it("shows_unknown_usage_and_never_prunes_it", () => {
+    const unknown = IMAGES.map((r) => ({ ...r, used_by_unknown: true }));
+    expect(lib.usedByLabel(unknown[2])).toBe("unknown");
+    expect(lib.usedByLabel(unknown[1])).toBe("2 sandboxes + unknown");
+    expect(lib.unusedImages(IMAGES).map((r) => r.name)).toEqual(["ubuntu"]);
+    expect(lib.unusedImages(unknown)).toEqual([]);
   });
 });

@@ -102,11 +102,38 @@ pub fn normalize_reference(reference: &str) -> String {
 /// error other than "no sandboxes dir" is returned, and so is a sandbox dir
 /// whose `config.json` is missing, unreadable or not valid JSON (e.g. a create
 /// in progress, or a half-written file). An unreadable or unparseable
-/// `state.json` counts as running.
+/// `state.json` counts as running. Listing uses [`scan_sandbox_uses`], which
+/// tolerates such dirs.
 pub fn sandbox_uses(sandboxes_dir: &Path) -> Result<Vec<SandboxUse>, ProtocolError> {
+    let scan = scan_sandbox_uses(sandboxes_dir)?;
+    match scan.unknown.into_iter().next() {
+        Some(e) => Err(e),
+        None => Ok(scan.uses),
+    }
+}
+
+/// What [`scan_sandbox_uses`] found.
+#[derive(Debug)]
+pub struct UsesScan {
+    /// Sandboxes whose image is known.
+    pub uses: Vec<SandboxUse>,
+    /// One error per sandbox dir whose image cannot be told (no readable,
+    /// parseable `config.json`).
+    pub unknown: Vec<ProtocolError>,
+}
+
+/// [`sandbox_uses`] that collects config-less sandbox dirs in
+/// [`UsesScan::unknown`] instead of failing (for `image_list`). Reading the
+/// sandboxes dir itself still fails.
+pub fn scan_sandbox_uses(sandboxes_dir: &Path) -> Result<UsesScan, ProtocolError> {
     let entries = match std::fs::read_dir(sandboxes_dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(UsesScan {
+                uses: Vec::new(),
+                unknown: Vec::new(),
+            })
+        }
         Err(e) => {
             return Err(ProtocolError::io(format!(
                 "cannot read {} to find which sandboxes use which images: {e}",
@@ -115,6 +142,7 @@ pub fn sandbox_uses(sandboxes_dir: &Path) -> Result<Vec<SandboxUse>, ProtocolErr
         }
     };
     let mut out = Vec::new();
+    let mut unknown_dirs = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| {
             ProtocolError::io(format!("cannot read {}: {e}", sandboxes_dir.display()))
@@ -134,10 +162,18 @@ pub fn sandbox_uses(sandboxes_dir: &Path) -> Result<Vec<SandboxUse>, ProtocolErr
                 dir.display()
             ))
         };
-        let config = std::fs::read_to_string(dir.join("config.json"))
-            .map_err(|e| unknown(format!("config.json: {e}")))?;
-        let config: serde_json::Value = serde_json::from_str(&config)
-            .map_err(|e| unknown(format!("config.json is not valid JSON: {e}")))?;
+        let config = match std::fs::read_to_string(dir.join("config.json"))
+            .map_err(|e| unknown(format!("config.json: {e}")))
+            .and_then(|text| {
+                serde_json::from_str::<serde_json::Value>(&text)
+                    .map_err(|e| unknown(format!("config.json is not valid JSON: {e}")))
+            }) {
+            Ok(config) => config,
+            Err(e) => {
+                unknown_dirs.push(e);
+                continue;
+            }
+        };
         let Some(image) = config
             .get("image")
             .and_then(|i| i.as_str())
@@ -160,7 +196,10 @@ pub fn sandbox_uses(sandboxes_dir: &Path) -> Result<Vec<SandboxUse>, ProtocolErr
         });
     }
     out.sort_by(|a, b| a.sandbox.cmp(&b.sandbox));
-    Ok(out)
+    Ok(UsesScan {
+        uses: out,
+        unknown: unknown_dirs,
+    })
 }
 
 /// Refuse removal when the helper's state root (`$NANOSB_HOME`) is not the
@@ -189,7 +228,13 @@ fn store_err(e: anyhow::Error) -> ProtocolError {
 }
 
 /// `image_list`: cached images with `used_by`, sorted by reference.
-pub fn list(store: &dyn ImageStore, uses: &[SandboxUse]) -> Result<Vec<ImageInfo>, ProtocolError> {
+/// `used_by_unknown` marks every image's `used_by` as possibly incomplete
+/// (some sandbox dir's image could not be told, [`UsesScan::unknown`]).
+pub fn list(
+    store: &dyn ImageStore,
+    uses: &[SandboxUse],
+    used_by_unknown: bool,
+) -> Result<Vec<ImageInfo>, ProtocolError> {
     let mut images: Vec<ImageInfo> = store
         .list()
         .map_err(store_err)?
@@ -203,6 +248,7 @@ pub fn list(store: &dyn ImageStore, uses: &[SandboxUse]) -> Result<Vec<ImageInfo
             digest: c.digest,
             size_bytes: c.size_bytes,
             pulled_at_ms: c.pulled_at_ms,
+            used_by_unknown,
         })
         .collect();
     images.sort_by(|a, b| a.reference.cmp(&b.reference));
@@ -634,11 +680,45 @@ mod tests {
             ("a", "alpine:3.20", true),
             ("b", "docker.io/library/alpine:3.20", false),
         ]);
-        let images = list(&store, &u).unwrap();
+        let images = list(&store, &u, false).unwrap();
         assert_eq!(images.len(), 2);
         assert_eq!(images[0].reference, "docker.io/library/alpine:3.20");
         assert_eq!(images[0].used_by, vec!["a", "b"]);
         assert!(images[1].used_by.is_empty());
+        assert!(!images[0].used_by_unknown);
+        assert!(list(&store, &u, true)
+            .unwrap()
+            .iter()
+            .all(|i| i.used_by_unknown));
+    }
+
+    /// A config-less sandbox dir (a create in progress) must not break the
+    /// listing: its usage is unknown. Removal and prune still refuse.
+    #[test]
+    fn image_list_tolerates_config_less_sandbox_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = dir.path().join("ok");
+        std::fs::create_dir_all(&ok).unwrap();
+        std::fs::write(ok.join("config.json"), r#"{"image":"alpine:3.20"}"#).unwrap();
+        std::fs::create_dir_all(dir.path().join("creating")).unwrap();
+
+        let scan = scan_sandbox_uses(dir.path()).unwrap();
+        assert_eq!(scan.uses.len(), 1);
+        assert_eq!(scan.unknown.len(), 1);
+        assert!(scan.unknown[0].message.contains("creating"));
+        let store = FakeStore::with(&[("alpine:3.20", 10), ("node:20", 20)]);
+        let images = list(&store, &scan.uses, !scan.unknown.is_empty()).unwrap();
+        assert_eq!(images[0].used_by, vec!["ok"]);
+        assert!(images.iter().all(|i| i.used_by_unknown));
+
+        // Removal decisions still fail closed.
+        let err = sandbox_uses(dir.path()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidState);
+        let err = remove_locked(&store, || sandbox_uses(dir.path()), "node:20", false).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidState);
+        let err = prune_locked(&store, || sandbox_uses(dir.path())).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidState);
+        assert!(store.removed.lock().unwrap().is_empty());
     }
 
     #[test]

@@ -859,6 +859,7 @@ mod tests {
                 size_bytes: 3_400_000,
                 pulled_at_ms: 1_700_000_000_000,
                 used_by: vec!["box".into()],
+                used_by_unknown: false,
             }],
         };
         let json = serde_json::to_string(&list).unwrap();

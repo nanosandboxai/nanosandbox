@@ -369,6 +369,11 @@ pub struct ImageInfo {
     /// Names of sandboxes (running or stopped) whose config uses this image.
     #[serde(default)]
     pub used_by: Vec<String>,
+    /// `used_by` may be incomplete: a sandbox dir has no readable
+    /// `config.json` (a create in progress, a half-written file), so the
+    /// helper cannot tell which image it uses. Removal still refuses.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub used_by_unknown: bool,
 }
 
 /// One `image_pull` progress frame: bytes of one layer received so far.

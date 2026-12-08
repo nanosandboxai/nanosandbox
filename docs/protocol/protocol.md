@@ -310,10 +310,13 @@ depend on the runtime crate.
   and never persisted.
 - **`SnapshotInfo`** — `{ id, sandbox, image?, path?, hash?, created_at_ms,
   includes_memory }`.
-- **`ImageInfo`** — `{ reference, digest, size_bytes, pulled_at_ms, used_by }`.
-  `reference` is fully qualified (`docker.io/library/alpine:3.20`); `used_by`
-  names every sandbox (running or stopped) whose persisted config uses the
-  image.
+- **`ImageInfo`** — `{ reference, digest, size_bytes, pulled_at_ms, used_by,
+  used_by_unknown? }`. `reference` is fully qualified
+  (`docker.io/library/alpine:3.20`); `used_by` names every sandbox (running or
+  stopped) whose persisted config uses the image. `used_by_unknown` (optional,
+  omitted when `false`) says `used_by` may be incomplete: a sandbox dir has no
+  readable `config.json` (a create in progress), so the helper cannot tell
+  which image it uses.
 - **`ImagePullProgress`** — `{ layer, current, total, done }`: bytes of one
   layer (blob digest) received so far; `done` marks that layer complete.
 - **`ImagePruneResult`** — `{ removed: [reference], freed_bytes }`.
@@ -412,7 +415,9 @@ agent short names such as `claude` resolve to the agent image registry, other
 bare names to `docker.io/library/`), so `image_pull claude` and a config that
 says `claude` name the same image.
 
-Removal **fails closed**: `image_remove` and `image_prune` answer an error and
+`image_list` tolerates such a config-less sandbox dir: it lists every image
+with `used_by_unknown: true` instead of failing. Removal **fails closed**:
+`image_remove` and `image_prune` answer an error and
 delete nothing when the helper cannot tell which images are in use — the
 sandboxes dir cannot be read (`io`), or a sandbox dir has a missing,
 unreadable or half-written `config.json` (`invalid_state`, naming the dir). A
