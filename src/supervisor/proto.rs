@@ -446,6 +446,13 @@ fn handle(
                 snapshots: Vec::new(),
             },
         ),
+        Request::ImageList
+        | Request::ImagePull(_)
+        | Request::ImageRemove(_)
+        | Request::ImagePrune => unsupported(
+            stream,
+            "image verbs are served by the nanosb-runtime helper, not a sandbox supervisor",
+        ),
         Request::MetricsStream { interval_ms, .. } => stream_metrics(stream, ctx, interval_ms),
         Request::AttachInput { data } => attach_input(stream, ctx, data),
         Request::AttachResize { cols, rows } => attach_resize(stream, ctx, cols, rows),
@@ -1727,6 +1734,7 @@ mod tests {
         }
         assert!(!caps.contains(&Capability::Signal));
         assert!(!caps.contains(&Capability::Snapshots));
+        assert!(!caps.contains(&Capability::Images));
     }
 
     #[test]

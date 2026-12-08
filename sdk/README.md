@@ -119,6 +119,15 @@ this image uses `CODEX_API_KEY` for API-key auth. For Claude, use
 <https://nanosandbox.ai/docs/sdk/agents> for the full guide and per-language
 adapters.
 
+## Not yet in the SDKs
+
+The helper-only `images` capability (`image_list` / `image_pull` /
+`image_remove` / `image_prune`, see
+[`docs/protocol/protocol.md`](../docs/protocol/protocol.md)) is wrapped only by
+the Rust reference client (`SandboxClient::image_*`, so also the Rust SDK). The
+other language SDKs do not expose it yet; its conformance scenario lives in
+`crates/conformance/scenarios/` (helper-only), outside the shared corpus.
+
 ## Error handling
 
 Wire errors are `{type:"error", code, message}` with stable codes:

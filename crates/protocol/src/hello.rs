@@ -43,6 +43,10 @@ pub enum Capability {
     Wait,
     /// exec_stream with a PTY + live stdin/resize frames.
     ExecPty,
+    /// image_list / image_pull / image_remove / image_prune (OCI image cache).
+    /// Advertised by the `nanosb-runtime` helper only; per-sandbox supervisors
+    /// never advertise it.
+    Images,
 }
 
 impl Capability {
@@ -65,6 +69,7 @@ impl Capability {
             Capability::Signal,
             Capability::Wait,
             Capability::ExecPty,
+            Capability::Images,
         ]
     }
 
@@ -87,6 +92,7 @@ impl Capability {
             Capability::Signal => "signal",
             Capability::Wait => "wait",
             Capability::ExecPty => "exec_pty",
+            Capability::Images => "images",
         }
     }
 }
@@ -197,6 +203,16 @@ mod tests {
             assert!(Capability::all().contains(&cap));
         }
         assert!(serde_json::from_str::<Capability>("\"not_a_capability\"").is_err());
+    }
+
+    #[test]
+    fn images_capability_is_on_the_wire() {
+        assert_eq!(Capability::Images.as_str(), "images");
+        assert_eq!(
+            serde_json::from_str::<Capability>("\"images\"").unwrap(),
+            Capability::Images
+        );
+        assert!(Capability::all().contains(&Capability::Images));
     }
 
     #[test]

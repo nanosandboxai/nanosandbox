@@ -27,8 +27,8 @@ pub mod testserver;
 
 pub use builder::{SandboxBuilder, VolumeBuilder};
 pub use client::{
-    home, AttachSession, Backend, ExecPtySession, LogStream, LogStreamCloser, PtyReader, PtyWriter,
-    Sandbox, SandboxClient,
+    home, AttachSession, Backend, ExecPtySession, ImagePullStream, LogStream, LogStreamCloser,
+    PtyReader, PtyWriter, Sandbox, SandboxClient,
 };
 pub use connection::{default_helper_socket, probe_hello, sandbox_control_socket, sandbox_dir};
 pub use error::{Error, Result};

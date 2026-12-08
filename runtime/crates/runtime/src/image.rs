@@ -115,6 +115,117 @@ fn create_platform_resolver() -> PlatformResolver {
     })
 }
 
+/// Progress of one blob (layer or config) during [`ImageManager::pull_with_progress`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayerProgress {
+    /// Blob digest (`sha256:…`).
+    pub digest: String,
+    /// Bytes received so far.
+    pub current: u64,
+    /// Expected size in bytes (0 when unknown).
+    pub total: u64,
+    /// The blob is complete (downloaded and verified, or already cached).
+    pub done: bool,
+}
+
+/// Callback receiving [`LayerProgress`] events. Called from download tasks.
+pub type PullProgressFn = Arc<dyn Fn(LayerProgress) + Send + Sync>;
+
+/// Report every this many bytes while a blob downloads.
+const PROGRESS_STEP: u64 = 256 * 1024;
+
+/// An `AsyncWrite` that counts bytes and reports progress.
+struct ProgressWriter<W> {
+    inner: W,
+    written: u64,
+    reported: u64,
+    digest: String,
+    total: u64,
+    on_progress: Option<PullProgressFn>,
+}
+
+impl<W: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for ProgressWriter<W> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let this = &mut *self;
+        let poll = std::pin::Pin::new(&mut this.inner).poll_write(cx, buf);
+        if let std::task::Poll::Ready(Ok(n)) = &poll {
+            this.written += *n as u64;
+            if this.written - this.reported >= PROGRESS_STEP {
+                this.reported = this.written;
+                if let Some(cb) = &this.on_progress {
+                    cb(LayerProgress {
+                        digest: this.digest.clone(),
+                        current: this.written,
+                        total: this.total,
+                        done: false,
+                    });
+                }
+            }
+        }
+        poll
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Removes a temp download file when dropped unless disarmed — so a pull that
+/// is cancelled (its future dropped) leaves no `.dl.` file behind.
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn report(
+    on_progress: &Option<PullProgressFn>,
+    digest: &str,
+    current: u64,
+    total: u64,
+    done: bool,
+) {
+    if let Some(cb) = on_progress {
+        cb(LayerProgress {
+            digest: digest.to_string(),
+            current,
+            total,
+            done,
+        });
+    }
+}
+
 /// Image reference parsed from string
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImageRef {
@@ -469,6 +580,20 @@ impl ImageManager {
     ///
     /// For fully cached images this reduces pull time from minutes to seconds.
     pub async fn pull(&self, image: &str) -> Result<PulledImage> {
+        self.pull_with_progress(image, None).await
+    }
+
+    /// [`Self::pull`], reporting per-blob [`LayerProgress`] to `on_progress`.
+    ///
+    /// Cancel-safe: dropping the returned future (and the tokio runtime that
+    /// drives its download tasks) removes in-flight temp files, and the
+    /// image's manifest — what marks it as cached — is written only after
+    /// every blob is downloaded and verified.
+    pub async fn pull_with_progress(
+        &self,
+        image: &str,
+        on_progress: Option<PullProgressFn>,
+    ) -> Result<PulledImage> {
         let image_ref = ImageRef::parse(image)?;
 
         // Acquire per-image lock to serialize concurrent pulls of the same image.
@@ -559,6 +684,8 @@ impl ImageManager {
                     "Layer {} already cached ({} bytes)",
                     digest_short, layer_desc.size
                 );
+                let size = layer_desc.size.max(0) as u64;
+                report(&on_progress, digest, size, size, true);
                 cached_count += 1;
             } else {
                 missing_layers.push(layer_desc.clone());
@@ -582,6 +709,7 @@ impl ImageManager {
                 let client_clone = client.clone();
                 let reference_clone = reference.clone();
                 let blobs_dir = self.blobs_dir();
+                let on_progress = on_progress.clone();
 
                 handles.push(tokio::spawn(async move {
                     let digest = &layer_desc.digest;
@@ -603,10 +731,21 @@ impl ImageManager {
                         Error::ImagePullFailed(format!("Create blobs dir: {}", e))
                     })?;
 
-                    let mut file = tokio::fs::File::create(&temp_path).await.map_err(|e| {
+                    let mut guard = TempFileGuard::new(temp_path.clone());
+                    let file = tokio::fs::File::create(&temp_path).await.map_err(|e| {
                         error!("Failed to create temp download file {:?}: {}", temp_path, e);
                         Error::ImagePullFailed(format!("Create temp file: {}", e))
                     })?;
+                    let total = layer_desc.size.max(0) as u64;
+                    report(&on_progress, digest, 0, total, false);
+                    let mut file = ProgressWriter {
+                        inner: file,
+                        written: 0,
+                        reported: 0,
+                        digest: digest.to_string(),
+                        total,
+                        on_progress: on_progress.clone(),
+                    };
 
                     client_clone
                         .pull_blob(&reference_clone, &layer_desc, &mut file)
@@ -624,6 +763,7 @@ impl ImageManager {
                         error!("Failed to flush layer {} to disk: {}", digest_short, e);
                         Error::ImagePullFailed(format!("Flush layer {}: {}", digest_short, e))
                     })?;
+                    let received = file.written;
                     drop(file);
 
                     // Check if blob already exists (another concurrent pull may have completed)
@@ -644,6 +784,7 @@ impl ImageManager {
                                     digest_short, e, temp_exists, dir_exists
                                 ))
                             })?;
+                        guard.disarm();
                         debug!("Downloaded layer: {}", digest_short);
                     } else {
                         // Another concurrent download completed first, clean up our temp file
@@ -668,6 +809,7 @@ impl ImageManager {
                         );
                         Error::ImagePullFailed(format!("Verification task: {}", e))
                     })??;
+                    report(&on_progress, digest, received.max(total), total, true);
 
                     Ok::<_, Error>(())
                 }));
@@ -702,6 +844,7 @@ impl ImageManager {
                 config_digest_short,
                 uuid::Uuid::new_v4()
             ));
+            let mut guard = TempFileGuard::new(temp_path.clone());
             let mut file = tokio::fs::File::create(&temp_path).await.map_err(|e| {
                 error!(
                     "Failed to create temp config file for {}: {}",
@@ -746,6 +889,7 @@ impl ImageManager {
                             config_digest_short, e
                         ))
                     })?;
+                guard.disarm();
             } else {
                 let _ = tokio::fs::remove_file(&temp_path).await;
             }
@@ -1604,6 +1748,46 @@ mod tests {
         assert_eq!(images[0].reference.tag, "v1");
         assert_eq!(images[0].size, 1024);
         assert_eq!(images[0].layers.len(), 2);
+    }
+
+    #[test]
+    fn temp_file_guard_removes_an_unfinished_download() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let partial = dir.path().join("abc.dl.1");
+        let kept = dir.path().join("def.dl.2");
+        std::fs::write(&partial, "x").unwrap();
+        std::fs::write(&kept, "y").unwrap();
+        drop(TempFileGuard::new(partial.clone()));
+        let mut g = TempFileGuard::new(kept.clone());
+        g.disarm();
+        drop(g);
+        assert!(
+            !partial.exists(),
+            "a cancelled download must not leave its temp file"
+        );
+        assert!(kept.exists());
+    }
+
+    #[tokio::test]
+    async fn progress_writer_reports_bytes_received() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = Arc::clone(&seen);
+        let mut w = ProgressWriter {
+            inner: Vec::new(),
+            written: 0,
+            reported: 0,
+            digest: "sha256:l".into(),
+            total: PROGRESS_STEP * 2,
+            on_progress: Some(Arc::new(move |p: LayerProgress| s.lock().unwrap().push(p))),
+        };
+        w.write_all(&vec![0u8; (PROGRESS_STEP * 2) as usize])
+            .await
+            .unwrap();
+        assert_eq!(w.written, PROGRESS_STEP * 2);
+        let seen = seen.lock().unwrap();
+        assert!(!seen.is_empty());
+        assert!(seen.iter().all(|p| !p.done && p.total == PROGRESS_STEP * 2));
+        assert_eq!(seen.last().unwrap().current, PROGRESS_STEP * 2);
     }
 
     #[test]

@@ -52,7 +52,7 @@ pub mod sandbox;
 // Re-exports
 pub use auth::CredentialStore;
 pub use error::{Error, Result};
-pub use image::{ImageManager, ImageRef, PruneResult, PulledImage};
+pub use image::{ImageManager, ImageRef, LayerProgress, PruneResult, PullProgressFn, PulledImage};
 pub use oci::OciBundle;
 pub use registry::{SandboxInfo, SandboxRegistry};
 pub use runtime::{detect_runtime, Runtime};

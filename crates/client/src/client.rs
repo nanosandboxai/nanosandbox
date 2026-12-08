@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 
 use nanosb_protocol::{
     Capability, ExecDefaultRequest, ExecRequest, ExecResult, FsEntry, FsMkdirSpec, FsPathSpec,
-    FsStat, FsTransferSpec, FsWriteSpec, FsWriteStreamSpec, GuestEvent, HelloResponse, LogLine,
-    LogSource, LogsSpec, Metrics, ModifySpec, MountSpec,
+    FsStat, FsTransferSpec, FsWriteSpec, FsWriteStreamSpec, GuestEvent, HelloResponse, ImageInfo,
+    ImagePruneResult, ImagePullProgress, ImagePullSpec, ImageRemoveSpec, LogLine, LogSource,
+    LogsSpec, Metrics, ModifySpec, MountSpec,
     Request::{self, *},
     Response, SandboxInfo, SandboxList, SandboxSpec, SandboxState, SecretEntry, SnapshotInfo,
     StreamEvent, VolumeInfo, VolumeSpec,
@@ -260,6 +261,72 @@ impl SandboxClient {
     pub fn snapshots(&self) -> Result<Vec<SnapshotInfo>> {
         match self.call(&SnapshotList)? {
             Response::Snapshots { snapshots } => Ok(snapshots),
+            other => Err(Error::unexpected(format!("{other:?}"))),
+        }
+    }
+
+    // ── images (helper-only, `images` capability) ──────────────────────
+
+    /// List the helper's cached OCI images, with the sandboxes using each.
+    pub fn image_list(&self) -> Result<Vec<ImageInfo>> {
+        self.require(Capability::Images)?;
+        match self.call(&ImageList)? {
+            Response::Images { images } => Ok(images),
+            other => Err(Error::unexpected(format!("{other:?}"))),
+        }
+    }
+
+    /// Pull `reference`, invoking `on_progress` for each progress frame until
+    /// the pull completes. Use [`Self::image_pull_stream`] to cancel from
+    /// another thread.
+    pub fn image_pull<F>(&self, reference: &str, mut on_progress: F) -> Result<()>
+    where
+        F: FnMut(ImagePullProgress),
+    {
+        let mut stream = self.image_pull_stream(reference)?;
+        while let Some(p) = stream.next()? {
+            on_progress(p);
+        }
+        Ok(())
+    }
+
+    /// Start a pull and return its progress stream. Closing the stream (via
+    /// [`ImagePullStream::closer`]) hangs up, which makes the helper abort the
+    /// pull; nothing partial is left marked as cached.
+    pub fn image_pull_stream(&self, reference: &str) -> Result<ImagePullStream> {
+        self.require(Capability::Images)?;
+        let mut conn = self.open()?;
+        conn.clear_read_timeout()?;
+        conn.call_stream(&ImagePull(ImagePullSpec {
+            reference: reference.to_string(),
+        }))?;
+        let (stream, reader, scratch) = conn.into_parts();
+        Ok(ImagePullStream {
+            stream,
+            reader,
+            scratch,
+            ended: false,
+        })
+    }
+
+    /// Remove a cached image. The helper answers `invalid_state` while a
+    /// sandbox uses it (unless `force`; never while a running one does).
+    pub fn image_remove(&self, reference: &str, force: bool) -> Result<()> {
+        self.require(Capability::Images)?;
+        match self.call(&ImageRemove(ImageRemoveSpec {
+            reference: reference.to_string(),
+            force,
+        }))? {
+            Response::Ok { .. } => Ok(()),
+            other => Err(Error::unexpected(format!("{other:?}"))),
+        }
+    }
+
+    /// Remove every cached image no sandbox uses.
+    pub fn image_prune(&self) -> Result<ImagePruneResult> {
+        self.require(Capability::Images)?;
+        match self.call(&ImagePrune)? {
+            Response::ImagePruned(r) => Ok(r),
             other => Err(Error::unexpected(format!("{other:?}"))),
         }
     }
@@ -1511,6 +1578,52 @@ impl LogStreamCloser {
     }
 }
 
+/// A stream of `image_pull` progress (see [`SandboxClient::image_pull_stream`]).
+pub struct ImagePullStream {
+    stream: std::os::unix::net::UnixStream,
+    reader: std::io::BufReader<std::os::unix::net::UnixStream>,
+    scratch: String,
+    ended: bool,
+}
+
+impl ImagePullStream {
+    /// Block for the next progress frame. `Ok(None)` once the pull completed;
+    /// `Err` when it failed or the stream was closed before completion.
+    // Fallible (`Result<Option<_>>`), so it cannot be `Iterator::next`.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Result<Option<ImagePullProgress>> {
+        while !self.ended {
+            match nanosb_protocol::read_message::<_, Response>(&mut self.reader, &mut self.scratch)
+            {
+                Ok(Some(Response::Event(StreamEvent::ImagePull(p)))) => return Ok(Some(p)),
+                Ok(Some(Response::Event(StreamEvent::Done))) => self.ended = true,
+                Ok(Some(Response::Error(e))) => {
+                    self.ended = true;
+                    return Err(Error::Protocol(e));
+                }
+                Ok(None) => {
+                    self.ended = true;
+                    return Err(Error::unexpected("image pull ended before completing"));
+                }
+                Ok(Some(_)) => {}
+                Err(e) => {
+                    self.ended = true;
+                    return Err(e.into());
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// A handle that hangs up this pull from another thread (the helper then
+    /// aborts it).
+    pub fn closer(&self) -> Result<LogStreamCloser> {
+        Ok(LogStreamCloser {
+            stream: self.stream.try_clone()?,
+        })
+    }
+}
+
 /// The default `$NANOSB_HOME` root, exposed for SDK parity.
 pub fn home() -> PathBuf {
     nanosb_home()
@@ -1587,6 +1700,91 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
         assert!(matches!(end, Ok(None) | Err(_)), "{end:?}");
         assert!(h.requests()[0].contains(r#""cursor":7"#));
+    }
+
+    #[test]
+    fn image_verbs_round_trip_against_the_fake_helper() {
+        let h = FakeHelper::start();
+        h.push_script(
+            r#"{"type":"images","images":[{"reference":"docker.io/library/alpine:3.20","digest":"sha256:a","size_bytes":3,"pulled_at_ms":4,"used_by":["box"]}]}"#,
+        );
+        h.push_script(r#"{"type":"ok","version":"1"}"#);
+        h.push_script(
+            r#"{"type":"image_pruned","removed":["docker.io/library/node:20"],"freed_bytes":9}"#,
+        );
+        let c = SandboxClient::connect(h.path()).unwrap();
+        assert!(c.supports(Capability::Images));
+        let images = c.image_list().unwrap();
+        assert_eq!(images[0].used_by, vec!["box"]);
+        c.image_remove("alpine:3.20", true).unwrap();
+        let pruned = c.image_prune().unwrap();
+        assert_eq!(pruned.freed_bytes, 9);
+        let reqs = h.requests();
+        assert_eq!(reqs[0], r#"{"type":"image_list"}"#);
+        assert_eq!(
+            reqs[1],
+            r#"{"type":"image_remove","reference":"alpine:3.20","force":true}"#
+        );
+        assert_eq!(reqs[2], r#"{"type":"image_prune"}"#);
+    }
+
+    #[test]
+    fn image_remove_conflict_surfaces_as_invalid_state() {
+        let h = FakeHelper::start();
+        h.push_script(
+            r#"{"type":"error","code":"invalid_state","message":"image 'x' is used by sandbox(es): box"}"#,
+        );
+        let c = SandboxClient::connect(h.path()).unwrap();
+        let err = c.image_remove("x", false).unwrap_err();
+        assert!(
+            matches!(&err, Error::Protocol(p) if p.code == nanosb_protocol::ErrorCode::InvalidState),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn image_pull_streams_progress_until_done() {
+        let h = FakeHelper::start();
+        h.push_script(r#"{"type":"ok","version":"1"}"#);
+        h.push_script(r#"{"type":"event","event":"image_pull","layer":"sha256:l","current":5,"total":10,"done":false}"#);
+        h.push_script(r#"{"type":"event","event":"image_pull","layer":"sha256:l","current":10,"total":10,"done":true}"#);
+        h.push_script(r#"{"type":"event","event":"done"}"#);
+        let c = SandboxClient::connect(h.path()).unwrap();
+        let mut seen = Vec::new();
+        c.image_pull("alpine", |p| seen.push(p)).unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].done);
+        assert_eq!(
+            h.requests()[0],
+            r#"{"type":"image_pull","reference":"alpine"}"#
+        );
+    }
+
+    #[test]
+    fn a_closed_image_pull_ends_promptly_with_an_error() {
+        let h = FakeHelper::start();
+        h.push_script(r#"{"type":"ok","version":"1"}"#);
+        // No `done`: the pull is still running when the client hangs up.
+        let c = SandboxClient::connect(h.path()).unwrap();
+        let mut stream = c.image_pull_stream("alpine").unwrap();
+        let closer = stream.closer().unwrap();
+        let reader = std::thread::spawn(move || stream.next());
+        std::thread::sleep(Duration::from_millis(50));
+        closer.close().unwrap();
+        let start = Instant::now();
+        let end = reader.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(
+            end.is_err(),
+            "an aborted pull must not look complete: {end:?}"
+        );
+    }
+
+    #[test]
+    fn image_verbs_require_the_images_capability() {
+        let c = SandboxClient::cloud("https://x");
+        assert!(matches!(c.image_list(), Err(Error::Unsupported(_))));
+        assert!(matches!(c.image_prune(), Err(Error::Unsupported(_))));
     }
 
     #[test]

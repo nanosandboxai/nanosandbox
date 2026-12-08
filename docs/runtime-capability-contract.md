@@ -39,12 +39,18 @@ must check that a capability is present before calling the verbs it gates
 | `signal` | reserved — never advertised. `kill` accepts only SIGTERM/SIGKILL |
 | `wait` | blocking `wait` verb (returns exit code) |
 | `exec_pty` | `exec_stream` with a PTY + live stdin/resize frames |
+| `images` | `image_list` / `image_pull` (streamed, cancellable) / `image_remove` / `image_prune` over the helper's OCI image cache — **helper only** |
 
 `ExecPty`, `Wait` and `Lifecycle`/`Pause`/`Restart` are the shim-facing surface
 used by containerd/CRI integration on Linux/KVM. `Signal` is deliberately not
 advertised: the shim's `kill` path uses SIGTERM then SIGKILL, both of which the
 supervisor honours. A consumer that gates on `Signal` must be updated to gate on
 `lifecycle` instead — recorded here as the compatibility note for that surface.
+
+`images` is advertised only by the `nanosb-runtime` helper (it owns the shared
+image cache); per-sandbox supervisors never advertise it and answer the image
+verbs `unsupported`. It is additive: the node agent and the containerd shim
+spawn `nanosb supervise` and never call image verbs, so they are unaffected.
 
 `exec` and `exec_pty` are advertised **only when the exec channel is configured**
 (the resident agent is up); a consumer should treat their absence as "no exec

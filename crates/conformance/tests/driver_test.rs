@@ -24,9 +24,9 @@ use nanosb_conformance::matcher::required_capability;
 use nanosb_conformance::Scenario;
 use nanosb_protocol::{
     base64_decode, base64_encode, Capability, ErrorCode, ExecRequest, ExecResult, FsEntry, FsStat,
-    GuestEvent, LogLine, LogSource, LogsSpec, Metrics, ModifySpec, MountSpec, Request, Response,
-    SandboxInfo, SandboxSpec, SandboxState, SecretEntry, SnapshotInfo, StreamEvent, VolumeInfo,
-    VolumeSpec,
+    GuestEvent, ImageInfo, ImagePruneResult, ImagePullProgress, LogLine, LogSource, LogsSpec,
+    Metrics, ModifySpec, MountSpec, Request, Response, SandboxInfo, SandboxSpec, SandboxState,
+    SecretEntry, SnapshotInfo, StreamEvent, VolumeInfo, VolumeSpec,
 };
 use serde_json::Value;
 
@@ -35,6 +35,11 @@ const SCENARIOS_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../sdk/conformance/scenarios"
 );
+
+/// Helper-only scenarios (verbs no language SDK wraps yet, e.g. `images`).
+/// Kept out of the shared corpus so the per-language drivers, which run every
+/// file in `SCENARIOS_DIR`, are unaffected.
+const HELPER_SCENARIOS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/scenarios");
 
 /// Accumulated observations from driving a scenario, consumed by the assert
 /// evaluator.
@@ -74,6 +79,9 @@ struct DriverState {
     timeout_code: Option<String>,
     wait_exit_code: Option<i32>,
     wait_state: Option<String>,
+    images: Option<Vec<ImageInfo>>,
+    pull_progress: Vec<ImagePullProgress>,
+    pruned: Option<ImagePruneResult>,
 }
 
 /// Run a client call, recording a protocol error into `state` instead of
@@ -539,6 +547,33 @@ fn drive_step(
             let sb = client.sandbox("");
             ack(state, || sb.snapshot_remove(snapshot), "remove_acked")?;
         }
+        "image_list" => {
+            if let Some(images) = drive(state, || client.image_list())? {
+                state.images = Some(images);
+            }
+        }
+        "image_pull" => {
+            let reference = expect["reference"].as_str().unwrap_or_default();
+            let mut frames = Vec::new();
+            if drive(state, || client.image_pull(reference, |p| frames.push(p)))?.is_some() {
+                state.acked.insert("pull_acked");
+            }
+            state.pull_progress.extend(frames);
+        }
+        "image_remove" => {
+            let reference = expect["reference"].as_str().unwrap_or_default();
+            let force = expect["force"].as_bool().unwrap_or(false);
+            ack(
+                state,
+                || client.image_remove(reference, force),
+                "image_remove_acked",
+            )?;
+        }
+        "image_prune" => {
+            if let Some(r) = drive(state, || client.image_prune())? {
+                state.pruned = Some(r);
+            }
+        }
         other => return Err(format!("unmapped verb {other}")),
     }
     Ok(())
@@ -655,6 +690,8 @@ fn evaluate_assert(assert: &Value, state: &DriverState) -> Result<(), String> {
         "input_acked",
         "resize_acked",
         "write_stream_acked",
+        "pull_acked",
+        "image_remove_acked",
     ];
     for key in ACK_KEYS {
         if a.get(*key).and_then(Value::as_bool) == Some(true) && !state.acked.contains(key) {
@@ -916,6 +953,63 @@ fn evaluate_assert(assert: &Value, state: &DriverState) -> Result<(), String> {
             .ok_or("assert snapshot_created: no snapshot_create result")?;
         check_eq("snapshot_created", expected, actual.as_str())?;
     }
+    if let Some(needles) = a.get("images_contain").and_then(Value::as_array) {
+        let images = state
+            .images
+            .as_ref()
+            .ok_or("assert images_contain: no image_list result")?;
+        for n in needles {
+            let n = n.as_str().unwrap_or_default();
+            if !images.iter().any(|i| i.reference == n) {
+                return Err(format!("assert images_contain: {n:?} not listed"));
+            }
+        }
+    }
+    if let Some(map) = a.get("image_used_by").and_then(Value::as_object) {
+        let images = state
+            .images
+            .as_ref()
+            .ok_or("assert image_used_by: no image_list result")?;
+        for (reference, want) in map {
+            let img = images
+                .iter()
+                .find(|i| &i.reference == reference)
+                .ok_or(format!("assert image_used_by: {reference} not listed"))?;
+            let want: Vec<String> = serde_json::from_value(want.clone())
+                .map_err(|e| format!("assert image_used_by: {e}"))?;
+            check_eq("image_used_by", want, img.used_by.clone())?;
+        }
+    }
+    if let Some(n) = a.get("pull_progress_frames").and_then(Value::as_u64) {
+        check_eq(
+            "pull_progress_frames",
+            n as usize,
+            state.pull_progress.len(),
+        )?;
+    }
+    if let Some(true) = a.get("pull_last_done").and_then(Value::as_bool) {
+        if !state.pull_progress.last().is_some_and(|p| p.done) {
+            return Err("assert pull_last_done: last progress frame not done".into());
+        }
+    }
+    if let Some(needles) = a.get("prune_removed").and_then(Value::as_array) {
+        let r = state
+            .pruned
+            .as_ref()
+            .ok_or("assert prune_removed: no image_prune result")?;
+        let want: Vec<String> = needles
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+        check_eq("prune_removed", want, r.removed.clone())?;
+    }
+    if let Some(n) = a.get("prune_freed_bytes").and_then(Value::as_u64) {
+        let r = state
+            .pruned
+            .as_ref()
+            .ok_or("assert prune_freed_bytes: no image_prune result")?;
+        check_eq("prune_freed_bytes", n, r.freed_bytes)?;
+    }
     if let Some(needles) = a.get("snapshots_contain").and_then(Value::as_array) {
         let snaps = state
             .snapshots
@@ -1160,7 +1254,16 @@ fn run_scenario(file: &Path) -> Result<(), String> {
 
 #[test]
 fn reference_client_passes_all_scenarios() {
-    let dir = Path::new(SCENARIOS_DIR);
+    run_corpus(SCENARIOS_DIR);
+}
+
+#[test]
+fn reference_client_passes_helper_only_scenarios() {
+    run_corpus(HELPER_SCENARIOS_DIR);
+}
+
+fn run_corpus(dir: &str) {
+    let dir = Path::new(dir);
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .expect("scenarios dir")
         .filter_map(|e| e.ok())
@@ -1168,7 +1271,7 @@ fn reference_client_passes_all_scenarios() {
         .filter(|p| p.extension().map(|e| e == "json").unwrap_or(false))
         .collect();
     files.sort();
-    assert!(!files.is_empty(), "no scenario files in {SCENARIOS_DIR}");
+    assert!(!files.is_empty(), "no scenario files in {}", dir.display());
 
     let mut failures: Vec<(String, String)> = Vec::new();
     let mut passed = 0usize;

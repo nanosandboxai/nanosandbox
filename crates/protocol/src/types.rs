@@ -355,6 +355,44 @@ pub struct SnapshotInfo {
     pub includes_memory: bool,
 }
 
+/// A cached OCI image (`images` capability, helper-only).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImageInfo {
+    /// Fully-qualified reference, e.g. `docker.io/library/alpine:3.20`.
+    pub reference: String,
+    /// Manifest digest (`sha256:…`) recorded at pull time.
+    pub digest: String,
+    /// Sum of the image's (compressed) layer sizes.
+    pub size_bytes: u64,
+    /// When the image was pulled (Unix ms).
+    pub pulled_at_ms: u64,
+    /// Names of sandboxes (running or stopped) whose config uses this image.
+    #[serde(default)]
+    pub used_by: Vec<String>,
+}
+
+/// One `image_pull` progress frame: bytes of one layer received so far.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImagePullProgress {
+    /// Layer (or config blob) digest.
+    pub layer: String,
+    /// Bytes received so far for this layer.
+    pub current: u64,
+    /// Expected size of this layer in bytes (0 when unknown).
+    pub total: u64,
+    /// This layer is complete (downloaded and verified, or already cached).
+    pub done: bool,
+}
+
+/// Result of `image_prune`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImagePruneResult {
+    /// References of the removed images.
+    pub removed: Vec<String>,
+    /// Bytes actually freed on disk.
+    pub freed_bytes: u64,
+}
+
 /// How the guest rootfs is sourced (Epic 5 §4.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

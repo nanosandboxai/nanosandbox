@@ -224,7 +224,10 @@ fn send_stream_frames(queue: &Arc<Mutex<VecDeque<String>>>, writer: &mut UnixStr
 
 fn is_streaming(req: &Request) -> bool {
     match req {
-        Request::ExecStream(_) | Request::Attach { .. } | Request::MetricsStream { .. } => true,
+        Request::ExecStream(_)
+        | Request::Attach { .. }
+        | Request::MetricsStream { .. }
+        | Request::ImagePull(_) => true,
         Request::Logs(spec) => spec.follow,
         _ => false,
     }

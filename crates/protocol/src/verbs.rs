@@ -15,9 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::ProtocolError;
 use crate::hello::{HelloRequest, HelloResponse};
 use crate::types::{
-    ExecResult, FsEntry, FsStat, GuestEvent, LogLine, LogSource, Metrics, ModifySpec, MountSpec,
-    Rlimit, SandboxInfo, SandboxList, SandboxSpec, SandboxState, SecretEntry, SnapshotInfo,
-    VolumeInfo, VolumeSpec,
+    ExecResult, FsEntry, FsStat, GuestEvent, ImageInfo, ImagePruneResult, ImagePullProgress,
+    LogLine, LogSource, Metrics, ModifySpec, MountSpec, Rlimit, SandboxInfo, SandboxList,
+    SandboxSpec, SandboxState, SecretEntry, SnapshotInfo, VolumeInfo, VolumeSpec,
 };
 
 /// Client -> helper request.
@@ -205,6 +205,16 @@ pub enum Request {
     SnapshotRemove {
         snapshot: String,
     },
+
+    // ── images (helper-only, `images` capability) ─────────────────────
+    /// List cached OCI images.
+    ImageList,
+    /// Pull an image; streams `event: image_pull` frames until `event: done`.
+    ImagePull(ImagePullSpec),
+    /// Remove a cached image (`invalid_state` while a sandbox uses it).
+    ImageRemove(ImageRemoveSpec),
+    /// Remove every cached image no sandbox uses.
+    ImagePrune,
 }
 
 /// Helper -> client response. Exactly one non-stream `Response` answers each
@@ -288,6 +298,12 @@ pub enum Response {
         snapshots: Vec<SnapshotInfo>,
     },
 
+    // images
+    Images {
+        images: Vec<ImageInfo>,
+    },
+    ImagePruned(ImagePruneResult),
+
     // streaming
     /// A proxied guest event (exec / attach).
     Guest(GuestEvent),
@@ -301,6 +317,8 @@ pub enum Response {
 pub enum StreamEvent {
     Log(LogLine),
     Metrics(Metrics),
+    /// Progress of an `image_pull`.
+    ImagePull(ImagePullProgress),
     /// The stream ended cleanly.
     Done,
 }
@@ -565,6 +583,21 @@ pub struct SnapshotRestoreSpec {
     pub name: String,
 }
 
+/// Pull an image into the helper's cache.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImagePullSpec {
+    pub reference: String,
+}
+
+/// Remove a cached image. `force` removes it even when stopped sandboxes use
+/// it; an image used by a running sandbox is never removed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImageRemoveSpec {
+    pub reference: String,
+    #[serde(default)]
+    pub force: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -785,6 +818,83 @@ mod tests {
         ] {
             assert_eq!(roundtrip(&req), req);
         }
+    }
+
+    #[test]
+    fn image_verbs_round_trip_on_the_wire() {
+        use crate::types::{ImageInfo, ImagePruneResult, ImagePullProgress};
+        for (req, wire) in [
+            (Request::ImageList, r#"{"type":"image_list"}"#),
+            (
+                Request::ImagePull(ImagePullSpec {
+                    reference: "alpine:3.20".into(),
+                }),
+                r#"{"type":"image_pull","reference":"alpine:3.20"}"#,
+            ),
+            (
+                Request::ImageRemove(ImageRemoveSpec {
+                    reference: "alpine:3.20".into(),
+                    force: true,
+                }),
+                r#"{"type":"image_remove","reference":"alpine:3.20","force":true}"#,
+            ),
+            (Request::ImagePrune, r#"{"type":"image_prune"}"#),
+        ] {
+            assert_eq!(serde_json::to_string(&req).unwrap(), wire);
+            assert_eq!(roundtrip(&req), req);
+        }
+        // `force` defaults to false when omitted.
+        assert_eq!(
+            serde_json::from_str::<Request>(r#"{"type":"image_remove","reference":"a"}"#).unwrap(),
+            Request::ImageRemove(ImageRemoveSpec {
+                reference: "a".into(),
+                force: false
+            })
+        );
+
+        let list = Response::Images {
+            images: vec![ImageInfo {
+                reference: "docker.io/library/alpine:3.20".into(),
+                digest: "sha256:abc".into(),
+                size_bytes: 3_400_000,
+                pulled_at_ms: 1_700_000_000_000,
+                used_by: vec!["box".into()],
+            }],
+        };
+        let json = serde_json::to_string(&list).unwrap();
+        assert!(
+            json.starts_with(r#"{"type":"images","images":[{"reference":"#),
+            "{json}"
+        );
+        assert_eq!(roundtrip_resp(&list), list);
+        // `used_by` is optional on the wire.
+        let bare: Response = serde_json::from_str(
+            r#"{"type":"images","images":[{"reference":"r","digest":"d","size_bytes":1,"pulled_at_ms":2}]}"#,
+        )
+        .unwrap();
+        assert!(matches!(bare, Response::Images { images } if images[0].used_by.is_empty()));
+
+        let pruned = Response::ImagePruned(ImagePruneResult {
+            removed: vec!["docker.io/library/node:20".into()],
+            freed_bytes: 42,
+        });
+        assert_eq!(
+            serde_json::to_string(&pruned).unwrap(),
+            r#"{"type":"image_pruned","removed":["docker.io/library/node:20"],"freed_bytes":42}"#
+        );
+        assert_eq!(roundtrip_resp(&pruned), pruned);
+
+        let progress = Response::Event(StreamEvent::ImagePull(ImagePullProgress {
+            layer: "sha256:l1".into(),
+            current: 10,
+            total: 20,
+            done: false,
+        }));
+        assert_eq!(
+            serde_json::to_string(&progress).unwrap(),
+            r#"{"type":"event","event":"image_pull","layer":"sha256:l1","current":10,"total":20,"done":false}"#
+        );
+        assert_eq!(roundtrip_resp(&progress), progress);
     }
 
     #[test]

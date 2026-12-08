@@ -107,6 +107,7 @@ fn capabilities() -> Vec<Capability> {
         Capability::Pause,
         Capability::Restart,
         Capability::Wait,
+        Capability::Images,
     ]
 }
 
@@ -505,6 +506,10 @@ fn dispatch(writer: &mut UnixStream, req: Request) -> anyhow::Result<()> {
         Request::SnapshotRestore(spec) | Request::SnapshotFork(spec) => {
             snapshot_materialize(writer, spec)
         }
+        Request::ImageList => image_list(writer),
+        Request::ImagePull(spec) => image_pull(writer, spec.reference),
+        Request::ImageRemove(spec) => image_remove(writer, &spec.reference, spec.force),
+        Request::ImagePrune => image_prune(writer),
         other => send(
             writer,
             &Response::Error(ProtocolError::unsupported(format!(
@@ -631,6 +636,120 @@ fn snapshot_materialize(
             },
         ),
         Err(e) => send(writer, &Response::Error(e.to_protocol())),
+    }
+}
+
+fn image_store() -> Result<nanosb_cli::images::RuntimeImageStore, ProtocolError> {
+    nanosb_cli::images::RuntimeImageStore::open_default()
+        .map_err(|e| ProtocolError::io(format!("open image cache: {e}")))
+}
+
+fn image_list(writer: &mut UnixStream) -> anyhow::Result<()> {
+    use nanosb_cli::images;
+    let res = image_store()
+        .and_then(|store| images::list(&store, &images::sandbox_uses(&sandboxes_dir())));
+    match res {
+        Ok(images) => send(writer, &Response::Images { images }),
+        Err(e) => send(writer, &Response::Error(e)),
+    }
+}
+
+fn image_remove(writer: &mut UnixStream, reference: &str, force: bool) -> anyhow::Result<()> {
+    use nanosb_cli::images;
+    let res = image_store().and_then(|store| {
+        images::remove(
+            &store,
+            &images::sandbox_uses(&sandboxes_dir()),
+            reference,
+            force,
+        )
+    });
+    match res {
+        Ok(_) => send(
+            writer,
+            &Response::Ok {
+                version: HELPER_VERSION.to_string(),
+            },
+        ),
+        Err(e) => send(writer, &Response::Error(e)),
+    }
+}
+
+fn image_prune(writer: &mut UnixStream) -> anyhow::Result<()> {
+    use nanosb_cli::images;
+    let res = image_store()
+        .and_then(|store| images::prune(&store, &images::sandbox_uses(&sandboxes_dir())));
+    match res {
+        Ok(r) => send(writer, &Response::ImagePruned(r)),
+        Err(e) => send(writer, &Response::Error(e)),
+    }
+}
+
+/// Whether the peer of `stream` has hung up (EOF on a non-consuming peek).
+fn peer_closed(stream: &UnixStream) -> bool {
+    use std::os::unix::io::AsRawFd;
+    let mut byte = 0u8;
+    // SAFETY: a one-byte, non-blocking MSG_PEEK into a valid local buffer on a
+    // live fd; it consumes nothing and does not change the fd's blocking mode.
+    let n = unsafe {
+        libc::recv(
+            stream.as_raw_fd(),
+            (&mut byte as *mut u8).cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    if n == 0 {
+        return true;
+    }
+    if n < 0 {
+        let err = std::io::Error::last_os_error();
+        return !matches!(
+            err.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+        );
+    }
+    false
+}
+
+/// `image_pull`: ack, stream `event: image_pull` frames, end with
+/// `event: done` (or an `error`). A client hang-up aborts the pull.
+fn image_pull(writer: &mut UnixStream, reference: String) -> anyhow::Result<()> {
+    use nanosb_cli::images::{run_cancellable_pull, start_runtime_pull, PullOutcome};
+    use nanosb_protocol::StreamEvent;
+    if reference.trim().is_empty() {
+        return send(
+            writer,
+            &Response::Error(ProtocolError::bad_request("reference is required")),
+        );
+    }
+    send(
+        writer,
+        &Response::Ok {
+            version: HELPER_VERSION.to_string(),
+        },
+    )?;
+    let sink_stream = std::sync::Mutex::new(writer.try_clone()?);
+    let probe = writer.try_clone()?;
+    let outcome = run_cancellable_pull(
+        start_runtime_pull(reference.clone()),
+        move |p| {
+            let mut w = sink_stream.lock().unwrap_or_else(|e| e.into_inner());
+            write_message(&mut *w, &Response::Event(StreamEvent::ImagePull(p))).is_ok()
+        },
+        move || peer_closed(&probe),
+        std::time::Duration::from_millis(200),
+    );
+    match outcome {
+        PullOutcome::Completed => send(writer, &Response::Event(StreamEvent::Done)),
+        PullOutcome::Failed(msg) => send(
+            writer,
+            &Response::Error(ProtocolError::io(format!("pull '{reference}': {msg}"))),
+        ),
+        PullOutcome::Cancelled => {
+            eprintln!("nanosb-runtime: pull of '{reference}' cancelled by the client");
+            Ok(())
+        }
     }
 }
 

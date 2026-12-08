@@ -63,7 +63,7 @@ check capabilities before calling an optional verb.
   "type": "hello_ok",
   "protocol": "1.0.0",
   "helper_version": "0.3.0",
-  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty"]
+  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty", "images"]
 }
 ```
 
@@ -89,6 +89,7 @@ Clients gate optional verbs on these. The full set (`Capability::all()`):
 | `signal` | reserved — never advertised. `kill` accepts only `SIGTERM`/`SIGKILL` |
 | `wait` | blocking `wait` verb |
 | `exec_pty` | tty `exec_stream` + live stdin/`exec_resize` frames |
+| `images` | `image_list` / `image_pull` / `image_remove` / `image_prune` — advertised by the `nanosb-runtime` helper only, never by a sandbox supervisor |
 
 Version comparison is numeric segment-by-segment (`cmp_version`); a client's
 range intersects a server version via `version_in_range`.
@@ -166,6 +167,10 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `snapshot_restore` | `SnapshotRestoreSpec` | snapshots |
 | `snapshot_fork` | `SnapshotRestoreSpec` | snapshots |
 | `snapshot_remove` | `{ snapshot }` | snapshots |
+| `image_list` | — | images |
+| `image_pull` | `ImagePullSpec` — streams progress (§6) | images |
+| `image_remove` | `ImageRemoveSpec` | images |
+| `image_prune` | — | images |
 
 ### 4.2 Response variants
 
@@ -194,6 +199,8 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `secrets` | `{ secrets: [SecretEntry] }` |
 | `snapshot` | `SnapshotInfo` |
 | `snapshots` | `{ snapshots: [SnapshotInfo] }` |
+| `images` | `{ images: [ImageInfo] }` |
+| `image_pruned` | `ImagePruneResult` |
 | `guest` | `GuestEvent` |
 | `event` | `StreamEvent` |
 
@@ -242,6 +249,10 @@ a streamed write; `fs_data` frames follow.
 **`SnapshotRestoreSpec`** — `{ snapshot, name }` (used by both
 `snapshot_restore` and `snapshot_fork`).
 
+**`ImagePullSpec`** — `{ reference }`.
+
+**`ImageRemoveSpec`** — `{ reference, force }`. `force` defaults to `false`.
+
 ## 5. Shared message types
 
 Defined in `crates/protocol/src/types.rs`. These are language-neutral and do not
@@ -275,6 +286,13 @@ depend on the runtime crate.
   and never persisted.
 - **`SnapshotInfo`** — `{ id, sandbox, image?, path?, hash?, created_at_ms,
   includes_memory }`.
+- **`ImageInfo`** — `{ reference, digest, size_bytes, pulled_at_ms, used_by }`.
+  `reference` is fully qualified (`docker.io/library/alpine:3.20`); `used_by`
+  names every sandbox (running or stopped) whose persisted config uses the
+  image.
+- **`ImagePullProgress`** — `{ layer, current, total, done }`: bytes of one
+  layer (blob digest) received so far; `done` marks that layer complete.
+- **`ImagePruneResult`** — `{ removed: [reference], freed_bytes }`.
 - **`ModifySpec`** — `{ idle_timeout_secs?, max_duration_secs?, labels }`.
 - **`SandboxSpec`** — the full creation spec: `{ name?, image, cpus?,
   memory_mb?, env, mounts, network, workdir?, timeout_secs?, user?, home?,
@@ -290,7 +308,8 @@ depend on the runtime crate.
 Streaming verbs receive an opening ack, then frames until a terminal frame.
 
 The streaming verbs are: `exec_stream`, `attach`, `metrics_stream`, `logs` with
-`follow: true`, and `fs_write_stream` (+ its `fs_data` body frames).
+`follow: true`, `image_pull`, and `fs_write_stream` (+ its `fs_data` body
+frames).
 
 The contract:
 
@@ -299,7 +318,8 @@ The contract:
    `error`).
 3. The helper then emits frames until a **terminal frame**:
    - `{"type":"guest","event":"exit"|"error",...}` for exec/attach streams.
-   - `{"type":"event","event":"done"}` for logs-follow / metrics_stream.
+   - `{"type":"event","event":"done"}` for logs-follow / metrics_stream /
+     image_pull (a failed pull ends with an `error` frame instead).
 4. The client must not send another request on the same connection until the
    stream has terminated.
 
@@ -345,6 +365,24 @@ leaves the sandbox in `error` and the request returns an `internal` error.
 `nanosb gc` may reclaim it, after which `restart`/`start` answer
 `invalid_state` because there is no spec left to boot.
 
+### images
+
+`image_*` verbs operate on the helper's shared OCI image cache
+(`~/.nanosandbox`). `image_pull` acks, then emits `event: image_pull` frames
+until `event: done`. **Closing the connection cancels the pull**: the helper
+notices the hang-up, aborts the download tasks and removes their temp files;
+an image's cache entry (its manifest) is written only after every blob is
+downloaded and verified, so a cancelled pull leaves nothing marked as cached.
+
+`image_remove` answers `invalid_state` (naming the sandboxes) when any sandbox,
+running or stopped, uses the image; `force: true` removes it anyway **unless a
+running sandbox uses it**, which is always refused. Removing deletes the
+cache entry plus the blobs, decompressed layers and golden rootfs no other
+cached image references. `image_prune` removes every image no sandbox uses and
+reports the bytes actually freed. `used_by` is computed from the sandbox
+configs in the helper's state dir. Supervisors answer these verbs
+`unsupported`.
+
 ### `StreamEvent`
 
 A generic stream event, tagged by `event`:
@@ -353,6 +391,7 @@ A generic stream event, tagged by `event`:
 |---|---|
 | `log` | `LogLine` |
 | `metrics` | `Metrics` |
+| `image_pull` | `ImagePullProgress` |
 | `done` | — (the stream ended cleanly) |
 
 ## 7. Error codes
