@@ -228,6 +228,9 @@ command through a shell. `tty: true` allocates a PTY (initial size `cols`×
 `offset`/`length` select a window clamped to the end of the file: a `length`
 past the end returns the rest of the file, an `offset` past the end returns no
 bytes.
+Runtimes whose guest exec agent predates this clamp return **no bytes** for a
+window that runs past the end of the file; the fix ships with the next runtime
+bundle / exec-agent release.
 
 **`FsWriteSpec`** — `{ name?, path, data_base64, append, mode? }`.
 

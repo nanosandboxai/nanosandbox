@@ -424,6 +424,17 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
 - **Slow bulk terminal output.** A pane's PTY delivers 1.5–5.8 MB/s (budget
   20 MB/s); the app's bridge is not the limit, the guest PTY path is
   (follow-up in `guest/crates/exec-agent`).
+- **Non-TTY exec output can lose its tail (all front doors).** The guest
+  exec agent's waiter threads (`guest/crates/exec-agent/src/main.rs`, the
+  `child.wait()` → `ExecEvent::Exit` threads in the exec session setup) send
+  `Exit` as soon as the process exits, without waiting for the stdout/stderr
+  reader threads to drain, and the host stops reading at `Exit`. Live:
+  `nanosb exec <sb> -- sh -c 'yes | head -c 1048576' | wc -c` returned
+  995,378 of 1,048,576 bytes (52,381,929 of 52,428,800 for 50 MiB). Affects
+  non-TTY exec on every front door: `nanosb exec`, the SDKs' exec, and the
+  desktop's in-guest commands (`/discard` uses only the exit code). PTY
+  sessions (desktop panes, `exec_pty`) were complete in the live bench.
+  Fixing it needs a guest exec-agent release.
 - **Cold start over budget.** A restored pane shows its first output
   557–714 ms after launch (budget 400 ms); most of it is the WebView loading
   before the first `app_bootstrap`.

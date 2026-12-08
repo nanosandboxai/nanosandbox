@@ -66,6 +66,12 @@ NANOSB_LIVE_SANDBOX=<sandbox> \
 | Same output over non-TTY `nanosb exec` (no PTY), 50 MiB | ~53 MB/s | — |
 | `printf '\342\224\200%.0s' $(seq 1 40000)` | 39,939 / 39,947 `─` and 147 / 128 U+FFFD (2 runs) | 40000, no U+FFFD — **fails** (see Known gap) |
 
+The non-TTY figure undercounts slightly: non-TTY exec loses the tail of its
+output (52,381,929 of 52,428,800 B arrived) because the guest exec agent sends
+`Exit` before its reader threads drain — see Known limitations in
+[`docs/desktop.md`](../../docs/desktop.md#known-limitations). The PTY runs
+received every byte.
+
 Reading: the bridge moves > 4 GB/s (section 1) and non-TTY exec ~53 MB/s, so
 the PTY throughput limit is on the guest side of the PTY path (the exec
 agent's 4 KiB PTY reads, one `ExecEvent::Stdout` JSON frame each), not in the
