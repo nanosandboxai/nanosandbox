@@ -434,12 +434,22 @@ mod tests {
     fn coalesces_small_chunks() {
         let bridge = Bridge::new();
         let (sink, batches, _) = Recorder::new(None);
+        // How long the 1000 reads took to push (first read → the call after
+        // the last push), so the bound below follows the frames that really
+        // elapsed instead of assuming they all fit in one.
+        let pushing = Arc::new(Mutex::new(Duration::ZERO));
+        let pushing_w = Arc::clone(&pushing);
+        let mut started: Option<Instant> = None;
         let mut i = 0;
         let next = move || {
             i += 1;
             if i <= 1000 {
+                started.get_or_insert_with(Instant::now);
                 PtyItem::Data(vec![b'x'; 10])
             } else {
+                if i == 1001 {
+                    *pushing_w.lock().unwrap() = started.map(|t| t.elapsed()).unwrap_or_default();
+                }
                 // Stay open past the flush interval, so the timer (not EOF)
                 // decides when the 1000 reads go out.
                 std::thread::sleep(FLUSH_INTERVAL * 3);
@@ -458,7 +468,16 @@ mod tests {
             })
         );
         let batches = batches.lock().unwrap();
-        assert!(batches.len() <= 2, "{} sends: {batches:?}", batches.len());
+        // At most one flush per FLUSH_INTERVAL: the leading-edge flush, one
+        // per frame the pushing spanned, and the remainder after it. Without
+        // coalescing this would be ~1000 sends.
+        let frames = pushing.lock().unwrap().as_nanos() / FLUSH_INTERVAL.as_nanos() + 1;
+        let bound = 1 + frames as usize + 1;
+        assert!(
+            batches.len() <= bound && batches.len() < 100,
+            "{} sends (bound {bound}): {batches:?}",
+            batches.len()
+        );
         assert_eq!(batches.iter().sum::<usize>(), 10_000);
     }
 
