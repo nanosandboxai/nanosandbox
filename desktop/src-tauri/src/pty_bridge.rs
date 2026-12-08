@@ -4,9 +4,10 @@
 //! One [`Bridge`] per terminal pane. [`Bridge::run`] owns the calling (reader)
 //! thread: it pulls output from the exec-pty stream, keeps any incomplete
 //! trailing UTF-8 sequence until the next chunk ([`Utf8Carry`]), and appends to
-//! a shared buffer. A flusher thread hands that buffer to the [`PtySink`] once
-//! it holds [`FLUSH_BYTES`] or [`FLUSH_INTERVAL`] has passed since its first
-//! byte, so a burst of tiny PTY reads becomes a few large IPC messages.
+//! a shared buffer. A flusher thread hands that buffer to the [`PtySink`] at
+//! most once per [`FLUSH_INTERVAL`] (sooner once it holds [`FLUSH_BYTES`]):
+//! output after a quiet spell goes out at once, so a keystroke's echo is not
+//! held back, while a burst of tiny PTY reads becomes a few large IPC messages.
 //!
 //! Memory is bounded on both sides of the flusher:
 //! - the bridge buffer never exceeds [`MAX_BUFFERED`]: the reader blocks (and
@@ -21,7 +22,8 @@ use std::time::{Duration, Instant};
 
 /// Flush as soon as the buffer holds this much.
 pub const FLUSH_BYTES: usize = 64 * 1024;
-/// Flush at the latest this long after the first buffered byte.
+/// At most one flush per this interval (below [`FLUSH_BYTES`]); the first
+/// output after a quiet spell is flushed at once.
 pub const FLUSH_INTERVAL: Duration = Duration::from_millis(8);
 /// The bridge buffer's hard cap; the reader blocks above it.
 pub const MAX_BUFFERED: usize = 8 * 1024 * 1024;
@@ -118,8 +120,6 @@ pub struct BridgeStats {
 #[derive(Default)]
 struct State {
     buf: Vec<u8>,
-    /// When the oldest byte in `buf` arrived.
-    first_at: Option<Instant>,
     last_flush: Option<Instant>,
     /// The reader has pushed everything it will.
     eof: bool,
@@ -232,9 +232,6 @@ impl Bridge {
             if st.stopped {
                 return false;
             }
-            if st.buf.is_empty() {
-                st.first_at = Some(Instant::now());
-            }
             st.buf.extend_from_slice(piece);
             st.stats.max_buffered = st.stats.max_buffered.max(st.buf.len());
             self.shared.cv.notify_all();
@@ -255,7 +252,13 @@ fn due_at(st: &State, now: Instant) -> Option<Instant> {
     if st.eof || st.buf.len() >= FLUSH_BYTES {
         return Some(now);
     }
-    Some(st.first_at.map_or(now, |t| t + FLUSH_INTERVAL))
+    // Leading edge: output after a quiet spell (a keystroke's echo) goes out
+    // at once; within FLUSH_INTERVAL of the last flush it waits for the rest
+    // of that frame, so a burst still coalesces to one flush per interval.
+    Some(match st.last_flush {
+        Some(t) if now < t + FLUSH_INTERVAL => t + FLUSH_INTERVAL,
+        _ => now,
+    })
 }
 
 fn flush_loop(shared: &Shared, mut sink: impl PtySink) {
@@ -283,7 +286,6 @@ fn flush_loop(shared: &Shared, mut sink: impl PtySink) {
             }
             Some(_) => {
                 let batch = std::mem::take(&mut st.buf);
-                st.first_at = None;
                 st.last_flush = Some(now);
                 st.stats.sends += 1;
                 st.stats.sent += batch.len() as u64;
@@ -405,6 +407,27 @@ mod tests {
         assert!(carry.push(crab[..1].to_vec()).is_empty());
         assert_eq!(carry.push(crab[1..].to_vec()), crab);
         assert!(carry.finish().is_empty());
+    }
+
+    /// Regression: the first byte after a quiet spell waited FLUSH_INTERVAL,
+    /// which put every keystroke echo at ≥ 8 ms (the budget is 5 ms p95).
+    #[test]
+    fn output_after_a_quiet_spell_is_due_at_once() {
+        let now = Instant::now();
+        let st = |last_flush| State {
+            buf: vec![b'x'],
+            last_flush,
+            ..State::default()
+        };
+        assert_eq!(due_at(&st(None), now), Some(now));
+        let long_ago = now - FLUSH_INTERVAL * 2;
+        assert_eq!(due_at(&st(Some(long_ago)), now), Some(now));
+        // Within a frame of the last flush it waits for the frame to end.
+        let just_now = now - Duration::from_millis(1);
+        assert_eq!(
+            due_at(&st(Some(just_now)), now),
+            Some(just_now + FLUSH_INTERVAL)
+        );
     }
 
     #[test]
