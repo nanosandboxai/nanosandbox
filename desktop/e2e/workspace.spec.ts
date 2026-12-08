@@ -1,4 +1,19 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+/** The sandbox of the pane whose xterm has the keyboard focus, or null. */
+function focusedPane(page: Page): Promise<string | null> {
+  return page.evaluate(() => {
+    let el: Element | null = document.activeElement;
+    let pane: string | null = null;
+    while (el) {
+      if (el.tagName === "NSB-PANE") pane = (el as HTMLElement & { pane: { sandbox: string } | null }).pane?.sandbox ?? null;
+      const inner: Element | null = el.shadowRoot?.activeElement ?? null;
+      if (!inner) break;
+      el = inner;
+    }
+    return el?.classList.contains("xterm-helper-textarea") ? pane : null;
+  });
+}
 
 test("tabs_default_and_switch_to_grid", async ({ page }) => {
   await page.goto("/?mock=ws");
@@ -19,11 +34,16 @@ test("tabs_default_and_switch_to_grid", async ({ page }) => {
   await expect(ws.locator("nsb-pane:visible")).toContainText("codex");
   await expect(ws.locator("nsb-ws-drawer")).toContainText("codex · 7be210");
 
-  // Ctrl+Tab goes to the next tab, Ctrl+Shift+Tab back.
+  // Ctrl+Tab goes to the next tab, Ctrl+Shift+Tab back — and the keyboard
+  // lands in the shown tab's terminal, so typing (even "/") goes to its shell.
   await page.keyboard.press("Control+Tab");
   await expect(strip.getByRole("tab", { selected: true })).toContainText("goose");
+  await expect.poll(() => focusedPane(page)).toBe("goose-c41d08");
   await page.keyboard.press("Control+Shift+Tab");
   await expect(strip.getByRole("tab", { selected: true })).toContainText("codex");
+  await expect.poll(() => focusedPane(page)).toBe("codex-7be210");
+  await page.keyboard.type("/ls");
+  await expect(page.getByRole("dialog", { name: "Command palette" })).toHaveCount(0);
 
   // Grid: every visible pane tiles, no tab strip.
   await ws.getByRole("button", { name: "Grid", exact: true }).click();

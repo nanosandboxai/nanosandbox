@@ -447,7 +447,10 @@ class MockBackend {
       case "pane_env_list":
         return [{ key: "GITHUB_TOKEN", masked: "ghp_****" }];
       case "pane_focus":
-        return this.update((s) => ({ ...s, focused: id, hidden: s.hidden.filter((h) => h !== id), zoomed: s.zoomed === null ? null : id }));
+        // The response comes before the snapshot event (the order a real
+        // invoke can take), so the UI must not rely on the event arriving first.
+        setTimeout(() => void this.update((s) => ({ ...s, focused: id, hidden: s.hidden.filter((h) => h !== id), zoomed: s.zoomed === null ? null : id })), 30);
+        return null;
       case "pane_zoom":
         return this.update((s) => ({ ...s, zoomed: s.zoomed === id ? null : id, focused: id }));
       case "pane_hide":

@@ -104,6 +104,8 @@ export class NsbWorkspace extends LitElement {
   /** Notices already shown (the live event and the startup list can overlap). */
   private readonly notices = new Set<string>();
   private reportedProject: string | null | undefined = undefined;
+  /** A pane whose terminal should get keyboard focus as soon as it shows (tab switch, ⌘1–9). */
+  private pendingFocus: number | null = null;
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
 
   static styles = workspaceStyles;
@@ -160,6 +162,7 @@ export class NsbWorkspace extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
+    this.flushFocus();
     if (!changed.has("snapshot") && !changed.has("project")) return;
     const project = this.focusedPane()?.project ?? null;
     if (project !== this.reportedProject) {
@@ -257,12 +260,35 @@ export class NsbWorkspace extends LitElement {
   }
 
   private async focusPane(id: number, terminal: boolean): Promise<void> {
+    if (terminal) this.pendingFocus = id;
     try {
       await paneFocus(id);
-      if (terminal) this.pane(id)?.focusTerminal();
     } catch (err) {
+      if (this.pendingFocus === id) this.pendingFocus = null;
       this.report("Focus failed", err);
+      return;
     }
+    this.flushFocus();
+  }
+
+  /**
+   * Give the pending pane's terminal keyboard focus once it shows. In Tabs
+   * the pane stays `hidden` (display: none, where focus is a no-op) until
+   * the snapshot making it active arrives, which may be before or after
+   * `pane_focus` returns: whichever comes last focuses it. A pane that is
+   * gone drops the request.
+   */
+  private flushFocus(): void {
+    const id = this.pendingFocus;
+    if (id === null) return;
+    if (!this.snapshot.panes.some((p) => p.id === id)) {
+      this.pendingFocus = null;
+      return;
+    }
+    const pane = this.pane(id);
+    if (!pane || pane.hasAttribute("hidden")) return;
+    this.pendingFocus = null;
+    pane.focusTerminal();
   }
 
   // ── pane actions ────────────────────────────────────────────────────────

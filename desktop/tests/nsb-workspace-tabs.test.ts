@@ -15,14 +15,26 @@ const xterm = vi.hoisted(() => {
     unicode = { activeVersion: "6" };
     options: Record<string, unknown> = {};
     buffer = { active: { length: 0, getLine: () => undefined } };
+    textarea: HTMLTextAreaElement | null = null;
     constructor() {
       FakeTerminal.all.push(this);
     }
     loadAddon(addon: { activate?: (t: FakeTerminal) => void }) {
       addon.activate?.(this);
     }
-    open() {}
-    focus() {}
+    /** Like xterm: a helper textarea that takes the keyboard focus. */
+    open(host: HTMLElement) {
+      this.textarea = document.createElement("textarea");
+      this.textarea.className = "xterm-helper-textarea";
+      host.append(this.textarea);
+    }
+    /** A browser cannot focus an element under `display: none` (a `hidden` pane): then nothing happens. */
+    focus() {
+      for (let n: Node | null = this.textarea; n; n = n instanceof ShadowRoot ? n.host : n.parentNode) {
+        if (n instanceof HTMLElement && n.hasAttribute("hidden")) return;
+      }
+      this.textarea?.focus();
+    }
     write(data: string | Uint8Array, cb?: () => void) {
       this.written.push(data);
       cb?.();
@@ -51,6 +63,8 @@ vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: async () => {} }));
 const ipc = vi.hoisted(() => ({
   calls: [] as string[],
   onWorkspace: null as ((s: WorkspaceSnapshot) => void) | null,
+  /** When set, paneFocus resolves only once this does (its response arrives late). */
+  focusGate: null as Promise<void> | null,
   onData: new Map<number, (b: Uint8Array) => void>()
 }));
 
@@ -70,7 +84,10 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     onNotice: async () => () => {},
     startupNotices: async () => [],
     workspaceSnapshot: async () => ({ panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0, layout: "tabs" }),
-    paneFocus: record("paneFocus"),
+    paneFocus: async (id: number) => {
+      ipc.calls.push(`paneFocus(${id})`);
+      if (ipc.focusGate) await ipc.focusGate;
+    },
     paneZoom: record("paneZoom"),
     paneHide: record("paneHide"),
     layoutSet: record("layoutSet"),
@@ -148,6 +165,21 @@ function tabs(el: HTMLElement): string[] {
 function placed(el: HTMLElement): boolean[] {
   return [...(el.shadowRoot?.querySelectorAll("nsb-pane") ?? [])].map((p) => !p.hasAttribute("hidden"));
 }
+
+/** The element with keyboard focus, through every shadow root. */
+function deepActive(): Element | null {
+  let el: Element | null = document.activeElement;
+  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+  return el;
+}
+
+/** Pane `id`'s xterm helper textarea. */
+function termInput(el: HTMLElement, id: number): Element | null {
+  const pane = el.shadowRoot?.querySelector(`nsb-pane[data-id="${id}"]`);
+  return pane?.shadowRoot?.querySelector("nsb-terminal")?.shadowRoot?.querySelector("textarea") ?? null;
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
 
 function key(init: KeyboardEventInit): KeyboardEvent {
   const ev = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
@@ -265,6 +297,50 @@ describe("nsb-workspace tabs", () => {
     expect(events.map((e) => e.defaultPrevented)).toEqual([false, false, false]);
     expect(ipc.calls.filter((c) => c.startsWith("pane"))).toEqual([]);
     expect(appKey({ key: "Tab", metaKey: false, ctrlKey: false, shiftKey: false, altKey: false }, true)).toBeNull();
+    el.remove();
+  });
+
+  it("tab_switch_focuses_new_terminal", async () => {
+    const s = tabsSnap([pane(1), pane(2, { agent: "codex" }), pane(3, { agent: "goose" })]);
+    const el = await mount(s);
+    await vi.waitFor(() => expect(termInput(el, 3)).not.toBeNull());
+
+    // The snapshot arrives before pane_focus returns.
+    let release = () => {};
+    ipc.focusGate = new Promise<void>((r) => (release = r));
+    key({ key: "Tab", ctrlKey: true });
+    expect(deepActive()).not.toBe(termInput(el, 2));
+    // The snapshot shows the pane: it gets the focus right away, and keeps it
+    // when the response comes.
+    await push(el, { ...s, focused: 2 });
+    expect(deepActive()).toBe(termInput(el, 2));
+    release();
+    await tick();
+    expect(deepActive()).toBe(termInput(el, 2));
+    ipc.focusGate = null;
+
+    // pane_focus returns before the snapshot: the pane is still hidden, so the
+    // focus waits for the snapshot that shows it.
+    strip(el).shadowRoot?.querySelectorAll<HTMLElement>('[role="tab"]')[2]?.click();
+    await tick();
+    expect(deepActive()).not.toBe(termInput(el, 3));
+    await push(el, { ...s, focused: 3 });
+    expect(deepActive()).toBe(termInput(el, 3));
+
+    // A pane that goes away drops the pending focus.
+    ipc.focusGate = new Promise<void>((r) => (release = r));
+    key({ key: "1", metaKey: true });
+    await push(el, { ...s, panes: s.panes.slice(1), focused: 3 });
+    release();
+    await tick();
+    await push(el, { ...s, focused: 1 });
+    expect(deepActive()).toBe(termInput(el, 3));
+    ipc.focusGate = null;
+
+    // Grid: the pane already shows, so the focus lands when pane_focus returns.
+    await push(el, { ...s, focused: 3, layout: "grid", rows: 2, cols: 2 });
+    key({ key: "2", metaKey: true });
+    await vi.waitFor(() => expect(deepActive()).toBe(termInput(el, 2)));
     el.remove();
   });
 
