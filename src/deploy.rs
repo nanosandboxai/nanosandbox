@@ -192,6 +192,13 @@ mod tests {
         std::fs::write(&fake, "#!/bin/sh\nexit 7\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+        // Spawning reserves capacity under `$NANOSB_HOME` (admission.lock,
+        // sandboxes/<name>/.reserving); keep that out of the real home. The TUI
+        // tests set NANOSB_HOME process-wide to a temp dir (never restored), so
+        // only set it when nothing has, and leave it set for the same reason.
+        if std::env::var_os("NANOSB_HOME").is_none() {
+            std::env::set_var("NANOSB_HOME", tmp.join("nanosb-home"));
+        }
         std::env::set_var("NANOSB_BINARY_PATH", &fake);
         let sp = SupervisorSpawn {
             name: "fg-spawn-test".to_string(),
@@ -208,7 +215,8 @@ mod tests {
         assert!(sp.sandbox_dir.join("logs/supervisor.log").exists());
 
         std::env::remove_var("NANOSB_BINARY_PATH");
-        let _ = std::fs::remove_dir_all(&tmp);
+        // `tmp` (and a NANOSB_HOME inside it) is left for the OS to reclaim:
+        // removing it could pull the home out from under a concurrent test.
     }
 }
 

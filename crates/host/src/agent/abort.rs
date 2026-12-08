@@ -160,16 +160,26 @@ mod tests {
         assert!(out.status.success(), "git {args:?}: {out:?}");
     }
 
-    /// A git repo plus a clone of it under `ProjectMount::setup`.
-    fn clone_of_repo(id: &str) -> (tempfile::TempDir, sandbox::ProjectMount, std::path::PathBuf) {
+    /// A git repo plus a clone of it under `ProjectMount::setup_in`, with the
+    /// clones root in a temp dir (never the real `~/.nanosandbox/clones`).
+    fn clone_of_repo(
+        id: &str,
+    ) -> (
+        (tempfile::TempDir, tempfile::TempDir),
+        sandbox::ProjectMount,
+        std::path::PathBuf,
+    ) {
         let tmp = tempfile::tempdir().unwrap();
         git(tmp.path(), &["init", "-q", "-b", "main"]);
         std::fs::write(tmp.path().join("README"), "hi").unwrap();
         git(tmp.path(), &["add", "README"]);
         git(tmp.path(), &["commit", "-q", "-m", "init"]);
         let mut pm = sandbox::ProjectMount::detect(tmp.path()).unwrap();
-        let clone = pm.setup(id, &sandbox::BranchStrategy::Auto).unwrap();
-        (tmp, pm, clone)
+        let clones = tempfile::tempdir().unwrap();
+        let clone = pm
+            .setup_in(clones.path(), id, &sandbox::BranchStrategy::Auto)
+            .unwrap();
+        ((tmp, clones), pm, clone)
     }
 
     #[test]

@@ -2001,6 +2001,48 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    /// Redirects `HOME`/`NANOSB_HOME` at a temp dir for the whole test (under a
+    /// process-wide lock) so `clones_dir` / `setup` / `setup_deferred` never
+    /// write into the real `~/.nanosandbox`. Restores both vars on drop.
+    struct TestHome {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        dir: TempDir,
+        old_home: Option<std::ffi::OsString>,
+        old_nanosb: Option<std::ffi::OsString>,
+    }
+
+    static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    impl TestHome {
+        fn new() -> Self {
+            let lock = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = TempDir::new().unwrap();
+            let old_home = std::env::var_os("HOME");
+            let old_nanosb = std::env::var_os("NANOSB_HOME");
+            std::env::set_var("HOME", dir.path());
+            std::env::set_var("NANOSB_HOME", dir.path().join(".nanosandbox"));
+            TestHome {
+                _lock: lock,
+                dir,
+                old_home,
+                old_nanosb,
+            }
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            match &self.old_home {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+            match &self.old_nanosb {
+                Some(v) => std::env::set_var("NANOSB_HOME", v),
+                None => std::env::remove_var("NANOSB_HOME"),
+            }
+        }
+    }
+
     #[test]
     fn has_real_git_dir_accepts_real_dir() {
         let tmp = TempDir::new().unwrap();
@@ -2243,6 +2285,7 @@ mod tests {
 
     #[test]
     fn test_setup_single_repo_clone() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
         git_init(tmp.path());
 
@@ -2300,6 +2343,7 @@ mod tests {
 
     #[test]
     fn test_setup_named_branch() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
         git_init(tmp.path());
 
@@ -2344,6 +2388,7 @@ mod tests {
 
     #[test]
     fn test_setup_multi_repo_clones() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
 
         let repo_a = tmp.path().join("repo-a");
@@ -2373,6 +2418,7 @@ mod tests {
 
     #[test]
     fn test_setup_nogit_initialises_git_and_succeeds() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("file.txt"), "hello").unwrap();
         let mut pm = ProjectMount::detect(tmp.path()).unwrap();
@@ -2401,6 +2447,7 @@ mod tests {
 
     #[test]
     fn test_setup_creates_clones_dir() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
         git_init(tmp.path());
 
@@ -2412,6 +2459,10 @@ mod tests {
         // Use the canonical source_path (detect() canonicalizes) to compute the expected dir
         let global_clones = clones_dir(&pm.source_path);
         assert!(global_clones.exists());
+        assert!(
+            global_clones.starts_with(_home.dir.path().join(".nanosandbox")),
+            "default clones dir must resolve under the redirected HOME: {global_clones:?}"
+        );
         // Clone should have a real .git directory
         assert!(clone_dir.join(".git").is_dir());
 
@@ -2439,6 +2490,7 @@ mod tests {
 
     #[test]
     fn test_teardown_auto_commits() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
         git_init(tmp.path());
 
@@ -2496,6 +2548,7 @@ mod tests {
 
     #[test]
     fn test_teardown_no_changes_no_commit() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
         git_init(tmp.path());
 
@@ -2523,6 +2576,7 @@ mod tests {
 
     #[test]
     fn test_teardown_multi_repo() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
 
         let repo_a = tmp.path().join("repo-a");
@@ -2565,6 +2619,7 @@ mod tests {
 
     #[test]
     fn test_mount_config_returns_virtiofs_mount() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
         git_init(tmp.path());
 
@@ -2598,6 +2653,7 @@ mod tests {
 
     #[test]
     fn test_setup_deferred_branch_no_source_branch() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
         git_init(tmp.path());
 
@@ -2645,6 +2701,7 @@ mod tests {
 
     #[test]
     fn test_create_source_branch_and_fetch() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
         git_init(tmp.path());
 
@@ -2700,6 +2757,7 @@ mod tests {
 
     #[test]
     fn test_suspend_deferred_commits_uncommitted_files() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
         git_init(tmp.path());
 
@@ -2753,6 +2811,7 @@ mod tests {
 
     #[test]
     fn test_teardown_deferred_commits_uncommitted_files() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
         git_init(tmp.path());
 
@@ -2789,6 +2848,7 @@ mod tests {
 
     #[test]
     fn test_suspend_then_resume_preserves_uncommitted() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
         git_init(tmp.path());
 
@@ -2928,6 +2988,7 @@ mod tests {
 
     #[test]
     fn test_setup_no_git_project_initialises_source_repo() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
         // Plain directory, no git
         std::fs::write(tmp.path().join("main.py"), "print('hello')").unwrap();
@@ -2975,6 +3036,7 @@ mod tests {
 
     #[test]
     fn test_setup_no_git_project_ignores_node_modules() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
         std::fs::create_dir(tmp.path().join("node_modules")).unwrap();
         std::fs::write(tmp.path().join("node_modules").join("pkg.js"), "x").unwrap();
@@ -3001,6 +3063,7 @@ mod tests {
 
     #[test]
     fn test_setup_nogit_does_not_mutate_source() {
+        let _home = TestHome::new();
         // Verify that a non-git source directory is NEVER modified by setup().
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("hello.txt"), "world").unwrap();
@@ -3055,6 +3118,7 @@ mod tests {
 
     #[test]
     fn test_setup_deferred_no_git_project() {
+        let _home = TestHome::new();
         let tmp = TempDir::new().unwrap();
         std::fs::write(tmp.path().join("app.rs"), "fn main() {}").unwrap();
 
