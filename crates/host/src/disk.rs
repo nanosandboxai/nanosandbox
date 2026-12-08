@@ -4,6 +4,7 @@
 //! `~/.nanosandbox`, tests a temp dir).
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 /// The state subdirectories `/disk` reports, as `(label, dir)`.
 pub const DISK_DIRS: &[(&str, &str)] = &[
@@ -73,21 +74,73 @@ pub fn usage_lines(usage: &[(&str, u64)]) -> Vec<String> {
 /// What `/gc` found under the state root.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GcScan {
-    /// `<root>/sandboxes/<name>` directories whose supervisor is not running.
+    /// `<root>/sandboxes/<name>` directories proven stopped
+    /// ([`gc_may_be_live`] is false).
     pub dead_dirs: Vec<PathBuf>,
     /// Directories under `<root>/clones` (reported, never removed by `/gc`).
     pub clone_trees: usize,
 }
 
-/// `/gc`'s scan under one state `root`: every `<root>/sandboxes/<name>`
-/// directory whose supervisor is not running — liveness is checked in that
-/// same directory (its `control.sock` / `state.json`), never under another
-/// root — and the number of clone trees. Callers pass
-/// [`crate::supervisor::nanosb_home`] (the TUI and the desktop alike).
-pub fn gc_scan(root: &Path) -> GcScan {
-    gc_scan_with(root, |dir| {
-        crate::supervisor::client::SupervisorClient::at(dir.to_path_buf()).is_running()
+/// How long a `control.sock` that does not answer still protects its
+/// sandbox dir: a supervisor may be starting, or briefly too busy to accept.
+pub const SOCKET_GRACE: Duration = Duration::from_secs(10 * 60);
+
+/// Whether gc must treat the sandbox dir `dir` as live (never collect it).
+/// Fail-safe: a dir is collectable only with positive evidence that its
+/// supervisor stopped — a readable, parseable `state.json` in a terminal
+/// state (`stopped` / `error`) and no answering `control.sock`. It is kept
+/// when ANY of:
+///
+/// - `control.sock` answers (or a non-terminal state's owner PID is alive,
+///   see [`SupervisorClient::is_running`](crate::supervisor::client::SupervisorClient::is_running));
+/// - `state.json` is missing, unreadable or unparseable;
+/// - `state.json` says a non-terminal state (`starting` / `running`) — the
+///   supervisor's own reconcile turns a stale one terminal;
+/// - `control.sock` exists, even if it does not answer, and the dir (or the
+///   socket) changed less than [`SOCKET_GRACE`] before `now`. An age that
+///   cannot be read counts as young.
+pub fn gc_may_be_live(dir: &Path, now: SystemTime) -> bool {
+    let client = crate::supervisor::client::SupervisorClient::at(dir.to_path_buf());
+    if client.is_running() {
+        return true;
+    }
+    match client.read_state() {
+        Some(state) if !state.state.is_active() => {}
+        // Missing, unreadable, unparseable, or non-terminal.
+        _ => return true,
+    }
+    let sock = client.control_socket_path();
+    // `symlink_metadata`: a socket file exists whatever it points at.
+    let Ok(sock_meta) = std::fs::symlink_metadata(&sock) else {
+        return false;
+    };
+    let changed = |m: &std::fs::Metadata| m.modified().or_else(|_| m.created()).ok();
+    let youngest = [
+        std::fs::metadata(dir).ok().as_ref().and_then(changed),
+        changed(&sock_meta),
+    ];
+    if youngest.iter().any(Option::is_none) {
+        return true;
+    }
+    youngest.iter().flatten().any(|t| {
+        now.duration_since(*t)
+            .map_or(true, |age| age < SOCKET_GRACE)
     })
+}
+
+/// `/gc`'s scan under one state `root`: every `<root>/sandboxes/<name>`
+/// directory gc may collect — liveness ([`gc_may_be_live`]) is checked in
+/// that same directory (its `control.sock` / `state.json`), never under
+/// another root — and the number of clone trees. Callers pass
+/// [`crate::supervisor::nanosb_home`] (the TUI, the desktop and
+/// `nanosb gc` alike).
+pub fn gc_scan(root: &Path) -> GcScan {
+    gc_scan_at(root, SystemTime::now())
+}
+
+/// [`gc_scan`] as of `now` (the socket grace is measured against it).
+pub fn gc_scan_at(root: &Path, now: SystemTime) -> GcScan {
+    gc_scan_with(root, |dir| gc_may_be_live(dir, now))
 }
 
 /// [`gc_scan`] with the liveness check injected; `is_running` gets the
@@ -182,5 +235,93 @@ mod tests {
         .unwrap();
         let scan = gc_scan(root.path());
         assert_eq!(scan.dead_dirs, vec![stopped]);
+    }
+
+    const STOPPED: &str = r#"{"sandbox_name":"s","state":"stopped","pid":null,"exit_code":0,"started_at":"0","config_hash":"","supervisor_pid":null}"#;
+
+    fn sandbox_dir(root: &Path, name: &str, state: Option<&str>) -> PathBuf {
+        let dir = root.join("sandboxes").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(state) = state {
+            std::fs::write(dir.join("state.json"), state).unwrap();
+        }
+        dir
+    }
+
+    /// No `state.json` (a supervisor still starting, or a half-written
+    /// dir): no evidence it stopped, so it is kept.
+    #[test]
+    fn gc_skips_dir_without_state() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = sandbox_dir(root.path(), "fresh", None);
+        assert!(gc_may_be_live(&dir, SystemTime::now()));
+        assert!(gc_scan(root.path()).dead_dirs.is_empty());
+    }
+
+    /// An unreadable or unparseable `state.json` is not evidence either.
+    #[test]
+    fn gc_skips_unparseable_state() {
+        let root = tempfile::tempdir().unwrap();
+        sandbox_dir(root.path(), "garbled", Some("{not json"));
+        sandbox_dir(root.path(), "unknown", Some(r#"{"state":"stopped"}"#));
+        // A directory where state.json should be cannot be read.
+        let unreadable = sandbox_dir(root.path(), "unreadable", None);
+        std::fs::create_dir(unreadable.join("state.json")).unwrap();
+        assert!(gc_scan(root.path()).dead_dirs.is_empty());
+    }
+
+    /// A non-terminal state is kept even when its owner PID is gone (the
+    /// supervisor's own reconcile turns a stale one terminal).
+    #[test]
+    fn gc_skips_non_terminal_state() {
+        let root = tempfile::tempdir().unwrap();
+        for state in ["starting", "running"] {
+            sandbox_dir(
+                root.path(),
+                state,
+                Some(&STOPPED.replace("\"stopped\"", &format!("\"{state}\""))),
+            );
+        }
+        assert!(gc_scan(root.path()).dead_dirs.is_empty());
+    }
+
+    /// A `control.sock` that does not answer (a supervisor starting or
+    /// busy) keeps a young dir; past [`SOCKET_GRACE`] a terminal state with
+    /// a dead socket is collectable.
+    #[test]
+    fn gc_skips_young_dir_with_socket_file() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = sandbox_dir(root.path(), "busy", Some(STOPPED));
+        std::fs::write(dir.join("control.sock"), "").unwrap();
+        let now = SystemTime::now();
+        assert!(gc_may_be_live(&dir, now));
+        assert!(gc_scan(root.path()).dead_dirs.is_empty());
+        let later = now + SOCKET_GRACE + Duration::from_secs(60);
+        assert!(!gc_may_be_live(&dir, later));
+        assert_eq!(gc_scan_at(root.path(), later).dead_dirs, vec![dir]);
+    }
+
+    /// Positive evidence: a parseable terminal `state.json` (stopped or
+    /// error) and no answering control socket.
+    #[test]
+    fn gc_collects_stopped_with_state() {
+        let root = tempfile::tempdir().unwrap();
+        let stopped = sandbox_dir(root.path(), "a-stopped", Some(STOPPED));
+        let error = sandbox_dir(
+            root.path(),
+            "b-error",
+            Some(&STOPPED.replace("\"stopped\"", "\"error\"")),
+        );
+        assert_eq!(gc_scan(root.path()).dead_dirs, vec![stopped, error]);
+    }
+
+    /// A terminal state whose control socket still answers is kept.
+    #[test]
+    fn gc_skips_stopped_state_with_a_listening_socket() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = sandbox_dir(root.path(), "s", Some(STOPPED));
+        let _l = std::os::unix::net::UnixListener::bind(dir.join("control.sock")).unwrap();
+        let later = SystemTime::now() + SOCKET_GRACE * 2;
+        assert!(gc_may_be_live(&dir, later));
     }
 }

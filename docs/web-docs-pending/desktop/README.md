@@ -26,6 +26,13 @@ entry sets env stays *unchanged* (an env-only change needs `--force`). The
 upgrade recreates nothing (the pre-upgrade hash is still accepted), except a
 sandbox the desktop app created before it, which a CLI apply recreates once. Add that
 to the `nanosb apply` entry in `content/docs/cli/commands.md` (wording: the
-"`nanosb apply`" paragraph after the command list in the root `README.md`). Source of truth for
+"`nanosb apply`" paragraph after the command list in the root `README.md`). A
+second CLI **behaviour** changed (DSK-17): `nanosb gc` and the TUI's `/gc` remove
+a sandbox dir only when it is proven stopped (a parseable terminal `state.json`
+and no answering `control.sock`; a dir with a missing/unparseable/non-terminal
+state, or a `control.sock` and a change in the last 10 minutes, is kept). Add
+that to the `nanosb gc` entry in `content/docs/cli/commands.md` and the `/gc`
+entry in `content/docs/cli/tui-mode.md` (wording: the "fail-safe liveness"
+paragraph in the root `README.md`). Source of truth for
 all of this: [`docs/desktop.md`](../../desktop.md) and
 [`docs/protocol/protocol.md`](../../protocol/protocol.md) (`images`).

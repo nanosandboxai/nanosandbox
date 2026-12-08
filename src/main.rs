@@ -2604,7 +2604,6 @@ mod cli {
     /// Reclaim disk: dead supervisor dirs, unreferenced clones, expired sessions.
     async fn cmd_gc(dry_run: bool) -> anyhow::Result<()> {
         let root = crate::supervisor::nanosb_home();
-        let sandboxes = crate::supervisor::sandboxes_root();
         let clones = root.join("clones");
 
         // Collect all clone paths referenced by any saved session.
@@ -2637,44 +2636,36 @@ mod cli {
             }
         }
 
-        // 1. Dead supervisor dirs: no running control socket and no live PID.
-        let mut removed_dirs = 0usize;
-        if let Ok(entries) = std::fs::read_dir(&sandboxes) {
-            for e in entries.flatten() {
-                let dir = e.path();
-                if !dir.is_dir() {
-                    continue;
-                }
-                let name = dir.file_name().map(|n| n.to_string_lossy().to_string());
-                let Some(name) = name else { continue };
-                let running = crate::supervisor::client::SupervisorClient::new(&name).is_running();
-                if running {
-                    continue;
-                }
-                removed_dirs += 1;
-                if dry_run {
-                    println!("Would remove dead supervisor dir: {}", name);
-                } else {
-                    let _ = std::fs::remove_dir_all(&dir);
-                    println!("Removed dead supervisor dir: {}", name);
-                }
+        // 1. Dead supervisor dirs: only those proven stopped (a parseable
+        // terminal state.json and no answering control socket; see
+        // `nanosb_host::disk::gc_may_be_live`), the same scan as the TUI's
+        // and the desktop's /gc.
+        let now = std::time::SystemTime::now();
+        let scan = nanosb_host::disk::gc_scan_at(&root, now);
+        let removed_dirs = scan.dead_dirs.len();
+        for dir in &scan.dead_dirs {
+            let name = dir
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if dry_run {
+                println!("Would remove dead supervisor dir: {}", name);
+            } else {
+                let _ = std::fs::remove_dir_all(dir);
+                println!("Removed dead supervisor dir: {}", name);
             }
         }
 
         // 2. Unreferenced clones.
-        // Conservative: if any supervised sandbox is currently running, skip clone
-        // GC entirely (a live sandbox's clone may not yet be in a saved session).
-        let any_running = supervisor_sandbox_dirs().iter().any(|d| {
-            d.file_name()
-                .map(|n| {
-                    crate::supervisor::client::SupervisorClient::new(&n.to_string_lossy())
-                        .is_running()
-                })
-                .unwrap_or(false)
-        });
+        // Conservative: if any supervised sandbox may be running (the same
+        // fail-safe liveness as step 1), skip clone GC entirely (a live
+        // sandbox's clone may not yet be in a saved session).
+        let any_running = supervisor_sandbox_dirs()
+            .iter()
+            .any(|d| nanosb_host::disk::gc_may_be_live(d, now));
         let mut removed_clones = 0usize;
         if any_running {
-            println!("Skipping clone GC: a supervised sandbox is running.");
+            println!("Skipping clone GC: a supervised sandbox may be running.");
         } else if let Ok(entries) = std::fs::read_dir(&clones) {
             for e in entries.flatten() {
                 let dir = e.path();

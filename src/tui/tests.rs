@@ -1808,7 +1808,8 @@ fn ensure_fake_running_supervisor() {
 /// `/gc` scans `$NANOSB_HOME/sandboxes` and checks each supervisor's
 /// liveness in that same directory: the running fixture (`sbox-1`, see
 /// [`ensure_fake_running_supervisor`]) is kept, a stopped one is removed
-/// only by the real run, and `$HOME/.nanosandbox` is never scanned.
+/// only by the real run, one without `state.json` is never removed
+/// (fail-safe liveness), and `$HOME/.nanosandbox` is never scanned.
 #[tokio::test]
 async fn gc_scans_and_checks_liveness_under_nanosb_home() {
     ensure_fake_running_supervisor();
@@ -1837,9 +1838,15 @@ async fn gc_scans_and_checks_liveness_under_nanosb_home() {
     )
     .unwrap();
 
+    // Fail-safe liveness: no state.json (a supervisor still starting) is no
+    // evidence it stopped, so even the real run keeps it.
+    let unproven = root.join("sandboxes").join("gc-no-state-fixture");
+    std::fs::create_dir_all(&unproven).unwrap();
+
     let scan = nanosb_host::disk::gc_scan(&root);
     assert!(scan.dead_dirs.contains(&stopped), "{scan:?}");
     assert!(!scan.dead_dirs.contains(&running), "{scan:?}");
+    assert!(!scan.dead_dirs.contains(&unproven), "{scan:?}");
 
     let mut app = App::new();
     app.panels.push(AgentPanel::new("claude"));
@@ -1850,6 +1857,7 @@ async fn gc_scans_and_checks_liveness_under_nanosb_home() {
     handle_command(&mut app, Command::Gc { dry_run: false }, &tx).await;
     assert!(!stopped.exists(), "the stopped sandbox dir is reclaimed");
     assert!(running.is_dir(), "the running sandbox dir is kept");
+    assert!(unproven.is_dir(), "a dir without state.json is kept");
     let last = app.panels[0].chat_history.last().unwrap();
     assert!(
         last.content.contains("dead supervisor dir(s) removed"),

@@ -615,10 +615,18 @@ directories are never modified (the repo is initialised inside the clone).
 
 Housekeeping: `/disk` shows state usage and `/gc` reclaims dead supervisor dirs,
 both under `$NANOSB_HOME` (default `~/.nanosandbox`); `/gc` checks each
-sandbox's liveness (control socket / supervisor PID) in the same directory it
-would remove, and `nanosb gc` /
+sandbox's liveness in the same directory it would remove, and `nanosb gc` /
 `nanosb cleanup --dry-run` reclaim disk without touching session-referenced
 clones.
+
+`/gc`, `nanosb gc` and the desktop app's `/gc` share one fail-safe liveness
+rule: a sandbox dir is removed only with positive evidence that it stopped —
+a readable, parseable `state.json` in a terminal state (`stopped` / `error`)
+and no answering `control.sock`. A dir is kept when its `state.json` is
+missing, unreadable, unparseable or non-terminal (`starting` / `running`), or
+when a `control.sock` exists (even one that does not answer) and the dir
+changed in the last 10 minutes. `nanosb gc` also skips clone cleanup while any
+sandbox dir may be live by this rule.
 
 Other TUI commands: `/logs [n]` (console tail), `/stop [n|name]` (stop a
 sandbox, keep the panel), `/restart [n|name]` (re-boot it in place),
