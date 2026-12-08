@@ -9,7 +9,7 @@ import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { UploadProgress } from "../ipc/bindings/UploadProgress";
 import { fsUploadWorkspace, onUpload, paneChangedFiles, paneDiff, paneEnvList, paneMcp, toApiError } from "../ipc/client";
 import { duration } from "../format";
-import { fileSize, percent } from "../drawer";
+import { fileSize, percent , uploadBlocked } from "../drawer";
 import { shortId } from "../panes";
 
 /** Detail of `nsb-show`: text for the workspace's output area. */
@@ -38,6 +38,7 @@ export class NsbWsDrawer extends LitElement {
   static properties = {
     pane: { attribute: false },
     row: { attribute: false },
+    capabilities: { attribute: false },
     now: { type: Number },
     files: { state: true },
     filesError: { state: true },
@@ -48,6 +49,8 @@ export class NsbWsDrawer extends LitElement {
   pane: Pane | null = null;
   /** The pane's sandbox in the Sandboxes list, if known (uptime). */
   row: SandboxRow | null = null;
+  /** The runtime's capabilities: Upload… needs `fs_write_relay`. */
+  capabilities: string[] = [];
   now = Date.now();
   files: ChangedFile[] = [];
   filesError: string | null = null;
@@ -218,6 +221,11 @@ export class NsbWsDrawer extends LitElement {
   async uploadPaths(paths: string[]): Promise<void> {
     const pane = this.pane;
     if (!pane || paths.length === 0) return;
+    const blocked = uploadBlocked(this.capabilities);
+    if (blocked) {
+      this.show(blocked, true);
+      return;
+    }
     this.starting = true;
     try {
       const h = await fsUploadWorkspace(pane.sandbox, paths);
@@ -347,8 +355,8 @@ export class NsbWsDrawer extends LitElement {
         <button class="btn" @click=${() => void this.viewDiff(pane.id)}>View diff</button>
         <button
           class="btn"
-          ?disabled=${this.upload !== null}
-          title="Upload host files into ${pane.sandbox}:${WORKSPACE_UPLOAD_DEST}"
+          ?disabled=${this.upload !== null || uploadBlocked(this.capabilities) !== null}
+          title=${uploadBlocked(this.capabilities) ?? `Upload host files into ${pane.sandbox}:${WORKSPACE_UPLOAD_DEST}`}
           @click=${() => void this.pickUpload()}
         >
           Upload…

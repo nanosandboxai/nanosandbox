@@ -25,4 +25,13 @@ compatible: boolean,
  * The resolved `nanosb-runtime` executable, if one was found. Used to
  * spawn supervisors (`nanosb-runtime __supervise`).
  */
-runtime_exe: string | null, };
+runtime_exe: string | null, 
+/**
+ * This app's version (the `VERSION` it was built from).
+ */
+app_version: string, 
+/**
+ * The helper is older than this app (`runtime_version` < `app_version`):
+ * some features are unavailable until Nanosandbox is updated.
+ */
+outdated: boolean, };

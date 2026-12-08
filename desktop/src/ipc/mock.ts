@@ -67,10 +67,12 @@ const BOOTSTRAP: AppBootstrap = {
     helper_socket: "~/.nanosandbox/helper.sock",
     runtime_version: "0.3.0",
     protocol_version: "1.0.0",
-    capabilities: ["lifecycle", "exec_pty", "logs", "metrics", "fs", "volumes", "secrets", "snapshots"],
+    capabilities: ["lifecycle", "exec_pty", "logs", "metrics", "fs", "volumes", "secrets", "snapshots", "fs_write_relay"],
     source: "SpawnedBundled",
     compatible: true,
-    runtime_exe: "nanosb-runtime"
+    runtime_exe: "nanosb-runtime",
+    app_version: "0.3.0",
+    outdated: false
   },
   host: { cpu_count: 10, memory_total_bytes: 24 * GIB, memory_available_bytes: 14.9 * GIB, disk_free_bytes: 200 * GIB }
 };

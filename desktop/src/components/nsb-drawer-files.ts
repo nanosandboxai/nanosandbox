@@ -7,7 +7,7 @@ import { FS_PREVIEW_BYTES, fsList, fsRead, fsUpload, inTauri, onUpload, toApiErr
 import type { FsEntryDto } from "../ipc/bindings/FsEntryDto";
 import type { FsPreview } from "../ipc/bindings/FsPreview";
 import type { UploadProgress } from "../ipc/bindings/UploadProgress";
-import { crumbs, fileSize, parentPath, percent } from "../drawer";
+import { crumbs, fileSize, parentPath, percent , uploadBlocked } from "../drawer";
 import { drawerStyles } from "./drawer.styles";
 
 /** Where the Files tab starts. */
@@ -21,6 +21,7 @@ export const FILES_START = "/";
 export class NsbDrawerFiles extends LitElement {
   static properties = {
     sandbox: {},
+    capabilities: { attribute: false },
     path: { state: true },
     entries: { state: true },
     preview: { state: true },
@@ -30,6 +31,8 @@ export class NsbDrawerFiles extends LitElement {
   };
 
   sandbox = "";
+  /** The runtime's capabilities: Upload needs `fs_write_relay`. */
+  capabilities: string[] = [];
   path = FILES_START;
   entries: FsEntryDto[] = [];
   preview: FsPreview | null = null;
@@ -201,6 +204,11 @@ export class NsbDrawerFiles extends LitElement {
 
   /** Upload host paths into the current directory. */
   async uploadPaths(paths: string[]): Promise<void> {
+    const blocked = uploadBlocked(this.capabilities);
+    if (blocked) {
+      this.error = blocked;
+      return;
+    }
     if (paths.length === 0) return;
     try {
       const h = await fsUpload(this.sandbox, paths, this.path);
@@ -269,7 +277,16 @@ export class NsbDrawerFiles extends LitElement {
         <nav class="crumbs" aria-label="Path">
           ${crumbs(this.path).map(([label, to]) => html`<button @click=${() => void this.load(to)}>${label === "/" ? "/" : `${label}/`}</button>`)}
         </nav>
-        <span class="r"><button class="btn" title="Upload host files into ${this.path} (or drop them here)" @click=${() => void this.pick()}>Upload…</button></span>
+        <span class="r"
+          ><button
+            class="btn"
+            ?disabled=${uploadBlocked(this.capabilities) !== null}
+            title=${uploadBlocked(this.capabilities) ?? `Upload host files into ${this.path} (or drop them here)`}
+            @click=${() => void this.pick()}
+          >
+            Upload…
+          </button></span
+        >
       </div>
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing} ${this.renderUpload()} ${this.renderBody()}
       ${this.dragging ? html`<div class="drop">Drop to upload into ${this.path}</div>` : nothing}

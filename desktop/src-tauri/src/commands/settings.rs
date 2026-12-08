@@ -142,6 +142,8 @@ mod tests {
             source: RuntimeSource::SpawnedInstalled,
             compatible: true,
             runtime_exe: Some("/h/.nanosandbox/bin/nanosb-runtime".into()),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            outdated: false,
         }
     }
 

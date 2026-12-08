@@ -520,6 +520,7 @@ mod tests {
             bundled: None,
             probe_timeout: Duration::from_millis(50),
             spawn_wait: Duration::from_millis(50),
+            version_of: |_| None,
         });
         assert!(monitor.status().is_none(), "never refreshed");
         assert!(monitor.refresh(|_| {}).is_err());

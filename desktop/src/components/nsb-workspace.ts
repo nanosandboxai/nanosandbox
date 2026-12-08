@@ -440,6 +440,7 @@ export class NsbWorkspace extends LitElement {
     return html`<nsb-ws-drawer
       .pane=${pane}
       .row=${pane ? (this.sandboxes.find((r) => r.name === pane.sandbox) ?? null) : null}
+      .capabilities=${this.runtime?.capabilities ?? []}
       @nsb-show=${(e: CustomEvent<ShowDetail>) => this.show(e.detail.text, e.detail.error)}
     ></nsb-ws-drawer>`;
   }

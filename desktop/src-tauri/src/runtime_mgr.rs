@@ -47,6 +47,11 @@ pub struct RuntimeStatus {
     /// The resolved `nanosb-runtime` executable, if one was found. Used to
     /// spawn supervisors (`nanosb-runtime __supervise`).
     pub runtime_exe: Option<PathBuf>,
+    /// This app's version (the `VERSION` it was built from).
+    pub app_version: String,
+    /// The helper is older than this app (`runtime_version` < `app_version`):
+    /// some features are unavailable until Nanosandbox is updated.
+    pub outdated: bool,
 }
 
 /// Inputs to [`ensure`]; [`RuntimeCfg::from_env`] builds the real one.
@@ -62,6 +67,9 @@ pub struct RuntimeCfg {
     pub bundled: Option<PathBuf>,
     pub probe_timeout: Duration,
     pub spawn_wait: Duration,
+    /// Reads a helper executable's version (`<exe> --version`); a seam for
+    /// tests. `None` when it cannot tell (0.3.0 helpers have no `--version`).
+    pub version_of: fn(&Path) -> Option<String>,
 }
 
 /// Starts a helper. Injected so tests can record spawns instead of running one.
@@ -98,6 +106,7 @@ impl RuntimeCfg {
             bundled,
             probe_timeout: PROBE_TIMEOUT,
             spawn_wait: SPAWN_WAIT,
+            version_of: helper_version_of,
         }
     }
 }
@@ -282,6 +291,20 @@ fn probe(socket: &Path, timeout: Duration) -> Probe {
     }
 }
 
+/// This app's version.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The numeric `x.y.z` core of a version (`0.3.0-test` → `0.3.0`).
+fn version_core(v: &str) -> &str {
+    v.split(['-', '+']).next().unwrap_or(v).trim()
+}
+
+/// Whether helper version `runtime` is older than app version `app`.
+pub fn is_outdated(runtime: &str, app: &str) -> bool {
+    nanosb_protocol::cmp_version(version_core(runtime), version_core(app))
+        == std::cmp::Ordering::Less
+}
+
 fn status(
     cfg: &RuntimeCfg,
     h: nanosb_protocol::HelloResponse,
@@ -289,6 +312,8 @@ fn status(
     runtime_exe: Option<PathBuf>,
 ) -> RuntimeStatus {
     RuntimeStatus {
+        app_version: APP_VERSION.to_string(),
+        outdated: is_outdated(&h.helper_version, APP_VERSION),
         helper_socket: cfg.helper_socket.clone(),
         compatible: is_compatible(&h.protocol),
         runtime_version: h.helper_version,
@@ -305,14 +330,17 @@ fn status(
 
 /// Resolve `nanosb-runtime` like the SDK `ManagedRuntime` (spec §4.1):
 /// `NANOSB_RUNTIME_BIN` → `$NANOSB_HOME/bin` → `PATH` → bundled sidecar.
+/// Only consulted when no helper is running (a running one is never
+/// replaced). An explicit `NANOSB_RUNTIME_BIN` always wins; an installed
+/// helper from `$NANOSB_HOME/bin` or `PATH` loses to the bundled one when
+/// the bundled one is newer — or when the installed one's version cannot be
+/// read (0.3.0 helpers have no `--version`) while the bundled one's can.
 fn resolve_runtime(cfg: &RuntimeCfg) -> Option<(PathBuf, RuntimeSource)> {
-    let installed = cfg
-        .runtime_bin_env
-        .iter()
-        .cloned()
-        .chain(std::iter::once(
-            cfg.nanosb_home.join("bin").join(RUNTIME_BIN_NAME),
-        ))
+    if let Some(env) = cfg.runtime_bin_env.clone().filter(|p| is_executable(p)) {
+        return Some((env, RuntimeSource::SpawnedInstalled));
+    }
+    let bundled = cfg.bundled.clone().filter(|p| is_executable(p));
+    let installed = std::iter::once(cfg.nanosb_home.join("bin").join(RUNTIME_BIN_NAME))
         .chain(
             cfg.path_env
                 .iter()
@@ -320,14 +348,85 @@ fn resolve_runtime(cfg: &RuntimeCfg) -> Option<(PathBuf, RuntimeSource)> {
                 .filter(|d| !d.as_os_str().is_empty())
                 .map(|d| d.join(RUNTIME_BIN_NAME)),
         )
-        .find(|p| is_executable(p))
-        .map(|p| (p, RuntimeSource::SpawnedInstalled));
-    installed.or_else(|| {
-        cfg.bundled
-            .clone()
-            .filter(|p| is_executable(p))
-            .map(|p| (p, RuntimeSource::SpawnedBundled))
-    })
+        .find(|p| is_executable(p));
+    match (installed, bundled) {
+        (Some(installed), Some(bundled)) => {
+            let bundled_newer = (cfg.version_of)(&bundled)
+                .is_some_and(|b| (cfg.version_of)(&installed).is_none_or(|i| is_outdated(&i, &b)));
+            Some(if bundled_newer {
+                (bundled, RuntimeSource::SpawnedBundled)
+            } else {
+                (installed, RuntimeSource::SpawnedInstalled)
+            })
+        }
+        (Some(installed), None) => Some((installed, RuntimeSource::SpawnedInstalled)),
+        (None, Some(bundled)) => Some((bundled, RuntimeSource::SpawnedBundled)),
+        (None, None) => None,
+    }
+}
+
+/// `<exe> --version` → the version it prints (`nanosb-runtime 0.3.1`), with
+/// a short timeout. `None` when it fails, prints nothing usable or hangs: a
+/// 0.3.0 helper exits 2 ("unknown command") without serving.
+pub fn helper_version_of(exe: &Path) -> Option<String> {
+    use std::collections::HashMap;
+    use std::time::SystemTime;
+    // Cached per (path, mtime, size): `ensure` runs on every refresh.
+    type Key = (PathBuf, Option<SystemTime>, u64);
+    static CACHE: Mutex<Option<HashMap<Key, Option<String>>>> = Mutex::new(None);
+    let meta = std::fs::metadata(exe).ok()?;
+    let key = (exe.to_path_buf(), meta.modified().ok(), meta.len());
+    if let Some(hit) = CACHE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .get(&key)
+    {
+        return hit.clone();
+    }
+    let v = run_version(exe);
+    CACHE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(key, v.clone());
+    v
+}
+
+fn run_version(exe: &Path) -> Option<String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(exe)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let out = child.wait_with_output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_version_line(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// `nanosb-runtime 0.3.1` → `0.3.1`.
+fn parse_version_line(out: &str) -> Option<String> {
+    let v = out.trim().strip_prefix(RUNTIME_BIN_NAME)?.trim();
+    (!v.is_empty() && v.starts_with(|c: char| c.is_ascii_digit())).then(|| v.to_string())
 }
 
 fn is_executable(path: &Path) -> bool {

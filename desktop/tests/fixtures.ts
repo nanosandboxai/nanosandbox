@@ -14,6 +14,8 @@ export function bootstrapFixture(overrides: Partial<AppBootstrap["runtime"]> = {
       source: "Running",
       compatible: true,
       runtime_exe: "/usr/local/bin/nanosb-runtime",
+      app_version: "0.3.0",
+      outdated: false,
       ...overrides
     },
     host: {

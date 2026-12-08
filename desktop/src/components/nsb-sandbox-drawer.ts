@@ -456,7 +456,7 @@ export class NsbSandboxDrawer extends LitElement {
       case "logs":
         return html`<nsb-drawer-logs .sandbox=${row.name} .tail=${this.logTail}></nsb-drawer-logs>`;
       case "files":
-        return html`<nsb-drawer-files .sandbox=${row.name}></nsb-drawer-files>`;
+        return html`<nsb-drawer-files .sandbox=${row.name} .capabilities=${this.capabilities}></nsb-drawer-files>`;
       case "snapshots":
         return html`<nsb-drawer-snapshots .sandbox=${row.name} .state=${row.state} .now=${this.now}></nsb-drawer-snapshots>`;
       case "env":

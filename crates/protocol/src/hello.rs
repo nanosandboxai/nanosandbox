@@ -47,6 +47,10 @@ pub enum Capability {
     /// Advertised by the `nanosb-runtime` helper only; per-sandbox supervisors
     /// never advertise it.
     Images,
+    /// `fs_write_stream` through the `nanosb-runtime` helper relays the
+    /// client's `fs_data` frames (uploads through a 0.3.0 helper hang).
+    /// Advertised by the helper only.
+    FsWriteRelay,
 }
 
 impl Capability {
@@ -70,6 +74,7 @@ impl Capability {
             Capability::Wait,
             Capability::ExecPty,
             Capability::Images,
+            Capability::FsWriteRelay,
         ]
     }
 
@@ -79,7 +84,7 @@ impl Capability {
     /// they do not know in `hello_ok`; every capability added after 0.3.0 is
     /// therefore withheld from a hello that did not opt in.
     pub fn requires_opt_in(self) -> bool {
-        matches!(self, Capability::Images)
+        matches!(self, Capability::Images | Capability::FsWriteRelay)
     }
 
     /// Stable wire string.
@@ -102,6 +107,7 @@ impl Capability {
             Capability::Wait => "wait",
             Capability::ExecPty => "exec_pty",
             Capability::Images => "images",
+            Capability::FsWriteRelay => "fs_write_relay",
         }
     }
 }
@@ -308,8 +314,10 @@ mod tests {
 
         // Every capability a 0.3.0 client knew is still sent to it.
         for c in Capability::all() {
-            assert_eq!(c.requires_opt_in(), *c == Capability::Images, "{c:?}");
+            let added_after_0_3_0 = matches!(c, Capability::Images | Capability::FsWriteRelay);
+            assert_eq!(c.requires_opt_in(), added_after_0_3_0, "{c:?}");
         }
+        assert_eq!(Capability::FsWriteRelay.as_str(), "fs_write_relay");
     }
 
     #[test]

@@ -295,9 +295,23 @@ describe("nsb-sandbox-drawer tabs", () => {
     stopped.remove();
   });
 
+  it("files_upload_is_disabled_without_the_relay_capability", async () => {
+    ipc.calls = [];
+    // A 0.3.0 helper: no fs_write_relay, uploads through it would hang.
+    const el = await mountDrawer(ALL);
+    const files = await showTab(el, "Files");
+    const btn = [...(files.shadowRoot?.querySelectorAll<HTMLButtonElement>(".bar .btn") ?? [])].find((b) => b.textContent?.includes("Upload"));
+    expect(btn?.disabled).toBe(true);
+    expect(btn?.title).toContain("newer runtime");
+    await (files as unknown as { uploadPaths(p: string[]): Promise<void> }).uploadPaths(["/Users/me/a.txt"]);
+    expect(ipc.calls.some((c) => c[0] === "fsUpload")).toBe(false);
+    await vi.waitFor(() => expect(text(files)).toContain("update Nanosandbox"));
+    el.remove();
+  });
+
   it("files_previews_and_uploads_into_the_current_directory", async () => {
     ipc.calls = [];
-    const el = await mountDrawer();
+    const el = await mountDrawer([...ALL, "fs_write_relay"]);
     const files = await showTab(el, "Files");
     [...(files.shadowRoot?.querySelectorAll<HTMLElement>("tbody tr") ?? [])].find((r) => r.textContent?.includes("notes.txt"))?.click();
     await vi.waitFor(() => expect(text(files)).toContain("hello"));

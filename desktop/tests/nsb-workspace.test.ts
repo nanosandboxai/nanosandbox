@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { setPlatform } from "./fixtures";
+import { bootstrapFixture, setPlatform } from "./fixtures";
 import type { CommandOutcome } from "../src/ipc/bindings/CommandOutcome";
 import type { Pane } from "../src/ipc/bindings/Pane";
 import type { WorkspaceSnapshot } from "../src/ipc/bindings/WorkspaceSnapshot";
@@ -122,6 +122,9 @@ function snap(n: number, extra: Partial<WorkspaceSnapshot> = {}): WorkspaceSnaps
   // These tests cover the grid; nsb-workspace-tabs.test.ts covers Tabs (the default).
   return { panes, focused: n > 0 ? 1 : null, zoomed: null, hidden: [], rows, cols, layout: "grid", ...extra };
 }
+
+/** A runtime whose helper relays uploads (`fs_write_relay`). */
+const RELAY_RUNTIME = bootstrapFixture({ capabilities: ["lifecycle", "exec_pty", "fs", "fs_write_relay"] }).runtime;
 
 async function mount(s: WorkspaceSnapshot): Promise<InstanceType<typeof NsbWorkspace>> {
   const el = document.createElement("nsb-workspace") as InstanceType<typeof NsbWorkspace>;
@@ -391,6 +394,8 @@ describe("nsb-workspace", () => {
   // status letters, View diff / Upload… / Env, MCP list.
   it("renders_the_sketch_side_drawer", async () => {
     const el = await mount(snap(1, { panes: [pane(1, { branch: "nanosb/a3f9c1", project: "/p/nanosandbox" })] }));
+    el.runtime = RELAY_RUNTIME;
+    await el.updateComplete;
     const drawer = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-drawer");
     await vi.waitFor(() => expect(drawer.shadowRoot?.querySelector(".files .M")?.textContent).toBe("M"));
     const titles = [...(drawer.shadowRoot?.querySelectorAll("h4") ?? [])].map((h) => h.textContent?.replace(/\s+/g, " ").trim());
@@ -407,11 +412,30 @@ describe("nsb-workspace", () => {
     el.remove();
   });
 
+  // A helper without fs_write_relay (0.3.0) hangs every upload: disabled.
+  it("upload_is_disabled_without_the_relay_capability", async () => {
+    ipc.uploads = [];
+    const el = await mount(snap(1, { panes: [pane(1)] }));
+    el.runtime = bootstrapFixture({ capabilities: ["lifecycle", "fs"] }).runtime;
+    await el.updateComplete;
+    const drawer = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-drawer");
+    await drawer.updateComplete;
+    const upload = [...(drawer.shadowRoot?.querySelectorAll<HTMLButtonElement>(".actions .btn") ?? [])][1];
+    expect(upload?.textContent?.trim()).toBe("Upload…");
+    expect(upload?.disabled).toBe(true);
+    expect(upload?.title).toContain("update Nanosandbox");
+    await (drawer as unknown as { uploadPaths(p: string[]): Promise<void> }).uploadPaths(["/Users/me/a"]);
+    expect(ipc.uploads).toEqual([]);
+    el.remove();
+  });
+
   // Upload… uses the Files tab's upload (fs_upload: same plan, limits and
   // symlink rules) into the focused pane's sandbox, with progress.
   it("uploads_into_the_focused_panes_sandbox_with_progress", async () => {
     ipc.uploads = [];
     const el = await mount(snap(2, { focused: 2 }));
+    el.runtime = RELAY_RUNTIME;
+    await el.updateComplete;
     const drawer = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-drawer");
     await vi.waitFor(() => expect(ipc.onUpload).not.toBeNull());
     dialog.picked = ["/Users/me/notes.md", "/Users/me/data"];
@@ -524,7 +548,9 @@ describe("nsb-workspace", () => {
       capabilities: ["lifecycle", "exec_pty", "logs", "metrics", "fs", "volumes", "secrets", "snapshots"],
       source: "SpawnedBundled",
       compatible: true,
-      runtime_exe: null
+      runtime_exe: null,
+      app_version: "0.3.0",
+      outdated: false
     };
     await el.updateComplete;
     expect(el.shadowRoot?.querySelector("nsb-ws-bar")).toBeNull();

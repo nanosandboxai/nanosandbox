@@ -7,6 +7,7 @@ import type { SettingsPath } from "../ipc/bindings/SettingsPath";
 import type { SettingsSnapshot } from "../ipc/bindings/SettingsSnapshot";
 import { THEMES, storedTheme, themeSet, type Theme } from "../theme";
 import { keymap } from "../keymap";
+import { outdatedMessage } from "../format";
 import { drawerStyles } from "./drawer.styles";
 
 /** How the Settings page names where the helper came from. */
@@ -229,7 +230,8 @@ export class NsbSettings extends LitElement {
   private renderRuntime(s: SettingsSnapshot) {
     const rt = s.runtime;
     if (!rt) return html`<div class="notice" role="alert">No runtime: ${s.runtime_error?.message ?? "unknown"}</div>`;
-    return html`<div class="kv">
+    return html`${rt.outdated ? html`<div class="notice" role="alert">${outdatedMessage(rt.runtime_version, rt.app_version)}</div>` : nothing}
+      <div class="kv">
         <span>Runtime</span><span>${rt.runtime_version}</span>
         <span>Protocol</span><span>${rt.protocol_version}${rt.compatible ? "" : " (incompatible)"}</span>
         <span>Source</span><span>${SOURCE_LABEL[rt.source]}</span>

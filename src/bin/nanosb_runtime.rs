@@ -54,6 +54,13 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
+    if args.get(1).map(String::as_str) == Some("--version") {
+        // Read by the desktop app to pick the newer of its bundled and an
+        // installed helper (0.3.0 helpers exit 2 here: "unknown command").
+        println!("nanosb-runtime {HELPER_VERSION}");
+        return Ok(());
+    }
+
     let socket = if let Some(path) = named_arg(&args, "--socket") {
         PathBuf::from(path)
     } else {
@@ -108,6 +115,7 @@ fn capabilities() -> Vec<Capability> {
         Capability::Restart,
         Capability::Wait,
         Capability::Images,
+        Capability::FsWriteRelay,
     ]
 }
 
@@ -1089,12 +1097,15 @@ mod tests {
         let caps = hello_caps(old);
         assert!(caps.contains(&"lifecycle".to_string()), "{caps:?}");
         assert!(!caps.contains(&"images".to_string()), "{caps:?}");
+        assert!(!caps.contains(&"fs_write_relay".to_string()), "{caps:?}");
 
         let new = serde_json::to_value(nanosb_protocol::Request::Hello(
             nanosb_protocol::HelloRequest::new("nanosb-client", v),
         ))
         .unwrap();
-        assert!(hello_caps(new).contains(&"images".to_string()));
+        let caps = hello_caps(new);
+        assert!(caps.contains(&"images".to_string()), "{caps:?}");
+        assert!(caps.contains(&"fs_write_relay".to_string()), "{caps:?}");
     }
 
     /// Regression: the helper relayed only the sandbox's side of

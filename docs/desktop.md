@@ -163,7 +163,20 @@ Resolution follows the SDK `ManagedRuntime`: `NANOSB_RUNTIME_BIN` →
 already answering `hello` on `$NANOSB_HOME/helper.sock` is reused, compatible or
 not; the app never replaces or kills another client's helper. Only when
 nothing is listening does it take `$NANOSB_HOME/helper.spawn.lock` and spawn
-`nanosb-runtime serve` detached (it outlives the app).
+`nanosb-runtime serve` detached (it outlives the app). In that case the bundled
+helper is preferred over one from `$NANOSB_HOME/bin` or `PATH` when it is newer
+(`nanosb-runtime --version`; a 0.3.0 helper has no `--version` and counts as
+older); an explicit `NANOSB_RUNTIME_BIN` always wins. A running helper is never
+replaced, even by a newer bundled one.
+
+When the helper in use is older than the app (a compatible protocol but an
+older `nanosb-runtime` version, e.g. a 0.3.0 install), a banner and the
+Settings → Runtime section say "Runtime x.y.z is older than this app (a.b.c) —
+some features are unavailable; update Nanosandbox". Upload (the Files tab and
+the Workspace drawer) needs the helper's `fs_write_relay` capability (a 0.3.0
+helper drops the upload's data frames, so every upload through it would hang):
+without it the Upload buttons are disabled with that reason as their tooltip,
+and the commands refuse with `Unsupported`.
 
 The helper and its supervisors find `gvproxy`, `libkrunfw` and the exec agent
 under `$NANOSB_HOME` (`bin/`, `libs/`, `guest-bin/`), where `scripts/install.sh`

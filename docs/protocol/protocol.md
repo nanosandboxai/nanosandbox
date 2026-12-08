@@ -58,7 +58,7 @@ check capabilities before calling an optional verb.
   client understands. The helper negotiates a version in the intersection.
 - `accept_unknown_capabilities` — optional, default `false`. `true` says the
   client ignores capability strings it does not know, so the helper may
-  advertise capabilities added after 0.3.0 (today: `images`). A hello without
+  advertise capabilities added after 0.3.0 (today: `images`, `fs_write_relay`). A hello without
   it gets only the capabilities a 0.3.0 client knows. Additive: it never
   changes the protocol version.
 
@@ -69,7 +69,7 @@ check capabilities before calling an optional verb.
   "type": "hello_ok",
   "protocol": "1.0.0",
   "helper_version": "0.3.0",
-  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty", "images"]
+  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty", "images", "fs_write_relay"]
 }
 ```
 
@@ -96,12 +96,13 @@ Clients gate optional verbs on these. The full set (`Capability::all()`):
 | `wait` | blocking `wait` verb |
 | `exec_pty` | tty `exec_stream` + live stdin/`exec_resize` frames |
 | `images` | `image_list` / `image_pull` / `image_remove` / `image_prune` — advertised by the `nanosb-runtime` helper only, never by a sandbox supervisor |
+| `fs_write_relay` | `fs_write_stream` through the `nanosb-runtime` helper relays the client's `fs_data` frames (a 0.3.0 helper does not, so an upload through it hangs) — advertised by the helper only; clients gate uploads through the helper on it |
 
 Clients must **ignore capability strings they do not know**: new
 capabilities are additive and never change the protocol version. Rust clients
 up to and including 0.3.0 (`nanosb-protocol` ≤ 0.3.0 — the `nanosb` CLI/TUI,
 the Rust SDK) reject an unknown capability in `hello_ok`, so the helper
-withholds every capability added after 0.3.0 (today: `images`) unless the
+withholds every capability added after 0.3.0 (today: `images`, `fs_write_relay`) unless the
 `hello` sent `accept_unknown_capabilities: true`. Clients built from this
 release on (`HelloRequest::new` in `nanosb-protocol`, and so `nanosb-client`,
 the Rust SDK, the desktop app and the CLI) opt in. The other language SDKs

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use nanosb_client::Sandbox;
 use tauri::AppHandle;
 
-use super::fs::{plan_upload, spawn_upload, UploadHandle, UploadPlan};
+use super::fs::{plan_upload, spawn_upload, UploadHandle, UploadPlan, UPLOAD_CAP};
 use super::sandboxes::{blocking, connect, require_cap};
 use crate::error::ApiError;
 
@@ -40,6 +40,8 @@ pub async fn fs_upload_workspace(
     blocking(move || {
         let (client, status) = connect(&app)?;
         require_cap(&status.capabilities, "fs")?;
+        // A helper without the relay fix hangs every upload (0.3.0).
+        require_cap(&status.capabilities, UPLOAD_CAP)?;
         let paths: Vec<PathBuf> = host_paths.into_iter().map(PathBuf::from).collect();
         let plan = prepare(&client.sandbox(sandbox.clone()), &paths)?;
         spawn_upload(&app, client, sandbox, plan)

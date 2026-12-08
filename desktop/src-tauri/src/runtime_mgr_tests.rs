@@ -35,7 +35,20 @@ fn cfg(dir: &Path, socket: &Path, bundled: Option<PathBuf>) -> RuntimeCfg {
         bundled,
         probe_timeout: Duration::from_millis(500),
         spawn_wait: Duration::from_secs(3),
+        version_of: version_file,
     }
+}
+
+/// Test `version_of`: the contents of `<exe>.version`, if any.
+fn version_file(exe: &Path) -> Option<String> {
+    std::fs::read_to_string(exe.with_extension("version"))
+        .ok()
+        .map(|v| v.trim().to_string())
+}
+
+fn with_version(exe: PathBuf, version: &str) -> PathBuf {
+    std::fs::write(exe.with_extension("version"), version).unwrap();
+    exe
 }
 
 fn executable_mode(path: &Path) {
@@ -133,11 +146,118 @@ fn capabilities_are_exposed() {
 }
 
 #[test]
+fn bundled_runtime_wins_when_newer_than_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("helper.sock");
+    let bundled = with_version(
+        executable(&dir.path().join("bundle/nanosb-runtime")),
+        "0.4.0",
+    );
+    let installed = executable(&dir.path().join("home/bin/nanosb-runtime"));
+    let c = cfg(dir.path(), &socket, Some(bundled.clone()));
+    // An installed 0.3.0 helper has no `--version`: unknown counts as older.
+    assert_eq!(
+        resolve_runtime(&c),
+        Some((bundled.clone(), RuntimeSource::SpawnedBundled))
+    );
+    with_version(installed.clone(), "0.3.0");
+    assert_eq!(
+        resolve_runtime(&c),
+        Some((bundled.clone(), RuntimeSource::SpawnedBundled))
+    );
+    // Same or newer installed: installed wins (as before).
+    for v in ["0.4.0", "0.5.0"] {
+        with_version(installed.clone(), v);
+        assert_eq!(
+            resolve_runtime(&c),
+            Some((installed.clone(), RuntimeSource::SpawnedInstalled))
+        );
+    }
+    // A bundled helper whose version cannot be read never displaces one.
+    std::fs::remove_file(bundled.with_extension("version")).unwrap();
+    with_version(installed.clone(), "0.1.0");
+    assert_eq!(
+        resolve_runtime(&c),
+        Some((installed.clone(), RuntimeSource::SpawnedInstalled))
+    );
+    // NANOSB_RUNTIME_BIN is explicit: it wins whatever its version.
+    let env_bin = with_version(executable(&dir.path().join("env/nanosb-runtime")), "0.1.0");
+    with_version(bundled.clone(), "0.9.0");
+    let mut c = c;
+    c.runtime_bin_env = Some(env_bin.clone());
+    assert_eq!(
+        resolve_runtime(&c),
+        Some((env_bin, RuntimeSource::SpawnedInstalled))
+    );
+}
+
+#[test]
+fn a_running_helper_is_never_replaced_by_a_newer_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = FakeHelper::with_version("0.3.0");
+    let bundled = with_version(
+        executable(&dir.path().join("bundle/nanosb-runtime")),
+        "9.9.9",
+    );
+    let spawner = RecordingSpawner::default();
+    let st = ensure_with(&cfg(dir.path(), h.path(), Some(bundled)), &spawner).unwrap();
+    assert_eq!(st.source, RuntimeSource::Running);
+    assert!(spawner.calls.lock().unwrap().is_empty());
+    assert!(h.path().exists());
+}
+
+#[test]
+fn an_older_helper_is_reported_outdated() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = FakeHelper::with_version("0.0.1");
+    let st = ensure_with(
+        &cfg(dir.path(), h.path(), None),
+        &RecordingSpawner::default(),
+    )
+    .unwrap();
+    assert!(st.outdated, "{st:?}");
+    assert!(st.compatible, "older but still compatible");
+    assert_eq!(st.app_version, APP_VERSION);
+
+    assert!(is_outdated("0.3.0", "0.3.1"));
+    assert!(!is_outdated("0.3.1", "0.3.1"));
+    assert!(!is_outdated("0.3.1-test", "0.3.1"));
+    assert!(!is_outdated("0.4.0", "0.3.1"));
+}
+
+#[test]
+fn version_line_is_parsed() {
+    assert_eq!(
+        parse_version_line("nanosb-runtime 0.3.1\n").as_deref(),
+        Some("0.3.1")
+    );
+    assert_eq!(parse_version_line("nanosb-runtime: unknown command"), None);
+    assert_eq!(parse_version_line(""), None);
+    // A script that is not a helper prints nothing usable.
+    let dir = tempfile::tempdir().unwrap();
+    let fake = dir.path().join("nanosb-runtime");
+    std::fs::write(&fake, "#!/bin/sh\nexit 2\n").unwrap();
+    executable_mode(&fake);
+    assert_eq!(helper_version_of(&fake), None);
+    let good = dir.path().join("good/nanosb-runtime");
+    std::fs::create_dir_all(good.parent().unwrap()).unwrap();
+    std::fs::write(&good, "#!/bin/sh\necho nanosb-runtime 7.8.9\n").unwrap();
+    executable_mode(&good);
+    assert_eq!(helper_version_of(&good).as_deref(), Some("7.8.9"));
+}
+
+#[test]
 fn installed_runtime_wins_over_bundled() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("helper.sock");
-    let bundled = executable(&dir.path().join("bundle/nanosb-runtime"));
-    let installed = executable(&dir.path().join("home/bin/nanosb-runtime"));
+    let bundled = with_version(
+        executable(&dir.path().join("bundle/nanosb-runtime")),
+        "0.4.0",
+    );
+    let installed = with_version(
+        executable(&dir.path().join("home/bin/nanosb-runtime")),
+        "0.4.0",
+    );
     let spawner = RecordingSpawner {
         start_fake: true,
         ..Default::default()

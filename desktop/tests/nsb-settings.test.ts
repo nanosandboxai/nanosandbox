@@ -129,6 +129,14 @@ describe("nsb-settings", () => {
     el.remove();
   });
 
+  it("warns_when_the_runtime_is_older_than_the_app", async () => {
+    ipc.snap = { ...SNAP, runtime: { ...SNAP.runtime!, runtime_version: "0.3.0", app_version: "0.3.1", outdated: true } };
+    const el = await mount();
+    expect(cells(section(el, "Runtime"))).toContain("Runtime 0.3.0 is older than this app (0.3.1)");
+    el.remove();
+    ipc.snap = SNAP;
+  });
+
   it("shows_why_there_is_no_runtime", async () => {
     ipc.snap = { ...SNAP, runtime: null, runtime_error: { code: "RuntimeUnavailable", message: "no helper on helper.sock" } };
     const el = await mount();

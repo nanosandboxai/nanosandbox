@@ -113,6 +113,19 @@ describe("nsb-shell", () => {
     el.remove();
   });
 
+  it("shows_outdated_banner_for_an_older_runtime", async () => {
+    boot.next = bootstrapFixture({ runtime_version: "0.3.0", app_version: "0.3.1", outdated: true });
+    const el = await mount();
+    expect(text(el)).toContain(
+      "Runtime 0.3.0 is older than this app (0.3.1) — some features are unavailable; update Nanosandbox."
+    );
+    el.remove();
+    boot.next = bootstrapFixture();
+    const current = await mount();
+    expect(text(current)).not.toContain("older than this app");
+    current.remove();
+  });
+
   it("shows_incompatible_banner_when_helper_refuses_hello", async () => {
     boot.next = null;
     boot.error = { code: "RuntimeIncompatible", message: "refused" };

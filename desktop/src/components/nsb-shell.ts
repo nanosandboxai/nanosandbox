@@ -22,7 +22,7 @@ import { applyPatch, runningCount, startingCount } from "../sandboxes";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { AppBootstrap } from "../ipc/bindings/AppBootstrap";
 import type { RuntimeUpdate } from "../ipc/bindings/RuntimeUpdate";
-import { ago, majorMinor } from "../format";
+import { ago, majorMinor, outdatedMessage } from "../format";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
 import type { ProjectPill } from "../ipc/bindings/ProjectPill";
@@ -501,6 +501,9 @@ export class NsbShell extends LitElement {
     const rt = this.bootstrap?.runtime;
     if (rt && !rt.compatible) {
       return html`<div class="banner warn" role="alert">${incompatibleMessage(rt.runtime_version)}</div>`;
+    }
+    if (rt?.outdated) {
+      return html`<div class="banner warn" role="alert">${outdatedMessage(rt.runtime_version, rt.app_version)}</div>`;
     }
     return nothing;
   }

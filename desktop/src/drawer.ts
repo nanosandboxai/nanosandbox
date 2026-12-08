@@ -26,6 +26,20 @@ export function visibleTabs(capabilities: readonly string[]): TabDef[] {
   return DRAWER_TABS.filter((t) => t.cap === null || capabilities.includes(t.cap));
 }
 
+/**
+ * The helper capability uploads need: `fs_write_stream` relayed through the
+ * helper (a 0.3.0 helper drops the client's data frames, so uploads hang).
+ * Mirrors the Rust `commands::fs::UPLOAD_CAP`.
+ */
+export const UPLOAD_CAP = "fs_write_relay";
+
+/** Why Upload is disabled with these capabilities, or `null` when it works. */
+export function uploadBlocked(capabilities: readonly string[]): string | null {
+  return capabilities.includes(UPLOAD_CAP)
+    ? null
+    : "Upload needs a newer runtime (the fs_write_relay capability) — update Nanosandbox";
+}
+
 /** Lines the Logs tab keeps (older ones scroll away). */
 export const MAX_LOG_LINES = 2000;
 

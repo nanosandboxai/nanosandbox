@@ -45,3 +45,8 @@ export function ago(ms: number, now: number): string | null {
   if (s < 2 * 86_400) return "yesterday";
   return `${Math.floor(s / 86_400)}d ago`;
 }
+
+/** The warning for a compatible runtime helper older than this app. */
+export function outdatedMessage(runtimeVersion: string, appVersion: string): string {
+  return `Runtime ${runtimeVersion} is older than this app (${appVersion}) — some features are unavailable; update Nanosandbox.`;
+}

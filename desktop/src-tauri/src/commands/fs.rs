@@ -29,6 +29,10 @@ pub const MAX_UPLOAD_SIZE: u64 = 100 * 1024 * 1024;
 
 /// Most files one upload may carry (a dropped folder is walked).
 pub const MAX_UPLOAD_FILES: usize = 10_000;
+/// The helper capability uploads need: `fs_write_stream` relayed through the
+/// helper (a 0.3.0 helper drops the client's `fs_data` frames, so uploads
+/// through it hang). The UI disables Upload without it.
+pub const UPLOAD_CAP: &str = "fs_write_relay";
 
 /// Bytes per `fs_write_stream` frame.
 const UPLOAD_CHUNK: usize = 256 * 1024;
@@ -414,6 +418,8 @@ pub async fn fs_upload(
     blocking(move || {
         let (client, status) = connect(&app)?;
         require_cap(&status.capabilities, "fs")?;
+        // A helper without the relay fix hangs every upload (0.3.0).
+        require_cap(&status.capabilities, UPLOAD_CAP)?;
         let paths: Vec<PathBuf> = host_paths.into_iter().map(PathBuf::from).collect();
         let plan = plan_upload(&paths, &dest)?;
         spawn_upload(&app, client, sandbox, plan)
@@ -569,6 +575,19 @@ mod tests {
         assert!(guest_dest("home").is_err());
         assert!(guest_dest("/home/../etc").is_err());
         assert!(guest_dest("/a/./b").is_err());
+    }
+
+    #[test]
+    fn upload_cap_matches_the_ui() {
+        let ui = include_str!("../../../src/drawer.ts");
+        assert!(
+            ui.contains(&format!("export const UPLOAD_CAP = \"{UPLOAD_CAP}\";")),
+            "desktop/src/drawer.ts UPLOAD_CAP differs from {UPLOAD_CAP}"
+        );
+        assert_eq!(
+            UPLOAD_CAP,
+            nanosb_protocol::Capability::FsWriteRelay.as_str()
+        );
     }
 
     #[test]
