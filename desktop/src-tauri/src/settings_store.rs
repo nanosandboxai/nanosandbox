@@ -1,0 +1,504 @@
+//! The app's settings: `$NANOSB_HOME/desktop/settings.json`.
+//!
+//! Rust owns the file: the WebView reads it with `settings_get` and changes
+//! it with `settings_set(patch)` (a JSON merge patch), never by writing it.
+//! It is versioned ([`SETTINGS_VERSION`]) and written atomically (tmp file,
+//! fsync, rename, fsync the directory).
+//!
+//! Loading is lenient: a missing file is the built-in defaults; an
+//! unreadable or corrupt file, or one a newer app wrote, is moved to
+//! `settings.json.bak` and the defaults are used; unknown fields are
+//! ignored; a field with a wrong type or an out-of-range value falls back to
+//! its built-in value. Each fallback is a notice the user sees.
+//!
+//! Secrets are never stored here: provider key values live in the OS
+//! keychain ([`crate::keys`]).
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use ts_rs::TS;
+
+use crate::error::{ApiError, ApiErrorCode};
+use crate::persist::PersistedWorkspace;
+use crate::store::Layout;
+
+/// The settings file under `$NANOSB_HOME/desktop`.
+pub const SETTINGS_FILE: &str = "settings.json";
+/// The schema version this app reads and writes.
+pub const SETTINGS_VERSION: u32 = 1;
+
+/// Terminal font sizes (px) the app accepts.
+pub const FONT_SIZE_MIN: u32 = 10;
+pub const FONT_SIZE_MAX: u32 = 20;
+/// Terminal scrollback (lines) the app accepts.
+pub const SCROLLBACK_MIN: u32 = 1_000;
+pub const SCROLLBACK_MAX: u32 = 100_000;
+/// The most vCPUs / memory (MiB) a default may ask for.
+pub const MAX_CPUS: u32 = 64;
+pub const MIN_MEMORY_MB: u32 = 256;
+pub const MAX_MEMORY_MB: u32 = 256 * 1024;
+
+/// Where New sandbox's project comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum ProjectDefault {
+    /// The title bar's selected project, else the focused pane's, else the
+    /// most recent one (the behaviour before this setting existed).
+    #[default]
+    LastUsed,
+    /// Start with no project unless the title bar has one selected.
+    Ask,
+}
+
+/// What New sandbox starts with (the sheet can still override each value).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SandboxDefaults {
+    /// The pre-selected agent (`/add` name); `None` = the first in the catalog.
+    pub agent: Option<String>,
+    /// Default model per agent (`/add` name → model id).
+    pub models: BTreeMap<String, String>,
+    /// vCPUs; `None` = each agent's built-in value.
+    pub cpus: Option<u32>,
+    /// Memory in MiB; `None` = each agent's built-in value.
+    pub memory_mb: Option<u32>,
+    /// Sandbox lifetime; `None` = no timeout.
+    #[ts(type = "number | null")]
+    pub timeout_secs: Option<u64>,
+    /// `default` | `accept-edits` | `allow-all`; `None` = `default`.
+    pub permissions: Option<String>,
+    pub project: ProjectDefault,
+}
+
+/// Provider keys: where agent creation may look besides the app's own
+/// environment and the keychain.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct KeySettings {
+    /// Run the login shell once at launch and import the known provider key
+    /// names from it (off by default).
+    pub import_login_shell: bool,
+}
+
+/// xterm's cursor shapes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum CursorStyle {
+    #[default]
+    Block,
+    Bar,
+    Underline,
+}
+
+/// Every terminal pane's look (applied live).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct TerminalSettings {
+    /// Font size in px ([`FONT_SIZE_MIN`]..=[`FONT_SIZE_MAX`]).
+    pub font_size: u32,
+    /// Lines kept per terminal ([`SCROLLBACK_MIN`]..=[`SCROLLBACK_MAX`]).
+    pub scrollback: u32,
+    pub cursor_style: CursorStyle,
+    pub cursor_blink: bool,
+}
+
+impl Default for TerminalSettings {
+    fn default() -> Self {
+        Self {
+            font_size: 12,
+            scrollback: 5_000,
+            cursor_style: CursorStyle::Block,
+            cursor_blink: true,
+        }
+    }
+}
+
+/// The app's colour theme.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum ThemePref {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct AppearanceSettings {
+    pub theme: ThemePref,
+    /// The layout of a new (empty) workspace; the Workspace's toggle still
+    /// switches the current one.
+    pub default_layout: Layout,
+    /// The theme the WebView used to keep in `localStorage` has been moved
+    /// here (done once).
+    pub theme_migrated: bool,
+}
+
+/// `settings.json`. Never holds a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct Settings {
+    pub version: u32,
+    pub defaults: SandboxDefaults,
+    pub keys: KeySettings,
+    pub terminal: TerminalSettings,
+    pub appearance: AppearanceSettings,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: SETTINGS_VERSION,
+            defaults: SandboxDefaults::default(),
+            keys: KeySettings::default(),
+            terminal: TerminalSettings::default(),
+            appearance: AppearanceSettings::default(),
+        }
+    }
+}
+
+/// What `settings_get` returns: the settings, and what was wrong with the
+/// saved file (each such value now uses its built-in default).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SettingsView {
+    pub settings: Settings,
+    pub notices: Vec<String>,
+}
+
+// ── Validation ────────────────────────────────────────────────────────────
+
+/// The agents a default may name (`/add`'s list).
+fn known_agent(name: &str) -> bool {
+    nanosb_commands::SUPPORTED_AGENTS.contains(&name)
+}
+
+/// A value `/add` can carry (no whitespace; the parser has no quoting).
+fn one_token(v: &str) -> bool {
+    !v.is_empty() && !v.chars().any(char::is_whitespace)
+}
+
+impl Settings {
+    /// Reset every invalid value to its built-in default; one message per
+    /// value reset (empty when everything was valid).
+    pub fn sanitize(&mut self) -> Vec<String> {
+        let mut out = Vec::new();
+        let builtin = Settings::default();
+        self.version = SETTINGS_VERSION;
+
+        let d = &mut self.defaults;
+        if let Some(agent) = &d.agent {
+            if !known_agent(agent) {
+                out.push(format!(
+                    "defaults.agent '{agent}' is not a known agent; using the first agent"
+                ));
+                d.agent = None;
+            }
+        }
+        d.models.retain(|agent, model| {
+            let ok = known_agent(agent) && one_token(model);
+            if !ok {
+                out.push(format!(
+                    "defaults.models: '{agent}' → '{model}' is not a valid default; using the agent's default"
+                ));
+            }
+            ok
+        });
+        if let Some(c) = d.cpus {
+            if !(1..=MAX_CPUS).contains(&c) {
+                out.push(format!(
+                    "defaults.cpus {c} is outside 1–{MAX_CPUS}; using each agent's default"
+                ));
+                d.cpus = None;
+            }
+        }
+        if let Some(m) = d.memory_mb {
+            if !(MIN_MEMORY_MB..=MAX_MEMORY_MB).contains(&m) {
+                out.push(format!(
+                    "defaults.memory_mb {m} is outside {MIN_MEMORY_MB}–{MAX_MEMORY_MB} MiB; using each agent's default"
+                ));
+                d.memory_mb = None;
+            }
+        }
+        if let Some(t) = d.timeout_secs {
+            if t == 0 || t > u64::from(u32::MAX) {
+                out.push(format!(
+                    "defaults.timeout_secs {t} is not a valid timeout; using no timeout"
+                ));
+                d.timeout_secs = None;
+            }
+        }
+        if let Some(p) = &d.permissions {
+            if p.parse::<sandbox::Permissions>().is_err() {
+                out.push(format!(
+                    "defaults.permissions '{p}' is not default, accept-edits or allow-all; using default"
+                ));
+                d.permissions = None;
+            }
+        }
+
+        let t = &mut self.terminal;
+        if !(FONT_SIZE_MIN..=FONT_SIZE_MAX).contains(&t.font_size) {
+            out.push(format!(
+                "terminal.font_size {} is outside {FONT_SIZE_MIN}–{FONT_SIZE_MAX} px; using {}",
+                t.font_size, builtin.terminal.font_size
+            ));
+            t.font_size = builtin.terminal.font_size;
+        }
+        if !(SCROLLBACK_MIN..=SCROLLBACK_MAX).contains(&t.scrollback) {
+            out.push(format!(
+                "terminal.scrollback {} is outside {SCROLLBACK_MIN}–{SCROLLBACK_MAX} lines; using {}",
+                t.scrollback, builtin.terminal.scrollback
+            ));
+            t.scrollback = builtin.terminal.scrollback;
+        }
+        out
+    }
+}
+
+/// Deserialize a section field by field over its defaults: a field with a
+/// wrong type keeps its default (one notice each); unknown fields are ignored.
+fn lenient<T: Serialize + DeserializeOwned + Default>(
+    name: &str,
+    saved: Option<&Value>,
+    notices: &mut Vec<String>,
+) -> T {
+    let Ok(Value::Object(mut base)) = serde_json::to_value(T::default()) else {
+        return T::default();
+    };
+    match saved {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(fields)) => {
+            for (key, value) in fields {
+                let mut trial = base.clone();
+                trial.insert(key.clone(), value.clone());
+                match serde_json::from_value::<T>(Value::Object(trial.clone())) {
+                    Ok(_) => base = trial,
+                    Err(e) => notices.push(format!(
+                        "{name}.{key} is not valid ({e}); using the built-in value"
+                    )),
+                }
+            }
+        }
+        Some(_) => notices.push(format!(
+            "{name} is not an object; using the built-in values"
+        )),
+    }
+    serde_json::from_value(Value::Object(base)).unwrap_or_default()
+}
+
+/// Settings from a parsed `settings.json` value (lenient; see the module doc).
+pub fn from_value(value: &Value) -> (Settings, Vec<String>) {
+    let mut notices = Vec::new();
+    let mut s = Settings {
+        version: SETTINGS_VERSION,
+        defaults: lenient("defaults", value.get("defaults"), &mut notices),
+        keys: lenient("keys", value.get("keys"), &mut notices),
+        terminal: lenient("terminal", value.get("terminal"), &mut notices),
+        appearance: lenient("appearance", value.get("appearance"), &mut notices),
+    };
+    notices.extend(s.sanitize());
+    (s, notices)
+}
+
+// ── Load / write ──────────────────────────────────────────────────────────
+
+/// `$NANOSB_HOME/desktop/settings.json`.
+pub fn settings_file(home: &Path) -> PathBuf {
+    crate::persist::desktop_dir(home).join(SETTINGS_FILE)
+}
+
+fn backup_path(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(".bak");
+    PathBuf::from(name)
+}
+
+/// Move an unusable file to `<file>.bak`; the notice says why and where.
+fn set_aside(file: &Path, why: &str) -> String {
+    let bak = backup_path(file);
+    let moved = match std::fs::rename(file, &bak) {
+        Ok(()) => format!("moved to {}", bak.display()),
+        Err(e) => format!("could not be moved to {} ({e})", bak.display()),
+    };
+    format!(
+        "{} {why}; using the built-in settings ({moved})",
+        file.display()
+    )
+}
+
+/// Read `file` (see the module doc for every fallback).
+pub fn load(file: &Path) -> SettingsView {
+    let defaults = |notice: Option<String>| SettingsView {
+        settings: Settings::default(),
+        notices: notice.into_iter().collect(),
+    };
+    let bytes = match std::fs::read(file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return defaults(None),
+        Err(e) => return defaults(Some(set_aside(file, &format!("could not be read ({e})")))),
+    };
+    let value: Value = match serde_json::from_slice(&bytes) {
+        Ok(v @ Value::Object(_)) => v,
+        Ok(_) => return defaults(Some(set_aside(file, "is not a JSON object"))),
+        Err(e) => return defaults(Some(set_aside(file, &format!("is not valid JSON ({e})")))),
+    };
+    match value.get("version").map(Value::as_u64) {
+        None => {}
+        Some(Some(v)) if v <= u64::from(SETTINGS_VERSION) => {}
+        Some(Some(v)) => {
+            return defaults(Some(set_aside(
+                file,
+                &format!("has unsupported version {v} (this app reads version {SETTINGS_VERSION})"),
+            )))
+        }
+        Some(None) => return defaults(Some(set_aside(file, "has a version that is not a number"))),
+    }
+    let (settings, notices) = from_value(&value);
+    SettingsView {
+        settings,
+        notices: notices
+            .into_iter()
+            .map(|n| format!("settings.json: {n}"))
+            .collect(),
+    }
+}
+
+/// Write `settings` to `file` atomically (mode 0600).
+pub fn write_atomic(file: &Path, settings: &Settings) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = file.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let json = serde_json::to_vec_pretty(settings)?;
+    let tmp = dir.join(format!(".{SETTINGS_FILE}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(&json)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, file)?;
+        std::fs::File::open(dir)?.sync_all()
+    })();
+    if result.is_err() {
+        // Best effort: the original error is what matters.
+        std::fs::remove_file(&tmp).ok();
+    }
+    result
+}
+
+/// RFC 7386 JSON merge patch: objects merge, `null` removes (→ the field's
+/// default), anything else replaces.
+pub fn merge_patch(target: &mut Value, patch: &Value) {
+    match patch {
+        Value::Object(fields) => {
+            if !target.is_object() {
+                *target = Value::Object(Map::new());
+            }
+            if let Value::Object(t) = target {
+                for (k, v) in fields {
+                    if v.is_null() {
+                        t.remove(k);
+                    } else {
+                        merge_patch(t.entry(k.clone()).or_insert(Value::Null), v);
+                    }
+                }
+            }
+        }
+        other => *target = other.clone(),
+    }
+}
+
+/// `current` with `patch` applied, strictly: a wrong type or an invalid
+/// value is a `Conflict` naming it (nothing changes).
+pub fn patched(current: &Settings, patch: &Value) -> Result<Settings, ApiError> {
+    let conflict = |m: String| ApiError::new(ApiErrorCode::Conflict, m);
+    if !patch.is_object() {
+        return Err(conflict("a settings patch must be a JSON object".into()));
+    }
+    let mut value = serde_json::to_value(current)
+        .map_err(|e| ApiError::internal(format!("serialize settings: {e}")))?;
+    merge_patch(&mut value, patch);
+    let mut next: Settings =
+        serde_json::from_value(value).map_err(|e| conflict(format!("invalid setting: {e}")))?;
+    let problems = next.sanitize();
+    if !problems.is_empty() {
+        return Err(conflict(problems.join("; ")));
+    }
+    Ok(next)
+}
+
+/// The app's settings: the file and the current value (managed state).
+pub struct SettingsStore {
+    file: PathBuf,
+    current: Mutex<SettingsView>,
+}
+
+impl SettingsStore {
+    /// Load `file` (see [`load`]).
+    pub fn open(file: PathBuf) -> Self {
+        let view = load(&file);
+        for n in &view.notices {
+            eprintln!("nanosb-desktop: warning: {n}");
+        }
+        Self {
+            file,
+            current: Mutex::new(view),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SettingsView> {
+        self.current.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn view(&self) -> SettingsView {
+        self.lock().clone()
+    }
+
+    pub fn get(&self) -> Settings {
+        self.lock().settings.clone()
+    }
+
+    /// Apply `patch`, write the file, and return the new settings. Load
+    /// notices are cleared once the user saves (the file now holds valid
+    /// values).
+    pub fn update(&self, patch: &Value) -> Result<Settings, ApiError> {
+        let mut cur = self.lock();
+        let next = patched(&cur.settings, patch)?;
+        write_atomic(&self.file, &next).map_err(|e| {
+            ApiError::internal(format!("could not save {}: {e}", self.file.display()))
+        })?;
+        cur.settings = next.clone();
+        cur.notices.clear();
+        Ok(next)
+    }
+}
+
+/// A workspace with no panes starts in the user's default layout.
+pub fn apply_default_layout(ws: &mut PersistedWorkspace, layout: Layout) {
+    if ws.panes.is_empty() {
+        ws.layout = layout;
+    }
+}
+
+#[cfg(test)]
+#[path = "settings_store_tests.rs"]
+mod tests;

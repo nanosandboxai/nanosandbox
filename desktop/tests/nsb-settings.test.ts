@@ -1,37 +1,15 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentOption } from "../src/ipc/bindings/AgentOption";
+import type { Settings } from "../src/ipc/bindings/Settings";
 import type { SettingsSnapshot } from "../src/ipc/bindings/SettingsSnapshot";
 import { bootstrapFixture } from "./fixtures";
-
-const ipc = vi.hoisted(() => ({
-  snap: null as SettingsSnapshot | null,
-  revealed: [] as string[],
-  revealError: null as unknown,
-  opened: [] as string[]
-}));
-
-vi.mock("@tauri-apps/plugin-opener", () => ({
-  openUrl: async (url: string) => {
-    ipc.opened.push(url);
-  }
-}));
-
-vi.mock("../src/ipc/client", async (importOriginal) => {
-  const real = await importOriginal<typeof import("../src/ipc/client")>();
-  return {
-    ...real,
-    settingsSnapshot: async () => {
-      if (!ipc.snap) throw { code: "RuntimeUnavailable", message: "no helper" };
-      return ipc.snap;
-    },
-    settingsReveal: async (which: string) => {
-      ipc.revealed.push(which);
-      if (ipc.revealError) throw ipc.revealError;
-    }
-  };
-});
-
-const { NsbSettings, SOURCE_LABEL, pathRows } = await import("../src/components/nsb-settings");
-const { keymap } = await import("../src/keymap");
+import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
+import "../src/components/nsb-settings";
+import type { NsbSettings } from "../src/components/nsb-settings";
+import { SOURCE_LABEL, pathRows } from "../src/components/nsb-settings-storage";
+import { keymap } from "../src/keymap";
+import { defaultSettings, loadSettings, resetSettingsForTests, settings } from "../src/settings";
+import { SECTIONS, findSettings, visibleSections } from "../src/settings-search";
 
 type El = InstanceType<typeof NsbSettings>;
 
@@ -44,110 +22,295 @@ const SNAP: SettingsSnapshot = {
   desktop_dir: "/Users/me/.nanosandbox/desktop",
   workspace_file: "/Users/me/.nanosandbox/desktop/workspace.json",
   recent_file: "/Users/me/.nanosandbox/desktop/recent.json",
+  settings_file: "/Users/me/.nanosandbox/desktop/settings.json",
   logs_dir: "/Users/me/.nanosandbox/sandboxes",
   license: "Apache-2.0",
   repository: "https://github.com/nanosandboxai/nanosandbox",
   docs: "https://nanosandboxai.github.io"
 };
 
-async function mount(): Promise<El> {
+const agentOpt = (name: string, label: string, models: string[]): AgentOption => ({
+  name,
+  label,
+  provider: null,
+  providers: [],
+  models,
+  default_model: models[0] ?? null,
+  cpus: 2,
+  memory_mb: 2048,
+  browser_sign_in: true
+});
+
+const CATALOG = [agentOpt("claude", "Claude Code", ["claude-opus-4", "claude-sonnet-4-5"]), agentOpt("codex", "Codex", ["gpt-5"])];
+
+interface Backend {
+  snap: SettingsSnapshot | null;
+  settings: Settings;
+  patches: unknown[];
+  revealed: string[];
+  opened: string[];
+  revealError: unknown;
+  setError: unknown;
+}
+
+function backend(over: Partial<Backend> = {}): Backend {
+  const b: Backend = { snap: SNAP, settings: defaultSettings(), patches: [], revealed: [], opened: [], revealError: null, setError: null, ...over };
+  stubIpc({
+    settings_snapshot: () => {
+      if (!b.snap) throw { code: "RuntimeUnavailable", message: "no helper" };
+      return b.snap;
+    },
+    settings_reveal: (a) => {
+      b.revealed.push(String(a.which));
+      if (b.revealError) throw b.revealError;
+      return null;
+    },
+    settings_get: () => ({ settings: b.settings, notices: [] }),
+    settings_set: (a) => {
+      b.patches.push(a.patch);
+      if (b.setError) throw b.setError;
+      const p = a.patch as { defaults?: Partial<Settings["defaults"]> | null; appearance?: Partial<Settings["appearance"]> };
+      b.settings = {
+        ...b.settings,
+        defaults: p.defaults === null ? defaultSettings().defaults : { ...b.settings.defaults, ...(p.defaults ?? {}) },
+        appearance: { ...b.settings.appearance, ...(p.appearance ?? {}) }
+      };
+      return b.settings;
+    },
+    agents_catalog: () => CATALOG,
+    "plugin:opener|open_url": (a) => {
+      b.opened.push(String(a.url));
+      return null;
+    }
+  });
+  return b;
+}
+
+async function settle(el: Element & { updateComplete: Promise<boolean> }): Promise<void> {
+  for (let i = 0; i < 3; i++) {
+    await new Promise((r) => setTimeout(r, 0));
+    await el.updateComplete;
+  }
+}
+
+async function mount(section: string | null = null): Promise<El> {
+  try {
+    if (section) window.localStorage.setItem("nsb.settings.section", section);
+    else window.localStorage.removeItem("nsb.settings.section");
+  } catch (err) {
+    console.warn(String(err));
+  }
   const el = document.createElement("nsb-settings") as El;
   document.body.append(el);
   await vi.waitFor(() => expect(el.snap !== null || el.error !== null).toBe(true));
-  await el.updateComplete;
+  await settle(el);
   return el;
 }
 
-const section = (el: El, name: string) => el.shadowRoot?.querySelector<HTMLElement>(`section[aria-label="${name}"]`);
-const text = (node: Element | null | undefined) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
-/** A section's `.kv` pairs and notes, one space between cells. */
-const cells = (node: Element | null | undefined) =>
-  [...(node?.querySelectorAll(".kv > span, .cap, .hint, .notice") ?? [])].map((c) => text(c)).join(" ");
+/** The visible section element. */
+function page(el: El): HTMLElement & { updateComplete: Promise<boolean> } {
+  const p = el.shadowRoot?.querySelector<HTMLElement & { updateComplete: Promise<boolean> }>(".content > :last-child");
+  if (!p) throw new Error("no section");
+  return p;
+}
+
+const text = (node: Element | ShadowRoot | null | undefined) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
+const card = (el: El, name: string) => page(el).shadowRoot?.querySelector<HTMLElement>(`section[aria-label="${name}"]`);
+/** A card's rows as "label value" strings. */
+const rows = (node: Element | null | undefined) => [...(node?.querySelectorAll(".row") ?? [])].map((r) => text(r));
+const navItems = (el: El) => [...(el.shadowRoot?.querySelectorAll("nav button") ?? [])].map((b) => text(b));
+
+afterEach(() => {
+  document.body.innerHTML = "";
+  clearIpc();
+  resetSettingsForTests();
+});
+
+describe("settings search", () => {
+  it("filters_sections_and_finds_rows", () => {
+    expect(visibleSections("").map((s) => s.key)).toEqual(SECTIONS.map((s) => s.key));
+    expect(visibleSections("scroll").map((s) => s.key)).toEqual(["terminal"]);
+    expect(findSettings("socket").map((e) => [e.section, e.label])).toEqual([["storage", "Helper socket"]]);
+    expect(findSettings("licen").map((e) => e.label)).toEqual(["Licence"]);
+    expect(findSettings("  ")).toEqual([]);
+    expect(visibleSections("zzz")).toEqual([]);
+  });
+});
 
 describe("nsb-settings", () => {
-  it("shows_runtime_paths_keyboard_and_about", async () => {
-    ipc.snap = SNAP;
+  it("shows_the_variant_a_sub_navigation", async () => {
+    backend();
     const el = await mount();
-    const rt = cells(section(el, "Runtime"));
-    expect(rt).toContain("Runtime 0.3.0");
-    expect(rt).toContain("Protocol 1.0.0");
+    const groups = [...(el.shadowRoot?.querySelectorAll("nav .grp") ?? [])].map((g) => text(g));
+    expect(groups).toEqual([...new Set(SECTIONS.map((s) => s.group))]);
+    expect(navItems(el)).toEqual(SECTIONS.map((s) => `${s.icon}${s.title}`));
+    expect(el.shadowRoot?.querySelector("nav button.on")?.getAttribute("aria-current")).toBe("page");
+    expect(text(page(el).shadowRoot?.querySelector(".h2"))).toBe("Sandbox defaults");
+  });
+
+  it("remembers_the_selected_section", async () => {
+    backend();
+    const el = await mount();
+    [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>("nav button") ?? [])].find((b) => text(b).endsWith("About"))?.click();
+    await settle(el);
+    expect(text(page(el).shadowRoot?.querySelector(".h2"))).toBe("About");
+    el.remove();
+    const again = await mount("about");
+    expect(again.section).toBe("about");
+    expect(window.localStorage.getItem("nsb.settings.section")).toBe("about");
+  });
+
+  it("find_a_setting_filters_jumps_and_highlights", async () => {
+    backend();
+    const el = await mount();
+    const input = el.shadowRoot?.querySelector<HTMLInputElement>('input[aria-label="Find a setting"]');
+    if (!input) throw new Error("no filter");
+    input.value = "socket";
+    input.dispatchEvent(new Event("input"));
+    await vi.waitFor(() => expect(el.section).toBe("storage"));
+    await settle(el);
+    expect(navItems(el)).toEqual(["◎Runtime & storage"]);
+    await settle(page(el));
+    const mark = page(el).shadowRoot?.querySelector(".row.hit mark");
+    expect(text(mark)).toBe("socket");
+    input.value = "nothing-matches";
+    input.dispatchEvent(new Event("input"));
+    await settle(el);
+    expect(text(el.shadowRoot?.querySelector('nav [role="status"]'))).toContain("No setting matches");
+  });
+
+  it("runtime_and_storage_show_the_helper_and_paths", async () => {
+    backend();
+    const el = await mount("storage");
+    const rt = rows(card(el, "Runtime")).join(" | ");
+    expect(rt).toContain("Version 0.3.0 · protocol 1.0.0");
     expect(rt).toContain(`Source ${SOURCE_LABEL.SpawnedBundled}`);
     expect(rt).toContain("/home/u/.nanosandbox/helper.sock");
-    expect(rt).toContain("/usr/local/bin/nanosb-runtime");
-    expect(rt).toContain("lifecycle secrets");
-    expect(rt).toContain("never restarts or stops it");
-    // No restart: the helper is shared.
-    expect(rt.toLowerCase()).not.toContain("restart helper");
-    expect(section(el, "Runtime")?.querySelector("button")).toBeNull();
-
+    expect([...(card(el, "Runtime")?.querySelectorAll(".chip") ?? [])].map((c) => text(c))).toEqual(["lifecycle", "secrets"]);
+    expect(text(card(el, "Runtime"))).toContain("never restarts or stops it");
+    expect(card(el, "Runtime")?.querySelector("button")).toBeNull();
     expect(pathRows(SNAP).map((r) => [r.label, r.reveal])).toEqual([
       ["NANOSB_HOME", "NanosbHome"],
       ["Desktop data", "DesktopData"],
       ["Sandbox logs", "Logs"]
     ]);
-    expect(text(section(el, "Paths"))).toContain("workspace.json, recent.json");
-
-    const keys = [...(section(el, "Keyboard")?.querySelectorAll("tr") ?? [])].map((r) => r.querySelector("td")?.textContent);
-    expect(keys).toEqual(keymap().map((k) => k.keys));
-
-    const about = cells(section(el, "About"));
-    const logo = section(el, "About")?.querySelector<HTMLImageElement>("img.logo");
-    expect(logo?.getAttribute("src")).toMatch(/logo\.svg$|^data:image\/svg\+xml/);
-    expect(logo?.alt).toBe("Nanosandbox");
-    expect(about).toContain("Version 0.3.0");
-    expect(about).toContain("Licence Apache-2.0");
-    section(el, "About")?.querySelector("a")?.click();
-    await vi.waitFor(() => expect(ipc.opened).toEqual(["https://github.com/nanosandboxai/nanosandbox"]));
-    el.remove();
+    expect(text(card(el, "Data location"))).toContain("workspace.json, recent.json, settings.json");
   });
 
   it("reveals_and_copies_paths", async () => {
-    ipc.snap = SNAP;
-    ipc.revealed = [];
-    const el = await mount();
-    el.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-label="Reveal Sandbox logs"]')?.click();
-    await vi.waitFor(() => expect(ipc.revealed).toEqual(["Logs"]));
-    ipc.revealError = { code: "NotFound", message: "/Users/me/.nanosandbox/sandboxes does not exist yet" };
-    el.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-label="Reveal Desktop data"]')?.click();
-    await vi.waitFor(() => expect(text(el.shadowRoot?.querySelector('[role="status"]'))).toContain("does not exist yet"));
-    ipc.revealError = null;
+    const b = backend();
+    const el = await mount("storage");
+    const root = page(el).shadowRoot;
+    root?.querySelector<HTMLButtonElement>('button[aria-label="Reveal Sandbox logs"]')?.click();
+    await vi.waitFor(() => expect(b.revealed).toEqual(["Logs"]));
+    b.revealError = { code: "NotFound", message: "/Users/me/.nanosandbox/sandboxes does not exist yet" };
+    root?.querySelector<HTMLButtonElement>('button[aria-label="Reveal Desktop data"]')?.click();
+    await vi.waitFor(() => expect(text(page(el).shadowRoot?.querySelector('[role="status"]'))).toContain("does not exist yet"));
     const writes: string[] = [];
     Object.defineProperty(navigator, "clipboard", { value: { writeText: async (t: string) => void writes.push(t) }, configurable: true });
-    el.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-label="Copy NANOSB_HOME path"]')?.click();
+    root?.querySelector<HTMLButtonElement>('button[aria-label="Copy NANOSB_HOME path"]')?.click();
     await vi.waitFor(() => expect(writes).toEqual(["/Users/me/.nanosandbox"]));
-    el.remove();
-  });
-
-  it("switches_the_theme", async () => {
-    ipc.snap = SNAP;
-    const el = await mount();
-    const seg = [...(section(el, "Appearance")?.querySelectorAll<HTMLButtonElement>(".seg button") ?? [])];
-    expect(seg.map((b) => b.textContent?.trim())).toEqual(["Dark", "Light", "System"]);
-    seg[1]?.click();
-    await el.updateComplete;
-    expect(document.documentElement.dataset.theme).toBe("light");
-    expect(seg[1]?.getAttribute("aria-pressed")).toBe("true");
-    seg[0]?.click();
-    expect(document.documentElement.dataset.theme).toBe("dark");
-    el.remove();
   });
 
   it("warns_when_the_runtime_is_older_than_the_app", async () => {
-    ipc.snap = { ...SNAP, runtime: { ...SNAP.runtime!, runtime_version: "0.3.0", app_version: "0.3.1", outdated: true } };
-    const el = await mount();
-    expect(cells(section(el, "Runtime"))).toContain("Runtime 0.3.0 is older than this app (0.3.1)");
-    el.remove();
-    ipc.snap = SNAP;
+    backend({ snap: { ...SNAP, runtime: { ...SNAP.runtime!, runtime_version: "0.3.0", app_version: "0.3.1", outdated: true } } });
+    const el = await mount("storage");
+    expect(text(card(el, "Runtime"))).toContain("Runtime 0.3.0 is older than this app (0.3.1)");
   });
 
   it("shows_why_there_is_no_runtime", async () => {
-    ipc.snap = { ...SNAP, runtime: null, runtime_error: { code: "RuntimeUnavailable", message: "no helper on helper.sock" } };
-    const el = await mount();
-    expect(cells(section(el, "Runtime"))).toContain("No runtime: no helper on helper.sock");
-    ipc.snap = null;
-    const failed = await mount();
-    expect(text(failed.shadowRoot?.querySelector('[role="alert"]'))).toBe("no helper");
+    backend({ snap: { ...SNAP, runtime: null, runtime_error: { code: "RuntimeUnavailable", message: "no helper on helper.sock" } } });
+    const el = await mount("storage");
+    expect(text(card(el, "Runtime"))).toContain("No runtime: no helper on helper.sock");
     el.remove();
-    failed.remove();
+    backend({ snap: null });
+    const failed = await mount("storage");
+    expect(text(failed.shadowRoot?.querySelector('[role="alert"]'))).toBe("no helper");
+  });
+
+  it("lists_the_platform_keymap", async () => {
+    backend();
+    const el = await mount("terminal");
+    const keys = [...(card(el, "Keyboard shortcuts")?.querySelectorAll("tr") ?? [])].map((r) => r.querySelector("td")?.textContent);
+    expect(keys).toEqual(keymap().map((k) => k.keys));
+  });
+
+  it("about_shows_logo_versions_and_links", async () => {
+    const b = backend();
+    const el = await mount("about");
+    const logo = page(el).shadowRoot?.querySelector<HTMLImageElement>("img.logo");
+    expect(logo?.getAttribute("src")).toMatch(/logo\.svg$|^data:image\/svg\+xml/);
+    expect(logo?.alt).toBe("Nanosandbox");
+    const about = rows(card(el, "About"));
+    expect(about).toEqual([
+      "App version 0.3.0",
+      "Runtime version 0.3.0 · protocol 1.0.0",
+      "Licence Apache-2.0",
+      "Repository github.com/nanosandboxai/nanosandbox",
+      "Docs nanosandboxai.github.io"
+    ]);
+    card(el, "About")?.querySelector("a")?.click();
+    await vi.waitFor(() => expect(b.opened).toEqual(["https://github.com/nanosandboxai/nanosandbox"]));
+  });
+});
+
+describe("sandbox defaults section", () => {
+  it("saves_each_change_and_resets", async () => {
+    const b = backend();
+    await loadSettings();
+    const el = await mount("defaults");
+    await vi.waitFor(() => expect(page(el).shadowRoot?.querySelectorAll("#agent option").length).toBe(3));
+    const root = page(el).shadowRoot;
+    const agent = root?.querySelector<HTMLSelectElement>("#agent");
+    if (!agent) throw new Error("no agent select");
+    expect([...agent.options].map((o) => o.textContent?.trim())).toEqual(["First in the list (Claude Code)", "Claude Code", "Codex"]);
+    agent.value = "codex";
+    agent.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(b.patches).toEqual([{ defaults: { agent: "codex" } }]));
+    await vi.waitFor(() => expect(settings().defaults.agent).toBe("codex"));
+
+    const model = root?.querySelector<HTMLSelectElement>("#model-claude");
+    if (!model) throw new Error("no model select");
+    model.value = "claude-sonnet-4-5";
+    model.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(b.patches[1]).toEqual({ defaults: { models: { claude: "claude-sonnet-4-5" } } }));
+
+    const cpus = root?.querySelector<HTMLInputElement>("#cpus");
+    if (!cpus) throw new Error("no cpus");
+    cpus.value = "4";
+    cpus.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(b.patches[2]).toEqual({ defaults: { cpus: 4 } }));
+    const memory = root?.querySelector<HTMLInputElement>("#memory");
+    if (!memory) throw new Error("no memory");
+    memory.value = "4";
+    memory.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(b.patches[3]).toEqual({ defaults: { memory_mb: 4096 } }));
+    await vi.waitFor(() => expect(settings().defaults.memory_mb).toBe(4096));
+    await settle(page(el));
+    cpus.value = "-1";
+    cpus.dispatchEvent(new Event("change"));
+    await settle(page(el));
+    expect(text(page(el).shadowRoot?.querySelector('[role="alert"]'))).toContain("vCPUs: '-1' is not a positive number");
+    expect(b.patches).toHaveLength(4);
+
+    [...(root?.querySelectorAll<HTMLButtonElement>('[aria-label="Project"] button') ?? [])].find((x) => text(x) === "Ask")?.click();
+    await vi.waitFor(() => expect(b.patches[4]).toEqual({ defaults: { project: "ask" } }));
+
+    [...(root?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((x) => text(x) === "Reset to built-in defaults")?.click();
+    await vi.waitFor(() => expect(b.patches[5]).toEqual({ defaults: null }));
+    await vi.waitFor(() => expect(settings().defaults).toEqual(defaultSettings().defaults));
+    expect(ipcCalls.filter((c) => c === "settings_set")).toHaveLength(6);
+  });
+
+  it("shows_the_apps_rejection", async () => {
+    const b = backend({ setError: { code: "Conflict", message: "defaults.permissions 'root' is not valid" } });
+    const el = await mount("defaults");
+    const perm = page(el).shadowRoot?.querySelector<HTMLSelectElement>("#permissions");
+    if (!perm) throw new Error("no permissions");
+    perm.value = "allow-all";
+    perm.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(b.patches).toHaveLength(1));
+    await settle(page(el));
+    expect(text(page(el).shadowRoot?.querySelector('[role="alert"]'))).toContain("is not valid");
   });
 });

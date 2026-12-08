@@ -85,7 +85,7 @@ launch.
 | `/` | `/` | Command palette with `/` (outside a terminal or text field) |
 
 On Linux, plain Ctrl keys (Ctrl+W, Ctrl+K, Ctrl+N, …) always go to the
-terminal pane, and plain Tab always does on both platforms. Settings → Keyboard lists the shortcuts for your platform.
+terminal pane, and plain Tab always does on both platforms. Settings → Terminal & appearance lists the shortcuts for your platform.
 
 ### Project switcher
 
@@ -166,13 +166,29 @@ there is nothing to list and *Set secret* is disabled.
 
 ## Settings
 
-The gear opens **Settings**: the theme (Dark / Light / System); the runtime
-the app is connected to (version, protocol, whether the app started it or it
-was already running, socket, executable, capabilities — the runtime is shared
-with the CLI, TUI and SDKs, so the app never restarts it); the folders it uses
-(`~/.nanosandbox`, `~/.nanosandbox/desktop` with `workspace.json` and
-`recent.json`, and `~/.nanosandbox/sandboxes` with each sandbox's logs), each
-with *Reveal* and *Copy*; the keyboard shortcuts; and the version and licence.
+The gear opens **Settings**. A list of sections sits on the left, with
+*Find a setting* at the top: type a word (`font`, `socket`, `timeout`…) and
+the list narrows to the sections that have it, the page jumps to the first
+matching setting and highlights it. Everything you change is saved at once in
+`~/.nanosandbox/desktop/settings.json` (by the app, never with a secret in it).
+
+- **Sandbox defaults** — what *New sandbox* starts with: the agent, a default
+  model for each agent, vCPUs, memory, timeout, permissions, and whether it
+  starts in the last used project or asks. Leave a resource blank to use the
+  agent's own default. You can still change everything in the sheet for one
+  sandbox without touching these defaults; *Reset to built-in defaults* clears
+  them. If a saved value is no longer valid, the app uses the built-in one and
+  tells you.
+- **Runtime & storage** — the runtime the app is connected to (version,
+  protocol, whether the app started it or it was already running, socket,
+  capabilities — the runtime is shared with the CLI, TUI and SDKs, so the app
+  never restarts it) and the folders it uses (`~/.nanosandbox`,
+  `~/.nanosandbox/desktop` with `workspace.json`, `recent.json` and
+  `settings.json`, and `~/.nanosandbox/sandboxes` with each sandbox's logs),
+  each with *Reveal* and *Copy*.
+- **Terminal & appearance** — the theme (Dark / Light / System) and the
+  keyboard shortcuts.
+- **About** — the version, runtime version, licence and links.
 
 ## After a restart
 

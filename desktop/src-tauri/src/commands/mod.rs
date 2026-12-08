@@ -9,6 +9,7 @@ pub mod import;
 pub mod inspect;
 pub mod logs;
 pub mod palette;
+pub mod prefs;
 pub mod project;
 pub mod projects_cmd;
 pub mod pty;

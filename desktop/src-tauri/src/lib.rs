@@ -15,6 +15,7 @@ pub mod pty_bridge;
 pub mod recent;
 pub mod reconcile;
 pub mod runtime_mgr;
+pub mod settings_store;
 pub mod store;
 pub mod timing;
 pub mod watchers;
@@ -35,7 +36,12 @@ pub fn run() {
     // Closing the app never kills sandboxes: rebuild the grid from the last
     // run's workspace.json (panes wait for the runtime, then reattach).
     let home = nanosb_host::supervisor::nanosb_home();
-    let loaded = persist::load_workspace(&home);
+    let settings = settings_store::SettingsStore::open(settings_store::settings_file(&home));
+    let mut loaded = persist::load_workspace(&home);
+    settings_store::apply_default_layout(
+        &mut loaded.workspace,
+        settings.get().appearance.default_layout,
+    );
     let workspace = commands::workspace::Workspace::from_persisted(loaded.workspace);
     workspace.seed_created_on_load(&home.join("sandboxes"));
     let load_warning = loaded.warning;
@@ -47,6 +53,7 @@ pub fn run() {
         .manage(watchers::Watchers::default())
         .manage(commands::pty::PtyPanes::default())
         .manage(workspace)
+        .manage(settings)
         .manage(commands::app::Notices::default())
         .manage(commands::logs::LogStreams::default())
         .manage(commands::images::ImagePulls::default())
@@ -54,6 +61,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             stage_bundled_runtime(app.handle(), &home);
+            // settings.json values that fell back to built-ins.
+            let notices = tauri::Manager::state::<settings_store::SettingsStore>(app)
+                .view()
+                .notices;
+            for notice in notices {
+                commands::app::notify(app.handle(), notice);
+            }
             let handle = app.handle().clone();
             std::thread::Builder::new()
                 .name("runtime-monitor".into())
@@ -136,6 +150,8 @@ pub fn run() {
             commands::images::image_prune,
             commands::settings::settings_snapshot,
             commands::settings::settings_reveal,
+            commands::prefs::settings_get,
+            commands::prefs::settings_set,
             commands::project::project_current,
             commands::project::project_select,
         ])

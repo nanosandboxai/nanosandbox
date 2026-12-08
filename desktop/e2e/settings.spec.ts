@@ -1,0 +1,51 @@
+import { expect, test, type Page } from "@playwright/test";
+import { openScreen } from "./support/app";
+
+/** Open Settings on `section` (the page remembers the last one per viewer). */
+async function openSettings(page: Page, section: string): Promise<ReturnType<Page["locator"]>> {
+  await page.addInitScript((s: string) => window.localStorage.setItem("nsb.settings.section", s), section);
+  await openScreen(page, "settings");
+  const view = page.locator("nsb-settings");
+  await expect(view.getByRole("navigation", { name: "Settings sections" })).toBeVisible();
+  return view;
+}
+
+test("settings_navigates_and_finds_a_setting", async ({ page }) => {
+  const view = await openSettings(page, "defaults");
+  await expect(view.getByRole("heading", { name: "Sandbox defaults" })).toBeVisible();
+  await view.getByRole("button", { name: /Runtime & storage/ }).click();
+  const runtime = view.getByRole("region", { name: "Runtime" });
+  await expect(runtime).toContainText("Started by the app (bundled)");
+  await expect(runtime).toContainText("/Users/me/.nanosandbox/helper.sock");
+  await expect(runtime.getByRole("button")).toHaveCount(0);
+  await expect(view.getByRole("region", { name: "Data location" })).toContainText("/Users/me/.nanosandbox/desktop");
+
+  await view.getByRole("searchbox", { name: "Find a setting" }).fill("shortcut");
+  await expect(view.getByRole("heading", { name: "Terminal & appearance" })).toBeVisible();
+  await expect(view.locator("mark").first()).toHaveText("shortcut");
+  await expect(view.getByRole("navigation").getByRole("button")).toHaveCount(1);
+  await expect(view.getByRole("region", { name: "Keyboard shortcuts" })).toContainText("New sandbox");
+  await view.getByRole("button", { name: "Light" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+});
+
+test("sandbox_defaults_prefill_new_sandbox", async ({ page }) => {
+  const view = await openSettings(page, "defaults");
+  await view.getByLabel("Default agent").selectOption("codex");
+  await expect(view.getByRole("status").filter({ hasText: "Saved: default agent" })).toBeVisible();
+  await view.getByLabel("Codex").selectOption("gpt-5.4-mini");
+  await view.getByLabel("Timeout").fill("900");
+  await view.getByLabel("Timeout").press("Tab");
+  await view.getByRole("radio", { name: "Ask" }).click();
+  await expect(view.getByRole("status").filter({ hasText: "Saved: project" })).toBeVisible();
+
+  await page.getByRole("button", { name: "＋ New sandbox" }).first().click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  // "Ask": the title bar's project is still used when one is selected.
+  await expect(sheet.locator(".cmdline")).toContainText("$ /add codex --model gpt-5.4-mini --project /Users/me/devdone-labs/nanosandbox --timeout 900");
+  // Overriding in the sheet leaves the saved defaults alone.
+  await sheet.getByRole("radio", { name: /Claude Code/ }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "＋ New sandbox" }).first().click();
+  await expect(sheet.locator(".cmdline")).toContainText("/add codex --model gpt-5.4-mini");
+});

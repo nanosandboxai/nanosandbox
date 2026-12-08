@@ -1,202 +1,178 @@
 import { LitElement, css, html, nothing } from "lit";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { boxSizing } from "../styles/shared";
-import { settingsReveal, settingsSnapshot, toApiError } from "../ipc/client";
-import type { RuntimeSource } from "../ipc/bindings/RuntimeSource";
-import type { SettingsPath } from "../ipc/bindings/SettingsPath";
+import { settingsSnapshot, toApiError } from "../ipc/client";
+import type { Settings } from "../ipc/bindings/Settings";
 import type { SettingsSnapshot } from "../ipc/bindings/SettingsSnapshot";
-import { THEMES, storedTheme, themeSet, type Theme } from "../theme";
-import { keymap } from "../keymap";
-import { outdatedMessage } from "../format";
-import { drawerStyles } from "./drawer.styles";
-import logoUrl from "../assets/logo.svg";
+import { SECTIONS, findSettings, isSection, visibleSections, type SettingsSection } from "../settings-search";
+import { onSettings, settings } from "../settings";
+import "./nsb-settings-defaults";
+import "./nsb-settings-storage";
+import "./nsb-settings-terminal";
+import "./nsb-settings-about";
 
-/** How the Settings page names where the helper came from. */
-export const SOURCE_LABEL: Record<RuntimeSource, string> = {
-  Running: "Running (already started, shared)",
-  SpawnedBundled: "Started by the app (bundled)",
-  SpawnedInstalled: "Started by the app (installed)"
-};
+const SECTION_KEY = "nsb.settings.section";
 
-const THEME_LABEL: Record<Theme, string> = { dark: "Dark", light: "Light", system: "System" };
-
-interface PathRow {
-  label: string;
-  path: string;
-  reveal: SettingsPath;
-  detail?: string;
+/** The section the page opened on last (per viewer; Sandbox defaults when none). */
+export function storedSection(): SettingsSection {
+  try {
+    const v = window.localStorage.getItem(SECTION_KEY);
+    return v !== null && isSection(v) ? v : "defaults";
+  } catch (err) {
+    console.warn(`nanosb: could not read the last Settings section: ${String(err)}`);
+    return "defaults";
+  }
 }
 
-/** The Paths section's rows. */
-export function pathRows(s: SettingsSnapshot): PathRow[] {
-  return [
-    { label: "NANOSB_HOME", path: s.nanosb_home, reveal: "NanosbHome" },
-    { label: "Desktop data", path: s.desktop_dir, reveal: "DesktopData", detail: "workspace.json, recent.json" },
-    { label: "Sandbox logs", path: s.logs_dir, reveal: "Logs", detail: "<sandbox>/logs/" }
-  ];
+function rememberSection(section: SettingsSection): void {
+  try {
+    window.localStorage.setItem(SECTION_KEY, section);
+  } catch (err) {
+    console.warn(`nanosb: could not remember the Settings section: ${String(err)}`);
+  }
 }
 
 /**
- * Settings page (gear): Appearance (theme), Runtime (read-only — the helper
- * is shared, so there is no restart), Paths (reveal / copy), Keyboard
- * (platform modifier) and About.
+ * Settings page (gear), Variant A "Sidebar sections"
+ * (desktop/design/sketches/settings-variants.html): a 220 px sub-navigation
+ * with "Find a setting" (filters the list, jumps to the first matching
+ * setting and highlights it) and one section at a time on the right. Every
+ * choice is saved by the app to `$NANOSB_HOME/desktop/settings.json`.
  */
 export class NsbSettings extends LitElement {
   static properties = {
+    section: { state: true },
+    query: { state: true },
     snap: { state: true },
-    error: { state: true },
-    note: { state: true },
-    theme: { state: true }
+    current: { state: true },
+    error: { state: true }
   };
 
+  section: SettingsSection = storedSection();
+  query = "";
   snap: SettingsSnapshot | null = null;
+  current: Settings = settings();
   error: string | null = null;
-  /** The last copy/reveal outcome. */
-  note: string | null = null;
-  theme: Theme = storedTheme();
+
+  private unsubscribe: (() => void) | null = null;
 
   static styles = css`
     ${boxSizing}
-    ${drawerStyles}
     :host {
-      display: block;
+      display: grid;
+      grid-template-columns: 220px 1fr;
       flex: 1;
       min-height: 0;
       min-width: 0;
       align-self: stretch;
       justify-self: stretch;
+    }
+    nav {
+      border-right: 1px solid var(--border-subtle);
+      padding: 14px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      background: var(--bg-surface);
+      min-height: 0;
       overflow: auto;
     }
-    .pagehead {
+    .find {
+      margin: 0 4px 10px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      border-radius: 6px;
+      padding: 5px 10px;
+      color: var(--text-subtle);
+      font-size: 12px;
+    }
+    .find:focus-within {
+      border-color: var(--border-focus);
+    }
+    .find input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      outline: 0;
+      padding: 0;
+      background: transparent;
+      color: var(--text);
+      font: inherit;
+    }
+    .find input::placeholder {
+      color: var(--text-subtle);
+      opacity: 1;
+    }
+    .grp {
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--text-muted);
+      padding: 12px 10px 4px;
+    }
+    nav button {
       display: flex;
       align-items: center;
       gap: 10px;
-      padding: 14px 16px 10px;
-    }
-    h2 {
-      margin: 0;
-      font-size: 16px;
-      font-weight: 600;
-    }
-    .sub {
-      color: var(--text-muted);
-      font-size: 12px;
-    }
-    .cards {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
-      gap: 10px;
-      padding: 0 16px 16px;
-    }
-    .card {
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 12px;
-      background: var(--bg-elevated);
-      min-width: 0;
-    }
-    .card.wide {
-      grid-column: 1 / -1;
-    }
-    .about {
-      display: flex;
-      align-items: flex-start;
-      gap: 12px;
-    }
-    .about .logo {
-      flex: none;
-      width: 48px;
-      height: 48px;
-      margin: -4px 0 0 -4px;
-    }
-    .seg {
-      display: inline-flex;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      overflow: hidden;
-    }
-    .seg button {
+      padding: 7px 10px;
+      border-radius: 7px;
+      color: var(--text-subtle);
+      font: 12.5px var(--sans);
       border: 0;
       background: transparent;
-      padding: 4px 12px;
-      font: 12px var(--sans);
-      color: var(--text-muted);
+      text-align: left;
       cursor: pointer;
     }
-    .seg button.on {
-      background: var(--bg-app);
+    nav button:hover {
       color: var(--text);
     }
-    .kv {
-      gap: 6px 14px;
-      align-items: baseline;
+    nav button.on {
+      background: rgba(var(--accent-rgb), 0.12);
+      color: var(--text);
     }
-    .caps {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 4px;
-    }
-    /* Not .kv's muted odd cells: these spans sit inside a value cell. */
-    .kv .caps .cap {
-      color: var(--text-subtle);
-    }
-    .cap {
-      font: 11px var(--mono);
-      padding: 0 6px;
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      color: var(--text-subtle);
-    }
-    .path {
+    .ic {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
       display: grid;
-      grid-template-columns: 110px 1fr auto;
-      gap: 4px 10px;
-      align-items: center;
+      place-items: center;
       font-size: 12px;
-      padding: 4px 0;
+      color: #fff;
+      flex: none;
     }
-    .path .l {
+    .none {
+      padding: 8px 10px;
       color: var(--text-muted);
+      font-size: 12px;
     }
-    .path .p {
-      min-width: 0;
-      overflow-wrap: anywhere;
+    .content {
+      overflow: auto;
+      min-height: 0;
+      padding: 18px 24px;
     }
-    .path .d {
-      display: block;
-      color: var(--text-muted);
-      font-size: 11px;
-    }
-    .rowact {
-      gap: 10px;
-    }
-    .hint {
-      margin: 8px 0 0;
-      font-size: 11.5px;
-      color: var(--text-muted);
-    }
-    td.keys {
-      font: 12px var(--mono);
-      color: var(--text);
-      width: 40%;
-    }
-    td {
-      padding: 6px 4px;
-    }
-    a {
-      color: var(--accent);
-      text-decoration: none;
-      cursor: pointer;
-    }
-    .notice,
-    .note {
-      margin: 0 16px 10px;
+    .notice {
+      padding: 6px 10px;
+      margin-bottom: 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      background: rgba(241, 76, 76, 0.1);
+      color: var(--err);
     }
   `;
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.current = settings();
+    this.unsubscribe = onSettings((s) => (this.current = s));
     void this.load();
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.unsubscribe?.();
+    this.unsubscribe = null;
   }
 
   async load(): Promise<void> {
@@ -208,109 +184,73 @@ export class NsbSettings extends LitElement {
     }
   }
 
-  private pickTheme(t: Theme): void {
-    themeSet(t);
-    this.theme = t;
+  /** Show `section` (and remember it). */
+  select(section: SettingsSection): void {
+    this.section = section;
+    rememberSection(section);
   }
 
-  private async reveal(which: SettingsPath): Promise<void> {
-    try {
-      await settingsReveal(which);
-      this.note = null;
-    } catch (err) {
-      this.note = toApiError(err).message;
+  /** Filter the list and jump to the first matching setting. */
+  async find(query: string): Promise<void> {
+    this.query = query;
+    const first = findSettings(query)[0];
+    if (!first) return;
+    if (first.section !== this.section) this.select(first.section);
+    await this.updateComplete;
+    const page = this.shadowRoot?.querySelector(".content > :last-child");
+    if (page instanceof LitElement) await page.updateComplete;
+    const target = page?.shadowRoot?.querySelector(".hit, mark");
+    target?.scrollIntoView({ block: "nearest" });
+  }
+
+  private renderNav() {
+    const shown = visibleSections(this.query);
+    let group = "";
+    return html`<nav aria-label="Settings sections">
+      <label class="find">⌕<input
+          type="search"
+          placeholder="Find a setting"
+          aria-label="Find a setting"
+          .value=${this.query}
+          @input=${(e: Event) => void this.find((e.target as HTMLInputElement).value)}
+          @keydown=${(e: KeyboardEvent) => {
+            if (e.key === "Escape" && this.query !== "") {
+              e.stopPropagation();
+              void this.find("");
+            }
+          }}
+      /></label>
+      ${shown.length === 0 ? html`<div class="none" role="status">No setting matches “${this.query}”.</div>` : nothing}
+      ${shown.map((s) => {
+        const head = s.group !== group ? html`<div class="grp">${s.group}</div>` : nothing;
+        group = s.group;
+        return html`${head}<button class=${s.key === this.section ? "on" : ""} aria-current=${s.key === this.section ? "page" : "false"} @click=${() => this.select(s.key)}>
+            <span class="ic" style="background:${s.color}" aria-hidden="true">${s.icon}</span>${s.title}
+          </button>`;
+      })}
+    </nav>`;
+  }
+
+  private renderSection() {
+    const q = this.query;
+    switch (this.section) {
+      case "defaults":
+        return html`<nsb-settings-defaults .query=${q} .settings=${this.current}></nsb-settings-defaults>`;
+      case "storage":
+        return html`<nsb-settings-storage .query=${q} .snap=${this.snap}></nsb-settings-storage>`;
+      case "terminal":
+        return html`<nsb-settings-terminal .query=${q} .settings=${this.current}></nsb-settings-terminal>`;
+      case "about":
+        return html`<nsb-settings-about .query=${q} .snap=${this.snap}></nsb-settings-about>`;
     }
-  }
-
-  private async copy(path: string): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(path);
-      this.note = `Copied ${path}`;
-    } catch (err) {
-      this.note = `Copy failed: ${toApiError(err).message}`;
-    }
-  }
-
-  private async open(url: string): Promise<void> {
-    try {
-      await openUrl(url);
-    } catch (err) {
-      this.note = `Could not open ${url}: ${toApiError(err).message}`;
-    }
-  }
-
-  private renderRuntime(s: SettingsSnapshot) {
-    const rt = s.runtime;
-    if (!rt) return html`<div class="notice" role="alert">No runtime: ${s.runtime_error?.message ?? "unknown"}</div>`;
-    return html`${rt.outdated ? html`<div class="notice" role="alert">${outdatedMessage(rt.runtime_version, rt.app_version)}</div>` : nothing}
-      <div class="kv">
-        <span>Runtime</span><span>${rt.runtime_version}</span>
-        <span>Protocol</span><span>${rt.protocol_version}${rt.compatible ? "" : " (incompatible)"}</span>
-        <span>Source</span><span>${SOURCE_LABEL[rt.source]}</span>
-        <span>Helper socket</span><span class="mono">${rt.helper_socket}</span>
-        <span>Executable</span><span class="mono">${rt.runtime_exe ?? "—"}</span>
-        <span>Capabilities</span><span class="caps">${rt.capabilities.map((c) => html`<span class="cap">${c}</span>`)}</span>
-      </div>
-      <p class="hint">One helper serves every Nanosandbox front end on this NANOSB_HOME (CLI, TUI, SDKs, this app), so the app never restarts or stops it.</p>`;
-  }
-
-  private renderPaths(s: SettingsSnapshot) {
-    return pathRows(s).map(
-      (r) => html`<div class="path">
-        <span class="l">${r.label}</span>
-        <span class="p"><span class="mono">${r.path}</span>${r.detail ? html`<span class="d">${r.detail}</span>` : nothing}</span>
-        <span class="rowact">
-          <button aria-label="Reveal ${r.label}" @click=${() => void this.reveal(r.reveal)}>Reveal</button>
-          <button aria-label="Copy ${r.label} path" @click=${() => void this.copy(r.path)}>Copy</button>
-        </span>
-      </div>`
-    );
   }
 
   render() {
-    const s = this.snap;
-    return html`
-      <div class="pagehead"><h2>Settings</h2><span class="sub">${s ? `Nanosandbox ${s.app_version}` : ""}</span></div>
-      ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
-      ${this.note ? html`<div class="note" role="status">${this.note}</div>` : nothing}
-      <div class="cards">
-        <section class="card" aria-label="Appearance">
-          <h4>Appearance</h4>
-          <div class="seg" role="group" aria-label="Theme">
-            ${THEMES.map(
-              (t) => html`<button class=${t === this.theme ? "on" : ""} aria-pressed=${t === this.theme ? "true" : "false"} @click=${() => this.pickTheme(t)}>
-                ${THEME_LABEL[t]}
-              </button>`
-            )}
-          </div>
-          <p class="hint">Also <span class="mono">/theme dark|light|system</span> in the Workspace.</p>
-        </section>
-        <section class="card" aria-label="About">
-          <h4>About</h4>
-          <div class="about">
-            <img class="logo" src=${logoUrl} alt="Nanosandbox" width="48" height="48" />
-            ${s
-              ? html`<div class="kv">
-                  <span>Version</span><span>${s.app_version}</span>
-                  <span>Licence</span><span>${s.license}</span>
-                  <span>Source</span><span><a @click=${() => void this.open(s.repository)}>${s.repository.replace(/^https:\/\//, "")}</a></span>
-                  <span>Docs</span><span><a @click=${() => void this.open(s.docs)}>${s.docs.replace(/^https:\/\//, "")}</a></span>
-                </div>`
-              : nothing}
-          </div>
-        </section>
-        <section class="card wide" aria-label="Runtime"><h4>Runtime</h4>${s ? this.renderRuntime(s) : nothing}</section>
-        <section class="card wide" aria-label="Paths"><h4>Paths</h4>${s ? this.renderPaths(s) : nothing}</section>
-        <section class="card wide" aria-label="Keyboard">
-          <h4>Keyboard</h4>
-          <table>
-            <tbody>
-              ${keymap().map((k) => html`<tr><td class="keys">${k.keys}</td><td>${k.action}</td></tr>`)}
-            </tbody>
-          </table>
-        </section>
-      </div>
-    `;
+    const title = SECTIONS.find((s) => s.key === this.section)?.title ?? "";
+    return html`${this.renderNav()}
+      <div class="content" aria-label=${title}>
+        ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}${this.renderSection()}
+      </div>`;
   }
 }
 

@@ -59,6 +59,7 @@ export class PagesStub {
       desktop_dir: `${HOME}/desktop`,
       workspace_file: `${HOME}/desktop/workspace.json`,
       recent_file: `${HOME}/desktop/recent.json`,
+      settings_file: `${HOME}/desktop/settings.json`,
       logs_dir: `${HOME}/sandboxes`,
       license: "Apache-2.0",
       repository: "https://github.com/nanosandboxai/nanosandbox",

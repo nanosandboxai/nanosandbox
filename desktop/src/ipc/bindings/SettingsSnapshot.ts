@@ -23,6 +23,10 @@ runtime: RuntimeStatus | null,
  */
 runtime_error: ApiError | null, nanosb_home: string, desktop_dir: string, workspace_file: string, recent_file: string, 
 /**
+ * `settings.json` (this page's choices; never a secret).
+ */
+settings_file: string, 
+/**
  * Where sandbox logs live (`<dir>/<sandbox>/logs/`).
  */
 logs_dir: string, license: string, repository: string, docs: string, };

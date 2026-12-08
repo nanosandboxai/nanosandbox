@@ -1,6 +1,7 @@
 import "./styles/fonts.css";
 import "./styles/tokens.css";
 import { initTheme } from "./theme";
+import { loadSettings } from "./settings";
 
 initTheme();
 
@@ -23,7 +24,8 @@ async function loadFonts(): Promise<void> {
 }
 
 async function start(): Promise<void> {
-  await loadFonts();
+  // settings.json (Rust-owned): the sheet's defaults, the theme, terminals.
+  await Promise.all([loadFonts(), loadSettings()]);
   await import("./components/nsb-shell");
 }
 

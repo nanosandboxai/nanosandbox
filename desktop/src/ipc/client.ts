@@ -100,7 +100,8 @@ export async function onRuntime(cb: (update: RuntimeUpdate) => void): Promise<Un
   return listen<RuntimeUpdate>(RUNTIME_EVENT, (event) => cb(event.payload));
 }
 
-async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+/** `invoke` with errors normalized to `ApiError` (outside Tauri: `RuntimeUnavailable`). */
+export async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!inTauri()) {
     throw { code: "RuntimeUnavailable", message: "not running inside the desktop app" } satisfies ApiError;
   }

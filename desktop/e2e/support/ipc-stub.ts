@@ -10,7 +10,7 @@
 // (loading) / opencode 91aa4e (headless), the six Sandboxes rows, the New
 // agent sheet's four agents, the palette's `/k` completions, and the drawer
 // tabs' / Volumes data (stub-drawer.ts), and the Secrets / Settings
-// pages, project switcher and upload progress (stub-pages.ts), and
+// pages (settings.json: stub-settings.ts), project switcher and upload progress (stub-pages.ts), and
 // the slash commands' tables, details and confirms (stub-commands.ts),
 // and Import sandbox.yml's preview and apply (stub-import.ts).
 import { emit } from "@tauri-apps/api/event";
@@ -34,6 +34,7 @@ import { drawerHandle } from "./stub-drawer";
 import { stubCommand, stubConfirm } from "./stub-commands";
 import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
 import { PagesStub } from "./stub-pages";
+import { SettingsStub } from "./stub-settings";
 import { STUB_MANIFEST, importHandle } from "./stub-import";
 import { channelId } from "./channel";
 import type { DrawerTab } from "../../src/drawer";
@@ -344,6 +345,7 @@ class StubBackend {
   private readonly rows: SandboxRow[];
   private nextId = 6;
   private readonly pages: PagesStub;
+  private readonly settings = new SettingsStub();
 
   constructor(private readonly screen: StubScreen) {
     this.snap = workspace(screen);
@@ -491,6 +493,8 @@ class StubBackend {
       default: {
         const page = this.pages.handle(cmd, args);
         if (page !== undefined) return page;
+        const setting = this.settings.handle(cmd, args);
+        if (setting !== undefined) return setting;
         const send = (channel: number, index: number, message: unknown) => internals().runCallback(channel, { index, message });
         const ch = channelId(args.onLine);
         if (cmd === "logs_follow" && args.sandbox === "opencode-91aa4e" && ch !== null) {

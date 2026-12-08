@@ -4,6 +4,7 @@ import { modHeld, shortcut } from "../keymap";
 import type { AgentOption } from "../ipc/bindings/AgentOption";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
+import type { SandboxDefaults } from "../ipc/bindings/SandboxDefaults";
 import { agentAddCommand, agentCreate, agentsCatalog, envKeys, projectStatus, toApiError } from "../ipc/client";
 import {
   PERMISSIONS,
@@ -34,6 +35,7 @@ export class NsbNewAgent extends LitElement {
     catalog: { attribute: false },
     recent: { attribute: false },
     initial: { attribute: false },
+    defaults: { attribute: false },
     req: { state: true },
     memoryGb: { state: true },
     command: { state: true },
@@ -51,6 +53,11 @@ export class NsbNewAgent extends LitElement {
   recent: RecentProjectEntry[] = [];
   /** Prefill (e.g. a project picked from Recent projects). */
   initial: Partial<NewAgentReq> = {};
+  /**
+   * Settings → Sandbox defaults: used for anything `initial` leaves out.
+   * Changing a field in the sheet never changes them.
+   */
+  defaults: SandboxDefaults | null = null;
 
   req: NewAgentReq = emptyRequest("claude");
   /** The memory field's text (GB). */
@@ -391,10 +398,18 @@ export class NsbNewAgent extends LitElement {
     }
   }
 
-  /** Start from `initial` (agent defaults for anything it leaves out). */
+  /** Start from `initial`, then the saved defaults, then the agent's own. */
   reset(): void {
-    const agent = this.initial.agent ?? this.catalog[0]?.name ?? "claude";
-    this.req = { ...emptyRequest(agent), project: this.recent[0]?.path ?? null, ...this.initial };
+    const d = this.defaults;
+    const saved = d?.agent && (this.catalog.length === 0 || this.catalog.some((a) => a.name === d.agent)) ? d.agent : null;
+    const agent = this.initial.agent ?? saved ?? this.catalog[0]?.name ?? "claude";
+    this.req = {
+      ...emptyRequest(agent),
+      project: this.recent[0]?.path ?? null,
+      timeout_secs: d?.timeout_secs ?? null,
+      permissions: d?.permissions ?? null,
+      ...this.initial
+    };
     this.applyAgentDefaults();
   }
 
@@ -409,18 +424,26 @@ export class NsbNewAgent extends LitElement {
       this.refresh();
       return;
     }
+    const d = this.defaults;
     this.req = {
       ...this.req,
-      model: this.initial.model ?? (this.req.model && a.models.includes(this.req.model) ? this.req.model : a.default_model),
-      cpus: this.initial.cpus ?? a.cpus,
-      memory_mb: this.initial.memory_mb ?? a.memory_mb
+      model: this.initial.model ?? (this.req.model && a.models.includes(this.req.model) ? this.req.model : (d?.models[a.name] ?? a.default_model)),
+      cpus: this.initial.cpus ?? d?.cpus ?? a.cpus,
+      memory_mb: this.initial.memory_mb ?? d?.memory_mb ?? a.memory_mb
     };
     this.memoryGb = mbToGb(this.req.memory_mb ?? a.memory_mb);
     this.refresh();
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
-    if (changed.has("catalog") && changed.get("catalog") !== undefined) this.applyAgentDefaults();
+    if (changed.has("catalog") && changed.get("catalog") !== undefined) {
+      // A saved default agent the catalog does not offer falls back to the first.
+      const first = this.catalog[0];
+      if (first && this.initial.agent === undefined && !this.catalog.some((a) => a.name === this.req.agent)) {
+        this.req = { ...this.req, agent: first.name, model: null };
+      }
+      this.applyAgentDefaults();
+    }
   }
 
   private set(patch: Partial<NewAgentReq>): void {

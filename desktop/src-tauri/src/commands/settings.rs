@@ -32,7 +32,7 @@ pub const DOCS: &str = "https://nanosandboxai.github.io";
 pub enum SettingsPath {
     /// `$NANOSB_HOME`.
     NanosbHome,
-    /// `$NANOSB_HOME/desktop` (`workspace.json`, `recent.json`).
+    /// `$NANOSB_HOME/desktop` (`workspace.json`, `recent.json`, `settings.json`).
     DesktopData,
     /// `$NANOSB_HOME/sandboxes` (each sandbox's `logs/`).
     Logs,
@@ -54,6 +54,8 @@ pub struct SettingsSnapshot {
     pub desktop_dir: String,
     pub workspace_file: String,
     pub recent_file: String,
+    /// `settings.json` (this page's choices; never a secret).
+    pub settings_file: String,
     /// Where sandbox logs live (`<dir>/<sandbox>/logs/`).
     pub logs_dir: String,
     pub license: String,
@@ -90,6 +92,7 @@ pub fn snapshot(home: &Path, runtime: Result<RuntimeStatus, ApiError>) -> Settin
         desktop_dir: show(&desktop),
         workspace_file: show(&desktop.join(WORKSPACE_FILE)),
         recent_file: show(&desktop.join(RECENT_FILE)),
+        settings_file: show(&desktop.join(crate::settings_store::SETTINGS_FILE)),
         logs_dir: show(&settings_dir(home, SettingsPath::Logs)),
         license: LICENSE.to_string(),
         repository: REPOSITORY.to_string(),
@@ -161,6 +164,7 @@ mod tests {
         assert_eq!(s.desktop_dir, "/h/.nanosandbox/desktop");
         assert_eq!(s.workspace_file, "/h/.nanosandbox/desktop/workspace.json");
         assert_eq!(s.recent_file, "/h/.nanosandbox/desktop/recent.json");
+        assert_eq!(s.settings_file, "/h/.nanosandbox/desktop/settings.json");
         assert_eq!(s.logs_dir, "/h/.nanosandbox/sandboxes");
         assert_eq!(s.license, "Apache-2.0");
         assert!(

@@ -39,6 +39,7 @@ import "./nsb-statusbar";
 import "./nsb-titlebar";
 import "./nsb-workspace";
 import { renderPage } from "./shell-pages";
+import { settings } from "../settings";
 import type { RecentProject } from "./nsb-first-run";
 
 export { projectName } from "./nsb-titlebar";
@@ -366,9 +367,15 @@ export class NsbShell extends LitElement {
     }
   }
 
+  /**
+   * Open New sandbox. Its project: the prefill's, else the title bar's
+   * selection, else (Settings → Sandbox defaults → Project "Last used") the
+   * focused pane's or the most recent one; "Ask" starts with none.
+   */
   openSheet(prefill: Partial<NewAgentReq> = {}): void {
     this.palette = null;
-    const project = prefill.project ?? this.project?.path ?? this.focusProject ?? this.recentEntries[0]?.path ?? null;
+    const lastUsed = settings().defaults.project === "last_used" ? (this.focusProject ?? this.recentEntries[0]?.path ?? null) : null;
+    const project = prefill.project ?? this.project?.path ?? lastUsed;
     this.sheet = { project, ...prefill };
   }
 
@@ -434,6 +441,7 @@ export class NsbShell extends LitElement {
       return html`<div class="scrim sheet" @click=${(e: Event) => e.target === e.currentTarget && (this.sheet = null)}>
         <nsb-new-agent
           .initial=${this.sheet}
+          .defaults=${settings().defaults}
           .recent=${this.recentEntries}
           @nsb-close=${() => (this.sheet = null)}
           @nsb-created=${() => this.onCreated()}

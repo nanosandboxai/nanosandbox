@@ -23,20 +23,6 @@ test("secrets_lists_names_and_sets_one", async ({ page }) => {
   await expect(view.getByRole("alertdialog", { name: "Remove API_TOKEN from web-preview?" })).toBeVisible();
 });
 
-test("settings_shows_runtime_paths_and_keymap", async ({ page }) => {
-  await openScreen(page, "settings");
-  const view = page.locator("nsb-settings");
-  await expect(view.getByRole("heading", { name: "Settings" })).toBeVisible();
-  const runtime = view.getByRole("region", { name: "Runtime" });
-  await expect(runtime).toContainText("Started by the app (bundled)");
-  await expect(runtime).toContainText("/Users/me/.nanosandbox/helper.sock");
-  await expect(runtime.getByRole("button")).toHaveCount(0);
-  await expect(view.getByRole("region", { name: "Paths" })).toContainText("/Users/me/.nanosandbox/desktop");
-  await expect(view.getByRole("region", { name: "Keyboard" })).toContainText("New sandbox");
-  await view.getByRole("button", { name: "Light" }).click();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-});
-
 test("project_switcher_filters_the_workspace", async ({ page }) => {
   await openScreen(page, "ws");
   const bar = page.locator("nsb-titlebar");

@@ -1,0 +1,262 @@
+use super::*;
+use serde_json::json;
+
+fn write(dir: &Path, text: &str) -> PathBuf {
+    let file = dir.join(SETTINGS_FILE);
+    std::fs::write(&file, text).unwrap();
+    file
+}
+
+#[test]
+fn missing_file_is_the_builtin_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let view = load(&dir.path().join(SETTINGS_FILE));
+    assert_eq!(view.settings, Settings::default());
+    assert!(view.notices.is_empty());
+    let s = view.settings;
+    assert_eq!(s.version, SETTINGS_VERSION);
+    assert_eq!(s.terminal.font_size, 12);
+    assert_eq!(s.terminal.scrollback, 5_000);
+    assert_eq!(s.appearance.theme, ThemePref::Dark);
+    assert_eq!(s.appearance.default_layout, Layout::Tabs);
+    assert!(
+        !s.keys.import_login_shell,
+        "login-shell import is off by default"
+    );
+    assert_eq!(s.defaults.project, ProjectDefault::LastUsed);
+}
+
+#[test]
+fn round_trips_through_an_atomic_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("desktop").join(SETTINGS_FILE);
+    let mut s = Settings::default();
+    s.defaults.agent = Some("codex".into());
+    s.defaults
+        .models
+        .insert("claude".into(), "claude-opus-4".into());
+    s.defaults.cpus = Some(4);
+    s.defaults.memory_mb = Some(4096);
+    s.defaults.timeout_secs = Some(3600);
+    s.defaults.permissions = Some("accept-edits".into());
+    s.defaults.project = ProjectDefault::Ask;
+    s.terminal.font_size = 15;
+    s.appearance.theme = ThemePref::System;
+    write_atomic(&file, &s).unwrap();
+    let view = load(&file);
+    assert_eq!(view.settings, s);
+    assert!(view.notices.is_empty(), "{:?}", view.notices);
+    let leftovers: Vec<_> = std::fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(leftovers, vec![SETTINGS_FILE.to_string()], "no tmp file");
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn corrupt_file_moves_to_bak_and_uses_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(dir.path(), "{ not json");
+    let view = load(&file);
+    assert_eq!(view.settings, Settings::default());
+    assert_eq!(view.notices.len(), 1);
+    assert!(
+        view.notices[0].contains("is not valid JSON"),
+        "{:?}",
+        view.notices
+    );
+    assert!(!file.exists());
+    let bak = dir.path().join("settings.json.bak");
+    assert_eq!(std::fs::read_to_string(bak).unwrap(), "{ not json");
+
+    let file = write(dir.path(), "[1, 2]");
+    let view = load(&file);
+    assert!(view.notices[0].contains("not a JSON object"));
+    assert!(!file.exists());
+}
+
+#[test]
+fn newer_version_is_set_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(
+        dir.path(),
+        r#"{"version": 99, "terminal": {"font_size": 14}}"#,
+    );
+    let view = load(&file);
+    assert_eq!(view.settings, Settings::default());
+    assert!(view.notices[0].contains("unsupported version 99"));
+    assert!(dir.path().join("settings.json.bak").exists());
+}
+
+#[test]
+fn unknown_fields_are_tolerated() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(
+        dir.path(),
+        r#"{"version": 1, "future": {"x": 1}, "terminal": {"font_size": 14, "ligatures": true}}"#,
+    );
+    let view = load(&file);
+    assert!(view.notices.is_empty(), "{:?}", view.notices);
+    assert_eq!(view.settings.terminal.font_size, 14);
+    assert!(file.exists(), "a tolerable file stays where it is");
+}
+
+#[test]
+fn invalid_values_fall_back_to_builtins_with_a_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(
+        dir.path(),
+        &json!({
+            "version": 1,
+            "defaults": {
+                "agent": "not-an-agent",
+                "models": {"claude": "claude-opus-4", "codex": "has space", "nope": "m"},
+                "cpus": 0,
+                "memory_mb": "lots",
+                "timeout_secs": 600,
+                "permissions": "workspace-write",
+                "project": "sometimes"
+            },
+            "terminal": {"font_size": 99, "scrollback": 10, "cursor_style": "bar"},
+            "appearance": {"theme": "purple", "default_layout": "grid"},
+            "keys": "yes"
+        })
+        .to_string(),
+    );
+    let view = load(&file);
+    let s = &view.settings;
+    let d = &s.defaults;
+    assert_eq!(d.agent, None);
+    assert_eq!(
+        d.models,
+        BTreeMap::from([("claude".to_string(), "claude-opus-4".to_string())])
+    );
+    assert_eq!(d.cpus, None);
+    assert_eq!(d.memory_mb, None);
+    assert_eq!(d.timeout_secs, Some(600), "valid values are kept");
+    assert_eq!(d.permissions, None);
+    assert_eq!(d.project, ProjectDefault::LastUsed);
+    assert_eq!(s.terminal.font_size, 12);
+    assert_eq!(s.terminal.scrollback, 5_000);
+    assert_eq!(s.terminal.cursor_style, CursorStyle::Bar);
+    assert_eq!(s.appearance.theme, ThemePref::Dark);
+    assert_eq!(s.appearance.default_layout, Layout::Grid);
+    assert!(!s.keys.import_login_shell);
+    let all = view.notices.join("\n");
+    for needle in [
+        "defaults.agent 'not-an-agent'",
+        "'codex' → 'has space'",
+        "'nope' → 'm'",
+        "defaults.cpus 0",
+        "defaults.memory_mb",
+        "defaults.permissions 'workspace-write'",
+        "defaults.project",
+        "terminal.font_size 99",
+        "terminal.scrollback 10",
+        "appearance.theme",
+        "keys is not an object",
+    ] {
+        assert!(all.contains(needle), "missing {needle:?} in:\n{all}");
+    }
+    assert!(view
+        .notices
+        .iter()
+        .all(|n| n.starts_with("settings.json: ")));
+    assert!(file.exists(), "partly valid files are not set aside");
+}
+
+#[test]
+fn patch_merges_and_validates_strictly() {
+    let cur = Settings::default();
+    let next = patched(
+        &cur,
+        &json!({"terminal": {"font_size": 16}, "defaults": {"models": {"codex": "gpt-5"}}}),
+    )
+    .unwrap();
+    assert_eq!(next.terminal.font_size, 16);
+    assert_eq!(next.terminal.scrollback, 5_000, "untouched fields stay");
+    assert_eq!(next.defaults.models["codex"], "gpt-5");
+
+    // null resets to the default (`None` for optional values).
+    let with_cpus = patched(&next, &json!({"defaults": {"cpus": 4}})).unwrap();
+    assert_eq!(with_cpus.defaults.cpus, Some(4));
+    let reset = patched(&with_cpus, &json!({"defaults": {"cpus": null}})).unwrap();
+    assert_eq!(reset.defaults.cpus, None);
+    let dropped = patched(&next, &json!({"defaults": {"models": {"codex": null}}})).unwrap();
+    assert!(dropped.defaults.models.is_empty());
+
+    for bad in [
+        json!({"terminal": {"font_size": 9}}),
+        json!({"terminal": {"scrollback": 100_001}}),
+        json!({"terminal": {"font_size": "big"}}),
+        json!({"defaults": {"permissions": "root"}}),
+        json!({"defaults": {"agent": "nope"}}),
+        json!({"appearance": {"theme": "sepia"}}),
+        json!([1]),
+    ] {
+        let err = patched(&cur, &bad).expect_err(&bad.to_string());
+        assert_eq!(err.code, ApiErrorCode::Conflict, "{bad}");
+    }
+    // The version is the app's, whatever the patch says.
+    assert_eq!(
+        patched(&cur, &json!({"version": 7})).unwrap().version,
+        SETTINGS_VERSION
+    );
+}
+
+#[test]
+fn store_update_writes_the_file_and_clears_notices() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(dir.path(), r#"{"terminal": {"font_size": 99}}"#);
+    let store = SettingsStore::open(file.clone());
+    assert_eq!(store.view().notices.len(), 1);
+    let s = store
+        .update(&json!({"appearance": {"theme": "light"}}))
+        .unwrap();
+    assert_eq!(s.appearance.theme, ThemePref::Light);
+    assert!(store.view().notices.is_empty());
+    let on_disk = load(&file);
+    assert_eq!(on_disk.settings, s);
+    assert!(on_disk.notices.is_empty(), "the fallback was saved");
+
+    let err = store
+        .update(&json!({"terminal": {"font_size": 1}}))
+        .unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    assert_eq!(store.get(), s, "a rejected patch changes nothing");
+}
+
+#[test]
+fn empty_workspace_takes_the_default_layout() {
+    let mut ws = PersistedWorkspace::default();
+    apply_default_layout(&mut ws, Layout::Grid);
+    assert_eq!(ws.layout, Layout::Grid);
+    let mut busy = PersistedWorkspace {
+        layout: Layout::Tabs,
+        ..Default::default()
+    };
+    busy.panes.push(
+        serde_json::from_value(json!({
+            "id": 1, "sandbox": "s", "mode": "Interactive"
+        }))
+        .unwrap(),
+    );
+    apply_default_layout(&mut busy, Layout::Grid);
+    assert_eq!(
+        busy.layout,
+        Layout::Tabs,
+        "a saved workspace keeps its layout"
+    );
+}
+
+#[test]
+fn settings_never_carry_a_secret_field() {
+    let json = serde_json::to_value(Settings::default()).unwrap();
+    let text = json.to_string().to_lowercase();
+    for word in ["secret", "token", "password", "api_key", "value"] {
+        assert!(!text.contains(word), "{word} in {text}");
+    }
+}
