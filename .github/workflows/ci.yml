@@ -131,6 +131,22 @@ jobs:
             exit 1
           fi
 
+      # Same guard for the host, sandbox and CLI (lib + TUI) suites: HOME points
+      # at a fresh temp dir and `$HOME/.nanosandbox` must not appear
+      # (tests use TempDir / setup_in, never the real home).
+      - name: Unit tests (host, sandbox, cli, isolated HOME)
+        run: |
+          set -euo pipefail
+          test_home="$(mktemp -d)"
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          HOME="$test_home" cargo test -p nanosb-host -p sandbox -p nanosb-cli
+          if [ -e "$test_home/.nanosandbox" ]; then
+            echo "::error::host/sandbox/cli tests wrote into \$HOME/.nanosandbox"
+            find "$test_home/.nanosandbox" | head -20
+            exit 1
+          fi
+
       - name: Desktop IPC bindings are up to date
         run: |
           if [ -n "$(git status --porcelain -- desktop/src/ipc/bindings)" ]; then
