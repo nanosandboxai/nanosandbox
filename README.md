@@ -338,7 +338,7 @@ config and recreates it once.
 | `DEPS_VERSION` | Runtime-deps version to install (default: latest) |
 | `NANOSB_BINARY` | Path to a local `nanosb` binary to install (skips download) |
 | `NANOSB_EXEC_AGENT` | Path to a local `exec-agent` binary to install (skips download) |
-| `NANOSB_HOME` | Runtime state root (default: `~/.nanosandbox`) |
+| `NANOSB_HOME` | Runtime state root (default: `~/.nanosandbox`; an empty value counts as unset) |
 | `NANOSB_LOG` | Log level for the file log |
 | `NANOSB_REGISTRY_PATH` | Path to the registries directory (default: `~/.nanosandbox/registries`) |
 | `NANOSB_GUEST_BIN_DIR` | Directory holding `exec-agent` (default: `$NANOSB_HOME/guest-bin`) |

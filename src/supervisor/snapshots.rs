@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 /// Root directory for snapshots: `$NANOSB_HOME/snapshots` (default
 /// `~/.nanosandbox/snapshots`).
 pub fn snapshots_root() -> PathBuf {
-    if let Ok(dir) = std::env::var("NANOSB_HOME") {
+    if let Some(dir) = std::env::var("NANOSB_HOME").ok().filter(|d| !d.is_empty()) {
         return PathBuf::from(dir).join("snapshots");
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());

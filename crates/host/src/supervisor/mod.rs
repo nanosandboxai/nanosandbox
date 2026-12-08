@@ -8,13 +8,22 @@ use std::path::PathBuf;
 /// Base directory for sandbox state: ~/.nanosandbox/sandboxes/{name}/
 pub const SANDBOXES_DIR: &str = ".nanosandbox/sandboxes";
 
-/// The nanosandbox state root: `$NANOSB_HOME` when set, else `~/.nanosandbox`.
+/// The nanosandbox state root: `$NANOSB_HOME` when set and non-empty, else
+/// `~/.nanosandbox`. An empty `NANOSB_HOME` counts as unset (it would
+/// otherwise make every state path relative to the working directory).
 pub fn nanosb_home() -> PathBuf {
-    if let Ok(dir) = std::env::var("NANOSB_HOME") {
+    nanosb_home_from(
+        std::env::var("NANOSB_HOME").ok(),
+        std::env::var("HOME").ok(),
+    )
+}
+
+/// [`nanosb_home`] from the values of `NANOSB_HOME` and `HOME`.
+pub fn nanosb_home_from(nanosb_home: Option<String>, home: Option<String>) -> PathBuf {
+    if let Some(dir) = nanosb_home.filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".nanosandbox")
+    PathBuf::from(home.unwrap_or_else(|| "/tmp".to_string())).join(".nanosandbox")
 }
 
 /// Base directory for sandbox state: `<NANOSB_HOME>/sandboxes`.
@@ -117,6 +126,27 @@ pub enum AttachInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_nanosb_home_counts_as_unset() {
+        let home = Some("/home/u".to_string());
+        assert_eq!(
+            nanosb_home_from(Some(String::new()), home.clone()),
+            PathBuf::from("/home/u/.nanosandbox")
+        );
+        assert_eq!(
+            nanosb_home_from(None, home.clone()),
+            PathBuf::from("/home/u/.nanosandbox")
+        );
+        assert_eq!(
+            nanosb_home_from(Some("/state".into()), home),
+            PathBuf::from("/state")
+        );
+        assert_eq!(
+            nanosb_home_from(None, None),
+            PathBuf::from("/tmp/.nanosandbox")
+        );
+    }
 
     #[test]
     fn control_request_expose_port_round_trips() {

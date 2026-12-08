@@ -17,7 +17,7 @@ const DEFAULT_DISK_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// Root directory for volumes: `$NANOSB_HOME/volumes` (default
 /// `~/.nanosandbox/volumes`).
 pub fn volumes_root() -> PathBuf {
-    if let Ok(dir) = std::env::var("NANOSB_HOME") {
+    if let Some(dir) = std::env::var("NANOSB_HOME").ok().filter(|d| !d.is_empty()) {
         return PathBuf::from(dir).join("volumes");
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());

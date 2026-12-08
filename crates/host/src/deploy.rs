@@ -18,7 +18,7 @@ pub fn guest_bin_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("NANOSB_GUEST_BIN_DIR") {
         return PathBuf::from(dir);
     }
-    if let Ok(dir) = std::env::var("NANOSB_HOME") {
+    if let Some(dir) = std::env::var("NANOSB_HOME").ok().filter(|d| !d.is_empty()) {
         return PathBuf::from(dir).join("guest-bin");
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());

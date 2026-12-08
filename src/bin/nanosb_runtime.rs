@@ -83,7 +83,7 @@ fn named_arg(args: &[String], name: &str) -> Option<String> {
 }
 
 fn nanosb_home() -> PathBuf {
-    if let Ok(dir) = std::env::var("NANOSB_HOME") {
+    if let Some(dir) = std::env::var("NANOSB_HOME").ok().filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
