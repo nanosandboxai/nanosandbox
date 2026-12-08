@@ -19,7 +19,7 @@ sandboxes (via [libkrun](https://github.com/containers/libkrun)).
 | `registries/` | Open-source MCP registry sources, agent VM images |
 | `install-deps/` | Runtime dependency (libkrunfw + gvproxy) installer |
 | `guest/` | In-guest exec agent (linux/aarch64, cross-compiled) |
-| `desktop/` | Nanosandbox Desktop app (Tauri 2 + Lit; early preview: shell, runtime manager, Sandboxes view with a detail drawer (logs, files with upload, snapshots, secrets), Volumes view, Workspace pane grid with the TUI's slash commands and `/kill` project teardown, New agent sheet (`/add` as a form, ⌘N) and ⌘K command palette). `desktop/src-tauri` is the `nanosb-desktop` crate (protocol client only, no FFI) |
+| `desktop/` | Nanosandbox Desktop app (Tauri 2 + Lit; see [`docs/desktop.md`](docs/desktop.md)): runtime manager with the bundled runtime, Workspace pane grid with the TUI's slash commands and `/kill` project teardown, Sandboxes view with a detail drawer (logs, files with upload, snapshots, secrets), Images and Volumes views, New agent sheet (`/add` as a form, ⌘N) and ⌘K command palette. `desktop/src-tauri` is the `nanosb-desktop` crate (protocol client only, no FFI) |
 | `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports |
 | `examples/` | Runnable sample sandboxes (`sandbox.yml`) across all agent types |
 | `scripts/`, `test/` | Install/packaging scripts and shell-based CLI/config tests |
@@ -31,7 +31,8 @@ curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download
 ```
 
 This installs the `nanosb` binary, the runtime dependencies (libkrunfw + gvproxy), and the
-guest `exec-agent`, then codesigns the binary on macOS.
+guest `exec-agent`, then codesigns the binary on macOS. For the desktop app, see
+[Desktop app](#desktop-app).
 
 ### Requirements
 
@@ -149,6 +150,36 @@ Notes:
 # Explicit permission level: default | accept-edits | allow-all
 /add claude --permissions allow-all
 ```
+
+### Desktop app
+
+**Nanosandbox Desktop** (`desktop/`, Tauri 2 + Lit + xterm.js) is a native app
+for the same sandboxes: a Workspace pane grid with the TUI's slash commands,
+a Sandboxes table with a detail drawer (logs, files, snapshots, secrets),
+Images, Volumes, a New agent sheet (⌘N) and a ⌘K command palette. It is a
+protocol client only (no FFI) and shares the `nanosb-runtime` helper with the
+TUI and the SDKs; closing it never stops sandboxes, and reopening reattaches
+their panes.
+
+- **Install:** download `nanosandbox-desktop-darwin-arm64.dmg` (macOS Apple
+  Silicon) or `nanosandbox-desktop-linux-amd64.deb` / `.AppImage` (Linux x86_64)
+  from the [latest release](https://github.com/nanosandboxai/nanosandbox/releases/latest).
+  The runtime (`nanosb-runtime`, gvproxy, libkrunfw, exec-agent) is bundled; an
+  already installed runtime takes precedence.
+- **Platforms:** macOS arm64 and Linux x86_64. Windows is not supported.
+- **Build / run from source:**
+
+```bash
+npm --prefix desktop ci
+npm --prefix desktop run tauri dev     # run the app (dev)
+cargo test -p nanosb-desktop           # Rust core tests
+npm --prefix desktop test              # Vitest
+npm --prefix desktop run test:e2e      # Playwright (mock IPC)
+```
+
+Packaging, signing, the data files (`$NANOSB_HOME/desktop/workspace.json`,
+`recent.json`), the keymap, measured performance budgets and known limitations
+are in [`docs/desktop.md`](docs/desktop.md).
 
 ### Language SDKs
 
@@ -601,6 +632,9 @@ language SDKs auto-provision (`nanosandbox-runtime-<os>-<arch>.tar.gz`, helper +
 gvproxy + libkrunfw + exec-agent) is built with
 [`scripts/sdk/build-runtime-bundle.sh`](scripts/sdk/build-runtime-bundle.sh); see
 [`docs/runtime-setup.md`](docs/runtime-setup.md) for the runtime setup and bundle layout.
+The desktop app bundles that same runtime bundle as Tauri sidecars/resources via
+[`scripts/desktop/bundle-sidecars.sh`](scripts/desktop/bundle-sidecars.sh) (see
+[`docs/desktop.md`](docs/desktop.md#packaging)).
 
 ## License
 

@@ -112,3 +112,14 @@ layout above. Running `install.sh` installs the helper (`bin/nanosb-runtime`),
 `ensure-runtime.sh` finds its runtime already present and exits 0; conversely,
 running the SDK provisioner produces the files `install.sh` relies on. Either
 installation satisfies the other.
+### Interop with the desktop app
+
+The desktop app ships the same bundle inside the app (`nanosb-runtime` and
+`gvproxy` as sidecars next to the app executable; `libkrunfw`, `exec-agent`
+and `entitlements.plist` as resources, staged by
+`scripts/desktop/bundle-sidecars.sh`). On launch it copies the bundled
+`gvproxy`, `libkrunfw`, `exec-agent` and `entitlements.plist` into the same
+`$NANOSB_HOME` **only where they are missing**, and prefers an installed
+`nanosb-runtime` (`NANOSB_RUNTIME_BIN` → `$NANOSB_HOME/bin` → `PATH`) over its
+bundled one. An existing install is never overwritten. See
+[`docs/desktop.md`](desktop.md#runtime).

@@ -1,0 +1,76 @@
+<!-- target: content/docs/desktop/index.md -->
+# Nanosandbox Desktop
+
+Nanosandbox Desktop is a native app for running and watching AI coding agents
+in nanosandbox microVMs. It gives you:
+
+- a **Workspace** pane grid — one live terminal per agent, auto-tiled like the
+  TUI (1, 2, 2×2, 3×2…), with zoom, hide and the TUI's slash commands;
+- a **Sandboxes** table (state, CPU, RAM, ports, project, uptime) with a
+  detail drawer: logs, files (browse, preview, upload), snapshots and secrets;
+- **Images** (list, pull with progress, remove, prune) and **Volumes** views;
+- a **New agent** sheet — everything `/add` can do, as a form (⌘N);
+- a **⌘K command palette** with every TUI slash command.
+
+The app talks to the same `nanosb-runtime` helper and sandbox supervisors as
+the `nanosb` TUI and the language SDKs, so sandboxes started from one front end
+show up in the others. Closing the app never stops a sandbox: reopening it
+rebuilds the grid and reattaches every pane whose sandbox still runs.
+
+## Platforms
+
+| Platform | Status |
+|---|---|
+| macOS Apple Silicon (arm64) | Supported — `.dmg` |
+| Linux x86_64 (KVM) | Supported — `.deb`, `.AppImage` |
+| Linux arm64, macOS Intel | No release build |
+| Windows | Not supported |
+
+## Install
+
+Download from the [latest release](https://github.com/nanosandboxai/nanosandbox/releases/latest):
+
+- **macOS:** `nanosandbox-desktop-darwin-arm64.dmg`. Open it, drag
+  **Nanosandbox** to Applications, and start it from Applications (not from the
+  mounted disk image).
+- **Linux:** `nanosandbox-desktop-linux-amd64.deb`
+  (`sudo apt install ./nanosandbox-desktop-linux-amd64.deb`) or
+  `nanosandbox-desktop-linux-amd64.AppImage` (`chmod +x` it and run it). Your
+  user needs access to `/dev/kvm`, as for the CLI.
+
+The runtime (`nanosb-runtime`, gvproxy, libkrunfw and the guest exec agent) is
+**bundled** — no separate install step. On first launch the app copies the
+runtime files it needs into `~/.nanosandbox` (or `$NANOSB_HOME`) **only where
+they are missing**. If you already installed the CLI or an SDK, the app uses
+that runtime instead of its bundled one.
+
+> If a release was published without Apple notarization, macOS blocks the
+> first launch. Allow it under *System Settings → Privacy & Security*, or run
+> `xattr -dr com.apple.quarantine /Applications/Nanosandbox.app`.
+
+## Where it keeps its state
+
+| File | Contents |
+|---|---|
+| `~/.nanosandbox/desktop/workspace.json` | The pane grid: which sandbox each pane shows, focus, zoom, hidden panes, and each pane's project clone. A corrupt file is set aside as `workspace.json.bak` and the app starts empty. |
+| `~/.nanosandbox/desktop/recent.json` | Recently used projects (up to 20). |
+
+Both live under `$NANOSB_HOME/desktop/` when `NANOSB_HOME` is set.
+
+## Known limitations
+
+- Not yet live-verified end to end on a microVM.
+- Terminal output can mangle a multi-byte character split across two reads
+  inside the guest (a guest exec-agent fix is planned).
+- On macOS, apps started from Finder or the Dock do not see variables exported
+  in your shell profile: "pass from environment" in the New agent sheet will
+  not find API keys set only in `~/.zshrc`. Use an env file or secrets, or
+  start the app from a terminal.
+- The Volumes view needs at least one running sandbox.
+- Image listing fails (rather than guessing) while a directory under
+  `~/.nanosandbox/sandboxes` has no readable `config.json`; remove the stray
+  directory.
+- On Linux the ⌘ shortcuts use the Super key.
+- The bundled runtime helper keeps running after the app quits. Started from
+  an AppImage (or from the mounted `.dmg`), it runs from a temporary mount;
+  prefer the `.deb` / the app in Applications, or install the CLI.

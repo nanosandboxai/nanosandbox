@@ -1,0 +1,289 @@
+# Nanosandbox Desktop
+
+Nanosandbox Desktop is a native app (Tauri 2 + Lit + xterm.js) for running
+and watching AI coding agents in nanosandbox microVMs: a pane grid with the
+TUI's slash commands, a Sandboxes table with a detail drawer, Images,
+Volumes, a New agent sheet and a ⌘K command palette. It is a **protocol
+client only**: it never links libkrun (`scripts/check-no-ffi.sh
+nanosb-desktop`) and talks to the same `nanosb-runtime` helper and sandbox
+supervisors as the TUI and the SDKs.
+
+Design spec (the source of these rules):
+[`docs/superpowers/specs/2026-12-07-desktop-app-design.md`](superpowers/specs/2026-12-07-desktop-app-design.md).
+Binding visual spec: `desktop/design/sketches/`; parity screenshots:
+[`desktop/design/parity/`](../desktop/design/parity/README.md).
+
+> **Superseded design.** The earlier prototype's design document,
+> `desktop/DESIGN.md` on the `feature/project-session-launcher-72` branch
+> (Tauri + Lit + xterm.js over SSH, built on the never-merged
+> `command-core`/`pane-core`/`terminal-core`/`upload-core` crates), is
+> **superseded** by the spec above and this page. Its visual tokens and keymap
+> were carried over; its backend was not. That branch is left unchanged.
+
+## Platforms
+
+| Platform | Status |
+|---|---|
+| macOS Apple Silicon (arm64) | Supported. Release artifact: `.dmg` |
+| Linux x86_64 | Supported (WebKitGTK 4.1). Release artifacts: `.deb`, `.AppImage` |
+| Linux arm64, macOS x86_64 | Not built by the release pipeline |
+| Windows | Not supported |
+
+## Install
+
+Download the installer from the GitHub release (`v<VERSION>`):
+
+- macOS: `nanosandbox-desktop-darwin-arm64.dmg` — drag **Nanosandbox** to
+  Applications and run it from there (a helper started from a mounted `.dmg`
+  keeps that image busy until it exits).
+- Linux: `nanosandbox-desktop-linux-amd64.deb` (`sudo apt install ./…deb`) or
+  `nanosandbox-desktop-linux-amd64.AppImage` (`chmod +x`, run). `/dev/kvm`
+  must be accessible, as for the CLI.
+
+The app **bundles the runtime** (`nanosb-runtime`, `gvproxy`, `libkrunfw`,
+`exec-agent`); no separate install is needed. If the CLI or an SDK already
+installed a runtime, the app uses that one (see [Runtime](#runtime)).
+
+When a release is cut without the Apple signing secrets, the macOS app is
+**ad-hoc signed** (with the hypervisor entitlement) and not notarized:
+Gatekeeper blocks the first launch of the downloaded app until it is allowed
+in *System Settings → Privacy & Security* (or the quarantine attribute is
+removed with `xattr -dr com.apple.quarantine /Applications/Nanosandbox.app`).
+
+## Build and run from source
+
+Requirements: Rust 1.94, Node 22, and on Linux the WebKitGTK stack
+(`libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+librsvg2-dev libayatana-appindicator3-dev`).
+
+```bash
+npm --prefix desktop ci
+npm --prefix desktop run tauri dev        # app + vite dev server (hot reload)
+
+# Tests
+cargo test -p nanosb-desktop              # Rust core (no VM)
+npm --prefix desktop test                 # Vitest (components)
+npm --prefix desktop run test:e2e         # Playwright, vite + dev-only mock IPC (no Tauri, no VM)
+npm --prefix desktop run build            # type-check + production frontend build
+```
+
+A dev build has no bundled runtime: it uses an installed one
+(`NANOSB_RUNTIME_BIN`, `$NANOSB_HOME/bin`, `PATH`) or shows "runtime
+unavailable".
+
+### Packaging
+
+The bundle config is a separate Tauri config merged at build time
+(`desktop/src-tauri/tauri.bundle.conf.json`), so plain `cargo build` /
+`cargo test` never need the sidecar files.
+
+```bash
+# 1. Stage the runtime: an SDK runtime bundle tarball (scripts/sdk/build-runtime-bundle.sh)
+#    or a directory with the same layout (e.g. an installed $NANOSB_HOME).
+scripts/desktop/bundle-sidecars.sh dist/nanosandbox-runtime-darwin-arm64.tar.gz
+
+# 2. Build the installers (macOS: app,dmg; Linux: deb,appimage).
+APPLE_SIGNING_IDENTITY=- npm --prefix desktop run tauri -- build \
+  --config src-tauri/tauri.bundle.conf.json --bundles app,dmg
+```
+
+`bundle-sidecars.sh` maps the runtime bundle layout into the app:
+
+| Runtime bundle | In the app | Tauri mechanism |
+|---|---|---|
+| `bin/nanosb-runtime` | next to the app executable (`Contents/MacOS/` on macOS) | `externalBin` |
+| `bin/gvproxy` | next to the app executable | `externalBin` |
+| `libs/libkrunfw.<N>.*` | `<resources>/runtime/libs/` | `resources` |
+| `guest-bin/exec-agent` | `<resources>/runtime/guest-bin/exec-agent` | `resources` |
+| `entitlements.plist` | `<resources>/runtime/entitlements.plist` | `resources` |
+
+**Signing (macOS).** `desktop/src-tauri/entitlements.plist` (hypervisor +
+`cs.disable-library-validation`, so the hardened-runtime helper can load a
+`libkrunfw` installed by the CLI/SDK) is applied by Tauri to the app
+executable and both sidecars; `bundle-sidecars.sh` signs the copies first
+(including `libkrunfw`, which Tauri does not sign because it sits in
+Resources). The identity comes from `APPLE_SIGNING_IDENTITY`: `-` is ad-hoc
+(dev builds and releases without secrets), anything else a Developer ID with
+hardened runtime and secure timestamp.
+
+**Release** (`.github/workflows/release.yml`, jobs `build-desktop-macos` and
+`build-desktop-linux`, on every `v*` tag): consumes the runtime bundles built
+by the same workflow, stages them, builds the installers, gates the app binary
+at 15 MB, and attaches `nanosandbox-desktop-darwin-arm64.dmg`,
+`nanosandbox-desktop-linux-amd64.deb` and
+`nanosandbox-desktop-linux-amd64.AppImage` to the release (with checksums).
+macOS signing and notarization are driven by repository secrets:
+
+| Secret | Used for |
+|---|---|
+| `APPLE_CERTIFICATE` (base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD` | Developer ID signing of the app, sidecars and `libkrunfw` |
+| `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | `notarytool` notarization + stapling of the `.dmg` (only together with the certificate) |
+
+Without the certificate secrets the job ad-hoc signs and emits a workflow
+warning; without the notary secrets it skips notarization with a warning. No
+certificate or secret is stored in the repository.
+
+**Versioning.** `desktop/package.json` and `desktop/src-tauri/tauri.conf.json`
+carry the product version; `scripts/set-version.sh` rewrites both with every
+other manifest (the release job runs it from the tag).
+
+## Architecture
+
+One app process; no daemon of its own (spec §4.1).
+
+```
+WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core (desktop/src-tauri)
+                                                                 │ NDJSON over Unix sockets
+                         $NANOSB_HOME/helper.sock  ◄─────────────┤  console verbs (list, volumes, images…)
+                         $NANOSB_HOME/sandboxes/<name>/control.sock ◄─ exec_pty, logs, metrics, fs
+```
+
+| Rust module | Role |
+|---|---|
+| `runtime_mgr` | Find / probe / spawn the `nanosb-runtime` helper; protocol range `>=1.0.0, <2.0.0`; capabilities gate UI |
+| `bundled` | First-launch staging of the bundled runtime files into `$NANOSB_HOME` |
+| `new_agent`, `agents` | New agent (`/add` as a form) over the shared FFI-free create path (`nanosb_host::agent::create_agent`); `/kill` + project-clone teardown |
+| `pty_bridge`, `commands::pty` | Terminal fast path: supervisor `exec_pty` → coalesced bytes → `tauri::ipc::Channel` → `xterm.write` (see `desktop/bench/pty.md`) |
+| `store`, `commands::workspace` | Pane grid state (TUI layout parity), slash commands via `crates/commands` |
+| `watchers` | Sandbox list poll (1 s while visible, 5 s hidden), per-row metrics |
+| `persist`, `recent`, `reconcile` | `workspace.json`, `recent.json`, launch-time restore and orphan-clone reconcile |
+| `dto` | IPC types; TypeScript bindings generated by `ts-rs` into `desktop/src/ipc/bindings` |
+
+### Runtime
+
+Resolution follows the SDK `ManagedRuntime`: `NANOSB_RUNTIME_BIN` →
+`$NANOSB_HOME/bin/nanosb-runtime` → `PATH` → the bundled sidecar. A helper
+already answering `hello` on `$NANOSB_HOME/helper.sock` is reused, compatible or
+not; the app never replaces or kills another client's helper. Only when
+nothing is listening does it take `$NANOSB_HOME/helper.spawn.lock` and spawn
+`nanosb-runtime serve` detached (it outlives the app).
+
+The helper and its supervisors find `gvproxy`, `libkrunfw` and the exec agent
+under `$NANOSB_HOME` (`bin/`, `libs/`, `guest-bin/`), where `scripts/install.sh`
+and the SDK provisioner put them. On launch, a packaged app copies every bundled
+file that is **missing** there (atomically); it never replaces an existing
+file, so an installed runtime always wins.
+
+### Data paths
+
+| Path | Mechanism |
+|---|---|
+| Commands (create, kill, list…) | `invoke` → Rust → `SandboxClient` |
+| Terminal output | supervisor `exec_pty` → bytes in Rust → `Channel<Vec<u8>>` → `xterm.write(Uint8Array)`, flow-controlled by cumulative acks |
+| Terminal input / resize | xterm `onData` → `pty_input`; `ResizeObserver` → `pty_resize` |
+| Lists / status | Rust watcher polls `list` and diffs → `app://sandboxes` event |
+| Metrics | `metrics` per visible sandbox row |
+| Logs | `logs_follow` → Channel |
+
+### Persistence
+
+All under `$NANOSB_HOME/desktop/` (default `~/.nanosandbox/desktop/`):
+
+| File | Contents |
+|---|---|
+| `workspace.json` | `version: 1`; `{ panes: [{ id, sandbox, agent, display_name, mode, model, project, branch, project_clone }], focused, zoomed, hidden }`. Written atomically (tmp + fsync + rename), debounced 250 ms, flushed on exit. A corrupt or unknown-version file is moved to `workspace.json.bak` and the app starts empty |
+| `recent.json` | Recent projects, `[{ path, last_used_ms }]`, most recent first, at most 20; written on every successful create |
+
+Closing the app never kills sandboxes. On launch every saved pane waits
+("Waiting for runtime") until the runtime answers; then a running sandbox
+reattaches, a stopped one shows as exited, and one that is gone is dropped.
+
+### Reconcile safety rules
+
+Removing an orphaned project clone (after committing its work and fetching it
+back to the source repo as `refs/nanosb/<id>`) is the one destructive action
+that runs unprompted at launch, so it acts only on **positive evidence that the
+clone's sandbox is gone**:
+
+1. **Dropped pane** — a saved pane whose sandbox the runtime answered
+   `NotFound` for during restore; or
+2. **Proven-missing owner** — at least one sandbox dir under
+   `$NANOSB_HOME/sandboxes` names the clone in its saved config, every such
+   sandbox is `NotFound`, and every input was read without error.
+
+It always skips clones a current pane or a saved TUI session references,
+clones younger than 10 minutes (or of unreadable age — an agent may still be
+being created), owners the runtime cannot answer for, and multi-repo clones
+whose branches cannot all be read. Only projects the app knows (saved panes,
+`recent.json`) are scanned. Anything it cannot attribute is left in place and
+listed in a notice; `nanosb cleanup` stays the manual fallback.
+
+## Keymap
+
+| Keys | Action |
+|---|---|
+| ⌘N | New agent sheet |
+| ⌘K | Command palette (every TUI slash command + navigation) |
+| `/` in the empty Workspace command input | Palette pre-filled with `/` |
+| ⌘1 – ⌘9 | Focus pane 1–9 (Workspace) |
+| ⌘⏎ | Zoom / unzoom the focused pane |
+| ⌘W | Hide the focused pane (TUI `/close`; the window is closed with its button, ⌘Q quits) |
+| ⌘⇧K | Kill the focused pane's sandbox (with project teardown) |
+| ↑ / ↓ in the command input | Command history |
+| Esc in the command input | Dismiss the command's output |
+
+⌘ is the Command key on macOS; on Linux the same shortcuts use the Super key
+(see limitations).
+
+## Performance budgets
+
+Spec §6, measured 2026-12-08 on an Apple M3 Pro (macOS, arm64) unless noted.
+A budget is only marked met when it was measured.
+
+| Metric | Budget | Measured | Status |
+|---|---|---|---|
+| App binary `nanosb-desktop` (release, frontend embedded, stripped) | ≤ 15 MB | 12,887,520 B (12.3 MiB), macOS arm64 (`--features tauri/custom-protocol`, as `tauri build` builds it; 12,826,240 B as signed in the `.app`) | **Met** (macOS). Linux x86_64 is gated in CI (`desktop-frontend` job) |
+| Installer, macOS arm64 `.dmg` incl. runtime sidecars | ≤ 40 MB | 27,318,752 B (26.1 MiB); the `.app` is 58.0 MiB unpacked | **Met** — sidecars taken from a locally installed 0.3.0 runtime (`scripts/desktop/bundle-sidecars.sh ~/.nanosandbox`), ad-hoc signed |
+| Linux `.deb` / `.AppImage` | — | not built locally | Not measured |
+| Idle RSS, 4 panes (excl. VMs) | ≤ 150 MB | app process with **0 panes**, no runtime: 97–105 MB RSS (WebKit's WebContent/Networking processes not included) | **Not measured** (needs a VM for 4 live panes) |
+| Cold start to interactive shell (runtime up) | ≤ 400 ms | not measured (needs a VM). Proxy: launch → main window on screen, no runtime: 241–311 ms warm (4 runs), 1503 ms on the very first launch of a fresh binary | **Not measured** |
+| Keystroke echo p95, PTY throughput | ≤ 5 ms, ≥ 20 MB/s | bridge only (no VM): see [`desktop/bench/pty.md`](../desktop/bench/pty.md) | End-to-end not measured |
+
+## End-to-end test (opt-in)
+
+`desktop/src-tauri/tests/e2e_vm.rs` (`#[ignore]`) drives the desktop core
+through a real runtime and VM: start the helper → New agent (plain
+`alpine:latest` shell) → type `echo` in the pane terminal and see the output →
+save `workspace.json` and drop the state ("quit") → load it and restore against
+the runtime ("relaunch": the pane reattaches) → type again → `/kill` → the
+sandbox is gone. Like `src/tui/vm_test.rs`, it needs a codesigned runtime:
+
+```bash
+NANOSB_BINARY_PATH="$PWD/target/release/nanosb-runtime" \
+  cargo test -p nanosb-desktop --test e2e_vm -- --ignored --nocapture
+```
+
+It does not drive the WebView: Tauri's WebDriver has no macOS (WKWebView)
+driver, so the screen flows are covered by Playwright against the mock IPC.
+
+## Known limitations
+
+- **Not live-verified on a VM yet.** The packaged app, the opt-in
+  `e2e_vm` test and the 4-pane / cold-start budgets have not been run against
+  a real microVM.
+- **Lossy UTF-8 in terminals.** The guest exec agent decodes each PTY read
+  with `from_utf8_lossy`, so a multi-byte character split across two reads can
+  be mangled before it reaches the app (follow-up in
+  `guest/crates/exec-agent`; the app's own bridge carries partial sequences
+  correctly).
+- **Provider keys from the shell are not visible on macOS.** An app started
+  from Finder/Dock does not inherit the login shell's environment, so
+  "pass from environment" in the New agent sheet does not see keys exported in
+  `~/.zshrc`. Use an env file or secrets, or start the app from a terminal.
+- **Volumes need a running sandbox.** The helper serves volume verbs through a
+  sandbox's supervisor, so the Volumes view lists through the first running
+  sandbox and says so when none runs.
+- **`image_list` fails closed on a config-less sandbox dir.** A directory under
+  `$NANOSB_HOME/sandboxes` without a readable `config.json` makes image
+  listing (and removal) answer an error instead of guessing which images are
+  in use; remove the stray directory to recover.
+- **Shortcuts on Linux use Super**, which some window managers reserve.
+- **Unsigned releases.** Without the Apple secrets the macOS build is ad-hoc
+  signed and not notarized (see [Install](#install)).
+- **AppImage / mounted `.dmg`.** The bundled helper is started detached and
+  outlives the app; started from an AppImage (or an app run from the mounted
+  `.dmg`) it runs from a temporary mount that goes away. Prefer the `.deb` /
+  the app in Applications, or install the CLI runtime so the app uses that.
+- **Bundled files never update an installed runtime.** First-launch staging
+  only fills missing files in `$NANOSB_HOME`; an older installed `gvproxy` or
+  `libkrunfw` keeps being used.
