@@ -2642,17 +2642,34 @@ mod cli {
         // and the desktop's /gc.
         let now = std::time::SystemTime::now();
         let scan = nanosb_host::disk::gc_scan_at(&root, now);
-        let removed_dirs = scan.dead_dirs.len();
-        for dir in &scan.dead_dirs {
-            let name = dir
-                .file_name()
+        let dir_name = |dir: &std::path::Path| {
+            dir.file_name()
                 .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if dry_run {
-                println!("Would remove dead supervisor dir: {}", name);
-            } else {
-                let _ = std::fs::remove_dir_all(dir);
-                println!("Removed dead supervisor dir: {}", name);
+                .unwrap_or_default()
+        };
+        let mut removed_dirs = 0usize;
+        let mut failed_dirs = 0usize;
+        if dry_run {
+            for dir in &scan.dead_dirs {
+                removed_dirs += 1;
+                println!("Would remove dead supervisor dir: {}", dir_name(dir));
+            }
+        } else {
+            for (dir, result) in nanosb_host::disk::gc_remove(&scan.dead_dirs) {
+                match result {
+                    Ok(()) => {
+                        removed_dirs += 1;
+                        println!("Removed dead supervisor dir: {}", dir_name(&dir));
+                    }
+                    Err(e) => {
+                        failed_dirs += 1;
+                        eprintln!(
+                            "Failed to remove dead supervisor dir {}: {}",
+                            dir.display(),
+                            e
+                        );
+                    }
+                }
             }
         }
 
@@ -2721,6 +2738,12 @@ mod cli {
             removed_clones,
             killed_gvproxy
         );
+        if failed_dirs > 0 {
+            anyhow::bail!(
+                "{} dead supervisor dir(s) could not be removed (see above)",
+                failed_dirs
+            );
+        }
         Ok(())
     }
 

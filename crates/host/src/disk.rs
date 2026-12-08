@@ -98,7 +98,9 @@ pub const SOCKET_GRACE: Duration = Duration::from_secs(10 * 60);
 ///   supervisor's own reconcile turns a stale one terminal;
 /// - `control.sock` exists, even if it does not answer, and the dir (or the
 ///   socket) changed less than [`SOCKET_GRACE`] before `now`. An age that
-///   cannot be read counts as young.
+///   cannot be read counts as young;
+/// - whether `control.sock` exists cannot be told (an `lstat` error other
+///   than "not found").
 pub fn gc_may_be_live(dir: &Path, now: SystemTime) -> bool {
     let client = crate::supervisor::client::SupervisorClient::at(dir.to_path_buf());
     if client.is_running() {
@@ -110,9 +112,12 @@ pub fn gc_may_be_live(dir: &Path, now: SystemTime) -> bool {
         _ => return true,
     }
     let sock = client.control_socket_path();
-    // `symlink_metadata`: a socket file exists whatever it points at.
-    let Ok(sock_meta) = std::fs::symlink_metadata(&sock) else {
-        return false;
+    // `symlink_metadata`: a socket file exists whatever it points at. Only
+    // `NotFound` means there is none; any other error may hide a live one.
+    let sock_meta = match socket_file(std::fs::symlink_metadata(&sock)) {
+        Ok(Some(m)) => m,
+        Ok(None) => return false,
+        Err(()) => return true,
     };
     let changed = |m: &std::fs::Metadata| m.modified().or_else(|_| m.created()).ok();
     let youngest = [
@@ -126,6 +131,25 @@ pub fn gc_may_be_live(dir: &Path, now: SystemTime) -> bool {
         now.duration_since(*t)
             .map_or(true, |age| age < SOCKET_GRACE)
     })
+}
+
+/// What an `lstat` of `control.sock` says: `Ok(Some(_))` a socket file
+/// exists, `Ok(None)` there is none (only `NotFound` means that), `Err(())`
+/// it cannot be told (permissions, I/O): treated as maybe live.
+fn socket_file(res: std::io::Result<std::fs::Metadata>) -> Result<Option<std::fs::Metadata>, ()> {
+    match res {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+/// Remove each dir `gc_scan` found, reporting every result: a dir that
+/// could not be removed is never counted as removed.
+pub fn gc_remove(dirs: &[PathBuf]) -> Vec<(PathBuf, std::io::Result<()>)> {
+    dirs.iter()
+        .map(|d| (d.clone(), std::fs::remove_dir_all(d)))
+        .collect()
 }
 
 /// `/gc`'s scan under one state `root`: every `<root>/sandboxes/<name>`
@@ -313,6 +337,53 @@ mod tests {
             Some(&STOPPED.replace("\"stopped\"", "\"error\"")),
         );
         assert_eq!(gc_scan(root.path()).dead_dirs, vec![stopped, error]);
+    }
+
+    /// Only "no such file" means there is no `control.sock`: any other
+    /// `lstat` error (permissions, I/O) cannot rule a supervisor out.
+    #[test]
+    fn gc_socket_lstat_error_is_not_absence() {
+        use std::io::{Error, ErrorKind};
+        assert!(matches!(
+            socket_file(Err(Error::from(ErrorKind::NotFound))),
+            Ok(None)
+        ));
+        assert!(matches!(
+            socket_file(Err(Error::from(ErrorKind::PermissionDenied))),
+            Err(())
+        ));
+        assert!(matches!(socket_file(Err(Error::other("io"))), Err(())));
+        let root = tempfile::tempdir().unwrap();
+        let f = root.path().join("f");
+        std::fs::write(&f, "").unwrap();
+        assert!(matches!(
+            socket_file(std::fs::symlink_metadata(&f)),
+            Ok(Some(_))
+        ));
+    }
+
+    /// A dir that cannot be removed is reported, not counted as removed.
+    #[test]
+    fn gc_remove_reports_each_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let ok = sandbox_dir(root.path(), "ok", Some(STOPPED));
+        let locked_parent = root.path().join("locked");
+        let stuck = locked_parent.join("stuck");
+        std::fs::create_dir_all(&stuck).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&locked_parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let results = gc_remove(&[ok.clone(), stuck.clone()]);
+        std::fs::set_permissions(&locked_parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].0, ok);
+        assert!(results[0].1.is_ok());
+        assert!(!ok.exists());
+        // root ignores directory permissions: nothing to observe there.
+        if unsafe { libc::geteuid() } != 0 {
+            assert_eq!(results[1].0, stuck);
+            assert!(results[1].1.is_err(), "{:?}", results[1].1);
+            assert!(stuck.is_dir());
+        }
     }
 
     /// A terminal state whose control socket still answers is kept.

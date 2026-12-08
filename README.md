@@ -625,8 +625,13 @@ a readable, parseable `state.json` in a terminal state (`stopped` / `error`)
 and no answering `control.sock`. A dir is kept when its `state.json` is
 missing, unreadable, unparseable or non-terminal (`starting` / `running`), or
 when a `control.sock` exists (even one that does not answer) and the dir
-changed in the last 10 minutes. `nanosb gc` also skips clone cleanup while any
-sandbox dir may be live by this rule.
+changed in the last 10 minutes, or when whether a `control.sock` exists cannot
+be told. `nanosb gc` also skips clone cleanup while any sandbox dir may be live
+by this rule, reports each dir it fails to remove, and exits non-zero when any
+removal failed. A dir gc keeps but that you know is dead — a supervisor that
+crashed with a `running` state, or a half-written dir without `state.json` —
+is removed explicitly with `nanosb rm <name>` (it refuses while the control
+socket answers or the owner PID is alive; `-f` stops it first).
 
 Other TUI commands: `/logs [n]` (console tail), `/stop [n|name]` (stop a
 sandbox, keep the panel), `/restart [n|name]` (re-boot it in place),
