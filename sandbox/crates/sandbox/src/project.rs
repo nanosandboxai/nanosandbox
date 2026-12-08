@@ -1203,6 +1203,19 @@ impl ProjectMount {
         sandbox_id: &str,
         strategy: &BranchStrategy,
     ) -> Result<PathBuf, String> {
+        let clones = clones_dir(&self.source_path);
+        self.setup_in(&clones, sandbox_id, strategy)
+    }
+
+    /// [`ProjectMount::setup`] with an explicit per-project clones directory
+    /// instead of [`clones_dir`] (`~/.nanosandbox/clones/<hash>`), so callers
+    /// such as tests can keep clones out of the real home.
+    pub fn setup_in(
+        &mut self,
+        clones: &Path,
+        sandbox_id: &str,
+        strategy: &BranchStrategy,
+    ) -> Result<PathBuf, String> {
         let short_id = if sandbox_id.len() > 8 {
             &sandbox_id[..8]
         } else {
@@ -1219,7 +1232,7 @@ impl ProjectMount {
                 // Create the clone directory first, snapshot the source into it,
                 // then treat the clone as the SingleRepo for all subsequent operations.
                 // The source directory is NEVER modified.
-                let clones = clones_dir(&self.source_path);
+                let clones = clones.to_path_buf();
                 std::fs::create_dir_all(&clones).map_err(|e| {
                     let msg = format!("Failed to create clones dir: {}", e);
                     warn!(
@@ -1321,7 +1334,7 @@ impl ProjectMount {
 
             ProjectLayout::SingleRepo { repo_path, .. } => {
                 let repo_path = repo_path.clone();
-                let clones = clones_dir(&self.source_path);
+                let clones = clones.to_path_buf();
                 std::fs::create_dir_all(&clones).map_err(|e| {
                     let msg = format!("Failed to create clones dir: {}", e);
                     warn!(
@@ -1353,7 +1366,7 @@ impl ProjectMount {
                 let repos = repos.clone();
                 let loose_items = loose_items.clone();
 
-                let clones = clones_dir(&self.source_path);
+                let clones = clones.to_path_buf();
                 std::fs::create_dir_all(&clones).map_err(|e| {
                     let msg = format!("Failed to create clones dir: {}", e);
                     warn!(
@@ -2403,6 +2416,23 @@ mod tests {
         assert!(clone_dir.join(".git").is_dir());
 
         pm.teardown().unwrap();
+    }
+
+    #[test]
+    fn test_setup_in_uses_the_given_clones_dir() {
+        let tmp = TempDir::new().unwrap();
+        git_init(tmp.path());
+        let clones = TempDir::new().unwrap();
+
+        let mut pm = ProjectMount::detect(tmp.path()).unwrap();
+        let clone_dir = pm
+            .setup_in(clones.path(), "setupin1", &BranchStrategy::Auto)
+            .unwrap();
+
+        assert!(clone_dir.starts_with(clones.path()), "{clone_dir:?}");
+        assert!(clone_dir.join(".git").is_dir());
+        pm.teardown().unwrap();
+        assert!(!clone_dir.exists());
     }
 
     // ── Task 4: teardown() tests ─────────────────────────────────────

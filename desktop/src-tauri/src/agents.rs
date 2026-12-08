@@ -129,15 +129,37 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    fn repo_with_clone(id: &str) -> (tempfile::TempDir, sandbox::ProjectMount, std::path::PathBuf) {
+    /// A source repo in `<tmp>/src` with a clone under `<tmp>/clones` — never
+    /// in the real `~/.nanosandbox/clones`.
+    fn repo_with_clone(id: &str) -> (Source, sandbox::ProjectMount, std::path::PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
-        git(tmp.path(), &["init", "-q", "-b", "main"]);
-        std::fs::write(tmp.path().join("README"), "hi").unwrap();
-        git(tmp.path(), &["add", "README"]);
-        git(tmp.path(), &["commit", "-q", "-m", "init"]);
-        let mut pm = sandbox::ProjectMount::detect(tmp.path()).unwrap();
-        let clone = pm.setup(id, &sandbox::BranchStrategy::Auto).unwrap();
-        (tmp, pm, clone)
+        let src = tmp.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        git(&src, &["init", "-q", "-b", "main"]);
+        std::fs::write(src.join("README"), "hi").unwrap();
+        git(&src, &["add", "README"]);
+        git(&src, &["commit", "-q", "-m", "init"]);
+        let mut pm = sandbox::ProjectMount::detect(&src).unwrap();
+        let clone = pm
+            .setup_in(
+                &tmp.path().join("clones"),
+                id,
+                &sandbox::BranchStrategy::Auto,
+            )
+            .unwrap();
+        (Source { _tmp: tmp, src }, pm, clone)
+    }
+
+    /// Keeps the temp dir alive; `path()` is the source repo.
+    struct Source {
+        _tmp: tempfile::TempDir,
+        src: std::path::PathBuf,
+    }
+
+    impl Source {
+        fn path(&self) -> &Path {
+            &self.src
+        }
     }
 
     #[test]

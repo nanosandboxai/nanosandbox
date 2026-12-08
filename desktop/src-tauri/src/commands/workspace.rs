@@ -1357,8 +1357,10 @@ mod tests {
         git(src.path(), &["add", "README"]);
         git(src.path(), &["commit", "-q", "-m", "init"]);
         let mut pm = ProjectMount::detect(src.path()).unwrap();
+        // Clones go to a temp dir, never the real `~/.nanosandbox/clones`.
+        let clones = tempfile::tempdir().unwrap();
         let clone = pm
-            .setup("drawer01", &sandbox::BranchStrategy::Auto)
+            .setup_in(clones.path(), "drawer01", &sandbox::BranchStrategy::Auto)
             .unwrap();
 
         let ws = Workspace::default();

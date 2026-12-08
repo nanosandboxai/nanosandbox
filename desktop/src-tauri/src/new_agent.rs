@@ -1116,8 +1116,10 @@ mod tests {
         git(src.path(), &["add", "README"]);
         git(src.path(), &["commit", "-q", "-m", "init"]);
         let mut pm = sandbox::ProjectMount::detect(src.path()).unwrap();
+        // Clones go to a temp dir, never the real `~/.nanosandbox/clones`.
+        let clones = tempfile::tempdir().unwrap();
         let clone = pm
-            .setup("fail0001", &sandbox::BranchStrategy::Auto)
+            .setup_in(clones.path(), "fail0001", &sandbox::BranchStrategy::Auto)
             .unwrap();
 
         // The pane command cannot be written: `sandboxes/<name>` is a file.

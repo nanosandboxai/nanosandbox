@@ -115,8 +115,19 @@ jobs:
       - name: Unit tests (protocol)
         run: cargo test -p nanosb-protocol
 
-      - name: Unit tests (desktop core)
-        run: cargo test -p nanosb-desktop
+      # HOME points at a fresh temp dir so no desktop test can write into the
+      # real ~/.nanosandbox (clones, workspace.json, ...); it must stay clean.
+      - name: Unit tests (desktop core, isolated HOME)
+        run: |
+          set -euo pipefail
+          test_home="$(mktemp -d)"
+          CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+            HOME="$test_home" cargo test -p nanosb-desktop
+          if [ -e "$test_home/.nanosandbox" ]; then
+            echo "::error::desktop tests wrote into \$HOME/.nanosandbox"
+            find "$test_home/.nanosandbox" | head -20
+            exit 1
+          fi
 
       - name: Desktop IPC bindings are up to date
         run: |
