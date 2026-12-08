@@ -316,7 +316,7 @@ export class NsbSandboxes extends LitElement {
       cursor: default;
     }
     /* Shown as the sketch draws it; inert until the task named in its title. */
-    /* The New agent sheet's scrim (between the title bar and status bar). */
+    /* The New sandbox sheet's scrim (between the title bar and status bar). */
     .scrim.import {
       position: fixed;
       inset: 38px 0 24px 0;

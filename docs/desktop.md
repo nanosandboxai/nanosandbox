@@ -431,7 +431,7 @@ A budget is only marked met when it was measured.
 ## End-to-end test (opt-in)
 
 `desktop/src-tauri/tests/e2e_vm.rs` (`#[ignore]`) drives the desktop core
-through a real runtime and VM: start the helper → New agent (plain
+through a real runtime and VM: start the helper → New sandbox (plain
 `alpine:latest` shell) → type `echo` in the pane terminal and see the output →
 save `workspace.json` and drop the state ("quit") → load it and restore against
 the runtime ("relaunch": the pane reattaches) → type again → `/kill` → the
@@ -476,7 +476,7 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
 - **Not exercised in the window itself:** the WebView could not be driven
   (no WKWebView WebDriver, and no screen-control permission on the test
   machine), so clicks, typing into xterm.js, the drawer tabs, palette
-  commands, Settings and the New agent sheet were checked only through the
+  commands, Settings and the New agent sheet (now New sandbox) were checked only through the
   Rust functions above, the e2e test and Playwright on the mock IPC. `/kill`
   of a pane with a project clone (clone teardown) was not run live.
 

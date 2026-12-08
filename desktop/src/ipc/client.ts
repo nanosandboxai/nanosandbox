@@ -281,7 +281,7 @@ export function paneSkills(id: number): Promise<string[]> {
 
 // ── new agent & palette ───────────────────────────────────────────────────
 
-/** The agents the New agent sheet offers (credential keys with a configured flag; never values). */
+/** The agents the New sandbox sheet offers (credential keys with a configured flag; never values). */
 export function agentsCatalog(): Promise<AgentOption[]> {
   return call<AgentOption[]>("agents_catalog");
 }

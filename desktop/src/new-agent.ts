@@ -1,4 +1,4 @@
-// Pure helpers for the New agent sheet (no DOM, no IPC).
+// Pure helpers for the New sandbox sheet (no DOM, no IPC).
 import type { AgentOption } from "./ipc/bindings/AgentOption";
 import type { NewAgentReq } from "./ipc/bindings/NewAgentReq";
 

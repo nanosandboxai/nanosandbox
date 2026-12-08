@@ -35,7 +35,7 @@ export async function onManifestDrop(cb: (path: string) => void): Promise<Unlist
 export type ImportPhase = "preview" | "applying" | "done";
 
 /**
- * The Import sandbox.yml sheet (New agent's sheet style, sketch screen 3):
+ * The Import sandbox.yml sheet (New sandbox's sheet style, sketch screen 3):
  * every entry of the manifest at `path` with its agent, model, project,
  * resources, MCP/skills counts, env key NAMES (never values), validation
  * error and what Apply does (create / recreate / start / skip), plus

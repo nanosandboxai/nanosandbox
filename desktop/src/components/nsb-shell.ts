@@ -113,7 +113,7 @@ export class NsbShell extends LitElement {
   sheet: Partial<NewAgentReq> | null = null;
   /** The open palette's initial query, or null when closed. */
   palette: string | null = null;
-  /** The focused pane's project path (New agent's fallback project). */
+  /** The focused pane's project path (New sandbox's fallback project). */
   focusProject: string | null = null;
   /** The title bar's selected project (filters the Workspace), or null for all. */
   project: ProjectPill | null = null;
@@ -329,7 +329,7 @@ export class NsbShell extends LitElement {
     }
   }
 
-  /** Select a project (null = all projects): filters the Workspace, pre-fills New agent. */
+  /** Select a project (null = all projects): filters the Workspace, pre-fills New sandbox. */
   async selectProject(path: string | null): Promise<void> {
     try {
       this.project = await projectSelect(path);
@@ -349,7 +349,7 @@ export class NsbShell extends LitElement {
     }
   }
 
-  // ── New agent sheet & palette ──────────────────────────────────────────
+  // ── New sandbox sheet & palette ──────────────────────────────────────────
 
   /**
    * ⌘N New sandbox, ⌘K palette (any view); Ctrl+Shift+N / Ctrl+Shift+P on
