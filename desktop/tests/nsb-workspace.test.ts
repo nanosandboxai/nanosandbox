@@ -8,8 +8,14 @@ const ipc = vi.hoisted(() => ({
   outcome: { kind: "Workspace" } as CommandOutcome,
   onWorkspace: null as ((s: WorkspaceSnapshot) => void) | null,
   onNotice: null as ((text: string) => void) | null,
-  startup: [] as string[]
+  startup: [] as string[],
+  uploads: [] as unknown[][],
+  onUpload: null as ((p: unknown) => void) | null,
+  uploadError: null as unknown
 }));
+
+const dialog = vi.hoisted(() => ({ picked: null as string[] | null }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => dialog.picked }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/ipc/client")>();
@@ -42,7 +48,16 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     paneChangedFiles: async () => [{ status: "M", path: "src/lib.rs" }],
     paneMcp: async () => [],
     paneDiff: async () => "M\tsrc/lib.rs",
-    paneEnvList: async () => []
+    paneEnvList: async () => [],
+    fsUpload: async (...args: unknown[]) => {
+      ipc.uploads.push(args);
+      if (ipc.uploadError) throw ipc.uploadError;
+      return { upload_id: 7 };
+    },
+    onUpload: async (cb: (p: unknown) => void) => {
+      ipc.onUpload = cb;
+      return () => {};
+    }
   };
 });
 
@@ -72,10 +87,12 @@ vi.mock("../src/components/nsb-pane", () => {
   return { NsbPane: FakePane };
 });
 
-const { NsbWorkspace, shownPanes, workspaceKey } = await import("../src/components/nsb-workspace");
+const { NsbWorkspace, projectView, shownPanes, workspaceKey } = await import("../src/components/nsb-workspace");
+const { gridDims } = await import("../src/workspace");
+const { keymap, modHeld, shortcut } = await import("../src/keymap");
 const { gridLayout } = await import("../src/grid");
 const { runtimeChecks } = await import("../src/components/nsb-first-run");
-const { UPLOAD_SOON } = await import("../src/components/nsb-ws-drawer");
+const { WORKSPACE_UPLOAD_DEST } = await import("../src/components/nsb-ws-drawer");
 
 function pane(id: number, extra: Partial<Pane> = {}): Pane {
   return {
@@ -201,6 +218,20 @@ describe("nsb-workspace", () => {
     expect(k({ key: "K", shiftKey: true })).toEqual({ kind: "kill" });
     expect(k({ key: "k" })).toEqual({ kind: "palette" });
     expect(k({ key: "k", metaKey: false })).toBeNull();
+    // Linux: Ctrl (or Meta) is the modifier; macOS: ⌘ only (Ctrl is the terminal's).
+    const linux = (init: Partial<KeyboardEvent>) =>
+      workspaceKey({ metaKey: false, shiftKey: false, altKey: false, ctrlKey: true, key: "", ...init }, false);
+    const mac = (init: Partial<KeyboardEvent>) =>
+      workspaceKey({ metaKey: false, shiftKey: false, altKey: false, ctrlKey: true, key: "", ...init }, true);
+    expect(linux({ key: "3" })).toEqual({ kind: "focus", index: 2 });
+    expect(linux({ key: "K", shiftKey: true })).toEqual({ kind: "kill" });
+    expect(linux({ key: "w", ctrlKey: false, metaKey: true })).toEqual({ kind: "hide" });
+    expect(mac({ key: "w" })).toBeNull();
+    expect(mac({ key: "w", ctrlKey: false, metaKey: true })).toEqual({ kind: "hide" });
+    expect(modHeld({ metaKey: true, ctrlKey: true }, true)).toBe(false);
+    expect([shortcut("K", { mac: true }), shortcut("K", { shift: true, mac: false })]).toEqual(["⌘K", "Ctrl+Shift+K"]);
+    expect(keymap(true).map((b) => b.keys)).toEqual(["⌘1–⌘9", "⌘⏎", "⌘W", "⌘⇧K", "⌘K", "⌘N", "/"]);
+    expect(keymap(false)[0]?.keys).toBe("Ctrl+1–Ctrl+9");
   });
 
   it("drives_focus_zoom_and_hide_from_the_keyboard", async () => {
@@ -277,12 +308,90 @@ describe("nsb-workspace", () => {
     const titles = [...(drawer.shadowRoot?.querySelectorAll("h4") ?? [])].map((h) => h.textContent?.replace(/\s+/g, " ").trim());
     expect(titles).toEqual(["claude · a3f9c1", "Changed files · 1 ↻", "MCP · 0"]);
     const buttons = [...(drawer.shadowRoot?.querySelectorAll<HTMLButtonElement>(".actions .btn") ?? [])];
-    expect(buttons.map((b) => [b.textContent, b.disabled])).toEqual([
+    expect(buttons.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([
       ["View diff", false],
-      ["Upload…", true],
+      ["Upload…", false],
       ["Env", false]
     ]);
-    expect(buttons[1]?.title).toBe(UPLOAD_SOON);
+    expect(buttons[1]?.title).toBe(`Upload host files into sb-1:${WORKSPACE_UPLOAD_DEST}`);
+    el.remove();
+  });
+
+  // Upload… uses the Files tab's upload (fs_upload: same plan, limits and
+  // symlink rules) into the focused pane's sandbox, with progress.
+  it("uploads_into_the_focused_panes_sandbox_with_progress", async () => {
+    ipc.uploads = [];
+    const el = await mount(snap(2, { focused: 2 }));
+    const drawer = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-drawer");
+    await vi.waitFor(() => expect(ipc.onUpload).not.toBeNull());
+    dialog.picked = ["/Users/me/notes.md", "/Users/me/data"];
+    const upload = () => [...(drawer.shadowRoot?.querySelectorAll<HTMLButtonElement>(".actions .btn") ?? [])][1];
+    upload()?.click();
+    await vi.waitFor(() => expect(ipc.uploads).toEqual([["sb-2", ["/Users/me/notes.md", "/Users/me/data"], "/home/developer"]]));
+    await drawer.updateComplete;
+    expect(upload()?.disabled).toBe(true);
+    const progress = { upload_id: 7, sandbox: "sb-2", file: "/home/developer/notes.md", sent: 50, total: 200, done: false, error: null, skipped: [] };
+    ipc.onUpload?.({ ...progress, upload_id: 3 }); // another upload (the Files tab's): ignored
+    ipc.onUpload?.(progress);
+    await drawer.updateComplete;
+    expect(drawer.shadowRoot?.querySelector('[role="status"]')?.textContent?.replace(/\s+/g, " ")).toContain("Uploading notes.md 25%");
+    ipc.onUpload?.({ ...progress, sent: 200, done: true, skipped: ["/Users/me/data/link (symlink)"] });
+    await el.updateComplete;
+    expect(text(el)).toContain("Uploaded 200 B into sb-2:/home/developer");
+    expect(text(el)).toContain("Skipped 1: /Users/me/data/link (symlink)");
+    await drawer.updateComplete;
+    expect(upload()?.disabled).toBe(false);
+    // A refused plan (e.g. a file over 100 MB) is shown, nothing runs.
+    ipc.uploadError = { code: "Conflict", message: "big.iso is 120 MB; the limit is 100 MB" };
+    upload()?.click();
+    await vi.waitFor(() => expect(text(el)).toContain("Upload to sb-2 failed: big.iso is 120 MB; the limit is 100 MB"));
+    ipc.uploadError = null;
+    dialog.picked = null;
+    el.remove();
+  });
+
+  it("filters_the_grid_by_the_selected_project", async () => {
+    const s = snap(4, {
+      panes: [
+        pane(1, { project: "/p/app" }),
+        pane(2, { project: "/p/other" }),
+        pane(3, { project: "/p/app/" }),
+        pane(4, { project: null })
+      ],
+      focused: 2
+    });
+    const v = projectView(s, "/p/app");
+    expect(v.panes.map((p) => p.id)).toEqual([1, 3]);
+    expect([v.focused, v.rows, v.cols]).toEqual([null, 1, 2]);
+    expect(projectView(s, null)).toBe(s);
+    expect(projectView({ ...s, zoomed: 2, hidden: [3] }, "/p/app")).toMatchObject({ zoomed: null, hidden: [3], rows: 1, cols: 1 });
+    expect([1, 2, 3, 5, 7, 10].map((n) => gridDims(n))).toEqual([
+      { rows: 1, cols: 1 },
+      { rows: 1, cols: 2 },
+      { rows: 2, cols: 2 },
+      { rows: 2, cols: 3 },
+      { rows: 3, cols: 3 },
+      { rows: 3, cols: 4 }
+    ]);
+
+    const el = await mount(s);
+    el.project = "/p/app";
+    await el.updateComplete;
+    // Every pane stays mounted; only the project's are placed.
+    expect(panes(el).map((p) => p.hasAttribute("hidden"))).toEqual([false, true, false, true]);
+    const bar = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-bar");
+    await bar.updateComplete;
+    expect(deep(bar.shadowRoot).replace(/\s+/g, " ")).toContain("2 panels");
+    // ⌘2 focuses the project's second pane.
+    ipc.calls = [];
+    key({ key: "2", metaKey: true });
+    await vi.waitFor(() => expect(ipc.calls).toEqual(["paneFocus(3)"]));
+    el.project = "/p/none";
+    await el.updateComplete;
+    expect(text(el)).toContain("No panes in none. Choose All projects in the title bar to see all 4.");
+    el.project = null;
+    await el.updateComplete;
+    expect(panes(el).every((p) => !p.hasAttribute("hidden"))).toBe(true);
     el.remove();
   });
 
@@ -326,8 +435,8 @@ describe("nsb-workspace", () => {
     expect(root?.querySelector("h3")?.textContent).toBe("No agents running");
     const ctas = [...(root?.querySelectorAll<HTMLButtonElement>(".cta .btn") ?? [])];
     expect(ctas.map((b) => [b.textContent, b.disabled])).toEqual([
-      ["＋ New agent ⌘N", false],
-      ["Browse sandboxes ⌘2", false]
+      [`＋ New agent ${shortcut("N")}`, false],
+      [`Browse sandboxes ${shortcut("2")}`, false]
     ]);
     // New agent (and a recent project, below) open the sheet via the shell.
     const sheets: unknown[] = [];

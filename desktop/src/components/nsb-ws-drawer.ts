@@ -1,11 +1,15 @@
 import { LitElement, css, html, nothing } from "lit";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { boxSizing } from "../styles/shared";
 import type { ChangedFile } from "../ipc/bindings/ChangedFile";
 import type { McpServer } from "../ipc/bindings/McpServer";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
-import { paneChangedFiles, paneDiff, paneEnvList, paneMcp, toApiError } from "../ipc/client";
+import type { UploadProgress } from "../ipc/bindings/UploadProgress";
+import { fsUpload, onUpload, paneChangedFiles, paneDiff, paneEnvList, paneMcp, toApiError } from "../ipc/client";
 import { duration } from "../format";
+import { fileSize, percent } from "../drawer";
 import { shortId } from "../panes";
 
 /** Detail of `nsb-show`: text for the workspace's output area. */
@@ -14,14 +18,20 @@ export interface ShowDetail {
   error: boolean;
 }
 
-/** Tooltip of the drawer's Upload… button until uploads exist. */
-export const UPLOAD_SOON = "Uploading files arrives with the sandbox drawer's Files tab (Task 10)";
+/**
+ * Where the drawer's Upload… puts files: the guest home, where an agent's
+ * project clone is mounted (`sandbox::deploy::GUEST_HOME`), so the agent
+ * sees them in its working tree.
+ */
+export const WORKSPACE_UPLOAD_DEST = "/home/developer";
 
 /**
  * The Workspace's 240 px right drawer (sketch `.side`): the focused pane's
  * facts, its changed files (`git status` of the project clone), View diff /
  * Upload… / Env, and the MCP servers from `sandbox.yml`. Fires `nsb-show`
- * (detail: ShowDetail) with diff/env output and failures.
+ * (detail: ShowDetail) with diff/env/upload output and failures. Upload…
+ * uses the Files tab's upload (same plan, size limit and symlink rules) into
+ * [`WORKSPACE_UPLOAD_DEST`] of the focused pane's sandbox, with progress here.
  */
 export class NsbWsDrawer extends LitElement {
   static properties = {
@@ -30,7 +40,8 @@ export class NsbWsDrawer extends LitElement {
     now: { type: Number },
     files: { state: true },
     filesError: { state: true },
-    mcp: { state: true }
+    mcp: { state: true },
+    upload: { state: true }
   };
 
   pane: Pane | null = null;
@@ -40,8 +51,15 @@ export class NsbWsDrawer extends LitElement {
   files: ChangedFile[] = [];
   filesError: string | null = null;
   mcp: McpServer[] = [];
+  /** The upload this drawer started, while it runs. */
+  upload: UploadProgress | null = null;
 
   private loadedFor: number | null = null;
+  private unlistenUpload: UnlistenFn | null = null;
+  /** Progress that arrived before `fs_upload` returned its id (latest per id). */
+  private readonly early = new Map<number, UploadProgress>();
+  /** An `fs_upload` call is in flight (its id is not known yet). */
+  private starting = false;
 
   static styles = css`
     ${boxSizing}
@@ -142,7 +160,95 @@ export class NsbWsDrawer extends LitElement {
     .ok {
       color: var(--ok);
     }
+    .meter {
+      display: inline-block;
+      width: 70px;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--border);
+      overflow: hidden;
+      vertical-align: middle;
+    }
+    .meter i {
+      display: block;
+      height: 100%;
+      background: var(--accent);
+    }
   `;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    void this.listenUploads();
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.unlistenUpload?.();
+    this.unlistenUpload = null;
+  }
+
+  private async listenUploads(): Promise<void> {
+    try {
+      const un = await onUpload((p) => this.onProgress(p));
+      if (this.isConnected) this.unlistenUpload = un;
+      else un();
+    } catch (err) {
+      console.warn(`nanosb: upload progress unavailable: ${toApiError(err).message}`);
+    }
+  }
+
+  private onProgress(p: UploadProgress): void {
+    if (!this.upload || p.upload_id !== this.upload.upload_id) {
+      // Possibly ours, before its id is known.
+      if (this.starting) this.early.set(p.upload_id, p);
+      return;
+    }
+    if (!p.done) {
+      this.upload = p;
+      return;
+    }
+    this.upload = null;
+    const skipped = p.skipped.length > 0 ? `\nSkipped ${p.skipped.length}: ${p.skipped.join(", ")}` : "";
+    if (p.error) this.show(`Upload to ${p.sandbox} failed: ${p.error}${skipped}`, true);
+    else this.show(`Uploaded ${fileSize(p.sent)} into ${p.sandbox}:${WORKSPACE_UPLOAD_DEST}${skipped}`);
+  }
+
+  /** Upload host paths into the focused pane's sandbox. */
+  async uploadPaths(paths: string[]): Promise<void> {
+    const pane = this.pane;
+    if (!pane || paths.length === 0) return;
+    this.starting = true;
+    try {
+      const h = await fsUpload(pane.sandbox, paths, WORKSPACE_UPLOAD_DEST);
+      this.starting = false;
+      this.upload = { upload_id: h.upload_id, sandbox: pane.sandbox, file: "", sent: 0, total: 0, done: false, error: null, skipped: [] };
+      const seen = this.early.get(h.upload_id);
+      this.early.clear();
+      if (seen) this.onProgress(seen);
+    } catch (err) {
+      this.show(`Upload to ${pane.sandbox} failed: ${toApiError(err).message}`, true);
+    } finally {
+      this.starting = false;
+      this.early.clear();
+    }
+  }
+
+  private async pickUpload(): Promise<void> {
+    try {
+      const picked = await openDialog({ multiple: true, directory: false, title: `Upload into ${WORKSPACE_UPLOAD_DEST}` });
+      if (picked === null) return;
+      await this.uploadPaths(Array.isArray(picked) ? picked : [picked]);
+    } catch (err) {
+      this.show(`Upload failed: ${toApiError(err).message}`, true);
+    }
+  }
+
+  private renderUpload() {
+    const u = this.upload;
+    if (!u) return nothing;
+    const pct = percent(u.sent, u.total);
+    return html`<p class="note" role="status">Uploading ${u.file.split("/").pop() || "…"} <span class="meter"><i style="width:${pct}%"></i></span> ${pct}%</p>`;
+  }
 
   protected updated(): void {
     const id = this.pane?.id ?? null;
@@ -238,9 +344,17 @@ export class NsbWsDrawer extends LitElement {
       </div>
       <div class="actions">
         <button class="btn" @click=${() => void this.viewDiff(pane.id)}>View diff</button>
-        <button class="btn" disabled title=${UPLOAD_SOON}>Upload…</button>
+        <button
+          class="btn"
+          ?disabled=${this.upload !== null}
+          title="Upload host files into ${pane.sandbox}:${WORKSPACE_UPLOAD_DEST}"
+          @click=${() => void this.pickUpload()}
+        >
+          Upload…
+        </button>
         <button class="btn" @click=${() => void this.viewEnv(pane.id)}>Env</button>
       </div>
+      ${this.renderUpload()}
       <div>
         <h4>MCP · ${this.mcp.length}</h4>
         ${this.mcp.length === 0

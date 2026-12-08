@@ -59,6 +59,10 @@ pub struct PersistedWorkspace {
     pub zoomed: Option<u32>,
     /// Hidden pane ids, oldest hidden first.
     pub hidden: Vec<u32>,
+    /// The title bar's selected project (absent = all projects). Optional
+    /// and additive: files without it still load as version 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 impl Default for PersistedWorkspace {
@@ -69,6 +73,7 @@ impl Default for PersistedWorkspace {
             focused: None,
             zoomed: None,
             hidden: Vec::new(),
+            project: None,
         }
     }
 }
@@ -682,6 +687,7 @@ mod tests {
             focused: Some(2),
             zoomed: Some(5),
             hidden: vec![1],
+            project: None,
         }
     }
 

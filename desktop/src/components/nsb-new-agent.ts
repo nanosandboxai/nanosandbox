@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
+import { modHeld, shortcut } from "../keymap";
 import type { AgentOption } from "../ipc/bindings/AgentOption";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
@@ -485,7 +486,7 @@ export class NsbNewAgent extends LitElement {
       e.preventDefault();
       e.stopPropagation();
       this.close();
-    } else if (e.key === "Enter" && e.metaKey) {
+    } else if (e.key === "Enter" && modHeld(e)) {
       e.preventDefault();
       e.stopPropagation();
       void this.submit();
@@ -651,7 +652,7 @@ export class NsbNewAgent extends LitElement {
       <footer>
         <button class="btn ghost" @click=${() => this.close()}>Cancel</button>
         <button class="btn primary" ?disabled=${this.busy || !chosen} @click=${() => void this.submit()}>
-          ${this.busy ? "Creating…" : "Create & open terminal ⌘↵"}
+          ${this.busy ? "Creating…" : `Create & open terminal ${shortcut("↵")}`}
         </button>
       </footer>
     </div>`;

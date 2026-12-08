@@ -1,13 +1,14 @@
 // Dev-only mock IPC for visual parity with desktop/design/sketches/index.html.
 //
 // Loaded only from `main.ts` under `import.meta.env.DEV` when the URL has
-// `?mock=ws|sb|vol|img|img-nocap|first|new|pal` (plus `&tab=logs|files|snapshots|env` on
+// `?mock=ws|sb|vol|img|img-nocap|first|new|pal|secrets|settings` (plus `&tab=logs|files|snapshots|env` on
 // `sb`), so `vite build` drops it (scripts/assert-no-mock.mjs
 // checks dist/ for MOCK_MARKER). It answers every IPC command with the same
 // sample data the sketch shows: claude a3f9c1 / codex 7be210 / goose c41d08
 // (loading) / opencode 91aa4e (headless), the six Sandboxes rows, the New
 // agent sheet's four agents, the palette's `/k` completions, and the drawer
-// tabs' / Volumes data (src/ipc/mock-drawer.ts).
+// tabs' / Volumes data (src/ipc/mock-drawer.ts), and the Secrets / Settings
+// pages, project switcher and upload progress (src/ipc/mock-pages.ts).
 import { Channel } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
@@ -26,6 +27,7 @@ import type { PaletteItem } from "./bindings/PaletteItem";
 import type { RecentProject as RecentProjectEntry } from "./bindings/RecentProject";
 import { METRICS_EVENT, WORKSPACE_EVENT } from "./client";
 import { drawerHandle } from "./mock-drawer";
+import { PagesMock } from "./mock-pages";
 import type { DrawerTab } from "../drawer";
 import type { NsbShell } from "../components/nsb-shell";
 import type { NsbSandboxes } from "../components/nsb-sandboxes";
@@ -34,9 +36,9 @@ import type { NsbWorkspace } from "../components/nsb-workspace";
 /** A string only this module contains; the build asserts dist/ lacks it. */
 export const MOCK_MARKER = "nsb-dev-mock-ipc";
 
-export type MockScreen = "ws" | "sb" | "vol" | "img" | "img-nocap" | "first" | "new" | "pal";
+export type MockScreen = "ws" | "sb" | "vol" | "img" | "img-nocap" | "first" | "new" | "pal" | "secrets" | "settings";
 
-const SCREENS: readonly MockScreen[] = ["ws", "sb", "vol", "img", "img-nocap", "first", "new", "pal"];
+const SCREENS: readonly MockScreen[] = ["ws", "sb", "vol", "img", "img-nocap", "first", "new", "pal", "secrets", "settings"];
 
 const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots", "env"];
 
@@ -126,7 +128,7 @@ function workspace(screen: MockScreen): WorkspaceSnapshot {
       pane(2, { sandbox: "codex-7be210", agent: "codex", model: "gpt-5", branch: "nanosb/7be210" }),
       pane(3, { sandbox: "goose-c41d08", agent: "goose", model: "sonnet", branch: "nanosb/c41d08", status: { kind: "Loading", step: GOOSE_STEPS[0] } }),
       pane(4, { sandbox: "opencode-91aa4e", agent: "opencode", mode: "Headless" }),
-      pane(5, { sandbox: "web-preview", project: null })
+      pane(5, { sandbox: "web-preview" })
     ],
     focused: 1,
     zoomed: null,
@@ -319,10 +321,14 @@ class MockBackend {
   private snap: WorkspaceSnapshot;
   private readonly rows: SandboxRow[];
   private nextId = 6;
+  private readonly pages: PagesMock;
 
   constructor(private readonly screen: MockScreen) {
     this.snap = workspace(screen);
     this.rows = sandboxes(Date.now());
+    // The sketch's title bar: "◇ nanosandbox · main ▾".
+    const running = this.rows.filter((r) => r.state === "running").map((r) => r.name);
+    this.pages = new PagesMock(PROJECT, running, BOOTSTRAP);
   }
 
   /** `agent_create`: a new pane walks the create steps, then connects. */
@@ -445,6 +451,8 @@ class MockBackend {
       case "palette_complete":
         return paletteItems(String(args.input ?? ""), this.snap.panes);
       default: {
+        const page = this.pages.handle(cmd, args);
+        if (page !== undefined) return page;
         const v = drawerHandle(cmd, args, (channel, index, message) => internals().runCallback(channel, { index, message }));
         if (v === undefined) throw unsupported(cmd);
         return v;
@@ -476,6 +484,8 @@ export async function showScreen(shell: NsbShell, screen: MockScreen, tab: Drawe
   if (screen === "sb") shell.view = "sandboxes";
   if (screen === "vol") shell.view = "volumes";
   if (screen === "img" || screen === "img-nocap") shell.view = "images";
+  if (screen === "secrets") shell.view = "secrets";
+  if (screen === "settings") shell.view = "settings";
   await shell.updateComplete;
   if (screen === "sb") {
     const table = shell.shadowRoot?.querySelector<NsbSandboxes>("nsb-sandboxes");

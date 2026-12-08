@@ -1,0 +1,219 @@
+//! The title bar's project switcher: the selected project filters the
+//! Workspace grid and pre-fills New agent. The selection is saved in
+//! `workspace.json` (an optional `project` field).
+
+use std::path::Path;
+
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
+use ts_rs::TS;
+
+use super::sandboxes::blocking;
+use super::workspace::Workspace;
+use crate::error::{ApiError, ApiErrorCode};
+use crate::persist::Persister;
+
+/// The switcher pill: `◇ <name> · <branch>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct ProjectPill {
+    pub path: String,
+    /// The last path segment.
+    pub name: String,
+    /// The project's current branch; `None` when it is not a git repo.
+    pub branch: Option<String>,
+}
+
+/// `git rev-parse --abbrev-ref HEAD` in `project` (hardened git), or `None`
+/// when `project` itself is not a git repo (a parent repo does not count:
+/// discovery stops at `project`, like the project clone's detection).
+pub fn current_branch_of_project(project: &Path) -> Option<String> {
+    let ceiling = project.parent().unwrap_or(project);
+    let out = nanosb_host::gitcmd::host_git()
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(project)
+        .env("GIT_CEILING_DIRECTORIES", ceiling)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!branch.is_empty()).then_some(branch)
+}
+
+/// The last path segment (`/code/app/` → `app`).
+pub fn project_name(path: &str) -> String {
+    path.trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+/// The pill for `path` (runs git).
+pub fn pill(path: &str) -> ProjectPill {
+    ProjectPill {
+        path: path.to_string(),
+        name: project_name(path),
+        branch: current_branch_of_project(Path::new(path)),
+    }
+}
+
+/// A selectable project: an absolute path to an existing directory.
+pub fn check_project(path: &str) -> Result<(), ApiError> {
+    let p = Path::new(path);
+    if !p.is_absolute() {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("a project must be an absolute path: {path}"),
+        ));
+    }
+    if !p.is_dir() {
+        return Err(ApiError::new(
+            ApiErrorCode::NotFound,
+            format!("no such directory: {path}"),
+        ));
+    }
+    Ok(())
+}
+
+/// The selected project (restored from `workspace.json`), or `None` for
+/// "All projects".
+#[tauri::command]
+pub async fn project_current(app: AppHandle) -> Result<Option<ProjectPill>, ApiError> {
+    blocking(move || {
+        Ok(app
+            .state::<Workspace>()
+            .selected_project()
+            .map(|p| pill(&p)))
+    })
+    .await
+}
+
+/// Select `path` (or "All projects" with `None`) and save it.
+#[tauri::command]
+pub async fn project_select(
+    app: AppHandle,
+    path: Option<String>,
+) -> Result<Option<ProjectPill>, ApiError> {
+    blocking(move || {
+        if let Some(p) = &path {
+            check_project(p)?;
+        }
+        app.state::<Workspace>().select_project(path.clone());
+        if let Some(persister) = app.try_state::<Persister>() {
+            persister.touch();
+        }
+        Ok(path.as_deref().map(pill))
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    #[test]
+    fn current_branch_of_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("app");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a"), "1").unwrap();
+        git(&repo, &["add", "a"]);
+        git(&repo, &["commit", "-q", "-m", "i"]);
+        assert_eq!(
+            super::current_branch_of_project(&repo).as_deref(),
+            Some("main")
+        );
+        git(&repo, &["checkout", "-q", "-b", "feature/x"]);
+        assert_eq!(
+            super::current_branch_of_project(&repo).as_deref(),
+            Some("feature/x")
+        );
+        // A plain folder, even inside a repo, has no branch of its own.
+        let plain = repo.join("docs");
+        std::fs::create_dir(&plain).unwrap();
+        assert_eq!(super::current_branch_of_project(&plain), None);
+        let other = dir.path().join("plain");
+        std::fs::create_dir(&other).unwrap();
+        assert_eq!(super::current_branch_of_project(&other), None);
+        assert_eq!(
+            super::current_branch_of_project(&dir.path().join("gone")),
+            None
+        );
+
+        let p = pill(repo.to_str().unwrap());
+        assert_eq!(
+            (p.name.as_str(), p.branch.as_deref()),
+            ("app", Some("feature/x"))
+        );
+    }
+
+    #[test]
+    fn the_selection_is_saved_and_older_files_still_load() {
+        use crate::persist::{load, write_atomic, WORKSPACE_FILE};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(WORKSPACE_FILE);
+        // A Task 8 file (no `project` field) is still version 1 and loads.
+        std::fs::write(
+            &file,
+            r#"{"version":1,"panes":[],"focused":null,"zoomed":null,"hidden":[]}"#,
+        )
+        .unwrap();
+        let loaded = load(&file);
+        assert_eq!(loaded.warning, None);
+        let ws = Workspace::from_persisted(loaded.workspace);
+        assert_eq!(ws.selected_project(), None);
+
+        ws.select_project(Some("/code/app".into()));
+        write_atomic(&file, &ws.persisted()).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(raw["version"], 1);
+        assert_eq!(raw["project"], "/code/app");
+        let again = Workspace::from_persisted(load(&file).workspace);
+        assert_eq!(again.selected_project().as_deref(), Some("/code/app"));
+
+        // "All projects" leaves the field out (the Task 8 shape).
+        again.select_project(None);
+        write_atomic(&file, &again.persisted()).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(raw.get("project").is_none(), "{raw}");
+    }
+
+    #[test]
+    fn only_existing_absolute_directories_are_selectable() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(check_project(dir.path().to_str().unwrap()).is_ok());
+        assert_eq!(
+            check_project("code/app").unwrap_err().code,
+            ApiErrorCode::Conflict
+        );
+        let gone = dir.path().join("gone");
+        assert_eq!(
+            check_project(gone.to_str().unwrap()).unwrap_err().code,
+            ApiErrorCode::NotFound
+        );
+        assert_eq!(project_name("/a/b/"), "b");
+        assert_eq!(project_name("/"), "/");
+    }
+}

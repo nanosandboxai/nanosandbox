@@ -9,8 +9,13 @@ const boot = vi.hoisted(() => ({
   listError: null as ApiError | null,
   visibilityError: null as ApiError | null,
   attached: [] as unknown[],
-  onWorkspace: null as ((s: unknown) => void) | null
+  onWorkspace: null as ((s: unknown) => void) | null,
+  project: null as { path: string; name: string; branch: string | null } | null,
+  selected: [] as (string | null)[],
+  dialog: null as string | null
 }));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => boot.dialog }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/ipc/client")>();
@@ -44,7 +49,17 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     agentAddCommand: async () => "/add claude",
     projectStatus: async () => "git, clean",
     envKeys: async () => [],
-    paletteComplete: async () => []
+    paletteComplete: async () => [],
+    projectCurrent: async () => boot.project,
+    projectSelect: async (path: string | null) => {
+      boot.selected.push(path);
+      if (path === "/gone") throw { code: "NotFound", message: "no such directory: /gone" };
+      return path === null ? null : { path, name: path.split("/").pop() ?? path, branch: path.endsWith("nogit") ? null : "main" };
+    },
+    secretsOverview: async () => ({ sandboxes: [], rows: [], failed: [] }),
+    settingsSnapshot: async () => {
+      throw { code: "RuntimeUnavailable", message: "not in the app" };
+    }
   };
 });
 
@@ -63,7 +78,7 @@ vi.mock("../src/components/nsb-pane", () => {
   return { NsbPane: FakePane };
 });
 
-const { NsbShell, SOON, projectName } = await import("../src/components/nsb-shell");
+const { NsbShell, projectName } = await import("../src/components/nsb-shell");
 
 async function mount(): Promise<InstanceType<typeof NsbShell>> {
   const el = document.createElement("nsb-shell") as InstanceType<typeof NsbShell>;
@@ -71,6 +86,14 @@ async function mount(): Promise<InstanceType<typeof NsbShell>> {
   await el.load();
   await el.updateComplete;
   return el;
+}
+
+type Lit = HTMLElement & { updateComplete: Promise<boolean> };
+
+function titlebar(el: InstanceType<typeof NsbShell>): Lit {
+  const t = el.shadowRoot?.querySelector<Lit>("nsb-titlebar");
+  if (!t) throw new Error("no title bar");
+  return t;
 }
 
 function text(el: HTMLElement): string {
@@ -137,26 +160,85 @@ describe("nsb-shell", () => {
   // palette), coral New agent (opens the sheet).
   it("title_bar_matches_the_sketch", async () => {
     boot.next = bootstrapFixture();
+    boot.project = { path: "/Users/me/code/nanosandbox", name: "nanosandbox", branch: "main" };
     const el = await mount();
-    const root = el.shadowRoot;
-    const proj = root?.querySelector<HTMLButtonElement>(".titlebar .proj");
-    // No pane focused: the most recent project (recent.json) names it.
-    await vi.waitFor(() => expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("◇ app ▾"));
-    expect(proj?.title).toBe(SOON.project);
-    const search = root?.querySelector<HTMLElement>(".titlebar .search");
-    expect(search?.textContent?.replace(/\s+/g, " ").trim()).toBe("⌕ Search sandboxes, run /commands… ⌘K");
-    const add = root?.querySelector<HTMLButtonElement>(".titlebar .btn.primary");
+    const bar = titlebar(el);
+    await vi.waitFor(() => expect(el.project?.name).toBe("nanosandbox"));
+    await bar.updateComplete;
+    const root = bar.shadowRoot;
+    const proj = root?.querySelector<HTMLButtonElement>(".proj");
+    expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("◇ nanosandbox · main ▾");
+    expect(proj?.disabled).toBe(false);
+    const search = root?.querySelector<HTMLElement>(".search");
+    expect(search?.textContent?.replace(/\s+/g, " ").trim()).toMatch(/^⌕ Search sandboxes, run \/commands… (⌘|Ctrl\+)K$/);
+    const add = root?.querySelector<HTMLButtonElement>(".btn.primary");
     expect([add?.textContent?.trim(), add?.disabled]).toEqual(["＋ New agent", false]);
-    // The search box sits in the middle column of the title bar's grid.
-    const bar = root?.querySelector<HTMLElement>(".titlebar");
-    expect([...(bar?.children ?? [])].map((c) => c.className)).toEqual(["left", "search", "right"]);
-    // The focused pane's project names the switcher.
-    root?.querySelector("nsb-workspace")?.dispatchEvent(
-      new CustomEvent("nsb-focus-project", { detail: "/Users/me/code/nanosandbox", bubbles: true, composed: true })
-    );
-    await el.updateComplete;
-    expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("◇ nanosandbox ▾");
+    // The search box sits in the middle column of the title bar.
+    expect([...(root?.children ?? [])].filter((c) => c.tagName !== "STYLE").map((c) => c.className)).toEqual(["left", "search", "right"]);
     expect(projectName("/a/b/")).toBe("b");
+    boot.project = null;
+    el.remove();
+  });
+
+  it("project_switcher_lists_recent_selects_and_opens_a_folder", async () => {
+    boot.next = bootstrapFixture();
+    boot.project = null;
+    boot.selected = [];
+    const el = await mount();
+    await vi.waitFor(() => expect(el.recentEntries.length).toBe(1));
+    const bar = titlebar(el);
+    await bar.updateComplete;
+    const root = bar.shadowRoot;
+    const proj = root?.querySelector<HTMLButtonElement>(".proj");
+    expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("◇ All projects ▾");
+    proj?.click();
+    await bar.updateComplete;
+    const items = () => [...(root?.querySelectorAll<HTMLButtonElement>('.menu [role="menuitem"]') ?? [])];
+    expect(items().map((b) => b.textContent?.replace(/\s+/g, " ").trim())).toEqual([
+      "All projects",
+      "app/Users/me/code/app",
+      "Open folder…"
+    ]);
+    // A recent project: selected, saved, shown with its branch; New agent starts there.
+    items()[1]?.click();
+    await vi.waitFor(() => expect(el.project?.path).toBe("/Users/me/code/app"));
+    await bar.updateComplete;
+    expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("◇ app · main ▾");
+    expect(el.shadowRoot?.querySelector("nsb-workspace")?.project).toBe("/Users/me/code/app");
+    el.openSheet();
+    expect(el.sheet?.project).toBe("/Users/me/code/app");
+    el.sheet = null;
+    // Open folder… → the dialog's directory (no branch when not git).
+    boot.dialog = "/Users/me/code/nogit";
+    proj?.click();
+    await bar.updateComplete;
+    items()[items().length - 1]?.click();
+    await vi.waitFor(() => expect(el.project?.path).toBe("/Users/me/code/nogit"));
+    await bar.updateComplete;
+    expect(proj?.textContent?.replace(/\s+/g, " ").trim()).toBe("◇ nogit ▾");
+    // All projects clears it.
+    proj?.click();
+    await bar.updateComplete;
+    items()[0]?.click();
+    await vi.waitFor(() => expect(el.project).toBeNull());
+    expect(boot.selected).toEqual(["/Users/me/code/app", "/Users/me/code/nogit", null]);
+    // A refused selection shows why.
+    await el.selectProject("/gone");
+    await el.updateComplete;
+    expect(text(el)).toContain("no such directory: /gone");
+    el.remove();
+  });
+
+  it("routes_the_secrets_and_settings_pages", async () => {
+    boot.next = bootstrapFixture({ capabilities: ["lifecycle", "secrets"] });
+    const el = await mount();
+    el.view = "secrets";
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector("nsb-secrets")).not.toBeNull();
+    el.view = "settings";
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector("nsb-settings")).not.toBeNull();
+    expect(text(el)).not.toContain("Nothing to show yet");
     el.remove();
   });
 
@@ -165,7 +247,7 @@ describe("nsb-shell", () => {
     const el = await mount();
     await vi.waitFor(() => expect(el.recentEntries.length).toBe(1));
     const root = el.shadowRoot;
-    root?.querySelector<HTMLButtonElement>(".titlebar .btn.primary")?.click();
+    titlebar(el).shadowRoot?.querySelector<HTMLButtonElement>(".btn.primary")?.click();
     await el.updateComplete;
     // The sheet starts in the most recent project.
     expect(el.sheet).toEqual({ project: "/Users/me/code/app" });
@@ -174,7 +256,7 @@ describe("nsb-shell", () => {
     await el.updateComplete;
     expect(root?.querySelector("nsb-new-agent")).toBeNull();
 
-    root?.querySelector<HTMLButtonElement>(".titlebar .search")?.click();
+    titlebar(el).shadowRoot?.querySelector<HTMLButtonElement>(".search")?.click();
     await el.updateComplete;
     expect(root?.querySelector(".scrim nsb-palette")).not.toBeNull();
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "n", metaKey: true }));

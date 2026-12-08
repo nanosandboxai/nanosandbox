@@ -24,7 +24,7 @@ async function loadFonts(): Promise<void> {
 
 async function start(): Promise<void> {
   await loadFonts();
-  // Dev-only sketch mock (`?mock=ws|sb|vol|first|new|pal`, `&tab=` for the
+  // Dev-only sketch mock (`?mock=ws|sb|vol|img|first|new|pal|secrets|settings`, `&tab=` for the
   // Sandboxes drawer); `import.meta.env.DEV` is
   // false in `vite build`, so the mock module is not bundled.
   const screen = import.meta.env.DEV ? new URLSearchParams(window.location.search).get("mock") : null;

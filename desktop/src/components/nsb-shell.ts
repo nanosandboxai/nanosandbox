@@ -9,6 +9,8 @@ import {
   onSandboxes,
   paneAttach,
   projectBranches,
+  projectCurrent,
+  projectSelect,
   recentProjects,
   sandboxesList,
   toApiError,
@@ -23,7 +25,10 @@ import type { RuntimeUpdate } from "../ipc/bindings/RuntimeUpdate";
 import { ago, majorMinor } from "../format";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
+import type { ProjectPill } from "../ipc/bindings/ProjectPill";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { GoToView, PaletteAction } from "../palette";
+import { modHeld, shortcut } from "../keymap";
 import type { NsbSandboxes } from "./nsb-sandboxes";
 import type { NsbWorkspace } from "./nsb-workspace";
 import "./nsb-new-agent";
@@ -31,12 +36,12 @@ import "./nsb-palette";
 import { RAIL_ITEMS, SETTINGS_ITEM, type ViewKey } from "./nsb-rail";
 import "./nsb-rail";
 import "./nsb-statusbar";
-import "./nsb-sandboxes";
+import "./nsb-titlebar";
 import "./nsb-workspace";
-import "./nsb-volumes";
-import "./nsb-images";
-import type { OpenTerminalDetail } from "./nsb-sandbox-drawer";
+import { renderPage } from "./shell-pages";
 import type { RecentProject } from "./nsb-first-run";
+
+export { projectName } from "./nsb-titlebar";
 
 /** Banner text for a helper outside protocol 1.x (version unknown → omitted). */
 export function incompatibleMessage(runtimeVersion: string | null): string {
@@ -44,20 +49,10 @@ export function incompatibleMessage(runtimeVersion: string | null): string {
   return `${which} is incompatible with this app (needs protocol 1.x). Update Nanosandbox.`;
 }
 
-/** What the not-yet-built views say, and which task delivers them. */
-const COMING: Partial<Record<ViewKey, string>> = {
-  secrets: "Secrets are per sandbox: Sandboxes → a sandbox → Env."
-};
-
-/** Tooltips of sketch controls whose behaviour is elsewhere. */
-export const SOON = {
-  project: "Projects are chosen per agent: New agent (⌘N)"
-} as const;
-
 /** Views the palette's Go to group offers, with their shortcuts. */
 export const GO_TO_VIEWS: readonly GoToView[] = [
-  { key: "workspace", title: "Workspace", shortcut: "⌘1" },
-  { key: "sandboxes", title: "Sandboxes", shortcut: "⌘2" },
+  { key: "workspace", title: "Workspace", shortcut: shortcut("1") },
+  { key: "sandboxes", title: "Sandboxes", shortcut: shortcut("2") },
   ...[...RAIL_ITEMS.slice(2), SETTINGS_ITEM].map((i) => ({ key: i.key, title: i.title }))
 ];
 
@@ -83,11 +78,6 @@ function isView(key: string): key is ViewKey {
   return GO_TO_VIEWS.some((v) => v.key === key);
 }
 
-/** Last path segment of a project path (`~/code/app` → `app`). */
-export function projectName(path: string): string {
-  return path.replace(/\/+$/, "").split("/").pop() || path;
-}
-
 /** App window (sketch `.win`): 38 px title bar, 52 px rail, main view, 24 px status bar. */
 export class NsbShell extends LitElement {
   static properties = {
@@ -98,6 +88,7 @@ export class NsbShell extends LitElement {
     recentProjects: { attribute: false },
     recentEntries: { attribute: false },
     focusProject: { state: true },
+    project: { attribute: false },
     sheet: { attribute: false },
     palette: { attribute: false },
     sandboxes: { attribute: false },
@@ -122,8 +113,10 @@ export class NsbShell extends LitElement {
   sheet: Partial<NewAgentReq> | null = null;
   /** The open palette's initial query, or null when closed. */
   palette: string | null = null;
-  /** The focused pane's project path, for the project switcher. */
+  /** The focused pane's project path (New agent's fallback project). */
   focusProject: string | null = null;
+  /** The title bar's selected project (filters the Workspace), or null for all. */
+  project: ProjectPill | null = null;
   /** Every sandbox, kept current by `app://sandboxes` patches. */
   sandboxes: SandboxRow[] = [];
   /** Latest live metrics by sandbox name (`app://metrics`). */
@@ -152,128 +145,21 @@ export class NsbShell extends LitElement {
       background: var(--bg-app);
       color: var(--text);
     }
-    .titlebar {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      padding: 0 12px;
-      border-bottom: 1px solid var(--border-subtle);
-      background: var(--bg-header);
-      user-select: none;
-      -webkit-user-select: none;
-      min-width: 0;
-    }
-    /* Room for the macOS traffic lights (native, overlaid on this bar). */
-    .lights {
-      display: flex;
-      gap: 7px;
-      width: 50px;
-      flex: none;
-    }
-    .lights i {
-      width: 12px;
-      height: 12px;
-      border-radius: 50%;
-      display: block;
-    }
-    .lights i:nth-child(1) {
-      background: #ff5f57;
-    }
-    .lights i:nth-child(2) {
-      background: #febc2e;
-    }
-    .lights i:nth-child(3) {
-      background: #28c840;
-    }
-    .proj {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 3px 10px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: transparent;
-      color: var(--text-subtle);
-      font: 12px/1.45 var(--sans);
-      white-space: nowrap;
-    }
-    .proj b {
-      color: var(--text);
-      font-weight: 500;
-    }
-    /* The sketch's search box sits where its flex layout puts it: centred
-       between the traffic lights + "◇ nanosandbox · main ▾" switcher
-       (50 + 12 + 164.66 px) and New agent. Reserving that width keeps the box
-       there whatever the project's name (8b had it ~20 px left). */
-    .left {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      flex: none;
-      min-width: 226.66px;
-    }
-    .right {
-      display: flex;
-      flex: none;
-    }
-    .search {
-      margin-left: auto;
-      margin-right: auto;
-      width: 380px;
-      max-width: 100%;
-      min-width: 0;
-      display: flex;
-      cursor: pointer;
-      text-align: left;
-      font-family: var(--sans);
-      align-items: center;
-      gap: 8px;
-      padding: 4px 10px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--bg-input);
-      color: var(--text-muted);
-      font-size: 12px;
-      white-space: nowrap;
-      overflow: hidden;
-    }
-    .kbd {
-      margin-left: auto;
-      font: 11px var(--mono);
-      padding: 0 5px;
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      color: var(--text-muted);
+    nsb-titlebar {
+      grid-row: 1;
     }
     .btn {
       display: inline-flex;
       align-items: center;
       gap: 6px;
       border: 1px solid var(--border);
-      background: var(--bg-elevated);
+      background: transparent;
       color: var(--text);
       border-radius: 6px;
       padding: 5px 10px;
       font: 500 12px var(--sans);
       white-space: nowrap;
       cursor: pointer;
-    }
-    .btn.primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #1a0a0c;
-    }
-    .btn.ghost {
-      background: transparent;
-    }
-    .btn:disabled {
-      opacity: 0.5;
-      cursor: default;
-    }
-    /* Shown as the sketch draws it; inert until the task named in its title. */
-    .soon:disabled {
-      opacity: 1;
-      cursor: default;
     }
     .banner {
       display: flex;
@@ -303,32 +189,14 @@ export class NsbShell extends LitElement {
     nsb-statusbar {
       grid-row: 4;
     }
-    main.fill {
-      display: flex;
-      place-items: initial;
-    }
     main > nsb-workspace[hidden] {
       display: none;
     }
     main {
       min-width: 0;
       min-height: 0;
-      display: grid;
-      place-items: center;
+      display: flex;
       color: var(--text);
-    }
-    main h2 {
-      margin: 0 0 6px;
-      font-size: 15px;
-      font-weight: 600;
-      color: var(--text-subtle);
-      text-align: center;
-    }
-    main p {
-      margin: 0;
-      color: var(--text-muted);
-      font-size: 12.5px;
-      text-align: center;
     }
     .scrim {
       position: absolute;
@@ -420,6 +288,7 @@ export class NsbShell extends LitElement {
       this.error = null;
       void this.loadSandboxes();
       void this.loadRecent();
+      void this.loadProject();
     } catch (err) {
       this.error = toApiError(err);
     }
@@ -449,11 +318,42 @@ export class NsbShell extends LitElement {
     this.recentProjects = recentList(this.recentEntries, Date.now(), counts);
   }
 
+  // ── Project switcher ──────────────────────────────────────────────────
+
+  /** The selection saved in workspace.json. */
+  async loadProject(): Promise<void> {
+    try {
+      this.project = await projectCurrent();
+    } catch (err) {
+      console.warn(`nanosb: could not read the selected project: ${toApiError(err).message}`);
+    }
+  }
+
+  /** Select a project (null = all projects): filters the Workspace, pre-fills New agent. */
+  async selectProject(path: string | null): Promise<void> {
+    try {
+      this.project = await projectSelect(path);
+      this.actionError = null;
+    } catch (err) {
+      this.actionError = toApiError(err);
+    }
+  }
+
+  /** "Open folder…": pick a directory and select it. */
+  private async openFolder(): Promise<void> {
+    try {
+      const picked = await openDialog({ directory: true, multiple: false, title: "Open a project folder" });
+      if (typeof picked === "string") await this.selectProject(picked);
+    } catch (err) {
+      this.actionError = toApiError(err);
+    }
+  }
+
   // ── New agent sheet & palette ──────────────────────────────────────────
 
-  /** ⌘N New agent, ⌘K palette (any view). */
+  /** ⌘N New agent, ⌘K palette (any view); Ctrl on Linux. */
   private handleKey(e: KeyboardEvent): void {
-    if (!e.metaKey || e.altKey || e.ctrlKey || e.shiftKey) return;
+    if (!modHeld(e) || e.altKey || e.shiftKey) return;
     const key = e.key.toLowerCase();
     if (key === "n") {
       e.preventDefault();
@@ -466,7 +366,7 @@ export class NsbShell extends LitElement {
 
   openSheet(prefill: Partial<NewAgentReq> = {}): void {
     this.palette = null;
-    const project = prefill.project ?? this.focusProject ?? this.recentEntries[0]?.path ?? null;
+    const project = prefill.project ?? this.project?.path ?? this.focusProject ?? this.recentEntries[0]?.path ?? null;
     this.sheet = { project, ...prefill };
   }
 
@@ -596,59 +496,18 @@ export class NsbShell extends LitElement {
     }
   }
 
-  /** The project switcher's label: the focused pane's project, else the most recent one. */
-  private currentProject(): string | null {
-    const path = this.focusProject ?? this.recentProjects[0]?.path ?? null;
-    return path ? projectName(path) : null;
-  }
-
-  private mainClass(): string {
-    return this.view === "sandboxes" || this.view === "workspace" || this.view === "volumes" || this.view === "images"
-      ? "fill"
-      : "";
-  }
-
-  /** The non-Workspace view's content (the Workspace itself is in `render`). */
-  private renderView() {
-    if (this.view === "workspace") return nothing;
-    if (this.view === "sandboxes") {
-      return html`<nsb-sandboxes
-        .rows=${this.sandboxes}
-        .metrics=${this.metrics}
-        .capabilities=${this.bootstrap?.runtime.capabilities ?? []}
-        @nsb-visible-names=${(e: CustomEvent<string[]>) => this.subscribeMetrics(e.detail)}
-        @nsb-open-terminal=${(e: CustomEvent<OpenTerminalDetail>) => void this.openTerminal(e.detail.name)}
-      ></nsb-sandboxes>`;
-    }
-    if (this.view === "images") {
-      return html`<nsb-images .capabilities=${this.bootstrap?.runtime.capabilities ?? []}></nsb-images>`;
-    }
-    if (this.view === "volumes") {
-      return html`<nsb-volumes .capabilities=${this.bootstrap?.runtime.capabilities ?? []}></nsb-volumes>`;
-    }
-    const item = [...RAIL_ITEMS, SETTINGS_ITEM].find((i) => i.key === this.view);
-    const title = item ? item.title : "";
-    return html`<div><h2>${title}</h2><p>${COMING[this.view] ?? "Nothing to show yet."}</p></div>`;
-  }
-
   render() {
     return html`
-      <header class="titlebar" data-tauri-drag-region>
-        <div class="left" data-tauri-drag-region>
-          <div class="lights" data-tauri-drag-region aria-hidden="true">
-            ${this.drawLights ? html`<i></i><i></i><i></i>` : nothing}
-          </div>
-          <button class="proj soon" disabled title=${SOON.project}>
-            ◇ <b>${this.currentProject() ?? "No project"}</b> ▾
-          </button>
-        </div>
-        <button class="search" title="Command palette (⌘K)" @click=${() => this.openPalette("")}>
-          ⌕ Search sandboxes, run /commands… <span class="kbd">⌘K</span>
-        </button>
-        <div class="right" data-tauri-drag-region>
-          <button class="btn primary" title="New agent (⌘N)" @click=${() => this.openSheet()}>＋ New agent</button>
-        </div>
-      </header>
+      <nsb-titlebar
+        data-tauri-drag-region
+        ?drawLights=${this.drawLights}
+        .pill=${this.project}
+        .recent=${this.recentEntries}
+        @nsb-select-project=${(e: CustomEvent<string | null>) => void this.selectProject(e.detail)}
+        @nsb-open-folder=${() => void this.openFolder()}
+        @nsb-open-palette=${(e: CustomEvent<string>) => this.openPalette(e.detail)}
+        @nsb-new-agent=${() => this.openSheet()}
+      ></nsb-titlebar>
       ${this.renderBanner()}
       <div class="body">
         <nsb-rail
@@ -656,7 +515,7 @@ export class NsbShell extends LitElement {
           .badge=${this.bootstrap ? runningCount(this.sandboxes) : null}
           @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}
         ></nsb-rail>
-        <main class=${this.mainClass()}>
+        <main>
           <!-- Always rendered, only hidden on other views, so panes (their
                terminals and agents) keep running across view switches. -->
           <nsb-workspace
@@ -665,12 +524,19 @@ export class NsbShell extends LitElement {
             .runtime=${this.bootstrap?.runtime ?? null}
             .recentProjects=${this.recentProjects}
             .sandboxes=${this.sandboxes}
+            .project=${this.project?.path ?? null}
             @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}
             @nsb-focus-project=${(e: CustomEvent<string | null>) => (this.focusProject = e.detail)}
             @nsb-open-palette=${(e: CustomEvent<string>) => this.openPalette(e.detail)}
             @nsb-new-agent=${(e: CustomEvent<Partial<NewAgentReq>>) => this.openSheet(e.detail)}
           ></nsb-workspace>
-          ${this.renderView()}
+          ${renderPage(this.view, {
+            capabilities: this.bootstrap?.runtime.capabilities ?? [],
+            sandboxes: this.sandboxes,
+            metrics: this.metrics,
+            onVisibleNames: (names) => this.subscribeMetrics(names),
+            onOpenTerminal: (name) => void this.openTerminal(name)
+          })}
         </main>
       </div>
       <nsb-statusbar

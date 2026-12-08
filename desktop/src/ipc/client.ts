@@ -39,6 +39,7 @@ import type { ImagePruneReport } from "./bindings/ImagePruneReport";
 import type { ImagePullEvent } from "./bindings/ImagePullEvent";
 import type { ImageRow } from "./bindings/ImageRow";
 import type { PullHandle } from "./bindings/PullHandle";
+import type { ProjectPill } from "./bindings/ProjectPill";
 import type { SecretsOverview } from "./bindings/SecretsOverview";
 import type { SettingsPath } from "./bindings/SettingsPath";
 import type { SettingsSnapshot } from "./bindings/SettingsSnapshot";
@@ -433,7 +434,7 @@ export function imagePrune(): Promise<ImagePruneReport> {
   return call<ImagePruneReport>("image_prune");
 }
 
-// ── settings ──────────────────────────────────────────────────────────────
+// ── settings & project switcher ───────────────────────────────────────────
 
 export function settingsSnapshot(): Promise<SettingsSnapshot> {
   return call<SettingsSnapshot>("settings_snapshot");
@@ -442,4 +443,14 @@ export function settingsSnapshot(): Promise<SettingsSnapshot> {
 /** Reveal one of the Settings page's directories in the file manager. */
 export function settingsReveal(which: SettingsPath): Promise<void> {
   return call<void>("settings_reveal", { which });
+}
+
+/** The title bar's selected project (saved in workspace.json), or null for all. */
+export function projectCurrent(): Promise<ProjectPill | null> {
+  return call<ProjectPill | null>("project_current");
+}
+
+/** Select a project (null = all projects); returns its pill. */
+export function projectSelect(path: string | null): Promise<ProjectPill | null> {
+  return call<ProjectPill | null>("project_select", { path });
 }

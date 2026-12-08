@@ -6,6 +6,7 @@ pub mod fs;
 pub mod images;
 pub mod logs;
 pub mod palette;
+pub mod project;
 pub mod pty;
 pub mod sandboxes;
 pub mod secrets;

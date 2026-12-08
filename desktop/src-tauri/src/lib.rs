@@ -124,6 +124,8 @@ pub fn run() {
             commands::images::image_prune,
             commands::settings::settings_snapshot,
             commands::settings::settings_reveal,
+            commands::project::project_current,
+            commands::project::project_select,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| {

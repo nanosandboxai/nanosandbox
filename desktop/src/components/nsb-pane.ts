@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
+import { shortcut } from "../keymap";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { Pane } from "../ipc/bindings/Pane";
@@ -351,8 +352,8 @@ export class NsbPane extends LitElement {
         <span class="act">
           ${loading
             ? nothing
-            : html`<button aria-label="Zoom" title="Zoom (⌘⏎)" @click=${() => this.act("zoom")}>⤢</button>
-                <button aria-label="Hide" title="Hide (⌘W)" @click=${() => this.act("hide")}>⊖</button>`}
+            : html`<button aria-label="Zoom" title="Zoom (${shortcut("⏎")})" @click=${() => this.act("zoom")}>⤢</button>
+                <button aria-label="Hide" title="Hide (${shortcut("W")})" @click=${() => this.act("hide")}>⊖</button>`}
           <button aria-label="More" title="More" aria-haspopup="menu" @click=${() => (this.menuOpen = !this.menuOpen)}>⋯</button>
           ${this.renderMenu()}
         </span>

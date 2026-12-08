@@ -5,6 +5,9 @@ import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import type { WorkspaceSnapshot } from "../src/ipc/bindings/WorkspaceSnapshot";
 import type { AgentOption } from "../src/ipc/bindings/AgentOption";
 import type { PaletteItem } from "../src/ipc/bindings/PaletteItem";
+import type { ProjectPill } from "../src/ipc/bindings/ProjectPill";
+import type { SecretsOverview } from "../src/ipc/bindings/SecretsOverview";
+import type { SettingsSnapshot } from "../src/ipc/bindings/SettingsSnapshot";
 import { emptyRequest } from "../src/new-agent";
 import { MOCK_MARKER, installMock, isMockScreen } from "../src/ipc/mock";
 import mainSource from "../src/main.ts?raw";
@@ -60,6 +63,22 @@ describe("dev mock IPC", () => {
     expect(installMock("pal")).toBe("pal");
     const items = await invoke<PaletteItem[]>("palette_complete", { input: "/k" });
     expect(items.map((i) => i.label)).toEqual(["/kill [n|name]", "claude-a3f9c1", "codex-7be210", "goose-c41d08"]);
+  });
+
+  it("serves_the_secrets_settings_and_project_switcher_screens", async () => {
+    expect(installMock("secrets")).toBe("secrets");
+    const o = await invoke<SecretsOverview>("secrets_overview");
+    expect(o.sandboxes).toEqual(["claude-a3f9c1", "codex-7be210", "pg-test", "web-preview"]);
+    expect(JSON.stringify(o)).not.toContain("value");
+    await invoke("secret_set", { sandbox: "pg-test", key: "PGUSER", value: "x" });
+    expect((await invoke<SecretsOverview>("secrets_overview")).rows.map((r) => `${r.sandbox}:${r.key}`)).toContain("pg-test:PGUSER");
+    expect(await invoke<ProjectPill | null>("project_current")).toEqual({ path: "~/devdone-labs/nanosandbox", name: "nanosandbox", branch: "main" });
+    expect(await invoke("project_select", { path: null })).toBeNull();
+    expect(await invoke("project_current")).toBeNull();
+    clearMocks();
+    expect(installMock("settings")).toBe("settings");
+    const snap = await invoke<SettingsSnapshot>("settings_snapshot");
+    expect([snap.app_version, snap.runtime?.source, snap.desktop_dir]).toEqual(["0.3.0", "SpawnedBundled", "/Users/me/.nanosandbox/desktop"]);
   });
 
   // The production build drops the mock: main.ts only imports it under

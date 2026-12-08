@@ -20,7 +20,7 @@ import {
   workspaceSnapshot
 } from "../ipc/client";
 import { gridLayout } from "../grid";
-import { EMPTY_SNAPSHOT, shownPanes, workspaceKey } from "../workspace";
+import { EMPTY_SNAPSHOT, projectView, shownPanes, workspaceKey } from "../workspace";
 import { isTheme, themeSet } from "../theme";
 import type { NsbPane, PaneActionDetail } from "./nsb-pane";
 import type { RecentProject } from "./nsb-first-run";
@@ -32,7 +32,7 @@ import "./nsb-first-run";
 import "./nsb-ws-bar";
 import "./nsb-ws-drawer";
 
-export { EMPTY_SNAPSHOT, shownPanes, workspaceKey, type WorkspaceKey } from "../workspace";
+export { EMPTY_SNAPSHOT, projectView, shownPanes, workspaceKey, type WorkspaceKey } from "../workspace";
 
 interface Output {
   text: string;
@@ -48,6 +48,10 @@ interface Output {
  * query, `/` when “/” is typed into the empty footer input); the empty
  * state's `nsb-new-agent` bubbles through.
  *
+ * With a project selected in the title bar (`project`), the grid, toolbar,
+ * drawer and shortcuts show only that project's panes; the others stay
+ * mounted (and running), just not placed.
+ *
  * Panes are never re-parented and stay mounted while hidden, zoomed out or
  * while another view shows (the shell hides this element with CSS), so their
  * terminals keep running. Only a kill removes one.
@@ -59,6 +63,7 @@ export class NsbWorkspace extends LitElement {
     runtime: { attribute: false },
     recentProjects: { attribute: false },
     sandboxes: { attribute: false },
+    project: { attribute: false },
     drawer: { state: true },
     output: { state: true },
     confirmKill: { state: true }
@@ -75,6 +80,8 @@ export class NsbWorkspace extends LitElement {
   recentProjects: RecentProject[] = [];
   /** Every sandbox (from the shell), for the drawer's uptime. */
   sandboxes: SandboxRow[] = [];
+  /** The title bar's selected project path; null = all projects. */
+  project: string | null = null;
 
   private history: string[] = [];
   private historyAt = 0;
@@ -139,7 +146,7 @@ export class NsbWorkspace extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
-    if (!changed.has("snapshot")) return;
+    if (!changed.has("snapshot") && !changed.has("project")) return;
     const project = this.focusedPane()?.project ?? null;
     if (project !== this.reportedProject) {
       this.reportedProject = project;
@@ -151,9 +158,15 @@ export class NsbWorkspace extends LitElement {
     return this.renderRoot.querySelector<NsbPane>(`nsb-pane[data-id="${id}"]`);
   }
 
+  /** The snapshot as the selected project shows it. */
+  private view(): WorkspaceSnapshot {
+    return projectView(this.snapshot, this.project);
+  }
+
   private focusedPane(): Pane | null {
-    const id = this.snapshot.focused;
-    return id === null ? null : (this.snapshot.panes.find((p) => p.id === id) ?? null);
+    const view = this.view();
+    const id = view.focused;
+    return id === null ? null : (view.panes.find((p) => p.id === id) ?? null);
   }
 
   private show(text: string, error = false): void {
@@ -173,15 +186,16 @@ export class NsbWorkspace extends LitElement {
     if (!key || key.kind === "palette") return;
     e.preventDefault();
     e.stopPropagation();
-    const focused = this.snapshot.focused;
+    const view = this.view();
+    const focused = view.focused;
     switch (key.kind) {
       case "focus": {
         // The empty state's "Browse sandboxes ⌘2".
-        if (this.snapshot.panes.length === 0 && key.index === 1) {
+        if (view.panes.length === 0 && key.index === 1) {
           this.navigate("sandboxes");
           return;
         }
-        const pane = shownPanes({ ...this.snapshot, zoomed: null })[key.index];
+        const pane = shownPanes({ ...view, zoomed: null })[key.index];
         if (pane) void this.focusPane(pane.id, true);
         return;
       }
@@ -370,8 +384,9 @@ export class NsbWorkspace extends LitElement {
 
   private renderGrid() {
     const snap = this.snapshot;
-    const shown = shownPanes(snap);
-    const layout = gridLayout(shown.length, snap.rows, snap.cols);
+    const view = this.view();
+    const shown = shownPanes(view);
+    const layout = gridLayout(shown.length, view.rows, view.cols);
     const place = new Map(shown.map((p, i) => [p.id, layout.cells[i]]));
     const gridStyle = `grid-template-columns: repeat(${layout.tracks}, minmax(0, 1fr)); grid-template-rows: repeat(${layout.rows}, minmax(0, 1fr));`;
     return html`<div class="grid" style=${gridStyle} @nsb-pane-action=${(e: CustomEvent<PaneActionDetail>) => this.onPaneAction(e.detail)}>
@@ -384,13 +399,16 @@ export class NsbWorkspace extends LitElement {
           return html`<nsb-pane
             data-id=${p.id}
             .pane=${p}
-            ?focused=${p.id === snap.focused}
-            ?zoomed=${p.id === snap.zoomed}
+            ?focused=${p.id === view.focused}
+            ?zoomed=${p.id === view.zoomed}
             ?hidden=${!cell}
             style=${style}
           ></nsb-pane>`;
         }
       )}
+      ${view.panes.length === 0
+        ? html`<p class="none">No panes in ${this.project?.split("/").pop()}. Choose All projects in the title bar to see all ${snap.panes.length}.</p>`
+        : nothing}
     </div>`;
   }
 
@@ -428,7 +446,7 @@ export class NsbWorkspace extends LitElement {
     }
     return html`
       <nsb-ws-bar
-        .snapshot=${this.snapshot}
+        .snapshot=${this.view()}
         .drawer=${this.drawer}
         @nsb-bar=${(e: CustomEvent<BarAction>) => this.onBar(e.detail)}
       ></nsb-ws-bar>

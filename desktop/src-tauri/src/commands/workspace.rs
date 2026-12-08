@@ -46,6 +46,8 @@ struct Inner {
     /// `/env` assignments per pane (kept for the pane's next restart, like
     /// the TUI's panel env).
     env: HashMap<u32, BTreeMap<String, String>>,
+    /// The title bar's selected project (`None` = all projects).
+    selected: Option<String>,
 }
 
 /// The workspace, managed by Tauri.
@@ -147,7 +149,18 @@ impl Workspace {
             focused: store.focused_id(),
             zoomed: store.snapshot().zoomed,
             hidden: store.hidden_in_order().to_vec(),
+            project: inner.selected.clone(),
         }
+    }
+
+    /// The project switcher's selection (`None` = all projects).
+    pub fn selected_project(&self) -> Option<String> {
+        self.lock().selected.clone()
+    }
+
+    /// Select a project for the switcher (`None` = all projects).
+    pub fn select_project(&self, project: Option<String>) {
+        self.lock().selected = project;
     }
 
     /// Rebuild the workspace from `workspace.json`. Every pane starts
@@ -187,6 +200,7 @@ impl Workspace {
                 store,
                 projects,
                 env: HashMap::new(),
+                selected: saved.project,
             }),
         }
     }

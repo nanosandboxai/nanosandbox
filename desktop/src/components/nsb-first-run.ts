@@ -1,5 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
+import { shortcut } from "../keymap";
 import type { RuntimeSource } from "../ipc/bindings/RuntimeSource";
 import type { RuntimeStatus } from "../ipc/bindings/RuntimeStatus";
 import { majorMinor } from "../format";
@@ -213,8 +214,8 @@ export class NsbFirstRun extends LitElement {
       <h3>No agents running</h3>
       <div>Start an agent in a microVM, or open an existing sandbox.</div>
       <div class="cta">
-        <button class="btn primary" @click=${() => this.newAgent()}>＋ New agent ⌘N</button>
-        <button class="btn" @click=${() => this.browse()}>Browse sandboxes ⌘2</button>
+        <button class="btn primary" @click=${() => this.newAgent()}>＋ New agent ${shortcut("N")}</button>
+        <button class="btn" @click=${() => this.browse()}>Browse sandboxes ${shortcut("2")}</button>
       </div>
       <div class="more">
         ${this.renderRecent()}

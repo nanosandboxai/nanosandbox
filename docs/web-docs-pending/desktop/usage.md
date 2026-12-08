@@ -38,7 +38,26 @@ launch.
 | ⌘⇧K | Kill the focused pane's sandbox |
 | ↑ / ↓ (command input) | Command history |
 
-On Linux, ⌘ is the Super key.
+On Linux, use **Ctrl** in place of ⌘ (Ctrl+N, Ctrl+K, Ctrl+1 – Ctrl+9,
+Ctrl+⏎, Ctrl+W, Ctrl+Shift+K; the Super key also works). While the
+Workspace shows, these reach the app rather than the terminal, so a shell's
+own Ctrl+W / Ctrl+K / Ctrl+N do not reach a pane. Settings → Keyboard lists
+the shortcuts with your platform's modifier.
+
+### Project switcher
+
+The title bar shows the selected project as `◇ <name> · <branch> ▾`. Its
+menu offers *All projects*, your recent projects and *Open folder…*. With a
+project selected, the Workspace shows only that project's panes (the others
+keep running) and New agent starts in it. The choice is remembered.
+
+### Side drawer
+
+The drawer next to the grid shows the focused pane's project, branch, model
+and uptime, its changed files, *View diff*, *Upload…* and *Env*, and the MCP
+servers from `sandbox.yml`. *Upload…* copies host files into the sandbox at
+`/home/developer`, the agent's project folder (100 MB per file, symlinks
+skipped), with progress in the drawer.
 
 ## New agent
 
@@ -73,6 +92,25 @@ refused for an image a running sandbox uses. See
 
 **Volumes** lists, creates, removes and browses volumes. The runtime serves
 volume operations through a running sandbox, so the view needs one.
+
+## Secrets
+
+The **Secrets** page lists the names of the secrets in every running sandbox
+(never their values). *＋ Set secret* stores one in a running sandbox (the
+value field is cleared once sent); ✕ removes one after a confirm. Secrets live
+in a running sandbox's memory and are lost when it stops; new agents read
+provider keys from the app's environment instead. With no sandbox running
+there is nothing to list and *Set secret* is disabled.
+
+## Settings
+
+The gear opens **Settings**: the theme (Dark / Light / System); the runtime
+the app is connected to (version, protocol, whether the app started it or it
+was already running, socket, executable, capabilities — the runtime is shared
+with the CLI, TUI and SDKs, so the app never restarts it); the folders it uses
+(`~/.nanosandbox`, `~/.nanosandbox/desktop` with `workspace.json` and
+`recent.json`, and `~/.nanosandbox/sandboxes` with each sandbox's logs), each
+with *Reveal* and *Copy*; the keyboard shortcuts; and the version and licence.
 
 ## After a restart
 

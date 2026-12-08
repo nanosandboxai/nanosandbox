@@ -13,6 +13,8 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 | 3 · New agent (`#new`) | `new-sketch.png` | `new-app.png` (`?mock=new`) |
 | 4 · ⌘K palette (`#pal`) | `pal-sketch.png` | `pal-app.png` (`?mock=pal`) |
 | 6 · First run (`#first`) | `first-sketch.png` | `first-app.png` (`?mock=first`) |
+| Secrets page | — (not drawn) | `secrets-app.png` (`?mock=secrets`) |
+| Settings page | — (not drawn) | `settings-app.png` (`?mock=settings`) |
 
 The sketch draws no Logs,
 Files, Snapshots or Env tab, so those reuse its visual language: the `.logs`
@@ -20,11 +22,17 @@ block (log stream, file preview), `.kv`, the `table`/`th`/`td`/`.rowact`
 styles and `.btn` (`src/components/drawer.styles.ts`). `?mock=sb&tab=` takes
 `logs`, `files`, `snapshots` or `env`.
 
+The sketch draws no Secrets or Settings page either. They use the same
+language: the page head (`h2` + `.sub`, buttons right) and `table` of the
+Volumes page for Secrets; `.card` sections with `.kv`, `.seg` (theme), `.btn`
+and the drawer's `.rowact` (Reveal · Copy) for Settings. No sketch PNG pairs
+with them.
+
 ## Reproducing
 
 ```bash
 npm --prefix desktop run dev
-# app:    http://localhost:1420/?mock=ws   (or sb, sb&tab=logs, vol, img, img-nocap, first, new, pal)
+# app:    http://localhost:1420/?mock=ws   (or sb, sb&tab=logs, vol, img, img-nocap, first, new, pal, secrets, settings)
 # sketch: http://localhost:1420/design/sketches/index.html (keys 1–7 switch screens)
 ```
 
@@ -44,8 +52,9 @@ inconsistency inside the sketch. No value is invented to close a gap.
 
 | Where | Sketch | App | Why |
 |-------|--------|-----|-----|
-| Title bar | `nanosandbox · main` | `nanosandbox` | The project's checked-out branch is not exposed over IPC (`project_branches` lists `nanosb/*` review branches only). The name is the focused pane's project, else the most recent project, else "No project". |
-| Title bar | — | search box at the sketch's x (464 px) | The left group reserves the sketch's switcher width (lights + "◇ nanosandbox · main ▾" = 226.66 px), so the box no longer drifts left with a shorter project name. The project switcher stays inert (projects are chosen per agent in New agent). |
+| Title bar | `nanosandbox · main` | `nanosandbox · main` (`ws-app.png`, re-captured) | The switcher works: its menu lists All projects, `recent.json` and Open folder…; the pill is the selected project (saved in `workspace.json`) and its own checked-out branch (`project_current`, `git rev-parse --abbrev-ref HEAD`; "· branch" omitted when the folder is not a git repo), or "All projects". The mock selects `~/devdone-labs/nanosandbox` on `main`. |
+| Title bar | — | search box at the sketch's x (464 px) | The left group reserves the sketch's switcher width (lights + "◇ nanosandbox · main ▾" = 226.66 px), so the box stays put whatever the project's name. |
+| Workspace drawer | Upload… | Upload… (works) | Uploads the picked host files into the focused pane's sandbox at `/home/developer` (the agent's project mount) through the Files tab's upload; progress shows under the buttons, the result in the output area. |
 | Rail badge, status bar, Sandboxes subtitle | 5 running | 4 running | The sketch's rows have 4 running, 1 starting, 1 exited; its "5 running" counts the starting one. The app counts `running` rows only and shows "· 1 starting" separately. |
 | Status bar | `CPU 38%` with meter, `admits 3 more` | `CPU —` (empty meter), `admits —` | No runtime verb reports host CPU usage or admission headroom; `app_bootstrap` has core count and memory only. Tooltips say so. RAM is real. |
 | Workspace drawer | `resources 2 vCPU · 2 GB` | `model opus-4` | `Pane`/`SandboxRow` carry no cpus/memory. |
