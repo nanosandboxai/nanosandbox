@@ -224,7 +224,10 @@ command through a shell. `tty: true` allocates a PTY (initial size `cols`×
 
 **`ShellRequest`** — `{ name?, script, cwd?, env, user?, timeout_secs? }`.
 
-**`FsPathSpec`** — `{ name?, path, offset?, length? }`.
+**`FsPathSpec`** — `{ name?, path, offset?, length? }`. For `fs_read`,
+`offset`/`length` select a window clamped to the end of the file: a `length`
+past the end returns the rest of the file, an `offset` past the end returns no
+bytes.
 
 **`FsWriteSpec`** — `{ name?, path, data_base64, append, mode? }`.
 

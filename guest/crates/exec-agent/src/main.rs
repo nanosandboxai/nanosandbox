@@ -341,12 +341,7 @@ fn handle_fs(req: FsRequest, fs_stream: &mut Option<FsStreamState>, w: &Writer) 
     match req {
         FsRequest::FsRead { path, offset, length } => {
             let data = std::fs::read(&path).map_err(|e| format!("read {}: {}", path, e))?;
-            let start = offset.unwrap_or(0) as usize;
-            let end = match length {
-                Some(l) => start.saturating_add(l as usize),
-                None => data.len(),
-            };
-            let slice = data.get(start..end).unwrap_or(&[]);
+            let slice = read_range(&data, offset, length);
             w.send(&FsResponse::FsData {
                 data_base64: nanosb_protocol::base64_encode(slice),
             })
@@ -481,6 +476,22 @@ fn handle_fs(req: FsRequest, fs_stream: &mut Option<FsStreamState>, w: &Writer) 
             w.send(&FsResponse::Ok)
         }
     }
+}
+
+/// The `offset`/`length` window of `data`, clamped to its end: a `length`
+/// past the end reads what is there (not nothing), an `offset` past it reads
+/// nothing.
+fn read_range(data: &[u8], offset: Option<u64>, length: Option<u64>) -> &[u8] {
+    let start = usize::try_from(offset.unwrap_or(0))
+        .unwrap_or(usize::MAX)
+        .min(data.len());
+    let end = match length {
+        Some(l) => start
+            .saturating_add(usize::try_from(l).unwrap_or(usize::MAX))
+            .min(data.len()),
+        None => data.len(),
+    };
+    &data[start..end]
 }
 
 fn copy_path(from: std::path::PathBuf, to: std::path::PathBuf) -> Result<(), String> {
@@ -827,4 +838,23 @@ fn read_frame(reader: &mut vsock::VsockStream) -> Result<Option<Vec<u8>>, String
         .read_exact(&mut buf)
         .map_err(|e| format!("read body: {}", e))?;
     Ok(Some(buf))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_range;
+
+    #[test]
+    fn read_range_clamps_a_length_past_the_end() {
+        let data = b"hello from dsk16\n";
+        // Regression: a window longer than the file read nothing, so the
+        // desktop's file preview (and chunked reads' last chunk) came back empty.
+        assert_eq!(read_range(data, Some(0), Some(1024)), data);
+        assert_eq!(read_range(data, Some(6), Some(1024)), b"from dsk16\n");
+        assert_eq!(read_range(data, Some(0), Some(5)), b"hello");
+        assert_eq!(read_range(data, None, None), data);
+        assert_eq!(read_range(data, Some(100), Some(4)), b"");
+        assert_eq!(read_range(data, Some(17), None), b"");
+        assert_eq!(read_range(data, Some(u64::MAX), Some(u64::MAX)), b"");
+    }
 }
