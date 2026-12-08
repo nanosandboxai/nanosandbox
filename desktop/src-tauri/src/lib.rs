@@ -37,6 +37,7 @@ pub fn run() {
     let home = nanosb_host::supervisor::nanosb_home();
     let loaded = persist::load_workspace(&home);
     let workspace = commands::workspace::Workspace::from_persisted(loaded.workspace);
+    workspace.seed_created_on_load(&home.join("sandboxes"));
     let load_warning = loaded.warning;
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]

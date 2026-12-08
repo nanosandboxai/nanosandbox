@@ -5,11 +5,15 @@
 //!
 //! The candidates are the shared scan's ([`nanosb_host::disk::gc_scan_at`],
 //! fail-safe liveness: only dirs proven stopped) filtered to the workspace's
-//! created set ([`Workspace::created_sandboxes`]). The real run asks first,
-//! listing every sandbox and dir; the confirmed run scans again and removes
-//! only names that are still created here and still proven stopped.
+//! created set ([`Workspace::created_sandboxes`]) **whose creation
+//! fingerprint still matches** ([`CreationFingerprint`]): a sandbox that
+//! merely reuses a created name is never the desktop's. Every scan first
+//! forgets created names whose dir is absent. The real run asks first,
+//! listing every sandbox, dir and pane; the confirmed run scans again and
+//! removes only names still created here, still matching, still proven
+//! stopped, and with no pane the confirm did not name.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -18,14 +22,16 @@ use tauri::{AppHandle, Manager};
 
 use super::workspace::{emit, message, pane_label, CommandOutcome, ConfirmAction, Workspace};
 use crate::error::ApiError;
+use crate::persist::CreationFingerprint;
 
 /// What the desktop's `/gc` may remove under a state root.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GcCandidates {
-    /// Proven-stopped `<root>/sandboxes/<name>` dirs whose name the desktop
-    /// created. Sorted.
+    /// Proven-stopped `<root>/sandboxes/<name>` dirs the desktop created
+    /// (name in the created set and fingerprint matching). Sorted.
     pub mine: Vec<PathBuf>,
-    /// Proven-stopped sandbox dirs the desktop did not create (left alone).
+    /// Proven-stopped sandbox dirs the desktop did not create, or whose
+    /// fingerprint does not match (left alone).
     pub others: usize,
     /// Clone trees under `<root>/clones` (never removed by `/gc`).
     pub clone_trees: usize,
@@ -38,14 +44,26 @@ fn name_of(dir: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Whether `dir` is the very sandbox dir the desktop created as its name:
+/// every fingerprint field still matches (unreadable ⇒ not).
+fn is_ours(dir: &Path, created: &BTreeMap<String, CreationFingerprint>) -> bool {
+    created
+        .get(&name_of(dir))
+        .is_some_and(|fp| CreationFingerprint::of(dir).as_ref() == Some(fp))
+}
+
 /// Split the shared scan under `root` (as of `now`) into the desktop's own
 /// stopped sandboxes and the count of everyone else's.
-pub fn candidates(root: &Path, created: &BTreeSet<String>, now: SystemTime) -> GcCandidates {
+pub fn candidates(
+    root: &Path,
+    created: &BTreeMap<String, CreationFingerprint>,
+    now: SystemTime,
+) -> GcCandidates {
     let scan = disk::gc_scan_at(root, now);
     let (mine, theirs): (Vec<PathBuf>, Vec<PathBuf>) = scan
         .dead_dirs
         .into_iter()
-        .partition(|d| created.contains(&name_of(d)));
+        .partition(|d| is_ours(d, created));
     GcCandidates {
         mine,
         others: theirs.len(),
@@ -61,7 +79,11 @@ pub fn others_line(others: usize) -> String {
 }
 
 /// `/gc --dry-run`: what the real run would remove (nothing is removed).
-pub fn dry_run(root: &Path, created: &BTreeSet<String>, now: SystemTime) -> CommandOutcome {
+pub fn dry_run(
+    root: &Path,
+    created: &BTreeMap<String, CreationFingerprint>,
+    now: SystemTime,
+) -> CommandOutcome {
     let c = candidates(root, created, now);
     CommandOutcome::Table {
         title: "gc dry run".into(),
@@ -104,6 +126,7 @@ fn panes_on(ws: &Workspace, sandbox: &str) -> Vec<(u32, String)> {
 
 /// `/gc`: what it would remove, behind a confirm (or why nothing).
 pub fn ask(ws: &Workspace, root: &Path, now: SystemTime) -> CommandOutcome {
+    ws.prune_absent_created(&root.join("sandboxes"));
     let c = candidates(root, &ws.created_sandboxes(), now);
     if c.mine.is_empty() {
         return message(format!(
@@ -112,6 +135,11 @@ pub fn ask(ws: &Workspace, root: &Path, now: SystemTime) -> CommandOutcome {
         ));
     }
     let names: Vec<String> = c.mine.iter().map(|d| name_of(d)).collect();
+    let pane_ids: Vec<u32> = names
+        .iter()
+        .flat_map(|n| panes_on(ws, n))
+        .map(|(id, _)| id)
+        .collect();
     let items = c
         .mine
         .iter()
@@ -130,7 +158,10 @@ pub fn ask(ws: &Workspace, root: &Path, now: SystemTime) -> CommandOutcome {
         .collect();
     let n = names.len();
     CommandOutcome::Confirm {
-        action: ConfirmAction::Gc { sandboxes: names },
+        action: ConfirmAction::Gc {
+            sandboxes: names,
+            pane_ids,
+        },
         title: format!(
             "Remove {n} stopped sandbox{}?",
             if n == 1 { "" } else { "es" }
@@ -145,18 +176,22 @@ pub fn ask(ws: &Workspace, root: &Path, now: SystemTime) -> CommandOutcome {
 }
 
 /// Run a confirmed `/gc` on `names`: each name still created by the desktop
-/// and still proven stopped (scanned again, as of `now`) has its dir
-/// removed; every name gets a result row. A pane still open on a removed
-/// sandbox is dropped (`on_pane_dropped`) and its project clone torn down,
-/// like a pane whose sandbox vanished.
+/// (fingerprint matching) and still proven stopped (scanned again, as of
+/// `now`) has its dir removed; every name gets a result row. A sandbox with
+/// a pane the confirm did not name (`pane_ids`: opened since) is kept. A
+/// named pane still open on a removed sandbox is dropped
+/// (`on_pane_dropped`) and its project clone torn down, like a pane whose
+/// sandbox vanished.
 pub fn run_confirmed(
     ws: &Workspace,
     root: &Path,
     names: &[String],
+    pane_ids: &[u32],
     now: SystemTime,
     mut on_pane_dropped: impl FnMut(u32),
 ) -> CommandOutcome {
     // Scanned again: liveness may have changed since the confirm.
+    ws.prune_absent_created(&root.join("sandboxes"));
     let c = candidates(root, &ws.created_sandboxes(), now);
     let mut rows = Vec::new();
     let mut removed = 0;
@@ -169,15 +204,25 @@ pub fn run_confirmed(
         // Only a name the scan itself produced (a direct child of
         // `<root>/sandboxes`) and the desktop created is ever removed.
         let Some(dir) = c.mine.iter().find(|d| name_of(d) == *name) else {
-            let created = ws.created_sandboxes().contains(name);
+            let created = ws.created_sandboxes().contains_key(name);
             let why = if created {
-                "Kept: no longer proven stopped (or already gone)."
+                "Kept: no longer proven stopped or no longer the sandbox this app created (or already gone)."
             } else {
                 "Kept: not created by this app."
             };
             rows.push(vec![name.clone(), "—".into(), why.into()]);
             continue;
         };
+        // A pane opened on it since the confirm would close unannounced.
+        let panes = panes_on(ws, name);
+        if panes.iter().any(|(id, _)| !pane_ids.contains(id)) {
+            rows.push(vec![
+                name.clone(),
+                dir.display().to_string(),
+                "Kept: opened in a pane after confirm.".into(),
+            ]);
+            continue;
+        }
         if let Err(e) = std::fs::remove_dir_all(dir) {
             failed += 1;
             rows.push(vec![
@@ -190,7 +235,7 @@ pub fn run_confirmed(
         removed += 1;
         ws.forget_created_sandbox(name);
         let mut result = "Removed.".to_string();
-        for (id, label) in panes_on(ws, name) {
+        for (id, label) in panes {
             let mount = ws.drop_pane(id);
             on_pane_dropped(id);
             result.push_str(&format!(" Closed pane {label}"));
@@ -239,6 +284,7 @@ pub fn run(app: &AppHandle, dry_run_only: bool) -> Result<CommandOutcome, ApiErr
     let ws = app.state::<Workspace>();
     let root = nanosb_host::supervisor::nanosb_home();
     let now = SystemTime::now();
+    ws.prune_absent_created(&root.join("sandboxes"));
     Ok(if dry_run_only {
         dry_run(&root, &ws.created_sandboxes(), now)
     } else {
@@ -247,13 +293,18 @@ pub fn run(app: &AppHandle, dry_run_only: bool) -> Result<CommandOutcome, ApiErr
 }
 
 /// `command_confirm` for `/gc`.
-pub fn confirm(app: &AppHandle, names: &[String]) -> Result<CommandOutcome, ApiError> {
+pub fn confirm(
+    app: &AppHandle,
+    names: &[String],
+    pane_ids: &[u32],
+) -> Result<CommandOutcome, ApiError> {
     let ws = app.state::<Workspace>();
     let ptys = app.state::<super::pty::PtyPanes>();
     let out = run_confirmed(
         &ws,
         &nanosb_host::supervisor::nanosb_home(),
         names,
+        pane_ids,
         SystemTime::now(),
         |id| {
             ptys.close(id);
@@ -280,15 +331,19 @@ mod tests {
         }
     }
 
-    const STOPPED: &str = r#"{"sandbox_name":"s","state":"stopped","pid":null,"exit_code":0,"started_at":"0","config_hash":"","supervisor_pid":null}"#;
+    fn stopped(started_at: &str) -> String {
+        format!(
+            r#"{{"sandbox_name":"s","state":"stopped","pid":null,"exit_code":0,"started_at":"{started_at}","config_hash":"","supervisor_pid":null}}"#
+        )
+    }
 
     /// `<root>/sandboxes/<name>`, stopped (a terminal `state.json`) or with
     /// no `state.json` at all.
-    fn sandbox(root: &Path, name: &str, stopped: bool) -> PathBuf {
+    fn sandbox(root: &Path, name: &str, is_stopped: bool) -> PathBuf {
         let dir = root.join("sandboxes").join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        if stopped {
-            std::fs::write(dir.join("state.json"), STOPPED).unwrap();
+        if is_stopped {
+            std::fs::write(dir.join("state.json"), stopped("t0")).unwrap();
         }
         dir
     }
@@ -305,18 +360,33 @@ mod tests {
         }
     }
 
-    /// A workspace that created `names` (each through a pane marked created
-    /// at its success point, then `/kill`ed so only the name remains) and has
-    /// an attached pane on `attached`.
-    fn workspace(names: &[&str], attached: &str) -> Workspace {
+    /// A workspace that created `names` under `root` (each through a pane
+    /// marked created at its success point, which fingerprints its dir, then
+    /// `/kill`ed so only the name remains) and has an attached pane on
+    /// `attached`.
+    fn workspace(root: &Path, names: &[&str], attached: &str) -> Workspace {
         let ws = Workspace::default();
         for n in names {
             let id = ws.add(new_pane(n), None);
-            ws.mark_created(id);
+            ws.mark_created(id, &root.join("sandboxes"));
             ws.kill_pane(id, &StopKiller).unwrap();
         }
         ws.add(new_pane(attached), None);
         ws
+    }
+
+    fn confirm_of(out: CommandOutcome) -> (Vec<String>, Vec<u32>) {
+        match out {
+            CommandOutcome::Confirm {
+                action:
+                    ConfirmAction::Gc {
+                        sandboxes,
+                        pane_ids,
+                    },
+                ..
+            } => (sandboxes, pane_ids),
+            other => panic!("not a gc confirm: {other:?}"),
+        }
     }
 
     #[test]
@@ -328,7 +398,11 @@ mod tests {
         let foreign = sandbox(root, "cli-made", true);
         let attached = sandbox(root, "attached-one", true);
         std::fs::create_dir_all(root.join("clones/c")).unwrap();
-        let ws = workspace(&["claude-mine0001", "claude-mine0002"], "attached-one");
+        let ws = workspace(
+            root,
+            &["claude-mine0001", "claude-mine0002"],
+            "attached-one",
+        );
         let now = SystemTime::now();
 
         let c = candidates(root, &ws.created_sandboxes(), now);
@@ -363,21 +437,19 @@ mod tests {
         }
 
         // The real run asks first, listing exactly the same sandbox + dir.
+        let out = ask(&ws, root, now);
         let CommandOutcome::Confirm {
-            action,
             items,
             body,
             confirm,
             ..
-        } = ask(&ws, root, now)
+        } = out.clone()
         else {
             panic!("confirm")
         };
         assert_eq!(
-            action,
-            ConfirmAction::Gc {
-                sandboxes: vec!["claude-mine0001".into()]
-            }
+            confirm_of(out),
+            (vec!["claude-mine0001".to_string()], vec![])
         );
         assert_eq!(items.len(), 1);
         assert!(items[0].starts_with("claude-mine0001 · "), "{}", items[0]);
@@ -387,12 +459,87 @@ mod tests {
         assert!(mine.is_dir(), "asking removes nothing");
 
         // Nothing of the desktop's stopped: a message, still naming the rest.
-        let empty = workspace(&[], "x");
+        let empty = workspace(root, &[], "x");
         let CommandOutcome::Message { text } = ask(&empty, root, now) else {
             panic!("message")
         };
         assert!(text.starts_with("Nothing to collect"), "{text}");
         assert!(text.contains("3 other stopped sandboxes"), "{text}");
+    }
+
+    /// A created sandbox removed behind the app's back (`nanosb gc`, the
+    /// TUI) and re-made under the same name by someone else is not the
+    /// app's: never listed, never removed.
+    #[test]
+    fn reused_name_is_not_collected() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let dir = sandbox(root, "my-agent", true);
+        let ws = workspace(root, &["my-agent"], "x");
+        let before = ws.created_sandboxes()["my-agent"].clone();
+        let now = SystemTime::now();
+        assert_eq!(
+            candidates(root, &ws.created_sandboxes(), now).mine,
+            vec![dir.clone()]
+        );
+
+        // `nanosb gc` removed it; the CLI later made a same-named sandbox,
+        // which stopped too.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("state.json"), stopped("t1")).unwrap();
+        assert_ne!(CreationFingerprint::of(&dir), Some(before));
+
+        let c = candidates(root, &ws.created_sandboxes(), now);
+        assert!(c.mine.is_empty(), "{c:?}");
+        assert_eq!(c.others, 1);
+        assert!(matches!(
+            ask(&ws, root, now),
+            CommandOutcome::Message { .. }
+        ));
+        let CommandOutcome::Table { rows, .. } =
+            run_confirmed(&ws, root, &["my-agent".to_string()], &[], now, |_| {})
+        else {
+            panic!("table")
+        };
+        assert!(rows[0][2].starts_with("Kept:"), "{rows:?}");
+        assert!(dir.is_dir(), "the foreign sandbox is untouched");
+
+        // Same inode and birth, restarted supervisor (new started_at): not
+        // provably the same run either.
+        let dir2 = sandbox(root, "restarted", true);
+        let ws2 = workspace(root, &["restarted"], "x");
+        std::fs::write(dir2.join("state.json"), stopped("t9")).unwrap();
+        assert!(candidates(root, &ws2.created_sandboxes(), now)
+            .mine
+            .is_empty());
+    }
+
+    /// A created name whose dir is gone leaves the set on the next scan.
+    #[test]
+    fn absent_dir_prunes_name() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let dir = sandbox(root, "gone-agent", true);
+        sandbox(root, "kept-agent", true);
+        let ws = workspace(root, &["gone-agent", "kept-agent"], "x");
+        assert_eq!(ws.created_sandboxes().len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let _ = ask(&ws, root, SystemTime::now());
+        let names: Vec<String> = ws.created_sandboxes().into_keys().collect();
+        assert_eq!(names, vec!["kept-agent".to_string()]);
+        assert_eq!(
+            ws.persisted()
+                .created_sandboxes
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["kept-agent"]
+        );
+        // A name the app cannot fingerprint (no state.json) is never added.
+        sandbox(root, "half-written", false);
+        let ws = workspace(root, &["half-written"], "x");
+        assert!(ws.created_sandboxes().is_empty());
     }
 
     #[test]
@@ -404,13 +551,15 @@ mod tests {
         let restarted = sandbox(root, "claude-cccc0003", true);
         let foreign = sandbox(root, "cli-made", true);
         let ws = workspace(
+            root,
             &["claude-aaaa0001", "claude-bbbb0002", "claude-cccc0003"],
             "cli-made",
         );
-        // `a` still has a (hidden, exited) pane open.
+        // `a` still has a (hidden, exited) pane open, which the confirm names.
         let a_pane = ws.add(new_pane("claude-aaaa0001"), None);
-        ws.mark_created(a_pane);
         let now = SystemTime::now();
+        let (_, confirmed_panes) = confirm_of(ask(&ws, root, now));
+        assert_eq!(confirmed_panes, vec![a_pane]);
 
         // Between the confirm and the run, `c` came back to life.
         std::fs::remove_file(restarted.join("state.json")).unwrap();
@@ -426,7 +575,9 @@ mod tests {
         ]
         .map(String::from);
         let CommandOutcome::Table { rows, .. } =
-            run_confirmed(&ws, root, &names, now, |id| dropped.push(id))
+            run_confirmed(&ws, root, &names, &confirmed_panes, now, |id| {
+                dropped.push(id)
+            })
         else {
             panic!("table")
         };
@@ -455,12 +606,44 @@ mod tests {
         assert_eq!(dropped, vec![a_pane], "the removed sandbox's pane closes");
         assert!(!ws.has_pane(a_pane));
         let created = ws.created_sandboxes();
-        assert!(!created.contains("claude-aaaa0001"), "forgotten once gone");
-        assert!(created.contains("claude-bbbb0002"));
-        assert!(created.contains("claude-cccc0003"));
+        assert!(
+            !created.contains_key("claude-aaaa0001"),
+            "forgotten once gone"
+        );
+        assert!(created.contains_key("claude-bbbb0002"));
+        assert!(created.contains_key("claude-cccc0003"));
         assert!(ws
             .persisted()
             .created_sandboxes
-            .contains(&"claude-bbbb0002".to_string()));
+            .iter()
+            .any(|c| c.name == "claude-bbbb0002"));
+    }
+
+    /// A pane opened on a sandbox after the confirm keeps that sandbox:
+    /// the run never closes a pane the user was not told about.
+    #[test]
+    fn gc_keeps_sandbox_opened_in_a_pane_after_confirm() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let dir = sandbox(root, "claude-late0001", true);
+        let other = sandbox(root, "claude-free0002", true);
+        let ws = workspace(root, &["claude-late0001", "claude-free0002"], "x");
+        let now = SystemTime::now();
+        let (names, pane_ids) = confirm_of(ask(&ws, root, now));
+        assert!(pane_ids.is_empty());
+        // Sandboxes → Open terminal on it, after the confirm was shown.
+        let late = ws.add(new_pane("claude-late0001"), None);
+        let mut dropped = Vec::new();
+        let CommandOutcome::Table { rows, .. } =
+            run_confirmed(&ws, root, &names, &pane_ids, now, |id| dropped.push(id))
+        else {
+            panic!("table")
+        };
+        let row = rows.iter().find(|r| r[0] == "claude-late0001").unwrap();
+        assert_eq!(row[2], "Kept: opened in a pane after confirm.");
+        assert!(dir.is_dir());
+        assert!(ws.has_pane(late));
+        assert!(dropped.is_empty());
+        assert!(!other.exists(), "the other confirmed sandbox is removed");
     }
 }

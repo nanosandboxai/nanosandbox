@@ -112,7 +112,7 @@ fn live_views() {
         // Read-only; an empty created set lists nothing but counts the rest.
         nanosb_desktop::commands::gc::dry_run(
             &home,
-            &std::collections::BTreeSet::new(),
+            &std::collections::BTreeMap::new(),
             std::time::SystemTime::now()
         )
     );

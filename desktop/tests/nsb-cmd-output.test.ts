@@ -98,7 +98,7 @@ describe("gc", () => {
   it("real_run_confirms_every_sandbox_and_dir", async () => {
     const out = mockCommand("/gc", 1, "claude-a3f9c1");
     if (out.kind !== "Confirm") throw new Error(out.kind);
-    expect(out.action).toEqual({ kind: "Gc", sandboxes: ["opencode-91aa4e"] });
+    expect(out.action).toEqual({ kind: "Gc", sandboxes: ["opencode-91aa4e"], pane_ids: [] });
     const el = await mount<InstanceType<typeof NsbCmdConfirm>>("nsb-cmd-confirm", (e) => {
       e.confirm = { action: out.action, title: out.title, body: out.body, items: out.items, confirm: out.confirm };
     });

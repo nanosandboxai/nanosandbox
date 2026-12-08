@@ -373,6 +373,8 @@ fn import_apply_reports_per_entry() {
                 spawned: None,
             })
         } else {
+            // The supervisor wrote its state (the creation fingerprint).
+            write_state(&h.root.path().join("sandboxes"), &p.name, "h");
             Ok(Some(9))
         }
     };
@@ -420,7 +422,7 @@ fn import_apply_reports_per_entry() {
         Some(tmp.path().join("./proj").display().to_string())
     );
     assert!(h.ws.is_created(pane.id), "marked only after success");
-    assert!(h.ws.created_sandboxes().contains("web"));
+    assert!(h.ws.created_sandboxes().contains_key("web"));
     assert!(h.notified.load(Ordering::SeqCst) > 0);
 
     let recent = crate::recent::read(&h.root.path().join("desktop/recent.json"));

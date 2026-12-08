@@ -63,12 +63,67 @@ pub struct PersistedWorkspace {
     /// and additive: files without it still load as version 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// Sandbox names the desktop created (New agent, `/add`, import), kept
-    /// after their panes close: the only sandboxes the desktop's `/gc` may
-    /// remove. Optional and additive: files without it still load as
-    /// version 1, with an empty set (nothing collectable).
+    /// Sandboxes the desktop created (New agent, `/add`, an import that
+    /// created or recreated it), each with the [`CreationFingerprint`] taken
+    /// when it was created, kept after their panes close: the only sandboxes
+    /// the desktop's `/gc` may remove, and only while the fingerprint still
+    /// matches. Optional and additive: files without it still load as
+    /// version 1 (panes marked `created` are then fingerprinted from their
+    /// current dir on load).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub created_sandboxes: Vec<String>,
+    pub created_sandboxes: Vec<CreatedSandbox>,
+}
+
+/// One sandbox the desktop created, with its creation fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatedSandbox {
+    pub name: String,
+    #[serde(flatten)]
+    pub fingerprint: CreationFingerprint,
+}
+
+/// What identifies the sandbox dir the desktop created, so a later sandbox
+/// that reuses its name (after the dir was removed by `nanosb gc`, the TUI,
+/// …) is never mistaken for it: the dir's inode, its birth time (the inode
+/// change time where the platform has no birth time), and `state.json`'s
+/// `started_at`. All must match for the desktop's `/gc` to collect it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreationFingerprint {
+    pub ino: u64,
+    pub born_secs: i64,
+    pub born_nanos: i64,
+    pub started_at: String,
+}
+
+impl CreationFingerprint {
+    /// The fingerprint of sandbox dir `dir` now; `None` when any part
+    /// cannot be read (not a real directory, no birth/change time, no
+    /// readable `state.json`).
+    pub fn of(dir: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(dir).ok()?;
+        if !meta.is_dir() {
+            return None;
+        }
+        let (born_secs, born_nanos) = match meta.created() {
+            Ok(t) => {
+                let d = t.duration_since(std::time::UNIX_EPOCH).ok()?;
+                (
+                    i64::try_from(d.as_secs()).ok()?,
+                    i64::from(d.subsec_nanos()),
+                )
+            }
+            Err(_) => (meta.ctime(), meta.ctime_nsec()),
+        };
+        let state = nanosb_host::supervisor::client::SupervisorClient::at(dir.to_path_buf())
+            .read_state()?;
+        Some(Self {
+            ino: meta.ino(),
+            born_secs,
+            born_nanos,
+            started_at: state.started_at,
+        })
+    }
 }
 
 impl Default for PersistedWorkspace {
@@ -742,13 +797,25 @@ mod tests {
         assert_eq!(raw["hidden"], serde_json::json!([1]));
     }
 
-    /// The created set survives a save/load and its panes closing; a
-    /// version-1 file from before the field loads as an empty set, so the
-    /// desktop's `/gc` collects nothing on its behalf.
+    /// The created set (with fingerprints) survives a save/load and its
+    /// panes closing. A version-1 file from before the field seeds it on
+    /// load from panes it marked created, fingerprinted from their current
+    /// dir (skipped when the dir is absent or unreadable).
     #[test]
     fn created_sandboxes_persist_and_migrate() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("desktop").join(WORKSPACE_FILE);
+        let sandboxes = dir.path().join("sandboxes");
+        let stopped_dir = |name: &str| {
+            let sb = sandboxes.join(name);
+            std::fs::create_dir_all(&sb).unwrap();
+            std::fs::write(
+                sb.join("state.json"),
+                format!(r#"{{"sandbox_name":"{name}","state":"stopped","pid":null,"exit_code":0,"started_at":"t0","config_hash":"","supervisor_pid":null}}"#),
+            )
+            .unwrap();
+            sb
+        };
         let ws = Workspace::default();
         let new_pane = |sandbox: &str| NewPane {
             sandbox: sandbox.into(),
@@ -759,8 +826,9 @@ mod tests {
             branch: None,
             mode: PaneMode::Interactive,
         };
+        let made_dir = stopped_dir("claude-made0001");
         let made = ws.add(new_pane("claude-made0001"), None);
-        ws.mark_created(made);
+        ws.mark_created(made, &sandboxes);
         ws.add(new_pane("attached-one"), None);
         // `/kill` stops the sandbox and closes the pane; its dir (and name) stay.
         struct Stop;
@@ -774,17 +842,19 @@ mod tests {
         let raw: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(raw["version"], 1);
-        assert_eq!(
-            raw["created_sandboxes"],
-            serde_json::json!(["claude-made0001"])
-        );
+        let entry = &raw["created_sandboxes"][0];
+        assert_eq!(entry["name"], "claude-made0001");
+        assert_eq!(entry["started_at"], "t0");
+        assert!(entry["ino"].as_u64().is_some());
+        assert!(entry["born_secs"].as_i64().is_some());
 
         let loaded = load(&file);
         assert_eq!(loaded.warning, None);
         let restored = Workspace::from_persisted(loaded.workspace);
+        restored.seed_created_on_load(&sandboxes);
         assert_eq!(
-            restored.created_sandboxes().into_iter().collect::<Vec<_>>(),
-            vec!["claude-made0001".to_string()]
+            restored.created_sandboxes().get("claude-made0001"),
+            CreationFingerprint::of(&made_dir).as_ref()
         );
 
         // A runtime that says the sandbox no longer exists drops its name.
@@ -792,30 +862,39 @@ mod tests {
         restored.drop_pane(gone);
         assert!(restored.created_sandboxes().is_empty());
 
-        // A file written before the field: empty set, nothing collectable,
-        // even for a pane that file marked created.
-        let old = r#"{"version":1,"panes":[{"id":1,"sandbox":"claude-old00001","created":true}],"focused":1,"zoomed":null,"hidden":[]}"#;
+        // A file written before the field: panes it marked created are
+        // seeded from their current dir; a pane whose dir is absent, or has
+        // no readable state.json, is not; attached panes never are.
+        let old_dir = stopped_dir("claude-old00001");
+        std::fs::create_dir_all(sandboxes.join("claude-half0003")).unwrap();
+        stopped_dir("attached-two");
+        let old = r#"{"version":1,"panes":[
+            {"id":1,"sandbox":"claude-old00001","created":true},
+            {"id":2,"sandbox":"claude-gone0002","created":true},
+            {"id":3,"sandbox":"claude-half0003","created":true},
+            {"id":4,"sandbox":"attached-two"}
+        ],"focused":1,"zoomed":null,"hidden":[]}"#;
         std::fs::write(&file, old).unwrap();
         let loaded = load(&file);
         assert_eq!(loaded.warning, None, "still version 1");
         assert!(loaded.workspace.created_sandboxes.is_empty());
         let ws = Workspace::from_persisted(loaded.workspace);
-        assert!(ws.created_sandboxes().is_empty());
-        let root = tempfile::tempdir().unwrap();
-        let sb = root.path().join("sandboxes/claude-old00001");
-        std::fs::create_dir_all(&sb).unwrap();
-        std::fs::write(
-            sb.join("state.json"),
-            r#"{"sandbox_name":"claude-old00001","state":"stopped","pid":null,"exit_code":0,"started_at":"0","config_hash":"","supervisor_pid":null}"#,
-        )
-        .unwrap();
-        let c = crate::commands::gc::candidates(
-            root.path(),
-            &ws.created_sandboxes(),
-            std::time::SystemTime::now(),
+        ws.seed_created_on_load(&sandboxes);
+        let seeded = ws.created_sandboxes();
+        assert_eq!(seeded.keys().collect::<Vec<_>>(), vec!["claude-old00001"]);
+        assert_eq!(
+            seeded.get("claude-old00001"),
+            CreationFingerprint::of(&old_dir).as_ref()
         );
-        assert!(c.mine.is_empty(), "nothing collectable");
-        assert_eq!(c.others, 1);
+        let c = crate::commands::gc::candidates(dir.path(), &seeded, std::time::SystemTime::now());
+        assert_eq!(c.mine, vec![old_dir]);
+
+        // A saved name whose dir is gone is pruned on load.
+        write_atomic(&file, &ws.persisted()).unwrap();
+        std::fs::remove_dir_all(sandboxes.join("claude-old00001")).unwrap();
+        let ws = Workspace::from_persisted(load(&file).workspace);
+        ws.seed_created_on_load(&sandboxes);
+        assert!(ws.created_sandboxes().is_empty());
         // Saving it again omits the empty field (the file stays readable by
         // builds that predate it).
         write_atomic(&file, &ws.persisted()).unwrap();

@@ -441,7 +441,7 @@ fn pane_for(env: &ImportEnv<'_>, c: &sandbox::AgentSandboxConfig) -> u32 {
         },
         None,
     );
-    env.ws.mark_created(id);
+    env.ws.mark_created(id, &env.sandboxes_root);
     (env.notify)();
     id
 }

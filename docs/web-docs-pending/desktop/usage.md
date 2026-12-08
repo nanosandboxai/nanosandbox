@@ -41,7 +41,10 @@ details.
   directory it will remove, checks each again just before removing it, and
   reports a result per sandbox. `/gc --dry-run` lists the same without
   removing anything. Stopped sandboxes the app did not create are never
-  touched; both say how many were left alone — use `nanosb gc` for those.
+  touched (nor one that only reuses the name of a sandbox the app created,
+  or that an import merely started); both say how many were left alone — use
+  `nanosb gc` for those, or `nanosb rm <name>` for a dir gc keeps as maybe
+  live.
 - **`/projects`** lists your projects (the TUI's list and the app's recent
   ones); `/projects forget <path>` removes one; `/project <n|path>` selects a
   project in the title bar.

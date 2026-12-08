@@ -6,7 +6,7 @@
 //! Every change to the store is broadcast as a [`WorkspaceSnapshot`] on
 //! [`WORKSPACE_EVENT`].
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -21,7 +21,8 @@ use crate::agents::{kill_and_teardown, ProtocolKiller, Teardown};
 use crate::dto::SandboxAction;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::persist::{
-    PersistedClone, PersistedPane, PersistedWorkspace, Persister, SCHEMA_VERSION, WAITING_STEP,
+    CreatedSandbox, CreationFingerprint, PersistedClone, PersistedPane, PersistedWorkspace,
+    Persister, SCHEMA_VERSION, WAITING_STEP,
 };
 use crate::store::{NewPane, Pane, PaneStatus, Store, WorkspaceSnapshot};
 
@@ -51,12 +52,13 @@ struct Inner {
     /// Panes whose agent the desktop created (New agent, `/add`), as opposed
     /// to panes attached to an existing sandbox: only these are `/destroy`ed.
     created: HashSet<u32>,
-    /// Sandbox names the desktop created, kept after their panes close (a
-    /// `/kill` or `/destroy` only stops a sandbox; its state dir stays): the
-    /// only sandboxes the desktop's `/gc` may remove. A name leaves the set
-    /// once its sandbox is gone (`/gc` removed it, or the runtime says it no
-    /// longer exists).
-    created_sandboxes: BTreeSet<String>,
+    /// Sandboxes the desktop created, with their creation fingerprints,
+    /// kept after their panes close (a `/kill` or `/destroy` only stops a
+    /// sandbox; its state dir stays): the only sandboxes the desktop's `/gc`
+    /// may remove, and only while the fingerprint matches. A name leaves the
+    /// set once its sandbox is gone (`/gc` removed it, its dir is absent, or
+    /// the runtime says it no longer exists).
+    created_sandboxes: BTreeMap<String, CreationFingerprint>,
     /// `/sync on|off` per pane (unset = the global `gitsync.auto_sync`).
     sync_override: HashMap<u32, bool>,
     /// The clone `HEAD` the commit poller last saw, per pane.
@@ -166,7 +168,14 @@ impl Workspace {
             zoomed: store.snapshot().zoomed,
             hidden: store.hidden_in_order().to_vec(),
             project: inner.selected.clone(),
-            created_sandboxes: inner.created_sandboxes.iter().cloned().collect(),
+            created_sandboxes: inner
+                .created_sandboxes
+                .iter()
+                .map(|(name, fp)| CreatedSandbox {
+                    name: name.clone(),
+                    fingerprint: fp.clone(),
+                })
+                .collect(),
         }
     }
 
@@ -223,7 +232,11 @@ impl Workspace {
                 env: HashMap::new(),
                 selected: saved.project,
                 created,
-                created_sandboxes: saved.created_sandboxes.into_iter().collect(),
+                created_sandboxes: saved
+                    .created_sandboxes
+                    .into_iter()
+                    .map(|c| (c.name, c.fingerprint))
+                    .collect(),
                 ..Inner::default()
             }),
         }
@@ -376,20 +389,73 @@ impl Workspace {
         Ok(())
     }
 
-    /// Record that the desktop created pane `id`'s agent. Called only once
-    /// the create succeeded and the pane holds its project (never for a
-    /// failed create: its sandbox name may belong to someone else).
-    pub(crate) fn mark_created(&self, id: u32) {
+    /// Record that the desktop created pane `id`'s agent, whose sandbox dir
+    /// is under `sandboxes_root`. Called only once the create succeeded and
+    /// the pane holds its project (never for a failed create: its sandbox
+    /// name may belong to someone else). The sandbox joins the `/gc` set
+    /// only with a readable [`CreationFingerprint`].
+    pub(crate) fn mark_created(&self, id: u32, sandboxes_root: &Path) {
+        let Some(sandbox) = self.lock().store.get(id).map(|p| p.sandbox.clone()) else {
+            return;
+        };
+        // Read before taking the lock (filesystem).
+        let fp = CreationFingerprint::of(&sandboxes_root.join(&sandbox));
         let mut inner = self.lock();
-        if let Some(sandbox) = inner.store.get(id).map(|p| p.sandbox.clone()) {
+        if inner.store.get(id).is_some() {
             inner.created.insert(id);
-            inner.created_sandboxes.insert(sandbox);
+            if let Some(fp) = fp {
+                inner.created_sandboxes.insert(sandbox, fp);
+            }
         }
     }
 
-    /// Sandbox names the desktop created (see `Inner::created_sandboxes`).
-    pub(crate) fn created_sandboxes(&self) -> BTreeSet<String> {
+    /// Sandboxes the desktop created, with their creation fingerprints (see
+    /// `Inner::created_sandboxes`).
+    pub(crate) fn created_sandboxes(&self) -> BTreeMap<String, CreationFingerprint> {
         self.lock().created_sandboxes.clone()
+    }
+
+    /// Forget created sandboxes whose dir under `sandboxes_root` is absent
+    /// (only "not found" counts: any other error keeps the name). A later
+    /// sandbox reusing the name is not the desktop's.
+    pub(crate) fn prune_absent_created(&self, sandboxes_root: &Path) {
+        let names: Vec<String> = self.lock().created_sandboxes.keys().cloned().collect();
+        let absent: Vec<String> = names
+            .into_iter()
+            .filter(|n| {
+                matches!(
+                    std::fs::symlink_metadata(sandboxes_root.join(n)),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound
+                )
+            })
+            .collect();
+        let mut inner = self.lock();
+        for n in absent {
+            inner.created_sandboxes.remove(&n);
+        }
+    }
+
+    /// On load: give each pane marked created (by a `workspace.json` written
+    /// before `created_sandboxes` existed) a fingerprint from its current
+    /// dir, when it exists and is readable; then prune absent names.
+    pub(crate) fn seed_created_on_load(&self, sandboxes_root: &Path) {
+        let todo: Vec<String> = {
+            let inner = self.lock();
+            inner
+                .store
+                .panes
+                .iter()
+                .filter(|p| inner.created.contains(&p.id))
+                .filter(|p| !inner.created_sandboxes.contains_key(&p.sandbox))
+                .map(|p| p.sandbox.clone())
+                .collect()
+        };
+        let seeded: Vec<(String, CreationFingerprint)> = todo
+            .into_iter()
+            .filter_map(|n| CreationFingerprint::of(&sandboxes_root.join(&n)).map(|fp| (n, fp)))
+            .collect();
+        self.lock().created_sandboxes.extend(seeded);
+        self.prune_absent_created(sandboxes_root);
     }
 
     /// Forget a created sandbox whose state is gone.
@@ -722,8 +788,13 @@ pub enum ConfirmAction {
     /// `/destroy`: kill these panes' sandboxes and tear down their clones.
     Destroy { pane_ids: Vec<u32> },
     /// `/gc`: remove these stopped sandboxes' state dirs (each re-checked:
-    /// still created by the desktop, still proven stopped).
-    Gc { sandboxes: Vec<String> },
+    /// still created by the desktop, still proven stopped). `pane_ids` are
+    /// the panes the confirm said would close; a sandbox with any other
+    /// pane is kept.
+    Gc {
+        sandboxes: Vec<String>,
+        pane_ids: Vec<u32>,
+    },
 }
 
 pub(crate) fn message(text: impl Into<String>) -> CommandOutcome {

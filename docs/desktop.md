@@ -187,7 +187,7 @@ All under `$NANOSB_HOME/desktop/` (default `~/.nanosandbox/desktop/`):
 
 | File | Contents |
 |---|---|
-| `workspace.json` | `version: 1`; `{ panes: [{ id, sandbox, agent, display_name, mode, model, project, branch, project_clone, created }], focused, zoomed, hidden, project?, created_sandboxes? }` (`project`: the title bar's selected project, absent for "All projects"; `created_sandboxes`: the names of sandboxes the app created, kept after their panes close and dropped once the sandbox is gone — the only sandboxes the app's `/gc` may remove. Both optional, so older files load unchanged; a file without `created_sandboxes` loads with an empty set, so `/gc` collects nothing for it). Written atomically (tmp + fsync + rename), debounced 250 ms, flushed on exit. A corrupt or unknown-version file is moved to `workspace.json.bak` and the app starts empty |
+| `workspace.json` | `version: 1`; `{ panes: [{ id, sandbox, agent, display_name, mode, model, project, branch, project_clone, created }], focused, zoomed, hidden, project?, created_sandboxes? }` (`project`: the title bar's selected project, absent for "All projects"; `created_sandboxes`: `[{ name, ino, born_secs, born_nanos, started_at }]`, the sandboxes the app created with the fingerprint of their dir taken when they were created (inode, birth time — the inode change time where the platform has none — and `state.json`'s `started_at`), kept after their panes close and dropped once the dir is absent (checked on load and on every `/gc` scan) or the runtime says the sandbox is gone — the only sandboxes the app's `/gc` may remove, and only while every field still matches. Both optional, so older files load unchanged; for a file without `created_sandboxes`, panes it marked `created` are fingerprinted from their current dir on load, when it exists and is readable). Written atomically (tmp + fsync + rename), debounced 250 ms, flushed on exit. A corrupt or unknown-version file is moved to `workspace.json.bak` and the app starts empty |
 | `recent.json` | Recent projects, `[{ path, last_used_ms }]`, most recent first, at most 20; written on every successful create |
 
 Closing the app never kills sandboxes. On launch every saved pane waits
@@ -319,8 +319,8 @@ they touch and run only on *yes*.
 | `/logs [n]` | Opens the Sandboxes view on the focused pane's sandbox, Logs tab, starting with its last *n* lines (default 50, at most 2000) |
 | `/stop`, `/restart`, `/pause`, `/resume` | Lifecycle of the targeted pane's sandbox |
 | `/disk` | Sizes of `$NANOSB_HOME/{clones,sandboxes,sessions,bundles,images}` |
-| `/gc --dry-run` | The stopped sandboxes **the app created** (New agent, `/add`, import — including ones whose panes were since killed, closed or hidden) whose state directory `/gc` would remove: sandbox, directory, size. Same scan as the TUI's `/gc` and `nanosb gc` under `$NANOSB_HOME/sandboxes` with its fail-safe liveness (only dirs proven stopped), filtered to the app's created set. A line says how many other stopped sandboxes, not created by the app, are left alone (`nanosb gc` is the host-wide cleanup). Nothing is removed |
-| `/gc` | **Confirm** listing every sandbox and directory it will remove (and any pane still open on one), then scans again and removes only those still created by the app and still proven stopped, with a per-sandbox result row. A pane open on a removed sandbox closes and its project clone is torn down (work fetched back first). Sandboxes the app did not create are never listed or touched, even when stopped; clone trees are never removed |
+| `/gc --dry-run` | The stopped sandboxes **the app created** (New agent, `/add`, an import that created or recreated it — including ones whose panes were since killed, closed or hidden, and only while the sandbox dir is still the one the app created: same inode, birth time and `state.json` `started_at` as when it was created) whose state directory `/gc` would remove: sandbox, directory, size. Same scan as the TUI's `/gc` and `nanosb gc` under `$NANOSB_HOME/sandboxes` with its fail-safe liveness (only dirs proven stopped), filtered to the app's created set. A line says how many other stopped sandboxes, not created by the app, are left alone (`nanosb gc` is the host-wide cleanup). Nothing is removed |
+| `/gc` | **Confirm** listing every sandbox and directory it will remove (and any pane still open on one), then scans again and removes only those still created by the app (fingerprint matching) and still proven stopped, with a per-sandbox result row. A sandbox opened in a pane after the confirm is kept ("opened in a pane after confirm"). A pane the confirm named that is open on a removed sandbox closes and its project clone is torn down (work fetched back first). Sandboxes the app did not create are never listed or touched, even when stopped; clone trees are never removed |
 | `/projects` | The TUI's registered projects (`~/.nanosandbox/projects.json`) and the app's `recent.json`, as one list |
 | `/projects forget <path>` | Removes the project from both lists; the title-bar switcher refreshes |
 | `/project` · `/project <n\|path>` | The active project and the list / register the project (like the TUI) and select it in the title-bar switcher |
@@ -457,11 +457,16 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
 - **`/gc` only reclaims the app's own sandboxes.** It removes stopped
   sandboxes the app created and nothing else; stopped sandboxes from the CLI,
   the TUI or other front ends are counted, never removed — use `nanosb gc`
-  (or the TUI's `/gc`) for those. Sandboxes created before the app recorded
-  `created_sandboxes` in `workspace.json` are not in the set either. All
-  three share the fail-safe liveness rule: a dir whose `state.json` is
-  missing, unparseable or non-terminal, or that has a `control.sock` and
-  changed in the last 10 minutes, is kept.
+  (or the TUI's `/gc`) for those. An import that only *started* an existing
+  sandbox does not make it the app's. A sandbox whose dir no longer matches
+  its creation fingerprint is left alone too: one re-made under the same name
+  after the app's dir was removed, and also the app's own sandbox once its
+  supervisor restarted (a new `started_at`) — remove those with `nanosb gc`
+  or `nanosb rm <name>`. All three gc front ends share the fail-safe liveness
+  rule: a dir whose `state.json` is missing, unparseable or non-terminal, or
+  that has a `control.sock` and changed in the last 10 minutes, is kept. A dir
+  kept that way but known dead (a supervisor that crashed in `running`, a
+  half-written dir) is removed explicitly with `nanosb rm <name>`.
 - **`/destroy` and older panes.** Panes restored from a `workspace.json`
   written before the app recorded which agents it created count as attached,
   so `/destroy` keeps them (use `/kill`).

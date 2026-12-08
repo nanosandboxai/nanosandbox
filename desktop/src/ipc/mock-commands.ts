@@ -77,7 +77,7 @@ export function mockCommand(input: string, paneId: number | null, sandbox: strin
           }
         : {
             kind: "Confirm",
-            action: { kind: "Gc", sandboxes: ["opencode-91aa4e"] },
+            action: { kind: "Gc", sandboxes: ["opencode-91aa4e"], pane_ids: [] },
             title: "Remove 1 stopped sandbox?",
             body: `Each stopped sandbox below was created by this app; its state directory (logs and saved spec) is deleted, so it cannot be restarted. Each is checked again just before removal and kept if it is no longer proven stopped. A pane still open on one closes and its project clone is torn down (work committed and fetched back first). ${others}`,
             items: [`opencode-91aa4e · ${dir} · 212.0 MiB`],

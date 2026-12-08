@@ -642,7 +642,7 @@ pub fn finish_create(
     // Only now is the sandbox known to be this pane's own: `/destroy` may
     // kill it. A failed create never marks it (the name may be someone
     // else's running sandbox).
-    env.ws.mark_created(pane_id);
+    env.ws.mark_created(pane_id, &env.sandboxes_root);
     if let Some(source) = source {
         if let Err(e) = crate::recent::record(&env.recent_file, &source, env.now_ms) {
             eprintln!("nanosb-desktop: cannot update recent projects: {e}");
@@ -1068,6 +1068,14 @@ mod tests {
                 if let Some(cb) = &r.on_progress {
                     cb(CreateStep::Booting);
                 }
+                // The supervisor wrote its state (the creation fingerprint).
+                let dir = h.root.path().join("sandboxes").join(&r.name);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(
+                    dir.join("state.json"),
+                    r#"{"sandbox_name":"x","state":"running","pid":1,"exit_code":null,"started_at":"t0","config_hash":"","supervisor_pid":null}"#,
+                )
+                .unwrap();
                 Ok(created(&r.name, Some(fake_mount("/code/app"))))
             })
             .unwrap();
@@ -1116,7 +1124,7 @@ mod tests {
         assert!(h.ws.is_created(id), "a successful create is destroyable");
         assert!(
             h.ws.created_sandboxes()
-                .contains(&h.ws.sandbox_of(id).unwrap()),
+                .contains_key(&h.ws.sandbox_of(id).unwrap()),
             "and its sandbox is one the desktop's /gc may collect"
         );
     }

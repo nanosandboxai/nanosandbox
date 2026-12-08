@@ -3,4 +3,4 @@
 /**
  * What a [`CommandOutcome::Confirm`] runs once the user agrees.
  */
-export type ConfirmAction = { "kind": "Discard", pane_id: number, } | { "kind": "ApplyForce", pane_id: number, } | { "kind": "Destroy", pane_ids: Array<number>, } | { "kind": "Gc", sandboxes: Array<string>, };
+export type ConfirmAction = { "kind": "Discard", pane_id: number, } | { "kind": "ApplyForce", pane_id: number, } | { "kind": "Destroy", pane_ids: Array<number>, } | { "kind": "Gc", sandboxes: Array<string>, pane_ids: Array<number>, };
