@@ -1058,8 +1058,8 @@ mod tests {
     #[test]
     fn fs_write_stream_relays_the_clients_data_frames() {
         use nanosb_protocol::{
-            base64_decode, base64_encode, read_message, write_message, FsWriteStreamSpec,
-            Request, Response,
+            base64_decode, base64_encode, read_message, write_message, FsWriteStreamSpec, Request,
+            Response,
         };
         use std::io::BufReader;
         use std::os::unix::net::{UnixListener, UnixStream};
@@ -1111,7 +1111,11 @@ mod tests {
         });
         let mut app_r = BufReader::new(app.try_clone().unwrap());
         let mut s = String::new();
-        let mut ack = || read_message::<_, Response>(&mut app_r, &mut s).unwrap().unwrap();
+        let mut ack = || {
+            read_message::<_, Response>(&mut app_r, &mut s)
+                .unwrap()
+                .unwrap()
+        };
         assert!(matches!(ack(), Response::Ok { .. }), "open ack");
         for (chunk, eof) in [(&b"hello "[..], false), (&b"world"[..], true)] {
             let frame = Request::FsData {
