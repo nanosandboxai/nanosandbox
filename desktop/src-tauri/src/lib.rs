@@ -16,6 +16,7 @@ pub mod recent;
 pub mod reconcile;
 pub mod runtime_mgr;
 pub mod store;
+pub mod timing;
 pub mod watchers;
 
 use std::time::Duration;

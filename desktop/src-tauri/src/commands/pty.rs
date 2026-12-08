@@ -418,7 +418,16 @@ fn open_session(
         .name(format!("pty-read-{pane_id}"))
         .spawn(move || {
             let end = bridge
-                .run(|| next_item(&mut reader), ChannelSink(on_data))
+                .run(
+                    || {
+                        let item = next_item(&mut reader);
+                        if matches!(item, PtyItem::Data(_)) {
+                            crate::timing::output(pane_id);
+                        }
+                        item
+                    },
+                    ChannelSink(on_data),
+                )
                 .map_err(|e| e.to_string());
             // A pane the WebView closed or reopened does not want this exit.
             if !app_for_thread
@@ -443,6 +452,7 @@ fn open_session(
 /// Keystrokes (UTF-8 from xterm.js) for a pane.
 #[tauri::command]
 pub fn pty_input(panes: State<'_, PtyPanes>, pane_id: u32, data: Vec<u8>) -> Result<(), ApiError> {
+    crate::timing::input(pane_id);
     panes.send(pane_id, WriterMsg::Input(data))
 }
 

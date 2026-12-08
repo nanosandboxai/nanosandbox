@@ -18,6 +18,7 @@ pub fn refresh_runtime(app: &AppHandle) -> Result<RuntimeStatus, ApiError> {
 /// First call the shell makes: app version, helper status, host capacity.
 #[tauri::command]
 pub async fn app_bootstrap(app: AppHandle) -> Result<AppBootstrap, ApiError> {
+    crate::timing::bootstrap();
     tauri::async_runtime::spawn_blocking(move || {
         let runtime = refresh_runtime(&app)?;
         Ok(AppBootstrap {
