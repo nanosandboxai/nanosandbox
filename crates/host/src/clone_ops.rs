@@ -1,0 +1,511 @@
+//! A sandbox project clone's git workflow, shared by the TUI and the desktop
+//! app: `/sync` (auto-sync toggle, sync now, dry-run), `/apply`, `/discard`,
+//! `/mounts`, and the commit poller that auto-syncs new agent commits.
+//!
+//! Agent commits are fetched to the source repo's `refs/nanosb/<id>` (never
+//! the user's branch); `/apply` merges that ref into the user's current
+//! branch. Every git command here is [`host_git`] (hardened against the
+//! agent-writable clone config).
+
+use std::path::{Path, PathBuf};
+
+use sandbox::ProjectMount;
+
+use crate::gitcmd::{has_real_git_dir, host_git};
+
+/// What `/sync on` reports.
+pub const AUTO_SYNC_ON: &str = "Auto-sync ENABLED for this panel.\n\
+                                Agent commits are fetched to refs/nanosb/<id> in the source repo\n\
+                                (never your branch). Review with /diff, then /apply. Use /sync off to disable.";
+
+/// What `/sync off` reports.
+pub const AUTO_SYNC_OFF: &str = "Auto-sync DISABLED for this panel.";
+
+/// What `/apply` reports before anything was synced.
+pub const NOTHING_TO_APPLY: &str = "Nothing to apply yet; run /sync first.";
+
+/// The last line of `/mounts`.
+pub const MOUNTS_NOTE: &str =
+    "agent config/state mounts are set up by the deploy planner (read-only + per-sandbox state).";
+
+/// `refs/nanosb/<id>` for a clone branch (`nanosb/<id>` or
+/// `refs/heads/nanosb/<id>`).
+pub fn review_ref(branch: &str) -> String {
+    let short_id = branch
+        .trim_start_matches("refs/heads/")
+        .trim_start_matches("nanosb/");
+    format!("refs/nanosb/{short_id}")
+}
+
+/// The first 7 characters of a commit id.
+pub fn short_sha(sha: &str) -> &str {
+    &sha[..7.min(sha.len())]
+}
+
+/// `/sync --dry-run`: what a sync would fetch (`None` = no project mount).
+pub fn sync_dry_run(pm: Option<&ProjectMount>) -> String {
+    pm.map(
+        |pm| match (pm.worktree_base.as_ref(), pm.created_branches.first()) {
+            (Some(wt), Some((_src, branch))) => format!(
+                "dry-run: would fetch {} -> {} (clone {})",
+                branch,
+                review_ref(branch),
+                wt.display()
+            ),
+            _ => "dry-run: nothing to sync (no clone/branch yet).".to_string(),
+        },
+    )
+    .unwrap_or_else(|| "dry-run: no panel.".to_string())
+}
+
+/// `/sync`: the auto-sync state, the notify setting and the clone branch.
+pub fn sync_status(auto: bool, notify_on_commit: bool, pm: Option<&ProjectMount>) -> String {
+    let branch_info = match pm.and_then(|pm| pm.created_branches.first()) {
+        Some((_, b)) => format!("Branch: {}", b),
+        None => "No source branch created yet".to_string(),
+    };
+    format!(
+        "Git sync: {}\nNotify on commit: {}\n{}",
+        if auto { "ON (unsafe)" } else { "OFF (safe)" },
+        if notify_on_commit { "ON" } else { "OFF" },
+        branch_info,
+    )
+}
+
+/// Create the source branch if setup deferred it (`/sync on`, `/sync now`).
+pub fn ensure_source_branch(pm: &mut ProjectMount) -> Result<(), String> {
+    if pm.created_branches.is_empty() {
+        pm.create_source_branch_and_fetch()
+            .map_err(|e| format!("Failed to create source branch: {}", e))?;
+    }
+    Ok(())
+}
+
+/// What `/sync now` fetches: `(source repo, clone, branch)`.
+pub fn sync_target(pm: &ProjectMount) -> Option<(PathBuf, PathBuf, String)> {
+    let wt = pm.worktree_base.clone()?;
+    let (source, branch) = pm.created_branches.first()?;
+    Some((source.clone(), wt, branch.clone()))
+}
+
+/// `/sync now`: fetch the clone's `branch` into the source repo's
+/// `refs/nanosb/<id>` (no `--force` on the user's refs).
+pub fn fetch_review(source: &Path, clone: &Path, branch: &str) -> Result<String, String> {
+    let nanosb_ref = review_ref(branch);
+    let refspec = format!("+refs/heads/{}:{}", branch, nanosb_ref);
+    let ok = host_git()
+        .args(["fetch", &clone.to_string_lossy(), &refspec])
+        .current_dir(source)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if ok {
+        Ok(format!("Synced to '{}'.", nanosb_ref))
+    } else {
+        Err("Sync failed. Check clone state.".to_string())
+    }
+}
+
+/// What `/apply` merges: `(source repo, refs/nanosb/<id>)`.
+pub fn apply_target(pm: &ProjectMount) -> Option<(PathBuf, String)> {
+    pm.created_branches
+        .first()
+        .map(|(src, branch)| (src.clone(), review_ref(branch)))
+}
+
+/// `/apply [--force]`: merge `nanosb_ref` into the source repo's current
+/// branch, fast-forward-only unless `force`.
+pub fn apply(source: &Path, nanosb_ref: &str, force: bool) -> Result<String, String> {
+    let mut cmd = host_git();
+    if force {
+        cmd.args(["merge", nanosb_ref]);
+    } else {
+        cmd.args(["merge", "--ff-only", nanosb_ref]);
+    }
+    match cmd.current_dir(source).output() {
+        Ok(o) if o.status.success() => Ok(format!(
+            "Applied {} into your branch (fast-forward).",
+            nanosb_ref
+        )),
+        Ok(o) => Err(format!(
+            "Apply failed (non-fast-forward?): {}\nReview with /diff, then /apply --force or rebase manually.",
+            String::from_utf8_lossy(&o.stderr).trim()
+        )),
+        Err(e) => Err(format!("Apply failed: {}", e)),
+    }
+}
+
+/// The in-guest `git` arguments `/discard` prefers (the clone is mounted at
+/// [`sandbox::deploy::GUEST_HOME`]): host git never touches agent-writable
+/// state when the guest can do it.
+pub fn discard_guest_args(base: &str) -> [&str; 5] {
+    ["-C", sandbox::deploy::GUEST_HOME, "reset", "--hard", base]
+}
+
+/// What `/discard` reports after the in-guest reset.
+pub fn discarded_in_guest(base: &str) -> String {
+    format!(
+        "Discarded agent changes (in-guest reset to {}).",
+        short_sha(base)
+    )
+}
+
+/// `/discard` fallback: a hardened host `git reset --hard <base>` in the
+/// clone (refused when its `.git` is not a real directory).
+pub fn discard_host(clone: &Path, base: &str) -> Result<String, String> {
+    if !has_real_git_dir(clone) {
+        return Err("Refusing: clone .git is not a real directory.".to_string());
+    }
+    match host_git()
+        .args(["reset", "--hard", base])
+        .current_dir(clone)
+        .output()
+    {
+        Ok(o) if o.status.success() => Ok(format!(
+            "Discarded agent changes; clone reset to {}.",
+            short_sha(base)
+        )),
+        Ok(o) => Err(format!(
+            "Discard failed: {}",
+            String::from_utf8_lossy(&o.stderr)
+        )),
+        Err(e) => Err(format!("Discard failed: {}", e)),
+    }
+}
+
+/// One `/mounts` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountRow {
+    /// `RW` or `RO`.
+    pub mode: &'static str,
+    pub host: PathBuf,
+    pub guest: String,
+}
+
+/// `/mounts`: the project clone's mount and its source repos.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Mounts {
+    pub rows: Vec<MountRow>,
+    pub sources: Vec<PathBuf>,
+}
+
+/// The mounts of a sandbox with project mount `pm`.
+pub fn mounts(pm: Option<&ProjectMount>) -> Mounts {
+    let rows = pm
+        .and_then(|pm| pm.worktree_base.clone())
+        .map(|wt| MountRow {
+            mode: "RW",
+            host: wt,
+            guest: sandbox::deploy::GUEST_HOME.to_string(),
+        })
+        .into_iter()
+        .collect();
+    let sources = pm
+        .map(|pm| {
+            pm.created_branches
+                .iter()
+                .map(|(src, _)| src.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    Mounts { rows, sources }
+}
+
+/// `/mounts` as the TUI prints it.
+pub fn mount_lines(m: &Mounts) -> Vec<String> {
+    let mut lines = vec!["Mounts for this panel:".to_string()];
+    if m.rows.is_empty() {
+        lines.push("  (no project mount; sandbox has its own rootfs only)".to_string());
+    }
+    for r in &m.rows {
+        lines.push(format!(
+            "  {}  {}  ->  {}",
+            r.mode,
+            r.host.display(),
+            r.guest
+        ));
+    }
+    for src in &m.sources {
+        lines.push(format!("  source repo: {}", src.display()));
+    }
+    lines.push(format!("  {MOUNTS_NOTE}"));
+    lines
+}
+
+/// Snapshot of the per-panel data needed to detect and sync new commits.
+/// Built on the async side and consumed by [`compute_project_commits`] on
+/// a blocking thread, so git subprocesses never run on the event loop.
+pub struct CommitSyncInput {
+    /// Clone worktree path (None when the panel has no project mount).
+    pub worktree: Option<std::path::PathBuf>,
+    /// (source repo, branch) pairs created for this panel's clone.
+    pub created_branches: Vec<(std::path::PathBuf, String)>,
+    /// Last known HEAD SHA in the clone.
+    pub last_known_head: Option<String>,
+    /// Per-panel sync override (None = use global setting).
+    pub sync_override: Option<bool>,
+}
+
+/// Result of a commit-sync pass, applied back to the app on the async side.
+pub struct CommitSyncResult {
+    /// (panel_idx, message) pairs for system notifications.
+    pub notifications: Vec<(usize, String)>,
+    /// (panel_idx, new_head) pairs to record as `last_known_head`.
+    pub updated_heads: Vec<(usize, String)>,
+    /// (panel_idx, new_base) pairs to record as `base_commit` (first poll).
+    pub updated_bases: Vec<(usize, String)>,
+}
+
+/// Detect new commits in each panel's clone and sync them to source repos,
+/// without touching `App`. Returns the notifications plus the per-panel
+/// head/base updates that the async side must apply.
+pub fn compute_project_commits(
+    panels: &[CommitSyncInput],
+    global_auto_sync: bool,
+    notify_on_commit: bool,
+) -> CommitSyncResult {
+    let mut result = CommitSyncResult {
+        notifications: Vec::new(),
+        updated_heads: Vec::new(),
+        updated_bases: Vec::new(),
+    };
+    for (panel_idx, panel) in panels.iter().enumerate() {
+        let wt_base = match panel.worktree.as_ref() {
+            Some(wt) => wt,
+            None => continue,
+        };
+        if !has_real_git_dir(wt_base) {
+            continue;
+        }
+        let output = match host_git()
+            .args(["rev-parse", "HEAD"])
+            .current_dir(wt_base)
+            .output()
+        {
+            Ok(out) if out.status.success() => out,
+            _ => continue,
+        };
+        let current_head = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if current_head.is_empty() {
+            continue;
+        }
+        if panel.last_known_head.is_none() {
+            result.updated_bases.push((panel_idx, current_head.clone()));
+            result.updated_heads.push((panel_idx, current_head));
+            continue;
+        }
+        if panel.last_known_head.as_deref() == Some(&current_head) {
+            continue;
+        }
+        let auto_sync = panel.sync_override.unwrap_or(global_auto_sync);
+        let subject = host_git()
+            .args(["log", "--format=%s", "-1"])
+            .current_dir(wt_base)
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        let short_sha = &current_head[..7.min(current_head.len())];
+        if auto_sync {
+            let (source_path, branch_name) = match panel.created_branches.first() {
+                Some((src, branch)) => (src.clone(), branch.clone()),
+                None => {
+                    if notify_on_commit {
+                        result.notifications.push((
+                            panel_idx,
+                            format!(
+                                "New commit {}: {} (use /gitsync now to sync)",
+                                short_sha, subject
+                            ),
+                        ));
+                    }
+                    result.updated_heads.push((panel_idx, current_head));
+                    continue;
+                }
+            };
+            let short_id = branch_name
+                .trim_start_matches("refs/heads/")
+                .trim_start_matches("nanosb/");
+            let nanosb_ref = format!("refs/nanosb/{}", short_id);
+            let refspec = format!("+refs/heads/{}:{}", branch_name, nanosb_ref);
+            let fetch_ok = host_git()
+                .args(["fetch", &wt_base.to_string_lossy(), &refspec])
+                .current_dir(&source_path)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if fetch_ok {
+                result.notifications.push((
+                    panel_idx,
+                    format!("Synced {} to {}: {}", short_sha, nanosb_ref, subject),
+                ));
+            }
+        } else if notify_on_commit {
+            result.notifications.push((
+                panel_idx,
+                format!(
+                    "New commit {}: {} (use /gitsync now to sync)",
+                    short_sha, subject
+                ),
+            ));
+        }
+        result.updated_heads.push((panel_idx, current_head));
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// A source repo and its clone, both under one temp dir (never the
+    /// real `~/.nanosandbox/clones`).
+    fn repo_with_clone() -> (tempfile::TempDir, ProjectMount, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        git(&src, &["init", "-q", "-b", "main"]);
+        std::fs::write(src.join("README"), "hi").unwrap();
+        git(&src, &["add", "README"]);
+        git(&src, &["commit", "-q", "-m", "init"]);
+        let mut pm = ProjectMount::detect(&src).unwrap();
+        let clone = pm
+            .setup_in(
+                &tmp.path().join("clones"),
+                "ops01",
+                &sandbox::BranchStrategy::Auto,
+            )
+            .unwrap();
+        (tmp, pm, clone)
+    }
+
+    fn commit(dir: &Path, file: &str) {
+        std::fs::write(dir.join(file), file).unwrap();
+        git(dir, &["add", file]);
+        git(dir, &["commit", "-q", "-m", file]);
+    }
+
+    #[test]
+    fn review_refs_drop_the_branch_prefix() {
+        assert_eq!(review_ref("nanosb/abc"), "refs/nanosb/abc");
+        assert_eq!(review_ref("refs/heads/nanosb/abc"), "refs/nanosb/abc");
+        assert_eq!(short_sha("0123456789"), "0123456");
+        assert_eq!(short_sha("01"), "01");
+    }
+
+    #[test]
+    fn sync_texts_match_the_tui() {
+        assert_eq!(sync_dry_run(None), "dry-run: no panel.");
+        let (_tmp, pm, clone) = repo_with_clone();
+        let dry = sync_dry_run(Some(&pm));
+        let branch = &pm.created_branches[0].1;
+        assert_eq!(
+            dry,
+            format!(
+                "dry-run: would fetch {branch} -> {} (clone {})",
+                review_ref(branch),
+                clone.display()
+            )
+        );
+        let status = sync_status(false, true, Some(&pm));
+        assert_eq!(
+            status,
+            format!("Git sync: OFF (safe)\nNotify on commit: ON\nBranch: {branch}")
+        );
+        assert!(sync_status(true, false, None).ends_with("No source branch created yet"));
+    }
+
+    #[test]
+    fn sync_now_then_apply_fast_forwards_the_source() {
+        let (_tmp, mut pm, clone) = repo_with_clone();
+        ensure_source_branch(&mut pm).unwrap();
+        commit(&clone, "agent.txt");
+        let (src, wt, branch) = sync_target(&pm).unwrap();
+        let msg = fetch_review(&src, &wt, &branch).unwrap();
+        let (source, nanosb_ref) = apply_target(&pm).unwrap();
+        assert_eq!(msg, format!("Synced to '{nanosb_ref}'."));
+        assert_eq!(
+            git(&src, &["rev-parse", &nanosb_ref]),
+            git(&clone, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(
+            apply(&source, &nanosb_ref, false).unwrap(),
+            format!("Applied {nanosb_ref} into your branch (fast-forward).")
+        );
+        assert!(src.join("agent.txt").exists());
+        // Diverged history: --ff-only refuses and says how to proceed.
+        commit(&src, "user.txt");
+        commit(&clone, "agent2.txt");
+        fetch_review(&src, &wt, &branch).unwrap();
+        let err = apply(&source, &nanosb_ref, false).unwrap_err();
+        assert!(err.starts_with("Apply failed (non-fast-forward?)"), "{err}");
+        assert!(
+            err.ends_with("then /apply --force or rebase manually."),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn discard_resets_the_clone_to_base() {
+        let (_tmp, _pm, clone) = repo_with_clone();
+        let base = git(&clone, &["rev-parse", "HEAD"]);
+        commit(&clone, "agent.txt");
+        let msg = discard_host(&clone, &base).unwrap();
+        assert_eq!(
+            msg,
+            format!(
+                "Discarded agent changes; clone reset to {}.",
+                short_sha(&base)
+            )
+        );
+        assert!(!clone.join("agent.txt").exists());
+        assert_eq!(git(&clone, &["rev-parse", "HEAD"]), base);
+        assert_eq!(discard_guest_args(&base)[1], sandbox::deploy::GUEST_HOME);
+        // A clone whose .git is a file (a worktree link) is refused.
+        let fake = tempfile::tempdir().unwrap();
+        std::fs::write(fake.path().join(".git"), "gitdir: /elsewhere").unwrap();
+        assert_eq!(
+            discard_host(fake.path(), &base).unwrap_err(),
+            "Refusing: clone .git is not a real directory."
+        );
+    }
+
+    #[test]
+    fn mounts_list_the_clone_and_its_sources() {
+        let none = mount_lines(&mounts(None));
+        assert_eq!(
+            none[1],
+            "  (no project mount; sandbox has its own rootfs only)"
+        );
+        let (_tmp, pm, clone) = repo_with_clone();
+        let m = mounts(Some(&pm));
+        assert_eq!(
+            m.rows,
+            vec![MountRow {
+                mode: "RW",
+                host: clone.clone(),
+                guest: sandbox::deploy::GUEST_HOME.into()
+            }]
+        );
+        assert_eq!(m.sources, vec![pm.source_path.clone()]);
+        let lines = mount_lines(&m);
+        assert_eq!(lines.last().unwrap(), &format!("  {MOUNTS_NOTE}"));
+    }
+}

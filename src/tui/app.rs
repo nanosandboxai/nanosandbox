@@ -600,29 +600,8 @@ impl Default for App {
     }
 }
 
-/// Snapshot of the per-panel data needed to detect and sync new commits.
-/// Built on the async side and consumed by [`compute_project_commits`] on
-/// a blocking thread, so git subprocesses never run on the event loop.
-pub struct CommitSyncInput {
-    /// Clone worktree path (None when the panel has no project mount).
-    pub worktree: Option<std::path::PathBuf>,
-    /// (source repo, branch) pairs created for this panel's clone.
-    pub created_branches: Vec<(std::path::PathBuf, String)>,
-    /// Last known HEAD SHA in the clone.
-    pub last_known_head: Option<String>,
-    /// Per-panel sync override (None = use global setting).
-    pub sync_override: Option<bool>,
-}
-
-/// Result of a commit-sync pass, applied back to the app on the async side.
-pub struct CommitSyncResult {
-    /// (panel_idx, message) pairs for system notifications.
-    pub notifications: Vec<(usize, String)>,
-    /// (panel_idx, new_head) pairs to record as `last_known_head`.
-    pub updated_heads: Vec<(usize, String)>,
-    /// (panel_idx, new_base) pairs to record as `base_commit` (first poll).
-    pub updated_bases: Vec<(usize, String)>,
-}
+/// Moved to [`nanosb_host::clone_ops`] (shared with the desktop app).
+pub use nanosb_host::clone_ops::{compute_project_commits, CommitSyncInput, CommitSyncResult};
 
 /// Compute the modified files list for a worktree without touching `App`.
 /// Returns (files, refusal message) where the refusal message is set when
@@ -687,104 +666,6 @@ pub fn compute_sidebar_committed_files(
         }
         _ => Vec::new(),
     }
-}
-
-/// Detect new commits in each panel's clone and sync them to source repos,
-/// without touching `App`. Returns the notifications plus the per-panel
-/// head/base updates that the async side must apply.
-pub fn compute_project_commits(
-    panels: &[CommitSyncInput],
-    global_auto_sync: bool,
-    notify_on_commit: bool,
-) -> CommitSyncResult {
-    let mut result = CommitSyncResult {
-        notifications: Vec::new(),
-        updated_heads: Vec::new(),
-        updated_bases: Vec::new(),
-    };
-    for (panel_idx, panel) in panels.iter().enumerate() {
-        let wt_base = match panel.worktree.as_ref() {
-            Some(wt) => wt,
-            None => continue,
-        };
-        if !crate::gitcmd::has_real_git_dir(wt_base) {
-            continue;
-        }
-        let output = match crate::gitcmd::host_git()
-            .args(["rev-parse", "HEAD"])
-            .current_dir(wt_base)
-            .output()
-        {
-            Ok(out) if out.status.success() => out,
-            _ => continue,
-        };
-        let current_head = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if current_head.is_empty() {
-            continue;
-        }
-        if panel.last_known_head.is_none() {
-            result.updated_bases.push((panel_idx, current_head.clone()));
-            result.updated_heads.push((panel_idx, current_head));
-            continue;
-        }
-        if panel.last_known_head.as_deref() == Some(&current_head) {
-            continue;
-        }
-        let auto_sync = panel.sync_override.unwrap_or(global_auto_sync);
-        let subject = crate::gitcmd::host_git()
-            .args(["log", "--format=%s", "-1"])
-            .current_dir(wt_base)
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_default();
-        let short_sha = &current_head[..7.min(current_head.len())];
-        if auto_sync {
-            let (source_path, branch_name) = match panel.created_branches.first() {
-                Some((src, branch)) => (src.clone(), branch.clone()),
-                None => {
-                    if notify_on_commit {
-                        result.notifications.push((
-                            panel_idx,
-                            format!(
-                                "New commit {}: {} (use /gitsync now to sync)",
-                                short_sha, subject
-                            ),
-                        ));
-                    }
-                    result.updated_heads.push((panel_idx, current_head));
-                    continue;
-                }
-            };
-            let short_id = branch_name
-                .trim_start_matches("refs/heads/")
-                .trim_start_matches("nanosb/");
-            let nanosb_ref = format!("refs/nanosb/{}", short_id);
-            let refspec = format!("+refs/heads/{}:{}", branch_name, nanosb_ref);
-            let fetch_ok = crate::gitcmd::host_git()
-                .args(["fetch", &wt_base.to_string_lossy(), &refspec])
-                .current_dir(&source_path)
-                .output()
-                .map(|o| o.status.success())
-                .unwrap_or(false);
-            if fetch_ok {
-                result.notifications.push((
-                    panel_idx,
-                    format!("Synced {} to {}: {}", short_sha, nanosb_ref, subject),
-                ));
-            }
-        } else if notify_on_commit {
-            result.notifications.push((
-                panel_idx,
-                format!(
-                    "New commit {}: {} (use /gitsync now to sync)",
-                    short_sha, subject
-                ),
-            ));
-        }
-        result.updated_heads.push((panel_idx, current_head));
-    }
-    result
 }
 
 impl App {

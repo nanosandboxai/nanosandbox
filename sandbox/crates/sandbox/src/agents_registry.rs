@@ -180,6 +180,46 @@ impl AgentsRegistryClient {
         })
     }
 
+    /// The registry the TUI and the desktop app use, first found of:
+    /// `$NANOSB_REGISTRY_PATH`, `~/.nanosandbox/registries/`, `../registries`
+    /// (the development layout, relative to the working directory); else
+    /// [`online_only`](Self::online_only). A directory counts when it has an
+    /// `index.json`.
+    pub fn load_default() -> Self {
+        // 1. Env var override
+        if let Ok(path) = std::env::var("NANOSB_REGISTRY_PATH") {
+            let p = Path::new(&path);
+            if p.join("index.json").exists() {
+                match Self::from_path(p) {
+                    Ok(client) => return client,
+                    Err(e) => eprintln!("Warning: failed to load registry from {}: {}", path, e),
+                }
+            }
+        }
+
+        // 2. ~/.nanosandbox/registries/
+        if let Some(home) = dirs::home_dir() {
+            let p = home.join(".nanosandbox").join("registries");
+            if p.join("index.json").exists() {
+                if let Ok(client) = Self::from_path(&p) {
+                    return client;
+                }
+            }
+        }
+
+        // 3. Sibling directory (development layout)
+        if let Ok(cwd) = std::env::current_dir() {
+            let p = cwd.join("../registries");
+            if p.join("index.json").exists() {
+                if let Ok(client) = Self::from_path(&p) {
+                    return client;
+                }
+            }
+        }
+
+        Self::online_only()
+    }
+
     /// Create a client with no local registry and online metadata enabled.
     pub fn online_only() -> Self {
         Self {

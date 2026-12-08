@@ -7,7 +7,9 @@
 
 pub mod agent;
 pub mod capacity;
+pub mod clone_ops;
 pub mod deploy;
+pub mod disk;
 pub mod gitcmd;
 pub mod lock;
 pub mod spec;

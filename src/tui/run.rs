@@ -2695,32 +2695,24 @@ pub(crate) async fn handle_command(
             }
         }
         Command::Sync { dry_run, action } => {
+            // Shared with the desktop app: nanosb_host::clone_ops.
+            use nanosb_host::clone_ops;
             let panel_idx = app.focused_panel;
             if dry_run {
-                let info = app
-                    .panels
-                    .get(panel_idx)
-                    .and_then(|p| p.project_mount.as_ref())
-                    .map(
-                        |pm| match (pm.worktree_base.as_ref(), pm.created_branches.first()) {
-                            (Some(wt), Some((_src, branch))) => {
-                                let short_id = branch
-                                    .trim_start_matches("refs/heads/")
-                                    .trim_start_matches("nanosb/");
-                                format!(
-                                    "dry-run: would fetch {} -> refs/nanosb/{} (clone {})",
-                                    branch,
-                                    short_id,
-                                    wt.display()
-                                )
-                            }
-                            _ => "dry-run: nothing to sync (no clone/branch yet).".to_string(),
-                        },
-                    )
-                    .unwrap_or_else(|| "dry-run: no panel.".to_string());
+                let info = clone_ops::sync_dry_run(
+                    app.panels
+                        .get(panel_idx)
+                        .and_then(|p| p.project_mount.as_ref()),
+                );
                 push_panel_message(app, info);
                 return;
             }
+            let push = |panel: &mut super::app::AgentPanel, content: String| {
+                panel.chat_history.push(ChatMessage {
+                    role: MessageRole::System,
+                    content,
+                });
+            };
             match action.as_deref() {
                 None => {
                     // Show sync status
@@ -2729,120 +2721,55 @@ pub(crate) async fn handle_command(
                         .get(panel_idx)
                         .and_then(|p| p.sync_override)
                         .unwrap_or(app.settings.gitsync.auto_sync);
-                    let status_label = if auto { "ON (unsafe)" } else { "OFF (safe)" };
-                    let has_branch = app
-                        .panels
-                        .get(panel_idx)
-                        .and_then(|p| p.project_mount.as_ref())
-                        .map(|pm| !pm.created_branches.is_empty())
-                        .unwrap_or(false);
-                    let branch_info = if has_branch {
-                        app.panels
-                            .get(panel_idx)
-                            .and_then(|p| p.project_mount.as_ref())
-                            .and_then(|pm| pm.created_branches.first())
-                            .map(|(_, b)| format!("Branch: {}", b))
-                            .unwrap_or_default()
-                    } else {
-                        "No source branch created yet".to_string()
-                    };
-                    let msg = format!(
-                        "Git sync: {}\nNotify on commit: {}\n{}",
-                        status_label,
-                        if app.settings.gitsync.notify_on_commit {
-                            "ON"
-                        } else {
-                            "OFF"
-                        },
-                        branch_info,
-                    );
+                    let notify = app.settings.gitsync.notify_on_commit;
                     if let Some(panel) = app.panels.get_mut(panel_idx) {
-                        panel.chat_history.push(ChatMessage {
-                            role: MessageRole::System,
-                            content: msg,
-                        });
+                        let msg =
+                            clone_ops::sync_status(auto, notify, panel.project_mount.as_ref());
+                        push(panel, msg);
                     }
                 }
                 Some("on") => {
                     if let Some(panel) = app.panels.get_mut(panel_idx) {
                         panel.sync_override = Some(true);
-                        panel.chat_history.push(ChatMessage {
-                            role: MessageRole::System,
-                            content: "Auto-sync ENABLED for this panel.\n\
-                                      Agent commits are fetched to refs/nanosb/<id> in the source repo\n\
-                                      (never your branch). Review with /diff, then /apply. Use /sync off to disable.".to_string(),
-                        });
+                        push(panel, clone_ops::AUTO_SYNC_ON.to_string());
                         // Create source branch if deferred
-                        if let Some(ref mut pm) = panel.project_mount {
-                            if pm.created_branches.is_empty() {
-                                if let Err(e) = pm.create_source_branch_and_fetch() {
-                                    panel.chat_history.push(ChatMessage {
-                                        role: MessageRole::System,
-                                        content: format!("Failed to create source branch: {}", e),
-                                    });
-                                }
-                            }
+                        let created = panel
+                            .project_mount
+                            .as_mut()
+                            .map(clone_ops::ensure_source_branch);
+                        if let Some(Err(e)) = created {
+                            push(panel, e);
                         }
                     }
                 }
                 Some("off") => {
                     if let Some(panel) = app.panels.get_mut(panel_idx) {
                         panel.sync_override = Some(false);
-                        panel.chat_history.push(ChatMessage {
-                            role: MessageRole::System,
-                            content: "Auto-sync DISABLED for this panel.".to_string(),
-                        });
+                        push(panel, clone_ops::AUTO_SYNC_OFF.to_string());
                     }
                 }
                 Some("now") => {
                     if let Some(panel) = app.panels.get_mut(panel_idx) {
-                        if let Some(ref mut pm) = panel.project_mount {
-                            // Create source branch if deferred
-                            if pm.created_branches.is_empty() {
-                                if let Err(e) = pm.create_source_branch_and_fetch() {
-                                    panel.chat_history.push(ChatMessage {
-                                        role: MessageRole::System,
-                                        content: format!("Failed to create source branch: {}", e),
-                                    });
-                                    return;
-                                }
-                            }
-                            // Fetch current state to namespaced ref (no --force needed).
-                            if let Some(ref wt_base) = pm.worktree_base {
-                                if let Some((source, branch)) = pm.created_branches.first() {
-                                    let short_id = branch
-                                        .trim_start_matches("refs/heads/")
-                                        .trim_start_matches("nanosb/");
-                                    let nanosb_ref = format!("refs/nanosb/{}", short_id);
-                                    let refspec = format!("+refs/heads/{}:{}", branch, nanosb_ref);
-                                    let wt = wt_base.clone();
-                                    let src = source.clone();
-                                    let ok = tokio::task::spawn_blocking(move || {
-                                        crate::gitcmd::host_git()
-                                            .args(["fetch", &wt.to_string_lossy(), &refspec])
-                                            .current_dir(&src)
-                                            .output()
-                                            .map(|o| o.status.success())
-                                            .unwrap_or(false)
-                                    })
-                                    .await
-                                    .unwrap_or(false);
-                                    let msg = if ok {
-                                        format!("Synced to '{}'.", nanosb_ref)
-                                    } else {
-                                        "Sync failed. Check clone state.".to_string()
-                                    };
-                                    panel.chat_history.push(ChatMessage {
-                                        role: MessageRole::System,
-                                        content: msg,
-                                    });
-                                }
-                            }
-                        } else {
-                            panel.chat_history.push(ChatMessage {
-                                role: MessageRole::System,
-                                content: "No project mount for this panel.".to_string(),
-                            });
+                        let Some(pm) = panel.project_mount.as_mut() else {
+                            push(panel, "No project mount for this panel.".to_string());
+                            return;
+                        };
+                        // Create source branch if deferred
+                        if let Err(e) = clone_ops::ensure_source_branch(pm) {
+                            push(panel, e);
+                            return;
+                        }
+                        // Fetch current state to namespaced ref (no --force needed).
+                        if let Some((src, wt, branch)) = clone_ops::sync_target(pm) {
+                            let msg =
+                                tokio::task::spawn_blocking(move || match clone_ops::fetch_review(
+                                    &src, &wt, &branch,
+                                ) {
+                                    Ok(m) | Err(m) => m,
+                                })
+                                .await
+                                .unwrap_or_else(|_| "Sync failed. Check clone state.".to_string());
+                            push(panel, msg);
                         }
                     }
                 }
@@ -3130,94 +3057,32 @@ fn handle_project_switch(app: &mut App, target: Option<&str>) {
 
 /// `/apply [--force]` — merge synced agent commits (`refs/nanosb/<id>`) from the
 /// source repo into the user's current branch (fast-forward-only unless forced).
+/// Shared with the desktop app ([`nanosb_host::clone_ops::apply`]).
 fn handle_apply(app: &mut App, force: bool) {
+    use nanosb_host::clone_ops;
     let info = app
         .panels
         .get(app.focused_panel)
         .and_then(|p| p.project_mount.as_ref())
-        .and_then(|pm| pm.created_branches.first())
-        .map(|(src, branch)| {
-            let short = branch
-                .trim_start_matches("refs/heads/")
-                .trim_start_matches("nanosb/");
-            (src.clone(), format!("refs/nanosb/{}", short))
-        });
+        .and_then(clone_ops::apply_target);
     let (source, nanosb_ref) = match info {
         Some(v) => v,
         None => {
-            app.set_status_message("Nothing to apply yet; run /sync first.");
+            app.set_status_message(clone_ops::NOTHING_TO_APPLY);
             return;
         }
     };
-    let mut cmd = crate::gitcmd::host_git();
-    if force {
-        cmd.args(["merge", &nanosb_ref]);
-    } else {
-        cmd.args(["merge", "--ff-only", &nanosb_ref]);
-    }
-    let out = cmd.current_dir(&source).output();
-    let content = match out {
-        Ok(o) if o.status.success() => {
-            format!("Applied {} into your branch (fast-forward).", nanosb_ref)
-        }
-        Ok(o) => format!(
-            "Apply failed (non-fast-forward?): {}\nReview with /diff, then /apply --force or rebase manually.",
-            String::from_utf8_lossy(&o.stderr).trim()
-        ),
-        Err(e) => format!("Apply failed: {}", e),
+    let content = match clone_ops::apply(&source, &nanosb_ref, force) {
+        Ok(m) | Err(m) => m,
     };
     push_panel_message(app, content);
 }
 
-/// Sum the byte size of a directory tree (best-effort).
-fn dir_size(path: &std::path::Path) -> u64 {
-    let mut total = 0u64;
-    let mut stack = vec![path.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            if let Ok(meta) = e.metadata() {
-                if meta.is_dir() {
-                    stack.push(e.path());
-                } else {
-                    total += meta.len();
-                }
-            }
-        }
-    }
-    total
-}
-
-fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
-    let mut v = bytes as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i < UNITS.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    format!("{:.1} {}", v, UNITS[i])
-}
-
-/// `/disk` — report nanosb state directory sizes.
+/// `/disk` — report nanosb state directory sizes ([`nanosb_host::disk`]).
 fn handle_disk_usage(app: &mut App) {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let root = std::path::PathBuf::from(home).join(".nanosandbox");
-    let mut lines = vec!["nanosb state disk usage:".to_string()];
-    for (label, sub) in [
-        ("clones", "clones"),
-        ("sandboxes", "sandboxes"),
-        ("sessions", "sessions"),
-        ("bundles", "bundles"),
-        ("images", "images"),
-    ] {
-        let p = root.join(sub);
-        if p.exists() {
-            lines.push(format!("  {:<10} {}", label, human_size(dir_size(&p))));
-        }
-    }
+    let lines = nanosb_host::disk::usage_lines(&nanosb_host::disk::usage(&root));
     push_panel_message(app, lines.join("\n"));
 }
 
@@ -3225,50 +3090,20 @@ fn handle_disk_usage(app: &mut App) {
 fn handle_gc(app: &mut App, dry_run: bool) {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let root = std::path::PathBuf::from(home).join(".nanosandbox");
-    let sandboxes = root.join("sandboxes");
-    let clones = root.join("clones");
-
-    let mut dead_dirs = 0usize;
-    if let Ok(entries) = std::fs::read_dir(&sandboxes) {
-        for e in entries.flatten() {
-            let dir = e.path();
-            if !dir.is_dir() {
-                continue;
-            }
-            let Some(name) = dir.file_name().map(|n| n.to_string_lossy().to_string()) else {
-                continue;
-            };
-            if crate::supervisor::client::SupervisorClient::new(&name).is_running() {
-                continue;
-            }
-            dead_dirs += 1;
-            if !dry_run {
-                let _ = std::fs::remove_dir_all(&dir);
-            }
-        }
-    }
-
-    let mut clone_trees = 0usize;
-    if let Ok(entries) = std::fs::read_dir(&clones) {
-        for e in entries.flatten() {
-            if e.path().is_dir() {
-                clone_trees += 1;
-            }
+    let scan = nanosb_host::disk::gc_scan(&root, |name| {
+        crate::supervisor::client::SupervisorClient::new(name).is_running()
+    });
+    if !dry_run {
+        for dir in &scan.dead_dirs {
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
     // Clones are only reclaimed conservatively by the CLI `nanosb gc`, which can
     // cross-check saved sessions; the TUI removes only dead supervisor dirs here.
-    let cloned = if dry_run { "would remove" } else { "removed" };
     push_panel_message(
         app,
-        format!(
-            "gc: {} dead supervisor dir(s) {}; {} clone tree(s) present \
-             (use `nanosb gc` for reference-aware clone cleanup).",
-            dead_dirs,
-            if dry_run { "found" } else { cloned },
-            clone_trees
-        ),
+        nanosb_host::disk::gc_message(scan.dead_dirs.len(), scan.clone_trees, dry_run),
     );
 }
 
@@ -3414,8 +3249,6 @@ fn handle_discard(app: &mut App) {
             return;
         }
     };
-    let short = base[..7.min(base.len())].to_string();
-
     // Prefer resetting inside the guest (never run host git on agent-writable
     // state). Fall back to a hardened host reset only when the exec channel or
     // guest git is unavailable.
@@ -3428,39 +3261,18 @@ fn handle_discard(app: &mut App) {
     if let Some(sock) = exec_sock {
         let client = runtime::exec::ExecClient::new(sock);
         if client.is_available() {
-            if let Ok(r) = client.exec(
-                "git",
-                &["-C", sandbox::deploy::GUEST_HOME, "reset", "--hard", &base],
-            ) {
+            if let Ok(r) = client.exec("git", &nanosb_host::clone_ops::discard_guest_args(&base)) {
                 if r.exit_code == 0 {
-                    push_panel_message(
-                        app,
-                        format!("Discarded agent changes (in-guest reset to {}).", short),
-                    );
+                    push_panel_message(app, nanosb_host::clone_ops::discarded_in_guest(&base));
                     return;
                 }
             }
         }
     }
 
-    if !crate::gitcmd::has_real_git_dir(&wt) {
-        app.set_status_message("Refusing: clone .git is not a real directory.");
-        return;
-    }
-    let out = crate::gitcmd::host_git()
-        .args(["reset", "--hard", &base])
-        .current_dir(&wt)
-        .output();
-    match out {
-        Ok(o) if o.status.success() => push_panel_message(
-            app,
-            format!("Discarded agent changes; clone reset to {}.", short),
-        ),
-        Ok(o) => app.set_status_message(format!(
-            "Discard failed: {}",
-            String::from_utf8_lossy(&o.stderr)
-        )),
-        Err(e) => app.set_status_message(format!("Discard failed: {}", e)),
+    match nanosb_host::clone_ops::discard_host(&wt, &base) {
+        Ok(msg) => push_panel_message(app, msg),
+        Err(msg) => app.set_status_message(msg),
     }
 }
 
@@ -3473,25 +3285,9 @@ fn handle_mounts(app: &mut App) {
             return;
         }
     };
-    let mut lines = vec!["Mounts for this panel:".to_string()];
-    match panel
-        .project_mount
-        .as_ref()
-        .and_then(|pm| pm.worktree_base.as_ref())
-    {
-        Some(wt) => lines.push(format!(
-            "  RW  {}  ->  {}",
-            wt.display(),
-            sandbox::deploy::GUEST_HOME
-        )),
-        None => lines.push("  (no project mount; sandbox has its own rootfs only)".to_string()),
-    }
-    if let Some(pm) = panel.project_mount.as_ref() {
-        for (src, _branch) in &pm.created_branches {
-            lines.push(format!("  source repo: {}", src.display()));
-        }
-    }
-    lines.push("  agent config/state mounts are set up by the deploy planner (read-only + per-sandbox state).".to_string());
+    let lines = nanosb_host::clone_ops::mount_lines(&nanosb_host::clone_ops::mounts(
+        panel.project_mount.as_ref(),
+    ));
     push_panel_message(app, lines.join("\n"));
 }
 
@@ -6129,41 +5925,11 @@ Set NANOSB_REGISTRY_PATH or install the registry at ~/.nanosandbox/registries/ \
     Ok(resolved_configs)
 }
 
+/// The agents registry the TUI uses. Moved to
+/// [`sandbox::AgentsRegistryClient::load_default`] (shared with the desktop
+/// app); kept here for existing callers.
 pub fn load_agents_registry() -> Option<sandbox::AgentsRegistryClient> {
-    use sandbox::AgentsRegistryClient;
-
-    // 1. Env var override
-    if let Ok(path) = std::env::var("NANOSB_REGISTRY_PATH") {
-        let p = std::path::Path::new(&path);
-        if p.join("index.json").exists() {
-            match AgentsRegistryClient::from_path(p) {
-                Ok(client) => return Some(client),
-                Err(e) => eprintln!("Warning: failed to load registry from {}: {}", path, e),
-            }
-        }
-    }
-
-    // 2. ~/.nanosandbox/registries/
-    if let Some(home) = dirs::home_dir() {
-        let p = home.join(".nanosandbox").join("registries");
-        if p.join("index.json").exists() {
-            if let Ok(client) = AgentsRegistryClient::from_path(&p) {
-                return Some(client);
-            }
-        }
-    }
-
-    // 3. Sibling directory (development layout)
-    if let Ok(cwd) = std::env::current_dir() {
-        let p = cwd.join("../registries");
-        if p.join("index.json").exists() {
-            if let Ok(client) = AgentsRegistryClient::from_path(&p) {
-                return Some(client);
-            }
-        }
-    }
-
-    Some(AgentsRegistryClient::online_only())
+    Some(sandbox::AgentsRegistryClient::load_default())
 }
 
 // ========== Skills Handlers ==========
