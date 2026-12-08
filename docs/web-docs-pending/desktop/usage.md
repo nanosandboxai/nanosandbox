@@ -107,7 +107,7 @@ missing; 100 MB per file, symlinks skipped), with progress in the drawer.
 
 The sheet covers everything `/add` does: agent, model (from the provider
 catalog), project and branch, CPUs/memory, timeout, permissions, environment
-(key names passed from the app's environment, or an env file) and a custom
+(key names the app resolves — environment, login shell or Keychain — or an env file) and a custom
 image. It shows the equivalent `/add` command line, so you can copy it into the
 TUI. Missing provider credentials are reported before anything is created.
 
@@ -161,7 +161,8 @@ The **Secrets** page lists the names of the secrets in every running sandbox
 (never their values). *＋ Set secret* stores one in a running sandbox (the
 value field is cleared once sent); ✕ removes one after a confirm. Secrets live
 in a running sandbox's memory and are lost when it stops; new agents read
-provider keys from the app's environment instead. With no sandbox running
+provider keys from Settings → Provider keys instead (your Keychain, the app's
+environment or your login shell). With no sandbox running
 there is nothing to list and *Set secret* is disabled.
 
 ## Settings
@@ -179,6 +180,18 @@ matching setting and highlights it. Everything you change is saved at once in
   sandbox without touching these defaults; *Reset to built-in defaults* clears
   them. If a saved value is no longer valid, the app uses the built-in one and
   tells you.
+- **Provider keys** — the provider API keys agents use (`ANTHROPIC_API_KEY`,
+  `OPENAI_API_KEY`, …), with the agents that use each one and where the app
+  finds it: *Environment*, *Login shell* or *Keychain* — or *Missing*. *Set…*
+  saves a key in your macOS Keychain (Secret Service on Linux); the value is
+  typed into a password field, never shown again and never written to disk by
+  the app. *Save to Keychain…* keeps a key the app found in its environment,
+  so it is still there when you open the app from the Dock. *Import from
+  login shell* (off by default) runs your login shell once at launch
+  (`$SHELL -l -c 'env -0'`, 3 s timeout) and takes only the provider key names
+  the app knows from it, nothing else. New sandboxes look for a key in this
+  order: the sandbox's env file, the app's environment, the login shell, the
+  Keychain.
 - **Runtime & storage** — the runtime the app is connected to (version,
   protocol, whether the app started it or it was already running, socket,
   capabilities — the runtime is shared with the CLI, TUI and SDKs, so the app

@@ -581,11 +581,11 @@ export class NsbNewAgent extends LitElement {
     const configured = (this.option()?.providers ?? []).filter((p) => p.configured).map((p) => p.key);
     const picked = this.req.use_env.filter((k) => !configured.includes(k));
     return html`<div class="chips">
-      ${configured.map((k) => html`<span class="chip" title="Configured in the app's environment">${k} ●</span>`)}
+      ${configured.map((k) => html`<span class="chip" title="Found by the app (environment, login shell or keychain — Settings → Provider keys)">${k} ●</span>`)}
       ${picked.map(
         (k) => html`<button
           class="chip"
-          title=${this.envStatus[k] === false ? "Not in the app's environment — click to remove" : "Passed with --use-env — click to remove"}
+          title=${this.envStatus[k] === false ? "Not found in the app's environment, login shell or keychain — click to remove" : "Passed with --use-env — click to remove"}
           @click=${() => this.set({ use_env: this.req.use_env.filter((x) => x !== k) })}
         >
           ${k} ${this.envStatus[k] === false ? "○" : "●"}

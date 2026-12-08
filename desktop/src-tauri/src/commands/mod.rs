@@ -7,6 +7,7 @@ pub mod gc;
 pub mod images;
 pub mod import;
 pub mod inspect;
+pub mod keys;
 pub mod logs;
 pub mod palette;
 pub mod prefs;

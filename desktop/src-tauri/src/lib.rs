@@ -9,6 +9,7 @@ pub mod commands;
 pub mod dto;
 pub mod error;
 pub mod import;
+pub mod keys;
 pub mod new_agent;
 pub mod persist;
 pub mod pty_bridge;
@@ -54,6 +55,10 @@ pub fn run() {
         .manage(commands::pty::PtyPanes::default())
         .manage(workspace)
         .manage(settings)
+        .manage(commands::keys::Keys::new(keys::KeyResolver::new(
+            Box::new(keys::process_env),
+            Box::new(keys::KeyringStore::new()),
+        )))
         .manage(commands::app::Notices::default())
         .manage(commands::logs::LogStreams::default())
         .manage(commands::images::ImagePulls::default())
@@ -67,6 +72,15 @@ pub fn run() {
                 .notices;
             for notice in notices {
                 commands::app::notify(app.handle(), notice);
+            }
+            // Opt-in: provider keys from the login shell (Dock-launched apps
+            // do not inherit the shell's environment).
+            if tauri::Manager::state::<settings_store::SettingsStore>(app)
+                .get()
+                .keys
+                .import_login_shell
+            {
+                commands::keys::spawn_login_shell_import(app.handle());
             }
             let handle = app.handle().clone();
             std::thread::Builder::new()
@@ -152,6 +166,10 @@ pub fn run() {
             commands::settings::settings_reveal,
             commands::prefs::settings_get,
             commands::prefs::settings_set,
+            commands::keys::provider_keys,
+            commands::keys::provider_key_set,
+            commands::keys::provider_key_save,
+            commands::keys::provider_key_remove,
             commands::project::project_current,
             commands::project::project_select,
         ])

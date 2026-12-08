@@ -2,6 +2,8 @@
 // Settings page and the New sandbox sheet (see ipc-stub.ts). Like the app's
 // Rust core it applies a JSON merge patch and rejects out-of-range values.
 import type { ApiError } from "../../src/ipc/bindings/ApiError";
+import type { ProviderKeyRow } from "../../src/ipc/bindings/ProviderKeyRow";
+import type { ProviderKeys } from "../../src/ipc/bindings/ProviderKeys";
 import type { Settings } from "../../src/ipc/bindings/Settings";
 import type { SettingsView } from "../../src/ipc/bindings/SettingsView";
 import { defaultSettings } from "../../src/settings";
@@ -35,11 +37,37 @@ function conflict(message: string): ApiError {
   return { code: "Conflict", message };
 }
 
+/** Settings → Provider keys as sketched in settings-variants.html Variant A (names only). */
+function keyRows(): ProviderKeyRow[] {
+  return [
+    { key: "ANTHROPIC_API_KEY", used_by: ["claude", "goose"], source: "Keychain", in_keychain: true },
+    { key: "OPENAI_API_KEY", used_by: ["codex", "aider"], source: "Environment", in_keychain: false },
+    { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"], source: "LoginShell", in_keychain: false },
+    { key: "GEMINI_API_KEY", used_by: ["gemini"], source: "Missing", in_keychain: false }
+  ];
+}
+
 export class SettingsStub {
   private value: Settings;
+  private keys: ProviderKeyRow[] = keyRows();
+
+  private providerKeys(): ProviderKeys {
+    return {
+      rows: this.keys,
+      store: "macOS Keychain",
+      import_login_shell: this.value.keys.import_login_shell,
+      login_shell: { ran: this.value.keys.import_login_shell, imported: this.value.keys.import_login_shell ? ["OPENROUTER_API_KEY"] : [], error: null }
+    };
+  }
+
+  private keyRow(key: unknown, f: (r: ProviderKeyRow) => ProviderKeyRow): ProviderKeys {
+    this.keys = this.keys.map((r) => (r.key === key ? f(r) : r));
+    return this.providerKeys();
+  }
 
   constructor(initial: Partial<Settings> = {}) {
-    this.value = { ...defaultSettings(), ...initial };
+    // The variant shows the login-shell import on.
+    this.value = { ...defaultSettings(), keys: { import_login_shell: true }, ...initial };
   }
 
   private set(patch: Json): Settings {
@@ -59,6 +87,13 @@ export class SettingsStub {
         return { settings: this.value, notices: [] } satisfies SettingsView;
       case "settings_set":
         return this.set((args.patch ?? null) as Json);
+      case "provider_keys":
+        return this.providerKeys();
+      case "provider_key_set":
+      case "provider_key_save":
+        return this.keyRow(args.key, (r) => ({ ...r, in_keychain: true, source: r.source === "Missing" ? "Keychain" : r.source }));
+      case "provider_key_remove":
+        return this.keyRow(args.key, (r) => ({ ...r, in_keychain: false, source: r.source === "Keychain" ? "Missing" : r.source }));
       default:
         return undefined;
     }

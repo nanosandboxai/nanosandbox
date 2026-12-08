@@ -49,3 +49,20 @@ test("sandbox_defaults_prefill_new_sandbox", async ({ page }) => {
   await page.getByRole("button", { name: "＋ New sandbox" }).first().click();
   await expect(sheet.locator(".cmdline")).toContainText("/add codex --model gpt-5.4-mini");
 });
+
+test("provider_keys_never_show_a_value", async ({ page }) => {
+  const view = await openSettings(page, "keys");
+  const keys = view.getByRole("region", { name: "Keys" });
+  await expect(keys.locator("tbody tr")).toHaveCount(4);
+  await expect(keys.locator("tbody tr").first()).toContainText("ANTHROPIC_API_KEY");
+  await expect(keys.locator("tbody tr").first()).toContainText("Keychain");
+  await view.getByRole("button", { name: "Set… GEMINI_API_KEY" }).click();
+  const field = view.getByLabel("Value for GEMINI_API_KEY");
+  await expect(field).toHaveAttribute("type", "password");
+  await field.fill("sk-typed-value");
+  await field.press("Enter");
+  await expect(view.getByRole("status")).toHaveText("GEMINI_API_KEY saved to the macOS Keychain");
+  await expect(view).not.toContainText("sk-typed-value");
+  await expect(view.getByRole("region", { name: "Environment" })).toContainText("sandbox env-file → app env → login shell → Keychain");
+  await expect(view.getByRole("switch", { name: "Import from login shell" })).toHaveAttribute("aria-checked", "true");
+});

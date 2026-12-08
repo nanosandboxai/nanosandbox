@@ -6,6 +6,7 @@ import type { SettingsSnapshot } from "../ipc/bindings/SettingsSnapshot";
 import { SECTIONS, findSettings, isSection, visibleSections, type SettingsSection } from "../settings-search";
 import { onSettings, settings } from "../settings";
 import "./nsb-settings-defaults";
+import "./nsb-settings-keys";
 import "./nsb-settings-storage";
 import "./nsb-settings-terminal";
 import "./nsb-settings-about";
@@ -236,6 +237,8 @@ export class NsbSettings extends LitElement {
     switch (this.section) {
       case "defaults":
         return html`<nsb-settings-defaults .query=${q} .settings=${this.current}></nsb-settings-defaults>`;
+      case "keys":
+        return html`<nsb-settings-keys .query=${q} .settings=${this.current}></nsb-settings-keys>`;
       case "storage":
         return html`<nsb-settings-storage .query=${q} .snap=${this.snap}></nsb-settings-storage>`;
       case "terminal":

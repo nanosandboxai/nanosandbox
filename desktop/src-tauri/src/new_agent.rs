@@ -244,7 +244,7 @@ pub fn missing_credentials(
         "This agent has no browser sign-in."
     };
     Some(format!(
-        "Agent '{agent}' is missing credentials: set one of {} in the environment the app was started from (then pick it under Secrets), or use an env file. {why}",
+        "Agent '{agent}' is missing credentials: set one of {} in Settings → Provider keys (saved in the OS keychain), in the environment the app was started from, or in an env file. {why}",
         keys.join(", ")
     ))
 }
@@ -286,8 +286,9 @@ pub fn parse_env_file(path: &Path) -> Result<Vec<(String, String)>, String> {
 }
 
 /// The agent's environment, like the TUI's `/add`: the env file, then the
-/// agent's credential keys found in the app's environment, then Goose's
-/// provider/model, then the explicitly picked `use_env` keys.
+/// agent's credential keys `host` finds (the key resolver: app env → login
+/// shell → keychain), then Goose's provider/model, then the explicitly
+/// picked `use_env` keys.
 pub fn agent_env(
     req: &NewAgentReq,
     host: &dyn Fn(&str) -> Option<String>,
@@ -315,7 +316,7 @@ pub fn agent_env(
     }
     if !missing.is_empty() {
         return Err(conflict(format!(
-            "environment key(s) not found in the app's environment: {}",
+            "environment key(s) not found in the app's environment, login shell or keychain: {}",
             missing.join(", ")
         )));
     }
@@ -365,7 +366,7 @@ fn expand_home(path: &Path) -> PathBuf {
 }
 
 /// Validate `req` and build its agent config (no side effects).
-/// `host` reads the app's environment; `auto_sync` is the user's git-sync
+/// `host` resolves key values (`keys::KeyResolver::value`); `auto_sync` is the user's git-sync
 /// setting (clone branch created in the source repo up front or at teardown).
 pub fn prepare(
     req: &NewAgentReq,

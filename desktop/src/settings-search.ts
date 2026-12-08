@@ -2,7 +2,7 @@
 // desktop/design/sketches/settings-variants.html). Pure: no DOM, no IPC.
 import { html, type TemplateResult } from "lit";
 
-export type SettingsSection = "defaults" | "storage" | "terminal" | "about";
+export type SettingsSection = "defaults" | "keys" | "storage" | "terminal" | "about";
 
 export interface SectionInfo {
   key: SettingsSection;
@@ -16,6 +16,7 @@ export interface SectionInfo {
 /** The sub-navigation, in order. */
 export const SECTIONS: readonly SectionInfo[] = [
   { key: "defaults", title: "Sandbox defaults", group: "Sandboxes", icon: "▣", color: "#3b82f6" },
+  { key: "keys", title: "Provider keys", group: "Sandboxes", icon: "⚿", color: "#f59e0b" },
   { key: "storage", title: "Runtime & storage", group: "System", icon: "◎", color: "#10b981" },
   { key: "terminal", title: "Terminal & appearance", group: "System", icon: "▤", color: "#8b5cf6" },
   { key: "about", title: "About", group: "App", icon: "›_", color: "#ff6b6b" }
@@ -45,6 +46,10 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   entry("defaults", "Memory", "ram", "gb", "resources"),
   entry("defaults", "Timeout", "lifetime", "seconds"),
   entry("defaults", "Permissions", "accept-edits", "allow-all", "policy"),
+  entry("keys", "Keys", "api key", "keychain", "secret service", "anthropic", "openai", "gemini", "openrouter", "token", "credentials", "provider"),
+  entry("keys", "Environment", "env", "dock"),
+  entry("keys", "Import from login shell", "shell", "environment", "env", "zsh", "bash", "dock"),
+  entry("keys", "Resolution order", "env-file", "environment", "keychain", "order"),
   entry("storage", "Runtime", "helper", "nanosb-runtime"),
   entry("storage", "Version", "runtime", "protocol", "outdated", "update"),
   entry("storage", "Source", "helper", "bundled", "installed"),

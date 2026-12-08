@@ -45,5 +45,14 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Provider API keys live in the OS secure store (Settings → Provider keys):
+# the macOS Keychain, or the Secret Service on Linux. Only `keys::KeyringStore`
+# touches it; every test uses the in-memory fake.
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "=3.6.3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "=3.6.3", features = ["sync-secret-service", "crypto-rust"] }
+
 [dev-dependencies]
 tempfile = "3"

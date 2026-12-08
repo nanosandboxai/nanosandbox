@@ -165,6 +165,7 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | `persist`, `recent`, `reconcile` | `workspace.json`, `recent.json`, launch-time restore and orphan-clone reconcile |
 | `commands::secrets` | Drawer Env tab and the Secrets page (`secrets_overview`): secret **names** per running sandbox; values only ever go into the runtime |
 | `commands::settings` | Settings page (`settings_snapshot`, `settings_reveal` of a named directory only) |
+| `keys`, `commands::keys` | Provider keys: the resolver agent creation and the sheet's key status use (app env → login-shell import → OS keychain via `keyring`, behind the `SecretStore` trait), the opt-in login-shell import, and Settings → Provider keys (`provider_keys`, `provider_key_set`, `provider_key_save`, `provider_key_remove`) — key names and sources only cross IPC toward the WebView |
 | `settings_store`, `commands::prefs` | `settings.json` (`settings_get`, `settings_set` with a JSON merge patch): Rust owns the file, validates every value and writes it atomically; the WebView never writes it |
 | `commands::ws_upload` | Workspace drawer Upload… (`fs_upload_workspace`): create `/home/developer/.uploads` (the TUI's `UPLOAD_DIR`), then the Files tab's checked upload |
 | `commands::project` | Title-bar project switcher (`project_current`, `project_select`; branch via hardened `git rev-parse --abbrev-ref HEAD`) |
@@ -256,7 +257,7 @@ listed in a notice; `nanosb cleanup` stays the manual fallback.
 | Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the side drawer (focused pane's facts, changed files, View diff, **Upload…**, Env, MCP). Upload… sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the drawer, the result in the output area |
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, the detail drawer (Overview, Logs, Files, Snapshots, Env), and [Import sandbox.yml](#import-sandboxyml) |
 | Images, Volumes | The shared image cache; volumes (through a running sandbox) |
-| Secrets | Secret **names** across every running sandbox (Name / Sandbox / ✕ remove, with a confirm), ＋ Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new sandboxes read provider keys from the app's environment. With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name |
+| Secrets | Secret **names** across every running sandbox (Name / Sandbox / ✕ remove, with a confirm), ＋ Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new sandboxes read provider keys through [Settings → Provider keys](#settings) (app environment, login shell, keychain). With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name |
 | Settings (gear) | [Settings](#settings): Sandbox defaults, Provider keys, Runtime & storage, Terminal & appearance, About — a sub-navigation with *Find a setting* and one section at a time |
 
 ### Settings
@@ -280,6 +281,19 @@ Every choice is saved by the Rust core to `settings.json` (see
   so never changes the saved defaults. *Reset to built-in defaults* clears
   them. The app has no other create knobs (network policy, …) because `/add`
   has none.
+- **Provider keys** — every provider key name the catalog knows (Key / Used by
+  / Source / actions): the source is where agent creation would find it —
+  *Environment* (the app's own environment), *Login shell* (the opt-in
+  import), *Keychain* (macOS Keychain / Linux Secret Service, service
+  `ai.nanosandbox.desktop`, account = the key name) or *Missing*. *Set…* /
+  *Replace…* take the value in a password field that is cleared once sent;
+  *Save to Keychain…* copies the value the app already sees into the keychain
+  (it never reaches the WebView); *Remove* asks first. The **Environment** card
+  holds *Import from login shell* (off by default) and the resolution order:
+  `sandbox env-file → app env → login shell → Keychain` (a sandbox's
+  `--use-env` keys resolve the same way). The New sandbox sheet's key status
+  (`agents_catalog`, `env_keys`) uses the same resolver, so it shows what
+  creation will actually find.
 - **Runtime & storage** — runtime and protocol version, where the helper came
   from, its socket and capabilities (read-only: the helper is shared, so there
   is no restart), the outdated-runtime warning, and the data folders
@@ -289,6 +303,26 @@ Every choice is saved by the Rust core to `settings.json` (see
   keyboard shortcuts with this platform's modifier.
 - **About** — the logo, app and runtime versions, licence and links (opened in
   the browser).
+
+#### Provider keys: security
+
+- Key **values** never cross IPC toward the WebView: every DTO carries names
+  and sources only (a serde test checks a value is absent). A value travels
+  only the other way, once, from the *Set…* password field to Rust, which
+  writes it straight into the OS keychain.
+- The app never logs a value and never writes one to a file (`settings.json`
+  holds no secret). It reads them from the keychain only when it resolves a
+  key, and passes them only into the sandbox being created.
+- The keychain sits behind a `SecretStore` trait; every test uses the
+  in-memory fake, and building the real store in a test build panics, so no
+  test can touch the real Keychain / Secret Service.
+- Only provider key names the catalog knows can be saved, removed or imported.
+- *Import from login shell* is **off by default**. When on, the app runs
+  `$SHELL -l -c 'env -0'` once at launch (and when the switch is turned on),
+  stdin closed, with a 3 s timeout (killed after it), and keeps **only** the
+  provider key names the catalog knows — not the rest of the environment.
+  A failure (timeout, non-zero exit, an `env` without `-0`) is shown as a
+  notice and on the page. Turning it off forgets what it imported.
 
 ### Workspace layouts
 

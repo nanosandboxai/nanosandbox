@@ -16,8 +16,8 @@ use crate::new_agent::{
 use crate::persist::{desktop_dir, RECENT_FILE};
 use crate::recent::{self, RecentProject};
 
-/// One credential key an agent accepts, and whether the app's environment
-/// has it. Never carries the value.
+/// One credential key an agent accepts, and whether agent creation can find
+/// a value for it (app env, login shell or keychain). Never carries the value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct ProviderStatus {
@@ -68,7 +68,7 @@ pub fn agent_label(name: &str) -> String {
 }
 
 /// The sheet's agent cards, in `/add`'s order (Claude Code, Goose, …), with
-/// the credential keys the app's environment (`host`) has.
+/// the credential keys `host` (the key resolver) can find.
 pub fn catalog(host: &dyn Fn(&str) -> bool) -> Vec<AgentOption> {
     let models = sandbox::config::models::ModelsRegistry::load();
     nanosb_commands::SUPPORTED_AGENTS
@@ -106,14 +106,6 @@ pub fn catalog(host: &dyn Fn(&str) -> bool) -> Vec<AgentOption> {
         .collect()
 }
 
-fn host_has(key: &str) -> bool {
-    std::env::var_os(key).is_some_and(|v| !v.is_empty())
-}
-
-fn host_value(key: &str) -> Option<String> {
-    std::env::var(key).ok().filter(|v| !v.is_empty())
-}
-
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
@@ -139,7 +131,8 @@ fn recent_file() -> PathBuf {
 /// before any pane appears.
 pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> {
     let auto_sync = sandbox::UserSettings::load().gitsync.auto_sync;
-    let prepared = prepare(&req, &host_value, auto_sync)?;
+    let keys = app.state::<super::keys::Keys>().inner().clone();
+    let prepared = prepare(&req, &|k: &str| keys.value(k), auto_sync)?;
     let status = super::sandboxes::current_status(app)?;
     if !status.compatible {
         return Err(ApiError::new(
@@ -187,11 +180,12 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     Ok(id)
 }
 
-/// The agents the sheet offers. A key counts as configured only when the
-/// app's environment has it: that is where agent creation reads values from.
+/// The agents the sheet offers. A key counts as configured when the same
+/// resolver agent creation uses finds it (app env → login shell → keychain).
 #[tauri::command]
-pub async fn agents_catalog() -> Result<Vec<AgentOption>, ApiError> {
-    blocking(|| Ok(catalog(&host_has))).await
+pub async fn agents_catalog(app: AppHandle) -> Result<Vec<AgentOption>, ApiError> {
+    let keys = app.state::<super::keys::Keys>().inner().clone();
+    blocking(move || Ok(catalog(&|k| keys.has(k)))).await
 }
 
 /// Create an agent into a new pane (see [`start_create`]).
@@ -209,15 +203,16 @@ pub fn agent_add_command(req: NewAgentReq) -> Result<String, ApiError> {
         .map_err(|e| ApiError::new(ApiErrorCode::Conflict, e.to_string()))
 }
 
-/// Whether the app's environment has each key (what agent creation reads;
-/// names only, never values).
+/// Whether agent creation can find each key (app env → login shell →
+/// keychain; names only, never values).
 #[tauri::command]
-pub async fn env_keys(keys: Vec<String>) -> Result<Vec<ProviderStatus>, ApiError> {
+pub async fn env_keys(app: AppHandle, keys: Vec<String>) -> Result<Vec<ProviderStatus>, ApiError> {
+    let resolver = app.state::<super::keys::Keys>().inner().clone();
     blocking(move || {
         Ok(keys
             .into_iter()
             .map(|key| ProviderStatus {
-                configured: host_has(&key),
+                configured: resolver.has(&key),
                 key,
             })
             .collect())
@@ -297,9 +292,9 @@ mod tests {
 
     #[test]
     fn store_only_key_is_not_configured() {
-        // Creating an agent reads key values from the app's environment only
-        // (`new_agent::prepare`), so a key that lives only in some sandbox's
-        // runtime secret store must not show as configured.
+        // Creating an agent reads key values through the key resolver
+        // (app env → login shell → keychain), so a key that lives only in
+        // some sandbox's runtime secret store must not show as configured.
         let env = |k: &str| k == "CODEX_API_KEY";
         let cat = catalog(&env);
         let codex = cat.iter().find(|a| a.name == "codex").unwrap();
