@@ -1,8 +1,8 @@
 // Dev-only mock answers for `command_run` / `command_confirm` (see mock.ts):
 // sample outcomes for the slash commands with their own UI surfaces —
-// `/logs` (drawer Logs tab), `/discard`, `/apply --force` and `/destroy`
-// (confirms), and the tables / details of `/disk`, `/mounts`, `/projects`,
-// `/agent list|show`, `/skills show`, `/gc --dry-run` and `/sync`.
+// `/logs` (drawer Logs tab), `/discard`, `/apply --force`, `/destroy` and
+// `/gc` (confirms), and the tables / details of `/disk`, `/mounts`,
+// `/projects`, `/agent list|show`, `/skills show`, `/gc --dry-run` and `/sync`.
 import type { CommandOutcome } from "./bindings/CommandOutcome";
 import type { ConfirmAction } from "./bindings/ConfirmAction";
 
@@ -64,16 +64,26 @@ export function mockCommand(input: string, paneId: number | null, sandbox: strin
         ],
         note: "Under ~/.nanosandbox"
       };
-    case "/gc":
+    case "/gc": {
+      const dir = "~/.nanosandbox/sandboxes/opencode-91aa4e";
+      const others = "2 other stopped sandboxes not created by this app are left alone (use `nanosb gc`).";
       return arg === "--dry-run"
         ? {
             kind: "Table",
             title: "gc dry run",
-            columns: ["Dead supervisor dir", "Size"],
-            rows: [["~/.nanosandbox/sandboxes/opencode-91aa4e", "212.0 MiB"]],
-            note: "gc: 1 dead supervisor dir(s) found; 3 clone tree(s) present (use `nanosb gc` for reference-aware clone cleanup).\nNothing was removed."
+            columns: ["Sandbox", "Directory", "Size"],
+            rows: [["opencode-91aa4e", dir, "212.0 MiB"]],
+            note: `1 stopped sandbox(es) created by this app would be removed.\n${others}\n3 clone tree(s) present; /gc never removes clones (\`nanosb gc\` reclaims unreferenced ones).\nNothing was removed.`
           }
-        : { kind: "Unsupported", reason: "the real /gc removes every stopped sandbox's state on this host, not just the desktop's: run /gc --dry-run to see what it would remove, then `nanosb` /gc" };
+        : {
+            kind: "Confirm",
+            action: { kind: "Gc", sandboxes: ["opencode-91aa4e"] },
+            title: "Remove 1 stopped sandbox?",
+            body: `Each stopped sandbox below was created by this app; its state directory (logs and saved spec) is deleted, so it cannot be restarted. Each is checked again just before removal and kept if it is no longer proven stopped. A pane still open on one closes and its project clone is torn down (work committed and fetched back first). ${others}`,
+            items: [`opencode-91aa4e · ${dir} · 212.0 MiB`],
+            confirm: "Remove"
+          };
+    }
     case "/mounts":
       return {
         kind: "Table",
@@ -166,6 +176,14 @@ export function mockConfirm(action: ConfirmAction): CommandOutcome {
         columns: ["Agent", "Sandbox", "Result"],
         rows: action.pane_ids.map((id) => [`pane ${id}`, "—", "(mock) killed"]),
         note: null
+      };
+    case "Gc":
+      return {
+        kind: "Table",
+        title: `gc: removed ${action.sandboxes.length} stopped sandbox(es)`,
+        columns: ["Sandbox", "Directory", "Result"],
+        rows: action.sandboxes.map((name) => [name, `~/.nanosandbox/sandboxes/${name}`, "Removed."]),
+        note: "2 other stopped sandboxes not created by this app are left alone (use `nanosb gc`)."
       };
   }
 }

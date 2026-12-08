@@ -1,5 +1,5 @@
 //! Read-only slash commands: `/logs [n]` (opens the Sandboxes drawer's Logs
-//! tab), `/disk`, `/gc --dry-run`, `/skills show <name>`, `/agent list` and
+//! tab), `/disk`, `/skills show <name>`, `/agent list` and
 //! `/agent show <name>`. The data comes from the code the TUI uses
 //! ([`nanosb_host::disk`], [`sandbox::AgentsRegistryClient::load_default`]);
 //! results render as tables and key/value details.
@@ -30,9 +30,6 @@ pub fn run(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
             Ok(open_logs(sandbox, count))
         }
         Plan::Disk => Ok(disk_table(&nanosb_host::supervisor::nanosb_home())),
-        Plan::GcDryRun => Ok(gc_dry_run(&nanosb_host::supervisor::nanosb_home(), |dir| {
-            nanosb_host::supervisor::client::SupervisorClient::at(dir.to_path_buf()).is_running()
-        })),
         Plan::SkillsShow(name) => skill_details(&AgentsRegistryClient::load_default(), &name),
         Plan::AgentList => Ok(agent_table(&AgentsRegistryClient::load_default())),
         Plan::AgentInfo(name) => agent_details(&AgentsRegistryClient::load_default(), &name),
@@ -67,30 +64,6 @@ pub fn disk_table(root: &Path) -> CommandOutcome {
         } else {
             format!("Under {}", root.display())
         }),
-    }
-}
-
-/// `/gc --dry-run`: the dead supervisor directories the TUI's `/gc` would
-/// remove under `root` (nothing is removed).
-pub fn gc_dry_run(root: &Path, is_running: impl Fn(&Path) -> bool) -> CommandOutcome {
-    let scan = disk::gc_scan_with(root, is_running);
-    CommandOutcome::Table {
-        title: "gc dry run".into(),
-        columns: vec!["Dead supervisor dir".into(), "Size".into()],
-        rows: scan
-            .dead_dirs
-            .iter()
-            .map(|d| {
-                vec![
-                    d.display().to_string(),
-                    disk::human_size(disk::dir_size(d)),
-                ]
-            })
-            .collect(),
-        note: Some(format!(
-            "{}\nNothing was removed. The real /gc also removes stopped sandboxes the desktop did not create, so it runs from `nanosb` only.",
-            disk::gc_message(scan.dead_dirs.len(), scan.clone_trees, true)
-        )),
     }
 }
 
@@ -262,26 +235,6 @@ mod tests {
         };
         assert!(rows.is_empty());
         assert!(note.unwrap().starts_with("Nothing under"));
-    }
-
-    #[test]
-    fn gc_dry_run_lists_and_removes_nothing() {
-        let root = tempfile::tempdir().unwrap();
-        for d in ["sandboxes/live", "sandboxes/dead", "clones/c"] {
-            std::fs::create_dir_all(root.path().join(d)).unwrap();
-        }
-        let CommandOutcome::Table { rows, note, .. } =
-            gc_dry_run(root.path(), |d| d.ends_with("live"))
-        else {
-            panic!("table")
-        };
-        let dead = root.path().join("sandboxes/dead");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0][0], dead.display().to_string());
-        assert!(note
-            .unwrap()
-            .contains("1 dead supervisor dir(s) found; 1 clone tree(s)"));
-        assert!(dead.is_dir(), "a dry run removes nothing");
     }
 
     #[test]

@@ -1114,6 +1114,11 @@ mod tests {
             "steps and result broadcast"
         );
         assert!(h.ws.is_created(id), "a successful create is destroyable");
+        assert!(
+            h.ws.created_sandboxes()
+                .contains(&h.ws.sandbox_of(id).unwrap()),
+            "and its sandbox is one the desktop's /gc may collect"
+        );
     }
 
     #[test]
@@ -1152,6 +1157,10 @@ mod tests {
             finish_create(env, id2, created("claude-fail0002", None)).unwrap_err();
         });
         assert!(!h.ws.is_created(id2));
+        assert!(
+            h.ws.created_sandboxes().is_empty(),
+            "a failed create is never /gc-able"
+        );
     }
 
     #[test]

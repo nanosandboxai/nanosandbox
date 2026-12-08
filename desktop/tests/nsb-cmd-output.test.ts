@@ -72,3 +72,53 @@ describe("nsb-cmd-confirm", () => {
     el.remove();
   });
 });
+
+// `/gc` only removes stopped sandboxes the desktop created: its confirm lists
+// each sandbox and dir, and every output names the stopped sandboxes it
+// leaves alone.
+const { mockCommand, mockConfirm } = await import("../src/ipc/mock-commands");
+
+describe("gc", () => {
+  const OTHERS = /\d+ other stopped sandboxes not created by this app are left alone \(use `nanosb gc`\)\./;
+
+  it("dry_run_names_the_sandboxes_it_leaves_alone", async () => {
+    const out = mockCommand("/gc --dry-run", 1, "claude-a3f9c1");
+    if (out.kind !== "Table") throw new Error(out.kind);
+    const el = await mount<InstanceType<typeof NsbCmdOutput>>("nsb-cmd-output", (e) => {
+      e.result = { kind: "table", title: out.title, columns: out.columns, rows: out.rows, note: out.note };
+    });
+    expect(texts(el, "th")).toEqual(["Sandbox", "Directory", "Size"]);
+    expect(texts(el, "td")[0]).toBe("opencode-91aa4e");
+    const note = el.shadowRoot?.querySelector(".note")?.textContent ?? "";
+    expect(note).toMatch(OTHERS);
+    expect(note).toContain("Nothing was removed.");
+    el.remove();
+  });
+
+  it("real_run_confirms_every_sandbox_and_dir", async () => {
+    const out = mockCommand("/gc", 1, "claude-a3f9c1");
+    if (out.kind !== "Confirm") throw new Error(out.kind);
+    expect(out.action).toEqual({ kind: "Gc", sandboxes: ["opencode-91aa4e"] });
+    const el = await mount<InstanceType<typeof NsbCmdConfirm>>("nsb-cmd-confirm", (e) => {
+      e.confirm = { action: out.action, title: out.title, body: out.body, items: out.items, confirm: out.confirm };
+    });
+    const dialog = el.shadowRoot?.querySelector('[role="alertdialog"]');
+    expect(dialog?.querySelector("h3")?.textContent).toBe("Remove 1 stopped sandbox?");
+    expect(dialog?.textContent ?? "").toMatch(OTHERS);
+    expect(texts(el, "li")).toEqual(["opencode-91aa4e · ~/.nanosandbox/sandboxes/opencode-91aa4e · 212.0 MiB"]);
+    const events: string[] = [];
+    el.addEventListener("nsb-confirm", () => events.push("yes"));
+    el.addEventListener("nsb-cancel", () => events.push("no"));
+    el.shadowRoot?.querySelector<HTMLButtonElement>(".btn:not(.danger)")?.click();
+    el.shadowRoot?.querySelector<HTMLButtonElement>(".btn.danger")?.click();
+    expect(events).toEqual(["no", "yes"]);
+    expect(el.shadowRoot?.querySelector<HTMLButtonElement>(".btn.danger")?.textContent).toBe("Remove");
+    el.remove();
+
+    // The confirmed run reports one row per sandbox, plus the same line.
+    const done = mockConfirm(out.action);
+    if (done.kind !== "Table") throw new Error(done.kind);
+    expect(done.rows).toEqual([["opencode-91aa4e", "~/.nanosandbox/sandboxes/opencode-91aa4e", "Removed."]]);
+    expect(done.note).toMatch(OTHERS);
+  });
+});

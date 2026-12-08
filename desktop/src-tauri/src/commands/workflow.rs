@@ -247,6 +247,7 @@ pub async fn command_confirm(
             ConfirmAction::Discard { pane_id } => discard(&ws, pane_id, protocol_guest_reset(&app)),
             ConfirmAction::ApplyForce { pane_id } => apply(&ws, pane_id, true),
             ConfirmAction::Destroy { pane_ids } => super::projects_cmd::destroy(&app, &pane_ids),
+            ConfirmAction::Gc { sandboxes } => super::gc::confirm(&app, &sandboxes),
         }
     })
     .await

@@ -63,6 +63,12 @@ pub struct PersistedWorkspace {
     /// and additive: files without it still load as version 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// Sandbox names the desktop created (New agent, `/add`, import), kept
+    /// after their panes close: the only sandboxes the desktop's `/gc` may
+    /// remove. Optional and additive: files without it still load as
+    /// version 1, with an empty set (nothing collectable).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created_sandboxes: Vec<String>,
 }
 
 impl Default for PersistedWorkspace {
@@ -74,6 +80,7 @@ impl Default for PersistedWorkspace {
             zoomed: None,
             hidden: Vec::new(),
             project: None,
+            created_sandboxes: Vec::new(),
         }
     }
 }
@@ -694,6 +701,7 @@ mod tests {
             zoomed: Some(5),
             hidden: vec![1],
             project: None,
+            created_sandboxes: Vec::new(),
         }
     }
 
@@ -732,6 +740,88 @@ mod tests {
         assert_eq!(raw["version"], 1);
         assert_eq!(raw["panes"][0]["sandbox"], "sb-a");
         assert_eq!(raw["hidden"], serde_json::json!([1]));
+    }
+
+    /// The created set survives a save/load and its panes closing; a
+    /// version-1 file from before the field loads as an empty set, so the
+    /// desktop's `/gc` collects nothing on its behalf.
+    #[test]
+    fn created_sandboxes_persist_and_migrate() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("desktop").join(WORKSPACE_FILE);
+        let ws = Workspace::default();
+        let new_pane = |sandbox: &str| NewPane {
+            sandbox: sandbox.into(),
+            agent: Some("claude".into()),
+            display_name: None,
+            model: None,
+            project: None,
+            branch: None,
+            mode: PaneMode::Interactive,
+        };
+        let made = ws.add(new_pane("claude-made0001"), None);
+        ws.mark_created(made);
+        ws.add(new_pane("attached-one"), None);
+        // `/kill` stops the sandbox and closes the pane; its dir (and name) stay.
+        struct Stop;
+        impl crate::agents::SandboxKiller for Stop {
+            fn kill(&self, _: &str) -> Result<(), ApiError> {
+                Ok(())
+            }
+        }
+        ws.kill_pane(made, &Stop).unwrap();
+        write_atomic(&file, &ws.persisted()).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(raw["version"], 1);
+        assert_eq!(
+            raw["created_sandboxes"],
+            serde_json::json!(["claude-made0001"])
+        );
+
+        let loaded = load(&file);
+        assert_eq!(loaded.warning, None);
+        let restored = Workspace::from_persisted(loaded.workspace);
+        assert_eq!(
+            restored.created_sandboxes().into_iter().collect::<Vec<_>>(),
+            vec!["claude-made0001".to_string()]
+        );
+
+        // A runtime that says the sandbox no longer exists drops its name.
+        let gone = restored.add(new_pane("claude-made0001"), None);
+        restored.drop_pane(gone);
+        assert!(restored.created_sandboxes().is_empty());
+
+        // A file written before the field: empty set, nothing collectable,
+        // even for a pane that file marked created.
+        let old = r#"{"version":1,"panes":[{"id":1,"sandbox":"claude-old00001","created":true}],"focused":1,"zoomed":null,"hidden":[]}"#;
+        std::fs::write(&file, old).unwrap();
+        let loaded = load(&file);
+        assert_eq!(loaded.warning, None, "still version 1");
+        assert!(loaded.workspace.created_sandboxes.is_empty());
+        let ws = Workspace::from_persisted(loaded.workspace);
+        assert!(ws.created_sandboxes().is_empty());
+        let root = tempfile::tempdir().unwrap();
+        let sb = root.path().join("sandboxes/claude-old00001");
+        std::fs::create_dir_all(&sb).unwrap();
+        std::fs::write(
+            sb.join("state.json"),
+            r#"{"sandbox_name":"claude-old00001","state":"stopped","pid":null,"exit_code":0,"started_at":"0","config_hash":"","supervisor_pid":null}"#,
+        )
+        .unwrap();
+        let c = crate::commands::gc::candidates(
+            root.path(),
+            &ws.created_sandboxes(),
+            std::time::SystemTime::now(),
+        );
+        assert!(c.mine.is_empty(), "nothing collectable");
+        assert_eq!(c.others, 1);
+        // Saving it again omits the empty field (the file stays readable by
+        // builds that predate it).
+        write_atomic(&file, &ws.persisted()).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(raw.get("created_sandboxes").is_none());
     }
 
     #[test]

@@ -82,7 +82,7 @@ export class NsbWorkspace extends LitElement {
   drawer = true;
   output: CmdResult | null = null;
   confirmKill: { id: number; label: string } | null = null;
-  /** A destructive command (`/discard`, `/apply --force`, `/destroy`) awaiting its confirm. */
+  /** A destructive command (`/discard`, `/apply --force`, `/destroy`, `/gc`) awaiting its confirm. */
   confirmCmd: CmdConfirm | null = null;
   /** The connected runtime, for the empty state's capability check. */
   runtime: RuntimeStatus | null = null;

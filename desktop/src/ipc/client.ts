@@ -240,7 +240,7 @@ export function commandRun(input: string): Promise<CommandOutcome> {
   return call<CommandOutcome>("command_run", { input });
 }
 
-/** Run a destructive command the user confirmed (`/discard`, `/apply --force`, `/destroy`). */
+/** Run a destructive command the user confirmed (`/discard`, `/apply --force`, `/destroy`, `/gc`). */
 export function commandConfirm(action: ConfirmAction): Promise<CommandOutcome> {
   return call<CommandOutcome>("command_confirm", { action });
 }

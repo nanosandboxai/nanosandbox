@@ -6,7 +6,7 @@
 //! Every change to the store is broadcast as a [`WorkspaceSnapshot`] on
 //! [`WORKSPACE_EVENT`].
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -51,6 +51,12 @@ struct Inner {
     /// Panes whose agent the desktop created (New agent, `/add`), as opposed
     /// to panes attached to an existing sandbox: only these are `/destroy`ed.
     created: HashSet<u32>,
+    /// Sandbox names the desktop created, kept after their panes close (a
+    /// `/kill` or `/destroy` only stops a sandbox; its state dir stays): the
+    /// only sandboxes the desktop's `/gc` may remove. A name leaves the set
+    /// once its sandbox is gone (`/gc` removed it, or the runtime says it no
+    /// longer exists).
+    created_sandboxes: BTreeSet<String>,
     /// `/sync on|off` per pane (unset = the global `gitsync.auto_sync`).
     sync_override: HashMap<u32, bool>,
     /// The clone `HEAD` the commit poller last saw, per pane.
@@ -160,6 +166,7 @@ impl Workspace {
             zoomed: store.snapshot().zoomed,
             hidden: store.hidden_in_order().to_vec(),
             project: inner.selected.clone(),
+            created_sandboxes: inner.created_sandboxes.iter().cloned().collect(),
         }
     }
 
@@ -216,6 +223,7 @@ impl Workspace {
                 env: HashMap::new(),
                 selected: saved.project,
                 created,
+                created_sandboxes: saved.created_sandboxes.into_iter().collect(),
                 ..Inner::default()
             }),
         }
@@ -232,10 +240,14 @@ impl Workspace {
             .collect()
     }
 
-    /// Remove a pane whose sandbox no longer exists; returns its project
-    /// clone (if any), which the caller tears down on that evidence.
+    /// Remove a pane whose sandbox no longer exists (its name leaves the
+    /// created set too); returns its project clone (if any), which the
+    /// caller tears down on that evidence.
     pub fn drop_pane(&self, id: u32) -> Option<ProjectMount> {
         let mut inner = self.lock();
+        if let Some(sandbox) = inner.store.get(id).map(|p| p.sandbox.clone()) {
+            inner.created_sandboxes.remove(&sandbox);
+        }
         inner.forget_pane(id);
         inner.projects.remove(&id).map(|p| p.mount)
     }
@@ -369,9 +381,20 @@ impl Workspace {
     /// failed create: its sandbox name may belong to someone else).
     pub(crate) fn mark_created(&self, id: u32) {
         let mut inner = self.lock();
-        if inner.store.get(id).is_some() {
+        if let Some(sandbox) = inner.store.get(id).map(|p| p.sandbox.clone()) {
             inner.created.insert(id);
+            inner.created_sandboxes.insert(sandbox);
         }
+    }
+
+    /// Sandbox names the desktop created (see `Inner::created_sandboxes`).
+    pub(crate) fn created_sandboxes(&self) -> BTreeSet<String> {
+        self.lock().created_sandboxes.clone()
+    }
+
+    /// Forget a created sandbox whose state is gone.
+    pub(crate) fn forget_created_sandbox(&self, name: &str) {
+        self.lock().created_sandboxes.remove(name);
     }
 
     /// Whether the desktop created pane `id`'s agent (see `Inner::created`).
@@ -536,8 +559,11 @@ pub enum Plan {
     Mounts,
     Logs(Option<usize>),
     Disk,
-    /// `/gc --dry-run` (the real run is `Unsupported`, see [`plan`]).
-    GcDryRun,
+    /// `/gc [--dry-run]`: only stopped sandboxes the desktop created
+    /// ([`super::gc`]).
+    Gc {
+        dry_run: bool,
+    },
     SkillsShow(String),
     AgentList,
     AgentInfo(String),
@@ -590,15 +616,9 @@ pub fn plan(cmd: Command) -> Plan {
         Command::Pause { target } => Plan::Lifecycle(SandboxAction::Pause, target),
         Command::Resume { target } => Plan::Lifecycle(SandboxAction::Resume, target),
         Command::Disk => Plan::Disk,
-        Command::Gc { dry_run: true } => Plan::GcDryRun,
-        // The TUI's real `/gc` deletes the state directory of every sandbox
-        // on this host whose supervisor is not running — including stopped
-        // sandboxes the desktop did not create (CLI, other front ends). That
-        // reaches beyond what the desktop owns, so it is held back pending a
-        // decision; `/gc --dry-run` lists exactly what it would remove.
-        Command::Gc { dry_run: false } => unsupported(
-            "the real /gc removes every stopped sandbox's state on this host, not just the desktop's: run /gc --dry-run to see what it would remove, then `nanosb` /gc",
-        ),
+        // Only stopped sandboxes the desktop created (a user decision):
+        // `nanosb gc` stays the host-wide cleanup.
+        Command::Gc { dry_run } => Plan::Gc { dry_run },
         Command::Apply { force } => Plan::Apply { force },
         Command::Projects { forget } => Plan::Projects { forget },
         Command::Project { target } => Plan::Project(target),
@@ -701,6 +721,9 @@ pub enum ConfirmAction {
     ApplyForce { pane_id: u32 },
     /// `/destroy`: kill these panes' sandboxes and tear down their clones.
     Destroy { pane_ids: Vec<u32> },
+    /// `/gc`: remove these stopped sandboxes' state dirs (each re-checked:
+    /// still created by the desktop, still proven stopped).
+    Gc { sandboxes: Vec<String> },
 }
 
 pub(crate) fn message(text: impl Into<String>) -> CommandOutcome {
@@ -1209,9 +1232,9 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
         p @ (Plan::Sync { .. } | Plan::Discard | Plan::Apply { .. } | Plan::Mounts) => {
             super::workflow::run(app, p)?
         }
+        Plan::Gc { dry_run } => super::gc::run(app, dry_run)?,
         p @ (Plan::Logs(_)
         | Plan::Disk
-        | Plan::GcDryRun
         | Plan::SkillsShow(_)
         | Plan::AgentList
         | Plan::AgentInfo(_)) => super::inspect::run(app, p)?,
@@ -1490,11 +1513,9 @@ mod tests {
                         !reason.trim().is_empty(),
                         "'{sample}' unsupported without a reason"
                     );
-                    // Only these stay GUI-appropriate Unsupported; the real
-                    // `/gc` is held back because it removes sandboxes the
-                    // desktop did not create (see `plan`).
+                    // Only these stay GUI-appropriate Unsupported.
                     assert!(
-                        ["/exec", "/quit", "/gc"].contains(&key.as_str()),
+                        ["/exec", "/quit"].contains(&key.as_str()),
                         "'{sample}' must be handled, got Unsupported({reason})"
                     );
                 }
@@ -1557,8 +1578,8 @@ mod tests {
         assert_eq!(p("/mounts"), Plan::Mounts);
         assert_eq!(p("/logs 20"), Plan::Logs(Some(20)));
         assert_eq!(p("/disk"), Plan::Disk);
-        assert_eq!(p("/gc --dry-run"), Plan::GcDryRun);
-        assert!(matches!(p("/gc"), Plan::Unsupported(r) if r.contains("--dry-run")));
+        assert_eq!(p("/gc --dry-run"), Plan::Gc { dry_run: true });
+        assert_eq!(p("/gc"), Plan::Gc { dry_run: false });
         assert_eq!(p("/skills show tdd"), Plan::SkillsShow("tdd".into()));
         assert_eq!(p("/agent list"), Plan::AgentList);
         assert_eq!(p("/agent show claude"), Plan::AgentInfo("claude".into()));

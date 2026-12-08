@@ -40,6 +40,21 @@ test("slash_discard_asks_before_discarding", async ({ page }) => {
   await expect(page.locator("nsb-workspace .out")).toContainText("Discarded agent changes (in-guest reset to 4e1c2a9).");
 });
 
+test("slash_gc_asks_before_removing_only_the_apps_sandboxes", async ({ page }) => {
+  await openWorkspace(page);
+  await run(page, "/gc --dry-run");
+  const out = page.locator("nsb-workspace .out");
+  await expect(out.getByRole("row", { name: /opencode-91aa4e/ })).toBeVisible();
+  await expect(out).toContainText("2 other stopped sandboxes not created by this app are left alone (use `nanosb gc`).");
+
+  await run(page, "/gc");
+  const dialog = page.getByRole("alertdialog", { name: "Remove 1 stopped sandbox?" });
+  await expect(dialog.getByRole("list", { name: "Affected" })).toContainText("~/.nanosandbox/sandboxes/opencode-91aa4e");
+  await dialog.getByRole("button", { name: "Remove" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(out.getByRole("row", { name: /opencode-91aa4e/ })).toContainText("Removed.");
+});
+
 test("slash_disk_shows_a_table", async ({ page }) => {
   await openWorkspace(page);
   await run(page, "/disk");

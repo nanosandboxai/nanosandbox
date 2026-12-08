@@ -420,6 +420,7 @@ fn import_apply_reports_per_entry() {
         Some(tmp.path().join("./proj").display().to_string())
     );
     assert!(h.ws.is_created(pane.id), "marked only after success");
+    assert!(h.ws.created_sandboxes().contains("web"));
     assert!(h.notified.load(Ordering::SeqCst) > 0);
 
     let recent = crate::recent::read(&h.root.path().join("desktop/recent.json"));

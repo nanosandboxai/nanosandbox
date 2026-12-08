@@ -34,10 +34,14 @@ details.
   resets the clone to that base — the agent's commits and changes are lost.
 - **`/logs [n]`** opens the Sandboxes view on the focused pane's sandbox with
   its Logs tab, starting from the last *n* lines.
-- **`/mounts`, `/disk`, `/gc --dry-run`, `/agent list`, `/agent show <name>`,
+- **`/mounts`, `/disk`, `/agent list`, `/agent show <name>`,
   `/skills show <name>`** show what the TUI shows, as tables and details.
-  The real `/gc` is not run from the app: it would also delete stopped
-  sandboxes the app did not create. Use `nanosb` for it.
+- **`/gc`** removes only stopped sandboxes the app created (including ones
+  whose panes you killed or closed). It asks first, listing every sandbox and
+  directory it will remove, checks each again just before removing it, and
+  reports a result per sandbox. `/gc --dry-run` lists the same without
+  removing anything. Stopped sandboxes the app did not create are never
+  touched; both say how many were left alone — use `nanosb gc` for those.
 - **`/projects`** lists your projects (the TUI's list and the app's recent
   ones); `/projects forget <path>` removes one; `/project <n|path>` selects a
   project in the title bar.

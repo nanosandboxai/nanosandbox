@@ -3,6 +3,7 @@
 pub mod agents;
 pub mod app;
 pub mod fs;
+pub mod gc;
 pub mod images;
 pub mod import;
 pub mod inspect;
