@@ -3,7 +3,7 @@
 //! Resolves agent definitions, skills, and MCP references from a local
 //! registries directory (cloned or shipped as a path).
 
-use crate::config::file::expand_env_vars;
+use crate::config::file::expand_env_vars_with;
 use crate::config::{AgentDefinition, AgentMcpRef, McpServerConfig, ResolvedAgentConfig, SkillDef};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -332,6 +332,17 @@ impl AgentsRegistryClient {
         agent_name: &str,
         extra_skills: &[String],
     ) -> Result<ResolvedAgentConfig, String> {
+        self.resolve_full_with_env(agent_name, extra_skills, &|name| std::env::var(name).ok())
+    }
+
+    /// [`Self::resolve_full`] expanding `${VAR}` in MCP env through `lookup`
+    /// instead of the process environment.
+    pub fn resolve_full_with_env(
+        &self,
+        agent_name: &str,
+        extra_skills: &[String],
+        lookup: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<ResolvedAgentConfig, String> {
         let agent = self.resolve_agent(agent_name)?;
 
         // Collect unique skill names (agent's skills + extras)
@@ -354,7 +365,7 @@ impl AgentsRegistryClient {
         // Resolve MCPs into McpServerConfig
         let mut mcp_servers = HashMap::new();
         for mcp_ref in &agent.mcps {
-            match resolve_mcp_ref(mcp_ref) {
+            match resolve_mcp_ref(mcp_ref, lookup) {
                 Ok(config) => {
                     mcp_servers.insert(mcp_ref.name.clone(), config);
                 }
@@ -819,7 +830,10 @@ fn parse_skill_markdown(fallback_name: &str, content: &str) -> Result<SkillDef, 
 }
 
 /// Resolve an AgentMcpRef into a McpServerConfig.
-fn resolve_mcp_ref(mcp_ref: &AgentMcpRef) -> Result<McpServerConfig, String> {
+fn resolve_mcp_ref(
+    mcp_ref: &AgentMcpRef,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<McpServerConfig, String> {
     let package = mcp_ref
         .package
         .as_ref()
@@ -837,7 +851,7 @@ fn resolve_mcp_ref(mcp_ref: &AgentMcpRef) -> Result<McpServerConfig, String> {
     // Expand env vars
     let mut env = HashMap::new();
     for (k, v) in &mcp_ref.env {
-        match expand_env_vars(v) {
+        match expand_env_vars_with(v, lookup) {
             Ok(expanded) => {
                 env.insert(k.clone(), expanded);
             }
@@ -1138,7 +1152,7 @@ Body here.
             package: Some("@modelcontextprotocol/server-github".to_string()),
             env: HashMap::new(),
         };
-        let config = resolve_mcp_ref(&mcp_ref).unwrap();
+        let config = resolve_mcp_ref(&mcp_ref, &|n| std::env::var(n).ok()).unwrap();
         assert_eq!(config.command, "npx");
         assert_eq!(
             config.args,
@@ -1155,7 +1169,7 @@ Body here.
             package: Some("mcp-server-fetch".to_string()),
             env: HashMap::new(),
         };
-        let config = resolve_mcp_ref(&mcp_ref).unwrap();
+        let config = resolve_mcp_ref(&mcp_ref, &|n| std::env::var(n).ok()).unwrap();
         assert_eq!(config.command, "uvx");
         assert_eq!(config.args, vec!["mcp-server-fetch"]);
     }
@@ -1168,7 +1182,7 @@ Body here.
             package: None,
             env: HashMap::new(),
         };
-        let result = resolve_mcp_ref(&mcp_ref);
+        let result = resolve_mcp_ref(&mcp_ref, &|n| std::env::var(n).ok());
         assert!(result.is_err());
     }
 

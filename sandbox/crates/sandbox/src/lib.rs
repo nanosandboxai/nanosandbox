@@ -76,7 +76,8 @@ pub use config::{
 // SandboxConfig at the nanosandbox level = the agent-aware config (includes agent, skills, mcp etc.)
 pub use config::file::{
     apply_cli_overrides, find_sandbox_file, load_sandbox_file, load_sandbox_files,
-    resolve_sandbox_configs, SandboxFile,
+    load_sandbox_files_isolated, resolve_sandbox_configs, resolve_sandbox_configs_isolated,
+    EnvFileVars, SandboxFile,
 };
 pub use config::AgentSandboxConfig as SandboxConfig;
 pub use error::{Error, Result};

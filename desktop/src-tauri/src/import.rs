@@ -12,9 +12,7 @@
 //! preview carries key names only.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use nanosb_host::apply::{plan_apply, ApplyAction, ApplyFailure, ApplyPlan};
 use serde::Serialize;
@@ -173,24 +171,11 @@ fn config_dir(file: &Path) -> &Path {
     file.parent().unwrap_or(Path::new("."))
 }
 
-/// Serializes manifest loads (see [`with_env_restored`]).
-static LOAD_LOCK: Mutex<()> = Mutex::new(());
-
-/// Run a manifest load and then unset the variables it added to the
-/// process environment. The shared loader exports `env_file` values so
-/// `${VAR}` in `env:` resolves; in the long-lived app they would otherwise
-/// linger (and show as configured keys, reach later creates and child
-/// processes).
-fn with_env_restored<T>(load: impl FnOnce() -> T) -> T {
-    let _guard = LOAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let before: std::collections::HashSet<OsString> = std::env::vars_os().map(|(k, _)| k).collect();
-    let out = load();
-    for (key, _) in std::env::vars_os() {
-        if !before.contains(&key) {
-            std::env::remove_var(&key);
-        }
-    }
-    out
+/// `${VAR}` lookup for a manifest: the process environment, then the
+/// manifest's `env_file` values (which the isolated loader never exports
+/// into this long-lived, multi-threaded process).
+fn env_lookup(vars: &sandbox::EnvFileVars) -> impl Fn(&str) -> Option<String> + '_ {
+    move |name| std::env::var(name).ok().or_else(|| vars.get(name).cloned())
 }
 
 /// The agent an entry runs: its `type:`, else its registry `agent:`.
@@ -235,30 +220,31 @@ fn resolve_each(
         .map_err(|e| format!("Failed to read {}: {}", file.display(), e))?;
     let parsed = sandbox::config::file::parse_sandbox_file(&content)?;
     let dir = config_dir(file);
-    let mut out: Vec<Resolved> = with_env_restored(|| {
-        parsed
-            .sandboxes
-            .iter()
-            .map(|(key, def)| {
-                let single = sandbox::SandboxFile {
-                    defaults: parsed.defaults.clone(),
-                    sandboxes: HashMap::from([(key.clone(), def.clone())]),
-                };
-                let config = sandbox::resolve_sandbox_configs(&single, dir)
-                    .and_then(|mut v| {
-                        v.pop()
-                            .ok_or_else(|| format!("Sandbox '{key}' did not resolve"))
-                    })
-                    .and_then(|entry| {
-                        nanosb_host::apply::resolve_agent_configs(registry, vec![entry])
-                            .map_err(|e| format!("{e:#}"))
-                    })
-                    .map(|mut v| v.remove(0).1);
-                let name = def.name.clone().unwrap_or_else(|| key.clone());
-                (key.clone(), name, config)
-            })
-            .collect()
-    });
+    let mut out: Vec<Resolved> = parsed
+        .sandboxes
+        .iter()
+        .map(|(key, def)| {
+            let single = sandbox::SandboxFile {
+                defaults: parsed.defaults.clone(),
+                sandboxes: HashMap::from([(key.clone(), def.clone())]),
+            };
+            let config = sandbox::resolve_sandbox_configs_isolated(&single, dir)
+                .and_then(|(mut v, vars)| {
+                    let entry = v
+                        .pop()
+                        .ok_or_else(|| format!("Sandbox '{key}' did not resolve"))?;
+                    nanosb_host::apply::resolve_agent_configs_with_env(
+                        registry,
+                        vec![entry],
+                        &env_lookup(&vars),
+                    )
+                    .map_err(|e| format!("{e:#}"))
+                })
+                .map(|mut v| v.remove(0).1);
+            let name = def.name.clone().unwrap_or_else(|| key.clone());
+            (key.clone(), name, config)
+        })
+        .collect();
     // `nanosb apply` refuses a name defined twice.
     let mut seen: HashMap<String, usize> = HashMap::new();
     for (_, name, _) in &out {
@@ -382,16 +368,19 @@ pub fn preview(
     Ok(preview)
 }
 
-/// Load `file` like `nanosb apply`: the CLI loader, then registry agents
+/// Load `file` like `nanosb apply`: the CLI loader (isolated), then registry agents
 /// and skills; labelled for the Sandboxes view.
 pub fn load_for_apply(
     file: &Path,
     registry: Option<&sandbox::AgentsRegistryClient>,
 ) -> Result<Vec<sandbox::AgentSandboxConfig>, ApiError> {
-    let configs = with_env_restored(|| sandbox::load_sandbox_files(&[file.to_path_buf()]))
-        .map_err(conflict)?;
-    let configs = nanosb_host::apply::resolve_agent_configs(registry, configs)
-        .map_err(|e| conflict(format!("{e:#}")))?;
+    // The CLI loader's semantics without exporting env_file values into the
+    // app's process environment (`load_sandbox_files_isolated`).
+    let (configs, vars) =
+        sandbox::load_sandbox_files_isolated(&[file.to_path_buf()]).map_err(conflict)?;
+    let configs =
+        nanosb_host::apply::resolve_agent_configs_with_env(registry, configs, &env_lookup(&vars))
+            .map_err(|e| conflict(format!("{e:#}")))?;
     Ok(configs
         .into_iter()
         .map(|(_, mut c)| {

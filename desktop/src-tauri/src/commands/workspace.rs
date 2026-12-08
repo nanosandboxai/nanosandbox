@@ -798,7 +798,9 @@ fn pane_config(project: &Path, names: &[&str]) -> Result<sandbox::SandboxConfig,
             format!("no sandbox.yml in {}", project.display()),
         )
     })?;
-    let mut entries = sandbox::config::file::load_sandbox_file(&file)
+    // Isolated: never exports the file's env_file values into the app.
+    let mut entries = sandbox::load_sandbox_files_isolated(&[file.clone()])
+        .map(|(entries, _)| entries)
         .map_err(|e| ApiError::new(ApiErrorCode::Conflict, e))?;
     if let Some(i) = entries.iter().position(|(key, cfg)| {
         names

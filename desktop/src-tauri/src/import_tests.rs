@@ -177,7 +177,9 @@ fn import_resolves_relative_paths_like_cli() {
     )
     .unwrap();
     let root = tmp.path().join("sandboxes");
-    let cli = sandbox::load_sandbox_file(&file).unwrap();
+    let cli = sandbox::load_sandbox_files_isolated(&[file.clone()])
+        .unwrap()
+        .0;
     let cli_web = &cli.iter().find(|(k, _)| k == "web").unwrap().1;
     let p = preview(&file, false, None, &root).unwrap();
     let web = entry(&p, "web");
@@ -194,7 +196,9 @@ fn import_resolves_relative_paths_like_cli() {
 
     // The sample manifest: `env_file: sample.env` and `mounts: ./data`.
     let file = manifest_path(&examples()).unwrap();
-    let cli = sandbox::load_sandbox_file(&file).unwrap();
+    let cli = sandbox::load_sandbox_files_isolated(&[file.clone()])
+        .unwrap()
+        .0;
     let p = preview(&file, false, None, &root).unwrap();
     assert_eq!(p.entries.len(), cli.len());
     for (_, c) in &cli {
@@ -234,16 +238,15 @@ fn import_preview_never_exposes_env_values() {
         assert!(!json.contains(secret), "{secret} leaked: {json}");
     }
     assert!(json.contains("IMPORT_TEST_TOKEN"), "names are shown");
-    let guard = LOAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     assert!(
         std::env::var_os("IMPORT_TEST_TOKEN").is_none(),
-        "env-file values do not linger in the app's environment"
+        "env-file values never reach the app's environment"
     );
-    drop(guard);
 
     let file = manifest_path(&examples()).unwrap();
-    let values: Vec<String> = sandbox::load_sandbox_file(&file)
+    let values: Vec<String> = sandbox::load_sandbox_files_isolated(&[file.clone()])
         .unwrap()
+        .0
         .into_iter()
         .flat_map(|(_, c)| c.sandbox.env.into_values())
         .filter(|v| v.len() > 3)
@@ -416,4 +419,43 @@ fn import_apply_refuses_before_touching_anything() {
     assert_eq!(res.unwrap_err().code, ApiErrorCode::Conflict);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(h.ws.snapshot().panes.is_empty());
+}
+
+#[test]
+fn desktop_import_never_sets_process_env() {
+    use std::sync::atomic::AtomicBool;
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("sandbox.yml");
+    std::fs::write(tmp.path().join("only.env"), "NSB_IMPORT_ONLY_7Q3Z=v\n").unwrap();
+    std::fs::write(
+        &file,
+        "defaults:\n  image: alpine\n  env_file: only.env\nsandboxes:\n  a:\n    env:\n      X: \"${NSB_IMPORT_ONLY_7Q3Z}\"\n",
+    )
+    .unwrap();
+    let done = AtomicBool::new(false);
+    let seen = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                if std::env::var_os("NSB_IMPORT_ONLY_7Q3Z").is_some() {
+                    seen.store(true, Ordering::SeqCst);
+                }
+            }
+        });
+        for _ in 0..50 {
+            let p = preview(&file, false, None, &tmp.path().join("sb")).unwrap();
+            assert_eq!(p.entries[0].error, None);
+            let configs = load_for_apply(&file, None).unwrap();
+            assert_eq!(
+                configs[0].sandbox.env.get("X").map(String::as_str),
+                Some("v")
+            );
+        }
+        done.store(true, Ordering::SeqCst);
+    });
+    assert!(!seen.load(Ordering::SeqCst), "seen during a load");
+    assert!(
+        std::env::var_os("NSB_IMPORT_ONLY_7Q3Z").is_none(),
+        "set after"
+    );
 }

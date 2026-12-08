@@ -179,6 +179,15 @@ pub fn parse_sandbox_file(content: &str) -> Result<SandboxFile, String> {
 /// Expand `${VAR}` references in a string from the host environment.
 /// Returns an error if a referenced variable is not set.
 pub fn expand_env_vars(input: &str) -> Result<String, String> {
+    expand_env_vars_with(input, &|name| std::env::var(name).ok())
+}
+
+/// [`expand_env_vars`] reading variables through `lookup` instead of the
+/// process environment.
+pub fn expand_env_vars_with(
+    input: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, String> {
     let mut result = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
 
@@ -195,9 +204,9 @@ pub fn expand_env_vars(input: &str) -> Result<String, String> {
                     }
                 }
             }
-            match std::env::var(&var_name) {
-                Ok(val) => result.push_str(&val),
-                Err(_) => return Err(format!("Environment variable '{}' is not set", var_name)),
+            match lookup(&var_name) {
+                Some(val) => result.push_str(&val),
+                None => return Err(format!("Environment variable '{}' is not set", var_name)),
             }
         } else {
             result.push(c);
@@ -270,6 +279,71 @@ pub fn resolve_sandbox_configs(
     file: &SandboxFile,
     config_dir: &Path,
 ) -> Result<Vec<(String, AgentSandboxConfig)>, String> {
+    resolve_with_scope(file, config_dir, &mut EnvFileScope::Process)
+}
+
+/// `env_file` values not already in the process environment, which
+/// [`resolve_sandbox_configs_isolated`] uses for `${VAR}` expansion in
+/// place of exporting them.
+pub type EnvFileVars = HashMap<String, String>;
+
+/// [`resolve_sandbox_configs`] without touching the process environment:
+/// `env_file` values are kept in a local overlay for `${VAR}` expansion
+/// (process environment first, as when they are exported only if unset)
+/// and returned, so a caller can expand later references (e.g. registry MCP
+/// env) the same way. For long-lived multi-threaded hosts (the desktop app).
+pub fn resolve_sandbox_configs_isolated(
+    file: &SandboxFile,
+    config_dir: &Path,
+) -> Result<(Vec<(String, AgentSandboxConfig)>, EnvFileVars), String> {
+    let mut scope = EnvFileScope::Local(HashMap::new());
+    let configs = resolve_with_scope(file, config_dir, &mut scope)?;
+    let EnvFileScope::Local(vars) = scope else {
+        unreachable!("the scope stays local")
+    };
+    Ok((configs, vars))
+}
+
+/// Where `env_file` values go so `${VAR}` in `env:` resolves.
+enum EnvFileScope {
+    /// Exported into the process environment when unset (the CLI).
+    Process,
+    /// Kept in a local overlay (never exported).
+    Local(EnvFileVars),
+}
+
+impl EnvFileScope {
+    fn absorb(&mut self, vars: &HashMap<String, String>) {
+        for (k, v) in vars {
+            if std::env::var(k).is_ok() {
+                continue;
+            }
+            match self {
+                EnvFileScope::Process => std::env::set_var(k, v),
+                EnvFileScope::Local(local) => {
+                    local.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
+    }
+
+    fn expand(&self, input: &str) -> Result<String, String> {
+        match self {
+            EnvFileScope::Process => expand_env_vars(input),
+            EnvFileScope::Local(local) => expand_env_vars_with(input, &|name| {
+                std::env::var(name)
+                    .ok()
+                    .or_else(|| local.get(name).cloned())
+            }),
+        }
+    }
+}
+
+fn resolve_with_scope(
+    file: &SandboxFile,
+    config_dir: &Path,
+    scope: &mut EnvFileScope,
+) -> Result<Vec<(String, AgentSandboxConfig)>, String> {
     let mut results = Vec::new();
 
     for (key, def) in &file.sandboxes {
@@ -338,33 +412,26 @@ pub fn resolve_sandbox_configs(
         // Env vars merge order: defaults env_file → defaults env → per-sandbox env_file → per-sandbox env
         // env_file vars are injected into the process environment so that ${VAR} references
         // in env: sections resolve correctly without requiring the user to export them first.
+        // (The isolated variant keeps them in a local overlay instead.)
         let mut env = HashMap::new();
         if let Some(ref path) = defaults.env_file {
             let file_vars = load_env_file(path, config_dir)?;
-            for (k, v) in &file_vars {
-                if std::env::var(k).is_err() {
-                    std::env::set_var(k, v);
-                }
-            }
+            scope.absorb(&file_vars);
             env.extend(file_vars);
         }
         if let Some(ref defaults_env) = defaults.env {
             for (k, v) in defaults_env {
-                env.insert(k.clone(), expand_env_vars(v)?);
+                env.insert(k.clone(), scope.expand(v)?);
             }
         }
         if let Some(ref path) = def.env_file {
             let file_vars = load_env_file(path, config_dir)?;
-            for (k, v) in &file_vars {
-                if std::env::var(k).is_err() {
-                    std::env::set_var(k, v);
-                }
-            }
+            scope.absorb(&file_vars);
             env.extend(file_vars);
         }
         if let Some(ref def_env) = def.env {
             for (k, v) in def_env {
-                env.insert(k.clone(), expand_env_vars(v)?);
+                env.insert(k.clone(), scope.expand(v)?);
             }
         }
         config.env = env;
@@ -651,6 +718,36 @@ pub fn load_sandbox_file(path: &Path) -> Result<Vec<(String, AgentSandboxConfig)
 pub fn load_sandbox_files(
     paths: &[std::path::PathBuf],
 ) -> Result<Vec<(String, AgentSandboxConfig)>, String> {
+    load_files_with(paths, &mut |file| load_sandbox_file(file))
+}
+
+/// [`load_sandbox_files`] without touching the process environment (see
+/// [`resolve_sandbox_configs_isolated`]); also returns the `env_file`
+/// values of all files for later `${VAR}` expansion.
+pub fn load_sandbox_files_isolated(
+    paths: &[std::path::PathBuf],
+) -> Result<(Vec<(String, AgentSandboxConfig)>, EnvFileVars), String> {
+    let mut vars = EnvFileVars::new();
+    let configs = load_files_with(paths, &mut |file| {
+        let content = std::fs::read_to_string(file)
+            .map_err(|e| format!("Failed to read {}: {}", file.display(), e))?;
+        let parsed = parse_sandbox_file(&content)?;
+        let config_dir = file.parent().unwrap_or(Path::new("."));
+        let (configs, file_vars) = resolve_sandbox_configs_isolated(&parsed, config_dir)?;
+        for (k, v) in file_vars {
+            vars.entry(k).or_insert(v);
+        }
+        Ok(configs)
+    })?;
+    Ok((configs, vars))
+}
+
+type LoadOne<'a> = dyn FnMut(&Path) -> Result<Vec<(String, AgentSandboxConfig)>, String> + 'a;
+
+fn load_files_with(
+    paths: &[std::path::PathBuf],
+    load_one: &mut LoadOne<'_>,
+) -> Result<Vec<(String, AgentSandboxConfig)>, String> {
     let mut all_configs = Vec::new();
     let mut seen_names: HashMap<String, String> = HashMap::new();
 
@@ -664,7 +761,7 @@ pub fn load_sandbox_files(
             path.clone()
         };
 
-        let configs = load_sandbox_file(&file_path)?;
+        let configs = load_one(&file_path)?;
         let source = file_path.display().to_string();
 
         for (key, config) in configs {
@@ -1907,5 +2004,40 @@ sandboxes:
       auto_sync: false
 "#;
         assert!(parse_sandbox_file(yaml).is_ok());
+    }
+
+    #[test]
+    fn isolated_load_expands_env_file_vars_without_exporting_them() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("iso.env"),
+            "NANOSB_ISO_TEST_A1B2=from-file\n",
+        )
+        .unwrap();
+        let file = dir.path().join("sandbox.yml");
+        std::fs::write(
+            &file,
+            "defaults:\n  image: t:latest\n  env_file: iso.env\nsandboxes:\n  a:\n    env:\n      COPY: \"x-${NANOSB_ISO_TEST_A1B2}\"\n",
+        )
+        .unwrap();
+        let (configs, vars) = load_sandbox_files_isolated(&[file.clone()]).unwrap();
+        assert!(
+            std::env::var_os("NANOSB_ISO_TEST_A1B2").is_none(),
+            "the process environment is untouched"
+        );
+        let env = &configs[0].1.sandbox.env;
+        assert_eq!(env.get("COPY").map(String::as_str), Some("x-from-file"));
+        assert_eq!(
+            env.get("NANOSB_ISO_TEST_A1B2").map(String::as_str),
+            Some("from-file")
+        );
+        assert_eq!(
+            vars.get("NANOSB_ISO_TEST_A1B2").map(String::as_str),
+            Some("from-file")
+        );
+        // Same configs as the exporting loader (which the CLI keeps).
+        let exported = load_sandbox_files(&[file]).unwrap();
+        assert_eq!(exported[0].1.sandbox.env, *env);
+        std::env::remove_var("NANOSB_ISO_TEST_A1B2");
     }
 }

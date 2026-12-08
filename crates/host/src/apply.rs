@@ -57,11 +57,22 @@ pub fn resolve_agent_configs(
     registry: Option<&sandbox::AgentsRegistryClient>,
     sandbox_configs: Vec<(String, sandbox::AgentSandboxConfig)>,
 ) -> anyhow::Result<Vec<(String, sandbox::AgentSandboxConfig)>> {
+    resolve_agent_configs_with_env(registry, sandbox_configs, &|name| std::env::var(name).ok())
+}
+
+/// [`resolve_agent_configs`] expanding `${VAR}` in registry MCP env through
+/// `lookup` (e.g. the process env plus a manifest's `env_file` values from
+/// `sandbox::load_sandbox_files_isolated`) instead of the process env.
+pub fn resolve_agent_configs_with_env(
+    registry: Option<&sandbox::AgentsRegistryClient>,
+    sandbox_configs: Vec<(String, sandbox::AgentSandboxConfig)>,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> anyhow::Result<Vec<(String, sandbox::AgentSandboxConfig)>> {
     let mut resolved_configs: Vec<(String, sandbox::AgentSandboxConfig)> = Vec::new();
     for (key, mut config) in sandbox_configs {
         match (registry, config.agent.as_ref()) {
             (Some(registry), Some(agent_name)) => {
-                match registry.resolve_full(agent_name, &config.skills) {
+                match registry.resolve_full_with_env(agent_name, &config.skills, lookup) {
                     Ok(resolved) => merge_resolved_agent_into_config(&mut config, resolved),
                     Err(e) => {
                         return Err(anyhow::anyhow!(
