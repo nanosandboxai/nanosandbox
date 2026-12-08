@@ -51,23 +51,32 @@ fn resolver_order_is_env_then_login_shell_then_keychain() {
     r.set("OPENAI_API_KEY", "from-keychain").unwrap();
     r.set("OPENROUTER_API_KEY", "from-keychain").unwrap();
 
-    assert_eq!(r.value("ANTHROPIC_API_KEY").as_deref(), Some("from-env"));
-    assert_eq!(r.source("ANTHROPIC_API_KEY"), KeySource::Environment);
-    assert_eq!(r.value("OPENAI_API_KEY").as_deref(), Some("from-shell"));
-    assert_eq!(r.source("OPENAI_API_KEY"), KeySource::LoginShell);
     assert_eq!(
-        r.value("OPENROUTER_API_KEY").as_deref(),
+        r.lookup().value("ANTHROPIC_API_KEY").as_deref(),
+        Some("from-env")
+    );
+    assert_eq!(
+        r.status().source("ANTHROPIC_API_KEY"),
+        KeySource::Environment
+    );
+    assert_eq!(
+        r.lookup().value("OPENAI_API_KEY").as_deref(),
+        Some("from-shell")
+    );
+    assert_eq!(r.status().source("OPENAI_API_KEY"), KeySource::LoginShell);
+    assert_eq!(
+        r.lookup().value("OPENROUTER_API_KEY").as_deref(),
         Some("from-keychain")
     );
-    assert_eq!(r.source("OPENROUTER_API_KEY"), KeySource::Keychain);
-    assert_eq!(r.value("GEMINI_API_KEY"), None);
-    assert_eq!(r.source("GEMINI_API_KEY"), KeySource::Missing);
-    assert!(!r.has("GEMINI_API_KEY"));
-    assert!(r.in_keychain("ANTHROPIC_API_KEY"));
+    assert_eq!(r.status().source("OPENROUTER_API_KEY"), KeySource::Keychain);
+    assert_eq!(r.lookup().value("GEMINI_API_KEY"), None);
+    assert_eq!(r.status().source("GEMINI_API_KEY"), KeySource::Missing);
+    assert!(!r.status().has("GEMINI_API_KEY"));
+    assert!(r.status().in_keychain("ANTHROPIC_API_KEY"));
 
     // Turning the import off forgets the shell's values.
     r.set_login_shell(Ok(HashMap::new()), false);
-    assert_eq!(r.source("OPENAI_API_KEY"), KeySource::Keychain);
+    assert_eq!(r.status().source("OPENAI_API_KEY"), KeySource::Keychain);
 }
 
 #[test]
@@ -80,17 +89,17 @@ fn keychain_writes_are_limited_to_known_single_line_keys() {
     assert!(r.set("GEMINI_API_KEY", "  ").is_err());
     assert!(r.set("GEMINI_API_KEY", "a\nb").is_err());
     r.set("GEMINI_API_KEY", SECRET).unwrap();
-    assert_eq!(r.source("GEMINI_API_KEY"), KeySource::Keychain);
+    assert_eq!(r.status().source("GEMINI_API_KEY"), KeySource::Keychain);
     assert!(r.remove("GEMINI_API_KEY").unwrap());
     assert!(!r.remove("GEMINI_API_KEY").unwrap());
-    assert_eq!(r.source("GEMINI_API_KEY"), KeySource::Missing);
+    assert_eq!(r.status().source("GEMINI_API_KEY"), KeySource::Missing);
 }
 
 #[test]
 fn save_to_keychain_copies_without_the_ui_seeing_the_value() {
     let r = resolver(&[("OPENAI_API_KEY", SECRET)]);
     r.save_to_keychain("OPENAI_API_KEY").unwrap();
-    assert!(r.in_keychain("OPENAI_API_KEY"));
+    assert!(r.status().in_keychain("OPENAI_API_KEY"));
     assert!(r
         .save_to_keychain("GEMINI_API_KEY")
         .unwrap_err()
@@ -300,7 +309,7 @@ fn agent_creation_resolves_env_file_then_env_then_shell_then_keychain() {
         ..Default::default()
     };
     let resolved = |r: &KeyResolver, req: &NewAgentReq| {
-        prepare(req, &|k: &str| r.value(k), false)
+        prepare(req, &|k: &str| r.lookup().value(k), false)
             .map(|p| p.config.sandbox.env.get("CODEX_API_KEY").cloned())
             .unwrap()
     };
@@ -330,5 +339,88 @@ fn agent_creation_resolves_env_file_then_env_then_shell_then_keychain() {
     assert_eq!(
         resolved(&with_env, &from_file).as_deref(),
         Some("from-file")
+    );
+}
+
+/// A keychain that counts reads per key.
+#[derive(Default, Clone)]
+struct CountingStore {
+    inner: std::sync::Arc<MemoryStore>,
+    reads: std::sync::Arc<Mutex<HashMap<String, usize>>>,
+}
+
+impl CountingStore {
+    fn max_reads(&self) -> usize {
+        self.reads
+            .lock()
+            .unwrap()
+            .values()
+            .copied()
+            .max()
+            .unwrap_or(0)
+    }
+    fn reset(&self) {
+        self.reads.lock().unwrap().clear();
+    }
+}
+
+impl SecretStore for CountingStore {
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        *self
+            .reads
+            .lock()
+            .unwrap()
+            .entry(key.to_string())
+            .or_default() += 1;
+        self.inner.get(key)
+    }
+    fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        self.inner.set(key, value)
+    }
+    fn remove(&self, key: &str) -> Result<bool, String> {
+        self.inner.remove(key)
+    }
+    fn label(&self) -> &'static str {
+        "counting keychain"
+    }
+}
+
+#[test]
+fn the_keychain_is_read_at_most_once_per_key_per_request() {
+    let store = CountingStore::default();
+    let r = KeyResolver::new(env_of(&[]), Box::new(store.clone()));
+    r.set("ANTHROPIC_API_KEY", SECRET).unwrap();
+
+    let o = overview(&r, false);
+    assert!(o.rows.len() > 3);
+    assert_eq!(store.max_reads(), 1, "provider_keys overview");
+    assert_eq!(
+        store.reads.lock().unwrap().len(),
+        o.rows.len(),
+        "every known key once"
+    );
+
+    store.reset();
+    let status = r.status();
+    let cat = crate::commands::agents::catalog(&|k| status.has(k));
+    assert!(cat.len() > 3);
+    assert_eq!(store.max_reads(), 1, "agents_catalog");
+
+    // Agent creation looks each key up at most once too.
+    store.reset();
+    let lookup = r.lookup();
+    for _ in 0..3 {
+        assert_eq!(lookup.value("ANTHROPIC_API_KEY").as_deref(), Some(SECRET));
+        assert_eq!(lookup.value("GEMINI_API_KEY"), None);
+        assert_eq!(lookup.value("NOT_A_PROVIDER_KEY"), None);
+    }
+    assert_eq!(store.max_reads(), 1);
+    assert!(
+        !store
+            .reads
+            .lock()
+            .unwrap()
+            .contains_key("NOT_A_PROVIDER_KEY"),
+        "unknown names never reach the keychain"
     );
 }

@@ -11,7 +11,8 @@
 //! the app never writes one to a file. The secure store sits behind
 //! [`SecretStore`]; tests use [`MemoryStore`], never the real keychain.
 
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, RwLock};
@@ -161,6 +162,78 @@ pub struct LoginShellStatus {
 
 type EnvLookup = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+/// One log line for keychain reads that failed in a request (names only).
+fn log_failures(failed: &[String]) {
+    if !failed.is_empty() {
+        eprintln!(
+            "nanosb-desktop: could not read from the keychain: {}",
+            failed.join(", ")
+        );
+    }
+}
+
+/// [`KeyResolver::lookup`]: values for one request, memoized.
+pub struct KeyLookup<'a> {
+    resolver: &'a KeyResolver,
+    cache: RefCell<HashMap<String, Option<String>>>,
+    failed: RefCell<Vec<String>>,
+}
+
+impl KeyLookup<'_> {
+    /// The value agent creation uses for `key`. Stays in Rust.
+    pub fn value(&self, key: &str) -> Option<String> {
+        if let Some(v) = self.cache.borrow().get(key) {
+            return v.clone();
+        }
+        let r = self.resolver;
+        let v = (r.env)(key).or_else(|| r.shell(key)).or_else(|| {
+            known_keys()
+                .contains_key(key)
+                .then(|| r.keychain(key, &mut self.failed.borrow_mut()))
+                .flatten()
+        });
+        self.cache.borrow_mut().insert(key.to_string(), v.clone());
+        v
+    }
+}
+
+impl Drop for KeyLookup<'_> {
+    fn drop(&mut self) {
+        log_failures(&self.failed.borrow());
+    }
+}
+
+/// [`KeyResolver::status`]: key sources for one request.
+pub struct KeyStatus<'a> {
+    resolver: &'a KeyResolver,
+    /// Known key names the keychain holds (read once each).
+    keychain: HashSet<String>,
+}
+
+impl KeyStatus<'_> {
+    /// Where agent creation would find `key`.
+    pub fn source(&self, key: &str) -> KeySource {
+        if (self.resolver.env)(key).is_some() {
+            KeySource::Environment
+        } else if self.resolver.shell(key).is_some() {
+            KeySource::LoginShell
+        } else if self.keychain.contains(key) {
+            KeySource::Keychain
+        } else {
+            KeySource::Missing
+        }
+    }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.source(key) != KeySource::Missing
+    }
+
+    /// Whether the keychain holds `key` (whatever comes first).
+    pub fn in_keychain(&self, key: &str) -> bool {
+        self.keychain.contains(key)
+    }
+}
+
 /// Resolves provider keys for agent creation and reports their sources.
 pub struct KeyResolver {
     env: EnvLookup,
@@ -184,17 +257,6 @@ impl KeyResolver {
         }
     }
 
-    fn keychain(&self, key: &str) -> Option<String> {
-        match self.store.get(key) {
-            Ok(v) => v.filter(|v| !v.is_empty()),
-            Err(e) => {
-                // The message names the key, never a value.
-                eprintln!("nanosb-desktop: {e}");
-                None
-            }
-        }
-    }
-
     fn shell(&self, key: &str) -> Option<String> {
         self.login_shell
             .read()
@@ -203,34 +265,41 @@ impl KeyResolver {
             .cloned()
     }
 
-    /// The value agent creation uses for `key`: app env → login shell →
-    /// keychain. Stays in Rust.
-    pub fn value(&self, key: &str) -> Option<String> {
-        (self.env)(key)
-            .or_else(|| self.shell(key))
-            .or_else(|| self.keychain(key))
-    }
-
-    /// Where [`Self::value`] would find `key`.
-    pub fn source(&self, key: &str) -> KeySource {
-        if (self.env)(key).is_some() {
-            KeySource::Environment
-        } else if self.shell(key).is_some() {
-            KeySource::LoginShell
-        } else if self.keychain(key).is_some() {
-            KeySource::Keychain
-        } else {
-            KeySource::Missing
+    /// One keychain read; a failure is recorded (by name) for one log line.
+    fn keychain(&self, key: &str, failed: &mut Vec<String>) -> Option<String> {
+        match self.store.get(key) {
+            Ok(v) => v.filter(|v| !v.is_empty()),
+            Err(_) => {
+                failed.push(key.to_string());
+                None
+            }
         }
     }
 
-    pub fn has(&self, key: &str) -> bool {
-        self.source(key) != KeySource::Missing
+    /// Value lookups for one request (agent creation): app env → login
+    /// shell → keychain, each key read from the keychain at most once.
+    pub fn lookup(&self) -> KeyLookup<'_> {
+        KeyLookup {
+            resolver: self,
+            cache: RefCell::new(HashMap::new()),
+            failed: RefCell::new(Vec::new()),
+        }
     }
 
-    /// Whether the keychain holds `key` (whatever comes first).
-    pub fn in_keychain(&self, key: &str) -> bool {
-        self.keychain(key).is_some()
+    /// Where every key comes from, for one request: the keychain is read
+    /// once per known key name, up front, and every status question is
+    /// answered from that snapshot.
+    pub fn status(&self) -> KeyStatus<'_> {
+        let mut failed = Vec::new();
+        let keychain = known_keys()
+            .into_keys()
+            .filter(|key| self.keychain(key, &mut failed).is_some())
+            .collect();
+        log_failures(&failed);
+        KeyStatus {
+            resolver: self,
+            keychain,
+        }
     }
 
     pub fn store_label(&self) -> &'static str {
@@ -329,12 +398,13 @@ pub struct ProviderKeys {
 
 /// Every known key's row, sorted by name.
 pub fn overview(resolver: &KeyResolver, import_login_shell: bool) -> ProviderKeys {
+    let status = resolver.status();
     ProviderKeys {
         rows: known_keys()
             .into_iter()
             .map(|(key, used_by)| ProviderKeyRow {
-                source: resolver.source(&key),
-                in_keychain: resolver.in_keychain(&key),
+                source: status.source(&key),
+                in_keychain: status.in_keychain(&key),
                 key,
                 used_by,
             })

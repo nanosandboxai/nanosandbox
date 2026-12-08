@@ -330,6 +330,10 @@ Every choice is saved by the Rust core to `settings.json` (see
   in-memory fake, and building the real store in a test build panics, so no
   test can touch the real Keychain / Secret Service.
 - Only provider key names the catalog knows can be saved, removed or imported.
+- The keychain is read at most once per key name per request: the Provider
+  keys page, `agents_catalog` and `env_keys` take one snapshot of which known
+  keys it holds, and agent creation memoizes its lookups; unknown names never
+  reach it. Read failures are logged once per request, by key name only.
 - *Import from login shell* is **off by default**. When on, the app runs
   `$SHELL -l -c` once at launch (and when the switch is turned on) with a
   script that prints a marker and then `env -0`, so whatever the profile

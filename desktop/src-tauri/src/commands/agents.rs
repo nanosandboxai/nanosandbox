@@ -132,7 +132,10 @@ fn recent_file() -> PathBuf {
 pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> {
     let auto_sync = sandbox::UserSettings::load().gitsync.auto_sync;
     let keys = app.state::<super::keys::Keys>().inner().clone();
-    let prepared = prepare(&req, &|k: &str| keys.value(k), auto_sync)?;
+    let prepared = {
+        let lookup = keys.lookup();
+        prepare(&req, &|k: &str| lookup.value(k), auto_sync)?
+    };
     let status = super::sandboxes::current_status(app)?;
     if !status.compatible {
         return Err(ApiError::new(
@@ -185,7 +188,11 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
 #[tauri::command]
 pub async fn agents_catalog(app: AppHandle) -> Result<Vec<AgentOption>, ApiError> {
     let keys = app.state::<super::keys::Keys>().inner().clone();
-    blocking(move || Ok(catalog(&|k| keys.has(k)))).await
+    blocking(move || {
+        let status = keys.status();
+        Ok(catalog(&|k| status.has(k)))
+    })
+    .await
 }
 
 /// Create an agent into a new pane (see [`start_create`]).
@@ -209,10 +216,11 @@ pub fn agent_add_command(req: NewAgentReq) -> Result<String, ApiError> {
 pub async fn env_keys(app: AppHandle, keys: Vec<String>) -> Result<Vec<ProviderStatus>, ApiError> {
     let resolver = app.state::<super::keys::Keys>().inner().clone();
     blocking(move || {
+        let status = resolver.status();
         Ok(keys
             .into_iter()
             .map(|key| ProviderStatus {
-                configured: resolver.has(&key),
+                configured: status.has(&key),
                 key,
             })
             .collect())
