@@ -79,20 +79,25 @@ pub struct GcScan {
     pub clone_trees: usize,
 }
 
-/// `/gc`'s scan: every `<root>/sandboxes/<name>` directory for which
-/// `is_running(name)` is false, and the number of clone trees. Sorted.
-pub fn gc_scan(root: &Path, is_running: impl Fn(&str) -> bool) -> GcScan {
+/// `/gc`'s scan under one state `root`: every `<root>/sandboxes/<name>`
+/// directory whose supervisor is not running — liveness is checked in that
+/// same directory (its `control.sock` / `state.json`), never under another
+/// root — and the number of clone trees. Callers pass
+/// [`crate::supervisor::nanosb_home`] (the TUI and the desktop alike).
+pub fn gc_scan(root: &Path) -> GcScan {
+    gc_scan_with(root, |dir| {
+        crate::supervisor::client::SupervisorClient::at(dir.to_path_buf()).is_running()
+    })
+}
+
+/// [`gc_scan`] with the liveness check injected; `is_running` gets the
+/// directory under `root`. Sorted.
+pub fn gc_scan_with(root: &Path, is_running: impl Fn(&Path) -> bool) -> GcScan {
     let mut dead_dirs = Vec::new();
     if let Ok(entries) = std::fs::read_dir(root.join("sandboxes")) {
         for e in entries.flatten() {
             let dir = e.path();
-            if !dir.is_dir() {
-                continue;
-            }
-            let Some(name) = dir.file_name().map(|n| n.to_string_lossy().to_string()) else {
-                continue;
-            };
-            if !is_running(&name) {
+            if dir.is_dir() && !is_running(&dir) {
                 dead_dirs.push(dir);
             }
         }
@@ -148,7 +153,7 @@ mod tests {
             std::fs::create_dir_all(root.path().join(d)).unwrap();
         }
         std::fs::write(root.path().join("sandboxes/stray-file"), "").unwrap();
-        let scan = gc_scan(root.path(), |n| n == "live");
+        let scan = gc_scan_with(root.path(), |d| d.ends_with("live"));
         assert_eq!(scan.dead_dirs, vec![root.path().join("sandboxes/dead")]);
         assert_eq!(scan.clone_trees, 2);
         assert_eq!(
@@ -156,9 +161,26 @@ mod tests {
             "gc: 1 dead supervisor dir(s) found; 2 clone tree(s) present (use `nanosb gc` for reference-aware clone cleanup)."
         );
         // A missing root scans as empty.
-        assert_eq!(
-            gc_scan(&root.path().join("nope"), |_| false),
-            GcScan::default()
-        );
+        assert_eq!(gc_scan(&root.path().join("nope")), GcScan::default());
+    }
+
+    /// Liveness is read under the scanned root: a sandbox whose control
+    /// socket listens there is kept, a stopped one is listed — whatever
+    /// `NANOSB_HOME` / `HOME` say (no env is read).
+    #[test]
+    fn gc_scan_checks_liveness_under_the_scanned_root() {
+        let root = tempfile::tempdir().unwrap();
+        let live = root.path().join("sandboxes/live");
+        let stopped = root.path().join("sandboxes/stopped");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::create_dir_all(&stopped).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(live.join("control.sock")).unwrap();
+        std::fs::write(
+            stopped.join("state.json"),
+            r#"{"sandbox_name":"stopped","state":"stopped","pid":null,"exit_code":0,"started_at":"0","config_hash":"","supervisor_pid":null}"#,
+        )
+        .unwrap();
+        let scan = gc_scan(root.path());
+        assert_eq!(scan.dead_dirs, vec![stopped]);
     }
 }

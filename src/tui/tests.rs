@@ -1805,6 +1805,59 @@ fn ensure_fake_running_supervisor() {
     });
 }
 
+/// `/gc` scans `$NANOSB_HOME/sandboxes` and checks each supervisor's
+/// liveness in that same directory: the running fixture (`sbox-1`, see
+/// [`ensure_fake_running_supervisor`]) is kept, a stopped one is removed
+/// only by the real run, and `$HOME/.nanosandbox` is never scanned.
+#[tokio::test]
+async fn gc_scans_and_checks_liveness_under_nanosb_home() {
+    ensure_fake_running_supervisor();
+    let root = nanosb_host::supervisor::nanosb_home();
+    let home = std::env::var("HOME").unwrap_or_default();
+    assert_ne!(
+        root,
+        std::path::Path::new(&home).join(".nanosandbox"),
+        "the fixture root differs from HOME's"
+    );
+    let running = root.join("sandboxes").join("sbox-1");
+    let stopped = root.join("sandboxes").join("gc-stopped-fixture");
+    std::fs::create_dir_all(&stopped).unwrap();
+    std::fs::write(
+        stopped.join("state.json"),
+        serde_json::json!({
+            "sandbox_name": "gc-stopped-fixture",
+            "state": "stopped",
+            "pid": null,
+            "exit_code": 0,
+            "started_at": "0",
+            "config_hash": "",
+            "supervisor_pid": null,
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let scan = nanosb_host::disk::gc_scan(&root);
+    assert!(scan.dead_dirs.contains(&stopped), "{scan:?}");
+    assert!(!scan.dead_dirs.contains(&running), "{scan:?}");
+
+    let mut app = App::new();
+    app.panels.push(AgentPanel::new("claude"));
+    app.focused_panel = 0;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    handle_command(&mut app, Command::Gc { dry_run: true }, &tx).await;
+    assert!(stopped.is_dir(), "a dry run removes nothing");
+    handle_command(&mut app, Command::Gc { dry_run: false }, &tx).await;
+    assert!(!stopped.exists(), "the stopped sandbox dir is reclaimed");
+    assert!(running.is_dir(), "the running sandbox dir is kept");
+    let last = app.panels[0].chat_history.last().unwrap();
+    assert!(
+        last.content.contains("dead supervisor dir(s) removed"),
+        "{}",
+        last.content
+    );
+}
+
 #[tokio::test]
 async fn console_read_error_keeps_panel_and_reconnects() {
     ensure_fake_running_supervisor();

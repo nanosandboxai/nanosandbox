@@ -59,6 +59,19 @@ impl SupervisorClient {
         }
     }
 
+    /// A client for the sandbox whose state directory is `sandbox_dir` (any
+    /// state root, e.g. one a gc scan walks), named after the directory.
+    pub fn at(sandbox_dir: PathBuf) -> Self {
+        let sandbox_name = sandbox_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        Self {
+            sandbox_name,
+            sandbox_dir,
+        }
+    }
+
     /// Get the sandbox directory path.
     pub fn sandbox_dir(&self) -> &Path {
         &self.sandbox_dir

@@ -598,8 +598,10 @@ changes are never written to `refs/heads/*` — you review and apply them yourse
 (`git fetch origin refs/nanosb/<id>` or the equivalent). Non-git project
 directories are never modified (the repo is initialised inside the clone).
 
-Housekeeping: `/disk` shows state usage, `/gc` reclaims dead supervisor dirs
-(detected by live control-socket/PID liveness), and `nanosb gc` /
+Housekeeping: `/disk` shows state usage and `/gc` reclaims dead supervisor dirs,
+both under `$NANOSB_HOME` (default `~/.nanosandbox`); `/gc` checks each
+sandbox's liveness (control socket / supervisor PID) in the same directory it
+would remove, and `nanosb gc` /
 `nanosb cleanup --dry-run` reclaim disk without touching session-referenced
 clones.
 

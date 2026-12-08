@@ -265,7 +265,7 @@ they touch and run only on *yes*.
 | `/logs [n]` | Opens the Sandboxes view on the focused pane's sandbox, Logs tab, starting with its last *n* lines (default 50, at most 2000) |
 | `/stop`, `/restart`, `/pause`, `/resume` | Lifecycle of the targeted pane's sandbox |
 | `/disk` | Sizes of `$NANOSB_HOME/{clones,sandboxes,sessions,bundles,images}` |
-| `/gc --dry-run` | The dead supervisor directories `/gc` would remove (nothing is removed) |
+| `/gc --dry-run` | The dead supervisor directories under `$NANOSB_HOME/sandboxes` that the TUI's `/gc` would remove — the same scan, liveness checked in each directory (nothing is removed) |
 | `/gc` | **Not available** — see [Known limitations](#known-limitations) |
 | `/projects` | The TUI's registered projects (`~/.nanosandbox/projects.json`) and the app's `recent.json`, as one list |
 | `/projects forget <path>` | Removes the project from both lists; the title-bar switcher refreshes |
@@ -347,7 +347,9 @@ driver, so the screen flows are covered by Playwright against the mock IPC.
   listing (and removal) answer an error instead of guessing which images are
   in use; remove the stray directory to recover.
 - **No real `/gc`.** The TUI's `/gc` deletes the state directory of every
-  sandbox on this host whose supervisor is not running — including stopped
+  sandbox under `$NANOSB_HOME/sandboxes` whose supervisor is not running (the
+  TUI used to scan `$HOME/.nanosandbox` while checking liveness under
+  `$NANOSB_HOME`; both now use `$NANOSB_HOME`) — including stopped
   sandboxes the app did not create (CLI, other front ends). The app does not
   run it; `/gc --dry-run` lists what it would remove, and `nanosb` /gc does it.
 - **`/destroy` and older panes.** Panes restored from a `workspace.json`

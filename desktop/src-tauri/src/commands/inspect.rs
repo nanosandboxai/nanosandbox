@@ -30,10 +30,9 @@ pub fn run(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
             Ok(open_logs(sandbox, count))
         }
         Plan::Disk => Ok(disk_table(&nanosb_host::supervisor::nanosb_home())),
-        Plan::GcDryRun => Ok(gc_dry_run(
-            &nanosb_host::supervisor::nanosb_home(),
-            |name| nanosb_host::supervisor::client::SupervisorClient::new(name).is_running(),
-        )),
+        Plan::GcDryRun => Ok(gc_dry_run(&nanosb_host::supervisor::nanosb_home(), |dir| {
+            nanosb_host::supervisor::client::SupervisorClient::at(dir.to_path_buf()).is_running()
+        })),
         Plan::SkillsShow(name) => skill_details(&AgentsRegistryClient::load_default(), &name),
         Plan::AgentList => Ok(agent_table(&AgentsRegistryClient::load_default())),
         Plan::AgentInfo(name) => agent_details(&AgentsRegistryClient::load_default(), &name),
@@ -73,8 +72,8 @@ pub fn disk_table(root: &Path) -> CommandOutcome {
 
 /// `/gc --dry-run`: the dead supervisor directories the TUI's `/gc` would
 /// remove under `root` (nothing is removed).
-pub fn gc_dry_run(root: &Path, is_running: impl Fn(&str) -> bool) -> CommandOutcome {
-    let scan = disk::gc_scan(root, is_running);
+pub fn gc_dry_run(root: &Path, is_running: impl Fn(&Path) -> bool) -> CommandOutcome {
+    let scan = disk::gc_scan_with(root, is_running);
     CommandOutcome::Table {
         title: "gc dry run".into(),
         columns: vec!["Dead supervisor dir".into(), "Size".into()],
@@ -271,7 +270,8 @@ mod tests {
         for d in ["sandboxes/live", "sandboxes/dead", "clones/c"] {
             std::fs::create_dir_all(root.path().join(d)).unwrap();
         }
-        let CommandOutcome::Table { rows, note, .. } = gc_dry_run(root.path(), |n| n == "live")
+        let CommandOutcome::Table { rows, note, .. } =
+            gc_dry_run(root.path(), |d| d.ends_with("live"))
         else {
             panic!("table")
         };

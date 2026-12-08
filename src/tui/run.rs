@@ -3078,21 +3078,22 @@ fn handle_apply(app: &mut App, force: bool) {
     push_panel_message(app, content);
 }
 
-/// `/disk` — report nanosb state directory sizes ([`nanosb_host::disk`]).
+/// `/disk` — report nanosb state directory sizes ([`nanosb_host::disk`])
+/// under `$NANOSB_HOME` (default `~/.nanosandbox`), the root `/gc` uses.
 fn handle_disk_usage(app: &mut App) {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let root = std::path::PathBuf::from(home).join(".nanosandbox");
+    let root = nanosb_host::supervisor::nanosb_home();
     let lines = nanosb_host::disk::usage_lines(&nanosb_host::disk::usage(&root));
     push_panel_message(app, lines.join("\n"));
 }
 
 /// `/gc [--dry-run]` — reclaim dead supervisor dirs + unreferenced clone trees.
+///
+/// Scans and checks liveness under one state root, `$NANOSB_HOME` (default
+/// `~/.nanosandbox`): scanning `$HOME/.nanosandbox` while checking liveness
+/// under `$NANOSB_HOME` could remove a running sandbox's directory.
 fn handle_gc(app: &mut App, dry_run: bool) {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let root = std::path::PathBuf::from(home).join(".nanosandbox");
-    let scan = nanosb_host::disk::gc_scan(&root, |name| {
-        crate::supervisor::client::SupervisorClient::new(name).is_running()
-    });
+    let root = nanosb_host::supervisor::nanosb_home();
+    let scan = nanosb_host::disk::gc_scan(&root);
     if !dry_run {
         for dir in &scan.dead_dirs {
             let _ = std::fs::remove_dir_all(dir);
