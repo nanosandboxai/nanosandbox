@@ -105,6 +105,24 @@ pub fn record(file: &Path, path: &str, now_ms: u64) -> std::io::Result<Vec<Recen
     Ok(list)
 }
 
+/// Remove `path` from `file` (`/projects forget`); `true` when it was
+/// there. A file that cannot be read or parsed is an error and is left
+/// alone.
+pub fn forget(file: &Path, path: &str) -> std::io::Result<bool> {
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut list = read_checked(file).map_err(std::io::Error::other)?;
+    let before = list.len();
+    let canonical = std::fs::canonicalize(path).ok();
+    list.retain(|r| {
+        r.path != path && (canonical.is_none() || std::fs::canonicalize(&r.path).ok() != canonical)
+    });
+    if list.len() == before {
+        return Ok(false);
+    }
+    write_atomic(file, &list)?;
+    Ok(true)
+}
+
 fn write_atomic(file: &Path, list: &[RecentProject]) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let dir = file.parent().unwrap_or_else(|| Path::new("."));
@@ -230,5 +248,29 @@ mod tests {
         let file = dir.path().join("recent.json");
         record(&file, "/code/a", 1).unwrap();
         assert_eq!(read_recent_projects(&file), vec![PathBuf::from("/code/a")]);
+    }
+
+    #[test]
+    fn forget_removes_an_entry_and_never_clobbers_a_bad_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent.json");
+        assert!(
+            !forget(&file, "/a").unwrap(),
+            "missing file: nothing to forget"
+        );
+        record(&file, "/a", 1).unwrap();
+        record(&file, "/b", 2).unwrap();
+        assert!(forget(&file, "/a").unwrap());
+        assert_eq!(
+            read(&file)
+                .iter()
+                .map(|r| r.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["/b"]
+        );
+        assert!(!forget(&file, "/a").unwrap());
+        std::fs::write(&file, "{not json").unwrap();
+        assert!(forget(&file, "/b").is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{not json");
     }
 }

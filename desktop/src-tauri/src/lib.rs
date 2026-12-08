@@ -59,6 +59,10 @@ pub fn run() {
                     commands::app::refresh_runtime(&handle).ok();
                 })?;
             watchers::Watchers::spawn(app.handle().clone())?;
+            // `/sync`'s global default is the TUI's `[gitsync]` setting.
+            tauri::Manager::state::<commands::workspace::Workspace>(app)
+                .set_gitsync(sandbox::settings::UserSettings::load().gitsync);
+            commands::workflow::spawn_commit_poller(app.handle().clone())?;
             persist::start(app.handle(), home, load_warning)?;
             Ok(())
         })
@@ -83,6 +87,7 @@ pub fn run() {
             commands::workspace::pane_show,
             commands::workspace::pane_kill,
             commands::workspace::command_run,
+            commands::workflow::command_confirm,
             commands::workspace::pane_changed_files,
             commands::workspace::pane_diff,
             commands::workspace::project_branches,

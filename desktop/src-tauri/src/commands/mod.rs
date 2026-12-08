@@ -4,15 +4,18 @@ pub mod agents;
 pub mod app;
 pub mod fs;
 pub mod images;
+pub mod inspect;
 pub mod logs;
 pub mod palette;
 pub mod project;
+pub mod projects_cmd;
 pub mod pty;
 pub mod sandboxes;
 pub mod secrets;
 pub mod settings;
 pub mod snapshots;
 pub mod volumes;
+pub mod workflow;
 pub mod workspace;
 pub mod ws_upload;
 

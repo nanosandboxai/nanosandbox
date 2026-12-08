@@ -100,6 +100,11 @@ pub struct PersistedPane {
     /// down.
     #[serde(default)]
     pub project_clone: Option<PersistedClone>,
+    /// The desktop created this pane's agent (New agent, `/add`); attached
+    /// panes and files from before this field read `false`, so `/destroy`
+    /// leaves them alone.
+    #[serde(default)]
+    pub created: bool,
 }
 
 /// A [`ProjectMount`] in saved form (`ProjectMount` itself is not
@@ -677,6 +682,7 @@ mod tests {
             project: None,
             branch: None,
             project_clone: None,
+            created: false,
         }
     }
 

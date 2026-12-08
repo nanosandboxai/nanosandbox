@@ -24,6 +24,9 @@ use crate::error::{ApiError, ApiErrorCode};
 /// Lines a fresh follow starts with (the tail of the log).
 pub const LOG_TAIL: usize = 500;
 
+/// The most history lines a follow asks for (the Logs tab keeps 2000).
+pub const MAX_FOLLOW_TAIL: usize = 2000;
+
 /// One log line as the WebView sees it. `cursor` is a string (a `u64` does
 /// not fit a JS number); pass the last one back to `logs_follow` to resume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -183,8 +186,27 @@ pub fn start_follow(
     cursor: Option<&str>,
     sink: impl LogSink,
 ) -> Result<Follow, ApiError> {
+    start_follow_tail(client, capabilities, sandbox, cursor, None, sink)
+}
+
+/// [`start_follow`], where a fresh follow first sends the last `tail` lines
+/// (`None` = [`LOG_TAIL`]; `/logs n` asks for `n`).
+pub fn start_follow_tail(
+    client: &SandboxClient,
+    capabilities: &[String],
+    sandbox: &str,
+    cursor: Option<&str>,
+    tail: Option<usize>,
+    sink: impl LogSink,
+) -> Result<Follow, ApiError> {
     require_cap(capabilities, "logs")?;
-    let FollowRequest { tail, start, last } = follow_request(cursor)?;
+    let mut req = follow_request(cursor)?;
+    if req.tail.is_some() {
+        if let Some(n) = tail {
+            req.tail = Some(n.clamp(1, MAX_FOLLOW_TAIL));
+        }
+    }
+    let FollowRequest { tail, start, last } = req;
     let stream = client
         .sandbox(sandbox.to_string())
         .logs_stream(tail, start, None)?;
@@ -273,6 +295,7 @@ pub async fn logs_follow(
     app: AppHandle,
     sandbox: String,
     cursor: Option<String>,
+    tail: Option<usize>,
     on_line: Channel<LogEvent>,
 ) -> Result<LogsHandle, ApiError> {
     blocking(move || {
@@ -287,11 +310,12 @@ pub async fn logs_follow(
             ),
             other => other.into(),
         })?;
-        let follow = start_follow(
+        let follow = start_follow_tail(
             &client,
             &status.capabilities,
             &sandbox,
             cursor.as_deref(),
+            tail,
             on_line,
         )?;
         Ok(app.state::<LogStreams>().insert(follow))
@@ -384,6 +408,32 @@ mod tests {
         assert!(req.contains(r#""cursor":42"#), "resumes after 41: {req}");
         assert!(req.contains(r#""follow":true"#), "{req}");
         assert!(!req.contains("tail"), "a resume sends no tail: {req}");
+    }
+
+    #[test]
+    fn logs_n_asks_for_n_lines_of_history() {
+        let h = FakeHelper::start();
+        h.push_script(r#"{"type":"ok","version":"1"}"#);
+        h.push_response(&Response::Event(StreamEvent::Done));
+        let client = SandboxClient::connect(h.path()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let follow =
+            start_follow_tail(&client, &caps(), "box", None, Some(20), Collect(tx)).unwrap();
+        assert_eq!(recv(&rx), LogEvent::End { error: None });
+        follow.stop();
+        let req = &h.requests()[0];
+        assert!(req.contains(r#""tail":20"#), "{req}");
+
+        // A resume ignores the tail: it continues after its cursor.
+        h.push_script(r#"{"type":"ok","version":"1"}"#);
+        h.push_response(&Response::Event(StreamEvent::Done));
+        let (tx, rx) = mpsc::channel();
+        let follow =
+            start_follow_tail(&client, &caps(), "box", Some("3"), Some(20), Collect(tx)).unwrap();
+        assert_eq!(recv(&rx), LogEvent::End { error: None });
+        follow.stop();
+        let req = h.requests().last().cloned().unwrap();
+        assert!(!req.contains("tail"), "{req}");
     }
 
     #[test]

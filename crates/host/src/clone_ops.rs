@@ -58,19 +58,36 @@ pub fn sync_dry_run(pm: Option<&ProjectMount>) -> String {
     .unwrap_or_else(|| "dry-run: no panel.".to_string())
 }
 
+/// `/sync`'s facts: `Git sync`, `Notify on commit` and `Branch` (the clone
+/// branch, or `None` before the source branch exists).
+pub fn sync_status_fields(
+    auto: bool,
+    notify_on_commit: bool,
+    pm: Option<&ProjectMount>,
+) -> (&'static str, &'static str, Option<String>) {
+    (
+        if auto { "ON (unsafe)" } else { "OFF (safe)" },
+        if notify_on_commit { "ON" } else { "OFF" },
+        pm.and_then(|pm| pm.created_branches.first())
+            .map(|(_, b)| b.clone()),
+    )
+}
+
 /// `/sync`: the auto-sync state, the notify setting and the clone branch.
 pub fn sync_status(auto: bool, notify_on_commit: bool, pm: Option<&ProjectMount>) -> String {
-    let branch_info = match pm.and_then(|pm| pm.created_branches.first()) {
-        Some((_, b)) => format!("Branch: {}", b),
-        None => "No source branch created yet".to_string(),
+    let (sync, notify, branch) = sync_status_fields(auto, notify_on_commit, pm);
+    let branch_info = match branch {
+        Some(b) => format!("Branch: {}", b),
+        None => NO_SOURCE_BRANCH.to_string(),
     };
     format!(
         "Git sync: {}\nNotify on commit: {}\n{}",
-        if auto { "ON (unsafe)" } else { "OFF (safe)" },
-        if notify_on_commit { "ON" } else { "OFF" },
-        branch_info,
+        sync, notify, branch_info,
     )
 }
+
+/// What `/sync` says before the source branch exists.
+pub const NO_SOURCE_BRANCH: &str = "No source branch created yet";
 
 /// Create the source branch if setup deferred it (`/sync on`, `/sync now`).
 pub fn ensure_source_branch(pm: &mut ProjectMount) -> Result<(), String> {

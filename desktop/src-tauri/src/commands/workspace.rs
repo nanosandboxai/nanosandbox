@@ -48,6 +48,15 @@ struct Inner {
     env: HashMap<u32, BTreeMap<String, String>>,
     /// The title bar's selected project (`None` = all projects).
     selected: Option<String>,
+    /// Panes whose agent the desktop created (New agent, `/add`), as opposed
+    /// to panes attached to an existing sandbox: only these are `/destroy`ed.
+    created: HashSet<u32>,
+    /// `/sync on|off` per pane (unset = the global `gitsync.auto_sync`).
+    sync_override: HashMap<u32, bool>,
+    /// The clone `HEAD` the commit poller last saw, per pane.
+    heads: HashMap<u32, String>,
+    /// `[gitsync]` from the user settings (the TUI's defaults).
+    gitsync: sandbox::settings::GitSyncSettings,
 }
 
 /// The workspace, managed by Tauri.
@@ -84,6 +93,7 @@ impl Workspace {
     /// `Loading { step }` (so its terminal does not open yet).
     pub fn add_creating(&self, pane: NewPane, step: &str) -> u32 {
         let id = self.add(pane, None);
+        self.lock().created.insert(id);
         self.set_status(
             id,
             PaneStatus::Loading {
@@ -144,6 +154,7 @@ impl Workspace {
                         .projects
                         .get(&p.id)
                         .map(|pp| PersistedClone::from_mount(&pp.mount, pp.base.clone())),
+                    created: inner.created.contains(&p.id),
                 })
                 .collect(),
             focused: store.focused_id(),
@@ -170,7 +181,11 @@ impl Workspace {
     pub fn from_persisted(saved: PersistedWorkspace) -> Self {
         let mut panes = Vec::new();
         let mut projects = HashMap::new();
+        let mut created = HashSet::new();
         for p in saved.panes {
+            if p.created {
+                created.insert(p.id);
+            }
             if let Some(clone) = &p.project_clone {
                 projects.insert(
                     p.id,
@@ -201,6 +216,8 @@ impl Workspace {
                 projects,
                 env: HashMap::new(),
                 selected: saved.project,
+                created,
+                ..Inner::default()
             }),
         }
     }
@@ -220,8 +237,7 @@ impl Workspace {
     /// clone (if any), which the caller tears down on that evidence.
     pub fn drop_pane(&self, id: u32) -> Option<ProjectMount> {
         let mut inner = self.lock();
-        inner.store.remove(id);
-        inner.env.remove(&id);
+        inner.forget_pane(id);
         inner.projects.remove(&id).map(|p| p.mount)
     }
 
@@ -266,6 +282,122 @@ impl Workspace {
         }
     }
 
+    /// `/kill` pane `id`: kill its sandbox, tear down its project clone and
+    /// remove the pane. On a failed kill the pane and its clone stay. The
+    /// caller closes the pane's terminal. Returns `(sandbox, teardown)`.
+    pub(crate) fn kill_pane(
+        &self,
+        id: u32,
+        killer: &dyn crate::agents::SandboxKiller,
+    ) -> Result<(String, Teardown), ApiError> {
+        let sandbox = self.sandbox_of(id)?;
+        let mut project = self.lock().projects.remove(&id);
+        match kill_and_teardown(killer, &sandbox, project.as_mut().map(|p| &mut p.mount)) {
+            Ok(t) => {
+                self.lock().forget_pane(id);
+                Ok((sandbox, t))
+            }
+            Err(e) => {
+                if let Some(p) = project {
+                    self.lock().projects.insert(id, p);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Pane `id`'s sandbox name.
+    pub(crate) fn sandbox_of(&self, id: u32) -> Result<String, ApiError> {
+        self.lock()
+            .store
+            .get(id)
+            .map(|p| p.sandbox.clone())
+            .ok_or_else(|| not_found(id))
+    }
+
+    /// Run `f` on pane `id`'s project clone (`None` = the pane has none),
+    /// with the workspace locked: keep `f` short.
+    pub(crate) fn with_project<R>(
+        &self,
+        id: u32,
+        f: impl FnOnce(Option<&mut PaneProject>) -> R,
+    ) -> Result<R, ApiError> {
+        let mut inner = self.lock();
+        inner.store.get(id).ok_or_else(|| not_found(id))?;
+        Ok(f(inner.projects.get_mut(&id)))
+    }
+
+    /// `[gitsync]` from the user settings (set at startup).
+    pub(crate) fn gitsync(&self) -> sandbox::settings::GitSyncSettings {
+        self.lock().gitsync.clone()
+    }
+
+    pub(crate) fn set_gitsync(&self, gitsync: sandbox::settings::GitSyncSettings) {
+        self.lock().gitsync = gitsync;
+    }
+
+    /// Whether pane `id` auto-syncs: its `/sync on|off`, else the setting.
+    pub(crate) fn auto_sync(&self, id: u32) -> bool {
+        let inner = self.lock();
+        inner
+            .sync_override
+            .get(&id)
+            .copied()
+            .unwrap_or(inner.gitsync.auto_sync)
+    }
+
+    pub(crate) fn set_sync_override(&self, id: u32, on: bool) -> Result<(), ApiError> {
+        let mut inner = self.lock();
+        inner.store.get(id).ok_or_else(|| not_found(id))?;
+        inner.sync_override.insert(id, on);
+        Ok(())
+    }
+
+    /// Whether the desktop created pane `id`'s agent (see `Inner::created`).
+    pub(crate) fn is_created(&self, id: u32) -> bool {
+        self.lock().created.contains(&id)
+    }
+
+    /// Every pane, in order.
+    pub(crate) fn panes(&self) -> Vec<Pane> {
+        self.lock().store.panes.clone()
+    }
+
+    /// The commit poller's input: every pane with a project clone.
+    pub(crate) fn commit_inputs(&self) -> Vec<(u32, nanosb_host::clone_ops::CommitSyncInput)> {
+        let inner = self.lock();
+        inner
+            .projects
+            .iter()
+            .map(|(id, p)| {
+                (
+                    *id,
+                    nanosb_host::clone_ops::CommitSyncInput {
+                        worktree: p.mount.worktree_base.clone(),
+                        created_branches: p.mount.created_branches.clone(),
+                        last_known_head: inner.heads.get(id).cloned(),
+                        sync_override: inner.sync_override.get(id).copied(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Record the poller's view of pane `id`'s clone `HEAD`; a first `base`
+    /// fills in a missing `/diff` base.
+    pub(crate) fn record_head(&self, id: u32, head: Option<String>, base: Option<String>) {
+        let mut inner = self.lock();
+        if inner.store.get(id).is_none() {
+            return;
+        }
+        if let Some(head) = head {
+            inner.heads.insert(id, head);
+        }
+        if let (Some(base), Some(p)) = (base, inner.projects.get_mut(&id)) {
+            p.base.get_or_insert(base);
+        }
+    }
+
     /// Set the outcome of opening a pane's terminal, but only while the pane
     /// is still `Loading`: the session's reader thread starts inside the open
     /// and may already have reported a fast exit, which must not be
@@ -281,8 +413,20 @@ impl Workspace {
     }
 }
 
+impl Inner {
+    /// Remove pane `id` and everything kept for it (but its project clone,
+    /// which the caller tears down or drops).
+    fn forget_pane(&mut self, id: u32) {
+        self.store.remove(id);
+        self.env.remove(&id);
+        self.created.remove(&id);
+        self.sync_override.remove(&id);
+        self.heads.remove(&id);
+    }
+}
+
 /// `HEAD` of a clone, if it is a real repository.
-fn clone_head(clone: &Path) -> Option<String> {
+pub(crate) fn clone_head(clone: &Path) -> Option<String> {
     if !has_real_git_dir(clone) {
         return None;
     }
@@ -360,6 +504,27 @@ pub enum Plan {
     ClearHistory,
     /// `/add …`: create an agent into a new pane (like New agent).
     AddAgent(Box<crate::new_agent::NewAgentReq>),
+    Sync {
+        dry_run: bool,
+        action: Option<String>,
+    },
+    Discard,
+    Apply {
+        force: bool,
+    },
+    Mounts,
+    Logs(Option<usize>),
+    Disk,
+    /// `/gc --dry-run` (the real run is `Unsupported`, see [`plan`]).
+    GcDryRun,
+    SkillsShow(String),
+    AgentList,
+    AgentInfo(String),
+    Projects {
+        forget: Option<String>,
+    },
+    Project(Option<String>),
+    Destroy,
     Unsupported(String),
 }
 
@@ -373,9 +538,7 @@ pub fn plan(cmd: Command) -> Plan {
         Command::Quit => unsupported(
             "the desktop app has no session to suspend: close the window to quit (agents keep running)",
         ),
-        Command::Destroy => unsupported(
-            "full cleanup is not available in the desktop app: kill agents with /kill or from the Sandboxes view",
-        ),
+        Command::Destroy => Plan::Destroy,
         Command::Help => Plan::Help,
         Command::Close { target } => Plan::Hide(target),
         Command::Open { target } => Plan::Show(target),
@@ -392,45 +555,38 @@ pub fn plan(cmd: Command) -> Plan {
         Command::Copy => Plan::Copy,
         Command::Zoom => Plan::Zoom,
         Command::Branches => Plan::Branches,
-        Command::Sync { .. } => unsupported(
-            "git sync is not available in the desktop app yet: /kill fetches the agent's work back, or use `nanosb` /sync",
-        ),
+        Command::Sync { dry_run, action } => Plan::Sync { dry_run, action },
         Command::Diff { stat } => Plan::Diff { stat },
         Command::Status => Plan::Status,
-        Command::Discard => unsupported(
-            "discarding a clone is not available in the desktop app yet: use `nanosb` /discard",
-        ),
-        Command::Mounts => unsupported(
-            "mounts are not shown in the desktop app yet: see the sandbox in the Sandboxes view",
-        ),
+        Command::Discard => Plan::Discard,
+        Command::Mounts => Plan::Mounts,
         Command::Exec { .. } => {
             unsupported("type the command in the pane's terminal instead")
         }
-        Command::Logs { .. } => {
-            unsupported("sandbox logs arrive with the Sandboxes drawer's Logs tab")
-        }
+        Command::Logs { count } => Plan::Logs(count),
         Command::Stop { target } => Plan::Lifecycle(SandboxAction::Stop, target),
         Command::Restart { target } => Plan::Lifecycle(SandboxAction::Restart, target),
         Command::Pause { target } => Plan::Lifecycle(SandboxAction::Pause, target),
         Command::Resume { target } => Plan::Lifecycle(SandboxAction::Resume, target),
-        Command::Disk | Command::Gc { .. } => {
-            unsupported("disk usage and gc are not available in the desktop app yet: use `nanosb`")
-        }
-        Command::Apply { .. } => unsupported(
-            "applying agent commits is not available in the desktop app yet: use `nanosb` /apply",
+        Command::Disk => Plan::Disk,
+        Command::Gc { dry_run: true } => Plan::GcDryRun,
+        // The TUI's real `/gc` deletes the state directory of every sandbox
+        // on this host whose supervisor is not running — including stopped
+        // sandboxes the desktop did not create (CLI, other front ends). That
+        // reaches beyond what the desktop owns, so it is held back pending a
+        // decision; `/gc --dry-run` lists exactly what it would remove.
+        Command::Gc { dry_run: false } => unsupported(
+            "the real /gc removes every stopped sandbox's state on this host, not just the desktop's: run /gc --dry-run to see what it would remove, then `nanosb` /gc",
         ),
-        Command::Project { .. } | Command::Projects { .. } => unsupported(
-            "projects are chosen per agent in New agent (⌘N)",
-        ),
+        Command::Apply { force } => Plan::Apply { force },
+        Command::Projects { forget } => Plan::Projects { forget },
+        Command::Project { target } => Plan::Project(target),
         Command::Theme { name } => Plan::Theme(name),
         Command::SkillsList => Plan::SkillsList,
-        Command::SkillsShow { .. } => unsupported(
-            "skill details are not available in the desktop app yet: /skills lists them",
-        ),
+        Command::SkillsShow { name } => Plan::SkillsShow(name),
         Command::AgentShow => Plan::AgentShow,
-        Command::AgentList | Command::AgentInfo { .. } => {
-            unsupported("the agent catalog is in New agent (⌘N)")
-        }
+        Command::AgentList => Plan::AgentList,
+        Command::AgentInfo { name } => Plan::AgentInfo(name),
         Command::ClearHistory => Plan::ClearHistory,
     }
 }
@@ -460,11 +616,73 @@ pub enum CommandOutcome {
     Input { pane_id: u32, text: String },
     /// Not a valid command (the parser's message).
     Invalid { message: String },
+    /// A list (`/disk`, `/projects`, `/agent list`, `/mounts`, …).
+    Table {
+        title: String,
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+        note: Option<String>,
+    },
+    /// Key/value facts and an optional text body (`/skills show`,
+    /// `/agent show <name>`, `/sync`).
+    Details {
+        title: String,
+        fields: Vec<Field>,
+        body: Option<String>,
+    },
+    /// A destructive command: ask with this text, then run
+    /// `command_confirm(action)`.
+    Confirm {
+        action: ConfirmAction,
+        title: String,
+        body: String,
+        /// Exactly what the action touches, one line each.
+        items: Vec<String>,
+        /// The confirm button's label.
+        confirm: String,
+    },
+    /// `/logs [n]`: open the Sandboxes drawer's Logs tab for `sandbox`,
+    /// starting with its last `tail` lines.
+    OpenLogs { sandbox: String, tail: u32 },
+    /// `/projects forget`, `/project <n|path>`: the recent projects or the
+    /// title bar's selection changed (reload both).
+    ProjectsChanged { text: String },
     /// A valid command the desktop does not handle, and why.
     Unsupported { reason: String },
 }
 
-fn message(text: impl Into<String>) -> CommandOutcome {
+/// One row of [`CommandOutcome::Details`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct Field {
+    pub key: String,
+    pub value: String,
+}
+
+impl Field {
+    pub fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+}
+
+/// What a [`CommandOutcome::Confirm`] runs once the user agrees.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum ConfirmAction {
+    /// `/discard`: reset pane `pane_id`'s clone to its base commit.
+    Discard { pane_id: u32 },
+    /// `/apply --force`: merge pane `pane_id`'s review ref (not only
+    /// fast-forward).
+    ApplyForce { pane_id: u32 },
+    /// `/destroy`: kill these panes' sandboxes and tear down their clones.
+    Destroy { pane_ids: Vec<u32> },
+}
+
+pub(crate) fn message(text: impl Into<String>) -> CommandOutcome {
     CommandOutcome::Message { text: text.into() }
 }
 
@@ -608,11 +826,11 @@ fn mcp_rows(cfg: &sandbox::SandboxConfig) -> Vec<McpServer> {
     rows
 }
 
-fn not_found(id: u32) -> ApiError {
+pub(crate) fn not_found(id: u32) -> ApiError {
     ApiError::new(ApiErrorCode::NotFound, format!("no pane {id}"))
 }
 
-fn no_clone() -> ApiError {
+pub(crate) fn no_clone() -> ApiError {
     ApiError::new(ApiErrorCode::NotFound, "no project clone for this pane")
 }
 
@@ -777,7 +995,7 @@ fn config_for(ws: &Workspace, id: u32) -> Result<sandbox::SandboxConfig, ApiErro
     pane_config(Path::new(&project), &names)
 }
 
-fn lines(title: &str, items: impl IntoIterator<Item = String>, empty: &str) -> String {
+pub(crate) fn lines(title: &str, items: impl IntoIterator<Item = String>, empty: &str) -> String {
     let items: Vec<String> = items.into_iter().collect();
     if items.is_empty() {
         return empty.to_string();
@@ -788,7 +1006,7 @@ fn lines(title: &str, items: impl IntoIterator<Item = String>, empty: &str) -> S
 }
 
 /// The pane a command targets (`None` = focused).
-fn target(ws: &Workspace, t: Option<&str>) -> Result<u32, ApiError> {
+pub(crate) fn target(ws: &Workspace, t: Option<&str>) -> Result<u32, ApiError> {
     ws.lock().store.resolve_target(t).ok_or_else(|| {
         ApiError::new(
             ApiErrorCode::NotFound,
@@ -800,7 +1018,7 @@ fn target(ws: &Workspace, t: Option<&str>) -> Result<u32, ApiError> {
     })
 }
 
-fn pane_label(ws: &Workspace, id: u32) -> String {
+pub(crate) fn pane_label(ws: &Workspace, id: u32) -> String {
     let inner = ws.lock();
     inner
         .store
@@ -965,6 +1183,18 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
             super::agents::start_create(app, *req)?;
             CommandOutcome::Workspace
         }
+        p @ (Plan::Sync { .. } | Plan::Discard | Plan::Apply { .. } | Plan::Mounts) => {
+            super::workflow::run(app, p)?
+        }
+        p @ (Plan::Logs(_)
+        | Plan::Disk
+        | Plan::GcDryRun
+        | Plan::SkillsShow(_)
+        | Plan::AgentList
+        | Plan::AgentInfo(_)) => super::inspect::run(app, p)?,
+        p @ (Plan::Projects { .. } | Plan::Project(_) | Plan::Destroy) => {
+            super::projects_cmd::run(app, p)?
+        }
     })
 }
 
@@ -1087,34 +1317,12 @@ pub fn pane_show(app: AppHandle, id: u32) -> Result<(), ApiError> {
 #[tauri::command]
 pub async fn pane_kill(app: AppHandle, id: u32) -> Result<PaneKilled, ApiError> {
     blocking(move || {
-        let ws = app.state::<Workspace>();
-        let sandbox = ws
-            .lock()
-            .store
-            .get(id)
-            .map(|p| p.sandbox.clone())
-            .ok_or_else(|| not_found(id))?;
         let status = super::sandboxes::current_status(&app)?;
         let killer = ProtocolKiller {
             helper_socket: status.helper_socket,
         };
-        let mut project = ws.lock().projects.remove(&id);
-        let teardown =
-            match kill_and_teardown(&killer, &sandbox, project.as_mut().map(|p| &mut p.mount)) {
-                Ok(t) => t,
-                Err(e) => {
-                    if let Some(p) = project {
-                        ws.lock().projects.insert(id, p);
-                    }
-                    return Err(e);
-                }
-            };
+        let (sandbox, teardown) = app.state::<Workspace>().kill_pane(id, &killer)?;
         app.state::<super::pty::PtyPanes>().close(id);
-        {
-            let mut inner = ws.lock();
-            inner.store.remove(id);
-            inner.env.remove(&id);
-        }
         emit(&app);
         app.state::<crate::watchers::Watchers>().nudge();
         let message = teardown.message(&sandbox);
@@ -1258,7 +1466,14 @@ mod tests {
                     assert!(
                         !reason.trim().is_empty(),
                         "'{sample}' unsupported without a reason"
-                    )
+                    );
+                    // Only these stay GUI-appropriate Unsupported; the real
+                    // `/gc` is held back because it removes sandboxes the
+                    // desktop did not create (see `plan`).
+                    assert!(
+                        ["/exec", "/quit", "/gc"].contains(&key.as_str()),
+                        "'{sample}' must be handled, got Unsupported({reason})"
+                    );
                 }
                 handled => {
                     // A real handler: nothing to assert beyond not falling
@@ -1285,13 +1500,54 @@ mod tests {
     }
 
     #[test]
-    fn quit_and_destroy_never_close_the_app() {
-        for input in ["/quit", "/q", "/destroy"] {
+    fn quit_never_closes_the_app() {
+        for input in ["/quit", "/q"] {
             let ParseResult::Ok(cmd) = parse(input) else {
                 panic!("{input}")
             };
             assert!(matches!(plan(cmd), Plan::Unsupported(_)), "{input}");
         }
+    }
+
+    #[test]
+    fn remaining_tui_commands_map_to_their_handlers() {
+        let p = |s: &str| match parse(s) {
+            ParseResult::Ok(c) => plan(c),
+            other => panic!("{s}: {other:?}"),
+        };
+        assert_eq!(
+            p("/sync --dry-run"),
+            Plan::Sync {
+                dry_run: true,
+                action: None
+            }
+        );
+        assert_eq!(
+            p("/sync now"),
+            Plan::Sync {
+                dry_run: false,
+                action: Some("now".into())
+            }
+        );
+        assert_eq!(p("/discard"), Plan::Discard);
+        assert_eq!(p("/apply --force"), Plan::Apply { force: true });
+        assert_eq!(p("/mounts"), Plan::Mounts);
+        assert_eq!(p("/logs 20"), Plan::Logs(Some(20)));
+        assert_eq!(p("/disk"), Plan::Disk);
+        assert_eq!(p("/gc --dry-run"), Plan::GcDryRun);
+        assert!(matches!(p("/gc"), Plan::Unsupported(r) if r.contains("--dry-run")));
+        assert_eq!(p("/skills show tdd"), Plan::SkillsShow("tdd".into()));
+        assert_eq!(p("/agent list"), Plan::AgentList);
+        assert_eq!(p("/agent show claude"), Plan::AgentInfo("claude".into()));
+        assert_eq!(p("/projects"), Plan::Projects { forget: None });
+        assert_eq!(
+            p("/projects forget /tmp/p"),
+            Plan::Projects {
+                forget: Some("/tmp/p".into())
+            }
+        );
+        assert_eq!(p("/project 2"), Plan::Project(Some("2".into())));
+        assert_eq!(p("/destroy"), Plan::Destroy);
     }
 
     #[test]
