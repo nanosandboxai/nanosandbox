@@ -39,6 +39,9 @@ import type { ImagePruneReport } from "./bindings/ImagePruneReport";
 import type { ImagePullEvent } from "./bindings/ImagePullEvent";
 import type { ImageRow } from "./bindings/ImageRow";
 import type { PullHandle } from "./bindings/PullHandle";
+import type { SecretsOverview } from "./bindings/SecretsOverview";
+import type { SettingsPath } from "./bindings/SettingsPath";
+import type { SettingsSnapshot } from "./bindings/SettingsSnapshot";
 
 export const RUNTIME_EVENT = "app://runtime";
 export const SANDBOXES_EVENT = "app://sandboxes";
@@ -368,6 +371,11 @@ export function sandboxFork(sandbox: string): Promise<string> {
 }
 
 /** Secret names only — the runtime never returns values. */
+/** Secret names across every running sandbox (the Secrets page). */
+export function secretsOverview(): Promise<SecretsOverview> {
+  return call<SecretsOverview>("secrets_overview");
+}
+
 export function secretList(sandbox: string): Promise<SecretName[]> {
   return call<SecretName[]>("secret_list", { sandbox });
 }
@@ -423,4 +431,15 @@ export function imageRemove(reference: string, force: boolean): Promise<void> {
 
 export function imagePrune(): Promise<ImagePruneReport> {
   return call<ImagePruneReport>("image_prune");
+}
+
+// ── settings ──────────────────────────────────────────────────────────────
+
+export function settingsSnapshot(): Promise<SettingsSnapshot> {
+  return call<SettingsSnapshot>("settings_snapshot");
+}
+
+/** Reveal one of the Settings page's directories in the file manager. */
+export function settingsReveal(which: SettingsPath): Promise<void> {
+  return call<void>("settings_reveal", { which });
 }

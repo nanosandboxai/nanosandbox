@@ -109,6 +109,7 @@ pub fn run() {
             commands::snapshots::snapshot_fork,
             commands::snapshots::snapshot_remove,
             commands::snapshots::sandbox_fork,
+            commands::secrets::secrets_overview,
             commands::secrets::secret_list,
             commands::secrets::secret_set,
             commands::secrets::secret_remove,
@@ -121,6 +122,8 @@ pub fn run() {
             commands::images::image_pull_cancel,
             commands::images::image_remove,
             commands::images::image_prune,
+            commands::settings::settings_snapshot,
+            commands::settings::settings_reveal,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| {

@@ -9,6 +9,7 @@ pub mod palette;
 pub mod pty;
 pub mod sandboxes;
 pub mod secrets;
+pub mod settings;
 pub mod snapshots;
 pub mod volumes;
 pub mod workspace;

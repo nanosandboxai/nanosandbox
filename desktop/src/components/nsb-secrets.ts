@@ -1,0 +1,301 @@
+import { LitElement, css, html, nothing } from "lit";
+import { boxSizing } from "../styles/shared";
+import { secretRemove, secretSet, secretsOverview, toApiError } from "../ipc/client";
+import type { SandboxRow } from "../ipc/bindings/SandboxRow";
+import type { SecretRow } from "../ipc/bindings/SecretRow";
+import type { SecretsOverview } from "../ipc/bindings/SecretsOverview";
+import { drawerStyles } from "./drawer.styles";
+import { confirmStyles, renderConfirm, type Confirm } from "./confirm";
+
+/** The model, said plainly (page info line). */
+export const SECRETS_MODEL =
+  "Secrets live in a running sandbox's memory and are lost when it stops. New agents read provider keys from the app's environment.";
+
+/** Why ＋ Set secret is disabled with no running sandbox. */
+export const SET_NEEDS_RUNNING = "Start a sandbox first: secrets live in a running sandbox's memory.";
+
+/** A key the runtime accepts: `[A-Za-z_][A-Za-z0-9_]*` (as `secrets::valid_key`). */
+export function validSecretKey(key: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(key);
+}
+
+/** "3 secrets · 2 running sandboxes" (page subtitle). */
+export function secretsSummary(o: SecretsOverview): string {
+  const n = o.rows.length;
+  const m = o.sandboxes.length;
+  return `${n} secret${n === 1 ? "" : "s"} · ${m} running sandbox${m === 1 ? "" : "es"} · in memory`;
+}
+
+const EMPTY: SecretsOverview = { sandboxes: [], rows: [], failed: [] };
+
+/**
+ * Secrets page: secret NAMES across every running sandbox (never values —
+ * the IPC carries none), ＋ Set secret into one of them, ✕ remove with a
+ * confirm. Gated on the runtime's `secrets` capability.
+ */
+export class NsbSecrets extends LitElement {
+  static properties = {
+    capabilities: { attribute: false },
+    sandboxes: { attribute: false },
+    data: { state: true },
+    loaded: { state: true },
+    error: { state: true },
+    setting: { state: true },
+    target: { state: true },
+    key: { state: true },
+    confirm: { state: true }
+  };
+
+  capabilities: string[] = [];
+  /** Every sandbox (from the shell): a change in the running set reloads. */
+  sandboxes: SandboxRow[] = [];
+  data: SecretsOverview = EMPTY;
+  loaded = false;
+  error: string | null = null;
+  /** The ＋ Set secret form is open. */
+  setting = false;
+  /** The form's sandbox. */
+  target = "";
+  key = "";
+  confirm: Confirm | null = null;
+
+  private runningKey = "";
+
+  static styles = css`
+    ${boxSizing}
+    ${drawerStyles}
+    ${confirmStyles}
+    :host {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      min-width: 0;
+      flex: 1;
+      align-self: stretch;
+      justify-self: stretch;
+      position: relative;
+    }
+    .pagehead {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 14px 16px 10px;
+    }
+    h2 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+    }
+    .sub {
+      color: var(--text-muted);
+      font-size: 12px;
+    }
+    .pagehead .r {
+      margin-left: auto;
+      display: flex;
+      gap: 8px;
+    }
+    .info,
+    .notice,
+    form {
+      margin: 0 16px 10px;
+    }
+    .info {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    form {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    select.field {
+      border: 1px solid var(--border);
+      background: var(--bg-input);
+      border-radius: 6px;
+      padding: 5px 8px;
+      color: var(--text);
+      font: 12px var(--sans);
+    }
+    .tablewrap {
+      flex: 1;
+      overflow: auto;
+      padding: 0 4px;
+      min-height: 0;
+    }
+    .empty {
+      padding: 40px 16px;
+    }
+    td.key {
+      font: 12px var(--mono);
+    }
+  `;
+
+  get supported(): boolean {
+    return this.capabilities.includes("secrets");
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (this.supported) void this.load();
+  }
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    const key = this.sandboxes
+      .filter((s) => s.state === "running")
+      .map((s) => s.name)
+      .sort()
+      .join("\n");
+    const runningChanged = key !== this.runningKey;
+    this.runningKey = key;
+    if (!this.supported) return;
+    const capsArrived = changed.has("capabilities") && changed.get("capabilities") !== undefined && !this.loaded;
+    if (capsArrived || (this.loaded && runningChanged && changed.has("sandboxes"))) void this.load();
+  }
+
+  async load(): Promise<void> {
+    try {
+      this.data = await secretsOverview();
+      this.error = null;
+      if (!this.data.sandboxes.includes(this.target)) this.target = this.data.sandboxes[0] ?? "";
+    } catch (err) {
+      this.data = EMPTY;
+      this.error = toApiError(err).message;
+    } finally {
+      this.loaded = true;
+    }
+  }
+
+  private async run(fn: () => Promise<unknown>): Promise<boolean> {
+    try {
+      await fn();
+      this.error = null;
+      return true;
+    } catch (err) {
+      this.error = toApiError(err).message;
+      return false;
+    }
+  }
+
+  /** Submit the form: the value goes to the runtime and is cleared here. */
+  async submit(e?: Event): Promise<void> {
+    e?.preventDefault();
+    const form = this.renderRoot.querySelector<HTMLFormElement>("form");
+    const valueInput = form?.querySelector<HTMLInputElement>('input[type="password"]');
+    const value = valueInput?.value ?? "";
+    if (valueInput) valueInput.value = "";
+    const key = this.key.trim();
+    if (!validSecretKey(key)) {
+      this.error = `'${key}' is not a valid secret name (letters, digits and _).`;
+      return;
+    }
+    if (value === "") {
+      this.error = "A secret needs a value.";
+      return;
+    }
+    const ok = await this.run(() => secretSet(this.target, key, value));
+    if (ok) {
+      this.key = "";
+      this.setting = false;
+    }
+    await this.load();
+  }
+
+  private requestRemove(r: SecretRow): void {
+    this.confirm = {
+      title: `Remove ${r.key} from ${r.sandbox}?`,
+      body: "The secret is removed from the sandbox's store. Processes that already read it keep their copy.",
+      label: "Remove",
+      run: async () => {
+        await secretRemove(r.sandbox, r.key);
+        await this.load();
+      }
+    };
+  }
+
+  private async confirmed(): Promise<void> {
+    const c = this.confirm;
+    this.confirm = null;
+    if (c) await this.run(c.run);
+  }
+
+  private renderForm() {
+    if (!this.setting) return nothing;
+    return html`<form @submit=${(e: Event) => void this.submit(e)}>
+      <select class="field" aria-label="Sandbox" .value=${this.target} @change=${(e: Event) => (this.target = (e.target as HTMLSelectElement).value)}>
+        ${this.data.sandboxes.map((s) => html`<option value=${s} ?selected=${s === this.target}>${s}</option>`)}
+      </select>
+      <input
+        class="field"
+        aria-label="Secret name"
+        placeholder="NAME"
+        autocomplete="off"
+        spellcheck="false"
+        .value=${this.key}
+        @input=${(e: Event) => (this.key = (e.target as HTMLInputElement).value)}
+      />
+      <input class="field" type="password" aria-label="Secret value" placeholder="value" autocomplete="off" />
+      <button class="btn primary" type="submit">Set</button>
+      <button class="btn ghost" type="button" @click=${() => (this.setting = false)}>Cancel</button>
+    </form>`;
+  }
+
+  private renderTable() {
+    if (!this.loaded) return nothing;
+    if (this.data.sandboxes.length === 0) {
+      return html`<div class="empty">${this.error ? "" : "No running sandbox, so no secrets. Start one from Sandboxes or ＋ New agent."}</div>`;
+    }
+    if (this.data.rows.length === 0) return html`<div class="empty">No secrets set in the running sandboxes.</div>`;
+    return html`<table>
+      <colgroup><col style="width:45%" /><col style="width:45%" /><col style="width:10%" /></colgroup>
+      <thead><tr><th>Name</th><th>Sandbox</th><th></th></tr></thead>
+      <tbody>
+        ${this.data.rows.map(
+          (r) => html`<tr>
+            <td class="key">${r.key}</td>
+            <td>${r.sandbox}</td>
+            <td>
+              <span class="rowact">
+                <button aria-label="Remove ${r.key} from ${r.sandbox}" title="Remove" @click=${() => this.requestRemove(r)}>✕</button>
+              </span>
+            </td>
+          </tr>`
+        )}
+      </tbody>
+    </table>`;
+  }
+
+  render() {
+    if (!this.supported) {
+      return html`<div class="pagehead"><h2>Secrets</h2></div>
+        <div class="notice" role="alert">This runtime does not advertise the <span class="mono">secrets</span> capability.</div>`;
+    }
+    const none = this.loaded && this.data.sandboxes.length === 0;
+    return html`
+      <div class="pagehead">
+        <h2>Secrets</h2>
+        <span class="sub">${this.loaded ? secretsSummary(this.data) : ""}</span>
+        <div class="r">
+          <button class="btn ghost" title="Refresh" aria-label="Refresh" @click=${() => void this.load()}>↻</button>
+          <button class="btn" ?disabled=${none} title=${none ? SET_NEEDS_RUNNING : "Set a secret in a running sandbox"} @click=${() => (this.setting = !this.setting)}>
+            ＋ Set secret
+          </button>
+        </div>
+      </div>
+      <p class="info">${SECRETS_MODEL}</p>
+      ${this.renderForm()}
+      ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
+      ${this.data.failed.map((f) => html`<div class="notice" role="alert">Could not list ${f.sandbox}'s secrets: ${f.error.message}</div>`)}
+      <div class="tablewrap">${this.renderTable()}</div>
+      ${renderConfirm(this.confirm, () => (this.confirm = null), () => void this.confirmed())}
+    `;
+  }
+}
+
+customElements.define("nsb-secrets", NsbSecrets);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "nsb-secrets": NsbSecrets;
+  }
+}

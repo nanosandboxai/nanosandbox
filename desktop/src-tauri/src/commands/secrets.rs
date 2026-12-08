@@ -1,4 +1,4 @@
-//! Drawer Env tab: a sandbox's runtime secret store.
+//! Drawer Env tab and the Secrets page: the runtime secret stores.
 //!
 //! Secret values travel one way only — from the UI into the runtime
 //! (`secret_set`). Nothing returned to the WebView carries a value:
@@ -17,6 +17,36 @@ use crate::error::{ApiError, ApiErrorCode};
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct SecretName {
     pub key: String,
+}
+
+/// One secret on the Secrets page: which running sandbox holds it, and its
+/// name. Deliberately has no value field.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SecretRow {
+    pub sandbox: String,
+    pub key: String,
+}
+
+/// A running sandbox whose secret names could not be listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SecretsFailure {
+    pub sandbox: String,
+    pub error: ApiError,
+}
+
+/// The Secrets page: secret names across every running sandbox (a store
+/// lives in a running sandbox's memory, so stopped ones have none), plus
+/// the sandboxes that could not answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SecretsOverview {
+    /// Running sandboxes, sorted (the page's sandbox picker).
+    pub sandboxes: Vec<String>,
+    /// Sorted by sandbox, then key.
+    pub rows: Vec<SecretRow>,
+    pub failed: Vec<SecretsFailure>,
 }
 
 /// An environment-variable style key: `[A-Za-z_][A-Za-z0-9_]*`.
@@ -57,6 +87,37 @@ pub fn list(
     Ok(out)
 }
 
+/// Every running sandbox's secret names. A sandbox that fails to answer is
+/// reported in `failed` (the others are still listed); values are dropped.
+pub fn overview(
+    client: &SandboxClient,
+    capabilities: &[String],
+) -> Result<SecretsOverview, ApiError> {
+    use nanosb_protocol::SandboxState;
+    require_cap(capabilities, "secrets")?;
+    let mut sandboxes: Vec<String> = client
+        .list(false)?
+        .into_iter()
+        .filter(|i| i.state == SandboxState::Running)
+        .map(|i| i.name)
+        .collect();
+    sandboxes.sort();
+    let mut out = SecretsOverview {
+        sandboxes: sandboxes.clone(),
+        ..SecretsOverview::default()
+    };
+    for sandbox in sandboxes {
+        match list(client, capabilities, &sandbox) {
+            Ok(names) => out.rows.extend(names.into_iter().map(|n| SecretRow {
+                sandbox: sandbox.clone(),
+                key: n.key,
+            })),
+            Err(error) => out.failed.push(SecretsFailure { sandbox, error }),
+        }
+    }
+    Ok(out)
+}
+
 /// Set (or replace) `key` in `sandbox`'s secret store.
 pub fn set(
     client: &SandboxClient,
@@ -88,6 +149,16 @@ pub fn remove(
     check_key(key)?;
     client.sandbox(sandbox.to_string()).secret_remove(key)?;
     Ok(())
+}
+
+/// The Secrets page's list (names only, see [`overview`]).
+#[tauri::command]
+pub async fn secrets_overview(app: AppHandle) -> Result<SecretsOverview, ApiError> {
+    blocking(move || {
+        let (client, status) = connect(&app)?;
+        overview(&client, &status.capabilities)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -125,7 +196,7 @@ pub async fn secret_remove(app: AppHandle, sandbox: String, key: String) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use nanosb_client::protocol::{Response, SecretEntry};
+    use nanosb_client::protocol::{Response, SandboxInfo, SandboxList, SecretEntry};
     use nanosb_client::testserver::FakeHelper;
 
     use super::*;
@@ -181,6 +252,93 @@ mod tests {
         let reqs = h.requests();
         assert_eq!(reqs.len(), 1, "invalid input never reaches the runtime");
         assert!(reqs[0].contains(r#""key":"TOKEN""#), "{reqs:?}");
+    }
+
+    fn info(name: &str, state: nanosb_client::protocol::SandboxState) -> SandboxInfo {
+        SandboxInfo {
+            name: name.into(),
+            state,
+            image: "img".into(),
+            pid: None,
+            exit_code: None,
+            started_at: None,
+            config_hash: None,
+            detached: false,
+            ephemeral: false,
+            labels: Default::default(),
+        }
+    }
+
+    fn running(names: &[&str]) -> Response {
+        use nanosb_client::protocol::SandboxState;
+        Response::List(SandboxList {
+            sandboxes: names
+                .iter()
+                .map(|n| info(n, SandboxState::Running))
+                .chain([info("stopped-one", SandboxState::Stopped)])
+                .collect(),
+            next_cursor: None,
+        })
+    }
+
+    #[test]
+    fn secrets_overview_never_contains_values() {
+        let h = FakeHelper::start();
+        h.push_response(&running(&["zeta", "alpha"]));
+        h.push_response(&secrets(&[("OPENAI_API_KEY", Some("sk-s3cret"))]));
+        h.push_response(&secrets(&[
+            ("GITHUB_TOKEN", Some("ghp_t0ken")),
+            ("A", None),
+        ]));
+        let client = SandboxClient::connect(h.path()).unwrap();
+        let got = overview(&client, &caps()).unwrap();
+        assert_eq!(got.sandboxes, vec!["alpha", "zeta"], "running only, sorted");
+        let rows: Vec<(&str, &str)> = got
+            .rows
+            .iter()
+            .map(|r| (r.sandbox.as_str(), r.key.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("alpha", "OPENAI_API_KEY"),
+                ("zeta", "A"),
+                ("zeta", "GITHUB_TOKEN")
+            ]
+        );
+        assert!(got.failed.is_empty());
+        let json = serde_json::to_string(&got).unwrap();
+        for leaked in ["s3cret", "t0ken", "value"] {
+            assert!(!json.contains(leaked), "{json}");
+        }
+        let decl = SecretRow::decl(&ts_rs::Config::default());
+        assert!(!decl.contains("value"), "{decl}");
+    }
+
+    #[test]
+    fn secrets_overview_reports_per_sandbox_errors() {
+        let h = FakeHelper::start();
+        h.push_response(&running(&["a", "b", "c"]));
+        h.push_response(&secrets(&[("K1", None)]));
+        h.push_script(r#"{"type":"error","code":"not_found","message":"sandbox 'b' is gone"}"#);
+        h.push_response(&secrets(&[("K3", None)]));
+        let client = SandboxClient::connect(h.path()).unwrap();
+        let got = overview(&client, &caps()).unwrap();
+        assert_eq!(
+            got.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
+            vec!["K1", "K3"],
+            "one failure does not hide the others"
+        );
+        assert_eq!(got.failed.len(), 1);
+        assert_eq!(got.failed[0].sandbox, "b");
+        assert!(
+            got.failed[0].error.message.contains("gone"),
+            "{:?}",
+            got.failed
+        );
+        // Without the capability nothing is asked.
+        let none = overview(&client, &["lifecycle".to_string()]).unwrap_err();
+        assert_eq!(none.code, ApiErrorCode::Unsupported);
     }
 
     #[test]
