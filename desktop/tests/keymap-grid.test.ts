@@ -74,9 +74,10 @@ describe("keymap and grid", () => {
   it("maps_the_window_and_open_folder_keys", () => {
     const key = (init: Partial<KeyboardEvent>, mac: boolean) =>
       appKey({ metaKey: false, shiftKey: false, altKey: false, ctrlKey: false, key: "", ...init }, mac);
-    expect(key({ key: "m", metaKey: true }, true)).toEqual({ kind: "minimize" });
     expect(key({ key: "o", metaKey: true }, true)).toEqual({ kind: "openFolder" });
-    expect(key({ key: "f", code: "KeyF", metaKey: true, ctrlKey: true }, true)).toEqual({ kind: "fullscreen" });
+    // macOS: ⌘M and ⌃⌘F have one owner, the app menu (window_menu.rs): the page never acts on them.
+    expect(key({ key: "m", metaKey: true }, true)).toBeNull();
+    expect(key({ key: "f", code: "KeyF", metaKey: true, ctrlKey: true }, true)).toBeNull();
     // ⌘F alone and plain Ctrl+M / Ctrl+F stay with the page and the terminal.
     expect(key({ key: "f", metaKey: true }, true)).toBeNull();
     expect(key({ key: "m", ctrlKey: true }, true)).toBeNull();
@@ -86,8 +87,8 @@ describe("keymap and grid", () => {
     expect(key({ key: "F", ctrlKey: true, shiftKey: true }, false)).toEqual({ kind: "fullscreen" });
     expect(key({ key: "O", ctrlKey: true, shiftKey: true }, false)).toEqual({ kind: "openFolder" });
     // The Workspace never acts on them: the shell does.
-    expect(workspaceKey({ metaKey: true, shiftKey: false, altKey: false, ctrlKey: false, key: "m" }, true)).toBeNull();
-    expect(workspaceKey({ metaKey: true, shiftKey: false, altKey: false, ctrlKey: true, key: "f" }, true)).toBeNull();
+    expect(workspaceKey({ metaKey: false, shiftKey: true, altKey: false, ctrlKey: true, key: "M" }, false)).toBeNull();
+    expect(workspaceKey({ metaKey: false, shiftKey: true, altKey: false, ctrlKey: true, key: "F" }, false)).toBeNull();
   });
 
   it("stretches_a_short_last_row_like_the_tui", () => {
