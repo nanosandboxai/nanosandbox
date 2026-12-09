@@ -18,7 +18,35 @@ use tauri_plugin_opener::OpenerExt;
 use ts_rs::TS;
 
 use super::sandboxes::{blocking, connect, require_cap};
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiErrorCode};
+
+/// The capability of a helper that serves volumes without a sandbox.
+pub const HOST_VOLUMES_CAP: &str = "host_volumes";
+
+/// Why volumes fail on a helper from before `host_volumes` (the app never
+/// restarts the shared helper itself).
+pub const OLD_HELPER: &str = "The running runtime helper is older than this app and can't manage volumes without a sandbox. Restart the runtime helper to update it.";
+
+/// The helper advertises `volumes` and the name-less form (`host_volumes`).
+fn require_host_volumes(capabilities: &[String]) -> Result<(), ApiError> {
+    require_cap(capabilities, "volumes")?;
+    if capabilities.iter().any(|c| c == HOST_VOLUMES_CAP) {
+        Ok(())
+    } else {
+        Err(ApiError::new(ApiErrorCode::Conflict, OLD_HELPER))
+    }
+}
+
+/// A volume call's error, with an old helper's "sandbox name is required"
+/// (sent as `internal`) turned into [`OLD_HELPER`].
+fn volume_error(e: nanosb_client::Error) -> ApiError {
+    let err = ApiError::from(e);
+    if err.code == ApiErrorCode::Internal && err.message.contains("sandbox name is required") {
+        ApiError::new(ApiErrorCode::Conflict, OLD_HELPER)
+    } else {
+        err
+    }
+}
 
 /// One volume row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -75,8 +103,8 @@ pub fn list(
     capabilities: &[String],
     sandboxes_root: &Path,
 ) -> Result<Vec<VolumeRow>, ApiError> {
-    require_cap(capabilities, "volumes")?;
-    let volumes = client.volume_list()?;
+    require_host_volumes(capabilities)?;
+    let volumes = client.volume_list().map_err(volume_error)?;
     let names: Vec<String> = client.list(true)?.into_iter().map(|i| i.name).collect();
     Ok(rows(volumes, &read_mounts(sandboxes_root, &names)))
 }
@@ -88,22 +116,24 @@ pub fn create(
     name: &str,
     quota_bytes: Option<u64>,
 ) -> Result<VolumeRow, ApiError> {
-    require_cap(capabilities, "volumes")?;
-    let info = client.volume_create(VolumeSpec {
-        name: name.to_string(),
-        dir: None,
-        disk_image: None,
-        fstype: None,
-        quota_bytes,
-    })?;
+    require_host_volumes(capabilities)?;
+    let info = client
+        .volume_create(VolumeSpec {
+            name: name.to_string(),
+            dir: None,
+            disk_image: None,
+            fstype: None,
+            quota_bytes,
+        })
+        .map_err(volume_error)?;
     Ok(rows(vec![info], &[]).remove(0))
 }
 
 /// Remove volume `name` (an external backing dir is left alone by the
 /// runtime). A volume a running sandbox mounts is refused with `Conflict`.
 pub fn remove(client: &SandboxClient, capabilities: &[String], name: &str) -> Result<(), ApiError> {
-    require_cap(capabilities, "volumes")?;
-    client.volume_remove(name)?;
+    require_host_volumes(capabilities)?;
+    client.volume_remove(name).map_err(volume_error)?;
     Ok(())
 }
 
@@ -113,8 +143,8 @@ pub fn host_path(
     capabilities: &[String],
     name: &str,
 ) -> Result<PathBuf, ApiError> {
-    require_cap(capabilities, "volumes")?;
-    Ok(client.volume_fs(name)?)
+    require_host_volumes(capabilities)?;
+    client.volume_fs(name).map_err(volume_error)
 }
 
 #[tauri::command]
@@ -173,10 +203,62 @@ mod tests {
     use nanosb_client::testserver::FakeHelper;
 
     use super::*;
-    use crate::error::ApiErrorCode;
 
     fn caps() -> Vec<String> {
-        vec!["lifecycle".into(), "volumes".into()]
+        vec!["lifecycle".into(), "volumes".into(), "host_volumes".into()]
+    }
+
+    #[test]
+    fn host_volumes_cap_matches_the_protocol() {
+        assert_eq!(
+            HOST_VOLUMES_CAP,
+            nanosb_protocol::Capability::HostVolumes.as_str()
+        );
+    }
+
+    /// A helper from before `host_volumes`: every volume command says so,
+    /// and nothing reaches the runtime.
+    #[test]
+    fn an_older_helper_gets_a_clear_message() {
+        let root = tempfile::tempdir().unwrap();
+        let h = FakeHelper::start();
+        let client = SandboxClient::connect(h.path()).unwrap();
+        let old = vec!["lifecycle".to_string(), "volumes".to_string()];
+        let errs = [
+            list(&client, &old, root.path()).map(drop).unwrap_err(),
+            create(&client, &old, "v", None).map(drop).unwrap_err(),
+            remove(&client, &old, "v").unwrap_err(),
+            host_path(&client, &old, "v").map(drop).unwrap_err(),
+        ];
+        for err in errs {
+            assert_eq!(err.code, ApiErrorCode::Conflict, "{err:?}");
+            assert_eq!(err.message, OLD_HELPER);
+        }
+        assert!(h.requests().is_empty(), "{:?}", h.requests());
+    }
+
+    /// Fallback: an old helper that still answers name-less verbs with its
+    /// `internal` "sandbox name is required" error.
+    #[test]
+    fn the_legacy_name_required_error_maps_to_the_same_message() {
+        let root = tempfile::tempdir().unwrap();
+        let h = FakeHelper::start();
+        for _ in 0..2 {
+            h.push_response(&Response::Error(ProtocolError::internal(
+                "sandbox name is required for this verb",
+            )));
+        }
+        let client = SandboxClient::connect(h.path()).unwrap();
+        let err = list(&client, &caps(), root.path()).unwrap_err();
+        assert_eq!(
+            (err.code, err.message.as_str()),
+            (ApiErrorCode::Conflict, OLD_HELPER)
+        );
+        let err = remove(&client, &caps(), "v").unwrap_err();
+        assert_eq!(
+            (err.code, err.message.as_str()),
+            (ApiErrorCode::Conflict, OLD_HELPER)
+        );
     }
 
     fn info(name: &str, state: SandboxState) -> SandboxInfo {

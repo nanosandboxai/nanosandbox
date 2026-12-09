@@ -51,6 +51,11 @@ pub enum Capability {
     /// client's `fs_data` frames (uploads through a 0.3.0 helper hang).
     /// Advertised by the helper only.
     FsWriteRelay,
+    /// The `nanosb-runtime` helper serves `volume_create` / `volume_list` /
+    /// `volume_get` / `volume_remove` without a sandbox `name`, from the host
+    /// registry (older helpers answer "sandbox name is required").
+    /// Advertised by the helper only.
+    HostVolumes,
 }
 
 impl Capability {
@@ -75,6 +80,7 @@ impl Capability {
             Capability::ExecPty,
             Capability::Images,
             Capability::FsWriteRelay,
+            Capability::HostVolumes,
         ]
     }
 
@@ -84,7 +90,10 @@ impl Capability {
     /// they do not know in `hello_ok`; every capability added after 0.3.0 is
     /// therefore withheld from a hello that did not opt in.
     pub fn requires_opt_in(self) -> bool {
-        matches!(self, Capability::Images | Capability::FsWriteRelay)
+        matches!(
+            self,
+            Capability::Images | Capability::FsWriteRelay | Capability::HostVolumes
+        )
     }
 
     /// Stable wire string.
@@ -108,6 +117,7 @@ impl Capability {
             Capability::ExecPty => "exec_pty",
             Capability::Images => "images",
             Capability::FsWriteRelay => "fs_write_relay",
+            Capability::HostVolumes => "host_volumes",
         }
     }
 }
@@ -314,10 +324,14 @@ mod tests {
 
         // Every capability a 0.3.0 client knew is still sent to it.
         for c in Capability::all() {
-            let added_after_0_3_0 = matches!(c, Capability::Images | Capability::FsWriteRelay);
+            let added_after_0_3_0 = matches!(
+                c,
+                Capability::Images | Capability::FsWriteRelay | Capability::HostVolumes
+            );
             assert_eq!(c.requires_opt_in(), added_after_0_3_0, "{c:?}");
         }
         assert_eq!(Capability::FsWriteRelay.as_str(), "fs_write_relay");
+        assert_eq!(Capability::HostVolumes.as_str(), "host_volumes");
     }
 
     #[test]

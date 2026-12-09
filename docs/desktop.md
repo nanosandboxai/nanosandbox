@@ -794,6 +794,11 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   mangled before it reaches the app: live, 128–147 of 40000 `─` came back as
   U+FFFD (follow-up in `guest/crates/exec-agent`; the app's own bridge carries
   partial sequences correctly).
+- **Volumes need a current runtime helper.** The app reuses a helper that is
+  already running, and never restarts it. A helper from before the
+  `host_volumes` capability cannot serve volumes without a sandbox, so the
+  Volumes view says "The running runtime helper is older than this app…":
+  restart the runtime helper to update it.
 - **Provider keys from the shell are not visible on macOS.** An app started
   from Finder/Dock does not inherit the login shell's environment, so
   "pass from environment" in the New sandbox sheet does not see keys exported in

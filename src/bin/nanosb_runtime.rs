@@ -116,6 +116,7 @@ fn capabilities() -> Vec<Capability> {
         Capability::Wait,
         Capability::Images,
         Capability::FsWriteRelay,
+        Capability::HostVolumes,
     ]
 }
 
@@ -1154,6 +1155,7 @@ mod tests {
         assert!(caps.contains(&"lifecycle".to_string()), "{caps:?}");
         assert!(!caps.contains(&"images".to_string()), "{caps:?}");
         assert!(!caps.contains(&"fs_write_relay".to_string()), "{caps:?}");
+        assert!(!caps.contains(&"host_volumes".to_string()), "{caps:?}");
 
         let new = serde_json::to_value(nanosb_protocol::Request::Hello(
             nanosb_protocol::HelloRequest::new("nanosb-client", v),
@@ -1162,6 +1164,7 @@ mod tests {
         let caps = hello_caps(new);
         assert!(caps.contains(&"images".to_string()), "{caps:?}");
         assert!(caps.contains(&"fs_write_relay".to_string()), "{caps:?}");
+        assert!(caps.contains(&"host_volumes".to_string()), "{caps:?}");
     }
 
     /// Regression: the helper relayed only the sandbox's side of
