@@ -69,6 +69,13 @@ cargo build -p nanosb-conformance
 
 # Local PTY smoke harness (launch + /help only — NOT the TUI test suite)
 scripts/tui-smoke.sh
+
+# In-guest exec-agent tests (aarch64 musl build; runs in an alpine container on
+# macOS). Needs: rustup target add aarch64-unknown-linux-musl
+scripts/guest-test.sh
+
+# Terminal latency / throughput harness (VM-free; numbers go to docs/reports/)
+cargo test -p nanosb-cli --lib tui::latency_test -- --nocapture --test-threads=1
 ```
 
 ## TUI is tested in Rust (MANDATORY)
@@ -310,7 +317,9 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | `sandbox.yml` schema / defaults | `sandbox/crates/sandbox/src/config/file.rs` + `config/mod.rs` |
 | Runtime `SandboxConfig` defaults | `runtime/crates/runtime/src/config/mod.rs` |
 | Wire protocol | `docs/protocol/protocol.md` + `crates/protocol` |
-| Environment variables | `src/deploy.rs`, `src/supervisor/mod.rs`, `src/tui/run.rs`, `sandbox/crates/sandbox/src/agents_registry.rs`, `scripts/install.sh` |
+| Host ↔ guest exec channel (v1/v2 framing, sessions) | `docs/protocol/exec-channel.md` + `crates/protocol/src/exec_v2.rs` + `guest/crates/exec-agent/src/serve.rs` + `runtime/crates/runtime/src/exec.rs` |
+| Terminal transport threat model | `docs/architecture/terminal-transport-security.md` |
+| Environment variables | `src/deploy.rs`, `src/supervisor/mod.rs`, `src/tui/run.rs`, `src/tui/terminal.rs` (`NANOSB_SESSION_IDLE_SECS`), `runtime/crates/runtime/src/exec.rs` (`NANOSB_EXEC_PROTOCOL`), `sandbox/crates/sandbox/src/agents_registry.rs`, `scripts/install.sh` |
 | Agent model catalog + per-agent providers | `registries/models/models.json` (schema `models.schema.json`, provider map `providers.yaml`, sync `scripts/models/`, adapters `scripts/models/sources/`) |
 | Install paths / bundles | `scripts/install.sh`, `install-deps/install.sh`, `scripts/package-sdk.sh`, `scripts/sdk/build-runtime-bundle.sh` |
 | Host/shim supervisor entrypoint (`nanosb supervise`) | `src/main.rs` (`cmd_supervise`), `crates/host/src/deploy.rs`, `docs/runtime-capability-contract.md` |

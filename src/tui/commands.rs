@@ -69,7 +69,7 @@ pub enum Command {
         /// Panel target: index or name, or None to kill focused panel.
         panel: Option<String>,
     },
-    /// Reconnect SSH terminal for the focused panel.
+    /// Reconnect the focused panel's terminal.
     Reconnect,
     /// Toggle the sandbox sidebar.
     Sandboxes,
@@ -261,7 +261,7 @@ pub static HELP_ENTRIES: &[CommandHelpEntry] = &[
     },
     CommandHelpEntry {
         pattern: "/reconnect",
-        description: "Reconnect SSH terminal",
+        description: "Reconnect the panel's terminal",
     },
     CommandHelpEntry {
         pattern: "/branches",

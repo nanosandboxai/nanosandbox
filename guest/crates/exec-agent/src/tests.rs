@@ -1,0 +1,383 @@
+//! Connection-level tests: drive `serve::serve` over a unix socketpair, exactly
+//! as the host would over vsock. Run with `scripts/guest-test.sh`.
+
+use std::io::{Read, Write};
+use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
+
+use nanosb_protocol::exec_v2::{self, kind, DetachPolicy, SessionInfo};
+use serde_json::{json, Value};
+
+use crate::serve::serve;
+use crate::session::{SessionRegistry, EXITED_RETENTION};
+
+fn leaked_registry() -> &'static SessionRegistry {
+    Box::leak(Box::new(SessionRegistry::new()))
+}
+
+/// Host side of one connection.
+struct Host {
+    s: UnixStream,
+}
+
+impl Host {
+    fn connect(reg: &'static SessionRegistry) -> Host {
+        let (host, guest) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || {
+            let _ = serve(guest, reg);
+        });
+        host.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        Host { s: host }
+    }
+
+    fn v1_send(&mut self, v: &Value) {
+        let body = serde_json::to_vec(v).unwrap();
+        self.s
+            .write_all(&(body.len() as u32).to_le_bytes())
+            .unwrap();
+        self.s.write_all(&body).unwrap();
+    }
+
+    fn v1_recv(&mut self) -> Option<Value> {
+        let mut len = [0u8; 4];
+        self.s.read_exact(&mut len).ok()?;
+        let mut buf = vec![0u8; u32::from_le_bytes(len) as usize];
+        self.s.read_exact(&mut buf).ok()?;
+        Some(serde_json::from_slice(&buf).unwrap())
+    }
+
+    /// Read v1 events until `exit`; returns (stdout text, exit code).
+    fn v1_collect(&mut self) -> (String, i32) {
+        let mut out = String::new();
+        loop {
+            let ev = self.v1_recv().expect("event");
+            match ev["type"].as_str().unwrap() {
+                "stdout" | "stderr" => out.push_str(ev["data"].as_str().unwrap()),
+                "exit" => return (out, ev["code"].as_i64().unwrap() as i32),
+                "started" => {}
+                other => panic!("unexpected {other}: {ev}"),
+            }
+        }
+    }
+
+    fn upgrade(&mut self) {
+        let hello = exec_v2::hello_frame();
+        self.s
+            .write_all(&(hello.len() as u32).to_le_bytes())
+            .unwrap();
+        self.s.write_all(&hello).unwrap();
+        let ack = self.v1_recv().expect("hello_ack");
+        assert_eq!(ack, json!({"type": "hello_ack", "version": 2}));
+    }
+
+    fn v2_send(&mut self, k: u8, payload: &[u8]) {
+        self.s.write_all(&exec_v2::encode(k, payload)).unwrap();
+    }
+
+    fn v2_json(&mut self, k: u8, v: &Value) {
+        self.v2_send(k, &serde_json::to_vec(v).unwrap());
+    }
+
+    fn v2_recv(&mut self) -> Option<exec_v2::Frame> {
+        crate::wire::read_v2(&mut self.s).ok().flatten()
+    }
+
+    /// Read v2 frames until one of `kind` arrives; returns it and the stdout
+    /// bytes seen on the way.
+    fn v2_until(&mut self, want: u8) -> (exec_v2::Frame, Vec<u8>) {
+        let mut out = Vec::new();
+        loop {
+            let f = self.v2_recv().expect("frame");
+            if f.kind == want {
+                return (f, out);
+            }
+            match f.kind {
+                kind::STDOUT | kind::STDERR => out.extend_from_slice(&f.payload),
+                kind::STARTED => {}
+                kind::ERROR => panic!("error: {}", String::from_utf8_lossy(&f.payload)),
+                other => panic!("unexpected kind {other:#04x}"),
+            }
+        }
+    }
+
+    /// Read stdout until `needle` shows up.
+    fn v2_until_output(&mut self, needle: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        while !out.windows(needle.len()).any(|w| w == needle) {
+            let f = self.v2_recv().expect("frame");
+            if matches!(f.kind, kind::STDOUT | kind::STDERR) {
+                out.extend_from_slice(&f.payload);
+            }
+        }
+        out
+    }
+}
+
+fn sh(cmd: &str) -> Value {
+    json!({"command": cmd, "shell": true})
+}
+
+fn alive(pid: u32) -> bool {
+    // A zombie still answers kill(0); check /proc state too.
+    let state = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    let exists = unsafe { libc::kill(pid as i32, 0) == 0 };
+    exists && !state.contains(") Z ")
+}
+
+fn wait_until(limit: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
+        if f() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    f()
+}
+
+#[test]
+fn v1_exec_roundtrip_unchanged() {
+    let mut h = Host::connect(leaked_registry());
+    h.v1_send(&sh("echo hi; exit 3"));
+    assert_eq!(h.v1_collect(), ("hi\n".to_string(), 3));
+}
+
+#[test]
+fn v1_output_keeps_utf8_split_across_reads() {
+    let mut h = Host::connect(leaked_registry());
+    // The emoji's 4 bytes arrive in two separate writes.
+    h.v1_send(&sh(r"printf '\360\237'; sleep 0.2; printf '\230\200\n'"));
+    let (out, code) = h.v1_collect();
+    assert_eq!(code, 0);
+    assert_eq!(out, "😀\n");
+}
+
+#[test]
+fn stdin_b64_written_verbatim() {
+    let mut h = Host::connect(leaked_registry());
+    h.v1_send(&sh("od -An -tx1 | tr -d ' \\n'"));
+    let raw = [0xffu8, 0xfe, b'A'];
+    h.v1_send(&json!({
+        "type": "stdin",
+        "data": String::from_utf8_lossy(&raw),
+        "data_b64": nanosb_protocol::base64_encode(&raw),
+    }));
+    h.v1_send(&json!({"type": "stdin_close"}));
+    let (out, _) = h.v1_collect();
+    assert_eq!(out, "fffe41");
+}
+
+#[test]
+fn handshake_v2_raw_bytes_both_ways() {
+    let mut h = Host::connect(leaked_registry());
+    h.upgrade();
+    h.v2_json(
+        kind::REQ,
+        &sh("od -An -tx1 | tr -d ' \\n'; printf '\\377\\376'"),
+    );
+    h.v2_send(kind::STDIN, &[0x00, 0xff, 0x80]);
+    h.v2_send(kind::STDIN_CLOSE, &[]);
+    let (exit, out) = h.v2_until(kind::EXIT);
+    let mut want = b"00ff80".to_vec();
+    want.extend_from_slice(&[0xff, 0xfe]);
+    assert_eq!(out, want);
+    let code: Value = serde_json::from_slice(&exit.payload).unwrap();
+    assert_eq!(code["code"], 0);
+}
+
+#[test]
+fn v2_rejects_oversized_control_frame() {
+    let mut h = Host::connect(leaked_registry());
+    h.upgrade();
+    // Header announcing 1 GiB of RESIZE payload: the guest must drop the
+    // connection without trying to read (or allocate) it.
+    h.s.write_all(&[kind::RESIZE, 0, 0, 0, 0, 0x40]).unwrap();
+    let mut buf = [0u8; 16];
+    assert_eq!(h.s.read(&mut buf).unwrap_or(0), 0, "connection closed");
+}
+
+#[test]
+fn v2_unknown_kind_reports_error_and_keeps_serving() {
+    let mut h = Host::connect(leaked_registry());
+    h.upgrade();
+    h.v2_send(0x7f, b"");
+    let f = h.v2_recv().unwrap();
+    assert_eq!(f.kind, kind::ERROR);
+    h.v2_json(kind::REQ, &sh("echo ok"));
+    let (_, out) = h.v2_until(kind::EXIT);
+    assert_eq!(out, b"ok\n");
+}
+
+#[test]
+fn concurrent_connections_are_independent() {
+    let reg = leaked_registry();
+    let mut a = Host::connect(reg);
+    a.v1_send(&json!({"command": "sh", "tty": true, "cols": 80, "rows": 24}));
+    assert_eq!(a.v1_recv().unwrap()["type"], "started");
+    // While A's interactive shell is open, B is served immediately.
+    let t0 = Instant::now();
+    let mut b = Host::connect(reg);
+    b.v1_send(&json!({"type": "fs_exists", "path": "/"}));
+    let resp = b.v1_recv().unwrap();
+    assert_eq!(resp["exists"], true, "{resp}");
+    assert!(t0.elapsed() < Duration::from_secs(2));
+    // A is still alive and responsive.
+    a.v1_send(&json!({"type": "stdin", "data": "echo still-here\n"}));
+    let mut seen = String::new();
+    while !seen.contains("still-here\r\n") {
+        let ev = a.v1_recv().unwrap();
+        seen.push_str(ev["data"].as_str().unwrap_or(""));
+    }
+}
+
+fn open_session(h: &mut Host, cmd: &str, policy: DetachPolicy) -> SessionInfo {
+    h.upgrade();
+    h.v2_json(
+        kind::SESSION_OPEN,
+        &json!({"request": {"command": cmd, "shell": true, "tty": true, "cols": 80, "rows": 24}, "policy": policy}),
+    );
+    let (f, _) = h.v2_until(kind::SESSION_INFO);
+    serde_json::from_slice(&f.payload).unwrap()
+}
+
+#[test]
+fn attach_replays_then_streams() {
+    let reg = leaked_registry();
+    let mut a = Host::connect(reg);
+    let info = open_session(
+        &mut a,
+        "echo one; sleep 0.3; echo two; read x; echo got-$x; sleep 30",
+        DetachPolicy::default(),
+    );
+    a.v2_until_output(b"one");
+    drop(a); // connection lost while the session keeps producing output
+    std::thread::sleep(Duration::from_millis(600));
+
+    let mut b = Host::connect(reg);
+    b.upgrade();
+    b.v2_json(kind::SESSION_ATTACH, &json!({"id": info.id, "since": 0}));
+    let (f, _) = b.v2_until(kind::SESSION_INFO);
+    let now: SessionInfo = serde_json::from_slice(&f.payload).unwrap();
+    assert_eq!(now.pid, info.pid);
+    let replay = b.v2_until_output(b"two");
+    assert!(String::from_utf8_lossy(&replay).contains("one"));
+    // Live input/output continues on the new connection.
+    b.v2_send(kind::STDIN, b"abc\n");
+    b.v2_until_output(b"got-abc");
+
+    // Attaching with `since` = current offset replays nothing old.
+    let offset = reg.info(&info.id).unwrap().offset;
+    drop(b);
+    let mut c = Host::connect(reg);
+    c.upgrade();
+    c.v2_json(
+        kind::SESSION_ATTACH,
+        &json!({"id": info.id, "since": offset}),
+    );
+    c.v2_until(kind::SESSION_INFO);
+    c.v2_send(kind::STDIN, b"\x03"); // nothing replayed; ^C ends `sleep`
+    reg.close(&info.id).unwrap();
+}
+
+#[test]
+fn detach_does_not_kill_keep_running() {
+    let reg = leaked_registry();
+    let mut a = Host::connect(reg);
+    let info = open_session(&mut a, "sleep 30", DetachPolicy::default());
+    a.v2_send(kind::SESSION_DETACH, &[]);
+    drop(a);
+    std::thread::sleep(Duration::from_millis(300));
+    reg.reap(Instant::now() + Duration::from_secs(60));
+    assert!(alive(info.pid), "keep-running session must survive detach");
+    assert!(!reg.info(&info.id).unwrap().attached);
+    reg.close(&info.id).unwrap();
+    assert!(wait_until(Duration::from_secs(3), || !alive(info.pid)));
+}
+
+#[test]
+fn kill_after_grace_kills() {
+    let reg = leaked_registry();
+    let mut a = Host::connect(reg);
+    let info = open_session(
+        &mut a,
+        "sleep 30",
+        DetachPolicy::KillAfter { grace_secs: 1 },
+    );
+    drop(a);
+    assert!(wait_until(Duration::from_secs(2), || !reg
+        .info(&info.id)
+        .unwrap()
+        .attached));
+    reg.reap(Instant::now()); // within grace
+    assert!(alive(info.pid));
+    reg.reap(Instant::now() + Duration::from_secs(2));
+    assert!(wait_until(Duration::from_secs(3), || reg
+        .info(&info.id)
+        .is_some_and(|i| i.exited.is_some())));
+}
+
+#[test]
+fn reap_idle_sessions() {
+    let reg = leaked_registry();
+    let mut a = Host::connect(reg);
+    let info = open_session(
+        &mut a,
+        "sleep 30",
+        DetachPolicy::KeepRunning {
+            idle_limit_secs: 10,
+        },
+    );
+    drop(a);
+    assert!(wait_until(Duration::from_secs(2), || !reg
+        .info(&info.id)
+        .unwrap()
+        .attached));
+    reg.reap(Instant::now() + Duration::from_secs(11));
+    assert!(wait_until(Duration::from_secs(3), || reg
+        .info(&info.id)
+        .is_some_and(|i| i.exited.is_some())));
+    // Exited and detached: forgotten after the retention window.
+    reg.reap(Instant::now() + EXITED_RETENTION + Duration::from_secs(60));
+    assert!(reg.info(&info.id).is_none());
+}
+
+#[test]
+fn session_list_and_close() {
+    let reg = leaked_registry();
+    let mut a = Host::connect(reg);
+    let info = open_session(&mut a, "sleep 30", DetachPolicy::default());
+    a.v2_send(kind::SESSION_LIST, &[]);
+    let (f, _) = a.v2_until(kind::SESSION_LIST_RESP);
+    let list: Value = serde_json::from_slice(&f.payload).unwrap();
+    assert_eq!(list["sessions"][0]["id"], info.id.as_str());
+    a.v2_json(kind::SESSION_CLOSE, &json!({"id": info.id}));
+    a.v2_until(kind::SESSION_INFO);
+    assert!(reg.info(&info.id).is_none());
+    assert!(wait_until(Duration::from_secs(3), || !alive(info.pid)));
+    a.v2_json(kind::SESSION_ATTACH, &json!({"id": info.id}));
+    // The closed session's `exit` may still be in flight on this connection.
+    let f = loop {
+        let f = a.v2_recv().unwrap();
+        if !matches!(f.kind, kind::EXIT | kind::STDOUT) {
+            break f;
+        }
+    };
+    assert_eq!(f.kind, kind::ERROR);
+}
+
+#[test]
+fn plain_exec_dies_with_its_connection() {
+    let reg = leaked_registry();
+    let mut a = Host::connect(reg);
+    a.v1_send(&sh("echo $$; sleep 30"));
+    assert_eq!(a.v1_recv().unwrap()["type"], "started");
+    let pid: u32 = a.v1_recv().unwrap()["data"]
+        .as_str()
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    drop(a);
+    assert!(wait_until(Duration::from_secs(3), || !alive(pid)));
+}

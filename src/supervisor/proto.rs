@@ -5,7 +5,7 @@
 //! original framing. This keeps the CLI/TUI wire-compatible while letting SDK
 //! clients speak the versioned protocol.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -129,7 +129,11 @@ pub fn serve(
     let mut scratch = String::new();
     loop {
         scratch.clear();
-        match reader.read_line(&mut scratch) {
+        match super::transport::read_line_bounded(
+            &mut reader,
+            &mut scratch,
+            super::transport::MAX_CONTROL_LINE,
+        ) {
             Ok(0) => break,
             Ok(_) => {
                 let trimmed = scratch.trim();
@@ -634,6 +638,7 @@ fn handle_restart(stream: &mut UnixStream, ctx: &Ctx) -> std::io::Result<()> {
             config_hash: ctx.config_hash.to_string(),
             exited_at_ms: None,
             supervisor_pid: Some(std::process::id() as i32),
+            exec_ready: false,
         },
     );
     ctx.restart_requested.store(true, Ordering::SeqCst);
@@ -1102,7 +1107,11 @@ fn exec_input_reader(
         if done.load(Ordering::SeqCst) {
             break;
         }
-        match reader.read_line(&mut line) {
+        match super::transport::read_line_bounded(
+            reader,
+            &mut line,
+            super::transport::MAX_CONTROL_LINE,
+        ) {
             // Client gone (exec-scoped kill or timeout): stop the guest process
             // so the single-threaded agent can serve the next exec.
             Ok(0) => {
@@ -1178,7 +1187,11 @@ fn stream_attach(
     let mut input = String::new();
     loop {
         input.clear();
-        match reader.read_line(&mut input) {
+        match super::transport::read_line_bounded(
+            reader,
+            &mut input,
+            super::transport::MAX_CONTROL_LINE,
+        ) {
             Ok(0) => break,
             Ok(_) => {
                 if let Ok(parsed) = serde_json::from_str::<nanosb_protocol::Request>(input.trim()) {
@@ -1504,7 +1517,11 @@ fn fs_write_stream(
     let mut input = String::new();
     loop {
         input.clear();
-        match reader.read_line(&mut input) {
+        match super::transport::read_line_bounded(
+            reader,
+            &mut input,
+            super::transport::MAX_CONTROL_LINE,
+        ) {
             Ok(0) => break,
             Ok(_) => {
                 let trimmed = input.trim();
@@ -1594,6 +1611,7 @@ fn send_agent_error(stream: &mut UnixStream, e: runtime::exec::ExecError) -> std
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::BufRead;
 
     #[test]
     fn console_input_close_signals_eof() {
@@ -1696,6 +1714,7 @@ mod tests {
                 config_hash: "hash".into(),
                 exited_at_ms: Some(1234),
                 supervisor_pid: None,
+                exec_ready: false,
             };
             crate::supervisor::write_state(&self.dir, &s);
         }

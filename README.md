@@ -294,6 +294,8 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 | `NANOSB_DISK_BUDGET_MB` | Admission budget: minimum free disk (MiB) required to start (default: 2048) |
 | `NANOSB_SANDBOX_DISK_MB` | Default per-sandbox disk cap (MiB) when `disk` is unset |
 | `NANOSB_ADMISSION` | Set to `off` to disable admission control |
+| `NANOSB_SESSION_IDLE_SECS` | How long a detached interactive agent session keeps running in the guest before it is killed (seconds; default `3600`, `0` = never) |
+| `NANOSB_EXEC_PROTOCOL` | Set to `1` to never offer exec channel v2 to the guest agent (compatibility escape hatch; disables persistent sessions) |
 
 ## Resource management & admission control
 
@@ -490,7 +492,13 @@ Or per panel from the TUI:
 
 `--auto-mode` is accepted as a backwards-compatible alias of `--headless`.
 Interactive panels are backed by the in-guest exec agent's PTY (the same channel
-as `nanosb exec --tty`).
+as `nanosb exec --tty`). Each agent runs as a **persistent guest session**. If
+the panel's connection drops, or the TUI is killed and attached again, it
+re-attaches to the same agent process and replays only the output it missed,
+from a 1 MiB replay buffer. A detached agent keeps running for
+`NANOSB_SESSION_IDLE_SECS` (default 1 hour). Sandboxes built with an older
+guest agent fall back to starting a new agent. See
+[`docs/protocol/exec-channel.md`](docs/protocol/exec-channel.md).
 
 ### Supported agents
 
@@ -572,8 +580,9 @@ clones.
 
 Other TUI commands: `/logs [n]` (console tail), `/stop [n|name]` (stop a
 sandbox, keep the panel), `/restart [n|name]` (re-boot it in place),
-`/reconnect` (re-attach the panel's terminal; if the sandbox stopped, redeploy
-it from its saved config first), `/pause` and `/resume` (freeze/thaw a running
+`/reconnect` (re-attach the panel's terminal to its running agent session,
+replaying the buffered screen; if the sandbox stopped, redeploy it from its
+saved config first), `/pause` and `/resume` (freeze/thaw a running
 sandbox), `/exec <cmd>` (run in an exec-channel sandbox),
 `/mounts`, and `/apply` (fast-forward-merge `refs/nanosb/<id>` into your
 branch). Registered projects can be listed and switched with `/projects` and

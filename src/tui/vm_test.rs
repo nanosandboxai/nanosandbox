@@ -106,7 +106,7 @@ async fn test_tui_vm_end_to_end() {
     assert_eq!(
         panel.mode,
         PanelMode::Terminal,
-        "expected panel mode to be Terminal after SSH connect"
+        "expected panel mode to be Terminal after terminal connect"
     );
 
     // ── Phase 2: console output flows ───────────────────────────────────
@@ -167,7 +167,7 @@ async fn test_tui_vm_end_to_end() {
         "expected Loading mode after /reconnect"
     );
 
-    // Pump events until SshConnected arrives and panel returns to Terminal.
+    // Pump events until TerminalConnected arrives and panel returns to Terminal.
     let reconnect_deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         match tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
