@@ -30,6 +30,20 @@ describe("placeAnchored", () => {
     expect(p.top).toBe(500 - 4 - (500 - 4 - 8));
   });
 
+  it("prefers above when asked (tooltips) and falls back below without room", () => {
+    const up = placeAnchored(anchor(300), { width: 80, height: 24 }, viewport, { prefer: "above", gap: 6 });
+    expect(up.up).toBe(true);
+    expect(up.top).toBe(300 - 6 - 24);
+    expect(placeAnchored(anchor(10), { width: 80, height: 24 }, viewport, { prefer: "above" }).up).toBe(false);
+  });
+
+  it("aligns to the anchor's centre or end, without stretching when matchWidth is off", () => {
+    const c = placeAnchored(anchor(100, 100, 28), { width: 80, height: 24 }, viewport, { align: "center", matchWidth: false });
+    expect(c.left).toBe(100 + 14 - 40);
+    const e = placeAnchored(anchor(100, 300, 100), { width: 230, height: 200 }, viewport, { align: "end" });
+    expect(e.left).toBe(400 - 230);
+  });
+
   it("keeps the surface inside the viewport horizontally", () => {
     expect(placeAnchored(anchor(100, 900), { width: 240, height: 100 }, viewport).left).toBe(1000 - 240 - 8);
     expect(placeAnchored(anchor(100, -20), { width: 240, height: 100 }, viewport).left).toBe(8);

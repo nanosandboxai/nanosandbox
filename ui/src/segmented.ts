@@ -10,6 +10,8 @@ export interface SegmentedOption {
   /** Leading glyph (an `svg` template, 13 px). */
   icon?: TemplateResult;
   disabled?: boolean;
+  /** Draws this item hovered or focused (gallery state cells only). */
+  state?: "hover" | "focus";
 }
 
 /**
@@ -18,7 +20,8 @@ export interface SegmentedOption {
  * ↑/↓) move and select, wrapping and skipping disabled items; Home/End;
  * only the selected item is in the tab order. Fires `change` with
  * `{ value }`. `label` names the group. Form-associated (resets to its
- * first value).
+ * first value). An option's `state` draws that item hovered or focused
+ * (the gallery's frozen state cells).
  */
 export class NsbSegmented extends FormElement {
   static properties = {
@@ -93,7 +96,8 @@ export class NsbSegmented extends FormElement {
         width: 13px;
         height: 13px;
       }
-      .item:hover {
+      .item:hover,
+      .item[data-state="hover"] {
         color: var(--_text-subtle);
       }
       .item[aria-checked="true"] {
@@ -106,7 +110,8 @@ export class NsbSegmented extends FormElement {
       .item:focus {
         outline: none;
       }
-      .item:focus-visible {
+      .item:focus-visible,
+      .item[data-state="focus"] {
         outline: var(--focus-ring-width, 2px) solid var(--_focus-ring);
         outline-offset: 1px;
       }
@@ -213,6 +218,7 @@ export class NsbSegmented extends FormElement {
             tabindex=${i === focusable && !this.isDisabled ? "0" : "-1"}
             aria-checked=${String(i === sel)}
             aria-disabled=${o.disabled ? "true" : nothing}
+            data-state=${o.state ?? nothing}
             @click=${() => this.select(i)}
             @keydown=${(e: KeyboardEvent) => this.onKey(e, i)}
             >${o.icon ?? nothing}${o.label}</span

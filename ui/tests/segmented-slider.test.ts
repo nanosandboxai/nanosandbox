@@ -74,6 +74,16 @@ describe("nsb-segmented", () => {
   });
 });
 
+describe("nsb-segmented frozen states", () => {
+  it("an option's state is drawn on its item (gallery cells)", async () => {
+    const el = await mount("nsb-segmented", (s) => {
+      s.options = [{ ...LAYOUTS[0] }, { ...LAYOUTS[1], state: "hover" }, { ...LAYOUTS[2], state: "focus" }];
+      s.value = "tabs";
+    });
+    expect(parts(el, '[role="radio"]').map((r) => r.getAttribute("data-state"))).toEqual([null, "hover", "focus"]);
+  });
+});
+
 describe("nsb-slider", () => {
   it("renders role=slider with aria values and the value label", async () => {
     const el = await mount("nsb-slider", (s) => {

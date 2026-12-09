@@ -18,6 +18,13 @@ export const tokens = css`
     --_text-rgb: var(--text-rgb, 240, 237, 237);
     --_err: var(--err, #f14c4c);
     --_err-rgb: var(--err-rgb, 241, 76, 76);
+    --_ok: var(--ok, #6ee7b7);
+    --_ok-rgb: var(--ok-rgb, 110, 231, 183);
+    --_warn: var(--warn, #fcd34d);
+    --_warn-rgb: var(--warn-rgb, 252, 211, 77);
+    --_info: var(--accent-2, #8b7bff);
+    --_info-rgb: var(--accent-2-rgb, 139, 123, 255);
+    --_idle: var(--idle, #7a7388);
     --_bg-surface: var(--bg-surface, #121018);
     --_bg-elevated: var(--bg-elevated, #1a1722);
     --_bg-input: var(--bg-input, #1e1c26);
@@ -26,33 +33,44 @@ export const tokens = css`
     --_border-subtle: var(--border-subtle, rgba(255, 255, 255, 0.05));
     --_border-focus: var(--border-focus, rgba(255, 107, 107, 0.55));
     --_focus-ring: var(--focus-ring, rgba(255, 107, 107, 0.75));
+    --_scrim: var(--scrim, rgba(8, 7, 13, 0.72));
     --_sans: var(--sans, Inter, system-ui, sans-serif);
     --_mono: var(--mono, "JetBrains Mono", ui-monospace, monospace);
     --_r-xs: var(--radius-xs, 4px);
     --_r-sm: var(--radius-sm, 6px);
     --_r-md: var(--radius-md, 8px);
     --_r-lg: var(--radius-lg, 10px);
+    --_r-xl: var(--radius-xl, 12px);
     --_shadow-1: var(--shadow-1, 0 1px 2px rgba(0, 0, 0, 0.35));
     --_shadow-2: var(--shadow-2, 0 12px 30px rgba(0, 0, 0, 0.5));
+    --_shadow-3: var(--shadow-3, 0 24px 60px rgba(0, 0, 0, 0.6));
     --_hover: var(--state-hover, 0.08);
     --_focus: var(--state-focus, 0.1);
     --_pressed: var(--state-pressed, 0.12);
     --_disabled: var(--state-disabled, 0.38);
     --_fast: var(--motion-fast, 120ms);
     --_base: var(--motion-base, 200ms);
+    --_slow: var(--motion-slow, 320ms);
     --_ease: var(--ease-standard, cubic-bezier(0.2, 0, 0, 1));
+    --_ease-emph: var(--ease-emphasized, cubic-bezier(0.05, 0.7, 0.1, 1));
     --_ease-dec: var(--ease-decelerate, cubic-bezier(0, 0, 0, 1));
     --_ease-acc: var(--ease-accelerate, cubic-bezier(0.3, 0, 1, 1));
     --_pop-scale: var(--move-pop-scale, 0.96);
     --_pop-y: var(--move-pop-y, -4px);
     --_move-ind: var(--move-indicator, var(--_base));
+    --_toast-y: var(--move-toast-y, 8px);
+    /* 1 under reduced motion: loops (spinner, bars, skeleton, pulse) switch on it. */
+    --_reduce: var(--motion-reduce, 0);
   }
   @media (prefers-reduced-motion: reduce) {
     :host {
       --_base: var(--_fast);
+      --_slow: var(--_fast);
       --_pop-scale: 1;
       --_pop-y: 0px;
       --_move-ind: 0ms;
+      --_toast-y: 0px;
+      --_reduce: 1;
     }
   }
   *,

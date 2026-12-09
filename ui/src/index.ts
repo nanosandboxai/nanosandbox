@@ -15,6 +15,14 @@ export { NsbCard, type CardVariant } from "./card";
 export { NsbSection } from "./section";
 export { NsbDivider } from "./divider";
 export { NsbRow } from "./row";
+export { NsbChip, type ChipTone, type ChipSource } from "./chip";
+export { NsbBadge } from "./badge";
+export { NsbStatusDot, type StatusTone } from "./status-dot";
+export { NsbTooltip, TOOLTIP_DELAY_MS } from "./tooltip";
+export { NsbToast, NsbToaster, toast, TOAST_MS, type ToastTone, type ToastOptions, type ToastAction } from "./toast";
+export { NsbBanner, type BannerTone } from "./banner";
+export { NsbProgress } from "./progress";
+export { NsbSkeleton } from "./skeleton";
 
 /** Every tag this kit defines (kept in sync by tests/gallery.test.ts). */
 export const KIT_TAGS: readonly string[] = [
@@ -29,5 +37,14 @@ export const KIT_TAGS: readonly string[] = [
   "nsb-card",
   "nsb-section",
   "nsb-divider",
-  "nsb-row"
+  "nsb-row",
+  "nsb-chip",
+  "nsb-badge",
+  "nsb-status-dot",
+  "nsb-tooltip",
+  "nsb-toast",
+  "nsb-toaster",
+  "nsb-banner",
+  "nsb-progress",
+  "nsb-skeleton"
 ];

@@ -1,12 +1,13 @@
 /**
  * The kit gallery (`npm run dev`, then /gallery.html): every component in
- * every state from desktop/design/sketches/ui-kit.html (01–04), with a theme and a
+ * every state from desktop/design/sketches/ui-kit.html (01–09), with a theme and a
  * reduced-motion toggle. A design reference page, never app data.
  */
 import { html, nothing, render, svg, type SVGTemplateResult, type TemplateResult } from "lit";
 import "./src/tokens.css";
-import "./src/index";
+import { toast } from "./src/index";
 import type { NsbButton } from "./src/button";
+import type { NsbProgress } from "./src/progress";
 import type { SelectOption } from "./src/select";
 
 const root = document.documentElement;
@@ -29,7 +30,22 @@ const I = {
   sun: (slot?: string) =>
     g(svg`<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/>`, slot),
   play: (slot?: string) => g(svg`<path d="M7.5 5v14l11-7z"/>`, slot),
-  folder: (slot?: string) => g(svg`<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`, slot)
+  folder: (slot?: string) => g(svg`<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`, slot),
+  log: (slot?: string) => g(svg`<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>`, slot),
+  trash: (slot?: string) => g(svg`<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>`, slot),
+  edit: (slot?: string) => g(svg`<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13 7 4 4"/>`, slot),
+  stop: (slot?: string) => g(svg`<rect x="6" y="6" width="12" height="12" rx="2"/>`, slot),
+  bell: (slot?: string) => g(svg`<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 21h4"/>`, slot),
+  stack: (slot?: string) => g(svg`<rect x="3" y="8" width="13" height="13" rx="2"/><path d="M8 4h10a2 2 0 0 1 2 2v10"/>`, slot),
+  layout: (slot?: string) => g(svg`<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/>`, slot),
+  grid: (slot?: string) =>
+    g(svg`<rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/>`, slot),
+  layers: (slot?: string) => g(svg`<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>`, slot),
+  disk: (slot?: string) =>
+    g(svg`<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>`, slot),
+  info: (slot?: string) => g(svg`<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>`, slot),
+  gear: (slot?: string) =>
+    g(svg`<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>`, slot)
 };
 
 /* ---------- theme + reduced motion ---------- */
@@ -392,6 +408,14 @@ function inputs(): TemplateResult {
             ></nsb-select>`
           )}
         </div>
+        <div class="g-flex" style="align-items:flex-start;gap:24px">
+          <div class="g-stack">
+            <span class="g-ch">Open · keyboard highlight on “Codex”</span>
+            <div style="min-height:252px">
+              <nsb-select label="Agent" heading="Agents" hints data-state="open" .active=${1} .options=${AGENTS} value="claude" style="width:250px"></nsb-select>
+            </div>
+          </div>
+        </div>
         <div class="g-flex">
           <span class="g-cap g-mono" style="width:60px">live</span>
           <nsb-select label="Agent" heading="Agents" hints .options=${AGENTS} value="claude" style="width:240px"></nsb-select>
@@ -449,6 +473,12 @@ function inputs(): TemplateResult {
             <span class="g-cap g-mono" style="width:60px">live</span>
             <nsb-segmented label="Layout" .options=${LAYOUTS} value="tabs"></nsb-segmented>
             <nsb-segmented label="Project" .options=${[{ value: "last", label: "Last used" }, { value: "ask", label: "Ask" }]} value="last"></nsb-segmented>
+          </div>
+          <div class="g-flex">
+            <span class="g-cap g-mono" style="width:60px">hover</span>
+            <nsb-segmented label="Layout hover" .options=${LAYOUTS.map((o) => (o.value === "grid" ? { ...o, state: "hover" as const } : o))} value="tabs"></nsb-segmented>
+            <span class="g-cap g-mono" style="margin-left:8px">focus</span>
+            <nsb-segmented label="Layout focus" .options=${LAYOUTS.map((o) => (o.value === "grid" ? { ...o, state: "focus" as const } : o))} value="tabs"></nsb-segmented>
           </div>
           <div class="g-flex">
             <span class="g-cap g-mono" style="width:60px">disabled</span>
@@ -548,6 +578,155 @@ function layout(): TemplateResult {
   </section>`;
 }
 
+/* ---------- 05 · feedback ---------- */
+const showSuccess = () => toast({ tone: "success", heading: "Snapshot saved", message: "api-refactor · snap-0412 · 184 MB" });
+const showError = () =>
+  toast({ tone: "error", heading: "Couldn't start codex", message: "The image pull timed out after 60 s.", actions: [{ label: "Retry" }, { label: "View logs" }] });
+
+const SOCKET_DETAILS = `helper exited with status 1
+path must be shorter than SUN_LEN
+socket: /Users/me/Library/Application Support/ai.nanosandbox.desktop/very/long/nanosb-home/run/supervisor.sock (188 bytes, limit 104)
+Use a shorter NANOSB_HOME.`;
+
+let progress = 62;
+function tickProgress(): void {
+  progress = progress >= 100 ? 8 : progress + 6;
+  document.querySelectorAll<NsbProgress>("nsb-progress[data-live]").forEach((p) => (p.value = progress));
+  const out = document.getElementById("prog-val");
+  if (out) out.textContent = `${progress}%`;
+}
+
+function feedback(): TemplateResult {
+  const row = (cap: string, body: TemplateResult) => html`<div class="g-flex"><span class="g-cap g-mono" style="width:64px">${cap}</span>${body}</div>`;
+  return html`<section class="g-sec" id="feedback">
+    ${head("05", "Feedback", "Telling you what happened, what is happening, and what is wrong.", [
+      "nsb-chip",
+      "nsb-badge",
+      "nsb-status-dot",
+      "nsb-tooltip",
+      "nsb-toast",
+      "nsb-banner",
+      "nsb-progress",
+      "nsb-skeleton"
+    ])}
+    <div class="g-cols">
+      <div class="g-spec">
+        <header><h3>Chip, badge, status</h3><p>Mono 10.5 px chips; colour carries meaning, never alone.</p></header>
+        <div class="g-body g-stack" style="gap:14px">
+          ${row("outline", html`<nsb-chip tone="ok">ok</nsb-chip><nsb-chip tone="warn">warn</nsb-chip><nsb-chip tone="error">error</nsb-chip><nsb-chip tone="info">info</nsb-chip><nsb-chip>neutral</nsb-chip>`)}
+          ${row(
+            "soft",
+            html`<nsb-chip variant="soft" tone="ok">running</nsb-chip><nsb-chip variant="soft" tone="warn">starting</nsb-chip><nsb-chip variant="soft" tone="error">failed</nsb-chip><nsb-chip variant="soft" tone="info">nanosb/a3f9c1</nsb-chip><nsb-chip variant="soft">opus-4</nsb-chip>`
+          )}
+          ${row("source", html`<nsb-chip source="keychain"></nsb-chip><nsb-chip source="environment"></nsb-chip><nsb-chip source="login-shell"></nsb-chip><nsb-chip source="missing"></nsb-chip>`)}
+          ${row(
+            "status",
+            html`<nsb-status-dot>running</nsb-status-dot><nsb-status-dot tone="warn" pulse>starting</nsb-status-dot><nsb-status-dot tone="error">error</nsb-status-dot><nsb-status-dot tone="idle">stopped</nsb-status-dot>`
+          )}
+          ${row("badge", html`<nsb-badge count="5"></nsb-badge><nsb-badge count="12"></nsb-badge><nsb-badge></nsb-badge><span class="g-cap">count on rail items, dot for “new”.</span>`)}
+        </div>
+      </div>
+      <div class="g-spec">
+        <header><h3>Tooltip</h3><p>400 ms delay, fades in 200 ms. Label + shortcut.</p></header>
+        <div class="g-body g-stack" style="gap:22px">
+          <div class="g-flex" style="padding:34px 0 0 44px;gap:80px;flex-wrap:nowrap">
+            <nsb-tooltip text="New sandbox" kbd="⌘N" data-state="open"><nsb-icon-button variant="outline" label="New sandbox">${I.plus()}</nsb-icon-button></nsb-tooltip>
+            <nsb-tooltip text="Logs" data-state="open"><nsb-icon-button label="Logs">${I.log()}</nsb-icon-button></nsb-tooltip>
+            <nsb-tooltip text="Snapshot" kbd="⌘⇧S"><nsb-icon-button variant="outline" label="Snapshot">${I.camera()}</nsb-icon-button></nsb-tooltip>
+          </div>
+          <span class="g-cap"
+            >The first two are pinned open; hover or focus the camera. Shown on hover and keyboard focus; hidden on Esc, scroll and press. Never holds
+            interactive content — use a menu for that.</span
+          >
+        </div>
+      </div>
+    </div>
+    <div class="g-spec">
+      <header>
+        <h3>Toast</h3>
+        <p>Bottom-right, stacks up, 5 s unless it has an action.</p>
+        <div class="end">
+          <nsb-button size="sm" @click=${showSuccess}>Show success</nsb-button>
+          <nsb-button size="sm" @click=${showError}>Show error</nsb-button>
+        </div>
+      </header>
+      <div class="g-body g-flex" style="gap:14px;align-items:flex-start;flex-wrap:nowrap">
+        <nsb-toast style="flex:1 1 0;min-width:0" duration="0" tone="success" heading="Snapshot saved" message="api-refactor · snap-0412 · 184 MB"></nsb-toast>
+        <nsb-toast style="flex:1 1 0;min-width:0" duration="0" tone="error" heading="Couldn't start codex" message="The image pull timed out after 60 s."
+          ><nsb-button slot="action" size="sm">Retry</nsb-button><nsb-button slot="action" size="sm" variant="ghost">View logs</nsb-button></nsb-toast
+        >
+        <nsb-toast style="flex:1 1 0;min-width:0" duration="0" heading="Update available" message="Runtime 0.4.0 is ready to install."></nsb-toast>
+      </div>
+    </div>
+    <div class="g-spec">
+      <header><h3>Banner</h3><p>Full-width, under the title bar. Short summary; the full text behind Details.</p></header>
+      <div class="g-body">
+        <div class="g-win">
+          <div class="tb"><i></i><i></i><i></i></div>
+          <nsb-banner tone="error" expanded details=${SOCKET_DETAILS}
+            ><b>Runtime didn't start:</b> NANOSB_HOME path is too long for a socket (188 &gt; 104).<nsb-button slot="actions" size="sm" variant="ghost"
+              >${I.refresh("icon")}Retry</nsb-button
+            ></nsb-banner
+          >
+          <nsb-banner tone="warning" details="missing capabilities: images, snapshots"
+            >Runtime 0.2.1 is older than this app expects (0.3.0). Some features are off.<nsb-button slot="actions" size="sm" variant="ghost"
+              >Dismiss</nsb-button
+            ></nsb-banner
+          >
+          <div class="fill"><nsb-skeleton style="width:40%"></nsb-skeleton><nsb-skeleton style="width:70%"></nsb-skeleton></div>
+        </div>
+      </div>
+    </div>
+    <div class="g-cols">
+      <div class="g-spec">
+        <header><h3>Progress</h3><p>Determinate when we know, indeterminate when we don't.</p></header>
+        <div class="g-body g-stack" style="gap:16px">
+          <div>
+            <div class="g-flex" style="justify-content:space-between;margin-bottom:6px">
+              <span class="g-cap">Pulling ghcr.io/nanosandbox/claude:0.3</span><span class="g-mono" id="prog-val">62%</span>
+            </div>
+            <nsb-progress data-live value="62" label="Pulling image"></nsb-progress>
+          </div>
+          <div><div class="g-cap" style="margin-bottom:6px">Waiting for the runtime…</div><nsb-progress label="Waiting for the runtime"></nsb-progress></div>
+          <div class="g-flex" style="gap:20px">
+            <nsb-progress circular data-live value="62" label="Pulling image"></nsb-progress>
+            <nsb-progress circular label="Loading"></nsb-progress>
+            <nsb-progress circular size="18" label="Loading" style="color:var(--text-muted)"></nsb-progress>
+            <nsb-progress circular size="14" plain label="Loading" style="color:var(--text-muted)"></nsb-progress>
+            <span class="g-cap">ring 28 · spinner 28 / 18 / 14</span>
+          </div>
+        </div>
+      </div>
+      <div class="g-spec">
+        <header><h3>Skeleton</h3><p>Only for first loads over 300 ms; shapes match the content.</p></header>
+        <div class="g-body g-stack" style="gap:12px">
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
+            ${[
+              [50, 70],
+              [40, 55],
+              [60, 45]
+            ].map(
+              ([a, b]) =>
+                html`<nsb-card variant="stat"
+                  ><div class="g-stack" style="gap:8px"><nsb-skeleton style="width:${a}%;height:8px"></nsb-skeleton><nsb-skeleton style="width:${b}%;height:14px"></nsb-skeleton></div
+                ></nsb-card>`
+            )}
+          </div>
+          <div class="g-stack" style="gap:12px;padding:4px 2px" aria-busy="true">
+            ${[120, 90, 140].map(
+              (w) =>
+                html`<div class="g-flex" style="gap:10px;flex-wrap:nowrap">
+                  <nsb-skeleton circle style="width:8px;height:8px"></nsb-skeleton><nsb-skeleton style="width:${w}px"></nsb-skeleton
+                  ><nsb-skeleton style="width:60px;margin-left:auto"></nsb-skeleton>
+                </div>`
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
 /* ---------- page ---------- */
 function head(num: string, title: string, sub: string, tags: string[]): TemplateResult {
   return html`<header class="g-sec-head">
@@ -587,9 +766,11 @@ function page(): TemplateResult {
         ></nsb-switch>
       </div>
     </div>
-    <main>${foundations()} ${actions()} ${inputs()} ${layout()}</main>`;
+    <main>${foundations()} ${actions()} ${inputs()} ${layout()} ${feedback()}</main>
+    <nsb-toaster></nsb-toaster>`;
 }
 
 applyPrefs();
 const mountPoint = document.getElementById("app") ?? document.body.appendChild(document.createElement("div"));
 render(page(), mountPoint);
+setInterval(tickProgress, 1400);

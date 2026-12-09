@@ -1,7 +1,7 @@
 import { css } from "lit";
 
 /**
- * Popover enter / leave (select list, later menus): enter decelerates at
+ * Popover enter / leave (select list, menus): enter decelerates at
  * --motion-base from scale .96 and 4 px off the anchor edge, leave accelerates
  * at --motion-fast. Reduced motion zeroes the movement, leaving a fade.
  */
@@ -17,6 +17,12 @@ export const popoverMotion = css`
   .pop.up {
     transform: translateY(calc(-1 * var(--_pop-y))) scale(var(--_pop-scale));
     transform-origin: bottom left;
+  }
+  .pop.end {
+    transform-origin: top right;
+  }
+  .pop.up.end {
+    transform-origin: bottom right;
   }
   .pop.open {
     opacity: 1;

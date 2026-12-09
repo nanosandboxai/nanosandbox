@@ -1,9 +1,10 @@
 /**
- * Anchored popovers (the select list today, menus next): the surface goes
+ * Anchored popovers (the select list, menus, tooltips): the surface goes
  * into the top layer (`popover="manual"` + `showPopover()`), positioned
  * `fixed` from its anchor's viewport rect, so no `overflow` ancestor clips
- * it. It opens below the anchor, or above when there is less room below,
- * follows scroll and resize while open, and reports outside clicks. Where
+ * it. It opens on the preferred side (below by default), or on the other
+ * side when that has more room, follows scroll and resize while open, and
+ * reports outside clicks. Where
  * `showPopover` is missing (old engines, happy-dom) the surface keeps its
  * CSS absolute placement and only the up/down decision is applied.
  */
@@ -27,19 +28,34 @@ export interface Placement {
   room: number;
 }
 
+export interface PlaceOptions {
+  /** Between anchor and surface (px, default 4). */
+  gap?: number;
+  /** Kept from the viewport edges (px, default 8). */
+  margin?: number;
+  /** The side used while it has room (default below; tooltips: above). */
+  prefer?: "below" | "above";
+  /** Horizontal alignment to the anchor (default start). */
+  align?: "start" | "center" | "end";
+  /** At least as wide as the anchor (default true; not for tooltips). */
+  matchWidth?: boolean;
+}
+
 /**
- * Pure placement: below `anchor` unless the surface does not fit below and
- * there is more room above. `gap` between anchor and surface, `margin` kept
- * from the viewport edges.
+ * Pure placement: on the preferred side of `anchor` unless the surface does
+ * not fit there and the other side has more room. Aligned to the anchor's
+ * start, centre or end, and kept `margin` inside the viewport.
  */
-export function placeAnchored(anchor: Rect, size: Size, viewport: Size, gap = 4, margin = 8): Placement {
+export function placeAnchored(anchor: Rect, size: Size, viewport: Size, o: PlaceOptions = {}): Placement {
+  const { gap = 4, margin = 8, prefer = "below", align = "start", matchWidth = true } = o;
   const below = Math.max(0, viewport.height - anchor.bottom - gap - margin);
   const above = Math.max(0, anchor.top - gap - margin);
-  const up = size.height > below && above > below;
+  const up = prefer === "above" ? !(size.height > above && below > above) : size.height > below && above > below;
   const room = up ? above : below;
   const top = up ? anchor.top - gap - Math.min(size.height, room) : anchor.bottom + gap;
-  const width = Math.max(size.width, anchor.width);
-  const left = Math.max(margin, Math.min(anchor.left, viewport.width - width - margin));
+  const width = matchWidth ? Math.max(size.width, anchor.width) : size.width;
+  const x = align === "start" ? anchor.left : align === "end" ? anchor.left + anchor.width - width : anchor.left + (anchor.width - width) / 2;
+  const left = Math.max(margin, Math.min(x, viewport.width - width - margin));
   return { top, left, up, room };
 }
 
@@ -52,6 +68,8 @@ export interface AnchoredOptions {
   onDismiss: () => void;
   /** Each placement (e.g. to set an `up` class). */
   onPlace?: (p: Placement) => void;
+  /** Side, alignment and width rules (see `placeAnchored`). */
+  place?: PlaceOptions;
 }
 
 export class AnchoredPopover {
@@ -101,11 +119,12 @@ export class AnchoredPopover {
     const a = anchor.getBoundingClientRect();
     // Fixed and sized from the anchor before measuring: percentages in the
     // surface's own CSS would otherwise resolve against the viewport.
-    if (topLayer) Object.assign(surface.style, { position: "fixed", inset: "auto", margin: "0", minWidth: `${a.width}px` });
+    const match = this.o.place?.matchWidth !== false;
+    if (topLayer) Object.assign(surface.style, { position: "fixed", inset: "auto", margin: "0", minWidth: match ? `${a.width}px` : "" });
     // Natural height without touching max-height (clearing it would resize the
     // box and clamp its scrollTop): content height plus borders.
     const size = { width: surface.offsetWidth, height: surface.scrollHeight + surface.offsetHeight - surface.clientHeight };
-    const p = placeAnchored(a, size, { width: window.innerWidth, height: window.innerHeight });
+    const p = placeAnchored(a, size, { width: window.innerWidth, height: window.innerHeight }, this.o.place);
     if (topLayer)
       Object.assign(surface.style, { top: `${p.top}px`, left: `${p.left}px`, maxHeight: size.height > p.room ? `${p.room}px` : "" });
     this.o.onPlace?.(p);

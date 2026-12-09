@@ -1,0 +1,101 @@
+import { LitElement, css, html, nothing } from "lit";
+import { tokens } from "./internal/styles";
+
+export type ChipTone = "ok" | "warn" | "error" | "info" | "neutral";
+export type ChipSource = "keychain" | "environment" | "login-shell" | "missing";
+
+/** Settings credential sources: tone, label and the filled / hollow mark. */
+const SOURCES: Record<ChipSource, [ChipTone, string, string]> = {
+  keychain: ["ok", "Keychain", "●"],
+  environment: ["info", "Environment", "●"],
+  "login-shell": ["info", "Login shell", "●"],
+  missing: ["error", "Missing", "○"]
+};
+
+/**
+ * `<nsb-chip tone="ok">running</nsb-chip>`: a mono 10.5 px label. Tones ok /
+ * warn / error / info / neutral (default); `variant="soft"` adds a tint.
+ * `source="keychain|environment|login-shell|missing"` is the Settings
+ * credential-source chip (tone, mark and label preset; slotted text
+ * overrides the label). Colour never carries the meaning alone: the text does.
+ */
+export class NsbChip extends LitElement {
+  static properties = {
+    tone: { reflect: true },
+    variant: { reflect: true },
+    source: { reflect: true }
+  };
+
+  tone: ChipTone = "neutral";
+  variant: "outline" | "soft" = "outline";
+  source: ChipSource | "" = "";
+
+  static styles = [
+    tokens,
+    css`
+      :host {
+        --_c: var(--_text-subtle);
+        --_rgb: var(--_text-rgb);
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 0 6px;
+        border: 1px solid var(--_border);
+        border-radius: var(--_r-xs);
+        color: var(--_c);
+        font: 10.5px/16px var(--_mono);
+        white-space: nowrap;
+        vertical-align: middle;
+      }
+      :host([hidden]) {
+        display: none;
+      }
+      :host([tone="ok"]) {
+        --_c: var(--_ok);
+        --_rgb: var(--_ok-rgb);
+      }
+      :host([tone="warn"]) {
+        --_c: var(--_warn);
+        --_rgb: var(--_warn-rgb);
+      }
+      :host([tone="error"]) {
+        --_c: var(--_err);
+        --_rgb: var(--_err-rgb);
+      }
+      :host([tone="info"]) {
+        --_c: var(--_info);
+        --_rgb: var(--_info-rgb);
+      }
+      :host([tone]:not([tone="neutral"])) {
+        border-color: rgba(var(--_rgb), 0.3);
+      }
+      :host([tone="info"]) {
+        border-color: rgba(var(--_rgb), 0.35);
+      }
+      :host([variant="soft"]) {
+        background: rgba(var(--_rgb), 0.08);
+      }
+      :host([variant="soft"]:not([tone])),
+      :host([variant="soft"][tone="neutral"]) {
+        background: rgba(var(--_text-rgb), 0.04);
+      }
+    `
+  ];
+
+  protected willUpdate(): void {
+    if (this.source) this.tone = SOURCES[this.source][0];
+  }
+
+  render() {
+    const src = this.source ? SOURCES[this.source] : undefined;
+    return html`${src ? html`<span aria-hidden="true">${src[2]}</span>` : nothing}<slot>${src?.[1] ?? nothing}</slot>`;
+  }
+}
+
+customElements.define("nsb-chip", NsbChip);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "nsb-chip": NsbChip;
+  }
+}

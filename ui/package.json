@@ -23,7 +23,15 @@
     "./card": "./src/card.ts",
     "./section": "./src/section.ts",
     "./divider": "./src/divider.ts",
-    "./row": "./src/row.ts"
+    "./row": "./src/row.ts",
+    "./chip": "./src/chip.ts",
+    "./badge": "./src/badge.ts",
+    "./status-dot": "./src/status-dot.ts",
+    "./tooltip": "./src/tooltip.ts",
+    "./toast": "./src/toast.ts",
+    "./banner": "./src/banner.ts",
+    "./progress": "./src/progress.ts",
+    "./skeleton": "./src/skeleton.ts"
   },
   "scripts": {
     "dev": "vite",

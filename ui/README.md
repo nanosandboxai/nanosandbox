@@ -30,6 +30,34 @@ kit, and defining a tag twice throws.
 
 Lit is a **peer dependency** (`lit` 3.3.3), so an app keeps a single Lit.
 
+## Components
+
+One line each: what it is and when to reach for it. Every component has its
+states in the gallery; the doc comment at the top of its file is the API.
+
+| Tag | Use it for |
+|-----|------------|
+| `nsb-button` | Any action. One `filled` per view; `danger solid` only for a destructive confirm. |
+| `nsb-icon-button` | A glyph-only action in toolbars and rows (always has a `label`). |
+| `nsb-text-field` | Free text, secrets (password), numbers with units, search. |
+| `nsb-select` | Picking one of a known list (agents, models); never a native `<select>`. |
+| `nsb-switch` | An instant on/off setting (no Save button). |
+| `nsb-checkbox` | Choices in lists, tables and dialogs; mixed for "some". |
+| `nsb-segmented` | 2–4 exclusive options shown side by side (layout, theme). |
+| `nsb-slider` | A bounded number where the range matters (memory, vCPUs). |
+| `nsb-card` | A group of rows or a stat tile; `empty` for an empty state. |
+| `nsb-section` | A screen or Settings section heading with actions. |
+| `nsb-divider` | Hairlines between rows, groups and toolbar items. |
+| `nsb-row` | Every form or Settings line: label + help left, control at the right end. |
+| `nsb-chip` | Short status or id labels (`running`, a branch); `source` for credential sources. |
+| `nsb-badge` | A count on a rail item or tab, or a "new" dot. |
+| `nsb-status-dot` | A sandbox's state next to its name (running, starting, error, stopped). |
+| `nsb-tooltip` | Naming an icon button (label + shortcut); never interactive content. |
+| `nsb-toast` / `toast()` | Telling the user something finished or failed, out of the way (bottom right). |
+| `nsb-banner` | A problem with the app itself (runtime down, old runtime), under the title bar. |
+| `nsb-progress` | Work under way: linear or circular, determinate when we know. |
+| `nsb-skeleton` | First loads over 300 ms, shaped like the content. |
+
 ## Rules
 
 - **Tokens only.** Components never hard-code a colour, size or duration;

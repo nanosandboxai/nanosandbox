@@ -116,6 +116,8 @@
   --move-toast-y: 8px;
   --move-sheet-x: 100%;
   --move-indicator: var(--motion-base);
+  /* 1 under reduced motion: loops slow down (spinner), pulse (bars) or stop */
+  --motion-reduce: 0;
 }
 
 :root[data-theme="light"] {
@@ -204,6 +206,7 @@
   --move-toast-y: 0px;
   --move-sheet-x: 0px;
   --move-indicator: 0ms;
+  --motion-reduce: 1;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -215,5 +218,6 @@
     --move-toast-y: 0px;
     --move-sheet-x: 0px;
     --move-indicator: 0ms;
+    --motion-reduce: 1;
   }
 }

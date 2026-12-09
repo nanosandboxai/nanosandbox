@@ -220,4 +220,19 @@ describe("nsb-select", () => {
     expect(add.mock.calls.filter(([type]) => type === "click")).toEqual([]);
     add.mockRestore();
   });
+
+  it("data-state=open draws the list open in place with the active option highlighted", async () => {
+    const el = await select((s) => {
+      s.dataset.state = "open";
+      s.active = 1;
+    });
+    const t = trigger(el);
+    const list = part(el, '[role="listbox"]');
+    expect(list.hasAttribute("popover")).toBe(false);
+    expect(list.classList.contains("open")).toBe(true);
+    expect(t.getAttribute("aria-expanded")).toBe("true");
+    expect(t.getAttribute("aria-controls")).toBe(list.id);
+    expect(activeLabel(el)).toContain("Codex");
+    expect(parts(el, ".option.active").length).toBe(1);
+  });
 });

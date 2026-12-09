@@ -40,6 +40,7 @@ export class NsbSelect extends FormElement {
     size: { reflect: true },
     mono: { type: Boolean, reflect: true },
     hints: { type: Boolean },
+    forced: { attribute: "data-state" },
     expanded: { state: true },
     rendered: { state: true },
     visible: { state: true },
@@ -61,6 +62,11 @@ export class NsbSelect extends FormElement {
   mono = false;
   /** Show the ↑↓ / ↵ / esc key hints under the list. */
   hints = false;
+  /**
+   * `data-state`: "hover" / "focus" draw the trigger in that state; "open"
+   * draws the list open in place, highlighting `active` (gallery only).
+   */
+  forced = "";
   /** The list is open (aria-expanded). */
   expanded = false;
   /** The list is in the DOM (stays during the leave transition). */
@@ -398,6 +404,8 @@ export class NsbSelect extends FormElement {
     const selected = this.options.find((o) => o.value === this.value);
     const message = this.error || this.help;
     const listId = `${this.ids}-list`;
+    const frozen = this.forced === "open";
+    const open = this.expanded || frozen;
     return html`<div class="anchor">
         <div
           class="trigger"
@@ -405,9 +413,9 @@ export class NsbSelect extends FormElement {
           role="combobox"
           tabindex=${this.isDisabled ? "-1" : "0"}
           aria-haspopup="listbox"
-          aria-expanded=${String(this.expanded)}
-          aria-controls=${this.expanded && this.rendered ? listId : nothing}
-          aria-activedescendant=${this.expanded && this.active >= 0 ? this.optId(this.active) : nothing}
+          aria-expanded=${String(open)}
+          aria-controls=${(this.expanded && this.rendered) || frozen ? listId : nothing}
+          aria-activedescendant=${open && this.active >= 0 ? this.optId(this.active) : nothing}
           aria-label=${this.label || nothing}
           aria-disabled=${this.isDisabled ? "true" : nothing}
           aria-required=${this.required ? "true" : nothing}
@@ -420,11 +428,11 @@ export class NsbSelect extends FormElement {
           <span class="val ${selected ? "" : "placeholder"}">${selected?.label ?? this.placeholder}</span>
           ${icons.chevDown("chev")}${this.descriptionNode()}
         </div>
-        ${this.rendered
+        ${this.rendered || frozen
           ? html`<div
               id=${listId}
-              class="list pop ${this.visible ? "open" : ""} ${this.up ? "up" : ""}"
-              popover="manual"
+              class="list pop ${this.visible || frozen ? "open" : ""} ${this.up ? "up" : ""}"
+              popover=${frozen ? nothing : "manual"}
               part="list"
               role="listbox"
               aria-label=${this.label || nothing}

@@ -285,6 +285,87 @@
         border-radius: var(--radius-xs);
         color: var(--text-muted);
       }
+      .g-spec > header .end {
+        margin-left: auto;
+        display: flex;
+        gap: 6px;
+      }
+      .g-stage {
+        position: relative;
+        height: 320px;
+        overflow: hidden;
+        background: var(--bg-app);
+        border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+      }
+      .g-stage .ghost-ui {
+        position: absolute;
+        inset: 0;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .g-win {
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        overflow: hidden;
+        background: var(--bg-app);
+      }
+      .g-win .tb {
+        height: 30px;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 0 10px;
+        background: var(--bg-header);
+        border-bottom: 1px solid var(--border-subtle);
+      }
+      .g-win .tb i {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #ff5f57;
+      }
+      .g-win .tb i:nth-child(2) {
+        background: #febc2e;
+      }
+      .g-win .tb i:nth-child(3) {
+        background: #28c840;
+      }
+      .g-win .fill {
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+      }
+      .g-motion-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      .g-motion-table th {
+        text-align: left;
+        font-weight: 500;
+        font-size: 11px;
+        color: var(--text-muted);
+        padding: 6px 10px;
+        border-bottom: 1px solid var(--border);
+      }
+      .g-motion-table td {
+        padding: 7px 10px;
+        border-bottom: 1px solid var(--border-subtle);
+        color: var(--text-subtle);
+      }
+      .g-motion-table td:first-child {
+        color: var(--text);
+      }
+      .g-motion-table code {
+        font: 11px var(--mono);
+        color: var(--text-subtle);
+      }
+      .g-body.flush {
+        padding: 0;
+      }
       @media (max-width: 860px) {
         .g-cols,
         .g-swatches,
