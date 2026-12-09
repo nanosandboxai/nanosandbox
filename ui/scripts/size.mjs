@@ -1,5 +1,6 @@
-// Size gate: gzip every built file of the kit (Lit is external) plus the
-// tokens stylesheet and fail when the total exceeds the budget.
+// Size gate: gzip every built file of the kit (Lit is external), i.e. the
+// minified library build and the minified tokens stylesheet, as an app's
+// production build ships them, and fail when the total exceeds the budget.
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -9,7 +10,7 @@ const root = new URL("..", import.meta.url).pathname;
 const files = readdirSync(join(root, "dist"))
   .filter((f) => /\.(m?js|css)$/.test(f))
   .map((f) => join("dist", f));
-files.push(join("src", "tokens.css"));
+if (!files.some((f) => f.endsWith("tokens.css"))) throw new Error("size gate: dist/tokens.css missing");
 
 let total = 0;
 for (const f of files) {

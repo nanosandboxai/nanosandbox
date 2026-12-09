@@ -110,7 +110,9 @@ item hovered or focused. These exist for the gallery, not for app code.
 
 ## Size gate
 
-`npm run build` runs a library build of the whole kit (Lit external) into
-`dist/` and [`scripts/size.mjs`](scripts/size.mjs) gzips the output plus
-`tokens.css`; the build fails above **25 KB gz**. `dist/` is only for the gate:
-apps consume the sources.
+`npm run build` runs a minified library build of the whole kit (Lit external)
+and of `tokens.css` into `dist/`, as an app's production build ships them, and
+[`scripts/size.mjs`](scripts/size.mjs) gzips that output; the build fails
+above **25 KB gz**. CSS inside the components' `css` templates is not
+minified (an app build does not minify it either). `dist/` is only for the
+gate: apps consume the sources.

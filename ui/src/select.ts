@@ -6,6 +6,7 @@ import { icons } from "./internal/icons";
 import { uid } from "./internal/ids";
 import { LEAVE_MS, nextFrame, popoverMotion } from "./internal/motion";
 import { AnchoredPopover } from "./internal/popover";
+import { Typeahead, step } from "./internal/roving";
 import { helpText, listStyles, tokens } from "./internal/styles";
 import type { ValueDetail } from "./text-field";
 
@@ -80,8 +81,7 @@ export class NsbSelect extends FormElement {
 
   private defaultValue = "";
   private readonly ids = uid("select");
-  private typed = "";
-  private typedTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly typeahead = new Typeahead();
   private readonly anchored = new AnchoredPopover({
     host: this,
     anchor: () => this.trigger,
@@ -215,7 +215,7 @@ export class NsbSelect extends FormElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.anchored.release();
-    clearTimeout(this.typedTimer);
+    this.typeahead.clear();
   }
 
   protected formValue(): string | null {
@@ -298,37 +298,24 @@ export class NsbSelect extends FormElement {
   }
 
   private move(dir: 1 | -1): void {
-    const en = this.enabled();
-    if (!en.length) return;
-    const at = en.indexOf(this.active);
-    const next = at < 0 ? (dir > 0 ? 0 : en.length - 1) : (at + dir + en.length) % en.length;
-    this.moveTo(en[next]);
+    const i = step(this.enabled(), this.active, dir);
+    if (i >= 0) this.moveTo(i);
   }
 
   /** Jump to the next option whose label starts with what was typed. */
-  private typeahead(ch: string): void {
-    clearTimeout(this.typedTimer);
-    this.typed += ch.toLowerCase();
-    this.typedTimer = setTimeout(() => (this.typed = ""), 500);
-    const en = this.enabled();
-    const from = Math.max(0, en.indexOf(this.active) + (this.typed.length === 1 ? 1 : 0));
-    for (let k = 0; k < en.length; k++) {
-      const i = en[(from + k) % en.length];
-      if (this.options[i].label.toLowerCase().startsWith(this.typed)) {
-        this.moveTo(i);
-        return;
-      }
-    }
+  private jump(ch: string): void {
+    const i = this.typeahead.find(ch, this.options.map((o) => o.label), this.enabled(), this.active);
+    if (i >= 0) this.moveTo(i);
   }
 
   private onKey(e: KeyboardEvent): void {
     if (this.isDisabled || e.altKey || e.ctrlKey || e.metaKey) return;
     const k = e.key;
-    const printable = k.length === 1 && !(k === " " && !this.typed);
+    const printable = k.length === 1 && !(k === " " && !this.typeahead.pending);
     if (!this.expanded) {
       if (k === "ArrowDown" || k === "ArrowUp" || k === "Enter" || k === " ") void this.show();
       else if (k === "Home" || k === "End") void this.show(k === "Home" ? "first" : "last");
-      else if (printable) void this.show().then(() => this.typeahead(k));
+      else if (printable) void this.show().then(() => this.jump(k));
       else return;
       e.preventDefault();
       return;
@@ -337,7 +324,7 @@ export class NsbSelect extends FormElement {
     else if (k === "Home" || k === "End") {
       const en = this.enabled();
       if (en.length) this.moveTo(k === "Home" ? en[0] : en[en.length - 1]);
-    } else if (printable) this.typeahead(k);
+    } else if (printable) this.jump(k);
     else if (k === "Enter" || k === " ") this.pick(this.active);
     else if (k === "Escape") this.hide();
     else if (k === "Tab") {

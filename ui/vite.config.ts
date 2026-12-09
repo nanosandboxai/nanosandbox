@@ -1,21 +1,26 @@
 import { defineConfig } from "vitest/config";
 
 // `vite` serves the gallery (gallery.html). `vite build` is a library build of
-// the whole kit (Lit external) used only by the size gate (scripts/size.mjs):
-// consumers import the TypeScript sources directly.
+// the whole kit (Lit external) plus tokens.css, minified as an app's
+// production build would ship them, used only by the size gate
+// (scripts/size.mjs): consumers import the TypeScript sources directly.
 export default defineConfig({
   clearScreen: false,
   build: {
     target: "es2022",
+    // Full minification (lib mode keeps whitespace otherwise); tokens.css is
+    // its own CSS entry.
+    minify: true,
+    cssCodeSplit: true,
     outDir: "dist",
     emptyOutDir: true,
     lib: {
-      entry: "src/index.ts",
-      formats: ["es"],
-      fileName: "nanosandbox-ui"
+      entry: { "nanosandbox-ui": "src/index.ts", tokens: "src/tokens.css" },
+      formats: ["es"]
     },
     rollupOptions: {
-      external: [/^lit($|\/)/, /^@lit\//]
+      external: [/^lit($|\/)/, /^@lit\//],
+      output: { minify: true }
     }
   },
   test: {

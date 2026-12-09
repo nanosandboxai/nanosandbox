@@ -1,5 +1,5 @@
 /**
- * Keyboard helpers shared by lists (menu, tabs): wrap-around stepping over
+ * Keyboard helpers shared by lists (select, menu, tabs): wrap-around stepping over
  * the enabled indexes and a 500 ms type-to-jump buffer.
  */
 
