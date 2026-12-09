@@ -7,7 +7,7 @@ import { setPlatform } from "./fixtures";
 import "../src/components/nsb-settings-shortcuts";
 import type { NsbSettingsShortcuts } from "../src/components/nsb-settings-shortcuts";
 import { defaultSettings, onSettings, resetSettingsForTests, settings } from "../src/settings";
-import { appKey } from "../src/keymap";
+import { ACTIONS, appKey, bindings } from "../src/keymap";
 import { keyHint, withHint } from "../src/key-hints";
 import { findSettings, visibleSections } from "../src/settings-search";
 import type { NsbDialog } from "@nanosandbox/ui/dialog";
@@ -187,6 +187,65 @@ describe("keyboard shortcuts section", () => {
     expect(b.patches[1]).toEqual({ shortcuts: { "new-sandbox": "Meta+KeyK", palette: null, "next-tab": "Meta+Shift+BracketRight", "open-folder": "Ctrl+Tab" } });
   });
 
+  it("reset_goes_through_the_conflict_check", async () => {
+    setPlatform("mac");
+    const b = backend();
+    const el = await mount();
+    const buttons = (label: string) => [...(row(el, label)?.querySelectorAll<HTMLElement>("nsb-button") ?? [])];
+    // The palette takes ⌘N (Use here): New sandbox is left unbound.
+    change(field(el, "Command palette"), "Meta+KeyN");
+    await settle(el);
+    buttons("Command palette").find((x) => text(x) === "Use here")?.click();
+    await settle(el);
+    expect(b.patches).toEqual([{ shortcuts: { palette: "Meta+KeyN", "new-sandbox": null } }]);
+    // Reset New sandbox: ⌘N is the palette's now, so it asks first.
+    row(el, "New sandbox")?.querySelector<HTMLButtonElement>("button.ib")?.click();
+    await settle(el);
+    expect(b.patches).toHaveLength(1);
+    expect(text(row(el, "New sandbox")?.querySelector('[role="alert"]'))).toBe("Already used by Command palette.");
+    expect(field(el, "New sandbox")?.value).toBe("Meta+KeyN");
+    buttons("New sandbox").find((x) => text(x) === "Cancel")?.click();
+    await settle(el);
+    expect(field(el, "New sandbox")?.value).toBe("");
+    // Use here: New sandbox gets ⌘N back, the palette loses it.
+    row(el, "New sandbox")?.querySelector<HTMLButtonElement>("button.ib")?.click();
+    await settle(el);
+    buttons("New sandbox").find((x) => text(x) === "Use here")?.click();
+    await settle(el);
+    expect(b.patches[1]).toEqual({ shortcuts: { palette: null } });
+    expect([field(el, "New sandbox")?.value, field(el, "Command palette")?.value]).toEqual(["Meta+KeyN", ""]);
+    // Reset all can never collide: the defaults are distinct.
+    expect(new Set(ACTIONS.flatMap((a) => bindings(a.id, true))).size).toBe(ACTIONS.flatMap((a) => bindings(a.id, true)).length);
+  });
+
+  it("ignores_a_second_save_while_one_is_under_way", async () => {
+    setPlatform("mac");
+    let release: () => void = () => undefined;
+    const patches: unknown[] = [];
+    resetSettingsForTests({ ...defaultSettings(), shortcuts: {} });
+    stubIpc({
+      settings_get: () => ({ settings: settings(), notices: [] }),
+      settings_set: (a) => {
+        patches.push(a.patch);
+        return new Promise((resolve) => {
+          release = () => resolve({ ...defaultSettings(), shortcuts: (a.patch as { shortcuts: Settings["shortcuts"] }).shortcuts });
+        });
+      }
+    });
+    const el = await mount();
+    change(field(el, "New sandbox"), "Meta+Shift+KeyN");
+    await settle(el);
+    expect(el.saving).toBe(true);
+    expect(field(el, "Hide the focused pane")?.disabled).toBe(true);
+    change(field(el, "Hide the focused pane"), "Meta+Shift+KeyW");
+    await settle(el);
+    expect(patches).toHaveLength(1);
+    release();
+    await settle(el);
+    expect(el.saving).toBe(false);
+    expect(field(el, "Hide the focused pane")?.disabled).toBe(false);
+  });
+
   it("select_tab_row_binds_all_nine_digits", async () => {
     setPlatform("mac");
     const b = backend();
@@ -209,8 +268,10 @@ describe("keyboard shortcuts section", () => {
     const el = await mount();
     const check = field(el, "New sandbox")?.check;
     expect(check?.("Ctrl+KeyC")).toBe("The terminal needs that key");
-    expect(check?.("Meta+KeyQ")).toBe("That key is locked");
-    expect(check?.("Meta+KeyM")).toBe("That key is locked");
+    expect(check?.("Meta+KeyQ")).toBe("Quits the app on every platform");
+    expect(check?.("Meta+KeyM")).toBe("Owned by the macOS menu (Window → Minimize)");
+    expect(check?.("Meta+KeyC")).toBe("Used by the macOS menu (Copy)");
+    expect(check?.("Meta+Alt+KeyH")).toBe("Used by the macOS menu (Hide Others)");
     expect(check?.("Shift+KeyK")).toBe("Add ⌘ or ⌃ (or use F1–F12)");
     expect(check?.("Alt+Tab")).toBe("Tab needs Ctrl");
     expect(check?.("F6")).toBe("");

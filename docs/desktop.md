@@ -655,7 +655,12 @@ shortcuts** (System group): click a shortcut, press the keys (they are taken by
 the field, so the app does not act on them), Esc cancels, Backspace / Delete
 leaves the action unbound. *Select tab 1–9* takes the modifiers only (the
 digits stay 1–9). A changed row gets a *Reset* icon button; *Reset all* (card
-head) asks first. A combination another action already uses shows "Already
+head) asks first. A custom binding replaces **all** of that action's default
+combinations (rebinding *Next tab* drops both ⌘⇧] and Ctrl+Tab); *Reset*
+restores every one of them. Reset goes through the same conflict check as a
+new binding: if another action now holds a default combination, it asks
+(*Use here* / *Cancel*). *Reset all* cannot collide (the defaults are
+distinct, checked by a test). A combination another action already uses shows "Already
 used by <action>" with *Use here* (which unbinds the other) or *Cancel* — never
 two actions on one combination. Changes apply at once (no restart): the shell,
 the Workspace, tooltips and menus read the effective map.
@@ -679,8 +684,14 @@ The WebView checks what may be bound:
   (palette outside a terminal).
 - **Refused** (the recorder says why): a key without Meta or Ctrl (F1–F12
   aside), Ctrl+C / Ctrl+D / Ctrl+Z / Ctrl+L / Ctrl+R on any platform (the
-  terminal needs them), Tab without Ctrl, and any locked combination. A
-  refused binding in a hand-edited file is ignored (the default applies).
+  terminal needs them), Tab without Ctrl, any locked combination (with its
+  reason) and, on macOS, every key the app menu installs (`lib.rs`), "Used by
+  the macOS menu (<item>)": ⌘H Hide, ⌥⌘H Hide Others, ⌘Q Quit, ⌘Z Undo,
+  ⇧⌘Z Redo, ⌘X Cut, ⌘C Copy, ⌘V Paste, ⌘A Select All, ⌘M Minimize, ⌃⌘F
+  Toggle Full Screen. That list is `MAC_MENU_KEYS` in `desktop/src/keymap.ts`;
+  a test checks it against `lib.rs` and this page. A refused binding in a
+  hand-edited file is ignored (the default applies). While a change is being
+  saved the fields wait, so a second change never saves over a stale map.
 
 ## Performance budgets
 

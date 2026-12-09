@@ -28,7 +28,7 @@ import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/Recent
 import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { appActions, type GoToView, type PaletteAction } from "../palette";
-import { appKey, isMac, shortcut, slashOpensPalette } from "../keymap";
+import { appKey, isMac, slashOpensPalette } from "../keymap";
 import type { NsbSandboxes } from "./nsb-sandboxes";
 import type { NsbWorkspace, OpenLogsDetail } from "./nsb-workspace";
 import "./nsb-new-agent";
@@ -48,10 +48,13 @@ import type { RecentProject } from "./nsb-first-run";
 
 export { projectName } from "./nsb-titlebar";
 
-/** Views the palette's Go to group offers, with their shortcuts. */
+/**
+ * Views the palette's Go to group offers. No shortcut: ⌘1–9 select the
+ * Workspace's tabs (Settings → Keyboard shortcuts), they do not switch views.
+ */
 export const GO_TO_VIEWS: readonly GoToView[] = [
-  { key: "workspace", title: "Workspace", shortcut: shortcut("1") },
-  { key: "sandboxes", title: "Sandboxes", shortcut: shortcut("2") },
+  { key: "workspace", title: "Workspace" },
+  { key: "sandboxes", title: "Sandboxes" },
   ...[...RAIL_ITEMS.slice(2), SETTINGS_ITEM].map((i) => ({ key: i.key, title: i.title }))
 ];
 

@@ -4,6 +4,7 @@ import type { PaletteItem } from "./ipc/bindings/PaletteItem";
 import type { SandboxRow } from "./ipc/bindings/SandboxRow";
 import { duration } from "./format";
 import { shortId } from "./panes";
+import { keyHint } from "./key-hints";
 
 /** An app action the palette offers (not a slash command). */
 export type AppAction = "newSandbox" | "nextTab" | "prevTab" | "layoutTabs" | "layoutGrid";
@@ -44,9 +45,9 @@ export interface ActionItem {
 /** The app actions (New sandbox, the Workspace's tabs and layout), with the platform's shortcuts. */
 export function appActions(mac: boolean): ActionItem[] {
   return [
-    { title: "New sandbox", shortcut: mac ? "⌘N" : "Ctrl+Shift+N", action: "newSandbox" },
-    { title: "Next tab", shortcut: mac ? "⌘⇧]" : "Ctrl+Tab", action: "nextTab" },
-    { title: "Previous tab", shortcut: mac ? "⌘⇧[" : "Ctrl+Shift+Tab", action: "prevTab" },
+    { title: "New sandbox", shortcut: keyHint("new-sandbox", mac ? "⌘N" : "Ctrl+Shift+N", mac) || undefined, action: "newSandbox" },
+    { title: "Next tab", shortcut: keyHint("next-tab", mac ? "⌘⇧]" : "Ctrl+Tab", mac) || undefined, action: "nextTab" },
+    { title: "Previous tab", shortcut: keyHint("prev-tab", mac ? "⌘⇧[" : "Ctrl+Shift+Tab", mac) || undefined, action: "prevTab" },
     { title: "Layout: Tabs", action: "layoutTabs" },
     { title: "Layout: Grid", action: "layoutGrid" }
   ];

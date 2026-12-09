@@ -34,6 +34,8 @@ interface Pending {
   row: ShortcutRow;
   value: string;
   other: ActionId;
+  /** Reset to the defaults (the row's overrides go) instead of binding `value`. */
+  reset: boolean;
 }
 
 /** The nine bindings a "Select tab 1–9" value ("Meta+Digit") stands for. */
@@ -79,7 +81,8 @@ export class NsbSettingsShortcuts extends LitElement {
     settings: { attribute: false },
     error: { state: true },
     pending: { state: true },
-    asking: { state: true }
+    asking: { state: true },
+    saving: { state: true }
   };
 
   query = "";
@@ -88,6 +91,8 @@ export class NsbSettingsShortcuts extends LitElement {
   pending: Pending | null = null;
   /** The Reset all confirm is open. */
   asking = false;
+  /** A save is under way: the fields wait (no second save on a stale map). */
+  saving = false;
 
   static styles = [
     boxSizing,
@@ -121,13 +126,16 @@ export class NsbSettingsShortcuts extends LitElement {
   }
 
   private async save(map: Shortcuts): Promise<void> {
+    if (this.saving) return;
+    this.saving = true;
     try {
       await patchSettings({ shortcuts: map });
       this.error = null;
-      this.pending = null;
     } catch (err) {
       this.error = toApiError(err).message;
+    } finally {
       this.pending = null;
+      this.saving = false;
       this.requestUpdate();
     }
   }
@@ -138,32 +146,46 @@ export class NsbSettingsShortcuts extends LitElement {
     return row.digits ? first.replace(/Digit1$/, "Digit") : first;
   }
 
-  private changed(row: ShortcutRow, value: string, mac: boolean): void {
-    const other = conflictOf(row.ids, combos(row, value), mac, this.map);
+  /** The combinations `row` would take: `value`'s, or on a reset every default of its actions. */
+  private taking(row: ShortcutRow, value: string, reset: boolean, mac: boolean): string[] {
+    return reset ? row.ids.flatMap((id) => [...defaultBindings(id, mac)]) : combos(row, value);
+  }
+
+  /** `map` with `row` bound to `value`, or back on its defaults. */
+  private apply(map: Shortcuts, row: ShortcutRow, value: string, reset: boolean, mac: boolean): Shortcuts {
+    if (!reset) return withBinding(map, row, value, mac);
+    const next = { ...map };
+    for (const id of row.ids) delete next[id];
+    return next;
+  }
+
+  /** Bind (or reset) `row`; a combination another action holds asks first. */
+  private changed(row: ShortcutRow, value: string, mac: boolean, reset = false): void {
+    if (this.saving) return;
+    const other = conflictOf(row.ids, this.taking(row, value, reset, mac), mac, this.map);
     if (other !== null) {
-      this.pending = { row, value, other };
+      this.pending = { row, value, other, reset };
       return;
     }
-    void this.save(withBinding(this.map, row, value, mac));
+    void this.save(this.apply(this.map, row, value, reset, mac));
   }
 
   private useHere(mac: boolean): void {
     const p = this.pending;
     if (!p) return;
-    const map = without(this.map, p.other, combos(p.row, p.value), mac);
-    void this.save(withBinding(map, p.row, p.value, mac));
+    const map = without(this.map, p.other, this.taking(p.row, p.value, p.reset, mac), mac);
+    void this.save(this.apply(map, p.row, p.value, p.reset, mac));
   }
 
-  /** Every known action back to its default; ids this app does not know stay. */
+  /** Every known action back to its default (the defaults never share a combination); ids this app does not know stay. */
   private resetAll(): void {
     const known = new Set<string>(ACTIONS.map((a) => a.id));
     void this.save(Object.fromEntries(Object.entries(this.map).filter(([id]) => !known.has(id))));
   }
 
-  private resetRow(row: ShortcutRow): void {
-    const next = { ...this.map };
-    for (const id of row.ids) delete next[id];
-    void this.save(next);
+  /** Back to the defaults, through the same conflict check as a new binding. */
+  private resetRow(row: ShortcutRow, mac: boolean): void {
+    this.changed(row, this.defaultValue(row, mac), mac, true);
   }
 
   private help(row: ShortcutRow, mac: boolean) {
@@ -193,11 +215,12 @@ export class NsbSettingsShortcuts extends LitElement {
           .value=${live(value)}
           ?mac=${mac}
           ?digits=${row.digits ?? false}
+          ?disabled=${this.saving}
           .check=${check}
           @change=${(e: CustomEvent<ValueDetail>) => this.changed(row, e.detail.value, mac)}
         ></nsb-shortcut-field
         >${custom
-          ? html`<button class="ib" aria-label="Reset ${row.label}" title="Reset to ${shortcutText(this.defaultValue(row, mac), mac) || "not set"}" @click=${() => this.resetRow(row)}>
+          ? html`<button class="ib" aria-label="Reset ${row.label}" title="Reset to ${shortcutText(this.defaultValue(row, mac), mac) || "not set"}" ?disabled=${this.saving} @click=${() => this.resetRow(row, mac)}>
               ${barIcon("reset")}
             </button>`
           : html`<span class="end" aria-hidden="true"></span>`}`,
@@ -230,7 +253,7 @@ export class NsbSettingsShortcuts extends LitElement {
     return html`<nsb-section heading="Keyboard shortcuts" sub="Click a shortcut and press the keys you want. Esc cancels, Backspace clears. Changes apply right away.">
         ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
         <nsb-card role="region" aria-label="Keyboard shortcuts" heading="Keyboard shortcuts" class=${cardHit("shortcuts", "Keyboard shortcuts", q)} data-setting="Keyboard shortcuts">
-          <nsb-button slot="actions" size="sm" variant="outline" ?disabled=${!custom} @click=${() => (this.asking = true)}>Reset all</nsb-button>
+          <nsb-button slot="actions" size="sm" variant="outline" ?disabled=${!custom || this.saving} @click=${() => (this.asking = true)}>Reset all</nsb-button>
           ${rows.map((r) => this.renderRow(r, mac))} ${this.renderLocked(mac)}
         </nsb-card>
       </nsb-section>

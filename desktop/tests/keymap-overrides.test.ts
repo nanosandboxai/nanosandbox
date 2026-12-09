@@ -2,7 +2,12 @@
 // hard-coded keymap before custom shortcuts, plus overrides, unbound
 // actions, conflicts and the keys a user may not bind. Pure, no DOM.
 import { describe, expect, it } from "vitest";
-import { ACTIONS, appKey, bindings, comboOf, conflictOf, lockedKeys, refusal, type AppKey } from "../src/keymap";
+import { ACTIONS, MAC_MENU_KEYS, appKey, bindings, comboOf, conflictOf, lockedKeys, refusal, type AppKey } from "../src/keymap";
+import { readFileSync } from "node:fs";
+
+const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
+const libRs = read("../src-tauri/src/lib.rs");
+const desktopDoc = read("../../docs/desktop.md");
 
 type Keys = Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "key"> & { code?: string };
 
@@ -118,20 +123,48 @@ describe("data-driven keymap", () => {
       expect(refusal("Shift+KeyK", mac)).not.toBe("");
       expect(refusal("Alt+Tab", mac)).toBe("Tab needs Ctrl");
       expect(refusal("Meta+Tab", mac)).toBe("Tab needs Ctrl");
-      expect(refusal("Slash", mac)).toBe("That key is locked");
+      expect(refusal("Slash", mac)).toBe("Typing / outside a terminal or text field opens the palette");
       expect(refusal("F1", mac)).toBe("");
       expect(refusal("Shift+F12", mac)).toBe("");
       expect(refusal("Ctrl+Shift+KeyC", mac)).toBe("");
       expect(refusal("Ctrl+Tab", mac)).toBe("");
     }
-    expect(refusal("Meta+KeyQ", true)).toBe("That key is locked");
-    expect(refusal("Meta+KeyM", true)).toBe("That key is locked");
-    expect(refusal("Meta+Ctrl+KeyF", true)).toBe("That key is locked");
-    expect(refusal("Ctrl+KeyQ", false)).toBe("That key is locked");
+    // A locked key says its own reason.
+    expect(refusal("Meta+KeyQ", true)).toBe("Quits the app on every platform");
+    expect(refusal("Meta+KeyM", true)).toBe("Owned by the macOS menu (Window → Minimize)");
+    expect(refusal("Meta+Ctrl+KeyF", true)).toBe("Owned by the macOS menu (View → Toggle Full Screen)");
+    expect(refusal("Ctrl+KeyQ", false)).toBe("Quits the app on every platform");
     expect(refusal("Meta+KeyM", false)).toBe("");
     expect(lockedKeys(true).map((l) => l.binding)).toEqual(["Meta+KeyQ", "Meta+KeyM", "Meta+Ctrl+KeyF", "Slash"]);
     expect(lockedKeys(false).map((l) => l.binding)).toEqual(["Ctrl+KeyQ", "Slash"]);
     expect(lockedKeys(true)[1]?.reason).toMatch(/^Owned by the macOS menu/);
+  });
+
+  it("refuses_every_key_of_the_macos_app_menu", () => {
+    const locked = new Set(lockedKeys(true).map((l) => l.binding));
+    for (const m of MAC_MENU_KEYS) {
+      const why = refusal(m.binding, true);
+      expect(why, m.item).toBe(locked.has(m.binding) ? lockedKeys(true).find((l) => l.binding === m.binding)?.reason : `Used by the macOS menu (${m.item})`);
+      expect(why, m.item).not.toBe("");
+      // Not on Linux: there is no app menu (Meta+H etc. are bindable there).
+      if (!locked.has(m.binding)) expect(refusal(m.binding, false), m.item).toBe("");
+      // An override onto it is ignored on macOS.
+      expect(bindings("kill", true, { kill: m.binding }), m.item).toEqual(["Meta+Shift+KeyK"]);
+    }
+    expect(MAC_MENU_KEYS.map((m) => m.item)).toEqual(["Hide", "Hide Others", "Quit", "Undo", "Redo", "Cut", "Copy", "Paste", "Select All", "Minimize", "Toggle Full Screen"]);
+    // No default binding is a menu key.
+    for (const a of ACTIONS) for (const b of bindings(a.id, true)) expect(MAC_MENU_KEYS.some((m) => m.binding === b), b).toBe(false);
+  });
+
+  it("menu_keys_match_lib_rs_and_the_docs", () => {
+    const norm = (t: string) => t.replace(/\s+/g, " ");
+    const src = norm(libRs);
+    for (const m of MAC_MENU_KEYS) expect(src, m.item).toContain(norm(m.source));
+    // Every predefined item lib.rs installs with a key is listed.
+    for (const fn of ["hide", "hide_others", "quit", "undo", "redo", "cut", "copy", "paste", "select_all"]) {
+      expect(MAC_MENU_KEYS.some((m) => m.source === `Item::${fn}(`), fn).toBe(true);
+    }
+    for (const m of MAC_MENU_KEYS) expect(desktopDoc, m.item).toContain(m.item);
   });
 
   it("finds_conflicts_with_other_actions_only", () => {

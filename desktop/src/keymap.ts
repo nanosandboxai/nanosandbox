@@ -188,7 +188,33 @@ export interface LockedKey {
   reason: string;
 }
 
-/** Quit, the macOS menu's keys and `/`: fixed, shown with a lock. */
+/** A key the macOS app menu owns: the item, and the code in `lib.rs` that installs it (whitespace-normalised). */
+export interface MenuKey {
+  binding: string;
+  item: string;
+  source: string;
+}
+
+/**
+ * Every key the macOS app menu installs (`desktop/src-tauri/src/lib.rs`): the
+ * one list the recorder refuses, the Settings lock rows and docs/desktop.md
+ * (checked by tests/keymap-overrides.test.ts) follow.
+ */
+export const MAC_MENU_KEYS: readonly MenuKey[] = [
+  { binding: "Meta+KeyH", item: "Hide", source: "Item::hide(" },
+  { binding: "Meta+Alt+KeyH", item: "Hide Others", source: "Item::hide_others(" },
+  { binding: "Meta+KeyQ", item: "Quit", source: "Item::quit(" },
+  { binding: "Meta+KeyZ", item: "Undo", source: "Item::undo(" },
+  { binding: "Meta+Shift+KeyZ", item: "Redo", source: "Item::redo(" },
+  { binding: "Meta+KeyX", item: "Cut", source: "Item::cut(" },
+  { binding: "Meta+KeyC", item: "Copy", source: "Item::copy(" },
+  { binding: "Meta+KeyV", item: "Paste", source: "Item::paste(" },
+  { binding: "Meta+KeyA", item: "Select All", source: "Item::select_all(" },
+  { binding: "Meta+KeyM", item: "Minimize", source: '"Minimize", Some("Cmd+M")' },
+  { binding: "Meta+Ctrl+KeyF", item: "Toggle Full Screen", source: '"Toggle Full Screen", Some("Ctrl+Cmd+F")' }
+];
+
+/** Quit, the macOS menu's window keys and `/`: fixed, shown with a lock. */
 export function lockedKeys(mac: boolean = isMac()): LockedKey[] {
   const menu = "Owned by the macOS menu";
   return [
@@ -209,12 +235,16 @@ const TERMINAL_KEYS = ["Ctrl+KeyC", "Ctrl+KeyD", "Ctrl+KeyZ", "Ctrl+KeyL", "Ctrl
 /**
  * Why `binding` can't be a user's shortcut ("" = it can): a key without
  * Meta/Ctrl (F1–F12 aside), Ctrl+C / D / Z / L / R (the terminal's), Tab
- * without Ctrl, or a locked key.
+ * without Ctrl, a locked key (its reason) or, on macOS, a key of the app
+ * menu (`MAC_MENU_KEYS`).
  */
 export function refusal(binding: string, mac: boolean = isMac()): string {
   const parts = binding.split("+");
   const key = parts[parts.length - 1] ?? "";
-  if (lockedKeys(mac).some((l) => l.binding === binding)) return "That key is locked";
+  const locked = lockedKeys(mac).find((l) => l.binding === binding);
+  if (locked) return locked.reason;
+  const menu = mac ? MAC_MENU_KEYS.find((m) => m.binding === binding) : undefined;
+  if (menu) return `Used by the macOS menu (${menu.item})`;
   if (TERMINAL_KEYS.includes(binding)) return "The terminal needs that key";
   if (key === "Tab" && !parts.includes("Ctrl")) return "Tab needs Ctrl";
   if (!parts.includes("Meta") && !parts.includes("Ctrl") && !/^F([1-9]|1[0-2])$/.test(key)) return mac ? "Add ⌘ or ⌃ (or use F1–F12)" : "Add Ctrl or Meta (or use F1–F12)";
