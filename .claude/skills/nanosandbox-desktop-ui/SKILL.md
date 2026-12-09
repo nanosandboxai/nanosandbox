@@ -72,6 +72,15 @@ switch, segmented, slider, button) at the **right end** of the row. One
 The control is at most 65 % of the row width. Applies to every Settings section
 and every future form.
 
+**One control width.** Every input-type control in an `nsb-row` (text, number,
+select, slider, segmented) uses the same width, `--nsb-control-width` (full
+width below the row's wrap point), so the controls of a section share one left
+edge. Switches and checkboxes sit at the right end; buttons align right.
+
+**Create and edit open a dialog or sheet.** A create or edit flow opens an
+`nsb-dialog` (short) or `nsb-sheet` (more room), never a form that appears
+inline above a list.
+
 Right:
 
 ```html
@@ -92,11 +101,32 @@ Wrong (control inline under the label, help below the control, own layout):
 
 ## 4. Icons
 
-Monochrome stroke SVGs like the main rail (`desktop/src/components/icons.ts`:
-`ICONS`, `strokeIconStyles`): 24x24 grid, 18 px, `currentColor`, stroke 1.6,
-round caps. Muted by default, accent when active. No coloured tiles. Toolbar
-icons are the 16 px `BAR_ICONS`. New icons are added to `icons.ts` from the
-sketch's symbols.
+- **Icons are SVG from the shared icon sets, never text glyphs.** No ⟳ ↻ ✕ ×
+  ＋ ▾ ▸ ⌕ ◇ ⊞ ⤢ ✓ ○ ⋯ (or any other character) drawn as an icon: at body
+  size they render 9-11 px and look broken. Genuine text is fine: `⎇` branch
+  marker, `⌘ ⇧ ⌃ ⌥` in shortcuts, `·`, `→`, `—`.
+- Sets: `desktop/src/components/icons.ts` `ICONS` (24x24 grid, rail, 18 px,
+  `strokeIconStyles`) and `BAR_ICONS` (16x16 grid, everything else, 16 px,
+  `barIcon()` + `barIconStyles`); the kit draws its own SVGs inside its
+  components. Monochrome stroke, `currentColor`, stroke 1.6, round caps; muted
+  by default, accent when active. No coloured tiles. New icons are added to
+  `icons.ts` from the sketch's `<symbol>`s.
+- **Size:** a 16 px glyph in a hit target of at least 28 px (absolute minimum
+  24 px); 18 px in the rail. Spinners are the kit's, at 16 px.
+- **Icon-only buttons** (`nsb-icon-button`, or the app's `.btn.icon` /
+  `.ib` + `barIcon()`) always have a tooltip (`title`) and an accessible name
+  (`label` / `aria-label`).
+- Guarded by `desktop/tests/ui-rules.test.ts` (and `ui/tests/ui-rules.test.ts`
+  for the kit): a glyph inside an `html` template, or an action label ending
+  in "…", fails the tests with file:line.
+
+## 4a. No "…" on actions
+
+Button and menu-item labels never end in "…": say what happens. "Pull image",
+"Set key", "Clean up", "Kill", "Open folder", "Import sandbox.yml",
+"New sandbox", "Save to Keychain", "Upload". "…" is allowed only in
+placeholders ("Filter projects…") and in-progress or status text
+("Loading…", "Waiting for output…", "Creating…"). Guarded by the same test.
 
 ## 5. Tokens and theming
 

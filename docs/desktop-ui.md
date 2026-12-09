@@ -65,6 +65,11 @@ label, with its help text under it, on the **left**; the control (select,
 field, switch, segmented control, slider, button) at the **right end**. Help
 text never goes under the control. The control takes at most 65 % of the row.
 
+Every input-type control in a row (text, number, select, slider, segmented
+control) has one width, `--nsb-control-width` (full width below the row's wrap
+point), so the controls of a section share a left edge. Switches and
+checkboxes sit at the right end; buttons align right.
+
 ```text
 Right
 +----------------------------------------------------------------+
@@ -85,11 +90,40 @@ Wrong
 </nsb-row>
 ```
 
+## Create and edit flows
+
+Creating or editing something opens a dialog (`nsb-dialog`, short) or a sheet
+(`nsb-sheet`, more room). A form never appears inline above a list.
+
 ## Icons
 
-Monochrome stroke SVGs like the main rail (`desktop/src/components/icons.ts`):
-24x24 grid, 18 px, `currentColor`, stroke 1.6, round caps; muted by default,
-accent when active. No coloured tiles. Toolbar icons are the 16 px `BAR_ICONS`.
+Icons are SVGs from the shared sets, never text characters. A ⟳, ✕, ＋, ▾, ⌕,
+⤢, ✓ or ⋯ typed into a button renders at body size, 9-11 px, and looks broken.
+Genuine text keeps its characters: the `⎇` branch marker, `⌘ ⇧ ⌃ ⌥` in
+shortcuts, `·`, `→` and `—`.
+
+The sets live in `desktop/src/components/icons.ts`: `ICONS` for the main rail
+(24x24 grid, 18 px) and `BAR_ICONS` for everything else (16x16 grid, 16 px,
+drawn with `barIcon()`). All are monochrome strokes in `currentColor`, 1.6
+wide with round caps; muted by default, accent when active; no coloured tiles.
+The kit's components draw their own SVGs.
+
+A 16 px icon sits in a hit target of at least 28 px (never under 24 px); the
+rail uses 18 px. Spinners are the kit's, at 16 px. Every icon-only button has a
+tooltip (`title`) and an accessible name (`label` or `aria-label`).
+
+## No "…" on actions
+
+A button or menu item says what it does and never ends in "…": "Pull image",
+"Set key", "Clean up", "Kill", "Open folder", "Import sandbox.yml",
+"New sandbox", "Save to Keychain", "Upload". The ellipsis belongs only in
+placeholders ("Filter projects…") and in text that reports work in progress
+("Loading…", "Waiting for output…", "Creating…").
+
+`desktop/tests/ui-rules.test.ts` (and `ui/tests/ui-rules.test.ts` for the kit)
+enforce both rules: it scans the component sources and fails on a glyph icon
+inside an `html` template or an action label ending in "…", naming file and
+line.
 
 ## Tokens and theming
 
