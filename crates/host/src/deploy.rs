@@ -352,7 +352,7 @@ mod tests {
         spec.name = Some("host-deploy-docker-test".to_string());
         spec.docker = Some(nanosb_protocol::DockerConfig {
             enabled: true,
-            data_size_bytes: 4 * 1024 * 1024,
+            data_size_bytes: runtime_config::DOCKER_MIN_DATA_SIZE_BYTES,
             ..Default::default()
         });
         let sp = prepare_supervisor_spawn(&spec).unwrap();
@@ -369,7 +369,10 @@ mod tests {
 
         let img = sp.sandbox_dir.join("docker-data.img");
         assert!(img.exists());
-        assert_eq!(std::fs::metadata(&img).unwrap().len(), 4 * 1024 * 1024);
+        assert_eq!(
+            std::fs::metadata(&img).unwrap().len(),
+            runtime_config::DOCKER_MIN_DATA_SIZE_BYTES
+        );
 
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         std::env::remove_var("NANOSB_HOME");
@@ -395,7 +398,7 @@ mod tests {
         spec.name = Some("host-deploy-docker-idem-test".to_string());
         spec.docker = Some(nanosb_protocol::DockerConfig {
             enabled: true,
-            data_size_bytes: 4 * 1024 * 1024,
+            data_size_bytes: runtime_config::DOCKER_MIN_DATA_SIZE_BYTES,
             ..Default::default()
         });
         let sp1 = prepare_supervisor_spawn(&spec).unwrap();
@@ -417,7 +420,10 @@ mod tests {
         assert_eq!(n2, 1);
 
         let img = sp2.sandbox_dir.join("docker-data.img");
-        assert_eq!(std::fs::metadata(&img).unwrap().len(), 4 * 1024 * 1024);
+        assert_eq!(
+            std::fs::metadata(&img).unwrap().len(),
+            runtime_config::DOCKER_MIN_DATA_SIZE_BYTES
+        );
 
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         std::env::remove_var("NANOSB_HOME");
@@ -443,7 +449,7 @@ mod tests {
         spec.name = Some("host-deploy-docker-disabled-test".to_string());
         spec.docker = Some(nanosb_protocol::DockerConfig {
             enabled: false,
-            data_size_bytes: 4 * 1024 * 1024,
+            data_size_bytes: runtime_config::DOCKER_MIN_DATA_SIZE_BYTES,
             ..Default::default()
         });
         let sp = prepare_supervisor_spawn(&spec).unwrap();
@@ -514,7 +520,7 @@ mod tests {
             ..Default::default()
         });
         let err = prepare_supervisor_spawn(&spec).unwrap_err();
-        assert!(err.to_string().contains("docker.data_size_bytes"));
+        assert!(err.to_string().contains("data_size_bytes"));
 
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         std::env::remove_var("NANOSB_HOME");

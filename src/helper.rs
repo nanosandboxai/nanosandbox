@@ -24,7 +24,6 @@ pub fn persist_mount(sandbox_dir: &std::path::Path, mount: &Mount) -> anyhow::Re
     Ok(())
 }
 
-
 /// Enforce `SandboxSpec.pull_policy` against the local image cache before the
 /// supervisor pulls.
 ///
@@ -320,9 +319,9 @@ mod tests {
     #[test]
     fn every_sandbox_spec_field_reaches_runtime_config() {
         use nanosb_protocol::{
-            DockerConfig, DockerNetwork, DockerRuntime, DockerStorageDriver,
-            PullPolicy, RegistrySpec, RootfsKind, RootfsPatch, RootfsSpec, SecretEntry,
-            SecurityProfile, StatVirtualization,
+            DockerConfig, DockerNetwork, DockerRuntime, DockerStorageDriver, PullPolicy,
+            RegistrySpec, RootfsKind, RootfsPatch, RootfsSpec, SecretEntry, SecurityProfile,
+            StatVirtualization,
         };
         let host = tempfile::tempdir().unwrap();
         let mut spec = SandboxSpec::new("alpine");
@@ -393,8 +392,8 @@ mod tests {
         });
         spec.docker = Some(DockerConfig {
             enabled: true,
-            runtime: DockerRuntime::Podman,
-            storage_driver: DockerStorageDriver::FuseOverlayfs,
+            runtime: DockerRuntime::Dockerd,
+            storage_driver: DockerStorageDriver::Vfs,
             data_size_bytes: 42 * 1024 * 1024 * 1024,
             network: DockerNetwork::Bridge,
             daemon_json: HashMap::from([(
@@ -402,7 +401,7 @@ mod tests {
                 serde_json::from_str::<serde_json::Value>(r#""json-file""#).unwrap(),
             )]),
             preload_images: vec!["busybox:latest".to_string()],
-            rootless: true,
+            rootless: false,
             socket: "/run/docker.sock".to_string(),
         });
 
@@ -449,10 +448,10 @@ mod tests {
         assert_eq!(cfg.patches.len(), 1);
         let docker = cfg.docker.as_ref().expect("docker config");
         assert!(docker.enabled);
-        assert_eq!(docker.runtime, runtime::config::DockerRuntime::Podman);
+        assert_eq!(docker.runtime, runtime::config::DockerRuntime::Dockerd);
         assert_eq!(
             docker.storage_driver,
-            runtime::config::DockerStorageDriver::FuseOverlayfs
+            runtime::config::DockerStorageDriver::Vfs
         );
         assert_eq!(docker.data_size_bytes, 42 * 1024 * 1024 * 1024);
         assert_eq!(docker.network, runtime::config::DockerNetwork::Bridge);
@@ -461,8 +460,36 @@ mod tests {
             r#""json-file""#,
         );
         assert_eq!(docker.preload_images, vec!["busybox:latest".to_string()]);
-        assert!(docker.rootless);
+        assert!(!docker.rootless);
         assert_eq!(docker.socket, "/run/docker.sock");
+    }
+
+    #[test]
+    fn spec_with_invalid_docker_is_rejected() {
+        use nanosb_protocol::{DockerConfig, DockerRuntime};
+        let mut spec = SandboxSpec::new("alpine");
+        spec.docker = Some(DockerConfig {
+            enabled: true,
+            runtime: DockerRuntime::Podman,
+            ..Default::default()
+        });
+        let err = spec_to_config(&spec).unwrap_err().to_string();
+        assert!(err.starts_with("docker:"), "{err}");
+    }
+
+    #[test]
+    fn spec_with_forbidden_daemon_json_is_rejected() {
+        use nanosb_protocol::DockerConfig;
+        let mut spec = SandboxSpec::new("alpine");
+        spec.docker = Some(DockerConfig {
+            enabled: true,
+            daemon_json: HashMap::from([("iptables".to_string(), serde_json::json!(true))]),
+            ..Default::default()
+        });
+        assert!(spec_to_config(&spec)
+            .unwrap_err()
+            .to_string()
+            .contains("iptables"));
     }
 
     #[test]

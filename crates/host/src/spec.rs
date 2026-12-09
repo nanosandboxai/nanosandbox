@@ -165,7 +165,7 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
         })
         .collect();
     if let Some(docker) = &spec.docker {
-        config.docker = Some(runtime_config::DockerConfig {
+        let docker_config = runtime_config::DockerConfig {
             enabled: docker.enabled,
             runtime: match docker.runtime {
                 nanosb_protocol::DockerRuntime::Dockerd => runtime_config::DockerRuntime::Dockerd,
@@ -195,7 +195,11 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
             preload_images: docker.preload_images.clone(),
             rootless: docker.rootless,
             socket: docker.socket.clone(),
-        });
+        };
+        docker_config
+            .validate()
+            .map_err(|msg| anyhow::anyhow!("{msg}"))?;
+        config.docker = Some(docker_config);
     }
     if let Some(rootfs) = &spec.rootfs {
         use nanosb_protocol::RootfsKind as K;
