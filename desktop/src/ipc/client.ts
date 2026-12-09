@@ -239,6 +239,16 @@ export function layoutSet(layout: Layout): Promise<void> {
   return call<void>("layout_set", { layout });
 }
 
+/** The Workspace panel's width (px) saved in workspace.json (340 until the splitter sets one). */
+export function drawerWidthGet(): Promise<number> {
+  return call<number>("drawer_width_get");
+}
+
+/** Save the Workspace panel's width (clamped to 260–560 by the core; written debounced). Resolves to the width kept. */
+export function drawerWidthSet(width: number): Promise<number> {
+  return call<number>("drawer_width_set", { width: Math.round(width) });
+}
+
 export function paneKill(id: number): Promise<PaneKilled> {
   return call<PaneKilled>("pane_kill", { id });
 }

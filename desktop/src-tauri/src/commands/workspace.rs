@@ -21,8 +21,8 @@ use crate::agents::{kill_and_teardown, ProtocolKiller, Teardown};
 use crate::dto::SandboxAction;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::persist::{
-    CreatedSandbox, CreationFingerprint, PersistedClone, PersistedPane, PersistedWorkspace,
-    Persister, SCHEMA_VERSION, WAITING_STEP,
+    clamp_drawer_width, CreatedSandbox, CreationFingerprint, PersistedClone, PersistedPane,
+    PersistedWorkspace, Persister, DRAWER_WIDTH_DEFAULT, SCHEMA_VERSION, WAITING_STEP,
 };
 use crate::store::{Layout, NewPane, Pane, PaneStatus, Store, WorkspaceSnapshot};
 
@@ -65,6 +65,9 @@ struct Inner {
     heads: HashMap<u32, String>,
     /// `[gitsync]` from the user settings (the TUI's defaults).
     gitsync: sandbox::settings::GitSyncSettings,
+    /// The Workspace panel's width set with the splitter (`None` = never
+    /// set: [`DRAWER_WIDTH_DEFAULT`], and not written to `workspace.json`).
+    drawer_width: Option<u32>,
 }
 
 /// The workspace, managed by Tauri.
@@ -169,6 +172,7 @@ impl Workspace {
             hidden: store.hidden_in_order().to_vec(),
             project: inner.selected.clone(),
             layout: store.layout,
+            drawer_width: inner.drawer_width,
             created_sandboxes: inner
                 .created_sandboxes
                 .iter()
@@ -188,6 +192,19 @@ impl Workspace {
     /// Switch the Workspace between tabs and the grid.
     pub fn set_layout(&self, layout: Layout) {
         self.lock().store.set_layout(layout);
+    }
+
+    /// The Workspace panel's width (px), [`DRAWER_WIDTH_DEFAULT`] until the
+    /// splitter sets one.
+    pub fn drawer_width(&self) -> u32 {
+        self.lock().drawer_width.unwrap_or(DRAWER_WIDTH_DEFAULT)
+    }
+
+    /// Set the Workspace panel's width, clamped; returns the width kept.
+    pub fn set_drawer_width(&self, width: u32) -> u32 {
+        let width = clamp_drawer_width(width);
+        self.lock().drawer_width = Some(width);
+        width
     }
 
     /// Select a project for the switcher (`None` = all projects).
@@ -244,6 +261,7 @@ impl Workspace {
                 projects,
                 env: HashMap::new(),
                 selected: saved.project,
+                drawer_width: saved.drawer_width.map(clamp_drawer_width),
                 created,
                 created_sandboxes: saved
                     .created_sandboxes
@@ -1494,6 +1512,24 @@ pub fn layout_set(app: AppHandle, layout: Layout) -> Result<(), ApiError> {
         s.set_layout(layout);
         Ok(())
     })
+}
+
+/// The Workspace panel's width (px), as `workspace.json` saved it.
+#[tauri::command]
+pub fn drawer_width_get(ws: tauri::State<'_, Workspace>) -> u32 {
+    ws.drawer_width()
+}
+
+/// Set the Workspace panel's width (the splitter's drag end or key; saved
+/// in `workspace.json`, debounced). Clamped; returns the width kept. No
+/// snapshot is broadcast: the width is not part of it.
+#[tauri::command]
+pub fn drawer_width_set(app: AppHandle, width: u32) -> u32 {
+    let width = app.state::<Workspace>().set_drawer_width(width);
+    if let Some(persister) = app.try_state::<Persister>() {
+        persister.touch();
+    }
+    width
 }
 
 #[tauri::command]

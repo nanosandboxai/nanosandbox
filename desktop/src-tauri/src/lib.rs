@@ -137,6 +137,8 @@ pub fn run() {
             commands::workspace::pane_hide,
             commands::workspace::pane_show,
             commands::workspace::layout_set,
+            commands::workspace::drawer_width_get,
+            commands::workspace::drawer_width_set,
             commands::workspace::pane_kill,
             commands::workspace::command_run,
             commands::workflow::command_confirm,

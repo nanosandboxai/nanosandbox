@@ -45,6 +45,20 @@ pub const REATTACH_STEP: &str = "Reattaching terminal";
 /// Debounce for writes after a change.
 pub const DEBOUNCE: Duration = Duration::from_millis(250);
 
+/// The Workspace panel's width (px) when none was saved; double-clicking
+/// the splitter returns to it.
+pub const DRAWER_WIDTH_DEFAULT: u32 = 340;
+/// The narrowest the splitter makes the panel.
+pub const DRAWER_WIDTH_MIN: u32 = 260;
+/// The widest the splitter makes the panel (the WebView also keeps it at
+/// most half the Workspace).
+pub const DRAWER_WIDTH_MAX: u32 = 560;
+
+/// `width` kept within [`DRAWER_WIDTH_MIN`]..=[`DRAWER_WIDTH_MAX`].
+pub fn clamp_drawer_width(width: u32) -> u32 {
+    width.clamp(DRAWER_WIDTH_MIN, DRAWER_WIDTH_MAX)
+}
+
 /// `$NANOSB_HOME/desktop`.
 pub fn desktop_dir(home: &Path) -> PathBuf {
     home.join("desktop")
@@ -78,6 +92,12 @@ pub struct PersistedWorkspace {
     /// files without it load as Tabs, the default, still as version 1.
     #[serde(default)]
     pub layout: Layout,
+    /// The Workspace panel's width in px (the splitter). Optional and
+    /// additive: files without it load with [`DRAWER_WIDTH_DEFAULT`], still
+    /// as version 1; a saved value is clamped to
+    /// [`DRAWER_WIDTH_MIN`]..=[`DRAWER_WIDTH_MAX`] on load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawer_width: Option<u32>,
 }
 
 /// One sandbox the desktop created, with its creation fingerprint.
@@ -143,6 +163,7 @@ impl Default for PersistedWorkspace {
             project: None,
             created_sandboxes: Vec::new(),
             layout: Layout::default(),
+            drawer_width: None,
         }
     }
 }
@@ -793,6 +814,7 @@ mod tests {
             project: None,
             created_sandboxes: Vec::new(),
             layout: Layout::Grid,
+            drawer_width: Some(420),
         }
     }
 
@@ -873,6 +895,61 @@ mod tests {
         assert_eq!(restored.snapshot().layout, Layout::Grid);
         restored.set_layout(Layout::Tabs);
         assert_eq!(restored.persisted().layout, Layout::Tabs);
+    }
+
+    /// The splitter's width round-trips through `workspace.json`; a file
+    /// without `drawer_width` (older builds, or never resized) loads as
+    /// version 1 with the default width and is written without the field;
+    /// an out-of-range saved width is clamped on load.
+    #[test]
+    fn drawer_width_persists_and_is_optional() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(WORKSPACE_FILE);
+
+        // Without the field.
+        let old = r#"{"version":1,"panes":[{"id":1,"sandbox":"sb-a"}],
+            "focused":1,"zoomed":null,"hidden":[]}"#;
+        std::fs::write(&file, old).unwrap();
+        let loaded = load(&file);
+        assert_eq!(loaded.warning, None, "still version 1");
+        assert_eq!(loaded.workspace.drawer_width, None);
+        let ws = Workspace::from_persisted(loaded.workspace);
+        assert_eq!(ws.drawer_width(), DRAWER_WIDTH_DEFAULT);
+        write_atomic(&file, &ws.persisted()).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(raw.get("drawer_width").is_none(), "not written until set");
+
+        // With the field: set, save, load.
+        assert_eq!(ws.set_drawer_width(480), 480);
+        write_atomic(&file, &ws.persisted()).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(raw["drawer_width"], 480);
+        let restored = Workspace::from_persisted(load(&file).workspace);
+        assert_eq!(restored.drawer_width(), 480);
+
+        // Setting clamps.
+        assert_eq!(restored.set_drawer_width(10), DRAWER_WIDTH_MIN);
+        assert_eq!(restored.set_drawer_width(9000), DRAWER_WIDTH_MAX);
+
+        // Loading clamps.
+        for (saved, want) in [
+            (100, DRAWER_WIDTH_MIN),
+            (5000, DRAWER_WIDTH_MAX),
+            (300, 300),
+        ] {
+            let json = format!(
+                r#"{{"version":1,"panes":[],"focused":null,"zoomed":null,"hidden":[],"drawer_width":{saved}}}"#
+            );
+            std::fs::write(&file, json).unwrap();
+            let loaded = load(&file);
+            assert_eq!(loaded.warning, None);
+            assert_eq!(
+                Workspace::from_persisted(loaded.workspace).drawer_width(),
+                want
+            );
+        }
     }
 
     /// The created set (with fingerprints) survives a save/load and its

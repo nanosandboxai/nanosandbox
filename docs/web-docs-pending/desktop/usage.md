@@ -145,6 +145,12 @@ servers from `sandbox.yml`. *Upload* copies host files into the sandbox at
 `/home/developer/.uploads` (the same folder as the TUI's uploads, created if
 missing; 100 MB per file, symlinks skipped), with progress in the drawer.
 
+Drag the line between the panes and the drawer to make the drawer wider or
+narrower (260 to 560 px, at most half the window's Workspace); with the line
+focused, ← and → move it 16 px and Home / End go to the narrowest / widest.
+Double-click the line to go back to 340 px. The width is remembered across
+restarts.
+
 ## New sandbox
 
 The sheet covers everything `/add` does: agent, model (from the provider

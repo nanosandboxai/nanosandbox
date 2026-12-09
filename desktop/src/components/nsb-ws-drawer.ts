@@ -27,7 +27,8 @@ export interface ShowDetail {
 export const WORKSPACE_UPLOAD_DEST = "/home/developer/.uploads";
 
 /**
- * The Workspace's 240 px right drawer (sketch `.side`): the focused pane's
+ * The Workspace's right drawer (sketch `.side`; 340 px, 260-560 by the
+ * Workspace's splitter): the focused pane's
  * facts, its changed files (`git status` of the project clone), View diff /
  * Upload / Env, and the MCP servers from `sandbox.yml`. Fires `nsb-show`
  * (detail: ShowDetail) with diff/env/upload output and failures. Upload

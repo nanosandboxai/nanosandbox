@@ -378,6 +378,20 @@ function unsupported(cmd: string): ApiError {
   return { code: "Unsupported", message: `${cmd} is not stubbed` };
 }
 
+/** Session key standing in for workspace.json's `drawer_width` (kept across a reload, like the file). */
+const DRAWER_WIDTH_KEY = "nsb-stub.drawer_width";
+
+/** The panel width the stub has saved (340 by default); with `set`, save it clamped to 260–560 as the core does. */
+function stubDrawerWidth(set?: number): number {
+  if (set !== undefined) {
+    const width = Math.min(560, Math.max(260, Math.round(set)));
+    window.sessionStorage.setItem(DRAWER_WIDTH_KEY, String(width));
+    return width;
+  }
+  const saved = Number(window.sessionStorage.getItem(DRAWER_WIDTH_KEY));
+  return saved > 0 ? saved : 340;
+}
+
 class StubBackend {
   private snap: WorkspaceSnapshot;
   private readonly rows: SandboxRow[];
@@ -516,6 +530,10 @@ class StubBackend {
         return this.update((s) => ({ ...s, hidden: [...s.hidden, id], focused: s.focused === id ? nextVisible(s, id) : s.focused }));
       case "layout_set":
         return this.update((s) => ({ ...s, layout: args.layout === "grid" ? "grid" : "tabs" }));
+      case "drawer_width_get":
+        return stubDrawerWidth();
+      case "drawer_width_set":
+        return stubDrawerWidth(typeof args.width === "number" ? args.width : undefined);
       case "pane_show":
         return this.update((s) => ({ ...s, hidden: s.hidden.filter((h) => h !== id) }));
       case "sandboxes_prune_stopped":

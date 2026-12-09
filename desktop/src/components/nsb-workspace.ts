@@ -11,6 +11,8 @@ import type { WorkspaceSnapshot } from "../ipc/bindings/WorkspaceSnapshot";
 import {
   commandConfirm,
   commandRun,
+  drawerWidthGet,
+  drawerWidthSet,
   layoutSet,
   onWorkspace,
   paneFocus,
@@ -25,7 +27,19 @@ import { isMac } from "../keymap";
 import { settings } from "../settings";
 import { noticeStore } from "../notices";
 import type { AppAction } from "../palette";
-import { EMPTY_SNAPSHOT, activeTab, adjacentTab, currentPane, projectView, shownPanes, visiblePanes, workspaceKey } from "../workspace";
+import {
+  DRAWER_WIDTH,
+  EMPTY_SNAPSHOT,
+  activeTab,
+  adjacentTab,
+  clampDrawer,
+  currentPane,
+  drawerBounds,
+  projectView,
+  shownPanes,
+  visiblePanes,
+  workspaceKey
+} from "../workspace";
 import { isTheme, themeSet } from "../theme";
 import type { NsbPane, PaneActionDetail } from "./nsb-pane";
 import type { RecentProject } from "./nsb-first-run";
@@ -39,6 +53,8 @@ import "./nsb-first-run";
 import "./nsb-ws-bar";
 import "./nsb-ws-drawer";
 import "./nsb-cmd-output";
+import "@nanosandbox/ui/splitter";
+import type { NumberDetail } from "@nanosandbox/ui/slider";
 import type { CmdConfirm, CmdResult } from "./nsb-cmd-output";
 
 export { EMPTY_SNAPSHOT, projectView, shownPanes, workspaceKey, type WorkspaceKey } from "../workspace";
@@ -54,7 +70,11 @@ export interface OpenLogsDetail {
  * view and the default: a tab strip and the active pane full size) or as
  * the auto-tiling grid, the output of the slash commands run from the
  * palette, and the right drawer (`nsb-ws-drawer`, following the active
- * tab). With no panes it shows the empty state (sketch screen 6,
+ * tab) behind an `nsb-splitter`: drag (or ←/→, Home/End) to resize it
+ * within 260–560 px and at most half the Workspace, double-click for the
+ * default 340; the width is saved in workspace.json (`drawer_width`) on
+ * drag end or key, and the terminals refit through their own
+ * ResizeObserver (debounced, so at most once per frame while dragging). With no panes it shows the empty state (sketch screen 6,
  * `nsb-first-run`). Fires `nsb-navigate` (detail: ViewKey),
  * `nsb-focus-project` (detail: the focused pane's project path or null),
  * `nsb-open-logs` (`/logs`, detail: OpenLogsDetail) and
@@ -79,6 +99,8 @@ export class NsbWorkspace extends LitElement {
     sandboxes: { attribute: false },
     project: { attribute: false },
     drawer: { state: true },
+    drawerWidth: { state: true },
+    wsWidth: { state: true },
     output: { state: true },
     confirmKill: { state: true },
     confirmCmd: { state: true }
@@ -88,6 +110,10 @@ export class NsbWorkspace extends LitElement {
   /** Whether the Workspace view is the one showing (keyboard shortcuts). */
   active = true;
   drawer = true;
+  /** The panel width the user chose (px); shown clamped to the Workspace's current width. */
+  drawerWidth: number = DRAWER_WIDTH.default;
+  /** This element's width (px), for the half-the-Workspace limit; 0 until measured. */
+  wsWidth = 0;
   output: CmdResult | null = null;
   confirmKill: { id: number; label: string } | null = null;
   /** A destructive command (`/discard`, `/apply --force`, `/destroy`, `/gc`) awaiting its confirm. */
@@ -106,18 +132,24 @@ export class NsbWorkspace extends LitElement {
   /** A pane whose terminal should get keyboard focus as soon as it shows (tab switch, ⌘1–9). */
   private pendingFocus: number | null = null;
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
+  private sizeObserver: ResizeObserver | null = null;
 
   static styles = workspaceStyles;
 
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener("keydown", this.onKey, true);
+    this.sizeObserver = new ResizeObserver(() => (this.wsWidth = this.getBoundingClientRect().width));
+    this.sizeObserver.observe(this);
     void this.subscribe();
+    void this.loadDrawerWidth();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this.onKey, true);
+    this.sizeObserver?.disconnect();
+    this.sizeObserver = null;
     this.unlisten?.();
     this.unlisten = null;
     this.unlistenNotice?.();
@@ -424,6 +456,37 @@ export class NsbWorkspace extends LitElement {
 
   // ── drawer ──────────────────────────────────────────────────────────────
 
+  /** The saved panel width (workspace.json); the default stays if it cannot be read. */
+  private async loadDrawerWidth(): Promise<void> {
+    try {
+      this.drawerWidth = await drawerWidthGet();
+    } catch (err) {
+      console.warn(`nanosb: could not read the panel width: ${toApiError(err).message}`);
+    }
+  }
+
+  /** Keep the panel at `width` and save it (the core clamps and writes workspace.json debounced). */
+  private saveDrawerWidth(width: number): void {
+    this.drawerWidth = width;
+    drawerWidthSet(width).catch((err: unknown) => this.report("Could not save the panel width", err));
+  }
+
+  /** The splitter between the panes and the panel; moving it left widens the panel. */
+  private renderSplitter(width: number) {
+    const { min, max } = drawerBounds(this.wsWidth);
+    return html`<nsb-splitter
+      reverse
+      label="Resize the sandbox panel"
+      title="Drag to resize · double-click to reset"
+      .value=${width}
+      .min=${min}
+      .max=${max}
+      @input=${(e: CustomEvent<NumberDetail>) => (this.drawerWidth = e.detail.value)}
+      @change=${(e: CustomEvent<NumberDetail>) => this.saveDrawerWidth(e.detail.value)}
+      @reset=${() => this.saveDrawerWidth(DRAWER_WIDTH.default)}
+    ></nsb-splitter>`;
+  }
+
   private renderDrawer() {
     if (!this.drawer) return nothing;
     const pane = this.focusedPane();
@@ -521,17 +584,18 @@ export class NsbWorkspace extends LitElement {
       return html`<nsb-first-run .runtime=${this.runtime} .recent=${this.recentProjects}></nsb-first-run>
         ${this.renderOutput()} ${this.renderCmdConfirm()}`;
     }
+    const drawerW = clampDrawer(this.drawerWidth, this.wsWidth);
     return html`
       <nsb-ws-bar
         .snapshot=${this.view()}
         .drawer=${this.drawer}
         @nsb-bar=${(e: CustomEvent<BarAction>) => this.onBar(e.detail)}
       ></nsb-ws-bar>
-      <div class="ws ${this.drawer ? "" : "nodrawer"}">
+      <div class="ws ${this.drawer ? "" : "nodrawer"}" style=${`--drawer-w: ${drawerW}px`}>
         <div class="col">
           ${this.renderTabs()} ${this.renderGrid()} ${this.renderOutput()}
         </div>
-        ${this.renderDrawer()}
+        ${this.drawer ? this.renderSplitter(drawerW) : nothing} ${this.renderDrawer()}
       </div>
       ${this.renderConfirm()} ${this.renderCmdConfirm()}
     `;

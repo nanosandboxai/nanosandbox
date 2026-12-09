@@ -14,7 +14,8 @@ const ipc = vi.hoisted(() => ({
   startup: [] as string[],
   uploads: [] as unknown[][],
   onUpload: null as ((p: unknown) => void) | null,
-  uploadError: null as unknown
+  uploadError: null as unknown,
+  drawerWidth: 340
 }));
 
 const dialog = vi.hoisted(() => ({ picked: null as string[] | null }));
@@ -37,6 +38,11 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     },
     startupNotices: async () => ipc.startup,
     workspaceSnapshot: async () => ({ panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0, layout: "tabs" }),
+    drawerWidthGet: async () => ipc.drawerWidth,
+    drawerWidthSet: async (width: number) => {
+      ipc.calls.push(`drawerWidthSet(${width})`);
+      return width;
+    },
     paneFocus: record("paneFocus"),
     paneZoom: record("paneZoom"),
     paneHide: record("paneHide"),
@@ -95,7 +101,7 @@ vi.mock("../src/components/nsb-pane", () => {
 });
 
 const { NsbWorkspace, projectView, shownPanes, workspaceKey } = await import("../src/components/nsb-workspace");
-const { gridDims } = await import("../src/workspace");
+const { DRAWER_WIDTH, clampDrawer, drawerBounds, gridDims } = await import("../src/workspace");
 const { shortcut } = await import("../src/keymap");
 const { noticeStore } = await import("../src/notices");
 const { runtimeChecks } = await import("../src/components/nsb-first-run");
@@ -613,6 +619,69 @@ describe("nsb-workspace", () => {
 
   it("checks_say_when_the_runtime_is_missing_or_incompatible", () => {
     expect(runtimeChecks(null)).toEqual([{ ok: false, text: "nanosb-runtime — not connected" }]);
+  });
+
+  it("clamps_the_panel_width_to_its_range_and_half_the_workspace", () => {
+    expect(DRAWER_WIDTH).toEqual({ default: 340, min: 260, max: 560 });
+    expect(drawerBounds(0)).toEqual({ min: 260, max: 560 });
+    expect(drawerBounds(1400)).toEqual({ min: 260, max: 560 });
+    expect(drawerBounds(900)).toEqual({ min: 260, max: 450 });
+    // Narrower than 2 × 260: half the Workspace wins over the minimum.
+    expect(drawerBounds(400)).toEqual({ min: 200, max: 200 });
+    expect(clampDrawer(100, 1400)).toBe(260);
+    expect(clampDrawer(9000, 1400)).toBe(560);
+    expect(clampDrawer(500, 900)).toBe(450);
+    expect(clampDrawer(333.6, 1400)).toBe(334);
+  });
+
+  it("resizes_the_panel_with_the_splitter_and_saves_on_change_only", async () => {
+    ipc.drawerWidth = 420;
+    ipc.calls.length = 0;
+    const el = await mount(snap(2));
+    await vi.waitFor(() => expect(el.drawerWidth).toBe(420));
+    await el.updateComplete;
+    const ws = sub<HTMLElement>(el, ".ws");
+    const split = sub<HTMLElement & { value: number; min: number; max: number; reverse: boolean }>(el, "nsb-splitter");
+    // Splitter between the panes and the panel, right of the panes, reversed.
+    expect(ws.children[1]).toBe(split);
+    expect(ws.children[2]?.tagName.toLowerCase()).toBe("nsb-ws-drawer");
+    expect(split.reverse).toBe(true);
+    expect(split.value).toBe(420);
+    expect(split.min).toBe(260);
+    expect(ws.style.getPropertyValue("--drawer-w")).toBe("420px");
+
+    // input (during a drag): the layout follows, nothing is saved.
+    split.dispatchEvent(new CustomEvent("input", { detail: { value: 500 } }));
+    await el.updateComplete;
+    expect(ws.style.getPropertyValue("--drawer-w")).toBe("500px");
+    expect(ipc.calls.filter((c) => c.startsWith("drawerWidthSet"))).toEqual([]);
+
+    // change (drag end / key): saved once.
+    split.dispatchEvent(new CustomEvent("change", { detail: { value: 510 } }));
+    await el.updateComplete;
+    expect(ws.style.getPropertyValue("--drawer-w")).toBe("510px");
+    expect(ipc.calls.filter((c) => c.startsWith("drawerWidthSet"))).toEqual(["drawerWidthSet(510)"]);
+
+    // double-click: back to the default, saved.
+    split.dispatchEvent(new CustomEvent("reset"));
+    await el.updateComplete;
+    expect(ws.style.getPropertyValue("--drawer-w")).toBe("340px");
+    expect(ipc.calls.filter((c) => c.startsWith("drawerWidthSet"))).toEqual(["drawerWidthSet(510)", "drawerWidthSet(340)"]);
+
+    // A saved width wider than half the Workspace shows clamped (the choice is kept).
+    el.wsWidth = 800;
+    el.drawerWidth = 560;
+    await el.updateComplete;
+    expect(split.max).toBe(400);
+    expect(ws.style.getPropertyValue("--drawer-w")).toBe("400px");
+    expect(el.drawerWidth).toBe(560);
+
+    // Hiding the drawer removes the splitter too.
+    el.drawer = false;
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector("nsb-splitter")).toBeNull();
+    ipc.drawerWidth = 340;
+    el.remove();
   });
 
   it("shows_background_notices_once", async () => {

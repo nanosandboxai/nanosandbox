@@ -65,3 +65,70 @@ test("grid_screen_tiles_the_panes", async ({ page }) => {
   await expect(ws.locator("nsb-pane:visible")).toHaveCount(4);
   await expect(ws.getByRole("tablist", { name: "Panes" })).toHaveCount(0);
 });
+
+test("panel_splitter_resizes_the_drawer_and_keeps_the_width", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 860 });
+  await openScreen(page, "ws");
+  const ws = page.locator("nsb-workspace");
+  const drawer = ws.locator("nsb-ws-drawer");
+  const split = ws.getByRole("separator", { name: "Resize the sandbox panel" });
+  const width = async () => Math.round((await drawer.boundingBox())?.width ?? 0);
+  const screen = ws.locator("nsb-pane:visible .xterm-screen");
+  await expect(screen).toBeVisible();
+  const termBefore = (await screen.boundingBox())?.width ?? 0;
+
+  // Default 340 px, the splitter between the panes and the panel.
+  await expect(split).toHaveAttribute("aria-valuenow", "340");
+  await expect(split).toHaveAttribute("aria-valuemin", "260");
+  await expect(split).toHaveAttribute("aria-valuemax", "560");
+  expect(await width()).toBe(340);
+
+  // Dragging left widens the panel; the terminal refits narrower and still renders.
+  const box = await split.boundingBox();
+  if (!box) throw new Error("no splitter box");
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + 4, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 4 - 60, y, { steps: 4 });
+  await page.mouse.move(box.x + 4 - 120, y, { steps: 4 });
+  await page.mouse.up();
+  await expect(split).toHaveAttribute("aria-valuenow", "460");
+  expect(await width()).toBe(460);
+  await expect.poll(async () => (await screen.boundingBox())?.width ?? 0).toBeLessThan(termBefore - 60);
+  await expect(screen).toBeVisible();
+
+  // Keyboard: ← widens (the panel is right of the line), → narrows, 16 px a step; End = max.
+  await split.focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(split).toHaveAttribute("aria-valuenow", "476");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect(split).toHaveAttribute("aria-valuenow", "444");
+  await page.keyboard.press("End");
+  await expect(split).toHaveAttribute("aria-valuenow", "560");
+  await page.keyboard.press("Home");
+  await expect(split).toHaveAttribute("aria-valuenow", "260");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await expect(split).toHaveAttribute("aria-valuenow", "292");
+  expect(await width()).toBe(292);
+
+  // The width survives a reload (workspace.json), in Grid too.
+  await page.reload();
+  await expect(split).toHaveAttribute("aria-valuenow", "292");
+  expect(await width()).toBe(292);
+  await ws.getByRole("button", { name: "Grid", exact: true }).click();
+  await expect(split).toBeVisible();
+  expect(await width()).toBe(292);
+
+  // Double-click resets to 340.
+  await split.dblclick();
+  await expect(split).toHaveAttribute("aria-valuenow", "340");
+  expect(await width()).toBe(340);
+
+  // Hiding the drawer removes the splitter.
+  await ws.getByRole("button", { name: "Layout", exact: true }).click();
+  await ws.getByRole("menuitemcheckbox", { name: /Side drawer/ }).click();
+  await expect(split).toHaveCount(0);
+  await expect(drawer).toHaveCount(0);
+});

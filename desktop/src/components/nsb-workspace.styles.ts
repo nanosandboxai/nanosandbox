@@ -37,7 +37,13 @@ export const workspaceStyles = css`
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 1fr 240px;
+    /* panes · the splitter (8 px) · the panel (--drawer-w, set from the splitter) */
+    grid-template-columns: minmax(0, 1fr) 8px var(--drawer-w, 340px);
+  }
+  /* The splitter draws the line between the panes and the panel. */
+  .ws > nsb-ws-drawer {
+    border-left: 0;
+    min-width: 0;
   }
   .ws.nodrawer {
     grid-template-columns: 1fr;

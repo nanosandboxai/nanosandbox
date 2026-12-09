@@ -70,7 +70,12 @@ body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-fon
 .ws-bar .tabs{display:flex;gap:2px}
 .ws-bar .tab{padding:4px 10px;border-radius:6px;color:var(--text-muted);font-size:12px}
 .ws-bar .tab.on{background:var(--bg-elevated);color:var(--text)}
-.ws{flex:1;min-height:0;display:grid;grid-template-columns:1fr 240px}
+.ws{flex:1;min-height:0;display:grid;grid-template-columns:1fr 8px 340px}
+/* the panel splitter (panel-variants.html .split): 8 px hit area, 1 px line, grip on hover/drag; drag 260-560 px, double-click resets to 340 */
+.wsplit{position:relative;cursor:col-resize}
+.wsplit::before{content:"";position:absolute;left:3.5px;top:0;bottom:0;width:1px;background:var(--border)}
+.wsplit i{position:absolute;left:1px;top:50%;width:6px;height:36px;margin-top:-18px;border-radius:3px;background:rgba(var(--accent-rgb),.55)}
+.wsplit + .side{border-left:0}
 .grid{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:6px;padding:6px;min-height:0}
 .pane{border:1px solid var(--border);border-radius:8px;background:var(--bg-term);display:flex;flex-direction:column;min-height:0;overflow:hidden}
 .pane.focus{border-color:var(--border-focus);box-shadow:0 0 0 1px rgba(var(--accent-rgb),.15)}
@@ -324,7 +329,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </template>
 
 <!-- 1 WORKSPACE · TABS (default) -->
-<section class="screen on" id="tabs" data-note="Home screen = the TUI, in a window, as tabs (the default, like the TUI): one tab per visible pane — status dot, name, short id — and the active pane full size below; the active tab gets the coral underline and its pane the coral ring. Tabs | Grid | Zoom (and the Layout menu) switch to the auto-tiling grid (1b). Inactive tabs keep running. ⌘1–9 / Ctrl+Tab switch tabs; the x on hover hides a pane. Right drawer shows the focused sandbox's modified files (git status of its clone) and quick facts. No command line under the panes: you type into the terminal; “/” outside a terminal opens the ⌘K palette pre-filled with “/”.">
+<section class="screen on" id="tabs" data-note="Home screen = the TUI, in a window, as tabs (the default, like the TUI): one tab per visible pane — status dot, name, short id — and the active pane full size below; the active tab gets the coral underline and its pane the coral ring. Tabs | Grid | Zoom (and the Layout menu) switch to the auto-tiling grid (1b). Inactive tabs keep running. ⌘1–9 / Ctrl+Tab switch tabs; the x on hover hides a pane. Right drawer shows the focused sandbox's modified files (git status of its clone) and quick facts; the splitter between the panes and the drawer drags it from 260 to 560 px (at most half the Workspace; ←/→ and Home/End when focused; double-click resets to 340; the width is remembered). No command line under the panes: you type into the terminal; “/” outside a terminal opens the ⌘K palette pre-filled with “/”.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -353,6 +358,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           </div>
         </div>
         </div>
+        <div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
         <aside class="side">
           <div><h4>claude · a3f9c1</h4>
             <div class="kv"><span>project</span><span>nanosandbox</span><span>branch</span><span>nanosb/a3f9c1</span><span>resources</span><span>2 vCPU · 2 GB</span><span>uptime</span><span>14m</span></div></div>
@@ -371,7 +377,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 1b WORKSPACE · GRID -->
-<section class="screen" id="ws" data-note="The Grid layout (Tabs | Grid | Zoom): panels auto-tile like the TUI grid; focused pane gets the coral ring. Right drawer shows the focused sandbox's modified files (git status of its clone) and quick facts. No command line under the panes: you type into the terminal; “/” outside a terminal opens the ⌘K palette pre-filled with “/”. A starting pane lists its start-up steps: Cloning project · Preparing sandbox · Checking resources · Image · Root filesystem · Network · Starting microVM · Guest boot · Starting agent · Attaching terminal (check = done, spinner = running, ring = pending, x in red = failed), each with its time right-aligned; the running step shows its detail under it (cached / pulling with MB) and a bar while a pull's size is known. Show log expands the last 40 lines of the sandbox's boot log in a muted mono box under the list (Hide log collapses it). On failure the failing step turns red, the error shows under the list and the log stays open.">
+<section class="screen" id="ws" data-note="The Grid layout (Tabs | Grid | Zoom): panels auto-tile like the TUI grid; focused pane gets the coral ring. Right drawer shows the focused sandbox's modified files (git status of its clone) and quick facts; the splitter between the panes and the drawer drags it from 260 to 560 px (at most half the Workspace; ←/→ and Home/End when focused; double-click resets to 340; the width is remembered). No command line under the panes: you type into the terminal; “/” outside a terminal opens the ⌘K palette pre-filled with “/”. A starting pane lists its start-up steps: Cloning project · Preparing sandbox · Checking resources · Image · Root filesystem · Network · Starting microVM · Guest boot · Starting agent · Attaching terminal (check = done, spinner = running, ring = pending, x in red = failed), each with its time right-aligned; the running step shows its detail under it (cached / pulling with MB) and a bar while a pull's size is known. Show log expands the last 40 lines of the sandbox's boot log in a muted mono box under the list (Hide log collapses it). On failure the failing step turns red, the error shows under the list and the log stays open.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -421,6 +427,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           </div>
         </div>
         </div>
+        <div class="wsplit" title="Drag to resize · double-click to reset"><i></i></div>
         <aside class="side">
           <div><h4>claude · a3f9c1</h4>
             <div class="kv"><span>project</span><span>nanosandbox</span><span>branch</span><span>nanosb/a3f9c1</span><span>resources</span><span>2 vCPU · 2 GB</span><span>uptime</span><span>14m</span></div></div>

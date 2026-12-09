@@ -5,6 +5,26 @@ import { appKey, isMac, type Overrides } from "./keymap";
 
 export const EMPTY_SNAPSHOT: WorkspaceSnapshot = { panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0, layout: "tabs" };
 
+/** The Workspace panel's width (px): default, and the splitter's range (persist.rs `DRAWER_WIDTH_*`). */
+export const DRAWER_WIDTH = { default: 340, min: 260, max: 560 } as const;
+
+/**
+ * The splitter's range for a Workspace `total` px wide: 260–560, and never
+ * more than half the Workspace (0 = not measured yet: no half limit). In a
+ * Workspace narrower than 520 px the half limit wins over the minimum.
+ */
+export function drawerBounds(total: number): { min: number; max: number } {
+  const half = total > 0 ? Math.floor(total / 2) : DRAWER_WIDTH.max;
+  const max = Math.min(DRAWER_WIDTH.max, half);
+  return { min: Math.min(DRAWER_WIDTH.min, max), max };
+}
+
+/** `width` kept within {@link drawerBounds} of a Workspace `total` px wide, in whole px. */
+export function clampDrawer(width: number, total: number): number {
+  const { min, max } = drawerBounds(total);
+  return Math.min(max, Math.max(min, Math.round(width)));
+}
+
 /** Non-hidden panes in order: one tab each (zoom aside). */
 export function visiblePanes(snap: WorkspaceSnapshot): Pane[] {
   return snap.panes.filter((p) => !snap.hidden.includes(p.id));
