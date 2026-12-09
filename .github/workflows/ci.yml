@@ -156,7 +156,7 @@ jobs:
           fi
 
   desktop-frontend:
-    name: Desktop frontend (Vitest + Playwright + build)
+    name: Desktop frontend + UI kit (Vitest + Playwright + build)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -167,7 +167,21 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
+          cache-dependency-path: |
+            ui/package-lock.json
+            desktop/package-lock.json
+
+      # @nanosandbox/ui (ui/) first: the desktop app links it (`file:../ui`)
+      # and type-checks its sources, which resolve Lit from ui/node_modules.
+      - name: Install UI kit
+        run: npm --prefix ui ci
+
+      - name: UI kit tests
+        run: npm --prefix ui test
+
+      # tsc, library build and the size gate (whole kit <= 25 KB gz, Lit excluded).
+      - name: UI kit type-check, build and size gate
+        run: npm --prefix ui run build
 
       - name: Install
         run: npm --prefix desktop ci

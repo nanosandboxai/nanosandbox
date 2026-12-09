@@ -13,7 +13,8 @@
 #   - sdk/java/pom.xml
 #   - guest/crates/exec-agent/Cargo.toml
 #   - desktop/package.json, desktop/package-lock.json (root package entries)
-#   - ui/package.json, ui/package-lock.json (@nanosandbox/ui, root entries)
+#   - ui/package.json, ui/package-lock.json (@nanosandbox/ui, root entries),
+#     and the linked `../ui` entry in desktop/package-lock.json
 #   - desktop/src-tauri/tauri.conf.json
 #
 # desktop/src-tauri/Cargo.toml (nanosb-desktop) uses `version.workspace = true`.
@@ -172,6 +173,19 @@ for f in "$REPO_ROOT/desktop/package-lock.json" "$REPO_ROOT/ui/package-lock.json
     END { exit (bad || !top || !root) }
   '
 done
+
+# desktop/package-lock.json also records the linked UI kit (`"../ui": {`,
+# from the `file:../ui` dependency); its version is ui/package.json's.
+rewrite "$REPO_ROOT/desktop/package-lock.json" '    "../ui": {' '
+  /^    "\.\.\/ui": \{/ { in_ui=1 }
+  in_ui && /^    \}/ { in_ui=0 }
+  in_ui && /^      "version": "/ { sub(/"version": "[^"]*"/, "\"version\": \"" new "\""); in_ui=0 }
+  { print }
+' '
+  /^    "\.\.\/ui": \{/ { in_ui=1 }
+  in_ui && /^      "version": "/ { seen=1; if ($0 !~ "\"" new "\"") bad=1; in_ui=0 }
+  END { exit (bad || !seen) }
+'
 
 # --- 9. intra-workspace path-dependency pins --------------------------------
 # Member crates pin each other with `{ version = "X.Y.Z", path = ... }`; those

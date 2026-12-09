@@ -12,6 +12,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@nanosandbox/ui": "file:../ui",
     "@tauri-apps/api": "2.12.5",
     "@tauri-apps/plugin-dialog": "2.8.0",
     "@tauri-apps/plugin-opener": "2.7.3",

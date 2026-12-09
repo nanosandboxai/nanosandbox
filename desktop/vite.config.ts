@@ -4,6 +4,11 @@ import { defineConfig } from "vitest/config";
 // built assets from `dist/` (`frontendDist`).
 export default defineConfig({
   clearScreen: false,
+  // @nanosandbox/ui (`file:../ui`) is consumed as TypeScript source from a
+  // symlink: resolve Lit from this app so there is only ever one Lit.
+  resolve: {
+    dedupe: ["lit", "lit-html", "lit-element", "@lit/reactive-element"]
+  },
   server: {
     port: 1420,
     strictPort: true,

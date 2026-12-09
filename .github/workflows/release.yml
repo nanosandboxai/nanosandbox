@@ -778,7 +778,9 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
+          cache-dependency-path: |
+            ui/package-lock.json
+            desktop/package-lock.json
 
       - name: Set version from tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -787,8 +789,12 @@ jobs:
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '"version"' desktop/src-tauri/tauri.conf.json
 
+      # The UI kit first: desktop links it (`file:../ui`) and type-checks its
+      # sources, which resolve Lit from ui/node_modules.
       - name: Install frontend dependencies
-        run: npm --prefix desktop ci
+        run: |
+          npm --prefix ui ci
+          npm --prefix desktop ci
 
       - name: Download runtime artifacts
         uses: actions/download-artifact@v4
@@ -917,7 +923,9 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
+          cache-dependency-path: |
+            ui/package-lock.json
+            desktop/package-lock.json
 
       - name: Set version from tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -926,8 +934,12 @@ jobs:
           bash scripts/set-version.sh "${TAG_VERSION}"
           grep '"version"' desktop/src-tauri/tauri.conf.json
 
+      # The UI kit first: desktop links it (`file:../ui`) and type-checks its
+      # sources, which resolve Lit from ui/node_modules.
       - name: Install frontend dependencies
-        run: npm --prefix desktop ci
+        run: |
+          npm --prefix ui ci
+          npm --prefix desktop ci
 
       - name: Download runtime artifacts
         uses: actions/download-artifact@v4

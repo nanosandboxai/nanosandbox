@@ -94,13 +94,15 @@ check "desktop/package.json version is 9.9.9" \
 check "desktop/src-tauri/tauri.conf.json version is 9.9.9" \
   grep -q '^  "version": "9.9.9"' "$TMP/desktop/src-tauri/tauri.conf.json"
 
-check "desktop/package-lock.json root versions are 9.9.9 (deps untouched)" \
+check "desktop/package-lock.json root + linked ../ui versions are 9.9.9 (deps untouched)" \
   awk '
     /^  "version": / && !t { t=1; top = ($0 ~ /"9.9.9"/) }
     /^    "": \{/ { inr=1 }
     inr && /^      "version": / { root = ($0 ~ /"9.9.9"/); inr=0 }
+    /^    "\.\.\/ui": \{/ { inu=1 }
+    inu && /^      "version": / { ui = ($0 ~ /"9.9.9"/); inu=0 }
     /"version": "9.9.9"/ { n++ }
-    END { exit !(top && root && n == 2) }
+    END { exit !(top && root && ui && n == 3) }
   ' "$TMP/desktop/package-lock.json"
 
 check "ui/package.json version is 9.9.9" \

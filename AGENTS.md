@@ -151,7 +151,8 @@ additive only.
   `guest/crates/exec-agent/Cargo.toml`, the desktop app's
   `desktop/package.json`, `desktop/package-lock.json` and
   `desktop/src-tauri/tauri.conf.json`, and the UI kit's `ui/package.json` and
-  `ui/package-lock.json`). Member crates use
+  `ui/package-lock.json`, plus the linked `../ui` entry in
+  `desktop/package-lock.json`). Member crates use
   `version.workspace = true`. Exception: `guest/crates/exec-agent` is excluded
   from the workspace (linux-only, cross-compiled) and carries its own version.
 - **Never suppress type errors** (`as any`, `@ts-ignore`, `unwrap_or_default`

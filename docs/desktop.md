@@ -59,6 +59,7 @@ Requirements: Rust 1.94, Node 22, and on Linux the WebKitGTK stack
 librsvg2-dev libayatana-appindicator3-dev`).
 
 ```bash
+npm --prefix ui ci                        # the linked UI kit (file:../ui) first
 npm --prefix desktop ci
 npm --prefix desktop run tauri dev        # app + vite dev server (hot reload)
 
@@ -72,6 +73,22 @@ npm --prefix desktop run build            # type-check + production frontend bui
 A dev build has no bundled runtime: it uses an installed one
 (`NANOSB_RUNTIME_BIN`, `$NANOSB_HOME/bin`, `PATH`) or shows "runtime
 unavailable".
+
+### UI kit
+
+The app's controls are moving onto **`@nanosandbox/ui`** (`ui/` at the repo
+root): the shared design tokens (`ui/src/tokens.css`) and small `nsb-*` Lit
+components (buttons, fields, select, switch, checkbox, segmented control,
+slider, card, section, divider and `nsb-row`, which encodes the
+label-left / control-right rule). `desktop/package.json` depends on it as
+`file:../ui`; Vite dedupes Lit so the app keeps a single Lit, and CI and the
+release jobs install `ui/` before `desktop/`. As screens migrate they import
+the kit's TypeScript sources through Vite, one component entry at a time
+(`@nanosandbox/ui/button`, …), because the app still defines a few `nsb-*`
+tags of its own. The kit has its own tests, gallery (`npm --prefix ui run
+dev`, then `/gallery.html`) and a 25 KB gz size gate; see
+[`ui/README.md`](../ui/README.md). Its visual reference is
+`desktop/design/sketches/ui-kit.html`.
 
 ### Packaging
 
