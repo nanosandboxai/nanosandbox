@@ -12,6 +12,7 @@ import { defaultSettings, loadSettings, resetSettingsForTests, settings, xtermOp
 import { LEGACY_THEME_KEY, migrateLegacyTheme } from "../src/theme";
 import type { NsbDialog } from "@nanosandbox/ui/dialog";
 import type { NsbRow } from "@nanosandbox/ui/row";
+import type { NsbSegmented } from "@nanosandbox/ui/segmented";
 import type { NsbSlider } from "@nanosandbox/ui/slider";
 import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
@@ -100,7 +101,7 @@ describe("terminal & appearance", () => {
     await vi.waitFor(() => expect(settings().terminal).toEqual({ font_size: 16, scrollback: 20000, cursor_style: "bar", cursor_blink: false }));
   });
 
-  it("scrollback_stepper_stays_in_range_and_failed_switches_snap_back", async () => {
+  it("scrollback_stepper_stays_in_range", async () => {
     const b = settingsBackend({ ...defaultSettings(), terminal: { font_size: 12, scrollback: 1000, cursor_style: "block", cursor_blink: true } });
     await loadSettings();
     const el = document.createElement("nsb-settings-terminal") as NsbSettingsTerminal;
@@ -119,6 +120,63 @@ describe("terminal & appearance", () => {
     const css = (el.constructor as unknown as { styles: { cssText: string }[] }).styles.map((x) => x.cssText).join("");
     expect(el.shadowRoot?.querySelector(".blink")?.textContent).toBe("Blink");
     expect(css).toMatch(/\.blink \{\s*font-size: 12px;/);
+  });
+
+  it("failed_saves_snap_controls_back_but_rejected_typing_stays", async () => {
+    const patches: unknown[] = [];
+    stubIpc({
+      settings_get: () => ({ settings: defaultSettings(), notices: [] }),
+      settings_set: (a) => {
+        patches.push(a.patch);
+        throw { code: "Conflict", message: "settings.json is read-only" };
+      }
+    });
+    await loadSettings();
+    const el = document.createElement("nsb-settings-terminal") as NsbSettingsTerminal;
+    el.settings = settings();
+    document.body.append(el);
+    await el.updateComplete;
+    const root = el.shadowRoot;
+    const alert = () => text(root?.querySelector('[role="alert"]'));
+
+    // Font size: the slider moved to 16, the save failed, it shows the saved 12 again.
+    const font = root?.querySelector<NsbSlider>("nsb-slider#font-size");
+    if (!font) throw new Error("no font size");
+    font.value = 16;
+    change(font, { value: 16 });
+    await vi.waitFor(() => expect(patches).toHaveLength(1));
+    await vi.waitFor(() => expect(alert()).toBe("settings.json is read-only"));
+    await vi.waitFor(() => expect(font.value).toBe(12));
+
+    // Scrollback: an IPC failure restores the saved value…
+    const scroll = root?.querySelector<NsbTextField>("nsb-text-field#scrollback");
+    if (!scroll) throw new Error("no scrollback");
+    scroll.value = "20000";
+    change(scroll, { value: "20000" });
+    await vi.waitFor(() => expect(patches).toHaveLength(2));
+    await vi.waitFor(() => expect(scroll.value).toBe("5000"));
+    // …while a value the section rejects itself keeps the typed text next to its message.
+    scroll.value = "500";
+    change(scroll, { value: "500" });
+    await el.updateComplete;
+    expect(alert()).toContain("Scrollback must be 1,000–100,000 lines");
+    expect(scroll.value).toBe("500");
+    expect(patches).toHaveLength(2);
+
+    // Blink: the switch flipped itself; two failures with the same message leave it on (the saved state).
+    const blink = root?.querySelector<NsbSwitch>('nsb-switch[label="Cursor blink"]');
+    if (!blink) throw new Error("no blink");
+    for (let i = 3; i <= 4; i++) {
+      blink.click();
+      await vi.waitFor(() => expect(patches).toHaveLength(i));
+      await vi.waitFor(() => expect(blink.checked).toBe(true));
+    }
+    // Cursor style: the segmented control goes back to Block.
+    const cursor = root?.querySelector<NsbSegmented>('nsb-segmented[label="Cursor style"]');
+    [...(cursor?.shadowRoot?.querySelectorAll<HTMLElement>('[role="radio"]') ?? [])].find((x) => text(x) === "Bar")?.click();
+    await vi.waitFor(() => expect(patches).toHaveLength(5));
+    await vi.waitFor(() => expect(cursor?.value).toBe("block"));
+    expect(settings().terminal).toEqual(defaultSettings().terminal);
   });
 
   it("moves_the_localstorage_theme_into_settings_once", async () => {

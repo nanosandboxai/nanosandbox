@@ -432,6 +432,25 @@ describe("sandbox defaults section", () => {
     expect(b.patches).toHaveLength(2);
   });
 
+  it("a_failed_save_restores_a_number_field_but_rejected_typing_stays", async () => {
+    const b = backend({ setError: { code: "Conflict", message: "settings.json is read-only" } });
+    await loadSettings();
+    const el = await mount("defaults");
+    const cpus = page(el).shadowRoot?.querySelector<NsbTextField>("nsb-text-field#cpus");
+    if (!cpus) throw new Error("no cpus");
+    cpus.value = "4";
+    change(cpus, { value: "4" });
+    await vi.waitFor(() => expect(b.patches).toEqual([{ defaults: { cpus: 4 } }]));
+    await vi.waitFor(() => expect(cpus.value).toBe(""));
+    expect(text(page(el).shadowRoot?.querySelector('[role="alert"]'))).toContain("read-only");
+    cpus.value = "-1";
+    change(cpus, { value: "-1" });
+    await settle(page(el));
+    expect(text(page(el).shadowRoot?.querySelector('[role="alert"]'))).toContain("vCPUs: '-1' is not a positive number");
+    expect(cpus.value).toBe("-1");
+    expect(b.patches).toHaveLength(1);
+  });
+
   it("shows_the_apps_rejection", async () => {
     const b = backend({ setError: { code: "Conflict", message: "defaults.permissions 'root' is not valid" } });
     const el = await mount("defaults");

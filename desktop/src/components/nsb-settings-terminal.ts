@@ -62,12 +62,14 @@ export class NsbSettingsTerminal extends LitElement {
     `
   ];
 
-  private async save(patch: SettingsPatch): Promise<void> {
+  /** Save `patch`; when the app refuses it, `restore` puts a number field back on the saved value. */
+  private async save(patch: SettingsPatch, restore?: () => void): Promise<void> {
     try {
       await patchSettings(patch);
       this.error = null;
     } catch (err) {
       this.error = toApiError(err).message;
+      restore?.();
       // Re-render even when the message is the same, so live() puts a kit
       // control that already moved back on the saved value.
       this.requestUpdate();
@@ -112,7 +114,7 @@ export class NsbSettingsTerminal extends LitElement {
           max=${FONT_SIZE.max}
           step="1"
           unit=" px"
-          .value=${t.font_size}
+          .value=${live(t.font_size)}
           @change=${(e: CustomEvent<NumberDetail>) => void this.save({ terminal: { font_size: e.detail.value } })}
         ></nsb-slider>`
       )}
@@ -134,7 +136,8 @@ export class NsbSettingsTerminal extends LitElement {
             this.error = `Scrollback must be ${SCROLLBACK.min.toLocaleString("en-US")}–${SCROLLBACK.max.toLocaleString("en-US")} lines`;
             return;
           }
-          void this.save({ terminal: { scrollback: v } });
+          const field = e.currentTarget as NsbTextField;
+          void this.save({ terminal: { scrollback: v } }, () => (field.value = String(t.scrollback)));
         }}><span slot="suffix" class="muted">lines</span></nsb-text-field>`
       )}
       ${findRow(

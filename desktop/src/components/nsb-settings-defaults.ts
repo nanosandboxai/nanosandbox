@@ -57,7 +57,12 @@ export class NsbSettingsDefaults extends LitElement {
     }
   }
 
-  private async save(patch: SettingsPatch, what: string): Promise<void> {
+  /**
+   * Save `patch`. When the app refuses it, `restore` puts a number field back
+   * on the saved value (a typed value the section rejects itself never gets
+   * here, so its text stays next to its message).
+   */
+  private async save(patch: SettingsPatch, what: string, restore?: () => void): Promise<void> {
     try {
       await patchSettings(patch);
       this.error = null;
@@ -65,6 +70,7 @@ export class NsbSettingsDefaults extends LitElement {
     } catch (err) {
       this.error = toApiError(err).message;
       this.saved = null;
+      restore?.();
       // Re-render even when the message is the same, so live() puts a kit
       // control that already moved back on the saved value.
       this.requestUpdate();
@@ -131,7 +137,7 @@ export class NsbSettingsDefaults extends LitElement {
     </nsb-card>`;
   }
 
-  private numberRow(label: string, id: string, value: string, placeholder: string, unit: string, onSet: (v: string) => void) {
+  private numberRow(label: string, id: string, value: string, placeholder: string, unit: string, onSet: (v: string, restore: () => void) => void) {
     // The stepper stops at 1 (the old `min="1"`); a typed value keeps its own check.
     const bounds = new StepBounds(1);
     return findRow(
@@ -145,7 +151,11 @@ export class NsbSettingsDefaults extends LitElement {
         .value=${value}
         @keydown=${bounds.arm}
         @click=${bounds.arm}
-        @change=${(e: CustomEvent<ValueDetail>) => onSet(bounds.value(e.currentTarget as NsbTextField, e.detail.value))}
+        @change=${(e: CustomEvent<ValueDetail>) => {
+          const field = e.currentTarget as NsbTextField;
+          // `value` is the saved one this row was rendered with.
+          onSet(bounds.value(field, e.detail.value), () => (field.value = value));
+        }}
         ><span slot="suffix" class="muted">${unit}</span></nsb-text-field
       >`
     );
@@ -172,17 +182,17 @@ export class NsbSettingsDefaults extends LitElement {
       class=${cardHit("defaults", "Resources & policy", q)}
       data-setting="Resources & policy"
     >
-      ${this.numberRow("vCPUs", "cpus", d.cpus === null ? "" : String(d.cpus), "agent default", "vCPU", (t) => {
+      ${this.numberRow("vCPUs", "cpus", d.cpus === null ? "" : String(d.cpus), "agent default", "vCPU", (t, restore) => {
         const v = parsed(t, "vCPUs", positiveInt);
-        if (v !== undefined) void this.save({ defaults: { cpus: v } }, "vCPUs");
+        if (v !== undefined) void this.save({ defaults: { cpus: v } }, "vCPUs", restore);
       })}
-      ${this.numberRow("Memory", "memory", d.memory_mb === null ? "" : mbToGb(d.memory_mb), "agent default", "GB", (t) => {
+      ${this.numberRow("Memory", "memory", d.memory_mb === null ? "" : mbToGb(d.memory_mb), "agent default", "GB", (t, restore) => {
         const v = parsed(t, "Memory", gbToMb);
-        if (v !== undefined) void this.save({ defaults: { memory_mb: v } }, "memory");
+        if (v !== undefined) void this.save({ defaults: { memory_mb: v } }, "memory", restore);
       })}
-      ${this.numberRow("Timeout", "timeout", d.timeout_secs === null ? "" : String(d.timeout_secs), "no timeout", "seconds", (t) => {
+      ${this.numberRow("Timeout", "timeout", d.timeout_secs === null ? "" : String(d.timeout_secs), "no timeout", "seconds", (t, restore) => {
         const v = parsed(t, "Timeout", positiveInt);
-        if (v !== undefined) void this.save({ defaults: { timeout_secs: v } }, "timeout");
+        if (v !== undefined) void this.save({ defaults: { timeout_secs: v } }, "timeout", restore);
       })}
       ${findRow(
         "defaults",

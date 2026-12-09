@@ -125,16 +125,19 @@ for (const section of ["keys", "defaults", "storage", "terminal", "about"]) {
   });
 }
 
-// The light theme on one section: the kit's switch track and focus ring must show.
-test("parity_settings_keys_light", async ({ page }) => {
-  test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
+/** Provider keys in the light theme with keyboard focus on the first nav item. */
+async function openLightKeys(page: Page): Promise<ReturnType<Page["locator"]>> {
   const view = await openSettings(page, "keys");
   await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
   await view.getByRole("searchbox", { name: "Find a setting" }).focus();
   await page.keyboard.press("Tab");
-  await page.waitForTimeout(600);
-  // The kit tokens fill what the app's light theme lacks: a visible focus ring
-  // on the focused nav item, and an accent switch track that differs from the card.
+  return view;
+}
+
+// The light theme (runs in CI): the kit tokens fill what the app's light theme
+// lacks, so the focused nav item has a visible ring and the switch track shows.
+test("settings_light_theme_shows_focus_ring_and_switch_track", async ({ page }) => {
+  const view = await openLightKeys(page);
   const look = await page.evaluate(() => {
     let focused: Element | null = document.activeElement;
     while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
@@ -156,5 +159,12 @@ test("parity_settings_keys_light", async ({ page }) => {
   expect(transparent).not.toContain(look.outline);
   expect(transparent).not.toContain(track);
   expect(track).not.toBe(card);
+});
+
+// Parity capture of the same state (NSB_PARITY=1).
+test("parity_settings_keys_light", async ({ page }) => {
+  test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
+  await openLightKeys(page);
+  await page.waitForTimeout(600);
   await page.screenshot({ path: "design/parity/settings-keys-light-app.png" });
 });
