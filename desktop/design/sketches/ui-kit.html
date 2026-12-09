@@ -73,7 +73,7 @@
   --ease-decelerate:cubic-bezier(0,0,0,1);      /* small things entering */
   --ease-accelerate:cubic-bezier(.3,0,1,1);     /* anything leaving */
   /* movement amounts — zeroed by reduced motion */
-  --move-pop-scale:.96; --move-pop-y:-4px; --move-toast-y:8px; --move-sheet-x:100%; --move-indicator:var(--motion-base);
+  --move-pop-scale:.96; --move-pop-y:-4px; --move-toast-y:8px; --move-sheet-x:24px; --move-indicator:var(--motion-base);
 }
 /* Reduce motion (toggle here, prefers-reduced-motion in the kit):
    no movement or scale; everything becomes an opacity fade at --motion-fast. */
@@ -1238,7 +1238,7 @@ Use a shorter NANOSB_HOME.</pre></details>
           <tr><td>Menu, select list, popover</td><td><code>fade + scale .96 + 4 px · base · decelerate</code></td><td><code>fade + scale · fast · accelerate</code></td><td>fade only, fast</td></tr>
           <tr><td>Toast</td><td><code>fade + 8 px up · base · decelerate</code></td><td><code>fade · fast · accelerate</code></td><td>fade only, fast</td></tr>
           <tr><td>Dialog + scrim</td><td><code>fade + scale .96 · base · emphasized</code></td><td><code>fade · fast · accelerate</code></td><td>fade only, fast</td></tr>
-          <tr><td>Sheet (side)</td><td><code>slide 100% · slow · emphasized</code></td><td><code>slide · base · accelerate</code></td><td>fade only, fast</td></tr>
+          <tr><td>Sheet (side)</td><td><code>fade + 24 px slide · slow · emphasized</code></td><td><code>fade + slide · base · accelerate</code></td><td>fade only, fast</td></tr>
           <tr><td>Tab / segmented indicator</td><td colspan="2"><code>transform + width · base · standard</code></td><td>jumps</td></tr>
           <tr><td>Spinner, indeterminate bar, skeleton</td><td colspan="2"><code>continuous loops</code></td><td>spinner slows, bar pulses, skeleton static</td></tr>
         </tbody>
