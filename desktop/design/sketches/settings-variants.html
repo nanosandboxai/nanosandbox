@@ -188,14 +188,15 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <div class="content">
     <div><h2 class="h2">Provider keys</h2><div class="sub">Keys agents use to reach model providers. Stored in your macOS Keychain — never shown again, never written to disk by the app.</div></div>
     <div class="card">
-      <h4>Keys</h4><p class="hint">Status shows where each key comes from. New sandboxes use the first source found.</p>
-      <table>
-        <thead><tr><th>Key</th><th>Used by</th><th>Source</th><th></th></tr></thead>
+      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px"><div><h4>Keys</h4><p class="hint">Common keys, keys with a value, and the keys you added. New sandboxes use the first source found.</p></div><span class="btn sm">Add key</span></div>
+      <table style="table-layout:fixed">
+        <thead><tr><th style="width:34%">Key</th><th style="width:26%">Used by</th><th style="width:16%">Source</th><th style="width:24%"></th></tr></thead>
         <tbody>
           <tr><td class="mono">ANTHROPIC_API_KEY</td><td>claude, goose</td><td><span class="chip ok">● Keychain</span></td><td style="text-align:right"><span class="btn sm ghost">Edit</span> <span class="btn sm ghost danger">Remove</span></td></tr>
-          <tr><td class="mono">OPENAI_API_KEY</td><td>codex, aider</td><td><span class="chip v">● Environment</span></td><td style="text-align:right"><span class="btn sm ghost">Save to Keychain</span></td></tr>
-          <tr><td class="mono">OPENROUTER_API_KEY</td><td>goose, opencode</td><td><span class="chip v">● Login shell</span></td><td style="text-align:right"><span class="btn sm ghost">Save to Keychain</span></td></tr>
+          <tr><td class="mono">OPENAI_API_KEY</td><td>codex, aider</td><td><span class="chip v">● Environment</span></td><td style="text-align:right"><span class="btn sm ghost" title="Unset it in your shell to remove it">Save to Keychain</span></td></tr>
+          <tr><td class="mono">OPENROUTER_API_KEY</td><td>goose, opencode</td><td><span class="chip v">● Login shell</span></td><td style="text-align:right"><span class="btn sm ghost" title="Unset it in your shell to remove it">Save to Keychain</span></td></tr>
           <tr><td class="mono">GEMINI_API_KEY</td><td>gemini</td><td><span class="chip e">○ Missing</span></td><td style="text-align:right"><span class="btn sm">Set key</span></td></tr>
+          <tr><td class="mono">MY_PROXY_TOKEN</td><td>All agents</td><td><span class="chip ok">● Keychain</span></td><td style="text-align:right"><span class="btn sm ghost">Edit</span> <span class="btn sm ghost danger">Remove</span> <span class="btn sm ghost danger">Delete</span></td></tr>
         </tbody>
       </table>
     </div>

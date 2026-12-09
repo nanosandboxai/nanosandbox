@@ -3,7 +3,8 @@ import type { ProviderKeys } from "../src/ipc/bindings/ProviderKeys";
 import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 import "../src/components/nsb-settings-keys";
 import type { NsbSettingsKeys } from "../src/components/nsb-settings-keys";
-import { RESOLUTION_ORDER, SOURCE_CHIP } from "../src/components/nsb-settings-keys";
+import { RESERVED_KEY_NAMES, RESOLUTION_ORDER, SHELL_KEY_TIP, SOURCE_CHIP, keyNameError } from "../src/components/nsb-settings-keys";
+import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import type { NsbChip } from "@nanosandbox/ui/chip";
 import type { NsbDialog } from "@nanosandbox/ui/dialog";
 import type { NsbRow } from "@nanosandbox/ui/row";
@@ -23,8 +24,14 @@ function keysData(over: Partial<ProviderKeys> = {}): ProviderKeys {
       { key: "OPENAI_API_KEY", used_by: ["codex", "aider"], source: "Environment", in_keychain: false, added: false },
       { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"], source: "LoginShell", in_keychain: false, added: false }
     ],
-    catalog: [],
-    agents: [],
+    catalog: [
+      { key: "ANTHROPIC_API_KEY", used_by: ["claude", "goose"] },
+      { key: "BAKERYHUB_API_KEY", used_by: ["opencode"] },
+      { key: "GEMINI_API_KEY", used_by: ["gemini"] },
+      { key: "OPENAI_API_KEY", used_by: ["codex", "aider"] },
+      { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"] }
+    ],
+    agents: ["claude", "codex", "gemini", "goose"],
     store: "macOS Keychain",
     import_login_shell: false,
     login_shell: { ran: false, imported: [], error: null },
@@ -32,16 +39,32 @@ function keysData(over: Partial<ProviderKeys> = {}): ProviderKeys {
   };
 }
 
+/** An added key (Add key) in the keychain, and one without a value. */
+const ADDED: ProviderKeys["rows"] = [
+  { key: "MY_PROXY_TOKEN", used_by: [], source: "Keychain", in_keychain: true, added: true },
+  { key: "TEAM_TOKEN", used_by: ["claude"], source: "Missing", in_keychain: false, added: true }
+];
+
 interface Calls {
   set: unknown[];
   save: unknown[];
   remove: unknown[];
   patches: unknown[];
+  add: unknown[];
+  del: unknown[];
 }
 
 function backend(data = keysData()): Calls {
-  const calls: Calls = { set: [], save: [], remove: [], patches: [] };
+  const calls: Calls = { set: [], save: [], remove: [], patches: [], add: [], del: [] };
   stubIpc({
+    key_add: (a) => {
+      calls.add.push(a);
+      return data;
+    },
+    key_delete: (a) => {
+      calls.del.push(a);
+      return data;
+    },
     provider_keys: () => data,
     provider_key_set: (a) => {
       calls.set.push(a);
@@ -74,7 +97,18 @@ async function mount(): Promise<El> {
 const text = (n: Element | null | undefined) => (n?.textContent ?? "").replace(/\s+/g, " ").trim();
 const row = (el: El, key: string) => [...(el.shadowRoot?.querySelectorAll("tbody tr") ?? [])].find((r) => text(r.querySelector("td")) === key);
 const btn = (el: El, label: string) => el.shadowRoot?.querySelector<HTMLElement>(`nsb-button[label="${label}"]`);
-const dialog = (el: El) => el.shadowRoot?.querySelector<NsbDialog>("nsb-dialog");
+const dialog = (el: El) => el.shadowRoot?.querySelector<NsbDialog>("nsb-dialog.confirm");
+const formDialog = (el: El) => el.shadowRoot?.querySelector<NsbDialog>("nsb-dialog.key-form");
+const valueField = (el: El) => formDialog(el)?.querySelector<NsbTextField>("nsb-text-field[type=password]");
+const nameField = (el: El) => formDialog(el)?.querySelector<NsbTextField>('nsb-row[label="Name"] nsb-text-field');
+const saveBtn = (el: El) => [...(formDialog(el)?.querySelectorAll<HTMLElement>('nsb-button[slot="actions"]') ?? [])].pop();
+async function typeName(el: El, name: string): Promise<void> {
+  const f = nameField(el);
+  if (!f) throw new Error("no name field");
+  f.value = name;
+  f.dispatchEvent(new CustomEvent("input", { detail: { value: name } }));
+  await el.updateComplete;
+}
 const env = (el: El) => el.shadowRoot?.querySelector('nsb-card[aria-label="Environment"]');
 
 afterEach(() => {
@@ -113,38 +147,62 @@ describe("provider keys section", () => {
     expect(text(env(el))).toContain(RESOLUTION_ORDER);
   });
 
-  it("sets_a_value_once_and_clears_the_field", async () => {
+  it("set_key_opens_a_dialog_sends_the_value_once_and_clears_it", async () => {
     const calls = backend();
     const el = await mount();
+    expect(formDialog(el)?.open).toBe(false);
     btn(el, "Set key GEMINI_API_KEY")?.click();
     await el.updateComplete;
-    const input = el.shadowRoot?.querySelector<NsbTextField>('nsb-text-field[label="Value for GEMINI_API_KEY"]');
+    const d = formDialog(el);
+    expect([d?.open, d?.heading]).toEqual([true, "Set GEMINI_API_KEY"]);
+    // No inline form in the table any more.
+    expect(el.shadowRoot?.querySelector("table nsb-text-field, table form")).toBeNull();
+    const input = valueField(el);
     if (!input) throw new Error("no value field");
-    expect(input.type).toBe("password");
-    await input.updateComplete;
-    expect(input.shadowRoot?.querySelector("input")?.type).toBe("password");
+    expect([input.type, input.label]).toEqual(["password", "Value for GEMINI_API_KEY"]);
     input.value = VALUE;
-    await input.updateComplete;
-    input.closest("form")?.dispatchEvent(new Event("submit", { cancelable: true }));
+    saveBtn(el)?.click();
     expect(input.value).toBe("");
-    await input.updateComplete;
-    expect(input.shadowRoot?.querySelector("input")?.value).toBe("");
     await vi.waitFor(() => expect(calls.set).toEqual([{ key: "GEMINI_API_KEY", value: VALUE }]));
-    await vi.waitFor(() => expect(el.editing).toBeNull());
+    await vi.waitFor(() => expect(el.editing).toBe(false));
     expect(el.shadowRoot?.innerHTML).not.toContain(VALUE);
     expect(text(el.shadowRoot?.querySelector('[role="status"]'))).toBe("GEMINI_API_KEY saved to the macOS Keychain");
   });
 
-  it("an_empty_value_is_not_sent", async () => {
+  it("edit_never_shows_the_stored_value_and_an_empty_value_is_not_sent", async () => {
     const calls = backend();
     const el = await mount();
     btn(el, "Edit ANTHROPIC_API_KEY")?.click();
     await el.updateComplete;
-    // Enter in the field submits its form (the input lives in the field's shadow root).
-    el.shadowRoot?.querySelector("nsb-text-field")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true }));
+    expect(formDialog(el)?.heading).toBe("Edit ANTHROPIC_API_KEY");
+    expect(valueField(el)?.value).toBe("");
+    // Enter in the field sends the form (the input lives in the field's shadow root).
+    valueField(el)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true }));
     await el.updateComplete;
     expect(calls.set).toEqual([]);
-    expect(text(el.shadowRoot?.querySelector('[role="alert"]'))).toBe("Type a value for ANTHROPIC_API_KEY");
+    // The error stays in the dialog.
+    expect(formDialog(el)?.open).toBe(true);
+    expect(text(formDialog(el)?.querySelector('[role="alert"]'))).toBe("Type a value for ANTHROPIC_API_KEY");
+  });
+
+  it("a_failed_save_keeps_the_error_in_the_dialog", async () => {
+    stubIpc({
+      provider_keys: () => keysData(),
+      provider_key_set: () => {
+        throw { code: "Conflict", message: "keychain write GEMINI_API_KEY: denied" };
+      }
+    });
+    const el = await mount();
+    btn(el, "Set key GEMINI_API_KEY")?.click();
+    await el.updateComplete;
+    const input = valueField(el);
+    if (!input) throw new Error("no value field");
+    input.value = VALUE;
+    saveBtn(el)?.click();
+    await vi.waitFor(() => expect(text(formDialog(el)?.querySelector('[role="alert"]'))).toBe("keychain write GEMINI_API_KEY: denied"));
+    expect(formDialog(el)?.open).toBe(true);
+    expect(input.value).toBe("");
+    expect(el.shadowRoot?.querySelector('nsb-section > [role="alert"]')).toBeNull();
   });
 
   it("a_second_enter_during_a_slow_save_sends_nothing", async () => {
@@ -162,29 +220,142 @@ describe("provider keys section", () => {
     const el = await mount();
     btn(el, "Set key GEMINI_API_KEY")?.click();
     await el.updateComplete;
-    const field = el.shadowRoot?.querySelector<NsbTextField>('nsb-text-field[label="Value for GEMINI_API_KEY"]');
+    const field = valueField(el);
     if (!field) throw new Error("no value field");
     const enter = () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true, cancelable: true }));
-    const form = field.closest("form");
-    if (!form) throw new Error("no form");
-    // happy-dom's requestSubmit: count what reaches the form.
-    let submits = 0;
-    form.addEventListener("submit", () => submits++);
     field.value = VALUE;
     enter();
     await vi.waitFor(() => expect(sets).toHaveLength(1));
     expect(el.busy).toBe(true);
-    // Typed again while the first save is still running: neither Enter nor a submit sends it.
+    // Typed again while the first save is still running: neither Enter nor Save sends it.
     field.value = VALUE;
     enter();
-    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    saveBtn(el)?.click();
     await el.updateComplete;
     expect(sets).toEqual([{ key: "GEMINI_API_KEY", value: VALUE }]);
-    expect(submits).toBe(2);
-    expect(pending.finish).toBeDefined();
     pending.finish?.();
     await vi.waitFor(() => expect(el.busy).toBe(false));
     expect(sets).toHaveLength(1);
+  });
+
+  it("add_key_validates_the_name_as_typed_and_suggests_catalog_keys", async () => {
+    const calls = backend();
+    const el = await mount();
+    const add = [...(el.shadowRoot?.querySelectorAll<HTMLElement>('nsb-card[aria-label="Keys"] nsb-button[slot="actions"]') ?? [])];
+    expect(add.map((b) => text(b))).toEqual(["Add key"]);
+    add[0]?.click();
+    await el.updateComplete;
+    expect([formDialog(el)?.open, formDialog(el)?.heading]).toEqual([true, "Add key"]);
+    // Sent empty: asks for a name, sends nothing.
+    saveBtn(el)?.click();
+    await el.updateComplete;
+    expect(text(formDialog(el)?.querySelector('[role="alert"]'))).toBe("Type a key name");
+    for (const [typed, why] of [
+      ["path", "PATH is reserved for the sandbox or the runtime"],
+      ["NANOSB_HOME", "NANOSB_HOME is reserved for the sandbox or the runtime"],
+      ["DYLD_X", "DYLD_X is reserved for the sandbox or the runtime"],
+      ["1KEY", "Use 2–64 capital letters, digits and _, not starting with a digit"],
+      ["MY-KEY", "Use 2–64 capital letters, digits and _, not starting with a digit"],
+      ["GEMINI_API_KEY", "GEMINI_API_KEY is already in the list; use its Set key or Edit"]
+    ]) {
+      await typeName(el, typed);
+      expect(nameField(el)?.error, typed).toBe(why);
+    }
+    saveBtn(el)?.click();
+    await el.updateComplete;
+    expect(calls.add).toEqual([]);
+    // Suggestions come from the whole catalog, minus the listed keys.
+    await typeName(el, "bakery");
+    expect(nameField(el)?.error).toBe("");
+    const suggestions = [...(formDialog(el)?.querySelectorAll<HTMLElement>('[aria-label="Suggestions"] nsb-button') ?? [])];
+    expect(suggestions.map((b) => text(b))).toEqual(["BAKERYHUB_API_KEY"]);
+    await typeName(el, "API_KEY");
+    expect([...(formDialog(el)?.querySelectorAll('[aria-label="Suggestions"] nsb-button') ?? [])].map((b) => text(b))).toEqual(["BAKERYHUB_API_KEY"]);
+    formDialog(el)?.querySelector<HTMLElement>('nsb-button[label="Use BAKERYHUB_API_KEY"]')?.click();
+    await el.updateComplete;
+    // A catalog key goes to the agents that accept it (read-only).
+    expect(nameField(el)?.value).toBe("BAKERYHUB_API_KEY");
+    expect(text(formDialog(el)?.querySelector('nsb-row[label="Pass to"]'))).toContain("opencode");
+    expect(formDialog(el)?.querySelector("nsb-checkbox")).toBeNull();
+    saveBtn(el)?.click();
+    await vi.waitFor(() => expect(calls.add).toEqual([{ name: "BAKERYHUB_API_KEY", agents: [], value: null }]));
+    await vi.waitFor(() => expect(el.editing).toBe(false));
+    expect(text(el.shadowRoot?.querySelector('[role="status"]'))).toBe("BAKERYHUB_API_KEY added");
+  });
+
+  it("add_key_passes_a_custom_key_to_all_or_chosen_agents", async () => {
+    const calls = backend();
+    const el = await mount();
+    el.shadowRoot?.querySelector<HTMLElement>('nsb-card[aria-label="Keys"] nsb-button[slot="actions"]')?.click();
+    await el.updateComplete;
+    await typeName(el, "my_proxy_token");
+    expect(nameField(el)?.value).toBe("MY_PROXY_TOKEN");
+    const all = formDialog(el)?.querySelector<NsbCheckbox>('nsb-row[label="Pass to"] nsb-checkbox');
+    expect([text(all), all?.checked]).toEqual(["All agents", true]);
+    all?.click();
+    await el.updateComplete;
+    const agents = [...(formDialog(el)?.querySelectorAll<NsbCheckbox>('[aria-label="Agents"] nsb-checkbox') ?? [])];
+    expect(agents.map((c) => text(c))).toEqual(["claude", "codex", "gemini", "goose"]);
+    // None chosen: refused in the dialog.
+    saveBtn(el)?.click();
+    await el.updateComplete;
+    expect(text(formDialog(el)?.querySelector('[role="alert"]'))).toBe("Choose the agents that get it, or All agents");
+    agents[1]?.click();
+    agents[0]?.click();
+    await el.updateComplete;
+    const value = valueField(el);
+    if (!value) throw new Error("no value field");
+    value.value = VALUE;
+    saveBtn(el)?.click();
+    expect(value.value).toBe("");
+    await vi.waitFor(() => expect(calls.add).toEqual([{ name: "MY_PROXY_TOKEN", agents: ["claude", "codex"], value: VALUE }]));
+    await vi.waitFor(() => expect(text(el.shadowRoot?.querySelector('[role="status"]'))).toBe("MY_PROXY_TOKEN added and its value saved to the macOS Keychain"));
+    expect(el.shadowRoot?.innerHTML).not.toContain(VALUE);
+  });
+
+  it("row_actions_follow_the_source_and_added_rows_can_be_deleted", async () => {
+    const calls = backend(keysData({ rows: [...keysData().rows, ...ADDED] }));
+    const el = await mount();
+    const acts = (key: string) => [...(row(el, key)?.querySelectorAll("td.acts nsb-button") ?? [])].map((b) => text(b));
+    expect(acts("MY_PROXY_TOKEN")).toEqual(["Edit", "Remove", "Delete"]);
+    expect(acts("TEAM_TOKEN")).toEqual(["Set key", "Delete"]);
+    expect(acts("OPENAI_API_KEY")).toEqual(["Save to Keychain"]);
+    expect(acts("ANTHROPIC_API_KEY")).toEqual(["Edit", "Remove"]);
+    expect(text(row(el, "MY_PROXY_TOKEN")?.querySelectorAll("td")[1])).toBe("All agents");
+    expect(text(row(el, "TEAM_TOKEN")?.querySelectorAll("td")[1])).toBe("claude");
+    // Environment / login-shell rows say why they have no Remove.
+    expect(row(el, "OPENAI_API_KEY")?.querySelector("nsb-tooltip")?.getAttribute("text")).toBe(SHELL_KEY_TIP);
+    // Fixed columns: Key 34 %, Used by 26 %, Source 16 %, actions 24 %.
+    const style = el.shadowRoot?.adoptedStyleSheets.flatMap((sh) => [...sh.cssRules].map((r) => r.cssText)).join("\n") ?? "";
+    expect(style).toMatch(/table-layout: fixed/);
+
+    btn(el, "Delete MY_PROXY_TOKEN")?.click();
+    await el.updateComplete;
+    const d = dialog(el);
+    if (!d) throw new Error("no dialog");
+    expect([d.open, d.heading, d.tone]).toEqual([true, "Delete MY_PROXY_TOKEN?", "danger"]);
+    expect(text(d)).toContain("from the macOS Keychain and the key from this list");
+    d.querySelector<HTMLElement>('nsb-button[data-close="cancel"]')?.click();
+    await vi.waitFor(() => expect(el.asking).toBe(false));
+    expect(calls.del).toEqual([]);
+    btn(el, "Delete MY_PROXY_TOKEN")?.click();
+    await el.updateComplete;
+    d.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
+    await vi.waitFor(() => expect(calls.del).toEqual([{ name: "MY_PROXY_TOKEN" }]));
+    expect(text(el.shadowRoot?.querySelector('[role="status"]'))).toBe("MY_PROXY_TOKEN deleted");
+  });
+
+  it("key_names_follow_the_apps_rule", () => {
+    const d = { rows: keysData().rows, catalog: keysData().catalog };
+    expect(keyNameError("", d)).toBe("Type a key name");
+    expect(keyNameError("MY_KEY", d)).toBe("");
+    expect(keyNameError("BAKERYHUB_API_KEY", d)).toBe("");
+    expect(keyNameError("A", d)).toMatch(/^Use 2–64/);
+    expect(keyNameError(`A${"B".repeat(64)}`, d)).toMatch(/^Use 2–64/);
+    for (const r of ["HOME", "USER", "SHELL", "TERM", "LANG", "PWD", "TMPDIR", "LD_PRELOAD", "KRUN_INIT"]) {
+      expect(keyNameError(r, d)).toContain("reserved");
+    }
+    expect(RESERVED_KEY_NAMES).toHaveLength(12);
   });
 
   it("a_failed_import_toggle_snaps_back_every_time", async () => {

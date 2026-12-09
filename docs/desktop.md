@@ -185,7 +185,7 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | `persist`, `recent`, `reconcile` | `workspace.json`, `recent.json`, launch-time restore and orphan-clone reconcile |
 | `commands::secrets` | Drawer Env tab and the Secrets page (`secrets_overview`): secret **names** per running sandbox; values only ever go into the runtime |
 | `commands::settings` | Settings page (`settings_snapshot`, `settings_reveal` of a named directory only) |
-| `keys`, `commands::keys` | Provider keys: the resolver agent creation and the sheet's key status use (app env → login-shell import → OS keychain via `keyring`, behind the `SecretStore` trait), the opt-in login-shell import, and Settings → Provider keys (`provider_keys`, `provider_key_set`, `provider_key_save`, `provider_key_remove`) — key names and sources only cross IPC toward the WebView |
+| `keys`, `commands::keys` | Provider keys: the resolver agent creation and the sheet's key status use (app env → login-shell import → OS keychain via `keyring`, behind the `SecretStore` trait), the opt-in login-shell import, and Settings → Provider keys (`provider_keys`, `provider_key_set`, `provider_key_save`, `provider_key_remove`, `key_add`, `key_delete`; added keys in `settings.json` `keys.custom`) — key names and sources only cross IPC toward the WebView |
 | `settings_store`, `commands::prefs` | `settings.json` (`settings_get`, `settings_set` with a JSON merge patch): Rust owns the file, validates every value and writes it atomically; the WebView never writes it |
 | `commands::ws_upload` | Workspace drawer Upload (`fs_upload_workspace`): create `/home/developer/.uploads` (the TUI's `UPLOAD_DIR`), then the Files tab's checked upload |
 | `commands::project` | Toolbar project menu (`project_current`, `project_select`, `project_pills` for the recent projects' branches; branch via hardened `git rev-parse --abbrev-ref HEAD`) |
@@ -378,15 +378,33 @@ Every choice is saved by the Rust core to `settings.json` (see
   so never changes the saved defaults. *Reset to built-in defaults* clears
   them. The app has no other create knobs (network policy, …) because `/add`
   has none.
-- **Provider keys** — every provider key name the catalog knows (Key / Used by
-  / Source / actions): the source is where agent creation would find it —
+- **Provider keys** — a short list (Key 34 % / Used by 26 % / Source 16 % /
+  actions 24 %, fixed columns, actions right-aligned): the common keys
+  (`COMMON_KEYS` in `keys.rs`: ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN,
+  OPENAI_API_KEY, CODEX_API_KEY, CURSOR_API_KEY, GEMINI_API_KEY,
+  GOOGLE_API_KEY, OPENROUTER_API_KEY, OPENCODE_API_KEY, AWS_ACCESS_KEY_ID,
+  AWS_SECRET_ACCESS_KEY, AZURE_OPENAI_API_KEY, GROQ_API_KEY,
+  DEEPSEEK_API_KEY, XAI_API_KEY, MISTRAL_API_KEY), every other catalog key
+  that has a value from any source, and the keys you added. The rest of the
+  catalog (BAKERYHUB_API_KEY, …) is not listed but agents still get it, and
+  *Add key* suggests it. *Add key* opens a dialog: a name (a catalog key, or
+  your own: `^[A-Z_][A-Z0-9_]{1,63}$`, not PATH, HOME, USER, SHELL, TERM,
+  LANG, PWD, TMPDIR, LD_*, DYLD_*, NANOSB_* or KRUN_*; validated as typed), an
+  optional value (password field) and who gets it — a catalog key goes to
+  the agents that accept it, your own key to *All agents* or the agents you
+  tick. The name and agents are saved in `settings.json` (`keys.custom`, names
+  only); new sandboxes of those agents get the key when the resolver finds a
+  value. The source is where agent creation would find it —
   *Environment* (the app's own environment), *Login shell* (the opt-in
   import), *Keychain* (macOS Keychain / Linux Secret Service, service
   `ai.nanosandbox.desktop`, account = the key name) or *Missing*. *Set key* /
-  *Edit* take a new value (the stored one is never shown) in a password
-  field that is cleared once sent;
+  *Edit* open a dialog that takes a new value (the stored one is never shown)
+  in a password field cleared once sent; errors stay in the dialog.
   *Save to Keychain* copies the value the app already sees into the keychain
-  (it never reaches the WebView); *Remove* asks first. The **Environment** card
+  (it never reaches the WebView; its tooltip says to unset the variable in
+  your shell to remove it); *Remove* deletes the keychain value and an added
+  row's *Delete* removes its value and the row — both ask first (danger
+  dialog). The **Environment** card
   holds *Import from login shell* (off by default) and the resolution order:
   `sandbox env-file → app env → login shell → Keychain` (a sandbox's
   `--use-env` keys resolve the same way). The New sandbox sheet's key status
@@ -427,7 +445,11 @@ Every choice is saved by the Rust core to `settings.json` (see
 - The keychain sits behind a `SecretStore` trait; every test uses the
   in-memory fake, and building the real store in a test build panics, so no
   test can touch the real Keychain / Secret Service.
-- Only provider key names the catalog knows can be saved, removed or imported.
+- Only provider key names the catalog knows, or that the user added (Add
+  key), can be saved, removed or imported. `settings.json` keeps an added
+  key's name and agents only; its value lives in the keychain. `key_add`
+  takes an optional value once (never logged or returned) and `key_delete`
+  removes the keychain value and, for an added key, its entry.
 - The keychain is read at most once per key name per request: the Provider
   keys page, `agents_catalog` and `env_keys` take one snapshot of which known
   keys it holds, and agent creation memoizes its lookups; unknown names never
@@ -439,8 +461,8 @@ Every choice is saved by the Rust core to `settings.json` (see
   group; the 3 s timeout covers both the shell and its output closing (a
   background job the profile started may keep stdout open), at most 1 MiB of
   output is read, and the whole group is killed afterwards (or on timeout).
-  It keeps **only** the provider key names the catalog knows — not the rest
-  of the environment.
+  It keeps **only** the provider key names the catalog knows and the added
+  ones — not the rest of the environment.
   A failure (timeout, oversized output, non-zero exit, no marker, an `env` without `-0`) is shown as a
   notice and on the page. Turning it off forgets what it imported.
 

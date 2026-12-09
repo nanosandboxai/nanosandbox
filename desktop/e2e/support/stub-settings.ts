@@ -44,9 +44,20 @@ function keyRows(): ProviderKeyRow[] {
     { key: "ANTHROPIC_API_KEY", used_by: ["claude", "goose"], source: "Keychain", in_keychain: true, added: false },
     { key: "OPENAI_API_KEY", used_by: ["codex", "aider"], source: "Environment", in_keychain: false, added: false },
     { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"], source: "LoginShell", in_keychain: false, added: false },
-    { key: "GEMINI_API_KEY", used_by: ["gemini"], source: "Missing", in_keychain: false, added: false }
+    { key: "GEMINI_API_KEY", used_by: ["gemini"], source: "Missing", in_keychain: false, added: false },
+    // Added in Settings (Add key), passed to every agent.
+    { key: "MY_PROXY_TOKEN", used_by: [], source: "Keychain", in_keychain: true, added: true }
   ];
 }
+
+/** A slice of the catalog for Add key's suggestions (names only). */
+const CATALOG: ProviderKeys["catalog"] = [
+  { key: "ANTHROPIC_API_KEY", used_by: ["claude", "goose"] },
+  { key: "BAKERYHUB_API_KEY", used_by: ["opencode"] },
+  { key: "GEMINI_API_KEY", used_by: ["gemini"] },
+  { key: "OPENAI_API_KEY", used_by: ["codex", "aider"] },
+  { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"] }
+];
 
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
@@ -70,12 +81,34 @@ export class SettingsStub {
   private providerKeys(): ProviderKeys {
     return {
       rows: this.keys,
-      catalog: [],
-      agents: [],
+      catalog: CATALOG,
+      agents: ["claude", "codex", "gemini", "cursor", "goose", "opencode", "aider"],
       store: "macOS Keychain",
       import_login_shell: this.value.keys.import_login_shell,
       login_shell: { ran: this.value.keys.import_login_shell, imported: this.value.keys.import_login_shell ? ["OPENROUTER_API_KEY"] : [], error: null }
     };
+  }
+
+  /** key_add: like the app, a listed name is refused; the value only flips the source. */
+  private addKey(args: Record<string, unknown>): ProviderKeys {
+    const name = String(args.name ?? "");
+    if (this.keys.some((r) => r.key === name)) throw conflict(`${name} is already in the list; use its Set key or Edit`);
+    const cat = CATALOG.find((c) => c.key === name);
+    const agents = Array.isArray(args.agents) ? args.agents.map(String) : [];
+    const valued = typeof args.value === "string" && args.value !== "";
+    const row: ProviderKeyRow = { key: name, used_by: cat ? cat.used_by : agents, source: valued ? "Keychain" : "Missing", in_keychain: valued, added: true };
+    this.keys = [...this.keys, row].sort((a, b) => a.key.localeCompare(b.key));
+    return this.providerKeys();
+  }
+
+  /** key_delete: an added row goes; any other loses its keychain value. */
+  private deleteKey(name: unknown): ProviderKeys {
+    const row = this.keys.find((r) => r.key === name);
+    if (row?.added) {
+      this.keys = this.keys.filter((r) => r !== row);
+      return this.providerKeys();
+    }
+    return this.keyRow(name, (r) => ({ ...r, in_keychain: false, source: r.source === "Keychain" ? "Missing" : r.source }));
   }
 
   private keyRow(key: unknown, f: (r: ProviderKeyRow) => ProviderKeyRow): ProviderKeys {
@@ -114,6 +147,10 @@ export class SettingsStub {
         return this.keyRow(args.key, (r) => ({ ...r, in_keychain: true, source: r.source === "Missing" ? "Keychain" : r.source }));
       case "provider_key_remove":
         return this.keyRow(args.key, (r) => ({ ...r, in_keychain: false, source: r.source === "Keychain" ? "Missing" : r.source }));
+      case "key_add":
+        return this.addKey(args);
+      case "key_delete":
+        return this.deleteKey(args.name);
       default:
         return undefined;
     }

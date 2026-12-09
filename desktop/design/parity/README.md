@@ -63,7 +63,10 @@ sections come from `e2e/settings.spec.ts -g parity` (all re-captured for the
 SVG-icon and plain-label pass, Task 27). The one-control-width pass (Task 28)
 re-captured `settings-defaults-app.png`, `settings-terminal-app.png`,
 `new-sketch.png`, `new-app.png` and `sb-app.png`; `import-app.png` has no form
-fields and did not change.
+fields and did not change. The provider-keys pass (Task 29: short list, *Add key*,
+*Delete*, fixed columns) re-captured `settings-sketch.png`,
+`settings-keys-app.png` and `settings-keys-light-app.png`; the stub lists an
+added key (`MY_PROXY_TOKEN`, all agents) like the sketch.
 
 The sketch is served by `npm --prefix desktop run dev` at
 http://localhost:1420/design/sketches/index.html (keys 1–9 switch screens, in
@@ -117,6 +120,7 @@ inconsistency inside the sketch, or a rule of the UI kit
 | Sandbox drawer | Pause enabled | Pause dimmed | Same capability reason as the rows. |
 | Sandboxes head | Import sandbox.yml | same look, works | Opens a file picker (`*.yml`, `*.yaml`); a dropped file works too. The sketch has no import sheet: `import-app.png` (stub screen `import`) shows it in New sandbox's sheet style (720 px wide for the entry list) over the Sandboxes page — every entry of the repo's `examples/sandboxes/sandbox.yml` (cut to four) with key names, mounts, conflicts (`running` + `recreate` / `skip · unchanged`), `--force` and the equivalent `nanosb apply` line. |
 | First run | recent projects listed | listed from `recent.json` | Written on every successful create (`[{path, last_used_ms}]`, max 20); "2 branches" is the project's `nanosb/*` branch count (`project_branches`). Hidden when empty. A row opens New sandbox in that project. |
+| Settings → Provider keys (dialogs not drawn) | — | *Add key*, *Set key* and *Edit* open a kit `nsb-dialog` (560 px): `nsb-row`s for Name (catalog suggestions under it, validated as typed), Value (password) and Pass to (*All agents* / agent checkboxes; read-only for a catalog key) | Create and edit flows open a dialog, never an inline form; the sketch draws only the table and the *Add key* button. |
 | New sandbox | `anthropic · oauth set` | `anthropic · key set` | The card says `oauth set` only when an OAuth token (e.g. `CLAUDE_CODE_OAUTH_TOKEN`) is configured; the stub configures `ANTHROPIC_API_KEY` so the Secrets chips match the sketch. |
 | New sandbox | `--project ~/devdone-labs/nanosandbox` | `--project /Users/me/devdone-labs/nanosandbox` | `~` is expanded: the shared `/add` parser needs an existing absolute `--project` and does not expand `~` (the stub's home is `/Users/me`). A form value with spaces has no `/add` line (the parser has no quoting): the preview then shows "Can't be expressed as a single /add line: <field> contains spaces" with copy disabled. |
 | New sandbox | Permissions `workspace-write` | `default` | The runtime's levels are `default`, `accept-edits`, `allow-all` (`/add --permissions`). |

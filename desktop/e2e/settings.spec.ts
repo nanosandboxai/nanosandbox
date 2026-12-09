@@ -61,14 +61,17 @@ test("sandbox_defaults_prefill_new_sandbox", async ({ page }) => {
 test("provider_keys_never_show_a_value", async ({ page }) => {
   const view = await openSettings(page, "keys");
   const keys = view.getByRole("region", { name: "Keys" });
-  await expect(keys.locator("tbody tr")).toHaveCount(4);
+  await expect(keys.locator("tbody tr")).toHaveCount(5);
   await expect(keys.locator("tbody tr").first()).toContainText("ANTHROPIC_API_KEY");
   await expect(keys.locator("tbody tr").first()).toContainText("Keychain");
   await view.getByRole("button", { name: "Set key GEMINI_API_KEY" }).click();
+  const form = page.getByRole("dialog", { name: "Set GEMINI_API_KEY" });
+  await expect(form).toBeVisible();
   const field = view.getByRole("textbox", { name: "Value for GEMINI_API_KEY" });
   await expect(field).toHaveAttribute("type", "password");
   await field.fill("sk-typed-value");
   await field.press("Enter");
+  await expect(form).toBeHidden();
   await expect(view.getByRole("status")).toHaveText("GEMINI_API_KEY saved to the macOS Keychain");
   await expect(view).not.toContainText("sk-typed-value");
   await expect(view.getByRole("region", { name: "Environment" })).toContainText("sandbox env-file → app env → login shell → Keychain");
@@ -80,6 +83,37 @@ test("provider_keys_never_show_a_value", async ({ page }) => {
   await expect(confirm).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(confirm).toBeHidden();
+});
+
+test("provider_keys_add_a_custom_key_and_delete_it", async ({ page }) => {
+  const view = await openSettings(page, "keys");
+  const keys = view.getByRole("region", { name: "Keys" });
+  await view.getByRole("button", { name: "Add key", exact: true }).click();
+  const form = page.getByRole("dialog", { name: "Add key" });
+  await expect(form).toBeVisible();
+  const dialog = view.locator("nsb-dialog.key-form");
+  const name = dialog.getByRole("textbox", { name: "Name" });
+  await name.fill("path");
+  await expect(dialog).toContainText("PATH is reserved for the sandbox or the runtime");
+  await name.fill("team_token");
+  await expect(name).toHaveValue("TEAM_TOKEN");
+  await dialog.getByRole("checkbox", { name: "All agents" }).click();
+  await dialog.getByRole("checkbox", { name: "claude" }).click();
+  await dialog.getByRole("textbox", { name: "Value for the new key" }).fill("sk-typed-custom");
+  await dialog.getByRole("button", { name: "Add key" }).click();
+  await expect(form).toBeHidden();
+  const added = keys.locator("tbody tr").filter({ hasText: "TEAM_TOKEN" });
+  await expect(added).toContainText("claude");
+  await expect(added).toContainText("Keychain");
+  await expect(view).not.toContainText("sk-typed-custom");
+
+  await view.getByRole("button", { name: "Delete TEAM_TOKEN" }).click();
+  const confirm = page.getByRole("alertdialog", { name: "Delete TEAM_TOKEN?" });
+  await expect(confirm).toBeVisible();
+  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Delete" }).click();
+  await expect(confirm).toBeHidden();
+  await expect(keys.locator("tbody tr").filter({ hasText: "TEAM_TOKEN" })).toHaveCount(0);
+  await expect(view.getByRole("status")).toHaveText("TEAM_TOKEN deleted");
 });
 
 test("runtime_storage_shows_usage_and_previews_cleanup", async ({ page }) => {

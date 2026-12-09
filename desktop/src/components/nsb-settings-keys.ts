@@ -2,18 +2,23 @@ import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
 import { toApiError } from "../ipc/client";
+import type { CatalogKey } from "../ipc/bindings/CatalogKey";
 import type { KeySource } from "../ipc/bindings/KeySource";
 import type { ProviderKeyRow } from "../ipc/bindings/ProviderKeyRow";
 import type { ProviderKeys } from "../ipc/bindings/ProviderKeys";
 import type { Settings } from "../ipc/bindings/Settings";
-import { providerKeyRemove, providerKeySave, providerKeySet, providerKeys } from "../ipc/settings";
+import { keyAdd, keyDelete, providerKeyRemove, providerKeySave, providerKeySet, providerKeys } from "../ipc/settings";
 import { highlight, isHit } from "../settings-search";
 import { defaultSettings, patchSettings } from "../settings";
 import "@nanosandbox/ui/button";
+import "@nanosandbox/ui/checkbox";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/dialog";
+import "@nanosandbox/ui/row";
 import "@nanosandbox/ui/switch";
 import "@nanosandbox/ui/text-field";
+import "@nanosandbox/ui/tooltip";
+import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import type { ChipSource } from "@nanosandbox/ui/chip";
 import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
@@ -29,7 +34,7 @@ export const SOURCE_CHIP: Record<KeySource, ChipSource> = {
   Missing: "missing"
 };
 
-/** A confirm of this page: Remove is destructive (danger), Save to Keychain is not. */
+/** A confirm of this page: Remove / Delete are destructive (danger), Save to Keychain is not. */
 interface KeyConfirm extends Confirm {
   danger: boolean;
 }
@@ -37,20 +42,62 @@ interface KeyConfirm extends Confirm {
 /** The resolution order agent creation uses (keys.rs, new_agent.rs). */
 export const RESOLUTION_ORDER = "sandbox env-file → app env → login shell → Keychain";
 
+/** Why a row from the environment or the login shell has no Remove. */
+export const SHELL_KEY_TIP = "Unset it in your shell to remove it";
+
+/** A name a non-catalog key may take (keys.rs `check_added_name`). */
+export const KEY_NAME_RULE = /^[A-Z_][A-Z0-9_]{1,63}$/;
+/** Names reserved for the sandbox or the runtime; `*` = the prefix (keys.rs `RESERVED_NAMES`). */
+export const RESERVED_KEY_NAMES = ["PATH", "HOME", "USER", "SHELL", "TERM", "LANG", "PWD", "TMPDIR", "LD_*", "DYLD_*", "NANOSB_*", "KRUN_*"];
+
 /**
- * Settings → Provider keys: every provider key the catalog knows, who uses it
- * and where its value comes from — names and sources only, the page never
- * sees a value. Set key / Edit take a value in a password field (cleared
- * once sent, never logged) and store it in the OS keychain; Save to
- * Keychain copies the value the app already sees; Remove asks first
- * (`nsb-dialog`, danger). The Environment card holds
- * the login-shell import (off by default).
+ * Why `name` cannot be added ("" when it can): a listed key is set from its
+ * row instead; a catalog key always passes; any other name follows
+ * {@link KEY_NAME_RULE} and is not reserved (the app's `key_add` checks the same).
+ */
+export function keyNameError(name: string, data: Pick<ProviderKeys, "rows" | "catalog">): string {
+  if (name === "") return "Type a key name";
+  if (data.rows.some((r) => r.key === name)) return `${name} is already in the list; use its Set key or Edit`;
+  if (data.catalog.some((c) => c.key === name)) return "";
+  if (!KEY_NAME_RULE.test(name)) return "Use 2–64 capital letters, digits and _, not starting with a digit";
+  const reserved = RESERVED_KEY_NAMES.some((r) => (r.endsWith("*") ? name.startsWith(r.slice(0, -1)) : name === r));
+  return reserved ? `${name} is reserved for the sandbox or the runtime` : "";
+}
+
+/** The Add key / Set key / Edit dialog. */
+interface KeyForm {
+  /** Add a key, or set a listed key's value. */
+  mode: "add" | "set";
+  /** The listed key (set) or the typed name (add). */
+  name: string;
+  /** Set: the dialog's verb ("Set key" / "Edit"). */
+  verb: string;
+  /** Add, a custom key: pass it to every agent. */
+  all: boolean;
+  /** Add, a custom key: the chosen agents. */
+  chosen: string[];
+  error: string;
+}
+
+/** How many catalog names Add key suggests at once. */
+const SUGGESTIONS = 6;
+
+/**
+ * Settings → Provider keys: the common keys, every other catalog key that has
+ * a value and the keys the user added — who uses each and where its value
+ * comes from; names and sources only, the page never sees a value. Add key,
+ * Set key and Edit open a dialog with a password field (cleared once sent,
+ * never logged) that stores the value in the OS keychain; Save to Keychain
+ * copies the value the app already sees; Remove (the keychain value) and
+ * Delete (an added key: value and row) ask first (`nsb-dialog`, danger).
+ * The Environment card holds the login-shell import (off by default).
  */
 export class NsbSettingsKeys extends LitElement {
   static properties = {
     query: {},
     settings: { attribute: false },
     data: { state: true },
+    form: { state: true },
     editing: { state: true },
     busy: { state: true },
     error: { state: true },
@@ -62,8 +109,10 @@ export class NsbSettingsKeys extends LitElement {
   query = "";
   settings: Settings = defaultSettings();
   data: ProviderKeys | null = null;
-  /** The key whose value field is open (Set key / Edit). */
-  editing: string | null = null;
+  /** The last key form opened (kept while its dialog fades out). */
+  form: KeyForm | null = null;
+  /** The key form's dialog is open. */
+  editing = false;
   busy = false;
   error: string | null = null;
   note: string | null = null;
@@ -76,23 +125,60 @@ export class NsbSettingsKeys extends LitElement {
     boxSizing,
     settingsStyles,
     css`
-      td.acts {
-        text-align: right;
+      table {
+        table-layout: fixed;
       }
-      td.acts nsb-button + nsb-button {
-        margin-left: 4px;
+      th.key {
+        width: 34%;
+      }
+      th.used {
+        width: 26%;
+      }
+      th.src {
+        width: 16%;
+      }
+      th.acts {
+        width: 24%;
+      }
+      td {
+        height: 44px;
+        vertical-align: middle;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      td.acts {
+        overflow: visible;
+      }
+      .acts-in {
+        display: flex;
+        gap: 4px;
+        justify-content: flex-end;
+        align-items: center;
+      }
+      nsb-chip {
+        vertical-align: middle;
       }
       tr.hit td {
         background: rgba(var(--accent-rgb), 0.05);
       }
-      .setval {
-        display: flex;
-        gap: 6px;
-        justify-content: flex-end;
-        align-items: center;
+      .notice.in-form {
+        margin-top: 8px;
       }
-      .setval nsb-text-field {
-        width: 240px;
+      .suggest {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px;
+        justify-content: flex-end;
+        padding: 0 0 8px;
+      }
+      .agents {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 6px 12px;
+        padding: 8px 0;
+      }
+      nsb-dialog.key-form {
+        --dialog-width: 560px;
       }
     `
   ];
@@ -125,20 +211,82 @@ export class NsbSettingsKeys extends LitElement {
     }
   }
 
-  /** Send the typed value once and clear the field, whatever happens. */
-  private async submit(key: string, field: NsbTextField): Promise<void> {
-    const value = field.value;
-    field.value = "";
-    if (value.trim() === "") {
-      this.error = `Type a value for ${key}`;
-      return;
-    }
-    await this.run(() => providerKeySet(key, value), `${key} saved to the ${this.store()}`);
-    if (this.error === null) this.editing = null;
-  }
-
   private store(): string {
     return this.data?.store ?? "keychain";
+  }
+
+  private catalogKey(name: string): CatalogKey | undefined {
+    return this.data?.catalog.find((c) => c.key === name);
+  }
+
+  private openForm(form: Partial<KeyForm> & Pick<KeyForm, "mode">): void {
+    this.form = { name: "", verb: "", all: true, chosen: [], error: "", ...form };
+    this.editing = true;
+  }
+
+  private patchForm(p: Partial<KeyForm>): void {
+    if (this.form) this.form = { ...this.form, ...p };
+  }
+
+  private valueField(): NsbTextField | null {
+    return this.renderRoot.querySelector<NsbTextField>("nsb-dialog.key-form nsb-text-field[type=password]");
+  }
+
+  /** The key form closed (Cancel, Esc, or saved): drop the typed value. */
+  private formClosed(): void {
+    this.editing = false;
+    const field = this.valueField();
+    if (field) field.value = "";
+  }
+
+  /**
+   * Send the form once: the typed value is read, cleared from the field and
+   * sent; an error stays in the dialog.
+   */
+  private async submitForm(): Promise<void> {
+    const f = this.form;
+    const d = this.data;
+    if (!f || !d || this.busy) return;
+    const field = this.valueField();
+    const value = field?.value ?? "";
+    if (field) field.value = "";
+    if (f.mode === "set") {
+      if (value.trim() === "") {
+        this.patchForm({ error: `Type a value for ${f.name}` });
+        return;
+      }
+      await this.send(() => providerKeySet(f.name, value), `${f.name} saved to the ${this.store()}`);
+      return;
+    }
+    const name = f.name.trim();
+    const why = keyNameError(name, d);
+    if (why !== "") {
+      // A bad name is already shown on the field as it is typed.
+      this.patchForm({ error: name === "" ? why : "" });
+      return;
+    }
+    if (!this.catalogKey(name) && !f.all && f.chosen.length === 0) {
+      this.patchForm({ error: "Choose the agents that get it, or All agents" });
+      return;
+    }
+    const agents = this.catalogKey(name) || f.all ? [] : f.chosen;
+    const stored = value.trim() === "" ? "" : ` and its value saved to the ${this.store()}`;
+    await this.send(() => keyAdd(name, agents, value.trim() === "" ? null : value), `${name} added${stored}`);
+  }
+
+  /** Run the form's call; close on success, keep the error in the dialog otherwise. */
+  private async send(what: () => Promise<ProviderKeys>, done: string): Promise<void> {
+    this.busy = true;
+    try {
+      this.data = await what();
+      this.error = null;
+      this.note = done;
+      this.editing = false;
+    } catch (err) {
+      this.patchForm({ error: toApiError(err).message });
+    } finally {
+      this.busy = false;
+    }
   }
 
   private ask(c: KeyConfirm): void {
@@ -153,6 +301,16 @@ export class NsbSettingsKeys extends LitElement {
       body: `Deletes ${key} from the ${this.store()}. New sandboxes then take it from the next source, if any.`,
       label: "Remove",
       run: () => this.run(() => providerKeyRemove(key), `${key} removed from the ${this.store()}`)
+    });
+  }
+
+  private askDelete(key: string): void {
+    this.ask({
+      danger: true,
+      title: `Delete ${key}?`,
+      body: `Removes ${key}'s value from the ${this.store()} and the key from this list. New sandboxes no longer get it from the app.`,
+      label: "Delete",
+      run: () => this.run(() => keyDelete(key), `${key} deleted`)
     });
   }
 
@@ -191,49 +349,29 @@ export class NsbSettingsKeys extends LitElement {
     }
   }
 
+  /** Fixed right-aligned actions per source; an added row also has Delete. */
   private renderActions(row: ProviderKeyRow) {
     const k = row.key;
-    if (this.editing === k) {
-      return html`<form class="setval" @submit=${(e: Event) => {
-        e.preventDefault();
-        // One save at a time: a second Enter during a slow keychain write is ignored.
-        if (this.busy) return;
-        const field = (e.currentTarget as HTMLFormElement).querySelector("nsb-text-field");
-        if (field) void this.submit(k, field);
-      }}>
-        <nsb-text-field
-          type="password"
-          mono
-          label="Value for ${k}"
-          placeholder="value"
-          autocomplete="off"
-          autofocus
-          @keydown=${(e: KeyboardEvent) => {
-            // The field's input lives in its shadow root, so Enter does not submit the form by itself.
-            if (e.key !== "Enter") return;
-            e.preventDefault();
-            if (this.busy) return;
-            (e.currentTarget as HTMLElement).closest("form")?.requestSubmit();
-          }}
-        ></nsb-text-field>
-        <nsb-button size="sm" variant="filled" type="submit" ?disabled=${this.busy}>Save</nsb-button>
-        <nsb-button size="sm" variant="ghost" @click=${() => (this.editing = null)}>Cancel</nsb-button>
-      </form>`;
-    }
     // The sketch's `.btn.sm` / `.btn.sm.ghost` are both bordered: the kit's outline.
-    const set = (label: string) => html`<nsb-button size="sm" variant="outline" label="${label} ${k}" @click=${() => (this.editing = k)}>${label}</nsb-button>`;
+    const set = (verb: string) =>
+      html`<nsb-button size="sm" variant="outline" label="${verb} ${k}" @click=${() => this.openForm({ mode: "set", name: k, verb })}>${verb}</nsb-button>`;
     const remove = html`<nsb-button size="sm" variant="danger" label="Remove ${k}" @click=${() => this.askRemove(k)}>Remove</nsb-button>`;
-    switch (row.source) {
-      case "Keychain":
-        return html`${set("Edit")}${remove}`;
-      case "Environment":
-      case "LoginShell":
-        return row.in_keychain
+    const del = row.added
+      ? html`<nsb-button size="sm" variant="danger" label="Delete ${k}" @click=${() => this.askDelete(k)}>Delete</nsb-button>`
+      : nothing;
+    const main =
+      row.source === "Missing"
+        ? set("Set key")
+        : row.source === "Keychain" || row.in_keychain
           ? html`${set("Edit")}${remove}`
-          : html`<nsb-button size="sm" variant="outline" label="Save ${k} to Keychain" @click=${() => this.askSave(row)}>Save to Keychain</nsb-button>`;
-      case "Missing":
-        return set("Set key");
-    }
+          : html`<nsb-tooltip text=${SHELL_KEY_TIP}
+              ><nsb-button size="sm" variant="outline" label="Save ${k} to Keychain" @click=${() => this.askSave(row)}>Save to Keychain</nsb-button></nsb-tooltip
+            >`;
+    return html`<div class="acts-in">${main}${del}</div>`;
+  }
+
+  private usedBy(row: ProviderKeyRow): string {
+    return row.added && row.used_by.length === 0 ? "All agents" : row.used_by.join(", ");
   }
 
   private renderKeys(d: ProviderKeys) {
@@ -243,20 +381,22 @@ export class NsbSettingsKeys extends LitElement {
       role="region"
       aria-label="Keys"
       heading="Keys"
-      hint="Status shows where each key comes from. New sandboxes use the first source found."
+      hint="Common keys, keys with a value, and the keys you added. New sandboxes use the first source found."
       class=${cardHit("keys", "Keys", q)}
       data-setting="Keys"
     >
+      <nsb-button slot="actions" size="sm" variant="outline" @click=${() => this.openForm({ mode: "add" })}>Add key</nsb-button>
       <table>
         <thead>
-          <tr><th>Key</th><th>Used by</th><th>Source</th><th></th></tr>
+          <tr><th class="key">Key</th><th class="used">Used by</th><th class="src">Source</th><th class="acts"></th></tr>
         </thead>
         <tbody>
           ${d.rows.map((r) => {
             const hit = filter !== "" && r.key.includes(filter);
+            const used = this.usedBy(r);
             return html`<tr class=${hit ? "hit" : ""}>
-              <td class="mono">${highlight(r.key, hit ? filter : "")}</td>
-              <td>${r.used_by.join(", ")}</td>
+              <td class="mono" title=${r.key}>${highlight(r.key, hit ? filter : "")}</td>
+              <td title=${used}>${used}</td>
               <td><nsb-chip source=${SOURCE_CHIP[r.source]}></nsb-chip></td>
               <td class="acts">${this.renderActions(r)}</td>
             </tr>`;
@@ -264,6 +404,103 @@ export class NsbSettingsKeys extends LitElement {
         </tbody>
       </table>
     </nsb-card>`;
+  }
+
+  /** Add key's catalog names matching what is typed (not yet listed). */
+  private suggestions(d: ProviderKeys, typed: string): CatalogKey[] {
+    const t = typed.trim().toUpperCase();
+    if (t === "" || d.catalog.some((c) => c.key === t)) return [];
+    const listed = new Set(d.rows.map((r) => r.key));
+    return d.catalog.filter((c) => c.key.includes(t) && !listed.has(c.key)).slice(0, SUGGESTIONS);
+  }
+
+  private renderPassTo(d: ProviderKeys, f: KeyForm) {
+    const cat = this.catalogKey(f.name.trim());
+    if (cat) {
+      return html`<nsb-row label="Pass to" help="Agents that accept it">
+        <span class="muted">${cat.used_by.join(", ")}</span>
+      </nsb-row>`;
+    }
+    return html`<nsb-row label="Pass to" help="The agents new sandboxes pass it to">
+        <nsb-checkbox .checked=${live(f.all)} @change=${(e: Event) => this.patchForm({ all: (e.currentTarget as NsbCheckbox).checked, error: "" })}>All agents</nsb-checkbox>
+      </nsb-row>
+      ${f.all
+        ? nothing
+        : html`<div class="agents" role="group" aria-label="Agents">
+            ${d.agents.map(
+              (a) => html`<nsb-checkbox
+                .checked=${live(f.chosen.includes(a))}
+                @change=${(e: Event) => {
+                  const on = (e.currentTarget as NsbCheckbox).checked;
+                  // The current form, not the one this row was drawn with.
+                  const was = this.form?.chosen ?? [];
+                  const chosen = on ? [...was, a] : was.filter((x) => x !== a);
+                  this.patchForm({ chosen: d.agents.filter((x) => chosen.includes(x)), error: "" });
+                }}
+                >${a}</nsb-checkbox
+              >`
+            )}
+          </div>`}`;
+  }
+
+  /** Enter in a field sends the form (the input lives in the field's shadow root). */
+  private enter(e: KeyboardEvent): void {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    void this.submitForm();
+  }
+
+  private renderForm(d: ProviderKeys | null) {
+    const f = this.form;
+    const add = f?.mode === "add";
+    const heading = !f ? "" : add ? "Add key" : `${f.verb === "Edit" ? "Edit" : "Set"} ${f.name}`;
+    const valueHelp = add
+      ? `Optional. Saved in the ${this.store()}; never shown again.`
+      : `Saved in the ${this.store()}. The stored value is never shown${f?.verb === "Edit" ? "; saving replaces it" : ""}.`;
+    // Validated as typed; an empty name is only flagged when sent.
+    const nameError = add && d && f && f.name.trim() !== "" ? keyNameError(f.name.trim(), d) : "";
+    return html`<nsb-dialog class="key-form" heading=${heading} .open=${this.editing} @close=${() => this.formClosed()}>
+      ${add ? "A provider key agents read from their environment. The name and the agents are saved in settings.json, the value only in the keychain." : ""}
+      <div slot="body">
+        ${add && d && f
+          ? html`<nsb-row label="Name" help="A known provider key, or your own (capital letters, digits and _)">
+                <nsb-text-field
+                  mono
+                  placeholder="MY_API_KEY"
+                  autofocus
+                  .value=${live(f.name)}
+                  .error=${nameError}
+                  @input=${(e: CustomEvent<{ value: string }>) => this.patchForm({ name: e.detail.value.toUpperCase(), error: "" })}
+                  @keydown=${(e: KeyboardEvent) => this.enter(e)}
+                ></nsb-text-field>
+              </nsb-row>
+              ${this.suggestions(d, f.name).length === 0
+                ? nothing
+                : html`<div class="suggest" role="group" aria-label="Suggestions">
+                    ${this.suggestions(d, f.name).map(
+                      (c) => html`<nsb-button size="sm" variant="ghost" label="Use ${c.key}" @click=${() => this.patchForm({ name: c.key, error: "" })}
+                        ><span class="mono">${c.key}</span></nsb-button
+                      >`
+                    )}
+                  </div>`}`
+          : nothing}
+        <nsb-row label="Value" help=${valueHelp}>
+          <nsb-text-field
+            type="password"
+            mono
+            label=${f ? `Value for ${add ? "the new key" : f.name}` : "Value"}
+            placeholder=${add ? "Optional" : "New value"}
+            autocomplete="off"
+            ?autofocus=${!add}
+            @keydown=${(e: KeyboardEvent) => this.enter(e)}
+          ></nsb-text-field>
+        </nsb-row>
+        ${add && d && f ? this.renderPassTo(d, f) : nothing}
+        ${f?.error ? html`<div class="notice in-form" role="alert">${f.error}</div>` : nothing}
+      </div>
+      <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
+      <nsb-button slot="actions" variant="filled" ?loading=${this.busy} ?disabled=${this.busy} @click=${() => void this.submitForm()}>${add ? "Add key" : "Save"}</nsb-button>
+    </nsb-dialog>`;
   }
 
   private renderEnvironment(d: ProviderKeys) {
@@ -308,7 +545,9 @@ export class NsbSettingsKeys extends LitElement {
         ${this.note ? html`<div class="note" role="status">${this.note}</div>` : nothing}
         ${d ? html`${this.renderKeys(d)} ${this.renderEnvironment(d)}` : nothing}
       </nsb-section>
+      ${this.renderForm(d)}
       <nsb-dialog
+        class="confirm"
         heading=${c?.title ?? ""}
         tone=${c?.danger ? "danger" : "default"}
         .open=${this.asking}

@@ -204,13 +204,25 @@ matching setting and highlights it. Everything you change is saved at once in
   sandbox without touching these defaults; *Reset to built-in defaults* clears
   them. If a saved value is no longer valid, the app uses the built-in one and
   tells you.
-- **Provider keys** — the provider API keys agents use (`ANTHROPIC_API_KEY`,
-  `OPENAI_API_KEY`, …), with the agents that use each one and where the app
-  finds it: *Environment*, *Login shell* or *Keychain* — or *Missing*. *Set key*
-  saves a key in your macOS Keychain (Secret Service on Linux); the value is
-  typed into a password field, never shown again and never written to disk by
-  the app. *Save to Keychain* keeps a key the app found in its environment,
-  so it is still there when you open the app from the Dock. *Import from
+- **Provider keys** — the provider API keys agents use, with the agents that
+  use each one and where the app finds it: *Environment*, *Login shell* or
+  *Keychain* — or *Missing*. The list shows the common keys
+  (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`,
+  `CODEX_API_KEY`, `CURSOR_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
+  `OPENROUTER_API_KEY`, `OPENCODE_API_KEY`, the AWS access key pair,
+  `AZURE_OPENAI_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `XAI_API_KEY`,
+  `MISTRAL_API_KEY`), any other known key that has a value, and the keys you
+  added; agents still get every known key whether it is listed or not.
+  *Set key* and *Edit* save a key in your macOS Keychain (Secret Service on
+  Linux); the value is typed into a password field, never shown again and
+  never written to disk by the app. *Add key* adds a known key (suggested as
+  you type) or your own variable (capital letters, digits and `_`; names such
+  as `PATH`, `HOME` or `NANOSB_*` are refused), with an optional value and
+  the agents that get it (all agents, or the ones you choose). *Remove*
+  deletes a key's Keychain value; *Delete* removes a key you added and its
+  value. *Save to Keychain* keeps a key the app found in its environment,
+  so it is still there when you open the app from the Dock (to remove such a
+  key, unset it in your shell). *Import from
   login shell* (off by default) runs your login shell once at launch
   (`$SHELL -l -c 'env -0'`, 3 s timeout) and takes only the provider key names
   the app knows from it, nothing else. New sandboxes look for a key in this

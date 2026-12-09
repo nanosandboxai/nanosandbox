@@ -24,7 +24,7 @@ export function settingsSet(patch: SettingsPatch): Promise<Settings> {
 
 // ── provider keys (names and sources only; a value only travels to Rust) ──
 
-/** Every provider key the catalog knows: who uses it and where it comes from. */
+/** The listed provider keys (common, set, added) and the catalog's names for Add key. */
 export function providerKeys(): Promise<ProviderKeys> {
   return call<ProviderKeys>("provider_keys");
 }
@@ -42,6 +42,20 @@ export function providerKeySave(key: string): Promise<ProviderKeys> {
 /** Remove `key` from the keychain. */
 export function providerKeyRemove(key: string): Promise<ProviderKeys> {
   return call<ProviderKeys>("provider_key_remove", { key });
+}
+
+/**
+ * Add a provider key: its name and agents (empty = every agent; a catalog
+ * key goes to the agents that accept it) are saved in settings.json, the
+ * optional `value` only in the keychain (sent once, never returned).
+ */
+export function keyAdd(name: string, agents: string[], value: string | null): Promise<ProviderKeys> {
+  return call<ProviderKeys>("key_add", { name, agents, value });
+}
+
+/** Delete `name`'s keychain value and, for an added key, its row. */
+export function keyDelete(name: string): Promise<ProviderKeys> {
+  return call<ProviderKeys>("key_delete", { name });
 }
 
 // ── storage ──────────────────────────────────────────────────────────────
