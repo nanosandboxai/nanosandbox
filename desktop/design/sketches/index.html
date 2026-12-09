@@ -34,6 +34,7 @@ body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-fon
 .win{width:1180px;max-width:100%;height:720px;background:var(--bg-app);border:1px solid var(--border);border-radius:12px;overflow:hidden;display:grid;grid-template-rows:38px 1fr 24px;box-shadow:0 30px 80px rgba(0,0,0,.55);position:relative}
 .titlebar{display:flex;align-items:center;gap:12px;padding:0 12px;border-bottom:1px solid var(--border-subtle);background:var(--bg-header)}
 .lights{display:flex;gap:7px}.lights i{width:12px;height:12px;border-radius:50%;background:#3a3642;display:block}
+.titlebar .logo{width:20px;height:20px;flex:none;display:block}
 .lights i:nth-child(1){background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
 .proj{display:flex;align-items:center;gap:6px;padding:3px 10px;border:1px solid var(--border);border-radius:6px;color:var(--text-subtle);font-size:12px}
 .proj b{color:var(--text);font-weight:500}
@@ -234,6 +235,7 @@ td .muted{color:var(--text-muted)}
 <template id="tpl-title">
   <header class="titlebar">
     <div class="lights"><i></i><i></i><i></i></div>
+    <img class="logo" src="../logo.svg" alt="Nanosandbox" width="20" height="20">
     <div class="proj">◇ <b>nanosandbox</b> <span class="muted">· main</span> ▾</div>
     <div class="search">⌕ Search sandboxes, run /commands… <span class="kbd" style="margin-left:auto">⌘K</span></div>
     <span class="btn primary">＋ New sandbox</span>

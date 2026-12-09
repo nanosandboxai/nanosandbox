@@ -189,6 +189,11 @@ describe("nsb-shell", () => {
     expect(search?.textContent?.replace(/\s+/g, " ").trim()).toBe("⌕ Search sandboxes, run /commands… ⌘K");
     const add = root?.querySelector<HTMLButtonElement>(".btn.primary");
     expect([add?.textContent?.trim(), add?.disabled]).toEqual(["＋ New sandbox", false]);
+    // The 20 px logo sits right after the traffic-light room, before the switcher.
+    const left = [...(root?.querySelector(".left")?.children ?? [])].map((c) => c.className);
+    expect(left.slice(0, 3)).toEqual(["lights", "logo", "proj"]);
+    const logo = root?.querySelector<HTMLImageElement>(".left > img.logo");
+    expect([logo?.getAttribute("width"), logo?.getAttribute("height"), logo?.alt]).toEqual(["20", "20", "Nanosandbox"]);
     // The search box sits in the middle column of the title bar.
     expect([...(root?.children ?? [])].filter((c) => c.tagName !== "STYLE").map((c) => c.className)).toEqual(["left", "search", "right"]);
     expect(projectName("/a/b/")).toBe("b");

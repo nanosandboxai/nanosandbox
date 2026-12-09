@@ -376,7 +376,8 @@ scrollback is complete); the terminal is resized when its tab shows again.
 Switching tabs or layouts never closes or reopens a session — only a kill
 does.
 
-**Project switcher.** The title bar's `◇ <project> · <branch> ▾` opens a menu
+**Project switcher.** The title bar (the Nanosandbox logo right after the
+window controls, then the switcher) shows `◇ <project> · <branch> ▾`, which opens a menu
 of *All projects*, the recent projects (`recent.json`) and *Open folder…*.
 Selecting a project shows only panes whose project is that folder (the others
 keep running, just not placed; ⌘1–9 and the tabs count the shown ones) and makes it New
