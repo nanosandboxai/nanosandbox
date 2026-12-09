@@ -17,7 +17,7 @@ export const RESOLUTION_ORDER = "app-wide → provider keys (app env → login s
 export const APPLIES_ON_RECREATE = "Saved. Applies when you recreate the sandbox.";
 /** The Apply and recreate confirm. */
 export const RECREATE_TITLE = "Apply and recreate?";
-export const RECREATE_BODY = "The sandbox stops and is created again with these variables. Its terminal session restarts; its project branch and committed work are kept.";
+export const RECREATE_BODY = "The sandbox stops and is created again with these variables. Its terminal session restarts; its project branch and committed work are kept. A headless sandbox runs its saved prompt again on that branch.";
 
 /** How a stored secret is shown: never the value. */
 export const SECRET_MASK = "••••••••";

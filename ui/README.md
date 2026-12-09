@@ -153,6 +153,8 @@ item hovered or focused. These exist for the gallery, not for app code.
 `npm run build` runs a minified library build of the whole kit (Lit external)
 and of `tokens.css` into `dist/`, as an app's production build ships them, and
 [`scripts/size.mjs`](scripts/size.mjs) gzips that output; the build fails
-above **28 KB gz**. CSS inside the components' `css` templates is not
+above **28 KB gz**. The kit is at about **27.9 KB gz** of that budget, so the
+next component must plan a budget change (raise the gate deliberately, with
+the reason, or shrink something first). CSS inside the components' `css` templates is not
 minified (an app build does not minify it either). `dist/` is only for the
 gate: apps consume the sources.

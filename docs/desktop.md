@@ -569,7 +569,8 @@ sandbox's stored config, which cannot take a new environment, so a change is
 saved (pending: "Saved. Applies when you recreate the sandbox.") and applied
 by **Apply and recreate** (`sandbox_recreate`), after a confirm ("The sandbox
 stops and is created again with these variables. Its terminal session
-restarts; its project branch and committed work are kept."). It checks the
+restarts; its project branch and committed work are kept. A headless sandbox
+runs its saved prompt again on that branch."). It checks the
 saved request, credentials and variables first, then kills the sandbox and
 tears its project clone down (uncommitted changes are auto-committed and the
 branch is fetched back to the source repo's `refs/nanosb/<branch>`), waits up
