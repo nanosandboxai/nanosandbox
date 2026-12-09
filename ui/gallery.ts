@@ -7,7 +7,10 @@ import { html, nothing, render, svg, type SVGTemplateResult, type TemplateResult
 import "./src/tokens.css";
 import { toast } from "./src/index";
 import type { NsbButton } from "./src/button";
+import type { NsbDialog } from "./src/dialog";
+import type { MenuEntry } from "./src/menu";
 import type { NsbProgress } from "./src/progress";
+import type { NsbSheet } from "./src/sheet";
 import type { SelectOption } from "./src/select";
 
 const root = document.documentElement;
@@ -727,6 +730,105 @@ function feedback(): TemplateResult {
   </section>`;
 }
 
+/* ---------- 06 · overlays ---------- */
+const MENU: MenuEntry[] = [
+  { value: "terminal", label: "Open terminal", icon: I.terminal(), shortcut: "↵" },
+  { value: "logs", label: "View logs", icon: I.log(), shortcut: "⌘L" },
+  { value: "snapshot", label: "Take snapshot", icon: I.camera(), shortcut: "⌘⇧S" },
+  { value: "rename", label: "Rename…", icon: I.edit() },
+  { separator: true },
+  { value: "stop", label: "Stop", icon: I.stop(), shortcut: "⌘." },
+  { value: "remove", label: "Remove…", icon: I.trash(), danger: true, shortcut: "⌘⌫" }
+];
+
+const live = (id: string) => () => document.querySelector<NsbDialog | NsbSheet>(`#${id}`)?.show();
+function onMenu(e: CustomEvent<{ value: string }>): void {
+  if (e.detail.value === "remove") return live("live-dialog")();
+  const item = MENU.find((m) => "value" in m && m.value === e.detail.value);
+  toast({ tone: "success", heading: item && "label" in item ? item.label : e.detail.value, message: "api-refactor" });
+}
+
+const ghost = (widths: number[]) => html`<div class="ghost-ui">${widths.map((w) => html`<nsb-skeleton style="width:${w}%;animation:none"></nsb-skeleton>`)}</div>`;
+
+function dialogContent(): TemplateResult {
+  return html`${I.trash("icon")}<span class="g-mono">api-refactor</span> stops and its clone is deleted. Commits already fetched to
+    <span class="g-mono">nanosb/a3f9c1</span> stay in your repo.
+    <nsb-checkbox slot="body">Also delete the branch</nsb-checkbox>
+    <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
+    <nsb-button slot="actions" variant="danger" solid data-close="remove">${I.trash("icon")}Remove sandbox</nsb-button>`;
+}
+
+function sheetContent(): TemplateResult {
+  return html`<nsb-chip slot="meta" variant="soft">api-refactor</nsb-chip>
+    <nsb-row label="Env file" help="Loaded first."><nsb-button size="sm">Choose…</nsb-button></nsb-row>
+    <nsb-row label="Login shell" help="Import known keys."><nsb-switch checked></nsb-switch></nsb-row>
+    <nsb-row label="Permissions"
+      ><nsb-select size="sm" style="width:130px" .options=${[{ value: "default", label: "default" }, { value: "strict", label: "strict" }]} value="default"></nsb-select
+    ></nsb-row>
+    <nsb-row label="ANTHROPIC_API_KEY"><nsb-chip source="keychain"></nsb-chip></nsb-row>
+    <nsb-button slot="footer" variant="ghost" data-close="cancel">Cancel</nsb-button>
+    <nsb-button slot="footer" variant="filled" data-close="save">Save</nsb-button>`;
+}
+
+function overlays(): TemplateResult {
+  return html`<section class="g-sec" id="overlays">
+    ${head("06", "Overlays", "Surfaces above the page. Esc closes, focus is trapped and returned.", ["nsb-dialog", "nsb-menu", "nsb-sheet"])}
+    <div class="g-cols">
+      <div class="g-spec">
+        <header>
+          <h3>Dialog · confirm destructive</h3>
+          <div class="end"><nsb-button size="sm" @click=${live("live-dialog")}>${I.play("icon")}Animate</nsb-button></div>
+        </header>
+        <div class="g-body flush">
+          <div class="g-stage">
+            ${ghost([30, 80, 65, 72])}
+            <nsb-dialog data-state="open" tone="danger" heading="Remove sandbox?">${dialogContent()}</nsb-dialog>
+          </div>
+        </div>
+      </div>
+      <div class="g-spec">
+        <header>
+          <h3>Menu · popover</h3>
+          <p>Row actions and overflow.</p>
+          <div class="end">
+            <nsb-menu align="end" label="Sandbox actions" .items=${MENU} @select=${onMenu} style="--menu-width:230px"
+              ><nsb-button slot="trigger" size="sm">${I.more("icon")}Open live</nsb-button></nsb-menu
+            >
+          </div>
+        </header>
+        <div class="g-body flush">
+          <div class="g-stage">
+            <div class="ghost-ui">
+              <div class="g-flex" style="justify-content:space-between">
+                <nsb-status-dot><span class="g-mono">api-refactor</span></nsb-status-dot>
+                <span class="g-flex" style="gap:4px">
+                  <nsb-icon-button size="sm" label="Logs">${I.log()}</nsb-icon-button>
+                  <nsb-menu data-state="open" align="end" label="Sandbox actions" .items=${MENU} .active=${2} style="--menu-width:230px"
+                    ><nsb-icon-button slot="trigger" size="sm" selected label="More">${I.more()}</nsb-icon-button></nsb-menu
+                  >
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="g-spec">
+      <header>
+        <h3>Sheet · side</h3>
+        <p>Forms and detail that need more room than a dialog; the page stays visible.</p>
+        <div class="end"><nsb-button size="sm" @click=${live("live-sheet")}>${I.play("icon")}Animate</nsb-button></div>
+      </header>
+      <div class="g-body flush">
+        <div class="g-stage" style="height:340px">
+          ${ghost([30, 85, 70, 78, 62])}
+          <nsb-sheet data-state="open" heading="Environment" sub="Variables for this sandbox. Secrets come from your Keychain.">${sheetContent()}</nsb-sheet>
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
 /* ---------- page ---------- */
 function head(num: string, title: string, sub: string, tags: string[]): TemplateResult {
   return html`<header class="g-sec-head">
@@ -766,7 +868,9 @@ function page(): TemplateResult {
         ></nsb-switch>
       </div>
     </div>
-    <main>${foundations()} ${actions()} ${inputs()} ${layout()} ${feedback()}</main>
+    <main>${foundations()} ${actions()} ${inputs()} ${layout()} ${feedback()} ${overlays()}</main>
+    <nsb-dialog id="live-dialog" tone="danger" heading="Remove sandbox?">${dialogContent()}</nsb-dialog>
+    <nsb-sheet id="live-sheet" heading="Environment" sub="Variables for this sandbox. Secrets come from your Keychain.">${sheetContent()}</nsb-sheet>
     <nsb-toaster></nsb-toaster>`;
 }
 

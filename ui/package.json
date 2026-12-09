@@ -31,7 +31,10 @@
     "./toast": "./src/toast.ts",
     "./banner": "./src/banner.ts",
     "./progress": "./src/progress.ts",
-    "./skeleton": "./src/skeleton.ts"
+    "./skeleton": "./src/skeleton.ts",
+    "./dialog": "./src/dialog.ts",
+    "./menu": "./src/menu.ts",
+    "./sheet": "./src/sheet.ts"
   },
   "scripts": {
     "dev": "vite",

@@ -6,7 +6,7 @@ import { icons } from "./internal/icons";
 import { uid } from "./internal/ids";
 import { LEAVE_MS, nextFrame, popoverMotion } from "./internal/motion";
 import { AnchoredPopover } from "./internal/popover";
-import { helpText, tokens } from "./internal/styles";
+import { helpText, listStyles, tokens } from "./internal/styles";
 import type { ValueDetail } from "./text-field";
 
 export interface SelectOption {
@@ -95,6 +95,7 @@ export class NsbSelect extends FormElement {
     FormElement.formStyles,
     helpText,
     popoverMotion,
+    listStyles,
     css`
       :host {
         display: inline-flex;
@@ -182,42 +183,8 @@ export class NsbSelect extends FormElement {
         font: 11.5px/1 var(--_mono);
       }
       .list {
-        position: absolute;
-        z-index: 30;
-        left: 0;
-        top: calc(100% + 4px);
         min-width: 100%;
         max-height: 280px;
-        overflow-y: auto;
-        padding: 4px;
-        background: var(--_bg-surface);
-        border: 1px solid var(--_border);
-        border-radius: var(--_r-md);
-        box-shadow: var(--_shadow-2);
-        color: var(--_text);
-        font: 12.5px/1.2 var(--_sans);
-      }
-      .list.up {
-        top: auto;
-        bottom: calc(100% + 4px);
-      }
-      .group {
-        padding: 6px 8px 3px;
-        font: 600 10.5px/1.4 var(--_sans);
-        text-transform: uppercase;
-        letter-spacing: 0.07em;
-        color: var(--_text-muted);
-      }
-      .option {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        height: 28px;
-        padding: 0 8px;
-        border-radius: 5px;
-        color: var(--_text-subtle);
-        cursor: pointer;
-        white-space: nowrap;
       }
       .option .check {
         width: 14px;
@@ -232,20 +199,6 @@ export class NsbSelect extends FormElement {
       .option[aria-selected="true"] .check {
         visibility: visible;
       }
-      .option.active {
-        background: rgba(var(--_accent-rgb), 0.1);
-        color: var(--_text);
-      }
-      .option[aria-disabled="true"] {
-        opacity: var(--_disabled);
-        cursor: default;
-      }
-      .meta {
-        margin-left: auto;
-        padding-left: 16px;
-        font: 11px var(--_mono);
-        color: var(--_text-muted);
-      }
       .foot {
         display: flex;
         gap: 10px;
@@ -255,12 +208,6 @@ export class NsbSelect extends FormElement {
         border-top: 1px solid var(--_border-subtle);
         font-size: 11px;
         color: var(--_text-muted);
-      }
-      .kbd {
-        padding: 0 5px;
-        border: 1px solid var(--_border);
-        border-radius: var(--_r-xs);
-        font: 11px/16px var(--_mono);
       }
     `
   ];

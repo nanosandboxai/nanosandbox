@@ -57,6 +57,9 @@ states in the gallery; the doc comment at the top of its file is the API.
 | `nsb-banner` | A problem with the app itself (runtime down, old runtime), under the title bar. |
 | `nsb-progress` | Work under way: linear or circular, determinate when we know. |
 | `nsb-skeleton` | First loads over 300 ms, shaped like the content. |
+| `nsb-dialog` | A short modal decision, above all a destructive confirm (`tone="danger"`). |
+| `nsb-menu` | Row actions and overflow (`…`) lists anchored to a button. |
+| `nsb-sheet` | Forms and detail that need more room than a dialog, page still in view (side or bottom). |
 
 ## Rules
 
@@ -100,8 +103,10 @@ states in the gallery; the doc comment at the top of its file is the API.
 5. Add `tests/<name>.test.ts`: rendering, attributes, keyboard, events,
    disabled and aria — not snapshots.
 
-`data-state="hover|focus|pressed"` on a component forces that visual state; it
-exists for the gallery, not for app code.
+`data-state="hover|focus|pressed"` on a component forces that visual state;
+`data-state="open"` draws a select, menu, tooltip, dialog or sheet open in
+place; an item's `state` (segmented options, tabs, table rows) draws that
+item hovered or focused. These exist for the gallery, not for app code.
 
 ## Size gate
 

@@ -23,6 +23,10 @@ export { NsbToast, NsbToaster, toast, TOAST_MS, type ToastTone, type ToastOption
 export { NsbBanner, type BannerTone } from "./banner";
 export { NsbProgress } from "./progress";
 export { NsbSkeleton } from "./skeleton";
+export { NsbDialog } from "./dialog";
+export { NsbMenu, type MenuItem, type MenuEntry } from "./menu";
+export { NsbSheet } from "./sheet";
+export type { CloseDetail } from "./internal/overlay";
 
 /** Every tag this kit defines (kept in sync by tests/gallery.test.ts). */
 export const KIT_TAGS: readonly string[] = [
@@ -46,5 +50,8 @@ export const KIT_TAGS: readonly string[] = [
   "nsb-toaster",
   "nsb-banner",
   "nsb-progress",
-  "nsb-skeleton"
+  "nsb-skeleton",
+  "nsb-dialog",
+  "nsb-menu",
+  "nsb-sheet"
 ];

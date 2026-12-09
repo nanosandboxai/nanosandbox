@@ -139,3 +139,73 @@ export const helpText = css`
     height: 13px;
   }
 `;
+
+/**
+ * The popover list surface (select list, menu): 4 px padded surface, group
+ * labels, 28 px options with an accent-tinted highlight (`.active`), mono
+ * `.meta` on the right, `.kbd` hints. Absolute under its anchor (`.up`:
+ * above, `.end`: right-aligned) where the top layer is missing.
+ */
+export const listStyles = css`
+  .list {
+    position: absolute;
+    z-index: 30;
+    left: 0;
+    top: calc(100% + 4px);
+    overflow-y: auto;
+    padding: 4px;
+    background: var(--_bg-surface);
+    border: 1px solid var(--_border);
+    border-radius: var(--_r-md);
+    box-shadow: var(--_shadow-2);
+    color: var(--_text);
+    font: 12.5px/1.2 var(--_sans);
+    outline: none;
+  }
+  .list.up {
+    top: auto;
+    bottom: calc(100% + 4px);
+  }
+  .list.end {
+    left: auto;
+    right: 0;
+  }
+  .group {
+    padding: 6px 8px 3px;
+    font: 600 10.5px/1.4 var(--_sans);
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--_text-muted);
+  }
+  .option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: 5px;
+    color: var(--_text-subtle);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .option.active {
+    background: rgba(var(--_accent-rgb), 0.1);
+    color: var(--_text);
+  }
+  .option[aria-disabled="true"] {
+    opacity: var(--_disabled);
+    cursor: default;
+  }
+  .meta {
+    margin-left: auto;
+    padding-left: 16px;
+    font: 11px var(--_mono);
+    color: var(--_text-muted);
+  }
+  .kbd {
+    padding: 0 5px;
+    border: 1px solid var(--_border);
+    border-radius: var(--_r-xs);
+    font: 11px/16px var(--_mono);
+  }
+`;
