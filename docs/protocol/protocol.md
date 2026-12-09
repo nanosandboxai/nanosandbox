@@ -58,7 +58,7 @@ check capabilities before calling an optional verb.
   client understands. The helper negotiates a version in the intersection.
 - `accept_unknown_capabilities` — optional, default `false`. `true` says the
   client ignores capability strings it does not know, so the helper may
-  advertise capabilities added after 0.3.0 (today: `images`, `fs_write_relay`). A hello without
+  advertise capabilities added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`). A hello without
   it gets only the capabilities a 0.3.0 client knows. Additive: it never
   changes the protocol version.
 
@@ -69,7 +69,7 @@ check capabilities before calling an optional verb.
   "type": "hello_ok",
   "protocol": "1.0.0",
   "helper_version": "0.3.0",
-  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty", "images", "fs_write_relay"]
+  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty", "images", "fs_write_relay", "host_volumes"]
 }
 ```
 
@@ -97,12 +97,13 @@ Clients gate optional verbs on these. The full set (`Capability::all()`):
 | `exec_pty` | tty `exec_stream` + live stdin/`exec_resize` frames |
 | `images` | `image_list` / `image_pull` / `image_remove` / `image_prune` — advertised by the `nanosb-runtime` helper only, never by a sandbox supervisor |
 | `fs_write_relay` | `fs_write_stream` through the `nanosb-runtime` helper relays the client's `fs_data` frames (a 0.3.0 helper does not, so an upload through it hangs) — advertised by the helper only; clients gate uploads through the helper on it |
+| `host_volumes` | `volume_create` / `volume_list` / `volume_get` / `volume_remove` **without** a sandbox `name`, served by the `nanosb-runtime` helper from the host registry (an older helper answers "sandbox name is required") — advertised by the helper only; clients gate the name-less form on it |
 
 Clients must **ignore capability strings they do not know**: new
 capabilities are additive and never change the protocol version. Rust clients
 up to and including 0.3.0 (`nanosb-protocol` ≤ 0.3.0 — the `nanosb` CLI/TUI,
 the Rust SDK) reject an unknown capability in `hello_ok`, so the helper
-withholds every capability added after 0.3.0 (today: `images`, `fs_write_relay`) unless the
+withholds every capability added after 0.3.0 (today: `images`, `fs_write_relay`, `host_volumes`) unless the
 `hello` sent `accept_unknown_capabilities: true`. Clients built from this
 release on (`HelloRequest::new` in `nanosb-protocol`, and so `nanosb-client`,
 the Rust SDK, the desktop app and the CLI) opt in. The other language SDKs
@@ -269,7 +270,10 @@ the host registry directly, with no sandbox running; the responses and errors
 are the same (`volume_create` of a taken name → `invalid_state`, unknown
 volume → `not_found`), except that the helper refuses `volume_remove`
 (`invalid_state`, naming the sandboxes) while a running sandbox mounts the
-volume's backing path. `mount_add` always needs a sandbox.
+volume's backing path. That running-mount refusal applies only to the
+helper's name-less `volume_remove`; a supervisor (a request with `name`)
+removes as before. The helper advertises the name-less form with the
+`host_volumes` capability. `mount_add` always needs a sandbox.
 
 **`MountAddSpec`** — `{ name?, mount: MountSpec }`.
 

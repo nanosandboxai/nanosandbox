@@ -1384,6 +1384,36 @@ mod tests {
             );
         }
 
+        /// A volume whose create was cut short (no `volume.json`): create
+        /// says so, and a name-less remove frees the name.
+        #[test]
+        fn an_incomplete_volume_can_be_removed_without_a_sandbox() {
+            let (_home, reg, sandboxes) = home();
+            let marker = reg.root().join("half");
+            std::fs::create_dir_all(&marker).unwrap();
+            // Backdate it: a fresh marker is a create still in progress.
+            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+            std::fs::File::open(&marker)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+            match host_volume(&reg, &sandboxes, &create("half")) {
+                Response::Error(e) => {
+                    assert_eq!(e.code, ErrorCode::InvalidState);
+                    assert!(e.message.contains("incomplete"), "{}", e.message);
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(matches!(
+                host_volume(&reg, &sandboxes, &Request::VolumeRemove(vref("half"))),
+                Response::Ok { .. }
+            ));
+            assert!(matches!(
+                host_volume(&reg, &sandboxes, &create("half")),
+                Response::Volume(_)
+            ));
+        }
+
         /// A sandbox counts as running while its control socket is served.
         #[test]
         fn remove_is_refused_while_a_running_sandbox_mounts_the_volume() {

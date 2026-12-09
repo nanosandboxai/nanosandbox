@@ -4,7 +4,7 @@
 //! volume a running sandbox mounts) and the desktop's Volumes view ("Mounted
 //! in"). No FFI.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::supervisor::client::SupervisorClient;
 
@@ -69,12 +69,19 @@ pub fn running_sandboxes(root: &Path) -> Vec<String> {
 }
 
 /// The mounts of running sandboxes under `root` that expose `backing` (the
-/// path itself or anything inside it).
+/// path itself or anything inside it). Both sides are canonicalised when they
+/// exist, so a symlinked spelling (macOS `/var` vs `/private/var`) matches.
 pub fn running_mounts_of(root: &Path, backing: &Path) -> Vec<SandboxMount> {
+    let backing = canonical(backing);
     read_mounts(root, &running_sandboxes(root))
         .into_iter()
-        .filter(|m| Path::new(&m.host_path).starts_with(backing))
+        .filter(|m| canonical(Path::new(&m.host_path)).starts_with(&backing))
         .collect()
+}
+
+/// `path` with symlinks resolved, or as given when it cannot be (missing).
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 #[cfg(test)]
@@ -125,5 +132,30 @@ mod tests {
         assert_eq!(hits[0].sandbox, "live");
         assert!(running_mounts_of(root.path(), Path::new("/v/other")).is_empty());
         assert!(running_mounts_of(&root.path().join("none"), Path::new("/v")).is_empty());
+    }
+
+    /// A mount spelled through a symlink matches the real backing path, and
+    /// the other way round.
+    #[test]
+    fn running_mounts_of_matches_through_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir_all(real.join("vol")).unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let cfg = serde_json::json!({
+            "mounts": [{"host_path": link.join("vol"), "container_path": "/d"}]
+        });
+        let sandboxes = root.path().join("sandboxes");
+        sandbox(&sandboxes, "live", &cfg.to_string());
+        let _live = std::os::unix::net::UnixListener::bind(
+            sandboxes
+                .join("live")
+                .join(nanosb_protocol::CONTROL_SOCKET_FILE),
+        )
+        .unwrap();
+        assert_eq!(running_mounts_of(&sandboxes, &real.join("vol")).len(), 1);
+        assert_eq!(running_mounts_of(&sandboxes, &link.join("vol")).len(), 1);
+        assert!(running_mounts_of(&sandboxes, &real.join("other")).is_empty());
     }
 }

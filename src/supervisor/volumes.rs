@@ -29,6 +29,9 @@ pub fn volumes_root() -> PathBuf {
 pub enum VolumeError {
     NotFound(String),
     AlreadyExists(String),
+    /// A marker directory without `volume.json` (a create that was cut
+    /// short) holds the name.
+    Incomplete(String),
     Invalid(String),
     Unsupported(String),
     Io(std::io::Error),
@@ -39,6 +42,9 @@ impl std::fmt::Display for VolumeError {
         match self {
             VolumeError::NotFound(name) => write!(f, "volume '{name}' not found"),
             VolumeError::AlreadyExists(name) => write!(f, "volume '{name}' already exists"),
+            VolumeError::Incomplete(name) => {
+                write!(f, "an incomplete volume '{name}' exists; remove it")
+            }
             VolumeError::Invalid(msg) => write!(f, "invalid volume: {msg}"),
             VolumeError::Unsupported(msg) => write!(f, "unsupported volume backing: {msg}"),
             VolumeError::Io(e) => write!(f, "volume io error: {e}"),
@@ -57,6 +63,9 @@ impl VolumeError {
             }
             VolumeError::AlreadyExists(name) => nanosb_protocol::ProtocolError::invalid_state(
                 format!("volume '{name}' already exists"),
+            ),
+            VolumeError::Incomplete(name) => nanosb_protocol::ProtocolError::invalid_state(
+                format!("an incomplete volume '{name}' exists; remove it"),
             ),
             VolumeError::Invalid(msg) => nanosb_protocol::ProtocolError::bad_request(msg.clone()),
             VolumeError::Unsupported(msg) => {
@@ -111,6 +120,13 @@ impl VolumeRegistry {
         match std::fs::create_dir(&marker) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // No `volume.json` on a marker that is not fresh: left by a
+                // create that was cut short (a fresh one is a create still
+                // running, which a racing create must see as "exists").
+                // Never listed, so say how to free the name.
+                if is_incomplete(&marker) {
+                    return Err(VolumeError::Incomplete(name));
+                }
                 return Err(VolumeError::AlreadyExists(name));
             }
             Err(e) => return Err(VolumeError::Io(e)),
@@ -335,6 +351,23 @@ impl Default for VolumeRegistry {
     }
 }
 
+/// How long a create may take before its marker without `volume.json` is
+/// treated as cut short rather than in progress.
+const INCOMPLETE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `marker` has no `volume.json` and was last modified over
+/// [`INCOMPLETE_AFTER`] ago.
+fn is_incomplete(marker: &Path) -> bool {
+    if marker.join("volume.json").exists() {
+        return false;
+    }
+    std::fs::metadata(marker)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age > INCOMPLETE_AFTER)
+}
+
 fn validate_name(name: &str) -> Result<String, VolumeError> {
     let name = name.trim();
     if name.is_empty() {
@@ -373,6 +406,12 @@ fn dir_size(path: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Backdate `dir`'s mtime past [`INCOMPLETE_AFTER`].
+    fn age(dir: &Path) {
+        let old = std::time::SystemTime::now() - INCOMPLETE_AFTER * 2;
+        std::fs::File::open(dir).unwrap().set_modified(old).unwrap();
+    }
 
     fn temp_registry() -> (tempfile::TempDir, VolumeRegistry) {
         let dir = tempfile::tempdir().unwrap();
@@ -528,6 +567,29 @@ mod tests {
         assert!(!reg.root().join("ext").exists(), "orphan marker left");
 
         reg.create(&spec("img")).unwrap();
+    }
+
+    /// A marker without `volume.json` (cut-short create): create says it is
+    /// incomplete, the list hides it, and remove frees the name.
+    #[test]
+    fn incomplete_volume_is_reported_and_removable() {
+        let (_tmp, reg) = temp_registry();
+        let marker = reg.root().join("half");
+        std::fs::create_dir_all(&marker).unwrap();
+        // Fresh: a create still in progress, so another create sees "exists".
+        assert!(matches!(
+            reg.create(&spec("half")),
+            Err(VolumeError::AlreadyExists(_))
+        ));
+        age(&marker);
+        let err = reg.create(&spec("half")).unwrap_err();
+        assert!(matches!(err, VolumeError::Incomplete(_)), "{err}");
+        let p = err.to_protocol();
+        assert_eq!(p.code, nanosb_protocol::ErrorCode::InvalidState);
+        assert_eq!(p.message, "an incomplete volume 'half' exists; remove it");
+        assert!(reg.list().is_empty());
+        reg.remove("half").unwrap();
+        reg.create(&spec("half")).unwrap();
     }
 
     #[test]
