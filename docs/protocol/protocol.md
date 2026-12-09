@@ -261,7 +261,11 @@ depend on the runtime crate.
 
 - **`SandboxState`** — `starting` | `running` | `stopped` | `error`.
 - **`SandboxInfo`** — `{ name, state, image, pid?, exit_code?, started_at?,
-  config_hash?, detached, ephemeral, labels }`.
+  config_hash?, detached, ephemeral, labels }`. `config_hash` is the SHA-256
+  of the sandbox's effective runtime config (boot env merged back into `env`,
+  serialized with sorted keys); `nanosb apply` compares it to decide
+  `unchanged`/`started` versus `recreated`. Sandboxes started by an older
+  release recorded a different hash and are `recreated` once on the first apply.
 - **`ExecResult`** — `{ exit_code, stdout, stderr, duration_ms }`.
 - **`Stream`** — `stdout` | `stderr`.
 - **`FsEntry`** — `{ name, path, is_dir, is_symlink, size, mode? }`.

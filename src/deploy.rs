@@ -335,7 +335,8 @@ pub struct ApplyPlan {
     /// Final runtime config, Docker wiring included.
     pub rc: runtime::config::SandboxConfig,
     pub docker: DockerWiring,
-    /// SHA-256 of the full serialized `rc` (compared to the running state).
+    /// [`config_hash`] of the config the supervisor will run (compared to the
+    /// `config_hash` it records in `state.json`).
     pub desired_hash: String,
     pub config_json: String,
     pub boot_env_json: String,
@@ -358,8 +359,10 @@ pub fn apply_plan_for(
         extra_mounts.insert(0, agent_mount);
     }
     let config_json_full = serde_json::to_string(&rc)?;
-    let desired_hash = sha256_hex(&config_json_full);
     let (config_json, boot_env_json) = extract_boot_env(&config_json_full)?;
+    // Hash exactly what the supervisor will record: the spawn payload with the
+    // boot env merged back in (see `run_supervisor`).
+    let desired_hash = config_hash(&merge_boot_env(&config_json, &boot_env_json)?)?;
     let extra_mounts_json = serde_json::to_string(&extra_mounts)?;
     Ok(ApplyPlan {
         plan,
@@ -395,6 +398,31 @@ pub fn apply_action(
 /// it must never touch a live sandbox's `exec.sock` or staged agent.
 pub fn apply_side_effects(ap: &ApplyPlan, sandbox_dir: &std::path::Path) -> anyhow::Result<()> {
     materialize_docker(&ap.rc, sandbox_dir, &ap.docker)
+}
+
+/// Rebuild the config a supervisor runs from its spawn payload: `config_json`
+/// (env stripped by `extract_boot_env`) with the boot env merged back into
+/// `env`, exactly as `run_supervisor` does.
+pub fn merge_boot_env(
+    config_json: &str,
+    boot_env_json: &str,
+) -> anyhow::Result<runtime::config::SandboxConfig> {
+    let mut cfg: runtime::config::SandboxConfig = serde_json::from_str(config_json)?;
+    let env: std::collections::HashMap<String, String> = serde_json::from_str(boot_env_json)?;
+    cfg.env.extend(env);
+    Ok(cfg)
+}
+
+/// Canonical SHA-256 of the config a supervisor runs, recorded as
+/// `config_hash` in `state.json` and compared by `nanosb apply`.
+///
+/// The config is serialized through `serde_json::Value`, whose objects are
+/// key-sorted, so the `HashMap` fields (`env`, `labels`, `docker.daemon_json`,
+/// ...) hash identically on every run. The boot env (including secrets) is
+/// part of the hash so an env-only change is still detected; the digest lives
+/// in the owner-only sandbox dir next to the `agent/env` file itself.
+pub fn config_hash(cfg: &runtime::config::SandboxConfig) -> anyhow::Result<String> {
+    Ok(sha256_hex(&serde_json::to_value(cfg)?.to_string()))
 }
 
 /// SHA-256 hex digest of a string (used for deploy config hashing).
@@ -609,7 +637,8 @@ mod tests {
         assert!(sandbox_dir.join("agent/exec-agent").exists());
         // The supervisor records this hash; a later dry run and real run plan
         // the same config, so both see `unchanged` (running) / `started`.
-        let recorded = first.desired_hash.clone();
+        let recorded = supervisor_recorded_hash(&first);
+        assert_eq!(recorded, first.desired_hash);
         let dry = apply_plan_for(&config, &sandbox_dir).unwrap();
         let real = apply_plan_for(&config, &sandbox_dir).unwrap();
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
@@ -626,6 +655,65 @@ mod tests {
             "unchanged"
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// What `run_supervisor` records as `config_hash`, rebuilt the way the
+    /// supervisor sees its inputs: `config_json` from the argv, the boot env
+    /// from `NANOSB_BOOT_ENV`, merged into `env`.
+    fn supervisor_recorded_hash(ap: &ApplyPlan) -> String {
+        let mut cfg: runtime::config::SandboxConfig =
+            serde_json::from_str(&ap.config_json).unwrap();
+        let boot_env: std::collections::HashMap<String, String> =
+            serde_json::from_str(&ap.boot_env_json).unwrap();
+        cfg.env.extend(boot_env);
+        config_hash(&cfg).unwrap()
+    }
+
+    /// An agent sandbox always carries env (at least `TMPDIR`), which
+    /// `extract_boot_env` moves out of `config_json`. Apply must still hash
+    /// what the supervisor records, so a running, unchanged agent sandbox is
+    /// `unchanged` rather than restarted on every apply.
+    #[test]
+    fn apply_hash_matches_supervisor_recorded_hash_for_agent_sandbox() {
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "h".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        let dir = std::env::temp_dir().join("nanosb-deploy-test-hash");
+        let ap = apply_plan_for(&config, &dir).unwrap();
+        assert_ne!(ap.boot_env_json, "{}", "agent sandboxes carry boot env");
+        assert!(!ap.config_json.contains("TMPDIR"));
+        let recorded = supervisor_recorded_hash(&ap);
+        assert_eq!(recorded, ap.desired_hash);
+        assert_eq!(
+            apply_action(Some(&recorded), &ap.desired_hash, false, true),
+            "unchanged"
+        );
+        assert_eq!(
+            apply_action(Some(&recorded), &ap.desired_hash, false, false),
+            "started"
+        );
+    }
+
+    /// `config_hash` must not depend on `HashMap` iteration order (`env`,
+    /// `labels`, ...), but must change when a value changes, including an
+    /// env-only change such as a rotated secret.
+    #[test]
+    fn config_hash_is_order_independent_and_value_sensitive() {
+        let keys: Vec<String> = (0..32).map(|i| format!("K{i}")).collect();
+        let mut a = runtime::config::SandboxConfig::default();
+        let mut b = runtime::config::SandboxConfig::default();
+        for k in &keys {
+            a.env.insert(k.clone(), format!("v-{k}"));
+            a.labels.insert(k.clone(), k.clone());
+        }
+        for k in keys.iter().rev() {
+            b.env.insert(k.clone(), format!("v-{k}"));
+            b.labels.insert(k.clone(), k.clone());
+        }
+        assert_eq!(config_hash(&a).unwrap(), config_hash(&b).unwrap());
+        b.env.insert("K3".to_string(), "rotated".to_string());
+        assert_ne!(config_hash(&a).unwrap(), config_hash(&b).unwrap());
     }
 
     #[test]

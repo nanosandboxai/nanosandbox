@@ -177,9 +177,10 @@ half and a side-effect half in `nanosb_host::deploy`:
 - `wire_docker` = both, used by the paths that always (re)spawn: the spec path
   (`prepare_supervisor_spawn`, used by `nanosb supervise` and the helper's
   `create_sandbox`) and the TUI.
-- `nanosb apply` hashes the *planned* config, so `--dry-run` reports the same
-  action as a real apply and a running, unchanged Docker sandbox stays
-  `unchanged`. It runs `materialize_docker` only for a sandbox it is about to
+- `nanosb apply` hashes the *planned* config the same way the supervisor
+  records `config_hash` (boot env merged back in, sorted keys), so `--dry-run`
+  reports the same action as a real apply and a running, unchanged Docker
+  sandbox stays `unchanged`. It runs `materialize_docker` only for a sandbox it is about to
   spawn (`created`, `recreated` or `started`), after stopping any running VM,
   so it never unlinks a live `exec.sock` or rewrites the agent a running guest
   executes.

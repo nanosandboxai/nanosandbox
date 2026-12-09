@@ -281,16 +281,14 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let extra_mounts: Vec<ExtraMount> =
         serde_json::from_str(&args.extra_mounts_json).unwrap_or_default();
 
-    // Compute config hash (simple SHA256 of the serialized config)
-    let config_hash = {
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        hasher.update(args.config_json.as_bytes());
-        hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{:02x}", b))
-            .collect::<String>()
+    // Canonical hash of the config this supervisor runs (boot env merged in),
+    // the same value `nanosb apply` computes to decide `unchanged`.
+    let config_hash = match crate::deploy::config_hash(&config) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("Failed to hash sandbox config: {}", e);
+            std::process::exit(1);
+        }
     };
 
     let started_at = chrono::Utc::now().to_rfc3339();
