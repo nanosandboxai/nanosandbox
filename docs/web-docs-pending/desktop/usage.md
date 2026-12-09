@@ -150,6 +150,13 @@ catalog), project and branch, CPUs/memory, timeout, permissions, environment
 image. It shows the equivalent `/add` command line, so you can copy it into the
 TUI. Missing provider credentials are reported before anything is created.
 
+While the sandbox starts, its new pane lists what happens: Cloning project,
+Preparing sandbox, Checking resources, Image (`cached`, or the pull's progress
+in MB with a bar), Root filesystem, Network, Starting microVM, Guest boot,
+Starting agent and Attaching terminal, each with how long it took. *Show log*
+opens the last 40 lines of the sandbox's boot log. If start-up fails, the
+failing step is marked in red, the error is shown and the log opens.
+
 ## Sandboxes
 
 The table lists every sandbox the runtime knows, with lifecycle actions

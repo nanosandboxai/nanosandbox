@@ -63,6 +63,9 @@ pub struct Pane {
     pub branch: Option<String>,
     pub mode: PaneMode,
     pub status: PaneStatus,
+    /// A creating pane's start-up steps (null otherwise); kept when the
+    /// create fails, so the failing step stays marked.
+    pub startup: Option<crate::startup::StartupProgress>,
 }
 
 /// Fields for a new pane; the store assigns the id.
@@ -195,6 +198,7 @@ impl Store {
             status: PaneStatus::Loading {
                 step: ATTACH_STEP.into(),
             },
+            startup: None,
         });
         self.focused = self.panes.len() - 1;
         id

@@ -14,11 +14,49 @@ test("submit_shows_loading_pane", async ({ page }) => {
 
   await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
   await expect(sheet).toBeHidden();
-  // The new pane shows its create steps while the agent boots.
+  // The new pane lists its start-up steps and walks them in order (the
+  // supervisor's boot phases in between), then its terminal attaches.
   const pane = page.locator("nsb-pane").filter({ hasText: "codex" });
   await expect(pane).toHaveCount(1);
-  await expect(pane).toContainText("Cloning project");
-  await expect(pane).toContainText("Booting microVM");
+  const order = [
+    "Cloning project",
+    "Preparing sandbox",
+    "Checking resources",
+    "Image",
+    "Root filesystem",
+    "Network",
+    "Starting microVM",
+    "Guest boot",
+    "Starting agent",
+    "Attaching terminal"
+  ];
+  await expect(pane.locator(".startup .st > span:first-of-type")).toHaveText(order);
+  const active = pane.locator(".startup .st.now > span:first-of-type");
+  const seen: string[] = [];
+  await expect(async () => {
+    const label = (await active.textContent({ timeout: 200 }).catch(() => null)) ?? null;
+    if (label && seen.at(-1) !== label) seen.push(label);
+    expect(seen.at(-1)).toBe("Attaching terminal");
+  }).toPass({ intervals: [50], timeout: 10_000 });
+  const at = seen.map((l) => order.indexOf(l));
+  expect(at.every((v, i) => i === 0 || v > at[i - 1]), `in order: ${seen.join(" → ")}`).toBe(true);
+  expect(seen.length).toBeGreaterThan(4);
+  // The terminal attaches: the steps go, the agent's output shows.
+  await expect(pane.locator(".startup")).toHaveCount(0);
+  await expect
+    .poll(() => pane.locator("nsb-terminal").evaluate((el) => (el as unknown as { bufferText(): string }).bufferText()))
+    .toContain("agent ready");
+});
+
+test("show_log_expands_the_boot_log_of_a_starting_pane", async ({ page }) => {
+  await openScreen(page, "ws-grid");
+  const pane = page.locator("nsb-pane").filter({ hasText: "goose" });
+  await expect(pane.locator(".startup .st.now")).toContainText("Image");
+  await expect(pane.locator(".startup .st.now .det")).toHaveText("pulling ghcr.io/nanosandboxai/goose:1.12 45/120 MB");
+  await pane.getByRole("button", { name: "Show log" }).click();
+  await expect(pane.getByRole("log", { name: "Boot log" })).toContainText("3 to download");
+  await pane.getByRole("button", { name: "Hide log" }).click();
+  await expect(pane.getByRole("log", { name: "Boot log" })).toHaveCount(0);
 });
 
 test("a_value_with_spaces_shows_a_note_instead_of_a_broken_line", async ({ page }) => {

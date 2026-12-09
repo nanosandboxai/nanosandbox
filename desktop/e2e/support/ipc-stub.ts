@@ -43,6 +43,7 @@ import type { NsbSandboxes } from "../../src/components/nsb-sandboxes";
 import type { NsbVolumes } from "../../src/components/nsb-volumes";
 import type { NsbImages } from "../../src/components/nsb-images";
 import { gridDims } from "../../src/workspace";
+import { BOOT_LOG, createStepIds, sketchStartup, startupAt } from "./stub-startup";
 
 /** A string only the stub contains; the build asserts dist/ lacks it. */
 export const STUB_MARKER = "nsb-dev-mock-ipc";
@@ -138,7 +139,6 @@ const METRICS: Record<string, { cpu: number[]; mem: number; disk: number }> = {
   "pg-test": { cpu: [1, 3, 1, 1, 1], mem: 148 * MIB, disk: 310 * MIB }
 };
 
-const GOOSE_STEPS = ["Pulled image goose:1.12 (cached)", "Cloned project → nanosb/c41d08", "Booting microVM… 1.4s"];
 
 /**
  * `s` with rows × cols for what it places (as `store.rs` `snapshot`): the
@@ -160,6 +160,7 @@ function pane(id: number, over: Partial<Pane> & Pick<Pane, "sandbox">): Pane {
     branch: null,
     mode: "Interactive",
     status: { kind: "Connected" },
+    startup: null,
     ...over
   };
 }
@@ -175,7 +176,8 @@ function workspace(screen: StubScreen): WorkspaceSnapshot {
     panes: [
       pane(1, { sandbox: "claude-a3f9c1", agent: "claude", model: "opus-4", branch: "nanosb/a3f9c1" }),
       pane(2, { sandbox: "codex-7be210", agent: "codex", model: "gpt-5", branch: "nanosb/7be210" }),
-      pane(3, { sandbox: "goose-c41d08", agent: "goose", model: "sonnet", branch: "nanosb/c41d08", status: { kind: "Loading", step: GOOSE_STEPS[0] } }),
+      // The sketch's starting pane: mid-pull, its start-up steps listed.
+      pane(3, { sandbox: "goose-c41d08", agent: "goose", model: "sonnet", branch: "nanosb/c41d08", status: { kind: "Loading", step: "Image" }, startup: sketchStartup(Date.now()) }),
       pane(4, { sandbox: "opencode-91aa4e", agent: "opencode", mode: "Headless", status: { kind: "Exited", code: 0 } }),
       pane(5, { sandbox: "web-preview" })
     ],
@@ -350,7 +352,6 @@ function paletteItems(input: string, panes: Pane[]): PaletteItem[] {
   return commands.length > 0 ? [...commands, ...args(commands[0].insert, "")] : [];
 }
 
-const CREATE_STEPS = ["Cloning project", "Preparing sandbox", "Booting microVM", "Starting agent"];
 
 // ── IPC ──────────────────────────────────────────────────────────────────
 
@@ -399,20 +400,31 @@ class StubBackend {
     this.volumes = new VolumesStub(running, mode);
   }
 
-  /** `agent_create`: a new pane walks the create steps, then connects. */
+  /**
+   * `agent_create`: a new pane walks its start-up steps (clone, prepare, the
+   * boot phases, agent) to "Attaching terminal"; its terminal then opens and
+   * the pane connects (`pty_open`).
+   */
   private create(req: NewAgentReq): number {
     const id = this.nextId++;
     const name = `${req.agent}-${id.toString(16).padStart(6, "0")}`;
-    const p = pane(id, { sandbox: name, agent: req.agent, model: req.model, project: req.project, mode: req.headless_prompt === null ? "Interactive" : "Headless", status: { kind: "Loading", step: CREATE_STEPS[0] } });
+    const interactive = req.headless_prompt === null;
+    const ids = createStepIds(req.project !== null, interactive);
+    const at = (i: number) => startupAt(ids, i, Date.now(), [], ids[i] === "clone" ? req.project : null);
+    const loading = (i: number): Pane["status"] => ({ kind: "Loading", step: at(i).steps[i].label });
+    const p = pane(id, { sandbox: name, agent: req.agent, model: req.model, project: req.project, mode: interactive ? "Interactive" : "Headless", status: loading(0), startup: at(0) });
+    this.creating.add(id);
     void this.update((s) => ({ ...s, panes: [...s.panes, p], focused: id }));
     void (async () => {
-      for (const step of CREATE_STEPS.slice(1)) {
-        await delay(400);
-        await this.setStatus(id, { kind: "Loading", step });
+      for (let i = 1; i < ids.length; i++) {
+        await delay(250);
+        await this.updatePane(id, { status: loading(i), startup: at(i) });
       }
     })();
     return id;
   }
+
+  private readonly creating = new Set<number>();
 
   /** `import_apply`: an applied entry's headless pane (apply has no exec PTY). */
   private importPane(sandbox: string, agent: string | null, model: string | null): number {
@@ -427,17 +439,8 @@ class StubBackend {
     return emit(WORKSPACE_EVENT, this.snap);
   }
 
-  private setStatus(id: number, status: Pane["status"]): Promise<void> {
-    return this.update((s) => ({ ...s, panes: s.panes.map((p) => (p.id === id ? { ...p, status } : p)) }));
-  }
-
-  /** Walk the loading pane through the sketch's steps. */
-  async playLoading(): Promise<void> {
-    if (this.screen === "first" || this.screen === "new") return;
-    for (const step of GOOSE_STEPS.slice(1)) {
-      await delay(60);
-      await this.setStatus(3, { kind: "Loading", step });
-    }
+  private updatePane(id: number, over: Partial<Pane>): Promise<void> {
+    return this.update((s) => ({ ...s, panes: s.panes.map((p) => (p.id === id ? { ...p, ...over } : p)) }));
   }
 
   private async metrics(names: string[]): Promise<void> {
@@ -452,7 +455,10 @@ class StubBackend {
   }
 
   private ptyOpen(paneId: number, channel: unknown): { pane_id: number } {
-    const out = paneId === 1 && this.screen === "pal" ? `${OUTPUT[1]}${SIGN_IN}` : OUTPUT[paneId];
+    const created = this.creating.delete(paneId);
+    // A created pane's terminal attaches: the pane connects (as the PTY bridge does).
+    if (created) setTimeout(() => void this.updatePane(paneId, { status: { kind: "Connected" }, startup: null }), 100);
+    const out = created ? "\x1b[38;2;143;137;153mnanosb-e2e: agent ready\x1b[0m\r\n" : paneId === 1 && this.screen === "pal" ? `${OUTPUT[1]}${SIGN_IN}` : OUTPUT[paneId];
     const ch = channelId(channel);
     if (out && ch !== null) {
       const bytes = new TextEncoder().encode(out);
@@ -489,6 +495,8 @@ class StubBackend {
         return null;
       case "pty_open":
         return this.ptyOpen(typeof args.paneId === "number" ? args.paneId : -1, args.onData);
+      case "pane_boot_log":
+        return BOOT_LOG;
       case "pane_changed_files":
         return id === 1 ? FILES : [];
       case "pane_mcp":
@@ -575,7 +583,6 @@ export function installStub(value: string): StubScreen | null {
   const backend = new StubBackend(value);
   mockWindows("main");
   mockIPC((cmd, args) => backend.handle(cmd, (args ?? {}) as Record<string, unknown>), { shouldMockEvents: true });
-  void backend.playLoading();
   console.info(`nanosb: ${STUB_MARKER} serving the "${value}" sketch screen`);
   return value;
 }

@@ -5,7 +5,9 @@
 //!
 //! 1. start (or reuse) the `nanosb-runtime` helper (`runtime_mgr::ensure`);
 //! 2. New agent with a plain shell image (`new_agent::prepare` + `run_create`
-//!    over the shared `nanosb_host::agent::create_agent` path);
+//!    over the shared `nanosb_host::agent::create_agent` path); the pane's
+//!    start-up steps advance in order (Checking resources … Attaching
+//!    terminal, the supervisor's boot phases in between);
 //! 3. open the pane's terminal (`exec_pty` on the supervisor's
 //!    `control.sock`, the pane command the create wrote), type
 //!    `echo nanosb-e2e-$((6*7))` and see `nanosb-e2e-42`;
@@ -95,13 +97,35 @@ fn desktop_vm_end_to_end() {
         helper_socket: status.helper_socket.clone(),
     };
     let sandbox_dir = nanosb_client::sandbox_dir(&name);
+    // Every active start-up step the pane shows, in the order seen.
+    let seen: std::sync::Mutex<Vec<String>> = std::sync::Mutex::default();
+    let record = || {
+        let snap = ws.snapshot();
+        let active = snap
+            .panes
+            .iter()
+            .find(|p| p.id == pane)
+            .and_then(|p| p.startup.as_ref())
+            .and_then(|sp| sp.active_label().map(str::to_string));
+        let mut seen = seen.lock().unwrap();
+        if let Some(label) = active.filter(|l| seen.last() != Some(l)) {
+            seen.push(label);
+        }
+    };
+    let clock = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    };
     let env = CreateEnv {
         ws: &ws,
         sandboxes_root: sandbox_dir.parent().unwrap().to_path_buf(),
         recent_file: state.path().join("recent.json"),
         killer: &killer,
-        notify: &|| {},
+        notify: &record,
         now_ms: 0,
+        clock: &clock,
     };
     let guard = KillOnDrop {
         name: name.clone(),
@@ -115,6 +139,27 @@ fn desktop_vm_end_to_end() {
         &nanosb_host::agent::create_agent,
     )
     .expect("create the sandbox");
+    // The start-up steps advanced in order, through the boot phases.
+    let order = [
+        "Preparing sandbox",
+        "Checking resources",
+        "Image",
+        "Root filesystem",
+        "Network",
+        "Starting microVM",
+        "Guest boot",
+        "Starting agent",
+        "Attaching terminal",
+    ];
+    let seen = seen.into_inner().unwrap();
+    let at: Vec<usize> = seen
+        .iter()
+        .map(|l| order.iter().position(|o| o == l).expect("a known step"))
+        .collect();
+    assert!(at.windows(2).all(|w| w[0] < w[1]), "out of order: {seen:?}");
+    for must in ["Checking resources", "Image", "Attaching terminal"] {
+        assert!(seen.iter().any(|l| l == must), "{must} not seen: {seen:?}");
+    }
 
     // 3. Terminal round trip.
     type_and_expect(&name, "first attach");

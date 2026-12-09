@@ -19,6 +19,7 @@ pub mod recent;
 pub mod reconcile;
 pub mod runtime_mgr;
 pub mod settings_store;
+pub mod startup;
 pub mod store;
 pub mod timing;
 pub mod watchers;
@@ -156,6 +157,7 @@ pub fn run() {
             commands::logs::logs_follow,
             commands::logs::logs_stop,
             commands::logs::logs_recent,
+            commands::logs::pane_boot_log,
             commands::fs::fs_list,
             commands::fs::fs_read,
             commands::fs::fs_upload,

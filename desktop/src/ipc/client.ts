@@ -348,6 +348,11 @@ export function logsRecent(sandbox: string, n: number): Promise<LogLineDto[]> {
   return call<LogLineDto[]>("logs_recent", { sandbox, n });
 }
 
+/** The last 40 lines of pane `paneId`'s boot log (`<sandbox>/logs/supervisor.log`); empty before the supervisor starts. */
+export function paneBootLog(paneId: number): Promise<string[]> {
+  return call<string[]>("pane_boot_log", { paneId });
+}
+
 export function fsList(sandbox: string, path: string): Promise<FsEntryDto[]> {
   return call<FsEntryDto[]>("fs_list", { sandbox, path });
 }

@@ -1,0 +1,55 @@
+// Start-up steps for the Playwright IPC stub (shape of `startup.rs`
+// `StartupProgress`): the sketch's goose pane mid-pull, and the steps a
+// stubbed create walks through.
+import type { StartupProgress } from "../../src/ipc/bindings/StartupProgress";
+import type { StartupStep } from "../../src/ipc/bindings/StartupStep";
+
+const STEPS: readonly [string, string][] = [
+  ["clone", "Cloning project"],
+  ["prepare", "Preparing sandbox"],
+  ["admission", "Checking resources"],
+  ["image", "Image"],
+  ["rootfs", "Root filesystem"],
+  ["network", "Network"],
+  ["vm", "Starting microVM"],
+  ["guest", "Guest boot"],
+  ["agent", "Starting agent"],
+  ["attach", "Attaching terminal"]
+];
+
+/** The step ids of a create (`cloning`: a project is set; `interactive`: an exec PTY). */
+export function createStepIds(cloning: boolean, interactive: boolean): string[] {
+  return STEPS.map(([id]) => id).filter((id) => (id !== "clone" || cloning) && (id !== "agent" || interactive));
+}
+
+function blank(id: string): StartupStep {
+  const label = STEPS.find(([s]) => s === id)?.[1] ?? id;
+  return { id, label, state: "pending", started_ms: null, elapsed_ms: null, detail: null, bytes_done: null, bytes_total: null };
+}
+
+/** `ids` with the one at `active` running since `now`, earlier ones done (`times[i]` ms each). */
+export function startupAt(ids: string[], active: number, now: number, times: number[] = [], detail: string | null = null): StartupProgress {
+  return {
+    steps: ids.map((id, i): StartupStep => {
+      if (i < active) return { ...blank(id), state: "done", elapsed_ms: times[i] ?? 200, detail: id === "image" ? "cached" : null };
+      if (i === active) return { ...blank(id), state: "active", started_ms: now, detail };
+      return blank(id);
+    })
+  };
+}
+
+/** The sketch's goose pane: three steps done, the image pulling 45 of 120 MB for 2.4 s. */
+export function sketchStartup(now: number): StartupProgress {
+  const sp = startupAt(createStepIds(true, true), 3, now - 2_400, [600, 300, 100]);
+  const image = sp.steps[3];
+  sp.steps[3] = { ...image, detail: "pulling ghcr.io/nanosandboxai/goose:1.12 45/120 MB", bytes_done: 45 * 1024 * 1024, bytes_total: 120 * 1024 * 1024 };
+  return sp;
+}
+
+/** What `pane_boot_log` answers: a supervisor log's last lines. */
+export const BOOT_LOG = [
+  "2026-12-09T10:00:00Z  INFO nanosb::supervisor: admission ok (512 MB, 1 cpu)",
+  "2026-12-09T10:00:00Z  INFO runtime::image: Pulling image ghcr.io/nanosandboxai/goose:1.12",
+  "2026-12-09T10:00:01Z  INFO runtime::image: 2/5 layers cached, 3 to download",
+  "2026-12-09T10:00:01Z  INFO runtime::image: Downloading 3 layers in parallel"
+];

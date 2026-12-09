@@ -23,6 +23,7 @@ use crate::commands::workspace::Workspace;
 use crate::dto::label_keys;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::settings_store::CustomKey;
+use crate::startup::StartupProgress;
 use crate::store::{NewPane, PaneMode, PaneStatus};
 
 /// A New agent request: the sheet's form, or a parsed `/add` line.
@@ -536,12 +537,15 @@ pub struct CreateEnv<'a> {
     /// Broadcast the workspace after a change.
     pub notify: &'a (dyn Fn() + Sync),
     pub now_ms: u64,
+    /// Epoch ms now (the start-up steps' times).
+    pub clock: &'a (dyn Fn() -> u64 + Sync),
 }
 
-/// Drive the blocking create for pane `pane_id` (already `Loading`): report
-/// each step on the pane, then [`finish_create`]. A failure shows on the pane
-/// as `Error` (the host has already stopped a sandbox that failed after its
-/// spawn, and torn its clone down).
+/// Drive the blocking create for pane `pane_id` (already `Loading`): show
+/// its start-up steps ([`StartupProgress`]) and walk them with each host
+/// progress report, then [`finish_create`]. A failure shows on the pane as
+/// `Error`, its failing step marked (the host has already stopped a sandbox
+/// that failed after its spawn, and torn its clone down).
 pub fn run_create(
     env: &CreateEnv<'_>,
     pane_id: u32,
@@ -549,6 +553,14 @@ pub fn run_create(
     exe: PathBuf,
     create: &dyn Fn(CreateAgent) -> anyhow::Result<CreatedAgent>,
 ) -> Result<(), ApiError> {
+    let startup = StartupProgress::new(
+        prepared.config.sandbox.project.is_some(),
+        prepared.pane.mode == PaneMode::Interactive,
+        (env.clock)(),
+    );
+    if env.ws.set_startup(pane_id, startup) {
+        (env.notify)();
+    }
     let (tx, rx) = std::sync::mpsc::channel::<CreateProgress>();
     let req = CreateAgent {
         config: prepared.config,
@@ -564,7 +576,10 @@ pub fn run_create(
     let result = std::thread::scope(|s| {
         let progress = s.spawn(move || {
             for p in rx.iter() {
-                set_loading(env, pane_id, step_label(p.step));
+                let now = (env.clock)();
+                if env.ws.update_startup(pane_id, |sp| sp.apply(&p, now)) {
+                    (env.notify)();
+                }
             }
         });
         let result = create(req);
@@ -576,23 +591,11 @@ pub fn run_create(
         Ok(created) => finish_create(env, pane_id, created),
         Err(e) => {
             let msg = format!("{e:#}");
-            if env
-                .ws
-                .set_status(pane_id, PaneStatus::Error { msg: msg.clone() })
-            {
+            if env.ws.fail_startup(pane_id, msg.clone(), (env.clock)()) {
                 (env.notify)();
             }
             Err(ApiError::internal(msg))
         }
-    }
-}
-
-fn set_loading(env: &CreateEnv<'_>, pane_id: u32, step: &str) {
-    let status = PaneStatus::Loading {
-        step: step.to_string(),
-    };
-    if env.ws.set_status(pane_id, status) {
-        (env.notify)();
     }
 }
 
@@ -620,10 +623,7 @@ pub fn finish_create(
             Err(e) => format!("Killing '{name}' failed too: {}", e.message),
         };
         let msg = format!("{why} {cleanup}");
-        if env
-            .ws
-            .set_status(pane_id, PaneStatus::Error { msg: msg.clone() })
-        {
+        if env.ws.fail_startup(pane_id, msg.clone(), (env.clock)()) {
             (env.notify)();
         }
         ApiError::internal(msg)
@@ -662,12 +662,17 @@ pub fn finish_create(
             eprintln!("nanosb-desktop: cannot update recent projects: {e}");
         }
     }
-    env.ws.set_status(
-        pane_id,
-        PaneStatus::Loading {
-            step: crate::store::ATTACH_STEP.into(),
-        },
-    );
+    let now = (env.clock)();
+    if !env.ws.update_startup(pane_id, |sp| {
+        sp.advance(crate::startup::ATTACH, None, None, now)
+    }) {
+        env.ws.set_status(
+            pane_id,
+            PaneStatus::Loading {
+                step: crate::store::ATTACH_STEP.into(),
+            },
+        );
+    }
     (env.notify)();
     Ok(())
 }
@@ -987,6 +992,7 @@ mod tests {
         root: tempfile::TempDir,
         killer: FakeKiller,
         notified: AtomicUsize,
+        clock: std::sync::atomic::AtomicU64,
     }
 
     impl Harness {
@@ -996,6 +1002,7 @@ mod tests {
                 root: tempfile::tempdir().unwrap(),
                 killer: FakeKiller(Mutex::new(Vec::new())),
                 notified: AtomicUsize::new(0),
+                clock: std::sync::atomic::AtomicU64::new(1_000),
             }
         }
 
@@ -1010,6 +1017,7 @@ mod tests {
                 killer: &self.killer,
                 notify: &notify,
                 now_ms: 42,
+                clock: &|| self.clock.fetch_add(100, Ordering::SeqCst),
             };
             f(&env);
         }
@@ -1082,7 +1090,12 @@ mod tests {
                     .unwrap_or_else(|p| p.into_inner())
                     .push((r.exe.display().to_string(), r.branch_label.clone()));
                 if let Some(cb) = &r.on_progress {
-                    cb(&CreateProgress::step(CreateStep::Booting));
+                    cb(&CreateProgress::step(CreateStep::Planning));
+                    cb(&CreateProgress::booting("admission", None, None));
+                    cb(&CreateProgress::booting("image", Some("cached".into()), None));
+                    cb(&CreateProgress::booting("vm", None, None));
+                    cb(&CreateProgress::booting("guest", None, None));
+                    cb(&CreateProgress::step(CreateStep::WaitingExec));
                 }
                 // The supervisor wrote its state (the creation fingerprint).
                 let dir = h.root.path().join("sandboxes").join(&r.name);
@@ -1128,6 +1141,39 @@ mod tests {
                 step: crate::store::ATTACH_STEP.into()
             })
         );
+        // Every step before attaching is done, in order; the image keeps
+        // its outcome; skipped phases have no time.
+        let startup = h.ws.snapshot().panes[0]
+            .startup
+            .clone()
+            .expect("startup steps");
+        use crate::startup::StartupStepState::{Active, Done};
+        let states: Vec<_> = startup
+            .steps
+            .iter()
+            .map(|s| (s.label.as_str(), s.state))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                ("Preparing sandbox", Done),
+                ("Checking resources", Done),
+                ("Image", Done),
+                ("Root filesystem", Done),
+                ("Network", Done),
+                ("Starting microVM", Done),
+                ("Guest boot", Done),
+                ("Starting agent", Done),
+                ("Attaching terminal", Active),
+            ]
+        );
+        let image = &startup.steps[2];
+        assert_eq!(image.detail.as_deref(), Some("cached"));
+        assert!(image.elapsed_ms.is_some());
+        assert_eq!(startup.steps[3].elapsed_ms, None, "rootfs was skipped");
+        // Once connected the steps are gone.
+        h.ws.set_status(id, PaneStatus::Connected);
+        assert_eq!(h.ws.snapshot().panes[0].startup, None);
         // Recent projects record the source path.
         let recent = crate::recent::read(&h.root.path().join("desktop/recent.json"));
         assert_eq!(recent[0].path, "/code/app");
@@ -1206,6 +1252,41 @@ mod tests {
             other => panic!("expected Error, got {other:?}"),
         }
         assert!(h.killed().is_empty(), "the host already cleaned up");
+    }
+
+    #[test]
+    fn a_failed_boot_marks_its_step_failed() {
+        let h = Harness::new();
+        let p = prepared("claude-bootfail");
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        h.run(|env| {
+            run_create(env, id, p, PathBuf::from("x"), &|r| {
+                if let Some(cb) = &r.on_progress {
+                    cb(&CreateProgress::step(CreateStep::Planning));
+                    cb(&CreateProgress::booting(
+                        "image",
+                        Some("pulling ghcr.io/x 3/10 MB".into()),
+                        Some((3, 10)),
+                    ));
+                }
+                Err(anyhow::anyhow!(
+                    "Supervisor did not start: image pull failed"
+                ))
+            })
+            .unwrap_err();
+        });
+        assert!(matches!(h.status(id), Some(PaneStatus::Error { .. })));
+        let startup = h.ws.snapshot().panes[0]
+            .startup
+            .clone()
+            .expect("kept on failure");
+        let failed: Vec<_> = startup
+            .steps
+            .iter()
+            .filter(|s| s.state == crate::startup::StartupStepState::Failed)
+            .map(|s| s.label.as_str())
+            .collect();
+        assert_eq!(failed, ["Image"]);
     }
 
     fn git(dir: &Path, args: &[&str]) {

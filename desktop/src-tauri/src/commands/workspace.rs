@@ -228,6 +228,7 @@ impl Workspace {
                 status: PaneStatus::Loading {
                     step: WAITING_STEP.into(),
                 },
+                startup: None,
             });
         }
         let store = Store::restore(
@@ -308,10 +309,61 @@ impl Workspace {
     }
 
     /// Set a pane's status; `false` when the pane is gone.
+    /// Set pane `id`'s status; `false` when the pane is gone. Drops its
+    /// start-up steps unless the status is `Error` (a failed create keeps
+    /// them, its failing step marked by [`Workspace::fail_startup`]).
     pub fn set_status(&self, id: u32, status: PaneStatus) -> bool {
         match self.lock().store.get_mut(id) {
             Some(p) => {
+                if !matches!(status, PaneStatus::Error { .. }) {
+                    p.startup = None;
+                }
                 p.status = status;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Show `startup` on creating pane `id`: `Loading` at its active step.
+    pub fn set_startup(&self, id: u32, startup: crate::startup::StartupProgress) -> bool {
+        match self.lock().store.get_mut(id) {
+            Some(p) => {
+                if let Some(step) = startup.active_label() {
+                    p.status = PaneStatus::Loading {
+                        step: step.to_string(),
+                    };
+                }
+                p.startup = Some(startup);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Change pane `id`'s start-up steps in place and show the result (see
+    /// [`Workspace::set_startup`]); `false` when the pane is gone or has none.
+    pub fn update_startup(
+        &self,
+        id: u32,
+        f: impl FnOnce(&mut crate::startup::StartupProgress),
+    ) -> bool {
+        let Some(mut sp) = self.lock().store.get(id).and_then(|p| p.startup.clone()) else {
+            return false;
+        };
+        f(&mut sp);
+        self.set_startup(id, sp)
+    }
+
+    /// A create failed: pane `id` shows `Error { msg }` with its active
+    /// start-up step marked failed at `now_ms`.
+    pub fn fail_startup(&self, id: u32, msg: String, now_ms: u64) -> bool {
+        match self.lock().store.get_mut(id) {
+            Some(p) => {
+                if let Some(sp) = p.startup.as_mut() {
+                    sp.fail(now_ms);
+                }
+                p.status = PaneStatus::Error { msg };
                 true
             }
             None => false,

@@ -1,6 +1,7 @@
 // Pure helpers for workspace panes (no DOM, no IPC).
 import type { Pane } from "./ipc/bindings/Pane";
 import type { PaneStatus } from "./ipc/bindings/PaneStatus";
+import type { StartupStep } from "./ipc/bindings/StartupStep";
 
 /** Header status text for a pane. */
 export function paneStatusText(status: PaneStatus): string {
@@ -111,4 +112,40 @@ export function loadingSteps(seen: readonly string[], current: string): LoadingS
   steps.push({ label: current, state: "now" });
   if (!FINAL_STEPS.includes(current)) steps.push({ label: ATTACH_STEP, state: "pending" });
   return steps;
+}
+
+/** A step's time: "1.2 s" under a minute, "2 m 05 s" after. */
+export function formatElapsed(ms: number): string {
+  const s = Math.max(0, ms) / 1000;
+  if (s < 60) return `${s.toFixed(1)} s`;
+  const m = Math.floor(s / 60);
+  return `${m} m ${String(Math.floor(s % 60)).padStart(2, "0")} s`;
+}
+
+/**
+ * The time shown at the right of a start-up step: a finished (done or
+ * failed) step's duration, the running step's time so far at `now` (epoch
+ * ms); nothing for a pending or skipped step.
+ */
+export function stepTime(step: StartupStep, now: number): string {
+  if (step.elapsed_ms !== null) return formatElapsed(step.elapsed_ms);
+  if (step.state === "active" && step.started_ms !== null) return formatElapsed(now - step.started_ms);
+  return "";
+}
+
+/** A pulling step's progress in percent, when its size is known. */
+export function pullPercent(step: StartupStep): number | null {
+  if (step.bytes_done === null || step.bytes_total === null || step.bytes_total <= 0) return null;
+  return Math.min(100, (step.bytes_done / step.bytes_total) * 100);
+}
+
+/**
+ * Whether a pane shows its start-up step list: a creating pane while it
+ * loads (not once a headless pane's log view is up), and a failed create
+ * (its failing step marked).
+ */
+export function showsStartup(pane: Pick<Pane, "status" | "startup" | "mode">): boolean {
+  if (!pane.startup) return false;
+  if (pane.status.kind === "Error") return true;
+  return pane.status.kind === "Loading" && !(pane.mode === "Headless" && isAttaching(pane.status));
 }

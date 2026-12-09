@@ -83,7 +83,13 @@ body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-fon
 .term .p{color:var(--accent)}.term .g{color:var(--ok)}.term .d{color:var(--text-muted)}.term .y{color:var(--warn)}.term .v{color:var(--accent-2)}
 .cursor{display:inline-block;width:7px;height:14px;background:var(--text);vertical-align:-2px;animation:b 1s steps(1) infinite}@keyframes b{50%{opacity:0}}
 .pane.loading .term{display:grid;place-items:center;color:var(--text-muted);font-family:var(--sans)}
-.steps{font-size:12px;line-height:2}.steps .ok{color:var(--ok)}.steps .now{color:var(--warn)}
+.steps{font-size:12px;line-height:18px;white-space:normal;width:min(340px,100%)}.steps .ok{color:var(--ok)}.steps .now{color:var(--warn)}.steps .err{color:var(--err)}
+.steps .st{display:grid;grid-template-columns:16px minmax(0,1fr) auto;column-gap:8px;align-items:center}
+.steps .st svg.b{vertical-align:0}.steps .t{color:var(--text-muted);font:11px var(--mono);text-align:right}
+.steps .det{grid-column:2/4;color:var(--text-muted);font:11px/16px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.steps .pbar{grid-column:2/4;height:4px;border-radius:2px;background:var(--border);overflow:hidden;margin:3px 0 4px}.steps .pbar i{display:block;height:100%;background:var(--accent)}
+.steps .foot{margin-top:6px;margin-left:16px}.btn.text{border-color:transparent;background:transparent;color:var(--text-muted);padding:2px 8px}
+.bootlog{margin-top:6px;max-height:120px;overflow:auto;padding:6px 8px;border:1px solid var(--border-subtle);border-radius:6px;background:var(--bg-header);font:11px/1.45 var(--mono);color:var(--text-muted);white-space:pre}
 .side{border-left:1px solid var(--border-subtle);padding:12px;overflow:hidden;display:flex;flex-direction:column;gap:14px}
 .side h4{margin:0 0 6px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--text-muted);font-weight:600}
 .files div{font:11.5px var(--mono);display:flex;gap:8px;padding:2px 0;color:var(--text-subtle)}
@@ -359,7 +365,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 1b WORKSPACE · GRID -->
-<section class="screen" id="ws" data-note="The Grid layout (Tabs | Grid | Zoom): panels auto-tile like the TUI grid; focused pane gets the coral ring. Right drawer shows the focused sandbox's modified files (git status of its clone) and quick facts. No command line under the panes: you type into the terminal; “/” outside a terminal opens the ⌘K palette pre-filled with “/”.">
+<section class="screen" id="ws" data-note="The Grid layout (Tabs | Grid | Zoom): panels auto-tile like the TUI grid; focused pane gets the coral ring. Right drawer shows the focused sandbox's modified files (git status of its clone) and quick facts. No command line under the panes: you type into the terminal; “/” outside a terminal opens the ⌘K palette pre-filled with “/”. A starting pane lists its start-up steps: Cloning project · Preparing sandbox · Checking resources · Image · Root filesystem · Network · Starting microVM · Guest boot · Starting agent · Attaching terminal (check = done, spinner = running, ring = pending, x in red = failed), each with its time right-aligned; the running step shows its detail under it (cached / pulling with MB) and a bar while a pull's size is known. Show log expands the last 40 lines of the sandbox's boot log in a muted mono box under the list (Hide log collapses it). On failure the failing step turns red, the error shows under the list and the log stays open.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -397,7 +403,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           </div>
           <div class="pane loading">
             <div class="ph"><span class="dot w"></span><span class="n">goose</span><span class="m">c41d08</span><span class="chip">starting</span><span class="act"><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
-            <div class="term"><div class="steps"><div class="ok"><svg class="b"><use href="#b-check"/></svg> Pulled image goose:1.12 (cached)</div><div class="ok"><svg class="b"><use href="#b-check"/></svg> Cloned project → nanosb/c41d08</div><div class="now"><svg class="b"><use href="#b-spin"/></svg> Booting microVM… 1.4s</div><div><svg class="b"><use href="#b-ring"/></svg> Attaching terminal</div></div></div>
+            <div class="term"><div class="steps" role="status"><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Cloning project</span><span class="t">0.6 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Preparing sandbox</span><span class="t">0.3 s</span></div><div class="st ok"><svg class="b"><use href="#b-check"/></svg><span>Checking resources</span><span class="t">0.1 s</span></div><div class="st now"><svg class="b"><use href="#b-spin"/></svg><span>Image</span><span class="t">2.4 s</span><span class="det">pulling ghcr.io/nanosandboxai/goose:1.12 45/120 MB</span><span class="pbar"><i style="width:37%"></i></span></div><div class="st"><svg class="b"><use href="#b-ring"/></svg><span>Root filesystem</span><span class="t"></span></div><div class="st"><svg class="b"><use href="#b-ring"/></svg><span>Network</span><span class="t"></span></div><div class="st"><svg class="b"><use href="#b-ring"/></svg><span>Starting microVM</span><span class="t"></span></div><div class="st"><svg class="b"><use href="#b-ring"/></svg><span>Guest boot</span><span class="t"></span></div><div class="st"><svg class="b"><use href="#b-ring"/></svg><span>Starting agent</span><span class="t"></span></div><div class="st"><svg class="b"><use href="#b-ring"/></svg><span>Attaching terminal</span><span class="t"></span></div><div class="foot"><span class="btn text">Show log</span></div></div></div>
           </div>
           <div class="pane">
             <div class="ph"><span class="dot i"></span><span class="n">opencode</span><span class="m">91aa4e</span><span class="chip">headless</span><span class="act"><span class="ib" title="Zoom (⌘⏎)"><svg class="b"><use href="#b-full"/></svg></span><span class="ib" title="Hide (⌘W)"><svg class="b"><use href="#b-hide"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>

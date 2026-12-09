@@ -60,7 +60,8 @@ describe("palette groups", () => {
     project: null,
     branch,
     mode: "Interactive",
-    status
+    status,
+    startup: null
   });
   const items: PaletteItem[] = [
     { group: "Command", insert: "/kill", label: "/kill [n|name]", detail: "Kill sandbox & remove panel", command: null, pane_id: null },

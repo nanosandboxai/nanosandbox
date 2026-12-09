@@ -7,6 +7,7 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 |--------|--------|-----|
 | 1 · Workspace · Tabs (`#tabs`, the default layout) | `ws-tabs-sketch.png` | `ws-tabs-app.png` (stub screen `ws`; this pair, re-captured for the rail logo, and `settings-sketch.png` come from `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts`) |
 | 1b · Workspace · Grid (`#ws`) | `ws-sketch.png` | `ws-app.png` (stub screen `ws-grid`) |
+| 1b · Workspace pane starting (`#ws`, the goose pane) | `pane-loading-sketch.png` (the pane only) | `pane-loading-app.png` (stub screen `ws-grid`, the goose pane at 1180×720; `parity_pane_loading_*` in `e2e/parity.spec.ts`) |
 | 2 · Sandboxes (`#sb`) | `sb-sketch.png` | `sb-app.png` (stub screen `sb`) |
 | 2 · Sandboxes, drawer Logs tab | `sb-logs-sketch.png` (the sketch draws Overview only) | `sb-logs-app.png` (stub screen `sb`, tab `logs`) |
 | 5 · Images & Volumes (`#vol`), Volumes half | `vol-sketch.png` | `vol-app.png` (stub screen `vol`) |
@@ -115,6 +116,7 @@ inconsistency inside the sketch, or a rule of the UI kit
 | Workspace drawer | MCP `running` | MCP `enabled` | `pane_mcp` reads `sandbox.yml` (enabled flag); there is no MCP process status. |
 | Workspace drawer | — | a refresh icon button after "Changed files · N" (24 px target in the 11 px heading) | Refresh for the git status (existing behaviour, kept). |
 | Panes | terminal text as HTML, no wrap | xterm.js | Real terminals wrap at the pane width (codex's long `Read …` line wraps); box-drawing glyphs are drawn by xterm; the cursor is xterm's (hidden when the pane is not focused). |
+| Workspace, starting pane | Image `2.4 s` | Image `3.6 s` (or so) | The running step's time ticks from its start (`started_ms`); the capture is taken about a second after the stub sets the sketch's 2.4 s. The failure state (failed step red with an x icon, the error under the list, the log open) and the open boot log are not drawn in the sketch; its note describes them and Vitest (`tests/nsb-pane-startup.test.ts`) covers them. |
 | Workspace, headless pane | `[headless] -p …` terminal text, `→ Review diff  Keep sandbox  Kill` | the sandbox's log lines (`time source text`, `ws-app.png` re-captured), no action row | A headless agent has no exec PTY, so the pane follows `logs_follow` read-only (`nsb-log-view`); the stub streams the sketch's text as log lines. Review diff / Keep / Kill stay in the header More menu and slash commands. |
 | Sandboxes table | `opencode · headless` | `opencode` | A row's agent column is `agent · model`; the headless flag is not a model. |
 | Sandboxes rows | open, pause, kill icons | same icons (28 px targets), pause dimmed | Pause needs the runtime's `pause` capability, which the sketch's own capability list (screen 6) does not include; the tooltip says why. Stop moved to the drawer's More menu. |

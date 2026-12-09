@@ -166,6 +166,7 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
                 killer: &killer,
                 notify: &notify,
                 now_ms: now_ms(),
+                clock: &now_ms,
             };
             let name = prepared.name.clone();
             match run_create(&env, id, prepared, exe, &nanosb_host::agent::create_agent) {

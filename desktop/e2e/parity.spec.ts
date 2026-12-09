@@ -64,6 +64,22 @@ test.describe("parity", () => {
     await toolbarSketch(page, 1, "toolbar-menu-sketch.png");
   });
 
+  // The Workspace pane's start-up steps (goose, mid-pull), sketch and app.
+  test("parity_pane_loading_sketch", async ({ page }) => {
+    await page.addInitScript(() => window.localStorage.setItem("nsb-sketch", "ws"));
+    await page.goto("/design/sketches/index.html");
+    await page.addStyleTag({ content: ".sk-nav,.sk-note{display:none!important}.sk-stage{padding:0!important}" });
+    await page.waitForTimeout(600);
+    await page.locator(".screen.on .pane.loading").screenshot({ path: "design/parity/pane-loading-sketch.png" });
+  });
+
+  test("parity_pane_loading_app", async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await openScreen(page, "ws-grid");
+    await page.waitForTimeout(1200);
+    await page.locator("nsb-pane").filter({ hasText: "goose" }).screenshot({ path: "design/parity/pane-loading-app.png" });
+  });
+
   test("parity_settings_sketch", async ({ page }) => {
     await sketch(page, "set", "settings-sketch.png");
   });

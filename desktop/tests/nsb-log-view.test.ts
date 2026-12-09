@@ -43,6 +43,7 @@ function pane(over: Partial<Pane> = {}): Pane {
     branch: null,
     mode: "Headless",
     status: { kind: "Loading", step: "Attaching terminal" },
+    startup: null,
     ...over
   };
 }

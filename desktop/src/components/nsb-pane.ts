@@ -6,14 +6,28 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
-import { toApiError } from "../ipc/client";
-import { canFollowLogs, canOpenTerminal, isAttaching, isWebUrl, loadingSteps, paneStatusText, shortId, statusDot } from "../panes";
+import type { StartupStep } from "../ipc/bindings/StartupStep";
+import { paneBootLog, toApiError } from "../ipc/client";
+import {
+  canFollowLogs,
+  canOpenTerminal,
+  isAttaching,
+  isWebUrl,
+  loadingSteps,
+  paneStatusText,
+  pullPercent,
+  shortId,
+  showsStartup,
+  statusDot,
+  stepTime
+} from "../panes";
 import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
 import type { NsbTerminal } from "./nsb-terminal";
 import type { NsbLogView } from "./nsb-log-view";
 import "./nsb-terminal";
 import "./nsb-log-view";
 import "./nsb-toast";
+import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/progress";
 
 /** What a pane header asks the workspace to do. */
@@ -51,7 +65,10 @@ export class NsbPane extends LitElement {
     menuOpen: { state: true },
     authUrl: { state: true },
     notice: { state: true },
-    steps: { state: true }
+    steps: { state: true },
+    logOpen: { state: true },
+    bootLog: { state: true },
+    now: { state: true }
   };
 
   pane: Pane | null = null;
@@ -64,6 +81,13 @@ export class NsbPane extends LitElement {
   notice: string | null = null;
   /** `Loading` steps seen so far, oldest first (the step list's done items). */
   steps: string[] = [];
+  /** Show log: the boot log under the start-up steps is expanded. */
+  logOpen = false;
+  /** The boot log's last lines (null: not read yet), or why it could not be read. */
+  bootLog: string[] | string | null = null;
+  /** Epoch ms the running step's time is drawn at (ticks while a step runs). */
+  now = Date.now();
+  private ticker: ReturnType<typeof setInterval> | null = null;
 
   static styles = css`
     ${boxSizing}
@@ -200,11 +224,15 @@ export class NsbPane extends LitElement {
     }
     nsb-terminal {
       flex: 1;
+      /* Its own stacking context: xterm's z-indexed layers stay under the start-up overlay. */
+      z-index: 0;
     }
     .loading {
       position: absolute;
       inset: 0;
       display: grid;
+      /* A definite row, so a long step list scrolls inside the pane. */
+      grid-template-rows: minmax(0, 1fr);
       place-items: center;
       padding: 8px 10px;
       background: var(--bg-term);
@@ -231,6 +259,79 @@ export class NsbPane extends LitElement {
     .steps .now nsb-progress {
       color: var(--warn);
     }
+    .steps .fail {
+      color: var(--err);
+    }
+    /* Start-up steps: icon · label · time, the running step's detail and pull bar under it. */
+    /* The list scrolls when the pane is short; the error, Show log and the log stay in view. */
+    .startup {
+      width: min(340px, 100%);
+      max-height: 100%;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      line-height: 18px;
+    }
+    .startup .list {
+      display: block;
+      flex: 0 1 auto;
+      min-height: 40px;
+      overflow: auto;
+    }
+    .startup .msg,
+    .startup .foot {
+      flex: none;
+    }
+    .startup .st {
+      display: grid;
+      grid-template-columns: 16px minmax(0, 1fr) auto;
+      column-gap: 8px;
+      align-items: center;
+    }
+    .startup .t {
+      color: var(--text-muted);
+      font: 11px var(--mono);
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+    }
+    .startup .det {
+      grid-column: 2 / 4;
+      color: var(--text-muted);
+      font: 11px/16px var(--mono);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .startup .st nsb-progress.bar {
+      grid-column: 2 / 4;
+      margin: 3px 0 4px;
+      color: var(--accent);
+    }
+    .startup .msg {
+      margin: 6px 0 0 24px;
+      color: var(--err);
+      font-size: 12px;
+      line-height: 16px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .startup .foot {
+      margin: 6px 0 0 16px;
+    }
+    .bootlog {
+      flex: 0 1 auto;
+      min-height: 48px;
+      margin: 6px 0 0;
+      max-height: 120px;
+      overflow: auto;
+      padding: 6px 8px;
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      background: var(--bg-header);
+      font: 11px/1.45 var(--mono);
+      color: var(--text-muted);
+      white-space: pre;
+    }
   `;
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
@@ -241,6 +342,56 @@ export class NsbPane extends LitElement {
     } else if (this.steps[this.steps.length - 1] !== status.step) {
       this.steps = [...this.steps.filter((s) => s !== status.step), status.step];
     }
+    const prev = changed.get("pane") as Pane | null | undefined;
+    const pane = this.pane;
+    const starting = pane !== null && showsStartup(pane);
+    if (!starting) {
+      this.logOpen = false;
+      this.bootLog = null;
+    } else if (pane?.status.kind === "Error" && prev?.status.kind !== "Error") {
+      // A failed create: the log stays open next to the failing step.
+      this.logOpen = true;
+      void this.readBootLog();
+    }
+    this.syncTicker(starting && pane?.status.kind === "Loading");
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.syncTicker(false);
+  }
+
+  /** Tick the running step's time (and refresh an open boot log) while starting. */
+  private syncTicker(on: boolean): void {
+    if (on && this.ticker === null) {
+      this.now = Date.now();
+      let n = 0;
+      this.ticker = setInterval(() => {
+        this.now = Date.now();
+        // The open log follows the boot about once a second.
+        if (this.logOpen && ++n % 2 === 0) void this.readBootLog();
+      }, 500);
+    } else if (!on && this.ticker !== null) {
+      clearInterval(this.ticker);
+      this.ticker = null;
+    }
+  }
+
+  private async readBootLog(): Promise<void> {
+    const id = this.pane?.id;
+    if (id === undefined) return;
+    try {
+      const lines = await paneBootLog(id);
+      if (this.pane?.id === id && this.logOpen) this.bootLog = lines;
+    } catch (err) {
+      if (this.pane?.id === id && this.logOpen) this.bootLog = `Could not read the boot log: ${toApiError(err).message}`;
+    }
+  }
+
+  private toggleLog(): void {
+    this.logOpen = !this.logOpen;
+    if (this.logOpen) void this.readBootLog();
+    else this.bootLog = null;
   }
 
   private get terminal(): NsbTerminal | null {
@@ -366,7 +517,51 @@ export class NsbPane extends LitElement {
     `;
   }
 
+  private renderStartupStep(step: StartupStep) {
+    const icon =
+      step.state === "done"
+        ? barIcon("check")
+        : step.state === "active"
+          ? html`<nsb-progress circular plain size="16" label="In progress"></nsb-progress>`
+          : step.state === "failed"
+            ? barIcon("x")
+            : barIcon("ring");
+    const cls = step.state === "done" ? "done" : step.state === "active" ? "now" : step.state === "failed" ? "fail" : "";
+    const pct = step.state === "active" ? pullPercent(step) : null;
+    return html`<div class="st ${cls}" data-step=${step.id}>
+      ${icon}<span>${step.label}</span><span class="t">${stepTime(step, this.now)}</span>
+      ${step.detail ? html`<span class="det" title=${step.detail}>${step.detail}</span>` : nothing}
+      ${pct !== null ? html`<nsb-progress class="bar" value=${pct} label="Pulling image"></nsb-progress>` : nothing}
+    </div>`;
+  }
+
+  private renderStartup(pane: Pane) {
+    const steps = pane.startup?.steps ?? [];
+    const log = this.bootLog;
+    return html`<div class="loading" role="status">
+      <div class="steps startup">
+        <div class="list">${steps.map((s) => this.renderStartupStep(s))}</div>
+        ${pane.status.kind === "Error" ? html`<div class="msg">${pane.status.msg}</div>` : nothing}
+        <div class="foot">
+          <nsb-button variant="ghost" size="sm" aria-expanded=${this.logOpen ? "true" : "false"} @click=${() => this.toggleLog()}
+            >${this.logOpen ? "Hide log" : "Show log"}</nsb-button
+          >
+        </div>
+        ${this.logOpen
+          ? html`<div class="bootlog" role="log" aria-label="Boot log">${log === null
+              ? "Reading the boot log…"
+              : typeof log === "string"
+                ? log
+                : log.length === 0
+                  ? "No boot log yet."
+                  : log.join("\n")}</div>`
+          : nothing}
+      </div>
+    </div>`;
+  }
+
   private renderSteps(pane: Pane) {
+    if (showsStartup(pane)) return this.renderStartup(pane);
     if (pane.status.kind !== "Loading") return nothing;
     // The log view is already showing: nothing to wait for.
     if (pane.mode === "Headless" && isAttaching(pane.status)) return nothing;

@@ -347,6 +347,100 @@ pub async fn logs_recent(
     .await
 }
 
+/// Lines a creating pane's Show log reveals.
+pub const BOOT_LOG_LINES: usize = 40;
+
+/// The most of the boot log read from its end (a long-lived sandbox's
+/// supervisor log grows; only its tail matters).
+const BOOT_LOG_WINDOW: u64 = 64 * 1024;
+
+/// The last `n` lines of the supervisor log a sandbox writes from its first
+/// moment (`<sandboxes_root>/<sandbox>/logs/supervisor.log`: image pull,
+/// network, VM boot), terminal colour codes removed. No log yet (the create
+/// has not spawned the supervisor): no lines. `sandbox` must be a plain
+/// name; the path is never taken from the WebView.
+pub fn boot_log_tail(
+    sandboxes_root: &std::path::Path,
+    sandbox: &str,
+    n: usize,
+) -> Result<Vec<String>, ApiError> {
+    use std::io::{Read, Seek, SeekFrom};
+    if sandbox.is_empty()
+        || sandbox == "."
+        || sandbox == ".."
+        || sandbox.contains(['/', '\\', '\0'])
+    {
+        return Err(ApiError::new(
+            ApiErrorCode::NotFound,
+            format!("not a sandbox name: {sandbox:?}"),
+        ));
+    }
+    let path = sandboxes_root
+        .join(sandbox)
+        .join("logs")
+        .join("supervisor.log");
+    let mut file = match std::fs::File::open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(ApiError::internal(format!("read {}: {e}", path.display()))),
+    };
+    let len = file
+        .metadata()
+        .map_err(|e| ApiError::internal(format!("read {}: {e}", path.display())))?
+        .len();
+    let start = len.saturating_sub(BOOT_LOG_WINDOW);
+    let mut buf = Vec::new();
+    file.seek(SeekFrom::Start(start))
+        .and_then(|_| file.read_to_end(&mut buf))
+        .map_err(|e| ApiError::internal(format!("read {}: {e}", path.display())))?;
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<&str> = text.lines().collect();
+    if start > 0 && !lines.is_empty() {
+        // The window starts mid-line.
+        lines.remove(0);
+    }
+    let from = lines.len().saturating_sub(n);
+    Ok(lines[from..].iter().map(|l| strip_ansi(l)).collect())
+}
+
+/// `s` without ANSI escape sequences (CSI `ESC [ … letter`, and lone ESCs).
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        if chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The last [`BOOT_LOG_LINES`] lines of pane `pane_id`'s boot log (its
+/// sandbox resolved here, never named by the WebView).
+#[tauri::command]
+pub async fn pane_boot_log(app: AppHandle, pane_id: u32) -> Result<Vec<String>, ApiError> {
+    let sandbox = app
+        .state::<crate::commands::workspace::Workspace>()
+        .sandbox_of(pane_id)?;
+    blocking(move || {
+        boot_log_tail(
+            &nanosb_host::supervisor::sandboxes_root(),
+            &sandbox,
+            BOOT_LOG_LINES,
+        )
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
@@ -356,6 +450,48 @@ mod tests {
     use nanosb_client::testserver::FakeHelper;
 
     use super::*;
+
+    #[test]
+    fn boot_log_tail_is_the_last_lines_without_colour_codes() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            boot_log_tail(root.path(), "sb", 40).unwrap(),
+            Vec::<String>::new()
+        );
+        let logs = root.path().join("sb/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let mut text = String::new();
+        for i in 0..60 {
+            text.push_str(&format!(
+                "\u{1b}[2m2026-12-09T10:00:{i:02}Z\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m line {i}\n"
+            ));
+        }
+        std::fs::write(logs.join("supervisor.log"), text).unwrap();
+        let tail = boot_log_tail(root.path(), "sb", BOOT_LOG_LINES).unwrap();
+        assert_eq!(tail.len(), 40);
+        assert_eq!(tail[0], "2026-12-09T10:00:20Z  INFO line 20");
+        assert_eq!(tail[39], "2026-12-09T10:00:59Z  INFO line 59");
+    }
+
+    #[test]
+    fn boot_log_tail_reads_only_the_end_of_a_long_log() {
+        let root = tempfile::tempdir().unwrap();
+        let logs = root.path().join("big/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let mut text = "x".repeat(200 * 1024);
+        text.push_str("\nlast one\n");
+        std::fs::write(logs.join("supervisor.log"), text).unwrap();
+        assert_eq!(boot_log_tail(root.path(), "big", 3).unwrap(), ["last one"]);
+    }
+
+    #[test]
+    fn boot_log_tail_refuses_a_path() {
+        let root = tempfile::tempdir().unwrap();
+        for bad in ["", "..", ".", "../etc", "a/b"] {
+            let err = boot_log_tail(root.path(), bad, 40).unwrap_err();
+            assert_eq!(err.code, ApiErrorCode::NotFound, "{bad:?}");
+        }
+    }
 
     struct Collect(mpsc::Sender<LogEvent>);
 

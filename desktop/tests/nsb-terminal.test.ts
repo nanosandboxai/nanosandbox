@@ -132,7 +132,8 @@ function paneFixture(sandbox: string): Pane {
     project: null,
     branch: "nanosb/a3f9c1",
     mode: "Interactive",
-    status: { kind: "Connected" }
+    status: { kind: "Connected" },
+    startup: null
   };
 }
 

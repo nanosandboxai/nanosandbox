@@ -517,6 +517,36 @@ agent's default project; *All projects* clears it. The branch is the folder's
 own checked-out branch (omitted when the folder is not itself a git repo). The
 selection is saved in `workspace.json`.
 
+### Start-up progress
+
+A pane created by New sandbox (or `/add`) lists its start-up steps while the
+agent is created: **Cloning project** (with a project) · **Preparing
+sandbox** · **Checking resources** · **Image** · **Root filesystem** ·
+**Network** · **Starting microVM** · **Guest boot** · **Starting agent**
+(interactive agents) · **Attaching terminal**. Each step has a 16 px state
+icon (check = done, the kit spinner = running, ring = pending, a red x =
+failed) and its time right-aligned (`1.2 s`; the running step's time ticks).
+The running step shows its detail on a muted line under it — `cached`, or
+`pulling <image> 45/120 MB` with a determinate bar while the pull's size is
+known; a finished image keeps `cached` / `pulled … MB`. A step the create
+skips (e.g. Image for a local rootfs) is checked without a time. The terminal
+opens at Attaching terminal and the list goes once it connects.
+
+The steps come from the host's `CreateProgress` (`nanosb_host::agent`): the
+create path's own steps, and while booting, the supervisor's boot phase, which
+the host polls from the sandbox's `state.json` (`boot`, see
+`docs/runtime-capability-contract.md` §3.1); Checking resources is the time
+from the spawn until the supervisor records its first phase. The list is
+`Pane.startup` (`desktop/src-tauri/src/startup.rs`), sent in every workspace
+snapshot.
+
+**Show log** (a text button under the list) expands the last 40 lines of the
+sandbox's boot log, `<sandbox dir>/logs/supervisor.log` (`pane_boot_log`: the
+pane's sandbox and the path are resolved in Rust, colour codes removed;
+refreshed about once a second while the pane starts); **Hide log** collapses
+it. If the create fails, the failing step turns red with its time, the error
+shows under the list and the log opens.
+
 ## Import sandbox.yml
 
 *Import sandbox.yml* on the Sandboxes page or in the toolbar's New sandbox chevron menu (or a `.yml`/`.yaml` file dropped
@@ -713,7 +743,8 @@ A budget is only marked met when it was measured.
 
 `desktop/src-tauri/tests/e2e_vm.rs` (`#[ignore]`) drives the desktop core
 through a real runtime and VM: start the helper → New sandbox (plain
-`alpine:latest` shell) → type `echo` in the pane terminal and see the output →
+`alpine:latest` shell; the pane's start-up steps must advance in order,
+Checking resources, Image and Attaching terminal among them) → type `echo` in the pane terminal and see the output →
 save `workspace.json` and drop the state ("quit") → load it and restore against
 the runtime ("relaunch": the pane reattaches) → type again → `/kill` → the
 sandbox is gone. Like `src/tui/vm_test.rs`, it needs a codesigned runtime:
