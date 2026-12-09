@@ -300,7 +300,10 @@ pub fn agent_env(
         }
     }
     if let Some(file) = &req.env_file {
-        let parsed = crate::env_vars::read_dotenv(file)?;
+        let parsed = crate::env_vars::read_env_file(file)?;
+        if let Some(msg) = crate::env_vars::unreadable_lines(file, &parsed) {
+            return Err(conflict(msg));
+        }
         env.extend(parsed.vars.into_iter().map(|(_, k, v)| (k, v)));
     }
     env.extend(layers.sandbox.iter().cloned());
@@ -545,7 +548,33 @@ pub fn recreate_request(
     }
     req.env = Vec::new();
     req.env_file = env_file;
+    if req.project.is_some() && req.branch.is_none() {
+        return Err(conflict(
+            "This sandbox has no recorded project branch, so its work can't be carried over",
+        ));
+    }
     Ok(req)
+}
+
+/// Whether `branch` can be resumed in `project`'s clone: not a branch the
+/// project (or one of its repos) has checked out, which the clone already
+/// has under that name. Checked before a recreate kills anything.
+pub fn check_resume_branch(project: &Path, branch: &str) -> Result<(), ApiError> {
+    let pm = sandbox::ProjectMount::detect(&expand_home(project))
+        .map_err(|e| ApiError::new(ApiErrorCode::NotFound, e))?;
+    let checked_out: Vec<String> = match &pm.layout {
+        sandbox::ProjectLayout::SingleRepo { current_branch, .. } => vec![current_branch.clone()],
+        sandbox::ProjectLayout::MultiRepo { repos, .. } => {
+            repos.iter().map(|r| r.current_branch.clone()).collect()
+        }
+        sandbox::ProjectLayout::NoGit => Vec::new(),
+    };
+    if checked_out.iter().any(|b| b == branch) {
+        return Err(conflict(format!(
+            "The sandbox's branch {branch} is the project's checked-out branch, so the sandbox can't be recreated on it"
+        )));
+    }
+    Ok(())
 }
 
 // ── Create ────────────────────────────────────────────────────────────────

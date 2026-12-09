@@ -287,6 +287,8 @@ pub struct ParsedEnv {
     /// `(line, name, value)`, in file order.
     pub vars: Vec<(u32, String, String)>,
     pub skipped: Vec<EnvSkipped>,
+    /// Lines of `skipped` that only set a name again (not errors).
+    pub replaced: Vec<u32>,
 }
 
 impl std::fmt::Debug for ParsedEnv {
@@ -400,6 +402,7 @@ pub fn parse_dotenv(text: &str) -> ParsedEnv {
         }
         if let Some(at) = out.vars.iter().position(|(_, x, _)| x == name) {
             let (earlier, _, _) = out.vars.remove(at);
+            out.replaced.push(earlier);
             out.skipped.push(EnvSkipped {
                 line: earlier,
                 reason: format!("{name} is set again on line {n}"),
@@ -411,35 +414,81 @@ pub fn parse_dotenv(text: &str) -> ParsedEnv {
     out
 }
 
-/// Read and parse a `.env` file — the one parser for imports, previews and
-/// a sandbox's env file at creation: a regular UTF-8 file of at most
-/// [`IMPORT_MAX`] bytes (a symlink to one is followed).
+/// The largest env file a sandbox reads at creation (bytes; the TUI's
+/// `--env-file` limit).
+pub const ENV_FILE_MAX: u64 = 1 << 20;
+
+/// Read and parse a `.env` file for an import or its preview: a regular
+/// UTF-8 file of at most [`IMPORT_MAX`] bytes (a symlink to one is
+/// followed).
 pub fn read_dotenv(path: &Path) -> Result<ParsedEnv, ApiError> {
+    read_with(path, IMPORT_MAX, false)
+}
+
+/// Read and parse a sandbox's env file (at creation, when it is set, and
+/// for the names its panel lists), with the TUI's `--env-file` guards: not
+/// a symlink, a regular UTF-8 file of at most [`ENV_FILE_MAX`] bytes. Same
+/// parser as [`read_dotenv`].
+pub fn read_env_file(path: &Path) -> Result<ParsedEnv, ApiError> {
+    read_with(path, ENV_FILE_MAX, true)
+}
+
+/// `parsed`'s lines that are not valid assignments, as one plain sentence
+/// (line numbers and reasons, never values); `None` when every line reads.
+/// A name set again is not an error (the later line wins).
+pub fn unreadable_lines(path: &Path, parsed: &ParsedEnv) -> Option<String> {
+    let bad: Vec<String> = parsed
+        .skipped
+        .iter()
+        .filter(|s| !parsed.replaced.contains(&s.line))
+        .map(|s| format!("line {} ({})", s.line, s.reason))
+        .collect();
+    (!bad.is_empty()).then(|| {
+        format!(
+            "The env file {} has lines that can't be read: {}. Fix them or choose another file",
+            path.display(),
+            bad.join("; ")
+        )
+    })
+}
+
+fn read_with(path: &Path, max: u64, refuse_symlink: bool) -> Result<ParsedEnv, ApiError> {
     let shown = path.display();
-    let meta = std::fs::metadata(path).map_err(|e| {
+    let not_read = |e: std::io::Error| {
         let code = if e.kind() == std::io::ErrorKind::NotFound {
             ApiErrorCode::NotFound
         } else {
             ApiErrorCode::Conflict
         };
         ApiError::new(code, format!("could not read {shown}: {e}"))
-    })?;
+    };
+    if refuse_symlink
+        && std::fs::symlink_metadata(path)
+            .map_err(not_read)?
+            .file_type()
+            .is_symlink()
+    {
+        return Err(conflict(format!(
+            "the env file {shown} is a symlink; choose the file it points to"
+        )));
+    }
+    let meta = std::fs::metadata(path).map_err(not_read)?;
     if !meta.is_file() {
         return Err(conflict(format!("{shown} is not a regular file")));
     }
-    if meta.len() > IMPORT_MAX {
-        return Err(conflict(format!(
+    let too_big = || {
+        conflict(format!(
             "{shown} is larger than {} KiB; use a smaller env file",
-            IMPORT_MAX / 1024
-        )));
+            max / 1024
+        ))
+    };
+    if meta.len() > max {
+        return Err(too_big());
     }
     let bytes =
         std::fs::read(path).map_err(|e| conflict(format!("could not read {shown}: {e}")))?;
-    if bytes.len() as u64 > IMPORT_MAX {
-        return Err(conflict(format!(
-            "{shown} is larger than {} KiB",
-            IMPORT_MAX / 1024
-        )));
+    if bytes.len() as u64 > max {
+        return Err(too_big());
     }
     let text =
         String::from_utf8(bytes).map_err(|_| conflict(format!("{shown} is not UTF-8 text")))?;
@@ -892,7 +941,10 @@ impl SandboxEnvStore {
     /// cannot be read is refused.
     pub fn set_env_file(&self, sandbox: &str, path: Option<PathBuf>) -> Result<(), ApiError> {
         if let Some(p) = &path {
-            read_dotenv(p)?;
+            let parsed = read_env_file(p)?;
+            if let Some(msg) = unreadable_lines(p, &parsed) {
+                return Err(conflict(msg));
+            }
         }
         let _g = self.guard();
         let mut file = self.load(sandbox)?;
@@ -1036,8 +1088,9 @@ impl SandboxEnvStore {
         let mut inherited = app_rows(settings, store);
         let mut env_file_error = None;
         if let Some(path) = &file.env_file {
-            match read_dotenv(path) {
+            match read_env_file(path) {
                 Ok(parsed) => {
+                    env_file_error = unreadable_lines(path, &parsed);
                     let names: BTreeMap<String, ()> =
                         parsed.vars.into_iter().map(|(_, k, _)| (k, ())).collect();
                     inherited.extend(names.into_keys().map(|name| EnvRow {

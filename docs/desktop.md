@@ -502,9 +502,8 @@ Where a new sandbox's environment comes from, later wins
 1. **App-wide variables** (Settings → Environment).
 2. **Provider keys** the agent accepts, and the keys you added for it (the
    resolver: app environment → login-shell import → keychain).
-3. **The sandbox's env file** (`--env-file`, *Load .env file* in the sheet),
-   read with the same `.env` parser as the import (`env_vars::read_dotenv`:
-   quotes, `export`, comments; at most 256 KiB; a symlink is followed).
+3. **The sandbox's env file** (`--env-file`, *Load .env file* in the sheet;
+   see *Env file format* below).
 4. **The sandbox's own variables** (the sheet's *Environment* section,
    `NewAgentReq.env`; later the sandbox's panel).
 5. **`--use-env` picks** (explicit, highest).
@@ -515,6 +514,27 @@ file* (kept as the sandbox's env file and read when it starts; its names join
 the list it inherits) and the app-wide variables it inherits, collapsed to a
 count. The same `nsb-env-editor` component (`desktop/src/components`) is the
 sandbox panel's editor.
+
+**Env file format.** A sandbox's env file and an imported `.env` file are
+read by one parser (`env_vars::parse_dotenv`). A sandbox's env file keeps the
+TUI's `--env-file` guards — not a symlink, a regular file, at most 1 MiB
+(`read_env_file`); an import follows a symlink and takes at most 256 KiB
+(`read_dotenv`). Compared with the earlier desktop reader (the TUI's
+`KEY=value` split):
+
+- quotes are removed: `'…'` is literal, `"…"` takes the escapes `\n`, `\r`,
+  `\t`, `\"` and `\\`; text after the closing quote other than a comment is
+  an error;
+- an unquoted value ends at ` #` (an inline comment);
+- `export KEY=…` is read as `KEY=…`;
+- a name must follow the variable-name rule and not be reserved;
+- no interpolation (`$HOME` stays as written);
+- a name set again: the later line wins.
+
+A line that cannot be read (no `=`, a bad or reserved name, an unclosed
+quote, a value over 32 KiB) is no longer skipped silently: creating or
+recreating the sandbox, and setting the file, are refused with the line
+numbers and reasons (never the values).
 
 Storage. App-wide variables are `settings.json` `env.vars`
 (`[{ name, value?, secret }]`, the value only when not secret). A sandbox's
@@ -551,7 +571,13 @@ new pane when none shows it). The new clone's branch **resumes** at that saved
 ref (`sandbox::BranchStrategy::Resume`, `CreateAgent.resume_branch`; HEAD when
 there is none), so the earlier commits are in it and its next fetch-back only
 moves the ref forward. Only one recreate of a sandbox runs at a time (a
-second is refused). A kill or teardown failure is returned (the clone is kept
+second is refused). Refused up front, before anything is stopped: a sandbox
+with a project but no recorded branch ("This sandbox has no recorded project
+branch, so its work can't be carried over.") and a branch that is the
+project's checked-out branch. In a multi-repo project every sub-repo resumes
+the pane's branch name; a sub-repo whose branch got a `-2` suffix at creation
+has no saved ref under that name and starts at its HEAD (its own saved ref
+`refs/nanosb/<name>-2` is kept, not overwritten). A kill or teardown failure is returned (the clone is kept
 and nothing is recreated); an old supervisor still running after 15 s gives
 "The old sandbox is still stopping. Try Apply and recreate again in a
 moment." (the pane shows it; the saved variables stay pending); the create's

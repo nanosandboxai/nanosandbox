@@ -341,7 +341,11 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             &layers,
         )?
     };
-    // The new clone starts where the old one's work was saved.
+    // The new clone starts where the old one's work was saved; a branch
+    // that can't be resumed is refused before anything is stopped.
+    if let (Some(project), Some(branch)) = (&req.project, &req.branch) {
+        crate::new_agent::check_resume_branch(project, branch)?;
+    }
     prepared.resume_branch = true;
     let status = super::sandboxes::current_status(app)?;
     if !status.compatible {

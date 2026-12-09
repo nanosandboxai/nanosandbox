@@ -676,7 +676,11 @@ fn stop_for_recreate_keeps_the_pane() {
 fn creation_reads_the_env_file_with_the_same_parser() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("agent.env");
-    std::fs::write(&file, "export QUOTED=\"a b\\nc\" # note\nBAD LINE\nPLAIN=v\n").unwrap();
+    std::fs::write(
+        &file,
+        "export QUOTED=\"a b\\nc\" # note\nPLAIN=old\nPLAIN=v\n",
+    )
+    .unwrap();
     let req = NewAgentReq {
         agent: "claude".into(),
         env_file: Some(file),
@@ -707,4 +711,111 @@ fn record_created_refuses_a_variable_without_a_value() {
     let err = sb.record_created(&store, "box", &req).unwrap_err();
     assert!(err.message.contains("type a value for NOVALUE"));
     assert_eq!(store.get("sandbox:box:NOVALUE").unwrap(), None);
+}
+
+#[test]
+fn creation_refuses_unreadable_env_file_lines_by_number() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("agent.env");
+    std::fs::write(
+        &file,
+        format!("GOOD=1\nno equals here\nTOKEN=\"{SECRET}\n1BAD=x\n"),
+    )
+    .unwrap();
+    let req = NewAgentReq {
+        agent: "claude".into(),
+        env_file: Some(file),
+        ..NewAgentReq::default()
+    };
+    let err = agent_env(&req, &|_| None, &[], &EnvLayers::default()).unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    assert!(
+        err.message.contains("line 2 (no = sign)"),
+        "{}",
+        err.message
+    );
+    assert!(
+        err.message
+            .contains("line 3 (the double quote is not closed"),
+        "{}",
+        err.message
+    );
+    assert!(err.message.contains("line 4 ("), "{}", err.message);
+    assert!(!err.message.contains(SECRET), "never a value");
+}
+
+#[test]
+fn a_sandbox_env_file_keeps_the_tui_guards() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real.env");
+    std::fs::write(&real, "A=1\n").unwrap();
+    let link = dir.path().join("link.env");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let err = read_env_file(&link).unwrap_err();
+    assert!(err.message.contains("is a symlink"), "{}", err.message);
+    assert!(read_dotenv(&link).is_ok(), "the import follows a symlink");
+    // 300 KiB: fine for a sandbox's env file (1 MiB), too big for an import.
+    let big = dir.path().join("big.env");
+    std::fs::write(&big, "A=b\n".repeat(75_000)).unwrap();
+    assert!(read_env_file(&big).is_ok());
+    assert!(read_dotenv(&big).is_err());
+    let huge = dir.path().join("huge.env");
+    std::fs::write(&huge, "A=b\n".repeat(270_000)).unwrap();
+    assert!(read_env_file(&huge)
+        .unwrap_err()
+        .message
+        .contains("1024 KiB"));
+    let sb = SandboxEnvStore::new(dir.path().join("sb"));
+    assert!(sb.set_env_file("box", Some(link)).is_err());
+    let bad = dir.path().join("bad.env");
+    std::fs::write(&bad, "oops\n").unwrap();
+    assert!(sb
+        .set_env_file("box", Some(bad))
+        .unwrap_err()
+        .message
+        .contains("line 1 (no = sign)"));
+}
+
+#[test]
+fn recreate_refuses_a_project_without_a_recorded_branch() {
+    use crate::store::PaneMode;
+    let mut p = pane(PaneMode::Interactive);
+    p.branch = None;
+    let err = recreate_request("claude-1", None, Some(&p), None).unwrap_err();
+    assert_eq!(
+        err.message,
+        "This sandbox has no recorded project branch, so its work can't be carried over"
+    );
+    // No project: nothing to carry over, so it may be recreated.
+    p.project = None;
+    assert!(recreate_request("claude-1", None, Some(&p), None).is_ok());
+}
+
+#[test]
+fn recreate_refuses_the_projects_checked_out_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(dir.path().join("f"), "x").unwrap();
+    git(&["add", "f"]);
+    git(&["commit", "-qm", "init"]);
+    let err = crate::new_agent::check_resume_branch(dir.path(), "main").unwrap_err();
+    assert!(
+        err.message.contains("checked-out branch"),
+        "{}",
+        err.message
+    );
+    assert!(crate::new_agent::check_resume_branch(dir.path(), "nanosb/abc12345").is_ok());
 }
