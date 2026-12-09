@@ -473,24 +473,40 @@ fn drive_step(
         "volume_create" => {
             let volume: VolumeSpec = serde_json::from_value(expect["volume"].clone())
                 .map_err(|e| format!("bad volume spec: {e}"))?;
-            if let Some(info) = drive(state, || sb.unwrap().volume_create(volume))? {
+            // No `name` in the step = the host-level form (helper registry).
+            let created = match &sb {
+                Some(sb) => drive(state, || sb.volume_create(volume))?,
+                None => drive(state, || client.volume_create(volume))?,
+            };
+            if let Some(info) = created {
                 state.volume_created = Some(info.name);
             }
         }
         "volume_list" => {
-            if let Some(vols) = drive(state, || sb.unwrap().volume_list())? {
+            let listed = match &sb {
+                Some(sb) => drive(state, || sb.volume_list())?,
+                None => drive(state, || client.volume_list())?,
+            };
+            if let Some(vols) = listed {
                 state.volumes = Some(vols);
             }
         }
         "volume_get" => {
             let volume = expect["volume"].as_str().unwrap();
-            if let Some(info) = drive(state, || sb.unwrap().volume_get(volume))? {
+            let got = match &sb {
+                Some(sb) => drive(state, || sb.volume_get(volume))?,
+                None => drive(state, || client.volume_get(volume))?,
+            };
+            if let Some(info) = got {
                 state.volume_get = Some(info);
             }
         }
         "volume_remove" => {
             let volume = expect["volume"].as_str().unwrap();
-            ack(state, || sb.unwrap().volume_remove(volume), "remove_acked")?;
+            match &sb {
+                Some(sb) => ack(state, || sb.volume_remove(volume), "remove_acked")?,
+                None => ack(state, || client.volume_remove(volume), "remove_acked")?,
+            }
         }
         "mount_add" => {
             let mount: MountSpec = serde_json::from_value(expect["mount"].clone())

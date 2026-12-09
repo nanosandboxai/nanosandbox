@@ -13,7 +13,7 @@ sdk/conformance/
 ```
 
 Helper-only scenarios for verbs the language SDKs do not wrap yet (currently
-`images`) live in `crates/conformance/scenarios/` and are run only by the Rust
+`images` and the host-level, name-less volume verbs) live in `crates/conformance/scenarios/` and are run only by the Rust
 reference driver (`cargo test -p nanosb-conformance`).
 
 ## What this verifies

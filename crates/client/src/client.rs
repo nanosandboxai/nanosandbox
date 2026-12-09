@@ -256,6 +256,65 @@ impl SandboxClient {
     }
 
     // ── volumes (sandbox-independent surface mirrored per language) ─────
+    //
+    // Host-level: these send no sandbox `name`, so the helper answers from
+    // the host volume registry (`$NANOSB_HOME/volumes`) with no sandbox
+    // running. The per-sandbox [`Sandbox::volume_list`] & co. are unchanged.
+
+    /// List every volume in the host registry.
+    pub fn volume_list(&self) -> Result<Vec<VolumeInfo>> {
+        match self.call(&VolumeList { name: None })? {
+            Response::Volumes { volumes } => Ok(volumes),
+            other => Err(Error::unexpected(format!("{other:?}"))),
+        }
+    }
+
+    /// Create a volume in the host registry (`invalid_state` if the name is
+    /// taken).
+    pub fn volume_create(&self, volume: VolumeSpec) -> Result<VolumeInfo> {
+        match self.call(&VolumeCreate(nanosb_protocol::VolumeCreateSpec {
+            name: None,
+            volume,
+        }))? {
+            Response::Volume(v) => Ok(v),
+            other => Err(Error::unexpected(format!("{other:?}"))),
+        }
+    }
+
+    /// Get one volume from the host registry.
+    pub fn volume_get(&self, volume: &str) -> Result<VolumeInfo> {
+        match self.call(&VolumeGet(nanosb_protocol::VolumeRef {
+            name: None,
+            volume: volume.to_string(),
+        }))? {
+            Response::Volume(v) => Ok(v),
+            other => Err(Error::unexpected(format!("{other:?}"))),
+        }
+    }
+
+    /// The host path backing a volume: its disk image or directory, else the
+    /// resolved `$NANOSB_HOME/volumes/<name>` path.
+    pub fn volume_fs(&self, volume: &str) -> Result<PathBuf> {
+        let info = self.volume_get(volume)?;
+        Ok(match info.disk_image.or(info.dir) {
+            Some(path) => PathBuf::from(path),
+            None => nanosb_home().join("volumes").join(volume),
+        })
+    }
+
+    /// Remove a volume from the host registry. The helper refuses
+    /// (`invalid_state`) while a running sandbox mounts it.
+    pub fn volume_remove(&self, volume: &str) -> Result<()> {
+        match self.call(&VolumeRemove(nanosb_protocol::VolumeRef {
+            name: None,
+            volume: volume.to_string(),
+        }))? {
+            Response::Ok { .. } => Ok(()),
+            other => Err(Error::unexpected(format!("{other:?}"))),
+        }
+    }
+
+    // ── snapshots ──────────────────────────────────────────────────────
 
     /// List snapshots known to the helper.
     pub fn snapshots(&self) -> Result<Vec<SnapshotInfo>> {
@@ -2054,6 +2113,57 @@ mod tests {
         sb.fs_read_stream("/tmp/x", 3, |chunk| out.extend_from_slice(chunk))
             .unwrap();
         assert_eq!(out, b"hello");
+    }
+
+    #[test]
+    fn host_volume_calls_send_no_sandbox_name() {
+        let h = FakeHelper::start();
+        h.push_script(r#"{"type":"volumes","volumes":[]}"#);
+        h.push_script(r#"{"type":"volume","name":"data","dir":"/tmp/vol-data","used_bytes":0}"#);
+        h.push_script(r#"{"type":"volume","name":"data","dir":"/tmp/vol-data","used_bytes":0}"#);
+        h.push_script(r#"{"type":"volume","name":"img","disk_image":"/v/img.raw","used_bytes":0}"#);
+        h.push_script(r#"{"type":"ok","version":"1"}"#);
+        let c = SandboxClient::connect(h.path()).unwrap();
+        assert!(c.volume_list().unwrap().is_empty());
+        let spec = crate::VolumeBuilder::new("data").build();
+        assert_eq!(c.volume_create(spec).unwrap().name, "data");
+        assert_eq!(
+            c.volume_get("data").unwrap().dir.as_deref(),
+            Some("/tmp/vol-data")
+        );
+        assert_eq!(c.volume_fs("img").unwrap(), PathBuf::from("/v/img.raw"));
+        c.volume_remove("data").unwrap();
+        let reqs = h.requests();
+        let kinds: Vec<serde_json::Value> = reqs
+            .iter()
+            .map(|r| serde_json::from_str::<serde_json::Value>(r).unwrap())
+            .collect();
+        let types: Vec<&str> = kinds.iter().map(|v| v["type"].as_str().unwrap()).collect();
+        assert_eq!(
+            types,
+            [
+                "volume_list",
+                "volume_create",
+                "volume_get",
+                "volume_get",
+                "volume_remove"
+            ]
+        );
+        assert!(
+            kinds.iter().all(|v| v.get("name").is_none()),
+            "host-level calls must omit the sandbox name: {reqs:?}"
+        );
+    }
+
+    #[test]
+    fn host_volume_remove_surfaces_the_refusal() {
+        let h = FakeHelper::start();
+        h.push_script(
+            r#"{"type":"error","code":"invalid_state","message":"volume 'pg' is mounted by running sandbox(es): pg-test; stop them first"}"#,
+        );
+        let c = SandboxClient::connect(h.path()).unwrap();
+        let err = c.volume_remove("pg").unwrap_err();
+        assert!(err.to_string().contains("pg-test"), "{err}");
     }
 
     #[test]
