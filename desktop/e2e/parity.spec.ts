@@ -71,6 +71,16 @@ test.describe("parity", () => {
     await panelApp(page, "panel-narrow-app.png", 260);
   });
 
+  test("parity_panel_env_app", async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 640 });
+    await openScreen(page, "ws");
+    const drawer = page.locator("nsb-workspace nsb-ws-drawer");
+    await drawer.locator("button.count", { hasText: "Env" }).click();
+    await drawer.locator("nsb-env-editor").getByRole("button", { name: /Inherited/ }).click();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/panel-env-app.png" });
+  });
+
   test("parity_ws_tabs_app", async ({ page }) => {
     await openScreen(page, "ws");
     await page.waitForTimeout(1200);

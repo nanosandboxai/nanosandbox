@@ -39,6 +39,8 @@ import "@nanosandbox/ui/tooltip";
 import { failedTitle, type Confirm } from "./confirm";
 import { barIcon, kitIcon, type BarIconName } from "./icons";
 import "./nsb-drawer-snapshots";
+import "./nsb-panel-env";
+import type { EnvChangedDetail } from "./nsb-panel-env";
 import { wsDrawerStyles } from "./ws-drawer.styles";
 
 /** Detail of `nsb-show`: text for the workspace's output area. */
@@ -118,8 +120,8 @@ export function envCount(env: SandboxEnv): number {
  *   Sandboxes, Copy name); project and branch; CPU and RAM meters from the
  *   `metrics` feed (only with the runtime's `metrics` capability); and the
  *   **Env N**, **MCP N**, **Snapshots N** counts, each opening an
- *   `nsb-sheet` (Env: the sandbox's own variables and the inherited ones;
- *   Snapshots: the Sandboxes drawer's tab).
+ *   `nsb-sheet` (Env: `nsb-panel-env`, the sandbox's own variables and the
+ *   inherited ones; Snapshots: the Sandboxes drawer's tab).
  * - **Changed files:** `git status` of the pane's project clone with +/−
  *   line counts; a click shows the file's first 40 diff lines inline, a
  *   second hides them.
@@ -129,8 +131,8 @@ export function envCount(env: SandboxEnv): number {
  *   [`NARROW_PANEL`] px: icons only, with tooltips.
  *
  * Fires `nsb-show` (ShowDetail), `nsb-panel-action` (PanelActionDetail),
- * and `nsb-open-sandbox` (detail: the sandbox name); every outcome is a
- * notification (`notify`).
+ * `nsb-open-sandbox` (detail: the sandbox name) and, from the Env sheet,
+ * `nsb-recreated`; every outcome is a notification (`notify`).
  */
 export class NsbWsDrawer extends LitElement {
   static properties = {
@@ -594,20 +596,18 @@ export class NsbWsDrawer extends LitElement {
     return html`<nsb-sheet
         class="env"
         heading="Environment"
-        sub="${pane.sandbox} · the variables it gets"
+        sub="${pane.sandbox} · saved changes apply when the sandbox is recreated"
         .open=${s === "env"}
         @close=${() => this.closeSheet()}
       >
         ${s === "env"
           ? this.env
-            ? html`<div class="mcp">
-                ${[...this.env.own, ...this.env.inherited].map(
-                  (v) => html`<div>
-                    <span class="mono">${v.name}</span><span class="cmd">${v.secret ? "secret" : (v.value ?? "")}</span>
-                    <nsb-chip>${v.source === "Sandbox" ? "This sandbox" : v.source === "File" ? "Env file" : "App-wide"}</nsb-chip>
-                  </div>`
-                )}
-              </div>`
+            ? html`<nsb-panel-env
+                .sandbox=${pane.sandbox}
+                .env=${this.env}
+                .store=${this.store}
+                @nsb-env-changed=${(e: CustomEvent<EnvChangedDetail>) => (this.env = e.detail)}
+              ></nsb-panel-env>`
             : html`<p class="note">This sandbox's environment could not be read.</p>`
           : nothing}
       </nsb-sheet>

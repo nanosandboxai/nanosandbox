@@ -82,7 +82,32 @@ test("create_a_sandbox_with_its_own_variable_and_see_it_listed", async ({ page }
   // The Workspace panel's Env sheet lists the new sandbox's own variables.
   await page.locator("nsb-ws-drawer").getByRole("toolbar", { name: "Sandbox actions" }).getByRole("button", { name: "Env", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Environment" })).toBeVisible();
-  await expect(page.locator("nsb-ws-drawer nsb-sheet.env")).toContainText("FEATURE_FLAG");
+  await expect(page.locator('nsb-ws-drawer nsb-env-editor table[aria-label="Variables"] tbody tr')).toContainText("FEATURE_FLAG");
+});
+
+// The panel's Env sheet: add a variable to the sandbox, see it listed and
+// counted, with "applies when you recreate" and Apply and recreate.
+test("panel_env_sheet_adds_a_sandbox_variable", async ({ page }) => {
+  await openScreen(page, "ws");
+  const drawer = page.locator("nsb-ws-drawer");
+  await expect(drawer.locator(".counts")).toContainText("Env 4");
+  await drawer.locator("button.count", { hasText: "Env" }).click();
+  const sheet = page.getByRole("dialog", { name: "Environment" });
+  await expect(sheet).toBeVisible();
+  const env = drawer.locator("nsb-env-editor");
+  await expect(env.locator('table[aria-label="Variables"] tbody tr')).toHaveCount(1);
+  await env.getByRole("button", { name: "Add variable" }).click();
+  const form = page.locator("nsb-dialog.var-form");
+  await form.locator("nsb-text-field.name input").fill("API_URL");
+  await form.getByRole("textbox", { name: "Value for the new variable" }).fill("http://localhost:8080");
+  await form.locator("nsb-button", { hasText: "Add variable" }).click();
+  await expect(form).toHaveJSProperty("open", false);
+  await expect(env.locator('table[aria-label="Variables"] tbody tr')).toHaveCount(2);
+  await expect(env.locator('table[aria-label="Variables"]')).toContainText("API_URL");
+  await expect(env).toContainText("Saved. Applies when you recreate the sandbox.");
+  await expect(env.getByRole("button", { name: "Apply and recreate" })).toBeVisible();
+  await expect(page.locator("nsb-toaster nsb-toast")).toContainText("API_URL added");
+  await expect(drawer.locator(".counts")).toContainText("Env 5");
 });
 
 // Parity capture of the sheet's Environment section (NSB_PARITY=1).

@@ -47,6 +47,7 @@ import type { NsbPane, PaneActionDetail } from "./nsb-pane";
 import type { RecentProject } from "./nsb-first-run";
 import type { ViewKey } from "./nsb-rail";
 import type { PanelActionDetail, ShowDetail } from "./nsb-ws-drawer";
+import type { RecreatedDetail } from "./nsb-panel-env";
 import type { BarAction } from "./nsb-ws-bar";
 import type { TabAction, TabItem } from "./nsb-ws-tabs";
 import "./nsb-pane";
@@ -500,6 +501,7 @@ export class NsbWorkspace extends LitElement {
       .width=${width}
       @nsb-show=${(e: CustomEvent<ShowDetail>) => this.show(e.detail.text, e.detail.error)}
       @nsb-panel-action=${(e: CustomEvent<PanelActionDetail>) => this.onPanelAction(e.detail)}
+      @nsb-recreated=${(e: CustomEvent<RecreatedDetail>) => void this.focusPane(e.detail.paneId, false)}
     ></nsb-ws-drawer>`;
   }
 

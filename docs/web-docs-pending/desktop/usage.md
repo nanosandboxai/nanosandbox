@@ -163,9 +163,10 @@ tab):
   panel is narrower than 300 px the bar shows icons only; hover one for its
   name.
 
-**Env** lists the variables the sandbox gets: its own and, with their
-source, the app-wide and env-file ones it inherits. A secret's value is never
-shown.
+**Env** lists the sandbox's own variables, which you can add, edit, delete or
+import from a `.env` file, and, collapsed, the app-wide ones it inherits
+(read-only). A change is saved at once and applies when the sandbox is
+recreated: the sheet says so and offers *Apply and recreate*.
 
 Drag the line between the panes and the panel to make the panel wider or
 narrower (260 to 560 px, at most half the window's Workspace); with the line

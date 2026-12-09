@@ -505,7 +505,7 @@ Where a new sandbox's environment comes from, later wins
 3. **The sandbox's env file** (`--env-file`, *Load .env file* in the sheet;
    see *Env file format* below).
 4. **The sandbox's own variables** (the sheet's *Environment* section,
-   `NewAgentReq.env`; later the sandbox's panel).
+   `NewAgentReq.env`; later the [sandbox panel](#sandbox-panel)'s Env sheet).
 5. **`--use-env` picks** (explicit, highest).
 
 The New sandbox sheet's **Environment** section shows the sandbox's own
@@ -734,9 +734,15 @@ splitter's 260–560 px:
   session; the pane's terminal is the sandbox's exec PTY). Under 300 px the
   bar shows icons only, each with an `nsb-tooltip` and an accessible name.
 
-The **Env sheet** lists the variables the sandbox gets — its own, then the
-app-wide and env-file ones it inherits — with their source; a secret shows
-as "secret", never its value.
+The **Env sheet** hosts `nsb-env-editor` (`nsb-panel-env`): the sandbox's own
+variables editable (`sandbox_env_set` / `sandbox_env_delete`, *Import .env
+file* → `env_import_preview` + `sandbox_env_import_apply`, *Remove* of the env
+file → `sandbox_env_file_set`), the app-wide and env-file variables it
+inherits read-only. A secret's value goes to the keychain and never comes
+back. Saved changes apply when the sandbox is recreated: the editor shows
+"Saved. Applies when you recreate the sandbox." with **Apply and recreate**
+(`sandbox_recreate`, confirmed first; the Workspace then focuses the new
+pane). Every outcome is a [notification](#notifications).
 
 ### Start-up progress
 

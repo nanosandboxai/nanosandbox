@@ -9,6 +9,8 @@ import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import { clearIpc, ipcCalls, stubIpc, type IpcHandlers } from "./support/ipc";
 import { NARROW_PANEL, deltaParts, envCount, panelTone, type NsbWsDrawer, type PanelActionDetail } from "../src/components/nsb-ws-drawer";
 import "../src/components/nsb-ws-drawer";
+import type { NsbPanelEnv } from "../src/components/nsb-panel-env";
+import type { EnvChangeDetail } from "../src/components/nsb-env-editor";
 import type { NsbSheet } from "@nanosandbox/ui/sheet";
 import type { NsbMenu } from "@nanosandbox/ui/menu";
 import { noticeStore } from "../src/notices";
@@ -133,7 +135,8 @@ describe("nsb-ws-drawer", () => {
     chips[0]?.click();
     await el.updateComplete;
     expect(open()).toEqual(["Environment"]);
-    expect(text(r.querySelector("nsb-sheet.env .mcp"))).toBe("RUST_LOGdebug This sandbox GITHUB_TOKENsecret App-wide NODE_ENVdevelopment App-wide RUST_LOGinfo App-wide");
+    const env = r.querySelector<NsbPanelEnv>("nsb-panel-env");
+    expect([env?.sandbox, env?.env?.own.length, env?.store]).toEqual(["claude-3cf31efa", 1, "macOS Keychain"]);
     el.sheet = null;
     chips[1]?.click();
     await el.updateComplete;
@@ -261,6 +264,45 @@ describe("nsb-ws-drawer", () => {
     await el.onMenu("sandboxes");
     await el.onMenu("kill");
     expect(seen).toEqual(["claude-3cf31efa", { action: "kill", id: 1 }]);
+  });
+
+  it("the_env_sheet_saves_through_the_sandbox_env_commands", async () => {
+    const saved: unknown[] = [];
+    const after: SandboxEnv = { ...ENV, own: [...ENV.own, { name: "API_URL", value: "http://x", secret: false, source: "Sandbox", missing: false }], pending: true };
+    const el = await mount({}, {
+      sandbox_env_set: (a) => {
+        saved.push([a.name, a.var]);
+        return after;
+      },
+      sandbox_recreate: (a) => {
+        saved.push(["recreate", a.name]);
+        return 7;
+      }
+    });
+    el.sheet = "env";
+    await el.updateComplete;
+    const host = root(el).querySelector<NsbPanelEnv>("nsb-panel-env");
+    await host?.updateComplete;
+    const editor = host?.shadowRoot?.querySelector("nsb-env-editor");
+    expect(editor?.hasAttribute("recreate")).toBe(true);
+    let work: Promise<unknown> | null = null;
+    const detail: EnvChangeDetail = { name: "API_URL", value: "http://x", secret: false, respondWith: (p) => (work = p) };
+    editor?.dispatchEvent(new CustomEvent("nsb-env-add", { detail, bubbles: true, composed: true }));
+    await work;
+    expect(saved).toEqual([["claude-3cf31efa", { name: "API_URL", value: "http://x", secret: false }]]);
+    await el.updateComplete;
+    // The chip counts the new variable; the editor shows "applies when recreated".
+    expect(text(root(el).querySelector(".counts"))).toBe("Env 4 MCP 1 Snapshots 2");
+    expect(host?.env?.pending).toBe(true);
+    expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "API_URL added" });
+    // Apply and recreate (confirmed in the editor) recreates the sandbox.
+    const recreated: unknown[] = [];
+    el.addEventListener("nsb-recreated", (e) => recreated.push((e as CustomEvent).detail));
+    let again: Promise<unknown> | null = null;
+    editor?.dispatchEvent(new CustomEvent("nsb-env-recreate", { detail: { respondWith: (p: Promise<unknown>) => (again = p) }, bubbles: true, composed: true }));
+    await again;
+    expect(saved.at(-1)).toEqual(["recreate", "claude-3cf31efa"]);
+    expect(recreated).toEqual([{ sandbox: "claude-3cf31efa", paneId: 7 }]);
   });
 
   it("helpers", () => {
