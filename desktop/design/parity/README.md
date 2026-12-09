@@ -58,7 +58,8 @@ from either
 
 The sketch is served by `npm --prefix desktop run dev` at
 http://localhost:1420/design/sketches/index.html (keys 1–9 switch screens, in
-the nav's order).
+the nav's order). The Playwright run starts its own vite on port 1431, so it
+never attaches to a `tauri dev` server.
 
 The PNGs here are kept as historical evidence: they were captured with
 headless Chrome (Playwright, `channel: "chrome"`) at device scale 1 from the

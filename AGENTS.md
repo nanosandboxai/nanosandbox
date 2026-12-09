@@ -66,7 +66,8 @@ npm --prefix desktop run build
 # UI kit (@nanosandbox/ui): Vitest + happy-dom, then tsc + library build +
 # the 25 KB gz size gate (whole kit, Lit excluded)
 npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build
-# Desktop app: browser tests (Playwright, against `vite` + a test-only IPC stub
+# Desktop app: browser tests (Playwright, against its own `vite` on port 1431,
+# never the `tauri dev` server on 1420, + a test-only IPC stub
 # injected by desktop/e2e/support — the app itself has no mock;
 # needs Playwright's Chromium: `npx --prefix desktop playwright install chromium`)
 npm --prefix desktop run test:e2e
