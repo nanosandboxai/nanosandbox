@@ -10,9 +10,13 @@
 - `78c8c5b7` — fix CRI app-container VM boot (IRQs, cmdline, GSIs); load the workload env from `NANOSB_ENV_FILE`
 - `e43537c1` — fix extra-virtiofs parser so every `KRUN_EXTRA_MOUNTS` entry mounts
 - `a35080e9` — `mkdir -p` extra mount targets (nested agent-state dirs)
+- `9fbc8426` — unlink the `NANOSB_ENV_FILE` boot env file once loaded (truncate
+  on failure) and unset the `KRUN_SCRUB_ENV` names (plus `NANOSB_ENV_FILE` /
+  `KRUN_SCRUB_ENV`) in the PID-1 workload before exec; the exec agent, spawned
+  first, keeps them
 
 `runtime/scripts/build-libkrun.sh` builds that branch at the pinned SHA
-(`a35080e9`, the `nanosandbox` tip as of 2026-12-09; it contains `78c8c5b7`)
+(`9fbc8426`, the `nanosandbox` tip as of 2026-12-09; it contains `78c8c5b7`)
 and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 
