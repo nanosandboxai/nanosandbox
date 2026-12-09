@@ -338,9 +338,15 @@ fn agent_creation_resolves_env_file_then_env_then_shell_then_keychain() {
         ..Default::default()
     };
     let resolved = |r: &KeyResolver, req: &NewAgentReq| {
-        prepare(req, &|k: &str| r.lookup().value(k), &r.custom(), false)
-            .map(|p| p.config.sandbox.env.get("CODEX_API_KEY").cloned())
-            .unwrap()
+        prepare(
+            req,
+            &|k: &str| r.lookup().value(k),
+            &r.custom(),
+            false,
+            &Default::default(),
+        )
+        .map(|p| p.config.sandbox.env.get("CODEX_API_KEY").cloned())
+        .unwrap()
     };
     // A keychain-only key is enough to create the agent.
     assert_eq!(resolved(&r, &req).as_deref(), Some("from-keychain"));
@@ -678,7 +684,13 @@ fn added_keys_reach_only_the_chosen_agents() {
             ..Default::default()
         };
         let lookup = r.lookup();
-        agent_env(&req, &|k: &str| lookup.value(k), &r.custom()).unwrap()
+        agent_env(
+            &req,
+            &|k: &str| lookup.value(k),
+            &r.custom(),
+            &Default::default(),
+        )
+        .unwrap()
     };
     let claude = env_for("claude");
     assert_eq!(

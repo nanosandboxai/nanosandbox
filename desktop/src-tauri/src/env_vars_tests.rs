@@ -1,0 +1,638 @@
+use super::*;
+use crate::keys::MemoryStore;
+use crate::new_agent::{agent_env, recreate_request, EnvLayers};
+
+const SECRET: &str = "sk-env-VALUE-never-shown-0123456789";
+
+fn settings_in(dir: &Path) -> SettingsStore {
+    SettingsStore::open(crate::settings_store::settings_file(dir))
+}
+
+fn input(name: &str, value: Option<&str>, secret: bool) -> EnvInput {
+    EnvInput {
+        name: name.into(),
+        value: value.map(str::to_string),
+        secret,
+    }
+}
+
+/// Every file under `dir`, read as text.
+fn files_text(dir: &Path) -> String {
+    let mut out = String::new();
+    for entry in walk(dir) {
+        out.push_str(&std::fs::read_to_string(entry).unwrap_or_default());
+    }
+    out
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+// ── Names and values ──────────────────────────────────────────────────────
+
+#[test]
+fn names_follow_the_rule_and_reserved_names_are_refused() {
+    for ok in ["A", "_", "my_var", "GITHUB_TOKEN", "a1", &"X".repeat(128)] {
+        assert!(check_name(ok).is_ok(), "{ok}");
+    }
+    for bad in ["", "1A", "A-B", "A B", "Ä", "A=B", &"X".repeat(129)] {
+        assert!(check_name(bad).is_err(), "{bad}");
+    }
+    for reserved in [
+        "PATH",
+        "HOME",
+        "USER",
+        "SHELL",
+        "TERM",
+        "LANG",
+        "PWD",
+        "TMPDIR",
+        "LD_PRELOAD",
+        "DYLD_INSERT_LIBRARIES",
+        "NANOSB_HOME",
+        "KRUN_INIT",
+    ] {
+        let err = check_name(reserved).unwrap_err();
+        assert!(err.contains("reserved"), "{reserved}: {err}");
+    }
+}
+
+#[test]
+fn values_are_bounded_and_have_no_nul() {
+    assert!(check_value("A", "").is_ok());
+    assert!(check_value("A", &"v".repeat(VALUE_MAX)).is_ok());
+    let long = check_value("A", &"v".repeat(VALUE_MAX + 1)).unwrap_err();
+    assert!(long.contains("32 KiB"), "{long}");
+    let nul = check_value("A", &format!("{SECRET}\0")).unwrap_err();
+    assert!(!nul.contains(SECRET), "a message never shows the value");
+}
+
+// ── Parser ────────────────────────────────────────────────────────────────
+
+#[test]
+fn dotenv_parses_every_form() {
+    let text = concat!(
+        "# a comment\n",
+        "\n",
+        "PLAIN=value\n",
+        "export EXPORTED=yes\n",
+        "SPACED = around \n",
+        "EMPTY=\n",
+        "INLINE=abc # a comment\n",
+        "HASH=a#b\n",
+        "DOUBLE=\"two\\nlines \\\"q\\\" \\\\ \\t\" # trailing\n",
+        "SINGLE='no \\n escapes $HOME'\n",
+        "NOINTERP=$HOME/${USER_X}\n",
+        "CRLF=windows\r\n",
+        "  INDENTED=ok\n",
+    );
+    let p = parse_dotenv(text);
+    assert!(p.skipped.is_empty(), "{:?}", p.skipped);
+    let got: Vec<(&str, &str)> = p
+        .vars
+        .iter()
+        .map(|(_, n, v)| (n.as_str(), v.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("PLAIN", "value"),
+            ("EXPORTED", "yes"),
+            ("SPACED", "around"),
+            ("EMPTY", ""),
+            ("INLINE", "abc"),
+            ("HASH", "a#b"),
+            ("DOUBLE", "two\nlines \"q\" \\ \t"),
+            ("SINGLE", "no \\n escapes $HOME"),
+            ("NOINTERP", "$HOME/${USER_X}"),
+            ("CRLF", "windows"),
+            ("INDENTED", "ok"),
+        ]
+    );
+    assert_eq!(p.vars[0].0, 3, "1-based line numbers");
+}
+
+#[test]
+fn dotenv_reports_skipped_lines_with_reasons() {
+    let text = concat!(
+        "no equals sign\n",
+        "1BAD=x\n",
+        "PATH=/usr/bin\n",
+        "OPEN=\"never closed\n",
+        "OPEN2='never closed\n",
+        "AFTER=\"x\" junk\n",
+        "TWICE=first\n",
+        "TWICE=second\n",
+        "exportNOSPACE=1\n",
+    );
+    let p = parse_dotenv(text);
+    let reasons: Vec<(u32, &str)> = p
+        .skipped
+        .iter()
+        .map(|s| (s.line, s.reason.as_str()))
+        .collect();
+    assert_eq!(reasons[0], (1, "no = sign"));
+    assert!(
+        reasons[1].1.contains("not a valid variable name"),
+        "{reasons:?}"
+    );
+    assert!(reasons[2].1.contains("reserved"), "{reasons:?}");
+    assert!(
+        reasons[3].1.contains("double quote is not closed"),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons[4].1.contains("single quote is not closed"),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons[5].1.contains("after the closing quote"),
+        "{reasons:?}"
+    );
+    assert_eq!(reasons[6], (7, "TWICE is set again on line 8"));
+    assert_eq!(p.get("TWICE"), Some("second"));
+    // `exportNOSPACE` is a name, not `export`.
+    assert_eq!(p.get("exportNOSPACE"), Some("1"));
+    assert_eq!(p.vars.len(), 2);
+}
+
+#[test]
+fn dotenv_files_over_256_kib_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let small = dir.path().join("ok.env");
+    std::fs::write(&small, format!("A={}\n", "v".repeat(1000))).unwrap();
+    assert_eq!(read_dotenv(&small).unwrap().vars.len(), 1);
+    let big = dir.path().join("big.env");
+    std::fs::write(&big, "A=b\n".repeat(70_000)).unwrap();
+    let err = read_dotenv(&big).unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    assert!(err.message.contains("256 KiB"), "{}", err.message);
+    let bin = dir.path().join("bin.env");
+    std::fs::write(&bin, [0xff, 0xfe, b'=']).unwrap();
+    assert!(read_dotenv(&bin).unwrap_err().message.contains("UTF-8"));
+    assert_eq!(
+        read_dotenv(&dir.path().join("gone.env")).unwrap_err().code,
+        ApiErrorCode::NotFound
+    );
+    assert!(read_dotenv(dir.path()).is_err(), "a directory");
+}
+
+#[test]
+fn preview_withholds_values_of_secret_looking_rows() {
+    let p = parse_dotenv(&format!("API_KEY={SECRET}\nREGION=eu\nGH_TOKEN=t\n"));
+    let existing = BTreeSet::from(["REGION".to_string()]);
+    let pv = preview(Path::new("/x/.env"), &p, &existing);
+    let json = serde_json::to_string(&pv).unwrap();
+    assert!(
+        !json.contains(SECRET),
+        "a secret-looking value stays in Rust"
+    );
+    assert_eq!(pv.rows[0].value, None);
+    assert!(pv.rows[0].secret);
+    assert_eq!(pv.rows[1].value.as_deref(), Some("eu"));
+    assert!(!pv.rows[1].secret);
+    assert!(pv.rows[1].exists);
+    assert!(!pv.rows[0].exists);
+    assert!(pv.rows[2].secret);
+}
+
+// ── Input ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn inputs_never_serialize_or_print_a_secret_value() {
+    let req = NewAgentReq {
+        agent: "claude".into(),
+        env: vec![
+            input("API_TOKEN", Some(SECRET), true),
+            input("REGION", Some("eu"), false),
+        ],
+        ..NewAgentReq::default()
+    };
+    let json = serde_json::to_string(&req).unwrap();
+    assert!(!json.contains(SECRET), "{json}");
+    assert!(json.contains("\"REGION\""));
+    assert!(json.contains("\"eu\""), "a plain value is kept");
+    let debug = format!("{req:?}");
+    assert!(
+        !debug.contains(SECRET) && !debug.contains("\"eu\""),
+        "{debug}"
+    );
+    // The UI's JSON still deserializes with the value.
+    let back: EnvInput = serde_json::from_str(&format!(
+        r#"{{"name":"A","value":"{SECRET}","secret":true}}"#
+    ))
+    .unwrap();
+    assert_eq!(back.value.as_deref(), Some(SECRET));
+}
+
+#[test]
+fn inputs_layer_checks_names_values_and_duplicates() {
+    let ok = inputs_layer(&[input("A", Some("1"), false), input("B", Some("2"), true)]).unwrap();
+    assert_eq!(ok, vec![("A".into(), "1".into()), ("B".into(), "2".into())]);
+    assert!(inputs_layer(&[input("A", Some("1"), false), input("A", Some("2"), false)]).is_err());
+    assert!(inputs_layer(&[input("HOME", Some("1"), false)]).is_err());
+    assert!(inputs_layer(&[input("A", None, false)]).is_err());
+}
+
+// ── App-wide ──────────────────────────────────────────────────────────────
+
+#[test]
+fn app_secrets_live_only_in_the_keychain() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    app_set(&settings, &store, &input("API_TOKEN", Some(SECRET), true)).unwrap();
+    app_set(&settings, &store, &input("REGION", Some("eu"), false)).unwrap();
+
+    assert_eq!(store.get("env:API_TOKEN").unwrap().as_deref(), Some(SECRET));
+    assert!(
+        !files_text(dir.path()).contains(SECRET),
+        "settings.json has no secret"
+    );
+    let rows = app_rows(&settings, &store);
+    let json = serde_json::to_string(&rows).unwrap();
+    assert!(!json.contains(SECRET), "{json}");
+    assert_eq!(rows[0].value, None);
+    assert!(rows[0].secret && !rows[0].missing);
+    assert_eq!(rows[1].value.as_deref(), Some("eu"));
+
+    // Edit keeps the value when only Secret changes; plain → keychain entry gone.
+    app_set(&settings, &store, &input("API_TOKEN", None, false)).unwrap();
+    assert_eq!(store.get("env:API_TOKEN").unwrap(), None);
+    assert_eq!(
+        settings.get().env.vars[0].value.as_deref(),
+        Some(SECRET),
+        "now a plain value"
+    );
+    app_set(&settings, &store, &input("API_TOKEN", None, true)).unwrap();
+    assert_eq!(store.get("env:API_TOKEN").unwrap().as_deref(), Some(SECRET));
+    assert_eq!(settings.get().env.vars[0].value, None);
+
+    app_delete(&settings, &store, "API_TOKEN").unwrap();
+    assert_eq!(store.get("env:API_TOKEN").unwrap(), None);
+    assert_eq!(settings.get().env.vars.len(), 1);
+    assert_eq!(
+        app_delete(&settings, &store, "API_TOKEN").unwrap_err().code,
+        ApiErrorCode::NotFound
+    );
+}
+
+#[test]
+fn app_set_refuses_bad_names_and_missing_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    assert!(app_set(&settings, &store, &input("PATH", Some("x"), false)).is_err());
+    assert!(app_set(&settings, &store, &input("NEW", None, false)).is_err());
+    assert!(app_set(&settings, &store, &input("S", Some(""), true)).is_err());
+    assert!(settings.get().env.vars.is_empty());
+}
+
+#[test]
+fn app_layer_reads_secrets_and_names_a_missing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    app_set(&settings, &store, &input("S", Some(SECRET), true)).unwrap();
+    app_set(&settings, &store, &input("P", Some("p"), false)).unwrap();
+    assert_eq!(
+        app_layer(&settings, &store).unwrap(),
+        vec![("S".into(), SECRET.into()), ("P".into(), "p".into())]
+    );
+    store.remove("env:S").unwrap();
+    assert!(app_rows(&settings, &store)[0].missing);
+    let err = app_layer(&settings, &store).unwrap_err();
+    assert!(err.message.contains("S has no value"), "{}", err.message);
+}
+
+#[test]
+fn import_saves_picked_rows_reading_values_from_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let file = dir.path().join("a.env");
+    std::fs::write(&file, format!("API_KEY={SECRET}\nREGION=eu\nSKIP=me\n")).unwrap();
+    let parsed = read_dotenv(&file).unwrap();
+    let picks = vec![
+        EnvImportPick {
+            name: "API_KEY".into(),
+            secret: true,
+        },
+        EnvImportPick {
+            name: "REGION".into(),
+            secret: false,
+        },
+    ];
+    assert_eq!(app_import(&settings, &store, &parsed, &picks).unwrap(), 2);
+    let names: Vec<String> = settings
+        .get()
+        .env
+        .vars
+        .into_iter()
+        .map(|v| v.name)
+        .collect();
+    assert_eq!(names, vec!["API_KEY", "REGION"]);
+    assert_eq!(store.get("env:API_KEY").unwrap().as_deref(), Some(SECRET));
+    assert!(
+        !std::fs::read_to_string(crate::settings_store::settings_file(dir.path()))
+            .unwrap()
+            .contains(SECRET)
+    );
+    let gone = vec![EnvImportPick {
+        name: "NOT_THERE".into(),
+        secret: false,
+    }];
+    assert!(app_import(&settings, &store, &parsed, &gone).is_err());
+}
+
+#[test]
+fn settings_never_keep_a_secret_value_and_settings_set_cannot_change_vars() {
+    use crate::settings_store::{from_value, generic_patch};
+    let (s, notices) = from_value(&serde_json::json!({
+        "env": { "vars": [
+            { "name": "S", "value": SECRET, "secret": true },
+            { "name": "PATH", "value": "x", "secret": false },
+            "not an object",
+            { "name": "OK", "value": "v", "secret": false },
+        ]}
+    }));
+    assert_eq!(s.env.vars.len(), 2);
+    assert_eq!(s.env.vars[0].value, None, "a secret's value is dropped");
+    assert_eq!(notices.len(), 3, "{notices:?}");
+    assert!(notices.iter().all(|n| !n.contains(SECRET)));
+    let patch = serde_json::json!({ "env": { "vars": [] } });
+    assert!(generic_patch(&s, &patch).is_err());
+}
+
+// ── Per sandbox ───────────────────────────────────────────────────────────
+
+#[test]
+fn sandbox_file_is_written_atomically_and_holds_no_secret() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    let store = MemoryStore::default();
+    sb.set_var(&store, "claude-1", &input("TOKEN", Some(SECRET), true))
+        .unwrap();
+    sb.set_var(&store, "claude-1", &input("REGION", Some("eu"), false))
+        .unwrap();
+    let path = dir.path().join("sandbox-env/claude-1.json");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(walk(dir.path()).len(), 1, "no temp file left behind");
+    assert!(!files_text(dir.path()).contains(SECRET));
+    assert_eq!(
+        store.get("sandbox:claude-1:TOKEN").unwrap().as_deref(),
+        Some(SECRET)
+    );
+    let file = sb.load("claude-1").unwrap();
+    assert!(file.pending);
+    assert_eq!(file.version, SANDBOX_ENV_VERSION);
+    assert_eq!(
+        sb.layer(&store, "claude-1").unwrap(),
+        vec![
+            ("TOKEN".into(), SECRET.into()),
+            ("REGION".into(), "eu".into())
+        ]
+    );
+    sb.delete_var(&store, "claude-1", "TOKEN").unwrap();
+    assert_eq!(store.get("sandbox:claude-1:TOKEN").unwrap(), None);
+    assert_eq!(
+        sb.delete_var(&store, "claude-1", "TOKEN").unwrap_err().code,
+        ApiErrorCode::NotFound
+    );
+    for bad in ["", "..", "a/b", "a:b"] {
+        assert!(sb.path(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn created_sandbox_records_its_env_and_is_forgotten_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let sb = SandboxEnvStore::new(dir.path().to_path_buf());
+    let store = MemoryStore::default();
+    // A file left by an earlier sandbox of the same name.
+    sb.set_var(&store, "box", &input("OLD", Some("old-secret"), true))
+        .unwrap();
+    let req = NewAgentReq {
+        agent: "claude".into(),
+        model: Some("claude-opus-4".into()),
+        env_file: Some("/tmp/x.env".into()),
+        env: vec![
+            input("API_TOKEN", Some(SECRET), true),
+            input("REGION", Some("eu"), false),
+        ],
+        ..NewAgentReq::default()
+    };
+    sb.record_created(&store, "box", &req).unwrap();
+    assert_eq!(
+        store.get("sandbox:box:OLD").unwrap(),
+        None,
+        "old entries removed"
+    );
+    let file = sb.load("box").unwrap();
+    assert!(!file.pending);
+    assert_eq!(file.env_file, Some(PathBuf::from("/tmp/x.env")));
+    let stored = file.request.expect("request kept");
+    assert!(stored.env.is_empty(), "variables live in `vars`");
+    assert_eq!(stored.model.as_deref(), Some("claude-opus-4"));
+    assert_eq!(file.vars.len(), 2);
+    assert!(!files_text(dir.path()).contains(SECRET));
+
+    sb.set_var(&store, "box", &input("MORE", Some("1"), false))
+        .unwrap();
+    assert!(sb.load("box").unwrap().pending);
+    sb.mark_applied("box").unwrap();
+    assert!(!sb.load("box").unwrap().pending);
+
+    sb.forget(&store, "box").unwrap();
+    assert!(walk(dir.path()).is_empty(), "file deleted");
+    assert_eq!(store.get("sandbox:box:API_TOKEN").unwrap(), None);
+    sb.forget(&store, "box").unwrap();
+    sb.mark_applied("box").unwrap();
+    assert!(walk(dir.path()).is_empty(), "nothing recreated");
+}
+
+#[test]
+fn sandbox_view_lists_own_then_inherited_with_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    app_set(&settings, &store, &input("GLOBAL", Some("g"), false)).unwrap();
+    let env_file = dir.path().join("own.env");
+    std::fs::write(&env_file, format!("FROM_FILE={SECRET}\n")).unwrap();
+    sb.set_env_file("box", Some(env_file.clone())).unwrap();
+    sb.set_var(&store, "box", &input("MINE", Some(SECRET), true))
+        .unwrap();
+    let v = sb.view(&settings, &store, "box").unwrap();
+    let json = serde_json::to_string(&v).unwrap();
+    assert!(!json.contains(SECRET), "{json}");
+    assert_eq!(v.own[0].name, "MINE");
+    assert_eq!(v.own[0].source, EnvSource::Sandbox);
+    let inherited: Vec<(&str, EnvSource)> = v
+        .inherited
+        .iter()
+        .map(|r| (r.name.as_str(), r.source))
+        .collect();
+    assert_eq!(
+        inherited,
+        vec![("GLOBAL", EnvSource::App), ("FROM_FILE", EnvSource::File)]
+    );
+    assert!(v.pending);
+    assert_eq!(v.env_file, Some(env_file.display().to_string()));
+    assert!(sb
+        .set_env_file("box", Some(dir.path().join("missing.env")))
+        .is_err());
+}
+
+// ── Precedence ────────────────────────────────────────────────────────────
+
+#[test]
+fn precedence_is_app_then_keys_then_env_file_then_sandbox_then_use_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("agent.env");
+    std::fs::write(
+        &file,
+        "FROM_FILE=file\nSHARED=file\nANTHROPIC_API_KEY=file-key\n",
+    )
+    .unwrap();
+    let host = |k: &str| match k {
+        "ANTHROPIC_API_KEY" => Some("keychain-key".to_string()),
+        "OPENAI_API_KEY" => Some("keychain-openai".to_string()),
+        "PICKED" => Some("picked".to_string()),
+        _ => None,
+    };
+    let req = NewAgentReq {
+        agent: "claude".into(),
+        env_file: Some(file),
+        use_env: vec!["PICKED".into()],
+        ..NewAgentReq::default()
+    };
+    let layers = EnvLayers {
+        app: vec![
+            ("ONLY_APP".into(), "app".into()),
+            ("SHARED".into(), "app".into()),
+            ("ANTHROPIC_API_KEY".into(), "app-key".into()),
+            ("PICKED".into(), "app".into()),
+        ],
+        sandbox: vec![
+            ("SHARED".into(), "sandbox".into()),
+            ("PICKED".into(), "sandbox".into()),
+        ],
+    };
+    let env = agent_env(&req, &host, &[], &layers).unwrap();
+    let get = |k: &str| env.get(k).map(String::as_str);
+    assert_eq!(get("ONLY_APP"), Some("app"), "app-wide reaches the sandbox");
+    assert_eq!(get("FROM_FILE"), Some("file"));
+    assert_eq!(
+        get("ANTHROPIC_API_KEY"),
+        Some("file-key"),
+        "env file beats provider keys, which beat app-wide"
+    );
+    assert_eq!(
+        get("SHARED"),
+        Some("sandbox"),
+        "own beats env file and app-wide"
+    );
+    assert_eq!(get("PICKED"), Some("picked"), "--use-env wins");
+
+    let no_file = NewAgentReq {
+        agent: "claude".into(),
+        ..NewAgentReq::default()
+    };
+    let env = agent_env(&no_file, &host, &[], &layers).unwrap();
+    assert_eq!(
+        env.get("ANTHROPIC_API_KEY").map(String::as_str),
+        Some("keychain-key"),
+        "provider keys beat app-wide"
+    );
+}
+
+#[test]
+fn prepare_puts_every_layer_into_the_config() {
+    let req = NewAgentReq {
+        agent: "claude".into(),
+        env: vec![input("OWN", Some("o"), false)],
+        ..NewAgentReq::default()
+    };
+    let layers = EnvLayers {
+        app: vec![("APP".into(), "a".into())],
+        sandbox: inputs_layer(&req.env).unwrap(),
+    };
+    let p = crate::new_agent::prepare(&req, &|_| None, &[], false, &layers).unwrap();
+    let env = &p.config.sandbox.env;
+    assert_eq!(env.get("APP").map(String::as_str), Some("a"));
+    assert_eq!(env.get("OWN").map(String::as_str), Some("o"));
+}
+
+// ── Recreate ──────────────────────────────────────────────────────────────
+
+fn pane(mode: crate::store::PaneMode) -> crate::store::Pane {
+    crate::store::Pane {
+        id: 3,
+        sandbox: "claude-1".into(),
+        agent: Some("claude".into()),
+        display_name: None,
+        model: Some("claude-opus-4".into()),
+        project: Some("/src/app".into()),
+        branch: Some("nanosb/abc12345".into()),
+        mode,
+        status: crate::store::PaneStatus::Connected,
+        startup: None,
+    }
+}
+
+#[test]
+fn recreate_keeps_the_request_name_and_branch() {
+    use crate::store::PaneMode;
+    let stored = NewAgentReq {
+        agent: "codex".into(),
+        cpus: Some(4),
+        memory_mb: Some(4096),
+        headless_prompt: Some("do it".into()),
+        env: vec![input("X", Some("x"), false)],
+        ..NewAgentReq::default()
+    };
+    let p = pane(PaneMode::Headless);
+    let req = recreate_request(
+        "claude-1",
+        Some(stored),
+        Some(&p),
+        Some("/tmp/e.env".into()),
+    )
+    .unwrap();
+    assert_eq!(req.agent, "codex");
+    assert_eq!((req.cpus, req.memory_mb), (Some(4), Some(4096)));
+    assert_eq!(req.name.as_deref(), Some("claude-1"), "same sandbox name");
+    assert_eq!(
+        req.branch.as_deref(),
+        Some("nanosb/abc12345"),
+        "same branch"
+    );
+    assert!(req.env.is_empty(), "own variables come from the saved file");
+    assert_eq!(req.env_file, Some(PathBuf::from("/tmp/e.env")));
+
+    let from_pane =
+        recreate_request("claude-1", None, Some(&pane(PaneMode::Interactive)), None).unwrap();
+    assert_eq!(from_pane.agent, "claude");
+    assert_eq!(from_pane.model.as_deref(), Some("claude-opus-4"));
+    assert_eq!(from_pane.project, Some(PathBuf::from("/src/app")));
+    assert!(
+        recreate_request("claude-1", None, Some(&p), None).is_err(),
+        "headless, no prompt"
+    );
+    assert!(recreate_request("claude-1", None, None, None).is_err());
+}

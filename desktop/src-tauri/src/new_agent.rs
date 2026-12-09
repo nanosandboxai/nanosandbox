@@ -21,6 +21,7 @@ use crate::agents::{kill_and_teardown, SandboxKiller};
 use crate::commands::pty::{PaneCommand, PANE_COMMAND_FILE};
 use crate::commands::workspace::Workspace;
 use crate::dto::label_keys;
+use crate::env_vars::EnvInput;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::settings_store::CustomKey;
 use crate::startup::StartupProgress;
@@ -51,6 +52,11 @@ pub struct NewAgentReq {
     pub use_env: Vec<String>,
     #[ts(type = "string | null")]
     pub env_file: Option<PathBuf>,
+    /// The sandbox's own environment variables (a secret's value travels
+    /// only from the UI into Rust: see [`EnvInput`]). Not expressible in
+    /// `/add`. Saved per sandbox once it exists ([`crate::env_vars`]).
+    #[serde(default)]
+    pub env: Vec<EnvInput>,
     pub image: Option<String>,
     pub tag: Option<String>,
     pub run_as_root: bool,
@@ -60,7 +66,8 @@ impl NewAgentReq {
     /// The equivalent `/add …` line. `nanosb_commands::parse` reads it back
     /// to the same request ([`Self::from_command`]), except `cpus` and
     /// `memory_mb`, which `/add` has no flags for. `-p` goes last: it takes
-    /// the rest of the line. A leading `~/` in the project is expanded (as
+    /// the rest of the line. `env` (the sandbox's own variables) has no flag
+    /// either and is left out. A leading `~/` in the project is expanded (as
     /// [`prepare`] does; the parser does not). The parser splits on
     /// whitespace with no quoting, so a value containing whitespace cannot be
     /// written: that returns [`Unrepresentable`] instead of a broken line.
@@ -163,6 +170,7 @@ impl NewAgentReq {
             permissions,
             use_env,
             env_file: env_file.map(PathBuf::from),
+            env: Vec::new(),
             image,
             tag,
             run_as_root,
@@ -287,23 +295,32 @@ pub fn parse_env_file(path: &Path) -> Result<Vec<(String, String)>, String> {
         .collect())
 }
 
-/// The agent's environment, like the TUI's `/add`: the env file, then the
-/// agent's credential keys `host` finds (the key resolver: app env → login
-/// shell → keychain), then the keys the user added (`custom`) that pass to
-/// this agent, then Goose's provider/model, then the explicitly picked
-/// `use_env` keys.
+/// The variables a sandbox gets besides its provider keys, already
+/// resolved to values ([`crate::env_vars`]).
+#[derive(Default)]
+pub struct EnvLayers {
+    /// Settings → Environment (lowest precedence).
+    pub app: Vec<(String, String)>,
+    /// The sandbox's own variables (above its env file).
+    pub sandbox: Vec<(String, String)>,
+}
+
+/// The agent's environment. Later layers win: the app-wide variables
+/// (`layers.app`), then the agent's credential keys `host` finds (the key
+/// resolver: app env → login shell → keychain) and the keys the user added
+/// (`custom`) that pass to this agent, then the sandbox's env file, then its
+/// own variables (`layers.sandbox`), then Goose's provider/model, then the
+/// explicitly picked `use_env` keys.
 pub fn agent_env(
     req: &NewAgentReq,
     host: &dyn Fn(&str) -> Option<String>,
     custom: &[CustomKey],
+    layers: &EnvLayers,
 ) -> Result<HashMap<String, String>, ApiError> {
-    let mut env = HashMap::new();
-    if let Some(file) = &req.env_file {
-        env.extend(parse_env_file(file).map_err(conflict)?);
-    }
+    let mut env: HashMap<String, String> = layers.app.iter().cloned().collect();
     for key in sandbox::providers::accepted_keys(&req.agent) {
         if let Some(v) = host(&key) {
-            env.entry(key).or_insert(v);
+            env.insert(key, v);
         }
     }
     for k in custom {
@@ -311,9 +328,13 @@ pub fn agent_env(
             continue;
         }
         if let Some(v) = host(&k.name) {
-            env.entry(k.name.clone()).or_insert(v);
+            env.insert(k.name.clone(), v);
         }
     }
+    if let Some(file) = &req.env_file {
+        env.extend(parse_env_file(file).map_err(conflict)?);
+    }
+    env.extend(layers.sandbox.iter().cloned());
     if req.agent == "goose" {
         nanosb_host::agent::resolve_goose_env(&mut env, req.model.as_deref());
     }
@@ -379,13 +400,15 @@ fn expand_home(path: &Path) -> PathBuf {
 
 /// Validate `req` and build its agent config (no side effects).
 /// `host` resolves key values (`keys::KeyResolver::value`), `custom` are the
-/// keys the user added; `auto_sync` is the user's git-sync
+/// keys the user added, `layers` the app-wide and the sandbox's own
+/// variables ([`agent_env`]); `auto_sync` is the user's git-sync
 /// setting (clone branch created in the source repo up front or at teardown).
 pub fn prepare(
     req: &NewAgentReq,
     host: &dyn Fn(&str) -> Option<String>,
     custom: &[CustomKey],
     auto_sync: bool,
+    layers: &EnvLayers,
 ) -> Result<Prepared, ApiError> {
     let agent = req.agent.trim();
     if agent.is_empty() {
@@ -416,7 +439,7 @@ pub fn prepare(
         .map(str::trim)
         .filter(|m| !m.is_empty());
 
-    let env = agent_env(req, host, custom)?;
+    let env = agent_env(req, host, custom, layers)?;
     if let Some(msg) = missing_credentials(agent, model, req.headless(), &env) {
         return Err(conflict(msg));
     }
@@ -503,6 +526,48 @@ pub fn prepare(
         },
     };
     Ok(Prepared { config, name, pane })
+}
+
+/// The request to recreate `sandbox` with: the one it was created from
+/// (`stored`), else what its pane shows (an interactive agent). Always its
+/// own name, its pane's branch (the clone branch name is kept), `env_file`
+/// (from its saved environment) and no inline variables: its own variables
+/// come from its saved environment too.
+pub fn recreate_request(
+    sandbox: &str,
+    stored: Option<NewAgentReq>,
+    pane: Option<&crate::store::Pane>,
+    env_file: Option<PathBuf>,
+) -> Result<NewAgentReq, ApiError> {
+    let unknown = || {
+        conflict(format!(
+            "Nanosandbox has no record of how {sandbox} was created, so it can't recreate it"
+        ))
+    };
+    let mut req = match (stored, pane) {
+        (Some(req), _) => req,
+        (None, Some(p)) => {
+            if p.mode == PaneMode::Headless {
+                return Err(conflict(format!(
+                    "{sandbox} runs headless and its prompt was not saved, so it can't be recreated"
+                )));
+            }
+            NewAgentReq {
+                agent: p.agent.clone().ok_or_else(unknown)?,
+                model: p.model.clone(),
+                project: p.project.as_ref().map(PathBuf::from),
+                ..NewAgentReq::default()
+            }
+        }
+        (None, None) => return Err(unknown()),
+    };
+    req.name = Some(sandbox.to_string());
+    if let Some(branch) = pane.and_then(|p| p.branch.clone()) {
+        req.branch = Some(branch);
+    }
+    req.env = Vec::new();
+    req.env_file = env_file;
+    Ok(req)
 }
 
 // ── Create ────────────────────────────────────────────────────────────────
@@ -864,7 +929,7 @@ mod tests {
             headless_prompt: Some("fix the tests".into()),
             ..req("claude")
         };
-        let err = prepare(&headless, &no_env, &[], false)
+        let err = prepare(&headless, &no_env, &[], false, &EnvLayers::default())
             .err()
             .expect("rejected");
         assert_eq!(err.code, ApiErrorCode::Conflict);
@@ -876,17 +941,23 @@ mod tests {
         );
 
         // An agent without browser sign-in is rejected even interactively.
-        let err = prepare(&req("oh-my-claude"), &no_env, &[], false)
-            .err()
-            .expect("rejected");
+        let err = prepare(
+            &req("oh-my-claude"),
+            &no_env,
+            &[],
+            false,
+            &EnvLayers::default(),
+        )
+        .err()
+        .expect("rejected");
         assert_eq!(err.code, ApiErrorCode::Conflict);
         assert!(err.message.contains("ANTHROPIC_API_KEY"), "{}", err.message);
 
         // Interactive claude may sign in through the browser (TUI advisory).
-        assert!(prepare(&req("claude"), &no_env, &[], false).is_ok());
+        assert!(prepare(&req("claude"), &no_env, &[], false, &EnvLayers::default()).is_ok());
         // An OAuth token in the app's environment satisfies the headless run.
         let oauth = |k: &str| (k == "CLAUDE_CODE_OAUTH_TOKEN").then(|| "t".to_string());
-        assert!(prepare(&headless, &oauth, &[], false).is_ok());
+        assert!(prepare(&headless, &oauth, &[], false, &EnvLayers::default()).is_ok());
     }
 
     #[test]
@@ -896,7 +967,7 @@ mod tests {
             use_env: vec!["GITHUB_TOKEN".into()],
             ..req("claude")
         };
-        let p = prepare(&ok, &host, &[], false).unwrap();
+        let p = prepare(&ok, &host, &[], false, &EnvLayers::default()).unwrap();
         assert_eq!(
             p.config.sandbox.env.get("GITHUB_TOKEN").map(String::as_str),
             Some("ghp_x")
@@ -905,7 +976,9 @@ mod tests {
             use_env: vec!["NOPE".into()],
             ..req("claude")
         };
-        let err = prepare(&bad, &host, &[], false).err().expect("rejected");
+        let err = prepare(&bad, &host, &[], false, &EnvLayers::default())
+            .err()
+            .expect("rejected");
         assert_eq!(err.code, ApiErrorCode::Conflict);
         assert!(err.message.contains("NOPE"));
     }
@@ -918,7 +991,7 @@ mod tests {
             project: Some("/code/app".into()),
             ..req("claude")
         };
-        let p = prepare(&r, &host, &[], true).unwrap();
+        let p = prepare(&r, &host, &[], true, &EnvLayers::default()).unwrap();
         let labels = &p.config.sandbox.labels;
         assert_eq!(
             labels.get(label_keys::AGENT).map(String::as_str),
@@ -950,7 +1023,7 @@ mod tests {
             image: Some("alpine:latest".into()),
             ..req("shell")
         };
-        let p = prepare(&shell, &|_| None, &[], false).unwrap();
+        let p = prepare(&shell, &|_| None, &[], false, &EnvLayers::default()).unwrap();
         assert_eq!(p.config.agent_type, None);
         assert!(p.config.interactive);
         assert_eq!(p.config.sandbox.command.as_deref(), Some("/bin/sh"));
@@ -962,7 +1035,7 @@ mod tests {
             image: Some("my/claude:dev".into()),
             ..req("claude")
         };
-        let p = prepare(&claude, &host, &[], false).unwrap();
+        let p = prepare(&claude, &host, &[], false, &EnvLayers::default()).unwrap();
         assert_eq!(p.config.sandbox.command, None);
 
         // Headless keeps the agent command path (it needs a prompt anyway).
@@ -970,7 +1043,7 @@ mod tests {
             headless_prompt: Some("hi".into()),
             ..shell
         };
-        let p = prepare(&headless, &|_| None, &[], false).unwrap();
+        let p = prepare(&headless, &|_| None, &[], false, &EnvLayers::default()).unwrap();
         assert_eq!(p.config.sandbox.command, None);
     }
 

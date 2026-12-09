@@ -89,7 +89,14 @@ fn desktop_vm_end_to_end() {
         timeout_secs: Some(600),
         ..NewAgentReq::default()
     };
-    let prepared = new_agent::prepare(&req, &|_| None, &[], false).expect("prepare");
+    let prepared = new_agent::prepare(
+        &req,
+        &|_| None,
+        &[],
+        false,
+        &new_agent::EnvLayers::default(),
+    )
+    .expect("prepare");
     let name = prepared.name.clone();
     let ws = Workspace::default();
     let pane = ws.add_creating(prepared.pane.clone(), new_agent::first_step(&prepared));

@@ -8,6 +8,7 @@ pub mod backoff;
 pub mod bundled;
 pub mod commands;
 pub mod dto;
+pub mod env_vars;
 pub mod error;
 pub mod helper_diag;
 pub mod import;
@@ -67,6 +68,7 @@ pub fn run() {
         .manage(workspace)
         .manage(settings)
         .manage(key_resolver)
+        .manage(env_vars::SandboxEnvStore::for_home(&home))
         .manage(commands::app::Notices::default())
         .manage(commands::logs::LogStreams::default())
         .manage(commands::images::ImagePulls::default())
@@ -196,6 +198,11 @@ pub fn run() {
             commands::keys::provider_key_remove,
             commands::keys::key_add,
             commands::keys::key_delete,
+            commands::env::env_vars_get,
+            commands::env::env_var_set,
+            commands::env::env_var_delete,
+            commands::env::env_import_preview,
+            commands::env::env_import_apply,
             commands::project::project_current,
             commands::project::project_select,
             commands::project::project_pills,

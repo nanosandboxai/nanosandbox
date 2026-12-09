@@ -13,7 +13,8 @@
 //! is listed or not.
 //!
 //! Values stay in this process: no DTO carries one, nothing logs one, and
-//! the app never writes one to a file. The secure store sits behind
+//! the app never writes one to a file. The same store also holds the secret
+//! environment variables ([`crate::env_vars`]). The secure store sits behind
 //! [`SecretStore`]; tests use [`MemoryStore`], never the real keychain.
 
 use std::cell::RefCell;
@@ -413,6 +414,12 @@ impl KeyResolver {
 
     pub fn store_label(&self) -> &'static str {
         self.store.label()
+    }
+
+    /// The secure store itself, for the other secrets the app keeps there
+    /// (environment variables, [`crate::env_vars`]).
+    pub fn secrets(&self) -> &dyn SecretStore {
+        self.store.as_ref()
     }
 
     /// Save `value` for a known or added key name in the keychain.

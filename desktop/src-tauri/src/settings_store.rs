@@ -13,8 +13,9 @@
 //! an out-of-range value falls back to its built-in value. Each fallback is a
 //! notice the user sees.
 //!
-//! Secrets are never stored here: provider key values live in the OS
-//! keychain ([`crate::keys`]).
+//! Secrets are never stored here: provider key values and secret
+//! environment variable values live in the OS keychain ([`crate::keys`],
+//! [`crate::env_vars`]).
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -146,6 +147,61 @@ fn tolerant_keys(saved: Option<&Value>, notices: &mut Vec<String>) -> Option<Val
     Some(keys)
 }
 
+/// App-wide environment variables (Settings → Environment): passed to every
+/// new sandbox, below everything else ([`crate::env_vars`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct EnvSettings {
+    /// The variables, in the order they were added. A secret's value lives
+    /// only in the OS keychain (account `env:<NAME>`), never here.
+    pub vars: Vec<EnvEntry>,
+    /// Fields this app does not know (a newer app wrote them): kept as they
+    /// are and written back unchanged.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: Map<String, Value>,
+}
+
+/// One environment variable as stored: a name, and a value only when it is
+/// not secret.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct EnvEntry {
+    pub name: String,
+    /// The value of a non-secret variable; always `None` for a secret (its
+    /// value is in the keychain).
+    pub value: Option<String>,
+    pub secret: bool,
+    /// Fields this app does not know (a newer app wrote them): kept as they
+    /// are and written back unchanged.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: Map<String, Value>,
+}
+
+/// `env.vars` without the entries that are not objects of the right shape
+/// (a newer or hand-edited file), one notice each.
+fn tolerant_env(saved: Option<&Value>, notices: &mut Vec<String>) -> Option<Value> {
+    let mut env = saved?.clone();
+    if let Some(Value::Array(items)) = env.get_mut("vars") {
+        let before = items.len();
+        items.retain(|i| match i {
+            Value::Object(o) => {
+                o.get("name").is_some_and(Value::is_string)
+                    && o.get("value").is_none_or(|v| v.is_string() || v.is_null())
+                    && o.get("secret").is_none_or(Value::is_boolean)
+            }
+            _ => false,
+        });
+        for _ in items.len()..before {
+            notices.push("env.vars: an entry is not a variable; it is ignored".into());
+        }
+    }
+    Some(env)
+}
+
 /// xterm's cursor shapes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "lowercase")]
@@ -224,6 +280,8 @@ pub struct Settings {
     pub version: u32,
     pub defaults: SandboxDefaults,
     pub keys: KeySettings,
+    /// App-wide environment variables (names and non-secret values only).
+    pub env: EnvSettings,
     pub terminal: TerminalSettings,
     pub appearance: AppearanceSettings,
     /// Custom keyboard shortcuts: action id (`new-sandbox`, `focus-1`, …) →
@@ -245,6 +303,7 @@ impl Default for Settings {
             version: SETTINGS_VERSION,
             defaults: SandboxDefaults::default(),
             keys: KeySettings::default(),
+            env: EnvSettings::default(),
             terminal: TerminalSettings::default(),
             appearance: AppearanceSettings::default(),
             shortcuts: BTreeMap::new(),
@@ -463,6 +522,36 @@ impl Settings {
             true
         });
 
+        let mut seen = std::collections::BTreeSet::new();
+        self.env.vars.retain_mut(|v| {
+            if let Err(why) = crate::env_vars::check_name(&v.name) {
+                out.push(format!("env.vars: {why}; the entry is ignored"));
+                return false;
+            }
+            if !seen.insert(v.name.clone()) {
+                out.push(format!(
+                    "env.vars: {} is listed twice; the second entry is ignored",
+                    v.name
+                ));
+                return false;
+            }
+            if v.secret && v.value.is_some() {
+                // Never keep a secret's value in settings.json.
+                out.push(format!(
+                    "env.vars: {} is secret, so its value is not kept in settings.json",
+                    v.name
+                ));
+                v.value = None;
+            }
+            if let Some(value) = &v.value {
+                if let Err(why) = crate::env_vars::check_value(&v.name, value) {
+                    out.push(format!("env.vars: {why}; the entry is ignored"));
+                    return false;
+                }
+            }
+            true
+        });
+
         self.shortcuts.retain(|action, binding| {
             let ok = binding.as_deref().is_none_or(valid_binding);
             if !ok {
@@ -529,6 +618,7 @@ const SECTION_KEYS: &[&str] = &[
     "version",
     "defaults",
     "keys",
+    "env",
     "terminal",
     "appearance",
     "shortcuts",
@@ -543,6 +633,10 @@ pub fn from_value(value: &Value) -> (Settings, Vec<String>) {
         keys: {
             let keys = tolerant_keys(value.get("keys"), &mut notices);
             lenient("keys", keys.as_ref(), &mut notices)
+        },
+        env: {
+            let env = tolerant_env(value.get("env"), &mut notices);
+            lenient("env", env.as_ref(), &mut notices)
         },
         terminal: lenient("terminal", value.get("terminal"), &mut notices),
         appearance: lenient("appearance", value.get("appearance"), &mut notices),
@@ -713,12 +807,21 @@ pub fn patched(current: &Settings, patch: &Value) -> Result<Settings, ApiError> 
 
 /// `patch` for `settings_set`: added provider keys (`keys.custom`) change
 /// only through `key_add` / `key_delete`, which keep the key resolver in
-/// step, so a generic patch that would change them is a `Conflict`.
+/// step, and environment variables (`env.vars`) only through the env
+/// commands, which keep the keychain in step; a generic patch that would
+/// change either is a `Conflict`.
 pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiError> {
-    if patched(current, patch)?.keys.custom != current.keys.custom {
+    let next = patched(current, patch)?;
+    if next.keys.custom != current.keys.custom {
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
             "added provider keys change through Add key / Delete (key_add / key_delete), not settings_set",
+        ));
+    }
+    if next.env.vars != current.env.vars {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            "environment variables change through Settings → Environment (env_var_set / env_var_delete / env_import_apply), not settings_set",
         ));
     }
     Ok(patch.clone())

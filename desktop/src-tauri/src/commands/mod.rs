@@ -2,6 +2,7 @@
 
 pub mod agents;
 pub mod app;
+pub mod env;
 pub mod fs;
 pub mod gc;
 pub mod images;

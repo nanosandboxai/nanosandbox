@@ -9,12 +9,15 @@ use ts_rs::TS;
 
 use crate::agents::ProtocolKiller;
 use crate::commands::workspace::{emit, Workspace};
+use crate::env_vars;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::new_agent::{
-    first_step, prepare, run_create, CreateEnv, NewAgentReq, BROWSER_LOGIN_AGENTS,
+    first_step, prepare, run_create, CreateEnv, EnvLayers, NewAgentReq, Prepared,
+    BROWSER_LOGIN_AGENTS,
 };
 use crate::persist::{desktop_dir, RECENT_FILE};
 use crate::recent::{self, RecentProject};
+use crate::settings_store::SettingsStore;
 
 /// One credential key an agent accepts, and whether agent creation can find
 /// a value for it (app env, login shell or keychain). Never carries the value.
@@ -114,27 +117,50 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| ApiError::internal(format!("task failed: {e}")))?
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or_default()
 }
 
-fn recent_file() -> PathBuf {
+pub(crate) fn recent_file() -> PathBuf {
     desktop_dir(&nanosb_host::supervisor::nanosb_home()).join(RECENT_FILE)
+}
+
+/// The app-wide variables' values and `inputs` (a sandbox's own), for
+/// [`prepare`].
+pub(crate) fn env_layers(
+    app: &AppHandle,
+    sandbox: Vec<(String, String)>,
+) -> Result<EnvLayers, ApiError> {
+    let keys = app.state::<super::keys::Keys>();
+    Ok(EnvLayers {
+        app: env_vars::app_layer(&app.state::<SettingsStore>(), keys.secrets())?,
+        sandbox,
+    })
 }
 
 /// Validate `req`, add a `Loading` pane for it and create the agent in the
 /// background (progress and failure show on the pane). Returns the pane id;
 /// validation errors (unknown agent, missing credentials, …) are returned
-/// before any pane appears.
+/// before any pane appears. Once created, the sandbox's own variables, env
+/// file and request are saved ([`env_vars::SandboxEnvStore::record_created`]).
 pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> {
     let auto_sync = sandbox::UserSettings::load().gitsync.auto_sync;
     let keys = app.state::<super::keys::Keys>().inner().clone();
+    let own =
+        env_vars::inputs_layer(&req.env).map_err(|m| ApiError::new(ApiErrorCode::Conflict, m))?;
+    let layers = env_layers(app, own)?;
     let prepared = {
         let lookup = keys.lookup();
-        prepare(&req, &|k: &str| lookup.value(k), &keys.custom(), auto_sync)?
+        prepare(
+            &req,
+            &|k: &str| lookup.value(k),
+            &keys.custom(),
+            auto_sync,
+            &layers,
+        )?
     };
     let status = super::sandboxes::current_status(app)?;
     if !status.compatible {
@@ -143,12 +169,40 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
             "the runtime is incompatible with this app",
         ));
     }
-    let exe = crate::runtime_mgr::supervisor_exe(&status);
     let id = app
         .state::<Workspace>()
         .add_creating(prepared.pane.clone(), first_step(&prepared));
     emit(app);
+    spawn_create(app, id, prepared, status, false, move |app, name| {
+        let keys = app.state::<super::keys::Keys>();
+        if let Err(e) =
+            app.state::<env_vars::SandboxEnvStore>()
+                .record_created(keys.secrets(), name, &req)
+        {
+            super::app::notify(
+                app,
+                format!(
+                    "Sandbox {name} was created, but its environment variables were not saved: {}",
+                    e.message
+                ),
+            );
+        }
+    })?;
+    Ok(id)
+}
 
+/// Run the create of `prepared` for pane `id` (already `Loading`) on its own
+/// thread; `created` runs once it succeeded. `wait_stopped`: wait (up to
+/// [`STOP_WAIT`]) for a just-killed sandbox of the same name to stop first.
+pub(crate) fn spawn_create(
+    app: &AppHandle,
+    id: u32,
+    prepared: Prepared,
+    status: crate::runtime_mgr::RuntimeStatus,
+    wait_stopped: bool,
+    created: impl FnOnce(&AppHandle, &str) + Send + 'static,
+) -> Result<(), ApiError> {
+    let exe = crate::runtime_mgr::supervisor_exe(&status);
     let handle = app.clone();
     let spawned = std::thread::Builder::new()
         .name("agent-create".into())
@@ -169,9 +223,26 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
                 clock: &now_ms,
             };
             let name = prepared.name.clone();
-            match run_create(&env, id, prepared, exe, &nanosb_host::agent::create_agent) {
-                Ok(()) => app.state::<crate::watchers::Watchers>().nudge(),
-                Err(e) => eprintln!("nanosb-desktop: creating '{name}' failed: {}", e.message),
+            let create = |req: nanosb_host::agent::CreateAgent| {
+                if wait_stopped {
+                    wait_until_stopped(&req.name);
+                }
+                nanosb_host::agent::create_agent(req)
+            };
+            match run_create(&env, id, prepared, exe, &create) {
+                Ok(()) => {
+                    created(&app, &name);
+                    app.state::<crate::watchers::Watchers>().nudge();
+                }
+                Err(e) => {
+                    eprintln!("nanosb-desktop: creating '{name}' failed: {}", e.message);
+                    if wait_stopped {
+                        super::app::notify(
+                            &app,
+                            format!("Could not recreate {name}: {}", e.message),
+                        );
+                    }
+                }
             }
         });
     if let Err(e) = spawned {
@@ -181,7 +252,20 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
         emit(app);
         return Err(ApiError::internal(msg));
     }
-    Ok(id)
+    Ok(())
+}
+
+/// How long a recreate waits for the killed sandbox's supervisor to exit.
+pub const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Wait (up to [`STOP_WAIT`]) until `name`'s supervisor no longer runs (the
+/// create then reports a sandbox that is still running).
+fn wait_until_stopped(name: &str) {
+    let client = nanosb_host::supervisor::client::SupervisorClient::new(name);
+    let deadline = std::time::Instant::now() + STOP_WAIT;
+    while client.is_running() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// The agents the sheet offers. A key counts as configured when the same
