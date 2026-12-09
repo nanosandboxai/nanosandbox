@@ -1,6 +1,6 @@
 /**
  * The kit gallery (`npm run dev`, then /gallery.html): every component in
- * every state from desktop/design/sketches/ui-kit.html, with a theme and a
+ * every state from desktop/design/sketches/ui-kit.html (01–04), with a theme and a
  * reduced-motion toggle. A design reference page, never app data.
  */
 import { html, nothing, render, svg, type SVGTemplateResult, type TemplateResult } from "lit";
@@ -479,6 +479,75 @@ function inputs(): TemplateResult {
   </section>`;
 }
 
+/* ---------- 04 · layout ---------- */
+function layout(): TemplateResult {
+  return html`<section class="g-sec" id="layout">
+    ${head("04", "Layout", "How a screen is assembled: section header, cards, rows, dividers.", ["nsb-section", "nsb-card", "nsb-row", "nsb-divider"])}
+    <div class="g-spec">
+      <header>
+        <h3>The row rule</h3>
+        <code>nsb-row</code>
+        <p>Label and help on the left, the control at the row's right end. Every form, every Settings section.</p>
+      </header>
+      <div class="g-body g-stack">
+        <div class="g-rule">
+          <span class="zone l">label + help · left, grows</span>
+          <span class="zone r">control · right end, ≤ 65%</span>
+          <nsb-row label="Import from login shell">
+            <span slot="help">Runs <code>$SHELL -l</code> once at launch · known key names only</span>
+            <nsb-switch checked></nsb-switch>
+          </nsb-row>
+        </div>
+        <div class="g-cols">
+          <span class="g-cap">✓ Help text sits under the label. Several controls in one row wrap right-aligned. Rows are ≥ 44 px with a hairline between them.</span>
+          <span class="g-cap">✗ No help under the control, no label above a lone field in a form, no centred controls, no full-width selects inside a row.</span>
+        </div>
+      </div>
+    </div>
+    <div class="g-cols">
+      <nsb-section overline="Settings" heading="Sandboxes" sub="What New sandbox starts with.">
+        <nsb-button slot="actions" variant="ghost" size="sm">Reset</nsb-button>
+        <nsb-card heading="New sandbox" hint="Pre-filled in the New sandbox sheet.">
+          <nsb-row label="Default agent"><nsb-select style="width:170px" .options=${AGENTS} value="claude"></nsb-select></nsb-row>
+          <nsb-row label="Project" help="Last used, or start with no project.">
+            <nsb-segmented .options=${[{ value: "last", label: "Last used" }, { value: "ask", label: "Ask" }]} value="last"></nsb-segmented>
+          </nsb-row>
+          <nsb-row label="Memory" help="Per sandbox. Blank uses the agent's value.">
+            <nsb-slider min="1" max="16" value="4" unit=" GB"></nsb-slider>
+          </nsb-row>
+          <nsb-row label="Auto-start on launch"><nsb-switch></nsb-switch></nsb-row>
+          <nsb-row label="Env file" help="Loaded before the app env.">
+            <code>~/.config/nanosb/.env</code>
+            <nsb-button size="sm">Choose…</nsb-button>
+          </nsb-row>
+        </nsb-card>
+      </nsb-section>
+      <div class="g-stack">
+        <div class="g-spec">
+          <header><h3>Card</h3><p>bg-surface · 1 px border · radius 10 · 14/16 padding</p></header>
+          <div class="g-body" style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+            <nsb-card variant="stat" heading="vCPUs"><div style="font:var(--type-title);font-size:17px">2</div></nsb-card>
+            <nsb-card variant="stat" heading="Memory"><div style="font:var(--type-title);font-size:17px">4 GB</div></nsb-card>
+            <nsb-card variant="empty" style="grid-column:1/-1">${I.folder()}Empty card: dashed border, muted icon and one line.</nsb-card>
+          </div>
+        </div>
+        <div class="g-spec">
+          <header><h3>Divider</h3></header>
+          <div class="g-body g-stack">
+            <div><div class="g-cap g-mono" style="margin-bottom:6px">subtle (default) · between rows</div><nsb-divider></nsb-divider></div>
+            <div><div class="g-cap g-mono" style="margin-bottom:6px">strong · around tables, fields</div><nsb-divider strong></nsb-divider></div>
+            <div><div class="g-cap g-mono" style="margin-bottom:6px">inset 16 · inside lists</div><nsb-divider inset></nsb-divider></div>
+            <div class="g-flex" style="height:22px;flex-wrap:nowrap">
+              <span class="g-cap g-mono">vertical</span><nsb-divider vertical></nsb-divider><span class="g-cap">toolbar groups</span
+              ><nsb-divider vertical></nsb-divider><span class="g-cap">status bar</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
 /* ---------- page ---------- */
 function head(num: string, title: string, sub: string, tags: string[]): TemplateResult {
   return html`<header class="g-sec-head">
@@ -518,7 +587,7 @@ function page(): TemplateResult {
         ></nsb-switch>
       </div>
     </div>
-    <main>${foundations()} ${actions()} ${inputs()}</main>`;
+    <main>${foundations()} ${actions()} ${inputs()} ${layout()}</main>`;
 }
 
 applyPrefs();
