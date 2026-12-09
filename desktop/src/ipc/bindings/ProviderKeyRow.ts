@@ -6,10 +6,15 @@ import type { KeySource } from "./KeySource";
  */
 export type ProviderKeyRow = { key: string, 
 /**
- * Agents (`/add` names) that accept it.
+ * Agents (`/add` names) that accept it; for an added key, the agents it
+ * is passed to (empty = every agent).
  */
 used_by: Array<string>, source: KeySource, 
 /**
  * The keychain holds it (it may still come from an earlier source).
  */
-in_keychain: boolean, };
+in_keychain: boolean, 
+/**
+ * The user added it (Add key): it can be deleted from the list.
+ */
+added: boolean, };

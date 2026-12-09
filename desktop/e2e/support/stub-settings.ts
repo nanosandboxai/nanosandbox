@@ -41,10 +41,10 @@ function conflict(message: string): ApiError {
 /** Settings → Provider keys as sketched in settings-variants.html Variant A (names only). */
 function keyRows(): ProviderKeyRow[] {
   return [
-    { key: "ANTHROPIC_API_KEY", used_by: ["claude", "goose"], source: "Keychain", in_keychain: true },
-    { key: "OPENAI_API_KEY", used_by: ["codex", "aider"], source: "Environment", in_keychain: false },
-    { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"], source: "LoginShell", in_keychain: false },
-    { key: "GEMINI_API_KEY", used_by: ["gemini"], source: "Missing", in_keychain: false }
+    { key: "ANTHROPIC_API_KEY", used_by: ["claude", "goose"], source: "Keychain", in_keychain: true, added: false },
+    { key: "OPENAI_API_KEY", used_by: ["codex", "aider"], source: "Environment", in_keychain: false, added: false },
+    { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"], source: "LoginShell", in_keychain: false, added: false },
+    { key: "GEMINI_API_KEY", used_by: ["gemini"], source: "Missing", in_keychain: false, added: false }
   ];
 }
 
@@ -70,6 +70,8 @@ export class SettingsStub {
   private providerKeys(): ProviderKeys {
     return {
       rows: this.keys,
+      catalog: [],
+      agents: [],
       store: "macOS Keychain",
       import_login_shell: this.value.keys.import_login_shell,
       login_shell: { ran: this.value.keys.import_login_shell, imported: this.value.keys.import_login_shell ? ["OPENROUTER_API_KEY"] : [], error: null }
@@ -83,7 +85,7 @@ export class SettingsStub {
 
   constructor(initial: Partial<Settings> = {}) {
     // The variant shows the login-shell import on.
-    this.value = { ...defaultSettings(), keys: { import_login_shell: true }, ...initial };
+    this.value = { ...defaultSettings(), keys: { import_login_shell: true, custom: [] }, ...initial };
   }
 
   private set(patch: Json): Settings {

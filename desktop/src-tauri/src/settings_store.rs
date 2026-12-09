@@ -94,11 +94,56 @@ pub struct KeySettings {
     /// Run the login shell once at launch and import the known provider key
     /// names from it (off by default).
     pub import_login_shell: bool,
+    /// Provider keys the user added in Settings (names and agents only: a
+    /// value lives in the OS keychain).
+    pub custom: Vec<CustomKey>,
     /// Fields this app does not know (a newer app wrote them): kept as they
     /// are and written back unchanged.
     #[serde(flatten)]
     #[ts(skip)]
     pub extra: Map<String, Value>,
+}
+
+/// A provider key the user added (Settings → Provider keys → Add key).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct CustomKey {
+    /// The environment variable name.
+    pub name: String,
+    /// The agents (`/add` names) it is passed to; empty = every agent.
+    pub agents: Vec<String>,
+    /// Fields this app does not know (a newer app wrote them): kept as they
+    /// are and written back unchanged.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: Map<String, Value>,
+}
+
+/// `keys.custom` without the entries that are not objects (a newer or
+/// hand-edited file), one notice each; the object entries are then read
+/// and checked by [`Settings::sanitize`].
+fn tolerant_keys(saved: Option<&Value>, notices: &mut Vec<String>) -> Option<Value> {
+    let mut keys = saved?.clone();
+    if let Some(Value::Array(items)) = keys.get_mut("custom") {
+        let before = items.len();
+        items.retain(|i| match i {
+            Value::Object(o) => {
+                let name_ok = o.get("name").is_none_or(Value::is_string);
+                let agents_ok = o.get("agents").is_none_or(|a| {
+                    a.as_array()
+                        .is_some_and(|list| list.iter().all(Value::is_string))
+                });
+                name_ok && agents_ok
+            }
+            _ => false,
+        });
+        for _ in items.len()..before {
+            notices
+                .push("keys.custom: an entry is not a key name and agents; it is ignored".into());
+        }
+    }
+    Some(keys)
 }
 
 /// xterm's cursor shapes.
@@ -284,6 +329,32 @@ impl Settings {
             }
         }
 
+        let mut seen = std::collections::BTreeSet::new();
+        self.keys.custom.retain_mut(|k| {
+            if let Err(why) = crate::keys::check_added_name(&k.name) {
+                out.push(format!("keys.custom: {why}; the entry is ignored"));
+                return false;
+            }
+            if !seen.insert(k.name.clone()) {
+                out.push(format!(
+                    "keys.custom: {} is listed twice; the second entry is ignored",
+                    k.name
+                ));
+                return false;
+            }
+            k.agents.retain(|a| {
+                let ok = known_agent(a);
+                if !ok {
+                    out.push(format!(
+                        "keys.custom: {} names '{a}', which is not a known agent; it is ignored",
+                        k.name
+                    ));
+                }
+                ok
+            });
+            true
+        });
+
         let t = &mut self.terminal;
         if !(FONT_SIZE_MIN..=FONT_SIZE_MAX).contains(&t.font_size) {
             out.push(format!(
@@ -343,7 +414,10 @@ pub fn from_value(value: &Value) -> (Settings, Vec<String>) {
     let mut s = Settings {
         version: SETTINGS_VERSION,
         defaults: lenient("defaults", value.get("defaults"), &mut notices),
-        keys: lenient("keys", value.get("keys"), &mut notices),
+        keys: {
+            let keys = tolerant_keys(value.get("keys"), &mut notices);
+            lenient("keys", keys.as_ref(), &mut notices)
+        },
         terminal: lenient("terminal", value.get("terminal"), &mut notices),
         appearance: lenient("appearance", value.get("appearance"), &mut notices),
         extra: match value {

@@ -151,7 +151,7 @@ fn overview_reports_status_per_source_and_never_a_value() {
 #[test]
 fn env0_parsing_keeps_only_known_non_empty_names() {
     let out = b"PATH=/usr/bin\0ANTHROPIC_API_KEY=a=b=c\0OPENAI_API_KEY=\0HOME=/h\0GEMINI_API_KEY=g\nwith newline\0junk\0";
-    let vars = parse_env0(out, &known_keys());
+    let vars = parse_env0(out, &known_keys().into_keys().collect());
     assert_eq!(
         vars,
         HashMap::from([
@@ -166,12 +166,15 @@ fn login_shell_import_filters_and_reports_failures() {
     let ok = FakeShell(Ok(with_marker(
         b"SHELL=/bin/zsh\0OPENAI_API_KEY=o\0AWS_SECRET=x\0",
     )));
-    let vars = import_login_shell(&ok, LOGIN_SHELL_TIMEOUT).unwrap();
+    let vars = import_login_shell(&ok, LOGIN_SHELL_TIMEOUT, &catalog_names()).unwrap();
     assert_eq!(vars.keys().collect::<Vec<_>>(), vec!["OPENAI_API_KEY"]);
 
     let timeout = FakeShell(Err("/bin/zsh did not finish within 3 s".into()));
     let r = resolver(&[]);
-    r.set_login_shell(import_login_shell(&timeout, LOGIN_SHELL_TIMEOUT), true);
+    r.set_login_shell(
+        import_login_shell(&timeout, LOGIN_SHELL_TIMEOUT, &catalog_names()),
+        true,
+    );
     let status = r.login_status();
     assert!(status.ran);
     assert!(status.imported.is_empty());
@@ -181,13 +184,17 @@ fn login_shell_import_filters_and_reports_failures() {
     );
 
     let no_nul = FakeShell(Ok(with_marker(b"OPENAI_API_KEY=o\n")));
-    assert!(import_login_shell(&no_nul, LOGIN_SHELL_TIMEOUT)
-        .unwrap_err()
-        .contains("-0"));
+    assert!(
+        import_login_shell(&no_nul, LOGIN_SHELL_TIMEOUT, &catalog_names())
+            .unwrap_err()
+            .contains("-0")
+    );
     let no_marker = FakeShell(Ok(b"OPENAI_API_KEY=o\0".to_vec()));
-    assert!(import_login_shell(&no_marker, LOGIN_SHELL_TIMEOUT)
-        .unwrap_err()
-        .contains("did not print its environment"));
+    assert!(
+        import_login_shell(&no_marker, LOGIN_SHELL_TIMEOUT, &catalog_names())
+            .unwrap_err()
+            .contains("did not print its environment")
+    );
 }
 
 fn with_marker(env: &[u8]) -> Vec<u8> {
@@ -204,7 +211,7 @@ fn profile_noise_before_marker_is_ignored() {
         b"OPENAI_API_KEY=o\0".as_slice(),
     ]
     .concat()));
-    let vars = import_login_shell(&noisy, LOGIN_SHELL_TIMEOUT).unwrap();
+    let vars = import_login_shell(&noisy, LOGIN_SHELL_TIMEOUT, &catalog_names()).unwrap();
     assert_eq!(
         vars,
         HashMap::from([("OPENAI_API_KEY".to_string(), "o".to_string())])
@@ -331,7 +338,7 @@ fn agent_creation_resolves_env_file_then_env_then_shell_then_keychain() {
         ..Default::default()
     };
     let resolved = |r: &KeyResolver, req: &NewAgentReq| {
-        prepare(req, &|k: &str| r.lookup().value(k), false)
+        prepare(req, &|k: &str| r.lookup().value(k), &r.custom(), false)
             .map(|p| p.config.sandbox.env.get("CODEX_API_KEY").cloned())
             .unwrap()
     };
@@ -418,7 +425,7 @@ fn the_keychain_is_read_at_most_once_per_key_per_request() {
     assert_eq!(store.max_reads(), 1, "provider_keys overview");
     assert_eq!(
         store.reads.lock().unwrap().len(),
-        o.rows.len(),
+        known_keys().len(),
         "every known key once"
     );
 
@@ -445,4 +452,260 @@ fn the_keychain_is_read_at_most_once_per_key_per_request() {
             .contains_key("NOT_A_PROVIDER_KEY"),
         "unknown names never reach the keychain"
     );
+}
+
+fn catalog_names() -> BTreeSet<String> {
+    known_keys().into_keys().collect()
+}
+
+fn settings_in(dir: &std::path::Path) -> SettingsStore {
+    SettingsStore::open(crate::settings_store::settings_file(dir))
+}
+
+fn listed(o: &ProviderKeys) -> Vec<String> {
+    o.rows.iter().map(|r| r.key.clone()).collect()
+}
+
+#[test]
+fn common_keys_are_catalog_keys() {
+    let known = known_keys();
+    for k in COMMON_KEYS {
+        assert!(known.contains_key(*k), "{k} is not a catalog key");
+    }
+    assert_eq!(COMMON_KEYS.len(), 16);
+}
+
+#[test]
+fn overview_lists_common_keys_valued_keys_and_added_keys_only() {
+    let r = resolver(&[]);
+    assert!(known_keys().contains_key("BAKERYHUB_API_KEY"));
+    let o = overview(&r, false);
+    let mut common: Vec<String> = COMMON_KEYS.iter().map(|k| k.to_string()).collect();
+    common.sort();
+    assert_eq!(listed(&o), common, "only the common keys by default");
+    assert!(o.rows.iter().all(|r| !r.added));
+    // The whole catalog is offered for Add key, names only.
+    assert_eq!(o.catalog.len(), known_keys().len());
+    assert!(o.catalog.iter().any(|c| c.key == "BAKERYHUB_API_KEY"));
+    assert_eq!(o.agents.len(), nanosb_commands::SUPPORTED_AGENTS.len());
+
+    // A long-tail key shows once it has a value from any source.
+    r.set("BAKERYHUB_API_KEY", SECRET).unwrap();
+    assert!(listed(&overview(&r, false)).contains(&"BAKERYHUB_API_KEY".to_string()));
+    r.remove("BAKERYHUB_API_KEY").unwrap();
+    assert!(!listed(&overview(&r, false)).contains(&"BAKERYHUB_API_KEY".to_string()));
+    let env = resolver(&[("BAKERYHUB_API_KEY", SECRET)]);
+    assert_eq!(
+        overview(&env, false)
+            .rows
+            .iter()
+            .find(|r| r.key == "BAKERYHUB_API_KEY")
+            .map(|r| r.source),
+        Some(KeySource::Environment)
+    );
+    r.set_login_shell(
+        Ok(HashMap::from([("BAKERYHUB_API_KEY".into(), SECRET.into())])),
+        true,
+    );
+    assert!(listed(&overview(&r, false)).contains(&"BAKERYHUB_API_KEY".to_string()));
+
+    // An added key is listed without a value, marked added.
+    r.set_custom(vec![CustomKey {
+        name: "MY_PROXY_TOKEN".into(),
+        agents: vec!["claude".into()],
+        ..Default::default()
+    }]);
+    let o = overview(&r, false);
+    let mine = o.rows.iter().find(|r| r.key == "MY_PROXY_TOKEN").unwrap();
+    assert!(mine.added);
+    assert_eq!(mine.used_by, vec!["claude".to_string()]);
+    assert_eq!(mine.source, KeySource::Missing);
+    let json = serde_json::to_string(&o).unwrap();
+    assert!(!json.contains(SECRET), "a value crossed into a DTO: {json}");
+}
+
+#[test]
+fn added_names_follow_the_rule_and_reserved_names_are_refused() {
+    for ok in [
+        "MY_KEY",
+        "_X",
+        "A1",
+        "BAKERYHUB_API_KEY",
+        "ANTHROPIC_API_KEY",
+    ] {
+        assert!(check_added_name(ok).is_ok(), "{ok}");
+    }
+    let long = format!("A{}", "B".repeat(64));
+    for bad in ["", "A", "my_key", "1KEY", "MY-KEY", "MY KEY", long.as_str()] {
+        assert!(
+            check_added_name(bad)
+                .unwrap_err()
+                .contains("not a valid key name"),
+            "{bad}"
+        );
+    }
+    for reserved in [
+        "PATH",
+        "HOME",
+        "USER",
+        "SHELL",
+        "TERM",
+        "LANG",
+        "PWD",
+        "TMPDIR",
+        "LD_PRELOAD",
+        "DYLD_INSERT_LIBRARIES",
+        "NANOSB_HOME",
+        "KRUN_INIT",
+    ] {
+        assert!(
+            check_added_name(reserved).unwrap_err().contains("reserved"),
+            "{reserved}"
+        );
+    }
+}
+
+#[test]
+fn key_add_and_key_delete_use_settings_and_the_fake_keychain() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let r = resolver(&[]);
+
+    // A custom key for chosen agents, with a value.
+    add_key(
+        &r,
+        &settings,
+        "MY_PROXY_TOKEN",
+        &["codex".into(), "claude".into()],
+        Some(SECRET),
+    )
+    .unwrap();
+    let saved = settings.get().keys.custom;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        saved[0].agents,
+        vec!["claude".to_string(), "codex".to_string()]
+    );
+    assert_eq!(r.status().source("MY_PROXY_TOKEN"), KeySource::Keychain);
+    let file = std::fs::read_to_string(crate::settings_store::settings_file(dir.path())).unwrap();
+    assert!(file.contains("MY_PROXY_TOKEN"));
+    assert!(
+        !file.contains(SECRET),
+        "a value was written to settings.json"
+    );
+
+    // Duplicates, common keys, bad names, unknown agents and bad values are refused.
+    let err = |name: &str, agents: &[String], value: Option<&str>| {
+        add_key(&r, &settings, name, agents, value)
+            .unwrap_err()
+            .message
+    };
+    assert!(err("MY_PROXY_TOKEN", &[], None).contains("already in the list"));
+    assert!(err("ANTHROPIC_API_KEY", &[], None).contains("already in the list"));
+    assert!(err("PATH", &[], None).contains("reserved"));
+    assert!(err("bad name", &[], None).contains("not a valid key name"));
+    assert!(err("OTHER_KEY", &["nope".into()], None).contains("not a known agent"));
+    assert!(err("OTHER_KEY", &[], Some("a\nb")).contains("single line"));
+    assert!(!err("OTHER_KEY", &[], Some("a\nb")).contains("a\nb"));
+    assert_eq!(
+        settings.get().keys.custom.len(),
+        1,
+        "a refused add changes nothing"
+    );
+
+    // A catalog key passes to the agents that accept it, whatever was chosen.
+    add_key(&r, &settings, "BAKERYHUB_API_KEY", &["claude".into()], None).unwrap();
+    let bakery = settings
+        .get()
+        .keys
+        .custom
+        .into_iter()
+        .find(|k| k.name == "BAKERYHUB_API_KEY")
+        .unwrap();
+    assert_eq!(bakery.agents, known_keys()["BAKERYHUB_API_KEY"]);
+    assert!(listed(&overview(&r, false)).contains(&"BAKERYHUB_API_KEY".to_string()));
+
+    // Delete an added key: the value and the row go.
+    delete_key(&r, &settings, "MY_PROXY_TOKEN").unwrap();
+    assert_eq!(r.status().source("MY_PROXY_TOKEN"), KeySource::Missing);
+    assert!(!r.is_known("MY_PROXY_TOKEN"));
+    assert!(!listed(&overview(&r, false)).contains(&"MY_PROXY_TOKEN".to_string()));
+    assert_eq!(settings.get().keys.custom.len(), 1);
+    // An added row without a value still deletes.
+    delete_key(&r, &settings, "BAKERYHUB_API_KEY").unwrap();
+    assert!(settings.get().keys.custom.is_empty());
+
+    // A common key: only its keychain value goes; the row stays.
+    r.set("GEMINI_API_KEY", SECRET).unwrap();
+    delete_key(&r, &settings, "GEMINI_API_KEY").unwrap();
+    assert_eq!(r.status().source("GEMINI_API_KEY"), KeySource::Missing);
+    assert!(listed(&overview(&r, false)).contains(&"GEMINI_API_KEY".to_string()));
+    assert_eq!(
+        delete_key(&r, &settings, "GEMINI_API_KEY")
+            .unwrap_err()
+            .code,
+        crate::error::ApiErrorCode::NotFound
+    );
+    assert!(delete_key(&r, &settings, "PATH").is_err());
+}
+
+#[test]
+fn added_keys_reach_only_the_chosen_agents() {
+    use crate::new_agent::{agent_env, NewAgentReq};
+    let r = resolver(&[]);
+    r.set_custom(vec![
+        CustomKey {
+            name: "ONLY_CLAUDE".into(),
+            agents: vec!["claude".into()],
+            ..Default::default()
+        },
+        CustomKey {
+            name: "EVERY_AGENT".into(),
+            agents: vec![],
+            ..Default::default()
+        },
+        CustomKey {
+            name: "NO_VALUE".into(),
+            agents: vec![],
+            ..Default::default()
+        },
+    ]);
+    r.set("ONLY_CLAUDE", "for-claude").unwrap();
+    r.set("EVERY_AGENT", "for-all").unwrap();
+    let env_for = |agent: &str| {
+        let req = NewAgentReq {
+            agent: agent.into(),
+            ..Default::default()
+        };
+        let lookup = r.lookup();
+        agent_env(&req, &|k: &str| lookup.value(k), &r.custom()).unwrap()
+    };
+    let claude = env_for("claude");
+    assert_eq!(
+        claude.get("ONLY_CLAUDE").map(String::as_str),
+        Some("for-claude")
+    );
+    assert_eq!(
+        claude.get("EVERY_AGENT").map(String::as_str),
+        Some("for-all")
+    );
+    assert!(!claude.contains_key("NO_VALUE"));
+    let codex = env_for("codex");
+    assert!(!codex.contains_key("ONLY_CLAUDE"));
+    assert_eq!(
+        codex.get("EVERY_AGENT").map(String::as_str),
+        Some("for-all")
+    );
+}
+
+#[test]
+fn login_shell_import_includes_added_names() {
+    let r = resolver(&[]);
+    r.set_custom(vec![CustomKey {
+        name: "MY_PROXY_TOKEN".into(),
+        ..Default::default()
+    }]);
+    let shell = FakeShell(Ok(with_marker(b"MY_PROXY_TOKEN=t\0OTHER=x\0")));
+    let vars = import_login_shell(&shell, LOGIN_SHELL_TIMEOUT, &r.names()).unwrap();
+    assert_eq!(vars, HashMap::from([("MY_PROXY_TOKEN".into(), "t".into())]));
 }

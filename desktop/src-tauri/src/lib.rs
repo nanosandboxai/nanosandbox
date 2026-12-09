@@ -47,6 +47,11 @@ pub fn run() {
         settings.get().appearance.default_layout,
     );
     let workspace = commands::workspace::Workspace::from_persisted(loaded.workspace);
+    let key_resolver = commands::keys::Keys::new(keys::KeyResolver::new(
+        Box::new(keys::process_env),
+        Box::new(keys::KeyringStore::new()),
+    ));
+    key_resolver.set_custom(settings.get().keys.custom);
     workspace.seed_created_on_load(&home.join("sandboxes"));
     let load_warning = loaded.warning;
     let builder = tauri::Builder::default();
@@ -60,10 +65,7 @@ pub fn run() {
         .manage(commands::pty::PtyPanes::default())
         .manage(workspace)
         .manage(settings)
-        .manage(commands::keys::Keys::new(keys::KeyResolver::new(
-            Box::new(keys::process_env),
-            Box::new(keys::KeyringStore::new()),
-        )))
+        .manage(key_resolver)
         .manage(commands::app::Notices::default())
         .manage(commands::logs::LogStreams::default())
         .manage(commands::images::ImagePulls::default())
@@ -188,6 +190,8 @@ pub fn run() {
             commands::keys::provider_key_set,
             commands::keys::provider_key_save,
             commands::keys::provider_key_remove,
+            commands::keys::key_add,
+            commands::keys::key_delete,
             commands::project::project_current,
             commands::project::project_select,
             commands::project::project_pills,

@@ -307,3 +307,45 @@ fn settings_never_carry_a_secret_field() {
         assert!(!text.contains(word), "{word} in {text}");
     }
 }
+
+#[test]
+fn added_keys_round_trip_and_are_read_tolerantly() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = write(
+        dir.path(),
+        r#"{"version":1,"keys":{"import_login_shell":false,"custom":[
+            {"name":"MY_PROXY_TOKEN","agents":["claude","nope"],"future":1},
+            "not an object",
+            {"name":"BAD_AGENTS","agents":"claude"},
+            {"name":"PATH","agents":[]},
+            {"name":"MY_PROXY_TOKEN","agents":[]},
+            {"name":"OTHER_KEY"}
+        ],"later":true}}"#,
+    );
+    let view = load(&file);
+    let custom = &view.settings.keys.custom;
+    assert_eq!(
+        custom.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(),
+        ["MY_PROXY_TOKEN", "OTHER_KEY"]
+    );
+    assert_eq!(custom[0].agents, vec!["claude".to_string()]);
+    assert!(custom[1].agents.is_empty());
+    assert_eq!(custom[0].extra.get("future"), Some(&json!(1)));
+    assert_eq!(view.settings.keys.extra.get("later"), Some(&json!(true)));
+    let notices = view.notices.join("\n");
+    assert!(notices.contains("'nope'"), "{notices}");
+    assert!(notices.contains("PATH is reserved"), "{notices}");
+    assert!(notices.contains("listed twice"), "{notices}");
+    assert_eq!(
+        notices.matches("not a key name and agents").count(),
+        2,
+        "{notices}"
+    );
+
+    write_atomic(&file, &view.settings).unwrap();
+    let again = load(&file);
+    assert_eq!(again.settings, view.settings);
+    assert!(again.notices.is_empty());
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"future\": 1"));
+}

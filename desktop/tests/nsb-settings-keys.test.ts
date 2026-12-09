@@ -18,11 +18,13 @@ const VALUE = "sk-ant-typed-in-the-field";
 function keysData(over: Partial<ProviderKeys> = {}): ProviderKeys {
   return {
     rows: [
-      { key: "ANTHROPIC_API_KEY", used_by: ["claude", "goose"], source: "Keychain", in_keychain: true },
-      { key: "GEMINI_API_KEY", used_by: ["gemini"], source: "Missing", in_keychain: false },
-      { key: "OPENAI_API_KEY", used_by: ["codex", "aider"], source: "Environment", in_keychain: false },
-      { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"], source: "LoginShell", in_keychain: false }
+      { key: "ANTHROPIC_API_KEY", used_by: ["claude", "goose"], source: "Keychain", in_keychain: true, added: false },
+      { key: "GEMINI_API_KEY", used_by: ["gemini"], source: "Missing", in_keychain: false, added: false },
+      { key: "OPENAI_API_KEY", used_by: ["codex", "aider"], source: "Environment", in_keychain: false, added: false },
+      { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"], source: "LoginShell", in_keychain: false, added: false }
     ],
+    catalog: [],
+    agents: [],
     store: "macOS Keychain",
     import_login_shell: false,
     login_shell: { ran: false, imported: [], error: null },
@@ -55,7 +57,7 @@ function backend(data = keysData()): Calls {
     },
     settings_set: (a) => {
       calls.patches.push(a.patch);
-      return { ...defaultSettings(), keys: { import_login_shell: true } };
+      return { ...defaultSettings(), keys: { import_login_shell: true, custom: [] } };
     }
   });
   return calls;
@@ -254,7 +256,7 @@ describe("provider keys section", () => {
   it("shows_the_imports_result", async () => {
     backend(keysData({ login_shell: { ran: true, imported: ["OPENROUTER_API_KEY"], error: null } }));
     const el = await mount();
-    el.settings = { ...defaultSettings(), keys: { import_login_shell: true } };
+    el.settings = { ...defaultSettings(), keys: { import_login_shell: true, custom: [] } };
     await el.updateComplete;
     expect(text(env(el))).toContain("Imported at launch: OPENROUTER_API_KEY");
     // Row rule: the explanation and the result sit under the label (the row's help slot); the switch alone on the right.
@@ -264,7 +266,7 @@ describe("provider keys section", () => {
     el.remove();
     backend(keysData({ login_shell: { ran: true, imported: [], error: "/bin/zsh did not finish within 3 s" } }));
     const failed = await mount();
-    failed.settings = { ...defaultSettings(), keys: { import_login_shell: true } };
+    failed.settings = { ...defaultSettings(), keys: { import_login_shell: true, custom: [] } };
     await failed.updateComplete;
     expect(text(env(failed)?.querySelector('[role="alert"]'))).toContain("did not finish within 3 s");
   });

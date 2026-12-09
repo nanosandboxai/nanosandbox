@@ -14,7 +14,7 @@ export function defaultSettings(): Settings {
   return {
     version: 1,
     defaults: { agent: null, models: {}, cpus: null, memory_mb: null, timeout_secs: null, permissions: null, project: "last_used" },
-    keys: { import_login_shell: false },
+    keys: { import_login_shell: false, custom: [] },
     terminal: { font_size: 12, scrollback: 5000, cursor_style: "block", cursor_blink: true },
     appearance: { theme: "dark", default_layout: "tabs", theme_migrated: false }
   };

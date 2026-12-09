@@ -134,7 +134,7 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     let keys = app.state::<super::keys::Keys>().inner().clone();
     let prepared = {
         let lookup = keys.lookup();
-        prepare(&req, &|k: &str| lookup.value(k), auto_sync)?
+        prepare(&req, &|k: &str| lookup.value(k), &keys.custom(), auto_sync)?
     };
     let status = super::sandboxes::current_status(app)?;
     if !status.compatible {

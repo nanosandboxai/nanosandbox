@@ -22,6 +22,7 @@ use crate::commands::pty::{PaneCommand, PANE_COMMAND_FILE};
 use crate::commands::workspace::Workspace;
 use crate::dto::label_keys;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::settings_store::CustomKey;
 use crate::store::{NewPane, PaneMode, PaneStatus};
 
 /// A New agent request: the sheet's form, or a parsed `/add` line.
@@ -287,11 +288,13 @@ pub fn parse_env_file(path: &Path) -> Result<Vec<(String, String)>, String> {
 
 /// The agent's environment, like the TUI's `/add`: the env file, then the
 /// agent's credential keys `host` finds (the key resolver: app env → login
-/// shell → keychain), then Goose's provider/model, then the explicitly
-/// picked `use_env` keys.
+/// shell → keychain), then the keys the user added (`custom`) that pass to
+/// this agent, then Goose's provider/model, then the explicitly picked
+/// `use_env` keys.
 pub fn agent_env(
     req: &NewAgentReq,
     host: &dyn Fn(&str) -> Option<String>,
+    custom: &[CustomKey],
 ) -> Result<HashMap<String, String>, ApiError> {
     let mut env = HashMap::new();
     if let Some(file) = &req.env_file {
@@ -300,6 +303,14 @@ pub fn agent_env(
     for key in sandbox::providers::accepted_keys(&req.agent) {
         if let Some(v) = host(&key) {
             env.entry(key).or_insert(v);
+        }
+    }
+    for k in custom {
+        if !(k.agents.is_empty() || k.agents.contains(&req.agent)) {
+            continue;
+        }
+        if let Some(v) = host(&k.name) {
+            env.entry(k.name.clone()).or_insert(v);
         }
     }
     if req.agent == "goose" {
@@ -366,11 +377,13 @@ fn expand_home(path: &Path) -> PathBuf {
 }
 
 /// Validate `req` and build its agent config (no side effects).
-/// `host` resolves key values (`keys::KeyResolver::value`); `auto_sync` is the user's git-sync
+/// `host` resolves key values (`keys::KeyResolver::value`), `custom` are the
+/// keys the user added; `auto_sync` is the user's git-sync
 /// setting (clone branch created in the source repo up front or at teardown).
 pub fn prepare(
     req: &NewAgentReq,
     host: &dyn Fn(&str) -> Option<String>,
+    custom: &[CustomKey],
     auto_sync: bool,
 ) -> Result<Prepared, ApiError> {
     let agent = req.agent.trim();
@@ -402,7 +415,7 @@ pub fn prepare(
         .map(str::trim)
         .filter(|m| !m.is_empty());
 
-    let env = agent_env(req, host)?;
+    let env = agent_env(req, host, custom)?;
     if let Some(msg) = missing_credentials(agent, model, req.headless(), &env) {
         return Err(conflict(msg));
     }
@@ -846,7 +859,9 @@ mod tests {
             headless_prompt: Some("fix the tests".into()),
             ..req("claude")
         };
-        let err = prepare(&headless, &no_env, false).err().expect("rejected");
+        let err = prepare(&headless, &no_env, &[], false)
+            .err()
+            .expect("rejected");
         assert_eq!(err.code, ApiErrorCode::Conflict);
         assert!(err.message.contains("ANTHROPIC_API_KEY"), "{}", err.message);
         assert!(
@@ -856,17 +871,17 @@ mod tests {
         );
 
         // An agent without browser sign-in is rejected even interactively.
-        let err = prepare(&req("oh-my-claude"), &no_env, false)
+        let err = prepare(&req("oh-my-claude"), &no_env, &[], false)
             .err()
             .expect("rejected");
         assert_eq!(err.code, ApiErrorCode::Conflict);
         assert!(err.message.contains("ANTHROPIC_API_KEY"), "{}", err.message);
 
         // Interactive claude may sign in through the browser (TUI advisory).
-        assert!(prepare(&req("claude"), &no_env, false).is_ok());
+        assert!(prepare(&req("claude"), &no_env, &[], false).is_ok());
         // An OAuth token in the app's environment satisfies the headless run.
         let oauth = |k: &str| (k == "CLAUDE_CODE_OAUTH_TOKEN").then(|| "t".to_string());
-        assert!(prepare(&headless, &oauth, false).is_ok());
+        assert!(prepare(&headless, &oauth, &[], false).is_ok());
     }
 
     #[test]
@@ -876,7 +891,7 @@ mod tests {
             use_env: vec!["GITHUB_TOKEN".into()],
             ..req("claude")
         };
-        let p = prepare(&ok, &host, false).unwrap();
+        let p = prepare(&ok, &host, &[], false).unwrap();
         assert_eq!(
             p.config.sandbox.env.get("GITHUB_TOKEN").map(String::as_str),
             Some("ghp_x")
@@ -885,7 +900,7 @@ mod tests {
             use_env: vec!["NOPE".into()],
             ..req("claude")
         };
-        let err = prepare(&bad, &host, false).err().expect("rejected");
+        let err = prepare(&bad, &host, &[], false).err().expect("rejected");
         assert_eq!(err.code, ApiErrorCode::Conflict);
         assert!(err.message.contains("NOPE"));
     }
@@ -898,7 +913,7 @@ mod tests {
             project: Some("/code/app".into()),
             ..req("claude")
         };
-        let p = prepare(&r, &host, true).unwrap();
+        let p = prepare(&r, &host, &[], true).unwrap();
         let labels = &p.config.sandbox.labels;
         assert_eq!(
             labels.get(label_keys::AGENT).map(String::as_str),
@@ -930,7 +945,7 @@ mod tests {
             image: Some("alpine:latest".into()),
             ..req("shell")
         };
-        let p = prepare(&shell, &|_| None, false).unwrap();
+        let p = prepare(&shell, &|_| None, &[], false).unwrap();
         assert_eq!(p.config.agent_type, None);
         assert!(p.config.interactive);
         assert_eq!(p.config.sandbox.command.as_deref(), Some("/bin/sh"));
@@ -942,7 +957,7 @@ mod tests {
             image: Some("my/claude:dev".into()),
             ..req("claude")
         };
-        let p = prepare(&claude, &host, false).unwrap();
+        let p = prepare(&claude, &host, &[], false).unwrap();
         assert_eq!(p.config.sandbox.command, None);
 
         // Headless keeps the agent command path (it needs a prompt anyway).
@@ -950,7 +965,7 @@ mod tests {
             headless_prompt: Some("hi".into()),
             ..shell
         };
-        let p = prepare(&headless, &|_| None, false).unwrap();
+        let p = prepare(&headless, &|_| None, &[], false).unwrap();
         assert_eq!(p.config.sandbox.command, None);
     }
 

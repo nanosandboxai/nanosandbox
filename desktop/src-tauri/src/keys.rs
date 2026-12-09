@@ -7,12 +7,17 @@
 //! [`KEYCHAIN_SERVICE`], account = the key name). A sandbox's own env file and
 //! `--use-env` picks come before all of these (`new_agent::agent_env`).
 //!
+//! The Settings page lists [`COMMON_KEYS`], every other catalog key that
+//! has a value, and the keys the user added ([`CustomKey`], names and agents
+//! in `settings.json`); every catalog key stays usable by agents whether it
+//! is listed or not.
+//!
 //! Values stay in this process: no DTO carries one, nothing logs one, and
 //! the app never writes one to a file. The secure store sits behind
 //! [`SecretStore`]; tests use [`MemoryStore`], never the real keychain.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, RwLock};
@@ -20,6 +25,9 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use ts_rs::TS;
+
+use crate::error::{ApiError, ApiErrorCode};
+use crate::settings_store::{CustomKey, SettingsStore};
 
 /// The keychain service name every provider key is saved under.
 pub const KEYCHAIN_SERVICE: &str = "ai.nanosandbox.desktop";
@@ -133,6 +141,62 @@ pub fn known_keys() -> BTreeMap<String, Vec<String>> {
     out
 }
 
+/// The provider keys most agents and providers use: always listed in
+/// Settings, set or not. Every one is a catalog key (tested).
+pub const COMMON_KEYS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "CURSOR_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OPENROUTER_API_KEY",
+    "OPENCODE_API_KEY",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "GROQ_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "XAI_API_KEY",
+    "MISTRAL_API_KEY",
+];
+
+/// Names a non-catalog key may not take (the variables a sandbox or the
+/// runtime relies on); `*` = the prefix.
+pub const RESERVED_NAMES: &[&str] = &[
+    "PATH", "HOME", "USER", "SHELL", "TERM", "LANG", "PWD", "TMPDIR", "LD_*", "DYLD_*", "NANOSB_*",
+    "KRUN_*",
+];
+
+/// A name the user may add: any catalog key, or `^[A-Z_][A-Z0-9_]{1,63}$`
+/// that is not reserved ([`RESERVED_NAMES`]).
+pub fn check_added_name(name: &str) -> Result<(), String> {
+    if known_keys().contains_key(name) {
+        return Ok(());
+    }
+    let mut chars = name.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_uppercase() || c == '_');
+    let rest_ok = chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    if !(first_ok && rest_ok && (2..=64).contains(&name.len())) {
+        return Err(format!(
+            "'{name}' is not a valid key name: use 2–64 capital letters, digits and _, not starting with a digit"
+        ));
+    }
+    let reserved = RESERVED_NAMES.iter().any(|r| match r.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => name == *r,
+    });
+    if reserved {
+        return Err(format!(
+            "{name} is reserved for the sandbox or the runtime; choose another name"
+        ));
+    }
+    Ok(())
+}
+
 // ── Resolver ──────────────────────────────────────────────────────────────
 
 /// Where a key's value comes from (the first source that has it).
@@ -187,8 +251,7 @@ impl KeyLookup<'_> {
         }
         let r = self.resolver;
         let v = (r.env)(key).or_else(|| r.shell(key)).or_else(|| {
-            known_keys()
-                .contains_key(key)
+            r.is_known(key)
                 .then(|| r.keychain(key, &mut self.failed.borrow_mut()))
                 .flatten()
         });
@@ -206,7 +269,7 @@ impl Drop for KeyLookup<'_> {
 /// [`KeyResolver::status`]: key sources for one request.
 pub struct KeyStatus<'a> {
     resolver: &'a KeyResolver,
-    /// Known key names the keychain holds (read once each).
+    /// Known and added key names the keychain holds (read once each).
     keychain: HashSet<String>,
 }
 
@@ -240,6 +303,8 @@ pub struct KeyResolver {
     login_shell: RwLock<HashMap<String, String>>,
     login_status: Mutex<LoginShellStatus>,
     store: Box<dyn SecretStore>,
+    /// The keys the user added (`settings.json` `keys.custom`).
+    custom: RwLock<Vec<CustomKey>>,
 }
 
 /// The app's own environment (empty values count as unset).
@@ -254,6 +319,49 @@ impl KeyResolver {
             login_shell: RwLock::new(HashMap::new()),
             login_status: Mutex::new(LoginShellStatus::default()),
             store,
+            custom: RwLock::new(Vec::new()),
+        }
+    }
+
+    /// The keys the user added (from `settings.json`).
+    pub fn custom(&self) -> Vec<CustomKey> {
+        self.custom
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Follow `settings.json`'s `keys.custom` (at launch and after a change).
+    pub fn set_custom(&self, custom: Vec<CustomKey>) {
+        *self.custom.write().unwrap_or_else(|p| p.into_inner()) = custom;
+    }
+
+    /// Every name the app resolves: the catalog's and the added ones.
+    pub fn names(&self) -> BTreeSet<String> {
+        let mut names: BTreeSet<String> = known_keys().into_keys().collect();
+        names.extend(self.custom().into_iter().map(|k| k.name));
+        names
+    }
+
+    /// A catalog key or one the user added.
+    pub fn is_known(&self, key: &str) -> bool {
+        known_keys().contains_key(key) || self.is_added(key)
+    }
+
+    /// The user added `key` (it has an entry in `keys.custom`).
+    pub fn is_added(&self, key: &str) -> bool {
+        self.custom
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .any(|k| k.name == key)
+    }
+
+    fn check_known(&self, key: &str) -> Result<(), String> {
+        if self.is_known(key) {
+            Ok(())
+        } else {
+            Err(format!("{key} is not a provider key the catalog knows"))
         }
     }
 
@@ -287,12 +395,13 @@ impl KeyResolver {
     }
 
     /// Where every key comes from, for one request: the keychain is read
-    /// once per known key name, up front, and every status question is
-    /// answered from that snapshot.
+    /// once per known or added key name, up front, and every status question
+    /// is answered from that snapshot.
     pub fn status(&self) -> KeyStatus<'_> {
         let mut failed = Vec::new();
-        let keychain = known_keys()
-            .into_keys()
+        let keychain = self
+            .names()
+            .into_iter()
             .filter(|key| self.keychain(key, &mut failed).is_some())
             .collect();
         log_failures(&failed);
@@ -306,22 +415,17 @@ impl KeyResolver {
         self.store.label()
     }
 
-    /// Save `value` for a known key name in the keychain.
+    /// Save `value` for a known or added key name in the keychain.
     pub fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        check_known(key)?;
-        if value.trim().is_empty() {
-            return Err(format!("the value for {key} is empty"));
-        }
-        if value.contains(['\n', '\r', '\0']) {
-            return Err(format!("the value for {key} must be a single line"));
-        }
+        self.check_known(key)?;
+        check_value(key, value)?;
         self.store.set(key, value)
     }
 
     /// Copy the value the app currently resolves from the environment or
     /// the login shell into the keychain (the value never leaves Rust).
     pub fn save_to_keychain(&self, key: &str) -> Result<(), String> {
-        check_known(key)?;
+        self.check_known(key)?;
         let value = (self.env)(key)
             .or_else(|| self.shell(key))
             .ok_or_else(|| format!("{key} is not in the app's environment or login shell"))?;
@@ -329,7 +433,7 @@ impl KeyResolver {
     }
 
     pub fn remove(&self, key: &str) -> Result<bool, String> {
-        check_known(key)?;
+        self.check_known(key)?;
         self.store.remove(key)
     }
 
@@ -363,12 +467,111 @@ impl KeyResolver {
     }
 }
 
-fn check_known(key: &str) -> Result<(), String> {
-    if known_keys().contains_key(key) {
-        Ok(())
-    } else {
-        Err(format!("{key} is not a provider key the catalog knows"))
+/// A value the keychain may hold: not blank, one line. The message names
+/// the key, never the value.
+fn check_value(key: &str, value: &str) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return Err(format!("the value for {key} is empty"));
     }
+    if value.contains(['\n', '\r', '\0']) {
+        return Err(format!("the value for {key} must be a single line"));
+    }
+    Ok(())
+}
+
+fn conflict(msg: String) -> ApiError {
+    ApiError::new(ApiErrorCode::Conflict, msg)
+}
+
+/// Add a provider key (Settings → Add key): record its name and agents in
+/// `settings.json` and, when `value` is given, store the value in the
+/// keychain. A catalog key passes to the agents that accept it (`agents` is
+/// ignored); another name passes to `agents` (empty = every agent). A name
+/// that is already listed as common or added is refused.
+pub fn add_key(
+    resolver: &KeyResolver,
+    settings: &SettingsStore,
+    name: &str,
+    agents: &[String],
+    value: Option<&str>,
+) -> Result<(), ApiError> {
+    let name = name.trim();
+    if COMMON_KEYS.contains(&name) || resolver.is_added(name) {
+        return Err(conflict(format!(
+            "{name} is already in the list; use its Set key or Edit"
+        )));
+    }
+    check_added_name(name).map_err(conflict)?;
+    let catalog = known_keys();
+    let agents: Vec<String> = match catalog.get(name) {
+        Some(accepting) => accepting.clone(),
+        None => {
+            if let Some(bad) = agents
+                .iter()
+                .find(|a| !nanosb_commands::SUPPORTED_AGENTS.contains(&a.as_str()))
+            {
+                return Err(conflict(format!("'{bad}' is not a known agent")));
+            }
+            nanosb_commands::SUPPORTED_AGENTS
+                .iter()
+                .filter(|a| agents.iter().any(|x| x == *a))
+                .map(|a| a.to_string())
+                .collect()
+        }
+    };
+    let value = value.filter(|v| !v.is_empty());
+    if let Some(v) = value {
+        check_value(name, v).map_err(conflict)?;
+    }
+    let mut custom = settings.get().keys.custom;
+    custom.push(CustomKey {
+        name: name.to_string(),
+        agents,
+        ..CustomKey::default()
+    });
+    let patch = serde_json::json!({ "keys": { "custom": custom } });
+    let next = settings.update(&patch)?;
+    resolver.set_custom(next.keys.custom);
+    if let Some(v) = value {
+        resolver.store.set(name, v).map_err(|e| {
+            conflict(format!(
+                "{name} was added, but its value was not saved: {e}"
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+/// Delete a provider key (Settings → Delete / Remove): its keychain value
+/// and, for an added key, its entry in `settings.json`. `NotFound` when
+/// there was nothing to delete.
+pub fn delete_key(
+    resolver: &KeyResolver,
+    settings: &SettingsStore,
+    name: &str,
+) -> Result<(), ApiError> {
+    resolver.check_known(name).map_err(conflict)?;
+    let removed = resolver.store.remove(name).map_err(conflict)?;
+    if !resolver.is_added(name) {
+        if !removed {
+            return Err(ApiError::new(
+                ApiErrorCode::NotFound,
+                format!("{name} is not in the keychain"),
+            ));
+        }
+        return Ok(());
+    }
+    let custom: Vec<CustomKey> = settings
+        .get()
+        .keys
+        .custom
+        .into_iter()
+        .filter(|k| k.name != name)
+        .collect();
+    let patch = serde_json::json!({ "keys": { "custom": custom } });
+    let next = settings.update(&patch)?;
+    resolver.set_custom(next.keys.custom);
+    Ok(())
 }
 
 // ── DTOs (names and sources only) ─────────────────────────────────────────
@@ -378,11 +581,22 @@ fn check_known(key: &str) -> Result<(), String> {
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct ProviderKeyRow {
     pub key: String,
-    /// Agents (`/add` names) that accept it.
+    /// Agents (`/add` names) that accept it; for an added key, the agents it
+    /// is passed to (empty = every agent).
     pub used_by: Vec<String>,
     pub source: KeySource,
     /// The keychain holds it (it may still come from an earlier source).
     pub in_keychain: bool,
+    /// The user added it (Add key): it can be deleted from the list.
+    pub added: bool,
+}
+
+/// A catalog key name and the agents that accept it (Add key's suggestions).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct CatalogKey {
+    pub key: String,
+    pub used_by: Vec<String>,
 }
 
 /// The Provider keys page.
@@ -390,24 +604,51 @@ pub struct ProviderKeyRow {
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct ProviderKeys {
     pub rows: Vec<ProviderKeyRow>,
+    /// Every key name the catalog knows (names only), sorted.
+    pub catalog: Vec<CatalogKey>,
+    /// The agents an added key can be passed to (`/add` names).
+    pub agents: Vec<String>,
     /// "macOS Keychain" / "Secret Service".
     pub store: String,
     pub import_login_shell: bool,
     pub login_shell: LoginShellStatus,
 }
 
-/// Every known key's row, sorted by name.
+/// The listed keys' rows, sorted by name: [`COMMON_KEYS`], every catalog key
+/// that has a value from any source, and the added keys.
 pub fn overview(resolver: &KeyResolver, import_login_shell: bool) -> ProviderKeys {
     let status = resolver.status();
+    let catalog = known_keys();
+    let custom = resolver.custom();
+    let mut rows: BTreeMap<String, ProviderKeyRow> = BTreeMap::new();
+    let row = |key: &str, used_by: Vec<String>, added: bool| ProviderKeyRow {
+        key: key.to_string(),
+        used_by,
+        source: status.source(key),
+        in_keychain: status.in_keychain(key),
+        added,
+    };
+    for (key, used_by) in &catalog {
+        if COMMON_KEYS.contains(&key.as_str()) || status.has(key) {
+            rows.insert(key.clone(), row(key, used_by.clone(), false));
+        }
+    }
+    for k in &custom {
+        let used_by = catalog
+            .get(&k.name)
+            .cloned()
+            .unwrap_or_else(|| k.agents.clone());
+        rows.insert(k.name.clone(), row(&k.name, used_by, true));
+    }
     ProviderKeys {
-        rows: known_keys()
+        rows: rows.into_values().collect(),
+        catalog: catalog
             .into_iter()
-            .map(|(key, used_by)| ProviderKeyRow {
-                source: status.source(&key),
-                in_keychain: status.in_keychain(&key),
-                key,
-                used_by,
-            })
+            .map(|(key, used_by)| CatalogKey { key, used_by })
+            .collect(),
+        agents: nanosb_commands::SUPPORTED_AGENTS
+            .iter()
+            .map(|a| a.to_string())
             .collect(),
         store: resolver.store_label().to_string(),
         import_login_shell,
@@ -543,23 +784,25 @@ pub fn run_with_timeout(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>, 
 }
 
 /// `NAME=value\0…` → only the `known` names with non-empty values.
-pub fn parse_env0(bytes: &[u8], known: &BTreeMap<String, Vec<String>>) -> HashMap<String, String> {
+pub fn parse_env0(bytes: &[u8], known: &BTreeSet<String>) -> HashMap<String, String> {
     bytes
         .split(|b| *b == 0)
         .filter_map(|entry| {
             let text = std::str::from_utf8(entry).ok()?;
             let (name, value) = text.split_once('=')?;
-            (known.contains_key(name) && !value.is_empty())
+            (known.contains(name) && !value.is_empty())
                 .then(|| (name.to_string(), value.to_string()))
         })
         .collect()
 }
 
-/// Run the login shell once and keep only the known provider key names
-/// printed after [`ENV_MARKER`].
+/// Run the login shell once and keep only the `known` key names (the
+/// catalog's and the added ones, [`KeyResolver::names`]) printed after
+/// [`ENV_MARKER`].
 pub fn import_login_shell(
     runner: &dyn ShellRunner,
     timeout: Duration,
+    known: &BTreeSet<String>,
 ) -> Result<HashMap<String, String>, String> {
     let out = runner.run(timeout)?;
     let Some(at) = out.windows(ENV_MARKER.len()).position(|w| w == ENV_MARKER) else {
@@ -569,7 +812,7 @@ pub fn import_login_shell(
     if !env.contains(&0) && !env.is_empty() {
         return Err("the login shell's env does not support -0".into());
     }
-    Ok(parse_env0(env, &known_keys()))
+    Ok(parse_env0(env, known))
 }
 
 #[cfg(test)]

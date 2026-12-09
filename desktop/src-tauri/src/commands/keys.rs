@@ -30,7 +30,9 @@ pub fn spawn_login_shell_import(app: &AppHandle) {
     let spawned = std::thread::Builder::new()
         .name("login-shell-import".into())
         .spawn(move || {
-            let result = keys::import_login_shell(&LoginShell::from_env(), LOGIN_SHELL_TIMEOUT);
+            let names = handle.state::<Keys>().names();
+            let result =
+                keys::import_login_shell(&LoginShell::from_env(), LOGIN_SHELL_TIMEOUT, &names);
             if let Err(e) = &result {
                 super::app::notify(
                     &handle,
@@ -50,7 +52,8 @@ pub fn clear_login_shell(app: &AppHandle) {
         .set_login_shell(Ok(Default::default()), false);
 }
 
-/// Every provider key the catalog knows: who uses it and where it comes from.
+/// The listed provider keys (common, set, added): who uses them and where
+/// they come from; plus the catalog's names for Add key.
 #[tauri::command]
 pub async fn provider_keys(app: AppHandle) -> Result<ProviderKeys, ApiError> {
     super::sandboxes::blocking(move || Ok(overview(&app))).await
@@ -94,6 +97,40 @@ pub async fn provider_key_remove(app: AppHandle, key: String) -> Result<Provider
                 format!("{key} is not in the keychain"),
             ));
         }
+        Ok(overview(&app))
+    })
+    .await
+}
+
+/// Add a provider key (Settings → Add key): its name and agents go to
+/// `settings.json`, the optional `value` straight into the OS keychain (never
+/// logged, returned or written anywhere else). See [`keys::add_key`].
+#[tauri::command]
+pub async fn key_add(
+    app: AppHandle,
+    name: String,
+    agents: Vec<String>,
+    value: Option<String>,
+) -> Result<ProviderKeys, ApiError> {
+    super::sandboxes::blocking(move || {
+        keys::add_key(
+            &app.state::<Keys>(),
+            &app.state::<SettingsStore>(),
+            &name,
+            &agents,
+            value.as_deref(),
+        )?;
+        Ok(overview(&app))
+    })
+    .await
+}
+
+/// Delete a provider key: its keychain value and, for an added key, its row.
+/// See [`keys::delete_key`].
+#[tauri::command]
+pub async fn key_delete(app: AppHandle, name: String) -> Result<ProviderKeys, ApiError> {
+    super::sandboxes::blocking(move || {
+        keys::delete_key(&app.state::<Keys>(), &app.state::<SettingsStore>(), &name)?;
         Ok(overview(&app))
     })
     .await
