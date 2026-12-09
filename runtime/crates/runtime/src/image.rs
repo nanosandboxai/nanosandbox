@@ -1580,7 +1580,9 @@ mod tests {
         header.set_size(5);
         header.set_mode(0o644);
         header.set_entry_type(tar::EntryType::Regular);
-        builder.append_data(&mut header, "a", &b"hello"[..]).unwrap();
+        builder
+            .append_data(&mut header, "a", &b"hello"[..])
+            .unwrap();
 
         let mut link = tar::Header::new_gnu();
         link.set_size(0);

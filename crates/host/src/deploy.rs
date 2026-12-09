@@ -288,7 +288,7 @@ fn free_space_bytes(dir: &Path) -> Option<u64> {
     if unsafe { libc::statvfs(c_dir.as_ptr(), &mut st) } != 0 {
         return None;
     }
-    Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+    Some((st.f_bavail as u64).saturating_mul(st.f_frsize))
 }
 
 #[cfg(not(unix))]
@@ -342,12 +342,16 @@ fn ensure_docker_data_disk(
     } else {
         let len = std::fs::metadata(&image)?.len();
         if len < size {
-            std::fs::OpenOptions::new().write(true).open(&image)?.set_len(size)?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&image)?
+                .set_len(size)?;
         }
     }
-    let already_mounted = config.mounts.iter().any(|m| {
-        m.container_path == "/var/lib/docker" && m.disk_image.is_some()
-    });
+    let already_mounted = config
+        .mounts
+        .iter()
+        .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some());
     if !already_mounted {
         config.mounts.push(runtime_config::Mount {
             host_path: image,
@@ -481,10 +485,8 @@ mod tests {
     #[test]
     fn prepare_spawn_with_docker_creates_data_disk_and_mount() {
         let _guard = ENV_LOCK.lock().unwrap();
-        let tmp = std::env::temp_dir().join(format!(
-            "nanosb-host-deploy-docker-{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("nanosb-host-deploy-docker-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let guest_bin = tmp.join("guest-bin");
         std::fs::create_dir_all(&guest_bin).unwrap();

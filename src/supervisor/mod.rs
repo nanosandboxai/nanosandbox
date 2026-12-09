@@ -374,7 +374,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let log_file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .write(true)
         .open(&log_path)
         .unwrap_or_else(|e| {
             error!("Failed to open console log: {}", e);
@@ -399,6 +398,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // blocking wait always receives its terminal response.
     let active_waiters = Arc::new(AtomicUsize::new(0));
     let restart_requested = Arc::new(AtomicBool::new(false));
+    #[allow(clippy::type_complexity)]
     let restart_reply: Arc<
         Mutex<Option<std::sync::mpsc::Sender<std::result::Result<(), String>>>>,
     > = Arc::new(Mutex::new(None));
@@ -1038,6 +1038,7 @@ fn log_source_str(source: nanosb_protocol::LogSource) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_output_reader<R: Read + Send + 'static>(
     mut reader: R,
     running: Arc<AtomicBool>,
@@ -1110,7 +1111,6 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                                 if let Ok(new_file) = std::fs::OpenOptions::new()
                                     .create(true)
                                     .append(true)
-                                    .write(true)
                                     .open(&log_path)
                                 {
                                     if let Ok(mut lf2) = log_file.lock() {
@@ -1140,6 +1140,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn accept_connections(
     listener: &UnixListener,
     running: Arc<AtomicBool>,
@@ -1232,6 +1233,7 @@ fn accept_connections(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_connection(
     mut stream: UnixStream,
     _running: &AtomicBool,

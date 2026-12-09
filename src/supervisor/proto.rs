@@ -340,7 +340,6 @@ fn handle(
                 tty: spec.tty,
                 cols: spec.cols,
                 rows: spec.rows,
-                ..ExecOptions::default()
             };
             let args: Vec<String> = spec.args.clone();
             let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -793,12 +792,7 @@ fn ensure_exec_session(ctx: &Ctx) -> Result<(), String> {
 }
 
 fn drain_session(h: &mut ExecHandle) {
-    loop {
-        match h.next_event(Some(Duration::ZERO)) {
-            Ok(Some(_)) => continue,
-            Ok(None) | Err(_) => break,
-        }
-    }
+    while let Ok(Some(_)) = h.next_event(Some(Duration::ZERO)) {}
 }
 
 fn attach_input(stream: &mut UnixStream, ctx: &Ctx, data: String) -> std::io::Result<()> {
@@ -942,6 +936,7 @@ fn sandbox_info(ctx: &Ctx) -> SandboxInfo {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn exec_buffered(
     stream: &mut UnixStream,
     ctx: &Ctx,

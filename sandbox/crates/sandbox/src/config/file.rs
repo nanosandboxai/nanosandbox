@@ -777,6 +777,7 @@ pub fn validate_name(name: &str) -> Result<(), String> {
 /// Apply CLI flag overrides to a list of resolved sandbox configs.
 /// CLI flags are the final layer of the merge order:
 ///   SandboxConfig::default() → defaults block → per-sandbox → CLI flags
+#[allow(clippy::too_many_arguments)]
 pub fn apply_cli_overrides(
     configs: &mut [(String, AgentSandboxConfig)],
     cpus: Option<u32>,

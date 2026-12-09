@@ -254,7 +254,7 @@ impl SupervisorClient {
     /// Read console log file directly (works even when supervisor is stopped).
     pub fn read_log_file(&self) -> ClientResult<String> {
         let log_path = self.console_log_path();
-        std::fs::read_to_string(&log_path).map_err(|e| ClientError::IoError(e))
+        std::fs::read_to_string(&log_path).map_err(ClientError::IoError)
     }
 
     /// Read the last N bytes from the console log file.
@@ -262,7 +262,7 @@ impl SupervisorClient {
         let log_path = self.console_log_path();
         let content = std::fs::read(&log_path).map_err(ClientError::IoError)?;
         let len = content.len();
-        let start = if len > n { len - n } else { 0 };
+        let start = len.saturating_sub(n);
         Ok(String::from_utf8_lossy(&content[start..]).to_string())
     }
 }

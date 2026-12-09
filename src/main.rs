@@ -1172,8 +1172,8 @@ mod cli {
             anyhow::bail!("manifest not found: {}", path.display());
         }
 
-        let configs =
-            sandbox::load_sandbox_files(&[path.clone()]).map_err(|e| anyhow::anyhow!("{}", e))?;
+        let configs = sandbox::load_sandbox_files(std::slice::from_ref(&path))
+            .map_err(|e| anyhow::anyhow!("{}", e))?;
 
         // Resolve agent definitions + skills from the registry so apply materializes
         // skill files (the TUI does the same). Fatal on unknown skill when a registry
@@ -1206,9 +1206,8 @@ mod cli {
 
             let action = if state.is_none() {
                 "created"
-            } else if force {
-                "recreated"
-            } else if state.as_ref().map(|s| s.config_hash.as_str()) != Some(desired_hash.as_str())
+            } else if force
+                || state.as_ref().map(|s| s.config_hash.as_str()) != Some(desired_hash.as_str())
             {
                 "recreated"
             } else if running {
@@ -1417,6 +1416,7 @@ mod cli {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn cmd_run_next(
         sandbox_name: &str,
         image: &str,
@@ -1616,6 +1616,7 @@ mod cli {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn cmd_run(
         image: &str,
         name: Option<String>,
@@ -2305,10 +2306,7 @@ mod cli {
                 if rows.is_empty() {
                     println!("No sandboxes.");
                 } else {
-                    println!(
-                        "{:<24} {:>5} {:>11}  {}",
-                        "NAME", "CPUS", "MEMORY", "STATUS"
-                    );
+                    println!("{:<24} {:>5} {:>11}  STATUS", "NAME", "CPUS", "MEMORY");
                     for (n, c, m, s) in &rows {
                         println!("{:<24} {:>5} {:>11}  {}", n, c, format!("{m} MiB"), s);
                     }

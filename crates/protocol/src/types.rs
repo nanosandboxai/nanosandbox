@@ -1140,7 +1140,10 @@ mod tests {
         let mut declared: Vec<&String> = props.keys().collect();
         emitted.sort();
         declared.sort();
-        assert_eq!(emitted, declared, "DockerConfig schema drifted from the struct");
+        assert_eq!(
+            emitted, declared,
+            "DockerConfig schema drifted from the struct"
+        );
         // Defaults in the schema match the serde defaults.
         for (key, value) in json.as_object().unwrap() {
             if let Some(default) = props[key].get("default") {

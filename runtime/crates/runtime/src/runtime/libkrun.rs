@@ -1342,7 +1342,7 @@ impl LibkrunRuntime {
         // file named by `KRUN_CONFIG` and applies setgid/setuid before exec.
         // `KRUN_HOME` is applied by init so the dropped-privilege process finds
         // the agent config mounted under its home directory.
-        if let Some(ref user) = user {
+        if let Some(user) = user {
             let (uid, gid, resolved_home) =
                 resolve_guest_user(std::path::Path::new(rootfs_path), user, home)?;
             let guest_config = "/.nanosb_user.json";
@@ -2080,7 +2080,7 @@ impl LibkrunRuntime {
             let stdout_prefix = prefix.clone();
             let stdout_thread = stdout.map(|out| {
                 std::thread::spawn(move || {
-                    for line in BufReader::new(out).lines().flatten() {
+                    for line in BufReader::new(out).lines().map_while(|l| l.ok()) {
                         info!("[vm-{}-stdout] {}", stdout_prefix, line);
                     }
                 })
@@ -2089,7 +2089,7 @@ impl LibkrunRuntime {
             let stderr_prefix = prefix;
             let stderr_thread = stderr.map(|err| {
                 std::thread::spawn(move || {
-                    for line in BufReader::new(err).lines().flatten() {
+                    for line in BufReader::new(err).lines().map_while(|l| l.ok()) {
                         info!("[vm-{}] {}", stderr_prefix, line);
                     }
                 })
@@ -2264,7 +2264,7 @@ impl LibkrunRuntime {
             let stdout_prefix = prefix.clone();
             let stdout_thread = stdout.map(|out| {
                 std::thread::spawn(move || {
-                    for line in BufReader::new(out).lines().flatten() {
+                    for line in BufReader::new(out).lines().map_while(|l| l.ok()) {
                         info!("[vm-{}-stdout] {}", stdout_prefix, line);
                     }
                 })
@@ -2273,7 +2273,7 @@ impl LibkrunRuntime {
             let stderr_prefix = prefix;
             let stderr_thread = stderr.map(|err| {
                 std::thread::spawn(move || {
-                    for line in BufReader::new(err).lines().flatten() {
+                    for line in BufReader::new(err).lines().map_while(|l| l.ok()) {
                         info!("[vm-{}] {}", stderr_prefix, line);
                     }
                 })

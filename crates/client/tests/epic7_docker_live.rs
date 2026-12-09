@@ -165,7 +165,10 @@ fn epic7_docker_live() {
     assert!(agent_run.stdout.contains("Hello from Docker!"));
 
     let claude = sandbox
-        .exec("su", &["-s", "/bin/sh", "developer", "-c", "claude --version"])
+        .exec(
+            "su",
+            &["-s", "/bin/sh", "developer", "-c", "claude --version"],
+        )
         .expect("claude version");
     assert_eq!(claude.exit_code, 0, "claude not runnable as developer");
 

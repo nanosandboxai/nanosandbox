@@ -766,7 +766,7 @@ pub fn resolve_boot_env(origin: &Origin) -> anyhow::Result<Option<String>> {
     let mut env: Vec<(String, String)> = Vec::new();
     if origin.source == "cli" {
         for path in &origin.env_files {
-            env.extend(parse_env_vars(&[], &[path.clone()])?);
+            env.extend(parse_env_vars(&[], std::slice::from_ref(path))?);
         }
         let mut missing: Vec<String> = Vec::new();
         for key in &origin.env_keys {
