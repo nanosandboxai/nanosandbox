@@ -133,5 +133,28 @@ test("parity_settings_keys_light", async ({ page }) => {
   await view.getByRole("searchbox", { name: "Find a setting" }).focus();
   await page.keyboard.press("Tab");
   await page.waitForTimeout(600);
+  // The kit tokens fill what the app's light theme lacks: a visible focus ring
+  // on the focused nav item, and an accent switch track that differs from the card.
+  const look = await page.evaluate(() => {
+    let focused: Element | null = document.activeElement;
+    while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
+    return {
+      ring: getComputedStyle(document.documentElement).getPropertyValue("--focus-ring").trim(),
+      outline: focused ? getComputedStyle(focused).outlineColor : "",
+      outlineStyle: focused ? getComputedStyle(focused).outlineStyle : ""
+    };
+  });
+  const env = view.getByRole("region", { name: "Environment" });
+  const track = await env.locator("nsb-switch").evaluate((el) => {
+    const t = el.shadowRoot?.querySelector('[role="switch"]');
+    return t ? getComputedStyle(t).backgroundColor : "";
+  });
+  const card = await env.evaluate((el) => getComputedStyle(el).backgroundColor);
+  const transparent = ["", "transparent", "rgba(0, 0, 0, 0)"];
+  expect(look.ring).toBe("rgba(232, 85, 85, 0.8)");
+  expect(look.outlineStyle).toBe("solid");
+  expect(transparent).not.toContain(look.outline);
+  expect(transparent).not.toContain(track);
+  expect(track).not.toBe(card);
   await page.screenshot({ path: "design/parity/settings-keys-light-app.png" });
 });

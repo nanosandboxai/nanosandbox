@@ -16,8 +16,8 @@ import "@nanosandbox/ui/text-field";
 import type { SegmentedOption } from "@nanosandbox/ui/segmented";
 import type { NumberDetail } from "@nanosandbox/ui/slider";
 import type { CheckedDetail } from "@nanosandbox/ui/switch";
-import type { ValueDetail } from "@nanosandbox/ui/text-field";
-import { cardHit, findRow } from "./settings-row";
+import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
+import { StepBounds, cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 
 const THEME_LABEL: Record<Theme, string> = { dark: "Dark", light: "Light", system: "System" };
@@ -43,11 +43,17 @@ export class NsbSettingsTerminal extends LitElement {
   query = "";
   settings: Settings = defaultSettings();
   error: string | null = null;
+  /** The scrollback stepper stops at the accepted range; typed values keep their message. */
+  private readonly scrollBounds = new StepBounds(SCROLLBACK.min, SCROLLBACK.max);
 
   static styles = [
     boxSizing,
     settingsStyles,
     css`
+      /* The sketch's text size next to the segmented control (12 px). */
+      .blink {
+        font-size: 12px;
+      }
       td.keys {
         font: 12px var(--mono);
         color: var(--text);
@@ -62,6 +68,9 @@ export class NsbSettingsTerminal extends LitElement {
       this.error = null;
     } catch (err) {
       this.error = toApiError(err).message;
+      // Re-render even when the message is the same, so live() puts a kit
+      // control that already moved back on the saved value.
+      this.requestUpdate();
     }
   }
 
@@ -111,8 +120,16 @@ export class NsbSettingsTerminal extends LitElement {
         "terminal",
         "Scrollback",
         q,
-        html`<nsb-text-field id="scrollback" type="number" mono step="1000" .value=${String(t.scrollback)} @change=${(e: CustomEvent<ValueDetail>) => {
-          const v = Number(e.detail.value);
+        html`<nsb-text-field
+          id="scrollback"
+          type="number"
+          mono
+          step="1000"
+          .value=${String(t.scrollback)}
+          @keydown=${this.scrollBounds.arm}
+          @click=${this.scrollBounds.arm}
+          @change=${(e: CustomEvent<ValueDetail>) => {
+          const v = Number(this.scrollBounds.value(e.currentTarget as NsbTextField, e.detail.value));
           if (!Number.isInteger(v) || v < SCROLLBACK.min || v > SCROLLBACK.max) {
             this.error = `Scrollback must be ${SCROLLBACK.min.toLocaleString("en-US")}–${SCROLLBACK.max.toLocaleString("en-US")} lines`;
             return;
@@ -126,7 +143,7 @@ export class NsbSettingsTerminal extends LitElement {
         q,
         html`${this.seg("Cursor style", ["block", "bar", "underline"] as const, CURSOR_LABEL, t.cursor_style, (c) => void this.save({ terminal: { cursor_style: c } }))}
           <nsb-switch label="Cursor blink" .checked=${live(t.cursor_blink)} @change=${(e: CustomEvent<CheckedDetail>) => void this.save({ terminal: { cursor_blink: e.detail.checked } })}></nsb-switch
-          ><span class="muted" aria-hidden="true">Blink</span>`
+          ><span class="muted blink" aria-hidden="true">Blink</span>`
       )}
     </nsb-card>`;
   }

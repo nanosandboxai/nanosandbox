@@ -100,6 +100,27 @@ describe("terminal & appearance", () => {
     await vi.waitFor(() => expect(settings().terminal).toEqual({ font_size: 16, scrollback: 20000, cursor_style: "bar", cursor_blink: false }));
   });
 
+  it("scrollback_stepper_stays_in_range_and_failed_switches_snap_back", async () => {
+    const b = settingsBackend({ ...defaultSettings(), terminal: { font_size: 12, scrollback: 1000, cursor_style: "block", cursor_blink: true } });
+    await loadSettings();
+    const el = document.createElement("nsb-settings-terminal") as NsbSettingsTerminal;
+    el.settings = settings();
+    document.body.append(el);
+    await el.updateComplete;
+    const scroll = el.shadowRoot?.querySelector<NsbTextField>("nsb-text-field#scrollback");
+    if (!scroll) throw new Error("no scrollback");
+    await scroll.updateComplete;
+    // ↓ from 1,000 would be 0: the stepper stops at 1,000 and nothing is reported as wrong.
+    scroll.shadowRoot?.querySelector("input")?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, composed: true, cancelable: true }));
+    await vi.waitFor(() => expect(b.patches).toEqual([{ terminal: { scrollback: 1000 } }]));
+    expect(scroll.value).toBe("1000");
+    expect(el.shadowRoot?.querySelector('[role="alert"]')).toBeNull();
+    // The Blink label matches the muted 12 px text beside the segmented control.
+    const css = (el.constructor as unknown as { styles: { cssText: string }[] }).styles.map((x) => x.cssText).join("");
+    expect(el.shadowRoot?.querySelector(".blink")?.textContent).toBe("Blink");
+    expect(css).toMatch(/\.blink \{\s*font-size: 12px;/);
+  });
+
   it("moves_the_localstorage_theme_into_settings_once", async () => {
     window.localStorage.setItem(LEGACY_THEME_KEY, "system");
     const b = settingsBackend();

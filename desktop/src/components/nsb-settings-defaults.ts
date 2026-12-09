@@ -14,8 +14,8 @@ import "@nanosandbox/ui/select";
 import "@nanosandbox/ui/text-field";
 import type { SegmentedOption } from "@nanosandbox/ui/segmented";
 import type { SelectOption } from "@nanosandbox/ui/select";
-import type { ValueDetail } from "@nanosandbox/ui/text-field";
-import { cardHit, findRow } from "./settings-row";
+import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
+import { StepBounds, cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 
 const PROJECT_LABEL: Record<ProjectDefault, string> = { last_used: "Last used", ask: "Ask" };
@@ -65,6 +65,9 @@ export class NsbSettingsDefaults extends LitElement {
     } catch (err) {
       this.error = toApiError(err).message;
       this.saved = null;
+      // Re-render even when the message is the same, so live() puts a kit
+      // control that already moved back on the saved value.
+      this.requestUpdate();
     }
   }
 
@@ -129,11 +132,20 @@ export class NsbSettingsDefaults extends LitElement {
   }
 
   private numberRow(label: string, id: string, value: string, placeholder: string, unit: string, onSet: (v: string) => void) {
+    // The stepper stops at 1 (the old `min="1"`); a typed value keeps its own check.
+    const bounds = new StepBounds(1);
     return findRow(
       "defaults",
       label,
       this.query,
-      html`<nsb-text-field id=${id} type="number" placeholder=${placeholder} .value=${value} @change=${(e: CustomEvent<ValueDetail>) => onSet(e.detail.value)}
+      html`<nsb-text-field
+        id=${id}
+        type="number"
+        placeholder=${placeholder}
+        .value=${value}
+        @keydown=${bounds.arm}
+        @click=${bounds.arm}
+        @change=${(e: CustomEvent<ValueDetail>) => onSet(bounds.value(e.currentTarget as NsbTextField, e.detail.value))}
         ><span slot="suffix" class="muted">${unit}</span></nsb-text-field
       >`
     );

@@ -15,6 +15,7 @@ import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/switch";
 import "@nanosandbox/ui/text-field";
 import type { ChipSource } from "@nanosandbox/ui/chip";
+import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { Confirm } from "./confirm";
 import { cardHit, findRow } from "./settings-row";
@@ -183,6 +184,10 @@ export class NsbSettingsKeys extends LitElement {
       setTimeout(() => void this.load(), on ? 3500 : 0);
     } catch (err) {
       this.error = toApiError(err).message;
+      // The switch flipped itself: put it back on the saved state, even when
+      // this error message is the same as the last one (no re-render then).
+      const sw = this.renderRoot.querySelector<NsbSwitch>('nsb-card[aria-label="Environment"] nsb-switch');
+      if (sw) sw.checked = this.settings.keys.import_login_shell;
     }
   }
 
@@ -191,6 +196,8 @@ export class NsbSettingsKeys extends LitElement {
     if (this.editing === k) {
       return html`<form class="setval" @submit=${(e: Event) => {
         e.preventDefault();
+        // One save at a time: a second Enter during a slow keychain write is ignored.
+        if (this.busy) return;
         const field = (e.currentTarget as HTMLFormElement).querySelector("nsb-text-field");
         if (field) void this.submit(k, field);
       }}>
@@ -205,6 +212,7 @@ export class NsbSettingsKeys extends LitElement {
             // The field's input lives in its shadow root, so Enter does not submit the form by itself.
             if (e.key !== "Enter") return;
             e.preventDefault();
+            if (this.busy) return;
             (e.currentTarget as HTMLElement).closest("form")?.requestSubmit();
           }}
         ></nsb-text-field>

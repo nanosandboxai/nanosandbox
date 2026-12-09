@@ -145,6 +145,69 @@ describe("provider keys section", () => {
     expect(text(el.shadowRoot?.querySelector('[role="alert"]'))).toBe("Type a value for ANTHROPIC_API_KEY");
   });
 
+  it("a_second_enter_during_a_slow_save_sends_nothing", async () => {
+    const sets: unknown[] = [];
+    const pending: { finish?: () => void } = {};
+    stubIpc({
+      provider_keys: () => keysData(),
+      provider_key_set: (a) => {
+        sets.push(a);
+        return new Promise((resolve) => {
+          pending.finish = () => resolve(keysData());
+        });
+      }
+    });
+    const el = await mount();
+    btn(el, "Set… GEMINI_API_KEY")?.click();
+    await el.updateComplete;
+    const field = el.shadowRoot?.querySelector<NsbTextField>('nsb-text-field[label="Value for GEMINI_API_KEY"]');
+    if (!field) throw new Error("no value field");
+    const enter = () => field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true, cancelable: true }));
+    const form = field.closest("form");
+    if (!form) throw new Error("no form");
+    // happy-dom's requestSubmit: count what reaches the form.
+    let submits = 0;
+    form.addEventListener("submit", () => submits++);
+    field.value = VALUE;
+    enter();
+    await vi.waitFor(() => expect(sets).toHaveLength(1));
+    expect(el.busy).toBe(true);
+    // Typed again while the first save is still running: neither Enter nor a submit sends it.
+    field.value = VALUE;
+    enter();
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    await el.updateComplete;
+    expect(sets).toEqual([{ key: "GEMINI_API_KEY", value: VALUE }]);
+    expect(submits).toBe(2);
+    expect(pending.finish).toBeDefined();
+    pending.finish?.();
+    await vi.waitFor(() => expect(el.busy).toBe(false));
+    expect(sets).toHaveLength(1);
+  });
+
+  it("a_failed_import_toggle_snaps_back_every_time", async () => {
+    const patches: unknown[] = [];
+    stubIpc({
+      provider_keys: () => keysData(),
+      settings_set: (a) => {
+        patches.push(a.patch);
+        throw { code: "Conflict", message: "settings.json is read-only" };
+      }
+    });
+    const el = await mount();
+    const tog = env(el)?.querySelector<NsbSwitch>("nsb-switch");
+    if (!tog) throw new Error("no switch");
+    for (let i = 1; i <= 2; i++) {
+      tog.click();
+      await vi.waitFor(() => expect(patches).toHaveLength(i));
+      await vi.waitFor(() => expect(text(el.shadowRoot?.querySelector('[role="alert"]'))).toBe("settings.json is read-only"));
+      await el.updateComplete;
+      // Off again after each failure, the second one with the same message too.
+      await vi.waitFor(() => expect(tog.checked).toBe(false));
+    }
+    expect(patches).toEqual([{ keys: { import_login_shell: true } }, { keys: { import_login_shell: true } }]);
+  });
+
   it("remove_and_save_ask_first", async () => {
     const calls = backend();
     const el = await mount();

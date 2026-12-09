@@ -405,6 +405,33 @@ describe("sandbox defaults section", () => {
     expect(ipcCalls.filter((c) => c === "settings_set")).toHaveLength(6);
   });
 
+  it("the_stepper_stops_at_the_old_minimum_but_typed_values_keep_their_error", async () => {
+    const b = backend();
+    await loadSettings();
+    const el = await mount("defaults");
+    const root = page(el).shadowRoot;
+    const cpus = root?.querySelector<NsbTextField>("nsb-text-field#cpus");
+    if (!cpus) throw new Error("no cpus");
+    await cpus.updateComplete;
+    const input = cpus.shadowRoot?.querySelector("input");
+    if (!input) throw new Error("no input");
+    // ↓ from blank would be -1: the field stops at 1.
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, composed: true, cancelable: true }));
+    await vi.waitFor(() => expect(b.patches).toEqual([{ defaults: { cpus: 1 } }]));
+    expect(cpus.value).toBe("1");
+    // The stepper's − from 1 stays at 1.
+    await new Promise((r) => setTimeout(r, 0));
+    cpus.shadowRoot?.querySelector<HTMLElement>('button[aria-label="Less"]')?.click();
+    await vi.waitFor(() => expect(b.patches[1]).toEqual({ defaults: { cpus: 1 } }));
+    expect(cpus.value).toBe("1");
+    await new Promise((r) => setTimeout(r, 0));
+    // A typed value is not clamped: the section's own message shows.
+    change(cpus, { value: "-1" });
+    await settle(page(el));
+    expect(text(page(el).shadowRoot?.querySelector('[role="alert"]'))).toContain("vCPUs: '-1' is not a positive number");
+    expect(b.patches).toHaveLength(2);
+  });
+
   it("shows_the_apps_rejection", async () => {
     const b = backend({ setError: { code: "Conflict", message: "defaults.permissions 'root' is not valid" } });
     const el = await mount("defaults");
