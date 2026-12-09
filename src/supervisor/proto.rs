@@ -630,6 +630,7 @@ fn handle_restart(stream: &mut UnixStream, ctx: &Ctx) -> std::io::Result<()> {
             config_hash: ctx.config_hash.to_string(),
             exited_at_ms: None,
             supervisor_pid: Some(std::process::id() as i32),
+            boot: None,
         },
     );
     ctx.restart_requested.store(true, Ordering::SeqCst);
@@ -1677,6 +1678,7 @@ mod tests {
                 config_hash: "hash".into(),
                 exited_at_ms: Some(1234),
                 supervisor_pid: None,
+                boot: None,
             };
             crate::supervisor::write_state(&self.dir, &s);
         }

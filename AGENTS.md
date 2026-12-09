@@ -392,6 +392,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | Environment variables | `src/deploy.rs`, `crates/host/src/agent/spawn.rs` (`NANOSB_BINARY_PATH`), `src/supervisor/mod.rs`, `src/tui/run.rs`, `sandbox/crates/sandbox/src/agents_registry.rs`, `scripts/install.sh` |
 | Agent model catalog + per-agent providers | `registries/models/models.json` (schema `models.schema.json`, provider map `providers.yaml`, sync `scripts/models/`, adapters `scripts/models/sources/`) |
 | Install paths / bundles | `scripts/install.sh`, `install-deps/install.sh`, `scripts/package-sdk.sh`, `scripts/sdk/build-runtime-bundle.sh` |
+| Supervisor boot phases (`state.json` `boot` while `starting`: ids, labels, throttled writer; runtime SDK `create_with_boot_progress`) | `crates/host/src/supervisor/{mod,boot}.rs`, `runtime/crates/runtime/src/boot_progress.rs`, `src/supervisor/mod.rs` (`boot_recorder`), `docs/runtime-capability-contract.md` §3.1 |
 | Host/shim supervisor entrypoint (`nanosb supervise`) | `src/main.rs` (`cmd_supervise`), `crates/host/src/deploy.rs`, `crates/host/src/agent/spawn.rs`, `docs/runtime-capability-contract.md` |
 | libkrun fork (pin, commits, init-hook env) | `runtime/scripts/build-libkrun.sh` (`LIBKRUN_SHA`), `runtime/scripts/patches/README.md`, `nanosandboxai/libkrun`@`nanosandbox` |
 | SDK version (single source of truth) | `VERSION` + `scripts/set-sdk-version.sh` (`--check` = drift gate) |

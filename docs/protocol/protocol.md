@@ -380,6 +380,12 @@ that dies without a clean exit is reconciled to a deterministic terminal code
 (`128 + signal`, e.g. `137` for `SIGKILL`; `255` when unknowable) — a sandbox is
 never left stuck in `running`.
 
+While `starting`, the persisted `state.json` may also carry an optional `boot`
+object with the current boot phase (`image`, `rootfs`, `network`, `vm`,
+`guest`); it is omitted once the sandbox is `running` or terminal. See
+`docs/runtime-capability-contract.md` §3.1. It is a file field only: no
+protocol frame changes.
+
 `fs_write_stream` is the inverse: the client sends the opening request, reads
 the ack, then sends one `fs_data` frame per chunk (each answered with an `ok`
 ack), the last with `eof: true`.

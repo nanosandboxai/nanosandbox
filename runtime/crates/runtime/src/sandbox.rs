@@ -2,6 +2,7 @@
 //!
 //! High-level API for creating and managing sandboxed execution environments.
 
+use crate::boot_progress::{BootEvent, BootPhase, BootProgressFn, PullTally};
 use crate::config::{ConsoleSpec, ExtraMount, RootfsSource, RuntimeMode, SandboxConfig};
 use crate::error::{Error, Result};
 use crate::image::{ImageManager, PulledImage};
@@ -62,6 +63,8 @@ pub struct Sandbox {
     pulled_image: Option<PulledImage>,
     /// Creation timestamp
     created_at: DateTime<Utc>,
+    /// Structured boot progress (see [`Sandbox::create_with_boot_progress`]).
+    boot_progress: Option<BootProgressFn>,
 }
 
 impl Sandbox {
@@ -80,12 +83,36 @@ impl Sandbox {
     /// The callback is invoked at each phase of sandbox creation with a
     /// human-readable message (e.g. "Pulling image...", "Preparing rootfs...").
     pub async fn create_with_progress(
+        config: SandboxConfig,
+        on_progress: Option<&ProgressFn>,
+    ) -> Result<Self> {
+        Self::create_inner(config, on_progress, None).await
+    }
+
+    /// [`Self::create`], reporting each [`BootPhase`] to `on_boot`: `image`
+    /// (`cached`, or the pull's bytes), `rootfs` here, then `network` and
+    /// `vm` from [`Self::start_next`]. A non-OCI rootfs skips `image` and
+    /// `rootfs`.
+    pub async fn create_with_boot_progress(
+        config: SandboxConfig,
+        on_boot: BootProgressFn,
+    ) -> Result<Self> {
+        Self::create_inner(config, None, Some(on_boot)).await
+    }
+
+    async fn create_inner(
         mut config: SandboxConfig,
         on_progress: Option<&ProgressFn>,
+        on_boot: Option<BootProgressFn>,
     ) -> Result<Self> {
         let progress = |msg: &str| {
             if let Some(cb) = on_progress {
                 cb(msg);
+            }
+        };
+        let boot = |ev: BootEvent| {
+            if let Some(cb) = &on_boot {
+                cb(ev);
             }
         };
 
@@ -117,8 +144,26 @@ impl Sandbox {
 
             // Pull image and create OCI bundle (all platforms use libkrun)
             progress("Pulling image...");
+            boot(BootEvent::phase(BootPhase::Image));
             debug!("Pulling image: {}", config.image);
-            let pulled = image_manager.pull(&config.image).await?;
+            let pulled = match &on_boot {
+                None => image_manager.pull(&config.image).await?,
+                Some(cb) => {
+                    let tally = Arc::new(std::sync::Mutex::new(PullTally::new(&config.image)));
+                    let (cb2, t2) = (Arc::clone(cb), Arc::clone(&tally));
+                    let on_layer: crate::image::PullProgressFn = Arc::new(move |p| {
+                        let ev = t2.lock().unwrap_or_else(|e| e.into_inner()).record(&p);
+                        if let Some(ev) = ev {
+                            cb2(ev);
+                        }
+                    });
+                    let pulled = image_manager
+                        .pull_with_progress(&config.image, Some(on_layer))
+                        .await?;
+                    cb(tally.lock().unwrap_or_else(|e| e.into_inner()).finished());
+                    pulled
+                }
+            };
             // Adopt the image's own ENV (notably PATH: agent CLIs install under
             // dirs like /root/.opencode/bin). Sandbox config wins on conflict.
             for (key, value) in &pulled.env {
@@ -137,6 +182,7 @@ impl Sandbox {
             // sandboxes for the same image clone the cached tree via
             // APFS clonefile (macOS) or recursive copy (Linux).
             progress("Preparing rootfs...");
+            boot(BootEvent::phase(BootPhase::Rootfs));
             debug!("Creating rootfs from {} layers", pulled.layers.len());
             image_manager.create_rootfs(
                 &pulled.layers,
@@ -164,6 +210,7 @@ impl Sandbox {
             }),
             pulled_image,
             created_at: Utc::now(),
+            boot_progress: on_boot,
         })
     }
 
@@ -244,6 +291,7 @@ impl Sandbox {
                 image_manager,
                 pulled_image,
                 created_at: Utc::now(),
+                boot_progress: None,
             })
         }
     }
@@ -296,6 +344,12 @@ impl Sandbox {
         self.created_at
     }
 
+    fn report_boot(&self, phase: BootPhase) {
+        if let Some(cb) = &self.boot_progress {
+            cb(BootEvent::phase(phase));
+        }
+    }
+
     /// Start the sandbox in next mode with console fds and extra mounts.
     ///
     /// This is the zero-image-customization path. The supervisor provides
@@ -329,6 +383,7 @@ impl Sandbox {
         let create_timeout = Duration::from_secs(300);
         let start_timeout = Duration::from_secs(600);
 
+        self.report_boot(BootPhase::Network);
         debug!("Creating VM via runtime");
         timeout(
             create_timeout,
@@ -343,6 +398,7 @@ impl Sandbox {
             self.status = SandboxStatus::Error;
         })?;
 
+        self.report_boot(BootPhase::Vm);
         debug!("Starting VM (next mode) via runtime");
         timeout(
             start_timeout,
@@ -559,6 +615,7 @@ impl Sandbox {
             image_manager,
             pulled_image: None,
             created_at: Utc::now(),
+            boot_progress: None,
         }
     }
 }

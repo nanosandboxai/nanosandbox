@@ -40,6 +40,7 @@
 #![warn(clippy::all)]
 
 pub mod auth;
+pub mod boot_progress;
 pub use runtime_config as config;
 pub mod error;
 pub mod exec;
@@ -51,6 +52,7 @@ pub mod sandbox;
 
 // Re-exports
 pub use auth::CredentialStore;
+pub use boot_progress::{BootEvent, BootPhase, BootProgressFn};
 pub use error::{Error, Result};
 pub use image::{ImageManager, ImageRef, LayerProgress, PruneResult, PullProgressFn, PulledImage};
 pub use oci::OciBundle;

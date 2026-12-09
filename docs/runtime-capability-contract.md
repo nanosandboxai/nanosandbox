@@ -100,6 +100,25 @@ Without `--foreground` the supervisor is spawned **detached** (`setsid`; the chi
 is re-parented to init) and the command prints the pid and returns immediately —
 use this when the caller does not need to own the process.
 
+**Boot phases in `state.json`.** While a sandbox is `starting`, the supervisor
+records its current boot phase in `<sandbox_dir>/state.json` as an optional
+`boot` object: `{ "phase", "detail"?, "phase_started_at", "bytes_done"?,
+"bytes_total"? }`. Phase ids, in order: `image` (detail `cached`, or
+`pulling <ref> <done>/<total> MB` with the pull's bytes, written at most 4
+times a second), `rootfs`, `network` (VM configuration and the gvproxy
+sidecar), `vm` (the VM subprocess spawned, kernel boot), `guest` (waiting for
+the guest exec agent). A non-OCI rootfs skips `image` and `rootfs`. The key is
+absent once the sandbox is `running` or terminal, and in a `state.json` written
+before boot phases; readers that do not know it ignore it. `admission` (the
+capacity check) is reported by the host front ends, not written: the
+supervisor checks admission before it writes any state. The ids and the
+throttled writer live in `nanosb_host::supervisor::boot`
+(`crates/host/src/supervisor/boot.rs`); the runtime SDK reports `image` …
+`vm` through `Sandbox::create_with_boot_progress` (every other constructor
+reports nothing). Additive only: the `SandboxSpec`, the protocol and the
+`nanosb supervise` contract are unchanged, so the node agent and the shim need
+no change and may read the field to show progress.
+
 ### 3.2 Non-OCI rootfs (containerd snapshotter mounts)
 
 A `SandboxSpec.rootfs` of `{ "kind": "local_dir", "path": "<dir>" }` (or

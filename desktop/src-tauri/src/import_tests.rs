@@ -69,6 +69,7 @@ fn write_state(root: &Path, name: &str, hash: &str) {
         config_hash: hash.into(),
         exited_at_ms: None,
         supervisor_pid: None,
+        boot: None,
     };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
 }

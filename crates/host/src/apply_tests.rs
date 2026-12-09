@@ -42,6 +42,7 @@ fn write_state(dir: &Path, hash: &str, state: SandboxState) {
         config_hash: hash.into(),
         exited_at_ms: None,
         supervisor_pid: None,
+        boot: None,
     };
     std::fs::write(dir.join("state.json"), serde_json::to_string(&s).unwrap()).unwrap();
 }

@@ -41,10 +41,11 @@ pub mod secrets;
 pub mod snapshots;
 pub mod volumes;
 
+use nanosb_host::supervisor::boot::{self, BootRecorder};
 pub use nanosb_host::supervisor::client;
 pub use nanosb_host::supervisor::{
-    nanosb_home, sandboxes_root, AttachFrame, AttachInput, ControlRequest, ControlResponse,
-    SandboxState, SupervisorState, SANDBOXES_DIR,
+    nanosb_home, sandboxes_root, AttachFrame, AttachInput, BootProgress, ControlRequest,
+    ControlResponse, SandboxState, SupervisorState, SANDBOXES_DIR,
 };
 
 use runtime::config::{ConsoleSpec, ExtraMount};
@@ -311,6 +312,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         config_hash: config_hash.clone(),
         exited_at_ms: None,
         supervisor_pid,
+        boot: None,
     };
     write_state(&sandbox_dir, &state);
 
@@ -332,10 +334,19 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // `Option` lets the owner `take()` the sandbox out for the consuming
     // `destroy()` while the handle stays shared.
     let sandbox: Arc<Mutex<Option<RuntimeSandbox>>> = Arc::new(Mutex::new(None));
-    let booted = match first_boot(&rt, &sandbox, config.clone(), extra_mounts.clone()) {
+    // Boot phases go to state.json while `Starting` (see `nanosb_host::supervisor::boot`).
+    let recorder = boot_recorder(&sandbox_dir, &state);
+    let booted = match first_boot(
+        &rt,
+        &sandbox,
+        config.clone(),
+        extra_mounts.clone(),
+        boot_progress_fn(&recorder),
+    ) {
         Ok(booted) => booted,
         Err(e) => {
             error!("Failed to start sandbox (next mode): {}", e);
+            lock_recorder(&recorder).finish();
             if let Some(sb) = sandbox.lock().unwrap().take() {
                 let _ = rt.block_on(sb.destroy());
             }
@@ -344,7 +355,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
     };
     let vm_pid = booted.vm_pid;
+    lock_recorder(&recorder).record(boot::GUEST, None, None, Instant::now());
     wait_for_guest_exec(&sandbox_dir, &config);
+    lock_recorder(&recorder).finish();
 
     // Update state with PID
     let state = SupervisorState {
@@ -356,6 +369,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         config_hash: config_hash.clone(),
         exited_at_ms: None,
         supervisor_pid,
+        boot: None,
     };
     write_state(&sandbox_dir, &state);
 
@@ -551,6 +565,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             config_hash: config_hash.clone(),
                             exited_at_ms: None,
                             supervisor_pid,
+                            boot: None,
                         },
                     );
                     wait_for_guest_exec(&sandbox_dir, &config);
@@ -663,6 +678,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             exited_at_ms: Some(now_ms()),
             // The owner is exiting: drop it so a later PID reuse can't read as running.
             supervisor_pid: None,
+            boot: None,
         };
         write_state(&sandbox_dir, &final_state);
     }
@@ -745,14 +761,47 @@ fn make_console() -> std::io::Result<ConsoleParts> {
     ))
 }
 
+type BootWriter = Box<dyn FnMut(&BootProgress) + Send>;
+type Recorder = Arc<Mutex<BootRecorder<BootWriter>>>;
+
+/// A boot recorder that writes `base` (a `Starting` state) with each phase.
+fn boot_recorder(sandbox_dir: &Path, base: &SupervisorState) -> Recorder {
+    let dir = sandbox_dir.to_path_buf();
+    let base = base.clone();
+    let write: BootWriter = Box::new(move |p: &BootProgress| {
+        let state = SupervisorState {
+            boot: Some(p.clone()),
+            ..base.clone()
+        };
+        write_state(&dir, &state);
+    });
+    Arc::new(Mutex::new(BootRecorder::new(
+        write,
+        Box::new(|| chrono::Utc::now().to_rfc3339()),
+    )))
+}
+
+fn lock_recorder(r: &Recorder) -> std::sync::MutexGuard<'_, BootRecorder<BootWriter>> {
+    r.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The runtime SDK's boot callback, feeding `recorder`.
+fn boot_progress_fn(recorder: &Recorder) -> runtime::BootProgressFn {
+    let recorder = Arc::clone(recorder);
+    Arc::new(move |ev: runtime::BootEvent| {
+        lock_recorder(&recorder).record(ev.phase.id(), ev.detail, ev.bytes, Instant::now());
+    })
+}
+
 fn first_boot(
     rt: &tokio::runtime::Runtime,
     sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
     config: runtime::config::SandboxConfig,
     extra_mounts: Vec<ExtraMount>,
+    on_boot: runtime::BootProgressFn,
 ) -> std::result::Result<BootedVm, String> {
     let sb = rt
-        .block_on(RuntimeSandbox::create(config))
+        .block_on(RuntimeSandbox::create_with_boot_progress(config, on_boot))
         .map_err(|e| e.to_string())?;
     *sandbox.lock().unwrap() = Some(sb);
     boot_existing(rt, sandbox, extra_mounts)
@@ -820,6 +869,7 @@ fn write_error_state(sandbox_dir: &Path, name: &str, started_at: &str, config_ha
         config_hash: config_hash.to_string(),
         exited_at_ms: Some(now_ms()),
         supervisor_pid: Some(std::process::id() as i32),
+        boot: None,
     };
     write_state(sandbox_dir, &state);
 }
@@ -896,6 +946,7 @@ fn reconcile(state: SupervisorState) -> SupervisorState {
         }
         let mut s = state;
         s.state = SandboxState::Stopped;
+        s.boot = None;
         s.exit_code = Some(decode_status(status));
         s.exited_at_ms = Some(now_ms());
         return s;
@@ -904,6 +955,7 @@ fn reconcile(state: SupervisorState) -> SupervisorState {
     // the cause is unknowable — use the deterministic fallback.
     let mut s = state;
     s.state = SandboxState::Stopped;
+    s.boot = None;
     s.exit_code = Some(255);
     s.exited_at_ms = Some(now_ms());
     s
@@ -1447,6 +1499,7 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
             config_hash: String::new(),
             exited_at_ms: None,
             supervisor_pid: None,
+            boot: None,
         });
     reconcile(state)
 }
@@ -1663,6 +1716,7 @@ mod tests {
             config_hash: "h".into(),
             exited_at_ms: None,
             supervisor_pid: None,
+            boot: None,
         }
     }
 
@@ -1685,6 +1739,7 @@ mod tests {
             config_hash: "h".into(),
             exited_at_ms: Some(42),
             supervisor_pid: None,
+            boot: None,
         };
         let reconciled = reconcile(state.clone());
         assert_eq!(reconciled, state);
@@ -1764,6 +1819,7 @@ mod tests {
             config_hash: "h".into(),
             exited_at_ms: Some(99),
             supervisor_pid: None,
+            boot: None,
         };
         write_state(&tmp, &state);
         assert!(!tmp.join("state.json.tmp").exists());
@@ -1771,6 +1827,69 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(tmp.join("state.json")).unwrap())
                 .unwrap();
         assert_eq!(read, state);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The runtime's boot events (a fake source here) reach state.json in
+    /// order, as `Starting` with the rest of the state intact; nothing is
+    /// written once the recorder finished.
+    #[test]
+    fn boot_phases_are_written_to_state_json_in_order() {
+        let tmp = std::env::temp_dir().join(format!("nsb-boot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let base = SupervisorState {
+            sandbox_name: "b".into(),
+            state: SandboxState::Starting,
+            pid: None,
+            exit_code: None,
+            started_at: "t0".into(),
+            config_hash: "h".into(),
+            exited_at_ms: None,
+            supervisor_pid: Some(42),
+            boot: None,
+        };
+        let read = || -> SupervisorState {
+            serde_json::from_str(&std::fs::read_to_string(tmp.join("state.json")).unwrap()).unwrap()
+        };
+        let recorder = boot_recorder(&tmp, &base);
+        let on_boot = boot_progress_fn(&recorder);
+        let mut seen = Vec::new();
+        let events = [
+            runtime::BootEvent::phase(runtime::BootPhase::Image),
+            runtime::BootEvent {
+                phase: runtime::BootPhase::Image,
+                detail: Some("cached".into()),
+                bytes: None,
+            },
+            runtime::BootEvent::phase(runtime::BootPhase::Rootfs),
+            runtime::BootEvent::phase(runtime::BootPhase::Network),
+            runtime::BootEvent::phase(runtime::BootPhase::Vm),
+        ];
+        for ev in events {
+            on_boot(ev);
+            let s = read();
+            assert_eq!(s.state, SandboxState::Starting);
+            assert_eq!(s.supervisor_pid, Some(42));
+            let b = s.boot.unwrap();
+            seen.push((b.phase, b.detail));
+        }
+        lock_recorder(&recorder).record(boot::GUEST, None, None, Instant::now());
+        seen.push((read().boot.unwrap().phase, None));
+        assert_eq!(
+            seen,
+            [
+                ("image".to_string(), None),
+                ("image".to_string(), Some("cached".to_string())),
+                ("rootfs".to_string(), None),
+                ("network".to_string(), None),
+                ("vm".to_string(), None),
+                ("guest".to_string(), None),
+            ]
+        );
+        lock_recorder(&recorder).finish();
+        on_boot(runtime::BootEvent::phase(runtime::BootPhase::Network));
+        assert_eq!(read().boot.unwrap().phase, "guest");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

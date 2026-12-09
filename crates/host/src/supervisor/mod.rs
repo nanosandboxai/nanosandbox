@@ -1,5 +1,6 @@
 //! Supervisor state + control-socket protocol types (no FFI).
 
+pub mod boot;
 pub mod client;
 
 use serde::{Deserialize, Serialize};
@@ -64,6 +65,29 @@ pub struct SupervisorState {
     /// avoid finalizing a sandbox whose owner is still shutting it down.
     #[serde(default)]
     pub supervisor_pid: Option<i32>,
+    /// The boot phase while `Starting` ([`boot`] lists the ids); `None` once
+    /// `Running` or terminal, and in a `state.json` from before boot phases.
+    /// Omitted from the file when `None`, so older readers see no change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<BootProgress>,
+}
+
+/// A `Starting` sandbox's current boot phase (`state.json` `boot`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BootProgress {
+    /// Stable phase id ([`boot::PHASES`]).
+    pub phase: String,
+    /// Detail, e.g. `cached` or `pulling <ref> 45/120 MB` for `image`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// When the phase started (rfc3339).
+    pub phase_started_at: String,
+    /// Image pull bytes so far (`image`, while layers download).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_done: Option<u64>,
+    /// Image pull bytes in all (`image`, while layers download).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_total: Option<u64>,
 }
 
 /// Request from a client to the supervisor.
@@ -146,6 +170,56 @@ mod tests {
             nanosb_home_from(None, None),
             PathBuf::from("/tmp/.nanosandbox")
         );
+    }
+
+    fn state(boot: Option<BootProgress>) -> SupervisorState {
+        SupervisorState {
+            sandbox_name: "a".into(),
+            state: SandboxState::Starting,
+            pid: None,
+            exit_code: None,
+            started_at: "t0".into(),
+            config_hash: "h".into(),
+            exited_at_ms: None,
+            supervisor_pid: Some(7),
+            boot,
+        }
+    }
+
+    #[test]
+    fn state_round_trips_with_and_without_boot() {
+        let plain = state(None);
+        let json = serde_json::to_string(&plain).unwrap();
+        assert!(!json.contains("boot"), "no boot key when None: {json}");
+        assert_eq!(
+            serde_json::from_str::<SupervisorState>(&json).unwrap(),
+            plain
+        );
+
+        let booting = state(Some(BootProgress {
+            phase: boot::IMAGE.into(),
+            detail: Some("pulling alpine 1/3 MB".into()),
+            phase_started_at: "t1".into(),
+            bytes_done: Some(1),
+            bytes_total: Some(3),
+        }));
+        let json = serde_json::to_string(&booting).unwrap();
+        assert!(json.contains(r#""phase":"image""#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<SupervisorState>(&json).unwrap(),
+            booting
+        );
+    }
+
+    #[test]
+    fn a_state_json_from_before_boot_phases_loads() {
+        let old = r#"{"sandbox_name":"a","state":"starting","pid":null,"exit_code":null,"started_at":"t0","config_hash":"h"}"#;
+        let s: SupervisorState = serde_json::from_str(old).unwrap();
+        assert_eq!(s.boot, None);
+        // A minimal boot (no detail / bytes) loads too.
+        let minimal = r#"{"sandbox_name":"a","state":"starting","pid":null,"exit_code":null,"started_at":"t0","config_hash":"h","boot":{"phase":"vm","phase_started_at":"t2"}}"#;
+        let s: SupervisorState = serde_json::from_str(minimal).unwrap();
+        assert_eq!(s.boot.unwrap().phase, "vm");
     }
 
     #[test]
