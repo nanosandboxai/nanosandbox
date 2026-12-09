@@ -1,0 +1,1609 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-motion="full">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nanosandbox UI kit — sketch</title>
+<link rel="icon" type="image/svg+xml" href="../logo.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* =====================================================================
+   @nanosandbox/ui — UI kit gallery SKETCH (Task 22, for approval)
+   ---------------------------------------------------------------------
+   Layout of this file (translates 1:1 into the package):
+     1. TOKENS          → ui/tokens.css   (dark default, light override)
+     2. MOTION          → ui/tokens.css   (durations, easings, reduce)
+     3. PRIMITIVES      → shared Lit styles (state layer, focus ring, icon)
+     4. COMPONENTS      → one block per future `nsb-*` element
+     5. GALLERY CHROME  → `.g-*` classes; this page only, not the kit
+   State classes (.is-hover / .is-focus / .is-active / .is-loading /
+   .is-selected / .is-error) mirror the live pseudo-classes so every
+   state can be drawn side by side.
+   ===================================================================== */
+
+/* 1 · TOKENS ---------------------------------------------------------- */
+:root{
+  color-scheme:dark;
+  /* surfaces */
+  --bg-app:#08070d; --bg-header:#15121b; --bg-surface:#121018; --bg-elevated:#1a1722; --bg-input:#1e1c26; --bg-term:#0c0b11;
+  /* content */
+  --text:#f0eded; --text-subtle:#c9c4d4; --text-muted:#8f8999; --text-rgb:240,237,237;
+  /* accent */
+  --accent:#ff6b6b; --accent-rgb:255,107,107; --accent-ink:#ff8f8f; --on-accent:#1a0a0c;
+  --accent-2:#8b7bff; --accent-2-rgb:139,123,255;
+  /* status */
+  --ok:#6ee7b7; --ok-rgb:110,231,183; --warn:#fcd34d; --warn-rgb:252,211,77; --err:#f14c4c; --err-rgb:241,76,76; --idle:#7a7388;
+  /* lines */
+  --border:rgba(255,255,255,.08); --border-strong:rgba(255,255,255,.16); --border-subtle:rgba(255,255,255,.05);
+  --border-focus:rgba(255,107,107,.55); --focus-ring:rgba(255,107,107,.75); --scrim:rgba(8,7,13,.72);
+  --tooltip-bg:#2a2634; --tooltip-fg:#f0eded;
+  /* type */
+  --sans:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+  /* radii */
+  --radius-xs:4px; --radius-sm:6px; --radius-md:8px; --radius-lg:10px; --radius-xl:12px; --radius-full:999px;
+  /* elevation */
+  --shadow-1:0 1px 2px rgba(0,0,0,.35);
+  --shadow-2:0 12px 30px rgba(0,0,0,.5);
+  --shadow-3:0 24px 60px rgba(0,0,0,.6);
+  /* state layers (Material 3 opacities, applied with currentColor) */
+  --state-hover:.08; --state-focus:.10; --state-pressed:.12; --state-disabled:.38;
+}
+:root[data-theme="light"]{
+  color-scheme:light;
+  --bg-app:#faf9f7; --bg-header:#ebe4dd; --bg-surface:#ffffff; --bg-elevated:#f3f0ed; --bg-input:#ffffff; --bg-term:#ffffff;
+  --text:#1c1917; --text-subtle:#44403c; --text-muted:#78716c; --text-rgb:28,25,23;
+  --accent:#e85555; --accent-rgb:232,85,85; --accent-ink:#c43c3c; --on-accent:#1a0a0c;
+  --ok:#059669; --ok-rgb:5,150,105; --warn:#d97706; --warn-rgb:217,119,6; --err:#dc2626; --err-rgb:220,38,38; --idle:#a8a29e;
+  --border:rgba(28,25,23,.1); --border-strong:rgba(28,25,23,.2); --border-subtle:rgba(28,25,23,.06);
+  --border-focus:rgba(232,85,85,.55); --focus-ring:rgba(232,85,85,.8); --scrim:rgba(250,249,247,.8);
+  --tooltip-bg:#1c1917; --tooltip-fg:#faf9f7;
+  --shadow-1:0 1px 2px rgba(28,25,23,.08);
+  --shadow-2:0 10px 28px rgba(28,25,23,.12),0 1px 3px rgba(28,25,23,.06);
+  --shadow-3:0 22px 56px rgba(28,25,23,.18),0 2px 6px rgba(28,25,23,.06);
+}
+
+/* 2 · MOTION ---------------------------------------------------------- */
+:root{
+  --motion-fast:120ms;   /* state layers, switches, tooltips, leaving */
+  --motion-base:200ms;   /* menus, popovers, toasts, dialogs, indicators */
+  --motion-slow:320ms;   /* sheets, large surfaces */
+  --ease-standard:cubic-bezier(.2,0,0,1);       /* on-screen changes */
+  --ease-emphasized:cubic-bezier(.05,.7,.1,1);  /* overlays entering */
+  --ease-decelerate:cubic-bezier(0,0,0,1);      /* small things entering */
+  --ease-accelerate:cubic-bezier(.3,0,1,1);     /* anything leaving */
+  /* movement amounts — zeroed by reduced motion */
+  --move-pop-scale:.96; --move-pop-y:-4px; --move-toast-y:8px; --move-sheet-x:100%; --move-indicator:var(--motion-base);
+}
+/* Reduce motion (toggle here, prefers-reduced-motion in the kit):
+   no movement or scale; everything becomes an opacity fade at --motion-fast. */
+:root[data-motion="reduce"]{
+  --motion-base:var(--motion-fast); --motion-slow:var(--motion-fast);
+  --move-pop-scale:1; --move-pop-y:0px; --move-toast-y:0px; --move-sheet-x:0px; --move-indicator:0ms;
+}
+
+/* 3 · PRIMITIVES ------------------------------------------------------ */
+*{box-sizing:border-box} html,body{margin:0}
+body{background:var(--bg-app);color:var(--text);font:13px/1.45 var(--sans);-webkit-font-smoothing:antialiased;transition:background-color var(--motion-base) var(--ease-standard)}
+button{font:inherit;color:inherit}
+.i{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.i.lg{width:18px;height:18px} .i.sm{width:14px;height:14px}
+.mono{font-family:var(--mono);font-size:11.5px;color:var(--text-subtle)}
+.muted{color:var(--text-muted)}
+.kbd{font:11px/16px var(--mono);padding:0 5px;border:1px solid var(--border);border-radius:var(--radius-xs);color:var(--text-muted);display:inline-block}
+/* state layer: one overlay in currentColor, opacity per state */
+.sl{position:relative;isolation:isolate}
+.sl::after{content:"";position:absolute;inset:0;border-radius:inherit;background:currentColor;opacity:0;pointer-events:none;transition:opacity var(--motion-fast) var(--ease-standard)}
+.sl:hover::after,.sl.is-hover::after{opacity:var(--state-hover)}
+.sl:focus-visible::after,.sl.is-focus::after{opacity:var(--state-focus)}
+.sl:active::after,.sl.is-active::after{opacity:var(--state-pressed)}
+/* the single focus ring */
+.fr:focus{outline:none}
+.fr:focus-visible,.fr.is-focus{outline:2px solid var(--focus-ring);outline-offset:2px}
+
+/* 4 · COMPONENTS ------------------------------------------------------ */
+
+/* ── nsb-button ── */
+.button{--h:28px;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:var(--h);padding:0 10px;border:1px solid transparent;border-radius:var(--radius-sm);background:transparent;color:var(--text);font:500 12px/1 var(--sans);white-space:nowrap;cursor:pointer;user-select:none;transition:background-color var(--motion-fast) var(--ease-standard),border-color var(--motion-fast) var(--ease-standard),color var(--motion-fast) var(--ease-standard)}
+.button .i{width:14px;height:14px}
+.button.sm{--h:22px;padding:0 8px;font-size:11.5px;gap:5px}
+.button.sm .i{width:13px;height:13px}
+.button.icon-only{width:var(--h);padding:0}
+.button.filled{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.button.tonal{background:rgba(var(--accent-rgb),.13);color:var(--accent-ink)}
+.button.outline{background:var(--bg-elevated);border-color:var(--border)}
+.button.outline:hover,.button.outline.is-hover{border-color:var(--border-strong)}
+.button.ghost{color:var(--text-subtle)}
+.button.danger{background:rgba(var(--err-rgb),.1);border-color:rgba(var(--err-rgb),.35);color:var(--err)}
+.button:disabled,.button.is-disabled{opacity:var(--state-disabled);pointer-events:none}
+.button.is-loading{pointer-events:none}
+.button .kbd{margin-left:2px;line-height:14px}
+
+/* ── nsb-progress (circular, also the loading glyph) ── */
+.spinner{width:14px;height:14px;flex:none;animation:spin .9s linear infinite}
+.spinner circle{fill:none;stroke:currentColor;stroke-width:2.6;stroke-linecap:round;stroke-dasharray:38 100}
+.spinner .track{stroke:currentColor;opacity:.18;stroke-dasharray:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+:root[data-motion="reduce"] .spinner{animation-duration:2.4s}
+
+/* ── nsb-icon-button ── */
+.icon-button{--h:28px;width:var(--h);height:var(--h);display:inline-grid;place-items:center;border:1px solid transparent;border-radius:var(--radius-sm);background:transparent;color:var(--text-muted);cursor:pointer;padding:0;transition:color var(--motion-fast) var(--ease-standard),background-color var(--motion-fast) var(--ease-standard)}
+.icon-button.sm{--h:22px}.icon-button.sm .i{width:14px;height:14px}
+.icon-button:hover,.icon-button.is-hover,.icon-button.is-focus,.icon-button:active,.icon-button.is-active{color:var(--text)}
+.icon-button.outline{background:var(--bg-elevated);border-color:var(--border)}
+.icon-button.is-selected{background:rgba(var(--accent-rgb),.12);color:var(--text)}
+.icon-button.is-selected::after{background:var(--accent)}
+.icon-button:disabled,.icon-button.is-disabled{opacity:var(--state-disabled);pointer-events:none}
+
+/* ── nsb-text-field ── */
+.field{display:inline-flex;flex-direction:column;gap:5px;min-width:0}
+.field-label{font-size:12px;font-weight:500;color:var(--text-subtle)}
+.text-field{display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;min-width:0;width:220px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-input);color:var(--text);cursor:text;transition:border-color var(--motion-fast) var(--ease-standard),box-shadow var(--motion-fast) var(--ease-standard)}
+.text-field input{all:unset;flex:1;min-width:0;font:12px/1 var(--sans);color:var(--text)}
+.text-field input::placeholder{color:var(--text-muted)}
+.text-field input.mono-input{font:11.5px/1 var(--mono)}
+.text-field:hover,.text-field.is-hover{border-color:var(--border-strong)}
+.text-field:focus-within,.text-field.is-focus{border-color:var(--border-focus);box-shadow:0 0 0 3px rgba(var(--accent-rgb),.14)}
+.text-field.is-error{border-color:rgba(var(--err-rgb),.6)}
+.text-field.is-error:focus-within,.text-field.is-error.is-focus{box-shadow:0 0 0 3px rgba(var(--err-rgb),.16)}
+.text-field.is-disabled{opacity:var(--state-disabled);pointer-events:none}
+.text-field .affix{font:11.5px var(--mono);color:var(--text-muted);white-space:nowrap}
+.text-field .lead{color:var(--text-muted)}
+.text-field .icon-button{margin-right:-6px;--h:22px}
+.text-field .icon-button .i{width:14px;height:14px}
+.text-field .stepper{display:flex;margin-right:-10px;align-self:stretch;border-left:1px solid var(--border)}
+.text-field .stepper button{all:unset;width:22px;display:grid;place-items:center;color:var(--text-muted);cursor:pointer;position:relative}
+.text-field .stepper button+button{border-left:1px solid var(--border)}
+.text-field .stepper button:hover{color:var(--text);background:rgba(var(--text-rgb),.06)}
+.text-field .stepper button:last-child{border-radius:0 5px 5px 0}
+.help{font-size:11.5px;color:var(--text-muted);display:flex;align-items:center;gap:5px}
+.help.err{color:var(--err)}
+.help .i{width:13px;height:13px}
+
+/* ── nsb-select ── */
+.select{justify-content:space-between;cursor:pointer;width:200px;font:12px/1 var(--sans);text-align:left}
+.select .val{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.select .val .muted{font-family:var(--mono);font-size:11px}
+.select .chev{color:var(--text-muted);transition:transform var(--motion-base) var(--ease-standard)}
+.select[aria-expanded="true"] .chev,.select.is-open .chev{transform:rotate(180deg)}
+.select.is-open{border-color:var(--border-focus)}
+.select:focus{outline:none}
+.select:focus-visible{border-color:var(--border-focus);box-shadow:0 0 0 3px rgba(var(--accent-rgb),.14)}
+
+/* ── popover surface (nsb-select list, nsb-menu) ── */
+.popover{min-width:200px;padding:4px;background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--radius-md);box-shadow:var(--shadow-2);font-size:12.5px}
+.popover .group{padding:6px 8px 3px;font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--text-muted)}
+.popover hr{border:0;border-top:1px solid var(--border-subtle);margin:4px -4px}
+.popover .foot{display:flex;gap:10px;align-items:center;padding:6px 8px 3px;margin:4px -4px 0;border-top:1px solid var(--border-subtle);font-size:11px;color:var(--text-muted)}
+.option{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border-radius:5px;color:var(--text-subtle);cursor:pointer;white-space:nowrap;outline:none}
+.option .i{color:var(--text-muted)}
+.option .meta{margin-left:auto;font:11px var(--mono);color:var(--text-muted);padding-left:16px}
+.option .check{width:14px;height:14px;color:var(--accent);visibility:hidden}
+.option[aria-selected="true"]{color:var(--text)}
+.option[aria-selected="true"] .check{visibility:visible}
+.option.is-active{background:rgba(var(--accent-rgb),.1);color:var(--text)}
+.option.is-active .i:not(.check){color:var(--text)}
+.option[aria-disabled="true"]{opacity:var(--state-disabled);cursor:default}
+.option.danger,.option.danger .i{color:var(--err)}
+.option.danger.is-active{background:rgba(var(--err-rgb),.1)}
+/* enter/leave: scale .96 + 4px from the anchor edge */
+.pop-anim{opacity:0;transform:translateY(var(--move-pop-y)) scale(var(--move-pop-scale));transform-origin:top left;transition:opacity var(--motion-fast) var(--ease-accelerate),transform var(--motion-fast) var(--ease-accelerate)}
+.pop-anim.origin-right{transform-origin:top right}
+.pop-anim.open{opacity:1;transform:none;transition-duration:var(--motion-base);transition-timing-function:var(--ease-decelerate)}
+
+/* ── nsb-switch ── */
+.switch{--w:30px;--h:17px;position:relative;width:var(--w);height:var(--h);padding:0;border:0;border-radius:var(--radius-full);background:var(--border-strong);cursor:pointer;flex:none;transition:background-color var(--motion-fast) var(--ease-standard)}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:var(--text-muted);transition:transform var(--move-indicator) var(--ease-standard),background-color var(--motion-fast) var(--ease-standard),box-shadow var(--motion-fast) var(--ease-standard)}
+.switch[aria-checked="true"]{background:rgba(var(--accent-rgb),.6)}
+.switch[aria-checked="true"]::after{transform:translateX(13px);background:#fff}
+.switch:hover::after,.switch.is-hover::after{box-shadow:0 0 0 6px rgba(var(--text-rgb),var(--state-hover))}
+.switch[aria-checked="true"]:hover::after,.switch[aria-checked="true"].is-hover::after{box-shadow:0 0 0 6px rgba(var(--accent-rgb),.14)}
+.switch:active::after,.switch.is-active::after{box-shadow:0 0 0 6px rgba(var(--text-rgb),var(--state-pressed))}
+.switch:disabled,.switch.is-disabled{opacity:var(--state-disabled);pointer-events:none}
+
+/* ── nsb-checkbox ── */
+.checkbox{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-subtle);cursor:pointer}
+.checkbox input{appearance:none;margin:0;width:16px;height:16px;flex:none;border:1.5px solid var(--border-strong);border-radius:var(--radius-xs);background:var(--bg-input);display:grid;place-items:center;cursor:pointer;transition:background-color var(--motion-fast) var(--ease-standard),border-color var(--motion-fast) var(--ease-standard),box-shadow var(--motion-fast) var(--ease-standard)}
+.checkbox input:hover,.checkbox input.is-hover{border-color:var(--text-muted);box-shadow:0 0 0 5px rgba(var(--text-rgb),var(--state-hover))}
+.checkbox input:checked,.checkbox input:indeterminate{background:var(--accent);border-color:var(--accent)}
+.checkbox input:checked{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m4 8.2 2.6 2.6L12 5.4' fill='none' stroke='%231a0a0c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.checkbox input:indeterminate{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 8h7' fill='none' stroke='%231a0a0c' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E")}
+.checkbox input:checked:hover,.checkbox input:checked.is-hover{box-shadow:0 0 0 5px rgba(var(--accent-rgb),.14)}
+.checkbox input.is-error{border-color:var(--err)}
+.checkbox input:focus{outline:none}
+.checkbox input:focus-visible,.checkbox input.is-focus{outline:2px solid var(--focus-ring);outline-offset:2px}
+.checkbox input:disabled{opacity:var(--state-disabled);cursor:default}
+.checkbox:has(input:disabled){cursor:default;color:var(--text-muted)}
+
+/* ── nsb-segmented ── */
+.segmented{position:relative;display:inline-flex;padding:2px;gap:0;border:1px solid var(--border);border-radius:var(--radius-sm);isolation:isolate}
+.segmented .ind{position:absolute;z-index:-1;top:2px;bottom:2px;left:0;width:0;border-radius:var(--radius-xs);background:var(--bg-elevated);box-shadow:inset 0 0 0 1px var(--border),var(--shadow-1);transition:transform var(--move-indicator) var(--ease-standard),width var(--move-indicator) var(--ease-standard)}
+.segmented button{all:unset;display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 10px;border-radius:var(--radius-xs);font:500 12px/1 var(--sans);color:var(--text-muted);cursor:pointer;transition:color var(--motion-fast) var(--ease-standard)}
+.segmented button .i{width:13px;height:13px}
+.segmented button:hover,.segmented button.is-hover{color:var(--text-subtle)}
+.segmented button[aria-pressed="true"]{color:var(--text)}
+.segmented button:focus-visible,.segmented button.is-focus{outline:2px solid var(--focus-ring);outline-offset:1px}
+.segmented.is-disabled{opacity:var(--state-disabled);pointer-events:none}
+
+/* ── nsb-slider ── */
+.slider{display:inline-flex;align-items:center;gap:10px}
+.slider input{appearance:none;width:160px;height:18px;margin:0;background:transparent;cursor:pointer;--val:50%}
+.slider input::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(to right,var(--accent) var(--val),var(--border-strong) var(--val))}
+.slider input::-webkit-slider-thumb{appearance:none;width:14px;height:14px;margin-top:-5px;border-radius:50%;background:#fff;border:2px solid var(--accent);transition:box-shadow var(--motion-fast) var(--ease-standard)}
+.slider input:hover::-webkit-slider-thumb,.slider input.is-hover::-webkit-slider-thumb{box-shadow:0 0 0 6px rgba(var(--accent-rgb),.14)}
+.slider input:active::-webkit-slider-thumb,.slider input.is-active::-webkit-slider-thumb{box-shadow:0 0 0 8px rgba(var(--accent-rgb),.18)}
+.slider input:focus{outline:none}
+.slider input:focus-visible::-webkit-slider-thumb,.slider input.is-focus::-webkit-slider-thumb{box-shadow:0 0 0 2px var(--bg-surface),0 0 0 4px var(--focus-ring)}
+.slider input:disabled{opacity:var(--state-disabled);cursor:default}
+.slider output{min-width:46px;text-align:right;font:11.5px var(--mono);color:var(--text-subtle)}
+
+/* ── nsb-card / nsb-row / nsb-section / nsb-divider ── */
+.card{border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--bg-surface);padding:14px 16px}
+.card > h4{margin:0 0 2px;font-size:13px;font-weight:600}
+.card > .hint{margin:0 0 12px;color:var(--text-muted);font-size:12px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:8px 0;border-top:1px solid var(--border-subtle);min-height:44px}
+.card > .row:first-of-type{border-top:0}
+.row .lab{flex:1 1 180px;min-width:140px;display:flex;flex-direction:column;gap:2px}
+.row .lab label,.row .lab .label{font-size:12.5px;color:var(--text-subtle)}
+.row .lab .help{font-size:11.5px}
+.row .ctl{flex:0 1 auto;max-width:65%;min-width:0;margin-left:auto;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px}
+.section-header{display:flex;align-items:flex-end;gap:12px}
+.section-header .overline{display:block;font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--text-muted);margin-bottom:4px}
+.section-header h2{margin:0;font-size:16px;font-weight:600}
+.section-header .sub{color:var(--text-muted);font-size:12px;margin-top:2px}
+.section-header .actions{margin-left:auto;display:flex;gap:8px}
+.divider{border:0;border-top:1px solid var(--border-subtle);margin:0}
+.divider.strong{border-top-color:var(--border)}
+.divider.inset{margin-left:16px}
+.divider.v{border-top:0;border-left:1px solid var(--border);align-self:stretch;width:0;height:auto}
+
+/* ── nsb-chip / nsb-badge ── */
+.chip{display:inline-flex;align-items:center;gap:5px;font:10.5px/16px var(--mono);padding:0 6px;border-radius:var(--radius-xs);border:1px solid var(--border);color:var(--text-subtle);white-space:nowrap}
+.chip.ok{color:var(--ok);border-color:rgba(var(--ok-rgb),.3)}
+.chip.warn{color:var(--warn);border-color:rgba(var(--warn-rgb),.3)}
+.chip.err{color:var(--err);border-color:rgba(var(--err-rgb),.3)}
+.chip.info{color:var(--accent-2);border-color:rgba(var(--accent-2-rgb),.35)}
+.chip.soft.ok{background:rgba(var(--ok-rgb),.08)}.chip.soft.warn{background:rgba(var(--warn-rgb),.08)}.chip.soft.err{background:rgba(var(--err-rgb),.08)}.chip.soft.info{background:rgba(var(--accent-2-rgb),.08)}.chip.soft{background:rgba(var(--text-rgb),.04)}
+.badge{display:inline-grid;place-items:center;min-width:15px;height:14px;padding:0 4px;border-radius:7px;background:var(--accent);color:var(--on-accent);font:600 9px/1 var(--sans)}
+.badge.dot{min-width:0;width:7px;height:7px;padding:0}
+.status{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--text-subtle)}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;background:var(--ok);flex:none}
+.dot.warn{background:var(--warn)}.dot.err{background:var(--err)}.dot.idle{background:var(--idle)}
+.dot.pulse{box-shadow:0 0 0 0 rgba(var(--warn-rgb),.5);animation:pulse 1.6s var(--ease-standard) infinite}
+@keyframes pulse{70%{box-shadow:0 0 0 5px rgba(var(--warn-rgb),0)}100%{box-shadow:0 0 0 0 rgba(var(--warn-rgb),0)}}
+:root[data-motion="reduce"] .dot.pulse{animation:none}
+
+/* ── nsb-tooltip ── */
+.tooltip{position:absolute;z-index:20;display:inline-flex;align-items:center;gap:8px;padding:4px 8px;border-radius:var(--radius-sm);background:var(--tooltip-bg);color:var(--tooltip-fg);font-size:11.5px;white-space:nowrap;box-shadow:var(--shadow-2);pointer-events:none}
+.tooltip .kbd{border-color:rgba(var(--text-rgb),.18);color:inherit;opacity:.7}
+:root[data-theme="light"] .tooltip .kbd{border-color:rgba(250,249,247,.3)}
+.tip-host{position:relative;display:inline-flex}
+.tip-host > .tooltip{left:50%;bottom:calc(100% + 6px);transform:translate(-50%,2px);opacity:0;transition:opacity var(--motion-fast) var(--ease-accelerate),transform var(--motion-fast) var(--ease-accelerate)}
+.tip-host:hover > .tooltip,.tip-host:focus-within > .tooltip,.tip-host.is-open > .tooltip{opacity:1;transform:translate(-50%,0);transition-delay:400ms;transition-timing-function:var(--ease-decelerate)}
+.tip-host.is-open > .tooltip{transition-delay:0ms}
+:root[data-motion="reduce"] .tip-host > .tooltip{transform:translate(-50%,0)}
+
+/* ── nsb-toast ── */
+.toast{width:320px;display:grid;grid-template-columns:16px 1fr auto;gap:2px 10px;align-items:start;padding:10px 10px 10px 12px;background:var(--bg-elevated);border:1px solid var(--border);border-left:3px solid var(--accent-2);border-radius:var(--radius-md);box-shadow:var(--shadow-2);font-size:12px}
+.toast .i{margin-top:1px}
+.toast b{font-weight:600;font-size:12.5px;display:block}
+.toast .body{color:var(--text-muted);margin-top:2px}
+.toast .acts{display:flex;gap:6px;margin-top:8px}
+.toast .icon-button{margin:-4px -4px 0 0}
+.toast.ok{border-left-color:var(--ok)}.toast.ok > .i{color:var(--ok)}
+.toast.err{border-left-color:var(--err)}.toast.err > .i{color:var(--err)}
+.toast-row .toast{width:auto;flex:1 1 0;min-width:0}
+.toast-region{position:fixed;right:20px;bottom:20px;z-index:80;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
+.toast.anim{opacity:0;transform:translateY(var(--move-toast-y));transition:opacity var(--motion-fast) var(--ease-accelerate),transform var(--motion-fast) var(--ease-accelerate)}
+.toast.anim.open{opacity:1;transform:none;transition-duration:var(--motion-base);transition-timing-function:var(--ease-decelerate)}
+
+/* ── nsb-banner ── */
+.banner{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:8px 14px;font-size:12.5px;border-bottom:1px solid var(--border-subtle)}
+.banner > .i{width:15px;height:15px}
+.banner.warn{background:rgba(var(--warn-rgb),.1);color:var(--warn)}
+.banner.err{background:rgba(var(--err-rgb),.1);color:var(--err)}
+.banner.info{background:rgba(var(--accent-2-rgb),.1);color:var(--accent-2)}
+.banner .msg{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.banner .msg b{font-weight:600}
+.banner .end{margin-left:auto;display:flex;gap:6px}
+.banner .button.ghost{color:inherit}
+.banner details{color:var(--text-subtle)}
+.banner summary{cursor:pointer;font-size:12px;list-style:none;display:inline-flex;align-items:center;gap:4px;border-radius:4px}
+.banner summary::-webkit-details-marker{display:none}
+.banner summary .i{width:13px;height:13px;transition:transform var(--motion-base) var(--ease-standard)}
+.banner details[open] summary .i{transform:rotate(90deg)}
+.banner details[open]{order:1;flex-basis:100%}
+.banner pre{margin:6px 0 0;padding:8px 10px;border-radius:var(--radius-sm);background:var(--bg-input);border:1px solid var(--border-subtle);font:11.5px/1.5 var(--mono);color:var(--text-subtle);white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* ── nsb-progress (linear) / nsb-skeleton ── */
+.progress{position:relative;height:4px;border-radius:2px;background:var(--border);overflow:hidden;width:100%}
+.progress > i{position:absolute;inset:0 auto 0 0;border-radius:2px;background:var(--accent);transition:width var(--motion-base) var(--ease-standard)}
+.progress.indeterminate > i{width:35%;animation:indet 1.5s var(--ease-standard) infinite}
+@keyframes indet{0%{left:-35%}100%{left:100%}}
+:root[data-motion="reduce"] .progress.indeterminate > i{left:0;width:100%;animation:fade 1.6s linear infinite alternate}
+@keyframes fade{from{opacity:.25}to{opacity:.8}}
+.ring{width:28px;height:28px;transform:rotate(-90deg)}
+.ring circle{fill:none;stroke-width:3}
+.ring .track{stroke:var(--border)}
+.ring .val{stroke:var(--accent);stroke-linecap:round;transition:stroke-dashoffset var(--motion-base) var(--ease-standard)}
+.skeleton{display:block;height:10px;border-radius:var(--radius-xs);background:linear-gradient(90deg,rgba(var(--text-rgb),.06) 0%,rgba(var(--text-rgb),.11) 50%,rgba(var(--text-rgb),.06) 100%);background-size:200% 100%;animation:shimmer 1.6s linear infinite}
+.skeleton.circle{border-radius:50%}
+@keyframes shimmer{from{background-position:100% 0}to{background-position:-100% 0}}
+:root[data-motion="reduce"] .skeleton{animation:none}
+
+/* ── nsb-dialog / scrim ── */
+.scrim{position:absolute;inset:0;background:var(--scrim);backdrop-filter:blur(2px)}
+.dialog{width:400px;max-width:calc(100% - 32px);background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--radius-xl);box-shadow:var(--shadow-3)}
+.dialog header{display:flex;gap:12px;align-items:flex-start;padding:18px 18px 0}
+.dialog .glyph{width:32px;height:32px;flex:none;border-radius:var(--radius-md);display:grid;place-items:center;background:rgba(var(--err-rgb),.1);color:var(--err)}
+.dialog h3{margin:0;font-size:15px;font-weight:600}
+.dialog p{margin:4px 0 0;color:var(--text-subtle);font-size:12.5px}
+.dialog .body{padding:14px 18px 0 62px}
+.dialog footer{display:flex;justify-content:flex-end;gap:8px;padding:16px 18px;margin-top:16px;border-top:1px solid var(--border-subtle)}
+
+/* ── nsb-sheet (side) ── */
+.sheet{position:absolute;top:0;right:0;bottom:0;width:320px;max-width:100%;display:flex;flex-direction:column;background:var(--bg-surface);border-left:1px solid var(--border);box-shadow:var(--shadow-3)}
+.sheet header{display:flex;align-items:center;gap:8px;padding:14px 12px 10px 16px}
+.sheet header h3{margin:0;font-size:15px;font-weight:600}
+.sheet header .icon-button{margin-left:auto}
+.sheet .sub{padding:0 16px 10px;color:var(--text-muted);font-size:12px;border-bottom:1px solid var(--border-subtle)}
+.sheet .content{flex:1;overflow:auto;padding:4px 16px}
+.sheet footer{display:flex;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--border-subtle)}
+.sheet .row .ctl{max-width:60%}
+.sheet .content > .row:first-child{border-top:0}
+
+/* overlay motion (live demos) */
+.ov-layer{position:fixed;inset:0;z-index:90;display:grid;place-items:center}
+.ov-layer[hidden]{display:none}
+.ov-layer .scrim{position:absolute;opacity:0;transition:opacity var(--motion-fast) var(--ease-accelerate)}
+.ov-layer.open .scrim{opacity:1;transition-duration:var(--motion-base);transition-timing-function:var(--ease-standard)}
+.ov-layer .dialog{position:relative;opacity:0;transform:scale(var(--move-pop-scale));transition:opacity var(--motion-fast) var(--ease-accelerate),transform var(--motion-fast) var(--ease-accelerate)}
+.ov-layer.open .dialog{opacity:1;transform:none;transition-duration:var(--motion-base);transition-timing-function:var(--ease-emphasized)}
+.ov-layer .sheet{position:fixed;opacity:0;transform:translateX(var(--move-sheet-x));transition:opacity var(--motion-base) var(--ease-accelerate),transform var(--motion-base) var(--ease-accelerate)}
+.ov-layer.open .sheet{opacity:1;transform:none;transition-duration:var(--motion-slow);transition-timing-function:var(--ease-emphasized)}
+:root:not([data-motion="reduce"]) .ov-layer .sheet{opacity:1}
+
+/* ── nsb-tabs (underline) ── */
+.tabs{position:relative;display:flex;gap:4px;border-bottom:1px solid var(--border-subtle)}
+.tabs button{all:unset;position:relative;display:inline-flex;align-items:center;gap:6px;padding:8px 8px 9px;font-size:12.5px;color:var(--text-muted);cursor:pointer;border-radius:var(--radius-xs) var(--radius-xs) 0 0;transition:color var(--motion-fast) var(--ease-standard)}
+.tabs button:hover,.tabs button.is-hover{color:var(--text-subtle)}
+.tabs button[aria-selected="true"]{color:var(--text)}
+.tabs button:focus-visible,.tabs button.is-focus{outline:2px solid var(--focus-ring);outline-offset:-2px}
+.tabs button.is-disabled{opacity:var(--state-disabled);pointer-events:none}
+.tabs button .count{font:10.5px var(--mono);color:var(--text-muted)}
+.tabs .ind{position:absolute;left:0;bottom:-1px;height:2px;width:0;border-radius:2px;background:var(--accent);transition:transform var(--move-indicator) var(--ease-standard),width var(--move-indicator) var(--ease-standard)}
+
+/* ── nsb-nav-list (Settings sidebar) ── */
+.nav-list{display:flex;flex-direction:column;gap:2px;padding:14px 10px;width:220px;background:var(--bg-surface);border-right:1px solid var(--border-subtle)}
+.nav-list .group{font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--text-muted);padding:12px 10px 4px}
+.nav-item{all:unset;position:relative;display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:7px;font-size:12.5px;color:var(--text-subtle);cursor:pointer;transition:background-color var(--motion-fast) var(--ease-standard),color var(--motion-fast) var(--ease-standard)}
+.nav-item .i{width:18px;height:18px;color:var(--text-muted);transition:color var(--motion-fast) var(--ease-standard)}
+.nav-item:hover,.nav-item.is-hover{background:rgba(var(--text-rgb),.05);color:var(--text)}
+.nav-item:focus-visible,.nav-item.is-focus{outline:2px solid var(--focus-ring);outline-offset:-2px}
+.nav-item[aria-current="page"]{background:rgba(var(--accent-rgb),.12);color:var(--text)}
+.nav-item[aria-current="page"] .i{color:var(--accent)}
+.nav-item[aria-current="page"]::before{content:"";position:absolute;left:-8px;top:8px;bottom:8px;width:2px;border-radius:2px;background:var(--accent)}
+.nav-item .count{margin-left:auto;font:10.5px var(--mono);color:var(--text-muted)}
+
+/* ── nsb-rail-item ── */
+.rail{display:flex;flex-direction:column;align-items:center;gap:4px;padding:10px 0;width:52px;background:var(--bg-header);border-right:1px solid var(--border-subtle)}
+.rail .mark{width:28px;height:28px;margin:2px 0 4px}
+.rail .sep{width:24px;height:1px;background:var(--border-subtle);margin-bottom:4px}
+.rail-item{all:unset;position:relative;width:36px;height:36px;border-radius:var(--radius-md);display:grid;place-items:center;color:var(--text-muted);cursor:pointer;transition:background-color var(--motion-fast) var(--ease-standard),color var(--motion-fast) var(--ease-standard)}
+.rail-item .i{width:18px;height:18px}
+.rail-item:hover,.rail-item.is-hover{color:var(--text-subtle);background:rgba(var(--text-rgb),.06)}
+.rail-item:focus-visible,.rail-item.is-focus{outline:2px solid var(--focus-ring);outline-offset:0}
+.rail-item[aria-current="page"]{color:var(--text);background:rgba(var(--accent-rgb),.12)}
+.rail-item[aria-current="page"]::before{content:"";position:absolute;left:-8px;top:9px;bottom:9px;width:2px;border-radius:2px;background:var(--accent)}
+.rail-item .badge{position:absolute;top:3px;right:3px}
+
+/* ── nsb-table ── */
+.table-wrap{max-height:236px;overflow:auto;border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--bg-surface)}
+.table{width:100%;border-collapse:separate;border-spacing:0;font-size:12.5px}
+.table th{position:sticky;top:0;z-index:1;text-align:left;font-weight:500;font-size:11.5px;color:var(--text-muted);padding:7px 12px;background:var(--bg-surface);border-bottom:1px solid var(--border);white-space:nowrap;transition:box-shadow var(--motion-fast) var(--ease-standard)}
+.table-wrap.scrolled th{box-shadow:0 6px 12px -8px rgba(0,0,0,.5)}
+.table th.sortable{cursor:pointer}
+.table th.sortable:hover{color:var(--text-subtle)}
+.table th .i{width:12px;height:12px;vertical-align:-2px;margin-left:2px}
+.table td{padding:8px 12px;border-bottom:1px solid var(--border-subtle);white-space:nowrap;transition:background-color var(--motion-fast) var(--ease-standard)}
+.table tbody tr{cursor:default}
+.table tbody tr:last-child td{border-bottom:0}
+.table tbody tr:hover td,.table tbody tr.is-hover td{background:rgba(var(--text-rgb),.03)}
+.table tbody tr[aria-selected="true"] td{background:rgba(var(--accent-rgb),.07)}
+.table tbody tr[aria-selected="true"] td:first-child{box-shadow:inset 2px 0 0 var(--accent)}
+.table tbody tr:focus-visible{outline:2px solid var(--focus-ring);outline-offset:-2px}
+.table .num{text-align:right;font:11.5px var(--mono);color:var(--text-subtle)}
+.table .rowact{display:flex;gap:2px;justify-content:flex-end;opacity:.0;transition:opacity var(--motion-fast) var(--ease-standard)}
+.table tr:hover .rowact,.table tr.is-hover .rowact,.table tr[aria-selected="true"] .rowact,.table tr:focus-within .rowact{opacity:1}
+.table .cb{width:28px;padding-right:0}
+
+/* 5 · GALLERY CHROME (this page only) --------------------------------- */
+.g-top{position:sticky;top:0;z-index:50;height:52px;display:flex;align-items:center;gap:12px;padding:0 20px;background:var(--bg-header);border-bottom:1px solid var(--border-subtle)}
+.g-top .mark{width:22px;height:22px}
+.g-top h1{margin:0;font-size:13px;font-weight:600}
+.g-top h1 span{color:var(--text-muted);font-weight:400}
+.g-top .end{margin-left:auto;display:flex;align-items:center;gap:16px}
+.g-top label.inline{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--text-subtle);cursor:pointer}
+.g-shell{display:grid;grid-template-columns:220px minmax(0,1fr)}
+.g-nav{position:sticky;top:52px;align-self:start;height:calc(100vh - 52px);overflow:auto}
+.g-nav.nav-list{width:auto}
+.g-main{padding:28px 32px 80px;display:flex;flex-direction:column;gap:56px;min-width:0;max-width:1060px}
+.g-sec{display:flex;flex-direction:column;gap:16px;scroll-margin-top:72px}
+.g-sec-head{display:flex;align-items:flex-end;gap:16px;padding-bottom:12px;border-bottom:1px solid var(--border-subtle)}
+.g-sec-head .num{font:500 11px var(--mono);color:var(--accent);display:block;margin-bottom:4px}
+.g-sec-head h2{margin:0;font-size:18px;font-weight:600;letter-spacing:-.01em}
+.g-sec-head p{margin:3px 0 0;color:var(--text-muted);font-size:12.5px}
+.g-tags{margin-left:auto;display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end;max-width:46%}
+.g-tags code{font:10.5px/18px var(--mono);padding:0 6px;border-radius:var(--radius-xs);background:rgba(var(--text-rgb),.05);color:var(--text-subtle)}
+.g-spec{border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--bg-surface);overflow:hidden}
+.g-spec > header{display:flex;align-items:baseline;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border-subtle)}
+.g-spec > header h3{margin:0;font-size:13px;font-weight:600}
+.g-spec > header code{font:11px var(--mono);color:var(--accent-ink)}
+.g-spec > header p{margin:0;color:var(--text-muted);font-size:12px}
+.g-spec > header .end{margin-left:auto;display:flex;gap:6px}
+.g-body{padding:16px}
+.g-body.flush{padding:0}
+.g-cols{display:grid;gap:16px}
+.g-cols.c2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g-cols.c3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g-flex{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.g-cap{font-size:11px;color:var(--text-muted)}
+.g-cap.mono{font-family:var(--mono);font-size:10.5px}
+.g-sub{font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--text-muted);margin:0 0 10px}
+/* state matrix */
+.g-matrix{display:grid;grid-template-columns:96px repeat(var(--cols),minmax(0,1fr));align-items:center;row-gap:14px;column-gap:8px}
+.g-matrix .ch{font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--text-muted);text-align:center}
+.g-matrix .rh{font:11px var(--mono);color:var(--text-muted)}
+.g-matrix .cell{display:flex;justify-content:center;align-items:center;min-height:30px}
+.g-matrix .cell.start{justify-content:flex-start}
+/* principles */
+.g-hero{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px}
+.g-hero h2{margin:0 0 4px;font-size:22px;font-weight:600;letter-spacing:-.015em}
+.g-hero .lead{margin:0 0 18px;color:var(--text-subtle);font-size:13px;max-width:640px}
+.g-principles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--border-subtle);border:1px solid var(--border);border-radius:var(--radius-lg);overflow:hidden}
+.g-principles > div{background:var(--bg-surface);padding:14px 16px;display:flex;flex-direction:column;gap:6px}
+.g-principles .i{color:var(--text-subtle)}
+.g-principles b{font-size:12.5px;font-weight:600}
+.g-principles span{font-size:12px;color:var(--text-muted)}
+.g-budget{border:1px solid var(--border);border-radius:var(--radius-lg);background:var(--bg-surface);padding:16px;display:flex;flex-direction:column;gap:10px}
+.g-budget .big{font-size:28px;font-weight:600;letter-spacing:-.02em}
+.g-budget .big small{font-size:13px;color:var(--text-muted);font-weight:400;margin-left:4px}
+.g-budget dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:4px 0 0;font-size:12px}
+.g-budget dt{color:var(--text-muted)} .g-budget dd{margin:0;color:var(--text-subtle)}
+/* foundations */
+.g-swatches{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 24px}
+.g-sw-group{grid-column:1/-1;margin-top:10px}
+.g-sw-group:first-child{margin-top:0}
+.g-sw{display:grid;grid-template-columns:40px 40px minmax(0,1fr);gap:8px;align-items:center;padding:4px 0}
+.g-sw .chip-d,.g-sw .chip-l{height:28px;border-radius:var(--radius-sm);padding:4px;border:1px solid var(--border)}
+.g-sw .chip-d{background:#08070d}.g-sw .chip-l{background:#faf9f7}
+.g-sw .chip-d i,.g-sw .chip-l i{display:block;height:100%;border-radius:3px}
+.g-sw .nm{font:11.5px var(--mono);color:var(--text)}
+.g-sw .use{font-size:11.5px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.g-sw-head{display:grid;grid-template-columns:40px 40px 1fr;gap:8px;font-size:10px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.07em;text-align:center}
+.g-type{display:grid;grid-template-columns:150px minmax(0,1fr) 150px;gap:16px;align-items:baseline;padding:9px 0;border-top:1px solid var(--border-subtle)}
+.g-type:first-child{border-top:0}
+.g-type .tk{font:11px var(--mono);color:var(--text-muted)}
+.g-type .sp{font:11px var(--mono);color:var(--text-muted);text-align:right;white-space:nowrap}
+.g-space{display:flex;flex-direction:column;gap:6px}
+.g-space div{display:grid;grid-template-columns:70px 1fr;align-items:center;gap:10px;font:11px var(--mono);color:var(--text-muted)}
+.g-space i{display:block;height:10px;background:rgba(var(--accent-rgb),.35);border-radius:2px}
+.g-radii{display:flex;gap:14px;flex-wrap:wrap}
+.g-radii div{display:flex;flex-direction:column;align-items:center;gap:6px;font:10.5px var(--mono);color:var(--text-muted)}
+.g-radii i{width:52px;height:40px;border:1.5px solid var(--text-muted);border-left-color:transparent;border-bottom-color:transparent;background:rgba(var(--text-rgb),.03)}
+.g-elev{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;padding:6px}
+.g-elev div{height:150px;border-radius:var(--radius-md);display:flex;flex-direction:column;justify-content:flex-end;padding:10px;font-size:11.5px;border:1px solid var(--border)}
+.g-elev b{font:500 11px var(--mono);color:var(--text)}
+.g-elev span{color:var(--text-muted);font-size:11px}
+.g-layers{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.g-layer{height:64px;border-radius:var(--radius-md);display:flex;flex-direction:column;justify-content:flex-end;padding:8px 10px;position:relative;overflow:hidden}
+.g-layer b{font:500 11px var(--mono);position:relative;z-index:1}
+.g-layer span{font-size:10.5px;opacity:.75;position:relative;z-index:1}
+.g-layer.neutral{background:var(--bg-elevated);color:var(--text);border:1px solid var(--border)}
+.g-layer.acc{background:var(--accent);color:var(--on-accent)}
+.g-layer::after{content:"";position:absolute;inset:0;background:currentColor;opacity:var(--o,0)}
+.g-curves{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.g-curve{border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:12px;display:flex;flex-direction:column;gap:8px;background:var(--bg-app)}
+.g-curve svg{width:100%;height:92px;overflow:visible}
+.g-curve .axis{stroke:var(--border);stroke-width:1;fill:none}
+.g-curve .cv{stroke:var(--accent);stroke-width:2;fill:none}
+.g-curve .hd{stroke:var(--text-muted);stroke-width:1;stroke-dasharray:2 3;fill:none}
+.g-curve .hp{fill:var(--bg-app);stroke:var(--text-muted);stroke-width:1.2}
+.g-curve .nm{font:11.5px var(--mono);color:var(--text)}
+.g-curve .val{font:10.5px var(--mono);color:var(--text-muted)}
+.g-curve .use{font-size:11.5px;color:var(--text-muted)}
+.g-track{position:relative;height:20px;border-radius:10px;background:rgba(var(--text-rgb),.04);border:1px solid var(--border-subtle)}
+.g-track i{position:absolute;top:3px;left:3px;width:12px;height:12px;border-radius:50%;background:var(--accent)}
+.g-durs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:12px}
+.g-dur{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:10px 12px;background:var(--bg-app)}
+.g-dur .nm{font:11.5px var(--mono)} .g-dur .v{font:10.5px var(--mono);color:var(--text-muted)}
+.g-dur .g-track{grid-column:1/-1}
+/* the row rule diagram */
+.g-rule{position:relative;border:1px dashed rgba(var(--accent-2-rgb),.45);border-radius:var(--radius-md);padding:26px 14px 10px}
+.g-rule .zone{position:absolute;top:6px;font:10px var(--mono);color:var(--accent-2);display:flex;align-items:center;gap:6px}
+.g-rule .zone.l{left:14px}.g-rule .zone.r{right:14px}
+.g-rule .row{border:0;padding:0}
+.g-rule .lab,.g-rule .ctl{outline:1px dashed rgba(var(--accent-2-rgb),.55);outline-offset:4px;border-radius:2px}
+.g-rule .gap{flex:1;align-self:center;height:1px;border-top:1px dashed rgba(var(--accent-2-rgb),.45);position:relative;min-width:40px}
+.g-rule .gap::before,.g-rule .gap::after{content:"";position:absolute;top:-4px;width:1px;height:7px;background:rgba(var(--accent-2-rgb),.6)}
+.g-rule .gap::before{left:0}.g-rule .gap::after{right:0}
+.g-rule .gap span{position:absolute;left:50%;top:-16px;transform:translateX(-50%);font:10px var(--mono);color:var(--accent-2);white-space:nowrap}
+.g-dont{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.g-dont > div{border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:10px 12px;font-size:12px;color:var(--text-muted);display:flex;gap:8px;align-items:flex-start}
+.g-dont .yes .i{color:var(--ok)} .g-dont .no .i{color:var(--err)}
+/* stage for overlays */
+.g-stage{position:relative;height:320px;border-radius:var(--radius-md);overflow:hidden;background:var(--bg-app);border:1px solid var(--border)}
+.g-stage .ghost-ui{position:absolute;inset:0;padding:16px;display:flex;flex-direction:column;gap:10px}
+.g-stage .center{position:absolute;inset:0;display:grid;place-items:center}
+.g-win{border:1px solid var(--border);border-radius:var(--radius-md);overflow:hidden;background:var(--bg-app)}
+.g-win .tb{height:30px;display:flex;align-items:center;gap:7px;padding:0 10px;background:var(--bg-header);border-bottom:1px solid var(--border-subtle)}
+.g-win .tb i{width:10px;height:10px;border-radius:50%;background:#3a3642}
+.g-win .tb i:nth-child(1){background:#ff5f57}.g-win .tb i:nth-child(2){background:#febc2e}.g-win .tb i:nth-child(3){background:#28c840}
+.g-win .tb img{width:16px;height:16px;margin-left:6px}
+.g-win .fill{padding:14px;display:flex;flex-direction:column;gap:9px}
+.g-motion-table{width:100%;border-collapse:collapse;font-size:12px}
+.g-motion-table th{text-align:left;font-weight:500;font-size:11px;color:var(--text-muted);padding:6px 10px;border-bottom:1px solid var(--border)}
+.g-motion-table td{padding:7px 10px;border-bottom:1px solid var(--border-subtle);color:var(--text-subtle)}
+.g-motion-table td:first-child{color:var(--text)}
+.g-motion-table code{font:11px var(--mono);color:var(--text-subtle)}
+.g-anchor{position:relative;display:inline-block}
+.g-anchor > .popover{position:absolute;top:calc(100% + 4px);z-index:30}
+.g-anchor > .popover.right{right:0}
+.g-anchor > .popover[hidden]{display:none}
+.g-foot{color:var(--text-muted);font-size:11.5px;border-top:1px solid var(--border-subtle);padding-top:14px}
+</style>
+</head>
+<body>
+
+<!-- ================= ICONS (monochrome, 24-grid, stroke 1.6 — rail style) ================= -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <!-- the app's existing set (desktop/src/components/icons.ts) -->
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></symbol>
+  <symbol id="i-disk" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <!-- proposed additions, same grid and stroke -->
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24"><path d="m8 9 4-4 4 4M8 15l4 4 4-4"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 5.6A9 9 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-3 3.8M6.5 7.2C4 9 2.5 12 2.5 12S6 18.5 12 18.5c1.7 0 3.2-.5 4.5-1.2M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.5" cy="12" r="1"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7L20 8.5"/><path d="M20 4v4.5h-4.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5M12 17.2h.01"/></symbol>
+  <symbol id="i-ok" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12.2 2.8 2.8L16 9.5"/></symbol>
+  <symbol id="i-err" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13 7 4 4"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 5v14l11-7z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5 13.8 10l6.7 2-6.7 2L12 20.5 10.2 14l-6.7-2 6.7-2z"/></symbol>
+  <symbol id="i-drop" viewBox="0 0 24 24"><path d="M12 3.5s6 6.4 6 11a6 6 0 0 1-12 0c0-4.6 6-11 6-11z"/></symbol>
+  <symbol id="i-pointer" viewBox="0 0 24 24"><path d="M5 4l13.5 6.5-6 1.8-2 6.2z"/><path d="m13 13 5 5"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-layout" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 21h4"/></symbol>
+  <symbol id="i-stack" viewBox="0 0 24 24"><rect x="3" y="8" width="13" height="13" rx="2"/><path d="M8 4h10a2 2 0 0 1 2 2v10"/></symbol>
+  <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></symbol>
+  <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 10v10"/></symbol>
+  <symbol id="i-curve" viewBox="0 0 24 24"><path d="M3 20C11 20 10 4 21 4"/><path d="M3 4v16h18" opacity=".45"/></symbol>
+  <symbol id="i-type" viewBox="0 0 24 24"><path d="M5 7V4.5h14V7M12 4.5v15M9 19.5h6"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8"/></symbol>
+  <symbol id="i-feather" viewBox="0 0 24 24"><path d="M20 4C11 4 6 9 6 18v2"/><path d="M6 14h7M9 10h7"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5.5" r="2"/><circle cx="6" cy="18.5" r="2"/><circle cx="18" cy="7.5" r="2"/><path d="M6 7.5v9M18 9.5c0 4.5-7 3.5-11 7.5"/></symbol>
+  <symbol id="i-log" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+</svg>
+
+<!-- ================= TOP BAR ================= -->
+<header class="g-top">
+  <img class="mark" src="../logo.svg" alt="">
+  <h1>Nanosandbox UI kit <span>· @nanosandbox/ui · gallery sketch for approval</span></h1>
+  <div class="end">
+    <div class="segmented" id="theme-seg" role="group" aria-label="Theme">
+      <span class="ind"></span>
+      <button aria-pressed="true" data-theme="dark"><svg class="i"><use href="#i-moon"/></svg>Dark</button>
+      <button aria-pressed="false" data-theme="light"><svg class="i"><use href="#i-sun"/></svg>Light</button>
+    </div>
+    <label class="inline"><button class="switch fr" role="switch" aria-checked="false" id="motion-switch" aria-label="Reduce motion"></button>Reduce motion</label>
+  </div>
+</header>
+
+<div class="g-shell">
+
+<!-- ================= GALLERY NAV (itself an nsb-nav-list) ================= -->
+<nav class="nav-list g-nav" aria-label="Sections">
+  <div class="group" style="padding-top:2px">Kit</div>
+  <a class="nav-item" href="#principles" aria-current="page"><svg class="i"><use href="#i-spark"/></svg>Principles</a>
+  <a class="nav-item" href="#foundations"><svg class="i"><use href="#i-drop"/></svg>Foundations</a>
+  <div class="group">Components</div>
+  <a class="nav-item" href="#actions"><svg class="i"><use href="#i-pointer"/></svg>Actions</a>
+  <a class="nav-item" href="#inputs"><svg class="i"><use href="#i-sliders"/></svg>Inputs</a>
+  <a class="nav-item" href="#layout"><svg class="i"><use href="#i-layout"/></svg>Layout</a>
+  <a class="nav-item" href="#feedback"><svg class="i"><use href="#i-bell"/></svg>Feedback</a>
+  <a class="nav-item" href="#overlays"><svg class="i"><use href="#i-stack"/></svg>Overlays</a>
+  <a class="nav-item" href="#navigation"><svg class="i"><use href="#i-compass"/></svg>Navigation</a>
+  <a class="nav-item" href="#data"><svg class="i"><use href="#i-table"/></svg>Data</a>
+  <div class="group">Behaviour</div>
+  <a class="nav-item" href="#motion"><svg class="i"><use href="#i-curve"/></svg>Motion</a>
+</nav>
+
+<main class="g-main">
+
+<!-- ================= 00 · PRINCIPLES ================= -->
+<section class="g-sec" id="principles">
+  <div class="g-hero">
+    <div>
+      <h2>One small kit, built on Lit</h2>
+      <p class="lead">The component kit the desktop app (and later the web app) is built from. Every component below is a future <span class="mono">nsb-*</span> Lit element; this page is the design reference, not app data.</p>
+      <div class="g-principles">
+        <div><svg class="i lg"><use href="#i-feather"/></svg><b>Lightweight Lit</b><span>Lit is the only runtime dependency. No framework, no CSS-in-JS runtime.</span></div>
+        <div><svg class="i lg"><use href="#i-drop"/></svg><b>Tokens first</b><span>Colour, type, space, radius, elevation and motion come from CSS custom properties. No literals in components.</span></div>
+        <div><svg class="i lg"><use href="#i-keyboard"/></svg><b>A11y + keyboard</b><span>Native semantics, ARIA roles, one visible focus ring, every control reachable by keyboard.</span></div>
+        <div><svg class="i lg"><use href="#i-curve"/></svg><b>Subtle motion</b><span>Material 3 durations and easings, state layers, no bounce. Reduced motion means opacity only.</span></div>
+        <div><svg class="i lg"><use href="#i-layout"/></svg><b>Label left, control right</b><span>Every form row: label and help on the left, the control at the row's right end.</span></div>
+        <div><svg class="i lg"><use href="#i-grid"/></svg><b>Monochrome icons</b><span>24-grid stroke icons at 1.6 px in currentColor, like the main rail. Accent only when active.</span></div>
+      </div>
+    </div>
+    <aside class="g-budget">
+      <span class="g-sub" style="margin:0">Size target</span>
+      <div class="big">≤ 25 KB<small>gzip</small></div>
+      <div class="g-cap" style="font-size:12px">The whole kit, every component and the tokens, <b style="color:var(--text-subtle);font-weight:500">excluding Lit</b>. Checked in CI against the package's library build.</div>
+      <hr class="divider">
+      <dl>
+        <dt>Package</dt><dd class="mono">@nanosandbox/ui</dd>
+        <dt>Location</dt><dd class="mono">ui/ (top level)</dd>
+        <dt>Prefix</dt><dd class="mono">nsb-</dd>
+        <dt>Runtime deps</dt><dd>lit</dd>
+        <dt>Themes</dt><dd>dark (default), light, system</dd>
+        <dt>Motion</dt><dd>subtle · honours reduced motion</dd>
+      </dl>
+    </aside>
+  </div>
+</section>
+
+<!-- ================= 01 · FOUNDATIONS ================= -->
+<section class="g-sec" id="foundations">
+  <header class="g-sec-head">
+    <div><span class="num">01</span><h2>Foundations</h2><p>The tokens every component reads. Components never hard-code a colour, size or duration.</p></div>
+    <div class="g-tags"><code>ui/tokens.css</code></div>
+  </header>
+
+  <div class="g-spec">
+    <header><h3>Colour roles</h3><p>Dark is the default; light swaps the same roles.</p></header>
+    <div class="g-body">
+      <div class="g-swatches" id="swatches"></div>
+    </div>
+  </div>
+
+  <div class="g-cols c2">
+    <div class="g-spec">
+      <header><h3>Type scale</h3><p>Inter for UI, JetBrains Mono for ids, paths and keys.</p></header>
+      <div class="g-body" id="typescale"></div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:16px">
+      <div class="g-spec">
+        <header><h3>Spacing</h3><p>4 px grid, 2 px half-steps for dense controls.</p></header>
+        <div class="g-body g-space" id="spacing"></div>
+      </div>
+      <div class="g-spec">
+        <header><h3>Radii</h3></header>
+        <div class="g-body g-radii" id="radii"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="g-cols c2">
+    <div class="g-spec">
+      <header><h3>Elevation</h3><p>Borders first; shadows only for things that float.</p></header>
+      <div class="g-body">
+        <div class="g-elev">
+          <div style="background:var(--bg-app)"><b>0 · flat</b><span>page, panes</span></div>
+          <div style="background:var(--bg-surface)"><b>1 · surface</b><span>cards, nav</span></div>
+          <div style="background:var(--bg-surface);box-shadow:var(--shadow-2)"><b>2 · float</b><span>menus, toasts</span></div>
+          <div style="background:var(--bg-surface);box-shadow:var(--shadow-3)"><b>3 · modal</b><span>dialog, sheet</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="g-spec">
+      <header><h3>State layers &amp; focus ring</h3><p>One overlay in the content colour, one ring.</p></header>
+      <div class="g-body" style="display:flex;flex-direction:column;gap:12px">
+        <div class="g-layers">
+          <div class="g-layer neutral"><b>enabled</b><span>0%</span></div>
+          <div class="g-layer neutral" style="--o:var(--state-hover)"><b>hover</b><span>8%</span></div>
+          <div class="g-layer neutral" style="--o:var(--state-focus);outline:2px solid var(--focus-ring);outline-offset:2px"><b>focus</b><span>10% + ring</span></div>
+          <div class="g-layer neutral" style="--o:var(--state-pressed)"><b>pressed</b><span>12%</span></div>
+        </div>
+        <div class="g-layers">
+          <div class="g-layer acc"><b>enabled</b><span>0%</span></div>
+          <div class="g-layer acc" style="--o:var(--state-hover)"><b>hover</b><span>8%</span></div>
+          <div class="g-layer acc" style="--o:var(--state-focus);outline:2px solid var(--focus-ring);outline-offset:2px"><b>focus</b><span>10% + ring</span></div>
+          <div class="g-layer acc" style="--o:var(--state-pressed)"><b>pressed</b><span>12%</span></div>
+        </div>
+        <div class="g-cap mono">ring: 2px solid --focus-ring, offset 2px, on :focus-visible only · disabled: 38% opacity, no layer</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="g-spec">
+    <header><h3>Motion tokens</h3><p>Material 3 standard set. Press play to see each curve.</p>
+      <div class="end"><button class="button outline sm sl fr" id="play-all"><svg class="i"><use href="#i-play"/></svg>Play all</button></div></header>
+    <div class="g-body">
+      <div class="g-curves" id="curves"></div>
+      <div class="g-durs" id="durations"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 02 · ACTIONS ================= -->
+<section class="g-sec" id="actions">
+  <header class="g-sec-head">
+    <div><span class="num">02</span><h2>Actions</h2><p>Things you press. One filled button per view; the rest step down.</p></div>
+    <div class="g-tags"><code>nsb-button</code><code>nsb-icon-button</code></div>
+  </header>
+
+  <div class="g-spec">
+    <header><h3>Button</h3><code>variant · size · icon · loading</code></header>
+    <div class="g-body">
+      <div class="g-matrix" style="--cols:6" id="btn-matrix"></div>
+    </div>
+  </div>
+
+  <div class="g-cols c2">
+    <div class="g-spec">
+      <header><h3>Sizes &amp; content</h3><p>md 28 px · sm 22 px</p></header>
+      <div class="g-body" style="display:flex;flex-direction:column;gap:14px">
+        <div class="g-flex">
+          <span class="g-cap mono" style="width:24px">md</span>
+          <button class="button filled sl fr"><svg class="i"><use href="#i-plus"/></svg>New sandbox</button>
+          <button class="button outline sl fr">More<svg class="i"><use href="#i-chev-down"/></svg></button>
+          <button class="button ghost sl fr"><svg class="i"><use href="#i-search"/></svg>Search<span class="kbd">⌘K</span></button>
+          <button class="button outline icon-only sl fr" aria-label="Refresh"><svg class="i"><use href="#i-refresh"/></svg></button>
+        </div>
+        <div class="g-flex">
+          <span class="g-cap mono" style="width:24px">sm</span>
+          <button class="button filled sm sl fr"><svg class="i"><use href="#i-plus"/></svg>Set…</button>
+          <button class="button outline sm sl fr">Replace…</button>
+          <button class="button ghost sm sl fr"><svg class="i"><use href="#i-copy"/></svg>Copy</button>
+          <button class="button danger sm sl fr">Remove</button>
+          <button class="button outline sm icon-only sl fr" aria-label="More"><svg class="i"><use href="#i-more"/></svg></button>
+        </div>
+        <div class="g-flex">
+          <span class="g-cap mono" style="width:24px">live</span>
+          <button class="button filled sl fr" id="load-demo"><svg class="i"><use href="#i-camera"/></svg><span>Take snapshot</span></button>
+          <span class="g-cap">Click: loading for 1.6 s, width stays put.</span>
+        </div>
+      </div>
+    </div>
+    <div class="g-spec">
+      <header><h3>Icon button</h3><p>Always has a tooltip and an aria-label.</p></header>
+      <div class="g-body">
+        <div class="g-matrix" style="--cols:5;grid-template-columns:70px repeat(5,minmax(0,1fr))" id="ib-matrix"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 03 · INPUTS ================= -->
+<section class="g-sec" id="inputs">
+  <header class="g-sec-head">
+    <div><span class="num">03</span><h2>Inputs</h2><p>Things you change. 28 px high, the same field surface everywhere.</p></div>
+    <div class="g-tags"><code>nsb-text-field</code><code>nsb-select</code><code>nsb-switch</code><code>nsb-checkbox</code><code>nsb-segmented</code><code>nsb-slider</code></div>
+  </header>
+
+  <div class="g-spec">
+    <header><h3>Text field</h3><code>text · password · number · prefix/suffix · error</code></header>
+    <div class="g-body" style="display:flex;flex-direction:column;gap:22px">
+      <div class="g-matrix" style="--cols:5;grid-template-columns:repeat(5,minmax(0,1fr))">
+        <span class="ch" style="text-align:left">Default</span><span class="ch" style="text-align:left">Hover</span><span class="ch" style="text-align:left">Focus</span><span class="ch" style="text-align:left">Disabled</span><span class="ch" style="text-align:left">Error</span>
+        <div class="field"><div class="text-field" style="width:100%"><input placeholder="sandbox name"></div><span class="help">Lowercase, dashes.</span></div>
+        <div class="field"><div class="text-field is-hover" style="width:100%"><input value="api-refactor"></div><span class="help">Lowercase, dashes.</span></div>
+        <div class="field"><div class="text-field is-focus" style="width:100%"><input value="api-refactor"></div><span class="help">Lowercase, dashes.</span></div>
+        <div class="field"><div class="text-field is-disabled" style="width:100%"><input value="api-refactor" disabled></div><span class="help">Set by sandbox.yml</span></div>
+        <div class="field"><div class="text-field is-error" style="width:100%"><input value="API Refactor"></div><span class="help err"><svg class="i"><use href="#i-err"/></svg>Use a-z, 0-9 and dashes.</span></div>
+      </div>
+      <hr class="divider">
+      <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px">
+        <label class="field"><span class="field-label">Password, with reveal</span>
+          <div class="text-field" style="width:100%"><svg class="i lead sm"><use href="#i-key"/></svg><input type="password" value="sk-ant-api03-demo" class="mono-input" id="pw"><button class="icon-button sl fr" type="button" id="pw-toggle" aria-label="Show key"><svg class="i"><use href="#i-eye"/></svg></button></div>
+          <span class="help">Stored in your Keychain.</span></label>
+        <label class="field"><span class="field-label">Number, suffix + stepper</span>
+          <div class="text-field" style="width:100%"><input value="4" inputmode="numeric" id="num" style="text-align:right"><span class="affix">GB</span><span class="stepper"><button type="button" aria-label="Less" data-step="-1"><svg class="i sm"><use href="#i-minus"/></svg></button><button type="button" aria-label="More" data-step="1"><svg class="i sm"><use href="#i-plus"/></svg></button></span></div>
+          <span class="help">1 – 32 GB</span></label>
+        <label class="field"><span class="field-label">Prefix + suffix</span>
+          <div class="text-field" style="width:100%"><span class="affix">nanosb/</span><input value="a3f9c1" class="mono-input"><span class="affix">.git</span></div>
+          <span class="help">Branch for the clone.</span></label>
+        <label class="field"><span class="field-label">Search</span>
+          <div class="text-field" style="width:100%"><svg class="i lead sm"><use href="#i-search"/></svg><input placeholder="Find a setting"><span class="kbd">/</span></div>
+          <span class="help">&nbsp;</span></label>
+      </div>
+    </div>
+  </div>
+
+  <div class="g-spec">
+    <header><h3>Select</h3><p>A custom popover list: ↑ ↓ move, Home/End, type to jump, ↵ picks, Esc closes.</p></header>
+    <div class="g-body" style="display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:24px;align-items:start">
+      <div style="display:flex;flex-direction:column;gap:18px">
+        <div class="g-matrix" style="--cols:4;grid-template-columns:repeat(4,minmax(0,1fr))">
+          <span class="ch" style="text-align:left">Default</span><span class="ch" style="text-align:left">Hover</span><span class="ch" style="text-align:left">Focus</span><span class="ch" style="text-align:left">Disabled</span>
+          <div class="text-field select" style="width:100%"><span class="val">Claude Code</span><svg class="i sm chev"><use href="#i-chev-down"/></svg></div>
+          <div class="text-field select is-hover" style="width:100%"><span class="val">Claude Code</span><svg class="i sm chev"><use href="#i-chev-down"/></svg></div>
+          <div class="text-field select is-focus" style="width:100%"><span class="val">Claude Code</span><svg class="i sm chev"><use href="#i-chev-down"/></svg></div>
+          <div class="text-field select is-disabled" style="width:100%"><span class="val">Claude Code</span><svg class="i sm chev"><use href="#i-chev-down"/></svg></div>
+        </div>
+        <div>
+          <p class="g-sub">Live</p>
+          <div class="g-flex">
+            <div class="g-anchor">
+              <button class="text-field select" id="sel-live" aria-haspopup="listbox" aria-expanded="false"><span class="val">Claude Code</span><svg class="i sm chev"><use href="#i-chev-down"/></svg></button>
+              <div class="popover pop-anim" id="sel-live-list" role="listbox" hidden tabindex="-1" style="width:240px"></div>
+            </div>
+            <span class="g-cap">Open it with a click, Space or ↓.</span>
+          </div>
+        </div>
+        <div>
+          <p class="g-sub">Variants</p>
+          <div class="g-flex" style="gap:16px">
+            <div class="field"><span class="g-cap mono">sm · 22 px</span><div class="text-field select" style="width:130px;height:22px;padding:0 8px;font-size:11.5px"><span class="val">default</span><svg class="i sm chev"><use href="#i-chev-down"/></svg></div></div>
+            <div class="field"><span class="g-cap mono">leading icon</span><div class="text-field select" style="width:170px"><svg class="i sm lead"><use href="#i-box"/></svg><span class="val">Claude Code</span><svg class="i sm chev"><use href="#i-chev-down"/></svg></div></div>
+            <div class="field"><span class="g-cap mono">mono value</span><div class="text-field select" style="width:160px"><span class="val mono" style="color:var(--text)">claude-opus-4</span><svg class="i sm chev"><use href="#i-chev-down"/></svg></div></div>
+            <div class="field"><span class="g-cap mono">error</span><div class="text-field select is-error" style="width:150px"><span class="val muted">Choose a model</span><svg class="i sm chev"><use href="#i-chev-down"/></svg></div></div>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="g-sub">Open · keyboard highlight on “Codex”</p>
+        <div class="text-field select is-open" style="width:100%"><span class="val">Claude Code</span><svg class="i sm chev"><use href="#i-chev-down"/></svg></div>
+        <div class="popover" role="listbox" style="margin-top:4px" id="sel-static"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="g-cols c2">
+    <div class="g-spec">
+      <header><h3>Switch</h3><p>Instant settings. role="switch"</p></header>
+      <div class="g-body" style="display:flex;flex-direction:column;gap:16px"><div class="g-matrix" style="--cols:4;grid-template-columns:56px repeat(4,minmax(0,1fr))" id="sw-matrix"></div>
+        <hr class="divider">
+        <span class="g-cap">In a form the label sits left and the switch at the row end (see Layout). It acts at once: no Save button.</span>
+        <div class="g-flex" style="gap:20px"><span class="g-cap mono" style="width:56px">toolbar</span><label class="g-flex" style="gap:8px;font-size:12px;color:var(--text-subtle)"><button class="switch fr" role="switch" aria-checked="true" aria-label="Follow output"></button>Follow output</label><label class="g-flex" style="gap:8px;font-size:12px;color:var(--text-subtle)"><button class="switch fr" role="switch" aria-checked="false" aria-label="Wrap lines"></button>Wrap lines</label></div></div>
+    </div>
+    <div class="g-spec">
+      <header><h3>Checkbox</h3><p>Lists, tables, dialogs.</p></header>
+      <div class="g-body"><div class="g-matrix" style="--cols:4;grid-template-columns:56px repeat(4,minmax(0,1fr))" id="cb-matrix"></div></div>
+    </div>
+    <div class="g-spec">
+      <header><h3>Segmented control</h3><p>2–4 exclusive options; the indicator slides.</p></header>
+      <div class="g-body" style="display:flex;flex-direction:column;gap:14px">
+        <div class="g-flex"><span class="g-cap mono" style="width:56px">live</span>
+          <div class="segmented" role="group" aria-label="Layout"><span class="ind"></span><button aria-pressed="true">Tabs</button><button aria-pressed="false">Grid</button><button aria-pressed="false">Zoom</button></div>
+          <div class="segmented" role="group" aria-label="Project"><span class="ind"></span><button aria-pressed="true">Last used</button><button aria-pressed="false">Ask</button></div></div>
+        <div class="g-flex"><span class="g-cap mono" style="width:56px">hover</span>
+          <div class="segmented" role="group"><span class="ind"></span><button aria-pressed="true">Tabs</button><button aria-pressed="false" class="is-hover">Grid</button><button aria-pressed="false">Zoom</button></div>
+          <span class="g-cap mono" style="width:40px;margin-left:8px">focus</span>
+          <div class="segmented" role="group"><span class="ind"></span><button aria-pressed="true">Tabs</button><button aria-pressed="false" class="is-focus">Grid</button><button aria-pressed="false">Zoom</button></div></div>
+        <div class="g-flex"><span class="g-cap mono" style="width:56px">disabled</span>
+          <div class="segmented is-disabled" role="group"><span class="ind"></span><button aria-pressed="true">Tabs</button><button aria-pressed="false">Grid</button><button aria-pressed="false">Zoom</button></div>
+          <span class="g-cap mono" style="width:40px;margin-left:8px">icons</span>
+          <div class="segmented" role="group"><span class="ind"></span><button aria-pressed="true"><svg class="i"><use href="#i-moon"/></svg>Dark</button><button aria-pressed="false"><svg class="i"><use href="#i-sun"/></svg>Light</button></div></div>
+      </div>
+    </div>
+    <div class="g-spec">
+      <header><h3>Slider</h3><p>Always shows its value; snaps to steps.</p></header>
+      <div class="g-body" style="display:grid;grid-template-columns:56px 1fr;gap:12px 12px;align-items:center">
+        <span class="g-cap mono">live</span><span class="slider"><input type="range" min="1" max="16" value="4" data-unit=" GB" aria-label="Memory"><output>4 GB</output></span>
+        <span class="g-cap mono">hover</span><span class="slider"><input type="range" min="1" max="8" value="2" class="is-hover" data-unit=" vCPU" tabindex="-1"><output>2 vCPU</output></span>
+        <span class="g-cap mono">focus</span><span class="slider"><input type="range" min="0" max="100" value="70" class="is-focus" data-unit=" %" tabindex="-1"><output>70 %</output></span>
+        <span class="g-cap mono">disabled</span><span class="slider"><input type="range" min="0" max="100" value="30" disabled data-unit=" %"><output class="muted">30 %</output></span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 04 · LAYOUT ================= -->
+<section class="g-sec" id="layout">
+  <header class="g-sec-head">
+    <div><span class="num">04</span><h2>Layout</h2><p>How a screen is assembled: section header, cards, rows, dividers.</p></div>
+    <div class="g-tags"><code>nsb-section</code><code>nsb-card</code><code>nsb-row</code><code>nsb-divider</code></div>
+  </header>
+
+  <div class="g-spec">
+    <header><h3>The row rule</h3><code>nsb-row</code><p>Label and help on the left, the control at the row's right end. Every form, every Settings section.</p></header>
+    <div class="g-body">
+      <div class="g-rule">
+        <span class="zone l">label + help · left, grows</span>
+        <span class="zone r">control · right end, ≤ 65%</span>
+        <div class="row">
+          <div class="lab"><label>Import from login shell</label><span class="help">Runs <span class="mono">$SHELL -l</span> once at launch · known key names only</span></div>
+          <div class="gap"><span>gap ≥ 16 px</span></div>
+          <div class="ctl"><button class="switch fr" role="switch" aria-checked="true" aria-label="Import from login shell"></button></div>
+        </div>
+      </div>
+      <div class="g-dont">
+        <div class="yes"><svg class="i"><use href="#i-ok"/></svg><span>Help text sits under the label. Several controls in one row wrap right-aligned. Rows are ≥ 44 px with a hairline between them.</span></div>
+        <div class="no"><svg class="i"><use href="#i-err"/></svg><span>No help under the control, no label above a lone field in a form, no centred controls, no full-width selects inside a row.</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="g-cols c2">
+    <div style="display:flex;flex-direction:column;gap:14px">
+      <div class="section-header">
+        <div><span class="overline">Settings</span><h2>Sandboxes</h2><div class="sub">What New sandbox starts with.</div></div>
+        <div class="actions"><button class="button ghost sm sl fr">Reset</button></div>
+      </div>
+      <div class="card">
+        <h4>New sandbox</h4><p class="hint">Pre-filled in the New sandbox sheet.</p>
+        <div class="row"><div class="lab"><label>Default agent</label></div><div class="ctl"><button class="text-field select" style="width:170px"><span class="val">Claude Code</span><svg class="i sm chev"><use href="#i-chev-down"/></svg></button></div></div>
+        <div class="row"><div class="lab"><label>Project</label><span class="help">Last used, or start with no project.</span></div><div class="ctl"><div class="segmented" role="group"><span class="ind"></span><button aria-pressed="true">Last used</button><button aria-pressed="false">Ask</button></div></div></div>
+        <div class="row"><div class="lab"><label>Memory</label><span class="help">Per sandbox. Blank uses the agent's value.</span></div><div class="ctl"><span class="slider"><input type="range" min="1" max="16" value="4" data-unit=" GB" aria-label="Memory"><output>4 GB</output></span></div></div>
+        <div class="row"><div class="lab"><label>Auto-start on launch</label></div><div class="ctl"><button class="switch fr" role="switch" aria-checked="false" aria-label="Auto-start"></button></div></div>
+        <div class="row"><div class="lab"><label>Env file</label><span class="help">Loaded before the app env.</span></div><div class="ctl"><span class="mono">~/.config/nanosb/.env</span><button class="button outline sm sl fr">Choose…</button></div></div>
+      </div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:16px">
+      <div class="g-spec">
+        <header><h3>Card</h3><p>bg-surface · 1 px border · radius 10 · 14/16 padding</p></header>
+        <div class="g-body" style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <div class="card" style="background:var(--bg-elevated);padding:10px 12px"><div class="g-cap">vCPUs</div><div style="font-size:17px;font-weight:600;margin-top:2px">2</div></div>
+          <div class="card" style="background:var(--bg-elevated);padding:10px 12px"><div class="g-cap">Memory</div><div style="font-size:17px;font-weight:600;margin-top:2px">4 GB</div></div>
+          <div class="card" style="grid-column:1/-1;border-style:dashed;display:flex;align-items:center;gap:10px;color:var(--text-muted);font-size:12px"><svg class="i lg"><use href="#i-folder"/></svg>Empty card: dashed border, muted icon and one line.</div>
+        </div>
+      </div>
+      <div class="g-spec">
+        <header><h3>Divider</h3></header>
+        <div class="g-body" style="display:flex;flex-direction:column;gap:14px">
+          <div><div class="g-cap mono" style="margin-bottom:6px">subtle (default) · between rows</div><hr class="divider"></div>
+          <div><div class="g-cap mono" style="margin-bottom:6px">strong · around tables, fields</div><hr class="divider strong"></div>
+          <div><div class="g-cap mono" style="margin-bottom:6px">inset 16 · inside lists</div><hr class="divider inset"></div>
+          <div class="g-flex" style="height:22px"><span class="g-cap mono">vertical</span><hr class="divider v"><span class="g-cap">toolbar groups</span><hr class="divider v"><span class="g-cap">status bar</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 05 · FEEDBACK ================= -->
+<section class="g-sec" id="feedback">
+  <header class="g-sec-head">
+    <div><span class="num">05</span><h2>Feedback</h2><p>Telling you what happened, what is happening, and what is wrong.</p></div>
+    <div class="g-tags"><code>nsb-chip</code><code>nsb-badge</code><code>nsb-tooltip</code><code>nsb-toast</code><code>nsb-banner</code><code>nsb-progress</code><code>nsb-skeleton</code></div>
+  </header>
+
+  <div class="g-cols c2">
+    <div class="g-spec">
+      <header><h3>Chip, badge, status</h3><p>Mono 10.5 px chips; colour carries meaning, never alone.</p></header>
+      <div class="g-body" style="display:flex;flex-direction:column;gap:14px">
+        <div class="g-flex"><span class="g-cap mono" style="width:64px">outline</span><span class="chip ok">ok</span><span class="chip warn">warn</span><span class="chip err">error</span><span class="chip info">info</span><span class="chip">neutral</span></div>
+        <div class="g-flex"><span class="g-cap mono" style="width:64px">soft</span><span class="chip soft ok">running</span><span class="chip soft warn">starting</span><span class="chip soft err">failed</span><span class="chip soft info">nanosb/a3f9c1</span><span class="chip soft">opus-4</span></div>
+        <div class="g-flex"><span class="g-cap mono" style="width:64px">source</span><span class="chip ok">● Keychain</span><span class="chip info">● Environment</span><span class="chip info">● Login shell</span><span class="chip err">○ Missing</span></div>
+        <div class="g-flex"><span class="g-cap mono" style="width:64px">status</span><span class="status"><span class="dot"></span>running</span><span class="status"><span class="dot warn pulse"></span>starting</span><span class="status"><span class="dot err"></span>error</span><span class="status"><span class="dot idle"></span>stopped</span></div>
+        <div class="g-flex"><span class="g-cap mono" style="width:64px">badge</span><span class="badge">5</span><span class="badge">12</span><span class="badge dot"></span><span class="g-cap">count on rail items, dot for “new”.</span></div>
+      </div>
+    </div>
+    <div class="g-spec">
+      <header><h3>Tooltip</h3><p>400 ms delay, fades in 200 ms. Label + shortcut.</p></header>
+      <div class="g-body" style="display:flex;flex-direction:column;gap:22px">
+        <div class="g-flex" style="padding:34px 0 0 44px;gap:80px;flex-wrap:nowrap">
+          <span class="tip-host is-open"><button class="icon-button outline sl fr" aria-label="New sandbox"><svg class="i"><use href="#i-plus"/></svg></button><span class="tooltip" role="tooltip">New sandbox <span class="kbd">⌘N</span></span></span>
+          <span class="tip-host is-open"><button class="icon-button sl fr" aria-label="Logs"><svg class="i"><use href="#i-log"/></svg></button><span class="tooltip" role="tooltip">Logs</span></span>
+          <span class="tip-host"><button class="icon-button outline sl fr" aria-label="Snapshot"><svg class="i"><use href="#i-camera"/></svg></button><span class="tooltip" role="tooltip">Snapshot <span class="kbd">⌘⇧S</span></span></span>
+        </div>
+        <div class="g-cap">The first two are pinned open; hover or focus the camera. Shown on hover and keyboard focus; hidden on Esc, scroll and press. Never holds interactive content — use a popover for that.</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="g-spec">
+    <header><h3>Toast</h3><p>Bottom-right, stacks up, 5 s unless it has an action.</p>
+      <div class="end"><button class="button outline sm sl fr" data-toast="ok">Show success</button><button class="button outline sm sl fr" data-toast="err">Show error</button></div></header>
+    <div class="g-body g-flex toast-row" style="gap:14px;align-items:flex-start;flex-wrap:nowrap">
+      <div class="toast ok" role="status"><svg class="i"><use href="#i-ok"/></svg><div><b>Snapshot saved</b><div class="body">api-refactor · snap-0412 · 184 MB</div></div><button class="icon-button sm sl fr" aria-label="Dismiss"><svg class="i"><use href="#i-x"/></svg></button></div>
+      <div class="toast err" role="alert"><svg class="i"><use href="#i-err"/></svg><div><b>Couldn't start codex</b><div class="body">The image pull timed out after 60 s.</div><div class="acts"><button class="button outline sm sl fr">Retry</button><button class="button ghost sm sl fr">View logs</button></div></div><button class="icon-button sm sl fr" aria-label="Dismiss"><svg class="i"><use href="#i-x"/></svg></button></div>
+      <div class="toast" role="status"><svg class="i" style="color:var(--accent-2)"><use href="#i-info"/></svg><div><b>Update available</b><div class="body">Runtime 0.4.0 is ready to install.</div></div><button class="icon-button sm sl fr" aria-label="Dismiss"><svg class="i"><use href="#i-x"/></svg></button></div>
+    </div>
+  </div>
+
+  <div class="g-spec">
+    <header><h3>Banner</h3><p>Full-width, under the title bar. Short summary; the full text behind Details.</p></header>
+    <div class="g-body">
+      <div class="g-win">
+        <div class="tb"><i></i><i></i><i></i><img src="../logo.svg" alt=""></div>
+        <div class="banner err" role="alert">
+          <svg class="i"><use href="#i-alert"/></svg>
+          <span class="msg"><b>Runtime didn't start:</b> NANOSB_HOME path is too long for a socket (188 &gt; 104).</span>
+          <details open><summary><svg class="i"><use href="#i-chev-right"/></svg>Details</summary><pre>helper exited with status 1
+path must be shorter than SUN_LEN
+socket: /Users/me/Library/Application Support/ai.nanosandbox.desktop/very/long/nanosb-home/run/supervisor.sock (188 bytes, limit 104)
+Use a shorter NANOSB_HOME.</pre></details>
+          <span class="end"><button class="button ghost sm sl fr"><svg class="i"><use href="#i-refresh"/></svg>Retry</button></span>
+        </div>
+        <div class="banner warn" role="status">
+          <svg class="i"><use href="#i-alert"/></svg>
+          <span class="msg">Runtime 0.2.1 is older than this app expects (0.3.0). Some features are off.</span>
+          <details><summary><svg class="i"><use href="#i-chev-right"/></svg>Details</summary><pre>missing capabilities: images, snapshots</pre></details>
+          <span class="end"><button class="button ghost sm sl fr">Dismiss</button></span>
+        </div>
+        <div class="fill"><span class="skeleton" style="width:40%"></span><span class="skeleton" style="width:70%"></span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="g-cols c2">
+    <div class="g-spec">
+      <header><h3>Progress</h3><p>Determinate when we know, indeterminate when we don't.</p></header>
+      <div class="g-body" style="display:flex;flex-direction:column;gap:16px">
+        <div><div class="g-flex" style="justify-content:space-between;margin-bottom:6px"><span class="g-cap">Pulling ghcr.io/nanosandbox/claude:0.3</span><span class="mono" id="prog-val">62%</span></div><div class="progress" role="progressbar" aria-valuenow="62"><i style="width:62%" id="prog-bar"></i></div></div>
+        <div><div class="g-cap" style="margin-bottom:6px">Waiting for the runtime…</div><div class="progress indeterminate" role="progressbar"><i></i></div></div>
+        <div class="g-flex" style="gap:20px">
+          <svg class="ring" viewBox="0 0 32 32" role="progressbar" aria-valuenow="62"><circle class="track" cx="16" cy="16" r="13"/><circle class="val" cx="16" cy="16" r="13" stroke-dasharray="81.7" stroke-dashoffset="31" id="ring-val"/></svg>
+          <svg class="spinner" viewBox="0 0 24 24" style="width:28px;height:28px;color:var(--accent)"><circle class="track" cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="9"/></svg>
+          <svg class="spinner" viewBox="0 0 24 24" style="width:18px;height:18px;color:var(--text-muted)"><circle class="track" cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="9"/></svg>
+          <svg class="spinner" viewBox="0 0 24 24" style="color:var(--text-muted)"><circle cx="12" cy="12" r="9"/></svg>
+          <span class="g-cap">ring 28 · spinner 28 / 18 / 14</span>
+        </div>
+      </div>
+    </div>
+    <div class="g-spec">
+      <header><h3>Skeleton</h3><p>Only for first loads over 300 ms; shapes match the content.</p></header>
+      <div class="g-body" style="display:flex;flex-direction:column;gap:12px">
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
+          <div class="card" style="background:var(--bg-elevated);padding:10px;display:flex;flex-direction:column;gap:8px"><span class="skeleton" style="width:50%;height:8px"></span><span class="skeleton" style="width:70%;height:14px"></span></div>
+          <div class="card" style="background:var(--bg-elevated);padding:10px;display:flex;flex-direction:column;gap:8px"><span class="skeleton" style="width:40%;height:8px"></span><span class="skeleton" style="width:55%;height:14px"></span></div>
+          <div class="card" style="background:var(--bg-elevated);padding:10px;display:flex;flex-direction:column;gap:8px"><span class="skeleton" style="width:60%;height:8px"></span><span class="skeleton" style="width:45%;height:14px"></span></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:12px;padding:4px 2px">
+          <div class="g-flex" style="gap:10px"><span class="skeleton circle" style="width:8px;height:8px"></span><span class="skeleton" style="width:120px"></span><span class="skeleton" style="width:60px;margin-left:auto"></span></div>
+          <div class="g-flex" style="gap:10px"><span class="skeleton circle" style="width:8px;height:8px"></span><span class="skeleton" style="width:90px"></span><span class="skeleton" style="width:60px;margin-left:auto"></span></div>
+          <div class="g-flex" style="gap:10px"><span class="skeleton circle" style="width:8px;height:8px"></span><span class="skeleton" style="width:140px"></span><span class="skeleton" style="width:60px;margin-left:auto"></span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 06 · OVERLAYS ================= -->
+<section class="g-sec" id="overlays">
+  <header class="g-sec-head">
+    <div><span class="num">06</span><h2>Overlays</h2><p>Surfaces above the page. Esc closes, focus is trapped and returned.</p></div>
+    <div class="g-tags"><code>nsb-dialog</code><code>nsb-menu</code><code>nsb-popover</code><code>nsb-sheet</code></div>
+  </header>
+
+  <div class="g-cols c2">
+    <div class="g-spec">
+      <header><h3>Dialog · confirm destructive</h3>
+        <div class="end"><button class="button outline sm sl fr" data-open="dialog"><svg class="i"><use href="#i-play"/></svg>Animate</button></div></header>
+      <div class="g-body flush">
+        <div class="g-stage" style="border:0;border-radius:0">
+          <div class="ghost-ui"><span class="skeleton" style="width:30%;animation:none"></span><span class="skeleton" style="width:80%;animation:none"></span><span class="skeleton" style="width:65%;animation:none"></span><span class="skeleton" style="width:72%;animation:none"></span></div>
+          <div class="scrim"></div>
+          <div class="center"><div class="dialog" role="alertdialog" aria-labelledby="dlg-t"></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="g-spec">
+      <header><h3>Menu · popover</h3><p>Row actions and overflow.</p>
+        <div class="end"><div class="g-anchor"><button class="button outline sm sl fr" id="menu-live-btn" aria-haspopup="menu" aria-expanded="false"><svg class="i"><use href="#i-more"/></svg>Open live</button><div class="popover pop-anim origin-right right" id="menu-live" role="menu" hidden style="width:230px"></div></div></div></header>
+      <div class="g-body flush">
+        <div class="g-stage" style="border:0;border-radius:0">
+          <div class="ghost-ui">
+            <div class="g-flex" style="justify-content:space-between"><span class="status"><span class="dot"></span><span class="mono">api-refactor</span></span><span class="g-flex" style="gap:4px"><button class="icon-button sm sl fr" aria-label="Logs"><svg class="i"><use href="#i-log"/></svg></button><button class="icon-button sm is-selected sl fr" aria-label="More"><svg class="i"><use href="#i-more"/></svg></button></span></div>
+          </div>
+          <div class="popover" role="menu" style="position:absolute;right:16px;top:44px;width:230px" id="menu-static"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="g-spec">
+    <header><h3>Sheet · side</h3><p>Forms and detail that need more room than a dialog; the page stays visible.</p>
+      <div class="end"><button class="button outline sm sl fr" data-open="sheet"><svg class="i"><use href="#i-play"/></svg>Animate</button></div></header>
+    <div class="g-body flush">
+      <div class="g-stage" style="border:0;border-radius:0;height:340px">
+        <div class="ghost-ui" style="right:320px">
+          <span class="skeleton" style="width:30%;height:14px;animation:none"></span>
+          <span class="skeleton" style="width:85%;animation:none"></span><span class="skeleton" style="width:70%;animation:none"></span><span class="skeleton" style="width:78%;animation:none"></span><span class="skeleton" style="width:62%;animation:none"></span>
+        </div>
+        <div class="scrim" style="right:320px;opacity:.6"></div>
+        <aside class="sheet" aria-label="Environment" id="sheet-static"></aside>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 07 · NAVIGATION ================= -->
+<section class="g-sec" id="navigation">
+  <header class="g-sec-head">
+    <div><span class="num">07</span><h2>Navigation</h2><p>Where you are and where you can go. Accent marks the current place, nothing else.</p></div>
+    <div class="g-tags"><code>nsb-tabs</code><code>nsb-nav-list</code><code>nsb-rail-item</code></div>
+  </header>
+
+  <div class="g-spec">
+    <header><h3>Tabs · underline</h3><p>← → move, Home/End; the underline slides.</p></header>
+    <div class="g-body" style="display:flex;flex-direction:column;gap:18px">
+      <div><p class="g-sub">Live</p>
+        <div class="tabs" role="tablist"><span class="ind"></span>
+          <button role="tab" aria-selected="true">Overview</button><button role="tab" aria-selected="false">Logs <span class="count">128</span></button><button role="tab" aria-selected="false">Files <span class="count">3</span></button><button role="tab" aria-selected="false">Env</button><button role="tab" aria-selected="false">Snapshots</button>
+        </div></div>
+      <div><p class="g-sub">States · selected, hover, focus, disabled</p>
+        <div class="tabs" role="tablist"><span class="ind"></span>
+          <button role="tab" aria-selected="true">Overview</button><button role="tab" aria-selected="false" class="is-hover">Logs <span class="count">128</span></button><button role="tab" aria-selected="false" class="is-focus">Files <span class="count">3</span></button><button role="tab" aria-selected="false" class="is-disabled">Snapshots</button>
+        </div></div>
+    </div>
+  </div>
+
+  <div class="g-spec">
+    <header><h3>Nav list &amp; rail</h3><p>The Settings sidebar and the main rail share one item model: 18 px monochrome icon, accent tint + bar when current.</p></header>
+    <div class="g-body flush" style="display:grid;grid-template-columns:52px 220px minmax(0,1fr)">
+      <nav class="rail" aria-label="Main">
+        <img class="mark" src="../logo.svg" alt="Nanosandbox"><span class="sep"></span>
+        <button class="rail-item" aria-label="Workspace"><svg class="i"><use href="#i-grid"/></svg></button>
+        <button class="rail-item" aria-label="Sandboxes"><svg class="i"><use href="#i-box"/></svg><span class="badge">5</span></button>
+        <button class="rail-item" aria-label="Images"><svg class="i"><use href="#i-layers"/></svg></button>
+        <button class="rail-item" aria-label="Volumes"><svg class="i"><use href="#i-disk"/></svg></button>
+        <button class="rail-item" aria-label="Secrets"><svg class="i"><use href="#i-key"/></svg></button>
+        <span style="flex:1;min-height:24px"></span>
+        <button class="rail-item" aria-current="page" aria-label="Settings"><svg class="i"><use href="#i-gear"/></svg></button>
+      </nav>
+      <nav class="nav-list" aria-label="Settings" style="border-right:1px solid var(--border-subtle)">
+        <div class="text-field" style="width:auto;margin:0 4px 10px"><svg class="i lead sm"><use href="#i-search"/></svg><input placeholder="Find a setting"></div>
+        <div class="group" style="padding-top:2px">Sandboxes</div>
+        <button class="nav-item"><svg class="i"><use href="#i-box"/></svg>Sandboxes</button>
+        <button class="nav-item" aria-current="page"><svg class="i"><use href="#i-key"/></svg>Provider keys<span class="count">4</span></button>
+        <div class="group">System</div>
+        <button class="nav-item"><svg class="i"><use href="#i-disk"/></svg>Runtime &amp; storage</button>
+        <button class="nav-item"><svg class="i"><use href="#i-terminal"/></svg>Terminal &amp; appearance</button>
+        <div class="group">App</div>
+        <button class="nav-item"><svg class="i"><use href="#i-info"/></svg>About</button>
+      </nav>
+      <div style="padding:16px 20px;display:flex;flex-direction:column;gap:18px">
+        <div>
+          <p class="g-sub">Nav item states</p>
+          <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px;max-width:460px">
+            <div><div class="g-cap mono">default</div><span class="nav-item"><svg class="i"><use href="#i-disk"/></svg>Runtime &amp; storage</span></div>
+            <div><div class="g-cap mono">hover</div><span class="nav-item is-hover"><svg class="i"><use href="#i-disk"/></svg>Runtime &amp; storage</span></div>
+            <div><div class="g-cap mono">focus-visible</div><span class="nav-item is-focus"><svg class="i"><use href="#i-disk"/></svg>Runtime &amp; storage</span></div>
+            <div><div class="g-cap mono">current</div><span class="nav-item" aria-current="page" style="margin-left:8px"><svg class="i"><use href="#i-disk"/></svg>Runtime &amp; storage</span></div>
+          </div>
+        </div>
+        <div>
+          <p class="g-sub">Rail item states</p>
+          <div class="g-flex" style="gap:22px;padding-left:10px">
+            <div style="display:flex;flex-direction:column;align-items:center;gap:6px"><span class="rail-item"><svg class="i"><use href="#i-layers"/></svg></span><span class="g-cap mono">default</span></div>
+            <div style="display:flex;flex-direction:column;align-items:center;gap:6px"><span class="rail-item is-hover"><svg class="i"><use href="#i-layers"/></svg></span><span class="g-cap mono">hover</span></div>
+            <div style="display:flex;flex-direction:column;align-items:center;gap:6px"><span class="rail-item is-focus"><svg class="i"><use href="#i-layers"/></svg></span><span class="g-cap mono">focus</span></div>
+            <div style="display:flex;flex-direction:column;align-items:center;gap:6px"><span class="rail-item" aria-current="page"><svg class="i"><use href="#i-layers"/></svg></span><span class="g-cap mono">current</span></div>
+            <div style="display:flex;flex-direction:column;align-items:center;gap:6px"><span class="rail-item"><svg class="i"><use href="#i-box"/></svg><span class="badge">5</span></span><span class="g-cap mono">badge</span></div>
+          </div>
+        </div>
+        <div class="g-cap">Icons stay monochrome (<span class="mono">--text-muted</span>); only the current item's icon takes <span class="mono">--accent</span>. No coloured tiles.</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 08 · DATA ================= -->
+<section class="g-sec" id="data">
+  <header class="g-sec-head">
+    <div><span class="num">08</span><h2>Data</h2><p>Light tables: sticky header, hover, selection, row actions on hover.</p></div>
+    <div class="g-tags"><code>nsb-table</code></div>
+  </header>
+  <div class="g-spec">
+    <header><h3>Table</h3><p>Scroll it: the header sticks and gains a shadow. Click a row to select; ↑ ↓ move.</p></header>
+    <div class="g-body">
+      <div class="table-wrap" id="tbl-wrap">
+        <table class="table" aria-label="Sandboxes">
+          <thead><tr><th class="cb"><label class="checkbox"><input type="checkbox" id="tbl-all" aria-label="Select all"></label></th><th class="sortable">Name<svg class="i"><use href="#i-sort"/></svg></th><th>Agent</th><th>Status</th><th>Branch</th><th class="num">CPU</th><th class="num">Memory</th><th class="num">Uptime</th><th></th></tr></thead>
+          <tbody id="tbl-body"></tbody>
+        </table>
+      </div>
+      <div class="g-flex" style="margin-top:10px;gap:18px"><span class="g-cap mono">row 2: hover</span><span class="g-cap mono">row 3: selected (accent tint + 2 px bar)</span><span class="g-cap mono">header: sticky</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 09 · MOTION ================= -->
+<section class="g-sec" id="motion">
+  <header class="g-sec-head">
+    <div><span class="num">09</span><h2>Motion</h2><p>Enter decelerates, leave accelerates and is quicker. Toggle “Reduce motion” at the top to compare.</p></div>
+    <div class="g-tags"><code>ui/motion.ts</code></div>
+  </header>
+  <div class="g-spec">
+    <header><h3>Playground</h3><p>Each trigger runs the real enter, then Esc / click-away / timer runs the leave.</p></header>
+    <div class="g-body" style="display:flex;flex-direction:column;gap:16px">
+      <div class="g-flex">
+        <button class="button filled sl fr" data-toast="ok"><svg class="i"><use href="#i-bell"/></svg>Toast</button>
+        <div class="g-anchor"><button class="button outline sl fr" id="menu-live-btn-2" aria-haspopup="menu" aria-expanded="false"><svg class="i"><use href="#i-more"/></svg>Menu</button><div class="popover pop-anim" id="menu-live-2" role="menu" hidden style="width:230px"></div></div>
+        <button class="button outline sl fr" data-open="dialog"><svg class="i"><use href="#i-stack"/></svg>Dialog</button>
+        <button class="button outline sl fr" data-open="sheet"><svg class="i"><use href="#i-layout"/></svg>Sheet</button>
+        <span class="g-cap" id="motion-mode-note" style="margin-left:6px">Full motion</span>
+      </div>
+      <table class="g-motion-table">
+        <thead><tr><th>Element</th><th>Enter</th><th>Leave</th><th>Reduced motion</th></tr></thead>
+        <tbody>
+          <tr><td>State layer, switch, checkbox</td><td><code>opacity/transform · fast · standard</code></td><td><code>same</code></td><td>instant thumb; layer fades</td></tr>
+          <tr><td>Tooltip</td><td><code>fade + 2 px · base · decelerate · 400 ms delay</code></td><td><code>fade · fast · accelerate</code></td><td>fade only</td></tr>
+          <tr><td>Menu, select list, popover</td><td><code>fade + scale .96 + 4 px · base · decelerate</code></td><td><code>fade + scale · fast · accelerate</code></td><td>fade only, fast</td></tr>
+          <tr><td>Toast</td><td><code>fade + 8 px up · base · decelerate</code></td><td><code>fade · fast · accelerate</code></td><td>fade only, fast</td></tr>
+          <tr><td>Dialog + scrim</td><td><code>fade + scale .96 · base · emphasized</code></td><td><code>fade · fast · accelerate</code></td><td>fade only, fast</td></tr>
+          <tr><td>Sheet (side)</td><td><code>slide 100% · slow · emphasized</code></td><td><code>slide · base · accelerate</code></td><td>fade only, fast</td></tr>
+          <tr><td>Tab / segmented indicator</td><td colspan="2"><code>transform + width · base · standard</code></td><td>jumps</td></tr>
+          <tr><td>Spinner, indeterminate bar, skeleton</td><td colspan="2"><code>continuous loops</code></td><td>spinner slows, bar pulses, skeleton static</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <p class="g-foot">Sketch only — no package code yet. Tokens come from <span class="mono">desktop/src/styles/tokens.css</span> (dark and light unchanged) plus the new ones marked here: <span class="mono">--accent-ink</span>, <span class="mono">--on-accent</span>, <span class="mono">--border-strong</span>, <span class="mono">--focus-ring</span>, <span class="mono">--tooltip-*</span>, <span class="mono">--*-rgb</span>, radii, shadows, state layers and motion.</p>
+</section>
+
+</main>
+</div>
+
+<!-- ================= LIVE OVERLAY LAYERS ================= -->
+<div class="toast-region" id="toasts" aria-live="polite"></div>
+<div class="ov-layer" id="ov-dialog" hidden><div class="scrim" data-close></div><div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dlg-t2" tabindex="-1"></div></div>
+<div class="ov-layer" id="ov-sheet" hidden><div class="scrim" data-close></div><aside class="sheet" role="dialog" aria-modal="true" aria-label="Environment" tabindex="-1"></aside></div>
+
+<script>
+/* ===================================================================
+   Gallery behaviour. Each block maps to a component's future logic.
+   =================================================================== */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const root = document.documentElement;
+const icon = (n, cls = "i") => `<svg class="${cls}"><use href="#i-${n}"/></svg>`;
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+
+/* ---------- theme + reduced motion ---------- */
+const params = new URLSearchParams(location.search);
+function setTheme(t) {
+  root.dataset.theme = t;
+  $$("#theme-seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.theme === t)));
+  syncIndicator($("#theme-seg"));
+  store.set("uikit-theme", t);
+}
+function setMotion(reduce) {
+  root.dataset.motion = reduce ? "reduce" : "full";
+  $("#motion-switch").setAttribute("aria-checked", String(reduce));
+  $("#motion-mode-note").textContent = reduce ? "Reduced motion: opacity only, 120 ms" : "Full motion";
+}
+$$("#theme-seg button").forEach(b => b.addEventListener("click", () => setTheme(b.dataset.theme)));
+$("#motion-switch").addEventListener("click", e => { e.preventDefault(); setMotion(root.dataset.motion !== "reduce"); });
+
+/* ---------- data-driven foundations ---------- */
+const ROLES = [
+  ["Surfaces", [
+    ["--bg-app", "#08070d", "#faf9f7", "Window and page"], ["--bg-header", "#15121b", "#ebe4dd", "Title bar, rail, pane heads"],
+    ["--bg-surface", "#121018", "#ffffff", "Cards, nav, popovers, sheets"], ["--bg-elevated", "#1a1722", "#f3f0ed", "Raised controls, toasts"],
+    ["--bg-input", "#1e1c26", "#ffffff", "Fields"], ["--bg-term", "#0c0b11", "#ffffff", "Terminal"]]],
+  ["Content", [
+    ["--text", "#f0eded", "#1c1917", "Primary text"], ["--text-subtle", "#c9c4d4", "#44403c", "Labels, secondary text"],
+    ["--text-muted", "#8f8999", "#78716c", "Help, captions, idle icons"], ["--on-accent", "#1a0a0c", "#1a0a0c", "Text on filled accent (new)"]]],
+  ["Accent", [
+    ["--accent", "#ff6b6b", "#e85555", "Primary action, current place"], ["--accent-ink", "#ff8f8f", "#c43c3c", "Accent text on a tint (new)"],
+    ["--accent-2", "#8b7bff", "#8b7bff", "Info, branches, env sources"], ["--focus-ring", "rgba(255,107,107,.75)", "rgba(232,85,85,.8)", "The focus ring (new)"]]],
+  ["Status", [
+    ["--ok", "#6ee7b7", "#059669", "Running, saved"], ["--warn", "#fcd34d", "#d97706", "Starting, degraded"],
+    ["--err", "#f14c4c", "#dc2626", "Failed, destructive"], ["--idle", "#7a7388", "#a8a29e", "Stopped"]]],
+  ["Lines & scrim", [
+    ["--border", "rgba(255,255,255,.08)", "rgba(28,25,23,.1)", "Default outline"], ["--border-strong", "rgba(255,255,255,.16)", "rgba(28,25,23,.2)", "Hover outline (new)"],
+    ["--border-subtle", "rgba(255,255,255,.05)", "rgba(28,25,23,.06)", "Row hairlines"], ["--border-focus", "rgba(255,107,107,.55)", "rgba(232,85,85,.55)", "Focused field, open select"],
+    ["--scrim", "rgba(8,7,13,.72)", "rgba(250,249,247,.8)", "Behind dialogs"], ["--tooltip-bg", "#2a2634", "#1c1917", "Tooltip (new)"]]]
+];
+$("#swatches").innerHTML = ROLES.map(([g, rows]) =>
+  `<div class="g-sw-group"><p class="g-sub" style="margin:0 0 4px">${g}</p></div>` +
+  rows.map(([n, d, l, u]) => `<div class="g-sw" title="dark ${d} · light ${l}"><span class="chip-d"><i style="background:${d}"></i></span><span class="chip-l"><i style="background:${l}"></i></span><span style="min-width:0"><span class="nm">${n}</span> <span class="use">· ${u}</span></span></div>`).join("")
+).join("");
+$("#swatches").insertAdjacentHTML("afterbegin", `<div class="g-sw-head" style="grid-column:1/-1;justify-items:start"><span>dark</span><span>light</span><span></span></div>`);
+
+const TYPE = [
+  ["--type-title", "Sandboxes", "font:600 16px/1.3 var(--sans)", "16 · 600 · 1.3"],
+  ["--type-heading", "Remove sandbox?", "font:600 15px/1.3 var(--sans)", "15 · 600 · 1.3"],
+  ["--type-subhead", "Resources & policy", "font:600 13px/1.4 var(--sans)", "13 · 600 · 1.4"],
+  ["--type-body", "Keys agents use to reach providers.", "font:400 13px/1.45 var(--sans)", "13 · 400 · 1.45"],
+  ["--type-body-sm", "Default agent", "font:400 12.5px/1.45 var(--sans);color:var(--text-subtle)", "12.5 · 400 · 1.45"],
+  ["--type-label", "New sandbox", "font:500 12px/1.2 var(--sans)", "12 · 500 · 1.2"],
+  ["--type-caption", "Blank uses each agent's value.", "font:400 11.5px/1.4 var(--sans);color:var(--text-muted)", "11.5 · 400 · 1.4"],
+  ["--type-overline", "System", "font:600 10.5px/1.4 var(--sans);text-transform:uppercase;letter-spacing:.07em;color:var(--text-muted)", "10.5 · 600 · +.07em"],
+  ["--type-mono", "ANTHROPIC_API_KEY", "font:400 11.5px/1.5 var(--mono);color:var(--text-subtle)", "Mono 11.5 · 400"],
+  ["--type-term", "> cargo test -p nanosb-host", "font:400 12px/1.55 var(--mono);color:var(--text)", "Mono 12 · 1.55"]
+];
+$("#typescale").innerHTML = TYPE.map(([t, s, st, sp]) => `<div class="g-type"><span class="tk">${t}</span><span style="${st};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${s.replace("&", "&amp;").replace(">", "&gt;")}</span><span class="sp">${sp}</span></div>`).join("");
+$$("#typescale .g-type").forEach(el => el.style.gridTemplateColumns = "104px minmax(0,1fr) 124px");
+
+$("#spacing").innerHTML = [2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32].map(n => `<div><span>--sp-${n}</span><i style="width:${n * 4}px"></i></div>`).join("");
+$("#radii").innerHTML = [["xs", 4, "chip, kbd"], ["sm", 6, "button, field"], ["md", 8, "menu, toast"], ["lg", 10, "card"], ["xl", 12, "dialog"], ["full", 999, "switch"]]
+  .map(([n, v, u]) => `<div><i style="border-top-right-radius:${Math.min(v, 40)}px"></i><span>${n} · ${v === 999 ? "∞" : v}</span><span style="font-family:var(--sans);font-size:10.5px">${u}</span></div>`).join("");
+
+/* motion curves: drawn from the same numbers as the tokens */
+const EASES = [
+  ["--ease-standard", [.2, 0, 0, 1], "On-screen changes, indicators"],
+  ["--ease-emphasized", [.05, .7, .1, 1], "Dialogs and sheets entering"],
+  ["--ease-decelerate", [0, 0, 0, 1], "Menus, toasts entering"],
+  ["--ease-accelerate", [.3, 0, 1, 1], "Anything leaving"]
+];
+const PAD = 8, S = 84;
+const px = (x, y) => `${PAD + x * S * 1.9} ${PAD + (1 - y) * S}`;
+$("#curves").innerHTML = EASES.map(([n, [a, b, c, d], u], i) => `
+  <div class="g-curve">
+    <svg viewBox="0 0 ${PAD * 2 + S * 1.9} ${PAD * 2 + S}" preserveAspectRatio="none">
+      <path class="axis" d="M${px(0, 1)} L${px(0, 0)} L${px(1, 0)}"/>
+      <path class="hd" d="M${px(0, 0)} L${px(a, b)} M${px(1, 1)} L${px(c, d)}"/>
+      <path class="cv" d="M${px(0, 0)} C${px(a, b)} ${px(c, d)} ${px(1, 1)}"/>
+      <circle class="hp" cx="${px(a, b).split(" ")[0]}" cy="${px(a, b).split(" ")[1]}" r="2.5"/>
+      <circle class="hp" cx="${px(c, d).split(" ")[0]}" cy="${px(c, d).split(" ")[1]}" r="2.5"/>
+    </svg>
+    <div style="display:flex;align-items:center;gap:8px"><span class="nm">${n}</span><button class="icon-button sm sl fr" style="margin-left:auto" data-play-ease="${i}" aria-label="Play ${n}">${icon("play")}</button></div>
+    <span class="val">cubic-bezier(${a}, ${b}, ${c}, ${d})</span>
+    <div class="g-track" id="ease-track-${i}"><i></i></div>
+    <span class="use">${u}</span>
+  </div>`).join("");
+const DURS = [["--motion-fast", 120, "state layers, leaving"], ["--motion-base", 200, "menus, toasts, dialogs"], ["--motion-slow", 320, "sheets, large surfaces"]];
+$("#durations").innerHTML = DURS.map(([n, v, u], i) => `
+  <div class="g-dur"><span><span class="nm">${n}</span> <span class="v">· ${v} ms</span></span><button class="icon-button sm sl fr" data-play-dur="${i}" aria-label="Play ${n}">${icon("play")}</button>
+  <div class="g-track" id="dur-track-${i}"><i></i></div><span class="g-cap" style="grid-column:1/-1">${u}</span></div>`).join("");
+
+function runTrack(track, duration, easing) {
+  const dot = track.firstElementChild, dist = track.clientWidth - 20;
+  const reduce = root.dataset.motion === "reduce";
+  const frames = reduce ? [{ opacity: 0.2, transform: `translateX(${dist}px)` }, { opacity: 1, transform: `translateX(${dist}px)` }]
+                        : [{ transform: "translateX(0)" }, { transform: `translateX(${dist}px)` }];
+  dot.getAnimations().forEach(a => a.cancel());
+  const run = dot.animate(frames, { duration: reduce ? 120 : duration, easing: reduce ? "linear" : easing, fill: "forwards" });
+  run.finished.then(() => setTimeout(() => run.cancel(), 700)).catch(() => {});
+}
+$$("[data-play-ease]").forEach(b => b.addEventListener("click", () => { const i = +b.dataset.playEase; runTrack($(`#ease-track-${i}`), 600, `cubic-bezier(${EASES[i][1].join(",")})`); }));
+$$("[data-play-dur]").forEach(b => b.addEventListener("click", () => { const i = +b.dataset.playDur; runTrack($(`#dur-track-${i}`), DURS[i][1], "cubic-bezier(.2,0,0,1)"); }));
+$("#play-all").addEventListener("click", () => { $$("[data-play-ease],[data-play-dur]").forEach(b => b.click()); });
+
+/* ---------- actions ---------- */
+const VARIANTS = [["filled", "Create"], ["tonal", "Snapshot"], ["outline", "Replace…"], ["ghost", "Cancel"], ["danger", "Remove"]];
+const STATES = [["Default", ""], ["Hover", "is-hover"], ["Focus", "is-focus"], ["Pressed", "is-active"], ["Disabled", "is-disabled"], ["Loading", "is-loading"]];
+const spinner = `<svg class="spinner" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>`;
+$("#btn-matrix").innerHTML = `<span></span>` + STATES.map(([s]) => `<span class="ch">${s}</span>`).join("") +
+  VARIANTS.map(([v, label]) => `<span class="rh">${v}</span>` + STATES.map(([, c]) =>
+    `<span class="cell"><button class="button ${v} sl fr ${c}" tabindex="-1" ${c === "is-loading" ? 'aria-busy="true"' : ""}>${c === "is-loading" ? spinner : ""}${label}</button></span>`).join("")).join("");
+const IB_STATES = STATES.slice(0, 5);
+$("#ib-matrix").innerHTML = `<span></span>` + IB_STATES.map(([s]) => `<span class="ch">${s}</span>`).join("") +
+  [["ghost", ""], ["outline", "outline"], ["selected", "is-selected"]].map(([n, c]) => `<span class="rh">${n}</span>` +
+    IB_STATES.map(([, s]) => `<span class="cell"><button class="icon-button ${c} sl fr ${s}" tabindex="-1" aria-label="Terminal">${icon("terminal")}</button></span>`).join("")).join("");
+
+$("#load-demo").addEventListener("click", e => {
+  const b = e.currentTarget; if (b.classList.contains("is-loading")) return;
+  const w = b.offsetWidth; b.style.width = w + "px";
+  const ic = b.querySelector("svg"); ic.outerHTML = spinner; b.classList.add("is-loading"); b.setAttribute("aria-busy", "true");
+  setTimeout(() => { b.querySelector(".spinner").outerHTML = icon("camera"); b.classList.remove("is-loading"); b.removeAttribute("aria-busy"); b.style.width = ""; toast("ok", "Snapshot saved", "api-refactor · snap-0413 · 186 MB"); }, 1600);
+});
+
+/* ---------- inputs ---------- */
+$("#pw-toggle").addEventListener("click", e => {
+  e.preventDefault(); const pw = $("#pw"), show = pw.type === "password";
+  pw.type = show ? "text" : "password"; e.currentTarget.innerHTML = icon(show ? "eye-off" : "eye");
+  e.currentTarget.setAttribute("aria-label", show ? "Hide key" : "Show key");
+});
+$$("[data-step]").forEach(b => b.addEventListener("click", e => { e.preventDefault(); const n = $("#num"); n.value = Math.min(32, Math.max(1, (+n.value || 0) + +b.dataset.step)); }));
+
+const AGENTS = [["Claude Code", "claude-opus-4"], ["Codex", "gpt-5"], ["Goose", "agent default"], ["OpenCode", "agent default"], ["Aider", "agent default"], ["Gemini CLI", "no key", true]];
+const optionHTML = (sel, act) => `<div class="group">Agents</div>` + AGENTS.map(([n, m, dis], i) =>
+  `<div class="option${i === act ? " is-active" : ""}" role="option" id="opt-${i}" aria-selected="${n === sel}"${dis ? ' aria-disabled="true"' : ""}>${icon("check", "i check")}${n}<span class="meta">${m}</span></div>`).join("") +
+  `<div class="foot"><span class="kbd">↑↓</span>move<span class="kbd">↵</span>select<span class="kbd">esc</span>close</div>`;
+$("#sel-static").innerHTML = optionHTML("Claude Code", 1);
+
+/* generic popover: open/close with motion, roving highlight, typeahead */
+function popover(trigger, list, { render, onPick }) {
+  let active = -1;
+  const items = () => $$(".option", list);
+  const enabled = () => items().filter(o => o.getAttribute("aria-disabled") !== "true");
+  const highlight = i => { const en = enabled(); if (!en.length) return; active = (i + en.length) % en.length; items().forEach(o => o.classList.remove("is-active")); en[active].classList.add("is-active"); list.setAttribute("aria-activedescendant", en[active].id || ""); };
+  const isOpen = () => !list.hidden && list.classList.contains("open");
+  function open() {
+    if (render) render(list);
+    list.hidden = false; list.getBoundingClientRect(); list.classList.add("open"); trigger.setAttribute("aria-expanded", "true");
+    const sel = enabled().findIndex(o => o.getAttribute("aria-selected") === "true"); highlight(sel < 0 ? 0 : sel); list.focus({ preventScroll: true });
+  }
+  function close(refocus = true) {
+    if (list.hidden) return;
+    list.classList.remove("open"); trigger.setAttribute("aria-expanded", "false");
+    const done = () => { if (!list.classList.contains("open")) list.hidden = true; };
+    list.addEventListener("transitionend", done, { once: true }); setTimeout(done, 300);
+    if (refocus) trigger.focus({ preventScroll: true });
+  }
+  trigger.addEventListener("click", e => { e.preventDefault(); e.stopPropagation(); isOpen() ? close() : open(); });
+  trigger.addEventListener("keydown", e => { if (["ArrowDown", "ArrowUp"].includes(e.key) && !isOpen()) { e.preventDefault(); open(); } });
+  list.addEventListener("keydown", e => {
+    const k = e.key;
+    if (k === "ArrowDown") highlight(active + 1); else if (k === "ArrowUp") highlight(active - 1);
+    else if (k === "Home") highlight(0); else if (k === "End") highlight(enabled().length - 1);
+    else if (k === "Enter" || k === " ") { const o = enabled()[active]; if (o) { onPick(o); close(); } }
+    else if (k === "Escape" || k === "Tab") close(k === "Escape");
+    else if (k.length === 1) { const i = enabled().findIndex(o => o.textContent.trim().toLowerCase().startsWith(k.toLowerCase())); if (i >= 0) highlight(i); }
+    else return;
+    e.preventDefault();
+  });
+  list.addEventListener("mousemove", e => { const o = e.target.closest(".option"); if (o) { const i = enabled().indexOf(o); if (i >= 0 && i !== active) highlight(i); } });
+  list.addEventListener("click", e => { const o = e.target.closest(".option"); if (o && o.getAttribute("aria-disabled") !== "true") { onPick(o); close(); } });
+  document.addEventListener("click", e => { if (isOpen() && !list.contains(e.target) && e.target !== trigger) close(false); });
+}
+let selected = "Claude Code";
+popover($("#sel-live"), $("#sel-live-list"), {
+  render: l => { l.innerHTML = optionHTML(selected, -1); },
+  onPick: o => { selected = o.childNodes[1].textContent; $("#sel-live .val").textContent = selected; }
+});
+
+const MENU = `<div class="option" role="menuitem" id="m-0">${icon("terminal")}Open terminal<span class="meta">↵</span></div>
+  <div class="option" role="menuitem" id="m-1">${icon("log")}View logs<span class="meta">⌘L</span></div>
+  <div class="option" role="menuitem" id="m-2">${icon("camera")}Take snapshot<span class="meta">⌘⇧S</span></div>
+  <div class="option" role="menuitem" id="m-3">${icon("edit")}Rename…</div>
+  <hr>
+  <div class="option" role="menuitem" id="m-4">${icon("stop")}Stop<span class="meta">⌘.</span></div>
+  <div class="option danger" role="menuitem" id="m-5">${icon("trash")}Remove…<span class="meta">⌘⌫</span></div>`;
+$("#menu-static").innerHTML = MENU.replace('class="option" role="menuitem" id="m-2"', 'class="option is-active" role="menuitem" id="m-2"');
+[["#menu-live-btn", "#menu-live"], ["#menu-live-btn-2", "#menu-live-2"]].forEach(([t, l]) =>
+  popover($(t), $(l), { render: list => { list.innerHTML = MENU; }, onPick: o => { if (o.classList.contains("danger")) openLayer("dialog"); else toast("ok", o.textContent.replace(/[↵⌘⇧.⌫LS]+$/, "").trim(), "api-refactor"); } }));
+
+/* switch, checkbox matrices */
+const SW_STATES = [["Default", ""], ["Hover", "is-hover"], ["Focus", "is-focus"], ["Disabled", "is-disabled"]];
+$("#sw-matrix").innerHTML = `<span></span>` + SW_STATES.map(([s]) => `<span class="ch">${s}</span>`).join("") +
+  [["off", "false"], ["on", "true"]].map(([n, v]) => `<span class="rh">${n}</span>` + SW_STATES.map(([, c]) =>
+    `<span class="cell"><button class="switch fr ${c}" role="switch" aria-checked="${v}" aria-label="Switch ${n}" ${c === "is-disabled" ? "disabled" : ""}></button></span>`).join("")).join("");
+$("#cb-matrix").innerHTML = `<span></span>` + SW_STATES.map(([s]) => `<span class="ch">${s}</span>`).join("") +
+  [["off", ""], ["on", "checked"], ["mixed", "data-mixed"], ["error", "data-error"]].map(([n, a]) => `<span class="rh">${n}</span>` + SW_STATES.map(([, c]) =>
+    `<span class="cell"><label class="checkbox"><input type="checkbox" class="${c} ${a === "data-error" ? "is-error" : ""}" ${a === "checked" ? "checked" : ""} ${a === "data-mixed" ? "data-mixed" : ""} ${c === "is-disabled" ? "disabled" : ""} aria-label="Checkbox ${n}"></label></span>`).join("")).join("");
+$$("input[data-mixed]").forEach(i => i.indeterminate = true);
+
+/* every live switch toggles (except the reduce-motion one, wired above) */
+document.addEventListener("click", e => {
+  const s = e.target.closest(".switch"); if (!s || s.id === "motion-switch" || s.disabled) return;
+  s.setAttribute("aria-checked", String(s.getAttribute("aria-checked") !== "true"));
+});
+
+/* segmented + tabs: a sliding indicator under the selected item */
+function syncIndicator(group) {
+  const ind = group.querySelector(".ind"); if (!ind) return;
+  const on = group.querySelector('[aria-pressed="true"],[aria-selected="true"]'); if (!on) return;
+  ind.style.width = on.offsetWidth + "px"; ind.style.transform = `translateX(${on.offsetLeft}px)`;
+}
+$$(".segmented").forEach(g => {
+  $$("button", g).forEach(b => b.addEventListener("click", () => {
+    if (g.id === "theme-seg") return;
+    $$("button", g).forEach(x => x.setAttribute("aria-pressed", String(x === b))); syncIndicator(g);
+  }));
+});
+$$(".tabs").forEach(g => {
+  const tabs = $$('[role="tab"]', g).filter(t => !t.classList.contains("is-disabled"));
+  const pick = t => { tabs.forEach(x => { x.setAttribute("aria-selected", String(x === t)); x.tabIndex = x === t ? 0 : -1; }); syncIndicator(g); };
+  tabs.forEach((t, i) => {
+    t.tabIndex = t.getAttribute("aria-selected") === "true" ? 0 : -1;
+    t.addEventListener("click", () => pick(t));
+    t.addEventListener("keydown", e => {
+      const j = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (j === undefined) return; e.preventDefault(); const n = tabs[(j + tabs.length) % tabs.length]; n.focus(); pick(n);
+    });
+  });
+});
+
+/* sliders: fill + value */
+$$(".slider input").forEach(r => {
+  const out = r.nextElementSibling;
+  const sync = () => { r.style.setProperty("--val", ((r.value - r.min) / (r.max - r.min) * 100) + "%"); out.textContent = r.value + (r.dataset.unit || ""); };
+  r.addEventListener("input", sync); sync();
+});
+
+/* ---------- feedback ---------- */
+function toast(kind, title, body, action) {
+  const t = document.createElement("div");
+  t.className = `toast anim ${kind}`; t.setAttribute("role", kind === "err" ? "alert" : "status");
+  t.innerHTML = `${icon(kind === "err" ? "err" : "ok")}<div><b>${title}</b><div class="body">${body}</div>${action ? `<div class="acts"><button class="button outline sm sl fr">${action}</button></div>` : ""}</div><button class="icon-button sm sl fr" aria-label="Dismiss">${icon("x")}</button>`;
+  $("#toasts").append(t); t.getBoundingClientRect(); t.classList.add("open");
+  const leave = () => { t.classList.remove("open"); setTimeout(() => t.remove(), 260); };
+  t.querySelectorAll("button").forEach(b => b.addEventListener("click", leave));
+  if (!action) setTimeout(leave, 5000);
+}
+$$("[data-toast]").forEach(b => b.addEventListener("click", () => b.dataset.toast === "err"
+  ? toast("err", "Couldn't start codex", "The image pull timed out after 60 s.", "Retry")
+  : toast("ok", "Snapshot saved", "api-refactor · snap-0412 · 184 MB")));
+
+let pv = 62; setInterval(() => { pv = pv >= 100 ? 8 : pv + 6; $("#prog-bar").style.width = pv + "%"; $("#prog-val").textContent = pv + "%"; $("#ring-val").style.strokeDashoffset = 81.7 * (1 - pv / 100); }, 1400);
+
+/* ---------- overlays ---------- */
+const DIALOG = id => `<header><span class="glyph">${icon("trash")}</span><div><h3 id="${id}">Remove sandbox?</h3><p><span class="mono">api-refactor</span> stops and its clone is deleted. Commits already fetched to <span class="mono">nanosb/a3f9c1</span> stay in your repo.</p></div></header>
+  <div class="body"><label class="checkbox"><input type="checkbox">Also delete the branch</label></div>
+  <footer><button class="button outline sl fr" data-close>Cancel</button><button class="button danger sl fr" data-close>${icon("trash")}Remove sandbox</button></footer>`;
+const SHEET = live => `<header><h3>Environment</h3><span class="chip soft">api-refactor</span><button class="icon-button sl fr" aria-label="Close" ${live ? "data-close" : ""}>${icon("x")}</button></header>
+  <div class="sub">Variables for this sandbox. Secrets come from your Keychain.</div>
+  <div class="content">
+    <div class="row"><div class="lab"><label>Env file</label><span class="help">Loaded first.</span></div><div class="ctl"><button class="button outline sm sl fr">Choose…</button></div></div>
+    <div class="row"><div class="lab"><label>Login shell</label><span class="help">Import known keys.</span></div><div class="ctl"><button class="switch fr" role="switch" aria-checked="true" aria-label="Login shell"></button></div></div>
+    <div class="row"><div class="lab"><label>Permissions</label></div><div class="ctl"><span class="text-field select" style="width:130px"><span class="val">default</span>${icon("chev-down", "i sm chev")}</span></div></div>
+    <div class="row"><div class="lab"><label>ANTHROPIC_API_KEY</label></div><div class="ctl"><span class="chip ok">● Keychain</span></div></div>
+  </div>
+  <footer><button class="button ghost sl fr" ${live ? "data-close" : ""}>Cancel</button><button class="button filled sl fr" ${live ? "data-close" : ""}>Save</button></footer>`;
+$("#overlays .dialog").innerHTML = DIALOG("dlg-t");
+$("#sheet-static").innerHTML = SHEET(false);
+$("#ov-dialog .dialog").innerHTML = DIALOG("dlg-t2");
+$("#ov-sheet .sheet").innerHTML = SHEET(true);
+
+let lastFocus = null;
+function openLayer(kind) {
+  const layer = $(`#ov-${kind}`); lastFocus = document.activeElement;
+  layer.hidden = false; layer.getBoundingClientRect(); layer.classList.add("open");
+  const first = layer.querySelector(kind === "dialog" ? "[data-close]" : "button,input"); (first || layer).focus({ preventScroll: true });
+}
+function closeLayer(layer) {
+  if (!layer.classList.contains("open")) return;
+  layer.classList.remove("open");
+  setTimeout(() => { if (!layer.classList.contains("open")) layer.hidden = true; }, 360);
+  lastFocus && lastFocus.focus({ preventScroll: true });
+}
+$$("[data-open]").forEach(b => b.addEventListener("click", () => openLayer(b.dataset.open)));
+$$(".ov-layer").forEach(l => {
+  l.addEventListener("click", e => { if (e.target.closest("[data-close]")) closeLayer(l); });
+  l.addEventListener("keydown", e => {
+    if (e.key === "Escape") closeLayer(l);
+    if (e.key === "Tab") { const f = $$("button,input,[tabindex='0']", l).filter(x => !x.disabled); const i = f.indexOf(document.activeElement);
+      if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); } else if (!e.shiftKey && i === f.length - 1) { e.preventDefault(); f[0].focus(); } }
+  });
+});
+
+/* ---------- data ---------- */
+const ROWS = [
+  ["api-refactor", "claude", "ok", "running", "nanosb/a3f9c1", "38%", "1.8 GB", "14m"],
+  ["docs-sweep", "codex", "ok", "running", "nanosb/7be210", "12%", "1.1 GB", "52m"],
+  ["flaky-tests", "goose", "warn", "starting", "nanosb/c41d08", "—", "—", "8s"],
+  ["ui-kit", "opencode", "idle", "stopped", "nanosb/91aa4e", "—", "—", "—"],
+  ["perf-probe", "aider", "err", "error", "nanosb/5d02f7", "—", "—", "—"],
+  ["shim-spec", "claude", "ok", "running", "nanosb/e8811c", "21%", "2.0 GB", "3h"],
+  ["sdk-go", "codex", "ok", "running", "nanosb/40ab9d", "7%", "0.9 GB", "2h"],
+  ["migrations", "claude", "idle", "stopped", "nanosb/13ce70", "—", "—", "—"],
+  ["release-notes", "goose", "ok", "running", "nanosb/b7f3a2", "4%", "0.7 GB", "26m"]
+];
+$("#tbl-body").innerHTML = ROWS.map(([n, a, d, s, b, c, m, u], i) => `
+  <tr tabindex="0" aria-selected="${i === 2}" class="${i === 1 ? "is-hover" : ""}">
+    <td class="cb"><label class="checkbox"><input type="checkbox" ${i === 2 ? "checked" : ""} aria-label="Select ${n}" tabindex="-1"></label></td>
+    <td><span class="mono" style="color:var(--text)">${n}</span></td><td>${a}</td>
+    <td><span class="status"><span class="dot ${d === "ok" ? "" : d}${d === "warn" ? " pulse" : ""}"></span>${s}</span></td>
+    <td><span class="chip info">${b}</span></td><td class="num">${c}</td><td class="num">${m}</td><td class="num">${u}</td>
+    <td><div class="rowact"><button class="icon-button sm sl fr" aria-label="Open terminal" tabindex="-1">${icon("terminal")}</button><button class="icon-button sm sl fr" aria-label="More" tabindex="-1">${icon("more")}</button></div></td>
+  </tr>`).join("");
+const trs = $$("#tbl-body tr");
+const selectRow = (tr, additive) => { trs.forEach(r => { if (!additive || r === tr) { const on = r === tr ? (additive ? r.getAttribute("aria-selected") !== "true" : true) : false; r.setAttribute("aria-selected", String(on)); r.querySelector("input").checked = on; } }); };
+trs.forEach((tr, i) => {
+  tr.addEventListener("mouseenter", () => trs.forEach(r => r.classList.remove("is-hover")));
+  tr.addEventListener("click", e => selectRow(tr, e.metaKey || e.target.type === "checkbox"));
+  tr.addEventListener("keydown", e => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); const n = trs[i + (e.key === "ArrowDown" ? 1 : -1)]; if (n) { n.focus(); selectRow(n, false); } }
+    if (e.key === " ") { e.preventDefault(); selectRow(tr, true); }
+  });
+});
+$("#tbl-all").addEventListener("change", e => trs.forEach(r => { r.setAttribute("aria-selected", String(e.target.checked)); r.querySelector("input").checked = e.target.checked; }));
+$("#tbl-wrap").addEventListener("scroll", e => e.target.classList.toggle("scrolled", e.target.scrollTop > 0));
+
+/* ---------- gallery nav: current section ---------- */
+const navLinks = $$(".g-nav .nav-item");
+const secs = $$(".g-sec");
+function markCurrent() {
+  const cur = secs.filter(s => s.getBoundingClientRect().top < 140).pop() || secs[0];
+  navLinks.forEach(a => a.getAttribute("href") === "#" + cur.id ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
+}
+addEventListener("scroll", markCurrent, { passive: true });
+
+/* ---------- boot ---------- */
+setTheme(params.get("theme") || store.get("uikit-theme") || "dark");
+setMotion(params.get("motion") ? params.get("motion") === "reduce" : matchMedia("(prefers-reduced-motion: reduce)").matches);
+const syncAll = () => $$(".segmented,.tabs").forEach(syncIndicator);
+document.fonts && document.fonts.ready.then(syncAll); window.addEventListener("resize", syncAll); syncAll();
+</script>
+</body>
+</html>
