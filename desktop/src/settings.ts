@@ -5,7 +5,8 @@
 import type { Settings } from "./ipc/bindings/Settings";
 import type { TerminalSettings } from "./ipc/bindings/TerminalSettings";
 import { toApiError } from "./ipc/client";
-import { settingsGet, settingsSet, type SettingsPatch } from "./ipc/settings";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { onSettingsSaved, settingsGet, settingsSet, type SettingsPatch } from "./ipc/settings";
 
 export const SETTINGS_EVENT = "nsb-settings";
 
@@ -65,6 +66,20 @@ export async function patchSettings(patch: SettingsPatch): Promise<Settings> {
   loadNotices = [];
   announce();
   return current;
+}
+
+/**
+ * Follow every save the core broadcasts (`app://settings`): also the ones
+ * this page did not make through {@link patchSettings}, such as Settings →
+ * Provider keys' `key_add` / `key_delete` changing `keys.custom`. Each one
+ * replaces the current value and is announced. Call once at startup.
+ */
+export function followSavedSettings(): Promise<UnlistenFn> {
+  return onSettingsSaved((s) => {
+    current = s;
+    loadNotices = [];
+    announce();
+  });
 }
 
 /** Call `cb` on every change; returns the unsubscribe. */

@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
 import { shortcut } from "../keymap";
-import { keyHint, withHint } from "../key-hints";
+import { KeyHints, keyHint, withHint } from "../key-hints";
 import { barIcon, barIconStyles } from "./icons";
 import { navIndex, toolbarStyles } from "./toolbar.styles";
 
@@ -20,6 +20,9 @@ export const SPLIT_ITEMS = [
  * the toolbar's command group (square left edge, full group height).
  */
 export class NsbSplitButton extends LitElement {
+  /** Re-render when the shortcuts change (the hints are read at render time). */
+  protected readonly hints = new KeyHints(this);
+
   static properties = {
     open: { state: true }
   };

@@ -456,7 +456,10 @@ Every choice is saved by the Rust core to `settings.json` (see
   removes the added entry first (so a read-only `settings.json` fails
   before the value is touched), then the keychain value. Both change
   `keys.custom` atomically under the settings lock and broadcast
-  `app://settings`; a generic `settings_set` patch that would change
+  `app://settings` (every save does; the WebView's settings copy,
+  `desktop/src/settings.ts` `followSavedSettings`, takes each broadcast and
+  announces it, so the New sandbox sheet and the other readers see the new
+  `keys.custom` at once); a generic `settings_set` patch that would change
   `keys.custom` is refused (`Conflict`).
 - The keychain is read at most once per key name per request: the Provider
   keys page, `agents_catalog` and `env_keys` take one snapshot of which known

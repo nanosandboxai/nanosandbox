@@ -5,8 +5,9 @@ import type { Settings } from "../src/ipc/bindings/Settings";
 import { clearIpc, stubIpc } from "./support/ipc";
 import { setPlatform } from "./fixtures";
 import "../src/components/nsb-settings-shortcuts";
+import "../src/components/nsb-split-button";
 import type { NsbSettingsShortcuts } from "../src/components/nsb-settings-shortcuts";
-import { defaultSettings, onSettings, resetSettingsForTests, settings } from "../src/settings";
+import { defaultSettings, onSettings, patchSettings, resetSettingsForTests, settings } from "../src/settings";
 import { ACTIONS, appKey, bindings } from "../src/keymap";
 import { keyHint, withHint } from "../src/key-hints";
 import { findSettings, visibleSections } from "../src/settings-search";
@@ -323,6 +324,34 @@ describe("keyboard shortcuts section", () => {
     expect(keyHint("open-folder", "⌘O")).toBe("⌘O");
     expect(withHint("Hide", keyHint("hide", "⌘W"))).toBe("Hide");
     expect(withHint("Zoom", keyHint("zoom", "⌘⏎"))).toBe("Zoom (⌘⏎)");
+  });
+
+  it("hints_rerender_when_the_shortcuts_change", async () => {
+    setPlatform("mac");
+    backend();
+    const btn = document.createElement("nsb-split-button");
+    document.body.append(btn);
+    await btn.updateComplete;
+    const title = () => btn.shadowRoot?.querySelector("button.main")?.getAttribute("title");
+    expect(title()).toBe("New sandbox (⌘N)");
+    await patchSettings({ shortcuts: { "new-sandbox": "Meta+Shift+KeyJ" } });
+    await btn.updateComplete;
+    expect(title()).toBe("New sandbox (⇧⌘J)");
+    // Unbound: the hint goes.
+    await patchSettings({ shortcuts: { "new-sandbox": null } });
+    await btn.updateComplete;
+    expect(title()).toBe("New sandbox");
+    // Disconnected: it stops listening.
+    btn.remove();
+    const update = vi.spyOn(btn, "requestUpdate");
+    await patchSettings({ shortcuts: {} });
+    expect(update).not.toHaveBeenCalled();
+    // Another setting changing does not re-render it.
+    document.body.append(btn);
+    await btn.updateComplete;
+    update.mockClear();
+    await patchSettings({ terminal: { font_size: 14 } });
+    expect(update).not.toHaveBeenCalled();
   });
 
   it("find_a_setting_finds_the_section", () => {

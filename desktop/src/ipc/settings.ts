@@ -1,5 +1,6 @@
 // Typed wrappers for the Settings page's IPC (settings.json, provider keys,
 // storage). Types come from ts-rs (src/ipc/bindings/).
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { call } from "./client";
 import type { Settings } from "./bindings/Settings";
 import type { SettingsView } from "./bindings/SettingsView";
@@ -20,6 +21,14 @@ export function settingsGet(): Promise<SettingsView> {
 /** Apply `patch` (validated and saved by the app); returns the new settings. */
 export function settingsSet(patch: SettingsPatch): Promise<Settings> {
   return call<Settings>("settings_set", { patch });
+}
+
+/** Broadcast by the core after every saved change (prefs.rs `SETTINGS_EVENT`). */
+export const SETTINGS_SAVED_EVENT = "app://settings";
+
+/** Call `cb` with the settings the core saved (`settings_set`, `key_add`, `key_delete`). */
+export function onSettingsSaved(cb: (s: Settings) => void): Promise<UnlistenFn> {
+  return listen<Settings>(SETTINGS_SAVED_EVENT, (event) => cb(event.payload));
 }
 
 // ── provider keys (names and sources only; a value only travels to Rust) ──

@@ -5,7 +5,7 @@ import "./styles/fonts.css";
 import "@nanosandbox/ui/tokens.css";
 import "./styles/tokens.css";
 import { initTheme, migrateLegacyTheme } from "./theme";
-import { loadSettings } from "./settings";
+import { followSavedSettings, loadSettings } from "./settings";
 
 initTheme();
 
@@ -27,9 +27,19 @@ async function loadFonts(): Promise<void> {
   }
 }
 
+/** Listen for saves made elsewhere before the first read, so none is missed. */
+async function followSettings(): Promise<void> {
+  try {
+    await followSavedSettings();
+  } catch (err) {
+    console.warn(`nanosb: settings saved outside this page will show after a restart: ${String(err)}`);
+  }
+}
+
 async function start(): Promise<void> {
   // settings.json (Rust-owned): the sheet's defaults, the theme, terminals.
-  await Promise.all([loadFonts(), loadSettings().then(migrateLegacyTheme)]);
+  // Saves made elsewhere (Provider keys' key_add / key_delete) follow too.
+  await Promise.all([loadFonts(), followSettings().then(() => loadSettings()).then(migrateLegacyTheme)]);
   await import("./components/nsb-shell");
 }
 

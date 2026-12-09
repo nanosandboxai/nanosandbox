@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { boxSizing } from "../styles/shared";
 import { shortcut } from "../keymap";
-import { keyHint, withHint } from "../key-hints";
+import { KeyHints, keyHint, withHint } from "../key-hints";
 import type { Pane } from "../ipc/bindings/Pane";
 import { isAttaching, shortId, statusDot } from "../panes";
 import { duplicateNames, tabName } from "../workspace";
@@ -26,6 +26,9 @@ export interface TabItem {
  * wrap. Fires `nsb-tab` (detail: TabAction).
  */
 export class NsbWsTabs extends LitElement {
+  /** Re-render when the shortcuts change (the hints are read at render time). */
+  protected readonly hints = new KeyHints(this);
+
   static properties = {
     tabs: { attribute: false },
     active: { attribute: false }

@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
 import { shortcut } from "../keymap";
-import { keyHint, withHint } from "../key-hints";
+import { KeyHints, keyHint, withHint } from "../key-hints";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { Pane } from "../ipc/bindings/Pane";
@@ -56,6 +56,9 @@ export {
  * detected sign-in links in a toast.
  */
 export class NsbPane extends LitElement {
+  /** Re-render when the shortcuts change (the hints are read at render time). */
+  protected readonly hints = new KeyHints(this);
+
   static properties = {
     pane: { attribute: false },
     focused: { type: Boolean, reflect: true },

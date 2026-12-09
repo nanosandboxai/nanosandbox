@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
 import { shortcut } from "../keymap";
-import { keyHint } from "../key-hints";
+import { KeyHints, keyHint } from "../key-hints";
 import type { RuntimeSource } from "../ipc/bindings/RuntimeSource";
 import type { RuntimeStatus } from "../ipc/bindings/RuntimeStatus";
 import { majorMinor } from "../format";
@@ -65,6 +65,9 @@ function splitPath(path: string): [string, string] {
  * prefill, `{ project }` for a recent project) from New sandbox / a project.
  */
 export class NsbFirstRun extends LitElement {
+  /** Re-render when the shortcuts change (the hints are read at render time). */
+  protected readonly hints = new KeyHints(this);
+
   static properties = {
     runtime: { attribute: false },
     recent: { attribute: false }

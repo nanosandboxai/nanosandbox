@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { shortcut } from "../keymap";
-import { keyHint } from "../key-hints";
+import { KeyHints, keyHint } from "../key-hints";
 import { barIcon, barIconStyles } from "./icons";
 import { navIndex, toolbarStyles } from "./toolbar.styles";
 
@@ -50,6 +50,9 @@ type Row = { kind: "all" } | { kind: "project"; item: ProjectMenuItem } | { kind
  * and `nsb-close`.
  */
 export class NsbProjectMenu extends LitElement {
+  /** Re-render when the shortcuts change (the hints are read at render time). */
+  protected readonly hints = new KeyHints(this);
+
   static properties = {
     projects: { attribute: false },
     current: { attribute: false },
