@@ -301,6 +301,7 @@ config overlay instead of a fork:
 - The submodule working tree is expected to be dirty after a build; never commit
   those config edits upstream. Re-run `git submodule update` to reset, then
   rebuild (the script re-applies them).
+
 ## Runtime compatibility: local + cloud MUST always stay compatible (MANDATORY)
 
 The `nanosb` runtime is one engine behind three front doors, and they must

@@ -199,8 +199,10 @@ per-agent Docker files: the variant is the same `Dockerfile.<agent>` built on
 
 > The `-docker` variants add the Docker engine (`docker-ce`, `containerd.io`),
 > the Docker CLI, the `docker compose` and `docker buildx` plugins, and
-> `e2fsprogs` (`mkfs.ext4`, `resize2fs`) on top of the agent image. The Docker
-> version is pinned by `ARG DOCKER_VERSION` in `Dockerfile.docker-base` (an
+> `e2fsprogs` (`mkfs.ext4`, `resize2fs`) on top of the agent image. Only
+> `docker-ce` and `docker-ce-cli` are pinned, by `ARG DOCKER_VERSION` in
+> `Dockerfile.docker-base`; `containerd.io` and the buildx/compose plugins
+> install the apt repo's current version at build time (`DOCKER_VERSION` is an
 > upstream `x.y.z` version; the full `5:x.y.z-1~debian.<id>~<codename>` apt
 > string is derived from the base image's Debian release, and the version must
 > exist in Docker's official apt repo for both amd64 and arm64). A build-time
