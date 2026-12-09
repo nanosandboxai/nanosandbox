@@ -30,7 +30,7 @@ import type { PaletteItem } from "../../src/ipc/bindings/PaletteItem";
 import type { LogLineDto } from "../../src/ipc/bindings/LogLineDto";
 import type { RecentProject as RecentProjectEntry } from "../../src/ipc/bindings/RecentProject";
 import { METRICS_EVENT, WORKSPACE_EVENT } from "../../src/ipc/client";
-import { VolumesStub, drawerHandle } from "./stub-drawer";
+import { VolumesStub, drawerHandle, stalledPull } from "./stub-drawer";
 import { stubCommand, stubConfirm } from "./stub-commands";
 import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
 import { PagesStub } from "./stub-pages";
@@ -41,6 +41,7 @@ import type { DrawerTab } from "../../src/drawer";
 import type { NsbShell } from "../../src/components/nsb-shell";
 import type { NsbSandboxes } from "../../src/components/nsb-sandboxes";
 import type { NsbVolumes } from "../../src/components/nsb-volumes";
+import type { NsbImages } from "../../src/components/nsb-images";
 import { gridDims } from "../../src/workspace";
 
 /** A string only the stub contains; the build asserts dist/ lacks it. */
@@ -56,6 +57,7 @@ export type StubScreen =
   | "vol-new"
   | "vol-old"
   | "img"
+  | "img-pull"
   | "img-nocap"
   | "first"
   | "new"
@@ -74,6 +76,7 @@ const SCREENS: readonly StubScreen[] = [
   "vol-new",
   "vol-old",
   "img",
+  "img-pull",
   "img-nocap",
   "first",
   "new",
@@ -464,7 +467,7 @@ class StubBackend {
       case "app_bootstrap":
         // `img` adds the helper's `images` capability; `img-nocap` (and every
         // other screen) is a runtime without it, like the sketch's screen 6.
-        return this.screen === "img"
+        return this.screen === "img" || this.screen === "img-pull"
           ? { ...BOOTSTRAP, runtime: { ...BOOTSTRAP.runtime, capabilities: [...BOOTSTRAP.runtime.capabilities, "images"] } }
           : BOOTSTRAP;
       case "sandboxes_list":
@@ -536,6 +539,10 @@ class StubBackend {
         if (page !== undefined) return page;
         const volume = this.volumes.handle(cmd, args);
         if (volume !== undefined) return volume;
+        if (cmd === "image_pull" && this.screen === "img-pull") {
+          stalledPull(args.onEvent, (channel, index, message) => internals().runCallback(channel, { index, message }));
+          return { id: 1 };
+        }
         const setting = this.settings.handle(cmd, args);
         if (setting !== undefined) return setting;
         const send = (channel: number, index: number, message: unknown) => internals().runCallback(channel, { index, message });
@@ -577,7 +584,7 @@ export function installStub(value: string): StubScreen | null {
 export async function showScreen(shell: NsbShell, screen: StubScreen, tab: DrawerTab = "overview"): Promise<void> {
   if (screen === "sb" || screen === "import") shell.view = "sandboxes";
   if (screen === "vol" || screen === "vol-idle" || screen === "vol-empty" || screen === "vol-new" || screen === "vol-old") shell.view = "volumes";
-  if (screen === "img" || screen === "img-nocap") shell.view = "images";
+  if (screen === "img" || screen === "img-pull" || screen === "img-nocap") shell.view = "images";
   if (screen === "secrets") shell.view = "secrets";
   if (screen === "settings") shell.view = "settings";
   await shell.updateComplete;
@@ -603,6 +610,15 @@ export async function showScreen(shell: NsbShell, screen: StubScreen, tab: Drawe
     const view = shell.shadowRoot?.querySelector<NsbVolumes>("nsb-volumes");
     view?.openCreate();
     view?.patchForm({ name: "npm-cache", backing: "external", dir: "/Users/me/caches/npm" });
+  }
+  if (screen === "img-pull") {
+    await delay(300);
+    const view = shell.shadowRoot?.querySelector<NsbImages>("nsb-images");
+    view?.openPull();
+    if (view) {
+      view.reference = "ghcr.io/nanosandboxai/claude:latest";
+      void view.startPull(view.reference);
+    }
   }
   if (screen === "pal") {
     await delay(300);

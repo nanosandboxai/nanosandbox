@@ -17,7 +17,7 @@ export function requestConfirm(from: HTMLElement, c: Confirm): void {
   from.dispatchEvent(new CustomEvent<Confirm>(CONFIRM_EVENT, { detail: c, bubbles: true, composed: true }));
 }
 
-/** The scrim + dialog the Sandboxes and Volumes views show. */
+/** The scrim + dialog of the views not yet on the kit's `nsb-dialog` (Sandboxes, Secrets, Workspace). */
 export function renderConfirm(c: Confirm | null, cancel: () => void, ok: () => void) {
   if (!c) return nothing;
   return html`<div class="scrim" @click=${cancel}>

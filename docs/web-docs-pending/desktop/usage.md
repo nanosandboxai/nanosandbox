@@ -187,8 +187,12 @@ applied, as with the CLI.
 ## Images and Volumes
 
 **Images** lists the shared image cache with the sandboxes using each image,
-pulls with per-layer progress (cancellable), removes and prunes. Removal is
-refused for an image a running sandbox uses. See
+pulls with per-layer progress (cancellable), removes and prunes. **Pull image**
+opens a dialog: type an image reference such as `ghcr.io/org/image:tag`
+(Docker Hub names like `alpine:3.20` work too) and press **Pull**. The dialog
+shows the layers, bytes and a progress bar; you can close it and the pull keeps
+running, with its progress and result shown on the page. Remove and **Prune
+unused** ask first. Removal is refused for an image a running sandbox uses. See
 [Image cache](https://nanosandboxai.github.io/docs/architecture/images) for the rules.
 
 **Volumes** lists, creates, removes and browses the host's volumes

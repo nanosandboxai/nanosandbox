@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ImagePullEvent } from "../src/ipc/bindings/ImagePullEvent";
 import type { ImageRow } from "../src/ipc/bindings/ImageRow";
+import type { NsbDialog } from "@nanosandbox/ui/dialog";
+import type { NsbTextField } from "@nanosandbox/ui/text-field";
 
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
@@ -21,7 +23,8 @@ const IMAGES: ImageRow[] = [
 const ipc = vi.hoisted(() => ({
   calls: [] as unknown[][],
   pulls: [] as ((ev: ImagePullEvent) => void)[],
-  removeError: null as unknown
+  removeError: null as unknown,
+  rows: [] as ImageRow[]
 }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
@@ -30,7 +33,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     ...real,
     imageList: async () => {
       ipc.calls.push(["imageList"]);
-      return IMAGES;
+      return ipc.rows;
     },
     imagePull: async (reference: string, onEvent: (ev: ImagePullEvent) => void) => {
       ipc.calls.push(["imagePull", reference]);
@@ -63,7 +66,8 @@ async function settle(el: Lit): Promise<void> {
 
 const text = (el: Element) => (el.shadowRoot?.textContent ?? "").replace(/\s+/g, " ").trim();
 
-async function mount(caps: string[] = ["lifecycle", "images"]) {
+async function mount(caps: string[] = ["lifecycle", "images"], rows: ImageRow[] = IMAGES) {
+  ipc.rows = rows;
   ipc.calls = [];
   ipc.pulls = [];
   ipc.removeError = null;
@@ -75,16 +79,28 @@ async function mount(caps: string[] = ["lifecycle", "images"]) {
   return el;
 }
 
-function button(el: Element, selector: string): HTMLButtonElement {
-  const b = el.shadowRoot?.querySelector<HTMLButtonElement>(selector);
-  if (!b) throw new Error(`no ${selector}`);
+function kitButton(root: ParentNode | null | undefined, label: string): HTMLElement & { disabled: boolean } {
+  const b = [...(root?.querySelectorAll<HTMLElement & { disabled: boolean }>("nsb-button") ?? [])].find((x) => x.textContent?.trim() === label);
+  if (!b) throw new Error(`no nsb-button ${label}`);
   return b;
 }
 
-function buttonByText(el: Element, label: string): HTMLButtonElement {
-  const b = [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((x) => x.textContent?.trim() === label);
-  if (!b) throw new Error(`no button ${label}`);
+function iconButton(el: Element, label: string): HTMLElement & { disabled: boolean } {
+  const b = el.shadowRoot?.querySelector<HTMLElement & { disabled: boolean }>(`nsb-icon-button[label="${label}"]`);
+  if (!b) throw new Error(`no icon button ${label}`);
   return b;
+}
+
+const pullDialog = (el: Element) => el.shadowRoot?.querySelector<NsbDialog>("nsb-dialog.pull") ?? null;
+const confirmDialog = (el: Element) => el.shadowRoot?.querySelector<NsbDialog>("nsb-dialog.confirm") ?? null;
+
+async function typeReference(el: HTMLElement & { updateComplete: Promise<boolean> }, value: string): Promise<NsbTextField> {
+  const field = pullDialog(el)?.querySelector<NsbTextField>("nsb-text-field");
+  if (!field) throw new Error("no reference field");
+  field.value = value;
+  field.dispatchEvent(new CustomEvent("input", { detail: { value } }));
+  await settle(el);
+  return field;
 }
 
 describe("nsb-images with the images capability", () => {
@@ -104,45 +120,96 @@ describe("nsb-images with the images capability", () => {
     expect(el.shadowRoot?.querySelector("tbody tr td b")).not.toBeNull();
     expect(el.shadowRoot?.querySelector("tbody tr td.mono")?.textContent).toBe("latest");
     expect(el.shadowRoot?.querySelector(".banner")).toBeNull();
+    expect(el.shadowRoot?.querySelectorAll("tbody nsb-icon-button svg").length).toBe(6);
+    // No inline form, ever.
+    expect(el.shadowRoot?.querySelector("form")).toBeNull();
     expect(text(el)).not.toContain("Preview");
     el.remove();
   });
 
-  it("pull_opens_a_reference_input_and_shows_progress_then_reloads", async () => {
+  it("says_how_to_fill_an_empty_cache", async () => {
+    const el = await mount(["lifecycle", "images"], []);
+    expect(text(el)).toContain("No cached images. Pull an image, or create a sandbox.");
+    el.remove();
+  });
+
+  it("pull_image_opens_a_dialog_that_validates_the_reference", async () => {
     const el = await mount();
-    buttonByText(el, "Pull image").click();
-    await el.updateComplete;
-    const input = el.shadowRoot?.querySelector<HTMLInputElement>('input[aria-label="Image reference"]');
-    expect(input).not.toBeNull();
-
-    el.reference = "bad ref";
-    await el.startPull(el.reference);
-    expect(el.error).toContain("not an image reference");
+    expect(pullDialog(el)?.open).toBe(false);
+    kitButton(el.shadowRoot, "Pull image").click();
+    await settle(el);
+    expect(pullDialog(el)?.open).toBe(true);
+    const field = await typeReference(el, "bad ref");
+    expect(field.error).toBe("An image reference has no spaces");
+    expect(field.getAttribute("placeholder")).toBe("ghcr.io/org/image:tag");
+    expect(field.hasAttribute("mono")).toBe(true);
+    kitButton(pullDialog(el), "Pull").click();
+    await settle(el);
     expect(ipc.calls.some((c) => c[0] === "imagePull")).toBe(false);
+    await typeReference(el, "");
+    await el.submitPull();
+    await settle(el);
+    expect(field.error).toBe("Type an image reference");
+    expect(ipc.calls.some((c) => c[0] === "imagePull")).toBe(false);
+    el.remove();
+  });
 
-    el.reference = "alpine:3.20";
-    await el.startPull(el.reference);
-    expect(ipc.calls).toContainEqual(["imagePull", "alpine:3.20"]);
+  it("pull_shows_progress_in_the_dialog_then_closes_and_reloads", async () => {
+    const el = await mount();
+    el.openPull();
+    await settle(el);
+    await typeReference(el, "alpine:3.20");
+    kitButton(pullDialog(el), "Pull").click();
+    await vi.waitFor(() => expect(ipc.calls).toContainEqual(["imagePull", "alpine:3.20"]));
     ipc.pulls[0]({ kind: "Progress", layer: "l1", current: 5 * MIB, total: 10 * MIB, done: false });
     ipc.pulls[0]({ kind: "Progress", layer: "l2", current: 10 * MIB, total: 10 * MIB, done: true });
-    await el.updateComplete;
-    expect(text(el)).toContain("Pulling alpine:3.20 · 1/2 layers · 15 MB / 20 MB");
-    // Pull and Prune are disabled while a pull runs.
-    expect(buttonByText(el, "Prune unused").disabled).toBe(true);
+    await settle(el);
+    const d = pullDialog(el);
+    expect(d?.textContent?.replace(/\s+/g, " ")).toContain("Pulling alpine:3.20 · 1/2 layers · 15 MB / 20 MB");
+    expect(d?.querySelector<HTMLElement & { value: number }>("nsb-progress")?.value).toBe(75);
+    // A second Pull while one runs starts nothing.
+    await el.submitPull();
+    expect(ipc.calls.filter((c) => c[0] === "imagePull")).toHaveLength(1);
+    expect(kitButton(el.shadowRoot, "Prune unused").disabled).toBe(true);
 
     ipc.calls = [];
     ipc.pulls[0]({ kind: "End", error: null, cancelled: false });
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["imageList"]));
     await settle(el);
+    expect(pullDialog(el)?.open).toBe(false);
     expect(text(el)).toContain("Pulled alpine:3.20.");
     el.remove();
   });
 
-  it("cancel_hangs_up_the_pull_and_leaving_the_page_cancels_too", async () => {
+  it("closing_the_dialog_keeps_the_pull_running_on_the_page", async () => {
+    const el = await mount();
+    el.openPull();
+    await settle(el);
+    await typeReference(el, "node:22");
+    await el.submitPull();
+    await settle(el);
+    kitButton(pullDialog(el), "Close").click();
+    await settle(el);
+    expect(el.pulling).toBe(false);
+    expect(ipc.calls.some((c) => c[0] === "imagePullCancel")).toBe(false);
+    ipc.pulls[0]({ kind: "Progress", layer: "l1", current: 1 * MIB, total: 4 * MIB, done: false });
+    await settle(el);
+    expect(el.shadowRoot?.querySelector(".progress")?.textContent).toContain("Pulling node:22 · 0/1 layers");
+    // Reopening shows the running pull.
+    el.openPull();
+    await settle(el);
+    expect(pullDialog(el)?.textContent).toContain("Pulling node:22");
+    el.pulling = false;
+    ipc.pulls[0]({ kind: "End", error: null, cancelled: false });
+    await vi.waitFor(() => expect(text(el)).toContain("Pulled node:22."));
+    el.remove();
+  });
+
+  it("cancel_pull_hangs_up_and_leaving_the_page_cancels_too", async () => {
     const el = await mount();
     await el.startPull("alpine:3.20");
-    await el.updateComplete;
-    buttonByText(el, "Cancel").click();
+    await settle(el);
+    kitButton(el.shadowRoot, "Cancel pull").click();
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["imagePullCancel", 1]));
     ipc.pulls[0]({ kind: "End", error: null, cancelled: true });
     await settle(el);
@@ -153,60 +220,76 @@ describe("nsb-images with the images capability", () => {
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["imagePullCancel", 2]));
   });
 
-  it("a_failed_pull_says_why", async () => {
+  it("a_failed_pull_stays_in_the_open_dialog", async () => {
+    const el = await mount();
+    el.openPull();
+    await settle(el);
+    await typeReference(el, "nope:1");
+    await el.submitPull();
+    ipc.pulls[0]({ kind: "End", error: "manifest unknown", cancelled: false });
+    await vi.waitFor(() => expect(pullDialog(el)?.querySelector('[role="alert"]')?.textContent).toBe("Pull of nope:1 failed: manifest unknown"));
+    expect(pullDialog(el)?.open).toBe(true);
+    // Not on the page.
+    expect([...(el.shadowRoot?.children ?? [])].some((c) => c.classList.contains("notice"))).toBe(false);
+    el.remove();
+  });
+
+  it("a_failed_pull_with_the_dialog_closed_says_why_on_the_page", async () => {
     const el = await mount();
     await el.startPull("nope:1");
     ipc.pulls[0]({ kind: "End", error: "manifest unknown", cancelled: false });
-    await settle(el);
-    expect(text(el)).toContain("Pull of nope:1 failed: manifest unknown");
+    await vi.waitFor(() => expect(text(el)).toContain("Pull of nope:1 failed: manifest unknown"));
     el.remove();
   });
 
   it("repull_starts_a_pull_of_the_row", async () => {
     const el = await mount();
-    button(el, 'button[aria-label="Pull docker.io/library/node:22-alpine again"]').click();
+    iconButton(el, "Pull docker.io/library/node:22-alpine again").click();
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["imagePull", "docker.io/library/node:22-alpine"]));
     el.remove();
   });
 
-  it("remove_confirms_first_and_forces_only_when_used", async () => {
+  it("remove_confirms_in_a_danger_dialog_and_forces_only_when_used", async () => {
     const el = await mount();
-    button(el, 'button[aria-label="Remove docker.io/library/ubuntu:24.04"]').click();
-    await el.updateComplete;
-    expect(text(el)).toContain("Remove image ubuntu:24.04?");
+    iconButton(el, "Remove docker.io/library/ubuntu:24.04").click();
+    await settle(el);
+    const d = confirmDialog(el);
+    expect([d?.open, d?.heading, d?.tone]).toEqual([true, "Remove image ubuntu:24.04?", "danger"]);
     expect(ipc.calls.some((c) => c[0] === "imageRemove")).toBe(false);
-    button(el, ".dialog .btn.danger").click();
+    kitButton(d, "Remove").click();
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["imageRemove", "docker.io/library/ubuntu:24.04", false]));
     await settle(el);
+    expect(d?.open).toBe(false);
 
-    button(el, 'button[aria-label="Remove docker.io/library/node:22-alpine"]').click();
-    await el.updateComplete;
-    expect(text(el)).toContain("It is used by web, web-2");
-    expect(button(el, ".dialog .btn.danger").textContent).toBe("Remove anyway");
-    button(el, ".dialog .btn.danger").click();
+    iconButton(el, "Remove docker.io/library/node:22-alpine").click();
+    await settle(el);
+    expect(d?.textContent).toContain("It is used by web, web-2");
+    kitButton(d, "Remove anyway").click();
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["imageRemove", "docker.io/library/node:22-alpine", true]));
     el.remove();
   });
 
-  it("an_in_use_conflict_is_surfaced", async () => {
+  it("an_in_use_conflict_stays_in_the_dialog", async () => {
     const el = await mount();
     ipc.removeError = { code: "Conflict", message: "image 'docker.io/library/node:22-alpine' is used by running sandbox(es): web" };
-    button(el, 'button[aria-label="Remove docker.io/library/node:22-alpine"]').click();
-    await el.updateComplete;
-    button(el, ".dialog .btn.danger").click();
-    await vi.waitFor(() => expect(text(el)).toContain("is used by running sandbox(es): web"));
-    expect(el.shadowRoot?.querySelector(".notice")?.getAttribute("role")).toBe("alert");
+    iconButton(el, "Remove docker.io/library/node:22-alpine").click();
+    await settle(el);
+    await el.confirmed();
+    await settle(el);
+    expect(confirmDialog(el)?.open).toBe(true);
+    expect(confirmDialog(el)?.querySelector('[role="alert"]')?.textContent).toContain("is used by running sandbox(es): web");
     el.remove();
   });
 
   it("prune_confirms_with_the_unused_images_then_reports", async () => {
     const el = await mount();
-    buttonByText(el, "Prune unused").click();
-    await el.updateComplete;
-    expect(text(el)).toContain("Prune 1 unused image?");
-    expect(text(el)).toContain("ubuntu:24.04 (78 MB)");
+    kitButton(el.shadowRoot, "Prune unused").click();
+    await settle(el);
+    const d = confirmDialog(el);
+    expect(d?.heading).toBe("Prune 1 unused image?");
+    expect(d?.textContent).toContain("ubuntu:24.04 (78 MB)");
     expect(ipc.calls.some((c) => c[0] === "imagePrune")).toBe(false);
-    button(el, ".dialog .btn.danger").click();
+    kitButton(d, "Prune").click();
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["imagePrune"]));
     await settle(el);
     expect(text(el)).toContain("Removed 1 image · freed 78 MB.");
@@ -220,8 +303,8 @@ describe("nsb-images without the images capability", () => {
     const banner = el.shadowRoot?.querySelector(".banner");
     expect(banner?.textContent?.replace(/\s+/g, " ")).toContain("Preview — needs the images protocol capability");
     expect(el.shadowRoot?.querySelector("table")).toBeNull();
-    expect(buttonByText(el, "Pull image").disabled).toBe(true);
-    expect(buttonByText(el, "Prune unused").disabled).toBe(true);
+    expect(kitButton(el.shadowRoot, "Pull image").disabled).toBe(true);
+    expect(kitButton(el.shadowRoot, "Prune unused").disabled).toBe(true);
     expect(ipc.calls).toEqual([]);
     el.remove();
   });
@@ -249,6 +332,8 @@ describe("images helpers", () => {
     expect(lib.imageSummary([])).toBe("0 cached · 0 MB");
     expect(lib.validReference(" alpine ")).toBe(true);
     expect(lib.validReference("a b")).toBe(false);
+    expect(lib.referenceError("")).toBe("Type an image reference");
+    expect(lib.referenceError(" alpine:3.20 ")).toBe("");
   });
 
   // A config-less sandbox dir (a create in progress): usage is unknown, and

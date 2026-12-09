@@ -78,3 +78,25 @@ export function pullTotals(s: PullState): { done: number; layers: number; curren
 export function validReference(ref: string): boolean {
   return ref.trim().length > 0 && !/\s/.test(ref.trim());
 }
+
+/** Why `ref` cannot be pulled ("" when it can): empty, or has spaces. */
+export function referenceError(ref: string): string {
+  const r = ref.trim();
+  if (r === "") return "Type an image reference";
+  if (/\s/.test(r)) return "An image reference has no spaces";
+  return "";
+}
+
+/** The pull's progress line: `Pulling alpine:3.20 · 1/2 layers · 15 MB / 20 MB`. */
+export function pullLine(p: PullState): string {
+  const t = pullTotals(p);
+  const layers = t.layers > 0 ? ` · ${t.done}/${t.layers} layers` : "";
+  const bytes = t.total > 0 ? ` · ${size(t.current)} / ${size(t.total)}` : "";
+  return `Pulling ${p.reference}${layers}${bytes}`;
+}
+
+/** The pull's percent done, or undefined while the total is unknown (indeterminate). */
+export function pullPercent(p: PullState): number | undefined {
+  const t = pullTotals(p);
+  return t.total > 0 ? Math.min(100, Math.round((100 * t.current) / t.total)) : undefined;
+}

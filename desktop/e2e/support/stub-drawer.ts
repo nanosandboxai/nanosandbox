@@ -158,6 +158,18 @@ function images(now: number): ImageRow[] {
   ];
 }
 
+/** A stub pull that stalls halfway (the `img-pull` parity screen): never ends. */
+export function stalledPull(channel: unknown, send: Send): void {
+  const ch = channelId(channel);
+  if (ch === null) return;
+  const events: ImagePullEvent[] = [
+    { kind: "Progress", layer: "sha256:9a1f", current: 24 * MIB, total: 24 * MIB, done: true },
+    { kind: "Progress", layer: "sha256:4c2e", current: 9 * MIB, total: 24 * MIB, done: false },
+    { kind: "Progress", layer: "sha256:77d0", current: 0, total: 24 * MIB, done: false }
+  ];
+  events.forEach((ev, i) => setTimeout(() => send(ch, i, ev), 30 * (i + 1)));
+}
+
 /** A stub pull: three layers stream in, then the pull completes. */
 function stubPull(channel: unknown, send: Send): void {
   const ch = channelId(channel);

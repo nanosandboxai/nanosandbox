@@ -12,6 +12,7 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 | 5 · Images & Volumes (`#vol`), Volumes half | `vol-sketch.png` | `vol-app.png` (stub screen `vol`) |
 | 5 · Images & Volumes (`#vol`), Images half | `img-sketch.png` | `img-app.png` (stub screen `img`, runtime advertises `images`) and `img-nocap-app.png` (stub screen `img-nocap`, it does not) |
 | 5b · Create volume (`#vol-new`): the empty state behind the dialog | `vol-new-sketch.png` | `vol-new-app.png` (stub screen `vol-new`: no volumes, the dialog open with *Existing folder* chosen) |
+| 5c · Pull image (`#img-pull`): the dialog while pulling | `img-pull-sketch.png` | `img-pull-app.png` (stub screen `img-pull`: a pull that stalls at 1/3 layers) |
 | 3 · New sandbox (`#new`) | `new-sketch.png` | `new-app.png` (stub screen `new`) |
 | 4 · ⌘K palette (`#pal`) | `pal-sketch.png` | `pal-app.png` (stub screen `pal`) |
 | 6 · First run (`#first`) | `first-sketch.png` | `first-app.png` (stub screen `first`) |
@@ -59,7 +60,7 @@ from either
   reaches `dist/` (`scripts/assert-no-mock.mjs`).
 
 `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts` (run from `desktop/`)
-re-captures `ws-tabs`, `ws`, `sb`, `vol`, `vol-new`, `img`, `img-nocap`, `new`, `first`,
+re-captures `ws-tabs`, `ws`, `sb`, `vol`, `vol-new`, `img`, `img-pull`, `img-nocap`, `new`, `first`,
 `secrets`, `import` and the toolbar and Settings sketch pairs; the Settings
 sections come from `e2e/settings.spec.ts -g parity` (all re-captured for the
 SVG-icon and plain-label pass, Task 27). The one-control-width pass (Task 28)
@@ -72,10 +73,10 @@ added key (`MY_PROXY_TOKEN`, all agents) like the sketch. The custom-shortcuts
 pass (Task 30: a *Keyboard shortcuts* section in the System group, its card
 moved out of *Terminal & appearance*) added the `settings-shortcuts-*` pair and
 re-captured `settings-sketch.png` and every `settings-*-app.png` (the new
-sidebar item). The Create volume pass (Task 32: the Volumes page states, a kit
-dialog instead of the inline form, icon-button row actions) added the
-`vol-new-*` pair and re-captured `vol-sketch.png`, `img-sketch.png` (the
-same sketch screen) and `vol-app.png`.
+sidebar item). The dialogs pass (Task 32: Create volume and Pull image open
+kit dialogs, the Volumes page states, icon-button row actions) added the
+`vol-new-*` and `img-pull-*` pairs and re-captured `vol-sketch.png`,
+`img-sketch.png`, `vol-app.png`, `img-app.png` and `img-nocap-app.png`.
 
 The sketch is served by `npm --prefix desktop run dev` at
 http://localhost:1420/design/sketches/index.html (keys 1–9 switch screens, in
@@ -126,7 +127,7 @@ inconsistency inside the sketch, or a rule of the UI kit
 | Snapshots / Env tabs (not drawn) | — | `table` + `.rowact` (Restore · Fork · remove icon / remove icon), Snapshot now, a NAME + password form | Restore needs the sandbox stopped; Restore, delete and secret removal ask first. Secret values are never shown (`••••••••`); a typed value is sent once and the field is cleared. |
 | Volumes | under the Images table, head at x 72 | its own page (Volumes rail item), head at x 68 | Images and Volumes are separate rail items; the Volumes page lines up with the other page heads. Columns use the sketch's measured widths (`VOLUME_COLUMNS`), so Name / Backing / Size / Mounted in start at the sketch's x. |
 | Volumes | 3 volumes · 2.1 GB, `pg-data disk-image · ext4` | same (stub data) | The helper serves the volume verbs itself, so the page lists with no sandbox running; the count shows only after a successful read. "Mounted in" comes from each sandbox's `config.json` mounts and reloads when a sandbox starts or stops. Browse (folder icon) reveals the backing directory in Finder; Remove (x) asks in a danger dialog that also shows the helper's refusal for a volume a running sandbox mounts. A first read over 300 ms shows skeleton rows (not drawn); a failed read is an error banner with Retry, an older runtime helper a warning banner (not drawn). |
-| Create volume dialog | `.btn` buttons, sketch fields | the kit's `nsb-dialog`, `nsb-row`, `nsb-text-field`, `nsb-segmented`, `nsb-button` | Same layout and copy; the kit's look (focus ring on the focused field, the Quota field's − / + stepper). On success Create volume closes and a toast says "Volume … created" (not drawn). |
+| Create volume, Pull image dialogs | `.btn` buttons, sketch fields | the kit's `nsb-dialog`, `nsb-row`, `nsb-text-field`, `nsb-segmented`, `nsb-button`, `nsb-progress` | Same layout and copy; the kit's look (focus ring on the focused field, the Quota field's − / + stepper, the progress bar's track). On success Create volume closes and a toast says "Volume … created" (not drawn). |
 | Sandbox drawer | Pause enabled | Pause dimmed | Same capability reason as the rows. |
 | Sandboxes head | Import sandbox.yml | same look, works | Opens a file picker (`*.yml`, `*.yaml`); a dropped file works too. The sketch has no import sheet: `import-app.png` (stub screen `import`) shows it in New sandbox's sheet style (720 px wide for the entry list) over the Sandboxes page — every entry of the repo's `examples/sandboxes/sandbox.yml` (cut to four) with key names, mounts, conflicts (`running` + `recreate` / `skip · unchanged`), `--force` and the equivalent `nanosb apply` line. |
 | First run | recent projects listed | listed from `recent.json` | Written on every successful create (`[{path, last_used_ms}]`, max 20); "2 branches" is the project's `nanosb/*` branch count (`project_branches`). Hidden when empty. A row opens New sandbox in that project. |
@@ -153,4 +154,4 @@ inconsistency inside the sketch, or a rule of the UI kit
 | Settings (kit) | a matched card title would show its matched text in a `<mark>` | the whole card heading is marked | `nsb-card`'s `heading` is a string (no slot), so *Find a setting* marks the heading part (`::part(heading)`); row labels still mark the matched text only. |
 | Settings → Keyboard shortcuts | *New sandbox* rebound (`⇧⌘N`, Reset icon shown), *Open a project folder* recording ("Press keys"), *Reset all* enabled | the defaults: every field shows its built-in keys, no Reset icon, *Reset all* disabled | The sketch draws the custom and recording states the stub's default `settings.json` does not have; `e2e/settings.spec.ts` (`keyboard_shortcuts_rebind_new_sandbox_and_reset`) drives both. The conflict state ("Already used by …" with Use here / Cancel under the label) is described in the sketch's note, not drawn. |
 | Settings | sample rows, a filter box drawn as text | the stub's data; *Find a setting* is a real input | The stub serves the variant's four provider keys (the real catalog lists every key the agents accept, about a dozen) and the sketch's disk usage. Sandboxes list the stub catalog's four agents; the app lists every agent. The sketch's Sandboxes section draws 4 GB memory as an example; the stub starts from the built-in defaults. |
-| Images | refresh + x icons | same icons, as buttons | Pull again (refresh) pulls the image again with progress; Remove (x) and Prune unused ask first (an image a sandbox uses needs "Remove anyway"; the runtime refuses while one of them runs). Pull image opens a reference field with a progress line and Cancel. |
+| Images | refresh + x icons | same icons, as kit icon buttons | Pull again (refresh) pulls the image again with progress on the page; Remove (x) and Prune unused ask in a danger dialog (an image a sandbox uses needs "Remove anyway"; the runtime refuses while one of them runs, and that refusal stays in the dialog). Pull image opens a dialog (screen 5c); closing it while pulling keeps the pull running and the page shows the progress line with Cancel pull, then "Pulled …". |

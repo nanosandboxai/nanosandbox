@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
 import { imageList, imagePrune, imagePull, imagePullCancel, imageRemove, toApiError } from "../ipc/client";
 import type { ImageRow } from "../ipc/bindings/ImageRow";
@@ -9,25 +10,41 @@ import {
   applyPullEvent,
   imageSummary,
   newPull,
-  pullTotals,
   pulledAgo,
+  pullLine,
+  pullPercent,
+  referenceError,
   unusedImages,
   usedByLabel,
-  validReference,
   type PullState
 } from "../images";
 import { drawerStyles } from "./drawer.styles";
 import { barIcon } from "./icons";
-import { confirmStyles, renderConfirm, type Confirm } from "./confirm";
+import type { Confirm } from "./confirm";
+import "@nanosandbox/ui/button";
+import "@nanosandbox/ui/dialog";
+import "@nanosandbox/ui/icon-button";
+import "@nanosandbox/ui/progress";
+import "@nanosandbox/ui/row";
+import "@nanosandbox/ui/text-field";
 
 /** Column widths (%) measured from the sketch's Images table (screen 5, 1118 px wide). */
 export const IMAGE_COLUMNS = [37.49, 14.48, 12.7, 14.94, 12.18, 8.21] as const;
 
+/** A destructive confirm of this page (Remove, Prune unused); its error stays in the dialog. */
+interface ImageConfirm extends Confirm {
+  error: string;
+}
+
 /**
  * Images view (sketch screen 5, upper half): head "Images · N cached · size"
  * with Pull image and Prune unused, then Image / Tag / Size / Used by /
- * Pulled / pull again (refresh) and remove (x). Without the runtime's `images` capability it shows the sketch's amber
- * "Preview — needs the images protocol capability" banner and lists nothing.
+ * Pulled / pull again (refresh) and remove (x). Pull image opens a dialog
+ * (reference, progress while pulling; closing it keeps the pull running and
+ * the page shows the progress and the result); Remove and Prune unused ask
+ * in a danger dialog. Without the runtime's `images` capability it shows the
+ * sketch's amber "Preview — needs the images protocol capability" banner and
+ * lists nothing.
  */
 export class NsbImages extends LitElement {
   static properties = {
@@ -37,22 +54,36 @@ export class NsbImages extends LitElement {
     note: { state: true },
     pulling: { state: true },
     reference: { state: true },
+    tried: { state: true },
+    dialogError: { state: true },
     pull: { state: true },
     confirm: { state: true },
+    asking: { state: true },
+    confirmBusy: { state: true },
     loaded: { state: true }
   };
 
   capabilities: string[] = [];
   rows: ImageRow[] = [];
+  /** A page-level error (the list, a pull started from a row). */
   error: string | null = null;
   /** The last finished action's summary (pull done, prune result). */
   note: string | null = null;
-  /** The Pull image form is open. */
+  /** The Pull image dialog is open. */
   pulling = false;
   reference = "";
+  /** Pull was pressed: an empty reference is flagged too. */
+  tried = false;
+  /** The Pull image dialog's error (a failed start or a failed pull). */
+  dialogError = "";
   /** The running or last pull. */
   pull: PullState | null = null;
-  confirm: Confirm | null = null;
+  /** The last confirm asked (kept while its dialog fades out). */
+  confirm: ImageConfirm | null = null;
+  /** The confirm dialog is open. */
+  asking = false;
+  /** The confirmed action is running. */
+  confirmBusy = false;
   loaded = false;
   private handle: PullHandle | null = null;
   /** Bumped per pull so a late event from an older pull is ignored. */
@@ -61,7 +92,6 @@ export class NsbImages extends LitElement {
   static styles = css`
     ${boxSizing}
     ${drawerStyles}
-    ${confirmStyles}
     :host {
       display: flex;
       flex-direction: column;
@@ -108,17 +138,8 @@ export class NsbImages extends LitElement {
       color: var(--warn);
     }
     .notice,
-    .note,
-    form {
+    .note {
       margin: 0 16px 10px;
-    }
-    form {
-      display: flex;
-      gap: 6px;
-    }
-    form input.field {
-      flex: 1;
-      max-width: 420px;
     }
     .empty {
       padding: 40px 16px;
@@ -132,25 +153,36 @@ export class NsbImages extends LitElement {
       white-space: nowrap;
     }
     .rowact {
-      gap: 4px;
+      gap: 2px;
     }
     .progress {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 10px;
     }
-    .meter {
-      display: inline-block;
-      width: 120px;
-      height: 4px;
-      border-radius: 2px;
-      background: var(--border);
-      overflow: hidden;
+    .progress nsb-progress {
+      width: 160px;
+      flex: none;
     }
-    .meter i {
-      display: block;
-      height: 100%;
-      background: var(--accent);
+    nsb-dialog.pull {
+      --dialog-width: 560px;
+    }
+    .pulling {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 0 0;
+      font-size: 12px;
+      color: var(--text-subtle);
+    }
+    .pulling .muted {
+      color: var(--text-muted);
+    }
+    .notice.in-form {
+      margin: 8px 0 0;
+    }
+    .dialog-error {
+      margin: 0;
     }
   `;
 
@@ -192,26 +224,35 @@ export class NsbImages extends LitElement {
     }
   }
 
-  private async run(fn: () => Promise<unknown>): Promise<void> {
-    try {
-      await fn();
-      this.error = null;
-    } catch (err) {
-      this.error = toApiError(err).message;
+  /** Open the Pull image dialog (while a pull runs it shows that pull's progress). */
+  openPull(): void {
+    if (!this.busy) {
+      this.reference = "";
+      this.tried = false;
+      this.dialogError = "";
     }
+    this.pulling = true;
   }
 
-  /** Start pulling `reference` (Pull image submit, or Pull again on a row). */
+  /** A pull's failure goes to the dialog while it is open, else to the page. */
+  private fail(message: string): void {
+    if (this.pulling) this.dialogError = message;
+    else this.error = message;
+  }
+
+  /** Start pulling `reference` (the dialog's Pull, or Pull again on a row). */
   async startPull(reference: string): Promise<void> {
     const ref = reference.trim();
-    if (!validReference(ref)) {
-      this.error = `'${reference}' is not an image reference (e.g. alpine:3.20).`;
+    const why = referenceError(ref);
+    if (why !== "") {
+      this.fail(why);
       return;
     }
     if (this.busy) return;
     const gen = ++this.generation;
     this.note = null;
     this.error = null;
+    this.dialogError = "";
     this.pull = newPull(ref);
     try {
       this.handle = await imagePull(ref, (ev) => {
@@ -223,7 +264,7 @@ export class NsbImages extends LitElement {
     } catch (err) {
       if (gen === this.generation) {
         this.pull = null;
-        this.error = toApiError(err).message;
+        this.fail(toApiError(err).message);
       }
     }
   }
@@ -235,7 +276,7 @@ export class NsbImages extends LitElement {
     this.pull = null;
     // Reload first: `load` clears `error`, and the pull's outcome must stay.
     await this.load();
-    if (p.error) this.error = `Pull of ${p.reference} failed: ${p.error}`;
+    if (p.error) this.fail(`Pull of ${p.reference} failed: ${p.error}`);
     else if (p.cancelled) this.note = `Pull of ${p.reference} cancelled; nothing was kept.`;
     else {
       this.note = `Pulled ${p.reference}.`;
@@ -257,14 +298,28 @@ export class NsbImages extends LitElement {
     }
   }
 
-  private submitPull(e: Event): void {
+  /** The dialog's Pull: validate, then start (a running pull is not started twice). */
+  async submitPull(): Promise<void> {
+    if (this.busy) return;
+    this.tried = true;
+    if (referenceError(this.reference) !== "") return;
+    await this.startPull(this.reference);
+  }
+
+  private enter(e: KeyboardEvent): void {
+    if (e.key !== "Enter") return;
     e.preventDefault();
-    void this.startPull(this.reference);
+    void this.submitPull();
+  }
+
+  private ask(c: Confirm): void {
+    this.confirm = { ...c, error: "" };
+    this.asking = true;
   }
 
   private requestRemove(r: ImageRow): void {
     const used = r.used_by.length > 0;
-    this.confirm = {
+    this.ask({
       title: `Remove image ${r.name}:${r.tag}?`,
       body: used
         ? `It is used by ${r.used_by.join(", ")}. The runtime refuses while any of them runs; a stopped one pulls it again on its next start. Layers no other image shares are deleted.`
@@ -275,7 +330,7 @@ export class NsbImages extends LitElement {
         this.note = `Removed ${r.reference}.`;
         await this.load();
       }
-    };
+    });
   }
 
   private requestPrune(): void {
@@ -286,7 +341,7 @@ export class NsbImages extends LitElement {
       return;
     }
     const total = size(unused.reduce((n, r) => n + r.size_bytes, 0));
-    this.confirm = {
+    this.ask({
       title: `Prune ${unused.length} unused image${unused.length === 1 ? "" : "s"}?`,
       body: `Removes ${unused.map((r) => `${r.name}:${r.tag}`).join(", ")} (${total}) — images no sandbox, running or stopped, uses. This cannot be undone.`,
       label: "Prune",
@@ -295,32 +350,39 @@ export class NsbImages extends LitElement {
         this.note = `Removed ${report.removed.length} image${report.removed.length === 1 ? "" : "s"} · freed ${size(report.freed_bytes)}.`;
         await this.load();
       }
-    };
+    });
   }
 
-  private async confirmed(): Promise<void> {
+  /** Run the confirmed action; close on success, keep the error in the dialog otherwise. */
+  async confirmed(): Promise<void> {
     const c = this.confirm;
-    this.confirm = null;
-    if (c) await this.run(c.run);
+    if (!c || this.confirmBusy) return;
+    this.confirmBusy = true;
+    try {
+      await c.run();
+      this.error = null;
+      this.asking = false;
+    } catch (err) {
+      this.confirm = { ...c, error: toApiError(err).message };
+    } finally {
+      this.confirmBusy = false;
+    }
   }
 
+  /** The page's progress line, for a pull running with the dialog closed. */
   private renderPull() {
     const p = this.pull;
-    if (!p) return nothing;
-    const t = pullTotals(p);
-    const pct = t.total > 0 ? Math.min(100, Math.round((100 * t.current) / t.total)) : 0;
-    const layers = t.layers > 0 ? ` · ${t.done}/${t.layers} layers` : "";
-    const bytes = t.total > 0 ? ` · ${size(t.current)} / ${size(t.total)}` : "";
+    if (!p || this.pulling) return nothing;
     return html`<div class="note progress" role="status">
-      <span>Pulling <span class="mono">${p.reference}</span>${layers}${bytes}</span>
-      <span class="meter"><i style="width:${pct}%"></i></span>
-      <button class="btn ghost" @click=${() => void this.cancelPull()}>Cancel</button>
+      <span>${pullLine(p)}</span>
+      <nsb-progress .value=${pullPercent(p)} label="Pulling ${p.reference}"></nsb-progress>
+      <nsb-button size="sm" variant="ghost" @click=${() => void this.cancelPull()}>Cancel pull</nsb-button>
     </div>`;
   }
 
   private renderTable() {
     if (!this.loaded) return nothing;
-    if (this.rows.length === 0) return html`<div class="empty">${this.error ? "" : "No cached images. Pull one, or create a sandbox."}</div>`;
+    if (this.rows.length === 0) return html`<div class="empty">${this.error ? "" : "No cached images. Pull an image, or create a sandbox."}</div>`;
     const now = Date.now();
     return html`<table>
       <colgroup>${IMAGE_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
@@ -338,8 +400,10 @@ export class NsbImages extends LitElement {
             <td>${pulledAgo(r.pulled_at_ms, now)}</td>
             <td>
               <span class="rowact">
-                <button class="ib" aria-label="Pull ${r.reference} again" title="Pull again" ?disabled=${this.busy} @click=${() => void this.startPull(r.reference)}>${barIcon("refresh")}</button>
-                <button class="ib" aria-label="Remove ${r.reference}" title="Remove" @click=${() => this.requestRemove(r)}>${barIcon("x")}</button>
+                <nsb-icon-button label="Pull ${r.reference} again" ?disabled=${this.busy} @click=${() => void this.startPull(r.reference)}
+                  >${barIcon("refresh")}</nsb-icon-button
+                >
+                <nsb-icon-button label="Remove ${r.reference}" @click=${() => this.requestRemove(r)}>${barIcon("x")}</nsb-icon-button>
               </span>
             </td>
           </tr>`;
@@ -348,14 +412,72 @@ export class NsbImages extends LitElement {
     </table>`;
   }
 
+  private renderPullDialog() {
+    const p = this.pull;
+    const running = p !== null && !p.ended;
+    const typed = this.reference.trim();
+    // Validated as typed; an empty reference only once Pull was pressed.
+    const refError = typed !== "" || this.tried ? referenceError(this.reference) : "";
+    return html`<nsb-dialog class="pull" heading="Pull image" .open=${this.pulling} @close=${() => (this.pulling = false)}>
+      Download an image into the shared cache, ready for new sandboxes.
+      <div slot="body">
+        <nsb-row label="Image reference" help="Docker Hub names like alpine:3.20 work too">
+          <nsb-text-field
+            mono
+            placeholder="ghcr.io/org/image:tag"
+            autofocus
+            ?disabled=${running}
+            .value=${live(running && p ? p.reference : this.reference)}
+            .error=${refError}
+            @input=${(e: CustomEvent<{ value: string }>) => {
+              this.reference = e.detail.value;
+              this.dialogError = "";
+            }}
+            @keydown=${(e: KeyboardEvent) => this.enter(e)}
+          ></nsb-text-field>
+        </nsb-row>
+        ${running && p
+          ? html`<div class="pulling" role="status">
+              <span>${pullLine(p)}</span>
+              <nsb-progress .value=${pullPercent(p)} label="Pulling ${p.reference}"></nsb-progress>
+              <span class="muted">Closing this keeps the pull running.</span>
+            </div>`
+          : nothing}
+        ${this.dialogError ? html`<div class="notice in-form dialog-error" role="alert">${this.dialogError}</div>` : nothing}
+      </div>
+      ${running
+        ? html`<nsb-button slot="actions" variant="ghost" @click=${() => void this.cancelPull()}>Cancel pull</nsb-button>
+            <nsb-button slot="actions" data-close="close">Close</nsb-button>`
+        : html`<nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
+            <nsb-button slot="actions" variant="filled" @click=${() => void this.submitPull()}>Pull</nsb-button>`}
+    </nsb-dialog>`;
+  }
+
+  private renderConfirm() {
+    const c = this.confirm;
+    return html`<nsb-dialog
+      class="confirm"
+      tone="danger"
+      heading=${c?.title ?? ""}
+      ?persistent=${this.confirmBusy}
+      .open=${this.asking}
+      @close=${() => (this.asking = false)}
+    >
+      ${c?.body ?? ""}
+      <div slot="body">${c?.error ? html`<div class="notice dialog-error" role="alert">${c.error}</div>` : nothing}</div>
+      <nsb-button slot="actions" data-close="cancel" ?disabled=${this.confirmBusy}>Cancel</nsb-button>
+      <nsb-button slot="actions" variant="danger" solid ?loading=${this.confirmBusy} @click=${() => void this.confirmed()}>${c?.label ?? ""}</nsb-button>
+    </nsb-dialog>`;
+  }
+
   render() {
     if (!this.supported) {
       return html`
         <div class="pagehead">
           <h2>Images</h2>
           <div class="r">
-            <button class="btn" disabled>Pull image</button>
-            <button class="btn" disabled>Prune unused</button>
+            <nsb-button disabled>Pull image</nsb-button>
+            <nsb-button disabled>Prune unused</nsb-button>
           </div>
         </div>
         <div class="banner" role="alert">
@@ -369,31 +491,15 @@ export class NsbImages extends LitElement {
         <h2>Images</h2>
         <span class="sub">${imageSummary(this.rows)}</span>
         <div class="r">
-          <button class="btn" ?disabled=${this.busy} @click=${() => (this.pulling = !this.pulling)}>Pull image</button>
-          <button class="btn" ?disabled=${this.busy || !this.loaded} @click=${() => this.requestPrune()}>Prune unused</button>
+          <nsb-button @click=${() => this.openPull()}>Pull image</nsb-button>
+          <nsb-button ?disabled=${this.busy || !this.loaded} @click=${() => this.requestPrune()}>Prune unused</nsb-button>
         </div>
       </div>
-      ${this.pulling
-        ? html`<form @submit=${(e: Event) => this.submitPull(e)}>
-            <input
-              class="field"
-              aria-label="Image reference"
-              placeholder="image reference, e.g. alpine:3.20"
-              autocomplete="off"
-              spellcheck="false"
-              ?disabled=${this.busy}
-              .value=${this.reference}
-              @input=${(e: Event) => (this.reference = (e.target as HTMLInputElement).value)}
-            />
-            <button class="btn primary" type="submit" ?disabled=${this.busy}>Pull</button>
-            <button class="btn ghost" type="button" @click=${() => (this.pulling = false)}>Close</button>
-          </form>`
-        : nothing}
       ${this.renderPull()}
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       ${this.note && !this.busy ? html`<div class="note" role="status">${this.note}</div>` : nothing}
       <div class="tablewrap">${this.renderTable()}</div>
-      ${renderConfirm(this.confirm, () => (this.confirm = null), () => void this.confirmed())}
+      ${this.renderPullDialog()} ${this.renderConfirm()}
     `;
   }
 }

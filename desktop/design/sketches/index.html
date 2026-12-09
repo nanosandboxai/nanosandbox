@@ -160,6 +160,9 @@ td .muted{color:var(--text-muted)}
 .dlg .row .seg span{flex:1;text-align:center}
 .dlg .under{display:flex;justify-content:flex-end;padding:0 0 8px}
 .dlg .btn.sm{padding:3px 8px;font-size:11.5px}
+.dlg .prog{display:flex;flex-direction:column;gap:6px;padding:8px 0 0;font-size:12px;color:var(--text-subtle)}
+.dlg .prog .bar{height:4px;border-radius:2px;background:var(--border);overflow:hidden}.dlg .prog .bar i{display:block;height:100%;background:var(--accent)}
+.dlg .prog .mut{color:var(--text-muted)}
 .dlg footer{display:flex;gap:8px;justify-content:flex-end;padding:14px 18px;border-top:1px solid var(--border-subtle);margin-top:14px}
 .toast{position:absolute;right:14px;bottom:36px;width:320px;background:var(--bg-elevated);border:1px solid var(--border);border-left:3px solid var(--accent-2);border-radius:8px;padding:10px 12px;font-size:12px;box-shadow:0 12px 30px rgba(0,0,0,.5)}
 .toast b{display:block;margin-bottom:3px}.toast .a{display:flex;gap:8px;margin-top:8px}
@@ -236,6 +239,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="pal">4 · ⌘K palette</button>
   <button data-s="vol">5 · Images &amp; Volumes</button>
   <button data-s="vol-new">5b · Create volume</button>
+  <button data-s="img-pull">5c · Pull image</button>
   <button data-s="first">6 · First run</button>
   <button data-s="set">7 · Settings</button>
   <button data-s="arch">8 · Architecture</button>
@@ -572,6 +576,34 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
       <div class="row"><div class="lab"><label>Quota</label><span class="help">Not supported in this build</span></div><span class="field dis">No quota <span class="mono">GB</span></span></div>
     </div>
     <footer><span class="btn">Cancel</span><span class="btn primary">Create</span></footer>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 5c PULL IMAGE -->
+<section class="screen" id="img-pull" data-note="Pull image opens a dialog: Image reference (mono, checked as you type: not empty, no spaces; Docker Hub names like alpine:3.20 work too), Pull / Cancel. While it pulls the dialog shows layers, bytes and a progress bar; Close keeps the pull running (the page shows the same progress line with Cancel pull, then “Pulled …”), Cancel pull stops it and keeps nothing. Errors stay in the dialog. Row actions are icon buttons (pull again, remove); Remove and Prune unused confirm in a danger dialog.">
+<div class="win" data-rail="img">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>Images</h2><span class="sub">7 cached · 6.4 GB</span><div class="r"><span class="btn">Pull image</span><span class="btn" style="opacity:.45">Prune unused</span></div></div>
+      <div class="tablewrap"><table>
+        <thead><tr><th>Image</th><th>Tag</th><th>Size</th><th>Used by</th><th>Pulled</th><th></th></tr></thead>
+        <tbody>
+          <tr><td><b>ghcr.io/nanosandboxai/claude</b></td><td class="mono">latest</td><td>1.2 GB</td><td>1 sandbox</td><td>2d ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td><b>node</b></td><td class="mono">22-alpine</td><td>142 MB</td><td>1 sandbox</td><td>1w ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td><b>ubuntu</b></td><td class="mono">24.04</td><td>78 MB</td><td class="muted">unused</td><td>3w ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+  <div class="scrim dlg-scrim"><div class="dlg">
+    <header><h3>Pull image</h3><p>Download an image into the shared cache, ready for new sandboxes.</p></header>
+    <div class="bd">
+      <div class="row"><div class="lab"><label>Image reference</label><span class="help">Docker Hub names like alpine:3.20 work too</span></div><span class="field mono" style="opacity:.6">ghcr.io/nanosandboxai/claude:latest</span></div>
+      <div class="prog"><span>Pulling ghcr.io/nanosandboxai/claude:latest · 1/3 layers · 33 MB / 72 MB</span><span class="bar"><i style="width:46%"></i></span><span class="mut">Closing this keeps the pull running.</span></div>
+    </div>
+    <footer><span class="btn ghost" style="border-color:transparent">Cancel pull</span><span class="btn">Close</span></footer>
   </div></div>
   <div slot="status"></div>
 </div>
