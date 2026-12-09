@@ -41,7 +41,14 @@ Lit is a **peer dependency** (`lit` 3.3.3), so an app keeps a single Lit.
   (≤ 65 % of the row). Help text goes under the label, never under the control.
 - **Accessible by default.** Each component carries its role, `aria-*`,
   keyboard handling, a `:focus-visible` ring and a disabled state.
-  Value-holding controls are form-associated (`ElementInternals`).
+- **Form controls.** Value-holding controls (text field, select, switch,
+  checkbox, segmented, slider) extend `src/internal/form-element.ts`: they
+  are form-associated (`ElementInternals`), submit under `name`, reset to the
+  value they had when first connected (`form.reset()`), are disabled by a
+  `<fieldset disabled>`, and expose `checkValidity()` / `reportValidity()` /
+  `validationMessage`. `required` makes an empty text field or select, or an
+  unchecked checkbox, invalid (`valueMissing`); `description` (set by
+  `nsb-row` from its help) is announced as the control's description.
 - **Events.** Controls fire `change` / `input` as `CustomEvent`s whose
   `detail` is typed (`{ value }` or `{ checked }`); they bubble and are
   composed.

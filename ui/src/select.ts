@@ -1,6 +1,7 @@
-import { LitElement, css, html, nothing, type PropertyValues } from "lit";
+import { css, html, nothing } from "lit";
 import type { ControlSize } from "./button";
-import { emit, internalsFor, setFormValue, setValidity } from "./internal/form";
+import { VALID, emit, type Validation } from "./internal/form";
+import { FormElement } from "./internal/form-element";
 import { icons } from "./internal/icons";
 import { uid } from "./internal/ids";
 import { LEAVE_MS, nextFrame, popoverMotion } from "./internal/motion";
@@ -22,16 +23,13 @@ export interface SelectOption {
  * (wrapping, skipping disabled options), Home/End, type to jump, Enter/Space
  * pick, Esc/Tab close; outside clicks close. The list opens below, or above
  * when there is no room below. Variants: `size="sm"`, an `icon` slot, `mono`
- * value, `error`. Fires `change` with `{ value }`. Form-associated.
+ * value, `error`. Fires `change` with `{ value }`. Form-associated: resets
+ * to its first value, `required` without a value is invalid (valueMissing).
  */
-export class NsbSelect extends LitElement {
-  static formAssociated = true;
-  static shadowRootOptions = { ...LitElement.shadowRootOptions, delegatesFocus: true };
-
+export class NsbSelect extends FormElement {
   static properties = {
     options: { attribute: false },
     value: { reflect: true },
-    name: { reflect: true },
     label: {},
     placeholder: {},
     heading: {},
@@ -40,7 +38,6 @@ export class NsbSelect extends LitElement {
     size: { reflect: true },
     mono: { type: Boolean, reflect: true },
     hints: { type: Boolean },
-    disabled: { type: Boolean, reflect: true },
     expanded: { state: true },
     rendered: { state: true },
     visible: { state: true },
@@ -50,7 +47,6 @@ export class NsbSelect extends LitElement {
 
   options: SelectOption[] = [];
   value = "";
-  name = "";
   /** Accessible name (`nsb-row` fills it in). */
   label = "";
   /** Shown while no option is selected. */
@@ -63,7 +59,6 @@ export class NsbSelect extends LitElement {
   mono = false;
   /** Show the ↑↓ / ↵ / esc key hints under the list. */
   hints = false;
-  disabled = false;
   /** The list is open (aria-expanded). */
   expanded = false;
   /** The list is in the DOM (stays during the leave transition). */
@@ -75,7 +70,7 @@ export class NsbSelect extends LitElement {
   /** Index of the highlighted option. */
   active = -1;
 
-  private readonly internals = internalsFor(this);
+  private defaultValue = "";
   private readonly ids = uid("select");
   private typed = "";
   private typedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -85,6 +80,7 @@ export class NsbSelect extends LitElement {
 
   static styles = [
     tokens,
+    FormElement.formStyles,
     helpText,
     popoverMotion,
     css`
@@ -135,7 +131,8 @@ export class NsbSelect extends LitElement {
       :host([error]:not([error=""])) .trigger {
         border-color: rgba(var(--_err-rgb), 0.6);
       }
-      :host([disabled]) .trigger {
+      :host([disabled]) .trigger,
+      :host(:disabled) .trigger {
         opacity: var(--_disabled);
         pointer-events: none;
       }
@@ -260,9 +257,28 @@ export class NsbSelect extends LitElement {
     clearTimeout(this.typedTimer);
   }
 
-  protected updated(changed: PropertyValues<this>): void {
-    if (changed.has("value")) setFormValue(this.internals, this.value);
-    if (changed.has("error")) setValidity(this.internals, this.error);
+  protected formValue(): string | null {
+    return this.value || null;
+  }
+
+  protected takeDefaults(): void {
+    this.defaultValue = this.value;
+  }
+
+  protected restoreDefaults(): void {
+    this.value = this.defaultValue;
+  }
+
+  protected validation(): Validation {
+    const anchor = this.trigger ?? undefined;
+    if (this.error) return { flags: { customError: true }, message: this.error, anchor };
+    if (this.required && !this.value) return { flags: { valueMissing: true }, message: "Choose an option.", anchor };
+    return VALID;
+  }
+
+  formDisabledCallback(disabled: boolean): void {
+    super.formDisabledCallback(disabled);
+    if (disabled) this.hide(false);
   }
 
   private get trigger(): HTMLElement | null {
@@ -279,7 +295,7 @@ export class NsbSelect extends LitElement {
 
   /** Open the list, highlighting `at` (default: the selected option). */
   async show(at?: "first" | "last"): Promise<void> {
-    if (this.disabled || this.expanded) return;
+    if (this.isDisabled || this.expanded) return;
     const en = this.enabled();
     const sel = this.options.findIndex((o) => o.value === this.value);
     this.active = at === "first" ? (en[0] ?? -1) : at === "last" ? (en[en.length - 1] ?? -1) : en.includes(sel) ? sel : (en[0] ?? -1);
@@ -353,7 +369,7 @@ export class NsbSelect extends LitElement {
   }
 
   private onKey(e: KeyboardEvent): void {
-    if (this.disabled || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (this.isDisabled || e.altKey || e.ctrlKey || e.metaKey) return;
     const k = e.key;
     const printable = k.length === 1 && !(k === " " && !this.typed);
     if (!this.expanded) {
@@ -387,21 +403,22 @@ export class NsbSelect extends LitElement {
           class="trigger"
           part="control"
           role="combobox"
-          tabindex=${this.disabled ? "-1" : "0"}
+          tabindex=${this.isDisabled ? "-1" : "0"}
           aria-haspopup="listbox"
           aria-expanded=${String(this.expanded)}
           aria-controls=${listId}
           aria-activedescendant=${this.expanded && this.active >= 0 ? this.optId(this.active) : nothing}
           aria-label=${this.label || nothing}
-          aria-disabled=${this.disabled ? "true" : nothing}
+          aria-disabled=${this.isDisabled ? "true" : nothing}
+          aria-required=${this.required ? "true" : nothing}
           aria-invalid=${this.error ? "true" : nothing}
-          aria-describedby=${message ? `${this.ids}-help` : nothing}
+          aria-describedby=${this.describedBy(message ? `${this.ids}-help` : undefined)}
           @click=${() => (this.expanded ? this.hide() : void this.show())}
           @keydown=${this.onKey}
         >
           <slot name="icon"></slot>
           <span class="val ${selected ? "" : "placeholder"}">${selected?.label ?? this.placeholder}</span>
-          ${icons.chevDown("chev")}
+          ${icons.chevDown("chev")}${this.descriptionNode()}
         </div>
         ${this.rendered
           ? html`<div

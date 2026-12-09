@@ -1,5 +1,6 @@
-import { LitElement, css, html, nothing, type PropertyValues } from "lit";
-import { emit, internalsFor, setFormValue } from "./internal/form";
+import { css, html, nothing } from "lit";
+import { VALID, emit, type Validation } from "./internal/form";
+import { FormElement } from "./internal/form-element";
 import { icons } from "./internal/icons";
 import { uid } from "./internal/ids";
 import { tokens } from "./internal/styles";
@@ -9,19 +10,17 @@ import type { CheckedDetail } from "./switch";
  * `<nsb-checkbox>Label</nsb-checkbox>`: on / off / mixed (`indeterminate`)
  * / `error`. The default slot is the visible label (or set `label` for an
  * accessible name alone). Click or Space toggles; a mixed box becomes
- * checked. Fires `change` with `{ checked }`. Form-associated.
+ * checked. Fires `change` with `{ checked }`. Form-associated: resets to
+ * its first state; `required` means it must be checked (valueMissing).
+ * `error` is a boolean (the red state), unlike the message strings of
+ * text-field and select.
  */
-export class NsbCheckbox extends LitElement {
-  static formAssociated = true;
-  static shadowRootOptions = { ...LitElement.shadowRootOptions, delegatesFocus: true };
-
+export class NsbCheckbox extends FormElement {
   static properties = {
     checked: { type: Boolean, reflect: true },
     indeterminate: { type: Boolean, reflect: true },
     error: { type: Boolean, reflect: true },
-    disabled: { type: Boolean, reflect: true },
     label: {},
-    name: { reflect: true },
     value: {}
   };
 
@@ -30,17 +29,16 @@ export class NsbCheckbox extends LitElement {
   indeterminate = false;
   /** Invalid (aria-invalid, red outline). */
   error = false;
-  disabled = false;
   /** Accessible name when there is no slotted label. */
   label = "";
-  name = "";
   value = "on";
 
-  private readonly internals = internalsFor(this);
+  private defaults = { checked: false, indeterminate: false };
   private readonly labelId = uid("cb");
 
   static styles = [
     tokens,
+    FormElement.formStyles,
     css`
       :host {
         display: inline-flex;
@@ -57,7 +55,8 @@ export class NsbCheckbox extends LitElement {
         color: var(--_text-subtle);
         cursor: pointer;
       }
-      :host([disabled]) .wrap {
+      :host([disabled]) .wrap,
+      :host(:disabled) .wrap {
         cursor: default;
         color: var(--_text-muted);
         pointer-events: none;
@@ -107,7 +106,8 @@ export class NsbCheckbox extends LitElement {
         outline: var(--focus-ring-width, 2px) solid var(--_focus-ring);
         outline-offset: 2px;
       }
-      :host([disabled]) .box {
+      :host([disabled]) .box,
+      :host(:disabled) .box {
         opacity: var(--_disabled);
       }
     `
@@ -115,16 +115,41 @@ export class NsbCheckbox extends LitElement {
 
   constructor() {
     super();
-    this.addEventListener("click", () => this.toggle());
+    // One capture listener, registered first: a disabled checkbox (its own
+    // attribute or a disabled fieldset) swallows the click entirely.
+    this.addEventListener(
+      "click",
+      (e) => {
+        if (!this.isDisabled) return this.toggle();
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      },
+      { capture: true }
+    );
   }
 
-  protected updated(changed: PropertyValues<this>): void {
-    if (changed.has("checked") || changed.has("value")) setFormValue(this.internals, this.checked ? this.value : null);
+  protected formValue(): string | null {
+    return this.checked ? this.value : null;
+  }
+
+  protected takeDefaults(): void {
+    this.defaults = { checked: this.checked, indeterminate: this.indeterminate };
+  }
+
+  protected restoreDefaults(): void {
+    this.checked = this.defaults.checked;
+    this.indeterminate = this.defaults.indeterminate;
+  }
+
+  protected validation(): Validation {
+    if (!this.required || this.checked) return VALID;
+    const anchor = this.renderRoot.querySelector<HTMLElement>(".box") ?? undefined;
+    return { flags: { valueMissing: true }, message: "Check this box to continue.", anchor };
   }
 
   /** Toggle (mixed → checked) and report it; no-op while disabled. */
   toggle(): void {
-    if (this.disabled) return;
+    if (this.isDisabled) return;
     this.checked = this.indeterminate ? true : !this.checked;
     this.indeterminate = false;
     emit<CheckedDetail>(this, "change", { checked: this.checked });
@@ -143,15 +168,17 @@ export class NsbCheckbox extends LitElement {
         class="box"
         part="control"
         role="checkbox"
-        tabindex=${this.disabled ? "-1" : "0"}
+        tabindex=${this.isDisabled ? "-1" : "0"}
         aria-checked=${state}
-        aria-disabled=${this.disabled ? "true" : nothing}
+        aria-disabled=${this.isDisabled ? "true" : nothing}
+        aria-required=${this.required ? "true" : nothing}
+        aria-describedby=${this.describedBy()}
         aria-invalid=${this.error ? "true" : nothing}
         aria-label=${this.label || nothing}
         aria-labelledby=${this.label ? nothing : this.labelId}
         @keydown=${this.onKey}
         >${this.indeterminate ? icons.minus() : this.checked ? icons.check() : nothing}</span
-      ><span id=${this.labelId} part="label"><slot></slot></span>
+      ><span id=${this.labelId} part="label"><slot></slot></span>${this.descriptionNode()}
     </span>`;
   }
 }

@@ -20,11 +20,24 @@ export function setFormValue(internals: ElementInternals | null, value: string |
   if (internals && typeof internals.setFormValue === "function") internals.setFormValue(value);
 }
 
-/** Mark the control invalid with `message` (or valid when empty). */
-export function setValidity(internals: ElementInternals | null, message: string): void {
+/** What a control reports as its validity: no flag set means valid. */
+export interface Validation {
+  flags: ValidityStateFlags;
+  message: string;
+  /** Where the browser anchors its validation bubble (inside the shadow root). */
+  anchor?: HTMLElement;
+}
+
+export const VALID: Validation = { flags: {}, message: "" };
+
+/** True when no validity flag is raised. */
+export const isValid = (v: Validation) => !Object.values(v.flags).some(Boolean);
+
+/** Push `v` to ElementInternals, when the engine supports it. */
+export function setValidity(internals: ElementInternals | null, v: Validation): void {
   if (!internals || typeof internals.setValidity !== "function") return;
-  if (message) internals.setValidity({ customError: true }, message);
-  else internals.setValidity({});
+  if (isValid(v)) internals.setValidity({});
+  else internals.setValidity(v.flags, v.message, v.anchor);
 }
 
 /** Fire the kit's typed `change` / `input` events (bubbling, composed). */

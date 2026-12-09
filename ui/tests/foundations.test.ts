@@ -79,7 +79,7 @@ describe("internal helpers", () => {
 
   it("form helpers tolerate a missing ElementInternals", () => {
     expect(() => setFormValue(null, "x")).not.toThrow();
-    expect(() => setValidity(null, "bad")).not.toThrow();
+    expect(() => setValidity(null, { flags: { customError: true }, message: "bad" })).not.toThrow();
     const plain = document.createElement("div");
     // A non-form-associated element either gets internals or degrades to null.
     const internals = internalsFor(plain);

@@ -1,5 +1,6 @@
-import { LitElement, css, html, nothing, type PropertyValues } from "lit";
-import { emit, internalsFor, setFormValue } from "./internal/form";
+import { css, html, nothing } from "lit";
+import { emit } from "./internal/form";
+import { FormElement } from "./internal/form-element";
 import { interaction, tokens } from "./internal/styles";
 
 export interface CheckedDetail {
@@ -10,32 +11,26 @@ export interface CheckedDetail {
  * `<nsb-switch>`: an instant on/off setting (`role="switch"`), 30 × 17 px.
  * Click, Space or Enter toggles and fires `change` with `{ checked }`.
  * `label` is the accessible name (`nsb-row` fills it in). Form-associated:
- * submits `value` (default "on") while checked.
+ * submits `value` (default "on") while checked; resets to its first state.
  */
-export class NsbSwitch extends LitElement {
-  static formAssociated = true;
-  static shadowRootOptions = { ...LitElement.shadowRootOptions, delegatesFocus: true };
-
+export class NsbSwitch extends FormElement {
   static properties = {
     checked: { type: Boolean, reflect: true },
-    disabled: { type: Boolean, reflect: true },
     label: {},
-    name: { reflect: true },
     value: {}
   };
 
   checked = false;
-  disabled = false;
   /** Accessible name. */
   label = "";
-  name = "";
   value = "on";
 
-  private readonly internals = internalsFor(this);
+  private defaultChecked = false;
 
   static styles = [
     tokens,
     interaction,
+    FormElement.formStyles,
     css`
       :host {
         display: inline-flex;
@@ -87,7 +82,8 @@ export class NsbSwitch extends LitElement {
       :host([data-state="pressed"]) .switch::after {
         box-shadow: 0 0 0 6px rgba(var(--_text-rgb), var(--_pressed));
       }
-      :host([disabled]) .switch {
+      :host([disabled]) .switch,
+      :host(:disabled) .switch {
         opacity: var(--_disabled);
         pointer-events: none;
       }
@@ -96,16 +92,34 @@ export class NsbSwitch extends LitElement {
 
   constructor() {
     super();
-    this.addEventListener("click", () => this.toggle());
+    // One capture listener, registered first: a disabled control (its own
+    // attribute or a disabled fieldset) swallows the click entirely.
+    this.addEventListener(
+      "click",
+      (e) => {
+        if (!this.isDisabled) return this.toggle();
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      },
+      { capture: true }
+    );
   }
 
-  protected updated(changed: PropertyValues<this>): void {
-    if (changed.has("checked") || changed.has("value")) setFormValue(this.internals, this.checked ? this.value : null);
+  protected formValue(): string | null {
+    return this.checked ? this.value : null;
+  }
+
+  protected takeDefaults(): void {
+    this.defaultChecked = this.checked;
+  }
+
+  protected restoreDefaults(): void {
+    this.checked = this.defaultChecked;
   }
 
   /** Flip the switch (no-op while disabled) and report it. */
   toggle(): void {
-    if (this.disabled) return;
+    if (this.isDisabled) return;
     this.checked = !this.checked;
     emit<CheckedDetail>(this, "change", { checked: this.checked });
   }
@@ -121,12 +135,13 @@ export class NsbSwitch extends LitElement {
       class="switch fr"
       part="control"
       role="switch"
-      tabindex=${this.disabled ? "-1" : "0"}
+      tabindex=${this.isDisabled ? "-1" : "0"}
       aria-checked=${String(this.checked)}
-      aria-disabled=${this.disabled ? "true" : nothing}
+      aria-disabled=${this.isDisabled ? "true" : nothing}
       aria-label=${this.label || nothing}
+      aria-describedby=${this.describedBy()}
       @keydown=${this.onKey}
-    ></div>`;
+    ></div>${this.descriptionNode()}`;
   }
 }
 

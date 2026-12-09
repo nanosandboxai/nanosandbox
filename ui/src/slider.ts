@@ -1,6 +1,7 @@
-import { LitElement, css, html, nothing, type PropertyValues } from "lit";
+import { css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
-import { emit, internalsFor, setFormValue } from "./internal/form";
+import { emit } from "./internal/form";
+import { FormElement } from "./internal/form-element";
 import { tokens } from "./internal/styles";
 
 export interface NumberDetail {
@@ -12,21 +13,17 @@ export interface NumberDetail {
  * (`value` + `unit`, e.g. "4 GB") and snaps to `step`. ←/↓ and →/↑ step,
  * PageDown/PageUp move a tenth of the range, Home/End jump to the ends.
  * Fires `input` while it moves and `change` when it settles, both with
- * `{ value }`. `label` is the accessible name. Form-associated.
+ * `{ value }`. `label` is the accessible name. Form-associated (resets to
+ * its first value).
  */
-export class NsbSlider extends LitElement {
-  static formAssociated = true;
-  static shadowRootOptions = { ...LitElement.shadowRootOptions, delegatesFocus: true };
-
+export class NsbSlider extends FormElement {
   static properties = {
     value: { type: Number, reflect: true },
     min: { type: Number },
     max: { type: Number },
     step: { type: Number },
     unit: {},
-    label: {},
-    name: { reflect: true },
-    disabled: { type: Boolean, reflect: true }
+    label: {}
   };
 
   value = 0;
@@ -37,13 +34,12 @@ export class NsbSlider extends LitElement {
   unit = "";
   /** Accessible name. */
   label = "";
-  name = "";
-  disabled = false;
 
-  private readonly internals = internalsFor(this);
+  private defaultValue = 0;
 
   static styles = [
     tokens,
+    FormElement.formStyles,
     css`
       :host {
         display: inline-flex;
@@ -118,14 +114,23 @@ export class NsbSlider extends LitElement {
         font: 11.5px var(--_mono);
         color: var(--_text-subtle);
       }
-      :host([disabled]) output {
+      :host([disabled]) output,
+      :host(:disabled) output {
         color: var(--_text-muted);
       }
     `
   ];
 
-  protected updated(changed: PropertyValues<this>): void {
-    if (changed.has("value")) setFormValue(this.internals, String(this.value));
+  protected formValue(): string {
+    return String(this.value);
+  }
+
+  protected takeDefaults(): void {
+    this.defaultValue = this.value;
+  }
+
+  protected restoreDefaults(): void {
+    this.value = this.defaultValue;
   }
 
   /** Snap to the step grid inside [min, max]. */
@@ -145,7 +150,7 @@ export class NsbSlider extends LitElement {
   }
 
   private onKey(e: KeyboardEvent): void {
-    if (this.disabled) return;
+    if (this.isDisabled) return;
     const step = this.step > 0 ? this.step : 1;
     const page = Math.max(step, Math.round((this.max - this.min) / 10 / step) * step);
     const by: Record<string, number> = {
@@ -188,11 +193,12 @@ export class NsbSlider extends LitElement {
         aria-valuemax=${this.max}
         aria-valuenow=${this.value}
         aria-valuetext=${text}
-        ?disabled=${this.disabled}
+        aria-describedby=${this.describedBy()}
+        ?disabled=${this.isDisabled}
         @input=${this.onInput}
         @change=${() => emit<NumberDetail>(this, "change", { value: this.value })}
         @keydown=${this.onKey}
-      /><output part="value" aria-hidden="true">${text}</output>`;
+      /><output part="value" aria-hidden="true">${text}</output>${this.descriptionNode()}`;
   }
 }
 

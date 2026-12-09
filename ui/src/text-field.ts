@@ -1,6 +1,7 @@
-import { LitElement, css, html, nothing, type PropertyValues } from "lit";
+import { css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
-import { emit, internalsFor, setFormValue, setValidity } from "./internal/form";
+import { VALID, emit, type Validation } from "./internal/form";
+import { FormElement } from "./internal/form-element";
 import { icons } from "./internal/icons";
 import { uid } from "./internal/ids";
 import { helpText, interaction, tokens } from "./internal/styles";
@@ -17,23 +18,19 @@ export interface ValueDetail {
  * glyph). Slots `prefix` and `suffix` hold affixes. `help` is drawn under
  * the field; `error` replaces it, sets aria-invalid and is announced through
  * aria-describedby. `label` is the accessible name (`nsb-row` fills it in).
- * Fires `input` and `change` with `{ value }`. Form-associated.
+ * Number values are clamped to `min`/`max` on blur and change. Fires
+ * `input` and `change` with `{ value }`. Form-associated: resets to its
+ * first value, `required` makes an empty field invalid (valueMissing).
  */
-export class NsbTextField extends LitElement {
-  static formAssociated = true;
-  static shadowRootOptions = { ...LitElement.shadowRootOptions, delegatesFocus: true };
-
+export class NsbTextField extends FormElement {
   static properties = {
     type: { reflect: true },
     value: {},
-    name: { reflect: true },
     label: {},
     placeholder: {},
     help: {},
     error: { reflect: true },
-    disabled: { type: Boolean, reflect: true },
     readonly: { type: Boolean, reflect: true },
-    required: { type: Boolean, reflect: true },
     mono: { type: Boolean, reflect: true },
     min: { type: Number },
     max: { type: Number },
@@ -44,16 +41,13 @@ export class NsbTextField extends LitElement {
 
   type: TextFieldType = "text";
   value = "";
-  name = "";
   /** Accessible name. */
   label = "";
   placeholder = "";
   help = "";
   /** Error message; non-empty marks the field invalid. */
   error = "";
-  disabled = false;
   readonly = false;
-  required = false;
   /** JetBrains Mono for ids, keys and paths. */
   mono = false;
   min: number | undefined = undefined;
@@ -63,11 +57,12 @@ export class NsbTextField extends LitElement {
   /** Password shown in clear text. */
   revealed = false;
 
-  private readonly internals = internalsFor(this);
   private readonly helpId = uid("help");
+  private defaultValue = "";
 
   static styles = [
     tokens,
+    FormElement.formStyles,
     interaction,
     helpText,
     css`
@@ -113,7 +108,8 @@ export class NsbTextField extends LitElement {
       :host([error]:not([error=""])) .field:focus-within {
         box-shadow: 0 0 0 3px rgba(var(--_err-rgb), 0.16);
       }
-      :host([disabled]) .field {
+      :host([disabled]) .field,
+      :host(:disabled) .field {
         opacity: var(--_disabled);
         pointer-events: none;
       }
@@ -194,9 +190,23 @@ export class NsbTextField extends LitElement {
     `
   ];
 
-  protected updated(changed: PropertyValues<this>): void {
-    if (changed.has("value")) setFormValue(this.internals, this.value);
-    if (changed.has("error")) setValidity(this.internals, this.error);
+  protected formValue(): string {
+    return this.value;
+  }
+
+  protected takeDefaults(): void {
+    this.defaultValue = this.value;
+  }
+
+  protected restoreDefaults(): void {
+    this.value = this.defaultValue;
+  }
+
+  protected validation(): Validation {
+    const anchor = this.renderRoot.querySelector("input") ?? undefined;
+    if (this.error) return { flags: { customError: true }, message: this.error, anchor };
+    if (this.required && this.value === "") return { flags: { valueMissing: true }, message: "Fill in this field.", anchor };
+    return VALID;
   }
 
   private onInput(e: Event): void {
@@ -206,12 +216,30 @@ export class NsbTextField extends LitElement {
   }
 
   private onChange(): void {
+    this.clamp();
     emit<ValueDetail>(this, "change", { value: this.value });
+  }
+
+  private onBlur(): void {
+    if (this.clamp()) emit<ValueDetail>(this, "change", { value: this.value });
+  }
+
+  /** Number fields: pull a typed value back into [min, max]; true if it moved. */
+  private clamp(): boolean {
+    if (this.type !== "number" || this.value === "") return false;
+    const n = Number(this.value);
+    if (!Number.isFinite(n)) return false;
+    let next = n;
+    if (this.min !== undefined) next = Math.max(this.min, next);
+    if (this.max !== undefined) next = Math.min(this.max, next);
+    if (next === n) return false;
+    this.value = String(next);
+    return true;
   }
 
   /** Number fields: move by `dir` steps, clamped, and report it. */
   stepBy(dir: number): void {
-    if (this.type !== "number" || this.disabled || this.readonly) return;
+    if (this.type !== "number" || this.isDisabled || this.readonly) return;
     const step = this.step > 0 ? this.step : 1;
     const current = Number(this.value);
     let next = (Number.isFinite(current) && this.value !== "" ? current : (this.min ?? 0)) + dir * step;
@@ -237,6 +265,7 @@ export class NsbTextField extends LitElement {
     const isNumber = this.type === "number";
     const inputType = this.type === "password" && this.revealed ? "text" : isNumber ? "text" : this.type;
     const message = this.error || this.help;
+    const disabled = this.isDisabled;
     return html`<div class="field" part="field" @click=${() => this.renderRoot.querySelector("input")?.focus()}>
         ${this.type === "search" ? icons.search("lead") : nothing}<slot name="prefix"></slot>
         <input
@@ -253,13 +282,14 @@ export class NsbTextField extends LitElement {
           aria-valuemax=${isNumber && this.max !== undefined ? this.max : nothing}
           aria-label=${this.label || nothing}
           aria-invalid=${this.error ? "true" : nothing}
-          aria-describedby=${message ? this.helpId : nothing}
-          ?disabled=${this.disabled}
+          aria-describedby=${this.describedBy(message ? this.helpId : undefined)}
+          aria-required=${this.required ? "true" : nothing}
+          ?disabled=${disabled}
           ?readonly=${this.readonly}
-          ?required=${this.required}
           spellcheck="false"
           @input=${this.onInput}
           @change=${this.onChange}
+          @blur=${this.onBlur}
           @keydown=${this.onKey}
         />
         <slot name="suffix"></slot>
@@ -269,7 +299,7 @@ export class NsbTextField extends LitElement {
               type="button"
               aria-label=${this.revealed ? "Hide" : "Show"}
               aria-pressed=${String(this.revealed)}
-              ?disabled=${this.disabled}
+              ?disabled=${disabled}
               @click=${() => (this.revealed = !this.revealed)}
             >
               ${this.revealed ? icons.eyeOff() : icons.eye()}
@@ -281,6 +311,7 @@ export class NsbTextField extends LitElement {
               <button type="button" tabindex="-1" aria-label="More" @click=${() => this.stepBy(1)}>${icons.plus()}</button>
             </span>`
           : nothing}
+        ${this.descriptionNode()}
       </div>
       ${message
         ? html`<span id=${this.helpId} class="help ${this.error ? "err" : ""}" part="help"

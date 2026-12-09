@@ -1,5 +1,6 @@
-import { LitElement, css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
-import { emit, internalsFor, setFormValue } from "./internal/form";
+import { css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { emit } from "./internal/form";
+import { FormElement } from "./internal/form-element";
 import { tokens } from "./internal/styles";
 import type { ValueDetail } from "./text-field";
 
@@ -16,32 +17,27 @@ export interface SegmentedOption {
  * `.options`. A sliding indicator sits under the selected item. ←/→ (and
  * ↑/↓) move and select, wrapping and skipping disabled items; Home/End;
  * only the selected item is in the tab order. Fires `change` with
- * `{ value }`. `label` names the group. Form-associated.
+ * `{ value }`. `label` names the group. Form-associated (resets to its
+ * first value).
  */
-export class NsbSegmented extends LitElement {
-  static formAssociated = true;
-  static shadowRootOptions = { ...LitElement.shadowRootOptions, delegatesFocus: true };
-
+export class NsbSegmented extends FormElement {
   static properties = {
     options: { attribute: false },
     value: { reflect: true },
-    label: {},
-    name: { reflect: true },
-    disabled: { type: Boolean, reflect: true }
+    label: {}
   };
 
   options: SegmentedOption[] = [];
   value = "";
   /** Accessible name of the group. */
   label = "";
-  name = "";
-  disabled = false;
 
-  private readonly internals = internalsFor(this);
+  private defaultValue = "";
   private resize: ResizeObserver | undefined;
 
   static styles = [
     tokens,
+    FormElement.formStyles,
     css`
       :host {
         display: inline-flex;
@@ -58,7 +54,8 @@ export class NsbSegmented extends LitElement {
         border-radius: var(--_r-sm);
         isolation: isolate;
       }
-      :host([disabled]) .group {
+      :host([disabled]) .group,
+      :host(:disabled) .group {
         opacity: var(--_disabled);
         pointer-events: none;
       }
@@ -130,8 +127,20 @@ export class NsbSegmented extends LitElement {
   }
 
   protected updated(changed: PropertyValues<this>): void {
-    if (changed.has("value")) setFormValue(this.internals, this.value);
+    super.updated(changed);
     if (changed.has("value") || changed.has("options")) this.measure();
+  }
+
+  protected formValue(): string | null {
+    return this.value || null;
+  }
+
+  protected takeDefaults(): void {
+    this.defaultValue = this.value;
+  }
+
+  protected restoreDefaults(): void {
+    this.value = this.defaultValue;
   }
 
   /** Move the indicator under the selected item (styles only, no re-render). */
@@ -152,7 +161,7 @@ export class NsbSegmented extends LitElement {
 
   private select(i: number, focus = false): void {
     const o = this.options[i];
-    if (!o || o.disabled || this.disabled) return;
+    if (!o || o.disabled || this.isDisabled) return;
     if (focus) void this.updateComplete.then(() => this.items()[i]?.focus());
     if (o.value === this.value) return;
     this.value = o.value;
@@ -193,14 +202,15 @@ export class NsbSegmented extends LitElement {
   render() {
     const sel = this.options.findIndex((o) => o.value === this.value);
     const focusable = sel >= 0 ? sel : this.options.findIndex((o) => !o.disabled);
-    return html`<div class="group" part="control" role="radiogroup" aria-label=${this.label || nothing} aria-disabled=${this.disabled ? "true" : nothing}>
+    return html`<div class="group" part="control" role="radiogroup" aria-label=${this.label || nothing}
+      aria-disabled=${this.isDisabled ? "true" : nothing} aria-describedby=${this.describedBy()}>
       <span class="ind" part="indicator"></span>
       ${this.options.map(
         (o, i) =>
           html`<span
             class="item"
             role="radio"
-            tabindex=${i === focusable && !this.disabled ? "0" : "-1"}
+            tabindex=${i === focusable && !this.isDisabled ? "0" : "-1"}
             aria-checked=${String(i === sel)}
             aria-disabled=${o.disabled ? "true" : nothing}
             @click=${() => this.select(i)}
@@ -208,7 +218,7 @@ export class NsbSegmented extends LitElement {
             >${o.icon ?? nothing}${o.label}</span
           >`
       )}
-    </div>`;
+    </div>${this.descriptionNode()}`;
   }
 }
 
