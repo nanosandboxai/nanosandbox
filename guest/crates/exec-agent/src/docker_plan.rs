@@ -238,6 +238,14 @@ pub fn docker_auth_json(auths: &[DockerRegistryAuth]) -> serde_json::Value {
     serde_json::json!({ "auths": map })
 }
 
+/// Whether a Docker status-file body records `stopped`: the drain's
+/// clean-shutdown marker, which ends dockerd supervision (no restart, no
+/// `ready` report). A missing or unparsable body is not `stopped`.
+pub fn status_is_stopped(body: Option<&[u8]>) -> bool {
+    body.and_then(|b| serde_json::from_slice::<nanosb_protocol::types::DockerStatus>(b).ok())
+        .is_some_and(|s| s.state == nanosb_protocol::types::DockerState::Stopped)
+}
+
 /// Mode of `DOCKER_CONFIG_DIR`: setgid 2770 when it is group-owned by
 /// `developer` (so `docker login` and buildx can write there), else root 0750.
 pub fn docker_config_dir_mode(developer_group: bool) -> u32 {
@@ -512,6 +520,18 @@ mod tests {
             docker_auth_key("my.docker.io.example"),
             "my.docker.io.example"
         );
+    }
+
+    #[test]
+    fn status_is_stopped_only_for_a_stopped_body() {
+        assert!(status_is_stopped(Some(
+            br#"{"state":"stopped","restarts":0,"updated_ms":0}"#
+        )));
+        assert!(!status_is_stopped(Some(
+            br#"{"state":"restarting","restarts":1,"updated_ms":5}"#
+        )));
+        assert!(!status_is_stopped(Some(b"garbage")));
+        assert!(!status_is_stopped(None));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::diag;
 use exec_agent::docker_plan::{
     bridge_precheck, daemon_json, data_disk_tag, docker_auth_json, docker_config_dir_mode,
     dockerd_args, ext4_fs_bytes, mount_fstype, needs_resize, ping_ok, plan_disk, select_data_disk,
-    DiskAction, RestartBudget,
+    status_is_stopped, DiskAction, RestartBudget,
 };
 use nanosb_protocol::types::{DockerState, DockerStatus};
 use runtime_config::{DockerConfig, DockerNetwork};
@@ -405,12 +405,13 @@ fn report(state: DockerState, error: Option<String>, restarts: u32) {
     });
 }
 
-/// State recorded in the status file. A missing or unparsable file is `None`.
-fn read_status_state() -> Option<DockerState> {
-    let body = std::fs::read(runtime_config::DOCKER_STATUS_PATH).ok()?;
-    serde_json::from_slice::<DockerStatus>(&body)
-        .ok()
-        .map(|s| s.state)
+/// Whether the drain marked dockerd `stopped` (see `status_is_stopped`).
+fn drain_requested() -> bool {
+    status_is_stopped(
+        std::fs::read(runtime_config::DOCKER_STATUS_PATH)
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// Ask dockerd on `socket` whether it is serving: `GET /_ping` must answer
@@ -523,11 +524,16 @@ fn restart_dockerd(cfg: &DockerConfig) -> Result<Child, String> {
 /// streak, while the status file's `restarts` stays cumulative. A `stopped`
 /// status (written by the clean-shutdown path before it kills dockerd)
 /// suppresses the restart; a missing or unreadable status file does not.
+///
+/// The drain can race a restart (it reads `/run/docker.pid` before the new
+/// dockerd writes it), so `stopped` is re-checked right before every status
+/// write and restart attempt, and a dockerd that came up after the drain is
+/// terminated instead of being reported `ready`.
 fn supervise(cfg: DockerConfig, child: Child) {
     let mut budget = RestartBudget::default();
     let mut cause = wait_cause(child);
     loop {
-        if read_status_state() == Some(DockerState::Stopped) {
+        if drain_requested() {
             return;
         }
         let Some(delay) = budget.begin_attempt() else {
@@ -545,13 +551,26 @@ fn supervise(cfg: DockerConfig, child: Child) {
             budget.restarts(),
             delay
         ));
+        if drain_requested() {
+            return;
+        }
         report(DockerState::Restarting, Some(cause), budget.restarts());
         std::thread::sleep(delay);
-        if read_status_state() == Some(DockerState::Stopped) {
+        if drain_requested() {
             return;
         }
         cause = match restart_dockerd(&cfg) {
-            Ok(child) => {
+            Ok(mut child) => {
+                if drain_requested() {
+                    // The drain ran while this dockerd was starting and could
+                    // not see its pid: stop it here and keep `stopped`.
+                    diag("docker: drain requested during restart; stopping dockerd");
+                    unsafe {
+                        libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+                    }
+                    let _ = child.wait();
+                    return;
+                }
                 budget.attempt_succeeded();
                 report(DockerState::Ready, None, budget.restarts());
                 wait_cause(child)
