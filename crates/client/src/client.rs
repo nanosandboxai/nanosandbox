@@ -37,6 +37,16 @@ pub struct SandboxClient {
     caps: Vec<Capability>,
 }
 
+/// Drop [`Capability::Unknown`] entries (capabilities from a newer helper that
+/// this client does not understand) so [`SandboxClient::capabilities`] lists
+/// only what this client can gate on.
+fn known_capabilities(caps: &[Capability]) -> Vec<Capability> {
+    caps.iter()
+        .copied()
+        .filter(|c| *c != Capability::Unknown)
+        .collect()
+}
+
 impl SandboxClient {
     /// Connect to the default global helper daemon (`$HOME/.nanosandbox/helper.sock`).
     pub fn local() -> Result<Self> {
@@ -47,7 +57,7 @@ impl SandboxClient {
     pub fn connect(socket: impl Into<PathBuf>) -> Result<Self> {
         let socket = socket.into();
         let conn = Connection::dial(&socket)?;
-        let caps = conn.capabilities().capabilities.clone();
+        let caps = known_capabilities(&conn.capabilities().capabilities);
         Ok(Self {
             backend: Backend::Local {
                 socket,
@@ -62,7 +72,7 @@ impl SandboxClient {
         let name = name.into();
         let socket = sandbox_control_socket(&name);
         let conn = Connection::dial(&socket)?;
-        let caps = conn.capabilities().capabilities.clone();
+        let caps = known_capabilities(&conn.capabilities().capabilities);
         Ok(Self {
             backend: Backend::Local {
                 socket,
@@ -87,9 +97,10 @@ impl SandboxClient {
         &self.caps
     }
 
-    /// Whether the connected helper supports `cap`.
+    /// Whether the connected helper supports `cap`. Always false for
+    /// [`Capability::Unknown`] (a capability newer than this client).
     pub fn supports(&self, cap: Capability) -> bool {
-        self.caps.contains(&cap)
+        cap != Capability::Unknown && self.caps.contains(&cap)
     }
 
     /// Ensure the connected helper supports `cap`, else return an error.
@@ -1271,6 +1282,15 @@ pub fn home() -> PathBuf {
 mod tests {
     use super::*;
     use crate::testserver::FakeHelper;
+
+    #[test]
+    fn known_capabilities_drops_unknown() {
+        let caps = [Capability::Lifecycle, Capability::Unknown, Capability::Exec];
+        assert_eq!(
+            known_capabilities(&caps),
+            vec![Capability::Lifecycle, Capability::Exec]
+        );
+    }
 
     #[test]
     fn client_handshakes_and_pings() {

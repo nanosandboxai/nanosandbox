@@ -46,7 +46,7 @@ The corpus lives in `scenarios/`; each file is one scenario.
 |---|---|---|
 | `id` | string | Unique snake_case identifier. Also used to derive the default socket path, so keep it short enough that `$TMPDIR/nanosb-conf-<pid>-<n>-<id>.sock` stays under the Unix `SUN_LEN` limit (~103 bytes). |
 | `description` | string | One-line human summary. |
-| `capabilities` | string[] | Capabilities the server advertises in the `hello` handshake. |
+| `capabilities` | string[] | Capabilities the server advertises in the `hello` handshake. Names the harness does not know are dropped (never advertised), matching the protocol rule that unknown capabilities are tolerated and treated as unsupported. |
 | `steps` | Step[] | Scripted request/response exchanges, consumed **in order**. |
 | `assert` | object | Free-form SDK-level expectations, interpreted by the driver (see §7). |
 

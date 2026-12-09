@@ -49,8 +49,15 @@ pub enum Capability {
     ///
     /// Advertised when the helper's deps bundle ships a libkrunfw kernel with
     /// the netfilter/bridge/NAT stack. Clients gate `docker.network: bridge`
-    /// on this capability; without it they must use `host` or `none`.
+    /// on this capability; without it they must use `host`.
     DockerBridge,
+    /// A capability this protocol version does not know (sent by a newer
+    /// helper). Deserialization maps any unrecognized string here so older
+    /// clients still complete the handshake. Never advertised, not in
+    /// [`Capability::all`], and [`HelloResponse::supports`] is always false
+    /// for it.
+    #[serde(other)]
+    Unknown,
 }
 
 impl Capability {
@@ -99,6 +106,7 @@ impl Capability {
             Capability::ExecPty => "exec_pty",
             Capability::Docker => "docker",
             Capability::DockerBridge => "docker_bridge",
+            Capability::Unknown => "unknown",
         }
     }
 }
@@ -145,8 +153,10 @@ pub struct HelloResponse {
 }
 
 impl HelloResponse {
+    /// Whether the helper advertised `cap`. Always false for
+    /// [`Capability::Unknown`]: an unrecognized capability gates nothing.
     pub fn supports(&self, cap: Capability) -> bool {
-        self.capabilities.contains(&cap)
+        cap != Capability::Unknown && self.capabilities.contains(&cap)
     }
 }
 
@@ -208,7 +218,11 @@ mod tests {
             );
             assert!(Capability::all().contains(&cap));
         }
-        assert!(serde_json::from_str::<Capability>("\"not_a_capability\"").is_err());
+        // Unknown strings are tolerated (forward compatibility), never errors.
+        assert_eq!(
+            serde_json::from_str::<Capability>("\"not_a_capability\"").unwrap(),
+            Capability::Unknown
+        );
     }
 
     #[test]
@@ -217,6 +231,24 @@ mod tests {
         for c in Capability::all() {
             assert!(seen.insert(c.as_str()), "duplicate {}", c.as_str());
         }
+    }
+
+    #[test]
+    fn unknown_capability_deserializes_to_unknown() {
+        let json = r#"{"protocol":"1.0.0","helper_version":"9.9.9",
+            "capabilities":["lifecycle","teleport","docker"]}"#;
+        let h: HelloResponse = serde_json::from_str(json).expect("tolerates unknown caps");
+        assert_eq!(
+            h.capabilities,
+            vec![
+                Capability::Lifecycle,
+                Capability::Unknown,
+                Capability::Docker
+            ]
+        );
+        assert!(h.supports(Capability::Lifecycle));
+        assert!(!h.supports(Capability::Unknown));
+        assert!(!Capability::all().contains(&Capability::Unknown));
     }
 
     #[test]
