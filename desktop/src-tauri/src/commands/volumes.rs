@@ -114,8 +114,28 @@ fn canonical(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
+/// `p` (absolute, no `..`) with its nearest existing ancestor canonicalised
+/// and the missing rest re-appended, so a symlinked parent resolves.
+fn canonical_missing(p: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut cur = p;
+    while !cur.exists() {
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+    let mut out = canonical(cur);
+    out.extend(rest.iter().rev());
+    out
+}
+
 /// Check an "Existing folder" for a volume and return the path to send:
-/// absolute; canonicalised when it exists (and then a directory); never the
+/// absolute; canonicalised when it exists (and then a directory), else its
+/// nearest existing ancestor canonicalised with the rest re-appended; never the
 /// filesystem root, the user's home itself, or anything inside
 /// `nanosb_home` (the app's and runtime's own state).
 pub fn check_external_dir(
@@ -152,7 +172,7 @@ pub fn check_external_dir(
         }
         canonical(raw)
     } else {
-        raw.to_path_buf()
+        canonical_missing(raw)
     };
     if path.parent().is_none() {
         return refuse("A volume can't use the filesystem root; choose a folder inside it.".into());
@@ -505,6 +525,35 @@ mod tests {
         );
         // A folder that does not exist yet is sent as given (the runtime creates it).
         assert_eq!(check(&s(&home.join("new"))).unwrap(), s(&home.join("new")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_folder_under_a_symlinked_parent_resolves_its_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let state = root.join("nsb");
+        let home = root.join("home");
+        std::fs::create_dir_all(state.join("volumes")).unwrap();
+        std::fs::create_dir_all(home.join("real")).unwrap();
+        std::os::unix::fs::symlink(&state, home.join("into-state")).unwrap();
+        std::os::unix::fs::symlink(&home, root.join("home-link")).unwrap();
+        std::os::unix::fs::symlink(home.join("real"), home.join("real-link")).unwrap();
+        let check = |p: &Path| check_external_dir(&p.to_string_lossy(), &state, Some(&home));
+
+        // Through a symlink into the state, one or more levels deep.
+        let err = check(&home.join("into-state/new")).unwrap_err();
+        assert!(err.message.contains("own state"), "{err:?}");
+        assert!(check(&home.join("into-state/a/b")).is_err());
+        // The parent is a link to home: a new folder in it is fine, sent resolved.
+        assert_eq!(
+            check(&root.join("home-link/new")).unwrap(),
+            home.join("new").to_string_lossy()
+        );
+        assert_eq!(
+            check(&home.join("real-link/x/y")).unwrap(),
+            home.join("real/x/y").to_string_lossy()
+        );
     }
 
     #[test]
