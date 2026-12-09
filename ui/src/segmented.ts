@@ -1,6 +1,7 @@
 import { css, html, nothing, type PropertyValues, type TemplateResult } from "lit";
 import { emit } from "./internal/form";
 import { FormElement } from "./internal/form-element";
+import { placeIndicator } from "./internal/motion";
 import { tokens } from "./internal/styles";
 import type { ValueDetail } from "./text-field";
 
@@ -150,14 +151,8 @@ export class NsbSegmented extends FormElement {
 
   /** Move the indicator under the selected item (styles only, no re-render). */
   private measure(): void {
-    const ind = this.renderRoot.querySelector<HTMLElement>(".ind");
-    const on = this.renderRoot.querySelector<HTMLElement>('.item[aria-checked="true"]');
-    if (!ind) return;
-    // Slide only once the indicator has a place to slide from.
-    ind.classList.toggle("animate", ind.offsetWidth > 0);
-    ind.hidden = !on;
-    ind.style.width = `${on?.offsetWidth ?? 0}px`;
-    ind.style.transform = `translateX(${on?.offsetLeft ?? 0}px)`;
+    const q = (sel: string) => this.renderRoot.querySelector<HTMLElement>(sel);
+    placeIndicator(q(".ind"), q('.item[aria-checked="true"]'));
   }
 
   private items(): HTMLElement[] {

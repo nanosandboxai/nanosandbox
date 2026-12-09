@@ -27,6 +27,9 @@ export { NsbDialog } from "./dialog";
 export { NsbMenu, type MenuItem, type MenuEntry } from "./menu";
 export { NsbSheet } from "./sheet";
 export type { CloseDetail } from "./internal/overlay";
+export { NsbTabs, type TabItem } from "./tabs";
+export { NsbNavList, NsbNavItem, type NavVariant } from "./nav-list";
+export { NsbTable, type TableColumn, type TableRow, type TableCell, type SelectionDetail } from "./table";
 
 /** Every tag this kit defines (kept in sync by tests/gallery.test.ts). */
 export const KIT_TAGS: readonly string[] = [
@@ -53,5 +56,9 @@ export const KIT_TAGS: readonly string[] = [
   "nsb-skeleton",
   "nsb-dialog",
   "nsb-menu",
-  "nsb-sheet"
+  "nsb-sheet",
+  "nsb-tabs",
+  "nsb-nav-list",
+  "nsb-nav-item",
+  "nsb-table"
 ];

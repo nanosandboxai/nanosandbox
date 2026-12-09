@@ -34,7 +34,10 @@
     "./skeleton": "./src/skeleton.ts",
     "./dialog": "./src/dialog.ts",
     "./menu": "./src/menu.ts",
-    "./sheet": "./src/sheet.ts"
+    "./sheet": "./src/sheet.ts",
+    "./tabs": "./src/tabs.ts",
+    "./nav-list": "./src/nav-list.ts",
+    "./table": "./src/table.ts"
   },
   "scripts": {
     "dev": "vite",

@@ -11,6 +11,9 @@ import type { NsbDialog } from "./src/dialog";
 import type { MenuEntry } from "./src/menu";
 import type { NsbProgress } from "./src/progress";
 import type { NsbSheet } from "./src/sheet";
+import type { StatusTone } from "./src/status-dot";
+import type { TableColumn, TableRow } from "./src/table";
+import type { TabItem } from "./src/tabs";
 import type { SelectOption } from "./src/select";
 
 const root = document.documentElement;
@@ -78,6 +81,8 @@ function applyPrefs(): void {
   root.dataset.theme = theme;
   if (reduce) root.dataset.motion = "reduce";
   else delete root.dataset.motion;
+  const note = document.getElementById("motion-note");
+  if (note) note.textContent = motionNote();
 }
 
 /* ---------- 01 · foundations data ---------- */
@@ -829,6 +834,197 @@ function overlays(): TemplateResult {
   </section>`;
 }
 
+/* ---------- 07 · navigation ---------- */
+const TABS: TabItem[] = [
+  { value: "overview", label: "Overview" },
+  { value: "logs", label: "Logs", count: 128 },
+  { value: "files", label: "Files", count: 3 },
+  { value: "env", label: "Env" },
+  { value: "snapshots", label: "Snapshots" }
+];
+const TAB_STATES: TabItem[] = [
+  { value: "overview", label: "Overview" },
+  { value: "logs", label: "Logs", count: 128, state: "hover" },
+  { value: "files", label: "Files", count: 3, state: "focus" },
+  { value: "snapshots", label: "Snapshots", disabled: true }
+];
+
+function navigation(): TemplateResult {
+  const state = (cap: string, el: TemplateResult) => html`<div><div class="g-cap g-mono">${cap}</div>${el}</div>`;
+  const railState = (cap: string, el: TemplateResult) => html`<div class="g-stack" style="gap:6px;align-items:center">${el}<span class="g-cap g-mono">${cap}</span></div>`;
+  return html`<section class="g-sec" id="navigation">
+    ${head("07", "Navigation", "Where you are and where you can go. Accent marks the current place, nothing else.", ["nsb-tabs", "nsb-nav-list", "nsb-nav-item"])}
+    <div class="g-spec">
+      <header><h3>Tabs · underline</h3><p>← → move, Home/End; the underline slides.</p></header>
+      <div class="g-body g-stack" style="gap:18px">
+        <div><p class="g-ch" style="margin:0 0 10px">Live</p><nsb-tabs label="Sandbox" .tabs=${TABS} value="overview"></nsb-tabs></div>
+        <div>
+          <p class="g-ch" style="margin:0 0 10px">States · selected, hover, focus, disabled</p>
+          <nsb-tabs label="Sandbox states" .tabs=${TAB_STATES} value="overview"></nsb-tabs>
+        </div>
+      </div>
+    </div>
+    <div class="g-spec">
+      <header><h3>Nav list &amp; rail</h3><p>The Settings sidebar and the main rail share one item model: 18 px monochrome icon, accent tint + bar when current.</p></header>
+      <div class="g-body flush" style="display:grid;grid-template-columns:52px 220px minmax(0,1fr)">
+        <nsb-nav-list variant="rail" label="Main" value="settings">
+          <nsb-nav-item value="workspace" label="Workspace">${I.grid("icon")}</nsb-nav-item>
+          <nsb-nav-item value="sandboxes" label="Sandboxes" count="5">${I.box("icon")}</nsb-nav-item>
+          <nsb-nav-item value="images" label="Images">${I.layers("icon")}</nsb-nav-item>
+          <nsb-nav-item value="volumes" label="Volumes">${I.disk("icon")}</nsb-nav-item>
+          <nsb-nav-item value="secrets" label="Secrets">${I.key("icon")}</nsb-nav-item>
+          <span style="flex:1;min-height:24px"></span>
+          <nsb-nav-item value="settings" label="Settings">${I.gear("icon")}</nsb-nav-item>
+        </nsb-nav-list>
+        <nsb-nav-list label="Settings" value="keys" style="border-right:1px solid var(--border-subtle)">
+          <nsb-text-field type="search" label="Find a setting" placeholder="Find a setting" style="width:auto;margin:0 4px 10px"></nsb-text-field>
+          <div data-group>Sandboxes</div>
+          <nsb-nav-item value="sandboxes">${I.box("icon")}Sandboxes</nsb-nav-item>
+          <nsb-nav-item value="keys" count="4">${I.key("icon")}Provider keys</nsb-nav-item>
+          <div data-group>System</div>
+          <nsb-nav-item value="runtime">${I.disk("icon")}Runtime &amp; storage</nsb-nav-item>
+          <nsb-nav-item value="terminal">${I.terminal("icon")}Terminal &amp; appearance</nsb-nav-item>
+          <div data-group>App</div>
+          <nsb-nav-item value="about">${I.info("icon")}About</nsb-nav-item>
+        </nsb-nav-list>
+        <div class="g-stack" style="padding:16px 20px;gap:18px">
+          <div>
+            <p class="g-ch" style="margin:0 0 10px">Nav item states</p>
+            <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px;max-width:460px">
+              ${state("default", html`<nsb-nav-item>${I.disk("icon")}Runtime &amp; storage</nsb-nav-item>`)}
+              ${state("hover", html`<nsb-nav-item data-state="hover">${I.disk("icon")}Runtime &amp; storage</nsb-nav-item>`)}
+              ${state("focus-visible", html`<nsb-nav-item data-state="focus">${I.disk("icon")}Runtime &amp; storage</nsb-nav-item>`)}
+              ${state("current", html`<nsb-nav-item current style="margin-left:8px">${I.disk("icon")}Runtime &amp; storage</nsb-nav-item>`)}
+            </div>
+          </div>
+          <div>
+            <p class="g-ch" style="margin:0 0 10px">Rail item states</p>
+            <div class="g-flex" style="gap:22px;padding-left:10px">
+              ${railState("default", html`<nsb-nav-item variant="rail" label="Images">${I.layers("icon")}</nsb-nav-item>`)}
+              ${railState("hover", html`<nsb-nav-item variant="rail" label="Images" data-state="hover">${I.layers("icon")}</nsb-nav-item>`)}
+              ${railState("focus", html`<nsb-nav-item variant="rail" label="Images" data-state="focus">${I.layers("icon")}</nsb-nav-item>`)}
+              ${railState("current", html`<nsb-nav-item variant="rail" label="Images" current>${I.layers("icon")}</nsb-nav-item>`)}
+              ${railState("badge", html`<nsb-nav-item variant="rail" label="Sandboxes" count="5">${I.box("icon")}</nsb-nav-item>`)}
+            </div>
+          </div>
+          <span class="g-cap">Icons stay monochrome (<span class="g-mono">--text-muted</span>); only the current item's icon takes <span class="g-mono">--accent</span>. No coloured tiles.</span>
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
+/* ---------- 08 · data ---------- */
+const TABLE_COLUMNS: TableColumn[] = [
+  { key: "name", label: "Name", sortable: true },
+  { key: "agent", label: "Agent" },
+  { key: "status", label: "Status" },
+  { key: "branch", label: "Branch" },
+  { key: "cpu", label: "CPU", align: "end" },
+  { key: "mem", label: "Memory", align: "end" },
+  { key: "up", label: "Uptime", align: "end" }
+];
+const SANDBOXES: [string, string, StatusTone, string, string, string, string, string][] = [
+  ["api-refactor", "claude", "ok", "running", "nanosb/a3f9c1", "38%", "1.8 GB", "14m"],
+  ["docs-sweep", "codex", "ok", "running", "nanosb/7be210", "12%", "1.1 GB", "52m"],
+  ["flaky-tests", "goose", "warn", "starting", "nanosb/c41d08", "—", "—", "8s"],
+  ["ui-kit", "opencode", "idle", "stopped", "nanosb/91aa4e", "—", "—", "—"],
+  ["perf-probe", "aider", "error", "error", "nanosb/5d02f7", "—", "—", "—"],
+  ["shim-spec", "claude", "ok", "running", "nanosb/e8811c", "21%", "2.0 GB", "3h"],
+  ["sdk-go", "codex", "ok", "running", "nanosb/40ab9d", "7%", "0.9 GB", "2h"],
+  ["migrations", "claude", "idle", "stopped", "nanosb/13ce70", "—", "—", "—"],
+  ["release-notes", "goose", "ok", "running", "nanosb/b7f3a2", "4%", "0.7 GB", "26m"]
+];
+const TABLE_ROWS: TableRow[] = SANDBOXES.map(([name, agent, tone, status, branch, cpu, mem, up], i) => ({
+  id: name,
+  label: name,
+  state: i === 1 ? "hover" : undefined,
+  cells: {
+    name: html`<span class="g-mono" style="color:var(--text)">${name}</span>`,
+    agent,
+    status: html`<nsb-status-dot tone=${tone} ?pulse=${tone === "warn"}>${status}</nsb-status-dot>`,
+    branch: html`<nsb-chip tone="info">${branch}</nsb-chip>`,
+    cpu,
+    mem,
+    up
+  }
+}));
+const rowActions = () =>
+  html`<nsb-icon-button size="sm" label="Open terminal" tabindex="-1">${I.terminal()}</nsb-icon-button
+    ><nsb-icon-button size="sm" label="More" tabindex="-1">${I.more()}</nsb-icon-button>`;
+
+function data(): TemplateResult {
+  return html`<section class="g-sec" id="data">
+    ${head("08", "Data", "Light tables: sticky header, hover, selection, row actions on hover.", ["nsb-table"])}
+    <div class="g-spec">
+      <header><h3>Table</h3><p>Scroll it: the header sticks and gains a shadow. Click a row to select; ↑ ↓ move, Space toggles.</p></header>
+      <div class="g-body">
+        <nsb-table
+          label="Sandboxes"
+          selectable
+          style="--table-max-height:236px"
+          .columns=${TABLE_COLUMNS}
+          .rows=${TABLE_ROWS}
+          .selected=${["flaky-tests"]}
+          .rowActions=${rowActions}
+        ></nsb-table>
+        <div class="g-flex" style="margin-top:10px;gap:18px">
+          <span class="g-cap g-mono">row 2: hover</span><span class="g-cap g-mono">row 3: selected (accent tint + 2 px bar)</span
+          ><span class="g-cap g-mono">header: sticky</span>
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
+/* ---------- 09 · motion ---------- */
+const MOTION: [string, string, string, string][] = [
+  ["State layer, switch, checkbox", "opacity/transform · fast · standard", "same", "instant thumb; layer fades"],
+  ["Tooltip", "fade + 2 px · base · decelerate · 400 ms delay", "fade · fast · accelerate", "fade only"],
+  ["Menu, select list, popover", "fade + scale .96 + 4 px · base · decelerate", "fade + scale · fast · accelerate", "fade only, fast"],
+  ["Toast", "fade + 8 px up · base · decelerate", "fade · fast · accelerate", "fade only, fast"],
+  ["Dialog + scrim", "fade + scale .96 · base · emphasized", "fade · fast · accelerate", "fade only, fast"],
+  ["Sheet (side, bottom)", "fade + 24 px slide · slow · emphasized", "fade + slide · base · accelerate", "fade only, fast"],
+  ["Tab / segmented indicator", "transform + width · base · standard", "", "jumps"],
+  ["Spinner, indeterminate bar, skeleton", "continuous loops", "", "spinner slows, bar pulses, skeleton static"]
+];
+const motionNote = () => (reduce ? "Reduced motion: opacity only, 120 ms" : "Full motion");
+
+function motion(): TemplateResult {
+  return html`<section class="g-sec" id="motion">
+    ${head("09", "Motion", "Enter decelerates, leave accelerates and is quicker. Toggle “Reduce motion” at the top to compare.", ["ui/src/internal/motion.ts"])}
+    <div class="g-spec">
+      <header><h3>Playground</h3><p>Each trigger runs the real enter, then Esc / click-away / timer runs the leave.</p></header>
+      <div class="g-body g-stack" style="gap:16px">
+        <div class="g-flex">
+          <nsb-button variant="filled" @click=${showSuccess}>${I.bell("icon")}Toast</nsb-button>
+          <nsb-menu label="Sandbox actions" .items=${MENU} @select=${onMenu} style="--menu-width:230px"
+            ><nsb-button slot="trigger">${I.more("icon")}Menu</nsb-button></nsb-menu
+          >
+          <nsb-button @click=${live("live-dialog")}>${I.stack("icon")}Dialog</nsb-button>
+          <nsb-button @click=${live("live-sheet")}>${I.layout("icon")}Sheet</nsb-button>
+          <span class="g-cap" id="motion-note" style="margin-left:6px">${motionNote()}</span>
+        </div>
+        <table class="g-motion-table">
+          <thead>
+            <tr><th>Element</th><th>Enter</th><th>Leave</th><th>Reduced motion</th></tr>
+          </thead>
+          <tbody>
+            ${MOTION.map(
+              ([el, enter, leave, reduced]) =>
+                html`<tr>
+                  <td>${el}</td>
+                  ${leave ? html`<td><code>${enter}</code></td><td><code>${leave}</code></td>` : html`<td colspan="2"><code>${enter}</code></td>`}
+                  <td>${reduced}</td>
+                </tr>`
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>`;
+}
+
 /* ---------- page ---------- */
 function head(num: string, title: string, sub: string, tags: string[]): TemplateResult {
   return html`<header class="g-sec-head">
@@ -868,7 +1064,7 @@ function page(): TemplateResult {
         ></nsb-switch>
       </div>
     </div>
-    <main>${foundations()} ${actions()} ${inputs()} ${layout()} ${feedback()} ${overlays()}</main>
+    <main>${foundations()} ${actions()} ${inputs()} ${layout()} ${feedback()} ${overlays()} ${navigation()} ${data()} ${motion()}</main>
     <nsb-dialog id="live-dialog" tone="danger" heading="Remove sandbox?">${dialogContent()}</nsb-dialog>
     <nsb-sheet id="live-sheet" heading="Environment" sub="Variables for this sandbox. Secrets come from your Keychain.">${sheetContent()}</nsb-sheet>
     <nsb-toaster></nsb-toaster>`;

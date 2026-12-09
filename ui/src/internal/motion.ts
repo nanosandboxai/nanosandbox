@@ -40,3 +40,16 @@ export function nextFrame(fn: () => void): void {
   if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => fn());
   else setTimeout(fn, 0);
 }
+
+/**
+ * Slide a selection indicator (segmented, tabs) under `on`, styles only.
+ * It animates only once it has a place to slide from, so it does not grow
+ * in from the left on first paint.
+ */
+export function placeIndicator(ind: HTMLElement | null, on: HTMLElement | null): void {
+  if (!ind) return;
+  ind.classList.toggle("animate", ind.offsetWidth > 0);
+  ind.hidden = !on;
+  ind.style.width = `${on?.offsetWidth ?? 0}px`;
+  ind.style.transform = `translateX(${on?.offsetLeft ?? 0}px)`;
+}
