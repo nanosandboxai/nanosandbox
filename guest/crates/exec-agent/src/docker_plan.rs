@@ -205,12 +205,35 @@ pub fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-/// Docker client `config.json` body: `{"auths": {"<host>": {"auth": base64("user:pass")}}}`.
+/// The key the Docker CLI looks up for Docker Hub credentials.
+pub const DOCKER_HUB_AUTH_KEY: &str = "https://index.docker.io/v1/";
+
+/// `config.json` `auths` key for a registry host. Docker Hub (`docker.io`,
+/// `index.docker.io`, `registry-1.docker.io`, with or without a scheme or
+/// path) maps to [`DOCKER_HUB_AUTH_KEY`], the only key the Docker CLI checks
+/// for Hub; every other host is used verbatim.
+pub fn docker_auth_key(host: &str) -> String {
+    let bare = host
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let name = bare.split('/').next().unwrap_or(bare).to_ascii_lowercase();
+    match name.as_str() {
+        "docker.io" | "index.docker.io" | "registry-1.docker.io" => DOCKER_HUB_AUTH_KEY.to_string(),
+        _ => host.to_string(),
+    }
+}
+
+/// Docker client `config.json` body: `{"auths": {"<key>": {"auth": base64("user:pass")}}}`,
+/// keyed by [`docker_auth_key`].
 pub fn docker_auth_json(auths: &[DockerRegistryAuth]) -> serde_json::Value {
     let mut map = serde_json::Map::new();
     for a in auths {
         let token = base64_encode(format!("{}:{}", a.username, a.password).as_bytes());
-        map.insert(a.host.clone(), serde_json::json!({ "auth": token }));
+        map.insert(
+            docker_auth_key(&a.host),
+            serde_json::json!({ "auth": token }),
+        );
     }
     serde_json::json!({ "auths": map })
 }
@@ -465,6 +488,29 @@ mod tests {
         assert_eq!(
             v,
             serde_json::json!({"auths": {"ghcr.io": {"auth": "dTpw"}}})
+        );
+    }
+
+    #[test]
+    fn auth_json_keys_docker_hub_as_the_cli_expects() {
+        for host in [
+            "docker.io",
+            "index.docker.io",
+            "registry-1.docker.io",
+            "Docker.IO",
+            "https://index.docker.io/v1/",
+        ] {
+            let v = docker_auth_json(&[auth(host, "u", "p")]);
+            assert_eq!(
+                v["auths"]["https://index.docker.io/v1/"]["auth"], "dTpw",
+                "{host}"
+            );
+            assert_eq!(v["auths"].as_object().unwrap().len(), 1, "{host}");
+        }
+        assert_eq!(docker_auth_key("ghcr.io"), "ghcr.io");
+        assert_eq!(
+            docker_auth_key("my.docker.io.example"),
+            "my.docker.io.example"
         );
     }
 

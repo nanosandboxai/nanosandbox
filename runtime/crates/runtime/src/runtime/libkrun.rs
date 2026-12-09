@@ -172,6 +172,31 @@ fn docker_guest_env(
     }
 }
 
+/// Registry credentials (`NANOSB_DOCKER_AUTH`) may only reach the guest through
+/// the private boot env file (`<agent mount>/env`). Without one (the legacy
+/// runtime mode, or next mode with no `agent` extra mount) the env is placed on
+/// the kernel command line, which is world-readable in the guest
+/// (`/proc/cmdline`), so drop them. Returns why they were dropped, never the
+/// values.
+fn drop_docker_auth_without_env_file(
+    env: &mut HashMap<String, String>,
+    runtime_mode: &str,
+    extra_mounts: &[ExtraMount],
+) -> Option<&'static str> {
+    if !env.contains_key(crate::config::DOCKER_AUTH_ENV) {
+        return None;
+    }
+    let reason = if runtime_mode != "next" {
+        "the legacy runtime mode has no boot env file"
+    } else if !extra_mounts.iter().any(|m| m.tag == "agent") {
+        "no `agent` extra mount carries the boot env file"
+    } else {
+        return None;
+    };
+    env.remove(crate::config::DOCKER_AUTH_ENV);
+    Some(reason)
+}
+
 /// Write the boot env file (it holds sandbox secrets and registry credentials)
 /// owner-only: any previous file is removed and the new one is created 0600, so
 /// it is never readable by others, not even briefly.
@@ -657,6 +682,16 @@ pub fn handle_boot_vm_subprocess() -> ! {
     }
     if let Some((key, value)) = docker_host_env(config.docker.as_ref()) {
         env.insert(key, value);
+    }
+    if let Some(reason) =
+        drop_docker_auth_without_env_file(&mut env, &config.runtime_mode, &config.extra_mounts)
+    {
+        eprintln!(
+            "internal-boot-vm: warning: dropping {} (registry credentials): {}; \
+             the env would land on the kernel command line",
+            crate::config::DOCKER_AUTH_ENV,
+            reason
+        );
     }
 
     let args_refs: Vec<&str> = config.command_args.iter().map(|s| s.as_str()).collect();
@@ -2999,6 +3034,46 @@ mod tests {
         write_private_env_file(&path, b"").unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn docker_auth_dropped_without_boot_env_file() {
+        let auth_env = || {
+            HashMap::from([
+                (
+                    crate::config::DOCKER_AUTH_ENV.to_string(),
+                    "[{\"password\":\"p\"}]".to_string(),
+                ),
+                ("KEEP".to_string(), "1".to_string()),
+            ])
+        };
+        let agent = ExtraMount {
+            tag: "agent".to_string(),
+            host_path: "/tmp/a".to_string(),
+            target: "/agent".to_string(),
+            readonly: false,
+        };
+
+        // Next mode with the agent mount: the env file carries it; kept.
+        let mut env = auth_env();
+        assert!(drop_docker_auth_without_env_file(&mut env, "next", &[agent.clone()]).is_none());
+        assert!(env.contains_key(crate::config::DOCKER_AUTH_ENV));
+
+        // Next mode without the agent mount: dropped.
+        let mut env = auth_env();
+        assert!(drop_docker_auth_without_env_file(&mut env, "next", &[]).is_some());
+        assert!(!env.contains_key(crate::config::DOCKER_AUTH_ENV));
+        assert!(env.contains_key("KEEP"));
+
+        // Legacy mode: dropped even with an agent mount.
+        let mut env = auth_env();
+        let reason = drop_docker_auth_without_env_file(&mut env, "legacy", &[agent]).unwrap();
+        assert!(reason.contains("legacy"), "{reason}");
+        assert!(!env.contains_key(crate::config::DOCKER_AUTH_ENV));
+
+        // No credentials: nothing to do.
+        let mut env = HashMap::new();
+        assert!(drop_docker_auth_without_env_file(&mut env, "legacy", &[]).is_none());
     }
 
     #[test]

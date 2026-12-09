@@ -113,7 +113,15 @@ and how each is contained.
 
   The workload's own environment also carries `NANOSB_DOCKER_AUTH` (init
   loads the env file for it); the exec-agent unsets it, so exec sessions do
-  not inherit it. The exec-agent writes `config.json` atomically, and only
+  not inherit it. Scrubbing it from a workload `command` (PID 1, exec'd by the
+  init, not by the exec-agent, which runs as a sibling) needs a change to the
+  libkrun fork's init and is a follow-up; without a `command` the exec-agent is
+  PID 1 and there is no other workload. The runtime refuses to put
+  `NANOSB_DOCKER_AUTH` on the kernel command line: with no boot env file
+  (legacy mode, or next mode without an `agent` extra mount) it drops the
+  credentials and logs why. `auths` keys are the registry host verbatim,
+  except Docker Hub (`docker.io`, `index.docker.io`, `registry-1.docker.io`),
+  which is keyed `https://index.docker.io/v1/` as the Docker CLI expects. The exec-agent writes `config.json` atomically, and only
   once `/run` is a tmpfs, so the Docker copy never lands on the data disk.
   `/run/nanosb/docker` is setgid 2770 `root:developer`, so the workload's
   `docker login` and buildx can keep state under `DOCKER_CONFIG`; without a
@@ -121,8 +129,10 @@ and how each is contained.
   run with `DOCKER_CONFIG=/run/nanosb/docker`. Remaining edges:
   `DOCKER_CONFIG` is exported to the workload even when the guest refused or
   failed to write `config.json` (the Docker CLI then finds no credentials), and
-  credentials are not re-resolved on `nanosb restart` (the helper records no
-  origin for them). Unlinking `agent/env` after boot is a follow-up for the
+  credentials are not re-resolved on a cold restart: a spec-origin sandbox
+  restarted through the helper (`start_or_restart` → `restart_sandbox`) boots
+  without registry auths, exactly like its sandbox secrets, because the helper
+  records no source to re-resolve them from. Unlinking `agent/env` after boot is a follow-up for the
   whole secrets channel.
 
 ## 4. Current state (Tier 1 daemon + Tier 2 bridge networking)

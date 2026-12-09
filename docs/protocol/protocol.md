@@ -303,6 +303,25 @@ depend on the runtime crate.
   guest `/agent/env`), and the guest writes them to
   `/run/nanosb/docker/config.json` on the `/run` tmpfs (mode 0640, group
   `developer`). The workload gets `DOCKER_CONFIG=/run/nanosb/docker`.
+  `auths` is keyed by `host` verbatim, except Docker Hub: `docker.io`,
+  `index.docker.io` and `registry-1.docker.io` are written under
+  `https://index.docker.io/v1/`, the key the Docker CLI looks up for Hub.
+  Exposure and limits:
+  - With a workload `command`, the workload process (PID 1, started by the
+    guest init from the env file) also inherits `NANOSB_DOCKER_AUTH` with the
+    plaintext passwords. The exec-agent unsets it only in its own env (so exec
+    sessions do not inherit it); scrubbing it from the workload needs the
+    libkrun fork's init. Without a `command` the exec-agent is PID 1 and no
+    workload inherits it.
+  - The credentials only travel in the boot env file. When there is none (the
+    legacy runtime mode, or next mode without an `agent` extra mount) the
+    runtime drops `NANOSB_DOCKER_AUTH` with a warning rather than put it on the
+    kernel command line.
+  - A spec-origin sandbox cold-restarted through the helper (`start` /
+    `restart` of a stopped sandbox: `start_or_restart` → `restart_sandbox`)
+    boots without registry auths, exactly like its sandbox secrets: the helper
+    records no source to re-resolve them from. Recreate the sandbox with the
+    spec to restore them.
 - **`DockerState`** — `starting` | `ready` | `restarting` | `failed` | `stopped`.
 - **`DockerStatus`** — `{ state, error?, restarts, updated_ms }`. The guest
   writes it atomically to `/run/nanosb/docker-status.json` (`updated_ms` is
