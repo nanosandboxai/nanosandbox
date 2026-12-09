@@ -169,13 +169,47 @@ pub fn prepare_supervisor_spawn(
     })
 }
 
+/// Free bytes available to unprivileged users on the filesystem holding `dir`.
+#[cfg(unix)]
+fn free_space_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_dir = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c_dir.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+}
+
+#[cfg(not(unix))]
+fn free_space_bytes(_dir: &Path) -> Option<u64> {
+    None
+}
+
+/// The data disk is sparse, so oversubscription is allowed; warn (never fail)
+/// when the host filesystem has less free space than the disk's apparent size.
+fn warn_if_low_free_space(dir: &Path, data_size_bytes: u64) {
+    if let Some(free) = free_space_bytes(dir) {
+        if free < data_size_bytes {
+            eprintln!(
+                "warning: docker data disk is {} bytes but only {} bytes are free on {}; \
+                 the sparse image can run out of host space",
+                data_size_bytes,
+                free,
+                dir.display()
+            );
+        }
+    }
+}
+
 /// When Docker is enabled, allocate a sparse raw ext4 data disk for
 /// `/var/lib/docker` and register it as a disk-image mount on the config.
 ///
 /// Idempotent across restarts: the image is created only if missing, grown
 /// (never shrunk) if smaller than the requested size, and a mount is added only
 /// if no `/var/lib/docker` disk-image mount already exists. Strict no-op when
-/// Docker is absent or disabled. Guest-side mkfs/mount is D4 — not done here.
+/// Docker is absent or disabled. The image is sparse and not reserved up front; see
+/// `warn_if_low_free_space`. Guest-side mkfs/mount lives in the exec-agent.
 fn ensure_docker_data_disk(
     config: &mut runtime_config::SandboxConfig,
     sandbox_dir: &std::path::Path,
@@ -192,6 +226,7 @@ fn ensure_docker_data_disk(
     }
     std::fs::create_dir_all(sandbox_dir)?;
     let image = sandbox_dir.join("docker-data.img");
+    warn_if_low_free_space(sandbox_dir, size);
     if !image.exists() {
         std::fs::File::create(&image)?.set_len(size)?;
     } else {
@@ -373,6 +408,45 @@ mod tests {
             std::fs::metadata(&img).unwrap().len(),
             runtime_config::DOCKER_MIN_DATA_SIZE_BYTES
         );
+
+        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+        std::env::remove_var("NANOSB_HOME");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn prepare_spawn_with_docker_grows_existing_image() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "nanosb-host-deploy-docker-grow-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let guest_bin = tmp.join("guest-bin");
+        std::fs::create_dir_all(&guest_bin).unwrap();
+        std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
+
+        std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+        std::env::set_var("NANOSB_HOME", tmp.join("home"));
+
+        let gib = 1u64 << 30;
+        let mut spec = nanosb_protocol::SandboxSpec::new("alpine");
+        spec.name = Some("host-deploy-docker-grow-test".to_string());
+        let mut spawn_with = |size: u64| {
+            spec.docker = Some(nanosb_protocol::DockerConfig {
+                enabled: true,
+                data_size_bytes: size,
+                ..Default::default()
+            });
+            prepare_supervisor_spawn(&spec).unwrap()
+        };
+        let sp = spawn_with(gib);
+        let img = sp.sandbox_dir.join("docker-data.img");
+        assert_eq!(std::fs::metadata(&img).unwrap().len(), gib);
+        spawn_with(2 * gib);
+        assert_eq!(std::fs::metadata(&img).unwrap().len(), 2 * gib);
+        spawn_with(gib);
+        assert_eq!(std::fs::metadata(&img).unwrap().len(), 2 * gib);
 
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         std::env::remove_var("NANOSB_HOME");
