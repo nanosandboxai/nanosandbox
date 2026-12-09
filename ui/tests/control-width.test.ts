@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import "../src/row";
+import "../src/combobox";
 import "../src/select";
 import "../src/segmented";
 import "../src/shortcut-field";
@@ -10,8 +11,9 @@ import { mount, part } from "./helpers";
 import tokens from "../src/tokens.css?raw";
 import row from "../src/row.ts?raw";
 import textField from "../src/text-field.ts?raw";
+import fieldCss from "../src/internal/styles.ts?raw";
 
-const INPUTS = ["nsb-text-field", "nsb-select", "nsb-slider", "nsb-segmented", "nsb-shortcut-field"] as const;
+const INPUTS = ["nsb-text-field", "nsb-select", "nsb-combobox", "nsb-slider", "nsb-segmented", "nsb-shortcut-field"] as const;
 
 describe("one control width", () => {
   it("defines --nsb-control-width once, as 280 px, for both themes", () => {
@@ -84,7 +86,7 @@ describe("number field: placeholder and unit", () => {
     // No separate placeholder alignment: nothing jumps on the first keystroke or on clearing.
     expect(textField).not.toContain("placeholder-shown");
     // 6 px field gap + 2 px margin = 8 px before the unit.
-    expect(textField).toMatch(/\.field \{[^}]*gap: 6px;/);
+    expect(fieldCss).toMatch(/\.field \{[^}]*gap: 6px;/);
     expect(textField).toMatch(/::slotted\(\[slot="suffix"\]\) \{\s*margin-left: 2px;/);
   });
 });

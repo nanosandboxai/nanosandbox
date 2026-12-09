@@ -7,6 +7,7 @@ export { NsbButton, type ButtonVariant, type ControlSize } from "./button";
 export { NsbIconButton } from "./icon-button";
 export { NsbTextField, type TextFieldType, type ValueDetail } from "./text-field";
 export { NsbSelect, type SelectOption } from "./select";
+export { NsbCombobox, substring, type ComboboxOption, type ComboboxFilter } from "./combobox";
 export { NsbSwitch, type CheckedDetail } from "./switch";
 export { NsbCheckbox } from "./checkbox";
 export { NsbSegmented, type SegmentedOption } from "./segmented";
@@ -38,6 +39,7 @@ export const KIT_TAGS: readonly string[] = [
   "nsb-icon-button",
   "nsb-text-field",
   "nsb-select",
+  "nsb-combobox",
   "nsb-switch",
   "nsb-checkbox",
   "nsb-segmented",

@@ -42,6 +42,7 @@ states in the gallery; the doc comment at the top of its file is the API.
 | `nsb-icon-button` | A glyph-only action in toolbars and rows (always has a `label`). |
 | `nsb-text-field` | Free text, secrets (password), numbers with units, search. |
 | `nsb-select` | Picking one of a known list (agents, models); never a native `<select>`. |
+| `nsb-combobox` | Free text with suggestions (a model, a project path, a key name): filters as you type, the list at least the field's width, long values cut with … and a tooltip; never a native `<datalist>`. |
 | `nsb-switch` | An instant on/off setting (no Save button). |
 | `nsb-checkbox` | Choices in lists, tables and dialogs; mixed for "some". |
 | `nsb-segmented` | 2–4 exclusive options shown side by side (layout, theme). |
@@ -91,7 +92,7 @@ states in the gallery; the doc comment at the top of its file is the API.
 - **Label left, control right.** In forms and settings every control sits in
   an `nsb-row`: label and help on the left, the control at the row's right end
   (≤ 65 % of the row). Help text goes under the label, never under the control.
-- **One control width.** `nsb-text-field`, `nsb-select`, `nsb-slider` (track
+- **One control width.** `nsb-text-field`, `nsb-select`, `nsb-combobox`, `nsb-slider` (track
   and value readout inside), `nsb-segmented` (segments share it equally) and
   `nsb-shortcut-field` are all `--nsb-control-width` wide: **280 px**, one size token in
   `src/tokens.css` (the same in dark and light). So every row of a card puts
@@ -105,7 +106,7 @@ states in the gallery; the doc comment at the top of its file is the API.
   the same width.
 - **Accessible by default.** Each component carries its role, `aria-*`,
   keyboard handling, a `:focus-visible` ring and a disabled state.
-- **Form controls.** Value-holding controls (text field, select, switch,
+- **Form controls.** Value-holding controls (text field, select, combobox, switch,
   checkbox, segmented, slider, shortcut field) extend `src/internal/form-element.ts`: they
   are form-associated (`ElementInternals`), submit under `name`, reset to the
   value they had when first connected (`form.reset()`), are disabled by a
@@ -113,7 +114,7 @@ states in the gallery; the doc comment at the top of its file is the API.
   `validationMessage`. `required` makes an empty text field or select, or an
   unchecked checkbox, invalid (`valueMissing`); `description` (set by
   `nsb-row` from its help) is announced as the control's description.
-- **Errors.** `error` on `nsb-text-field` and `nsb-select` is the message
+- **Errors.** `error` on `nsb-text-field`, `nsb-select` and `nsb-combobox` is the message
   string (shown under the control, announced, `customError` validity);
   `error` on `nsb-checkbox` is a **boolean** (the red state only, no message).
 - **Events.** Controls fire `change` / `input` as `CustomEvent`s whose
@@ -149,6 +150,6 @@ item hovered or focused. These exist for the gallery, not for app code.
 `npm run build` runs a minified library build of the whole kit (Lit external)
 and of `tokens.css` into `dist/`, as an app's production build ships them, and
 [`scripts/size.mjs`](scripts/size.mjs) gzips that output; the build fails
-above **26 KB gz**. CSS inside the components' `css` templates is not
+above **28 KB gz**. CSS inside the components' `css` templates is not
 minified (an app build does not minify it either). `dist/` is only for the
 gate: apps consume the sources.

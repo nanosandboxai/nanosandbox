@@ -4,7 +4,7 @@ import { VALID, emit, type Validation } from "./internal/form";
 import { FormElement } from "./internal/form-element";
 import { icons } from "./internal/icons";
 import { uid } from "./internal/ids";
-import { helpText, interaction, tokens } from "./internal/styles";
+import { fieldStyles, helpText, interaction, tokens } from "./internal/styles";
 
 export type TextFieldType = "text" | "password" | "number" | "search";
 export interface ValueDetail {
@@ -66,67 +66,8 @@ export class NsbTextField extends FormElement {
     FormElement.formStyles,
     interaction,
     helpText,
+    fieldStyles,
     css`
-      :host {
-        display: inline-flex;
-        flex-direction: column;
-        gap: 5px;
-        width: var(--_control-w);
-        min-width: 0;
-        vertical-align: middle;
-      }
-      :host([hidden]) {
-        display: none;
-      }
-      .field {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        height: 28px;
-        padding: 0 10px;
-        min-width: 0;
-        border: 1px solid var(--_border);
-        border-radius: var(--_r-sm);
-        background: var(--_bg-input);
-        color: var(--_text);
-        cursor: text;
-        transition:
-          border-color var(--_fast) var(--_ease),
-          box-shadow var(--_fast) var(--_ease);
-      }
-      .field:hover,
-      :host([data-state="hover"]) .field {
-        border-color: var(--_border-strong);
-      }
-      .field:focus-within,
-      :host([data-state="focus"]) .field {
-        border-color: var(--_border-focus);
-        box-shadow: 0 0 0 3px rgba(var(--_accent-rgb), 0.14);
-      }
-      :host([error]:not([error=""])) .field {
-        border-color: rgba(var(--_err-rgb), 0.6);
-      }
-      :host([error]:not([error=""])) .field:focus-within {
-        box-shadow: 0 0 0 3px rgba(var(--_err-rgb), 0.16);
-      }
-      :host([disabled]) .field,
-      :host(:disabled) .field {
-        opacity: var(--_disabled);
-        pointer-events: none;
-      }
-      input {
-        all: unset;
-        flex: 1;
-        min-width: 0;
-        font: 12px/1 var(--_sans);
-        color: var(--_text);
-      }
-      input::placeholder {
-        color: var(--_text-muted);
-      }
-      :host([mono]) input {
-        font: 11.5px/1 var(--_mono);
-      }
       :host([type="number"]) input {
         text-align: right;
       }

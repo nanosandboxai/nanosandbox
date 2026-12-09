@@ -32,7 +32,7 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
   `ui-kit.html`, add `ui/src/<name>.ts`, export it from `ui/src/index.ts` and
   `KIT_TAGS`, add the `exports` entry in `ui/package.json`, a `gallery.ts`
   entry, `ui/tests/<name>.test.ts`, and keep `npm --prefix ui run build` under
-  the 26 KB gz size gate.
+  the 28 KB gz size gate.
 - Only Lit at runtime; Lit stays a peer dependency (one Lit in the app).
 
 ### Catalogue (one line each)
@@ -41,6 +41,7 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 - `nsb-icon-button` glyph-only action; always give it a `label`.
 - `nsb-text-field` free text, secrets, numbers with units, search.
 - `nsb-select` one of a known list; never a native `<select>`.
+- `nsb-combobox` free text with suggestions (model, project, key name); never a native `<datalist>`.
 - `nsb-switch` instant on/off (no Save button).
 - `nsb-checkbox` choices in lists, tables, dialogs; mixed for "some".
 - `nsb-segmented` 2-4 exclusive options side by side.
@@ -74,7 +75,7 @@ The control is at most 65 % of the row width. Applies to every Settings section
 and every future form.
 
 **One control width.** Every input-type control in an `nsb-row` (text, number,
-select, slider, segmented, shortcut) uses the same width, `--nsb-control-width: 280px`
+select, combobox, slider, segmented, shortcut) uses the same width, `--nsb-control-width: 280px`
 (`ui/src/tokens.css`, both themes; full width under the label below the row's
 480 px wrap point), so the controls of a card share one left and right edge.
 Switches and checkboxes sit at the right end; buttons align right. Never set a
@@ -189,7 +190,7 @@ placeholders ("Filter projects…") and in-progress or status text
 ## 10. Verify
 
 ```bash
-npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build   # incl. 26 KB gz gate
+npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build   # incl. 28 KB gz gate
 npm --prefix desktop ci && npm --prefix desktop test
 npm --prefix desktop run build                                            # tsc + vite + no-mock gate
 npm --prefix desktop run test:e2e

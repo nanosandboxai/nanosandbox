@@ -16,6 +16,7 @@
     "./icon-button": "./src/icon-button.ts",
     "./text-field": "./src/text-field.ts",
     "./select": "./src/select.ts",
+    "./combobox": "./src/combobox.ts",
     "./switch": "./src/switch.ts",
     "./checkbox": "./src/checkbox.ts",
     "./segmented": "./src/segmented.ts",

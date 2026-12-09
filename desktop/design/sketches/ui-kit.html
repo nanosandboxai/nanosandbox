@@ -174,6 +174,13 @@ button{font:inherit;color:inherit}
 .select:focus{outline:none}
 .select:focus-visible{border-color:var(--border-focus);box-shadow:0 0 0 3px rgba(var(--accent-rgb),.14)}
 
+/* ── nsb-combobox: a text field with a suggestion list (at least the field's width) ── */
+.combo .chev{color:var(--text-muted);margin-right:-2px}
+.popover .option .lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.popover .option.empty{color:var(--text-muted);cursor:default}
+.popover .option mark{background:none;color:var(--accent-ink);font-weight:600}
+
+
 /* ── popover surface (nsb-select list, nsb-menu) ── */
 .popover{min-width:200px;padding:4px;background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--radius-md);box-shadow:var(--shadow-2);font-size:12.5px}
 .popover .group{padding:6px 8px 3px;font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;color:var(--text-muted)}
@@ -664,7 +671,7 @@ button{font:inherit;color:inherit}
     </div>
     <aside class="g-budget">
       <span class="g-sub" style="margin:0">Size target</span>
-      <div class="big">≤ 25 KB<small>gzip</small></div>
+      <div class="big">≤ 28 KB<small>gzip</small></div>
       <div class="g-cap" style="font-size:12px">The whole kit, every component and the tokens, <b style="color:var(--text-subtle);font-weight:500">excluding Lit</b>. Checked in CI against the package's library build.</div>
       <hr class="divider">
       <dl>
@@ -805,7 +812,7 @@ button{font:inherit;color:inherit}
 <section class="g-sec" id="inputs">
   <header class="g-sec-head">
     <div><span class="num">03</span><h2>Inputs</h2><p>Things you change. 28 px high, the same field surface everywhere.</p></div>
-    <div class="g-tags"><code>nsb-text-field</code><code>nsb-select</code><code>nsb-switch</code><code>nsb-checkbox</code><code>nsb-segmented</code><code>nsb-slider</code><code>nsb-shortcut-field</code></div>
+    <div class="g-tags"><code>nsb-text-field</code><code>nsb-select</code><code>nsb-combobox</code><code>nsb-switch</code><code>nsb-checkbox</code><code>nsb-segmented</code><code>nsb-slider</code><code>nsb-shortcut-field</code></div>
   </header>
 
   <div class="g-spec">
@@ -872,6 +879,40 @@ button{font:inherit;color:inherit}
         <p class="g-sub">Open · keyboard highlight on “Codex”</p>
         <div class="text-field select is-open" style="width:100%"><span class="val">Claude Code</span><svg class="i sm chev"><use href="#i-chev-down"/></svg></div>
         <div class="popover" role="listbox" style="margin-top:4px" id="sel-static"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="g-spec">
+    <header><h3>Combobox</h3><code>nsb-combobox · free text + suggestions</code><p>Type anything; the list filters as you type. ↑ ↓ move, ↵ picks, Esc closes, Tab keeps what you typed. The list is at least the field's width; long values end in … with the full value as a tooltip.</p></header>
+    <div class="g-body" style="display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:24px;align-items:start">
+      <div style="display:flex;flex-direction:column;gap:18px">
+        <div class="g-matrix" style="--cols:4;grid-template-columns:repeat(4,minmax(0,1fr))">
+          <span class="ch" style="text-align:left">Default</span><span class="ch" style="text-align:left">Hover</span><span class="ch" style="text-align:left">Focus</span><span class="ch" style="text-align:left">Disabled</span>
+          <div class="text-field combo" style="width:100%"><input placeholder="Agent default" class="mono-input"><svg class="i sm chev"><use href="#i-chev-down"/></svg></div>
+          <div class="text-field combo is-hover" style="width:100%"><input value="claude-opus-4" class="mono-input"><svg class="i sm chev"><use href="#i-chev-down"/></svg></div>
+          <div class="text-field combo is-focus" style="width:100%"><input value="claude-opus-4" class="mono-input"><svg class="i sm chev"><use href="#i-chev-down"/></svg></div>
+          <div class="text-field combo is-disabled" style="width:100%"><input value="claude-opus-4" class="mono-input" disabled><svg class="i sm chev"><use href="#i-chev-down"/></svg></div>
+        </div>
+        <div>
+          <p class="g-sub">No matches · error</p>
+          <div class="g-flex" style="gap:16px;align-items:flex-start">
+            <div class="field"><div class="text-field combo is-focus" style="width:240px"><input value="zz-model" class="mono-input"><svg class="i sm chev"><use href="#i-chev-down"/></svg></div>
+              <div class="popover" role="listbox" style="margin-top:4px;width:240px"><div class="option empty">No matches</div></div></div>
+            <div class="field"><div class="text-field combo is-error" style="width:240px"><input value="Not A Key" class="mono-input"><svg class="i sm chev"><use href="#i-chev-down"/></svg></div>
+              <span class="help err"><svg class="i"><use href="#i-err"/></svg>Use capital letters, digits and _.</span></div>
+          </div>
+        </div>
+      </div>
+      <div>
+        <p class="g-sub">Open · typed “claude” · highlight on the second</p>
+        <div class="text-field combo is-focus" style="width:100%"><input value="claude" class="mono-input"><svg class="i sm chev" style="transform:rotate(180deg)"><use href="#i-chev-down"/></svg></div>
+        <div class="popover" role="listbox" style="margin-top:4px">
+          <div class="option" role="option" aria-selected="false"><span class="lbl mono"><mark>claude</mark>-opus-4</span></div>
+          <div class="option is-active" role="option" aria-selected="false"><span class="lbl mono"><mark>claude</mark>-sonnet-4-5-20250929</span></div>
+          <div class="option" role="option" aria-selected="false" title="anthropic/claude-3-7-sonnet-20250219-thinking-extended"><span class="lbl mono">anthropic/<mark>claude</mark>-3-7-sonnet-20250219-thinking-extended</span></div>
+          <div class="option" role="option" aria-selected="false"><span class="lbl mono"><mark>claude</mark>-haiku-4-5</span><span class="meta">fast</span></div>
+        </div>
       </div>
     </div>
   </div>

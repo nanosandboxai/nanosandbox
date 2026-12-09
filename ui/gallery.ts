@@ -15,6 +15,7 @@ import type { StatusTone } from "./src/status-dot";
 import type { TableColumn, TableRow } from "./src/table";
 import type { TabItem } from "./src/tabs";
 import type { SelectOption } from "./src/select";
+import type { ComboboxOption } from "./src/combobox";
 
 const root = document.documentElement;
 
@@ -346,6 +347,14 @@ const AGENTS: SelectOption[] = [
   { value: "aider", label: "Aider", meta: "agent default" },
   { value: "gemini", label: "Gemini CLI", meta: "no key", disabled: true }
 ];
+const MODELS: ComboboxOption[] = [
+  { value: "claude-opus-4" },
+  { value: "claude-sonnet-4-5-20250929" },
+  { value: "anthropic/claude-3-7-sonnet-20250219-thinking-extended" },
+  { value: "claude-haiku-4-5", detail: "fast" },
+  { value: "gpt-5" }
+];
+
 const LAYOUTS = [
   { value: "tabs", label: "Tabs" },
   { value: "grid", label: "Grid" },
@@ -359,6 +368,7 @@ function inputs(): TemplateResult {
     ${head("03", "Inputs", "Things you change. 28 px high, the same field surface everywhere.", [
       "nsb-text-field",
       "nsb-select",
+      "nsb-combobox",
       "nsb-switch",
       "nsb-checkbox",
       "nsb-segmented",
@@ -436,6 +446,53 @@ function inputs(): TemplateResult {
           <nsb-select label="Agent" style="width:170px" .options=${AGENTS} value="claude">${I.box("icon")}</nsb-select>
           <nsb-select label="Model" mono style="width:160px" .options=${[{ value: "claude-opus-4", label: "claude-opus-4" }, { value: "claude-sonnet-4", label: "claude-sonnet-4" }]} value="claude-opus-4"></nsb-select>
           <nsb-select label="Model" style="width:180px" placeholder="Choose a model" error="Pick a model." .options=${AGENTS}></nsb-select>
+        </div>
+      </div>
+    </div>
+    <div class="g-spec">
+      <header>
+        <h3>Combobox</h3>
+        <code>nsb-combobox · free text + suggestions</code>
+        <p>Type anything; the list filters as you type. ↑ ↓ move, ↵ picks, Esc closes, Tab keeps what you typed.</p>
+      </header>
+      <div class="g-body g-stack" style="gap:20px">
+        <div class="g-grid" style="--cols:4;grid-template-columns:repeat(4,minmax(0,1fr))">
+          ${TOGGLE_STATES.map((s) => html`<span class="g-ch">${s}</span>`)}
+          ${TOGGLE_STATES.map(
+            (s) => html`<nsb-combobox
+              style="width:100%"
+              mono
+              label="Model"
+              placeholder="Agent default"
+              .options=${MODELS}
+              value=${s === "Default" ? "" : "claude-opus-4"}
+              data-state=${s === "Hover" ? "hover" : s === "Focus" ? "focus" : nothing}
+              ?disabled=${s === "Disabled"}
+            ></nsb-combobox>`
+          )}
+        </div>
+        <div class="g-flex" style="align-items:flex-start;gap:24px">
+          <div class="g-stack">
+            <span class="g-ch">Open · typed “claude” · highlight on the second</span>
+            <div style="min-height:170px">
+              <nsb-combobox label="Model" mono data-state="open" .typed=${true} .active=${1} .options=${MODELS} value="claude" style="width:300px"></nsb-combobox>
+            </div>
+          </div>
+          <div class="g-stack">
+            <span class="g-ch">No matches</span>
+            <div style="min-height:80px">
+              <nsb-combobox label="Model" mono data-state="open" .typed=${true} .options=${MODELS} value="zz-model" style="width:240px"></nsb-combobox>
+            </div>
+          </div>
+          <div class="g-stack">
+            <span class="g-ch">Error</span>
+            <nsb-combobox label="Key name" mono .options=${[]} value="Not A Key" error="Use capital letters, digits and _." style="width:240px"></nsb-combobox>
+          </div>
+        </div>
+        <div class="g-flex">
+          <span class="g-cap g-mono" style="width:60px">live</span>
+          <nsb-combobox label="Model" mono placeholder="Agent default" .options=${MODELS}></nsb-combobox>
+          <span class="g-cap">Type to filter, or open it with ↓ or the chevron. Long values end in … with the full value as a tooltip.</span>
         </div>
       </div>
     </div>

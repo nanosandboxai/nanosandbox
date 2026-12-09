@@ -86,7 +86,7 @@ release jobs install `ui/` before `desktop/`. As screens migrate they import
 the kit's TypeScript sources through Vite, one component entry at a time
 (`@nanosandbox/ui/button`, …), because the app still defines a few `nsb-*`
 tags of its own. The kit has its own tests, gallery (`npm --prefix ui run
-dev`, then `/gallery.html`) and a 26 KB gz size gate; see
+dev`, then `/gallery.html`) and a 28 KB gz size gate; see
 [`ui/README.md`](../ui/README.md). Its visual reference is
 `desktop/design/sketches/ui-kit.html`. The UI rules (row rule, icons, tokens,
 motion, copy) are in [`desktop-ui.md`](desktop-ui.md).
