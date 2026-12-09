@@ -1,0 +1,30 @@
+<!-- target: content/docs/cli/tui-mode.md (add as a section; the rest of the page is unchanged) -->
+## Start-up progress
+
+While a new panel's sandbox starts, the panel's loading line names the boot
+phase it is in, so a slow start (a large image pull, a cold root filesystem)
+shows where the time goes instead of a fixed "Booting microVM...". The line
+reads `Booting microVM: <phase>` or `Booting microVM: <phase> (<detail>)` and
+moves through the phases in order:
+
+| Loading line | What is happening |
+|---|---|
+| `Booting microVM: Checking resources...` | The host checks it has room for the sandbox (CPU / memory admission) and starts its supervisor |
+| `Booting microVM: Image (cached)...` | The agent image is already in the local image cache |
+| `Booting microVM: Image (pulling <ref> 45/120 MB)...` | The image is being pulled; the megabytes update a few times a second |
+| `Booting microVM: Root filesystem...` | The sandbox's root filesystem is prepared from the image |
+| `Booting microVM: Network...` | The VM configuration, mounts and network sidecar are set up |
+| `Booting microVM: Starting microVM...` | The VM process starts and the guest kernel boots |
+| `Booting microVM: Guest boot...` | Waiting for the agent inside the guest to answer |
+
+When the guest answers, the panel switches to the agent's terminal as before.
+If the sandbox fails to start, the panel shows the error in place of the
+loading line. Phases that finish instantly may not appear; a sandbox started
+by an older runtime shows `Booting microVM: Checking resources...` until it is
+running.
+
+The phase comes from the sandbox's `state.json` (`boot`: the phase id, its
+detail and, while pulling, the bytes), which the supervisor writes while the
+sandbox is `starting`; the Nanosandbox desktop app shows the same phases in its
+start-up checklist. No command, flag, `sandbox.yml` field or environment
+variable changed.

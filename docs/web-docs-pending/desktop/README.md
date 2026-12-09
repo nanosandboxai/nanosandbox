@@ -13,6 +13,7 @@ its target path; drop that comment line when copying.
 | `usage.md` | `content/docs/desktop/usage.md` |
 | `building.md` | `content/docs/desktop/building.md` |
 | `architecture-images.md` | `content/docs/architecture/images.md` |
+| `../tui/tui-mode.md` | `content/docs/cli/tui-mode.md` (a new *Start-up progress* section: the TUI's boot-phase loading line) |
 
 `_meta.json` entries to add to existing files there:
 
