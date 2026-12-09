@@ -109,6 +109,59 @@ pub fn list(
     Ok(rows(volumes, &read_mounts(sandboxes_root, &names)))
 }
 
+/// Canonical form of `p` when it exists, else `p` as given.
+fn canonical(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// Check an "Existing folder" for a volume and return the path to send:
+/// absolute; canonicalised when it exists (and then a directory); never the
+/// filesystem root, the user's home itself, or anything inside
+/// `nanosb_home` (the app's and runtime's own state).
+pub fn check_external_dir(
+    dir: &str,
+    nanosb_home: &Path,
+    home: Option<&Path>,
+) -> Result<String, ApiError> {
+    let refuse = |m: String| Err(ApiError::new(ApiErrorCode::Conflict, m));
+    let raw = Path::new(dir.trim());
+    if !raw.is_absolute() {
+        return refuse(format!(
+            "The volume folder must be an absolute path, not '{}'.",
+            dir.trim()
+        ));
+    }
+    let path = if raw.exists() {
+        if !raw.is_dir() {
+            return refuse(format!(
+                "'{}' exists and is not a folder; choose a folder.",
+                raw.display()
+            ));
+        }
+        canonical(raw)
+    } else {
+        raw.to_path_buf()
+    };
+    if path.parent().is_none() {
+        return refuse("A volume can't use the filesystem root; choose a folder inside it.".into());
+    }
+    if let Some(home) = home {
+        if path == canonical(home) || path == home {
+            return refuse(
+                "A volume can't use your whole home folder; choose a folder inside it.".into(),
+            );
+        }
+    }
+    let state = canonical(nanosb_home);
+    if path.starts_with(&state) || path.starts_with(nanosb_home) {
+        return refuse(format!(
+            "A volume can't use a folder inside Nanosandbox's own state ({}); choose another folder.",
+            nanosb_home.display()
+        ));
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
 /// Create a dir-backed volume `name`: managed (the registry owns its data
 /// dir) or backed by an existing host folder `dir` (`VolumeSpec.dir`; the
 /// runtime leaves that folder in place on remove). `quota_bytes` is passed
@@ -121,10 +174,14 @@ pub fn create(
     dir: Option<&str>,
 ) -> Result<VolumeRow, ApiError> {
     require_host_volumes(capabilities)?;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let dir = dir
+        .map(|d| check_external_dir(d, &nanosb_host::supervisor::nanosb_home(), home.as_deref()))
+        .transpose()?;
     let info = client
         .volume_create(VolumeSpec {
             name: name.to_string(),
-            dir: dir.map(str::to_string),
+            dir,
             disk_image: None,
             fstype: None,
             quota_bytes,
@@ -394,6 +451,46 @@ mod tests {
         let reqs = sent(&h);
         assert_eq!(reqs[0]["type"], "volume_create");
         assert_eq!(reqs[0]["volume"]["dir"], "/Users/me/data", "{reqs:?}");
+    }
+
+    #[test]
+    fn an_external_folder_must_be_absolute_and_outside_the_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let state = root.join("nsb");
+        let home = root.join("home");
+        std::fs::create_dir_all(state.join("volumes")).unwrap();
+        std::fs::create_dir_all(home.join("data")).unwrap();
+        std::fs::write(home.join("file.txt"), "x").unwrap();
+        let check = |d: &str| check_external_dir(d, &state, Some(&home));
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+
+        for bad in [
+            "relative/dir".to_string(),
+            "/".to_string(),
+            s(&home),
+            s(&home.join("file.txt")),
+            s(&state),
+            s(&state.join("volumes/x")),
+            // `..` resolves into the state once canonicalised.
+            s(&home.join("../nsb/volumes")),
+        ] {
+            let err = check(&bad).unwrap_err();
+            assert_eq!(err.code, ApiErrorCode::Conflict, "{bad}: {err:?}");
+        }
+        assert!(check("/").unwrap_err().message.contains("root"));
+        assert!(check(&s(&home)).unwrap_err().message.contains("home"));
+        assert!(check(&s(&state.join("x")))
+            .unwrap_err()
+            .message
+            .contains("own state"));
+
+        assert_eq!(
+            check(&s(&home.join("data"))).unwrap(),
+            s(&home.join("data"))
+        );
+        // A folder that does not exist yet is sent as given (the runtime creates it).
+        assert_eq!(check(&s(&home.join("new"))).unwrap(), s(&home.join("new")));
     }
 
     #[test]

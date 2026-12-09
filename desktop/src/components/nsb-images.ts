@@ -60,6 +60,7 @@ export class NsbImages extends LitElement {
     confirm: { state: true },
     asking: { state: true },
     confirmBusy: { state: true },
+    starting: { state: true },
     loaded: { state: true }
   };
 
@@ -82,6 +83,8 @@ export class NsbImages extends LitElement {
   confirm: ImageConfirm | null = null;
   /** The confirm dialog is open. */
   asking = false;
+  /** A pull was asked for and its handle has not arrived yet: it can't be cancelled until then. */
+  starting = false;
   /** The confirmed action is running. */
   confirmBusy = false;
   loaded = false;
@@ -202,7 +205,9 @@ export class NsbImages extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    // Leaving the page cancels a running pull (nothing partial is kept).
+    // Leaving the page cancels a running pull (nothing partial is kept); a
+    // pull still starting is cancelled when its handle arrives.
+    this.generation++;
     void this.cancelPull();
   }
 
@@ -254,18 +259,23 @@ export class NsbImages extends LitElement {
     this.error = null;
     this.dialogError = "";
     this.pull = newPull(ref);
+    this.starting = true;
     try {
-      this.handle = await imagePull(ref, (ev) => {
+      const handle = await imagePull(ref, (ev) => {
         if (gen !== this.generation || !this.pull) return;
         this.pull = applyPullEvent(this.pull, ev);
         if (this.pull.ended) void this.finished(gen);
       });
-      if (gen !== this.generation) void imagePullCancel(this.handle);
+      if (gen !== this.generation) void imagePullCancel(handle);
+      // Unless it already ended (a pull that fails at once).
+      else if (this.pull && !this.pull.ended) this.handle = handle;
     } catch (err) {
       if (gen === this.generation) {
         this.pull = null;
         this.fail(toApiError(err).message);
       }
+    } finally {
+      this.starting = false;
     }
   }
 
@@ -300,7 +310,7 @@ export class NsbImages extends LitElement {
 
   /** The dialog's Pull: validate, then start (a running pull is not started twice). */
   async submitPull(): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || this.starting) return;
     this.tried = true;
     if (referenceError(this.reference) !== "") return;
     await this.startPull(this.reference);
@@ -376,7 +386,7 @@ export class NsbImages extends LitElement {
     return html`<div class="note progress" role="status">
       <span>${pullLine(p)}</span>
       <nsb-progress .value=${pullPercent(p)} label="Pulling ${p.reference}"></nsb-progress>
-      <nsb-button size="sm" variant="ghost" @click=${() => void this.cancelPull()}>Cancel pull</nsb-button>
+      <nsb-button size="sm" variant="ghost" ?disabled=${this.starting} @click=${() => void this.cancelPull()}>Cancel pull</nsb-button>
     </div>`;
   }
 
@@ -446,10 +456,10 @@ export class NsbImages extends LitElement {
         ${this.dialogError ? html`<div class="notice in-form dialog-error" role="alert">${this.dialogError}</div>` : nothing}
       </div>
       ${running
-        ? html`<nsb-button slot="actions" variant="ghost" @click=${() => void this.cancelPull()}>Cancel pull</nsb-button>
+        ? html`<nsb-button slot="actions" variant="ghost" ?disabled=${this.starting} @click=${() => void this.cancelPull()}>Cancel pull</nsb-button>
             <nsb-button slot="actions" data-close="close">Close</nsb-button>`
         : html`<nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
-            <nsb-button slot="actions" variant="filled" @click=${() => void this.submitPull()}>Pull</nsb-button>`}
+            <nsb-button slot="actions" variant="filled" ?loading=${this.starting} @click=${() => void this.submitPull()}>Pull</nsb-button>`}
     </nsb-dialog>`;
   }
 

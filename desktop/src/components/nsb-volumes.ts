@@ -104,7 +104,8 @@ export class NsbVolumes extends LitElement {
     creating: { state: true },
     removing: { state: true },
     asking: { state: true },
-    busy: { state: true },
+    createBusy: { state: true },
+    removeBusy: { state: true },
     toastText: { state: true }
   };
 
@@ -128,8 +129,10 @@ export class NsbVolumes extends LitElement {
   removing: RemoveForm | null = null;
   /** The Remove dialog is open. */
   asking = false;
-  /** A create or remove is running. */
-  busy = false;
+  /** A create is running. */
+  createBusy = false;
+  /** A remove is running. */
+  removeBusy = false;
   toastText: string | null = null;
 
   private seenSandboxes: string | null = null;
@@ -309,6 +312,7 @@ export class NsbVolumes extends LitElement {
 
   /** Existing folder: pick the host folder with the system folder picker. */
   async chooseFolder(): Promise<void> {
+    if (this.createBusy) return;
     try {
       const picked = await openDialog({ directory: true, multiple: false, title: "Choose the folder that backs the volume" });
       if (typeof picked === "string") this.patchForm({ dir: picked, error: "" });
@@ -320,7 +324,7 @@ export class NsbVolumes extends LitElement {
   /** Send the form once; errors stay in the dialog, success closes it. */
   async submitCreate(): Promise<void> {
     const f = this.form;
-    if (!f || this.busy) return;
+    if (!f || this.createBusy) return;
     const name = f.name.trim();
     if (volumeNameError(name, this.rows) !== "") {
       // The field shows why (an empty name only once Create was pressed).
@@ -332,7 +336,7 @@ export class NsbVolumes extends LitElement {
       this.patchForm({ error: "Choose the folder that backs the volume" });
       return;
     }
-    this.busy = true;
+    this.createBusy = true;
     try {
       await volumeCreate(name, null, dir);
       this.creating = false;
@@ -341,7 +345,7 @@ export class NsbVolumes extends LitElement {
     } catch (err) {
       this.patchForm({ error: toApiError(err).message });
     } finally {
-      this.busy = false;
+      this.createBusy = false;
     }
   }
 
@@ -353,8 +357,8 @@ export class NsbVolumes extends LitElement {
   /** Remove the asked volume; a refusal (mounted by a running sandbox) stays in the dialog. */
   async confirmRemove(): Promise<void> {
     const r = this.removing;
-    if (!r || this.busy) return;
-    this.busy = true;
+    if (!r || this.removeBusy) return;
+    this.removeBusy = true;
     try {
       await volumeRemove(r.row.name);
       this.asking = false;
@@ -363,7 +367,7 @@ export class NsbVolumes extends LitElement {
     } catch (err) {
       this.removing = { ...r, error: toApiError(err).message };
     } finally {
-      this.busy = false;
+      this.removeBusy = false;
     }
   }
 
@@ -450,7 +454,7 @@ export class NsbVolumes extends LitElement {
     return html`<nsb-dialog
       class="create"
       heading="Create volume"
-      ?persistent=${this.busy}
+      ?persistent=${this.createBusy}
       .open=${this.creating}
       @close=${() => (this.creating = false)}
     >
@@ -480,7 +484,7 @@ export class NsbVolumes extends LitElement {
                 <nsb-text-field mono readonly placeholder="No folder chosen" .value=${live(f?.dir ?? "")}></nsb-text-field>
               </nsb-row>
               <div class="under">
-                <nsb-button size="sm" variant="outline" @click=${() => void this.chooseFolder()}>Choose folder</nsb-button>
+                <nsb-button size="sm" variant="outline" ?disabled=${this.createBusy} @click=${() => void this.chooseFolder()}>Choose folder</nsb-button>
               </div>`
           : nothing}
         <nsb-row label="Quota" help="Not supported in this build">
@@ -488,8 +492,8 @@ export class NsbVolumes extends LitElement {
         </nsb-row>
         ${f?.error ? html`<div class="notice in-form" role="alert">${f.error}</div>` : nothing}
       </div>
-      <nsb-button slot="actions" data-close="cancel" ?disabled=${this.busy}>Cancel</nsb-button>
-      <nsb-button slot="actions" variant="filled" ?loading=${this.busy} @click=${() => void this.submitCreate()}>Create</nsb-button>
+      <nsb-button slot="actions" data-close="cancel" ?disabled=${this.createBusy}>Cancel</nsb-button>
+      <nsb-button slot="actions" variant="filled" ?loading=${this.createBusy} @click=${() => void this.submitCreate()}>Create</nsb-button>
     </nsb-dialog>`;
   }
 
@@ -501,14 +505,14 @@ export class NsbVolumes extends LitElement {
       class="remove"
       tone="danger"
       heading=${v ? `Remove volume ${v.name}?` : ""}
-      ?persistent=${this.busy}
+      ?persistent=${this.removeBusy}
       .open=${this.asking}
       @close=${() => (this.asking = false)}
     >
       The volume and the data it owns are deleted; an existing folder that backs it is left in place.${mounted} This cannot be undone.
       <div slot="body">${r?.error ? html`<div class="notice" role="alert">${r.error}</div>` : nothing}</div>
-      <nsb-button slot="actions" data-close="cancel" ?disabled=${this.busy}>Cancel</nsb-button>
-      <nsb-button slot="actions" variant="danger" solid ?loading=${this.busy} @click=${() => void this.confirmRemove()}>Remove</nsb-button>
+      <nsb-button slot="actions" data-close="cancel" ?disabled=${this.removeBusy}>Cancel</nsb-button>
+      <nsb-button slot="actions" variant="danger" solid ?loading=${this.removeBusy} @click=${() => void this.confirmRemove()}>Remove</nsb-button>
     </nsb-dialog>`;
   }
 

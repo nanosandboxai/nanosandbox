@@ -309,15 +309,19 @@ describe("Create volume dialog", () => {
     ipc.gate = new Promise<void>((r) => (open = r));
     const first = el.submitCreate();
     await settle(el);
-    expect(el.busy).toBe(true);
+    expect(el.createBusy).toBe(true);
     expect(kitButton(createDialog(el), "Create").hasAttribute("loading")).toBe(true);
     expect(createDialog(el)?.persistent).toBe(true);
     await el.submitCreate();
     expect(ipc.calls.filter((c) => c[0] === "volumeCreate")).toHaveLength(1);
+    // No folder picker while the create runs, and a remove is not blocked by it.
+    await el.chooseFolder();
+    expect(ipc.calls.some((c) => c[0] === "pickFolder")).toBe(false);
+    expect(el.removeBusy).toBe(false);
     open();
     await first;
     await settle(el);
-    expect(el.busy).toBe(false);
+    expect(el.createBusy).toBe(false);
   });
 
   it("keeps_server_errors_in_the_dialog", async () => {

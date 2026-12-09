@@ -24,7 +24,9 @@ const ipc = vi.hoisted(() => ({
   calls: [] as unknown[][],
   pulls: [] as ((ev: ImagePullEvent) => void)[],
   removeError: null as unknown,
-  rows: [] as ImageRow[]
+  rows: [] as ImageRow[],
+  /** Holds image_pull's answer (the handle) until resolved. */
+  gate: null as Promise<void> | null
 }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
@@ -37,6 +39,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     },
     imagePull: async (reference: string, onEvent: (ev: ImagePullEvent) => void) => {
       ipc.calls.push(["imagePull", reference]);
+      if (ipc.gate) await ipc.gate;
       ipc.pulls.push(onEvent);
       return { id: ipc.pulls.length };
     },
@@ -71,6 +74,7 @@ async function mount(caps: string[] = ["lifecycle", "images"], rows: ImageRow[] 
   ipc.calls = [];
   ipc.pulls = [];
   ipc.removeError = null;
+  ipc.gate = null;
   const el = document.createElement("nsb-images");
   el.capabilities = caps;
   document.body.append(el);
@@ -178,6 +182,29 @@ describe("nsb-images with the images capability", () => {
     await settle(el);
     expect(pullDialog(el)?.open).toBe(false);
     expect(text(el)).toContain("Pulled alpine:3.20.");
+    el.remove();
+  });
+
+  it("blocks_a_second_pull_and_cancel_until_the_handle_arrives", async () => {
+    const el = await mount();
+    el.openPull();
+    await settle(el);
+    await typeReference(el, "alpine:3.20");
+    let open = (): void => undefined;
+    ipc.gate = new Promise<void>((r) => (open = r));
+    const first = el.submitPull();
+    await settle(el);
+    expect(el.starting).toBe(true);
+    await el.submitPull();
+    expect(ipc.calls.filter((c) => c[0] === "imagePull")).toHaveLength(1);
+    expect(kitButton(pullDialog(el), "Cancel pull").disabled).toBe(true);
+    open();
+    await first;
+    await settle(el);
+    expect(el.starting).toBe(false);
+    expect(kitButton(pullDialog(el), "Cancel pull").disabled).toBe(false);
+    kitButton(pullDialog(el), "Cancel pull").click();
+    await vi.waitFor(() => expect(ipc.calls).toContainEqual(["imagePullCancel", 1]));
     el.remove();
   });
 
