@@ -15,7 +15,7 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 | 4 · ⌘K palette (`#pal`) | `pal-sketch.png` | `pal-app.png` (stub screen `pal`) |
 | 6 · First run (`#first`) | `first-sketch.png` | `first-app.png` (stub screen `first`) |
 | Secrets page | — (not drawn) | `secrets-app.png` (stub screen `secrets`) |
-| 7 · Settings (`#set`, Variant A of `settings-variants.html`) | `settings-sketch.png` (Provider keys) | `settings-keys-app.png`, `settings-defaults-app.png`, `settings-storage-app.png`, `settings-terminal-app.png`, `settings-about-app.png` (stub screen `settings`, one per section; `NSB_PARITY=1 npx playwright test e2e/settings.spec.ts -g parity`) |
+| 7 · Settings (`#set`, Variant A of `settings-variants.html`) | `settings-sketch.png` (Provider keys) | `settings-keys-app.png`, `settings-defaults-app.png`, `settings-storage-app.png`, `settings-terminal-app.png`, `settings-about-app.png` (stub screen `settings`, one per section, dark) and `settings-keys-light-app.png` (Provider keys in the light theme, keyboard focus on the first nav item); `NSB_PARITY=1 npx playwright test e2e/settings.spec.ts -g parity`. Built from the `@nanosandbox/ui` kit since Task 26. |
 | Import sandbox.yml sheet | — (not drawn; New sandbox's sheet style) | `import-app.png` (stub screen `import`) |
 | Toolbar (Variant A of `toolbar-variants.html`), default window | `toolbar-default-sketch.png` | `toolbar-default-app.png` (stub screen `ws`, 1180×300) |
 | Toolbar, hover on the window controls + project menu open | `toolbar-menu-sketch.png` | `toolbar-menu-app.png` (stub screen `ws`, 1180×330; both pairs from `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts`) |
@@ -31,7 +31,11 @@ The sketch draws no Secrets page either: it uses the page head (`h2` +
 screen 7, the chosen Variant A of `settings-variants.html` (kept as the
 decision record): the 220 px sub-navigation with *Find a setting*, and one
 section of `.card`s of `.row`s at a time — label and help on the left, the
-control at the right end (the row rule every Settings section follows). Its
+control at the right end (the row rule every Settings section follows). The
+app draws it with the `@nanosandbox/ui` kit: `nsb-nav-list` / `nsb-nav-item`,
+`nsb-section`, `nsb-card`, `nsb-row` and the kit's controls, chips, buttons
+and `nsb-dialog`; the Keys and Keyboard shortcuts tables and the disk-usage bar
+keep the sketch's markup. Its
 sub-navigation uses the rail's monochrome stroke icons (muted; accent tint and
 indicator when active) instead of the variant's coloured tiles, and the first
 section is named *Sandboxes* (was *Sandbox defaults*).
@@ -69,8 +73,9 @@ as `toolbar-*-app.png` and the re-captured `ws-tabs-app.png` show.
 
 ## Remaining differences
 
-Every difference left is data the runtime does not provide yet, or an
-inconsistency inside the sketch. No value is invented to close a gap.
+Every difference left is data the runtime does not provide yet, an
+inconsistency inside the sketch, or a rule of the UI kit
+(`../sketches/ui-kit.html`, rows marked "kit"). No value is invented to close a gap.
 
 | Where | Sketch | App | Why |
 |-------|--------|-----|-----|
@@ -115,5 +120,10 @@ inconsistency inside the sketch. No value is invented to close a gap.
 | Images | banner and rows together ("Data below is illustrative") | `img-app.png`: rows, no banner; `img-nocap-app.png`: banner, no rows | The sketch draws the no-capability banner over sample data. The app never shows invented data: with the `images` capability it lists the real cache and hides the banner, without it it shows the banner ("Preview — needs the `images` protocol capability …", the sketch's amber box) and lists nothing, with Pull… / Prune unused disabled. So the app's table starts 45 px higher (y 89) than the sketch's (y 134); head, buttons and every column x match (68 / 134 / 1000 / 1062; columns 56 / 476 / 638 / 780 / 948 / 1084 via `IMAGE_COLUMNS`). |
 | Images | `7 cached · 6.4 GB` over six rows (3.9 GB) | `7 cached · 6.4 GB` over seven rows | The subtitle is computed from the rows. The stub adds `ghcr.io/nanosandboxai/opencode:latest` (2.5 GB, used by the stub's `opencode-91aa4e`), the seventh image the sketch's own head counts; the six sketch rows keep their order (sorted by the Image column). |
 | Images | Tag in sans (the sketch's `td.mono` rule does not match its `td .mono` CSS) | Tag in mono | The sketch's markup marks the Tag cell `mono` and the task asks for it; unlike Volumes' Backing, Tag keeps the monospace face. |
+| Settings (kit) | rows `padding: 8px 0` (about 37 px) | `nsb-row`, at least 44 px | The kit's row rule (≥ 44 px targets, `ui-kit.html`); cards with switches or two-line help are taller, so the Sandboxes and Runtime & storage sections scroll a little sooner. |
+| Settings (kit) | *Remove* is `.btn.sm.ghost.danger` (neutral border, red text) | the kit's `danger` button (red tint and border) | The kit's one danger look (`ui-kit.html`); the destructive confirm in the dialog is `danger solid`. Every other sketch `.btn.sm` / `.btn.sm.ghost` (Replace…, Set…, Save to Keychain…, Reveal, Copy) is the kit's bordered `outline` button. |
+| Settings (kit) | *Find a setting* drawn as `⌕ Find a setting` | `nsb-text-field type="search"` with the kit's search glyph | The kit field; same box, placeholder and place. |
+| Settings (kit) | number fields drawn as text (`agent default`, `5 000 lines`) | `nsb-text-field type="number"`: right-aligned value, unit as suffix, − / + stepper | The kit's number field. Values are not clamped (no `min`/`max`), so an out-of-range value still shows the section's error as before. |
+| Settings (kit) | a matched card title would show its matched text in a `<mark>` | the whole card heading is marked | `nsb-card`'s `heading` is a string (no slot), so *Find a setting* marks the heading part (`::part(heading)`); row labels still mark the matched text only. |
 | Settings | sample rows, a filter box drawn as text | the stub's data; *Find a setting* is a real input | The stub serves the variant's four provider keys (the real catalog lists every key the agents accept, about a dozen) and the sketch's disk usage. Sandboxes list the stub catalog's four agents; the app lists every agent. The sketch's Sandboxes section draws 4 GB memory as an example; the stub starts from the built-in defaults. |
 | Images | `⟳ ✕` as text | `⟳` re-pull, `✕` remove buttons | ⟳ pulls the image again with progress; ✕ and Prune unused ask first (an image a sandbox uses needs "Remove anyway"; the runtime refuses while one of them runs). Pull… opens a reference field with a progress line and Cancel. |

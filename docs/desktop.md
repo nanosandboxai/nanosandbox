@@ -360,7 +360,9 @@ the accent tint and indicator, like the rail) — and one section on the right
 as cards of rows. Every row puts the label, with its help text under it, on
 the left and the control (select, field, switch, segmented buttons, slider,
 buttons or value) at the right end of the row; tables (keys, shortcuts) keep
-their table layout. The selected section is remembered per viewer (`localStorage`).
+their table layout. The page is built from the `@nanosandbox/ui` kit
+(`nsb-nav-list`, `nsb-section`, `nsb-card`, `nsb-row` and the kit's controls;
+confirms are `nsb-dialog`). The selected section is remembered per viewer (`localStorage`).
 Every choice is saved by the Rust core to `settings.json` (see
 [Persistence](#persistence)).
 

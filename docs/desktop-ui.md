@@ -17,7 +17,9 @@ folder's list of remaining differences current.
 ## The kit
 
 `@nanosandbox/ui` (`ui/`) holds the design tokens and the `nsb-*` Lit
-components. The app is migrating onto it screen by screen; do not hand-roll a
+components. The app is migrating onto it screen by screen (Settings first:
+`desktop/src/components/nsb-settings*.ts`, rows through `findRow()` in
+`settings-row.ts`); do not hand-roll a
 control the kit already has. If a control is missing, add it to the kit: draw it
 in `ui-kit.html`, add `ui/src/<name>.ts`, export it (index, `KIT_TAGS`,
 `package.json` `exports`), show it in `gallery.ts`, add `ui/tests/<name>.test.ts`,
@@ -121,7 +123,15 @@ Playwright stub (`desktop/e2e/support/`). Tests never touch the real HOME,
 - `nsb-tooltip` `aria-describedby` does not reach the inner focusable of a kit
   host; the host's `label` carries the name.
 - Overlay `close` does not bubble: listen on the dialog or sheet itself.
-- Native form behaviour (submit, reset, fieldset) is only verified in browsers.
+- Native form behaviour (submit, reset, fieldset) is only verified in browsers
+  (`desktop/e2e/kit-form.spec.ts`, Chromium).
+- Enter in a kit text field does not submit its `<form>` (the input is in the
+  field's shadow root): handle Enter on the field and call `form.requestSubmit()`.
+- `nsb-card`'s `heading` and `hint` are strings: a hint with markup goes in the
+  default slot as `<p class="hint">`; the heading is styled through `::part(heading)`.
+- In Playwright, content slotted into a kit host is not inside the host's inner
+  `<nav>` or `<dialog>`: locate slotted items from the host
+  (`locator("nsb-dialog").getByRole("button", …)`).
 
 ## Verification
 

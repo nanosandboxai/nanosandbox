@@ -21,9 +21,11 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 - Import **per-component entries** in the app: `@nanosandbox/ui/button`,
   `@nanosandbox/ui/row`, and `@nanosandbox/ui/tokens.css` once at the root.
   Never import the index (`@nanosandbox/ui`): it registers every tag and the
-  app still defines its own `nsb-toast` and `nsb-split-button` tags (its Settings
-  rows are the `settingRow` helper in `desktop/src/components/settings-row.ts`, not a tag);
+  app still defines its own `nsb-toast` and `nsb-split-button` tags;
   defining a tag twice throws.
+- Settings is on the kit (the reference migration): its rows are `nsb-row`
+  via `findRow()` in `desktop/src/components/settings-row.ts`, which only adds
+  the *Find a setting* highlight.
 - The kit is the way forward: migrate screens onto it as they are touched. Do
   not hand-roll a control the kit already has.
 - A control the kit lacks goes into the kit, not the app: draw it in
@@ -135,7 +137,14 @@ sketch's symbols.
   host (`nsb-icon-button`, `nsb-button`); give the host a `label`.
 - Overlay `close` does not bubble: listen on the dialog or sheet itself.
 - Native form behaviour (submit, reset, fieldset) is verified in browsers only,
-  not in happy-dom.
+  not in happy-dom (`desktop/e2e/kit-form.spec.ts` covers it in Chromium).
+- Enter in a kit text field does not submit its `<form>` (the input is in the
+  field's shadow root): handle Enter on the field and call `form.requestSubmit()`.
+- `nsb-card` `heading` / `hint` are strings: put a hint with markup in the
+  default slot as `<p class="hint">`; style the heading through `::part(heading)`.
+- Playwright: content slotted into a kit host is not inside the host's inner
+  `<nav>` / `<dialog>`, so `getByRole("navigation").getByRole("button")` finds
+  nothing; locate slotted items from the host (`locator("nsb-dialog")`).
 
 ## 10. Verify
 
