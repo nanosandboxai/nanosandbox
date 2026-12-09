@@ -70,9 +70,11 @@ and how each is contained.
 - **Host networking is the Tier 1 default.** `network: host` keeps containers
   on the guest network namespace, subject to the existing gvproxy / TSI policy,
   and avoids the netfilter surface entirely.
-- **No privileged containers by default.** The default posture treats the guest
-  as the boundary and does not grant extra guest privileges to containers unless
-  explicitly configured.
+- **Privileged containers are not prevented.** Anyone with access to the Docker
+  socket (including the `developer` agent user) can start privileged
+  containers. That is guest-root-equivalent and is contained by the VM boundary,
+  not by Docker. There is no in-guest enforcement: Docker authorization plugins
+  are deliberately forbidden in `daemon_json`.
 - **Resource limits.** Docker inherits the existing VM ceilings (CPU, memory,
   PID, inode, IO). `data_size_bytes` (default 20 GiB) deliberately bounds the
   Docker storage footprint so a runaway image or layer cannot exhaust the guest
@@ -95,14 +97,23 @@ D5 ships the config surface, `Capability::Docker`, and guest delivery; D3/D4
 provision the data disk and start the Tier-1 daemon:
 
 - `docker.enabled` (default `false`)
-- `runtime` (`dockerd` | `podman` | `containerd`)
-- `storage_driver` (`overlay2` | `vfs` | `fuse-overlayfs`)
-- `data_size_bytes` (default 20 GiB)
-- `network` (`host` | `none` | `bridge`)
+- `runtime` (`dockerd` only)
+- `storage_driver` (`overlay2` | `vfs`)
+- `data_size_bytes` (default 20 GiB, minimum 1 GiB)
+- `network` (`host` | `bridge`)
 - `daemon_json`
 - `preload_images`
 - `rootless`
-- `socket` (default `/var/run/docker.sock`)
+- `socket` (default `/var/run/docker.sock`; must be an absolute path under
+  `/run` or `/var/run`, with no `..` or whitespace, so it lives on the per-boot
+  tmpfs and cannot go stale)
+
+`DockerConfig::validate()` rejects everything else when `enabled: true`:
+`podman`/`containerd` runtimes (not implemented), the `fuse-overlayfs` storage
+driver (not in the guest image), `network: none` (it had no behavior distinct
+from Tier 1's default of no container network), a data disk under 1 GiB, and
+sockets outside `/run` or `/var/run`. The enum values still deserialize so the
+error is a clear validation message rather than a parse failure.
 
 Guest delivery is `NANOSB_DOCKER` JSON, present only when Docker is configured
 and omitted otherwise.
@@ -169,6 +180,10 @@ code agent can use the daemon. Socket access is still guest-root-equivalent
   compromise, contained by libkrun.
 
 ## 7. Follow-ups
+
+- Unsupported options: **rejected.** `runtime` other than `dockerd`,
+  `storage_driver: fuse-overlayfs`, `network: none`, `data_size_bytes` below
+  1 GiB, and sockets outside `/run` / `/var/run` fail `validate()` loudly.
 
 - `daemon_json` validation: **done.** `DockerConfig::validate()` enforces a
   Tier-1 allowlist host-side, and the guest guard enforces the same rules before

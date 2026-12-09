@@ -258,7 +258,11 @@ sandboxes:
       dns: ["1.1.1.1"]
     docker:
       enabled: false      # Docker starts a dockerd in the VM when enabled
-      network: host       # host (default) | none | bridge (bridge requires the docker_bridge capability)
+      runtime: dockerd    # only dockerd is supported
+      storage_driver: overlay2  # overlay2 (default) | vfs
+      data_size_bytes: 21474836480  # minimum 1 GiB
+      network: host       # host (default) | bridge (bridge requires the docker_bridge capability)
+      socket: /var/run/docker.sock  # must be under /run or /var/run
     mounts:
       - host: ./data
         container: /data

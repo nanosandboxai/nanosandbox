@@ -1011,6 +1011,12 @@ pub const DAEMON_JSON_FORBIDDEN_KEYS: &[&str] = &[
     "experimental",
 ];
 
+/// Minimum size of the Docker data disk (1 GiB).
+pub const DOCKER_MIN_DATA_SIZE_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Path inside the guest where the Docker bring-up status is published.
+pub const DOCKER_STATUS_PATH: &str = "/run/nanosb/docker-status.json";
+
 impl DockerConfig {
     /// Validate this block against the Tier-1 Docker constraints. Returns a
     /// human-readable error (prefixed `docker:`) the caller surfaces loudly.
@@ -1024,6 +1030,43 @@ impl DockerConfig {
                 "docker: rootless is not supported in Tier 1; set rootless: false (or omit it)"
                     .to_string(),
             );
+        }
+        if self.runtime != DockerRuntime::Dockerd {
+            return Err(format!(
+                "docker: runtime '{}' is not supported; only dockerd is supported",
+                match self.runtime {
+                    DockerRuntime::Dockerd => "dockerd",
+                    DockerRuntime::Podman => "podman",
+                    DockerRuntime::Containerd => "containerd",
+                }
+            ));
+        }
+        if self.storage_driver == DockerStorageDriver::FuseOverlayfs {
+            return Err(
+                "docker: storage_driver 'fuse-overlayfs' is not supported (not in the guest image); use overlay2 or vfs"
+                    .to_string(),
+            );
+        }
+        if self.network == DockerNetwork::None {
+            return Err(
+                "docker: network 'none' is not supported; use host or bridge (containers get no network unless started with --network host)"
+                    .to_string(),
+            );
+        }
+        if self.data_size_bytes < DOCKER_MIN_DATA_SIZE_BYTES {
+            return Err(format!(
+                "docker: data_size_bytes {} is below the {} byte (1 GiB) minimum",
+                self.data_size_bytes, DOCKER_MIN_DATA_SIZE_BYTES
+            ));
+        }
+        if !(self.socket.starts_with("/run/") || self.socket.starts_with("/var/run/"))
+            || self.socket.contains("..")
+            || self.socket.chars().any(char::is_whitespace)
+        {
+            return Err(format!(
+                "docker: socket '{}' must be an absolute path under /run or /var/run with no '..' or whitespace",
+                self.socket
+            ));
         }
         for (key, value) in &self.daemon_json {
             if DAEMON_JSON_FORBIDDEN_KEYS.contains(&key.as_str()) {
@@ -1675,6 +1718,95 @@ mod tests {
             ..DockerConfig::default()
         };
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn validate_rejects_unimplemented_runtimes() {
+        for rt in [DockerRuntime::Podman, DockerRuntime::Containerd] {
+            let c = DockerConfig {
+                enabled: true,
+                runtime: rt,
+                ..Default::default()
+            };
+            assert!(c.validate().unwrap_err().contains("only dockerd"));
+        }
+    }
+
+    #[test]
+    fn validate_rejects_fuse_overlayfs() {
+        let c = DockerConfig {
+            enabled: true,
+            storage_driver: DockerStorageDriver::FuseOverlayfs,
+            ..Default::default()
+        };
+        assert!(c.validate().unwrap_err().contains("fuse-overlayfs"));
+    }
+
+    #[test]
+    fn validate_accepts_vfs_and_bridge() {
+        let c = DockerConfig {
+            enabled: true,
+            storage_driver: DockerStorageDriver::Vfs,
+            network: DockerNetwork::Bridge,
+            ..Default::default()
+        };
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_network_none() {
+        let c = DockerConfig {
+            enabled: true,
+            network: DockerNetwork::None,
+            ..Default::default()
+        };
+        assert!(c.validate().unwrap_err().contains("network"));
+    }
+
+    #[test]
+    fn validate_rejects_small_data_disk() {
+        let c = DockerConfig {
+            enabled: true,
+            data_size_bytes: 4 * 1024 * 1024,
+            ..Default::default()
+        };
+        assert!(c.validate().unwrap_err().contains("data_size_bytes"));
+    }
+
+    #[test]
+    fn validate_socket_must_be_on_run_tmpfs() {
+        for bad in [
+            "relative.sock",
+            "/var/lib/docker.sock",
+            "/run/../etc/x.sock",
+            "/run/a b.sock",
+        ] {
+            let c = DockerConfig {
+                enabled: true,
+                socket: bad.into(),
+                ..Default::default()
+            };
+            assert!(c.validate().unwrap_err().contains("socket"), "{bad}");
+        }
+        for good in ["/run/docker.sock", "/var/run/docker.sock"] {
+            let c = DockerConfig {
+                enabled: true,
+                socket: good.into(),
+                ..Default::default()
+            };
+            assert!(c.validate().is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn validate_ignores_everything_when_disabled() {
+        let c = DockerConfig {
+            enabled: false,
+            runtime: DockerRuntime::Podman,
+            data_size_bytes: 0,
+            ..Default::default()
+        };
+        assert!(c.validate().is_ok());
     }
 }
 
