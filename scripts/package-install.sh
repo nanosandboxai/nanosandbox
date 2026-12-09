@@ -6,6 +6,7 @@
 #   $NANOSB_HOME/bin/nanosb-runtime
 #   $NANOSB_HOME/bin/gvproxy
 #   $NANOSB_HOME/libs/libkrunfw.5.dylib
+#   $NANOSB_HOME/libs/libkrunfw.docker-netfilter  (if bundled)
 #   $NANOSB_HOME/guest-bin/exec-agent
 #   $NANOSB_HOME/LICENSE
 # and re-signs the helper lazily if its signature is missing/invalid.
@@ -24,6 +25,10 @@ if [ -f "$HERE/bin/gvproxy" ]; then
 fi
 if ls "$HERE"/libs/libkrunfw*.dylib >/dev/null 2>&1; then
   cp -f "$HERE"/libs/libkrunfw*.dylib "$NANOSB_HOME/libs/"
+fi
+# Marker for the Docker-netfilter firmware build; optional.
+if [ -f "$HERE/libs/libkrunfw.docker-netfilter" ]; then
+  cp -f "$HERE/libs/libkrunfw.docker-netfilter" "$NANOSB_HOME/libs/"
 fi
 if [ -f "$HERE/guest-bin/exec-agent" ]; then
   cp -f "$HERE/guest-bin/exec-agent" "$NANOSB_HOME/guest-bin/exec-agent"; chmod +x "$NANOSB_HOME/guest-bin/exec-agent"
@@ -44,4 +49,4 @@ if command -v codesign >/dev/null 2>&1; then
 fi
 
 echo "runtime installed into $NANOSB_HOME"
-echo "  bin/nanosb-runtime, bin/gvproxy, libs/libkrunfw.5.dylib, guest-bin/exec-agent"
+echo "  bin/nanosb-runtime, bin/gvproxy, libs/libkrunfw.5.dylib (+ libkrunfw.docker-netfilter if bundled), guest-bin/exec-agent"
