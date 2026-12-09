@@ -169,7 +169,7 @@ describe("nsb-select", () => {
   it("flips upward when there is no room below", async () => {
     const el = await select();
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 300 });
-    el.getBoundingClientRect = () => new DOMRect(0, 260, 200, 28);
+    trigger(el).getBoundingClientRect = () => new DOMRect(0, 260, 200, 28);
     const proto = HTMLElement.prototype;
     const original = Object.getOwnPropertyDescriptor(proto, "offsetHeight");
     Object.defineProperty(proto, "offsetHeight", { configurable: true, get: () => 180 });

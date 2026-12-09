@@ -5,6 +5,7 @@ import { FormElement } from "./internal/form-element";
 import { icons } from "./internal/icons";
 import { uid } from "./internal/ids";
 import { LEAVE_MS, nextFrame, popoverMotion } from "./internal/motion";
+import { AnchoredPopover } from "./internal/popover";
 import { helpText, tokens } from "./internal/styles";
 import type { ValueDetail } from "./text-field";
 
@@ -21,8 +22,9 @@ export interface SelectOption {
  * through `.options`. The trigger is a select-only combobox: focus stays on
  * it and `aria-activedescendant` points at the highlighted option. ↑/↓ move
  * (wrapping, skipping disabled options), Home/End, type to jump, Enter/Space
- * pick, Esc/Tab close; outside clicks close. The list opens below, or above
- * when there is no room below. Variants: `size="sm"`, an `icon` slot, `mono`
+ * pick, Esc/Tab close; outside clicks close. The list is shown in the top
+ * layer (internal/popover.ts), so overflow ancestors never clip it; it opens
+ * below, or above when there is no room below, and follows scroll/resize. Variants: `size="sm"`, an `icon` slot, `mono`
  * value, `error`. Fires `change` with `{ value }`. Form-associated: resets
  * to its first value, `required` without a value is invalid (valueMissing).
  */
@@ -74,9 +76,13 @@ export class NsbSelect extends FormElement {
   private readonly ids = uid("select");
   private typed = "";
   private typedTimer: ReturnType<typeof setTimeout> | undefined;
-  private readonly onOutside = (e: Event) => {
-    if (!e.composedPath().includes(this)) this.hide(false);
-  };
+  private readonly anchored = new AnchoredPopover({
+    host: this,
+    anchor: () => this.trigger,
+    surface: () => this.renderRoot.querySelector<HTMLElement>(".list"),
+    onDismiss: () => this.hide(false),
+    onPlace: (p) => (this.up = p.up)
+  });
 
   static styles = [
     tokens,
@@ -181,6 +187,7 @@ export class NsbSelect extends FormElement {
         border: 1px solid var(--_border);
         border-radius: var(--_r-md);
         box-shadow: var(--_shadow-2);
+        color: var(--_text);
         font: 12.5px/1.2 var(--_sans);
       }
       .list.up {
@@ -253,7 +260,7 @@ export class NsbSelect extends FormElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    document.removeEventListener("click", this.onOutside, true);
+    this.anchored.release();
     clearTimeout(this.typedTimer);
   }
 
@@ -301,9 +308,8 @@ export class NsbSelect extends FormElement {
     this.active = at === "first" ? (en[0] ?? -1) : at === "last" ? (en[en.length - 1] ?? -1) : en.includes(sel) ? sel : (en[0] ?? -1);
     this.expanded = true;
     this.rendered = true;
-    document.addEventListener("click", this.onOutside, true);
     await this.updateComplete;
-    this.place();
+    this.anchored.show();
     nextFrame(() => {
       if (this.expanded) this.visible = true;
     });
@@ -314,20 +320,11 @@ export class NsbSelect extends FormElement {
     if (!this.expanded) return;
     this.expanded = false;
     this.visible = false;
-    document.removeEventListener("click", this.onOutside, true);
+    this.anchored.release();
     setTimeout(() => {
       if (!this.expanded) this.rendered = false;
     }, LEAVE_MS);
     if (refocus) this.trigger?.focus();
-  }
-
-  /** Open upwards when the list does not fit below the trigger. */
-  private place(): void {
-    const list = this.renderRoot.querySelector<HTMLElement>(".list");
-    if (!list) return;
-    const r = this.getBoundingClientRect();
-    const below = window.innerHeight - r.bottom;
-    this.up = list.offsetHeight > 0 && below < list.offsetHeight + 8 && r.top > below;
   }
 
   private pick(i: number): void {
@@ -424,6 +421,7 @@ export class NsbSelect extends FormElement {
           ? html`<div
               id=${listId}
               class="list pop ${this.visible ? "open" : ""} ${this.up ? "up" : ""}"
+              popover="manual"
               part="list"
               role="listbox"
               aria-label=${this.label || nothing}

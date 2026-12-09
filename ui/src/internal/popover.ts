@@ -1,0 +1,106 @@
+/**
+ * Anchored popovers (the select list today, menus next): the surface goes
+ * into the top layer (`popover="manual"` + `showPopover()`), positioned
+ * `fixed` from its anchor's viewport rect, so no `overflow` ancestor clips
+ * it. It opens below the anchor, or above when there is less room below,
+ * follows scroll and resize while open, and reports outside clicks. Where
+ * `showPopover` is missing (old engines, happy-dom) the surface keeps its
+ * CSS absolute placement and only the up/down decision is applied.
+ */
+
+export interface Rect {
+  top: number;
+  bottom: number;
+  left: number;
+  width: number;
+}
+export interface Size {
+  width: number;
+  height: number;
+}
+export interface Placement {
+  top: number;
+  left: number;
+  /** Opens above the anchor. */
+  up: boolean;
+  /** Room in the chosen direction (px); the surface scrolls beyond it. */
+  room: number;
+}
+
+/**
+ * Pure placement: below `anchor` unless the surface does not fit below and
+ * there is more room above. `gap` between anchor and surface, `margin` kept
+ * from the viewport edges.
+ */
+export function placeAnchored(anchor: Rect, size: Size, viewport: Size, gap = 4, margin = 8): Placement {
+  const below = Math.max(0, viewport.height - anchor.bottom - gap - margin);
+  const above = Math.max(0, anchor.top - gap - margin);
+  const up = size.height > below && above > below;
+  const room = up ? above : below;
+  const top = up ? anchor.top - gap - Math.min(size.height, room) : anchor.bottom + gap;
+  const width = Math.max(size.width, anchor.width);
+  const left = Math.max(margin, Math.min(anchor.left, viewport.width - width - margin));
+  return { top, left, up, room };
+}
+
+export interface AnchoredOptions {
+  /** The component; clicks inside it are not "outside". */
+  host: HTMLElement;
+  anchor: () => HTMLElement | null;
+  surface: () => HTMLElement | null;
+  /** An outside click while open. */
+  onDismiss: () => void;
+  /** Each placement (e.g. to set an `up` class). */
+  onPlace?: (p: Placement) => void;
+}
+
+export class AnchoredPopover {
+  private active = false;
+  private readonly reposition = () => this.place();
+  private readonly outside = (e: Event) => {
+    if (!e.composedPath().includes(this.o.host)) this.o.onDismiss();
+  };
+
+  constructor(private readonly o: AnchoredOptions) {}
+
+  /** Show the (rendered) surface in the top layer and place it. */
+  show(): void {
+    const surface = this.o.surface();
+    if (!surface) return;
+    if (typeof surface.showPopover === "function" && !surface.matches(":popover-open")) surface.showPopover();
+    if (!this.active) {
+      this.active = true;
+      window.addEventListener("scroll", this.reposition, { capture: true, passive: true });
+      window.addEventListener("resize", this.reposition);
+      document.addEventListener("click", this.outside, true);
+    }
+    this.place();
+  }
+
+  /** Stop following and listening; the surface hides when it leaves the DOM. */
+  release(): void {
+    if (!this.active) return;
+    this.active = false;
+    window.removeEventListener("scroll", this.reposition, { capture: true });
+    window.removeEventListener("resize", this.reposition);
+    document.removeEventListener("click", this.outside, true);
+  }
+
+  /** Measure and position (fixed, in the top layer) or only decide up/down. */
+  place(): void {
+    const surface = this.o.surface();
+    const anchor = this.o.anchor();
+    if (!surface || !anchor) return;
+    const topLayer = typeof surface.showPopover === "function";
+    const a = anchor.getBoundingClientRect();
+    // Fixed and sized from the anchor before measuring: percentages in the
+    // surface's own CSS would otherwise resolve against the viewport.
+    if (topLayer)
+      Object.assign(surface.style, { position: "fixed", inset: "auto", margin: "0", minWidth: `${a.width}px`, maxHeight: "" });
+    const size = { width: surface.offsetWidth, height: surface.offsetHeight };
+    const p = placeAnchored(a, size, { width: window.innerWidth, height: window.innerHeight });
+    if (topLayer)
+      Object.assign(surface.style, { top: `${p.top}px`, left: `${p.left}px`, maxHeight: size.height > p.room ? `${p.room}px` : "" });
+    this.o.onPlace?.(p);
+  }
+}
