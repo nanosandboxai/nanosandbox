@@ -379,7 +379,8 @@ provisioner to download, verify, and install it. Rules:
 4. **The release MUST publish per-platform runtime bundles.** Every release must
    attach `nanosandbox-runtime-<os>-<arch>.tar.gz` for each supported platform.
    Bundle layout: `bin/nanosb-runtime`, `bin/gvproxy`, `libs/libkrunfw*.dylib`,
-   `guest-bin/exec-agent`, and `entitlements.plist`.
+   `libs/libkrunfw.docker-netfilter` (when the firmware carries the Docker
+   netfilter overlay), `guest-bin/exec-agent`, and `entitlements.plist`.
 5. **macOS: re-sign with the hypervisor entitlement.** After unpacking, the
    provisioner ad-hoc re-signs `nanosb-runtime` with the
    `com.apple.security.hypervisor` entitlement (from `entitlements.plist`) so

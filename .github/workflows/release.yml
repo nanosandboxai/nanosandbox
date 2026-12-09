@@ -222,6 +222,7 @@ jobs:
           cp runtime/deps/gvproxy/gvproxy "$H/bin/gvproxy"
           cp runtime/deps/libkrunfw/libkrunfw.so.5 "$H/libs/"
           ln -sf libkrunfw.so.5 "$H/libs/libkrunfw.so"
+          cp kernel-${{ matrix.kernel_arch }}.docker-netfilter "$H/libs/libkrunfw.docker-netfilter"
           cp "artifacts/exec-agent/exec-agent-${{ matrix.exec_arch }}" "$H/guest-bin/exec-agent"
           chmod +x "$H/bin/gvproxy" "$H/guest-bin/exec-agent"
           NANOSB_SRC_HOME="$H" \
@@ -378,6 +379,7 @@ jobs:
           cp runtime/deps/gvproxy/gvproxy "$H/bin/gvproxy"
           cp runtime/deps/libkrunfw/libkrunfw.5.dylib "$H/libs/"
           ln -sf libkrunfw.5.dylib "$H/libs/libkrunfw.dylib"
+          cp kernel-aarch64.docker-netfilter "$H/libs/libkrunfw.docker-netfilter"
           cp artifacts/exec-agent/exec-agent-aarch64 "$H/guest-bin/exec-agent"
           chmod +x "$H/bin/gvproxy" "$H/guest-bin/exec-agent"
           NANOSB_SRC_HOME="$H" scripts/sdk/build-runtime-bundle.sh "${{ steps.version.outputs.version }}" --out dist

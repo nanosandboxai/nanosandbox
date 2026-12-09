@@ -90,6 +90,7 @@ The language SDKs auto-provision the runtime: `ManagedRuntime` runs
 bin/nanosb-runtime      # the slim protocol helper
 bin/gvproxy             # networking sidecar
 libs/libkrunfw*.dylib   # kernel firmware (libkrunfw*.so* on Linux)
+libs/libkrunfw.docker-netfilter  # marker: Docker bridge netfilter (when built with the overlay)
 guest-bin/exec-agent    # in-guest exec agent
 entitlements.plist      # macOS hypervisor entitlement
 ```
