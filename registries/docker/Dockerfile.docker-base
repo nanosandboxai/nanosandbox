@@ -40,7 +40,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN dockerd --version && docker compose version && docker buildx version \
     && mkfs.ext4 -V && resize2fs 2>&1 | head -1
 
-# Pure installation like Dockerfile.base: no user, no CMD/ENTRYPOINT. The
-# runtime creates the `developer` guest user at boot, and the guest dockerd
-# creates its socket with group `developer`, so the agent can use Docker
-# without root.
+# Pure installation like Dockerfile.base: no user, no CMD/ENTRYPOINT. When the
+# workload user is `developer` (the sandbox.yml agent default), the runtime
+# creates it at boot and the guest dockerd creates its socket with group
+# `developer`, so the agent can use Docker without root. Otherwise the
+# workload runs as root and the socket stays root-only.

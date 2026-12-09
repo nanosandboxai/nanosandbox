@@ -248,9 +248,12 @@ booted with `/dev/vda` (virtio-blk serial `disk0`) formatted ext4 and mounted at
 
 `dockerd` is started with `--group developer` when that group exists. Like
 the plain agent images, `docker-base` (and so every `<agent>-docker` image,
-including `claude-docker`) ships no user: the runtime creates the `developer`
-guest user and group at boot, so the socket is group-owned by `developer` and
-the non-root code agent can use the daemon. Socket access is still guest-root-equivalent
+including `claude-docker`) ships no user. When the workload user is
+`developer` (the default for `sandbox.yml` agents; a protocol `SandboxSpec`
+sets `user: "developer"`), the runtime creates that guest user and group at
+boot, so the socket is group-owned by `developer` and the non-root code agent
+can use the daemon. Otherwise the workload runs as root, and the socket and
+`DOCKER_CONFIG` stay root-only. Socket access is still guest-root-equivalent
 (§2): the agent is the intended privileged guest actor.
 
 ## 5. Acceptance criteria mapping

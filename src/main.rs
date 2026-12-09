@@ -1336,6 +1336,11 @@ mod cli {
         let via_engine = nanosb_client::SandboxClient::local()
             .and_then(|client| client.sandbox(sandbox_id).restart());
         if let Err(e) = via_engine {
+            // Respawning while a delivered in-place restart is still running
+            // would race it, so fall back only when the request never landed.
+            if !nanosb_cli::deploy::restart_should_respawn(&e) {
+                anyhow::bail!("restart of '{}' failed: {e}", sandbox_id);
+            }
             eprintln!(
                 "note: restarting '{}' via supervisor respawn (state reset): {e}",
                 sandbox_id

@@ -91,6 +91,11 @@ fn epic7_docker_live() {
     spec.cpus = Some(2);
     spec.memory_mb = Some(3072);
     spec.pull_policy = PullPolicy::Never;
+    // Pure agent images ship no `developer` user; the runtime creates it only
+    // when the workload user is `developer` (the `sandbox.yml` agent default).
+    // The socket-group and `su developer` checks below depend on it.
+    spec.user = Some("developer".into());
+    spec.home = Some("/home/developer".into());
     spec.docker = Some(DockerConfig {
         enabled: true,
         data_size_bytes: 4 * 1024 * 1024 * 1024,

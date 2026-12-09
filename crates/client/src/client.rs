@@ -323,21 +323,27 @@ impl Sandbox {
 
     /// Re-boot the sandbox. A running sandbox restarts in place (same supervisor
     /// and socket); a stopped sandbox is started by the helper from its spec.
+    ///
+    /// The ack is read without the default 30 s per-request timeout: an
+    /// in-place restart drains dockerd, stops, re-boots and waits for the guest
+    /// exec agent, which can take longer. The supervisor bounds the wait itself
+    /// (it answers `timeout` after 900 s), so the call cannot hang forever on a
+    /// live supervisor.
     pub fn restart(&self) -> Result<()> {
         if self.is_helper_bound() {
             self.client.require(Capability::Restart)?;
-            return self.ack(Restart {
+            return self.ack_unbounded(Restart {
                 name: self.name_arg()?,
             });
         }
         let req = Restart {
             name: self.name_arg()?,
         };
-        match self.ack(req) {
+        match self.ack_unbounded(req) {
             Err(e) if e.is_missing_endpoint() => {
                 let helper = self.on_helper()?;
                 helper.require(Capability::Restart)?;
-                helper.sandbox(self.name.clone()).ack(Restart {
+                helper.sandbox(self.name.clone()).ack_unbounded(Restart {
                     name: Some(self.name.clone()),
                 })
             }
@@ -485,6 +491,17 @@ impl Sandbox {
 
     fn ack(&self, req: Request) -> Result<()> {
         match self.client.call(&req)? {
+            Response::Ok { .. } => Ok(()),
+            other => Err(Error::unexpected(format!("{other:?}"))),
+        }
+    }
+
+    /// [`Self::ack`] without the connection's read timeout, for requests the
+    /// server bounds itself (see [`Self::restart`]).
+    fn ack_unbounded(&self, req: Request) -> Result<()> {
+        let mut conn = self.client.open()?;
+        conn.clear_read_timeout()?;
+        match conn.call(&req)? {
             Response::Ok { .. } => Ok(()),
             other => Err(Error::unexpected(format!("{other:?}"))),
         }

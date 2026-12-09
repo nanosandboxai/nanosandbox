@@ -208,9 +208,11 @@ per-agent Docker files: the variant is the same `Dockerfile.<agent>` built on
 > boot path owns that (see `docs/decisions/docker-in-microvm.md`). In a sandbox
 > with `docker.enabled: true`, containers use the guest network:
 > `docker run --rm --network host <image> ...` (Tier 1 has no default bridge).
-> Like the plain images, `docker-base` ships no user: the runtime creates the
-> `developer` guest user at boot, and the guest daemon creates its socket with
-> group `developer`, so the agent can use Docker without root.
+> Like the plain images, `docker-base` ships no user. When the workload user is
+> `developer` (the default for `sandbox.yml` agents), the runtime creates it at
+> boot and the guest daemon creates its socket with group `developer`, so the
+> agent can use Docker without root. Otherwise the workload runs as root, and
+> the socket and `DOCKER_CONFIG` stay root-only.
 
 `latest` is published by the release pipeline on a clean `v*` tag. Between
 releases, CI/`workflow_dispatch` builds publish the semver, `sha-<sha>` and

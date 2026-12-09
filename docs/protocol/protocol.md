@@ -359,6 +359,15 @@ directory). Two paths, chosen by the caller:
 
 In both cases `running → starting → running` is observable; a boot failure
 leaves the sandbox in `error` and the request returns an `internal` error.
+
+The in-place path can take longer than the usual per-request timeout: with
+Docker enabled it first drains dockerd (up to 25 s), then stops, re-boots, and
+waits up to 30 s for the guest exec agent. The supervisor bounds the whole
+restart at 900 s (then answers `timeout`), so clients read the `restart` ack
+without their default 30 s read timeout (`nanosb-client` does). `nanosb
+restart` falls back to respawning the supervisor only when the request was
+never delivered (no endpoint, broken connection, or `restart` unsupported),
+never after a delivered request, so it cannot race an in-place restart.
 `stop` keeps the sandbox directory (and therefore its persisted spec);
 `nanosb gc` may reclaim it, after which `restart`/`start` answer
 `invalid_state` because there is no spec left to boot.

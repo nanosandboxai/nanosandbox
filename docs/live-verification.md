@@ -188,6 +188,9 @@ Observed inside the microVM:
 - As the non-root agent user: `su -s /bin/sh developer -c 'docker info'` and
   `... 'docker run --rm --network host hello-world'` both succeed;
   `claude --version` → `2.1.303 (Claude Code)`.
+  (Note, 2026-12-09: this run predates the pure, user-less base images; the
+  `developer` user now exists only when the workload user is `developer`, so
+  the live test sets `user: "developer"` in its spec.)
 
 Tier 1 has no default bridge; use `--network host` for containers that need
 outbound networking. Tier 2 bridge/NAT networking is implemented (Epic 8);
