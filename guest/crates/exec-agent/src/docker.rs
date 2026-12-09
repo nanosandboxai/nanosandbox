@@ -5,8 +5,8 @@
 
 use crate::diag;
 use exec_agent::docker_plan::{
-    daemon_json, data_disk_tag, dockerd_args, ext4_fs_bytes, needs_resize, next_backoff, ping_ok,
-    plan_disk, select_data_disk, DiskAction,
+    daemon_json, data_disk_tag, dockerd_args, ext4_fs_bytes, needs_resize, ping_ok, plan_disk,
+    select_data_disk, DiskAction, RestartBudget,
 };
 use nanosb_protocol::types::{DockerState, DockerStatus};
 use runtime_config::{DockerConfig, DockerNetwork};
@@ -439,43 +439,49 @@ fn restart_dockerd(cfg: &DockerConfig) -> Result<Child, String> {
     Ok(child)
 }
 
-/// Reap `child`; when it exits unexpectedly, restart it with backoff
-/// (`next_backoff`) until the budget is spent, then report `failed`. A
-/// `stopped` status (written by the clean-shutdown path before it kills
-/// dockerd) suppresses the restart; a missing or unreadable status file does
-/// not. `restarts` counts attempts across the daemon's lifetime, never reset,
-/// so a daemon that keeps crashing is eventually given up on.
+/// Reap `child`; when it exits unexpectedly, restart it with backoff until
+/// three consecutive restart attempts fail to reach `ready`, then report
+/// `failed` (see `RestartBudget`). A restart that reaches `ready` resets that
+/// streak, while the status file's `restarts` stays cumulative. A `stopped`
+/// status (written by the clean-shutdown path before it kills dockerd)
+/// suppresses the restart; a missing or unreadable status file does not.
 fn supervise(cfg: DockerConfig, child: Child) {
-    let mut restarts: u32 = 0;
+    let mut budget = RestartBudget::default();
     let mut cause = wait_cause(child);
     loop {
         if read_status_state() == Some(DockerState::Stopped) {
             return;
         }
-        let Some(delay) = next_backoff(restarts) else {
+        let Some(delay) = budget.begin_attempt() else {
             diag(&format!(
                 "docker: {}; giving up after {} restarts",
-                cause, restarts
+                cause,
+                budget.restarts()
             ));
-            report(DockerState::Failed, Some(cause), restarts);
+            report(DockerState::Failed, Some(cause), budget.restarts());
             return;
         };
-        restarts += 1;
         diag(&format!(
             "docker: {}; restart {} in {:?}",
-            cause, restarts, delay
+            cause,
+            budget.restarts(),
+            delay
         ));
-        report(DockerState::Restarting, Some(cause), restarts);
+        report(DockerState::Restarting, Some(cause), budget.restarts());
         std::thread::sleep(delay);
         if read_status_state() == Some(DockerState::Stopped) {
             return;
         }
         cause = match restart_dockerd(&cfg) {
             Ok(child) => {
-                report(DockerState::Ready, None, restarts);
+                budget.attempt_succeeded();
+                report(DockerState::Ready, None, budget.restarts());
                 wait_cause(child)
             }
-            Err(reason) => reason,
+            Err(reason) => {
+                budget.attempt_failed();
+                reason
+            }
         };
     }
 }

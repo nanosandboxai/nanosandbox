@@ -141,6 +141,40 @@ pub fn next_backoff(restarts: u32) -> Option<Duration> {
     }
 }
 
+/// Restart accounting for the dockerd supervisor. `restarts` is the
+/// cumulative count reported in the status file; `failed_attempts` counts
+/// consecutive restart attempts that never reached `ready` and alone drives the
+/// backoff and the give-up decision.
+#[derive(Debug, Default)]
+pub struct RestartBudget {
+    restarts: u32,
+    failed_attempts: u32,
+}
+
+impl RestartBudget {
+    /// Begin a restart attempt: the delay to wait first, or `None` to give up.
+    pub fn begin_attempt(&mut self) -> Option<Duration> {
+        let delay = next_backoff(self.failed_attempts)?;
+        self.restarts += 1;
+        Some(delay)
+    }
+
+    /// The attempt reached `ready`: the failure streak ends.
+    pub fn attempt_succeeded(&mut self) {
+        self.failed_attempts = 0;
+    }
+
+    /// The attempt did not reach `ready`.
+    pub fn attempt_failed(&mut self) {
+        self.failed_attempts += 1;
+    }
+
+    /// Restarts attempted so far.
+    pub fn restarts(&self) -> u32 {
+        self.restarts
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,5 +327,38 @@ mod tests {
         assert_eq!(next_backoff(1), Some(Duration::from_secs(2)));
         assert_eq!(next_backoff(2), Some(Duration::from_secs(4)));
         assert_eq!(next_backoff(3), None);
+    }
+
+    #[test]
+    fn alternating_success_and_crash_never_gives_up() {
+        let mut b = RestartBudget::default();
+        for _ in 0..10 {
+            assert_eq!(b.begin_attempt(), Some(Duration::from_secs(1)));
+            b.attempt_succeeded();
+        }
+        assert_eq!(b.restarts(), 10);
+    }
+
+    #[test]
+    fn three_consecutive_failed_attempts_give_up() {
+        let mut b = RestartBudget::default();
+        for secs in [1, 2, 4] {
+            assert_eq!(b.begin_attempt(), Some(Duration::from_secs(secs)));
+            b.attempt_failed();
+        }
+        assert_eq!(b.begin_attempt(), None);
+        assert_eq!(b.restarts(), 3);
+    }
+
+    #[test]
+    fn a_successful_restart_resets_the_failure_streak() {
+        let mut b = RestartBudget::default();
+        b.begin_attempt();
+        b.attempt_failed();
+        b.begin_attempt();
+        b.attempt_failed();
+        b.begin_attempt();
+        b.attempt_succeeded();
+        assert_eq!(b.begin_attempt(), Some(Duration::from_secs(1)));
     }
 }

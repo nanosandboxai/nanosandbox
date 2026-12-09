@@ -169,8 +169,10 @@ is removed before spawning. A missing `dockerd` binary, an invalid config, a
 data disk failure, or a readiness timeout yields `failed` with a reason (the
 last 2000 bytes of `/var/log/dockerd.log` on timeout). After `ready`, a
 supervisor thread reaps dockerd; an unexpected exit sets `restarting` and
-restarts it after 1 s, 2 s, then 4 s, then `failed`. The restart count is
-cumulative and never reset. Only an explicit `stopped` state in the status file
+restarts it after 1 s, 2 s, then 4 s, then `failed` once three consecutive
+restart attempts fail to reach `ready`. A restart that reaches `ready` resets
+that streak, so occasional crashes over a long session never exhaust it; the
+status file's `restarts` stays cumulative. Only an explicit `stopped` state in the status file
 (written by the clean-shutdown path) suppresses a restart; a missing or
 unparsable file does not.
 
