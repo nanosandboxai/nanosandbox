@@ -271,6 +271,10 @@ listed in a notice; `nanosb cleanup` stays the manual fallback.
 
 ## Views
 
+The views are the items of the 52 px left rail, under the Nanosandbox logo
+(the app mark at the top of the rail, not a nav item); Settings sits at its
+bottom.
+
 | View | What it does |
 |---|---|
 | Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the side drawer (focused pane's facts, changed files, View diff, **Upload…**, Env, MCP). Upload… sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the drawer, the result in the output area |
@@ -399,8 +403,8 @@ scrollback is complete); the terminal is resized when its tab shows again.
 Switching tabs or layouts never closes or reopens a session — only a kill
 does.
 
-**Project switcher.** The title bar (the Nanosandbox logo right after the
-window controls, then the switcher) shows `◇ <project> · <branch> ▾`, which opens a menu
+**Project switcher.** The title bar's `◇ <project> · <branch> ▾`, right after
+the window controls, opens a menu
 of *All projects*, the recent projects (`recent.json`) and *Open folder…*.
 Selecting a project shows only panes whose project is that folder (the others
 keep running, just not placed; ⌘1–9 and the tabs count the shown ones) and makes it New

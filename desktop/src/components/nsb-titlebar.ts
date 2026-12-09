@@ -3,7 +3,6 @@ import { boxSizing } from "../styles/shared";
 import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import type { RecentProject } from "../ipc/bindings/RecentProject";
 import { paletteShortcut, shortcut } from "../keymap";
-import logoUrl from "../assets/logo.svg";
 
 /** Last path segment of a project path (`~/code/app` → `app`). */
 export function projectName(path: string): string {
@@ -23,8 +22,8 @@ export function switcherProjects(pill: ProjectPill | null, recent: readonly Rece
 }
 
 /**
- * The 38 px title bar (sketch `tpl-title`): traffic-light room, the 20 px
- * Nanosandbox logo, the project switcher (a dropdown of All projects, recent projects and Open folder…),
+ * The 38 px title bar (sketch `tpl-title`): traffic-light room, the project
+ * switcher (a dropdown of All projects, recent projects and Open folder…),
  * the centred ⌕ search box and ＋ New sandbox. Fires `nsb-select-project`
  * (detail: path or null for all), `nsb-open-folder`, `nsb-open-palette` and
  * `nsb-new-agent`.
@@ -63,12 +62,6 @@ export class NsbTitlebar extends LitElement {
       width: 50px;
       flex: none;
     }
-    .logo {
-      width: 20px;
-      height: 20px;
-      flex: none;
-      display: block;
-    }
     .proj {
       display: flex;
       align-items: center;
@@ -89,15 +82,15 @@ export class NsbTitlebar extends LitElement {
       font-weight: 500;
     }
     /* The sketch's search box sits where its flex layout puts it: centred
-       between the traffic lights + logo + "◇ nanosandbox · main ▾" switcher
-       (50 + 12 + 20 + 12 + 164.66 px) and New sandbox. Reserving that width keeps the box
+       between the traffic lights + "◇ nanosandbox · main ▾" switcher
+       (50 + 12 + 164.66 px) and New sandbox. Reserving that width keeps the box
        there whatever the project's name. */
     .left {
       display: flex;
       align-items: center;
       gap: 12px;
       flex: none;
-      min-width: 258.66px;
+      min-width: 226.66px;
       position: relative;
     }
     .right {
@@ -155,7 +148,7 @@ export class NsbTitlebar extends LitElement {
     .menu {
       position: absolute;
       top: 30px;
-      left: 94px;
+      left: 62px;
       z-index: 2;
       width: 300px;
       padding: 4px;
@@ -240,7 +233,6 @@ export class NsbTitlebar extends LitElement {
     return html`
       <div class="left" data-tauri-drag-region>
         <div class="lights" data-tauri-drag-region aria-hidden="true"></div>
-        <img class="logo" src=${logoUrl} alt="Nanosandbox" width="20" height="20" data-tauri-drag-region />
         <button
           class="proj"
           aria-haspopup="menu"

@@ -1,6 +1,7 @@
 import { LitElement, css, html, nothing, type SVGTemplateResult } from "lit";
 import { boxSizing } from "../styles/shared";
 import { ICONS } from "./icons";
+import logoUrl from "../assets/logo.svg";
 
 export type ViewKey = "workspace" | "sandboxes" | "images" | "volumes" | "secrets" | "settings";
 
@@ -20,7 +21,11 @@ export const RAIL_ITEMS: readonly RailItem[] = [
 
 export const SETTINGS_ITEM: RailItem = { key: "settings", title: "Settings", icon: ICONS.gear };
 
-/** 52 px icon rail. Fires `nsb-navigate` (detail: ViewKey) on click. */
+/**
+ * 52 px icon rail: the Nanosandbox mark at the top (the app mark, not a nav
+ * item), a divider, the views, a spacer and Settings. Fires `nsb-navigate`
+ * (detail: ViewKey) on click.
+ */
 export class NsbRail extends LitElement {
   static properties = {
     active: {},
@@ -85,6 +90,20 @@ export class NsbRail extends LitElement {
       border-radius: 6px;
       padding: 0 4px;
     }
+    .mark {
+      display: block;
+      width: 28px;
+      height: 28px;
+      margin: 2px 0 4px;
+      user-select: none;
+      -webkit-user-drag: none;
+    }
+    .divider {
+      width: 24px;
+      height: 1px;
+      margin-bottom: 4px;
+      background: var(--border-subtle);
+    }
     nav {
       display: flex;
       flex-direction: column;
@@ -123,6 +142,8 @@ export class NsbRail extends LitElement {
 
   render() {
     return html`
+      <img class="mark" src=${logoUrl} alt="Nanosandbox" width="28" height="28" draggable="false" />
+      <span class="divider" aria-hidden="true"></span>
       <nav>${RAIL_ITEMS.map((i) => this.renderItem(i))}</nav>
       <span class="sp"></span>
       ${this.renderItem(SETTINGS_ITEM)}

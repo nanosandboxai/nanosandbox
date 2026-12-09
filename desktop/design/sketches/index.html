@@ -34,7 +34,6 @@ body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-fon
 .win{width:1180px;max-width:100%;height:720px;background:var(--bg-app);border:1px solid var(--border);border-radius:12px;overflow:hidden;display:grid;grid-template-rows:38px 1fr 24px;box-shadow:0 30px 80px rgba(0,0,0,.55);position:relative}
 .titlebar{display:flex;align-items:center;gap:12px;padding:0 12px;border-bottom:1px solid var(--border-subtle);background:var(--bg-header)}
 .lights{display:flex;gap:7px}.lights i{width:12px;height:12px;border-radius:50%;background:#3a3642;display:block}
-.titlebar .logo{width:20px;height:20px;flex:none;display:block}
 .lights i:nth-child(1){background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
 .proj{display:flex;align-items:center;gap:6px;padding:3px 10px;border:1px solid var(--border);border-radius:6px;color:var(--text-subtle);font-size:12px}
 .proj b{color:var(--text);font-weight:500}
@@ -50,6 +49,7 @@ body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-fon
 .rail a.on{color:var(--text);background:rgba(var(--accent-rgb),.12)}
 .rail a.on::before{content:"";position:absolute;left:-8px;top:9px;bottom:9px;width:2px;border-radius:2px;background:var(--accent)}
 .rail .sp{flex:1}
+.rail .mark{display:block;width:28px;height:28px;margin:2px 0 4px}.rail .divider{width:24px;height:1px;margin-bottom:4px;background:var(--border-subtle)}
 .rail svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .badge{position:absolute;top:3px;right:3px;font:600 9px var(--sans);background:var(--accent);color:#1a0a0c;border-radius:6px;padding:0 4px}
 .main{min-width:0;min-height:0;display:flex;flex-direction:column}
@@ -230,6 +230,8 @@ td .muted{color:var(--text-muted)}
 
 <template id="tpl-rail">
   <nav class="rail">
+    <img class="mark" src="../logo.svg" alt="Nanosandbox" width="28" height="28">
+    <span class="divider"></span>
     <a data-k="ws" title="Workspace"><svg><use href="#i-grid"/></svg></a>
     <a data-k="sb" title="Sandboxes"><svg><use href="#i-box"/></svg><span class="badge">5</span></a>
     <a data-k="img" title="Images"><svg><use href="#i-layers"/></svg></a>
@@ -242,7 +244,6 @@ td .muted{color:var(--text-muted)}
 <template id="tpl-title">
   <header class="titlebar">
     <div class="lights"><i></i><i></i><i></i></div>
-    <img class="logo" src="../logo.svg" alt="Nanosandbox" width="20" height="20">
     <div class="proj">◇ <b>nanosandbox</b> <span class="muted">· main</span> ▾</div>
     <div class="search">⌕ Search sandboxes, run /commands… <span class="kbd" style="margin-left:auto">⌘K</span></div>
     <span class="btn primary">＋ New sandbox</span>

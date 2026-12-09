@@ -174,6 +174,28 @@ describe("nsb-shell", () => {
     expect([cut.summary.length, cut.summary.endsWith("…"), cut.details]).toEqual([SUMMARY_MAX, true, long]);
   });
 
+  it("rail_shows_the_logo_above_the_workspace_item", async () => {
+    boot.next = bootstrapFixture();
+    const el = await mount();
+    const root = el.shadowRoot?.querySelector("nsb-rail")?.shadowRoot;
+    const kids = [...(root?.children ?? [])].filter((c) => c.tagName !== "STYLE");
+    expect(kids.map((c) => c.tagName.toLowerCase() + (c.className ? `.${c.className}` : ""))).toEqual([
+      "img.mark",
+      "span.divider",
+      "nav",
+      "span.sp",
+      "button"
+    ]);
+    const mark = kids[0] as HTMLImageElement;
+    expect([mark.alt, mark.getAttribute("width"), mark.getAttribute("height")]).toEqual(["Nanosandbox", "28", "28"]);
+    expect(mark.getAttribute("src")).toMatch(/logo\.svg$|^data:image\/svg\+xml/);
+    // The app mark, not a nav item: not a button, not focusable, never "on".
+    expect(mark.closest("button, nav, a")).toBeNull();
+    expect(mark.hasAttribute("tabindex")).toBe(false);
+    expect(root?.querySelector("nav button")?.getAttribute("title")).toBe("Workspace");
+    el.remove();
+  });
+
   // Sketch `tpl-rail`: five items, a spacer, Settings; coral bar on the active
   // one; the Sandboxes badge counts running sandboxes.
   it("rail_has_the_sketch_items_and_badge", async () => {
@@ -216,11 +238,10 @@ describe("nsb-shell", () => {
     expect(search?.textContent?.replace(/\s+/g, " ").trim()).toBe("⌕ Search sandboxes, run /commands… ⌘K");
     const add = root?.querySelector<HTMLButtonElement>(".btn.primary");
     expect([add?.textContent?.trim(), add?.disabled]).toEqual(["＋ New sandbox", false]);
-    // The 20 px logo sits right after the traffic-light room, before the switcher.
+    // The switcher sits right after the traffic-light room; the logo lives in the rail.
     const left = [...(root?.querySelector(".left")?.children ?? [])].map((c) => c.className);
-    expect(left.slice(0, 3)).toEqual(["lights", "logo", "proj"]);
-    const logo = root?.querySelector<HTMLImageElement>(".left > img.logo");
-    expect([logo?.getAttribute("width"), logo?.getAttribute("height"), logo?.alt]).toEqual(["20", "20", "Nanosandbox"]);
+    expect(left.slice(0, 2)).toEqual(["lights", "proj"]);
+    expect(root?.querySelector("img")).toBeNull();
     // The search box sits in the middle column of the title bar.
     expect([...(root?.children ?? [])].filter((c) => c.tagName !== "STYLE").map((c) => c.className)).toEqual(["left", "search", "right"]);
     expect(projectName("/a/b/")).toBe("b");

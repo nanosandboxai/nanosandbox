@@ -5,7 +5,7 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 
 | Screen | Sketch | App |
 |--------|--------|-----|
-| 1 · Workspace · Tabs (`#tabs`, the default layout) | `ws-tabs-sketch.png` | `ws-tabs-app.png` (stub screen `ws`; this pair, re-captured for the title-bar logo, and `settings-sketch.png` come from `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts`) |
+| 1 · Workspace · Tabs (`#tabs`, the default layout) | `ws-tabs-sketch.png` | `ws-tabs-app.png` (stub screen `ws`; this pair, re-captured for the rail logo, and `settings-sketch.png` come from `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts`) |
 | 1b · Workspace · Grid (`#ws`) | `ws-sketch.png` | `ws-app.png` (stub screen `ws-grid`) |
 | 2 · Sandboxes (`#sb`) | `sb-sketch.png` | `sb-app.png` (stub screen `sb`) |
 | 2 · Sandboxes, drawer Logs tab | `sb-logs-sketch.png` (the sketch draws Overview only) | `sb-logs-app.png` (stub screen `sb`, tab `logs`) |
@@ -69,7 +69,7 @@ inconsistency inside the sketch. No value is invented to close a gap.
 | Where | Sketch | App | Why |
 |-------|--------|-----|-----|
 | Title bar | `nanosandbox · main` | `nanosandbox · main` (`ws-app.png`, re-captured) | The switcher works: its menu lists All projects, `recent.json` and Open folder…; the pill is the selected project (saved in `workspace.json`) and its own checked-out branch (`project_current`, `git rev-parse --abbrev-ref HEAD`; "· branch" omitted when the folder is not a git repo), or "All projects". The stub selects `~/devdone-labs/nanosandbox` on `main`. |
-| Title bar | — | search box at the sketch's x (464 px) | The left group reserves the sketch's switcher width (lights + 20 px logo + "◇ nanosandbox · main ▾" = 258.66 px), so the box stays put whatever the project's name. |
+| Title bar | — | search box at the sketch's x (464 px) | The left group reserves the sketch's switcher width (lights + "◇ nanosandbox · main ▾" = 226.66 px), so the box stays put whatever the project's name. |
 | Workspace tabs | no close control | ✕ over the tab's end on hover | Hides the pane (same as ⌘W, the TUI's `/close`); it overlays the tab so tabs keep the sketch's width. |
 | Workspace tabs | — | `[n]` after the short id when two tabs share a name | The TUI's `show_index`: then every tab shows its pane index (the stub's names are unique, so the captures have none). |
 | Workspace drawer | Upload… | Upload… (works) | Uploads the picked host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's folder, created first by `fs_upload_workspace`) with the Files tab's rules; progress shows under the buttons, the result in the output area. |
