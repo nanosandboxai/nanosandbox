@@ -123,9 +123,12 @@ raw data disk (`disk_image: "raw"`, `fstype: "ext4"`) attached as virtio-blk
 with block_id `diskN`, mounts it at `/var/lib/docker` (formatting it with
 `mkfs.ext4` on first use), writes `/etc/docker/daemon.json`, and starts
 `dockerd` in the guest at boot with `--bridge=none --iptables=false
---ip6tables=false`. `DOCKER_HOST` is exported to the PID-1/workload
-environment. `rootless` is not supported in Tier 1: a `rootless: true` block is
-rejected loudly at config resolution (and refused again in the guest) instead of
+--ip6tables=false`. `DOCKER_HOST` is set in the boot environment by the
+host runtime (the exec-agent no longer sets it). The guest exec-agent links
+`runtime-config` and re-runs `DockerConfig::validate()` before starting
+`dockerd`, so there is a single policy source and no copied key lists; its
+dockerd flags and daemon.json are built by the pure `docker_plan` module. `rootless` is not supported in Tier 1: a `rootless: true` block
+is rejected loudly at config resolution (and refused again in the guest) instead of
 booting without a daemon. Tier 2 (bridge networking, netfilter, kernel rebuild)
 is Epic 8 (#143); the kernel support is implemented and verified with Docker's
 `check-config.sh` (all "Generally Necessary" options enabled).
