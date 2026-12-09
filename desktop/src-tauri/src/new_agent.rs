@@ -363,6 +363,10 @@ pub struct Prepared {
     pub config: sandbox::AgentSandboxConfig,
     pub name: String,
     pub pane: NewPane,
+    /// Resume the project's branch from its saved ref (a recreate), so the
+    /// new clone has the earlier sandbox's work; see
+    /// `nanosb_host::agent::CreateAgent::resume_branch`.
+    pub resume_branch: bool,
 }
 
 /// A fresh sandbox name for `agent`: `<agent>-<8 hex>` (like the TUI).
@@ -525,7 +529,12 @@ pub fn prepare(
             PaneMode::Interactive
         },
     };
-    Ok(Prepared { config, name, pane })
+    Ok(Prepared {
+        config,
+        name,
+        pane,
+        resume_branch: false,
+    })
 }
 
 /// The request to recreate `sandbox` with: the one it was created from
@@ -637,6 +646,7 @@ pub fn run_create(
             tx.send(p.clone()).ok();
         })),
         branch_label: Some(label_keys::BRANCH.to_string()),
+        resume_branch: prepared.resume_branch,
     };
     let result = std::thread::scope(|s| {
         let progress = s.spawn(move || {
@@ -1124,6 +1134,7 @@ mod tests {
                 agent: Some("claude".into()),
                 ..NewPane::default()
             },
+            resume_branch: false,
         }
     }
 
@@ -1147,6 +1158,25 @@ mod tests {
             worktree_base: None,
             created_branches: vec![(PathBuf::from(source), "nanosb/a3f9c1d2".into())],
             deferred_branch: None,
+        }
+    }
+
+    #[test]
+    fn a_recreate_asks_the_host_to_resume_the_branch() {
+        let h = Harness::new();
+        for resume in [false, true] {
+            let mut p = prepared("claude-resume01");
+            p.resume_branch = resume;
+            let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+            let seen = Mutex::new(None);
+            h.run(|env| {
+                let result = run_create(env, id, p, PathBuf::from("/x"), &|r| {
+                    *seen.lock().unwrap_or_else(|p| p.into_inner()) = Some(r.resume_branch);
+                    Err(anyhow::anyhow!("stopped by the test"))
+                });
+                assert!(result.is_err());
+            });
+            assert_eq!(*seen.lock().unwrap(), Some(resume));
         }
     }
 

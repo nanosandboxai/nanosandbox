@@ -10,11 +10,20 @@
 pub fn setup_project_mount(
     config: &runtime_config::SandboxConfig,
 ) -> anyhow::Result<Option<sandbox::ProjectMount>> {
+    setup_project_mount_with(config, false)
+}
+
+/// [`setup_project_mount`]; `resume` resumes the named branch from its saved
+/// ref (`sandbox::BranchStrategy::Resume`).
+pub fn setup_project_mount_with(
+    config: &runtime_config::SandboxConfig,
+    resume: bool,
+) -> anyhow::Result<Option<sandbox::ProjectMount>> {
     if config.project.is_none() {
         return Ok(None);
     }
     let mut rc_for_mount = config.clone();
-    sandbox::project::setup_project_mount(&mut rc_for_mount, None).map_err(|e| {
+    sandbox::project::setup_project_mount_with(&mut rc_for_mount, None, resume).map_err(|e| {
         let msg = match e {
             sandbox::Error::ProjectMount(msg) => msg,
             other => other.to_string(),

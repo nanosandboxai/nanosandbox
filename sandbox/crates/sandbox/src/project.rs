@@ -242,6 +242,25 @@ pub enum BranchStrategy {
     Auto,
     /// Use a specific branch name.
     Named(String),
+    /// Use a specific branch name and resume it: when the source repo has
+    /// the branch's saved ref (`refs/nanosb/<id>`, where teardown fetched
+    /// the work back), the clone's branch starts at that commit instead of
+    /// HEAD, so the saved commits are in the new clone and the next
+    /// fetch-back only moves the ref forward. Without the ref it is
+    /// [`BranchStrategy::Named`]. Opt-in (the desktop's recreate); the
+    /// name is used as is (no `-2` suffix).
+    Resume(String),
+}
+
+impl BranchStrategy {
+    /// The branch name for `short_id`, and whether to resume it.
+    fn branch(&self, short_id: &str) -> (String, bool) {
+        match self {
+            BranchStrategy::Auto => (format!("nanosb/{}", short_id), false),
+            BranchStrategy::Named(name) => (name.clone(), false),
+            BranchStrategy::Resume(name) => (name.clone(), true),
+        }
+    }
 }
 
 /// Manages project directory mounting into sandboxes via git local clones.
@@ -301,6 +320,58 @@ fn write_agent_state_excludes(clone: &Path) {
     let _ = std::fs::write(&exclude, content);
 }
 
+/// The commit a resumed branch starts at: the source's `refs/nanosb/<id>`
+/// for `branch_name`, fetched into the clone (`None` when the source has no
+/// such ref).
+fn resume_commit(
+    cloned: &git2::Repository,
+    repo_path: &Path,
+    branch_name: &str,
+) -> Result<Option<git2::Oid>, String> {
+    let saved = branch_to_nanosb_ref(branch_name);
+    let source =
+        git2::Repository::open(repo_path).map_err(|e| format!("git2 open source failed: {}", e))?;
+    if source.find_reference(&saved).is_err() {
+        return Ok(None);
+    }
+    let mut remote = cloned
+        .remote_anonymous(repo_path.to_string_lossy().as_ref())
+        .map_err(|e| format!("git2 remote_anonymous failed: {}", e))?;
+    let refspec = format!("+{saved}:{saved}");
+    remote.fetch(&[&refspec], None, None).map_err(|e| {
+        let msg = format!("git2 fetch of {} failed: {}", saved, e);
+        warn!("resume_commit: {} (repo={})", msg, repo_path.display());
+        msg
+    })?;
+    let oid = cloned
+        .find_reference(&saved)
+        .and_then(|r| r.peel_to_commit())
+        .map(|c| c.id())
+        .map_err(|e| format!("git2 resolve {} failed: {}", saved, e))?;
+    Ok(Some(oid))
+}
+
+/// The commit a clone's new branch starts at: the resumed branch's saved
+/// commit, else the clone's HEAD.
+fn start_commit<'r>(
+    cloned: &'r git2::Repository,
+    repo_path: &Path,
+    branch_name: &str,
+    resume: bool,
+) -> Result<git2::Commit<'r>, String> {
+    if resume {
+        if let Some(oid) = resume_commit(cloned, repo_path, branch_name)? {
+            return cloned
+                .find_commit(oid)
+                .map_err(|e| format!("git2 find commit failed: {}", e));
+        }
+    }
+    cloned
+        .head()
+        .and_then(|h| h.peel_to_commit())
+        .map_err(|e| format!("git2 head commit failed: {}", e))
+}
+
 /// Create a local clone of a repository on a new branch.
 ///
 /// 1. Clones from HEAD (no branch created in source repo)
@@ -310,7 +381,12 @@ fn write_agent_state_excludes(clone: &Path) {
 /// correctly even when mounted into a VM via VirtioFS.
 ///
 /// The source repo is NEVER modified — no branch is created there.
-fn git_clone_local(repo_path: &Path, clone_path: &Path, branch_name: &str) -> Result<(), String> {
+fn git_clone_local(
+    repo_path: &Path,
+    clone_path: &Path,
+    branch_name: &str,
+    resume: bool,
+) -> Result<(), String> {
     // Clone from current HEAD (default branch) — no source branch created.
     let cloned = git2::build::RepoBuilder::new()
         .clone(repo_path.to_string_lossy().as_ref(), clone_path)
@@ -325,15 +401,12 @@ fn git_clone_local(repo_path: &Path, clone_path: &Path, branch_name: &str) -> Re
             msg
         })?;
 
-    // Create and checkout a new branch in the clone.
-    let head_commit = cloned
-        .head()
-        .and_then(|h| h.peel_to_commit())
-        .map_err(|e| {
-            let msg = format!("git2 head commit failed: {}", e);
-            warn!("git_clone_local: {} (clone={})", msg, clone_path.display());
-            msg
-        })?;
+    // Create and checkout a new branch in the clone (at the saved commit
+    // when resuming).
+    let head_commit = start_commit(&cloned, repo_path, branch_name, resume).map_err(|msg| {
+        warn!("git_clone_local: {} (clone={})", msg, clone_path.display());
+        msg
+    })?;
     let branch = cloned
         .branch(branch_name, &head_commit, false)
         .map_err(|e| {
@@ -375,6 +448,7 @@ fn git_clone_local_from_head(
     repo_path: &Path,
     clone_path: &Path,
     branch_name: &str,
+    resume: bool,
 ) -> Result<(), String> {
     // Clone from current HEAD (default branch).
     let cloned = git2::build::RepoBuilder::new()
@@ -390,19 +464,16 @@ fn git_clone_local_from_head(
             msg
         })?;
 
-    // Create and checkout a new branch in the clone.
-    let head_commit = cloned
-        .head()
-        .and_then(|h| h.peel_to_commit())
-        .map_err(|e| {
-            let msg = format!("git2 head commit failed: {}", e);
-            warn!(
-                "git_clone_local_from_head: {} (clone={})",
-                msg,
-                clone_path.display()
-            );
-            msg
-        })?;
+    // Create and checkout a new branch in the clone (at the saved commit
+    // when resuming).
+    let head_commit = start_commit(&cloned, repo_path, branch_name, resume).map_err(|msg| {
+        warn!(
+            "git_clone_local_from_head: {} (clone={})",
+            msg,
+            clone_path.display()
+        );
+        msg
+    })?;
     let branch = cloned
         .branch(branch_name, &head_commit, false)
         .map_err(|e| {
@@ -1222,10 +1293,7 @@ impl ProjectMount {
             sandbox_id
         };
 
-        let branch_name = match strategy {
-            BranchStrategy::Auto => format!("nanosb/{}", short_id),
-            BranchStrategy::Named(name) => name.clone(),
-        };
+        let (branch_name, resume) = strategy.branch(short_id);
 
         match &self.layout {
             ProjectLayout::NoGit => {
@@ -1353,8 +1421,12 @@ impl ProjectMount {
                     let _ = std::fs::remove_dir_all(&clone_path);
                 }
 
-                let branch_name = resolve_branch_name(&repo_path, &branch_name);
-                git_clone_local(&repo_path, &clone_path, &branch_name)?;
+                let branch_name = if resume {
+                    branch_name
+                } else {
+                    resolve_branch_name(&repo_path, &branch_name)
+                };
+                git_clone_local(&repo_path, &clone_path, &branch_name, resume)?;
 
                 self.created_branches.push((repo_path.clone(), branch_name));
                 self.worktree_base = Some(clone_path.clone());
@@ -1399,8 +1471,12 @@ impl ProjectMount {
                 // Create local clone for each sub-repo
                 for repo in &repos {
                     let clone_path = base_dir.join(&repo.relative_path);
-                    let resolved = resolve_branch_name(&repo.absolute_path, &branch_name);
-                    git_clone_local(&repo.absolute_path, &clone_path, &resolved)?;
+                    let resolved = if resume {
+                        branch_name.clone()
+                    } else {
+                        resolve_branch_name(&repo.absolute_path, &branch_name)
+                    };
+                    git_clone_local(&repo.absolute_path, &clone_path, &resolved, resume)?;
                     self.created_branches
                         .push((repo.absolute_path.clone(), resolved));
                 }
@@ -1454,10 +1530,7 @@ impl ProjectMount {
             sandbox_id
         };
 
-        let branch_name = match strategy {
-            BranchStrategy::Auto => format!("nanosb/{}", short_id),
-            BranchStrategy::Named(name) => name.clone(),
-        };
+        let (branch_name, resume) = strategy.branch(short_id);
 
         match &self.layout {
             ProjectLayout::NoGit => {
@@ -1511,7 +1584,7 @@ impl ProjectMount {
                     let _ = std::fs::remove_dir_all(&clone_path);
                 }
 
-                git_clone_local_from_head(&repo_path, &clone_path, &branch_name)?;
+                git_clone_local_from_head(&repo_path, &clone_path, &branch_name, resume)?;
 
                 self.deferred_branch = Some((repo_path, branch_name));
                 self.worktree_base = Some(clone_path.clone());
@@ -1551,7 +1624,12 @@ impl ProjectMount {
 
                 for repo in &repos {
                     let clone_path = base_dir.join(&repo.relative_path);
-                    git_clone_local_from_head(&repo.absolute_path, &clone_path, &branch_name)?;
+                    git_clone_local_from_head(
+                        &repo.absolute_path,
+                        &clone_path,
+                        &branch_name,
+                        resume,
+                    )?;
                 }
 
                 // Copy loose files (detect() now only collects files, not directories)
@@ -1946,6 +2024,17 @@ pub fn setup_project_mount(
     config: &mut runtime_config::SandboxConfig,
     on_progress: Option<&ProgressFn>,
 ) -> crate::error::Result<Option<ProjectMount>> {
+    setup_project_mount_with(config, on_progress, false)
+}
+
+/// [`setup_project_mount`]; `resume` resumes the named branch from its
+/// saved ref ([`BranchStrategy::Resume`]; a project with no branch name
+/// is set up as usual).
+pub fn setup_project_mount_with(
+    config: &mut runtime_config::SandboxConfig,
+    on_progress: Option<&ProgressFn>,
+    resume: bool,
+) -> crate::error::Result<Option<ProjectMount>> {
     let Some(proj_config) = config.project.clone() else {
         return Ok(None);
     };
@@ -1964,6 +2053,7 @@ pub fn setup_project_mount(
     })?;
 
     let strategy = match &proj_config.branch {
+        Some(name) if resume => BranchStrategy::Resume(name.clone()),
         Some(name) => BranchStrategy::Named(name.clone()),
         None => BranchStrategy::Auto,
     };
@@ -2544,6 +2634,160 @@ mod tests {
             output.status.success(),
             "refs/nanosb/teardown should exist in source"
         );
+    }
+
+    /// `git rev-parse <rev>` in `repo` (None when it does not resolve).
+    fn rev(repo: &Path, rev: &str) -> Option<String> {
+        let out = Command::new("git")
+            .args(["rev-parse", "--verify", "--quiet", rev])
+            .current_dir(repo)
+            .output()
+            .unwrap();
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    /// Whether `ancestor` is an ancestor of (or equal to) `rev` in `repo`.
+    fn is_ancestor(repo: &Path, ancestor: &str, rev: &str) -> bool {
+        Command::new("git")
+            .args(["merge-base", "--is-ancestor", ancestor, rev])
+            .current_dir(repo)
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    #[test]
+    fn resume_starts_the_branch_at_its_saved_ref_and_never_loses_work() {
+        let _home = TestHome::new();
+        let tmp = TempDir::new().unwrap();
+        git_init(tmp.path());
+        let clones = TempDir::new().unwrap();
+
+        // First sandbox: work, then teardown fetches it to refs/nanosb/resume01.
+        let mut first = ProjectMount::detect(tmp.path()).unwrap();
+        let dir = first
+            .setup_in(clones.path(), "resume01", &BranchStrategy::Auto)
+            .unwrap();
+        std::fs::write(dir.join("first.txt"), "first").unwrap();
+        first.teardown().unwrap();
+        let saved = rev(tmp.path(), "refs/nanosb/resume01").expect("work saved");
+
+        // Recreated: the branch resumes at the saved commit, same name.
+        let mut second = ProjectMount::detect(tmp.path()).unwrap();
+        let dir = second
+            .setup_in(
+                clones.path(),
+                "resume02",
+                &BranchStrategy::Resume("nanosb/resume01".into()),
+            )
+            .unwrap();
+        assert!(
+            dir.join("first.txt").exists(),
+            "the saved work is in the new clone"
+        );
+        assert_eq!(rev(&dir, "HEAD").as_deref(), Some(saved.as_str()));
+        assert_eq!(
+            second.created_branches[0].1, "nanosb/resume01",
+            "the branch keeps its name"
+        );
+        std::fs::write(dir.join("second.txt"), "second").unwrap();
+        second.teardown().unwrap();
+
+        // The ref moved forward: the first sandbox's work is still in it.
+        let now = rev(tmp.path(), "refs/nanosb/resume01").unwrap();
+        assert_ne!(now, saved);
+        assert!(is_ancestor(tmp.path(), &saved, &now), "nothing lost");
+    }
+
+    #[test]
+    fn resume_without_a_saved_ref_starts_at_head_and_named_is_unchanged() {
+        let _home = TestHome::new();
+        let tmp = TempDir::new().unwrap();
+        git_init(tmp.path());
+        let clones = TempDir::new().unwrap();
+        let head = rev(tmp.path(), "HEAD").unwrap();
+        let mut pm = ProjectMount::detect(tmp.path()).unwrap();
+        let dir = pm
+            .setup_in(
+                clones.path(),
+                "fresh001",
+                &BranchStrategy::Resume("feat/none".into()),
+            )
+            .unwrap();
+        assert_eq!(rev(&dir, "HEAD").as_deref(), Some(head.as_str()));
+        std::fs::write(dir.join("w.txt"), "w").unwrap();
+        pm.teardown().unwrap();
+
+        // Named (the TUI's path) still starts at HEAD, even with a saved ref.
+        let mut named = ProjectMount::detect(tmp.path()).unwrap();
+        let dir = named
+            .setup_in(
+                clones.path(),
+                "named001",
+                &BranchStrategy::Named("feat/none".into()),
+            )
+            .unwrap();
+        assert_eq!(rev(&dir, "HEAD").as_deref(), Some(head.as_str()));
+        assert!(!dir.join("w.txt").exists());
+        named.teardown().unwrap();
+    }
+
+    #[test]
+    fn resume_works_for_deferred_and_multi_repo_setups() {
+        let _home = TestHome::new();
+        // Deferred (auto-sync off): fetched back at teardown, resumed on setup.
+        let tmp = TempDir::new().unwrap();
+        git_init(tmp.path());
+        let mut first = ProjectMount::detect(tmp.path()).unwrap();
+        let dir = first
+            .setup_deferred("defres01", &BranchStrategy::Named("nanosb/defres01".into()))
+            .unwrap();
+        std::fs::write(dir.join("d.txt"), "d").unwrap();
+        first.teardown().unwrap();
+        let saved = rev(tmp.path(), "refs/nanosb/defres01").expect("saved");
+        let mut second = ProjectMount::detect(tmp.path()).unwrap();
+        let dir = second
+            .setup_deferred(
+                "defres02",
+                &BranchStrategy::Resume("nanosb/defres01".into()),
+            )
+            .unwrap();
+        assert!(dir.join("d.txt").exists());
+        assert_eq!(rev(&dir, "HEAD").as_deref(), Some(saved.as_str()));
+        second.teardown().unwrap();
+
+        // Multi-repo: each sub-repo resumes its own saved ref.
+        let multi = TempDir::new().unwrap();
+        let (a, b) = (multi.path().join("repo-a"), multi.path().join("repo-b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        git_init(&a);
+        git_init(&b);
+        let clones = TempDir::new().unwrap();
+        let mut first = ProjectMount::detect(multi.path()).unwrap();
+        let base = first
+            .setup_in(clones.path(), "multres1", &BranchStrategy::Auto)
+            .unwrap();
+        std::fs::write(base.join("repo-a/a.txt"), "a").unwrap();
+        first.teardown().unwrap();
+        let saved_a = rev(&a, "refs/nanosb/multres1").expect("a saved");
+        let mut second = ProjectMount::detect(multi.path()).unwrap();
+        let base = second
+            .setup_in(
+                clones.path(),
+                "multres2",
+                &BranchStrategy::Resume("nanosb/multres1".into()),
+            )
+            .unwrap();
+        assert!(base.join("repo-a/a.txt").exists());
+        assert_eq!(
+            rev(&base.join("repo-a"), "HEAD").as_deref(),
+            Some(saved_a.as_str())
+        );
+        second.teardown().unwrap();
+        assert!(is_ancestor(&a, &saved_a, "refs/nanosb/multres1"));
     }
 
     #[test]

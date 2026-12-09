@@ -203,6 +203,7 @@ fn create_agent_plans_spawns_and_waits_for_exec_channel() {
         exe: stub.clone(),
         on_progress: Some(Box::new(move |p| seen.lock().unwrap().push(p.clone()))),
         branch_label: None,
+        resume_branch: false,
     })
     .unwrap();
 
@@ -289,6 +290,7 @@ fn create_agent_ignores_stale_stopped_state() {
         exe: stub,
         on_progress: None,
         branch_label: None,
+        resume_branch: false,
     });
     let created = created.expect("stale stopped state must not fail create_agent");
     assert_eq!(created.name, "stale-state-test");
@@ -371,6 +373,7 @@ fn create_agent_cleans_up_when_the_sandbox_fails_after_spawn() {
         exe: stub,
         on_progress: None,
         branch_label: Some("nanosb.branch".to_string()),
+        resume_branch: false,
     }) {
         Ok(_) => panic!("a sandbox in `error` must fail the create"),
         Err(e) => e.to_string(),

@@ -18,7 +18,7 @@ use std::path::PathBuf;
 pub(crate) use abort::{abort_spawned, ControlStopper};
 pub use env::resolve_goose_env;
 pub use plan::{deploy_plan_for, extra_mounts_from_plan, materialize_plan};
-pub use project::setup_project_mount;
+pub use project::{setup_project_mount, setup_project_mount_with};
 pub use spawn::{
     prepare_agent_spawn, spawn_supervisor_foreground, spawn_supervisor_with_pid,
     supervisor_exe_default, AgentSpawn, ExecPty,
@@ -123,6 +123,11 @@ pub struct CreateAgent {
     /// in `config.sandbox.labels`; they reach `config.json`, which the runtime
     /// helper reports as `SandboxInfo.labels`.
     pub branch_label: Option<String>,
+    /// Resume the project's named branch from the source repo's saved ref
+    /// (`refs/nanosb/<id>`, where an earlier teardown fetched its work), so
+    /// the new clone starts at that commit (`sandbox::BranchStrategy::Resume`).
+    /// `false` everywhere but a desktop recreate.
+    pub resume_branch: bool,
 }
 
 /// The branch a project clone works on (`nanosb/<id>` unless named), if any.
@@ -173,6 +178,7 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         exe,
         on_progress,
         branch_label,
+        resume_branch,
     } = req;
     let progress = |p: CreateProgress| {
         if let Some(cb) = &on_progress {
@@ -207,7 +213,7 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
             ..CreateProgress::step(CreateStep::Cloning)
         });
     }
-    let mut project = setup_project_mount(&config.sandbox)
+    let mut project = project::setup_project_mount_with(&config.sandbox, resume_branch)
         .map_err(|e| anyhow::anyhow!("Failed to set up project mount: {}", e))?;
     label_branch(
         &mut config.sandbox.labels,
