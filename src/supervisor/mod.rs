@@ -567,8 +567,19 @@ fi
 sync
 "#;
 
-/// Upper bound for the drain exec round trip (script itself is capped at 20 s).
+/// Cap on the drain script inside the guest.
+const DOCKER_DRAIN_SCRIPT_TIMEOUT_SECS: u64 = 20;
+
+/// Upper bound for the drain exec round trip (script itself is capped above).
 const DOCKER_DRAIN_IO_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// Time a graceful stop normally needs once any drain is done.
+const STOP_BASE_WAIT: Duration = Duration::from_secs(20);
+
+/// How long a client must wait for a graceful stop to reach a terminal state:
+/// the worst-case dockerd drain plus the normal stop time.
+pub const GRACEFUL_STOP_WAIT: Duration =
+    Duration::from_secs(DOCKER_DRAIN_IO_TIMEOUT.as_secs() + STOP_BASE_WAIT.as_secs());
 
 /// Whether a stop should drain dockerd first: Docker is enabled, the stop is
 /// graceful (not `--force`/kill), and the guest exec agent is reachable.
@@ -583,7 +594,7 @@ fn drain_docker(sandbox_dir: &Path) {
     match client.exec_with(
         "/bin/sh",
         &["-c", DOCKER_DRAIN_SCRIPT],
-        ExecOptions::new().timeout_secs(20),
+        ExecOptions::new().timeout_secs(DOCKER_DRAIN_SCRIPT_TIMEOUT_SECS),
     ) {
         Ok(r) if r.success() => {}
         Ok(r) => warn!(
@@ -1237,6 +1248,12 @@ mod tests {
                 "docker={docker_cfg:?} force={force} exec={exec}"
             );
         }
+    }
+
+    #[test]
+    fn graceful_stop_wait_covers_drain_and_stop() {
+        assert!(GRACEFUL_STOP_WAIT >= DOCKER_DRAIN_IO_TIMEOUT + STOP_BASE_WAIT);
+        assert!(DOCKER_DRAIN_IO_TIMEOUT.as_secs() > DOCKER_DRAIN_SCRIPT_TIMEOUT_SECS);
     }
 
     #[test]

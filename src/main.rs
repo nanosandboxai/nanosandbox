@@ -1971,7 +1971,7 @@ mod cli {
                     eprintln!("Stopping supervisor sandbox '{}'", sandbox_id);
                 }
                 client.stop(false).map_err(|e| anyhow::anyhow!("{}", e))?;
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                let deadline = std::time::Instant::now() + crate::supervisor::GRACEFUL_STOP_WAIT;
                 loop {
                     if let Some(state) = client.read_state() {
                         if matches!(
@@ -1979,16 +1979,19 @@ mod cli {
                             crate::supervisor::SandboxState::Stopped
                                 | crate::supervisor::SandboxState::Error
                         ) {
-                            break;
+                            println!("{} Stopped {}", "✓".green(), sandbox_id.bold());
+                            return Ok(());
                         }
                     }
                     if std::time::Instant::now() > deadline {
-                        break;
+                        return Err(anyhow::anyhow!(
+                            "Sandbox '{}' is still stopping after {}s; check `nanosb ls` and retry",
+                            sandbox_id,
+                            crate::supervisor::GRACEFUL_STOP_WAIT.as_secs()
+                        ));
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 }
-                println!("{} Stopped {}", "✓".green(), sandbox_id.bold());
-                return Ok(());
             }
         }
 

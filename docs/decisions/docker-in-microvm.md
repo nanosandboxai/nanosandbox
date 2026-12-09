@@ -184,6 +184,8 @@ in `/run/docker.pid`, waits up to 15 s for it to exit, then runs `sync`. A
 missing pidfile or dead pid skips the kill but still syncs. A drain failure is
 logged and the stop continues. `--force` stops and SIGKILL do not drain, nor
 does a sandbox whose exec agent is unreachable.
+`nanosb stop` waits up to 45 s (drain worst case plus normal stop) for the sandbox to reach
+`stopped`/`error`, and fails with an error rather than reporting success if it is still stopping.
 
 **Live evidence (2026-10-19, macOS arm64, next mode).** With
 `claude-docker` from a local registry and a 4 GiB `data_size_bytes`, the sandbox
