@@ -447,8 +447,10 @@ Every choice is saved by the Rust core to `settings.json` (see
   dialog). A key's value is looked up in the app's environment, then the
   login-shell import, then the keychain (a sandbox's `--use-env` keys resolve
   the same way). The New sandbox sheet's key status
-  (`agents_catalog`, `env_keys`) uses the same resolver, so it shows what
-  creation will actually find.
+  (`agents_catalog`, `env_keys`) uses the same resolver plus the app-wide
+  variables (Settings → Environment; a secret only when the keychain has its
+  value), which every new sandbox gets, so it shows what creation will
+  actually find. Names only cross IPC, never values.
 - **Environment** — the app-wide variables every new sandbox starts with, in
   the shared `nsb-env-editor`: Name / Value (a secret shows a lock and
   `••••••••`, never its value; a secret whose keychain value is gone says

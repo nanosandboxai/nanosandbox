@@ -252,14 +252,23 @@ pub(crate) fn spawn_create(
     Ok(())
 }
 
-/// The agents the sheet offers. A key counts as configured when the same
-/// resolver agent creation uses finds it (app env → login shell → keychain).
+/// Whether agent creation can find a value for each key: an app-wide
+/// variable (Settings → Environment), or the key resolver (app env → login
+/// shell → keychain). Names only; values stay in Rust.
+fn key_finder(app: &AppHandle) -> impl Fn(&str) -> bool + '_ {
+    let keys = app.state::<super::keys::Keys>().inner();
+    let app_wide = env_vars::app_names(&app.state::<SettingsStore>(), keys.secrets());
+    let status = keys.status();
+    move |k: &str| app_wide.contains(k) || status.has(k)
+}
+
+/// The agents the sheet offers. A key counts as configured when agent
+/// creation finds it ([`key_finder`]).
 #[tauri::command]
 pub async fn agents_catalog(app: AppHandle) -> Result<Vec<AgentOption>, ApiError> {
-    let keys = app.state::<super::keys::Keys>().inner().clone();
     blocking(move || {
-        let status = keys.status();
-        Ok(catalog(&|k| status.has(k)))
+        let found = key_finder(&app);
+        Ok(catalog(&found))
     })
     .await
 }
@@ -279,17 +288,16 @@ pub fn agent_add_command(req: NewAgentReq) -> Result<String, ApiError> {
         .map_err(|e| ApiError::new(ApiErrorCode::Conflict, e.to_string()))
 }
 
-/// Whether agent creation can find each key (app env → login shell →
-/// keychain; names only, never values).
+/// Whether agent creation can find each key (Settings → Environment, app
+/// env → login shell → keychain; names only, never values).
 #[tauri::command]
 pub async fn env_keys(app: AppHandle, keys: Vec<String>) -> Result<Vec<ProviderStatus>, ApiError> {
-    let resolver = app.state::<super::keys::Keys>().inner().clone();
     blocking(move || {
-        let status = resolver.status();
+        let found = key_finder(&app);
         Ok(keys
             .into_iter()
             .map(|key| ProviderStatus {
-                configured: status.has(&key),
+                configured: found(&key),
                 key,
             })
             .collect())

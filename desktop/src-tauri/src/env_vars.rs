@@ -607,6 +607,17 @@ pub fn app_rows(settings: &SettingsStore, store: &dyn SecretStore) -> Vec<EnvRow
     })
 }
 
+/// The names of the app-wide variables a new sandbox gets (a secret only
+/// when the keychain has its value): names only, never values. The New
+/// sandbox sheet counts them as a credential source.
+pub fn app_names(settings: &SettingsStore, store: &dyn SecretStore) -> BTreeSet<String> {
+    app_rows(settings, store)
+        .into_iter()
+        .filter(|r| !r.missing)
+        .map(|r| r.name)
+        .collect()
+}
+
 /// Add or replace an app-wide variable. A secret's value goes into the
 /// keychain first, then its row into `settings.json`; a variable that stops
 /// being secret loses its keychain entry after the row is saved.

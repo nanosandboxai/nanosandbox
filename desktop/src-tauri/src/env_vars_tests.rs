@@ -311,8 +311,13 @@ fn app_layer_reads_secrets_and_names_a_missing_one() {
         app_layer(&settings, &store).unwrap(),
         vec![("S".into(), SECRET.into()), ("P".into(), "p".into())]
     );
+    // The New sandbox sheet counts app-wide variables as a key source.
+    let names: Vec<String> = app_names(&settings, &store).into_iter().collect();
+    assert_eq!(names, ["P", "S"]);
     store.remove("env:S").unwrap();
     assert!(app_rows(&settings, &store)[0].missing);
+    let names: Vec<String> = app_names(&settings, &store).into_iter().collect();
+    assert_eq!(names, ["P"], "a secret without a value is not found");
     let err = app_layer(&settings, &store).unwrap_err();
     assert!(err.message.contains("S has no value"), "{}", err.message);
 }
