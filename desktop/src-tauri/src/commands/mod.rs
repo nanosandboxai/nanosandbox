@@ -95,7 +95,7 @@ mod tests {
             ),
             (
                 "volume_create",
-                super::volumes::create(&c, &caps, "v", None).map(drop),
+                super::volumes::create(&c, &caps, "v", None, None).map(drop),
             ),
             ("volume_remove", super::volumes::remove(&c, &caps, "v")),
             (

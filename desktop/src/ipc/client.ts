@@ -422,8 +422,9 @@ export function volumeList(): Promise<VolumeRow[]> {
   return call<VolumeRow[]>("volume_list");
 }
 
-export function volumeCreate(name: string, quotaBytes: number | null): Promise<VolumeRow> {
-  return call<VolumeRow>("volume_create", { name, quotaBytes });
+/** Create a volume: managed (`dir` null) or backed by an existing host folder `dir`. */
+export function volumeCreate(name: string, quotaBytes: number | null, dir: string | null = null): Promise<VolumeRow> {
+  return call<VolumeRow>("volume_create", { name, quotaBytes, dir });
 }
 
 export function volumeRemove(name: string): Promise<void> {

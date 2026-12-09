@@ -36,10 +36,72 @@ test("volumes_lists_and_confirms_remove", async ({ page }) => {
   await openScreen(page, "vol");
   const view = page.locator("nsb-volumes");
   await expect(view.getByRole("heading", { name: "Volumes" })).toBeVisible();
-  await expect(view.locator(".sub")).toHaveText("3 · 2.1 GB");
+  await expect(view.locator(".sub")).toHaveText("3 volumes · 2.1 GB");
   await expect(view.getByRole("row", { name: /pg-data/ })).toContainText("1.8 GB / 10 GB");
   await view.getByRole("button", { name: "Remove scratch" }).click();
   await expect(view.getByRole("alertdialog", { name: "Remove volume scratch?" })).toBeVisible();
+});
+
+// The helper refuses to remove a volume a running sandbox mounts: the
+// refusal shows in the Remove dialog, which stays open.
+test("volumes_remove_of_a_mounted_volume_is_refused_in_the_dialog", async ({ page }) => {
+  await openScreen(page, "vol");
+  const view = page.locator("nsb-volumes");
+  await view.getByRole("button", { name: "Remove pg-data" }).click();
+  const dialog = view.locator("nsb-dialog.remove");
+  await dialog.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toContainText("mounted by running sandbox(es): pg-test");
+  await expect(view.getByRole("alertdialog", { name: "Remove volume pg-data?" })).toBeVisible();
+});
+
+// No sandbox runs: create a volume through the dialog, see it listed, remove it.
+test("volumes_create_and_remove_with_no_running_sandbox", async ({ page }) => {
+  await openScreen(page, "vol-idle");
+  const view = page.locator("nsb-volumes");
+  await expect(view.locator(".sub")).toHaveText("3 volumes · 2.1 GB");
+  await view.locator(".pagehead").getByRole("button", { name: "Create volume" }).click();
+  const dialog = view.locator("nsb-dialog.create");
+  await expect(view.getByRole("dialog", { name: "Create volume" })).toBeVisible();
+  const name = dialog.getByRole("textbox").first();
+  await name.fill("scratch");
+  await expect(dialog).toContainText("A volume named scratch already exists");
+  await name.fill("build-cache");
+  await dialog.getByRole("radio", { name: "Existing folder" }).click();
+  await dialog.getByRole("button", { name: "Choose folder" }).click();
+  await expect(dialog.getByRole("textbox").nth(1)).toHaveValue("/Users/me/code/new-project");
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(view.getByRole("dialog", { name: "Create volume" })).toBeHidden();
+  await expect(view.locator("nsb-toast")).toContainText("Volume build-cache created");
+  await expect(view.getByRole("row", { name: /build-cache/ })).toBeVisible();
+  await expect(view.locator(".sub")).toHaveText("4 volumes · 2.1 GB");
+
+  await view.getByRole("button", { name: "Remove build-cache" }).click();
+  await view.locator("nsb-dialog.remove").getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(view.getByRole("row", { name: /build-cache/ })).toHaveCount(0);
+  await expect(view.locator(".sub")).toHaveText("3 volumes · 2.1 GB");
+});
+
+test("volumes_empty_state_offers_create_volume", async ({ page }) => {
+  await openScreen(page, "vol-empty");
+  const view = page.locator("nsb-volumes");
+  await expect(view.getByRole("heading", { name: "No volumes yet" })).toBeVisible();
+  await expect(view.locator(".sub")).toHaveText("0 volumes · 0 MB");
+  await expect(view.locator("nsb-banner")).toHaveCount(0);
+  await view.locator(".blank").getByRole("button", { name: "Create volume" }).click();
+  await expect(view.getByRole("dialog", { name: "Create volume" })).toBeVisible();
+});
+
+// A reused helper from before `host_volumes`: a warning banner (not an
+// error) with Retry, and no count or empty state.
+test("volumes_older_helper_shows_a_warning_banner", async ({ page }) => {
+  await openScreen(page, "vol-old");
+  const view = page.locator("nsb-volumes");
+  const banner = view.locator("nsb-banner");
+  await expect(banner).toHaveAttribute("tone", "warning");
+  await expect(banner).toContainText("Restart the runtime helper to update it.");
+  await expect(banner.getByRole("button", { name: "Retry" })).toBeVisible();
+  await expect(view.locator(".sub")).toHaveCount(0);
+  await expect(view).not.toContainText("No volumes yet");
 });
 
 // The helper serves volumes without a sandbox: with every sandbox stopped the
@@ -47,7 +109,7 @@ test("volumes_lists_and_confirms_remove", async ({ page }) => {
 test("volumes_list_with_no_running_sandbox", async ({ page }) => {
   await openScreen(page, "vol-idle");
   const view = page.locator("nsb-volumes");
-  await expect(view.locator(".sub")).toHaveText("3 · 2.1 GB");
+  await expect(view.locator(".sub")).toHaveText("3 volumes · 2.1 GB");
   await expect(view.getByRole("row", { name: /scratch/ })).toBeVisible();
   await expect(view).not.toContainText("running sandbox");
 });

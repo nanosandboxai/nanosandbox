@@ -109,18 +109,22 @@ pub fn list(
     Ok(rows(volumes, &read_mounts(sandboxes_root, &names)))
 }
 
-/// Create a dir-backed volume `name` (optionally with a quota).
+/// Create a dir-backed volume `name`: managed (the registry owns its data
+/// dir) or backed by an existing host folder `dir` (`VolumeSpec.dir`; the
+/// runtime leaves that folder in place on remove). `quota_bytes` is passed
+/// through; this build's registry defers quotas.
 pub fn create(
     client: &SandboxClient,
     capabilities: &[String],
     name: &str,
     quota_bytes: Option<u64>,
+    dir: Option<&str>,
 ) -> Result<VolumeRow, ApiError> {
     require_host_volumes(capabilities)?;
     let info = client
         .volume_create(VolumeSpec {
             name: name.to_string(),
-            dir: None,
+            dir: dir.map(str::to_string),
             disk_image: None,
             fstype: None,
             quota_bytes,
@@ -165,10 +169,17 @@ pub async fn volume_create(
     app: AppHandle,
     name: String,
     quota_bytes: Option<u64>,
+    dir: Option<String>,
 ) -> Result<VolumeRow, ApiError> {
     blocking(move || {
         let (client, status) = connect(&app)?;
-        create(&client, &status.capabilities, &name, quota_bytes)
+        create(
+            &client,
+            &status.capabilities,
+            &name,
+            quota_bytes,
+            dir.as_deref(),
+        )
     })
     .await
 }
@@ -226,7 +237,9 @@ mod tests {
         let old = vec!["lifecycle".to_string(), "volumes".to_string()];
         let errs = [
             list(&client, &old, root.path()).map(drop).unwrap_err(),
-            create(&client, &old, "v", None).map(drop).unwrap_err(),
+            create(&client, &old, "v", None, None)
+                .map(drop)
+                .unwrap_err(),
             remove(&client, &old, "v").unwrap_err(),
             host_path(&client, &old, "v").map(drop).unwrap_err(),
         ];
@@ -345,7 +358,7 @@ mod tests {
         });
         let client = SandboxClient::connect(h.path()).unwrap();
         assert!(list(&client, &caps(), root.path()).unwrap().is_empty());
-        let row = create(&client, &caps(), "scratch", None).unwrap();
+        let row = create(&client, &caps(), "scratch", None, None).unwrap();
         assert_eq!(row.host_path.as_deref(), Some("/v/scratch"));
         assert_eq!(
             host_path(&client, &caps(), "scratch").unwrap(),
@@ -367,6 +380,20 @@ mod tests {
                 "volume_remove"
             ]
         );
+    }
+
+    /// "Existing folder": the chosen host folder goes out as `VolumeSpec.dir`;
+    /// a managed volume sends none.
+    #[test]
+    fn create_sends_the_existing_folder_as_the_spec_dir() {
+        let h = FakeHelper::start();
+        h.push_response(&Response::Volume(vol("ext", Some("/Users/me/data"), None)));
+        let client = SandboxClient::connect(h.path()).unwrap();
+        let row = create(&client, &caps(), "ext", None, Some("/Users/me/data")).unwrap();
+        assert_eq!(row.host_path.as_deref(), Some("/Users/me/data"));
+        let reqs = sent(&h);
+        assert_eq!(reqs[0]["type"], "volume_create");
+        assert_eq!(reqs[0]["volume"]["dir"], "/Users/me/data", "{reqs:?}");
     }
 
     #[test]

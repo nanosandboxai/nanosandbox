@@ -39,7 +39,7 @@ export function renderPage(view: ViewKey, ctx: PageContext) {
     case "images":
       return html`<nsb-images .capabilities=${ctx.capabilities}></nsb-images>`;
     case "volumes":
-      return html`<nsb-volumes .capabilities=${ctx.capabilities}></nsb-volumes>`;
+      return html`<nsb-volumes .capabilities=${ctx.capabilities} .sandboxes=${ctx.sandboxes}></nsb-volumes>`;
     case "secrets":
       return html`<nsb-secrets .capabilities=${ctx.capabilities} .sandboxes=${ctx.sandboxes}></nsb-secrets>`;
     case "settings":

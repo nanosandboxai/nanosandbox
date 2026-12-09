@@ -82,6 +82,55 @@ export const VOLUMES: VolumeRow[] = [
   { name: "scratch", backing: "dir", host_path: "~/.nanosandbox/volumes/scratch/data", used_bytes: 12 * MIB, quota_bytes: null, mounted_in: [] }
 ];
 
+/** volumes.rs `OLD_HELPER`: every volume call of a helper from before `host_volumes`. */
+export const OLD_HELPER =
+  "The running runtime helper is older than this app and can't manage volumes without a sandbox. Restart the runtime helper to update it.";
+
+/**
+ * The host's volumes, stateful: create adds a row (managed or on an existing
+ * folder), remove drops one but refuses a volume a running sandbox mounts
+ * (like the helper). `empty` starts with none; `old` is a helper from before
+ * `host_volumes`, so every call fails with {@link OLD_HELPER}.
+ */
+export class VolumesStub {
+  private rows: VolumeRow[];
+
+  constructor(
+    private readonly running: readonly string[],
+    private readonly mode: "sketch" | "empty" | "old"
+  ) {
+    this.rows = mode === "empty" ? [] : [...VOLUMES];
+  }
+
+  /** Answer the volume commands; `undefined` for any other. */
+  handle(cmd: string, args: Record<string, unknown>): unknown {
+    if (!cmd.startsWith("volume_")) return undefined;
+    if (this.mode === "old") throw { code: "Conflict", message: OLD_HELPER };
+    const name = String(args.name);
+    switch (cmd) {
+      case "volume_list":
+        return this.rows;
+      case "volume_create": {
+        if (this.rows.some((r) => r.name === name)) throw { code: "Conflict", message: `volume '${name}' already exists` };
+        const dir = typeof args.dir === "string" ? args.dir : null;
+        const row: VolumeRow = { name, backing: "dir", host_path: dir ?? `~/.nanosandbox/volumes/${name}/data`, used_bytes: 0, quota_bytes: null, mounted_in: [] };
+        this.rows = [...this.rows, row];
+        return row;
+      }
+      case "volume_remove": {
+        const users = (this.rows.find((r) => r.name === name)?.mounted_in ?? []).map((m) => m.split(":")[0]).filter((s) => this.running.includes(s));
+        if (users.length > 0) throw { code: "Conflict", message: `volume '${name}' is mounted by running sandbox(es): ${users.join(", ")}; stop them first` };
+        this.rows = this.rows.filter((r) => r.name !== name);
+        return null;
+      }
+      case "volume_browse":
+        return null;
+      default:
+        return undefined;
+    }
+  }
+}
+
 type Send = (channelId: number, index: number, message: unknown) => void;
 
 const DAY = 86_400_000;
@@ -160,14 +209,9 @@ export function drawerHandle(cmd: string, args: Record<string, unknown>, send: S
     case "snapshot_remove":
     case "secret_set":
     case "secret_remove":
-    case "volume_create":
-    case "volume_remove":
-    case "volume_browse":
       return null;
     case "secret_list":
       return SECRETS;
-    case "volume_list":
-      return VOLUMES;
     case "image_list":
       return images(Date.now());
     case "image_pull":

@@ -30,7 +30,7 @@ import type { PaletteItem } from "../../src/ipc/bindings/PaletteItem";
 import type { LogLineDto } from "../../src/ipc/bindings/LogLineDto";
 import type { RecentProject as RecentProjectEntry } from "../../src/ipc/bindings/RecentProject";
 import { METRICS_EVENT, WORKSPACE_EVENT } from "../../src/ipc/client";
-import { drawerHandle } from "./stub-drawer";
+import { VolumesStub, drawerHandle } from "./stub-drawer";
 import { stubCommand, stubConfirm } from "./stub-commands";
 import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
 import { PagesStub } from "./stub-pages";
@@ -40,14 +40,48 @@ import { channelId } from "./channel";
 import type { DrawerTab } from "../../src/drawer";
 import type { NsbShell } from "../../src/components/nsb-shell";
 import type { NsbSandboxes } from "../../src/components/nsb-sandboxes";
+import type { NsbVolumes } from "../../src/components/nsb-volumes";
 import { gridDims } from "../../src/workspace";
 
 /** A string only the stub contains; the build asserts dist/ lacks it. */
 export const STUB_MARKER = "nsb-dev-mock-ipc";
 
-export type StubScreen = "ws" | "ws-grid" | "sb" | "vol" | "vol-idle" | "img" | "img-nocap" | "first" | "new" | "pal" | "secrets" | "settings" | "import";
+export type StubScreen =
+  | "ws"
+  | "ws-grid"
+  | "sb"
+  | "vol"
+  | "vol-idle"
+  | "vol-empty"
+  | "vol-new"
+  | "vol-old"
+  | "img"
+  | "img-nocap"
+  | "first"
+  | "new"
+  | "pal"
+  | "secrets"
+  | "settings"
+  | "import";
 
-const SCREENS: readonly StubScreen[] = ["ws", "ws-grid", "sb", "vol", "vol-idle", "img", "img-nocap", "first", "new", "pal", "secrets", "settings", "import"];
+const SCREENS: readonly StubScreen[] = [
+  "ws",
+  "ws-grid",
+  "sb",
+  "vol",
+  "vol-idle",
+  "vol-empty",
+  "vol-new",
+  "vol-old",
+  "img",
+  "img-nocap",
+  "first",
+  "new",
+  "pal",
+  "secrets",
+  "settings",
+  "import"
+];
 
 const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots", "env"];
 
@@ -70,7 +104,7 @@ const BOOTSTRAP: AppBootstrap = {
     helper_socket: "~/.nanosandbox/helper.sock",
     runtime_version: "0.3.0",
     protocol_version: "1.0.0",
-    capabilities: ["lifecycle", "exec_pty", "logs", "metrics", "fs", "volumes", "secrets", "snapshots", "fs_write_relay"],
+    capabilities: ["lifecycle", "exec_pty", "logs", "metrics", "fs", "volumes", "host_volumes", "secrets", "snapshots", "fs_write_relay"],
     source: "SpawnedBundled",
     compatible: true,
     runtime_exe: "nanosb-runtime",
@@ -346,6 +380,7 @@ class StubBackend {
   private nextId = 6;
   private readonly pages: PagesStub;
   private readonly settings = new SettingsStub();
+  private readonly volumes: VolumesStub;
 
   constructor(private readonly screen: StubScreen) {
     this.snap = workspace(screen);
@@ -356,6 +391,9 @@ class StubBackend {
     // The sketch's title bar: "◇ nanosandbox · main ▾".
     const running = this.rows.filter((r) => r.state === "running").map((r) => r.name);
     this.pages = new PagesStub(PROJECT, running, BOOTSTRAP);
+    // `vol-empty` / `vol-new`: no volume yet; `vol-old`: a helper from before `host_volumes`.
+    const mode = screen === "vol-old" ? "old" : screen === "vol-empty" || screen === "vol-new" ? "empty" : "sketch";
+    this.volumes = new VolumesStub(running, mode);
   }
 
   /** `agent_create`: a new pane walks the create steps, then connects. */
@@ -496,6 +534,8 @@ class StubBackend {
       default: {
         const page = this.pages.handle(cmd, args);
         if (page !== undefined) return page;
+        const volume = this.volumes.handle(cmd, args);
+        if (volume !== undefined) return volume;
         const setting = this.settings.handle(cmd, args);
         if (setting !== undefined) return setting;
         const send = (channel: number, index: number, message: unknown) => internals().runCallback(channel, { index, message });
@@ -536,7 +576,7 @@ export function installStub(value: string): StubScreen | null {
 /** Put the mounted shell into the sketch screen's state. */
 export async function showScreen(shell: NsbShell, screen: StubScreen, tab: DrawerTab = "overview"): Promise<void> {
   if (screen === "sb" || screen === "import") shell.view = "sandboxes";
-  if (screen === "vol" || screen === "vol-idle") shell.view = "volumes";
+  if (screen === "vol" || screen === "vol-idle" || screen === "vol-empty" || screen === "vol-new" || screen === "vol-old") shell.view = "volumes";
   if (screen === "img" || screen === "img-nocap") shell.view = "images";
   if (screen === "secrets") shell.view = "secrets";
   if (screen === "settings") shell.view = "settings";
@@ -557,6 +597,12 @@ export async function showScreen(shell: NsbShell, screen: StubScreen, tab: Drawe
   if (screen === "new") {
     await delay(100);
     shell.openSheet({ use_env: ["GITHUB_TOKEN"] });
+  }
+  if (screen === "vol-new") {
+    await delay(300);
+    const view = shell.shadowRoot?.querySelector<NsbVolumes>("nsb-volumes");
+    view?.openCreate();
+    view?.patchForm({ name: "npm-cache", backing: "external", dir: "/Users/me/caches/npm" });
   }
   if (screen === "pal") {
     await delay(300);

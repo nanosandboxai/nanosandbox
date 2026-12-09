@@ -106,9 +106,10 @@ export function sizeQuota(v: VolumeRow): string {
   return v.quota_bytes !== null ? `${size(v.used_bytes)} / ${size(v.quota_bytes)}` : size(v.used_bytes);
 }
 
-/** The Volumes head's subtitle: `3 · 2.1 GB`. */
+/** The Volumes head's subtitle: `3 volumes · 2.1 GB` (`1 volume · 12 MB`). */
 export function volumeSummary(rows: readonly VolumeRow[]): string {
-  return `${rows.length} · ${size(rows.reduce((n, v) => n + v.used_bytes, 0))}`;
+  const n = rows.length;
+  return `${n} volume${n === 1 ? "" : "s"} · ${size(rows.reduce((t, v) => t + v.used_bytes, 0))}`;
 }
 
 /** An env-var style secret name. */

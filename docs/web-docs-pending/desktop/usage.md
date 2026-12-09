@@ -192,8 +192,14 @@ refused for an image a running sandbox uses. See
 [Image cache](https://nanosandboxai.github.io/docs/architecture/images) for the rules.
 
 **Volumes** lists, creates, removes and browses the host's volumes
-(`$NANOSB_HOME/volumes`); no sandbox needs to be running. Removing a volume a
-running sandbox mounts is refused: stop that sandbox first.
+(`$NANOSB_HOME/volumes`); no sandbox needs to be running. **Create volume**
+opens a dialog: a name (letters, digits, `.`, `_`, `-`) and the backing —
+*Managed* (the runtime keeps the folder) or *Existing folder* (pick a folder
+with **Choose folder**; removing the volume leaves that folder in place).
+Quotas are not supported yet. Removing a volume a running sandbox mounts is
+refused, and the reason shows in the Remove dialog: stop that sandbox first.
+If the app reuses an older runtime helper, the page shows a warning asking you
+to restart the helper.
 
 ## Secrets
 

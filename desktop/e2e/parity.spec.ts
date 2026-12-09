@@ -78,6 +78,7 @@ test.describe("parity", () => {
     ["sb", "sb-sketch.png"],
     ["vol", "vol-sketch.png"],
     ["vol", "img-sketch.png"],
+    ["vol-new", "vol-new-sketch.png"],
     ["new", "new-sketch.png"],
     ["first", "first-sketch.png"]
   ];
@@ -91,6 +92,7 @@ test.describe("parity", () => {
     ["ws-grid", "ws-app.png"],
     ["sb", "sb-app.png"],
     ["vol", "vol-app.png"],
+    ["vol-new", "vol-new-app.png"],
     ["img", "img-app.png"],
     ["img-nocap", "img-nocap-app.png"],
     ["new", "new-app.png"],

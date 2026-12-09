@@ -147,6 +147,20 @@ td .muted{color:var(--text-muted)}
 .form .field{min-width:0}
 .cmdline{margin:0 18px;padding:8px 10px;border:1px dashed var(--border);border-radius:6px;font:11.5px var(--mono);color:var(--text-muted)}
 .sheet footer{display:flex;gap:8px;justify-content:flex-end;padding:14px 18px;border-top:1px solid var(--border-subtle);margin-top:14px}
+/* Dialogs (kit nsb-dialog): create / edit flows open one, never an inline form */
+.scrim.dlg-scrim{align-items:center;padding-top:0}
+.dlg{width:560px;background:var(--bg-surface);border:1px solid var(--border);border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.6)}
+.dlg header{padding:18px 18px 0}.dlg header h3{margin:0;font-size:15px;font-weight:600}.dlg header p{margin:4px 0 0;color:var(--text-subtle);font-size:12.5px}
+.dlg .bd{padding:14px 18px 0}
+.dlg .row{display:flex;justify-content:space-between;gap:16px;align-items:center;padding:8px 0;border-top:1px solid var(--border-subtle)}
+.dlg .row:first-child{border-top:0}
+.dlg .row .lab{flex:1 1 180px;display:flex;flex-direction:column;gap:2px}.dlg .row label{color:var(--text-subtle);font-size:12.5px}.dlg .row .help{color:var(--text-muted);font-size:11.5px}
+.dlg .row .field,.dlg .row .seg{width:var(--nsb-control-width);flex:none;min-width:0}
+.dlg .row .field.mono{font:12px var(--mono);color:var(--text)}.dlg .row .field.dis{opacity:.38;display:flex;justify-content:flex-end;gap:6px}
+.dlg .row .seg span{flex:1;text-align:center}
+.dlg .under{display:flex;justify-content:flex-end;padding:0 0 8px}
+.dlg .btn.sm{padding:3px 8px;font-size:11.5px}
+.dlg footer{display:flex;gap:8px;justify-content:flex-end;padding:14px 18px;border-top:1px solid var(--border-subtle);margin-top:14px}
 .toast{position:absolute;right:14px;bottom:36px;width:320px;background:var(--bg-elevated);border:1px solid var(--border);border-left:3px solid var(--accent-2);border-radius:8px;padding:10px 12px;font-size:12px;box-shadow:0 12px 30px rgba(0,0,0,.5)}
 .toast b{display:block;margin-bottom:3px}.toast .a{display:flex;gap:8px;margin-top:8px}
 .empty{flex:1;display:grid;place-items:center;text-align:center;color:var(--text-muted)}
@@ -221,6 +235,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="new">3 · New sandbox</button>
   <button data-s="pal">4 · ⌘K palette</button>
   <button data-s="vol">5 · Images &amp; Volumes</button>
+  <button data-s="vol-new">5b · Create volume</button>
   <button data-s="first">6 · First run</button>
   <button data-s="set">7 · Settings</button>
   <button data-s="arch">8 · Architecture</button>
@@ -524,15 +539,40 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           <tr><td><b>postgres</b></td><td class="mono">17</td><td>438 MB</td><td>1 sandbox</td><td>1w ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
           <tr><td><b>ubuntu</b></td><td class="mono">24.04</td><td>78 MB</td><td class="muted">unused</td><td>3w ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
         </tbody></table>
-      <div class="pagehead" style="padding-top:22px"><h2>Volumes</h2><span class="sub">3 · 2.1 GB</span><div class="r"><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Create</span></div></div>
+      <div class="pagehead" style="padding-top:22px"><h2>Volumes</h2><span class="sub">3 volumes · 2.1 GB</span><div class="r"><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Create volume</span></div></div>
       <table><thead><tr><th>Name</th><th>Backing</th><th>Size / quota</th><th>Mounted in</th><th></th></tr></thead>
         <tbody>
-          <tr><td><b>pg-data</b></td><td class="mono">disk-image · ext4</td><td>1.8 GB / 10 GB</td><td>pg-test:/var/lib/postgresql</td><td class="rowact">Browse<span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
-          <tr><td><b>npm-cache</b></td><td class="mono">dir</td><td>290 MB</td><td>web-preview:/root/.npm</td><td class="rowact">Browse<span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
-          <tr><td><b>scratch</b></td><td class="mono">dir</td><td>12 MB</td><td class="muted">—</td><td class="rowact">Browse<span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td><b>pg-data</b></td><td class="mono">disk-image · ext4</td><td>1.8 GB / 10 GB</td><td>pg-test:/var/lib/postgresql</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td><b>npm-cache</b></td><td class="mono">dir</td><td>290 MB</td><td>web-preview:/root/.npm</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td><b>scratch</b></td><td class="mono">dir</td><td>12 MB</td><td class="muted">—</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
         </tbody></table></div>
     </div>
   </div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 5b CREATE VOLUME -->
+<section class="screen" id="vol-new" data-note="Volumes with nothing yet: the empty state says what a volume is and offers Create volume (as does the head). Create volume opens a dialog, never an inline form: Name (checked as you type: letters, digits, . _ -, not a listed name), Backing Managed | Existing folder (a read-only path + Choose folder, sent as the spec's dir; removing the volume leaves the folder), Quota shown disabled (not supported in this build). Errors stay in the dialog; on success it closes, the list reloads and a toast says “Volume npm-cache created”. Loading shows skeleton rows; a failed read is an error banner with Retry (an older runtime helper: a warning banner).">
+<div class="win" data-rail="vol">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>Volumes</h2><span class="sub">0 volumes · 0 MB</span><div class="r"><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Create volume</span></div></div>
+      <div class="empty" style="flex:none;padding:56px 16px"><div><h3>No volumes yet</h3><p style="margin:0 auto 14px;max-width:420px;font-size:12.5px">A volume is a named folder on this computer that sandboxes mount to keep data across runs and share it between them.</p><span class="btn primary">Create volume</span></div></div>
+    </div>
+  </div>
+  <div class="scrim dlg-scrim"><div class="dlg">
+    <header><h3>Create volume</h3><p>A named folder sandboxes mount to keep data across runs.</p></header>
+    <div class="bd">
+      <div class="row"><div class="lab"><label>Name</label><span class="help">Letters, digits, . _ and -</span></div><span class="field mono">npm-cache</span></div>
+      <div class="row"><div class="lab"><label>Backing</label><span class="help">A folder you choose; removing the volume leaves it in place</span></div><span class="seg"><span>Managed</span><span class="on">Existing folder</span></span></div>
+      <div class="row"><div class="lab"><label>Folder</label><span class="help">Created if it does not exist</span></div><span class="field mono">/Users/me/caches/npm</span></div>
+      <div class="under"><span class="btn sm">Choose folder</span></div>
+      <div class="row"><div class="lab"><label>Quota</label><span class="help">Not supported in this build</span></div><span class="field dis">No quota <span class="mono">GB</span></span></div>
+    </div>
+    <footer><span class="btn">Cancel</span><span class="btn primary">Create</span></footer>
+  </div></div>
   <div slot="status"></div>
 </div>
 </section>

@@ -72,7 +72,6 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
 });
 
 await import("../src/components/nsb-sandbox-drawer");
-await import("../src/components/nsb-volumes");
 const drawerLib = await import("../src/drawer");
 
 const ALL = ["lifecycle", "pause", "logs", "fs", "snapshots", "secrets", "volumes"];
@@ -318,54 +317,6 @@ describe("nsb-sandbox-drawer tabs", () => {
     expect(ipc.calls).toContainEqual(["fsRead", "claude-a", "/notes.txt", 1024 * 1024]);
     await (files as unknown as { uploadPaths(p: string[]): Promise<void> }).uploadPaths(["/Users/me/a.txt"]);
     expect(ipc.calls).toContainEqual(["fsUpload", "claude-a", ["/Users/me/a.txt"], "/"]);
-    el.remove();
-  });
-});
-
-describe("nsb-volumes", () => {
-  async function mountVolumes(caps: string[] = ALL) {
-    const el = document.createElement("nsb-volumes");
-    el.capabilities = caps;
-    document.body.append(el);
-    await settle(el);
-    await settle(el);
-    return el;
-  }
-
-  it("renders_the_sketch_table", async () => {
-    const el = await mountVolumes();
-    expect(text(el)).toMatchSnapshot("volumes");
-    const head = [...(el.shadowRoot?.querySelectorAll("th") ?? [])].map((t) => t.textContent);
-    expect(head).toEqual(["Name", "Backing", "Size / quota", "Mounted in", ""]);
-    expect(el.shadowRoot?.querySelector(".sub")?.textContent).toBe("2 · 1.8 GB");
-    el.remove();
-  });
-
-  it("confirms_remove_and_validates_create", async () => {
-    ipc.calls = [];
-    const el = await mountVolumes();
-    el.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-label="Remove scratch"]')?.click();
-    await el.updateComplete;
-    expect(text(el)).toContain("Remove volume scratch?");
-    expect(ipc.calls.some((c) => c[0] === "volumeRemove")).toBe(false);
-    el.shadowRoot?.querySelector<HTMLButtonElement>(".dialog .btn.danger")?.click();
-    await vi.waitFor(() => expect(ipc.calls).toContainEqual(["volumeRemove", "scratch"]));
-    await settle(el);
-
-    el.name = "../etc";
-    await el.create();
-    expect(el.error).toContain("not a valid volume name");
-    el.name = "cache";
-    await el.create();
-    expect(ipc.calls).toContainEqual(["volumeCreate", "cache", null]);
-    el.remove();
-  });
-
-  it("says_when_the_runtime_has_no_volumes_capability", async () => {
-    ipc.calls = [];
-    const el = await mountVolumes(["lifecycle"]);
-    expect(text(el)).toContain("does not advertise the volumes capability");
-    expect(ipc.calls.some((c) => c[0] === "volumeList")).toBe(false);
     el.remove();
   });
 });
