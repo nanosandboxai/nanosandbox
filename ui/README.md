@@ -40,7 +40,7 @@ states in the gallery; the doc comment at the top of its file is the API.
 |-----|------------|
 | `nsb-button` | Any action. One `filled` per view; `danger solid` only for a destructive confirm. |
 | `nsb-icon-button` | A glyph-only action in toolbars and rows (always has a `label`). |
-| `nsb-text-field` | Free text, secrets (password), numbers with units, search. |
+| `nsb-text-field` | Free text, secrets (password), numbers with units, search, several lines (`multiline`). |
 | `nsb-select` | Picking one of a known list (agents, models); never a native `<select>`. |
 | `nsb-combobox` | Free text with suggestions (a model, a project path, a key name): filters as you type, the list at least the field's width, long values cut with … and a tooltip; never a native `<datalist>`. |
 | `nsb-switch` | An instant on/off setting (no Save button). |
@@ -114,7 +114,9 @@ states in the gallery; the doc comment at the top of its file is the API.
   `<fieldset disabled>`, and expose `checkValidity()` / `reportValidity()` /
   `validationMessage`. `required` makes an empty text field or select, or an
   unchecked checkbox, invalid (`valueMissing`); `description` (set by
-  `nsb-row` from its help) is announced as the control's description.
+  `nsb-row` from its help) is announced as the control's description. `focus()` on a
+  text field or combobox focuses its input like a native one (caret at the
+  end, nothing selected).
 - **Errors.** `error` on `nsb-text-field`, `nsb-select` and `nsb-combobox` is the message
   string (shown under the control, announced, `customError` validity);
   `error` on `nsb-checkbox` is a **boolean** (the red state only, no message).

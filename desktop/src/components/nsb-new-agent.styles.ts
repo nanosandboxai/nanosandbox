@@ -109,7 +109,7 @@ export const newAgentStyles = css`
   }
   .form {
     display: grid;
-    grid-template-columns: 120px 1fr;
+    grid-template-columns: 120px minmax(0, 1fr);
     gap: 10px 14px;
     padding: 16px 18px;
     align-items: center;
@@ -118,54 +118,13 @@ export const newAgentStyles = css`
   .form > label {
     color: var(--text-muted);
   }
-  .field {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    border: 1px solid var(--border);
-    background: var(--bg-input);
-    border-radius: 6px;
-    padding: 5px 10px;
-    color: var(--text-muted);
-    font-size: 12px;
-    min-width: 0;
-  }
-  .field:focus-within {
-    border-color: var(--border-focus);
-  }
-  .field input,
-  .field select,
-  .field textarea {
-    min-width: 0;
-    border: 0;
-    outline: 0;
-    padding: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    field-sizing: content;
-  }
-  .field select {
-    appearance: none;
-    -webkit-appearance: none;
-    cursor: pointer;
-  }
-  .field input::placeholder,
-  .field textarea::placeholder {
-    color: var(--text-muted);
-    opacity: 1;
-  }
-  .field input[type="number"]::-webkit-inner-spin-button,
-  .field input::-webkit-calendar-picker-indicator {
-    display: none !important;
-  }
-  .field .grow {
-    flex: 1;
-  }
-  .field textarea {
-    flex: 1;
-    resize: vertical;
-    min-height: 3em;
+  /* A hand-rolled form grid: every kit control fills the field column (one
+     width, one left and right edge); the Resources trio shares it equally. */
+  .form > nsb-combobox,
+  .form > nsb-text-field,
+  .form > nsb-segmented,
+  .form > nsb-select {
+    width: 100%;
   }
   .muted {
     color: var(--text-muted);
@@ -173,34 +132,17 @@ export const newAgentStyles = css`
   .info {
     margin-left: 6px;
     white-space: nowrap;
-  }
-  /* Fills the field column like every other control of the form (one width,
-     one left and right edge); the options share it equally. */
-  .seg {
-    display: flex;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    overflow: hidden;
-  }
-  .seg button {
-    flex: 1 1 0;
-    padding: 4px 10px;
-    font: 12px/1.45 var(--sans);
     color: var(--text-muted);
-    background: transparent;
-    border: 0;
-    cursor: pointer;
-  }
-  .seg button.on {
-    background: var(--bg-elevated);
-    color: var(--text);
+    font: 11.5px var(--sans);
   }
   .res {
     display: flex;
     gap: 8px;
   }
-  .res .field {
-    flex: 1;
+  .res nsb-text-field {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
   }
   .chips {
     display: flex;
@@ -225,15 +167,6 @@ export const newAgentStyles = css`
   }
   .chip.add {
     color: var(--text-muted);
-  }
-  .chip input {
-    width: 16ch;
-    border: 0;
-    outline: 0;
-    padding: 0;
-    background: transparent;
-    color: var(--text);
-    font: inherit;
   }
   .cmdline {
     margin: 0 18px;

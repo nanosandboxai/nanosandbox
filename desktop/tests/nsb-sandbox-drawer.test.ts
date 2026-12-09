@@ -4,6 +4,7 @@ import type { LogLineDto } from "../src/ipc/bindings/LogLineDto";
 import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import type { VolumeRow } from "../src/ipc/bindings/VolumeRow";
 import type { Confirm } from "../src/components/confirm";
+import type { NsbTextField } from "@nanosandbox/ui/text-field";
 
 const NOW = new Date(2026, 11, 7, 12, 30, 0).getTime();
 const at = (h: number, m: number, s: number) => new Date(2026, 11, 7, h, m, s).getTime();
@@ -252,15 +253,26 @@ describe("nsb-sandbox-drawer tabs", () => {
     const el = await mountDrawer();
     const env = await showTab(el, "Env");
     expect(text(env)).toContain("GITHUB_TOKEN ••••••••");
-    const [name, value] = [...(env.shadowRoot?.querySelectorAll<HTMLInputElement>("input") ?? [])];
-    expect(value.type).toBe("password");
-    name.value = "OPENAI_API_KEY";
-    name.dispatchEvent(new Event("input"));
-    value.value = "sk-test";
+    const [name, value] = [...(env.shadowRoot?.querySelectorAll<NsbTextField>("form nsb-text-field") ?? [])];
+    expect([name.label, value.label, value.type]).toEqual(["Secret name", "Secret value", "password"]);
+    const typeInto = (f: NsbTextField, text: string) => {
+      const input = f.shadowRoot?.querySelector("input");
+      if (!input) throw new Error("no input");
+      input.value = text;
+      input.dispatchEvent(new Event("input"));
+    };
+    typeInto(name, "OPENAI_API_KEY");
+    typeInto(value, "sk-test");
     await env.updateComplete;
     env.shadowRoot?.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["secretSet", "claude-a", "OPENAI_API_KEY", "sk-test"]));
     expect(value.value).toBe("");
+    // Enter in a field sends the form too.
+    typeInto(name, "SECOND_KEY");
+    typeInto(value, "v2");
+    await env.updateComplete;
+    value.shadowRoot?.querySelector("input")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true, cancelable: true }));
+    await vi.waitFor(() => expect(ipc.calls).toContainEqual(["secretSet", "claude-a", "SECOND_KEY", "v2"]));
 
     const asked: Confirm[] = [];
     el.addEventListener("nsb-confirm", (e) => asked.push((e as CustomEvent<Confirm>).detail));

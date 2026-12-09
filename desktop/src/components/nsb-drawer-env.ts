@@ -1,4 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
+import "@nanosandbox/ui/text-field";
+import { NsbTextField, type ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
 import { secretList, secretRemove, secretSet, toApiError } from "../ipc/client";
 import type { SecretName } from "../ipc/bindings/SecretName";
@@ -46,8 +49,11 @@ export class NsbDrawerEnv extends LitElement {
       display: flex;
       gap: 6px;
     }
-    form input {
-      flex: 1;
+    /* Two fields share the drawer's width. */
+    form nsb-text-field {
+      flex: 1 1 0;
+      width: auto;
+      min-width: 0;
     }
     .sub {
       font-size: 12px;
@@ -76,8 +82,8 @@ export class NsbDrawerEnv extends LitElement {
     }
   }
 
-  private valueInput(): HTMLInputElement | null {
-    return this.renderRoot.querySelector<HTMLInputElement>('input[type="password"]');
+  private valueInput(): NsbTextField | null {
+    return this.renderRoot.querySelector<NsbTextField>('nsb-text-field[type="password"]');
   }
 
   /** Send the typed value once, then clear the field. */
@@ -144,17 +150,17 @@ export class NsbDrawerEnv extends LitElement {
               )}
             </tbody>
           </table>`}
-      <form @submit=${(e: Event) => void this.submit(e)}>
-        <input
-          class="field"
-          aria-label="Secret name"
-          placeholder="NAME"
-          autocomplete="off"
-          spellcheck="false"
-          .value=${this.key}
-          @input=${(e: Event) => (this.key = (e.target as HTMLInputElement).value)}
-        />
-        <input class="field" type="password" aria-label="Secret value" placeholder="value" autocomplete="off" />
+      <form
+        @submit=${(e: Event) => void this.submit(e)}
+        @keydown=${(e: KeyboardEvent) => {
+          // Enter in a kit field sends the form (its input is in the field's shadow root).
+          if (e.key !== "Enter" || !e.composedPath().some((n) => n instanceof NsbTextField)) return;
+          e.preventDefault();
+          void this.submit();
+        }}
+      >
+        <nsb-text-field mono label="Secret name" placeholder="NAME" .value=${live(this.key)} @input=${(e: CustomEvent<ValueDetail>) => (this.key = e.detail.value)}></nsb-text-field>
+        <nsb-text-field type="password" label="Secret value" placeholder="value" autocomplete="off"></nsb-text-field>
         <button class="btn" type="submit" ?disabled=${this.busy}>Set</button>
       </form>
     `;

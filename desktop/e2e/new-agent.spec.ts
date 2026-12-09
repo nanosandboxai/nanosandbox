@@ -91,7 +91,7 @@ test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page })
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet).toBeVisible();
   const boxes = await page.locator("nsb-new-agent").evaluate((el) =>
-    [...(el.shadowRoot?.querySelectorAll(".form > .field, .form > .seg, .form > .res") ?? [])].map((c) => {
+    [...(el.shadowRoot?.querySelectorAll(".form > nsb-combobox, .form > nsb-text-field, .form > nsb-segmented, .form > .res, .form > nsb-select") ?? [])].map((c) => {
       const r = c.getBoundingClientRect();
       return [r.left, r.right];
     })
@@ -102,4 +102,41 @@ test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page })
     expect(Math.abs(left - boxes[0][0])).toBeLessThanOrEqual(1);
     expect(Math.abs(right - boxes[0][1])).toBeLessThanOrEqual(1);
   }
+});
+
+// The Model field is the kit combobox: a themed list at least the field's
+// width with whole names (the native datalist cut them to "claude-"), typing
+// filters, ↓ + Enter picks, Esc closes the list before the sheet.
+test("model_suggestions_are_a_kit_combobox", async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 720 });
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const model = sheet.getByRole("combobox", { name: "Model" });
+  await expect(model).toHaveValue("claude-opus-4");
+  await model.click();
+  const list = sheet.getByRole("listbox", { name: "Model" });
+  await expect(list.getByRole("option")).toHaveText(["claude-opus-4", "claude-sonnet-4-5", "claude-sonnet-4-5-20250929"]);
+  const fit = await list.evaluate((l) => {
+    // Layout widths (offsetWidth): the list scales in while it opens.
+    const field = (l.getRootNode() as ShadowRoot).querySelector<HTMLElement>(".field");
+    const cut = [...l.querySelectorAll<HTMLElement>(".lbl")].filter((x) => x.scrollWidth > x.clientWidth).length;
+    return { list: (l as HTMLElement).offsetWidth, field: field?.offsetWidth ?? 0, cut };
+  });
+  expect(fit.cut).toBe(0);
+  expect(fit.list).toBeGreaterThanOrEqual(fit.field);
+  // Esc closes the list, not the sheet.
+  await page.keyboard.press("Escape");
+  await expect(list).toBeHidden();
+  await expect(sheet).toBeVisible();
+
+  await model.fill("2025");
+  await expect(list.getByRole("option")).toHaveText(["claude-sonnet-4-5-20250929"]);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(model).toHaveValue("claude-sonnet-4-5-20250929");
+  await expect(sheet.locator(".cmdline")).toContainText("--model claude-sonnet-4-5-20250929");
+  // With the list closed, Esc closes the sheet.
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
 });

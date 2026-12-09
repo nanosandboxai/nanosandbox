@@ -34,6 +34,9 @@ test("slash_opens_the_palette_outside_a_terminal_only", async ({ page }) => {
   await page.locator("nsb-ws-bar .count").click();
   await page.keyboard.press("/");
   await expect(palette(page).getByRole("textbox")).toHaveValue("/");
+  // The caret sits after the `/` (the kit field is focused like a native input, nothing selected).
+  await page.keyboard.type("k");
+  await expect(palette(page).getByRole("textbox")).toHaveValue("/k");
 });
 
 test("slash_logs_opens_the_sandbox_logs_tab", async ({ page }) => {

@@ -388,7 +388,8 @@ Every choice is saved by the Rust core to `settings.json` (see
   DEEPSEEK_API_KEY, XAI_API_KEY, MISTRAL_API_KEY), every other catalog key
   that has a value from any source, and the keys you added. The rest of the
   catalog (BAKERYHUB_API_KEY, …) is not listed but agents still get it, and
-  *Add key* suggests it. *Add key* opens a dialog: a name (a catalog key, or
+  *Add key* suggests it (the Name field is a combobox listing those keys
+  with the agents that read them). *Add key* opens a dialog: a name (a catalog key, or
   your own: `^[A-Z_][A-Z0-9_]{1,63}$`, not PATH, HOME, USER, SHELL, TERM,
   LANG, PWD, TMPDIR, LD_*, DYLD_*, NANOSB_* or KRUN_*; validated as typed), an
   optional value (password field) and who gets it — a catalog key goes to

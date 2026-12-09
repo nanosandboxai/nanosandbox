@@ -68,18 +68,22 @@ export const toolbarStyles = css`
     color: var(--text-muted);
     margin-bottom: 4px;
   }
-  .menu .q input {
+  /* The kit search field as the menu's bare filter line (Variant A). */
+  .menu .q nsb-text-field {
     flex: 1;
+    width: auto;
     min-width: 0;
-    border: 0;
-    outline: 0;
-    padding: 0;
-    background: transparent;
-    color: var(--text);
-    font: 13px/1.45 var(--sans);
   }
-  .menu .q input::placeholder {
-    color: var(--text-muted);
+  .menu .q nsb-text-field::part(field) {
+    height: auto;
+    padding: 0;
+    gap: 8px;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .menu .q nsb-text-field::part(input) {
+    font: 13px/1.45 var(--sans);
   }
   .menu .it {
     display: flex;

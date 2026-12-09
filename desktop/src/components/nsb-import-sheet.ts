@@ -1,4 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
+import "@nanosandbox/ui/checkbox";
+import type { CheckedDetail } from "@nanosandbox/ui/switch";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -142,9 +145,9 @@ export class NsbImportSheet extends LitElement {
     .entry:first-child {
       border-top: 0;
     }
-    .entry input {
-      margin: 2px 0 0;
-      accent-color: var(--accent);
+    .entry nsb-checkbox {
+      align-self: start;
+      margin-top: 1px;
     }
     .entry b {
       font-size: 13px;
@@ -215,14 +218,7 @@ export class NsbImportSheet extends LitElement {
     }
     .opts {
       display: flex;
-      align-items: center;
-      gap: 8px;
       padding: 12px 18px 10px;
-      font-size: 12.5px;
-      color: var(--text-subtle);
-    }
-    .opts input {
-      accent-color: var(--accent);
     }
     .opts .muted {
       color: var(--text-muted);
@@ -369,13 +365,12 @@ export class NsbImportSheet extends LitElement {
     const result = this.results[e.name];
     const meta = [entryMode(e), e.project, entryResources(e), entryExtras(e)].filter((m): m is string => m !== null);
     return html`<div class="entry ${invalid ? "invalid" : ""}">
-      <input
-        type="checkbox"
-        aria-label="Apply ${e.name}"
-        .checked=${this.selected.includes(e.name)}
+      <nsb-checkbox
+        label="Apply ${e.name}"
+        .checked=${live(this.selected.includes(e.name))}
         ?disabled=${invalid || this.phase !== "preview"}
-        @change=${(ev: Event) => this.toggle(e.name, (ev.target as HTMLInputElement).checked)}
-      />
+        @change=${(ev: CustomEvent<CheckedDetail>) => this.toggle(e.name, ev.detail.checked)}
+      ></nsb-checkbox>
       <div><b>${e.name}</b> <span class="mono">${entryTitle(e)}</span></div>
       <div class="side">${this.renderSide(e)}</div>
       ${meta.length > 0 ? html`<div class="meta">${meta.map((m) => html`<span>${m}</span>`)}</div>` : nothing}
@@ -433,10 +428,11 @@ export class NsbImportSheet extends LitElement {
           </div>`
         : nothing}
       ${p && p.error === null
-        ? html`<label class="opts">
-              <input type="checkbox" .checked=${this.force} ?disabled=${this.phase !== "preview"} @change=${(ev: Event) => this.setForce((ev.target as HTMLInputElement).checked)} />
-              Recreate unchanged sandboxes too <span class="muted">(--force)</span>
-            </label>
+        ? html`<div class="opts">
+              <nsb-checkbox .checked=${live(this.force)} ?disabled=${this.phase !== "preview"} @change=${(ev: CustomEvent<CheckedDetail>) => this.setForce(ev.detail.checked)}
+                >Recreate unchanged sandboxes too <span class="muted">(--force)</span></nsb-checkbox
+              >
+            </div>
             ${this.renderCommand(p)}`
         : nothing}
       ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}

@@ -13,6 +13,7 @@ import { defaultSettings, patchSettings } from "../settings";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/checkbox";
 import "@nanosandbox/ui/chip";
+import "@nanosandbox/ui/combobox";
 import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/row";
 import "@nanosandbox/ui/switch";
@@ -20,6 +21,7 @@ import "@nanosandbox/ui/text-field";
 import "@nanosandbox/ui/tooltip";
 import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import type { ChipSource } from "@nanosandbox/ui/chip";
+import type { ComboboxOption } from "@nanosandbox/ui/combobox";
 import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { Confirm } from "./confirm";
@@ -78,9 +80,6 @@ interface KeyForm {
   chosen: string[];
   error: string;
 }
-
-/** How many catalog names Add key suggests at once. */
-const SUGGESTIONS = 6;
 
 /**
  * Settings → Provider keys: the common keys, every other catalog key that has
@@ -163,13 +162,6 @@ export class NsbSettingsKeys extends LitElement {
       }
       .notice.in-form {
         margin-top: 8px;
-      }
-      .suggest {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 4px;
-        justify-content: flex-end;
-        padding: 0 0 8px;
       }
       .agents {
         display: grid;
@@ -408,12 +400,10 @@ export class NsbSettingsKeys extends LitElement {
     </nsb-card>`;
   }
 
-  /** Add key's catalog names matching what is typed (not yet listed). */
-  private suggestions(d: ProviderKeys, typed: string): CatalogKey[] {
-    const t = typed.trim().toUpperCase();
-    if (t === "" || d.catalog.some((c) => c.key === t)) return [];
+  /** Add key's suggestions: the catalog names not yet listed, with the agents that read them. */
+  private suggestions(d: ProviderKeys): ComboboxOption[] {
     const listed = new Set(d.rows.map((r) => r.key));
-    return d.catalog.filter((c) => c.key.includes(t) && !listed.has(c.key)).slice(0, SUGGESTIONS);
+    return d.catalog.filter((c) => !listed.has(c.key)).map((c) => ({ value: c.key, detail: c.used_by.join(", ") }));
   }
 
   private renderPassTo(d: ProviderKeys, f: KeyForm) {
@@ -466,25 +456,17 @@ export class NsbSettingsKeys extends LitElement {
       <div slot="body">
         ${add && d && f
           ? html`<nsb-row label="Name" help="A known provider key, or your own (capital letters, digits and _)">
-                <nsb-text-field
+                <nsb-combobox
                   mono
                   placeholder="MY_API_KEY"
                   autofocus
+                  .options=${this.suggestions(d)}
                   .value=${live(f.name)}
                   .error=${nameError}
                   @input=${(e: CustomEvent<{ value: string }>) => this.patchForm({ name: e.detail.value.toUpperCase(), error: "" })}
                   @keydown=${(e: KeyboardEvent) => this.enter(e)}
-                ></nsb-text-field>
-              </nsb-row>
-              ${this.suggestions(d, f.name).length === 0
-                ? nothing
-                : html`<div class="suggest" role="group" aria-label="Suggestions">
-                    ${this.suggestions(d, f.name).map(
-                      (c) => html`<nsb-button size="sm" variant="ghost" label="Use ${c.key}" @click=${() => this.patchForm({ name: c.key, error: "" })}
-                        ><span class="mono">${c.key}</span></nsb-button
-                      >`
-                    )}
-                  </div>`}`
+                ></nsb-combobox>
+              </nsb-row>`
           : nothing}
         <nsb-row label="Value" help=${valueHelp}>
           <nsb-text-field

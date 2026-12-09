@@ -93,6 +93,17 @@ export abstract class FormElement extends LitElement {
     this.formDisabled = disabled;
   }
 
+  /**
+   * Focus the inner text input like a native one (caret at the end): the
+   * host's delegated focus would select all of its text, so a prefilled
+   * field (the palette's "/") would be replaced by the next keystroke.
+   */
+  focus(options?: FocusOptions): void {
+    const input = this.renderRoot?.querySelector<HTMLElement>("input,textarea");
+    if (input) input.focus(options);
+    else super.focus(options);
+  }
+
   checkValidity(): boolean {
     if (this.internals && typeof this.internals.checkValidity === "function") return this.internals.checkValidity();
     return isValid(this.validation());

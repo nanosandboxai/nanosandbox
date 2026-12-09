@@ -1,4 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
+import "@nanosandbox/ui/text-field";
+import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { PaletteItem } from "../ipc/bindings/PaletteItem";
@@ -61,15 +64,22 @@ export class NsbPalette extends LitElement {
     .caret {
       color: var(--accent);
     }
-    .q input {
+    /* The kit field as the palette's bare command line (sketch #pal). */
+    .q nsb-text-field {
       flex: 1;
+      width: auto;
       min-width: 0;
-      border: 0;
-      outline: 0;
+    }
+    .q nsb-text-field::part(field) {
+      height: auto;
       padding: 0;
+      border: 0;
       background: transparent;
+      box-shadow: none;
+    }
+    .q nsb-text-field::part(input) {
+      font: 14px var(--mono);
       color: var(--text);
-      font: inherit;
       caret-color: var(--text);
     }
     .list {
@@ -133,12 +143,14 @@ export class NsbPalette extends LitElement {
     void this.complete();
   }
 
-  protected firstUpdated(): void {
-    this.input()?.focus();
+  protected async firstUpdated(): Promise<void> {
+    const field = this.field();
+    await field?.updateComplete;
+    field?.focus();
   }
 
-  private input(): HTMLInputElement | null {
-    return this.renderRoot.querySelector<HTMLInputElement>(".q input");
+  private field(): NsbTextField | null {
+    return this.renderRoot.querySelector<NsbTextField>(".q nsb-text-field");
   }
 
   private async loadPanes(): Promise<void> {
@@ -175,11 +187,7 @@ export class NsbPalette extends LitElement {
   private choose(action: PaletteAction): void {
     if (action.kind === "fill") {
       this.setQuery(action.line);
-      const input = this.input();
-      if (input) {
-        input.value = action.line;
-        input.focus();
-      }
+      this.field()?.focus();
       return;
     }
     this.dispatchEvent(new CustomEvent<PaletteAction>("nsb-palette-action", { detail: action, bubbles: true, composed: true }));
@@ -209,17 +217,15 @@ export class NsbPalette extends LitElement {
     const groups = this.groups();
     let index = 0;
     return html`<div role="dialog" aria-modal="true" aria-label="Command palette">
-      <label class="q">
+      <div class="q">
         <span class="caret">›</span>
-        <input
-          aria-label="Search sandboxes, run /commands"
-          spellcheck="false"
-          autocomplete="off"
-          .value=${this.query}
-          @input=${(e: Event) => this.setQuery((e.target as HTMLInputElement).value)}
+        <nsb-text-field
+          label="Search sandboxes, run /commands"
+          .value=${live(this.query)}
+          @input=${(e: CustomEvent<ValueDetail>) => this.setQuery(e.detail.value)}
           @keydown=${(e: KeyboardEvent) => this.onKey(e)}
-        />
-      </label>
+        ></nsb-text-field>
+      </div>
       <div class="list" role="listbox">
         ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
         ${groups.length === 0 && !this.error ? html`<div class="empty">No matches. ↵ runs the line as typed.</div>` : nothing}

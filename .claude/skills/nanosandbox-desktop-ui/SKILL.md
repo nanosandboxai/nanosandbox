@@ -26,8 +26,12 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 - Settings is on the kit (the reference migration): its rows are `nsb-row`
   via `findRow()` in `desktop/src/components/settings-row.ts`, which only adds
   the *Find a setting* highlight.
-- The kit is the way forward: migrate screens onto it as they are touched. Do
-  not hand-roll a control the kit already has.
+- Every form control comes from the kit: no raw `<input>`, `<select>`,
+  `<textarea>` or `<datalist>` in `desktop/src/components` (guarded by
+  `desktop/tests/ui-rules.test.ts`; an exception needs a written reason in its
+  allowlist). Free text with suggestions is `nsb-combobox`; restyle a bare
+  field (palette, menu filter) through `::part(field)` / `::part(input)`.
+  Do not hand-roll a control the kit already has.
 - A control the kit lacks goes into the kit, not the app: draw it in
   `ui-kit.html`, add `ui/src/<name>.ts`, export it from `ui/src/index.ts` and
   `KIT_TAGS`, add the `exports` entry in `ui/package.json`, a `gallery.ts`
@@ -39,7 +43,7 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 
 - `nsb-button` any action; one `filled` per view; `danger solid` only to confirm a destructive act.
 - `nsb-icon-button` glyph-only action; always give it a `label`.
-- `nsb-text-field` free text, secrets, numbers with units, search.
+- `nsb-text-field` free text, secrets, numbers with units, search, several lines (`multiline`).
 - `nsb-select` one of a known list; never a native `<select>`.
 - `nsb-combobox` free text with suggestions (model, project, key name); never a native `<datalist>`.
 - `nsb-switch` instant on/off (no Save button).

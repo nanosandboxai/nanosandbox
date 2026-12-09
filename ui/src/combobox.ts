@@ -38,8 +38,8 @@ export const substring: ComboboxFilter = (o, text) => {
  * alone), Tab keeps the typed text. "No matches" shows only when there are
  * options. ARIA combobox: the input has `role="combobox"`, `aria-expanded`,
  * `aria-controls` and `aria-activedescendant` into the same shadow root.
- * Fires `input` (each edit) and `change` (picked, Enter, blur) with
- * `{ value }`. Form-associated: resets to its first value; `required`.
+ * Slots `prefix` and `suffix` (before the chevron) hold affixes. Fires
+ * `input` (each edit) and `change` (picked, Enter, blur) with `{ value }`. Form-associated: resets to its first value; `required`.
  */
 export class NsbCombobox extends FormElement {
   static properties = {
@@ -326,6 +326,7 @@ export class NsbCombobox extends FormElement {
             this.commit();
           }}
         />
+        <slot name="suffix"></slot>
         <span
           @click=${(e: Event) => {
             e.stopPropagation();

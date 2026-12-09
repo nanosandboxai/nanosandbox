@@ -1,4 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
+import "@nanosandbox/ui/text-field";
+import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { shortcut } from "../keymap";
@@ -97,8 +100,10 @@ export class NsbProjectMenu extends LitElement {
     this.active = i < 0 ? 0 : i;
   }
 
-  protected firstUpdated(): void {
-    this.renderRoot.querySelector<HTMLInputElement>("input")?.focus();
+  protected async firstUpdated(): Promise<void> {
+    const field = this.renderRoot.querySelector<NsbTextField>(".q nsb-text-field");
+    await field?.updateComplete;
+    field?.focus();
   }
 
   private fire<T>(name: string, detail: T): void {
@@ -131,8 +136,8 @@ export class NsbProjectMenu extends LitElement {
     this.navigated = true;
   }
 
-  private onFilter(e: Event): void {
-    this.query = (e.target as HTMLInputElement).value;
+  private onFilter(e: CustomEvent<ValueDetail>): void {
+    this.query = e.detail.value;
     this.active = 0;
   }
 
@@ -159,12 +164,9 @@ export class NsbProjectMenu extends LitElement {
     const rows = this.rows();
     const recent = rows.filter((r) => r.kind === "project").length;
     return html`<div class="menu" role="menu" aria-label="Projects" @keydown=${(e: KeyboardEvent) => this.onKey(e)}>
-      <label class="q">${barIcon("search")}<input
-          placeholder="Filter projects…"
-          aria-label="Filter projects"
-          .value=${this.query}
-          @input=${(e: Event) => this.onFilter(e)}
-      /></label>
+      <div class="q">
+        <nsb-text-field type="search" label="Filter projects" placeholder="Filter projects…" .value=${live(this.query)} @input=${(e: CustomEvent<ValueDetail>) => this.onFilter(e)}></nsb-text-field>
+      </div>
       ${rows.map((row, i) => html`${i === 1 && recent > 0 ? html`<div class="gl" role="presentation">Recent</div>` : nothing}${this.renderRow(row, i)}`)}
     </div>`;
   }

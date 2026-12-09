@@ -17,13 +17,13 @@ test("import_sheet_previews_and_applies", async ({ page }) => {
   await expect(sheet.locator(".cmdline")).toContainText("$ nanosb apply -f /Users/me/devdone-labs/nanosandbox/examples/sandboxes/sandbox.yml");
 
   // --force turns the unchanged entry into a recreate.
-  await sheet.getByLabel(/Recreate unchanged sandboxes too/).check();
+  await sheet.getByRole("checkbox", { name: /Recreate unchanged sandboxes too/ }).check();
   await expect(sheet.locator(".entry").filter({ hasText: "web-preview" })).toContainText("recreate — stops the running sandbox");
   // …which is unticked until the user ticks it.
   await expect(sheet.getByLabel("Apply web-preview")).not.toBeChecked();
   await sheet.getByLabel("Apply web-preview").check();
   await expect(sheet.locator(".cmdline")).toContainText("--force");
-  await sheet.getByLabel(/Recreate unchanged sandboxes too/).uncheck();
+  await sheet.getByRole("checkbox", { name: /Recreate unchanged sandboxes too/ }).uncheck();
   await expect(sheet.locator(".entry").filter({ hasText: "web-preview" })).toContainText("skip · unchanged");
 
   // A recreate stops the running sandbox: it is never pre-selected.

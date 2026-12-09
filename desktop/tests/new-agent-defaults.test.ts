@@ -83,17 +83,54 @@ describe("new sandbox defaults", () => {
     const d = defaults({ agent: "codex", cpus: 6, models: { codex: "gpt-5" } });
     const snapshot = JSON.stringify(d);
     const el = await mount(d);
-    const cpus = el.shadowRoot?.querySelector<HTMLInputElement>('input[aria-label="vCPUs"]');
-    if (!cpus) throw new Error("no vCPUs field");
+    // The kit fields: type into their inner input, then commit (change / blur).
+    const inner = (sel: string) => {
+      const input = el.shadowRoot?.querySelector(sel)?.shadowRoot?.querySelector("input");
+      if (!input) throw new Error(`no ${sel} field`);
+      return input;
+    };
+    const cpus = inner("#cpus");
     cpus.value = "1";
+    cpus.dispatchEvent(new Event("input"));
     cpus.dispatchEvent(new Event("change"));
-    const model = el.shadowRoot?.querySelector<HTMLInputElement>("#model");
-    if (!model) throw new Error("no model field");
+    const model = inner("#model");
     model.value = "gpt-5.4-mini";
-    model.dispatchEvent(new Event("change"));
+    model.dispatchEvent(new Event("input"));
+    model.dispatchEvent(new Event("blur"));
     await el.updateComplete;
     expect(el.req).toMatchObject({ cpus: 1, model: "gpt-5.4-mini" });
     expect(JSON.stringify(d)).toBe(snapshot);
     expect(ipcCalls).not.toContain("settings_set");
+  });
+
+  // Every control is the kit's (Task 34): Mode is a segmented control, the
+  // prompt a multiline field, the add-key entry a kit text field.
+  it("kit_controls_drive_mode_prompt_and_added_keys", async () => {
+    const el = await mount(defaults());
+    const root = el.shadowRoot;
+    const mode = root?.querySelector("nsb-segmented");
+    expect(mode?.options.map((o) => o.label)).toEqual(["Interactive", "Headless (-p)"]);
+    mode?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
+    await el.updateComplete;
+    expect(el.req.headless_prompt).toBe("");
+    const prompt = root?.querySelector<HTMLElement & { multiline: boolean }>("#prompt");
+    expect(prompt?.multiline).toBe(true);
+    const ta = prompt?.shadowRoot?.querySelector("textarea");
+    if (!ta) throw new Error("no prompt textarea");
+    ta.value = "fix the tests";
+    ta.dispatchEvent(new Event("input"));
+    ta.dispatchEvent(new Event("change"));
+    await el.updateComplete;
+    expect(el.req.headless_prompt).toBe("fix the tests");
+
+    root?.querySelector<HTMLButtonElement>("button.chip.add")?.click();
+    await el.updateComplete;
+    const field = root?.querySelector<HTMLElement & { value: string }>("nsb-text-field.addkey");
+    if (!field) throw new Error("no key field");
+    field.value = "MY_TOKEN";
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await el.updateComplete;
+    expect(el.req.use_env).toContain("MY_TOKEN");
+    expect(root?.querySelector("nsb-text-field.addkey")).toBeNull();
   });
 });

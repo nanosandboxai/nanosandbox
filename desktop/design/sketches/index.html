@@ -151,6 +151,12 @@ td .muted{color:var(--text-muted)}
 .form{display:grid;grid-template-columns:120px 1fr;gap:10px 14px;padding:16px 18px;align-items:center;font-size:12.5px}
 .form label{color:var(--text-muted)}
 .form .field{min-width:0}
+/* New sandbox: the kit's 28 px fields (nsb-combobox, nsb-text-field, nsb-select, nsb-segmented) fill the field column */
+.form .kf{display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;color:var(--text);overflow:hidden}
+.form .kf .v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.form .kf .v.mono{font:11.5px var(--mono)}.form .kf .pl{color:var(--text-muted)}
+.form .kf .b.s{color:var(--text-muted)}.form .kf .af{font:11.5px var(--mono);color:var(--text-muted);white-space:nowrap}.form .kf .num{flex:1;text-align:right}
+.form .kf .stp{display:flex;align-self:stretch;margin-right:-10px;border-left:1px solid var(--border)}.form .kf .stp i{width:22px;display:grid;place-items:center;color:var(--text-muted);font-style:normal}.form .kf .stp i+i{border-left:1px solid var(--border)}
+.form .kseg{display:flex;padding:2px;border:1px solid var(--border);border-radius:6px}.form .kseg span{flex:1;text-align:center;padding:3px 0;border-radius:4px;color:var(--text-muted);font-size:12px}.form .kseg span.on{background:var(--bg-elevated);color:var(--text);box-shadow:inset 0 0 0 1px var(--border)}
 .cmdline{margin:0 18px;padding:8px 10px;border:1px dashed var(--border);border-radius:6px;font:11.5px var(--mono);color:var(--text-muted)}
 .sheet footer{display:flex;gap:8px;justify-content:flex-end;padding:14px 18px;border-top:1px solid var(--border-subtle);margin-top:14px}
 /* Dialogs (kit nsb-dialog): create / edit flows open one, never an inline form */
@@ -476,7 +482,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 3 NEW AGENT -->
-<section class="screen" id="new" data-note="“New sandbox” = /add with a form. Agent → model (from the provider catalog) → project/branch → resources. The exact /add command line is shown so CLI and GUI stay teachable from each other. Env/secret keys come from the runtime secret store, never typed in plain text.">
+<section class="screen" id="new" data-note="“New sandbox” = /add with a form. Agent → model (from the provider catalog) → project/branch → resources. Every control is the kit’s: Model and Project are nsb-combobox (free text + a themed list at least the field’s width, whole names), Resources are number fields with units and steppers, Permissions an nsb-select, Mode an nsb-segmented. The exact /add command line is shown so CLI and GUI stay teachable from each other. Env/secret keys come from the runtime secret store, never typed in plain text.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div><div class="main"><div class="empty"></div></div></div>
@@ -491,12 +497,12 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
       <div class="ag"><b>OpenCode</b><span>multi-provider</span></div>
     </div>
     <div class="form">
-      <label>Model</label><div class="field">claude-opus-4 <svg class="b s"><use href="#b-chev"/></svg></div>
-      <label>Project</label><div class="field">~/devdone-labs/nanosandbox <svg class="b s"><use href="#b-chev"/></svg> &nbsp;<span style="color:var(--text-muted)">(git, clean)</span></div>
-      <label>Branch</label><div class="field">nanosb/&lt;auto&gt;</div>
-      <label>Mode</label><div class="seg"><span class="on" style="flex:1;text-align:center">Interactive</span><span style="flex:1;text-align:center">Headless (-p)</span></div>
-      <label>Resources</label><div style="display:flex;gap:8px"><div class="field" style="min-width:0;flex:1">2 vCPU</div><div class="field" style="min-width:0;flex:1">2 GB</div><div class="field" style="min-width:0;flex:1">no timeout</div></div>
-      <label>Permissions</label><div class="field">workspace-write <svg class="b s"><use href="#b-chev"/></svg></div>
+      <label>Model</label><div class="field kf" title="nsb-combobox: type to filter, the list shows whole names"><span class="v mono">claude-opus-4</span><svg class="b s"><use href="#b-chev"/></svg></div>
+      <label>Project</label><div class="field kf" title="nsb-combobox: recent projects"><span class="v mono">~/devdone-labs/nanosandbox</span><span class="af">(git, clean)</span><svg class="b s"><use href="#b-chev"/></svg></div>
+      <label>Branch</label><div class="field kf"><span class="v pl">nanosb/&lt;auto&gt;</span></div>
+      <label>Mode</label><div class="kseg"><span class="on">Interactive</span><span>Headless (-p)</span></div>
+      <label>Resources</label><div style="display:flex;gap:8px"><div class="field kf" style="flex:1"><span class="num">2</span><span class="af">vCPU</span><span class="stp"><i><svg class="b s" viewBox="0 0 16 16"><path d="M4 8h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg></i><i><svg class="b s"><use href="#b-plus"/></svg></i></span></div><div class="field kf" style="flex:1"><span class="num">2</span><span class="af">GB</span><span class="stp"><i><svg class="b s" viewBox="0 0 16 16"><path d="M4 8h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg></i><i><svg class="b s"><use href="#b-plus"/></svg></i></span></div><div class="field kf" style="flex:1"><span class="num pl">no timeout</span><span class="stp"><i><svg class="b s" viewBox="0 0 16 16"><path d="M4 8h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg></i><i><svg class="b s"><use href="#b-plus"/></svg></i></span></div></div>
+      <label>Permissions</label><div class="field kf"><span class="v">workspace-write</span><svg class="b s"><use href="#b-chev"/></svg></div>
       <label>Secrets</label><div style="display:flex;gap:6px"><span class="chip">ANTHROPIC_API_KEY <svg class="b s"><use href="#b-dot"/></svg></span><span class="chip">GITHUB_TOKEN <svg class="b s"><use href="#b-dot"/></svg></span><span class="chip" style="color:var(--text-muted)"><svg class="b s"><use href="#b-plus"/></svg>add</span></div>
     </div>
     <div class="cmdline">$ /add claude --model claude-opus-4 --project ~/devdone-labs/nanosandbox --use-env GITHUB_TOKEN <span style="float:right"><svg class="b s"><use href="#b-copy"/></svg> copy</span></div>

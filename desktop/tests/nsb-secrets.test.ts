@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { SecretsOverview } from "../src/ipc/bindings/SecretsOverview";
 
 const ipc = vi.hoisted(() => ({
@@ -105,10 +106,11 @@ describe("nsb-secrets", () => {
     button(el, "Set secret").click();
     await el.updateComplete;
     const form = el.shadowRoot?.querySelector("form");
-    const select = form?.querySelector("select");
-    expect([...(select?.options ?? [])].map((o) => o.value)).toEqual(["claude-a3f9c1", "codex-7be210"]);
-    const value = form?.querySelector<HTMLInputElement>('input[type="password"]');
-    expect(value?.getAttribute("aria-label")).toBe("Secret value");
+    const select = form?.querySelector("nsb-select");
+    expect(select?.options.map((o) => o.value)).toEqual(["claude-a3f9c1", "codex-7be210"]);
+    expect(select?.label).toBe("Sandbox");
+    const value = form?.querySelector<NsbTextField>('nsb-text-field[type="password"]');
+    expect(value?.label).toBe("Secret value");
     el.target = "codex-7be210";
     el.key = "ANTHROPIC_API_KEY";
     if (value) value.value = "sk-s3cret";
@@ -121,7 +123,7 @@ describe("nsb-secrets", () => {
     // An invalid name never reaches the runtime, and the value is still cleared.
     button(el, "Set secret").click();
     await el.updateComplete;
-    const again = el.shadowRoot?.querySelector<HTMLInputElement>('form input[type="password"]');
+    const again = el.shadowRoot?.querySelector<NsbTextField>('form nsb-text-field[type="password"]');
     el.key = "1BAD";
     if (again) again.value = "v";
     ipc.calls = [];

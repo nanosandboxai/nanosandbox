@@ -1,4 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
+import "@nanosandbox/ui/text-field";
+import type { ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
 import { sandboxAction, sandboxesPruneStopped, toApiError } from "../ipc/client";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
@@ -140,38 +143,6 @@ export class NsbSandboxes extends LitElement {
       gap: 8px;
       padding: 0 16px 10px;
       align-items: center;
-    }
-    .field {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      border: 1px solid var(--border);
-      background: var(--bg-input);
-      border-radius: 6px;
-      padding: 5px 10px;
-      color: var(--text-muted);
-      font-size: 12px;
-      width: 220px;
-    }
-    .field:focus-within {
-      border-color: var(--border-focus);
-    }
-    .field input {
-      flex: 1;
-      width: 0;
-      min-width: 0;
-      border: 0;
-      outline: 0;
-      padding: 0;
-      background: transparent;
-      color: var(--text);
-      font: 12px/1.45 var(--sans);
-    }
-    .field input::placeholder {
-      color: var(--text-muted);
-    }
-    .field input::-webkit-search-cancel-button {
-      -webkit-appearance: none;
     }
     .seg {
       display: flex;
@@ -572,16 +543,13 @@ export class NsbSandboxes extends LitElement {
         </div>
       </div>
       <div class="filters">
-        <label class="field">
-          ${barIcon("search")}
-          <input
-            type="search"
-            placeholder="Filter by name, agent, label…"
-            aria-label="Filter sandboxes"
-            .value=${this.query}
-            @input=${(e: Event) => (this.query = (e.target as HTMLInputElement).value)}
-          />
-        </label>
+        <nsb-text-field
+          type="search"
+          label="Filter sandboxes"
+          placeholder="Filter by name, agent, label…"
+          .value=${live(this.query)}
+          @input=${(e: CustomEvent<ValueDetail>) => (this.query = e.detail.value)}
+        ></nsb-text-field>
         <div class="seg" role="group" aria-label="State filter">
           ${FILTERS.map(
             (f) => html`<button class=${f.key === this.filter ? "on" : ""} aria-pressed=${f.key === this.filter} @click=${() => (this.filter = f.key)}>${f.label}</button>`

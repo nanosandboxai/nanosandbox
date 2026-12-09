@@ -1,3 +1,4 @@
+import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import { describe, expect, it, vi } from "vitest";
 import type { ImportEntry } from "../src/ipc/bindings/ImportEntry";
 import type { ImportEvent } from "../src/ipc/bindings/ImportEvent";
@@ -77,6 +78,8 @@ async function mount(p: (force: boolean) => ImportPreview) {
 }
 
 const text = (el: HTMLElement) => el.shadowRoot?.textContent?.replace(/\s+/g, " ") ?? "";
+/** Click a kit checkbox (toggles it and fires its change). */
+const click = (box: NsbCheckbox) => box.shadowRoot?.querySelector<HTMLElement>('[role="checkbox"]')?.click();
 const buttons = (el: HTMLElement) => [...(el.shadowRoot?.querySelectorAll("footer button") ?? [])] as HTMLButtonElement[];
 
 describe("import sheet helpers", () => {
@@ -115,7 +118,7 @@ describe("nsb-import-sheet", () => {
     expect(t).toContain("recreate");
     expect(t).toContain("'prompt' is required");
     // An invalid entry cannot be selected and blocks Apply (nanosb apply refuses the file).
-    const boxes = [...(el.shadowRoot?.querySelectorAll<HTMLInputElement>(".entry input") ?? [])];
+    const boxes = [...(el.shadowRoot?.querySelectorAll<NsbCheckbox>(".entry nsb-checkbox") ?? [])];
     expect(boxes.map((b) => [b.checked, b.disabled])).toEqual([
       [true, false],
       [false, false],
@@ -137,7 +140,7 @@ describe("nsb-import-sheet", () => {
         entry("old", { existing: "stopped", action: "recreate" })
       ])
     );
-    const checked = () => [...(el.shadowRoot?.querySelectorAll<HTMLInputElement>(".entry input") ?? [])].map((b) => b.checked);
+    const checked = () => [...(el.shadowRoot?.querySelectorAll<NsbCheckbox>(".entry nsb-checkbox") ?? [])].map((b) => b.checked);
     expect(checked()).toEqual([true, true, false, false]);
     expect(el.selected).toEqual(["new", "live"]);
     const chip = el.shadowRoot?.querySelectorAll(".entry")[2]?.querySelector(".chip.recreate");
@@ -145,18 +148,15 @@ describe("nsb-import-sheet", () => {
     expect(el.shadowRoot?.querySelectorAll(".entry")[3]?.querySelector(".chip.recreate")?.textContent).toBe("recreate");
 
     // --force turns "live" into a recreate: it is unticked unless the user ticks it.
-    const force = el.shadowRoot?.querySelector<HTMLInputElement>(".opts input");
-    force!.checked = true;
-    force!.dispatchEvent(new Event("change"));
+    const force = el.shadowRoot?.querySelector<NsbCheckbox>(".opts nsb-checkbox");
+    click(force!);
     await vi.waitFor(() => expect(el.selected).toEqual(["new"]));
-    const changed = el.shadowRoot?.querySelectorAll<HTMLInputElement>(".entry input")[2];
-    changed!.checked = true;
-    changed!.dispatchEvent(new Event("change"));
+    const changed = el.shadowRoot?.querySelectorAll<NsbCheckbox>(".entry nsb-checkbox")[2];
+    click(changed!);
     await el.updateComplete;
     expect(el.selected).toEqual(["new", "changed"]);
     // An explicit tick survives a reload.
-    force!.checked = false;
-    force!.dispatchEvent(new Event("change"));
+    click(force!);
     await vi.waitFor(() => expect(el.selected).toEqual(["new", "live", "changed"]));
     el.remove();
   });
@@ -165,17 +165,15 @@ describe("nsb-import-sheet", () => {
     const el = await mount((force) => preview([entry("web", { existing: "running", action: force ? "recreate" : "unchanged" })]));
     expect(text(el)).toContain("skip · unchanged");
     expect(el.shadowRoot?.querySelector(".cmdline")?.textContent).toBe("$ nanosb apply -f /p/sandbox.yml");
-    const force = el.shadowRoot?.querySelector<HTMLInputElement>(".opts input");
+    const force = el.shadowRoot?.querySelector<NsbCheckbox>(".opts nsb-checkbox");
     expect(force?.checked).toBe(false);
-    force!.checked = true;
-    force!.dispatchEvent(new Event("change"));
+    click(force!);
     await vi.waitFor(() => expect(text(el)).toContain("recreate"));
     expect(ipc.previews.at(-1)).toEqual(["/p", true]);
     // Now a recreate: unticked until the user ticks it.
     expect(el.shadowRoot?.querySelector(".cmdline")?.textContent).toBe("Select a sandbox to apply.");
-    const box = el.shadowRoot?.querySelector<HTMLInputElement>(".entry input");
-    box!.checked = true;
-    box!.dispatchEvent(new Event("change"));
+    const box = el.shadowRoot?.querySelector<NsbCheckbox>(".entry nsb-checkbox");
+    click(box!);
     await el.updateComplete;
     expect(el.shadowRoot?.querySelector(".cmdline")?.textContent).toBe("$ nanosb apply -f /p/sandbox.yml --force");
     el.remove();
@@ -184,9 +182,8 @@ describe("nsb-import-sheet", () => {
   it("applies_the_selection_and_shows_a_row_per_entry", async () => {
     const el = await mount(() => preview([entry("web"), entry("db"), entry("cache")]));
     // Deselect one: only the others are applied.
-    const cache = el.shadowRoot?.querySelectorAll<HTMLInputElement>(".entry input")[2];
-    cache!.checked = false;
-    cache!.dispatchEvent(new Event("change"));
+    const cache = el.shadowRoot?.querySelectorAll<NsbCheckbox>(".entry nsb-checkbox")[2];
+    click(cache!);
     await el.updateComplete;
     expect(el.shadowRoot?.querySelector(".cmdline")?.textContent).toContain("No single nanosb apply line");
     const [, apply] = buttons(el);

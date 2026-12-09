@@ -17,9 +17,13 @@ folder's list of remaining differences current.
 ## The kit
 
 `@nanosandbox/ui` (`ui/`) holds the design tokens and the `nsb-*` Lit
-components. The app is migrating onto it screen by screen (Settings first:
-`desktop/src/components/nsb-settings*.ts`, rows through `findRow()` in
-`settings-row.ts`); do not hand-roll a
+components. Every form control in the app comes from it (Settings rows through
+`findRow()` in `settings-row.ts`; since Task 34 also the New sandbox sheet,
+Import sheet, Secrets, the drawer's Env tab, the Sandboxes filter, the palette
+and the project menu): `desktop/tests/ui-rules.test.ts` fails on a raw
+`<input>`, `<select>`, `<textarea>` or `<datalist>` in
+`desktop/src/components` (an exception needs a written reason in its
+allowlist). Do not hand-roll a
 control the kit already has. If a control is missing, add it to the kit: draw it
 in `ui-kit.html`, add `ui/src/<name>.ts`, export it (index, `KIT_TAGS`,
 `package.json` `exports`), show it in `gallery.ts`, add `ui/tests/<name>.test.ts`,
@@ -33,7 +37,7 @@ index: the app still defines some `nsb-*` tags of its own (`nsb-toast`,
 |-----|------------|
 | `nsb-button` | Any action. One `filled` per view; `danger solid` only to confirm a destructive act. |
 | `nsb-icon-button` | A glyph-only action (always with a `label`). |
-| `nsb-text-field` | Free text, secrets, numbers with units, search. |
+| `nsb-text-field` | Free text, secrets, numbers with units, search, several lines (`multiline`). |
 | `nsb-select` | One of a known list; never a native `<select>`. |
 | `nsb-combobox` | Free text with suggestions (model, project, key name); never a native `<datalist>`. |
 | `nsb-switch` | An instant on/off setting (no Save button). |

@@ -105,6 +105,16 @@ test.describe("parity", () => {
     });
   }
 
+  // New sandbox with the Model suggestions open (the kit combobox; the
+  // native datalist this replaced was narrow, unthemed and cut the names).
+  test("parity_new_model_open_app", async ({ page }) => {
+    await openScreen(page, "new");
+    await page.waitForTimeout(1200);
+    await page.getByRole("dialog", { name: "New sandbox" }).getByRole("combobox", { name: "Model" }).click();
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: "design/parity/new-model-open-app.png" });
+  });
+
   const APPS: [StubScreen, string][] = [
     ["ws-grid", "ws-app.png"],
     ["sb", "sb-app.png"],

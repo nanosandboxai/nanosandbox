@@ -1,4 +1,8 @@
 import { LitElement, css, html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
+import "@nanosandbox/ui/select";
+import "@nanosandbox/ui/text-field";
+import { NsbTextField, type ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
 import { secretRemove, secretSet, secretsOverview, toApiError } from "../ipc/client";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
@@ -109,14 +113,7 @@ export class NsbSecrets extends LitElement {
       display: flex;
       gap: 6px;
       flex-wrap: wrap;
-    }
-    select.field {
-      border: 1px solid var(--border);
-      background: var(--bg-input);
-      border-radius: 6px;
-      padding: 5px 8px;
-      color: var(--text);
-      font: 12px var(--sans);
+      align-items: flex-start;
     }
     .tablewrap {
       flex: 1;
@@ -182,7 +179,7 @@ export class NsbSecrets extends LitElement {
   async submit(e?: Event): Promise<void> {
     e?.preventDefault();
     const form = this.renderRoot.querySelector<HTMLFormElement>("form");
-    const valueInput = form?.querySelector<HTMLInputElement>('input[type="password"]');
+    const valueInput = form?.querySelector<NsbTextField>('nsb-text-field[type="password"]');
     const value = valueInput?.value ?? "";
     if (valueInput) valueInput.value = "";
     const key = this.key.trim();
@@ -222,20 +219,23 @@ export class NsbSecrets extends LitElement {
 
   private renderForm() {
     if (!this.setting) return nothing;
-    return html`<form @submit=${(e: Event) => void this.submit(e)}>
-      <select class="field" aria-label="Sandbox" .value=${this.target} @change=${(e: Event) => (this.target = (e.target as HTMLSelectElement).value)}>
-        ${this.data.sandboxes.map((s) => html`<option value=${s} ?selected=${s === this.target}>${s}</option>`)}
-      </select>
-      <input
-        class="field"
-        aria-label="Secret name"
-        placeholder="NAME"
-        autocomplete="off"
-        spellcheck="false"
-        .value=${this.key}
-        @input=${(e: Event) => (this.key = (e.target as HTMLInputElement).value)}
-      />
-      <input class="field" type="password" aria-label="Secret value" placeholder="value" autocomplete="off" />
+    // Enter in a kit field sends the form (its input is in the field's shadow root).
+    return html`<form
+      @submit=${(e: Event) => void this.submit(e)}
+      @keydown=${(e: KeyboardEvent) => {
+        if (e.key !== "Enter" || !e.composedPath().some((n) => n instanceof NsbTextField)) return;
+        e.preventDefault();
+        void this.submit();
+      }}
+    >
+      <nsb-select
+        label="Sandbox"
+        .options=${this.data.sandboxes.map((s) => ({ value: s, label: s }))}
+        .value=${this.target}
+        @change=${(e: CustomEvent<ValueDetail>) => (this.target = e.detail.value)}
+      ></nsb-select>
+      <nsb-text-field mono label="Secret name" placeholder="NAME" .value=${live(this.key)} @input=${(e: CustomEvent<ValueDetail>) => (this.key = e.detail.value)}></nsb-text-field>
+      <nsb-text-field type="password" label="Secret value" placeholder="value" autocomplete="off"></nsb-text-field>
       <button class="btn primary" type="submit">Set</button>
       <button class="btn ghost" type="button" @click=${() => (this.setting = false)}>Cancel</button>
     </form>`;

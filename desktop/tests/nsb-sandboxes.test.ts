@@ -195,7 +195,8 @@ describe("nsb-sandboxes", () => {
     ]);
     expect(head[0]?.title).toBe(IMPORT_TITLE);
     expect([...(root?.querySelectorAll(".seg button") ?? [])].map((b) => b.textContent)).toEqual(["All", "Running", "Stopped", "Agents"]);
-    expect(root?.querySelector(".field input")?.getAttribute("placeholder")).toBe("Filter by name, agent, label…");
+    const filter = root?.querySelector("nsb-text-field");
+    expect([filter?.type, filter?.label, filter?.placeholder]).toEqual(["search", "Filter sandboxes", "Filter by name, agent, label…"]);
 
     // Each metrics update adds a sparkline sample (at most SPARK_SAMPLES).
     for (const cpu of [7, 23, 13, 33, 12, 50]) {

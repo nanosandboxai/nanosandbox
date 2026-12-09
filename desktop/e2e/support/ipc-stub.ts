@@ -285,7 +285,7 @@ function option(name: string, label: string, provider: string | null, keys: stri
 }
 
 const CATALOG: AgentOption[] = [
-  option("claude", "Claude Code", "anthropic", ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"], ["claude-opus-4", "claude-sonnet-4-5"]),
+  option("claude", "Claude Code", "anthropic", ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"], ["claude-opus-4", "claude-sonnet-4-5", "claude-sonnet-4-5-20250929"]),
   option("codex", "Codex", "openai", ["CODEX_API_KEY", "OPENAI_API_KEY"], ["gpt-5", "gpt-5.4-mini"]),
   option("goose", "Goose", "openrouter", ["ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"], []),
   option("opencode", "OpenCode", null, ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY"], [])

@@ -102,7 +102,7 @@ test("provider_keys_add_a_custom_key_and_delete_it", async ({ page }) => {
   const form = page.getByRole("dialog", { name: "Add key" });
   await expect(form).toBeVisible();
   const dialog = view.locator("nsb-dialog.key-form");
-  const name = dialog.getByRole("textbox", { name: "Name" });
+  const name = dialog.getByRole("combobox", { name: "Name" });
   await name.fill("path");
   await expect(dialog).toContainText("PATH is reserved for the sandbox or the runtime");
   await name.fill("team_token");

@@ -1,4 +1,12 @@
 import { LitElement, html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
+import "@nanosandbox/ui/combobox";
+import "@nanosandbox/ui/segmented";
+import "@nanosandbox/ui/select";
+import "@nanosandbox/ui/text-field";
+import { NsbCombobox } from "@nanosandbox/ui/combobox";
+import { NsbSelect } from "@nanosandbox/ui/select";
+import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
 import { newAgentStyles } from "./nsb-new-agent.styles";
 import { barIcon } from "./icons";
 import { modHeld, shortcut } from "../keymap";
@@ -18,6 +26,12 @@ import {
   positiveInt,
   visibleAgents
 } from "../new-agent";
+
+/** The Mode segments. */
+const MODES = [
+  { value: "interactive", label: "Interactive" },
+  { value: "headless", label: "Headless (-p)" }
+];
 
 /** Detail of `nsb-created`: the new (loading) pane. */
 export interface CreatedDetail {
@@ -213,6 +227,9 @@ export class NsbNewAgent extends LitElement {
   }
 
   private handleKey(e: KeyboardEvent): void {
+    // Esc in an open suggestion list or select closes that list (the control handles it), not the sheet.
+    const listOpen = e.composedPath().some((n) => (n instanceof NsbCombobox || n instanceof NsbSelect) && n.expanded);
+    if (e.key === "Escape" && listOpen) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -251,8 +268,14 @@ export class NsbNewAgent extends LitElement {
     }
   }
 
+  private async startAdding(): Promise<void> {
+    this.adding = true;
+    await this.updateComplete;
+    this.renderRoot.querySelector<NsbTextField>("nsb-text-field.addkey")?.focus();
+  }
+
   private addEnvKey(e: KeyboardEvent): void {
-    const input = e.target as HTMLInputElement;
+    const input = e.currentTarget as NsbTextField;
     if (e.key === "Escape") {
       e.stopPropagation();
       this.adding = false;
@@ -300,64 +323,93 @@ export class NsbNewAgent extends LitElement {
         </button>`
       )}
       ${this.adding
-        ? html`<span class="chip add"><input aria-label="Environment key" placeholder="KEY_NAME" autofocus @keydown=${(e: KeyboardEvent) => this.addEnvKey(e)} /></span>`
-        : html`<button class="chip add" @click=${() => (this.adding = true)}>${barIcon("plus", "i sm")}add</button>`}
+        ? html`<nsb-text-field class="addkey" mono label="Environment key" placeholder="KEY_NAME" @keydown=${(e: KeyboardEvent) => this.addEnvKey(e)}></nsb-text-field>`
+        : html`<button class="chip add" @click=${() => void this.startAdding()}>${barIcon("plus", "i sm")}add</button>`}
     </div>`;
+  }
+
+  /** A grid label: clicking it focuses its control (the control is named by its own `label`). */
+  private lab(text: string, id: string) {
+    return html`<label @click=${() => this.renderRoot.querySelector<HTMLElement>(`#${id}`)?.focus()}>${text}</label>`;
   }
 
   private renderForm() {
     const r = this.req;
     const headless = r.headless_prompt !== null;
-    const models = this.option()?.models ?? [];
+    const models = (this.option()?.models ?? []).map((m) => ({ value: m }));
+    const value = (e: Event) => (e as CustomEvent<ValueDetail>).detail.value;
     return html`<div class="form">
-      <label for="model">Model</label>
-      <label class="field">
-        <input id="model" list="models" placeholder="agent default" .value=${r.model ?? ""} @change=${(e: Event) => this.set({ model: optional((e.target as HTMLInputElement).value) })} />${barIcon("chev", "i chev")}
-        <datalist id="models">${models.map((m) => html`<option value=${m}></option>`)}</datalist>
-      </label>
-      <label for="project">Project</label>
-      <label class="field">
-        <input id="project" list="recent" placeholder="no project" .value=${r.project ?? ""} @change=${(e: Event) => this.set({ project: optional((e.target as HTMLInputElement).value) })} />${barIcon("chev", "i chev")}
-        ${this.projectInfo ? html`<span class="info">(${this.projectInfo})</span>` : nothing}
-        <datalist id="recent">${this.recent.map((p) => html`<option value=${p.path}></option>`)}</datalist>
-      </label>
-      <label for="branch">Branch</label>
-      <label class="field">
-        <input id="branch" class="grow" placeholder="nanosb/<auto>" .value=${r.branch ?? ""} @change=${(e: Event) => this.set({ branch: optional((e.target as HTMLInputElement).value) })} />
-      </label>
-      <label>Mode</label>
-      <div class="seg" role="radiogroup" aria-label="Mode">
-        <button class=${headless ? "" : "on"} role="radio" aria-checked=${!headless} @click=${() => this.set({ headless_prompt: null })}>Interactive</button>
-        <button class=${headless ? "on" : ""} role="radio" aria-checked=${headless} @click=${() => this.set({ headless_prompt: r.headless_prompt ?? "" })}>Headless (-p)</button>
-      </div>
+      ${this.lab("Model", "model")}
+      <nsb-combobox id="model" mono label="Model" placeholder="agent default" .options=${models} .value=${live(r.model ?? "")} @change=${(e: Event) => this.set({ model: optional(value(e)) })}></nsb-combobox>
+      ${this.lab("Project", "project")}
+      <nsb-combobox
+        id="project"
+        mono
+        label="Project"
+        placeholder="no project"
+        .options=${this.recent.map((p) => ({ value: p.path }))}
+        .value=${live(r.project ?? "")}
+        @change=${(e: Event) => this.set({ project: optional(value(e)) })}
+        >${this.projectInfo ? html`<span slot="suffix" class="info">(${this.projectInfo})</span>` : nothing}</nsb-combobox
+      >
+      ${this.lab("Branch", "branch")}
+      <nsb-text-field id="branch" label="Branch" placeholder="nanosb/<auto>" .value=${live(r.branch ?? "")} @change=${(e: Event) => this.set({ branch: optional(value(e)) })}></nsb-text-field>
+      ${this.lab("Mode", "mode")}
+      <nsb-segmented
+        id="mode"
+        label="Mode"
+        .options=${MODES}
+        .value=${headless ? "headless" : "interactive"}
+        @change=${(e: Event) => this.set({ headless_prompt: value(e) === "headless" ? (r.headless_prompt ?? "") : null })}
+      ></nsb-segmented>
       ${headless
-        ? html`<label for="prompt">Prompt</label>
-            <label class="field">
-              <textarea id="prompt" placeholder="the task for the agent" .value=${r.headless_prompt ?? ""} @change=${(e: Event) => this.set({ headless_prompt: (e.target as HTMLTextAreaElement).value })}></textarea>
-            </label>`
+        ? html`${this.lab("Prompt", "prompt")}
+            <nsb-text-field
+              id="prompt"
+              multiline
+              label="Prompt"
+              placeholder="the task for the agent"
+              .value=${live(r.headless_prompt ?? "")}
+              @change=${(e: Event) => this.set({ headless_prompt: value(e) })}
+            ></nsb-text-field>`
         : nothing}
-      <label>Resources</label>
+      ${this.lab("Resources", "cpus")}
       <div class="res">
-        <label class="field" title="vCPUs"
-          ><input aria-label="vCPUs" type="number" min="1" .value=${r.cpus === null ? "" : String(r.cpus)} @change=${(e: Event) => this.set({ cpus: positiveInt((e.target as HTMLInputElement).value) })} />vCPU</label
+        <nsb-text-field id="cpus" type="number" min="1" label="vCPUs" title="vCPUs" .value=${live(r.cpus === null ? "" : String(r.cpus))} @change=${(e: Event) => this.set({ cpus: positiveInt(value(e)) })}
+          ><span slot="suffix">vCPU</span></nsb-text-field
         >
-        <label class="field" title="Memory"
-          ><input aria-label="Memory (GB)" type="number" min="0.5" step="0.5" .value=${this.memoryGb} @change=${(e: Event) => {
-            this.memoryGb = (e.target as HTMLInputElement).value;
+        <nsb-text-field
+          type="number"
+          min="0.5"
+          step="0.5"
+          label="Memory (GB)"
+          title="Memory"
+          .value=${live(this.memoryGb)}
+          @change=${(e: Event) => {
+            this.memoryGb = value(e);
             this.set({ memory_mb: gbToMb(this.memoryGb) });
-          }} />GB</label
+          }}
+          ><span slot="suffix">GB</span></nsb-text-field
         >
-        <label class="field" title="Timeout in seconds (blank: none)"
-          ><input aria-label="Timeout (seconds)" type="number" min="1" placeholder="no timeout" .value=${r.timeout_secs === null ? "" : String(r.timeout_secs)} @change=${(e: Event) => this.set({ timeout_secs: positiveInt((e.target as HTMLInputElement).value) })} />${r.timeout_secs === null ? nothing : "s"}</label
+        <nsb-text-field
+          type="number"
+          min="1"
+          label="Timeout (seconds)"
+          title="Timeout in seconds (blank: none)"
+          placeholder="no timeout"
+          .value=${live(r.timeout_secs === null ? "" : String(r.timeout_secs))}
+          @change=${(e: Event) => this.set({ timeout_secs: positiveInt(value(e)) })}
+          >${r.timeout_secs === null ? nothing : html`<span slot="suffix">s</span>`}</nsb-text-field
         >
       </div>
-      <label for="permissions">Permissions</label>
-      <label class="field">
-        <select id="permissions" @change=${(e: Event) => this.set({ permissions: (e.target as HTMLSelectElement).value === "default" ? null : (e.target as HTMLSelectElement).value })}>
-          ${PERMISSIONS.map((p) => html`<option value=${p} ?selected=${(r.permissions ?? "default") === p}>${p}</option>`)}
-        </select>
-        ${barIcon("chev", "i chev")}
-      </label>
+      ${this.lab("Permissions", "permissions")}
+      <nsb-select
+        id="permissions"
+        label="Permissions"
+        .options=${PERMISSIONS.map((p) => ({ value: p, label: p }))}
+        .value=${r.permissions ?? "default"}
+        @change=${(e: Event) => this.set({ permissions: value(e) === "default" ? null : value(e) })}
+      ></nsb-select>
       <label>Secrets</label>
       ${this.renderSecrets()}
     </div>`;

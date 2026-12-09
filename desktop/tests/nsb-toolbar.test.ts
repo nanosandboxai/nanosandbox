@@ -95,8 +95,10 @@ describe("toolbar", () => {
     expect(menu.shadowRoot?.querySelector(".gl")?.textContent).toBe("Recent");
     // The selected project is marked; focus starts in the filter.
     expect(menu.shadowRoot?.querySelector(".it.on")?.textContent).toContain("nanosandbox");
-    const input = menu.shadowRoot?.querySelector("input");
-    expect(menu.shadowRoot?.activeElement).toBe(input);
+    // The kit filter field: its inner input (keys bubble out of it).
+    const field = menu.shadowRoot?.querySelector("nsb-text-field");
+    const input = field?.shadowRoot?.querySelector("input");
+    expect(menu.shadowRoot?.activeElement).toBe(field);
     // ↓ from the selected row → cloud; Tab stays inside (next row); ⇧Tab back; Enter picks.
     key(input, "ArrowDown");
     await menu.updateComplete;
@@ -115,7 +117,7 @@ describe("toolbar", () => {
   it("project_menu_filters_and_closes_on_escape_or_outside_click", async () => {
     const bar = await mountBar();
     let menu = await openMenu(bar);
-    const input = menu.shadowRoot?.querySelector("input");
+    const input = menu.shadowRoot?.querySelector("nsb-text-field")?.shadowRoot?.querySelector("input");
     if (!input) throw new Error("no filter");
     input.value = "CLO";
     input.dispatchEvent(new Event("input"));
@@ -131,7 +133,7 @@ describe("toolbar", () => {
     expect(opened).toEqual(["open"]);
     // Esc closes and gives focus back to the pill.
     menu = await openMenu(bar);
-    key(menu.shadowRoot?.querySelector("input"), "Escape");
+    key(menu.shadowRoot?.querySelector("nsb-text-field")?.shadowRoot?.querySelector("input"), "Escape");
     await bar.updateComplete;
     expect(bar.open).toBe(false);
     expect(bar.shadowRoot?.activeElement?.className).toBe("proj");

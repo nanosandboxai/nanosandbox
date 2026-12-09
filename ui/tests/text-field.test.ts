@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import "../src/text-field";
 import type { ValueDetail } from "../src/text-field";
 import { key, mount, part, parts, record, settle } from "./helpers";
@@ -141,5 +141,39 @@ describe("nsb-text-field", () => {
     expect(changes.length).toBe(2);
     await settle(el);
     expect(input.value).toBe("1");
+  });
+
+  it("multiline is a labelled 3-row textarea with the same events, value and validity", async () => {
+    const el = await mount("nsb-text-field", (f) => {
+      f.multiline = true;
+      f.label = "Prompt";
+      f.placeholder = "the task for the agent";
+      f.help = "Sent with -p.";
+      f.value = "fix the tests";
+    });
+    expect(el.shadowRoot?.querySelector("input")).toBeNull();
+    const ta = part<HTMLTextAreaElement>(el, "textarea");
+    expect([ta.getAttribute("rows"), ta.getAttribute("aria-label"), ta.placeholder, ta.value]).toEqual(["3", "Prompt", "the task for the agent", "fix the tests"]);
+    expect(ta.getAttribute("aria-describedby")).toBe(part(el, ".help").id);
+    const inputs = record<ValueDetail>(el, "input");
+    const changes = record<ValueDetail>(el, "change");
+    ta.value = "line one\nline two";
+    ta.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    ta.dispatchEvent(new Event("change"));
+    expect(el.value).toBe("line one\nline two");
+    expect(inputs).toEqual([{ value: "line one\nline two" }]);
+    expect(changes).toEqual([{ value: "line one\nline two" }]);
+    el.required = true;
+    el.value = "";
+    await settle(el);
+    expect(el.checkValidity()).toBe(false);
+  });
+
+  it("focus() focuses the inner input itself, like a native field (no select-all)", async () => {
+    const el = await mount("nsb-text-field", (f) => (f.value = "/"));
+    const input = part<HTMLInputElement>(el, "input");
+    const spy = vi.spyOn(input, "focus");
+    el.focus();
+    expect(spy).toHaveBeenCalledTimes(1);
   });
 });

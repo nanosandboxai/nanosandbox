@@ -16,7 +16,7 @@ export interface ValueDetail {
  * `type` text / password (with a reveal toggle) / number (value and
  * placeholder right-aligned, `suffix` slot for the muted unit 8 px after it, a
  * stepper inside the same width and ↑/↓, clamped to `min`/`max` in `step`s) /
- * search (leading glyph). Slots `prefix` and `suffix` hold affixes. `help` is drawn under
+ * search (leading glyph); `multiline` makes a resizable 3-row textarea. Slots `prefix` and `suffix` hold affixes. `help` is drawn under
  * the field; `error` replaces it, sets aria-invalid and is announced through
  * aria-describedby. `label` is the accessible name (`nsb-row` fills it in).
  * Number values are clamped to `min`/`max` on blur and change. Fires
@@ -37,6 +37,7 @@ export class NsbTextField extends FormElement {
     max: { type: Number },
     step: { type: Number },
     autocomplete: {},
+    multiline: { type: Boolean, reflect: true },
     revealed: { state: true }
   };
 
@@ -55,6 +56,8 @@ export class NsbTextField extends FormElement {
   max: number | undefined = undefined;
   step = 1;
   autocomplete = "off";
+  /** Several lines (a `<textarea>`, 3 rows, resizable): a prompt, a note. */
+  multiline = false;
   /** Password shown in clear text. */
   revealed = false;
 
@@ -68,6 +71,23 @@ export class NsbTextField extends FormElement {
     helpText,
     fieldStyles,
     css`
+      :host([multiline]) .field {
+        height: auto;
+        padding: 6px 10px;
+      }
+      textarea {
+        all: unset;
+        flex: 1;
+        min-width: 0;
+        min-height: 4.35em;
+        font: 12px/1.45 var(--_sans);
+        color: var(--_text);
+        white-space: pre-wrap;
+        resize: vertical;
+      }
+      textarea::placeholder {
+        color: var(--_text-muted);
+      }
       :host([type="number"]) input {
         text-align: right;
       }
@@ -148,7 +168,7 @@ export class NsbTextField extends FormElement {
   }
 
   protected validation(): Validation {
-    const anchor = this.renderRoot.querySelector("input") ?? undefined;
+    const anchor = this.renderRoot.querySelector<HTMLElement>("input,textarea") ?? undefined;
     if (this.error) return { flags: { customError: true }, message: this.error, anchor };
     if (this.required && this.value === "") return { flags: { valueMissing: true }, message: "Fill in this field.", anchor };
     return VALID;
@@ -156,7 +176,7 @@ export class NsbTextField extends FormElement {
 
   private onInput(e: Event): void {
     e.stopPropagation();
-    this.value = (e.target as HTMLInputElement).value;
+    this.value = (e.target as HTMLInputElement | HTMLTextAreaElement).value;
     emit<ValueDetail>(this, "input", { value: this.value });
   }
 
@@ -211,32 +231,47 @@ export class NsbTextField extends FormElement {
     const inputType = this.type === "password" && this.revealed ? "text" : isNumber ? "text" : this.type;
     const message = this.error || this.help;
     const disabled = this.isDisabled;
-    return html`<div class="field" part="field" @click=${() => this.renderRoot.querySelector("input")?.focus()}>
+    return html`<div class="field" part="field" @click=${() => this.renderRoot.querySelector<HTMLElement>("input,textarea")?.focus()}>
         ${this.type === "search" ? icons.search("lead") : nothing}<slot name="prefix"></slot>
-        <input
-          part="input"
-          type=${inputType}
-          .value=${live(this.value)}
-          name=${this.name || nothing}
-          placeholder=${this.placeholder || nothing}
-          autocomplete=${this.autocomplete}
-          inputmode=${isNumber ? "decimal" : nothing}
-          role=${isNumber ? "spinbutton" : nothing}
-          aria-valuenow=${isNumber && this.value !== "" ? this.value : nothing}
-          aria-valuemin=${isNumber && this.min !== undefined ? this.min : nothing}
-          aria-valuemax=${isNumber && this.max !== undefined ? this.max : nothing}
-          aria-label=${this.label || nothing}
-          aria-invalid=${this.error ? "true" : nothing}
-          aria-describedby=${this.describedBy(message ? this.helpId : undefined)}
-          aria-required=${this.required ? "true" : nothing}
-          ?disabled=${disabled}
-          ?readonly=${this.readonly}
-          spellcheck="false"
-          @input=${this.onInput}
-          @change=${this.onChange}
-          @blur=${this.onBlur}
-          @keydown=${this.onKey}
-        />
+        ${this.multiline
+          ? html`<textarea
+              part="input"
+              rows="3"
+              .value=${live(this.value)}
+              name=${this.name || nothing}
+              placeholder=${this.placeholder || nothing}
+              aria-label=${this.label || nothing}
+              aria-invalid=${this.error ? "true" : nothing}
+              aria-describedby=${this.describedBy(message ? this.helpId : undefined)}
+              ?disabled=${disabled}
+              ?readonly=${this.readonly}
+              @input=${this.onInput}
+              @change=${this.onChange}
+            ></textarea>`
+          : html`<input
+              part="input"
+              type=${inputType}
+              .value=${live(this.value)}
+              name=${this.name || nothing}
+              placeholder=${this.placeholder || nothing}
+              autocomplete=${this.autocomplete}
+              inputmode=${isNumber ? "decimal" : nothing}
+              role=${isNumber ? "spinbutton" : nothing}
+              aria-valuenow=${isNumber && this.value !== "" ? this.value : nothing}
+              aria-valuemin=${isNumber && this.min !== undefined ? this.min : nothing}
+              aria-valuemax=${isNumber && this.max !== undefined ? this.max : nothing}
+              aria-label=${this.label || nothing}
+              aria-invalid=${this.error ? "true" : nothing}
+              aria-describedby=${this.describedBy(message ? this.helpId : undefined)}
+              aria-required=${this.required ? "true" : nothing}
+              ?disabled=${disabled}
+              ?readonly=${this.readonly}
+              spellcheck="false"
+              @input=${this.onInput}
+              @change=${this.onChange}
+              @blur=${this.onBlur}
+              @keydown=${this.onKey}
+            />`}
         <slot name="suffix"></slot>
         ${this.type === "password"
           ? html`<button

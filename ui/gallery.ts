@@ -409,6 +409,10 @@ function inputs(): TemplateResult {
             ><span slot="suffix" class="g-kbd">/</span></nsb-text-field
           >
         </div>
+        <div class="g-grid" style="--cols:1;grid-template-columns:minmax(0,1fr)">
+          <span class="g-ch">Multiline</span>
+          <nsb-text-field style="width:100%" multiline label="Prompt" placeholder="the task for the agent" help="Three rows; drag the corner for more."></nsb-text-field>
+        </div>
       </div>
     </div>
     <div class="g-spec">

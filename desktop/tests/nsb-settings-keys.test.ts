@@ -10,6 +10,7 @@ import type { NsbDialog } from "@nanosandbox/ui/dialog";
 import type { NsbRow } from "@nanosandbox/ui/row";
 import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
+import type { NsbCombobox } from "@nanosandbox/ui/combobox";
 import { defaultSettings, resetSettingsForTests } from "../src/settings";
 
 type El = InstanceType<typeof NsbSettingsKeys>;
@@ -100,14 +101,16 @@ const btn = (el: El, label: string) => el.shadowRoot?.querySelector<HTMLElement>
 const dialog = (el: El) => el.shadowRoot?.querySelector<NsbDialog>("nsb-dialog.confirm");
 const formDialog = (el: El) => el.shadowRoot?.querySelector<NsbDialog>("nsb-dialog.key-form");
 const valueField = (el: El) => formDialog(el)?.querySelector<NsbTextField>("nsb-text-field[type=password]");
-const nameField = (el: El) => formDialog(el)?.querySelector<NsbTextField>('nsb-row[label="Name"] nsb-text-field');
+const nameField = (el: El) => formDialog(el)?.querySelector<NsbCombobox>('nsb-row[label="Name"] nsb-combobox');
 const saveBtn = (el: El) => [...(formDialog(el)?.querySelectorAll<HTMLElement>('nsb-button[slot="actions"]') ?? [])].pop();
+/** Type into the Name combobox's input (it reports `input`, the page upper-cases it). */
 async function typeName(el: El, name: string): Promise<void> {
-  const f = nameField(el);
-  if (!f) throw new Error("no name field");
-  f.value = name;
-  f.dispatchEvent(new CustomEvent("input", { detail: { value: name } }));
+  const input = nameField(el)?.shadowRoot?.querySelector("input");
+  if (!input) throw new Error("no name field");
+  input.value = name;
+  input.dispatchEvent(new Event("input"));
   await el.updateComplete;
+  await nameField(el)?.updateComplete;
 }
 const env = (el: El) => el.shadowRoot?.querySelector('nsb-card[aria-label="Environment"]');
 
@@ -286,15 +289,25 @@ describe("provider keys section", () => {
     saveBtn(el)?.click();
     await el.updateComplete;
     expect(calls.add).toEqual([]);
-    // Suggestions come from the whole catalog, minus the listed keys.
+    // Suggestions come from the whole catalog, minus the listed keys, with who reads them.
+    const name = nameField(el);
+    if (!name) throw new Error("no name field");
+    expect(name.options).toEqual([{ value: "BAKERYHUB_API_KEY", detail: "opencode" }]);
     await typeName(el, "bakery");
-    expect(nameField(el)?.error).toBe("");
-    const suggestions = [...(formDialog(el)?.querySelectorAll<HTMLElement>('[aria-label="Suggestions"] nsb-button') ?? [])];
-    expect(suggestions.map((b) => text(b))).toEqual(["BAKERYHUB_API_KEY"]);
+    expect(name.error).toBe("");
+    const shown = () => [...(name.shadowRoot?.querySelectorAll('[role="option"]') ?? [])].map((o) => text(o));
+    expect(shown()).toEqual(["BAKERYHUB_API_KEYopencode"]);
+    await typeName(el, "nothing_like_it");
+    expect(shown()).toEqual([]);
     await typeName(el, "API_KEY");
-    expect([...(formDialog(el)?.querySelectorAll('[aria-label="Suggestions"] nsb-button') ?? [])].map((b) => text(b))).toEqual(["BAKERYHUB_API_KEY"]);
-    formDialog(el)?.querySelector<HTMLElement>('nsb-button[label="Use BAKERYHUB_API_KEY"]')?.click();
+    expect(shown()).toEqual(["BAKERYHUB_API_KEYopencode"]);
+    // ↓ and Enter pick it; that Enter does not send the dialog.
+    const input = name.shadowRoot?.querySelector("input");
+    input?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, composed: true, cancelable: true }));
+    await name.updateComplete;
+    input?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true, cancelable: true }));
     await el.updateComplete;
+    expect(calls.add).toEqual([]);
     // A catalog key goes to the agents that accept it (read-only).
     expect(nameField(el)?.value).toBe("BAKERYHUB_API_KEY");
     expect(text(formDialog(el)?.querySelector('nsb-row[label="Pass to"]'))).toContain("opencode");
