@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use nanosb_commands::{Command, SUPPORTED_AGENTS};
-use nanosb_host::agent::{CreateAgent, CreateStep, CreatedAgent};
+use nanosb_host::agent::{CreateAgent, CreateProgress, CreateStep, CreatedAgent};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -549,22 +549,22 @@ pub fn run_create(
     exe: PathBuf,
     create: &dyn Fn(CreateAgent) -> anyhow::Result<CreatedAgent>,
 ) -> Result<(), ApiError> {
-    let (tx, rx) = std::sync::mpsc::channel::<CreateStep>();
+    let (tx, rx) = std::sync::mpsc::channel::<CreateProgress>();
     let req = CreateAgent {
         config: prepared.config,
         name: prepared.name,
         exe,
-        on_progress: Some(Box::new(move |step| {
+        on_progress: Some(Box::new(move |p| {
             // The receiver outlives the create; a closed channel only means
             // the pane stopped listening.
-            tx.send(step).ok();
+            tx.send(p.clone()).ok();
         })),
         branch_label: Some(label_keys::BRANCH.to_string()),
     };
     let result = std::thread::scope(|s| {
         let progress = s.spawn(move || {
-            for step in rx.iter() {
-                set_loading(env, pane_id, step_label(step));
+            for p in rx.iter() {
+                set_loading(env, pane_id, step_label(p.step));
             }
         });
         let result = create(req);
@@ -1082,7 +1082,7 @@ mod tests {
                     .unwrap_or_else(|p| p.into_inner())
                     .push((r.exe.display().to_string(), r.branch_label.clone()));
                 if let Some(cb) = &r.on_progress {
-                    cb(CreateStep::Booting);
+                    cb(&CreateProgress::step(CreateStep::Booting));
                 }
                 // The supervisor wrote its state (the creation fingerprint).
                 let dir = h.root.path().join("sandboxes").join(&r.name);

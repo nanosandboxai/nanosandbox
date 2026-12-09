@@ -90,9 +90,24 @@ pub async fn wait_supervisor_running(
     client: &SupervisorClient,
     timeout_secs: u64,
 ) -> anyhow::Result<()> {
+    wait_supervisor_running_progress(client, timeout_secs, |_| {}).await
+}
+
+/// [`wait_supervisor_running`], calling `on_boot` with each new boot phase
+/// the supervisor records in `state.json` while `Starting`.
+pub async fn wait_supervisor_running_progress(
+    client: &SupervisorClient,
+    timeout_secs: u64,
+    mut on_boot: impl FnMut(&crate::supervisor::BootProgress),
+) -> anyhow::Result<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    let mut last: Option<crate::supervisor::BootProgress> = None;
     loop {
         if let Some(state) = client.read_state() {
+            if let Some(boot) = state.boot.filter(|b| last.as_ref() != Some(b)) {
+                on_boot(&boot);
+                last = Some(boot);
+            }
             match state.state {
                 crate::supervisor::SandboxState::Running => return Ok(()),
                 crate::supervisor::SandboxState::Error => {

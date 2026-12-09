@@ -14,8 +14,8 @@ use super::app::{AgentPanel, App, ChatMessage, MessageRole, PanelMode};
 use super::commands::{self, Command, ParseResult};
 use super::event::AppEvent;
 use super::run::{
-    handle_command, handle_event, plan_reconnect, resolve_agent_configs, spawn_supervisor_panel,
-    ReconnectPlan,
+    booting_message, handle_command, handle_event, plan_reconnect, resolve_agent_configs,
+    spawn_supervisor_panel, ReconnectPlan,
 };
 use super::terminal::SshTerminal;
 use super::theme::ThemeName;
@@ -95,6 +95,51 @@ fn frame_panel_loading() {
         text.contains("Booting microVM"),
         "loading message should appear, got: {text:?}"
     );
+}
+
+/// While the supervisor boots, the loading message names its boot phase
+/// (shared `nanosb_host` labels) and detail, and each new phase replaces it.
+#[tokio::test]
+async fn loading_message_follows_the_boot_phases() {
+    use nanosb_host::agent::CreateProgress;
+    use nanosb_host::supervisor::BootProgress;
+    let admission = booting_message(&CreateProgress::booting("admission", None, None));
+    assert_eq!(admission, "Booting microVM: Checking resources...");
+    let pull = BootProgress {
+        phase: "image".into(),
+        detail: Some("pulling ghcr.io/x/claude:1 45/120 MB".into()),
+        phase_started_at: "t".into(),
+        bytes_done: Some(45),
+        bytes_total: Some(120),
+    };
+    let pulling = booting_message(&CreateProgress::from_boot(&pull));
+    assert_eq!(
+        pulling,
+        "Booting microVM: Image (pulling ghcr.io/x/claude:1 45/120 MB)..."
+    );
+
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    panel.mode = PanelMode::Loading;
+    let panel_id = panel.panel_id;
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    app.show_welcome = false;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    for message in [admission, pulling] {
+        let _ = handle_event(
+            &mut app,
+            AppEvent::SandboxCreating { panel_id, message },
+            &tx,
+        )
+        .await;
+    }
+    let text = render_screen(&mut app, 120, 40);
+    assert!(
+        text.contains("Booting microVM: Image (pulling"),
+        "got: {text:?}"
+    );
+    assert!(!text.contains("Checking resources"), "got: {text:?}");
 }
 
 #[test]

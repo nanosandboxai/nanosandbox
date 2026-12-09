@@ -1546,7 +1546,11 @@ pub(crate) async fn spawn_supervisor_panel(
 
     let _ = tx.send(AppEvent::SandboxCreating {
         panel_id,
-        message: "Booting microVM...".into(),
+        message: booting_message(&agent::CreateProgress::booting(
+            nanosb_host::supervisor::boot::ADMISSION,
+            None,
+            None,
+        )),
     });
 
     if let Err(e) = deploy::supervisor_exe_default()
@@ -1560,9 +1564,18 @@ pub(crate) async fn spawn_supervisor_panel(
     }
 
     let client = crate::supervisor::client::SupervisorClient::new(&name);
-    if let Err(e) =
-        deploy::wait_supervisor_running(&client, deploy::SUPERVISOR_START_TIMEOUT_SECS).await
-    {
+    let booted = deploy::wait_supervisor_running_progress(
+        &client,
+        deploy::SUPERVISOR_START_TIMEOUT_SECS,
+        |boot| {
+            let _ = tx.send(AppEvent::SandboxCreating {
+                panel_id,
+                message: booting_message(&agent::CreateProgress::from_boot(boot)),
+            });
+        },
+    )
+    .await;
+    if let Err(e) = booted {
         let _ = tx.send(AppEvent::SandboxFailed {
             panel_id,
             error: format!("Supervisor did not start: {}", e),
@@ -1578,6 +1591,13 @@ pub(crate) async fn spawn_supervisor_panel(
         project_mount,
         exec_pty: prepared.exec_pty,
     });
+}
+
+/// A panel's loading message for a create step, e.g.
+/// `Booting microVM: Image (pulling alpine 3/10 MB)...` (the shared
+/// `nanosb_host` step and boot-phase labels).
+pub(crate) fn booting_message(progress: &nanosb_host::agent::CreateProgress) -> String {
+    format!("{}...", progress.summary())
 }
 
 fn spawn_sandbox_destroy(sandbox_arc: Arc<Mutex<Sandbox>>) {

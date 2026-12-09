@@ -274,12 +274,28 @@ pub fn prepare_supervisor_spawn(
 
 /// Block until the sandbox reports `Running`; fail on `Stopped`/`Error`/timeout.
 pub fn wait_for_running(name: &str, timeout_secs: u64) -> anyhow::Result<()> {
+    wait_for_running_progress(name, timeout_secs, &mut |_| {})
+}
+
+/// [`wait_for_running`], calling `on_boot` with each new boot phase / detail
+/// the supervisor records in `state.json` while `Starting` (polled every
+/// 100 ms; an unchanged phase is not reported again).
+pub fn wait_for_running_progress(
+    name: &str,
+    timeout_secs: u64,
+    on_boot: &mut dyn FnMut(&crate::supervisor::BootProgress),
+) -> anyhow::Result<()> {
     use crate::supervisor::client::SupervisorClient;
     use crate::supervisor::SandboxState;
     let client = SupervisorClient::new(name);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    let mut last: Option<crate::supervisor::BootProgress> = None;
     loop {
         if let Some(state) = client.read_state() {
+            if let Some(boot) = state.boot.filter(|b| last.as_ref() != Some(b)) {
+                on_boot(&boot);
+                last = Some(boot);
+            }
             match state.state {
                 SandboxState::Running => return Ok(()),
                 SandboxState::Stopped | SandboxState::Error => {

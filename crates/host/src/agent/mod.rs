@@ -24,9 +24,13 @@ pub use spawn::{
     supervisor_exe_default, AgentSpawn, ExecPty,
 };
 
-use crate::deploy::{wait_for_exec_channel, wait_for_running, SUPERVISOR_START_TIMEOUT_SECS};
+use crate::deploy::{
+    wait_for_exec_channel, wait_for_running_progress, SUPERVISOR_START_TIMEOUT_SECS,
+};
+use crate::supervisor::boot;
 
-/// A step of [`create_agent`], reported through [`CreateAgent::on_progress`].
+/// A step of [`create_agent`], reported through [`CreateAgent::on_progress`]
+/// (inside a [`CreateProgress`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreateStep {
     /// Cloning the project (`git clone --local`); only when a project is set.
@@ -39,6 +43,73 @@ pub enum CreateStep {
     WaitingExec,
 }
 
+/// One progress report of [`create_agent`]: the step and, while
+/// [`CreateStep::Booting`], the supervisor's boot phase
+/// ([`crate::supervisor::boot`] ids: `admission` from the spawn until the
+/// supervisor records its first phase, then `image` … `guest`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateProgress {
+    pub step: CreateStep,
+    /// Boot phase id (`Booting` only).
+    pub phase: Option<String>,
+    /// Detail: the project path (`Cloning`), the phase's detail (`Booting`).
+    pub detail: Option<String>,
+    /// Image pull bytes `(done, total)` (`Booting`, phase `image`).
+    pub bytes: Option<(u64, u64)>,
+}
+
+impl CreateProgress {
+    /// A step with no phase or detail.
+    pub fn step(step: CreateStep) -> Self {
+        Self {
+            step,
+            phase: None,
+            detail: None,
+            bytes: None,
+        }
+    }
+
+    /// `Booting` in `phase`.
+    pub fn booting(phase: &str, detail: Option<String>, bytes: Option<(u64, u64)>) -> Self {
+        Self {
+            step: CreateStep::Booting,
+            phase: Some(phase.to_string()),
+            detail,
+            bytes,
+        }
+    }
+
+    /// `Booting` from a `state.json` boot phase.
+    pub fn from_boot(b: &crate::supervisor::BootProgress) -> Self {
+        let bytes = b.bytes_done.zip(b.bytes_total);
+        Self::booting(&b.phase, b.detail.clone(), bytes)
+    }
+
+    /// One line for a status text (the TUI's loading message):
+    /// `Booting microVM: Image (pulling alpine 3/10 MB)`.
+    pub fn summary(&self) -> String {
+        let step = match self.step {
+            CreateStep::Cloning => "Cloning project",
+            CreateStep::Planning => "Planning deploy",
+            CreateStep::Booting => "Booting microVM",
+            CreateStep::WaitingExec => "Starting agent",
+        };
+        let phase = self
+            .phase
+            .as_deref()
+            .map(|p| boot::phase_label(p).unwrap_or(p));
+        match (phase, self.detail.as_deref()) {
+            (Some(p), Some(d)) => format!("{step}: {p} ({d})"),
+            (Some(p), None) => format!("{step}: {p}"),
+            (None, Some(d)) => format!("{step} ({d})"),
+            (None, None) => step.to_string(),
+        }
+    }
+}
+
+/// Receives each [`CreateProgress`] of [`create_agent`].
+pub type ProgressFn = Box<dyn Fn(&CreateProgress) + Send>;
+
 /// Request for [`create_agent`].
 pub struct CreateAgent {
     pub config: sandbox::AgentSandboxConfig,
@@ -46,7 +117,7 @@ pub struct CreateAgent {
     pub name: String,
     /// Supervisor executable (see [`supervisor_exe_default`]).
     pub exe: PathBuf,
-    pub on_progress: Option<Box<dyn Fn(CreateStep) + Send>>,
+    pub on_progress: Option<ProgressFn>,
     /// Label key to set to the project clone's branch once it is cloned
     /// (the branch is only known then), e.g. `nanosb.branch`. Other labels go
     /// in `config.sandbox.labels`; they reach `config.json`, which the runtime
@@ -103,9 +174,9 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         on_progress,
         branch_label,
     } = req;
-    let progress = |step| {
+    let progress = |p: CreateProgress| {
         if let Some(cb) = &on_progress {
-            cb(step);
+            cb(&p);
         }
     };
     config.sandbox.name = name.clone();
@@ -130,8 +201,11 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         }
     }
 
-    if config.sandbox.project.is_some() {
-        progress(CreateStep::Cloning);
+    if let Some(project) = &config.sandbox.project {
+        progress(CreateProgress {
+            detail: Some(project.path.display().to_string()),
+            ..CreateProgress::step(CreateStep::Cloning)
+        });
     }
     let mut project = setup_project_mount(&config.sandbox)
         .map_err(|e| anyhow::anyhow!("Failed to set up project mount: {}", e))?;
@@ -141,7 +215,7 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         project.as_ref(),
     );
 
-    progress(CreateStep::Planning);
+    progress(CreateProgress::step(CreateStep::Planning));
     let prepared = (|| {
         let (plan, rc) = deploy_plan_for(&config, &sandbox_dir)
             .map_err(|e| anyhow::anyhow!("Failed to plan deploy: {}", e))?;
@@ -159,7 +233,9 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         }
     };
 
-    progress(CreateStep::Booting);
+    // Admission: the spawn reserves host capacity, then the supervisor
+    // checks it before it writes its first state.
+    progress(CreateProgress::booting(boot::ADMISSION, None, None));
     let pid = match spawn_supervisor_with_pid(&exe, &prepared.spawn) {
         Ok(pid) => pid,
         Err(e) => {
@@ -169,15 +245,17 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
             return Err(anyhow::anyhow!("Failed to spawn supervisor: {}", e));
         }
     };
-    let started = wait_for_running(&name, SUPERVISOR_START_TIMEOUT_SECS)
-        .map_err(|e| anyhow::anyhow!("Supervisor did not start: {}", e))
-        .and_then(|()| {
-            if prepared.exec_pty.is_some() {
-                progress(CreateStep::WaitingExec);
-                wait_for_exec_channel(&name, SUPERVISOR_START_TIMEOUT_SECS)?;
-            }
-            Ok(())
-        });
+    let started = wait_for_running_progress(&name, SUPERVISOR_START_TIMEOUT_SECS, &mut |b| {
+        progress(CreateProgress::from_boot(b))
+    })
+    .map_err(|e| anyhow::anyhow!("Supervisor did not start: {}", e))
+    .and_then(|()| {
+        if prepared.exec_pty.is_some() {
+            progress(CreateProgress::step(CreateStep::WaitingExec));
+            wait_for_exec_channel(&name, SUPERVISOR_START_TIMEOUT_SECS)?;
+        }
+        Ok(())
+    });
     if let Err(e) = started {
         let cleanup = abort::abort_spawned(&abort::ControlStopper::default(), &name, pid, project);
         return Err(anyhow::anyhow!("{e} ({cleanup})"));
@@ -208,6 +286,36 @@ mod tests {
                 .collect(),
             deferred_branch: deferred.map(|b| (PathBuf::from("/src"), b.to_string())),
         }
+    }
+
+    #[test]
+    fn progress_summary_names_the_step_phase_and_detail() {
+        assert_eq!(
+            CreateProgress::step(CreateStep::Planning).summary(),
+            "Planning deploy"
+        );
+        assert_eq!(
+            CreateProgress::booting(boot::ADMISSION, None, None).summary(),
+            "Booting microVM: Checking resources"
+        );
+        let pull = crate::supervisor::BootProgress {
+            phase: boot::IMAGE.into(),
+            detail: Some("pulling alpine 3/10 MB".into()),
+            phase_started_at: "t".into(),
+            bytes_done: Some(3),
+            bytes_total: Some(10),
+        };
+        let p = CreateProgress::from_boot(&pull);
+        assert_eq!(p.bytes, Some((3, 10)));
+        assert_eq!(
+            p.summary(),
+            "Booting microVM: Image (pulling alpine 3/10 MB)"
+        );
+        let clone = CreateProgress {
+            detail: Some("/code/app".into()),
+            ..CreateProgress::step(CreateStep::Cloning)
+        };
+        assert_eq!(clone.summary(), "Cloning project (/code/app)");
     }
 
     #[test]

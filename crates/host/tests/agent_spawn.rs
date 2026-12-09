@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use nanosb_host::agent::{
     create_agent, spawn_supervisor_foreground, spawn_supervisor_with_pid, supervisor_exe_default,
-    CreateAgent, CreateStep,
+    CreateAgent, CreateProgress, CreateStep,
 };
 use nanosb_host::deploy::SupervisorSpawn;
 
@@ -167,7 +167,8 @@ fn create_agent_plans_spawns_and_waits_for_exec_channel() {
     std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
     std::env::set_var("NANOSB_ADMISSION", "off");
 
-    // Stub supervisor: record argv, report Running, bring up the exec channel.
+    // Stub supervisor: record argv, record a boot phase while Starting, report
+    // Running, bring up the exec channel.
     let argv_file = tmp.join("argv.txt");
     let stub = tmp.join("stub-supervisor.sh");
     write_script(
@@ -176,6 +177,10 @@ fn create_agent_plans_spawns_and_waits_for_exec_channel() {
             "dir=\"{home}/sandboxes/$2\"\n\
              for a in \"$@\"; do printf '%s\\n' \"$a\"; done > {argv}.tmp\n\
              echo __END__ >> {argv}.tmp\nmv {argv}.tmp {argv}\n\
+             printf '%s' '{{\"sandbox_name\":\"'\"$2\"'\",\"state\":\"starting\",\"pid\":null,\
+             \"exit_code\":null,\"started_at\":\"now\",\"config_hash\":\"x\",\
+             \"boot\":{{\"phase\":\"image\",\"detail\":\"cached\",\"phase_started_at\":\"now\"}}}}' > \"$dir/state.tmp\"\n\
+             mv \"$dir/state.tmp\" \"$dir/state.json\"\nsleep 0.4\n\
              printf '%s' '{{\"sandbox_name\":\"'\"$2\"'\",\"state\":\"running\",\"pid\":1,\
              \"exit_code\":null,\"started_at\":\"now\",\"config_hash\":\"x\"}}' > \"$dir/state.json\"\n\
              : > \"$dir/exec.sock\"\n",
@@ -190,13 +195,13 @@ fn create_agent_plans_spawns_and_waits_for_exec_channel() {
     config.agent_type = Some(sandbox::AgentType::Claude);
     config.interactive = true;
 
-    let steps: Arc<Mutex<Vec<CreateStep>>> = Arc::default();
+    let steps: Arc<Mutex<Vec<CreateProgress>>> = Arc::default();
     let seen = steps.clone();
     let created = create_agent(CreateAgent {
         config,
         name: "create-agent-test".to_string(),
         exe: stub.clone(),
-        on_progress: Some(Box::new(move |s| seen.lock().unwrap().push(s))),
+        on_progress: Some(Box::new(move |p| seen.lock().unwrap().push(p.clone()))),
         branch_label: None,
     })
     .unwrap();
@@ -207,9 +212,10 @@ fn create_agent_plans_spawns_and_waits_for_exec_channel() {
     assert_eq!(
         *steps.lock().unwrap(),
         vec![
-            CreateStep::Planning,
-            CreateStep::Booting,
-            CreateStep::WaitingExec
+            CreateProgress::step(CreateStep::Planning),
+            CreateProgress::booting("admission", None, None),
+            CreateProgress::booting("image", Some("cached".into()), None),
+            CreateProgress::step(CreateStep::WaitingExec)
         ]
     );
 

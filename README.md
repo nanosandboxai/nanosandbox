@@ -115,6 +115,11 @@ Notes:
   since the mounted workspace is a disposable per-sandbox clone.
 - On agent failure the panel keeps the agent's last output and shows the exit
   reason as a banner (no pre-flight credential popup).
+- While a new panel boots, its loading line names the current boot phase and
+  its detail, e.g. `Booting microVM: Checking resources`, then `Image (cached)`
+  or `Image (pulling <ref> 45/120 MB)`, `Root filesystem`, `Network`,
+  `Starting microVM`, `Guest boot` (the supervisor's `state.json` `boot` phase,
+  see [`docs/runtime-capability-contract.md`](docs/runtime-capability-contract.md)).
 - Type `/help` in the TUI for the full command list. The command surface is
   generated from a single table, so it is always in sync with what the TUI
   accepts.
