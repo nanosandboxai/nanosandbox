@@ -115,6 +115,19 @@ describe("the toaster", () => {
     expect(shown(el)).toHaveLength(2);
   });
 
+  it("stops a toast's close at the stack (a modal holding it never sees it)", async () => {
+    const el = await mountToaster();
+    const leaked = vi.fn();
+    el.addEventListener("close", leaked);
+    notify({ tone: "error", title: "Gone soon" });
+    await settle(el);
+    toasts(el)[0].dismiss();
+    await vi.advanceTimersByTimeAsync(300);
+    await settle(el);
+    expect(shown(el)).toEqual([]);
+    expect(leaked).not.toHaveBeenCalled();
+  });
+
   it("pauses the timer while hovered", async () => {
     const el = await mountToaster();
     notify({ tone: "success", title: "Saved" });

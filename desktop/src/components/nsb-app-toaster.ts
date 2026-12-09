@@ -41,11 +41,14 @@ export function openModals(root: ParentNode): Modal[] {
  *
  * Above modals: the stack (`nsb-toaster`) is a manual popover, so it is in
  * the top layer, shown again on every new toast and after a click, key or
- * focus change that opened a modal, so it stays above the newest modal. A modal makes everything outside it inert, so while one
- * is open the stack lives in that modal's light DOM (its `actions` slot, a
- * sheet's default slot): a flat-tree descendant of the modal, not inert,
- * still drawn from the top layer at the bottom right. It comes back here
- * when the modal closes.
+ * focus change that opened a modal, so it stays above the newest modal.
+ *
+ * A modal makes everything outside it inert, so while one is open the stack
+ * lives in that modal's light DOM (its `actions` slot, a sheet's default
+ * slot): a flat-tree descendant of the modal, not inert, still drawn from
+ * the top layer at the bottom right. It comes back here when the modal
+ * closes. A toast's own `close` (it bubbles and is composed) stops at the
+ * stack, so it never reaches the modal and closes it.
  */
 export class NsbAppToaster extends LitElement {
   static properties = {
@@ -73,9 +76,19 @@ export class NsbAppToaster extends LitElement {
       if (this.active.length > 0 && (openModals(document).at(-1) ?? null) !== this.host) this.place();
     }, 0);
   };
-  private readonly onModalClose = () => {
+  /** The modal itself closed (not something inside it): the stack goes home. */
+  private readonly onModalClose = (e: Event) => {
+    if (e.target !== e.currentTarget) return;
     // Its dialog stays up for the leave motion; the stack goes home now.
     this.place(true);
+  };
+  /**
+   * A toast's `close` bubbles (composed): stop it at the stack, after the
+   * toast's own listener ran (target phase), so a modal holding the stack
+   * never takes it for its own close.
+   */
+  private readonly onToastClose = (e: Event) => {
+    if (e.target instanceof Element && e.target.localName === "nsb-toast") e.stopPropagation();
   };
 
   constructor() {
@@ -83,6 +96,7 @@ export class NsbAppToaster extends LitElement {
     // Above the 24 px status bar, 12 px in from the right (sketch A).
     this.stack.style.inset = "auto 12px 34px auto";
     this.stack.setAttribute("popover", "manual");
+    this.stack.addEventListener("close", this.onToastClose);
   }
 
   /** No shadow root of its own: the stack is a plain child (or a modal's). */
