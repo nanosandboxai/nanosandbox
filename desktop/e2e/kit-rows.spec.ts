@@ -3,6 +3,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 async function open(page: Page): Promise<void> {
+  await page.setViewportSize({ width: 1180, height: 720 });
   await page.goto("/e2e/fixtures/kit-rows.html");
   await expect(page.locator("body")).toHaveAttribute("data-ready", "true");
 }
@@ -36,34 +37,43 @@ test("kit_row_controls_share_one_width_and_edges", async ({ page }) => {
 test("kit_number_field_unit_does_not_overlap_the_placeholder", async ({ page }) => {
   await open(page);
   const field = page.locator("#cpus");
-  const box = await field.evaluate((el) => {
-    const input = el.shadowRoot?.querySelector("input");
-    const unit = el.querySelector('[slot="suffix"]');
-    const stepper = el.shadowRoot?.querySelector(".stepper");
-    if (!input || !unit || !stepper) throw new Error("number field parts missing");
-    // The placeholder's own width, in the input's font.
-    const ctx = document.createElement("canvas").getContext("2d");
-    if (!ctx) throw new Error("no canvas");
-    ctx.font = getComputedStyle(input).font;
-    const i = input.getBoundingClientRect();
-    return {
-      align: getComputedStyle(input).textAlign,
-      placeholderEnd: i.left + ctx.measureText(input.placeholder).width,
-      inputEnd: i.right,
-      unitStart: unit.getBoundingClientRect().left,
-      unitEnd: unit.getBoundingClientRect().right,
-      stepperStart: stepper.getBoundingClientRect().left,
-      host: el.getBoundingClientRect().right
-    };
-  });
-  expect(box.align).toBe("left");
-  expect(box.placeholderEnd).toBeLessThanOrEqual(box.inputEnd);
-  expect(Math.round(box.unitStart - box.inputEnd)).toBe(8);
-  expect(box.unitEnd).toBeLessThanOrEqual(box.stepperStart);
-  expect(box.stepperStart).toBeLessThan(box.host);
-  // A value reads right-aligned, next to its unit.
-  await field.locator("input").fill("4");
-  expect(await field.locator("input").evaluate((i) => getComputedStyle(i).textAlign)).toBe("right");
+  const input = field.locator("input");
+  const measure = () =>
+    field.evaluate((el) => {
+      const inp = el.shadowRoot?.querySelector("input");
+      const unit = el.querySelector('[slot="suffix"]');
+      const stepper = el.shadowRoot?.querySelector(".stepper");
+      if (!inp || !unit || !stepper) throw new Error("number field parts missing");
+      // The text's own width (placeholder or value), in the input's font.
+      const ctx = document.createElement("canvas").getContext("2d");
+      if (!ctx) throw new Error("no canvas");
+      ctx.font = getComputedStyle(inp).font;
+      const i = inp.getBoundingClientRect();
+      return {
+        align: getComputedStyle(inp).textAlign,
+        textWidth: ctx.measureText(inp.value || inp.placeholder).width,
+        inputStart: i.left,
+        inputEnd: i.right,
+        unitStart: unit.getBoundingClientRect().left,
+        unitEnd: unit.getBoundingClientRect().right,
+        stepperStart: stepper.getBoundingClientRect().left,
+        host: el.getBoundingClientRect().right
+      };
+    });
+  const empty = await measure();
+  // Placeholder right-aligned next to the unit, inside the input, never under it.
+  expect(empty.align).toBe("right");
+  expect(empty.textWidth).toBeLessThanOrEqual(empty.inputEnd - empty.inputStart);
+  expect(Math.round(empty.unitStart - empty.inputEnd)).toBe(8);
+  expect(empty.unitEnd).toBeLessThanOrEqual(empty.stepperStart);
+  expect(empty.stepperStart).toBeLessThan(empty.host);
+  // Typing and clearing keep the same alignment and boxes: nothing jumps.
+  await input.fill("4");
+  const typed = await measure();
+  expect(typed.align).toBe("right");
+  expect([typed.inputEnd, typed.unitStart]).toEqual([empty.inputEnd, empty.unitStart]);
+  await input.fill("");
+  expect((await measure()).align).toBe("right");
 });
 
 test("kit_row_control_goes_full_width_below_the_wrap_point", async ({ page }) => {

@@ -72,8 +72,9 @@ the row's 480 px wrap point), so the controls of a card share one left and one
 right edge. Switches and checkboxes sit at the right end; buttons align right.
 Screens set no width of their own on these controls. Several input controls in
 one row break the edge: give each its own row (the terminal's *Cursor* and
-*Cursor blink*). A number field keeps its placeholder ("Agent default", "No
-timeout") left and its unit as a muted suffix ("vCPU", "GB", "seconds").
+*Cursor blink*). A number field right-aligns its placeholder ("Agent default",
+"No timeout") and its value alike, next to the unit, a muted suffix ("vCPU",
+"GB", "seconds"), so nothing moves when you type or clear it.
 Hand-rolled form grids (the New sandbox sheet) fill one field column, so their
 controls share a left and right edge too.
 

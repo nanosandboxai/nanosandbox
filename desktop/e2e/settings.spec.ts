@@ -134,15 +134,25 @@ const cardControls = (view: ReturnType<Page["locator"]>) =>
 // controls share one left and one right edge, in both themes.
 for (const theme of ["dark", "light"]) {
   test(`settings_controls_align_in_each_card_${theme}`, async ({ page }) => {
+    // The geometry below is asserted at the app's default window.
+    await page.setViewportSize({ width: 1180, height: 720 });
     const view = await openSettings(page, "defaults");
     await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
     let checked = 0;
-    for (const section of [/^Sandboxes/, /Runtime & storage/, /Terminal & appearance/]) {
+    // Each section's input-type controls (Sandboxes: agent, project, the stub
+    // catalog's 4 models, vCPUs, memory, timeout, permissions; Terminal &
+    // appearance: theme, layout, font size, scrollback, cursor).
+    const sections: [RegExp, number][] = [
+      [/^Sandboxes/, 10],
+      [/Runtime & storage/, 0],
+      [/Terminal & appearance/, 5]
+    ];
+    for (const [section, controls] of sections) {
       await view.getByRole("button", { name: section }).click();
       await expect(view.getByRole("button", { name: section })).toHaveAttribute("aria-current", "page");
-      // Let the catalog-driven rows (Default model) render.
       await expect(view.locator("nsb-card").first()).toBeVisible();
-      await page.waitForTimeout(100);
+      // Retries until the catalog-driven rows (Default model) have rendered.
+      await expect(view.locator("nsb-card").locator("nsb-text-field, nsb-select, nsb-slider, nsb-segmented")).toHaveCount(controls);
       for (const { card, boxes } of await cardControls(view)) {
         for (const [left, right] of boxes) {
           expect(Math.abs(left - boxes[0][0]), `${card}: left edge`).toBeLessThanOrEqual(1);
@@ -152,9 +162,7 @@ for (const theme of ["dark", "light"]) {
         }
       }
     }
-    // Sandboxes: agent, project, 4 models, vCPUs, memory, timeout, permissions;
-    // Terminal & appearance: theme, layout, font size, scrollback, cursor.
-    expect(checked).toBeGreaterThanOrEqual(13);
+    expect(checked).toBe(15);
   });
 }
 

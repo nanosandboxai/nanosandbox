@@ -78,9 +78,10 @@ describe("number field: placeholder and unit", () => {
     expect(part(field, ".field").querySelector(".stepper")).not.toBeNull();
   });
 
-  it("aligns the placeholder left, the value right, the unit 8 px after", () => {
+  it("aligns placeholder and value alike (right, next to the unit), the unit 8 px after", () => {
     expect(textField).toMatch(/:host\(\[type="number"\]\) input \{\s*text-align: right;/);
-    expect(textField).toMatch(/:host\(\[type="number"\]\) input:placeholder-shown \{\s*text-align: left;/);
+    // No separate placeholder alignment: nothing jumps on the first keystroke or on clearing.
+    expect(textField).not.toContain("placeholder-shown");
     // 6 px field gap + 2 px margin = 8 px before the unit.
     expect(textField).toMatch(/\.field \{[^}]*gap: 6px;/);
     expect(textField).toMatch(/::slotted\(\[slot="suffix"\]\) \{\s*margin-left: 2px;/);

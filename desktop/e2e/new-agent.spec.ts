@@ -47,6 +47,7 @@ test("cmd_n_opens_and_escape_closes_the_sheet", async ({ page }) => {
 // One control width: every form control of the sheet fills the same field
 // column (the Resources trio together), so they share a left and a right edge.
 test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 720 });
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });

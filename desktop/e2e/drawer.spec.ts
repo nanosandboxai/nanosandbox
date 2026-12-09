@@ -45,6 +45,7 @@ test("volumes_lists_and_confirms_remove", async ({ page }) => {
 // At the default 1180 × 720 window with the drawer open, the Sandboxes table
 // fits beside the drawer: no sideways scroll, every row action in view.
 test("row_actions_stay_visible_with_the_drawer_open", async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 720 });
   await openScreen(page, "sb");
   await expect(page.locator("nsb-sandbox-drawer").getByRole("heading", { name: "claude-a3f9c1" })).toBeVisible();
   const fit = await page.locator("nsb-sandboxes").evaluate((el) => {

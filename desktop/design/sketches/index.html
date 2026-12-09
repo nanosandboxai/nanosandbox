@@ -181,7 +181,7 @@ td .muted{color:var(--text-muted)}
 /* One control width: fields, selects, segmented controls and sliders are all --nsb-control-width, so a card's controls share one left edge. */
 .setA .row .field,.setA .row .seg,.setA .row .slider{width:var(--nsb-control-width);flex:none;justify-content:space-between}
 .setA .row .seg span{flex:1;text-align:center}
-.setA .field .fv{margin-left:auto;color:var(--text)}.setA .field .fu{margin-left:2px;font:11.5px var(--mono);color:var(--text-muted)}
+.setA .field .fv{margin-left:auto;color:var(--text)}.setA .field .fp{margin-left:auto}.setA .field .fu{margin-left:2px;font:11.5px var(--mono);color:var(--text-muted)}
 .setA .btn.sm{padding:3px 8px;font-size:11.5px}
 .setA .tog{width:30px;height:17px;border-radius:9px;background:var(--border);position:relative;display:inline-block;vertical-align:middle}
 .setA .tog::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:var(--text-muted)}
@@ -593,9 +593,9 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
         </div>
         <div class="card">
           <h4>Resources &amp; policy</h4><p class="hint">Blank uses each agent's built-in value.</p>
-          <div class="row"><label>vCPUs</label><span><span class="field"><span>Agent default</span><span class="fu">vCPU</span></span></span></div>
+          <div class="row"><label>vCPUs</label><span><span class="field"><span class="fp">Agent default</span><span class="fu">vCPU</span></span></span></div>
           <div class="row"><label>Memory</label><span><span class="field"><span class="fv">4</span><span class="fu">GB</span></span></span></div>
-          <div class="row"><label>Timeout</label><span><span class="field"><span>No timeout</span><span class="fu">seconds</span></span></span></div>
+          <div class="row"><label>Timeout</label><span><span class="field"><span class="fp">No timeout</span><span class="fu">seconds</span></span></span></div>
           <div class="row"><div class="lab"><label>Permissions</label><span class="help">default · accept-edits · allow-all (<span class="mono">/add --permissions</span>)</span></div><span><span class="field">default <svg class="b s"><use href="#b-chev"/></svg></span></span></div>
         </div>
       </div>

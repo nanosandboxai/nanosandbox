@@ -13,8 +13,8 @@ export interface ValueDetail {
 
 /**
  * `<nsb-text-field>`: the 28 px field, `--nsb-control-width` wide (280 px).
- * `type` text / password (with a reveal toggle) / number (value right-aligned,
- * placeholder left-aligned, `suffix` slot for the muted unit 8 px after it, a
+ * `type` text / password (with a reveal toggle) / number (value and
+ * placeholder right-aligned, `suffix` slot for the muted unit 8 px after it, a
  * stepper inside the same width and ↑/↓, clamped to `min`/`max` in `step`s) /
  * search (leading glyph). Slots `prefix` and `suffix` hold affixes. `help` is drawn under
  * the field; `error` replaces it, sets aria-invalid and is announced through
@@ -129,9 +129,6 @@ export class NsbTextField extends FormElement {
       }
       :host([type="number"]) input {
         text-align: right;
-      }
-      :host([type="number"]) input:placeholder-shown {
-        text-align: left;
       }
       input::-webkit-search-cancel-button {
         display: none;

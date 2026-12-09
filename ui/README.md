@@ -98,9 +98,10 @@ states in the gallery; the doc comment at the top of its file is the API.
   control full width under its label (a container query on the row).
   `nsb-switch`, `nsb-checkbox` and buttons keep their own size at the row's
   right end. Apps set no widths of their own on these controls; set the token
-  instead. A number field keeps its placeholder ("Agent default") left, its
-  value right, the unit as a muted `suffix` 8 px after it and the stepper
-  inside the same width.
+  instead. A number field right-aligns its value and its placeholder ("Agent
+  default") alike, next to the unit (a muted `suffix` 8 px after it), so
+  nothing moves on the first keystroke or on clearing; the stepper is inside
+  the same width.
 - **Accessible by default.** Each component carries its role, `aria-*`,
   keyboard handling, a `:focus-visible` ring and a disabled state.
 - **Form controls.** Value-holding controls (text field, select, switch,
