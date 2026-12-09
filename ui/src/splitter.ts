@@ -98,6 +98,7 @@ export class NsbSplitter extends LitElement {
     this.addEventListener("pointermove", this.move);
     this.addEventListener("pointerup", this.up);
     this.addEventListener("pointercancel", this.up);
+    this.addEventListener("lostpointercapture", this.up);
     this.addEventListener("keydown", this.key);
     this.addEventListener("dblclick", this.reset);
   }

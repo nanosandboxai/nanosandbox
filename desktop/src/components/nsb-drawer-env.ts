@@ -154,7 +154,7 @@ export class NsbDrawerEnv extends LitElement {
         @submit=${(e: Event) => void this.submit(e)}
         @keydown=${(e: KeyboardEvent) => {
           // Enter in a kit field sends the form (its input is in the field's shadow root).
-          if (e.key !== "Enter" || !e.composedPath().some((n) => n instanceof NsbTextField)) return;
+          if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || !e.composedPath().some((n) => n instanceof NsbTextField)) return;
           e.preventDefault();
           void this.submit();
         }}

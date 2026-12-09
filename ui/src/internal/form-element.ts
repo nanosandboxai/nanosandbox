@@ -99,9 +99,13 @@ export abstract class FormElement extends LitElement {
    * field (the palette's "/") would be replaced by the next keystroke.
    */
   focus(options?: FocusOptions): void {
-    const input = this.renderRoot?.querySelector<HTMLElement>("input,textarea");
-    if (input) input.focus(options);
-    else super.focus(options);
+    const input = this.renderRoot?.querySelector<HTMLInputElement>("input,textarea");
+    if (!input) return super.focus(options);
+    input.focus(options);
+    // WebKit may still select all: put the caret at the end (the kit's
+    // inputs are text / password / search types, which all have a selection).
+    const n = input.value.length;
+    input.setSelectionRange(n, n);
   }
 
   checkValidity(): boolean {

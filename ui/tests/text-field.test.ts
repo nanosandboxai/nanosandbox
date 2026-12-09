@@ -155,6 +155,7 @@ describe("nsb-text-field", () => {
     const ta = part<HTMLTextAreaElement>(el, "textarea");
     expect([ta.getAttribute("rows"), ta.getAttribute("aria-label"), ta.placeholder, ta.value]).toEqual(["3", "Prompt", "the task for the agent", "fix the tests"]);
     expect(ta.getAttribute("aria-describedby")).toBe(part(el, ".help").id);
+    expect(ta.getAttribute("spellcheck")).toBe("false");
     const inputs = record<ValueDetail>(el, "input");
     const changes = record<ValueDetail>(el, "change");
     ta.value = "line one\nline two";
@@ -166,6 +167,7 @@ describe("nsb-text-field", () => {
     el.required = true;
     el.value = "";
     await settle(el);
+    expect(ta.getAttribute("aria-required")).toBe("true");
     expect(el.checkValidity()).toBe(false);
   });
 
@@ -175,5 +177,6 @@ describe("nsb-text-field", () => {
     const spy = vi.spyOn(input, "focus");
     el.focus();
     expect(spy).toHaveBeenCalledTimes(1);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([1, 1]);
   });
 });

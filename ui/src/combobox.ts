@@ -249,7 +249,8 @@ export class NsbCombobox extends FormElement {
   }
 
   private onKey(e: KeyboardEvent): void {
-    if (this.isDisabled || e.ctrlKey || e.metaKey) return;
+    // IME composition: its keys (Enter confirms a candidate) are not ours.
+    if (this.isDisabled || e.ctrlKey || e.metaKey || e.isComposing || e.keyCode === 229) return;
     const k = e.key;
     if (k === "ArrowDown" || k === "ArrowUp") {
       e.preventDefault();

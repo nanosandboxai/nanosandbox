@@ -223,7 +223,7 @@ export class NsbSecrets extends LitElement {
     return html`<form
       @submit=${(e: Event) => void this.submit(e)}
       @keydown=${(e: KeyboardEvent) => {
-        if (e.key !== "Enter" || !e.composedPath().some((n) => n instanceof NsbTextField)) return;
+        if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || !e.composedPath().some((n) => n instanceof NsbTextField)) return;
         e.preventDefault();
         void this.submit();
       }}

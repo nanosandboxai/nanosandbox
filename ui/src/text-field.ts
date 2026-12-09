@@ -243,8 +243,10 @@ export class NsbTextField extends FormElement {
               aria-label=${this.label || nothing}
               aria-invalid=${this.error ? "true" : nothing}
               aria-describedby=${this.describedBy(message ? this.helpId : undefined)}
+              aria-required=${this.required ? "true" : nothing}
               ?disabled=${disabled}
               ?readonly=${this.readonly}
+              spellcheck="false"
               @input=${this.onInput}
               @change=${this.onChange}
             ></textarea>`

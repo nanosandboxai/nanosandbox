@@ -81,6 +81,17 @@ describe("nsb-splitter", () => {
     expect(el.value).toBe(560);
   });
 
+  it("losing the pointer capture ends the drag", async () => {
+    const el = await splitter();
+    const changes = record<NumberDetail>(el, "change");
+    pointer(el, "pointerdown", 500);
+    pointer(el, "pointermove", 520);
+    pointer(el, "lostpointercapture", 520);
+    await settle(el);
+    expect(el.hasAttribute("dragging")).toBe(false);
+    expect(changes).toEqual([{ value: 360 }]);
+  });
+
   it("double-click fires reset", async () => {
     const el = await splitter();
     let resets = 0;

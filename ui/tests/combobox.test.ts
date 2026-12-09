@@ -206,4 +206,18 @@ describe("nsb-combobox", () => {
     const el = await combo();
     expect(getComputedStyle(el).width).toBe("280px");
   });
+
+  it("ignores keys during IME composition (Enter confirms the candidate, not an option)", async () => {
+    const el = await combo();
+    const changes = record<ValueDetail>(el, "change");
+    await type(el, "claude");
+    key(input(el), "ArrowDown");
+    await settle(el);
+    expect(key(input(el), "Enter", { isComposing: true })).toBe(false);
+    expect(key(input(el), "ArrowDown", { keyCode: 229 } as KeyboardEventInit)).toBe(false);
+    await settle(el);
+    expect(el.value).toBe("claude");
+    expect(changes).toEqual([]);
+    expect(input(el).getAttribute("aria-expanded")).toBe("true");
+  });
 });
