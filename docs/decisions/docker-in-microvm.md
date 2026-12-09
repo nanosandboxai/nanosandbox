@@ -176,6 +176,15 @@ status file's `restarts` stays cumulative. Only an explicit `stopped` state in t
 (written by the clean-shutdown path) suppresses a restart; a missing or
 unparsable file does not.
 
+**Graceful stop.** Before the VM is shut down, a graceful sandbox stop drains
+dockerd: the host supervisor runs a short POSIX sh script in the guest through
+the exec agent (bounded to 20 s). It writes `stopped` to the status file first
+(so the supervisor thread does not restart the daemon), sends `TERM` to the pid
+in `/run/docker.pid`, waits up to 15 s for it to exit, then runs `sync`. A
+missing pidfile or dead pid skips the kill but still syncs. A drain failure is
+logged and the stop continues. `--force` stops and SIGKILL do not drain, nor
+does a sandbox whose exec agent is unreachable.
+
 **Live evidence (2026-10-19, macOS arm64, next mode).** With
 `claude-docker` from a local registry and a 4 GiB `data_size_bytes`, the sandbox
 booted with `/dev/vda` (virtio-blk serial `disk0`) formatted ext4 and mounted at

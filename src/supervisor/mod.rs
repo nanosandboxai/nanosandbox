@@ -48,7 +48,7 @@ pub use nanosb_host::supervisor::{
 };
 
 use runtime::config::{ConsoleSpec, ExtraMount};
-use runtime::exec::ExecHandle;
+use runtime::exec::{ExecClient, ExecHandle, ExecOptions};
 use runtime::Sandbox as RuntimeSandbox;
 use runtime::SandboxConfig;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -483,6 +483,18 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
 
     // Cleanup
     running.store(false, Ordering::SeqCst);
+    // Drain dockerd first so its data disk is cleanly synced before the VM goes
+    // down. Skipped on a forced stop/kill or when the guest agent is unreachable.
+    {
+        let exec_available = ExecClient::new(sandbox_dir.join("exec.sock")).is_available();
+        if should_drain_docker(
+            sandbox.config(),
+            force_stop.load(Ordering::SeqCst),
+            exec_available,
+        ) {
+            drain_docker(&sandbox_dir);
+        }
+    }
     let _ = rt.block_on(sandbox.stop());
     for t in vm_threads {
         let _ = t.join();
@@ -529,6 +541,57 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     cleanup_after_stop(&sandbox_dir, ephemeral);
 
     std::process::exit(exit_code);
+}
+
+/// Guest-side script that drains dockerd before the VM shuts down.
+///
+/// `stopped` is written to the status file BEFORE sending TERM: the guest's
+/// dockerd supervisor thread is blocked in `wait()` on the still-live daemon,
+/// and when it exits that thread reads `stopped` and does not restart it. The
+/// status file is replaced atomically through a temp name private to this script.
+/// A missing/empty pidfile or a dead pid skips the kill and wait; `sync` always
+/// runs and the script exits 0. POSIX sh + busybox-safe commands only.
+const DOCKER_DRAIN_SCRIPT: &str = r#"STATUS=/run/nanosb/docker-status.json
+mkdir -p /run/nanosb
+printf '%s' '{"state":"stopped","restarts":0,"updated_ms":0}' > "$STATUS.drain.$$" \
+  && mv -f "$STATUS.drain.$$" "$STATUS"
+PID=$(cat /run/docker.pid 2>/dev/null)
+if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+  kill -TERM "$PID" 2>/dev/null
+  i=0
+  while [ "$i" -lt 15 ] && kill -0 "$PID" 2>/dev/null; do
+    sleep 1
+    i=$((i + 1))
+  done
+fi
+sync
+"#;
+
+/// Upper bound for the drain exec round trip (script itself is capped at 20 s).
+const DOCKER_DRAIN_IO_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// Whether a stop should drain dockerd first: Docker is enabled, the stop is
+/// graceful (not `--force`/kill), and the guest exec agent is reachable.
+fn should_drain_docker(config: &SandboxConfig, force: bool, exec_available: bool) -> bool {
+    config.docker.as_ref().is_some_and(|d| d.enabled) && !force && exec_available
+}
+
+/// Best-effort dockerd drain; failures are logged and never block the stop.
+fn drain_docker(sandbox_dir: &Path) {
+    let client =
+        ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(DOCKER_DRAIN_IO_TIMEOUT);
+    match client.exec_with(
+        "/bin/sh",
+        &["-c", DOCKER_DRAIN_SCRIPT],
+        ExecOptions::new().timeout_secs(20),
+    ) {
+        Ok(r) if r.success() => {}
+        Ok(r) => warn!(
+            "docker drain exited with code {}: {}",
+            r.exit_code, r.stderr
+        ),
+        Err(e) => warn!("docker drain failed: {}", e),
+    }
 }
 
 fn cleanup_after_stop(sandbox_dir: &Path, ephemeral: bool) {
@@ -1151,6 +1214,40 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drain_only_on_graceful_stop_with_docker() {
+        let mut cfg: SandboxConfig =
+            serde_json::from_str(r#"{"name":"t","image":"x"}"#).expect("minimal config parses");
+        let docker = |enabled: bool| runtime::config::DockerConfig {
+            enabled,
+            ..serde_json::from_str("{}").expect("default docker config parses")
+        };
+        for (docker_cfg, force, exec, want) in [
+            (Some(true), false, true, true),
+            (Some(true), true, true, false),
+            (Some(true), false, false, false),
+            (Some(false), false, true, false),
+            (None, false, true, false),
+        ] {
+            cfg.docker = docker_cfg.map(docker);
+            assert_eq!(
+                should_drain_docker(&cfg, force, exec),
+                want,
+                "docker={docker_cfg:?} force={force} exec={exec}"
+            );
+        }
+    }
+
+    #[test]
+    fn drain_script_is_posix_and_ordered() {
+        let stopped = DOCKER_DRAIN_SCRIPT.find("\"state\":\"stopped\"").unwrap();
+        let term = DOCKER_DRAIN_SCRIPT.find("kill -TERM").unwrap();
+        assert!(stopped < term, "stopped must be written before TERM");
+        assert!(DOCKER_DRAIN_SCRIPT.contains(runtime::config::DOCKER_STATUS_PATH));
+        assert!(DOCKER_DRAIN_SCRIPT.contains("/run/docker.pid"));
+        assert!(DOCKER_DRAIN_SCRIPT.trim_end().ends_with("sync"));
+    }
 
     #[test]
     fn test_scrollback_ring_basic() {
