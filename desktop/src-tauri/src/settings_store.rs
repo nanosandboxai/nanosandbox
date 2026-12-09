@@ -226,6 +226,12 @@ pub struct Settings {
     pub keys: KeySettings,
     pub terminal: TerminalSettings,
     pub appearance: AppearanceSettings,
+    /// Custom keyboard shortcuts: action id (`new-sandbox`, `focus-1`, …) →
+    /// binding (`"Meta+Shift+KeyK"`, see [`valid_binding`]) or `None`
+    /// (unbound). An action that is not listed keeps its default; ids this
+    /// app does not know are kept and ignored. In a patch, `shortcuts`
+    /// replaces the whole map (so `null` inside it can mean "unbound").
+    pub shortcuts: BTreeMap<String, Option<String>>,
     /// Fields this app does not know (a newer app wrote them): kept as they
     /// are and written back unchanged.
     #[serde(flatten)]
@@ -241,6 +247,7 @@ impl Default for Settings {
             keys: KeySettings::default(),
             terminal: TerminalSettings::default(),
             appearance: AppearanceSettings::default(),
+            shortcuts: BTreeMap::new(),
             extra: Map::new(),
         }
     }
@@ -259,6 +266,107 @@ pub struct SettingsView {
 }
 
 // ── Validation ────────────────────────────────────────────────────────────
+
+/// A binding's modifiers, in their canonical order.
+const SHORTCUT_MODS: &[&str] = &["Meta", "Ctrl", "Alt", "Shift"];
+/// Named `KeyboardEvent.code`s a binding may end in (besides `KeyA`–`KeyZ`,
+/// `Digit0`–`Digit9` and `F1`–`F12`).
+const SHORTCUT_KEYS: &[&str] = &[
+    "Enter",
+    "Tab",
+    "Space",
+    "Backspace",
+    "Delete",
+    "Escape",
+    "Insert",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "BracketLeft",
+    "BracketRight",
+    "Slash",
+    "Backslash",
+    "Comma",
+    "Period",
+    "Minus",
+    "Equal",
+    "Semicolon",
+    "Quote",
+    "Backquote",
+];
+
+/// Whether `code` is a key a binding may end in.
+fn shortcut_key(code: &str) -> bool {
+    let one = |rest: &str, ok: fn(&u8) -> bool| {
+        rest.len() == 1 && rest.as_bytes().first().is_some_and(ok)
+    };
+    if let Some(rest) = code.strip_prefix("Key") {
+        return one(rest, u8::is_ascii_uppercase);
+    }
+    if let Some(rest) = code.strip_prefix("Digit") {
+        return one(rest, u8::is_ascii_digit);
+    }
+    if let Some(n) = code.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()) {
+        return (1..=12).contains(&n) && code == format!("F{n}");
+    }
+    SHORTCUT_KEYS.contains(&code)
+}
+
+/// Whether `binding` is a canonical key binding: modifiers from `Meta`,
+/// `Ctrl`, `Alt`, `Shift` (each at most once, in that order), then one
+/// `KeyboardEvent.code` (`KeyK`, `Digit1`, `Enter`, `BracketRight`, `F5`,
+/// …), joined by `+`. Syntax only: which combinations the app allows is the
+/// WebView's check.
+pub fn valid_binding(binding: &str) -> bool {
+    let mut parts: Vec<&str> = binding.split('+').collect();
+    let Some(key) = parts.pop() else {
+        return false;
+    };
+    let mut last: Option<usize> = None;
+    for m in parts {
+        let Some(i) = SHORTCUT_MODS.iter().position(|x| *x == m) else {
+            return false;
+        };
+        if last.is_some_and(|l| i <= l) {
+            return false;
+        }
+        last = Some(i);
+    }
+    shortcut_key(key)
+}
+
+/// `shortcuts` from a saved file: entries that are not a string or `null`
+/// are dropped (one notice each); a non-object is the defaults.
+fn tolerant_shortcuts(
+    saved: Option<&Value>,
+    notices: &mut Vec<String>,
+) -> BTreeMap<String, Option<String>> {
+    match saved {
+        None | Some(Value::Null) => BTreeMap::new(),
+        Some(Value::Object(fields)) => fields
+            .iter()
+            .filter_map(|(action, v)| match v {
+                Value::String(b) => Some((action.clone(), Some(b.clone()))),
+                Value::Null => Some((action.clone(), None)),
+                _ => {
+                    notices.push(format!(
+                        "shortcuts.{action} is not a key binding; using the default"
+                    ));
+                    None
+                }
+            })
+            .collect(),
+        Some(_) => {
+            notices.push("shortcuts is not an object; using the default shortcuts".into());
+            BTreeMap::new()
+        }
+    }
+}
 
 /// The agents a default may name (`/add`'s list).
 fn known_agent(name: &str) -> bool {
@@ -355,6 +463,17 @@ impl Settings {
             true
         });
 
+        self.shortcuts.retain(|action, binding| {
+            let ok = binding.as_deref().is_none_or(valid_binding);
+            if !ok {
+                out.push(format!(
+                    "shortcuts.{action} '{}' is not a key binding (like Meta+Shift+KeyK); using the default",
+                    binding.as_deref().unwrap_or_default()
+                ));
+            }
+            ok
+        });
+
         let t = &mut self.terminal;
         if !(FONT_SIZE_MIN..=FONT_SIZE_MAX).contains(&t.font_size) {
             out.push(format!(
@@ -406,7 +525,14 @@ fn lenient<T: Serialize + DeserializeOwned + Default>(
 }
 
 /// The top-level keys [`Settings`] reads itself.
-const SECTION_KEYS: &[&str] = &["version", "defaults", "keys", "terminal", "appearance"];
+const SECTION_KEYS: &[&str] = &[
+    "version",
+    "defaults",
+    "keys",
+    "terminal",
+    "appearance",
+    "shortcuts",
+];
 
 /// Settings from a parsed `settings.json` value (lenient; see the module doc).
 pub fn from_value(value: &Value) -> (Settings, Vec<String>) {
@@ -420,6 +546,7 @@ pub fn from_value(value: &Value) -> (Settings, Vec<String>) {
         },
         terminal: lenient("terminal", value.get("terminal"), &mut notices),
         appearance: lenient("appearance", value.get("appearance"), &mut notices),
+        shortcuts: tolerant_shortcuts(value.get("shortcuts"), &mut notices),
         extra: match value {
             Value::Object(fields) => fields
                 .iter()
@@ -555,15 +682,26 @@ pub fn merge_patch(target: &mut Value, patch: &Value) {
 }
 
 /// `current` with `patch` applied, strictly: a wrong type or an invalid
-/// value is a `Conflict` naming it (nothing changes).
+/// value is a `Conflict` naming it (nothing changes). `shortcuts` in a patch
+/// replaces the whole map (`null` there means unbound, not "remove"); a
+/// `shortcuts: null` resets every shortcut.
 pub fn patched(current: &Settings, patch: &Value) -> Result<Settings, ApiError> {
     let conflict = |m: String| ApiError::new(ApiErrorCode::Conflict, m);
-    if !patch.is_object() {
+    let mut patch = patch.clone();
+    let Some(fields) = patch.as_object_mut() else {
         return Err(conflict("a settings patch must be a JSON object".into()));
-    }
+    };
+    let shortcuts = fields.remove("shortcuts");
     let mut value = serde_json::to_value(current)
         .map_err(|e| ApiError::internal(format!("serialize settings: {e}")))?;
-    merge_patch(&mut value, patch);
+    merge_patch(&mut value, &patch);
+    if let (Some(map), Value::Object(v)) = (shortcuts, &mut value) {
+        if map.is_null() {
+            v.remove("shortcuts");
+        } else {
+            v.insert("shortcuts".into(), map);
+        }
+    }
     let mut next: Settings =
         serde_json::from_value(value).map_err(|e| conflict(format!("invalid setting: {e}")))?;
     let problems = next.sanitize();

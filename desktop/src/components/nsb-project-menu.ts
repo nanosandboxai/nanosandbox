@@ -2,6 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { shortcut } from "../keymap";
+import { keyHint } from "../key-hints";
 import { barIcon, barIconStyles } from "./icons";
 import { navIndex, toolbarStyles } from "./toolbar.styles";
 
@@ -142,7 +143,7 @@ export class NsbProjectMenu extends LitElement {
     }
     if (row.kind === "open") {
       return html`<button role="menuitem" tabindex="-1" class="it sepd${act}" @click=${click}>
-        ${barIcon("plus")}Open folder<span class="d">${shortcut("O")}</span>
+        ${barIcon("plus")}Open folder<span class="d">${keyHint("open-folder", shortcut("O"))}</span>
       </button>`;
     }
     const { item } = row;

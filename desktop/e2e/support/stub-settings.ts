@@ -31,7 +31,23 @@ function withDefaults(value: Json): Settings {
   const d = defaultSettings();
   const v = isObject(value) ? value : {};
   const section = <K extends keyof Settings>(k: K): Settings[K] => ({ ...(d[k] as object), ...(isObject(v[k]) ? v[k] : {}) }) as Settings[K];
-  return { version: 1, defaults: section("defaults"), keys: section("keys"), terminal: section("terminal"), appearance: section("appearance") };
+  return { version: 1, defaults: section("defaults"), keys: section("keys"), terminal: section("terminal"), appearance: section("appearance"), shortcuts: {} };
+}
+
+/** settings_store.rs `valid_binding`: modifiers in order, then one key code. */
+const BINDING = /^(Meta\+)?(Ctrl\+)?(Alt\+)?(Shift\+)?(Key[A-Z]|Digit[0-9]|F([1-9]|1[0-2])|Enter|Tab|Space|Backspace|Delete|Escape|Insert|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|Bracket(Left|Right)|Slash|Backslash|Comma|Period|Minus|Equal|Semicolon|Quote|Backquote)$/;
+
+/** `shortcuts` in a patch replaces the whole map (null resets it), like the app. */
+function shortcutsFrom(value: Json, current: Settings["shortcuts"]): Settings["shortcuts"] {
+  if (value === undefined) return current;
+  if (value === null) return {};
+  if (!isObject(value)) throw conflict("shortcuts must be an object");
+  const out: Settings["shortcuts"] = {};
+  for (const [id, b] of Object.entries(value)) {
+    if (b !== null && (typeof b !== "string" || !BINDING.test(b))) throw conflict(`shortcuts.${id} is not a key binding`);
+    out[id] = b;
+  }
+  return out;
 }
 
 function conflict(message: string): ApiError {
@@ -123,7 +139,8 @@ export class SettingsStub {
 
   private set(patch: Json): Settings {
     if (!isObject(patch)) throw conflict("a settings patch must be a JSON object");
-    const next = withDefaults(merge(this.value as unknown as Json, patch));
+    const { shortcuts, ...rest } = patch;
+    const next = { ...withDefaults(merge(this.value as unknown as Json, rest)), shortcuts: shortcutsFrom(shortcuts, this.value.shortcuts) };
     const t = next.terminal;
     if (t.font_size < 10 || t.font_size > 20) throw conflict(`terminal.font_size ${t.font_size} is outside 10–20 px`);
     if (t.scrollback < 1000 || t.scrollback > 100000) throw conflict(`terminal.scrollback ${t.scrollback} is outside 1000–100000 lines`);

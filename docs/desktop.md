@@ -361,8 +361,8 @@ with the rail's monochrome stroke icon per section (muted; the active one gets
 the accent tint and indicator, like the rail) — and one section on the right
 as cards of rows. Every row puts the label, with its help text under it, on
 the left and the control (select, field, switch, segmented buttons, slider,
-buttons or value) at the right end of the row; tables (keys, shortcuts) keep
-their table layout. The page is built from the `@nanosandbox/ui` kit
+buttons or value) at the right end of the row; the keys table keeps its table
+layout. The page is built from the `@nanosandbox/ui` kit
 (`nsb-nav-list`, `nsb-section`, `nsb-card`, `nsb-row` and the kit's controls;
 confirms are `nsb-dialog`). The selected section is remembered per viewer (`localStorage`).
 Every choice is saved by the Rust core to `settings.json` (see
@@ -429,7 +429,10 @@ Every choice is saved by the Rust core to `settings.json` (see
   with no panes; the Workspace's own toggle still switches), the terminal
   font size (10–20 px), scrollback (1,000–100,000 lines), cursor style (block /
   bar / underline) and cursor blink (its own row) — applied live to every open terminal and to new
-  ones — and the keyboard shortcuts with this platform's modifier.
+  ones.
+- **Keyboard shortcuts** — every app shortcut as a row with an
+  `nsb-shortcut-field` (key caps in this platform's notation), rebindable,
+  with the locked keys shown with a lock; see [Custom shortcuts](#custom-shortcuts).
 - **About** — the logo, app and runtime versions, licence and links (opened in
   the browser).
 
@@ -641,8 +644,43 @@ items, not page keys. On Linux every plain Ctrl key
 (Ctrl+W, Ctrl+K, Ctrl+N, …) reaches the terminal pane, which is why the app's
 shortcuts there are Ctrl+Shift. Plain Tab always reaches the terminal; only
 Ctrl+Tab is the app's. The palette also offers *Next tab*, *Previous tab*,
-*Layout: Tabs* and *Layout: Grid*. The app shows the platform's keys in
-tooltips, the palette and Settings → Terminal & appearance.
+*Layout: Tabs* and *Layout: Grid*. The app shows the platform's keys (or
+yours, once changed) in tooltips, the palette and Settings → Keyboard
+shortcuts. These are the defaults: see below.
+
+### Custom shortcuts
+
+Every action above but `/` can be rebound in **Settings → Keyboard
+shortcuts** (System group): click a shortcut, press the keys (they are taken by
+the field, so the app does not act on them), Esc cancels, Backspace / Delete
+leaves the action unbound. *Select tab 1–9* takes the modifiers only (the
+digits stay 1–9). A changed row gets a *Reset* icon button; *Reset all* (card
+head) asks first. A combination another action already uses shows "Already
+used by <action>" with *Use here* (which unbinds the other) or *Cancel* — never
+two actions on one combination. Changes apply at once (no restart): the shell,
+the Workspace, tooltips and menus read the effective map.
+
+Bindings are stored in `settings.json` under `shortcuts`: action id
+(`focus-1` … `focus-9`, `next-tab`, `prev-tab`, `zoom`, `hide`, `kill`,
+`palette`, `new-sandbox`, `open-folder`, `minimize`, `fullscreen`) → a
+canonical binding — modifiers `Meta`, `Ctrl`, `Alt`, `Shift` in that order,
+then the key's `KeyboardEvent.code` (`KeyK`, `Digit1`, `Enter`,
+`BracketRight`, `PageDown`, `Tab`, `F5`), e.g. `"Meta+Shift+KeyN"` — or `null`
+(unbound). An action that is not listed keeps its defaults (an override
+replaces all of them, e.g. both ⌘⇧] and Ctrl+Tab); unknown ids are kept and
+ignored. The Rust core checks the syntax on `settings_set` (a bad binding is a
+`Conflict`; a bad one in the file falls back to the default with a notice), and
+`shortcuts` in a patch replaces the whole map (`shortcuts: null` resets all).
+The WebView checks what may be bound:
+
+- **Locked** (shown with a lock and why, never rebindable): ⌘Q / Ctrl+Q
+  (quit), on macOS ⌘M and ⌃⌘F (owned by the macOS menu: Window → Minimize,
+  View → Toggle Full Screen; this release does not rebuild the menu), and `/`
+  (palette outside a terminal).
+- **Refused** (the recorder says why): a key without Meta or Ctrl (F1–F12
+  aside), Ctrl+C / Ctrl+D / Ctrl+Z / Ctrl+L / Ctrl+R on any platform (the
+  terminal needs them), Tab without Ctrl, and any locked combination. A
+  refused binding in a hand-edited file is ignored (the default applies).
 
 ## Performance budgets
 

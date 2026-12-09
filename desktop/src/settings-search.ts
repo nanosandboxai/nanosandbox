@@ -3,7 +3,7 @@
 import { html, type TemplateResult } from "lit";
 import type { IconName } from "./components/icons";
 
-export type SettingsSection = "defaults" | "keys" | "storage" | "terminal" | "about";
+export type SettingsSection = "defaults" | "keys" | "storage" | "terminal" | "shortcuts" | "about";
 
 export interface SectionInfo {
   key: SettingsSection;
@@ -19,6 +19,7 @@ export const SECTIONS: readonly SectionInfo[] = [
   { key: "keys", title: "Provider keys", group: "Sandboxes", icon: "key" },
   { key: "storage", title: "Runtime & storage", group: "System", icon: "disk" },
   { key: "terminal", title: "Terminal & appearance", group: "System", icon: "terminal" },
+  { key: "shortcuts", title: "Keyboard shortcuts", group: "System", icon: "keyboard" },
   { key: "about", title: "About", group: "App", icon: "info" }
 ];
 
@@ -70,7 +71,20 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   entry("terminal", "Scrollback", "lines", "history", "buffer"),
   entry("terminal", "Cursor", "block", "bar", "underline", "caret"),
   entry("terminal", "Cursor blink", "blink", "caret"),
-  entry("terminal", "Keyboard shortcuts", "keymap", "shortcut", "keys", "hotkey"),
+  entry("shortcuts", "Keyboard shortcuts", "keymap", "shortcut", "keys", "hotkey", "keybinding", "rebind", "reset all"),
+  entry("shortcuts", "Select tab 1–9", "focus", "pane", "digit", "switch tab"),
+  entry("shortcuts", "Next tab", "focus", "pane", "ctrl+tab"),
+  entry("shortcuts", "Previous tab", "focus", "pane", "ctrl+shift+tab"),
+  entry("shortcuts", "Zoom the focused pane", "unzoom", "maximise", "maximize"),
+  entry("shortcuts", "Hide the focused pane", "close"),
+  entry("shortcuts", "Kill the focused pane's sandbox", "stop"),
+  entry("shortcuts", "Command palette", "palette", "commands"),
+  entry("shortcuts", "New sandbox", "create", "add"),
+  entry("shortcuts", "Open a project folder", "folder", "project"),
+  entry("shortcuts", "Minimise the window", "minimize", "window"),
+  entry("shortcuts", "Full screen on / off", "fullscreen", "window"),
+  entry("shortcuts", "Quit", "exit", "close app"),
+  entry("shortcuts", "Command palette (outside a terminal)", "slash", "/"),
   entry("about", "App version", "version", "release"),
   entry("about", "Runtime version", "runtime"),
   entry("about", "Licence", "license", "apache"),

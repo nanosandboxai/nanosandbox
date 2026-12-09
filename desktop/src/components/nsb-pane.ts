@@ -1,6 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
 import { shortcut } from "../keymap";
+import { keyHint, withHint } from "../key-hints";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { Pane } from "../ipc/bindings/Pane";
@@ -393,8 +394,8 @@ export class NsbPane extends LitElement {
         <span class="act">
           ${loading
             ? nothing
-            : html`<button class="ib" aria-label="Zoom" title="Zoom (${shortcut("⏎")})" @click=${() => this.act("zoom")}>${barIcon("full")}</button>
-                <button class="ib" aria-label="Hide" title="Hide (${shortcut("W")})" @click=${() => this.act("hide")}>${barIcon("hide")}</button>`}
+            : html`<button class="ib" aria-label="Zoom" title=${withHint("Zoom", keyHint("zoom", shortcut("⏎")))} @click=${() => this.act("zoom")}>${barIcon("full")}</button>
+                <button class="ib" aria-label="Hide" title=${withHint("Hide", keyHint("hide", shortcut("W")))} @click=${() => this.act("hide")}>${barIcon("hide")}</button>`}
           <button class="ib" aria-label="More" title="More" aria-haspopup="menu" @click=${() => (this.menuOpen = !this.menuOpen)}>${barIcon("more")}</button>
           ${this.renderMenu()}
         </span>

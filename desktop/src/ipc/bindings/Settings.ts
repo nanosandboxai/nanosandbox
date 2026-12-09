@@ -7,4 +7,12 @@ import type { TerminalSettings } from "./TerminalSettings";
 /**
  * `settings.json`. Never holds a secret.
  */
-export type Settings = { version: number, defaults: SandboxDefaults, keys: KeySettings, terminal: TerminalSettings, appearance: AppearanceSettings, };
+export type Settings = { version: number, defaults: SandboxDefaults, keys: KeySettings, terminal: TerminalSettings, appearance: AppearanceSettings, 
+/**
+ * Custom keyboard shortcuts: action id (`new-sandbox`, `focus-1`, …) →
+ * binding (`"Meta+Shift+KeyK"`, see [`valid_binding`]) or `None`
+ * (unbound). An action that is not listed keeps its default; ids this
+ * app does not know are kept and ignored. In a patch, `shortcuts`
+ * replaces the whole map (so `null` inside it can mean "unbound").
+ */
+shortcuts: { [key in string]: string | null }, };

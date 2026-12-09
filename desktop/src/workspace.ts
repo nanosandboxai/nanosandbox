@@ -1,7 +1,7 @@
 // Pure helpers for the Workspace view (no DOM, no IPC).
 import type { Pane } from "./ipc/bindings/Pane";
 import type { WorkspaceSnapshot } from "./ipc/bindings/WorkspaceSnapshot";
-import { appKey, isMac } from "./keymap";
+import { appKey, isMac, type Overrides } from "./keymap";
 
 export const EMPTY_SNAPSHOT: WorkspaceSnapshot = { panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0, layout: "tabs" };
 
@@ -71,14 +71,16 @@ export type WorkspaceKey =
  * ⌘1–9 focus (select tab), ⌘⇧] / ⌘⇧[ next / previous tab, ⌘⏎ zoom, ⌘W
  * hide, ⌘⇧K kill, ⌘K palette on macOS; Ctrl+Shift+1–9 / PageDown / PageUp
  * / Enter / W / K (kill) / P (palette) on Linux; Ctrl+Tab / Ctrl+Shift+Tab
- * on both (`keymap.ts`). Other plain Ctrl keys, and plain Tab, are never
- * the app's: they reach the pane.
+ * on both (`keymap.ts`), or the user's `overrides` (settings.json
+ * `shortcuts`). Other plain Ctrl keys, and plain Tab, are never the app's:
+ * they reach the pane.
  */
 export function workspaceKey(
   e: Pick<KeyboardEvent, "metaKey" | "shiftKey" | "altKey" | "ctrlKey" | "key"> & { code?: string },
-  mac: boolean = isMac()
+  mac: boolean = isMac(),
+  overrides: Overrides = {}
 ): WorkspaceKey | null {
-  const k = appKey(e, mac);
+  const k = appKey(e, mac, overrides);
   // The shell's own keys (New sandbox, Open folder, the window's).
   if (k === null || k.kind === "newAgent" || k.kind === "openFolder" || k.kind === "minimize" || k.kind === "fullscreen") return null;
   return k;

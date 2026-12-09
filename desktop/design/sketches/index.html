@@ -183,6 +183,7 @@ td .muted{color:var(--text-muted)}
 .setA .row .seg span{flex:1;text-align:center}
 .setA .field .fv{margin-left:auto;color:var(--text)}.setA .field .fp{margin-left:auto}.setA .field .fu{margin-left:2px;font:11.5px var(--mono);color:var(--text-muted)}
 .setA .btn.sm{padding:3px 8px;font-size:11.5px}
+.setA .field.sc{justify-content:flex-start;gap:4px;padding:4px 10px}.setA .field.sc .kbd{color:var(--text);background:var(--bg-elevated);border-color:var(--border-strong);line-height:16px}.setA .field.sc.rec{border-color:rgba(255,107,107,.55);box-shadow:0 0 0 3px rgba(255,107,107,.14)}.setA .field.sc.dis{opacity:.38}.setA .end{width:28px;height:28px;display:inline-grid;place-items:center;color:var(--text-muted)}.setA .conflict{color:var(--err)}
 .setA .tog{width:30px;height:17px;border-radius:9px;background:var(--border);position:relative;display:inline-block;vertical-align:middle}
 .setA .tog::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:var(--text-muted)}
 .setA .tog.on{background:rgba(var(--accent-rgb),.55)}.setA .tog.on::after{left:15px;background:#fff}
@@ -247,6 +248,8 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <symbol id="b-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></symbol>
   <symbol id="b-folder" viewBox="0 0 16 16"><path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3A1 1 0 0 0 2 4.5z"/></symbol>
   <symbol id="b-spin" viewBox="0 0 16 16"><path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5"/></symbol>
+  <symbol id="b-lock" viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1.3"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></symbol>
+  <symbol id="b-reset" viewBox="0 0 16 16"><path d="M2.7 8a5.3 5.3 0 1 0 1.5-3.8L2.7 5.7"/><path d="M2.7 2.7v3h3"/></symbol>
   <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></symbol>
   <symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol>
   <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></symbol>
@@ -254,6 +257,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3"/></symbol>
   <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
 </svg>
 
@@ -560,7 +564,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 7 SETTINGS (Variant A, the decision record is settings-variants.html) -->
-<section class="screen" id="set" data-note="Settings = Variant A “Sidebar sections” (settings-variants.html): a 220 px sub-navigation with a “Find a setting” filter (filters the list, jumps to the first matching setting and highlights it), grouped headers and the rail's monochrome stroke icons (muted; accent tint + indicator when active); one section at a time on the right as cards of rows — label and help on the left, the control at the right end; text, number, select, slider and segmented controls share one width (--nsb-control-width, 280 px), so a card's controls share one left edge. Everything is saved to $NANOSB_HOME/desktop/settings.json by the app's Rust core; provider key values live only in the OS keychain. Click a section to switch.">
+<section class="screen" id="set" data-note="Settings = Variant A “Sidebar sections” (settings-variants.html): a 220 px sub-navigation with a “Find a setting” filter (filters the list, jumps to the first matching setting and highlights it), grouped headers and the rail's monochrome stroke icons (muted; accent tint + indicator when active); one section at a time on the right as cards of rows — label and help on the left, the control at the right end; text, number, select, slider and segmented controls share one width (--nsb-control-width, 280 px), so a card's controls share one left edge. Everything is saved to $NANOSB_HOME/desktop/settings.json by the app's Rust core; provider key values live only in the OS keychain. Keyboard shortcuts (System): each action is a row with an nsb-shortcut-field (key caps; click, press the keys; Esc cancels, Backspace clears), a Reset icon button when it differs from the default (an empty slot otherwise, so the fields keep one edge), Reset all in the card head (asks first); a combination another action uses shows “Already used by <action>.” under the label with Use here / Cancel; locked keys (Quit, the macOS menu’s ⌘M and ⌃⌘F, /) are disabled with a lock that says why. Click a section to switch.">
 <div class="win" data-rail="set">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -573,6 +577,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
         <div class="sgrp">System</div>
         <a data-sec="storage"><svg><use href="#i-disk"/></svg>Runtime &amp; storage</a>
         <a data-sec="terminal"><svg><use href="#i-terminal"/></svg>Terminal &amp; appearance</a>
+        <a data-sec="shortcuts"><svg><use href="#i-keyboard"/></svg>Keyboard shortcuts</a>
         <div class="sgrp">App</div>
         <a data-sec="about"><svg><use href="#i-info"/></svg>About</a>
       </nav>
@@ -657,13 +662,25 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           <div class="row"><label>Cursor</label><span><span class="seg"><span class="on">Block</span><span>Bar</span><span>Underline</span></span></span></div>
           <div class="row"><label>Cursor blink</label><span><span class="tog on"></span></span></div>
         </div>
+      </div>
+
+      <div class="content" data-sec="shortcuts">
+        <div><h2 class="h2">Keyboard shortcuts</h2><div class="sub">Click a shortcut and press the keys you want. Esc cancels, Backspace clears. Changes apply right away.</div></div>
         <div class="card">
-          <h4>Keyboard shortcuts</h4>
-          <table><tbody>
-            <tr><td class="mono">⌘1–⌘9</td><td>Select tab 1–9 / focus pane 1–9</td></tr>
-            <tr><td class="mono">⌘K</td><td>Command palette</td></tr>
-            <tr><td class="mono">⌘N</td><td>New sandbox</td></tr>
-          </tbody></table>
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px"><h4>Keyboard shortcuts</h4><span class="btn sm">Reset all</span></div>
+          <div class="row"><div class="lab"><label>Select tab 1–9</label><span class="help">Focuses pane 1–9 in the Workspace</span></div><span><span class="field sc"><span class="kbd">⌘</span><span class="kbd">1–9</span></span><span class="end"></span></span></div>
+          <div class="row"><div class="lab"><label>Next tab</label><span class="help">Also ⌃Tab</span></div><span><span class="field sc"><span class="kbd">⇧</span><span class="kbd">⌘</span><span class="kbd">]</span></span><span class="end"></span></span></div>
+          <div class="row"><div class="lab"><label>Previous tab</label><span class="help">Also ⌃⇧Tab</span></div><span><span class="field sc"><span class="kbd">⇧</span><span class="kbd">⌘</span><span class="kbd">[</span></span><span class="end"></span></span></div>
+          <div class="row"><div class="lab"><label>Zoom the focused pane</label><span class="help">Again to unzoom</span></div><span><span class="field sc"><span class="kbd">⌘</span><span class="kbd">⏎</span></span><span class="end"></span></span></div>
+          <div class="row"><div class="lab"><label>Hide the focused pane</label><span class="help">It keeps running</span></div><span><span class="field sc"><span class="kbd">⌘</span><span class="kbd">W</span></span><span class="end"></span></span></div>
+          <div class="row"><div class="lab"><label>Kill the focused pane's sandbox</label><span class="help">Asks first</span></div><span><span class="field sc"><span class="kbd">⇧</span><span class="kbd">⌘</span><span class="kbd">K</span></span><span class="end"></span></span></div>
+          <div class="row"><label>Command palette</label><span><span class="field sc"><span class="kbd">⌘</span><span class="kbd">K</span></span><span class="end"></span></span></div>
+          <div class="row"><label>New sandbox</label><span><span class="field sc"><span class="kbd">⇧</span><span class="kbd">⌘</span><span class="kbd">N</span></span><span class="ib" title="Reset to ⌘N"><svg class="b"><use href="#b-reset"/></svg></span></span></div>
+          <div class="row"><label>Open a project folder</label><span><span class="field sc rec"><span class="muted">Press keys</span></span><span class="end"></span></span></div>
+          <div class="row"><label>Quit</label><span><span class="field sc dis"><span class="kbd">⌘</span><span class="kbd">Q</span></span><span class="end" title="Quits the app on every platform"><svg class="b"><use href="#b-lock"/></svg></span></span></div>
+          <div class="row"><label>Minimise the window</label><span><span class="field sc dis"><span class="kbd">⌘</span><span class="kbd">M</span></span><span class="end" title="Owned by the macOS menu (Window → Minimize)"><svg class="b"><use href="#b-lock"/></svg></span></span></div>
+          <div class="row"><label>Full screen on / off</label><span><span class="field sc dis"><span class="kbd">⌃</span><span class="kbd">⌘</span><span class="kbd">F</span></span><span class="end" title="Owned by the macOS menu (View → Toggle Full Screen)"><svg class="b"><use href="#b-lock"/></svg></span></span></div>
+          <div class="row"><label>Command palette (outside a terminal)</label><span><span class="field sc dis"><span class="kbd">/</span></span><span class="end" title="Typing / outside a terminal or text field opens the palette"><svg class="b"><use href="#b-lock"/></svg></span></span></div>
         </div>
       </div>
 

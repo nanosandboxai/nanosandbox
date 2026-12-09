@@ -16,6 +16,7 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 | 6 · First run (`#first`) | `first-sketch.png` | `first-app.png` (stub screen `first`) |
 | Secrets page | — (not drawn) | `secrets-app.png` (stub screen `secrets`) |
 | 7 · Settings (`#set`, Variant A of `settings-variants.html`) | `settings-sketch.png` (Provider keys) | `settings-keys-app.png`, `settings-defaults-app.png`, `settings-storage-app.png`, `settings-terminal-app.png`, `settings-about-app.png` (stub screen `settings`, one per section, dark) and `settings-keys-light-app.png` (Provider keys in the light theme, keyboard focus on the first nav item); `NSB_PARITY=1 npx playwright test e2e/settings.spec.ts -g parity`. Built from the `@nanosandbox/ui` kit since Task 26. |
+| 7 · Settings → Keyboard shortcuts (`#set`, section *Keyboard shortcuts*) | `settings-shortcuts-sketch.png` (`e2e/parity.spec.ts`) | `settings-shortcuts-app.png` (stub screen `settings`, section `shortcuts`, dark; `e2e/settings.spec.ts -g parity`) |
 | Import sandbox.yml sheet | — (not drawn; New sandbox's sheet style) | `import-app.png` (stub screen `import`) |
 | Toolbar (Variant A of `toolbar-variants.html`: project │ search │ New sandbox joined in one group), default window | `toolbar-default-sketch.png` | `toolbar-default-app.png` (stub screen `ws`, 1180×300) |
 | Toolbar, hover on the window controls + project menu open | `toolbar-menu-sketch.png` | `toolbar-menu-app.png` (stub screen `ws`, 1180×330; both pairs from `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts`) |
@@ -66,7 +67,11 @@ re-captured `settings-defaults-app.png`, `settings-terminal-app.png`,
 fields and did not change. The provider-keys pass (Task 29: short list, *Add key*,
 *Delete*, fixed columns) re-captured `settings-sketch.png`,
 `settings-keys-app.png` and `settings-keys-light-app.png`; the stub lists an
-added key (`MY_PROXY_TOKEN`, all agents) like the sketch.
+added key (`MY_PROXY_TOKEN`, all agents) like the sketch. The custom-shortcuts
+pass (Task 30: a *Keyboard shortcuts* section in the System group, its card
+moved out of *Terminal & appearance*) added the `settings-shortcuts-*` pair and
+re-captured `settings-sketch.png` and every `settings-*-app.png` (the new
+sidebar item).
 
 The sketch is served by `npm --prefix desktop run dev` at
 http://localhost:1420/design/sketches/index.html (keys 1–9 switch screens, in
@@ -141,5 +146,6 @@ inconsistency inside the sketch, or a rule of the UI kit
 | Settings (kit) | *Find a setting* drawn as a search icon + text | `nsb-text-field type="search"` with the kit's search glyph | The kit field; same box, placeholder and place. |
 | Settings (kit) | number fields drawn as text (`Agent default  vCPU`, `5 000  lines`), no stepper | `nsb-text-field type="number"`: placeholder and value right-aligned alike (`Agent default`, `No timeout`), unit as a muted suffix 8 px after it, − / + stepper inside the same 280 px | The kit's number field. Values are not clamped (no `min`/`max`), so an out-of-range value still shows the section's error as before. |
 | Settings (kit) | a matched card title would show its matched text in a `<mark>` | the whole card heading is marked | `nsb-card`'s `heading` is a string (no slot), so *Find a setting* marks the heading part (`::part(heading)`); row labels still mark the matched text only. |
+| Settings → Keyboard shortcuts | *New sandbox* rebound (`⇧⌘N`, Reset icon shown), *Open a project folder* recording ("Press keys"), *Reset all* enabled | the defaults: every field shows its built-in keys, no Reset icon, *Reset all* disabled | The sketch draws the custom and recording states the stub's default `settings.json` does not have; `e2e/settings.spec.ts` (`keyboard_shortcuts_rebind_new_sandbox_and_reset`) drives both. The conflict state ("Already used by …" with Use here / Cancel under the label) is described in the sketch's note, not drawn. |
 | Settings | sample rows, a filter box drawn as text | the stub's data; *Find a setting* is a real input | The stub serves the variant's four provider keys (the real catalog lists every key the agents accept, about a dozen) and the sketch's disk usage. Sandboxes list the stub catalog's four agents; the app lists every agent. The sketch's Sandboxes section draws 4 GB memory as an example; the stub starts from the built-in defaults. |
 | Images | refresh + x icons | same icons, as buttons | Pull again (refresh) pulls the image again with progress; Remove (x) and Prune unused ask first (an image a sandbox uses needs "Remove anyway"; the runtime refuses while one of them runs). Pull image opens a reference field with a progress line and Cancel. |

@@ -7,7 +7,6 @@ import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 import "../src/components/nsb-settings";
 import type { NsbSettings } from "../src/components/nsb-settings";
 import { SOURCE_LABEL, pathRows } from "../src/components/nsb-settings-storage";
-import { keymap } from "../src/keymap";
 import { defaultSettings, loadSettings, resetSettingsForTests, settings } from "../src/settings";
 import { SECTIONS, findSettings, visibleSections, type SettingsSection } from "../src/settings-search";
 import { ICONS } from "../src/components/icons";
@@ -74,11 +73,13 @@ function backend(over: Partial<Backend> = {}): Backend {
     settings_set: (a) => {
       b.patches.push(a.patch);
       if (b.setError) throw b.setError;
-      const p = a.patch as { defaults?: Partial<Settings["defaults"]> | null; appearance?: Partial<Settings["appearance"]> };
+      const p = a.patch as { defaults?: Partial<Settings["defaults"]> | null; appearance?: Partial<Settings["appearance"]>; shortcuts?: Settings["shortcuts"] | null };
       b.settings = {
         ...b.settings,
         defaults: p.defaults === null ? defaultSettings().defaults : { ...b.settings.defaults, ...(p.defaults ?? {}) },
-        appearance: { ...b.settings.appearance, ...(p.appearance ?? {}) }
+        appearance: { ...b.settings.appearance, ...(p.appearance ?? {}) },
+        // Like the app: `shortcuts` replaces the whole map.
+        shortcuts: p.shortcuts === undefined ? b.settings.shortcuts : (p.shortcuts ?? {})
       };
       return b.settings;
     },
@@ -176,7 +177,7 @@ describe("nsb-settings", () => {
     expect(el.shadowRoot?.querySelector("nsb-nav-list .ic, nsb-nav-list [style]")).toBeNull();
     const icons = items.map((b) => b.querySelector('svg[slot="icon"].icon'));
     expect(icons.every((i) => i?.getAttribute("viewBox") === "0 0 24 24" && i.getAttribute("aria-hidden") === "true")).toBe(true);
-    expect(SECTIONS.map((s) => s.icon)).toEqual(["box", "key", "disk", "terminal", "info"]);
+    expect(SECTIONS.map((s) => s.icon)).toEqual(["box", "key", "disk", "terminal", "keyboard", "info"]);
     // The same stroke geometry as the rail's (shared ICONS).
     const probe = document.createElement("div");
     probe.innerHTML = `<svg>${ICONS.key.strings.join("")}</svg>`;
@@ -317,13 +318,6 @@ describe("nsb-settings", () => {
     backend({ snap: null });
     const failed = await mount("storage");
     expect(text(failed.shadowRoot?.querySelector('[role="alert"]'))).toBe("no helper");
-  });
-
-  it("lists_the_platform_keymap", async () => {
-    backend();
-    const el = await mount("terminal");
-    const keys = [...(card(el, "Keyboard shortcuts")?.querySelectorAll("tr") ?? [])].map((r) => r.querySelector("td")?.textContent);
-    expect(keys).toEqual(keymap().map((k) => k.keys));
   });
 
   it("about_shows_logo_versions_and_links", async () => {

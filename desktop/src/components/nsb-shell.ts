@@ -345,7 +345,7 @@ export class NsbShell extends LitElement {
       this.openPalette("/");
       return;
     }
-    const key = appKey(e);
+    const key = appKey(e, isMac(), settings().shortcuts);
     if (key?.kind === "newAgent") {
       e.preventDefault();
       this.openSheet();

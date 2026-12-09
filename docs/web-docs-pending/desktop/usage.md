@@ -97,7 +97,19 @@ Closing the window quits the app — your sandboxes keep running.
 | `/` | `/` | Command palette with `/` (outside a terminal or text field) |
 
 On Linux, plain Ctrl keys (Ctrl+W, Ctrl+K, Ctrl+N, …) always go to the
-terminal pane, and plain Tab always does on both platforms. Settings → Terminal & appearance lists the shortcuts for your platform.
+terminal pane, and plain Tab always does on both platforms.
+
+These are the defaults. **Settings → Keyboard shortcuts** lists them for your
+platform and lets you change them: click a shortcut and press the keys you
+want (Esc cancels, Backspace leaves it unbound); *Select tab 1–9* takes the
+modifiers only. A changed shortcut gets a *Reset* button, and *Reset all*
+puts every one back. If the keys are already used by another action the app
+says so and offers *Use here* (the other action loses them). Changes apply
+right away and are saved in `~/.nanosandbox/desktop/settings.json` under
+`shortcuts`. A few keys can't be changed and show a lock: ⌘Q / Ctrl+Q, ⌘M
+and ⌃⌘F on macOS (they belong to the macOS menu) and `/`. A shortcut needs ⌘
+or Ctrl (F1–F12 work alone), and Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L, Ctrl+R and
+plain Tab stay with the terminal.
 
 ### Project switcher
 
@@ -240,8 +252,9 @@ matching setting and highlights it. Everything you change is saved at once in
   asks first).
 - **Terminal & appearance** — the theme (Dark / Light / System), the layout a
   new workspace opens in (Tabs or Grid), the terminal font size, scrollback
-  and cursor (changes apply to open terminals right away), and the keyboard
-  shortcuts.
+  and cursor (changes apply to open terminals right away).
+- **Keyboard shortcuts** — change any app shortcut (see
+  [Keyboard shortcuts](#keyboard-shortcuts)).
 - **About** — the version, runtime version, licence and links.
 
 ## After a restart

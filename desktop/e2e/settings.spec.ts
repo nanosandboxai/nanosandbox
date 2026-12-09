@@ -28,9 +28,11 @@ test("settings_navigates_and_finds_a_setting", async ({ page }) => {
   // The items are slotted into the kit list's <nav>, so count the hosts.
   await expect(view.locator("nsb-nav-item")).toHaveCount(1);
   await find.fill("shortcut");
+  await expect(view.getByRole("button", { name: /Keyboard shortcuts/ })).toHaveAttribute("aria-current", "page");
   await expect(view.getByRole("region", { name: "Keyboard shortcuts" })).toContainText("New sandbox");
   await find.press("Escape");
-  await expect(view.locator("nsb-nav-item")).toHaveCount(5);
+  await expect(view.locator("nsb-nav-item")).toHaveCount(6);
+  await view.getByRole("button", { name: /Terminal & appearance/ }).click();
   await view.getByRole("radiogroup", { name: "Theme" }).getByRole("radio", { name: "Light" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });
@@ -157,6 +159,38 @@ test("terminal_settings_save_and_persist", async ({ page }) => {
   await expect(view.getByRole("switch", { name: "Cursor blink" })).toHaveAttribute("aria-checked", "false");
 });
 
+// Settings → Keyboard shortcuts: rebind New sandbox, the new keys open the
+// sheet and the old ones no longer do; Reset brings ⌘N back.
+test("keyboard_shortcuts_rebind_new_sandbox_and_reset", async ({ page }) => {
+  const view = await openSettings(page, "shortcuts");
+  const field = view.getByRole("button", { name: /^New sandbox, / });
+  await expect(field).toHaveAccessibleName("New sandbox, ⌘N");
+  await field.click();
+  await expect(field).toHaveAccessibleName("New sandbox, Press keys");
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  // The recorder takes the combination: the app does not act on it.
+  await page.keyboard.press("Meta+Shift+N");
+  await expect(field).toHaveAccessibleName("New sandbox, ⇧⌘N");
+  await expect(sheet).toBeHidden();
+  await page.keyboard.press("Meta+Shift+N");
+  await expect(sheet).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  await page.keyboard.press("Meta+n");
+  await page.waitForTimeout(300);
+  await expect(sheet).toBeHidden();
+  // A refused combination says why and recording goes on.
+  await field.click();
+  await page.keyboard.press("Control+c");
+  await expect(field).toHaveAccessibleName("New sandbox, The terminal needs that key");
+  await page.keyboard.press("Escape");
+  await expect(field).toHaveAccessibleName("New sandbox, ⇧⌘N");
+  await view.getByRole("button", { name: "Reset New sandbox" }).click();
+  await expect(field).toHaveAccessibleName("New sandbox, ⌘N");
+  await page.keyboard.press("Meta+n");
+  await expect(sheet).toBeVisible();
+});
+
 /**
  * Every input-type kit control (text, number, select, slider, segmented) in
  * each card of the open Settings section: [card, left, right] per control.
@@ -209,7 +243,7 @@ for (const theme of ["dark", "light"]) {
 }
 
 // Parity captures for desktop/design/parity (NSB_PARITY=1 npx playwright test e2e/settings.spec.ts).
-for (const section of ["keys", "defaults", "storage", "terminal", "about"]) {
+for (const section of ["keys", "defaults", "storage", "terminal", "shortcuts", "about"]) {
   test(`parity_settings_${section}`, async ({ page }) => {
     test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
     await openSettings(page, section);

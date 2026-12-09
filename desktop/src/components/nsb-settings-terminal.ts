@@ -1,4 +1,4 @@
-import { LitElement, css, html, nothing } from "lit";
+import { LitElement, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
 import { toApiError } from "../ipc/client";
@@ -7,7 +7,6 @@ import type { Layout } from "../ipc/bindings/Layout";
 import type { Settings } from "../ipc/bindings/Settings";
 import type { SettingsPatch } from "../ipc/settings";
 import { THEMES, themeSet, type Theme } from "../theme";
-import { keymap } from "../keymap";
 import { defaultSettings, patchSettings } from "../settings";
 import "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/slider";
@@ -30,8 +29,8 @@ export const SCROLLBACK = { min: 1000, max: 100000 } as const;
 
 /**
  * Settings → Terminal & appearance: theme, the default Workspace layout,
- * terminal font size / scrollback / cursor (applied live to every terminal)
- * and the keyboard shortcuts. Saved in settings.json.
+ * terminal font size / scrollback / cursor (applied live to every terminal).
+ * Saved in settings.json. The keyboard shortcuts have their own section.
  */
 export class NsbSettingsTerminal extends LitElement {
   static properties = {
@@ -46,17 +45,7 @@ export class NsbSettingsTerminal extends LitElement {
   /** The scrollback stepper stops at the accepted range; typed values keep their message. */
   private readonly scrollBounds = new StepBounds(SCROLLBACK.min, SCROLLBACK.max);
 
-  static styles = [
-    boxSizing,
-    settingsStyles,
-    css`
-      td.keys {
-        font: 12px var(--mono);
-        color: var(--text);
-        width: 40%;
-      }
-    `
-  ];
+  static styles = [boxSizing, settingsStyles];
 
   /** Save `patch`; when the app refuses it, `restore` puts a number field back on the saved value. */
   private async save(patch: SettingsPatch, restore?: () => void): Promise<void> {
@@ -152,17 +141,9 @@ export class NsbSettingsTerminal extends LitElement {
   }
 
   render() {
-    const q = this.query;
     return html`<nsb-section heading="Terminal &amp; appearance" sub="How the app and its terminals look. Changes apply right away.">
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       ${this.renderAppearance()} ${this.renderTerminal()}
-      <nsb-card role="region" aria-label="Keyboard shortcuts" heading="Keyboard shortcuts" class=${cardHit("terminal", "Keyboard shortcuts", q)} data-setting="Keyboard shortcuts">
-        <table>
-          <tbody>
-            ${keymap().map((k) => html`<tr><td class="keys">${k.keys}</td><td>${k.action}</td></tr>`)}
-          </tbody>
-        </table>
-      </nsb-card>
     </nsb-section>`;
   }
 }

@@ -6,13 +6,14 @@ import { test, type Page } from "@playwright/test";
 import { openScreen } from "./support/app";
 import type { StubScreen } from "./support/ipc-stub";
 
-/** Screenshot sketch screen `id` as the README describes: nav/note hidden, no frame. */
-async function sketch(page: Page, id: string, file: string): Promise<void> {
+/** Screenshot sketch screen `id` as the README describes: nav/note hidden, no frame; `section` picks a Settings section. */
+async function sketch(page: Page, id: string, file: string, section?: string): Promise<void> {
   await page.addInitScript((s: string) => window.localStorage.setItem("nsb-sketch", s), id);
   await page.goto("/design/sketches/index.html");
   await page.addStyleTag({
     content: ".sk-nav,.sk-note{display:none!important}.sk-stage{padding:0!important}.win{border:0!important;border-radius:0!important;box-shadow:none!important}"
   });
+  if (section) await page.locator(`.screen.on .setA nav a[data-sec="${section}"]`).click();
   await page.waitForTimeout(600);
   await page.locator(".screen.on .win").screenshot({ path: `design/parity/${file}` });
 }
@@ -65,6 +66,10 @@ test.describe("parity", () => {
 
   test("parity_settings_sketch", async ({ page }) => {
     await sketch(page, "set", "settings-sketch.png");
+  });
+
+  test("parity_settings_shortcuts_sketch", async ({ page }) => {
+    await sketch(page, "set", "settings-shortcuts-sketch.png", "shortcuts");
   });
 
   // The other screens whose icons and labels the SVG-icon pass touched.

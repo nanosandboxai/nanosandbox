@@ -13,6 +13,7 @@ import "./nsb-settings-defaults";
 import "./nsb-settings-keys";
 import "./nsb-settings-storage";
 import "./nsb-settings-terminal";
+import "./nsb-settings-shortcuts";
 import "./nsb-settings-about";
 
 const SECTION_KEY = "nsb.settings.section";
@@ -192,6 +193,8 @@ export class NsbSettings extends LitElement {
         return html`<nsb-settings-storage .query=${q} .snap=${this.snap}></nsb-settings-storage>`;
       case "terminal":
         return html`<nsb-settings-terminal .query=${q} .settings=${this.current}></nsb-settings-terminal>`;
+      case "shortcuts":
+        return html`<nsb-settings-shortcuts .query=${q} .settings=${this.current}></nsb-settings-shortcuts>`;
       case "about":
         return html`<nsb-settings-about .query=${q} .snap=${this.snap}></nsb-settings-about>`;
     }

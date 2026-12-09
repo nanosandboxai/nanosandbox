@@ -21,6 +21,8 @@ import {
   workspaceSnapshot
 } from "../ipc/client";
 import { gridLayout } from "../grid";
+import { isMac } from "../keymap";
+import { settings } from "../settings";
 import { noticeStore } from "../notices";
 import type { AppAction } from "../palette";
 import { EMPTY_SNAPSHOT, activeTab, adjacentTab, currentPane, projectView, shownPanes, visiblePanes, workspaceKey } from "../workspace";
@@ -187,7 +189,7 @@ export class NsbWorkspace extends LitElement {
 
   private handleKey(e: KeyboardEvent): void {
     if (!this.active) return;
-    const key = workspaceKey(e);
+    const key = workspaceKey(e, isMac(), settings().shortcuts);
     // ⌘K opens the palette: the shell handles it in every view.
     if (!key || key.kind === "palette") return;
     e.preventDefault();

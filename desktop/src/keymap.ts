@@ -1,7 +1,9 @@
 // The app's keyboard shortcuts and their platform modifier. macOS: ⌘ (Ctrl
 // stays with the terminal). Linux: Ctrl+Shift, so every plain Ctrl key
-// (Ctrl+W, Ctrl+K, Ctrl+N, …) reaches the terminal pane. Pure: no DOM beyond
-// `navigator`.
+// (Ctrl+W, Ctrl+K, Ctrl+N, …) reaches the terminal pane. Data-driven: each
+// action has default bindings per platform; the user's overrides
+// (settings.json `shortcuts`, Settings → Keyboard shortcuts) replace them.
+// Pure: no DOM beyond `navigator`.
 
 /** Whether the app runs on macOS (the ⌘ modifier). */
 export function isMac(): boolean {
@@ -34,50 +36,195 @@ export type AppKey =
   | { kind: "minimize" }
   | { kind: "fullscreen" };
 
-/** The digit 1–9 of a key press (by `code`, since Shift turns `1` into `!`). */
-function digit(e: Keys): number | null {
-  const m = /^Digit([1-9])$/.exec(e.code ?? "") ?? /^([1-9])$/.exec(e.key);
-  return m ? Number(m[1]) : null;
+/**
+ * Custom bindings from settings.json `shortcuts`: action id → binding
+ * (`"Meta+Shift+KeyK"`) or null (unbound). An action that is not listed keeps
+ * its defaults; unknown ids are ignored.
+ */
+export type Overrides = Readonly<Record<string, string | null | undefined>>;
+
+/** The stable ids of the actions a user can rebind. */
+export type ActionId =
+  | `focus-${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9}`
+  | "next-tab"
+  | "prev-tab"
+  | "zoom"
+  | "hide"
+  | "kill"
+  | "palette"
+  | "new-sandbox"
+  | "open-folder"
+  | "minimize"
+  | "fullscreen";
+
+/** One app action and its default bindings per platform (today's keys). */
+export interface Action {
+  id: ActionId;
+  key: AppKey;
+  mac: readonly string[];
+  linux: readonly string[];
+}
+
+const DIGITS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
+
+/**
+ * Every rebindable action, in match order. A binding is canonical:
+ * modifiers `Meta`, `Ctrl`, `Alt`, `Shift` (in that order) then the key's
+ * `KeyboardEvent.code`, joined by `+` (settings_store.rs `valid_binding`).
+ */
+export const ACTIONS: readonly Action[] = [
+  // Ctrl+Tab / Ctrl+Shift+Tab are next / previous on both platforms.
+  { id: "next-tab", key: { kind: "tab", step: 1 }, mac: ["Meta+Shift+BracketRight", "Ctrl+Tab"], linux: ["Ctrl+Tab", "Ctrl+Shift+PageDown"] },
+  { id: "prev-tab", key: { kind: "tab", step: -1 }, mac: ["Meta+Shift+BracketLeft", "Ctrl+Shift+Tab"], linux: ["Ctrl+Shift+Tab", "Ctrl+Shift+PageUp"] },
+  ...DIGITS.map((n): Action => ({ id: `focus-${n}`, key: { kind: "focus", index: n - 1 }, mac: [`Meta+Digit${n}`], linux: [`Ctrl+Shift+Digit${n}`] })),
+  { id: "zoom", key: { kind: "zoom" }, mac: ["Meta+Enter"], linux: ["Ctrl+Shift+Enter"] },
+  { id: "hide", key: { kind: "hide" }, mac: ["Meta+KeyW"], linux: ["Ctrl+Shift+KeyW"] },
+  { id: "kill", key: { kind: "kill" }, mac: ["Meta+Shift+KeyK"], linux: ["Ctrl+Shift+KeyK"] },
+  { id: "palette", key: { kind: "palette" }, mac: ["Meta+KeyK"], linux: ["Ctrl+Shift+KeyP"] },
+  { id: "new-sandbox", key: { kind: "newAgent" }, mac: ["Meta+KeyN"], linux: ["Ctrl+Shift+KeyN"] },
+  { id: "open-folder", key: { kind: "openFolder" }, mac: ["Meta+KeyO"], linux: ["Ctrl+Shift+KeyO"] },
+  // macOS: ⌘M and ⌃⌘F belong to the app menu (window_menu.rs), never to the page.
+  { id: "minimize", key: { kind: "minimize" }, mac: [], linux: ["Ctrl+Shift+KeyM"] },
+  { id: "fullscreen", key: { kind: "fullscreen" }, mac: [], linux: ["Ctrl+Shift+KeyF"] }
+];
+
+/** Actions the macOS app menu owns (fixed there: Window → Minimize, View → Toggle Full Screen). */
+export const MENU_OWNED: ReadonlySet<ActionId> = new Set<ActionId>(["minimize", "fullscreen"]);
+
+/** `id`'s built-in bindings on this platform. */
+export function defaultBindings(id: ActionId, mac: boolean = isMac()): readonly string[] {
+  const a = ACTIONS.find((x) => x.id === id);
+  return a ? (mac ? a.mac : a.linux) : [];
+}
+
+/**
+ * `id`'s effective bindings: its override (none when unbound), else its
+ * defaults. An override the app refuses (a hand-edited file) is ignored, and
+ * on macOS the menu's actions are never the page's.
+ */
+export function bindings(id: ActionId, mac: boolean = isMac(), overrides: Overrides = {}): readonly string[] {
+  if (mac && MENU_OWNED.has(id)) return [];
+  const o = overrides[id];
+  if (o === null) return [];
+  if (o !== undefined && refusal(o, mac) === "") return [o];
+  return defaultBindings(id, mac);
+}
+
+/** Modifier keys pressed on their own (no binding yet). */
+const MODIFIER_KEYS = new Set(["Meta", "Control", "Alt", "Shift", "OS"]);
+/** `KeyboardEvent.code` for a `key` when the event has no code (synthetic events). */
+const KEY_CODES: Record<string, string> = { "]": "BracketRight", "}": "BracketRight", "[": "BracketLeft", "{": "BracketLeft", "/": "Slash", " ": "Space" };
+
+/** The physical key of `e` (`code`; numpad digits count as digits). */
+function codeOf(e: Keys): string {
+  const pad = /^Numpad([0-9])$/.exec(e.code ?? "");
+  if (pad) return `Digit${pad[1]}`;
+  if (e.code) return e.code;
+  if (/^[a-z]$/i.test(e.key)) return `Key${e.key.toUpperCase()}`;
+  if (/^[0-9]$/.test(e.key)) return `Digit${e.key}`;
+  return KEY_CODES[e.key] ?? e.key;
+}
+
+/** The canonical binding of a key press (`"Meta+Shift+KeyK"`), or null for a modifier alone. */
+export function comboOf(e: Keys): string | null {
+  if (MODIFIER_KEYS.has(e.key)) return null;
+  const mods = [e.metaKey && "Meta", e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift"].filter((m): m is string => m !== false);
+  return [...mods, codeOf(e)].join("+");
 }
 
 /**
  * The app shortcut `e` is, or null (then the key belongs to the page or the
- * terminal). Both: Ctrl+Tab / Ctrl+Shift+Tab (next / previous tab). macOS:
- * ⌘1–9, ⌘⇧] / ⌘⇧[, ⌘⏎, ⌘W, ⌘⇧K, ⌘K, ⌘N, ⌘O (⌘M and ⌃⌘F belong to
- * the app menu's Minimize / Toggle Full Screen, `window_menu.rs`, never to
- * the page). Linux: Ctrl+Shift+1–9, +PageDown / +PageUp, +Enter, +W, +K
- * (kill), +P (palette), +N, +O (open folder), +M (minimise), +F (full
- * screen). Plain Tab is never the app's.
+ * terminal): the first action whose effective binding (defaults ⊕
+ * `overrides`) is exactly `e`'s combination. Defaults — both: Ctrl+Tab /
+ * Ctrl+Shift+Tab (next / previous tab). macOS: ⌘1–9, ⌘⇧] / ⌘⇧[, ⌘⏎, ⌘W,
+ * ⌘⇧K, ⌘K, ⌘N, ⌘O (⌘M and ⌃⌘F belong to the app menu's Minimize / Toggle
+ * Full Screen, `window_menu.rs`, never to the page). Linux: Ctrl+Shift+1–9,
+ * +PageDown / +PageUp, +Enter, +W, +K (kill), +P (palette), +N, +O (open
+ * folder), +M (minimise), +F (full screen). Plain Tab is never the app's.
  */
-export function appKey(e: Keys, mac: boolean = isMac()): AppKey | null {
-  if (e.key === "Tab" && e.ctrlKey && !e.metaKey && !e.altKey) return { kind: "tab", step: e.shiftKey ? -1 : 1 };
-  if (!modHeld(e, mac) || e.altKey) return null;
-  const key = e.key.toLowerCase();
-  const n = digit(e);
-  if (mac) {
-    if (e.shiftKey && (e.code === "BracketRight" || e.key === "}" || e.key === "]")) return { kind: "tab", step: 1 };
-    if (e.shiftKey && (e.code === "BracketLeft" || e.key === "{" || e.key === "[")) return { kind: "tab", step: -1 };
-    if (!e.shiftKey && n !== null) return { kind: "focus", index: n - 1 };
-    if (!e.shiftKey && key === "enter") return { kind: "zoom" };
-    if (!e.shiftKey && key === "w") return { kind: "hide" };
-    if (e.shiftKey && key === "k") return { kind: "kill" };
-    if (!e.shiftKey && key === "k") return { kind: "palette" };
-    if (!e.shiftKey && key === "n") return { kind: "newAgent" };
-    if (!e.shiftKey && key === "o") return { kind: "openFolder" };
-    return null;
-  }
-  if (n !== null) return { kind: "focus", index: n - 1 };
-  if (key === "pagedown") return { kind: "tab", step: 1 };
-  if (key === "pageup") return { kind: "tab", step: -1 };
-  if (key === "enter") return { kind: "zoom" };
-  if (key === "w") return { kind: "hide" };
-  if (key === "k") return { kind: "kill" };
-  if (key === "p") return { kind: "palette" };
-  if (key === "n") return { kind: "newAgent" };
-  if (key === "o") return { kind: "openFolder" };
-  if (key === "m") return { kind: "minimize" };
-  if (key === "f") return { kind: "fullscreen" };
-  return null;
+export function appKey(e: Keys, mac: boolean = isMac(), overrides: Overrides = {}): AppKey | null {
+  const combo = comboOf(e);
+  if (combo === null) return null;
+  const hit = ACTIONS.find((a) => bindings(a.id, mac, overrides).includes(combo));
+  return hit ? { ...hit.key } : null;
+}
+
+/** One line of Settings → Keyboard shortcuts: a label and the action(s) it binds. */
+export interface ShortcutRow {
+  label: string;
+  ids: readonly ActionId[];
+  /** Help under the label. */
+  help?: string;
+  /** Select tab 1–9: one binding's modifiers for the nine digits. */
+  digits?: boolean;
+}
+
+/** Settings → Keyboard shortcuts, in order. */
+export const SHORTCUT_ROWS: readonly ShortcutRow[] = [
+  { label: "Select tab 1–9", ids: DIGITS.map((n): ActionId => `focus-${n}`), help: "Focuses pane 1–9 in the Workspace", digits: true },
+  { label: "Next tab", ids: ["next-tab"] },
+  { label: "Previous tab", ids: ["prev-tab"] },
+  { label: "Zoom the focused pane", ids: ["zoom"], help: "Again to unzoom" },
+  { label: "Hide the focused pane", ids: ["hide"], help: "It keeps running" },
+  { label: "Kill the focused pane's sandbox", ids: ["kill"], help: "Asks first" },
+  { label: "Command palette", ids: ["palette"] },
+  { label: "New sandbox", ids: ["new-sandbox"] },
+  { label: "Open a project folder", ids: ["open-folder"] },
+  { label: "Minimise the window", ids: ["minimize"] },
+  { label: "Full screen on / off", ids: ["fullscreen"] }
+];
+
+/** The Settings row that binds `id`. */
+export function rowOf(id: ActionId): ShortcutRow | undefined {
+  return SHORTCUT_ROWS.find((r) => r.ids.includes(id));
+}
+
+// ── What a user binding may be ────────────────────────────────────────────
+
+/** A key the user can't rebind, and why. */
+export interface LockedKey {
+  binding: string;
+  action: string;
+  reason: string;
+}
+
+/** Quit, the macOS menu's keys and `/`: fixed, shown with a lock. */
+export function lockedKeys(mac: boolean = isMac()): LockedKey[] {
+  const menu = "Owned by the macOS menu";
+  return [
+    { binding: mac ? "Meta+KeyQ" : "Ctrl+KeyQ", action: "Quit", reason: "Quits the app on every platform" },
+    ...(mac
+      ? [
+          { binding: "Meta+KeyM", action: "Minimise the window", reason: `${menu} (Window → Minimize)` },
+          { binding: "Meta+Ctrl+KeyF", action: "Full screen on / off", reason: `${menu} (View → Toggle Full Screen)` }
+        ]
+      : []),
+    { binding: "Slash", action: "Command palette (outside a terminal)", reason: "Typing / outside a terminal or text field opens the palette" }
+  ];
+}
+
+/** Keys the terminal needs (Ctrl+C interrupt, Ctrl+D end of input, Ctrl+Z suspend, Ctrl+L clear, Ctrl+R history search). */
+const TERMINAL_KEYS = ["Ctrl+KeyC", "Ctrl+KeyD", "Ctrl+KeyZ", "Ctrl+KeyL", "Ctrl+KeyR"];
+
+/**
+ * Why `binding` can't be a user's shortcut ("" = it can): a key without
+ * Meta/Ctrl (F1–F12 aside), Ctrl+C / D / Z / L / R (the terminal's), Tab
+ * without Ctrl, or a locked key.
+ */
+export function refusal(binding: string, mac: boolean = isMac()): string {
+  const parts = binding.split("+");
+  const key = parts[parts.length - 1] ?? "";
+  if (lockedKeys(mac).some((l) => l.binding === binding)) return "That key is locked";
+  if (TERMINAL_KEYS.includes(binding)) return "The terminal needs that key";
+  if (key === "Tab" && !parts.includes("Ctrl")) return "Tab needs Ctrl";
+  if (!parts.includes("Meta") && !parts.includes("Ctrl") && !/^F([1-9]|1[0-2])$/.test(key)) return mac ? "Add ⌘ or ⌃ (or use F1–F12)" : "Add Ctrl or Meta (or use F1–F12)";
+  return "";
+}
+
+/** The other action (not in `ids`) whose effective bindings include one of `combos`, or null. */
+export function conflictOf(ids: readonly ActionId[], combos: readonly string[], mac: boolean = isMac(), overrides: Overrides = {}): ActionId | null {
+  const other = ACTIONS.find((a) => !ids.includes(a.id) && bindings(a.id, mac, overrides).some((b) => combos.includes(b)));
+  return other?.id ?? null;
 }
 
 /** `⌘K` on macOS, `Ctrl+Shift+K` elsewhere; `shift` adds ⇧ on macOS only. */
@@ -117,13 +264,13 @@ export function slashOpensPalette(e: KeyboardEvent): boolean {
   return e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !typingTarget(e.composedPath());
 }
 
-/** One row of the Settings page's keymap table. */
+/** One default shortcut as the platform writes it (the docs' Keymap table). */
 export interface KeyBinding {
   keys: string;
   action: string;
 }
 
-/** Every shortcut the app handles, as the platform writes it. */
+/** Every default shortcut, as the platform writes it (Settings → Keyboard shortcuts shows the effective ones). */
 export function keymap(mac: boolean = isMac()): KeyBinding[] {
   const k = (key: string, shift = false) => shortcut(key, { shift, mac });
   return [

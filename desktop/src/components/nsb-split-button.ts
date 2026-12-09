@@ -1,12 +1,13 @@
 import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
 import { shortcut } from "../keymap";
+import { keyHint, withHint } from "../key-hints";
 import { barIcon, barIconStyles } from "./icons";
 import { navIndex, toolbarStyles } from "./toolbar.styles";
 
 /** The chevron menu's items: what each fires. */
 export const SPLIT_ITEMS = [
-  { event: "nsb-new-agent", label: "New sandbox", kbd: () => shortcut("N") },
+  { event: "nsb-new-agent", label: "New sandbox", kbd: () => keyHint("new-sandbox", shortcut("N")) },
   { event: "nsb-import", label: "Import sandbox.yml", kbd: () => "" }
 ] as const;
 
@@ -118,7 +119,7 @@ export class NsbSplitButton extends LitElement {
   render() {
     return html`<button
         class="btn primary main icon"
-        title="New sandbox (${shortcut("N")})"
+        title=${withHint("New sandbox", keyHint("new-sandbox", shortcut("N")))}
         aria-label="New sandbox"
         @click=${() => this.fire("nsb-new-agent")}
       >

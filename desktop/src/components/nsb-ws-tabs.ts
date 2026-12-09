@@ -2,6 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { boxSizing } from "../styles/shared";
 import { shortcut } from "../keymap";
+import { keyHint, withHint } from "../key-hints";
 import type { Pane } from "../ipc/bindings/Pane";
 import { isAttaching, shortId, statusDot } from "../panes";
 import { duplicateNames, tabName } from "../workspace";
@@ -212,7 +213,7 @@ export class NsbWsTabs extends LitElement {
             <button
               class="x"
               aria-label="Hide ${tabName(pane)}"
-              title="Hide (${shortcut("W")})"
+              title=${withHint("Hide", keyHint("hide", shortcut("W")))}
               @click=${(e: Event) => {
                 e.stopPropagation();
                 this.emit({ kind: "hide", id: pane.id });

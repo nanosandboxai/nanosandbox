@@ -369,3 +369,141 @@ fn a_generic_patch_cannot_change_added_keys() {
     let ok = json!({ "keys": { "import_login_shell": true } });
     assert_eq!(generic_patch(&cur, &ok).unwrap(), ok);
 }
+
+#[test]
+fn shortcut_bindings_are_checked_for_syntax() {
+    for ok in [
+        "Meta+KeyN",
+        "Ctrl+Shift+KeyK",
+        "Meta+Shift+BracketRight",
+        "Ctrl+Tab",
+        "Meta+Ctrl+Alt+Shift+Digit9",
+        "F5",
+        "Alt+F12",
+        "Ctrl+Shift+PageDown",
+        "Meta+Enter",
+    ] {
+        assert!(valid_binding(ok), "{ok}");
+    }
+    for bad in [
+        "",
+        "Meta+",
+        "Shift+Meta+KeyK",
+        "Meta+Meta+KeyK",
+        "Cmd+KeyK",
+        "Meta+k",
+        "Meta+KeyKK",
+        "Meta+Digit",
+        "F13",
+        "F0",
+        "F05",
+        "Meta+Slash+KeyK",
+        "Ctrl+Shift+K",
+    ] {
+        assert!(!valid_binding(bad), "{bad}");
+    }
+}
+
+#[test]
+fn shortcuts_round_trip_absent_present_and_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    // Absent: the built-in (empty) map, no notice.
+    let file = write(dir.path(), r#"{"version": 1}"#);
+    let view = load(&file);
+    assert!(view.settings.shortcuts.is_empty());
+    assert!(view.notices.is_empty(), "{:?}", view.notices);
+
+    // Present, with an unbound action and an id this app does not know.
+    let file = write(
+        dir.path(),
+        r#"{"version": 1, "shortcuts": {"new-sandbox": "Meta+Shift+KeyN", "kill": null, "teleport": "Meta+KeyT"}}"#,
+    );
+    let view = load(&file);
+    assert!(view.notices.is_empty(), "{:?}", view.notices);
+    let s = &view.settings.shortcuts;
+    assert_eq!(s["new-sandbox"].as_deref(), Some("Meta+Shift+KeyN"));
+    assert_eq!(s["kill"], None, "null = unbound, kept");
+    assert_eq!(
+        s["teleport"].as_deref(),
+        Some("Meta+KeyT"),
+        "unknown ids are kept"
+    );
+    write_atomic(&file, &view.settings).unwrap();
+    let again: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(
+        again["shortcuts"],
+        json!({"kill": null, "new-sandbox": "Meta+Shift+KeyN", "teleport": "Meta+KeyT"})
+    );
+
+    // Bad entries fall back to the default, one notice each.
+    let file = write(
+        dir.path(),
+        r#"{"version": 1, "shortcuts": {"zoom": "Meta+Return", "hide": 3, "palette": "Meta+KeyP"}}"#,
+    );
+    let view = load(&file);
+    assert_eq!(view.settings.shortcuts.len(), 1);
+    assert_eq!(
+        view.settings.shortcuts["palette"].as_deref(),
+        Some("Meta+KeyP")
+    );
+    assert_eq!(view.notices.len(), 2, "{:?}", view.notices);
+    assert!(view.notices.iter().any(|n| n.contains("shortcuts.hide")));
+    assert!(view
+        .notices
+        .iter()
+        .any(|n| n.contains("shortcuts.zoom 'Meta+Return'")));
+    let file = write(dir.path(), r#"{"version": 1, "shortcuts": ["Meta+KeyN"]}"#);
+    let view = load(&file);
+    assert!(view.settings.shortcuts.is_empty());
+    assert_eq!(view.notices.len(), 1, "{:?}", view.notices);
+}
+
+#[test]
+fn a_shortcuts_patch_replaces_the_map_and_refuses_bad_syntax() {
+    let cur = Settings::default();
+    let next = patched(
+        &cur,
+        &json!({"shortcuts": {"new-sandbox": "Meta+Shift+KeyN", "kill": null}}),
+    )
+    .unwrap();
+    assert_eq!(next.shortcuts.len(), 2);
+    assert_eq!(
+        next.shortcuts["kill"], None,
+        "null inside the map = unbound"
+    );
+    // The whole map is replaced: new-sandbox goes back to its default.
+    let replaced = patched(&next, &json!({"shortcuts": {"kill": "Meta+KeyX"}})).unwrap();
+    assert_eq!(
+        replaced.shortcuts,
+        BTreeMap::from([("kill".to_string(), Some("Meta+KeyX".to_string()))])
+    );
+    // Other sections still merge alongside.
+    let both = patched(
+        &replaced,
+        &json!({"terminal": {"font_size": 14}, "shortcuts": {}}),
+    )
+    .unwrap();
+    assert!(both.shortcuts.is_empty());
+    assert_eq!(both.terminal.font_size, 14);
+    // `shortcuts: null` resets them all; an unrelated patch keeps them.
+    assert!(patched(&next, &json!({"shortcuts": null}))
+        .unwrap()
+        .shortcuts
+        .is_empty());
+    assert_eq!(
+        patched(&next, &json!({"terminal": {"font_size": 14}}))
+            .unwrap()
+            .shortcuts,
+        next.shortcuts
+    );
+    for bad in [
+        json!({"shortcuts": {"zoom": "Meta+Return"}}),
+        json!({"shortcuts": {"zoom": 3}}),
+        json!({"shortcuts": "Meta+KeyN"}),
+    ] {
+        let err = patched(&cur, &bad).expect_err(&bad.to_string());
+        assert_eq!(err.code, ApiErrorCode::Conflict, "{bad}");
+    }
+    // settings_set's generic patch takes shortcuts.
+    assert!(generic_patch(&cur, &json!({"shortcuts": {"zoom": "Meta+KeyZ"}})).is_ok());
+}
