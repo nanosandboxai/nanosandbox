@@ -5,6 +5,8 @@ import type { StartupStep } from "../src/ipc/bindings/StartupStep";
 const ipc = vi.hoisted(() => ({
   bootLogs: [] as number[],
   lines: ["INFO Pulling image", "INFO gvproxy networking active"] as string[],
+  /** When set, each read waits for its own resolver (to finish reads out of order). */
+  pending: null as ((lines: string[]) => void)[] | null,
   ptyOpens: 0
 }));
 
@@ -14,6 +16,8 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     ...real,
     paneBootLog: async (paneId: number) => {
       ipc.bootLogs.push(paneId);
+      const pending = ipc.pending;
+      if (pending) return new Promise<string[]>((resolve) => pending.push(resolve));
       return ipc.lines;
     },
     ptyOpen: async () => {
@@ -164,6 +168,25 @@ describe("pane start-up steps", () => {
     logButton(el)?.click();
     await el.updateComplete;
     expect(el.shadowRoot?.querySelector(".bootlog")).toBeNull();
+  });
+
+  it("a_late_boot_log_read_never_replaces_newer_lines", async () => {
+    const el = await mount(pane());
+    ipc.pending = [];
+    const pending = ipc.pending;
+    const internals = el as unknown as { readBootLog(): Promise<void> };
+    logButton(el)?.click();
+    await el.updateComplete;
+    const second = internals.readBootLog();
+    expect(pending.length).toBe(2);
+    // The newer read answers first, then the older one.
+    pending[1](["newer line"]);
+    await second;
+    pending[0](["older line"]);
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".bootlog")?.textContent).toBe("newer line"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(el.shadowRoot?.querySelector(".bootlog")?.textContent).toBe("newer line");
+    ipc.pending = null;
   });
 
   it("a_failure_marks_its_step_shows_the_error_and_opens_the_log", async () => {

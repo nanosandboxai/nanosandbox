@@ -88,6 +88,8 @@ export class NsbPane extends LitElement {
   /** Epoch ms the running step's time is drawn at (ticks while a step runs). */
   now = Date.now();
   private ticker: ReturnType<typeof setInterval> | null = null;
+  /** The latest boot-log read; an older read that finishes later is dropped. */
+  private bootLogSeq = 0;
 
   static styles = css`
     ${boxSizing}
@@ -380,18 +382,23 @@ export class NsbPane extends LitElement {
   private async readBootLog(): Promise<void> {
     const id = this.pane?.id;
     if (id === undefined) return;
+    const seq = ++this.bootLogSeq;
+    const current = () => seq === this.bootLogSeq && this.pane?.id === id && this.logOpen;
     try {
       const lines = await paneBootLog(id);
-      if (this.pane?.id === id && this.logOpen) this.bootLog = lines;
+      if (current()) this.bootLog = lines;
     } catch (err) {
-      if (this.pane?.id === id && this.logOpen) this.bootLog = `Could not read the boot log: ${toApiError(err).message}`;
+      if (current()) this.bootLog = `Could not read the boot log: ${toApiError(err).message}`;
     }
   }
 
   private toggleLog(): void {
     this.logOpen = !this.logOpen;
     if (this.logOpen) void this.readBootLog();
-    else this.bootLog = null;
+    else {
+      this.bootLogSeq++;
+      this.bootLog = null;
+    }
   }
 
   private get terminal(): NsbTerminal | null {
