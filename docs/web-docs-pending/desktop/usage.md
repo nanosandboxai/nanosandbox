@@ -159,7 +159,8 @@ tab):
   (copies host files into the sandbox at `/home/developer/.uploads`, the same
   folder as the TUI's uploads, created if missing; 100 MB per file, symlinks
   skipped; progress in the panel), *Env* (the sandbox's variables, see
-  below) and *Shell* (puts the keyboard in the sandbox's terminal). When the
+  below) and *Shell* (puts the keyboard in the sandbox's terminal; headless sandboxes
+  have no shell). When the
   panel is narrower than 300 px the bar shows icons only; hover one for its
   name.
 

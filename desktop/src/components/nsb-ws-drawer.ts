@@ -65,6 +65,9 @@ export const WORKSPACE_UPLOAD_DEST = "/home/developer/.uploads";
 /** Below this panel width the actions bar shows icons only (with tooltips). */
 export const NARROW_PANEL = 300;
 
+/** Shell's tooltip on a headless pane (no exec PTY, so nothing to focus). */
+export const HEADLESS_SHELL = "Headless sandboxes have no shell";
+
 /** Which count chip's sheet is open. */
 export type PanelSheet = "env" | "mcp" | "snapshots";
 
@@ -184,6 +187,8 @@ export class NsbWsDrawer extends LitElement {
   upload: UploadProgress | null = null;
 
   private loadedFor: number | null = null;
+  /** Bumped by every changed-files load: a preview answer from before it is dropped. */
+  private filesGen = 0;
   private unlistenUpload: UnlistenFn | null = null;
   /** Progress that arrived before `fs_upload` returned its id (latest per id). */
   private readonly early = new Map<number, UploadProgress>();
@@ -308,6 +313,7 @@ export class NsbWsDrawer extends LitElement {
     this.filesError = null;
     this.expanded = null;
     this.previews = new Map();
+    this.filesGen++;
     if (!pane) return;
     const id = pane.id;
     try {
@@ -363,12 +369,14 @@ export class NsbWsDrawer extends LitElement {
     const pane = this.pane;
     if (!pane || this.previews.get(path)?.kind === "diff") return;
     const id = pane.id;
+    const gen = this.filesGen;
+    const current = () => this.still(id) && this.filesGen === gen;
     this.setPreview(path, { kind: "loading" });
     try {
       const diff = await paneFileDiff(id, path);
-      if (this.still(id)) this.setPreview(path, { kind: "diff", diff });
+      if (current()) this.setPreview(path, { kind: "diff", diff });
     } catch (err) {
-      if (this.still(id)) this.setPreview(path, { kind: "error", text: errorText(err) });
+      if (current()) this.setPreview(path, { kind: "error", text: errorText(err) });
     }
   }
 
@@ -483,7 +491,8 @@ export class NsbWsDrawer extends LitElement {
 
   private renderMeters() {
     if (!this.has("metrics")) return nothing;
-    const m = this.row?.state === "running" ? this.metrics : null;
+    // Metrics only arrive for a running sandbox: show them even before its row is loaded.
+    const m = !this.row || this.row.state === "running" ? this.metrics : null;
     const cpu = m ? Math.round(m.cpu_pct) : null;
     const total = m && m.mem_total_bytes > 0 ? m.mem_total_bytes : null;
     const mem = m ? (total ? `${bytes(m.mem_bytes)} / ${bytes(total)}` : bytes(m.mem_bytes)) : "—";
@@ -537,6 +546,7 @@ export class NsbWsDrawer extends LitElement {
     if (!p || p.kind === "loading") return html`<div class="diffprev" role="status"><div class="h">Loading…</div></div>`;
     if (p.kind === "error") return html`<div class="diffprev"><div class="m">${p.text}</div></div>`;
     const d = p.diff;
+    if (d.folder) return html`<div class="diffprev"><div class="h">Folder: no preview.</div></div>`;
     if (d.binary) return html`<div class="diffprev"><div class="h">Binary file: no preview.</div></div>`;
     if (d.lines.length === 0) return html`<div class="diffprev"><div class="h">No line changes.</div></div>`;
     return html`<div class="diffprev" aria-label="Diff of ${path}">
@@ -587,7 +597,9 @@ export class NsbWsDrawer extends LitElement {
       ${this.renderAction("diff", "Diff", "Show the diff of this sandbox's work", () => void this.viewDiff(pane.id))}
       ${this.renderAction("upload", "Upload", blocked ?? `Upload host files into ${pane.sandbox}:${WORKSPACE_UPLOAD_DEST}`, () => void this.pickUpload(), this.upload !== null || blocked !== null)}
       ${this.renderAction("lock", "Env", `Environment variables of ${pane.sandbox}`, () => (this.sheet = "env"))}
-      ${this.renderAction("term", "Shell", "Focus this sandbox's terminal", () => this.emit("shell", pane.id))}
+      ${pane.mode === "Headless"
+        ? this.renderAction("term", "Shell", HEADLESS_SHELL, () => undefined, true)
+        : this.renderAction("term", "Shell", "Focus this sandbox's terminal", () => this.emit("shell", pane.id))}
     </div>`;
   }
 
@@ -625,14 +637,16 @@ export class NsbWsDrawer extends LitElement {
       </nsb-sheet>
       ${this.has("snapshots")
         ? html`<nsb-sheet class="snapshots" heading="Snapshots" sub=${pane.sandbox} .open=${s === "snapshots"} @close=${() => this.closeSheet()}>
-            ${s === "snapshots"
-              ? html`<nsb-drawer-snapshots
-                  .sandbox=${pane.sandbox}
-                  .state=${this.row?.state ?? "running"}
-                  .now=${this.now || Date.now()}
-                  @nsb-confirm=${(e: CustomEvent<Confirm>) => this.onConfirmRequest(e)}
-                ></nsb-drawer-snapshots>`
-              : nothing}
+            ${s !== "snapshots"
+              ? nothing
+              : this.row
+                ? html`<nsb-drawer-snapshots
+                    .sandbox=${pane.sandbox}
+                    .state=${this.row.state}
+                    .now=${this.now || Date.now()}
+                    @nsb-confirm=${(e: CustomEvent<Confirm>) => this.onConfirmRequest(e)}
+                  ></nsb-drawer-snapshots>`
+                : html`<p class="note" role="status">Loading…</p>`}
           </nsb-sheet>`
         : nothing}`;
   }

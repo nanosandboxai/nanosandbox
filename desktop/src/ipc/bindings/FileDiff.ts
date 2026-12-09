@@ -16,4 +16,8 @@ truncated: boolean,
 /**
  * A binary file (or one too large to read): no lines.
  */
-binary: boolean, };
+binary: boolean, 
+/**
+ * An untracked folder (`git status` lists `dir/`): no lines.
+ */
+folder: boolean, };

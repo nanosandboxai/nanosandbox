@@ -711,27 +711,33 @@ splitter's 260–560 px:
   otherwise). `MetricsEvent.mem_total_bytes` is the protocol's
   `memory_total_bytes` (0 when the runtime does not say: RAM shows the used
   size alone). The meters are hidden when the runtime lacks the `metrics`
-  capability. Last, the counts **Env N** (the sandbox's own and inherited
+  capability; they show the metrics as they arrive even before the sandbox's
+  Sandboxes row is loaded. Last, the counts **Env N** (the sandbox's own and inherited
   variables, each name once; `sandbox_env_get`), **MCP N** (`sandbox.yml`,
   `pane_mcp`) and **Snapshots N** (`snapshot_list`; only with the
   `snapshots` capability), each opening an `nsb-sheet`: Env (below), the MCP
   servers (name, command, enabled), and the Sandboxes drawer's Snapshots tab
-  (its Restore and delete confirm in the panel).
-- **Changed files** — `pane_changed_files`: `git status --porcelain` of the
+  (its Restore and delete confirm in the panel; "Loading…" until the
+  sandbox's row, and so its state, is known).
+- **Changed files** — `pane_changed_files`: `git status --porcelain -z` (raw,
+  unquoted paths, so non-ASCII and quoted names get counts and previews) of the
   pane's project clone with +/− line counts from `git diff --numstat -z
   --no-renames HEAD` (an untracked text file counts its lines; a binary or
   unreadable file shows none; the counts never fail the list), all through
   the hardened `nanosb_host::gitcmd::host_git` with `--no-ext-diff
   --no-textconv` and literal pathspecs. A click on a file shows its first 40
   diff lines inline (`pane_file_diff` → `FileDiff { lines, truncated,
-  binary }`: the hunks from the first `@@` on, `+` green, `−` red; an
+  binary, folder }`; git's output is streamed and git is stopped once the
+  preview has its lines or after 256 KiB, so a huge diff is never buffered: the hunks from the first `@@` on, `+` green, `−` red; an
   untracked file as `+` lines, read without following symlinks and at most
-  1 MiB); a second click hides it. Only a path `git status` lists is read. A
+  1 MiB; an untracked folder says "Folder: no preview"); a second click hides
+  it, and an answer that arrives after a refresh is dropped. Only a path `git status` lists is read. A
   pane with no project clone says so.
 - **Actions bar** (fixed at the bottom) — **Diff** (`pane_diff`, into the
   Workspace's output area), **Upload** (above), **Env** (the Env sheet) and
   **Shell** (focuses the pane's terminal: the desktop has no separate shell
-  session; the pane's terminal is the sandbox's exec PTY). Under 300 px the
+  session; the pane's terminal is the sandbox's exec PTY; disabled on a
+  headless pane, "Headless sandboxes have no shell"). Under 300 px the
   bar shows icons only, each with an `nsb-tooltip` and an accessible name.
 
 The **Env sheet** hosts `nsb-env-editor` (`nsb-panel-env`): the sandbox's own

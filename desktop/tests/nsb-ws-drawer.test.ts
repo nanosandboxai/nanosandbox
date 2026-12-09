@@ -7,7 +7,7 @@ import type { Pane } from "../src/ipc/bindings/Pane";
 import type { SandboxEnv } from "../src/ipc/bindings/SandboxEnv";
 import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import { clearIpc, ipcCalls, stubIpc, type IpcHandlers } from "./support/ipc";
-import { NARROW_PANEL, deltaParts, envCount, panelTone, type NsbWsDrawer, type PanelActionDetail } from "../src/components/nsb-ws-drawer";
+import { HEADLESS_SHELL, NARROW_PANEL, deltaParts, envCount, panelTone, type NsbWsDrawer, type PanelActionDetail } from "../src/components/nsb-ws-drawer";
 import "../src/components/nsb-ws-drawer";
 import type { NsbPanelEnv } from "../src/components/nsb-panel-env";
 import type { EnvChangeDetail } from "../src/components/nsb-env-editor";
@@ -74,7 +74,7 @@ function handlers(over: IpcHandlers = {}): IpcHandlers {
       { id: "a", sandbox: "claude-3cf31efa", image: "i", created_at_ms: 1, includes_memory: false },
       { id: "b", sandbox: "claude-3cf31efa", image: "i", created_at_ms: 2, includes_memory: false }
     ],
-    pane_file_diff: (a) => ({ lines: ["@@ -1,2 +1,2 @@", " fn x() {", `-  old(${String(a.path)})`, "+  new()"], truncated: true, binary: false }),
+    pane_file_diff: (a) => ({ lines: ["@@ -1,2 +1,2 @@", " fn x() {", `-  old(${String(a.path)})`, "+  new()"], truncated: true, binary: false, folder: false }),
     ...over
   };
 }
@@ -186,10 +186,13 @@ describe("nsb-ws-drawer", () => {
   });
 
   it("shows_why_a_preview_or_the_list_cannot_be_read", async () => {
-    const el = await mount({}, { pane_file_diff: () => ({ lines: [], truncated: false, binary: true }) });
+    const el = await mount({}, { pane_file_diff: (a) => ({ lines: [], truncated: false, binary: a.path !== "tests/retry.rs", folder: a.path === "tests/retry.rs" }) });
     const r = root(el);
     r.querySelector<HTMLButtonElement>("button.file")?.click();
     await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toBe("Binary file: no preview."));
+    // An untracked folder (`dir/`) says so instead.
+    r.querySelectorAll<HTMLButtonElement>("button.file")[2]?.click();
+    await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toBe("Folder: no preview."));
     // A pane with no project clone keeps the list's empty state.
     stubIpc(handlers({ pane_changed_files: () => Promise.reject({ code: "NotFound", message: "no project clone for this pane" }) }));
     el.pane = { ...PANE, id: 2, project: null, branch: null };
@@ -303,6 +306,44 @@ describe("nsb-ws-drawer", () => {
     await again;
     expect(saved.at(-1)).toEqual(["recreate", "claude-3cf31efa"]);
     expect(recreated).toEqual([{ sandbox: "claude-3cf31efa", paneId: 7 }]);
+  });
+
+  it("a_preview_answer_from_before_a_refresh_is_dropped", async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    const el = await mount({}, { pane_file_diff: () => new Promise((res) => (answer = res)) });
+    const r = root(el);
+    r.querySelector<HTMLButtonElement>("button.file")?.click();
+    await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toBe("Loading…"));
+    // Refresh while the preview is in flight, then reopen the same file.
+    r.querySelector<HTMLElement>(".secthd nsb-icon-button")?.click();
+    await vi.waitFor(() => expect(r.querySelector(".diffprev")).toBeNull());
+    answer({ lines: ["@@ stale @@"], truncated: false, binary: false, folder: false });
+    await new Promise((res) => setTimeout(res, 0));
+    await el.updateComplete;
+    expect(r.querySelector(".diffprev")).toBeNull();
+    expect((el as unknown as { previews: Map<string, unknown> }).previews.size).toBe(0);
+  });
+
+  it("works_before_the_sandbox_row_is_loaded", async () => {
+    const el = await mount({ row: null, metrics: { name: "claude-3cf31efa", cpu_pct: 20, mem_bytes: 1024 ** 3, mem_total_bytes: 0, disk_bytes: 0 } });
+    const r = root(el);
+    expect(text(r.querySelector(".meters"))).toBe("CPU 20 % RAM 1.0 GB");
+    el.sheet = "snapshots";
+    await el.updateComplete;
+    expect(r.querySelector("nsb-drawer-snapshots")).toBeNull();
+    expect(text(r.querySelector("nsb-sheet.snapshots .note"))).toBe("Loading…");
+    el.row = { ...ROW, state: "stopped" };
+    await el.updateComplete;
+    expect(r.querySelector<HTMLElement & { state: string }>("nsb-drawer-snapshots")?.state).toBe("stopped");
+  });
+
+  it("disables_shell_on_a_headless_pane", async () => {
+    const el = await mount({ pane: { ...PANE, mode: "Headless" } });
+    const shell = [...root(el).querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button")][3];
+    expect([text(shell), shell?.disabled, shell?.title]).toEqual(["Shell", true, HEADLESS_SHELL]);
+    el.width = NARROW_PANEL - 1;
+    await el.updateComplete;
+    expect([...root(el).querySelectorAll<HTMLElement & { text: string }>(".bar nsb-tooltip")].at(-1)?.text).toBe(HEADLESS_SHELL);
   });
 
   it("helpers", () => {

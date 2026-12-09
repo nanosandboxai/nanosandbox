@@ -259,10 +259,11 @@ function fileDiff(path: string): FileDiff {
     return {
       lines: ["@@ -41,7 +41,9 @@ impl SupervisorClient {", "     pub fn connect(path: &Path) -> Result<Self> {", "-        let conn = connect(path)?;", "+        let conn = retry(3, || connect(path))?;", "         Ok(Self { conn })"],
       truncated: false,
-      binary: false
+      binary: false,
+      folder: false
     };
   }
-  return { lines: ["@@ -1,1 +1,2 @@", "+pub mod retry;"], truncated: false, binary: false };
+  return { lines: ["@@ -1,1 +1,2 @@", "+pub mod retry;"], truncated: false, binary: false, folder: false };
 }
 
 const MCP: McpServer[] = [

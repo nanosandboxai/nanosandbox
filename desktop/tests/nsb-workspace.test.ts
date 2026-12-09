@@ -63,7 +63,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       return ipc.confirmed;
     },
     paneChangedFiles: async () => [{ status: "M", path: "src/lib.rs", added: 3, removed: 1 }],
-    paneFileDiff: async () => ({ lines: ["@@ -1 +1 @@", "-a", "+b"], truncated: false, binary: false }),
+    paneFileDiff: async () => ({ lines: ["@@ -1 +1 @@", "-a", "+b"], truncated: false, binary: false, folder: false }),
     snapshotList: async () => [],
     sandboxAction: record("sandboxAction"),
     paneMcp: async () => [],
