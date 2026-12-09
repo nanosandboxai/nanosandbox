@@ -183,8 +183,8 @@ fn unsupported(stream: &mut UnixStream, msg: impl Into<String>) -> std::io::Resu
     Ok(())
 }
 
-/// Upper bound on the guest read behind `status`, so a wedged exec agent can
-/// never hang the response.
+/// Socket read/write timeout for the guest read behind `status`, so a wedged
+/// exec agent can never hang the response.
 const DOCKER_STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Docker daemon status for the `status` response.
@@ -206,13 +206,10 @@ pub fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
     if !enabled {
         return None;
     }
-    let client = ExecClient::new(sandbox_dir.join("exec.sock"));
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(client.fs_read_to_string(runtime::config::DOCKER_STATUS_PATH));
-    });
-    match rx.recv_timeout(DOCKER_STATUS_TIMEOUT) {
-        Ok(Ok(raw)) => Some(serde_json::from_str(&raw).unwrap_or_else(|_| DockerStatus {
+    let client =
+        ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(DOCKER_STATUS_TIMEOUT);
+    match client.fs_read_to_string(runtime::config::DOCKER_STATUS_PATH) {
+        Ok(raw) => Some(serde_json::from_str(&raw).unwrap_or_else(|_| DockerStatus {
             state: nanosb_protocol::DockerState::Failed,
             error: Some("unreadable docker status".into()),
             restarts: 0,

@@ -258,6 +258,8 @@ enum ExecEventWire {
 /// Host-side exec client bound to one sandbox's exec socket.
 pub struct ExecClient {
     socket: PathBuf,
+    /// Read/write timeout applied to every connection (None = unbounded).
+    io_timeout: Option<Duration>,
 }
 
 impl ExecClient {
@@ -265,7 +267,15 @@ impl ExecClient {
     pub fn new(socket: impl Into<PathBuf>) -> Self {
         Self {
             socket: socket.into(),
+            io_timeout: None,
         }
+    }
+
+    /// Bound every read and write on this client's connections, so a wedged
+    /// guest agent yields an error instead of blocking the caller forever.
+    pub fn with_io_timeout(mut self, timeout: Duration) -> Self {
+        self.io_timeout = Some(timeout);
+        self
     }
 
     /// True if the host socket exists (the VM has booted with the exec bridge).
@@ -430,6 +440,12 @@ impl ExecClient {
         let stream = UnixStream::connect(&self.socket).map_err(|e| {
             ExecError::NotAvailable(format!("connect {}: {}", self.socket.display(), e))
         })?;
+        if let Some(timeout) = self.io_timeout {
+            stream
+                .set_read_timeout(Some(timeout))
+                .and_then(|_| stream.set_write_timeout(Some(timeout)))
+                .map_err(|e| ExecError::NotAvailable(format!("set socket timeout: {e}")))?;
+        }
         Ok(stream)
     }
 }
@@ -756,6 +772,32 @@ impl FsWriteStream {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn io_timeout_bounds_a_silent_agent() {
+        let dir = std::env::temp_dir().join(format!("nsb-exec-to-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let sock = dir.join("exec.sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        // Accept and hold the connection open without ever replying.
+        let holder = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+            drop(s);
+        });
+        let client = ExecClient::new(&sock).with_io_timeout(Duration::from_millis(200));
+        let start = std::time::Instant::now();
+        let res = client.fs_read_to_string("/x");
+        assert!(res.is_err());
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+        holder.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
     use std::io::Write;
     use std::os::unix::net::UnixListener;
