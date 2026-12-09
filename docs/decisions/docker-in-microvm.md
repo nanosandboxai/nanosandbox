@@ -151,7 +151,8 @@ failure stops Docker: `dockerd` is not started and the failure is logged (the
 status report is added separately), never silently falling back to rootfs
 storage. Growth is applied on the next boot: when the host enlarges
 `docker-data.img` (it grows, never shrinks), the guest runs `resize2fs` after
-mounting if the device exceeds the filesystem by more than 1 MiB (a resize
+mounting an existing filesystem if the device exceeds the size recorded in
+its ext4 superblock by more than 1 MiB (never after a fresh `mkfs`; a resize
 failure is only a warning). The sparse image is not reserved up front, so the
 host logs a warning when free space on the sandbox directory's filesystem is
 below `data_size_bytes`; it does not fail, since oversubscription is intended.

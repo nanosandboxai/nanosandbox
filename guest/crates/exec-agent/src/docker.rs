@@ -5,7 +5,8 @@
 
 use crate::diag;
 use exec_agent::docker_plan::{
-    daemon_json, data_disk_tag, dockerd_args, needs_resize, plan_disk, select_data_disk, DiskAction,
+    daemon_json, data_disk_tag, dockerd_args, ext4_fs_bytes, needs_resize, plan_disk,
+    select_data_disk, DiskAction,
 };
 use runtime_config::{DockerConfig, DockerNetwork};
 
@@ -59,19 +60,9 @@ fn device_bytes(dev: &str) -> Option<u64> {
     sectors.trim().parse::<u64>().ok()?.checked_mul(512)
 }
 
-/// Size in bytes of the filesystem mounted at `path`.
-fn fs_bytes(path: &str) -> Option<u64> {
-    let c_path = std::ffi::CString::new(path).ok()?;
-    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c_path.as_ptr(), &mut st) } != 0 {
-        return None;
-    }
-    Some((st.f_blocks as u64).saturating_mul(st.f_frsize as u64))
-}
-
 /// Grow the filesystem to fill a data disk the host enlarged. Best-effort.
-fn grow_filesystem(dev: &str, target: &str) {
-    let (Some(device), Some(fs)) = (device_bytes(dev), fs_bytes(target)) else {
+fn grow_filesystem(dev: &str, fs: u64) {
+    let Some(device) = device_bytes(dev) else {
         return;
     };
     if !needs_resize(device, fs) {
@@ -111,6 +102,7 @@ fn mount_docker_data_disk() -> Result<(), String> {
     let dev = select_data_disk(&tag, &list_block_devices())
         .ok_or_else(|| format!("docker data disk with serial {} not found", tag))?;
     let head = read_disk_head(&dev).map_err(|e| format!("cannot read {}: {}", dev, e))?;
+    let mut fs_size = None;
     match plan_disk(&head) {
         DiskAction::Refuse(reason) => return Err(format!("{}: {}", dev, reason)),
         DiskAction::Format => {
@@ -131,7 +123,15 @@ fn mount_docker_data_disk() -> Result<(), String> {
                 ));
             }
         }
-        DiskAction::Mount => {}
+        DiskAction::Mount => {
+            fs_size = ext4_fs_bytes(&head);
+            if fs_size.is_none() {
+                diag(&format!(
+                    "docker: cannot read the ext4 size of {}; skipping resize",
+                    dev
+                ));
+            }
+        }
     }
     std::fs::create_dir_all(target).map_err(|e| format!("failed to create {}: {}", target, e))?;
     let c_dev = std::ffi::CString::new(dev.as_str()).map_err(|e| e.to_string())?;
@@ -154,7 +154,11 @@ fn mount_docker_data_disk() -> Result<(), String> {
             std::io::Error::last_os_error()
         ));
     }
-    grow_filesystem(&dev, target);
+    // A freshly formatted filesystem already fills the device: only an
+    // existing one (Mount) can be smaller after the host grew the image.
+    if let Some(fs) = fs_size {
+        grow_filesystem(&dev, fs);
+    }
     Ok(())
 }
 

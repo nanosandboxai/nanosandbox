@@ -97,6 +97,27 @@ pub fn needs_resize(device_bytes: u64, fs_bytes: u64) -> bool {
     device_bytes > fs_bytes.saturating_add(1 << 20)
 }
 
+/// Filesystem size in bytes from the ext4 superblock (at offset 1024 of
+/// `head`): block count times block size. `None` when the head is too short,
+/// the magic is missing, or the arithmetic overflows. `statvfs` is not used
+/// because it excludes metadata overhead and so under-reports the size.
+pub fn ext4_fs_bytes(head: &[u8]) -> Option<u64> {
+    let sb = head.get(1024..1024 + 0x154)?;
+    if sb[0x38..0x3A] != [0x53, 0xEF] {
+        return None;
+    }
+    let le32 = |off: usize| u32::from_le_bytes([sb[off], sb[off + 1], sb[off + 2], sb[off + 3]]);
+    let mut blocks = u64::from(le32(4));
+    if le32(0x60) & 0x80 != 0 {
+        blocks |= u64::from(le32(0x150)) << 32;
+    }
+    let block_size = 1024u64.checked_shl(le32(24))?;
+    if block_size.checked_shr(le32(24)) != Some(1024) {
+        return None;
+    }
+    blocks.checked_mul(block_size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +221,38 @@ mod tests {
         assert_eq!(data_disk_tag(j).as_deref(), Some("disk1"));
         assert_eq!(data_disk_tag("[]"), None);
         assert_eq!(data_disk_tag("not json"), None);
+    }
+
+    fn sb_head(blocks_lo: u32, log: u32, incompat: u32, blocks_hi: u32) -> Vec<u8> {
+        let mut h = vec![0u8; 1 << 20];
+        let put = |h: &mut Vec<u8>, off: usize, v: u32| {
+            h[1024 + off..1024 + off + 4].copy_from_slice(&v.to_le_bytes())
+        };
+        put(&mut h, 4, blocks_lo);
+        put(&mut h, 24, log);
+        put(&mut h, 0x60, incompat);
+        put(&mut h, 0x150, blocks_hi);
+        h[1080] = 0x53;
+        h[1081] = 0xEF;
+        h
+    }
+
+    #[test]
+    fn ext4_fs_bytes_uses_block_size() {
+        assert_eq!(ext4_fs_bytes(&sb_head(1_048_576, 2, 0, 0)), Some(4 << 30));
+    }
+
+    #[test]
+    fn ext4_fs_bytes_combines_64bit_high_word() {
+        let h = sb_head(0, 2, 0x80, 1);
+        assert_eq!(ext4_fs_bytes(&h), Some((1u64 << 32) * 4096));
+        // hi word is ignored without the 64BIT feature
+        assert_eq!(ext4_fs_bytes(&sb_head(10, 2, 0, 1)), Some(10 * 4096));
+    }
+
+    #[test]
+    fn ext4_fs_bytes_rejects_bad_heads() {
+        assert_eq!(ext4_fs_bytes(&vec![0u8; 1 << 20]), None);
+        assert_eq!(ext4_fs_bytes(&sb_head(1, 2, 0, 0)[..1100]), None);
     }
 }
