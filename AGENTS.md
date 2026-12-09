@@ -114,6 +114,18 @@ binding visual spec). A UI change re-captures the affected pairs in
 `desktop/design/parity/` and keeps that folder's list of remaining
 differences current.
 
+### Desktop UI
+
+Rules for any work in `desktop/src`, `ui/` or `desktop/design/` live in the
+project skill `.claude/skills/nanosandbox-desktop-ui/SKILL.md` (human version:
+[`docs/desktop-ui.md`](docs/desktop-ui.md)); read it first.
+
+- Sketch first: `desktop/design/sketches/{index,ui-kit}.html` are binding.
+- Build with the shared kit `ui/` (`@nanosandbox/ui`, per-component imports);
+  a missing control is added to the kit, not hand-rolled in the app.
+- Row rule: in every Settings section and form, the label (and its help) sits
+  on the left and the control at the right end of an `nsb-row`.
+
 ## TUI is tested in Rust (MANDATORY)
 
 The TUI is Rust, so its behavior MUST be covered by the Rust test harness under

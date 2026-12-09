@@ -1,0 +1,151 @@
+---
+name: nanosandbox-desktop-ui
+description: Use for any UI work in Nanosandbox Desktop - files under desktop/src, ui/ (the @nanosandbox/ui kit) or desktop/design/ (sketches, parity). Covers screens, components, styling, Settings sections, forms, icons, tokens, motion, copy and the sketch-first workflow.
+---
+
+# Nanosandbox desktop UI rules
+
+Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
+`ui/README.md` and the doc comment at the top of each `ui/src/<name>.ts`.
+
+## 1. Sketch first
+
+- `desktop/design/sketches/index.html` is the binding visual spec for the app;
+  `desktop/design/sketches/ui-kit.html` is the binding reference for the kit.
+- Change the sketch first and get it approved, then change the app or kit.
+- A UI change re-captures the affected pairs in `desktop/design/parity/` and
+  keeps that README's "Remaining differences" list current.
+
+## 2. Use the kit (`@nanosandbox/ui`)
+
+- Import **per-component entries** in the app: `@nanosandbox/ui/button`,
+  `@nanosandbox/ui/row`, and `@nanosandbox/ui/tokens.css` once at the root.
+  Never import the index (`@nanosandbox/ui`): it registers every tag and the
+  app still defines `nsb-toast`, `nsb-split-button`, `settings-row` of its own;
+  defining a tag twice throws.
+- The kit is the way forward: migrate screens onto it as they are touched. Do
+  not hand-roll a control the kit already has.
+- A control the kit lacks goes into the kit, not the app: draw it in
+  `ui-kit.html`, add `ui/src/<name>.ts`, export it from `ui/src/index.ts` and
+  `KIT_TAGS`, add the `exports` entry in `ui/package.json`, a `gallery.ts`
+  entry, `ui/tests/<name>.test.ts`, and keep `npm --prefix ui run build` under
+  the 25 KB gz size gate.
+- Only Lit at runtime; Lit stays a peer dependency (one Lit in the app).
+
+### Catalogue (one line each)
+
+- `nsb-button` any action; one `filled` per view; `danger solid` only to confirm a destructive act.
+- `nsb-icon-button` glyph-only action; always give it a `label`.
+- `nsb-text-field` free text, secrets, numbers with units, search.
+- `nsb-select` one of a known list; never a native `<select>`.
+- `nsb-switch` instant on/off (no Save button).
+- `nsb-checkbox` choices in lists, tables, dialogs; mixed for "some".
+- `nsb-segmented` 2-4 exclusive options side by side.
+- `nsb-slider` bounded number where the range matters.
+- `nsb-card` group of rows or a stat tile; `empty` for empty states.
+- `nsb-section` screen or Settings section heading with actions.
+- `nsb-divider` hairline between rows, groups, toolbar items.
+- `nsb-row` every form or Settings line (see the row rule).
+- `nsb-chip` short status or id labels; `source` for credential sources.
+- `nsb-badge` count or "new" dot on a rail item or tab.
+- `nsb-status-dot` sandbox state next to its name.
+- `nsb-tooltip` names an icon button (label + shortcut); never interactive content.
+- `nsb-toast` / `toast()` something finished or failed, out of the way.
+- `nsb-banner` a problem with the app itself, under the title bar.
+- `nsb-progress` work under way; determinate when known.
+- `nsb-skeleton` first loads over 300 ms, shaped like the content.
+- `nsb-dialog` short modal decision, above all a destructive confirm (`tone="danger"`).
+- `nsb-menu` row actions and overflow lists anchored to a button.
+- `nsb-sheet` forms and detail needing more room than a dialog (side or bottom).
+- `nsb-tabs` views of one thing (Overview / Logs / Files).
+- `nsb-nav-list` / `nsb-nav-item` places in the app: main rail (`variant="rail"`), Settings sidebar.
+- `nsb-table` records with columns, selection and row actions.
+
+## 3. The row rule (Settings and every form)
+
+Label (and its help text under it) on the **left**; the control (select, field,
+switch, segmented, slider, button) at the **right end** of the row. One
+`nsb-row` per line. Help text goes under the label, **never under the control**.
+The control is at most 65 % of the row width. Applies to every Settings section
+and every future form.
+
+Right:
+
+```html
+<nsb-row label="Default agent" help="Used when a new sandbox does not name one.">
+  <nsb-select .options=${agents} .value=${agent}></nsb-select>
+</nsb-row>
+```
+
+Wrong (control inline under the label, help below the control, own layout):
+
+```html
+<div class="my-row">
+  <label>Default agent</label>
+  <nsb-select></nsb-select>
+  <small>Used when a new sandbox does not name one.</small>
+</div>
+```
+
+## 4. Icons
+
+Monochrome stroke SVGs like the main rail (`desktop/src/components/icons.ts`:
+`ICONS`, `strokeIconStyles`): 24x24 grid, 18 px, `currentColor`, stroke 1.6,
+round caps. Muted by default, accent when active. No coloured tiles. Toolbar
+icons are the 16 px `BAR_ICONS`. New icons are added to `icons.ts` from the
+sketch's symbols.
+
+## 5. Tokens and theming
+
+- Colours, spacing, radii, shadows and motion come only from tokens
+  (`ui/src/tokens.css`, app `desktop/src/styles/tokens.css`). No hard-coded hex,
+  px durations or easings in components.
+- Kit components read tokens through private `--_*` names with dark fallbacks;
+  keep that pattern.
+- Check dark and light both, for every change.
+
+## 6. Motion (subtle)
+
+- Durations: fast 120 / base 200 / slow 320 ms (`--motion-fast|base|slow`).
+- Easings: the Material 3 set (`--ease-standard`, `--ease-emphasized`,
+  `--ease-decelerate`, `--ease-accelerate`). No bounce, no overshoot.
+- Reduced motion (`prefers-reduced-motion`, or `data-motion="reduce"` on
+  `<html>`): no movement or scale; every transition is a 120 ms opacity fade.
+- Sheet: 24 px slide + fade.
+
+## 7. Copy
+
+"New sandbox", never "New agent". Sentence case for labels, titles, buttons.
+
+## 8. No mock data, and test hygiene
+
+- The app has no mock. `desktop/scripts/assert-no-mock.mjs` (run by
+  `npm --prefix desktop run build`) fails if the Playwright stub reaches `dist/`.
+- Tests use the Vitest IPC stub (`desktop/tests/support/ipc.ts`) and the
+  Playwright stub (`desktop/e2e/support/`, injected by `openScreen`).
+- Tests never touch the real HOME, `~/.nanosandbox` or the Keychain (use
+  `NANOSB_HOME=$(mktemp -d)`); provider key values never cross IPC.
+
+## 9. Known kit limits (do not work around silently)
+
+- Toasts are inert behind an open modal (`nsb-dialog` / `nsb-sheet`); shown and
+  announced, buttons work again after the modal closes.
+- `nsb-tooltip` `aria-describedby` does not reach the inner focusable of a kit
+  host (`nsb-icon-button`, `nsb-button`); give the host a `label`.
+- Overlay `close` does not bubble: listen on the dialog or sheet itself.
+- Native form behaviour (submit, reset, fieldset) is verified in browsers only,
+  not in happy-dom.
+
+## 10. Verify
+
+```bash
+npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build   # incl. 25 KB gz gate
+npm --prefix desktop ci && npm --prefix desktop test
+npm --prefix desktop run build                                            # tsc + vite + no-mock gate
+npm --prefix desktop run test:e2e
+NSB_PARITY=1 npm --prefix desktop exec playwright test e2e/parity.spec.ts # parity captures (see parity/README.md)
+npm --prefix ui run dev                                                   # gallery: /gallery.html
+```
+
+Docs move with the change: update `docs/desktop-ui.md`, `ui/README.md` and
+`docs/desktop.md` when rules or components change.

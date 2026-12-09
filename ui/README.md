@@ -5,6 +5,7 @@ on [Lit](https://lit.dev) only. The desktop app (`desktop/`) uses it today; the
 web app can install it later. The binding visual and behaviour reference is
 the approved gallery sketch
 [`desktop/design/sketches/ui-kit.html`](../desktop/design/sketches/ui-kit.html).
+The app-level UI guidelines are in [`docs/desktop-ui.md`](../docs/desktop-ui.md).
 
 ```bash
 npm --prefix ui ci

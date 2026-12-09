@@ -1,0 +1,137 @@
+# Desktop UI guidelines
+
+How to build UI for Nanosandbox Desktop. The agent-facing version is the
+project skill
+[`.claude/skills/nanosandbox-desktop-ui/SKILL.md`](../.claude/skills/nanosandbox-desktop-ui/SKILL.md);
+keep the two in agreement. Architecture and runtime notes are in
+[`desktop.md`](desktop.md); the kit's API is in [`ui/README.md`](../ui/README.md).
+
+## Sketch first
+
+`desktop/design/sketches/index.html` is the binding visual spec for the app and
+`desktop/design/sketches/ui-kit.html` the binding reference for the kit. Change
+the sketch first, get it approved, then change the app or kit. A UI change
+re-captures the affected pairs in `desktop/design/parity/` and keeps that
+folder's list of remaining differences current.
+
+## The kit
+
+`@nanosandbox/ui` (`ui/`) holds the design tokens and the `nsb-*` Lit
+components. The app is migrating onto it screen by screen; do not hand-roll a
+control the kit already has. If a control is missing, add it to the kit: draw it
+in `ui-kit.html`, add `ui/src/<name>.ts`, export it (index, `KIT_TAGS`,
+`package.json` `exports`), show it in `gallery.ts`, add `ui/tests/<name>.test.ts`,
+and stay under the 25 KB gz size gate (`npm --prefix ui run build`).
+
+Import per-component entries in the app (`@nanosandbox/ui/button`), never the
+index: the app still defines some `nsb-*` tags of its own (`nsb-toast`,
+`nsb-split-button`, `settings-row`) and defining a tag twice throws.
+
+| Tag | Use it for |
+|-----|------------|
+| `nsb-button` | Any action. One `filled` per view; `danger solid` only to confirm a destructive act. |
+| `nsb-icon-button` | A glyph-only action (always with a `label`). |
+| `nsb-text-field` | Free text, secrets, numbers with units, search. |
+| `nsb-select` | One of a known list; never a native `<select>`. |
+| `nsb-switch` | An instant on/off setting (no Save button). |
+| `nsb-checkbox` | Choices in lists, tables, dialogs; mixed for "some". |
+| `nsb-segmented` | 2-4 exclusive options side by side. |
+| `nsb-slider` | A bounded number where the range matters. |
+| `nsb-card` | A group of rows or a stat tile; `empty` for empty states. |
+| `nsb-section` | A screen or Settings section heading with actions. |
+| `nsb-divider` | Hairlines between rows, groups, toolbar items. |
+| `nsb-row` | Every form or Settings line (the row rule below). |
+| `nsb-chip` | Short status or id labels; `source` for credential sources. |
+| `nsb-badge` | A count or "new" dot on a rail item or tab. |
+| `nsb-status-dot` | A sandbox's state next to its name. |
+| `nsb-tooltip` | Naming an icon button (label + shortcut); never interactive content. |
+| `nsb-toast` / `toast()` | Something finished or failed, out of the way. |
+| `nsb-banner` | A problem with the app itself, under the title bar. |
+| `nsb-progress` | Work under way; determinate when known. |
+| `nsb-skeleton` | First loads over 300 ms, shaped like the content. |
+| `nsb-dialog` | A short modal decision, above all a destructive confirm. |
+| `nsb-menu` | Row actions and overflow lists anchored to a button. |
+| `nsb-sheet` | Forms and detail needing more room than a dialog. |
+| `nsb-tabs` | Views of one thing (Overview / Logs / Files). |
+| `nsb-nav-list` / `nsb-nav-item` | Places in the app: main rail, Settings sidebar. |
+| `nsb-table` | Records with columns, selection and row actions. |
+
+## The row rule
+
+In Settings sections and every other form, each line is one `nsb-row`: the
+label, with its help text under it, on the **left**; the control (select,
+field, switch, segmented control, slider, button) at the **right end**. Help
+text never goes under the control. The control takes at most 65 % of the row.
+
+```text
+Right
++----------------------------------------------------------------+
+| Default agent                                  [ claude      v ] |
+| Used when a new sandbox does not name one.                       |
++----------------------------------------------------------------+
+
+Wrong
++----------------------------------------------------------------+
+| Default agent  [ claude v ]                                      |
+|                Used when a new sandbox does not name one.        |
++----------------------------------------------------------------+
+```
+
+```html
+<nsb-row label="Default agent" help="Used when a new sandbox does not name one.">
+  <nsb-select .options=${agents} .value=${agent}></nsb-select>
+</nsb-row>
+```
+
+## Icons
+
+Monochrome stroke SVGs like the main rail (`desktop/src/components/icons.ts`):
+24x24 grid, 18 px, `currentColor`, stroke 1.6, round caps; muted by default,
+accent when active. No coloured tiles. Toolbar icons are the 16 px `BAR_ICONS`.
+
+## Tokens and theming
+
+Colours, spacing, radii, shadows and motion come only from tokens
+(`ui/src/tokens.css`; app `desktop/src/styles/tokens.css`). No hard-coded hex in
+components. Check dark and light for every change.
+
+## Motion
+
+Subtle, Material 3: durations fast 120 / base 200 / slow 320 ms, the M3
+easings, no bounce. Reduced motion (OS setting, or `data-motion="reduce"` on
+`<html>`) removes movement and scale; every transition becomes a 120 ms opacity
+fade. A sheet slides 24 px and fades.
+
+## Copy
+
+"New sandbox", never "New agent". Sentence case.
+
+## Tests and mock data
+
+The app has no mock: `npm --prefix desktop run build` runs
+`desktop/scripts/assert-no-mock.mjs`, which fails if the test stub reaches
+`dist/`. Tests use the Vitest IPC stub (`desktop/tests/support/ipc.ts`) and the
+Playwright stub (`desktop/e2e/support/`). Tests never touch the real HOME,
+`~/.nanosandbox` or the Keychain, and provider key values never cross IPC.
+
+## Known kit limits
+
+- Toasts are inert behind an open `nsb-dialog` / `nsb-sheet`: shown and
+  announced, buttons work again once the modal closes.
+- `nsb-tooltip` `aria-describedby` does not reach the inner focusable of a kit
+  host; the host's `label` carries the name.
+- Overlay `close` does not bubble: listen on the dialog or sheet itself.
+- Native form behaviour (submit, reset, fieldset) is only verified in browsers.
+
+## Verification
+
+```bash
+npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build
+npm --prefix desktop ci && npm --prefix desktop test
+npm --prefix desktop run build
+npm --prefix desktop run test:e2e
+NSB_PARITY=1 npm --prefix desktop exec playwright test e2e/parity.spec.ts
+```
+
+Gallery: `npm --prefix ui run dev`, then `/gallery.html`. Parity captures are
+described in [`desktop/design/parity/README.md`](../desktop/design/parity/README.md).
