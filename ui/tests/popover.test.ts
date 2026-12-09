@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { AnchoredPopover, placeAnchored } from "../src/internal/popover";
 
 const viewport = { width: 1000, height: 800 };
@@ -44,6 +44,8 @@ function setup(topLayer: boolean) {
   document.body.append(host);
   trigger.getBoundingClientRect = () => new DOMRect(100, 700, 200, 28);
   Object.defineProperty(surface, "offsetHeight", { value: 200 });
+  Object.defineProperty(surface, "clientHeight", { value: 198 });
+  Object.defineProperty(surface, "scrollHeight", { configurable: true, value: 198 });
   Object.defineProperty(surface, "offsetWidth", { value: 240 });
   let shown = 0;
   if (topLayer) {
@@ -103,6 +105,26 @@ describe("AnchoredPopover", () => {
     pop.show();
     expect(surface.style.position).toBe("");
     expect(events).toEqual(["up"]);
+    pop.release();
+  });
+
+  it("ignores scrolling inside the surface: no re-place, scrollTop and maxHeight kept", () => {
+    const { surface, pop } = setup(true);
+    // A list taller than the room: it scrolls inside its max-height.
+    Object.defineProperty(surface, "scrollHeight", { configurable: true, value: 898 });
+    pop.show();
+    const maxHeight = surface.style.maxHeight;
+    expect(maxHeight).toBe(`${700 - 4 - 8}px`);
+    surface.scrollTop = 120;
+    const place = vi.spyOn(pop, "place");
+    surface.dispatchEvent(new Event("scroll"));
+    expect(place).not.toHaveBeenCalled();
+    expect(surface.scrollTop).toBe(120);
+    expect(surface.style.maxHeight).toBe(maxHeight);
+    // A page scroll still re-places, without clearing max-height first.
+    document.body.dispatchEvent(new Event("scroll"));
+    expect(place).toHaveBeenCalledTimes(1);
+    expect(surface.style.maxHeight).toBe(maxHeight);
     pop.release();
   });
 });

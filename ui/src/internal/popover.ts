@@ -56,7 +56,13 @@ export interface AnchoredOptions {
 
 export class AnchoredPopover {
   private active = false;
-  private readonly reposition = () => this.place();
+  /** Scroll/resize while open; scrolling inside the surface itself is ignored. */
+  private readonly reposition = (e: Event) => {
+    const surface = this.o.surface();
+    const origin = e.composedPath()[0] ?? e.target;
+    if (surface && origin instanceof Node && surface.contains(origin)) return;
+    this.place();
+  };
   private readonly outside = (e: Event) => {
     if (!e.composedPath().includes(this.o.host)) this.o.onDismiss();
   };
@@ -95,9 +101,10 @@ export class AnchoredPopover {
     const a = anchor.getBoundingClientRect();
     // Fixed and sized from the anchor before measuring: percentages in the
     // surface's own CSS would otherwise resolve against the viewport.
-    if (topLayer)
-      Object.assign(surface.style, { position: "fixed", inset: "auto", margin: "0", minWidth: `${a.width}px`, maxHeight: "" });
-    const size = { width: surface.offsetWidth, height: surface.offsetHeight };
+    if (topLayer) Object.assign(surface.style, { position: "fixed", inset: "auto", margin: "0", minWidth: `${a.width}px` });
+    // Natural height without touching max-height (clearing it would resize the
+    // box and clamp its scrollTop): content height plus borders.
+    const size = { width: surface.offsetWidth, height: surface.scrollHeight + surface.offsetHeight - surface.clientHeight };
     const p = placeAnchored(a, size, { width: window.innerWidth, height: window.innerHeight });
     if (topLayer)
       Object.assign(surface.style, { top: `${p.top}px`, left: `${p.left}px`, maxHeight: size.height > p.room ? `${p.room}px` : "" });
