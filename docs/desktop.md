@@ -502,7 +502,9 @@ Where a new sandbox's environment comes from, later wins
 1. **App-wide variables** (Settings → Environment).
 2. **Provider keys** the agent accepts, and the keys you added for it (the
    resolver: app environment → login-shell import → keychain).
-3. **The sandbox's env file** (`--env-file`, *Load .env file* in the sheet).
+3. **The sandbox's env file** (`--env-file`, *Load .env file* in the sheet),
+   read with the same `.env` parser as the import (`env_vars::read_dotenv`:
+   quotes, `export`, comments; at most 256 KiB; a symlink is followed).
 4. **The sandbox's own variables** (the sheet's *Environment* section,
    `NewAgentReq.env`; later the sandbox's panel).
 5. **`--use-env` picks** (explicit, highest).
@@ -559,7 +561,11 @@ progress and failure show on the pane and in the notifications.
 Security: no DTO carries a secret's value (`EnvInput`, the only type with
 one, drops it when serialized and never prints it); nothing logs one; no file
 holds one (`settings.json` drops a secret's value it finds, with a notice).
-An import never sends a secret-looking value to the WebView. Tests use the
+An import's preview withholds the values of secret-looking rows (their
+names contain KEY, TOKEN, SECRET, PASS, PWD, CREDENTIAL, AUTH or PRIVATE) and
+reads the file again in Rust on save; **the values of the other rows are sent
+to the WebView** so the preview can show them — a secret under an ordinary
+name is shown there until it is marked *Secret*. Tests use the
 in-memory keychain and temp dirs only.
 
 #### Provider keys: security

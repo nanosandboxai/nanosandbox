@@ -411,8 +411,9 @@ pub fn parse_dotenv(text: &str) -> ParsedEnv {
     out
 }
 
-/// Read and parse a `.env` file for an import: a regular UTF-8 file of at
-/// most [`IMPORT_MAX`] bytes.
+/// Read and parse a `.env` file — the one parser for imports, previews and
+/// a sandbox's env file at creation: a regular UTF-8 file of at most
+/// [`IMPORT_MAX`] bytes (a symlink to one is followed).
 pub fn read_dotenv(path: &Path) -> Result<ParsedEnv, ApiError> {
     let shown = path.display();
     let meta = std::fs::metadata(path).map_err(|e| {
@@ -428,7 +429,7 @@ pub fn read_dotenv(path: &Path) -> Result<ParsedEnv, ApiError> {
     }
     if meta.len() > IMPORT_MAX {
         return Err(conflict(format!(
-            "{shown} is larger than {} KiB; an env file that big is not imported",
+            "{shown} is larger than {} KiB; use a smaller env file",
             IMPORT_MAX / 1024
         )));
     }
@@ -891,7 +892,7 @@ impl SandboxEnvStore {
     /// cannot be read is refused.
     pub fn set_env_file(&self, sandbox: &str, path: Option<PathBuf>) -> Result<(), ApiError> {
         if let Some(p) = &path {
-            crate::new_agent::parse_env_file(p).map_err(conflict)?;
+            read_dotenv(p)?;
         }
         let _g = self.guard();
         let mut file = self.load(sandbox)?;
@@ -926,7 +927,10 @@ impl SandboxEnvStore {
         let _g = self.guard();
         let mut vars = Vec::new();
         for input in &req.env {
-            let value = input.value.clone().unwrap_or_default();
+            let value = input
+                .value
+                .clone()
+                .ok_or_else(|| conflict(format!("type a value for {}", input.name)))?;
             if input.secret {
                 store
                     .set(&sandbox_account(sandbox, &input.name), &value)
@@ -1032,10 +1036,10 @@ impl SandboxEnvStore {
         let mut inherited = app_rows(settings, store);
         let mut env_file_error = None;
         if let Some(path) = &file.env_file {
-            match crate::new_agent::parse_env_file(path) {
-                Ok(pairs) => {
+            match read_dotenv(path) {
+                Ok(parsed) => {
                     let names: BTreeMap<String, ()> =
-                        pairs.into_iter().map(|(k, _)| (k, ())).collect();
+                        parsed.vars.into_iter().map(|(_, k, _)| (k, ())).collect();
                     inherited.extend(names.into_keys().map(|name| EnvRow {
                         name,
                         value: None,
@@ -1044,7 +1048,7 @@ impl SandboxEnvStore {
                         missing: false,
                     }));
                 }
-                Err(e) => env_file_error = Some(e),
+                Err(e) => env_file_error = Some(e.message),
             }
         }
         Ok(SandboxEnv {

@@ -671,3 +671,40 @@ fn stop_for_recreate_keeps_the_pane() {
         .stop_for_recreate(id, &Killer(Err(ApiErrorCode::NotFound)))
         .is_ok());
 }
+
+#[test]
+fn creation_reads_the_env_file_with_the_same_parser() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("agent.env");
+    std::fs::write(&file, "export QUOTED=\"a b\\nc\" # note\nBAD LINE\nPLAIN=v\n").unwrap();
+    let req = NewAgentReq {
+        agent: "claude".into(),
+        env_file: Some(file),
+        ..NewAgentReq::default()
+    };
+    let env = agent_env(&req, &|_| None, &[], &EnvLayers::default()).unwrap();
+    assert_eq!(env.get("QUOTED").map(String::as_str), Some("a b\nc"));
+    assert_eq!(env.get("PLAIN").map(String::as_str), Some("v"));
+    let missing = NewAgentReq {
+        agent: "claude".into(),
+        env_file: Some(dir.path().join("gone.env")),
+        ..NewAgentReq::default()
+    };
+    let err = agent_env(&missing, &|_| None, &[], &EnvLayers::default()).unwrap_err();
+    assert!(err.message.starts_with("could not read"), "{}", err.message);
+}
+
+#[test]
+fn record_created_refuses_a_variable_without_a_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let sb = SandboxEnvStore::new(dir.path().to_path_buf());
+    let store = MemoryStore::default();
+    let req = NewAgentReq {
+        agent: "claude".into(),
+        env: vec![input("NOVALUE", None, true)],
+        ..NewAgentReq::default()
+    };
+    let err = sb.record_created(&store, "box", &req).unwrap_err();
+    assert!(err.message.contains("type a value for NOVALUE"));
+    assert_eq!(store.get("sandbox:box:NOVALUE").unwrap(), None);
+}

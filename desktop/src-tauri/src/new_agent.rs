@@ -263,38 +263,6 @@ fn conflict(message: impl Into<String>) -> ApiError {
     ApiError::new(ApiErrorCode::Conflict, message)
 }
 
-/// `KEY=value` lines of an env file, with the TUI's guards (no symlinks, a
-/// regular file, at most 1 MiB).
-pub fn parse_env_file(path: &Path) -> Result<Vec<(String, String)>, String> {
-    const MAX_ENV_FILE: u64 = 1 << 20;
-    let shown = path.display();
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(format!("env file '{shown}' is a symlink; refusing"))
-        }
-        Ok(meta) if !meta.is_file() => {
-            return Err(format!("env file '{shown}' is not a regular file"))
-        }
-        Ok(meta) if meta.len() > MAX_ENV_FILE => {
-            return Err(format!(
-                "env file '{shown}' is too large ({} bytes; max {MAX_ENV_FILE})",
-                meta.len()
-            ))
-        }
-        Ok(_) => {}
-        Err(e) => return Err(format!("failed to access env file '{shown}': {e}")),
-    }
-    let content = std::fs::read_to_string(path)
-        .map_err(|e| format!("failed to read env file '{shown}': {e}"))?;
-    Ok(content
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(|l| l.split_once('='))
-        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        .collect())
-}
-
 /// The variables a sandbox gets besides its provider keys, already
 /// resolved to values ([`crate::env_vars`]).
 #[derive(Default)]
@@ -332,7 +300,8 @@ pub fn agent_env(
         }
     }
     if let Some(file) = &req.env_file {
-        env.extend(parse_env_file(file).map_err(conflict)?);
+        let parsed = crate::env_vars::read_dotenv(file)?;
+        env.extend(parsed.vars.into_iter().map(|(_, k, v)| (k, v)));
     }
     env.extend(layers.sandbox.iter().cloned());
     if req.agent == "goose" {
