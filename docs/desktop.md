@@ -297,7 +297,7 @@ bottom.
 |---|---|
 | Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the side drawer (focused pane's facts, changed files, View diff, **Upload…**, Env, MCP). Upload… sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the drawer, the result in the output area |
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, the detail drawer (Overview, Logs, Files, Snapshots, Env), and [Import sandbox.yml](#import-sandboxyml) |
-| Images, Volumes | The shared image cache; volumes (through a running sandbox) |
+| Images, Volumes | The shared image cache; the host's volumes (no sandbox needs to run) |
 | Secrets | Secret **names** across every running sandbox (Name / Sandbox / Remove (x icon), with a confirm), Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new sandboxes read provider keys through [Settings → Provider keys](#settings) (app environment, login shell, keychain). With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name |
 | Settings (gear) | [Settings](#settings): Sandboxes, Provider keys, Runtime & storage, Terminal & appearance, About — a sub-navigation with *Find a setting* and one section at a time |
 
@@ -798,9 +798,6 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   from Finder/Dock does not inherit the login shell's environment, so
   "pass from environment" in the New sandbox sheet does not see keys exported in
   `~/.zshrc`. Use an env file or secrets, or start the app from a terminal.
-- **Volumes need a running sandbox.** The helper serves volume verbs through a
-  sandbox's supervisor, so the Volumes view lists through the first running
-  sandbox and says so when none runs.
 - **Image usage can be unknown.** While a directory under
   `$NANOSB_HOME/sandboxes` has no readable `config.json` (a create in
   progress, or a stray dir), the Images view still lists the cache but shows

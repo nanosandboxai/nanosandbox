@@ -3,7 +3,7 @@
 // outside src/, is bundled by e2e/support/global-setup.ts and injected with
 // `page.addInitScript` (e2e/support/app.ts `openScreen`), where it replaces
 // `window.__TAURI_INTERNALS__` before the app boots. Screens:
-// ws|ws-grid|sb|vol|img|img-nocap|first|new|pal|secrets|settings|import (plus a
+// ws|ws-grid|sb|vol|vol-idle|img|img-nocap|first|new|pal|secrets|settings|import (plus a
 // drawer tab, logs|files|snapshots|env, on `sb`). scripts/assert-no-mock.mjs
 // fails the build if STUB_MARKER ever reaches dist/. It answers every IPC
 // command with the same sample data the sketch shows: claude a3f9c1 / codex 7be210 / goose c41d08
@@ -45,9 +45,9 @@ import { gridDims } from "../../src/workspace";
 /** A string only the stub contains; the build asserts dist/ lacks it. */
 export const STUB_MARKER = "nsb-dev-mock-ipc";
 
-export type StubScreen = "ws" | "ws-grid" | "sb" | "vol" | "img" | "img-nocap" | "first" | "new" | "pal" | "secrets" | "settings" | "import";
+export type StubScreen = "ws" | "ws-grid" | "sb" | "vol" | "vol-idle" | "img" | "img-nocap" | "first" | "new" | "pal" | "secrets" | "settings" | "import";
 
-const SCREENS: readonly StubScreen[] = ["ws", "ws-grid", "sb", "vol", "img", "img-nocap", "first", "new", "pal", "secrets", "settings", "import"];
+const SCREENS: readonly StubScreen[] = ["ws", "ws-grid", "sb", "vol", "vol-idle", "img", "img-nocap", "first", "new", "pal", "secrets", "settings", "import"];
 
 const TABS: readonly DrawerTab[] = ["overview", "logs", "files", "snapshots", "env"];
 
@@ -349,7 +349,10 @@ class StubBackend {
 
   constructor(private readonly screen: StubScreen) {
     this.snap = workspace(screen);
-    this.rows = sandboxes(Date.now());
+    // `vol-idle`: no sandbox is running, yet the Volumes view still lists
+    // (the helper serves the volume verbs itself).
+    const rows = sandboxes(Date.now());
+    this.rows = screen === "vol-idle" ? rows.map((r): SandboxRow => ({ ...r, state: "stopped" })) : rows;
     // The sketch's title bar: "◇ nanosandbox · main ▾".
     const running = this.rows.filter((r) => r.state === "running").map((r) => r.name);
     this.pages = new PagesStub(PROJECT, running, BOOTSTRAP);
@@ -533,7 +536,7 @@ export function installStub(value: string): StubScreen | null {
 /** Put the mounted shell into the sketch screen's state. */
 export async function showScreen(shell: NsbShell, screen: StubScreen, tab: DrawerTab = "overview"): Promise<void> {
   if (screen === "sb" || screen === "import") shell.view = "sandboxes";
-  if (screen === "vol") shell.view = "volumes";
+  if (screen === "vol" || screen === "vol-idle") shell.view = "volumes";
   if (screen === "img" || screen === "img-nocap") shell.view = "images";
   if (screen === "secrets") shell.view = "secrets";
   if (screen === "settings") shell.view = "settings";

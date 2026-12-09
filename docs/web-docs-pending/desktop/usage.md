@@ -191,8 +191,9 @@ pulls with per-layer progress (cancellable), removes and prunes. Removal is
 refused for an image a running sandbox uses. See
 [Image cache](https://nanosandboxai.github.io/docs/architecture/images) for the rules.
 
-**Volumes** lists, creates, removes and browses volumes. The runtime serves
-volume operations through a running sandbox, so the view needs one.
+**Volumes** lists, creates, removes and browses the host's volumes
+(`$NANOSB_HOME/volumes`); no sandbox needs to be running. Removing a volume a
+running sandbox mounts is refused: stop that sandbox first.
 
 ## Secrets
 

@@ -42,6 +42,16 @@ test("volumes_lists_and_confirms_remove", async ({ page }) => {
   await expect(view.getByRole("alertdialog", { name: "Remove volume scratch?" })).toBeVisible();
 });
 
+// The helper serves volumes without a sandbox: with every sandbox stopped the
+// list still loads, and no "start a sandbox" notice appears.
+test("volumes_list_with_no_running_sandbox", async ({ page }) => {
+  await openScreen(page, "vol-idle");
+  const view = page.locator("nsb-volumes");
+  await expect(view.locator(".sub")).toHaveText("3 · 2.1 GB");
+  await expect(view.getByRole("row", { name: /scratch/ })).toBeVisible();
+  await expect(view).not.toContainText("running sandbox");
+});
+
 // At the default 1180 × 720 window with the drawer open, the Sandboxes table
 // fits beside the drawer: no sideways scroll, every row action in view.
 test("row_actions_stay_visible_with_the_drawer_open", async ({ page }) => {

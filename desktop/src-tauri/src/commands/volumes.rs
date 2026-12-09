@@ -1,25 +1,24 @@
 //! Volumes view (sketch screen 5, lower half): list, create, remove, browse.
 //!
-//! The runtime's volume registry is global (`$NANOSB_HOME/volumes`), but the
-//! helper serves the volume verbs through a sandbox's supervisor, so they need
-//! one running sandbox to go through. "Mounted in" comes from each sandbox's
-//! `config.json` mounts.
+//! The runtime's volume registry is global (`$NANOSB_HOME/volumes`) and the
+//! helper serves the host-level volume verbs itself (no sandbox name), so
+//! none of this needs a running sandbox. The helper refuses to remove a
+//! volume a running sandbox mounts (`invalid_state` → [`ApiErrorCode::Conflict`]).
+//! "Mounted in" comes from each sandbox's `config.json` mounts
+//! ([`nanosb_host::mounts::read_mounts`]).
 
 use std::path::{Path, PathBuf};
 
-use nanosb_client::protocol::{SandboxInfo, SandboxState, VolumeInfo, VolumeSpec};
+use nanosb_client::protocol::{VolumeInfo, VolumeSpec};
 use nanosb_client::SandboxClient;
+use nanosb_host::mounts::{read_mounts, SandboxMount};
 use serde::Serialize;
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 use ts_rs::TS;
 
 use super::sandboxes::{blocking, connect, require_cap};
-use crate::error::{ApiError, ApiErrorCode};
-
-/// Why the list is empty when no sandbox runs.
-pub const NEEDS_RUNNING: &str =
-    "Volumes are served through a running sandbox: start one to list or create volumes.";
+use crate::error::ApiError;
 
 /// One volume row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -36,61 +35,6 @@ pub struct VolumeRow {
     pub quota_bytes: Option<u64>,
     /// `sandbox:/guest/path` for every sandbox that mounts it.
     pub mounted_in: Vec<String>,
-}
-
-/// A host path some sandbox mounts at `guest_path`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SandboxMount {
-    pub sandbox: String,
-    pub host_path: String,
-    pub guest_path: String,
-}
-
-/// The mounts in `<root>/<name>/config.json` for each of `sandboxes`
-/// (unreadable configs are skipped).
-pub fn read_mounts(root: &Path, sandboxes: &[String]) -> Vec<SandboxMount> {
-    let mut out = Vec::new();
-    for name in sandboxes {
-        let Ok(text) = std::fs::read_to_string(root.join(name).join("config.json")) else {
-            continue;
-        };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
-            eprintln!("nanosb-desktop: unreadable config.json for '{name}'");
-            continue;
-        };
-        for m in v
-            .get("mounts")
-            .and_then(|m| m.as_array())
-            .into_iter()
-            .flatten()
-        {
-            let field = |k: &str| m.get(k).and_then(|x| x.as_str()).map(str::to_string);
-            if let (Some(host_path), Some(guest_path)) =
-                (field("host_path"), field("container_path"))
-            {
-                out.push(SandboxMount {
-                    sandbox: name.clone(),
-                    host_path,
-                    guest_path,
-                });
-            }
-        }
-    }
-    out
-}
-
-/// The running sandbox volume verbs go through (first by name).
-pub fn via_sandbox(infos: &[SandboxInfo]) -> Result<String, ApiError> {
-    let mut running: Vec<&str> = infos
-        .iter()
-        .filter(|i| i.state == SandboxState::Running)
-        .map(|i| i.name.as_str())
-        .collect();
-    running.sort_unstable();
-    running
-        .first()
-        .map(|n| n.to_string())
-        .ok_or_else(|| ApiError::new(ApiErrorCode::Conflict, NEEDS_RUNNING))
 }
 
 /// `dir`, or `disk-image · ext4`.
@@ -125,17 +69,15 @@ pub fn rows(volumes: Vec<VolumeInfo>, mounts: &[SandboxMount]) -> Vec<VolumeRow>
         .collect()
 }
 
-/// Every volume, through the first running sandbox.
+/// Every volume in the host registry, with the sandboxes mounting each.
 pub fn list(
     client: &SandboxClient,
     capabilities: &[String],
     sandboxes_root: &Path,
 ) -> Result<Vec<VolumeRow>, ApiError> {
     require_cap(capabilities, "volumes")?;
-    let infos = client.list(true)?;
-    let via = via_sandbox(&infos)?;
-    let volumes = client.sandbox(via).volume_list()?;
-    let names: Vec<String> = infos.into_iter().map(|i| i.name).collect();
+    let volumes = client.volume_list()?;
+    let names: Vec<String> = client.list(true)?.into_iter().map(|i| i.name).collect();
     Ok(rows(volumes, &read_mounts(sandboxes_root, &names)))
 }
 
@@ -147,8 +89,7 @@ pub fn create(
     quota_bytes: Option<u64>,
 ) -> Result<VolumeRow, ApiError> {
     require_cap(capabilities, "volumes")?;
-    let via = via_sandbox(&client.list(false)?)?;
-    let info = client.sandbox(via).volume_create(VolumeSpec {
+    let info = client.volume_create(VolumeSpec {
         name: name.to_string(),
         dir: None,
         disk_image: None,
@@ -158,11 +99,11 @@ pub fn create(
     Ok(rows(vec![info], &[]).remove(0))
 }
 
-/// Remove volume `name` (an external backing dir is left alone by the runtime).
+/// Remove volume `name` (an external backing dir is left alone by the
+/// runtime). A volume a running sandbox mounts is refused with `Conflict`.
 pub fn remove(client: &SandboxClient, capabilities: &[String], name: &str) -> Result<(), ApiError> {
     require_cap(capabilities, "volumes")?;
-    let via = via_sandbox(&client.list(false)?)?;
-    client.sandbox(via).volume_remove(name)?;
+    client.volume_remove(name)?;
     Ok(())
 }
 
@@ -173,8 +114,7 @@ pub fn host_path(
     name: &str,
 ) -> Result<PathBuf, ApiError> {
     require_cap(capabilities, "volumes")?;
-    let via = via_sandbox(&client.list(false)?)?;
-    Ok(client.sandbox(via).volume_fs(name)?)
+    Ok(client.volume_fs(name)?)
 }
 
 #[tauri::command]
@@ -227,10 +167,13 @@ pub async fn volume_browse(app: AppHandle, name: String) -> Result<(), ApiError>
 
 #[cfg(test)]
 mod tests {
-    use nanosb_client::protocol::{Response, SandboxList};
+    use nanosb_client::protocol::{
+        ErrorCode, ProtocolError, Response, SandboxInfo, SandboxList, SandboxState,
+    };
     use nanosb_client::testserver::FakeHelper;
 
     use super::*;
+    use crate::error::ApiErrorCode;
 
     fn caps() -> Vec<String> {
         vec!["lifecycle".into(), "volumes".into()]
@@ -262,8 +205,16 @@ mod tests {
         }
     }
 
+    /// The helper's frames for this test, decoded.
+    fn sent(h: &FakeHelper) -> Vec<serde_json::Value> {
+        h.requests()
+            .iter()
+            .map(|r| serde_json::from_str(r).unwrap())
+            .collect()
+    }
+
     #[test]
-    fn list_goes_through_a_running_sandbox_and_finds_mounts() {
+    fn list_is_host_level_and_finds_mounts() {
         let root = tempfile::tempdir().unwrap();
         let cfg = root.path().join("pg-test");
         std::fs::create_dir_all(&cfg).unwrap();
@@ -273,36 +224,79 @@ mod tests {
         )
         .unwrap();
         let h = FakeHelper::start();
-        h.push_response(&Response::List(SandboxList {
-            sandboxes: vec![
-                info("zz", SandboxState::Stopped),
-                info("pg-test", SandboxState::Running),
-            ],
-            next_cursor: None,
-        }));
         h.push_response(&Response::Volumes {
             volumes: vec![
                 vol("pg-data", None, Some("/v/pg.img")),
                 vol("scratch", Some("/v/scratch"), None),
             ],
         });
+        h.push_response(&Response::List(SandboxList {
+            sandboxes: vec![info("pg-test", SandboxState::Stopped)],
+            next_cursor: None,
+        }));
         let client = SandboxClient::connect(h.path()).unwrap();
         let got = list(&client, &caps(), root.path()).unwrap();
         assert_eq!(got[0].backing, "disk-image · ext4");
         assert_eq!(got[0].mounted_in, vec!["pg-test:/var/lib/postgresql"]);
         assert_eq!(got[1].backing, "dir");
         assert!(got[1].mounted_in.is_empty());
-        assert!(
-            h.requests()[1].contains(r#""name":"pg-test""#),
-            "{:?}",
-            h.requests()
+        let reqs = sent(&h);
+        assert_eq!(reqs[0]["type"], "volume_list");
+        assert!(reqs[0].get("name").is_none(), "{reqs:?}");
+    }
+
+    /// No sandbox runs (none exists at all): list, create, remove and browse
+    /// still reach the helper, with no sandbox name.
+    #[test]
+    fn volumes_work_with_no_running_sandbox() {
+        let root = tempfile::tempdir().unwrap();
+        let h = FakeHelper::start();
+        h.push_response(&Response::Volumes { volumes: vec![] });
+        h.push_response(&Response::List(SandboxList {
+            sandboxes: vec![],
+            next_cursor: None,
+        }));
+        h.push_response(&Response::Volume(vol("scratch", Some("/v/scratch"), None)));
+        h.push_response(&Response::Volume(vol("scratch", Some("/v/scratch"), None)));
+        h.push_response(&Response::Ok {
+            version: "1".into(),
+        });
+        let client = SandboxClient::connect(h.path()).unwrap();
+        assert!(list(&client, &caps(), root.path()).unwrap().is_empty());
+        let row = create(&client, &caps(), "scratch", None).unwrap();
+        assert_eq!(row.host_path.as_deref(), Some("/v/scratch"));
+        assert_eq!(
+            host_path(&client, &caps(), "scratch").unwrap(),
+            PathBuf::from("/v/scratch")
+        );
+        remove(&client, &caps(), "scratch").unwrap();
+        let types: Vec<String> = sent(&h)
+            .iter()
+            .filter(|r| r["type"] != "list")
+            .inspect(|r| assert!(r.get("name").is_none(), "{r}"))
+            .map(|r| r["type"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            types,
+            [
+                "volume_list",
+                "volume_create",
+                "volume_get",
+                "volume_remove"
+            ]
         );
     }
 
     #[test]
-    fn without_a_running_sandbox_the_list_says_why() {
-        let err = via_sandbox(&[info("a", SandboxState::Stopped)]).unwrap_err();
+    fn removing_a_mounted_volume_is_a_conflict() {
+        let h = FakeHelper::start();
+        h.push_response(&Response::Error(ProtocolError::new(
+            ErrorCode::InvalidState,
+            "volume 'pg-data' is mounted by running sandbox(es): pg-test; stop them first",
+        )));
+        let client = SandboxClient::connect(h.path()).unwrap();
+        let err = remove(&client, &caps(), "pg-data").unwrap_err();
         assert_eq!(err.code, ApiErrorCode::Conflict);
-        assert_eq!(err.message, NEEDS_RUNNING);
+        assert!(err.message.contains("pg-test"), "{}", err.message);
     }
 }
