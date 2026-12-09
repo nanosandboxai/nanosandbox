@@ -42,6 +42,8 @@
   --sans:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
   /* radii */
   --radius-xs:4px; --radius-sm:6px; --radius-md:8px; --radius-lg:10px; --radius-xl:12px; --radius-full:999px;
+  /* one width for every input-type control in a row: text, number, select, slider, segmented */
+  --nsb-control-width:280px;
   /* elevation */
   --shadow-1:0 1px 2px rgba(0,0,0,.35);
   --shadow-2:0 12px 30px rgba(0,0,0,.5);
@@ -138,7 +140,7 @@ button{font:inherit;color:inherit}
 /* ── nsb-text-field ── */
 .field{display:inline-flex;flex-direction:column;gap:5px;min-width:0}
 .field-label{font-size:12px;font-weight:500;color:var(--text-subtle)}
-.text-field{display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;min-width:0;width:220px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-input);color:var(--text);cursor:text;transition:border-color var(--motion-fast) var(--ease-standard),box-shadow var(--motion-fast) var(--ease-standard)}
+.text-field{display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;min-width:0;width:var(--nsb-control-width);border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg-input);color:var(--text);cursor:text;transition:border-color var(--motion-fast) var(--ease-standard),box-shadow var(--motion-fast) var(--ease-standard)}
 .text-field input{all:unset;flex:1;min-width:0;font:12px/1 var(--sans);color:var(--text)}
 .text-field input::placeholder{color:var(--text-muted)}
 .text-field input.mono-input{font:11.5px/1 var(--mono)}
@@ -148,6 +150,9 @@ button{font:inherit;color:inherit}
 .text-field.is-error:focus-within,.text-field.is-error.is-focus{box-shadow:0 0 0 3px rgba(var(--err-rgb),.16)}
 .text-field.is-disabled{opacity:var(--state-disabled);pointer-events:none}
 .text-field .affix{font:11.5px var(--mono);color:var(--text-muted);white-space:nowrap}
+/* number: value right, placeholder left, the unit 8 px after the input */
+.text-field input+.affix{margin-left:2px}
+.text-field input[inputmode="numeric"]:placeholder-shown{text-align:left!important}
 .text-field .lead{color:var(--text-muted)}
 .text-field .icon-button{margin-right:-6px;--h:22px}
 .text-field .icon-button .i{width:14px;height:14px}
@@ -161,7 +166,7 @@ button{font:inherit;color:inherit}
 .help .i{width:13px;height:13px}
 
 /* ── nsb-select ── */
-.select{justify-content:space-between;cursor:pointer;width:200px;font:12px/1 var(--sans);text-align:left}
+.select{justify-content:space-between;cursor:pointer;width:var(--nsb-control-width);font:12px/1 var(--sans);text-align:left}
 .select .val{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .select .val .muted{font-family:var(--mono);font-size:11px}
 .select .chev{color:var(--text-muted);transition:transform var(--motion-base) var(--ease-standard)}
@@ -216,9 +221,9 @@ button{font:inherit;color:inherit}
 .checkbox:has(input:disabled){cursor:default;color:var(--text-muted)}
 
 /* ── nsb-segmented ── */
-.segmented{position:relative;display:inline-flex;padding:2px;gap:0;border:1px solid var(--border);border-radius:var(--radius-sm);isolation:isolate}
+.segmented{position:relative;display:inline-flex;width:var(--nsb-control-width);padding:2px;gap:0;border:1px solid var(--border);border-radius:var(--radius-sm);isolation:isolate}
 .segmented .ind{position:absolute;z-index:-1;top:2px;bottom:2px;left:0;width:0;border-radius:var(--radius-xs);background:var(--bg-elevated);box-shadow:inset 0 0 0 1px var(--border),var(--shadow-1);transition:transform var(--move-indicator) var(--ease-standard),width var(--move-indicator) var(--ease-standard)}
-.segmented button{all:unset;display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 10px;border-radius:var(--radius-xs);font:500 12px/1 var(--sans);color:var(--text-muted);cursor:pointer;transition:color var(--motion-fast) var(--ease-standard)}
+.segmented button{all:unset;flex:1 1 0;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:22px;padding:0 10px;border-radius:var(--radius-xs);font:500 12px/1 var(--sans);color:var(--text-muted);cursor:pointer;transition:color var(--motion-fast) var(--ease-standard)}
 .segmented button .i{width:13px;height:13px}
 .segmented button:hover,.segmented button.is-hover{color:var(--text-subtle)}
 .segmented button[aria-pressed="true"]{color:var(--text)}
@@ -226,8 +231,8 @@ button{font:inherit;color:inherit}
 .segmented.is-disabled{opacity:var(--state-disabled);pointer-events:none}
 
 /* ── nsb-slider ── */
-.slider{display:inline-flex;align-items:center;gap:10px}
-.slider input{appearance:none;width:160px;height:18px;margin:0;background:transparent;cursor:pointer;--val:50%}
+.slider{display:inline-flex;align-items:center;gap:10px;width:var(--nsb-control-width)}
+.slider input{appearance:none;flex:1;min-width:0;height:18px;margin:0;background:transparent;cursor:pointer;--val:50%}
 .slider input::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:linear-gradient(to right,var(--accent) var(--val),var(--border-strong) var(--val))}
 .slider input::-webkit-slider-thumb{appearance:none;width:14px;height:14px;margin-top:-5px;border-radius:50%;background:#fff;border:2px solid var(--accent);transition:box-shadow var(--motion-fast) var(--ease-standard)}
 .slider input:hover::-webkit-slider-thumb,.slider input.is-hover::-webkit-slider-thumb{box-shadow:0 0 0 6px rgba(var(--accent-rgb),.14)}
@@ -932,7 +937,7 @@ button{font:inherit;color:inherit}
         </div>
       </div>
       <div class="g-dont">
-        <div class="yes"><svg class="i"><use href="#i-ok"/></svg><span>Help text sits under the label. Several controls in one row wrap right-aligned. Rows are ≥ 44 px with a hairline between them.</span></div>
+        <div class="yes"><svg class="i"><use href="#i-ok"/></svg><span>Help text sits under the label. Text, number, select, slider and segmented controls are all <span class="mono">--nsb-control-width</span> (280 px), so a card's controls share one left edge; below 480 px they go full width under the label. Switches and checkboxes sit at the right end. Rows are ≥ 44 px with a hairline between them.</span></div>
         <div class="no"><svg class="i"><use href="#i-err"/></svg><span>No help under the control, no label above a lone field in a form, no centred controls, no full-width selects inside a row.</span></div>
       </div>
     </div>
@@ -946,8 +951,9 @@ button{font:inherit;color:inherit}
       </div>
       <div class="card">
         <h4>New sandbox</h4><p class="hint">Pre-filled in the New sandbox sheet.</p>
-        <div class="row"><div class="lab"><label>Default agent</label></div><div class="ctl"><button class="text-field select" style="width:170px"><span class="val">Claude Code</span><svg class="i sm chev"><use href="#i-chev-down"/></svg></button></div></div>
+        <div class="row"><div class="lab"><label>Default agent</label></div><div class="ctl"><button class="text-field select"><span class="val">Claude Code</span><svg class="i sm chev"><use href="#i-chev-down"/></svg></button></div></div>
         <div class="row"><div class="lab"><label>Project</label><span class="help">Last used, or start with no project.</span></div><div class="ctl"><div class="segmented" role="group"><span class="ind"></span><button aria-pressed="true">Last used</button><button aria-pressed="false">Ask</button></div></div></div>
+        <div class="row"><div class="lab"><label>vCPUs</label></div><div class="ctl"><div class="text-field"><input inputmode="numeric" placeholder="Agent default" aria-label="vCPUs" style="text-align:right"><span class="affix">vCPU</span><span class="stepper"><button type="button" aria-label="Less"><svg class="i sm"><use href="#i-minus"/></svg></button><button type="button" aria-label="More"><svg class="i sm"><use href="#i-plus"/></svg></button></span></div></div></div>
         <div class="row"><div class="lab"><label>Memory</label><span class="help">Per sandbox. Blank uses the agent's value.</span></div><div class="ctl"><span class="slider"><input type="range" min="1" max="16" value="4" data-unit=" GB" aria-label="Memory"><output>4 GB</output></span></div></div>
         <div class="row"><div class="lab"><label>Auto-start on launch</label></div><div class="ctl"><button class="switch fr" role="switch" aria-checked="false" aria-label="Auto-start"></button></div></div>
         <div class="row"><div class="lab"><label>Env file</label><span class="help">Loaded before the app env.</span></div><div class="ctl"><span class="mono">~/.config/nanosb/.env</span><button class="button outline sm sl fr">Choose file</button></div></div>
@@ -1526,7 +1532,7 @@ const SHEET = live => `<header><h3>Environment</h3><span class="chip soft">api-r
   <div class="content">
     <div class="row"><div class="lab"><label>Env file</label><span class="help">Loaded first.</span></div><div class="ctl"><button class="button outline sm sl fr">Choose file</button></div></div>
     <div class="row"><div class="lab"><label>Login shell</label><span class="help">Import known keys.</span></div><div class="ctl"><button class="switch fr" role="switch" aria-checked="true" aria-label="Login shell"></button></div></div>
-    <div class="row"><div class="lab"><label>Permissions</label></div><div class="ctl"><span class="text-field select" style="width:130px"><span class="val">default</span>${icon("chev-down", "i sm chev")}</span></div></div>
+    <div class="row"><div class="lab"><label>Permissions</label></div><div class="ctl"><span class="text-field select"><span class="val">default</span>${icon("chev-down", "i sm chev")}</span></div></div>
     <div class="row"><div class="lab"><label>ANTHROPIC_API_KEY</label></div><div class="ctl"><span class="chip ok">● Keychain</span></div></div>
   </div>
   <footer><button class="button ghost sl fr" ${live ? "data-close" : ""}>Cancel</button><button class="button filled sl fr" ${live ? "data-close" : ""}>Save</button></footer>`;

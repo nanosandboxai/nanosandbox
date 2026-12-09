@@ -537,7 +537,7 @@ function layout(): TemplateResult {
           </nsb-row>
         </div>
         <div class="g-cols">
-          <span class="g-cap">Do: help text sits under the label. Several controls in one row wrap right-aligned. Rows are ≥ 44 px with a hairline between them.</span>
+          <span class="g-cap">Do: help text sits under the label. Text, number, select, slider and segmented controls are all <code>--nsb-control-width</code> (280 px), so a card's controls share one left edge; below 480 px they go full width under the label. Rows are ≥ 44 px with a hairline between them.</span>
           <span class="g-cap">Don't: no help under the control, no label above a lone field in a form, no centred controls, no full-width selects inside a row.</span>
         </div>
       </div>
@@ -546,10 +546,13 @@ function layout(): TemplateResult {
       <nsb-section overline="Settings" heading="Sandboxes" sub="What New sandbox starts with.">
         <nsb-button slot="actions" variant="ghost" size="sm">Reset</nsb-button>
         <nsb-card heading="New sandbox" hint="Pre-filled in the New sandbox sheet.">
-          <nsb-row label="Default agent"><nsb-select style="width:170px" .options=${AGENTS} value="claude"></nsb-select></nsb-row>
+          <nsb-row label="Default agent"><nsb-select .options=${AGENTS} value="claude"></nsb-select></nsb-row>
           <nsb-row label="Project" help="Last used, or start with no project.">
             <nsb-segmented .options=${[{ value: "last", label: "Last used" }, { value: "ask", label: "Ask" }]} value="last"></nsb-segmented>
           </nsb-row>
+          <nsb-row label="vCPUs"
+            ><nsb-text-field type="number" min="1" placeholder="Agent default"><span slot="suffix">vCPU</span></nsb-text-field></nsb-row
+          >
           <nsb-row label="Memory" help="Per sandbox. Blank uses the agent's value.">
             <nsb-slider min="1" max="16" value="4" unit=" GB"></nsb-slider>
           </nsb-row>
@@ -768,7 +771,7 @@ function sheetContent(): TemplateResult {
     <nsb-row label="Env file" help="Loaded first."><nsb-button size="sm">Choose file</nsb-button></nsb-row>
     <nsb-row label="Login shell" help="Import known keys."><nsb-switch checked></nsb-switch></nsb-row>
     <nsb-row label="Permissions"
-      ><nsb-select size="sm" style="width:130px" .options=${[{ value: "default", label: "default" }, { value: "strict", label: "strict" }]} value="default"></nsb-select
+      ><nsb-select size="sm" .options=${[{ value: "default", label: "default" }, { value: "strict", label: "strict" }]} value="default"></nsb-select
     ></nsb-row>
     <nsb-row label="ANTHROPIC_API_KEY"><nsb-chip source="keychain"></nsb-chip></nsb-row>
     <nsb-button slot="footer" variant="ghost" data-close="cancel">Cancel</nsb-button>

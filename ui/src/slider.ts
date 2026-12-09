@@ -10,7 +10,8 @@ export interface NumberDetail {
 
 /**
  * `<nsb-slider>`: a range (`role="slider"`) that always shows its value
- * (`value` + `unit`, e.g. "4 GB") and snaps to `step`. ←/↓ and →/↑ step,
+ * (`value` + `unit`, e.g. "4 GB") and snaps to `step`; track and value fit
+ * in `--nsb-control-width` (280 px). ←/↓ and →/↑ step,
  * PageDown/PageUp move a tenth of the range, Home/End jump to the ends.
  * Fires `input` while it moves and `change` when it settles, both with
  * `{ value }`. `label` is the accessible name. Form-associated (resets to
@@ -45,6 +46,8 @@ export class NsbSlider extends FormElement {
         display: inline-flex;
         align-items: center;
         gap: 10px;
+        width: var(--_control-w);
+        min-width: 0;
         vertical-align: middle;
       }
       :host([hidden]) {
@@ -53,7 +56,8 @@ export class NsbSlider extends FormElement {
       input {
         appearance: none;
         -webkit-appearance: none;
-        width: var(--slider-width, 160px);
+        flex: 1;
+        min-width: 0;
         height: 18px;
         margin: 0;
         background: transparent;

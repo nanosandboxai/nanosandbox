@@ -74,6 +74,10 @@
   --sp-24: 24px;
   --sp-32: 32px;
 
+  /* one width for every input-type control in a row (text, number, select,
+     slider, segmented), so a card's controls share one left edge */
+  --nsb-control-width: 280px;
+
   /* radii */
   --radius-xs: 4px;
   --radius-sm: 6px;

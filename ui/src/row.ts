@@ -20,8 +20,10 @@ const namedByContent = (el: Element) => el.localName === "nsb-checkbox" && Boole
  * form/settings row and the project rule "label left, control right". Label
  * and help sit on the LEFT (help under the label, never under the control);
  * the slotted control(s) sit at the row's RIGHT END in a column of at most
- * 65 %, wrapping right-aligned. On narrow widths the control drops below
- * the label, still at the right end. Rows are ≥ 44 px with a hairline
+ * 65 %, wrapping right-aligned. Input-type controls (text, number, select,
+ * slider, segmented) are all `--nsb-control-width` wide, so every row of a
+ * card shares one left and one right edge for them. Below 480 px the
+ * control goes full width under the label. Rows are ≥ 44 px with a hairline
  * between them. Slots: default (controls), `label`, `help` (rich text).
  * A slotted kit control without a `label` of its own gets the row's label
  * as its accessible name (and follows it when the row's label changes), and
@@ -48,6 +50,7 @@ export class NsbRow extends LitElement {
     css`
       :host {
         display: block;
+        container: nsb-row / inline-size;
       }
       :host([hidden]) {
         display: none;
@@ -94,6 +97,19 @@ export class NsbRow extends LitElement {
       }
       ::slotted([slot="help"]) {
         font: inherit;
+      }
+      @container nsb-row (max-width: 479px) {
+        .ctl {
+          flex-basis: 100%;
+          max-width: 100%;
+        }
+        ::slotted(nsb-text-field),
+        ::slotted(nsb-select),
+        ::slotted(nsb-slider),
+        ::slotted(nsb-segmented) {
+          flex: 1;
+          width: auto;
+        }
       }
     `
   ];

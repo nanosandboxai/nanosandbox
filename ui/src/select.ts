@@ -19,7 +19,7 @@ export interface SelectOption {
 }
 
 /**
- * `<nsb-select>`: a custom popover listbox (not a native `<select>`), set
+ * `<nsb-select>`: a custom popover listbox (not a native `<select>`), `--nsb-control-width` wide (280 px), set
  * through `.options`. The trigger is a select-only combobox: focus stays on
  * it and `aria-activedescendant` points at the highlighted option. ↑/↓ move
  * (wrapping, skipping disabled options), Home/End, type to jump, Enter/Space
@@ -101,7 +101,7 @@ export class NsbSelect extends FormElement {
         display: inline-flex;
         flex-direction: column;
         gap: 5px;
-        width: 200px;
+        width: var(--_control-w);
         min-width: 0;
         vertical-align: middle;
       }

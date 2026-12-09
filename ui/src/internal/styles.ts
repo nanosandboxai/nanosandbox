@@ -36,6 +36,7 @@ export const tokens = css`
     --_scrim: var(--scrim, rgba(8, 7, 13, 0.72));
     --_sans: var(--sans, Inter, system-ui, sans-serif);
     --_mono: var(--mono, "JetBrains Mono", ui-monospace, monospace);
+    --_control-w: var(--nsb-control-width, 280px);
     --_r-xs: var(--radius-xs, 4px);
     --_r-sm: var(--radius-sm, 6px);
     --_r-md: var(--radius-md, 8px);

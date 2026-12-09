@@ -90,6 +90,17 @@ states in the gallery; the doc comment at the top of its file is the API.
 - **Label left, control right.** In forms and settings every control sits in
   an `nsb-row`: label and help on the left, the control at the row's right end
   (≤ 65 % of the row). Help text goes under the label, never under the control.
+- **One control width.** `nsb-text-field`, `nsb-select`, `nsb-slider` (track
+  and value readout inside) and `nsb-segmented` (segments share it equally)
+  are all `--nsb-control-width` wide: **280 px**, one size token in
+  `src/tokens.css` (the same in dark and light). So every row of a card puts
+  them at one left and one right edge. Below 480 px an `nsb-row` puts the
+  control full width under its label (a container query on the row).
+  `nsb-switch`, `nsb-checkbox` and buttons keep their own size at the row's
+  right end. Apps set no widths of their own on these controls; set the token
+  instead. A number field keeps its placeholder ("Agent default") left, its
+  value right, the unit as a muted `suffix` 8 px after it and the stepper
+  inside the same width.
 - **Accessible by default.** Each component carries its role, `aria-*`,
   keyboard handling, a `:focus-visible` ring and a disabled state.
 - **Form controls.** Value-holding controls (text field, select, switch,

@@ -17,7 +17,8 @@ export interface SegmentedOption {
 
 /**
  * `<nsb-segmented>`: 2–4 exclusive options as a radiogroup, set through
- * `.options`. A sliding indicator sits under the selected item. ←/→ (and
+ * `.options`, `--nsb-control-width` wide (280 px) with the segments sharing
+ * it equally. A sliding indicator sits under the selected item. ←/→ (and
  * ↑/↓) move and select, wrapping and skipping disabled items; Home/End;
  * only the selected item is in the tab order. Fires `change` with
  * `{ value }`. `label` names the group. Form-associated (resets to its
@@ -45,6 +46,8 @@ export class NsbSegmented extends FormElement {
     css`
       :host {
         display: inline-flex;
+        width: var(--_control-w);
+        min-width: 0;
         vertical-align: middle;
       }
       :host([hidden]) {
@@ -52,7 +55,9 @@ export class NsbSegmented extends FormElement {
       }
       .group {
         position: relative;
-        display: inline-flex;
+        flex: 1;
+        display: flex;
+        min-width: 0;
         padding: 2px;
         border: 1px solid var(--_border);
         border-radius: var(--_r-sm);
@@ -81,8 +86,11 @@ export class NsbSegmented extends FormElement {
           width var(--_move-ind) var(--_ease);
       }
       .item {
+        flex: 1 1 0;
+        min-width: 0;
         display: inline-flex;
         align-items: center;
+        justify-content: center;
         gap: 6px;
         height: 22px;
         padding: 0 10px;

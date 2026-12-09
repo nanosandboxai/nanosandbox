@@ -12,10 +12,11 @@ export interface ValueDetail {
 }
 
 /**
- * `<nsb-text-field>`: the 28 px field. `type` text / password (with a
- * reveal toggle) / number (right-aligned, `suffix` slot for the unit, a
- * stepper and ↑/↓, clamped to `min`/`max` in `step`s) / search (leading
- * glyph). Slots `prefix` and `suffix` hold affixes. `help` is drawn under
+ * `<nsb-text-field>`: the 28 px field, `--nsb-control-width` wide (280 px).
+ * `type` text / password (with a reveal toggle) / number (value right-aligned,
+ * placeholder left-aligned, `suffix` slot for the muted unit 8 px after it, a
+ * stepper inside the same width and ↑/↓, clamped to `min`/`max` in `step`s) /
+ * search (leading glyph). Slots `prefix` and `suffix` hold affixes. `help` is drawn under
  * the field; `error` replaces it, sets aria-invalid and is announced through
  * aria-describedby. `label` is the accessible name (`nsb-row` fills it in).
  * Number values are clamped to `min`/`max` on blur and change. Fires
@@ -70,7 +71,7 @@ export class NsbTextField extends FormElement {
         display: inline-flex;
         flex-direction: column;
         gap: 5px;
-        width: 220px;
+        width: var(--_control-w);
         min-width: 0;
         vertical-align: middle;
       }
@@ -129,6 +130,9 @@ export class NsbTextField extends FormElement {
       :host([type="number"]) input {
         text-align: right;
       }
+      :host([type="number"]) input:placeholder-shown {
+        text-align: left;
+      }
       input::-webkit-search-cancel-button {
         display: none;
       }
@@ -137,6 +141,9 @@ export class NsbTextField extends FormElement {
         font: 11.5px var(--_mono);
         color: var(--_text-muted);
         white-space: nowrap;
+      }
+      ::slotted([slot="suffix"]) {
+        margin-left: 2px;
       }
       .lead {
         width: 14px;
