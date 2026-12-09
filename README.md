@@ -260,7 +260,7 @@ sandboxes:
       enabled: false      # Docker starts a dockerd in the VM when enabled
       runtime: dockerd    # only dockerd is supported
       storage_driver: overlay2  # overlay2 (default) | vfs
-      data_size_bytes: 21474836480  # minimum 1 GiB
+      data_size_bytes: 21474836480  # minimum 1 GiB; sparse file, not reserved up front (warns if host free space is lower)
       network: host       # host (default) | bridge (bridge requires the docker_bridge capability)
       socket: /var/run/docker.sock  # must be under /run or /var/run
     mounts:

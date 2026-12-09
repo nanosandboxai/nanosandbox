@@ -4,79 +4,42 @@
 //! command line and daemon.json come from the pure `docker_plan` module.
 
 use crate::diag;
-use exec_agent::docker_plan::{daemon_json, dockerd_args};
+use exec_agent::docker_plan::{
+    daemon_json, data_disk_tag, dockerd_args, needs_resize, plan_disk, select_data_disk, DiskAction,
+};
 use runtime_config::{DockerConfig, DockerNetwork};
 
-/// Find a virtio-blk device by its serial (`/sys/block/<dev>/serial`). The
-/// host attaches the Docker data disk with block_id `diskN`, which libkrun
-/// exposes as the device serial.
-fn find_block_device_by_serial(tag: &str) -> Option<String> {
-    find_block_device(|serial| serial == tag)
-}
-
-/// Fallback lookup: any block device whose serial starts with `prefix`.
-fn find_block_device_by_serial_prefix(prefix: &str) -> Option<String> {
-    find_block_device(|serial| serial.starts_with(prefix))
-}
-
-fn find_block_device(pred: impl Fn(&str) -> bool) -> Option<String> {
-    let sys_block = std::path::Path::new("/sys/block");
-    let entries = std::fs::read_dir(sys_block).ok()?;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with("loop")
-            || name.starts_with("ram")
-            || name.starts_with("dm-")
-            || name.starts_with("sr")
-        {
-            continue;
-        }
-        let serial_path = entry.path().join("serial");
-        if let Ok(serial) = std::fs::read_to_string(&serial_path) {
-            if pred(serial.trim()) {
-                return Some(format!("/dev/{}", name));
-            }
-        }
-    }
-    None
-}
-
-/// True when `dev` carries an ext2/3/4 superblock (magic `0x53 0xEF` at
-/// offset 1080, little-endian). Any read error is treated as "not ext4".
-fn has_ext4_signature(dev: &str) -> bool {
-    use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(dev) else {
-        return false;
+/// List `(dev_path, serial)` for every virtio-blk device exposing a serial in
+/// `/sys/block/<dev>/serial`. The host attaches the Docker data disk with
+/// block_id `diskN`, which libkrun exposes as the device serial.
+fn list_block_devices() -> Vec<(String, String)> {
+    let Ok(entries) = std::fs::read_dir("/sys/block") else {
+        return Vec::new();
     };
-    if f.seek(SeekFrom::Start(1080)).is_err() {
-        return false;
-    }
-    let mut magic = [0u8; 2];
-    if f.read_exact(&mut magic).is_err() {
-        return false;
-    }
-    magic == [0x53, 0xEF]
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if ["loop", "ram", "dm-", "sr"]
+                .iter()
+                .any(|p| name.starts_with(p))
+            {
+                return None;
+            }
+            let serial = std::fs::read_to_string(entry.path().join("serial")).ok()?;
+            Some((format!("/dev/{}", name), serial.trim().to_string()))
+        })
+        .collect()
 }
 
-/// Parse `NANOSB_MOUNTS` for the Docker data-disk plan: the entry with
-/// `kind == "disk"` and `target == "/var/lib/docker"`, returning its tag.
-fn data_disk_plan() -> Option<(String, String)> {
-    let raw = std::env::var("NANOSB_MOUNTS").ok()?;
-    let mounts: Vec<serde_json::Value> = serde_json::from_str(&raw).ok()?;
-    for m in mounts {
-        let kind = m.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let target = m.get("target").and_then(|v| v.as_str()).unwrap_or("");
-        if kind == "disk" && target == "/var/lib/docker" {
-            let tag = m
-                .get("tag")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            return Some((tag, target.to_string()));
-        }
-    }
-    None
+/// Read up to the first 1 MiB of `dev`.
+fn read_disk_head(dev: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut buf = Vec::with_capacity(1 << 20);
+    std::fs::File::open(dev)?
+        .take(1 << 20)
+        .read_to_end(&mut buf)?;
+    Ok(buf)
 }
 
 fn proc_mount_has_target(target: &str) -> bool {
@@ -88,52 +51,92 @@ fn proc_mount_has_target(target: &str) -> bool {
         .any(|l| l.split_whitespace().nth(1) == Some(target))
 }
 
-/// Provision and mount the Docker data disk at /var/lib/docker. Formats it
-/// with ext4 (mkfs.ext4) when it carries no filesystem yet. Never fatal: any
-/// failure is logged and Docker continues on the overlay rootfs.
-fn mount_docker_data_disk() {
-    let target = "/var/lib/docker";
-    if proc_mount_has_target(target) {
-        return;
+/// Size in bytes of the block device (`/sys/block/<dev>/size` counts 512-byte
+/// sectors).
+fn device_bytes(dev: &str) -> Option<u64> {
+    let name = dev.strip_prefix("/dev/")?;
+    let sectors = std::fs::read_to_string(format!("/sys/block/{}/size", name)).ok()?;
+    sectors.trim().parse::<u64>().ok()?.checked_mul(512)
+}
+
+/// Size in bytes of the filesystem mounted at `path`.
+fn fs_bytes(path: &str) -> Option<u64> {
+    let c_path = std::ffi::CString::new(path).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c_path.as_ptr(), &mut st) } != 0 {
+        return None;
     }
-    let dev = data_disk_plan()
-        .and_then(|(tag, _)| find_block_device_by_serial(&tag))
-        .or_else(|| find_block_device_by_serial_prefix("disk"));
-    let Some(dev) = dev else {
-        diag("docker: no data disk found for /var/lib/docker; using rootfs storage");
+    Some((st.f_blocks as u64).saturating_mul(st.f_frsize as u64))
+}
+
+/// Grow the filesystem to fill a data disk the host enlarged. Best-effort.
+fn grow_filesystem(dev: &str, target: &str) {
+    let (Some(device), Some(fs)) = (device_bytes(dev), fs_bytes(target)) else {
         return;
     };
-    if !has_ext4_signature(&dev) {
-        diag(&format!("docker: formatting data disk {} with ext4", dev));
-        match std::process::Command::new("mkfs.ext4")
-            .args(["-F", "-q"])
-            .arg(&dev)
-            .status()
-        {
-            Ok(st) if st.success() => {}
-            Ok(st) => {
-                diag(&format!(
-                    "docker: mkfs.ext4 failed on {} with status {:?}",
+    if !needs_resize(device, fs) {
+        return;
+    }
+    diag(&format!(
+        "docker: growing filesystem on {} to {} bytes",
+        dev, device
+    ));
+    match std::process::Command::new("resize2fs").arg(dev).status() {
+        Ok(st) if st.success() => {}
+        Ok(st) => diag(&format!(
+            "docker: warning: resize2fs {} failed with status {:?}",
+            dev,
+            st.code()
+        )),
+        Err(e) => diag(&format!(
+            "docker: warning: failed to run resize2fs {}: {}",
+            dev, e
+        )),
+    }
+}
+
+/// Provision and mount the Docker data disk at /var/lib/docker. The disk is
+/// formatted with ext4 only when it is entirely blank; a disk with any other
+/// content is refused. Every failure is returned so the caller fails closed
+/// and never starts dockerd on the rootfs.
+fn mount_docker_data_disk() -> Result<(), String> {
+    let target = "/var/lib/docker";
+    if proc_mount_has_target(target) {
+        return Ok(());
+    }
+    let tag = std::env::var("NANOSB_MOUNTS")
+        .ok()
+        .and_then(|raw| data_disk_tag(&raw))
+        .ok_or("no docker data disk is configured for /var/lib/docker")?;
+    let dev = select_data_disk(&tag, &list_block_devices())
+        .ok_or_else(|| format!("docker data disk with serial {} not found", tag))?;
+    let head = read_disk_head(&dev).map_err(|e| format!("cannot read {}: {}", dev, e))?;
+    match plan_disk(&head) {
+        DiskAction::Refuse(reason) => return Err(format!("{}: {}", dev, reason)),
+        DiskAction::Format => {
+            diag(&format!(
+                "docker: formatting blank data disk {} with ext4",
+                dev
+            ));
+            let st = std::process::Command::new("mkfs.ext4")
+                .args(["-F", "-q"])
+                .arg(&dev)
+                .status()
+                .map_err(|e| format!("failed to run mkfs.ext4 on {}: {}", dev, e))?;
+            if !st.success() {
+                return Err(format!(
+                    "mkfs.ext4 failed on {} with status {:?}",
                     dev,
                     st.code()
                 ));
-                return;
-            }
-            Err(e) => {
-                diag(&format!(
-                    "docker: failed to run mkfs.ext4 on {}: {}",
-                    dev, e
-                ));
-                return;
             }
         }
+        DiskAction::Mount => {}
     }
-    if let Err(e) = std::fs::create_dir_all(target) {
-        diag(&format!("docker: failed to create {}: {}", target, e));
-    }
-    let c_dev = std::ffi::CString::new(dev.as_str()).unwrap();
-    let c_target = std::ffi::CString::new(target).unwrap();
-    let c_fs = std::ffi::CString::new("ext4").unwrap();
+    std::fs::create_dir_all(target).map_err(|e| format!("failed to create {}: {}", target, e))?;
+    let c_dev = std::ffi::CString::new(dev.as_str()).map_err(|e| e.to_string())?;
+    let c_target = std::ffi::CString::new(target).map_err(|e| e.to_string())?;
+    let c_fs = std::ffi::CString::new("ext4").map_err(|e| e.to_string())?;
     let rc = unsafe {
         libc::mount(
             c_dev.as_ptr(),
@@ -144,13 +147,15 @@ fn mount_docker_data_disk() {
         )
     };
     if rc != 0 {
-        diag(&format!(
-            "docker: failed to mount {} at {}: {}",
+        return Err(format!(
+            "failed to mount {} at {}: {}",
             dev,
             target,
             std::io::Error::last_os_error()
         ));
     }
+    grow_filesystem(&dev, target);
+    Ok(())
 }
 
 fn ensure_runtime_dirs() {
@@ -341,7 +346,7 @@ fn start_dockerd(cfg: &DockerConfig) {
 
 /// Background entry point: provision the data disk, daemon config, and start
 /// dockerd when `docker.enabled` is true. The shared `runtime_config` policy is
-/// enforced first. Every later step is logged and non-fatal; the vsock exec
+/// enforced first. The data disk is fail-closed (dockerd is not started without it); every later step is logged and non-fatal; the vsock exec
 /// listener is never blocked by this. `DOCKER_HOST` comes from the boot env.
 pub fn bootstrap(cfg: DockerConfig) {
     if !cfg.enabled {
@@ -354,7 +359,15 @@ pub fn bootstrap(cfg: DockerConfig) {
     ensure_runtime_dirs();
     ensure_run_tmpfs();
     ensure_cgroup2();
-    mount_docker_data_disk();
+    if let Err(reason) = mount_docker_data_disk() {
+        // Fail closed: never run dockerd on the rootfs. Task 5 records the
+        // `failed` status here.
+        diag(&format!(
+            "docker: data disk unavailable: {}; not starting dockerd",
+            reason
+        ));
+        return;
+    }
     write_daemon_json(&cfg);
     start_dockerd(&cfg);
     diag(&format!(

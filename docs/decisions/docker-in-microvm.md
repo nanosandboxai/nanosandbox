@@ -120,8 +120,7 @@ and omitted otherwise.
 
 **Tier 1 is implemented.** Setting `docker.enabled: true` provisions a sparse
 raw data disk (`disk_image: "raw"`, `fstype: "ext4"`) attached as virtio-blk
-with block_id `diskN`, mounts it at `/var/lib/docker` (formatting it with
-`mkfs.ext4` on first use), writes `/etc/docker/daemon.json`, and starts
+with block_id `diskN`, mounts it at `/var/lib/docker`, writes `/etc/docker/daemon.json`, and starts
 `dockerd` in the guest at boot with `--bridge=none --iptables=false
 --ip6tables=false`. `DOCKER_HOST` is set in the boot environment by the
 host runtime (the exec-agent no longer sets it). The guest exec-agent links
@@ -142,6 +141,20 @@ enables the bridge sysctls at boot, and passes no networking flags to
 `dockerd`: an `mtu` comes only from `daemon.json`, since a duplicate `--mtu`
 flag makes dockerd refuse to start). `docker run hello-world` works once the
 image is present because it needs no networking.
+
+**Data disk handling (fail closed).** The guest selects the disk whose virtio-blk
+serial equals the exact tag from `NANOSB_MOUNTS` (no prefix guessing), then
+inspects its first 1 MiB. It runs `mkfs.ext4` only when the disk is entirely
+blank; an ext4 disk is mounted as is; any other content is refused rather than
+formatted. A missing tag or device, a refused disk, or an `mkfs`/`mount`
+failure stops Docker: `dockerd` is not started and the failure is logged (the
+status report is added separately), never silently falling back to rootfs
+storage. Growth is applied on the next boot: when the host enlarges
+`docker-data.img` (it grows, never shrinks), the guest runs `resize2fs` after
+mounting if the device exceeds the filesystem by more than 1 MiB (a resize
+failure is only a warning). The sparse image is not reserved up front, so the
+host logs a warning when free space on the sandbox directory's filesystem is
+below `data_size_bytes`; it does not fail, since oversubscription is intended.
 
 **Live evidence (2026-10-19, macOS arm64, next mode).** With
 `claude-docker` from a local registry and a 4 GiB `data_size_bytes`, the sandbox
