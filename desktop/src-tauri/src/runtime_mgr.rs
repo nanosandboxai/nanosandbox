@@ -9,7 +9,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -17,6 +17,7 @@ use ts_rs::TS;
 
 use crate::dto::RuntimeUpdate;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::helper_diag;
 
 /// Where the helper the app is talking to came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -74,7 +75,27 @@ pub struct RuntimeCfg {
 
 /// Starts a helper. Injected so tests can record spawns instead of running one.
 pub trait Spawner {
-    fn spawn(&self, exe: &Path, socket: &Path) -> io::Result<()>;
+    /// Start `exe serve --socket <socket>`, its stderr appended to `log`.
+    fn spawn(&self, exe: &Path, socket: &Path, log: &Path) -> io::Result<SpawnedHelper>;
+}
+
+/// What [`ensure_with`] can learn about a helper it started: whether it has
+/// exited (and how). A helper that keeps running reports nothing.
+#[derive(Debug, Clone, Default)]
+pub struct SpawnedHelper {
+    exit: Arc<Mutex<Option<String>>>,
+}
+
+impl SpawnedHelper {
+    /// Record that the helper exited (`how`: e.g. `exit status: 1`).
+    pub fn mark_exited(&self, how: String) {
+        *self.exit.lock().unwrap_or_else(|p| p.into_inner()) = Some(how);
+    }
+
+    /// How the helper exited, if it has.
+    pub fn exited(&self) -> Option<String> {
+        self.exit.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
 }
 
 /// The helper executable name (Tauri `externalBin` / installed name).
@@ -145,7 +166,15 @@ pub fn ensure(cfg: &RuntimeCfg) -> Result<RuntimeStatus, ApiError> {
 ///    and only then resolve `nanosb-runtime`, spawn it detached and wait up to
 ///    `cfg.spawn_wait` for `hello`. The lock is held until `hello` answers, so
 ///    at most one front end spawns per `$NANOSB_HOME`.
+///
+/// A socket path that does not fit `sun_path` is reported before anything
+/// else (nothing can listen there, and a helper would only fail to bind). A
+/// helper that exits or does not answer is reported with the last line it
+/// wrote to `$NANOSB_HOME/logs/helper.log`.
 pub fn ensure_with(cfg: &RuntimeCfg, spawner: &dyn Spawner) -> Result<RuntimeStatus, ApiError> {
+    if let Some(e) = helper_diag::socket_path_error(&cfg.helper_socket, helper_diag::SUN_PATH_LEN) {
+        return Err(e);
+    }
     let resolved = resolve_runtime(cfg);
     let exe = resolved.as_ref().map(|(p, _)| p.clone());
     if let Some(found) = existing_helper(cfg, exe) {
@@ -169,7 +198,11 @@ pub fn ensure_with(cfg: &RuntimeCfg, spawner: &dyn Spawner) -> Result<RuntimeSta
         return found;
     }
 
-    spawner.spawn(&exe, &cfg.helper_socket).map_err(|e| {
+    let log = helper_diag::helper_log_path(&cfg.nanosb_home);
+    let from = helper_diag::prepare_log(&log).map_err(|e| {
+        ApiError::runtime_unavailable(format!("cannot open {}: {e}", log.display()))
+    })?;
+    let child = spawner.spawn(&exe, &cfg.helper_socket, &log).map_err(|e| {
         ApiError::runtime_unavailable(format!("failed to start {}: {e}", exe.display()))
     })?;
 
@@ -178,13 +211,30 @@ pub fn ensure_with(cfg: &RuntimeCfg, spawner: &dyn Spawner) -> Result<RuntimeSta
         if let Probe::Hello(h) = probe(&cfg.helper_socket, cfg.probe_timeout) {
             return Ok(status(cfg, h, source, Some(exe)));
         }
-        if std::time::Instant::now() >= deadline {
-            return Err(ApiError::runtime_unavailable(format!(
-                "started {} but it did not answer on {} within {} ms",
+        let exited = child.exited();
+        if exited.is_some() || std::time::Instant::now() >= deadline {
+            let tail = helper_diag::log_tail(&log, from);
+            let paths = format!(
+                "Helper: {}\nSocket: {}\nLog: {}",
                 exe.display(),
                 cfg.helper_socket.display(),
-                cfg.spawn_wait.as_millis()
-            )));
+                log.display()
+            );
+            let summary = match (exited, tail) {
+                (Some(_), Some(line)) => format!("Runtime helper exited: {line}."),
+                (Some(how), None) => {
+                    format!("Runtime helper exited ({how}) without an error message.")
+                }
+                (None, Some(line)) => format!(
+                    "Runtime helper did not answer within {} ms: {line}.",
+                    cfg.spawn_wait.as_millis()
+                ),
+                (None, None) => format!(
+                    "Runtime helper did not answer within {} ms.",
+                    cfg.spawn_wait.as_millis()
+                ),
+            };
+            return Err(ApiError::runtime_unavailable(format!("{summary}\n{paths}")));
         }
         std::thread::sleep(SPAWN_POLL);
     }
@@ -437,11 +487,12 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// Spawns `exe serve --socket <socket>` in a new session (`setsid`) so the
-/// helper outlives the app and is not hit by the app's terminal signals.
+/// helper outlives the app and is not hit by the app's terminal signals. Its
+/// stderr is appended to `log` (a file, never a pipe: see [`helper_diag`]).
 pub struct DetachedSpawner;
 
 impl Spawner for DetachedSpawner {
-    fn spawn(&self, exe: &Path, socket: &Path) -> io::Result<()> {
+    fn spawn(&self, exe: &Path, socket: &Path, log: &Path) -> io::Result<SpawnedHelper> {
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
 
@@ -451,7 +502,12 @@ impl Spawner for DetachedSpawner {
             .arg(socket)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(log)?,
+            );
         // SAFETY: `setsid` is async-signal-safe and touches no Rust state, so
         // it is sound to call between fork and exec.
         unsafe {
@@ -463,12 +519,18 @@ impl Spawner for DetachedSpawner {
             });
         }
         let mut child = cmd.spawn()?;
-        // Reap it if it exits while the app runs; after the app quits it is
-        // re-parented to init.
+        let spawned = SpawnedHelper::default();
+        let exited = spawned.clone();
+        // Reap it if it exits while the app runs (and say how); after the app
+        // quits it is re-parented to init.
         std::thread::spawn(move || {
-            let _ = child.wait();
+            let how = match child.wait() {
+                Ok(status) => status.to_string(),
+                Err(e) => format!("unknown exit: {e}"),
+            };
+            exited.mark_exited(how);
         });
-        Ok(())
+        Ok(spawned)
     }
 }
 

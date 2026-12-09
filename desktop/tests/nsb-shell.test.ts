@@ -147,6 +147,33 @@ describe("nsb-shell", () => {
     el.remove();
   });
 
+  it("unavailable_banner_shows_a_summary_and_details_and_keeps_retry", async () => {
+    const { splitMessage, SUMMARY_MAX } = await import("../src/components/shell-banner");
+    const message =
+      "NANOSB_HOME path is too long for a Unix socket (188 bytes, limit 104). Use a shorter NANOSB_HOME.\nSocket: /private/tmp/a/very/long/home/helper.sock";
+    boot.next = null;
+    boot.error = { code: "RuntimeUnavailable", message };
+    const el = await mount();
+    const banner = el.shadowRoot?.querySelector<HTMLElement>(".banner");
+    expect(banner?.querySelector(".msg")?.textContent?.replace(/\s+/g, " ").trim()).toBe(
+      "Runtime unavailable: NANOSB_HOME path is too long for a Unix socket (188 bytes, limit 104). Use a shorter NANOSB_HOME."
+    );
+    const details = banner?.querySelector("details");
+    expect(details?.open).toBe(false);
+    expect(details?.querySelector("summary")?.textContent?.trim()).toBe("Details");
+    expect(details?.querySelector("pre")?.textContent).toBe(message);
+    expect(banner?.querySelector(".msg")?.textContent).not.toContain("helper.sock");
+    boot.next = bootstrapFixture();
+    banner?.querySelector<HTMLButtonElement>("button")?.click();
+    await vi.waitFor(() => expect(el.error).toBeNull());
+    el.remove();
+    // One-line messages have no disclosure; long single lines are cut and keep the whole under Details.
+    expect(splitMessage("no helper on helper.sock")).toEqual({ summary: "no helper on helper.sock", details: null });
+    const long = `started ${"/x".repeat(120)} but it did not answer`;
+    const cut = splitMessage(long);
+    expect([cut.summary.length, cut.summary.endsWith("…"), cut.details]).toEqual([SUMMARY_MAX, true, long]);
+  });
+
   // Sketch `tpl-rail`: five items, a spacer, Settings; coral bar on the active
   // one; the Sandboxes badge counts running sandboxes.
   it("rail_has_the_sketch_items_and_badge", async () => {

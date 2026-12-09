@@ -4,10 +4,12 @@
 //! never links libkrun (`scripts/check-no-ffi.sh nanosb-desktop`).
 
 pub mod agents;
+pub mod backoff;
 pub mod bundled;
 pub mod commands;
 pub mod dto;
 pub mod error;
+pub mod helper_diag;
 pub mod import;
 pub mod keys;
 pub mod new_agent;

@@ -13,7 +13,7 @@ struct RecordingSpawner {
 }
 
 impl Spawner for RecordingSpawner {
-    fn spawn(&self, exe: &Path, socket: &Path) -> io::Result<()> {
+    fn spawn(&self, exe: &Path, socket: &Path, _log: &Path) -> io::Result<SpawnedHelper> {
         self.calls
             .lock()
             .unwrap()
@@ -22,7 +22,7 @@ impl Spawner for RecordingSpawner {
             let h = FakeHelper::bind(socket.to_path_buf(), PROTOCOL_VERSION, "0.3.0-test");
             self.started.lock().unwrap().push(h);
         }
-        Ok(())
+        Ok(SpawnedHelper::default())
     }
 }
 
@@ -347,7 +347,9 @@ fn detached_spawner_runs_serve_with_the_socket() {
     .unwrap();
     executable_mode(&script);
     let socket = dir.path().join("helper.sock");
-    DetachedSpawner.spawn(&script, &socket).unwrap();
+    DetachedSpawner
+        .spawn(&script, &socket, &dir.path().join("helper.log"))
+        .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while !out.exists() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
@@ -365,7 +367,7 @@ struct SlowSpawner {
 }
 
 impl Spawner for SlowSpawner {
-    fn spawn(&self, _exe: &Path, socket: &Path) -> io::Result<()> {
+    fn spawn(&self, _exe: &Path, socket: &Path, _log: &Path) -> io::Result<SpawnedHelper> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let socket = socket.to_path_buf();
         let started = std::sync::Arc::clone(&self.started);
@@ -374,7 +376,7 @@ impl Spawner for SlowSpawner {
             let h = FakeHelper::bind(socket, PROTOCOL_VERSION, "0.3.0-test");
             started.lock().unwrap().push(h);
         });
-        Ok(())
+        Ok(SpawnedHelper::default())
     }
 }
 
@@ -413,4 +415,111 @@ fn compatible_range_is_protocol_1x() {
     assert!(!is_compatible("2.0.0"));
     assert!(!is_compatible("2.1.0"));
     assert!(!is_compatible("0.9.0"));
+}
+
+/// A socket path of exactly `len` bytes under `dir`.
+fn socket_of_len(dir: &Path, len: usize) -> PathBuf {
+    let base = dir.join("h");
+    let pad = len - base.as_os_str().len() - "/helper.sock".len();
+    dir.join(format!("h{}", "x".repeat(pad)))
+        .join("helper.sock")
+}
+
+#[test]
+fn socket_path_too_long_is_reported_before_spawn() {
+    let dir = tempfile::tempdir().unwrap();
+    // Both platform limits (sun_path incl. NUL): macOS 104, Linux 108.
+    for limit in [104, 108] {
+        let fits = socket_of_len(dir.path(), limit - 1);
+        assert_eq!(fits.as_os_str().len(), limit - 1);
+        assert!(helper_diag::socket_path_error(&fits, limit).is_none());
+        let long = socket_of_len(dir.path(), limit);
+        let err = helper_diag::socket_path_error(&long, limit).expect("too long");
+        assert_eq!(err.code, crate::error::ApiErrorCode::RuntimeUnavailable);
+        assert!(
+            err.message.starts_with(&format!(
+                "NANOSB_HOME path is too long for a Unix socket ({limit} bytes, limit {limit}). \
+                 Use a shorter NANOSB_HOME."
+            )),
+            "{}",
+            err.message
+        );
+    }
+    // ensure: no spawn, no lock file, even with a helper to spawn.
+    let socket = socket_of_len(dir.path(), 188);
+    let bundled = executable(&dir.path().join("bundle/nanosb-runtime"));
+    let spawner = RecordingSpawner {
+        start_fake: true,
+        ..Default::default()
+    };
+    let c = cfg(dir.path(), &socket, Some(bundled));
+    let err = ensure_with(&c, &spawner).unwrap_err();
+    assert_eq!(err.code, crate::error::ApiErrorCode::RuntimeUnavailable);
+    assert!(err.message.contains("(188 bytes, limit"), "{}", err.message);
+    assert!(spawner.calls.lock().unwrap().is_empty());
+    assert!(!c.nanosb_home.join(SPAWN_LOCK_FILE).exists());
+}
+
+/// A fake `nanosb-runtime` that prints `line` to stderr, then runs `then`.
+fn failing_helper(dir: &Path, line: &str, then: &str) -> PathBuf {
+    let exe = dir.join("bundle/nanosb-runtime");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(
+        &exe,
+        format!("#!/bin/sh\necho starting >&2\necho '{line}' >&2\n{then}\n"),
+    )
+    .unwrap();
+    executable_mode(&exe);
+    exe
+}
+
+#[test]
+fn helper_stderr_tail_is_in_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("helper.sock");
+    // An older spawn's output is not this spawn's error.
+    let log = helper_diag::helper_log_path(&dir.path().join("home"));
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "an older failure\n").unwrap();
+
+    // Exits at once: reported as soon as it exits, with its last line.
+    let exe = failing_helper(
+        dir.path(),
+        "Error: path must be shorter than SUN_LEN",
+        "exit 1",
+    );
+    let mut c = cfg(dir.path(), &socket, Some(exe));
+    c.spawn_wait = Duration::from_secs(10);
+    let started = std::time::Instant::now();
+    let err = ensure_with(&c, &DetachedSpawner).unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "an exit is reported without waiting out spawn_wait"
+    );
+    assert_eq!(err.code, crate::error::ApiErrorCode::RuntimeUnavailable);
+    assert!(
+        err.message
+            .starts_with("Runtime helper exited: Error: path must be shorter than SUN_LEN."),
+        "{}",
+        err.message
+    );
+    assert!(
+        err.message.contains(&log.display().to_string()),
+        "{}",
+        err.message
+    );
+    assert!(!err.message.contains("older failure"));
+
+    // Keeps running without answering: the timeout quotes its last line.
+    let exe = failing_helper(dir.path(), "waiting for the hypervisor", "sleep 2");
+    let mut c = cfg(dir.path(), &socket, Some(exe));
+    c.spawn_wait = Duration::from_millis(500);
+    let err = ensure_with(&c, &DetachedSpawner).unwrap_err();
+    assert!(
+        err.message.starts_with(
+            "Runtime helper did not answer within 500 ms: waiting for the hypervisor."
+        ),
+        "{}",
+        err.message
+    );
 }

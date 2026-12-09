@@ -156,6 +156,8 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | Rust module | Role |
 |---|---|
 | `runtime_mgr` | Find / probe / spawn the `nanosb-runtime` helper; protocol range `>=1.0.0, <2.0.0`; capabilities gate UI |
+| `helper_diag` | Helper start-up diagnostics: the `sun_path` limit check, `$NANOSB_HOME/logs/helper.log` and its last line in start-up errors |
+| `backoff` | Exponential retry (1 s → 30 s) with one log line per state change, for the launch-time restore |
 | `bundled` | First-launch staging of the bundled runtime files into `$NANOSB_HOME` |
 | `new_agent`, `agents` | New sandbox (`/add` as a form) over the shared FFI-free create path (`nanosb_host::agent::create_agent`); `/kill` + project-clone teardown |
 | `import`, `commands::import` | Import sandbox.yml (`import_preview`, `import_apply`): the `nanosb apply` path shared with the CLI (`nanosb_host::apply`) |
@@ -183,6 +185,23 @@ helper is preferred over one from `$NANOSB_HOME/bin` or `PATH` when it is newer
 (`nanosb-runtime --version`; a 0.3.0 helper has no `--version` and counts as
 older); an explicit `NANOSB_RUNTIME_BIN` always wins. A running helper is never
 replaced, even by a newer bundled one.
+
+**Start-up errors.** Before probing or spawning, the app checks that
+`$NANOSB_HOME/helper.sock` fits a Unix socket address (`sun_path`: 104 bytes on
+macOS, 108 on Linux, including the terminating NUL); if not, it spawns nothing
+and reports "NANOSB_HOME path is too long for a Unix socket (*n* bytes, limit
+*m*). Use a shorter NANOSB_HOME." A spawned helper's stderr is appended to
+`$NANOSB_HOME/logs/helper.log` (a file, not a pipe, so the detached helper can
+never get `SIGPIPE` once the app quits; the file is truncated before a spawn
+once it passes 1 MiB). When the helper exits before answering, the error says
+so at once with the last line it wrote since the spawn (e.g. "Runtime helper
+exited: … path must be shorter than SUN_LEN."); when it keeps running but does
+not answer within 3 s, the error quotes that line too. Errors carry a one-line
+summary, then the helper, socket and log paths on further lines: the runtime
+banner shows the summary with a *Details* disclosure for the rest, and Retry.
+While the runtime is unavailable at launch, the workspace restore retries with
+exponential backoff (1 s, doubling to 30 s) and logs one line per state
+change, not one per attempt.
 
 When the helper in use is older than the app (a compatible protocol but an
 older `nanosb-runtime` version, e.g. a 0.3.0 install), a banner and the

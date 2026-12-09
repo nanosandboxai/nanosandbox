@@ -58,6 +58,13 @@ that runtime instead of its bundled one.
 
 Both live under `$NANOSB_HOME/desktop/` when `NANOSB_HOME` is set.
 
+If the runtime cannot start, a banner under the title bar says why in one line
+(*Details* shows the helper, socket and log paths) with a *Retry* button. The
+helper's own messages go to `~/.nanosandbox/logs/helper.log`. Keep
+`NANOSB_HOME` short: the runtime's socket, `$NANOSB_HOME/helper.sock`, must fit
+in 104 bytes on macOS (108 on Linux), and the app says so instead of starting
+a helper that could not listen there.
+
 ## Known limitations
 
 - Not yet live-verified end to end on a microVM.

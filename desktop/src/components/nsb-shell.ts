@@ -39,6 +39,7 @@ import "./nsb-statusbar";
 import "./nsb-titlebar";
 import "./nsb-workspace";
 import { renderPage } from "./shell-pages";
+import { bannerStyles, errorBanner } from "./shell-banner";
 import { settings } from "../settings";
 import type { RecentProject } from "./nsb-first-run";
 
@@ -156,25 +157,7 @@ export class NsbShell extends LitElement {
       white-space: nowrap;
       cursor: pointer;
     }
-    .banner {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      padding: 8px 14px;
-      font-size: 12.5px;
-      border-bottom: 1px solid var(--border-subtle);
-    }
-    .banner.warn {
-      background: rgba(252, 211, 77, 0.1);
-      color: var(--warn);
-    }
-    .banner.err {
-      background: rgba(241, 76, 76, 0.1);
-      color: var(--err);
-    }
-    .banner .btn {
-      margin-left: auto;
-    }
+    ${bannerStyles}
     .body {
       grid-row: 3;
       display: grid;
@@ -483,22 +466,13 @@ export class NsbShell extends LitElement {
       return html`<div class="banner warn" role="alert">${incompatibleMessage(null)}</div>`;
     }
     if (this.error) {
-      return html`<div class="banner err" role="alert">
-        <span>Runtime unavailable: ${this.error.message}</span>
-        <button class="btn ghost" @click=${() => void this.load()}>Retry</button>
-      </div>`;
+      return errorBanner("Runtime unavailable", this.error.message, { label: "Retry", run: () => void this.load() });
     }
     if (this.sandboxesError) {
-      return html`<div class="banner err" role="alert">
-        <span>Could not load sandboxes: ${this.sandboxesError.message}</span>
-        <button class="btn ghost" @click=${() => void this.loadSandboxes()}>Retry</button>
-      </div>`;
+      return errorBanner("Could not load sandboxes", this.sandboxesError.message, { label: "Retry", run: () => void this.loadSandboxes() });
     }
     if (this.actionError) {
-      return html`<div class="banner err" role="alert">
-        <span>${this.actionError.message}</span>
-        <button class="btn ghost" @click=${() => (this.actionError = null)}>Dismiss</button>
-      </div>`;
+      return errorBanner(null, this.actionError.message, { label: "Dismiss", run: () => (this.actionError = null) });
     }
     const rt = this.bootstrap?.runtime;
     if (rt && !rt.compatible) {

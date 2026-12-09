@@ -566,6 +566,9 @@ pub struct RestoreReport {
     pub dropped_clones: Vec<DroppedClone>,
     /// Panes the runtime could not answer for; they keep waiting.
     pub unresolved: usize,
+    /// Why, per unresolved pane (`'<sandbox>': <error>`). The caller logs
+    /// them once per change, not on every retry.
+    pub errors: Vec<String>,
 }
 
 /// Resolve every pane still waiting for the runtime ([`WAITING_STEP`]).
@@ -597,7 +600,7 @@ pub fn restore_panes(ws: &Workspace, probe: &dyn SandboxProbe) -> RestoreReport 
                 report.dropped.push(sandbox);
             }
             Err(e) => {
-                eprintln!("nanosb-desktop: cannot restore pane for '{sandbox}': {e}");
+                report.errors.push(format!("'{sandbox}': {e}"));
                 report.unresolved += 1;
             }
         }
@@ -643,8 +646,10 @@ pub fn read_recent_projects(file: &Path) -> Vec<PathBuf> {
 
 /// How long a clone must exist before the launch reconcile may touch it.
 const RECONCILE_MIN_AGE: Duration = Duration::from_secs(10 * 60);
-/// Pause between attempts while the runtime is unavailable.
-const RUNTIME_RETRY: Duration = Duration::from_secs(2);
+/// Pause before the first retry while the runtime is unavailable; it doubles
+/// up to [`RUNTIME_RETRY_MAX`].
+const RUNTIME_RETRY: Duration = Duration::from_secs(1);
+const RUNTIME_RETRY_MAX: Duration = Duration::from_secs(30);
 
 /// Load `workspace.json` for [`Workspace::from_persisted`]; the warning (a
 /// set-aside file) is raised as a notice once the app is up.
@@ -688,30 +693,43 @@ fn run_startup(app: &tauri::AppHandle, home: &Path) {
     // exists for.
     let mut projects = ws.known_projects();
     let mut dropped_clones = Vec::new();
-    let probe = loop {
-        match crate::commands::app::refresh_runtime(app) {
+    // Retries back off (1 s → 30 s) and log one line per state change, not
+    // one per attempt.
+    let probe = crate::backoff::retry(
+        crate::backoff::Backoff::new(RUNTIME_RETRY, RUNTIME_RETRY_MAX),
+        "restore: the runtime answered; panes restored",
+        || match crate::commands::app::refresh_runtime(app) {
             Ok(status) if status.compatible => {
                 match ProtocolProbe::connect(&status.helper_socket) {
                     Ok(probe) => {
                         let mut report = restore_panes(&ws, &probe);
+                        let errors = std::mem::take(&mut report.errors);
                         dropped_clones.append(&mut report.dropped_clones);
                         if report != RestoreReport::default() || !dropped_clones.is_empty() {
                             crate::commands::workspace::emit(app);
                         }
                         if report.unresolved == 0 {
-                            break probe;
+                            Ok(probe)
+                        } else {
+                            Err(format!(
+                                "restore: {} pane(s) wait for the runtime: {}",
+                                report.unresolved,
+                                errors.join("; ")
+                            ))
                         }
                     }
-                    Err(e) => {
-                        eprintln!("nanosb-desktop: restore: cannot connect to the runtime: {e}")
-                    }
+                    Err(e) => Err(format!("restore: cannot connect to the runtime: {e}")),
                 }
             }
-            Ok(_) => {}
-            Err(e) => eprintln!("nanosb-desktop: restore: runtime unavailable: {e}"),
-        }
-        std::thread::sleep(RUNTIME_RETRY);
-    };
+            Ok(status) => Err(format!(
+                "restore: the runtime speaks an unsupported protocol ({})",
+                status.protocol_version
+            )),
+            Err(e) => Err(format!("restore: runtime unavailable: {e}")),
+        },
+        std::thread::sleep,
+        |line| eprintln!("nanosb-desktop: {}", line.replace('\n', " · ")),
+    );
     projects.extend(read_recent_projects(&desktop_dir(home).join(RECENT_FILE)));
     let mut referenced = ws.referenced_clones();
     let sandboxes_root = home.join("sandboxes");
