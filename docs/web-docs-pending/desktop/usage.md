@@ -70,6 +70,14 @@ project as `refs/nanosb/<id>`, then the clone is removed. **Closing** the app
 does neither — sandboxes keep running and their panes come back on the next
 launch.
 
+### Window controls
+
+The app draws its own title bar. The three dots at its left end close,
+minimise and zoom the window (macOS order); they turn red, yellow and green
+when you hover them. ⌥-click (or hold) the green dot for full screen.
+Drag empty space in the bar to move the window; double-click it to maximise.
+Closing the window quits the app — your sandboxes keep running.
+
 ### Keyboard shortcuts
 
 | macOS | Linux | Action |
@@ -82,6 +90,9 @@ launch.
 | ⌘⏎ | Ctrl+Shift+Enter | Zoom / unzoom the focused pane |
 | ⌘W | Ctrl+Shift+W | Hide the focused pane (like `/close`) |
 | ⌘⇧K | Ctrl+Shift+K | Kill the focused pane's sandbox |
+| ⌘O | Ctrl+Shift+O | Open a project folder |
+| ⌘M | Ctrl+Shift+M | Minimise the window |
+| ⌃⌘F | Ctrl+Shift+F | Full screen on / off |
 | `/` | `/` | Command palette with `/` (outside a terminal or text field) |
 
 On Linux, plain Ctrl keys (Ctrl+W, Ctrl+K, Ctrl+N, …) always go to the

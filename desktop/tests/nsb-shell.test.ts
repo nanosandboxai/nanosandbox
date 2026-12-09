@@ -238,9 +238,9 @@ describe("nsb-shell", () => {
     expect(search?.textContent?.replace(/\s+/g, " ").trim()).toBe("⌕ Search sandboxes, run /commands… ⌘K");
     const add = root?.querySelector<HTMLButtonElement>(".btn.primary");
     expect([add?.textContent?.trim(), add?.disabled]).toEqual(["＋ New sandbox", false]);
-    // The switcher sits right after the traffic-light room; the logo lives in the rail.
-    const left = [...(root?.querySelector(".left")?.children ?? [])].map((c) => c.className);
-    expect(left.slice(0, 2)).toEqual(["lights", "proj"]);
+    // The switcher sits right after our own window controls; the logo lives in the rail.
+    const left = [...(root?.querySelector(".left")?.children ?? [])].map((c) => c.className || c.tagName.toLowerCase());
+    expect(left.slice(0, 3)).toEqual(["nsb-window-controls", "sep", "proj"]);
     expect(root?.querySelector("img")).toBeNull();
     // The search box sits in the middle column of the title bar.
     expect([...(root?.children ?? [])].filter((c) => c.tagName !== "STYLE").map((c) => c.className)).toEqual(["left", "search", "right"]);

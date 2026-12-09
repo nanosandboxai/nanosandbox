@@ -16,13 +16,12 @@
         "title": "Nanosandbox",
         "width": 1180,
         "height": 720,
-        "minWidth": 720,
-        "minHeight": 480,
+        "minWidth": 900,
+        "minHeight": 600,
         "resizable": true,
         "center": true,
-        "titleBarStyle": "Overlay",
-        "hiddenTitle": true,
-        "trafficLightPosition": { "x": 12, "y": 13 }
+        "decorations": false,
+        "shadow": true
       }
     ],
     "security": {

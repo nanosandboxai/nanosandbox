@@ -3,6 +3,8 @@ import { boxSizing } from "../styles/shared";
 import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import type { RecentProject } from "../ipc/bindings/RecentProject";
 import { paletteShortcut, shortcut } from "../keymap";
+import { DRAG_REGION, onDragRegion, windowAction } from "../window";
+import "./nsb-window-controls";
 
 /** Last path segment of a project path (`~/code/app` → `app`). */
 export function projectName(path: string): string {
@@ -57,10 +59,11 @@ export class NsbTitlebar extends LitElement {
       position: relative;
       z-index: 40;
     }
-    /* Room for the macOS traffic lights (native, overlaid on this bar). */
-    .lights {
-      width: 50px;
+    .sep {
+      width: 1px;
+      height: 20px;
       flex: none;
+      background: var(--border);
     }
     .proj {
       display: flex;
@@ -194,6 +197,28 @@ export class NsbTitlebar extends LitElement {
     }
   `;
 
+  constructor() {
+    super();
+    // A double-click on empty bar space toggles maximise (macOS convention).
+    // Ours handles it on every platform, so Tauri's drag-region script (on
+    // `document`) must not toggle it a second time.
+    const onDouble = (e: MouseEvent) => {
+      if (e.button !== 0 || e.detail !== 2 || !onDragRegion(e)) return;
+      e.stopPropagation();
+      if (e.type === "mousedown") {
+        e.preventDefault();
+        void windowAction("zoom");
+      }
+    };
+    this.addEventListener("mousedown", onDouble);
+    this.addEventListener("mouseup", onDouble);
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.setAttribute(DRAG_REGION, "");
+  }
+
   private fire<T>(name: string, detail: T): void {
     this.dispatchEvent(new CustomEvent<T>(name, { detail, bubbles: true, composed: true }));
   }
@@ -232,7 +257,8 @@ export class NsbTitlebar extends LitElement {
     const pill = this.pill;
     return html`
       <div class="left" data-tauri-drag-region>
-        <div class="lights" data-tauri-drag-region aria-hidden="true"></div>
+        <nsb-window-controls></nsb-window-controls>
+        <span class="sep" data-tauri-drag-region></span>
         <button
           class="proj"
           aria-haspopup="menu"

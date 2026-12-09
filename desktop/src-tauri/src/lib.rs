@@ -22,6 +22,7 @@ pub mod settings_store;
 pub mod store;
 pub mod timing;
 pub mod watchers;
+pub mod window_menu;
 
 use std::time::Duration;
 
@@ -50,7 +51,9 @@ pub fn run() {
     let load_warning = loaded.warning;
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(macos_menu);
+    let builder = builder
+        .menu(macos_menu)
+        .on_menu_event(|app, event| window_menu::on_menu_event(app, event.id().as_ref()));
     builder
         .manage(monitor)
         .manage(watchers::Watchers::default())
@@ -197,10 +200,14 @@ pub fn run() {
 
 /// Tauri's default macOS menu without "Close Window": ⌘W belongs to the
 /// Workspace (hide the focused pane, like the TUI's `/close`); the window's
-/// close button and ⌘Q still close/quit.
+/// close control and ⌘Q still close/quit. Minimize (⌘M), Zoom and Toggle
+/// Full Screen (⌃⌘F) are our own items ([`window_menu`]): the window has no
+/// title bar, so AppKit's stock ones would do nothing.
 #[cfg(target_os = "macos")]
 fn macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::{Menu, PredefinedMenuItem as Item, Submenu};
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as Item, Submenu};
+    let item =
+        |id: &str, label: &str, accel: Option<&str>| MenuItem::with_id(app, id, label, true, accel);
     let name = app.package_info().name.clone();
     Menu::with_items(
         app,
@@ -234,12 +241,24 @@ fn macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
                     &Item::select_all(app, None)?,
                 ],
             )?,
-            &Submenu::with_items(app, "View", true, &[&Item::fullscreen(app, None)?])?,
+            &Submenu::with_items(
+                app,
+                "View",
+                true,
+                &[&item(
+                    window_menu::MENU_FULLSCREEN,
+                    "Toggle Full Screen",
+                    Some("Ctrl+Cmd+F"),
+                )?],
+            )?,
             &Submenu::with_items(
                 app,
                 "Window",
                 true,
-                &[&Item::minimize(app, None)?, &Item::maximize(app, None)?],
+                &[
+                    &item(window_menu::MENU_MINIMIZE, "Minimize", Some("Cmd+M"))?,
+                    &item(window_menu::MENU_ZOOM, "Zoom", None)?,
+                ],
             )?,
         ],
     )

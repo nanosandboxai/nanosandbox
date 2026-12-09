@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { setPlatform } from "./fixtures";
 
 const { workspaceKey } = await import("../src/workspace");
-const { keymap, modHeld, paletteShortcut, shortcut } = await import("../src/keymap");
+const { appKey, keymap, modHeld, paletteShortcut, shortcut } = await import("../src/keymap");
 const { gridLayout } = await import("../src/grid");
 
 describe("keymap and grid", () => {
@@ -50,6 +50,9 @@ describe("keymap and grid", () => {
       "⌘⇧K",
       "⌘K",
       "⌘N",
+      "⌘O",
+      "⌘M",
+      "⌃⌘F",
       "/"
     ]);
     expect(keymap(false).map((b) => b.keys)).toEqual([
@@ -61,8 +64,30 @@ describe("keymap and grid", () => {
       "Ctrl+Shift+K",
       "Ctrl+Shift+P",
       "Ctrl+Shift+N",
+      "Ctrl+Shift+O",
+      "Ctrl+Shift+M",
+      "Ctrl+Shift+F",
       "/"
     ]);
+  });
+
+  it("maps_the_window_and_open_folder_keys", () => {
+    const key = (init: Partial<KeyboardEvent>, mac: boolean) =>
+      appKey({ metaKey: false, shiftKey: false, altKey: false, ctrlKey: false, key: "", ...init }, mac);
+    expect(key({ key: "m", metaKey: true }, true)).toEqual({ kind: "minimize" });
+    expect(key({ key: "o", metaKey: true }, true)).toEqual({ kind: "openFolder" });
+    expect(key({ key: "f", code: "KeyF", metaKey: true, ctrlKey: true }, true)).toEqual({ kind: "fullscreen" });
+    // ⌘F alone and plain Ctrl+M / Ctrl+F stay with the page and the terminal.
+    expect(key({ key: "f", metaKey: true }, true)).toBeNull();
+    expect(key({ key: "m", ctrlKey: true }, true)).toBeNull();
+    expect(key({ key: "m", ctrlKey: true }, false)).toBeNull();
+    expect(key({ key: "f", ctrlKey: true }, false)).toBeNull();
+    expect(key({ key: "M", ctrlKey: true, shiftKey: true }, false)).toEqual({ kind: "minimize" });
+    expect(key({ key: "F", ctrlKey: true, shiftKey: true }, false)).toEqual({ kind: "fullscreen" });
+    expect(key({ key: "O", ctrlKey: true, shiftKey: true }, false)).toEqual({ kind: "openFolder" });
+    // The Workspace never acts on them: the shell does.
+    expect(workspaceKey({ metaKey: true, shiftKey: false, altKey: false, ctrlKey: false, key: "m" }, true)).toBeNull();
+    expect(workspaceKey({ metaKey: true, shiftKey: false, altKey: false, ctrlKey: true, key: "f" }, true)).toBeNull();
   });
 
   it("stretches_a_short_last_row_like_the_tui", () => {

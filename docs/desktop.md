@@ -283,6 +283,26 @@ bottom.
 | Secrets | Secret **names** across every running sandbox (Name / Sandbox / ✕ remove, with a confirm), ＋ Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new sandboxes read provider keys through [Settings → Provider keys](#settings) (app environment, login shell, keychain). With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name |
 | Settings (gear) | [Settings](#settings): Sandboxes, Provider keys, Runtime & storage, Terminal & appearance, About — a sub-navigation with *Find a setting* and one section at a time |
 
+### Window chrome
+
+The window has no native title bar (`tauri.conf.json`: `decorations: false`,
+`resizable`, minimum 900×600, native shadow) on macOS and Linux: the app draws
+one 42 px bar itself (Variant A of `desktop/design/sketches/toolbar-variants.html`),
+so full screen shows the same bar. Its left end holds our own window
+controls — three 12 px dots in macOS order: close, minimise, zoom. They are
+grey while the window is focused, take the traffic-light colours and their
+glyphs (×, −, ⤢) when the group is hovered, and dim while the window is
+unfocused. Close closes the window (the app quits; sandboxes keep running),
+minimise minimises, zoom toggles maximised; ⌥-click or a long press on zoom
+toggles full screen. Empty bar space and the separators drag the window and
+a double-click there toggles maximised; the controls never drag. The calls
+go through the Tauri window API with only the permissions they need
+(`capabilities/default.json`: `core:window:allow-start-dragging`,
+`-close`, `-minimize`, `-toggle-maximize`, `-set-fullscreen`). On macOS the
+app menu's Window → Minimize (⌘M), Zoom and View → Toggle Full Screen (⌃⌘F)
+are the app's own items acting on the window (AppKit's stock ones do nothing
+on a window without a title bar); ⌘Q quits as before.
+
 ### Settings
 
 The page follows Variant A ("Sidebar sections") of
@@ -529,10 +549,13 @@ they touch and run only on *yes*.
 | ⌘⇧] · Ctrl+Tab | Ctrl+Tab · Ctrl+Shift+PageDown | Next tab (focus the next visible pane, wrapping) |
 | ⌘⇧[ · Ctrl+Shift+Tab | Ctrl+Shift+Tab · Ctrl+Shift+PageUp | Previous tab |
 | ⌘⏎ | Ctrl+Shift+Enter | Zoom / unzoom the focused pane |
-| ⌘W | Ctrl+Shift+W | Hide the focused pane (TUI `/close`; the window is closed with its button, ⌘Q quits) |
+| ⌘W | Ctrl+Shift+W | Hide the focused pane (TUI `/close`; the window is closed with its close control, ⌘Q quits) |
 | ⌘⇧K | Ctrl+Shift+K | Kill the focused pane's sandbox (with project teardown) |
+| ⌘O | Ctrl+Shift+O | Open a project folder (selects it in the project menu) |
+| ⌘M | Ctrl+Shift+M | Minimise the window |
+| ⌃⌘F | Ctrl+Shift+F | Full screen on / off |
 
-On macOS Ctrl stays with the terminal; on Linux every plain Ctrl key
+On macOS Ctrl stays with the terminal (⌃⌘F, with ⌘, is the one exception); on Linux every plain Ctrl key
 (Ctrl+W, Ctrl+K, Ctrl+N, …) reaches the terminal pane, which is why the app's
 shortcuts there are Ctrl+Shift. Plain Tab always reaches the terminal; only
 Ctrl+Tab is the app's. The palette also offers *Next tab*, *Previous tab*,

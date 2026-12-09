@@ -319,7 +319,7 @@ export class NsbSandboxes extends LitElement {
     /* The New sandbox sheet's scrim (between the title bar and status bar). */
     .scrim.import {
       position: fixed;
-      inset: 38px 0 24px 0;
+      inset: 42px 0 24px 0;
       padding-top: 70px;
       overflow: auto;
       z-index: 30;

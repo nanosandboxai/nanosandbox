@@ -39,6 +39,7 @@ import "./nsb-statusbar";
 import "./nsb-titlebar";
 import "./nsb-workspace";
 import { renderPage } from "./shell-pages";
+import { windowAction } from "../window";
 import { bannerStyles, errorBanner } from "./shell-banner";
 import { settings } from "../settings";
 import type { RecentProject } from "./nsb-first-run";
@@ -80,7 +81,7 @@ function isView(key: string): key is ViewKey {
   return GO_TO_VIEWS.some((v) => v.key === key);
 }
 
-/** App window (sketch `.win`): 38 px title bar, 52 px rail, main view, 24 px status bar. */
+/** App window (sketch `.win`): 42 px toolbar (own window controls), 52 px rail, main view, 24 px status bar. */
 export class NsbShell extends LitElement {
   static properties = {
     bootstrap: { attribute: false },
@@ -136,7 +137,7 @@ export class NsbShell extends LitElement {
     :host {
       position: relative;
       display: grid;
-      grid-template-rows: 38px auto 1fr 24px;
+      grid-template-rows: 42px auto 1fr 24px;
       height: 100vh;
       background: var(--bg-app);
       color: var(--text);
@@ -178,7 +179,7 @@ export class NsbShell extends LitElement {
     }
     .scrim {
       position: absolute;
-      inset: 38px 0 24px 0;
+      inset: 42px 0 24px 0;
       z-index: 30;
       display: flex;
       justify-content: center;
@@ -330,9 +331,9 @@ export class NsbShell extends LitElement {
   // ── New sandbox sheet & palette ──────────────────────────────────────────
 
   /**
-   * ⌘N New sandbox, ⌘K palette (any view); Ctrl+Shift+N / Ctrl+Shift+P on
-   * Linux. A plain `/` outside a terminal or text field opens the palette
-   * pre-filled with `/`.
+   * ⌘N New sandbox, ⌘K palette, ⌘O open folder, ⌘M minimise, ⌃⌘F full
+   * screen (any view); Ctrl+Shift+N / +P / +O / +M / +F on Linux. A plain
+   * `/` outside a terminal or text field opens the palette pre-filled with `/`.
    */
   private handleKey(e: KeyboardEvent): void {
     if (this.sheet === null && this.palette === null && slashOpensPalette(e)) {
@@ -347,6 +348,12 @@ export class NsbShell extends LitElement {
     } else if (key?.kind === "palette") {
       e.preventDefault();
       this.openPalette("");
+    } else if (key?.kind === "openFolder") {
+      e.preventDefault();
+      void this.openFolder();
+    } else if (key?.kind === "minimize" || key?.kind === "fullscreen") {
+      e.preventDefault();
+      void windowAction(key.kind);
     }
   }
 

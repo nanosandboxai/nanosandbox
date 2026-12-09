@@ -29,7 +29,10 @@ export type AppKey =
   | { kind: "hide" }
   | { kind: "kill" }
   | { kind: "palette" }
-  | { kind: "newAgent" };
+  | { kind: "newAgent" }
+  | { kind: "openFolder" }
+  | { kind: "minimize" }
+  | { kind: "fullscreen" };
 
 /** The digit 1–9 of a key press (by `code`, since Shift turns `1` into `!`). */
 function digit(e: Keys): number | null {
@@ -40,12 +43,17 @@ function digit(e: Keys): number | null {
 /**
  * The app shortcut `e` is, or null (then the key belongs to the page or the
  * terminal). Both: Ctrl+Tab / Ctrl+Shift+Tab (next / previous tab). macOS:
- * ⌘1–9, ⌘⇧] / ⌘⇧[, ⌘⏎, ⌘W, ⌘⇧K, ⌘K, ⌘N. Linux: Ctrl+Shift+1–9,
- * +PageDown / +PageUp, +Enter, +W, +K (kill), +P (palette), +N. Plain Tab
- * is never the app's.
+ * ⌘1–9, ⌘⇧] / ⌘⇧[, ⌘⏎, ⌘W, ⌘⇧K, ⌘K, ⌘N, ⌘O, ⌘M, ⌃⌘F. Linux:
+ * Ctrl+Shift+1–9, +PageDown / +PageUp, +Enter, +W, +K (kill), +P (palette),
+ * +N, +O (open folder), +M (minimise), +F (full screen). Plain Tab is never
+ * the app's.
  */
 export function appKey(e: Keys, mac: boolean = isMac()): AppKey | null {
   if (e.key === "Tab" && e.ctrlKey && !e.metaKey && !e.altKey) return { kind: "tab", step: e.shiftKey ? -1 : 1 };
+  // ⌃⌘F, the macOS full-screen key (the only app key with Ctrl on macOS).
+  if (mac && e.metaKey && e.ctrlKey && !e.shiftKey && !e.altKey && (e.code === "KeyF" || e.key.toLowerCase() === "f")) {
+    return { kind: "fullscreen" };
+  }
   if (!modHeld(e, mac) || e.altKey) return null;
   const key = e.key.toLowerCase();
   const n = digit(e);
@@ -58,6 +66,8 @@ export function appKey(e: Keys, mac: boolean = isMac()): AppKey | null {
     if (e.shiftKey && key === "k") return { kind: "kill" };
     if (!e.shiftKey && key === "k") return { kind: "palette" };
     if (!e.shiftKey && key === "n") return { kind: "newAgent" };
+    if (!e.shiftKey && key === "o") return { kind: "openFolder" };
+    if (!e.shiftKey && key === "m") return { kind: "minimize" };
     return null;
   }
   if (n !== null) return { kind: "focus", index: n - 1 };
@@ -68,6 +78,9 @@ export function appKey(e: Keys, mac: boolean = isMac()): AppKey | null {
   if (key === "k") return { kind: "kill" };
   if (key === "p") return { kind: "palette" };
   if (key === "n") return { kind: "newAgent" };
+  if (key === "o") return { kind: "openFolder" };
+  if (key === "m") return { kind: "minimize" };
+  if (key === "f") return { kind: "fullscreen" };
   return null;
 }
 
@@ -126,6 +139,9 @@ export function keymap(mac: boolean = isMac()): KeyBinding[] {
     { keys: k("K", true), action: "Kill the focused pane's sandbox (asks first)" },
     { keys: paletteShortcut(mac), action: "Command palette" },
     { keys: k("N"), action: "New sandbox" },
+    { keys: k("O"), action: "Open a project folder" },
+    { keys: k("M"), action: "Minimise the window" },
+    { keys: mac ? "⌃⌘F" : k("F"), action: "Full screen on / off" },
     { keys: "/", action: "Command palette (outside a terminal)" }
   ];
 }

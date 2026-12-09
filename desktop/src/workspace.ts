@@ -79,7 +79,9 @@ export function workspaceKey(
   mac: boolean = isMac()
 ): WorkspaceKey | null {
   const k = appKey(e, mac);
-  return k === null || k.kind === "newAgent" ? null : k;
+  // The shell's own keys (New sandbox, Open folder, the window's).
+  if (k === null || k.kind === "newAgent" || k.kind === "openFolder" || k.kind === "minimize" || k.kind === "fullscreen") return null;
+  return k;
 }
 
 /** Grid (rows, cols) for `n` shown panes: the TUI's auto-tiling (store.rs `grid_dims`). */
