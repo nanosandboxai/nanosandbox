@@ -1,8 +1,8 @@
 # @nanosandbox/ui
 
 The Nanosandbox UI kit: design tokens and small `nsb-*` web components built
-on [Lit](https://lit.dev) only. The desktop app (`desktop/`) uses it today; the
-web app can install it later. The binding visual and behaviour reference is
+on [Lit](https://lit.dev) only. It is a dependency of the desktop app (`desktop/`); screens migrate onto it
+as they are touched. The web app can install it later. The binding visual and behaviour reference is
 the approved gallery sketch
 [`desktop/design/sketches/ui-kit.html`](../desktop/design/sketches/ui-kit.html).
 The app-level UI guidelines are in [`docs/desktop-ui.md`](../docs/desktop-ui.md).
@@ -25,8 +25,8 @@ import "@nanosandbox/ui/row";          // registers <nsb-row>
 ```
 
 Import **per-component entries** in an app that already defines some
-`nsb-*` names of its own (the desktop app has its own `nsb-toast`,
-`nsb-split-button`, `settings-row`): the `.` entry registers every tag in the
+`nsb-*` names of its own (the desktop app has its own `nsb-toast` and
+`nsb-split-button`): the `.` entry registers every tag in the
 kit, and defining a tag twice throws.
 
 Lit is a **peer dependency** (`lit` 3.3.3), so an app keeps a single Lit.

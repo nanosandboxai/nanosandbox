@@ -21,7 +21,8 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 - Import **per-component entries** in the app: `@nanosandbox/ui/button`,
   `@nanosandbox/ui/row`, and `@nanosandbox/ui/tokens.css` once at the root.
   Never import the index (`@nanosandbox/ui`): it registers every tag and the
-  app still defines `nsb-toast`, `nsb-split-button`, `settings-row` of its own;
+  app still defines its own `nsb-toast` and `nsb-split-button` tags (its Settings
+  rows are the `settingRow` helper in `desktop/src/components/settings-row.ts`, not a tag);
   defining a tag twice throws.
 - The kit is the way forward: migrate screens onto it as they are touched. Do
   not hand-roll a control the kit already has.

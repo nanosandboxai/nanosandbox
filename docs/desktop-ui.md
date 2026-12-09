@@ -25,7 +25,7 @@ and stay under the 25 KB gz size gate (`npm --prefix ui run build`).
 
 Import per-component entries in the app (`@nanosandbox/ui/button`), never the
 index: the app still defines some `nsb-*` tags of its own (`nsb-toast`,
-`nsb-split-button`, `settings-row`) and defining a tag twice throws.
+`nsb-split-button`) and defining a tag twice throws.
 
 | Tag | Use it for |
 |-----|------------|
