@@ -50,6 +50,7 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 - `nsb-card` group of rows or a stat tile; `empty` for empty states.
 - `nsb-section` screen or Settings section heading with actions.
 - `nsb-divider` hairline between rows, groups, toolbar items.
+- `nsb-splitter` drag handle that resizes the region next to it; the host lays out both sides.
 - `nsb-row` every form or Settings line (see the row rule).
 - `nsb-chip` short status or id labels; `source` for credential sources.
 - `nsb-badge` count or "new" dot on a rail item or tab.

@@ -133,6 +133,25 @@
         gap: 12px 10px;
         align-items: center;
       }
+      .g-split {
+        display: flex;
+        height: 120px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        overflow: hidden;
+      }
+      .g-split > .pane {
+        flex: 1;
+        min-width: 0;
+        padding: 10px 12px;
+        font: var(--type-caption);
+        color: var(--text-muted);
+        background: var(--bg-surface);
+      }
+      .g-split > .pane.side {
+        flex: none;
+        background: var(--bg-elevated);
+      }
       .g-ch {
         font: var(--type-overline);
         letter-spacing: var(--type-overline-tracking);

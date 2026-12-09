@@ -180,6 +180,16 @@ button{font:inherit;color:inherit}
 .popover .option.empty{color:var(--text-muted);cursor:default}
 .popover .option mark{background:none;color:var(--accent-ink);font-weight:600}
 
+/* ── nsb-splitter: 8 px hit area, 1 px line, accent grip on hover / drag ── */
+.splitter{position:relative;width:8px;align-self:stretch;cursor:col-resize;flex:none;outline:none}
+.splitter::before{content:"";position:absolute;left:3.5px;top:0;bottom:0;width:1px;background:var(--border)}
+.splitter i{position:absolute;left:1px;top:50%;width:6px;height:36px;margin-top:-18px;border-radius:3px;background:rgba(var(--accent-rgb),.55);opacity:0;transition:opacity var(--motion-fast) var(--ease-standard)}
+.splitter:hover i,.splitter.is-hover i,.splitter.is-drag i{opacity:1}
+.splitter.is-drag::before{background:rgba(var(--accent-rgb),.55)}
+.splitter:focus-visible i,.splitter.is-focus i{opacity:1;box-shadow:0 0 0 2px var(--focus-ring)}
+.g-split{display:flex;height:120px;border:1px solid var(--border);border-radius:var(--radius-md);overflow:hidden}
+.g-split > .pane{flex:1;min-width:0;padding:10px 12px;font-size:11.5px;color:var(--text-muted);background:var(--bg-surface)}
+.g-split > .pane.side{flex:none;background:var(--bg-elevated)}
 
 /* ── popover surface (nsb-select list, nsb-menu) ── */
 .popover{min-width:200px;padding:4px;background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--radius-md);box-shadow:var(--shadow-2);font-size:12.5px}
@@ -975,7 +985,7 @@ button{font:inherit;color:inherit}
 <section class="g-sec" id="layout">
   <header class="g-sec-head">
     <div><span class="num">04</span><h2>Layout</h2><p>How a screen is assembled: section header, cards, rows, dividers.</p></div>
-    <div class="g-tags"><code>nsb-section</code><code>nsb-card</code><code>nsb-row</code><code>nsb-divider</code></div>
+    <div class="g-tags"><code>nsb-section</code><code>nsb-card</code><code>nsb-row</code><code>nsb-divider</code><code>nsb-splitter</code></div>
   </header>
 
   <div class="g-spec">
@@ -1031,6 +1041,15 @@ button{font:inherit;color:inherit}
           <div class="g-flex" style="height:22px"><span class="g-cap mono">vertical</span><hr class="divider v"><span class="g-cap">toolbar groups</span><hr class="divider v"><span class="g-cap">status bar</span></div>
         </div>
       </div>
+    </div>
+  </div>
+  <div class="g-spec" style="margin-top:16px">
+    <header><h3>Splitter</h3><code>nsb-splitter · role="separator"</code><p>Resizes the region next to it (the host lays both out). 8 px hit area, 1 px line, accent grip on hover and drag. ← → 16 px, Home/End min/max, double-click resets.</p></header>
+    <div class="g-body" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px">
+      <div><div class="g-cap mono" style="margin-bottom:6px">rest</div><div class="g-split"><div class="pane">terminal</div><div class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize panel" tabindex="0"><i></i></div><div class="pane side" style="width:90px">panel</div></div></div>
+      <div><div class="g-cap mono" style="margin-bottom:6px">hover</div><div class="g-split"><div class="pane">terminal</div><div class="splitter is-hover"><i></i></div><div class="pane side" style="width:90px">panel</div></div></div>
+      <div><div class="g-cap mono" style="margin-bottom:6px">focus</div><div class="g-split"><div class="pane">terminal</div><div class="splitter is-focus"><i></i></div><div class="pane side" style="width:90px">panel</div></div></div>
+      <div><div class="g-cap mono" style="margin-bottom:6px">drag</div><div class="g-split"><div class="pane">terminal</div><div class="splitter is-drag"><i></i></div><div class="pane side" style="width:120px">panel</div></div></div>
     </div>
   </div>
 </section>

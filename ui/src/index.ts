@@ -16,6 +16,7 @@ export { NsbShortcutField, shortcutParts, shortcutText } from "./shortcut-field"
 export { NsbCard, type CardVariant } from "./card";
 export { NsbSection } from "./section";
 export { NsbDivider } from "./divider";
+export { NsbSplitter } from "./splitter";
 export { NsbRow } from "./row";
 export { NsbChip, type ChipTone, type ChipSource } from "./chip";
 export { NsbBadge } from "./badge";
@@ -48,6 +49,7 @@ export const KIT_TAGS: readonly string[] = [
   "nsb-card",
   "nsb-section",
   "nsb-divider",
+  "nsb-splitter",
   "nsb-row",
   "nsb-chip",
   "nsb-badge",

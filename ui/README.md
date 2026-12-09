@@ -51,6 +51,7 @@ states in the gallery; the doc comment at the top of its file is the API.
 | `nsb-card` | A group of rows or a stat tile; `empty` for an empty state. |
 | `nsb-section` | A screen or Settings section heading with actions. |
 | `nsb-divider` | Hairlines between rows, groups and toolbar items. |
+| `nsb-splitter` | A vertical drag handle between two regions (`role="separator"`): drag, ←/→ 16 px, Home/End, double-click `reset`; `value` is the size the host gives the region. |
 | `nsb-row` | Every form or Settings line: label + help left, control at the right end. |
 | `nsb-chip` | Short status or id labels (`running`, a branch); `source` for credential sources. |
 | `nsb-badge` | A count on a rail item or tab, or a "new" dot. |

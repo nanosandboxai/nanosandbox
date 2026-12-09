@@ -25,6 +25,7 @@
     "./card": "./src/card.ts",
     "./section": "./src/section.ts",
     "./divider": "./src/divider.ts",
+    "./splitter": "./src/splitter.ts",
     "./row": "./src/row.ts",
     "./chip": "./src/chip.ts",
     "./badge": "./src/badge.ts",

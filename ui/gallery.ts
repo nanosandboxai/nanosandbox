@@ -588,7 +588,7 @@ function inputs(): TemplateResult {
 /* ---------- 04 · layout ---------- */
 function layout(): TemplateResult {
   return html`<section class="g-sec" id="layout">
-    ${head("04", "Layout", "How a screen is assembled: section header, cards, rows, dividers.", ["nsb-section", "nsb-card", "nsb-row", "nsb-divider"])}
+    ${head("04", "Layout", "How a screen is assembled: section header, cards, rows, dividers.", ["nsb-section", "nsb-card", "nsb-row", "nsb-divider", "nsb-splitter"])}
     <div class="g-spec">
       <header>
         <h3>The row rule</h3>
@@ -654,7 +654,43 @@ function layout(): TemplateResult {
         </div>
       </div>
     </div>
+    <div class="g-spec">
+      <header>
+        <h3>Splitter</h3>
+        <code>nsb-splitter · role="separator"</code>
+        <p>Resizes the region next to it; the host lays both out. ← → 16 px, Home/End min/max, double-click resets.</p>
+      </header>
+      <div class="g-body" style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px">
+        ${(["rest", "hover", "focus", "live"] as const).map(
+          (st) => html`<div>
+            <div class="g-cap g-mono" style="margin-bottom:6px">${st}</div>
+            <div class="g-split">
+              <div class="pane">terminal</div>
+              <nsb-splitter
+                reverse
+                label="Resize the panel"
+                min="60"
+                max="160"
+                .value=${90}
+                data-state=${st === "hover" || st === "focus" ? st : nothing}
+                @input=${(e: CustomEvent<{ value: number }>) => splitWidth(e)}
+                @reset=${(e: Event) => splitWidth(e, 90)}
+              ></nsb-splitter>
+              <div class="pane side" style="width:90px">panel</div>
+            </div>
+          </div>`
+        )}
+      </div>
+    </div>
   </section>`;
+}
+
+/** The gallery's splitter demo: the host sizes the panel after the line. */
+function splitWidth(e: Event, reset?: number): void {
+  const sp = e.currentTarget as HTMLElement & { value: number };
+  if (reset !== undefined) sp.value = reset;
+  const side = sp.nextElementSibling as HTMLElement | null;
+  if (side) side.style.width = `${sp.value}px`;
 }
 
 /* ---------- 05 · feedback ---------- */

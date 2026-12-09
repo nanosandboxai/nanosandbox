@@ -44,6 +44,7 @@ index: the app still defines some `nsb-*` tags of its own (`nsb-toast`,
 | `nsb-card` | A group of rows or a stat tile; `empty` for empty states. |
 | `nsb-section` | A screen or Settings section heading with actions. |
 | `nsb-divider` | Hairlines between rows, groups, toolbar items. |
+| `nsb-splitter` | A drag handle that resizes the region next to it (keyboard too). |
 | `nsb-row` | Every form or Settings line (the row rule below). |
 | `nsb-chip` | Short status or id labels; `source` for credential sources. |
 | `nsb-badge` | A count or "new" dot on a rail item or tab. |
