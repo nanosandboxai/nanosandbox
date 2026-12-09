@@ -1401,6 +1401,17 @@ mod cli {
         ))
     }
 
+    fn format_docker_status(docker: &nanosb_protocol::DockerStatus) -> String {
+        let state = serde_json::to_value(docker.state)
+            .ok()
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default();
+        match &docker.error {
+            Some(err) => format!("{state} ({err})"),
+            None => state,
+        }
+    }
+
     async fn cmd_describe(sandbox_id: &str) -> anyhow::Result<()> {
         use crate::supervisor::client::SupervisorClient;
 
@@ -1417,6 +1428,11 @@ mod cli {
             println!("Exit code: {:?}", state.exit_code);
             println!("Started:   {}", state.started_at);
             println!("Config:    {}", state.config_hash);
+            if state.state == crate::supervisor::SandboxState::Running {
+                if let Some(docker) = nanosb_cli::supervisor::proto::docker_status_in(&dir) {
+                    println!("docker: {}", format_docker_status(&docker));
+                }
+            }
         }
 
         if let Ok(raw) = std::fs::read_to_string(dir.join("config.json")) {

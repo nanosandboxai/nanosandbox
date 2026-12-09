@@ -176,7 +176,7 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `pong` | `{ version }` |
 | `ok` | `{ version }` |
 | `error` | `ProtocolError { code, message }` |
-| `status` | `{ state, pid?, exit_code?, started_at?, config_hash? }` |
+| `status` | `{ state, pid?, exit_code?, started_at?, config_hash?, docker? }` — `docker` is `DockerStatus { state, error?, restarts, updated_ms }`, present only when Docker is enabled for the sandbox (`starting` until the guest reports) |
 | `wait` | `{ exit_code, exited_at_ms, state }` |
 | `sandbox` | `SandboxInfo` |
 | `list` | `SandboxList` |

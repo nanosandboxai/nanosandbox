@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ProtocolError;
 use crate::hello::{HelloRequest, HelloResponse};
 use crate::types::{
-    ExecResult, FsEntry, FsStat, GuestEvent, LogLine, LogSource, Metrics, ModifySpec, MountSpec,
+    DockerStatus, ExecResult, FsEntry, FsStat, GuestEvent, LogLine, LogSource, Metrics, ModifySpec, MountSpec,
     Rlimit, SandboxInfo, SandboxList, SandboxSpec, SandboxState, SecretEntry, SnapshotInfo,
     VolumeInfo, VolumeSpec,
 };
@@ -228,6 +228,9 @@ pub enum Response {
         started_at: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         config_hash: Option<String>,
+        /// In-VM Docker daemon status; present only when Docker is enabled.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        docker: Option<DockerStatus>,
     },
     /// Answer to `wait`: the terminal exit code, when the sandbox exited, and
     /// the terminal state.
@@ -570,6 +573,42 @@ mod tests {
     fn roundtrip_resp(resp: &Response) -> Response {
         let s = serde_json::to_string(resp).unwrap();
         serde_json::from_str(&s).unwrap()
+    }
+
+    #[test]
+    fn status_without_docker_is_wire_identical() {
+        let resp = Response::Status {
+            state: SandboxState::Running,
+            pid: Some(4242),
+            exit_code: None,
+            started_at: None,
+            config_hash: None,
+            docker: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&resp).unwrap(),
+            r#"{"type":"status","state":"running","pid":4242}"#
+        );
+    }
+
+    #[test]
+    fn status_with_docker_round_trips() {
+        let resp = Response::Status {
+            state: SandboxState::Running,
+            pid: Some(4242),
+            exit_code: None,
+            started_at: None,
+            config_hash: None,
+            docker: Some(DockerStatus {
+                state: crate::types::DockerState::Failed,
+                error: Some("dockerd exited".into()),
+                restarts: 3,
+                updated_ms: 1000,
+            }),
+        };
+        let json = serde_json::to_string(&resp).unwrap();
+        assert!(json.contains(r#""docker":{"state":"failed""#), "{json}");
+        assert_eq!(roundtrip_resp(&resp), resp);
     }
 
     #[test]

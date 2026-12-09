@@ -176,7 +176,7 @@ nanosb attach <sandbox>        # Attach to a running sandbox
 nanosb stop <sandbox>          # Stop a running sandbox
 nanosb restart <sandbox>       # Restart a sandbox
 nanosb rm [-f] <sandbox>       # Remove a sandbox
-nanosb describe <sandbox>      # Show a sandbox's resolved configuration
+nanosb describe <sandbox>      # Show a sandbox's resolved configuration (and `docker: <state>` when Docker is enabled)
 nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune
 nanosb doctor                  # Check runtime prerequisites
 nanosb cleanup [--dry-run]     # Clean up stale project clones

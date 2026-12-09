@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nanosb_protocol::{
-    base64_encode, Capability, ExecResult, FsWriteStreamSpec, GuestEvent, HelloRequest,
-    HelloResponse, LogLine, LogSource, Metrics, ModifySpec, Request, Response, SandboxInfo,
-    SecretRef, SecretSetSpec, StreamEvent, PROTOCOL_VERSION,
+    base64_encode, Capability, DockerStatus, ExecResult, FsWriteStreamSpec, GuestEvent,
+    HelloRequest, HelloResponse, LogLine, LogSource, Metrics, ModifySpec, Request, Response,
+    SandboxInfo, SecretRef, SecretSetSpec, StreamEvent, PROTOCOL_VERSION,
 };
 use runtime::exec::{ExecClient, ExecEvent, ExecHandle, ExecOptions};
 
@@ -183,6 +183,50 @@ fn unsupported(stream: &mut UnixStream, msg: impl Into<String>) -> std::io::Resu
     Ok(())
 }
 
+/// Upper bound on the guest read behind `status`, so a wedged exec agent can
+/// never hang the response.
+const DOCKER_STATUS_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Docker daemon status for the `status` response.
+///
+/// `None` unless `config.json` enables Docker. When enabled but the guest
+/// cannot be read (exec unavailable, file not written yet, call timed out) the
+/// daemon is reported as `Starting`; an unparseable status file is `Failed`.
+fn docker_status(ctx: &Ctx) -> Option<DockerStatus> {
+    docker_status_in(ctx.sandbox_dir)
+}
+
+/// [`docker_status`] for a sandbox directory (also used by `nanosb describe`).
+pub fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
+    let enabled = std::fs::read_to_string(sandbox_dir.join("config.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["docker"]["enabled"].as_bool())
+        .unwrap_or(false);
+    if !enabled {
+        return None;
+    }
+    let client = ExecClient::new(sandbox_dir.join("exec.sock"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(client.fs_read_to_string(runtime::config::DOCKER_STATUS_PATH));
+    });
+    match rx.recv_timeout(DOCKER_STATUS_TIMEOUT) {
+        Ok(Ok(raw)) => Some(serde_json::from_str(&raw).unwrap_or_else(|_| DockerStatus {
+            state: nanosb_protocol::DockerState::Failed,
+            error: Some("unreadable docker status".into()),
+            restarts: 0,
+            updated_ms: now_ms(),
+        })),
+        _ => Some(DockerStatus {
+            state: nanosb_protocol::DockerState::Starting,
+            error: None,
+            restarts: 0,
+            updated_ms: now_ms(),
+        }),
+    }
+}
+
 fn exec_client(ctx: &Ctx) -> ExecClient {
     ExecClient::new(ctx.sandbox_dir.join("exec.sock"))
 }
@@ -219,6 +263,7 @@ fn handle(
                     exit_code: state.exit_code,
                     started_at: Some(state.started_at),
                     config_hash: Some(state.config_hash),
+                    docker: docker_status(ctx),
                 },
             )
         }
@@ -1637,6 +1682,35 @@ mod tests {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         reader.read_line(&mut line).unwrap();
         serde_json::from_str(line.trim()).unwrap()
+    }
+
+    #[test]
+    fn docker_status_none_when_docker_disabled() {
+        let h = TestHarness::new();
+        std::fs::write(
+            h.dir.join("config.json"),
+            r#"{"name":"t","image":"alpine"}"#,
+        )
+        .unwrap();
+        assert!(docker_status(&h.ctx()).is_none());
+        std::fs::write(
+            h.dir.join("config.json"),
+            r#"{"name":"t","image":"alpine","docker":{"enabled":false}}"#,
+        )
+        .unwrap();
+        assert!(docker_status(&h.ctx()).is_none());
+    }
+
+    #[test]
+    fn docker_status_starting_when_exec_unavailable() {
+        let h = TestHarness::new();
+        std::fs::write(
+            h.dir.join("config.json"),
+            r#"{"name":"t","image":"alpine","docker":{"enabled":true}}"#,
+        )
+        .unwrap();
+        let st = docker_status(&h.ctx()).expect("docker enabled");
+        assert_eq!(st.state, nanosb_protocol::DockerState::Starting);
     }
 
     #[test]
