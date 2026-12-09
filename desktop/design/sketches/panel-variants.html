@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sandbox Panel Variants</title>
+<style>
+:root{
+  --bg-app:#08070d; --bg-surface:#121018; --bg-elevated:#1a1722; --bg-header:#15121b; --bg-input:#1e1c26; --bg-term:#0c0b11;
+  --accent:#ff6b6b; --accent-2:#8b7bff; --accent-rgb:255,107,107;
+  --text:#f0eded; --text-subtle:#c9c4d4; --text-muted:#8f8999;
+  --ok:#6ee7b7; --warn:#fcd34d; --err:#f14c4c;
+  --border:rgba(255,255,255,.08); --border-subtle:rgba(255,255,255,.05); --border-focus:rgba(255,107,107,.55);
+  --sans:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+}
+*{box-sizing:border-box} html,body{margin:0}
+body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
+.sk-nav{display:flex;gap:6px;flex-wrap:wrap;padding:14px 20px;align-items:center;border-bottom:1px solid var(--border-subtle)}
+.sk-nav h1{font-size:13px;font-weight:600;margin:0 14px 0 0;color:var(--text-subtle)}
+.sk-nav button{background:transparent;border:1px solid var(--border);color:var(--text-muted);border-radius:999px;padding:5px 12px;font:12px var(--sans);cursor:pointer}
+.sk-nav button.on{color:var(--text);border-color:var(--border-focus);background:rgba(var(--accent-rgb),.08)}
+.sk-note{max-width:1180px;margin:14px auto 0;padding:0 20px;color:var(--text-muted);font-size:12.5px}.sk-note b{color:var(--text-subtle)}
+.stage{padding:16px 20px 40px;display:flex;justify-content:center}
+.v{display:none}.v.on{display:block}
+svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+.win{width:1180px;max-width:100%;height:640px;background:var(--bg-app);border:1px solid var(--border);border-radius:12px;overflow:hidden;display:grid;grid-template-columns:1fr 8px 340px;box-shadow:0 30px 80px rgba(0,0,0,.55)}
+.term{background:var(--bg-term);padding:14px 16px;font:12px/1.6 var(--mono);color:var(--text-subtle);border-right:0}
+.term .h{font:600 12px var(--sans);color:var(--text);margin-bottom:10px;display:flex;gap:8px;align-items:center}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block;flex:none}
+/* the splitter: 8 px hit area, 1 px line, grip on hover/drag */
+.split{position:relative;cursor:col-resize;background:transparent}
+.split::before{content:"";position:absolute;left:3.5px;top:0;bottom:0;width:1px;background:var(--border)}
+.split i{position:absolute;left:1px;top:50%;width:6px;height:36px;margin-top:-18px;border-radius:3px;background:rgba(var(--accent-rgb),.55)}
+.side{background:var(--bg-surface);overflow:hidden;display:flex;flex-direction:column;min-width:0}
+.muted{color:var(--text-muted)} .mono{font-family:var(--mono)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--border);background:var(--bg-elevated);color:var(--text);border-radius:7px;padding:5px 10px;font:500 12px var(--sans);white-space:nowrap}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#1a0a0c}
+.ib{width:28px;height:28px;border-radius:7px;display:inline-grid;place-items:center;color:var(--text-muted)}
+.ib:hover{background:rgba(255,255,255,.06);color:var(--text)}
+.chip{display:inline-flex;align-items:center;gap:5px;font:11px var(--mono);padding:1px 7px;border:1px solid var(--border);border-radius:999px;color:var(--text-subtle)}
+.chip.br{color:var(--accent-2);border-color:rgba(139,123,255,.35)}
+.cap{font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;color:var(--text-muted);font-weight:600}
+.hd{padding:14px 16px 10px;border-bottom:1px solid var(--border-subtle)}
+.hd .t{display:flex;align-items:center;gap:8px}
+.hd .t b{font-size:14px;font-weight:600}
+.hd .acts{margin-left:auto;display:flex;gap:2px}
+.tabs{display:flex;gap:2px;padding:0 10px;border-bottom:1px solid var(--border-subtle)}
+.tabs span{padding:9px 10px;font-size:12.5px;color:var(--text-muted);border-bottom:2px solid transparent}
+.tabs span.on{color:var(--text);border-color:var(--accent)}
+.body{padding:12px 16px;overflow:auto;display:flex;flex-direction:column;gap:14px;flex:1}
+.facts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.fact{background:var(--bg-elevated);border:1px solid var(--border-subtle);border-radius:8px;padding:8px 10px}
+.fact .k{font-size:11px;color:var(--text-muted)} .fact .vv{font-size:12.5px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meter{height:4px;border-radius:2px;background:rgba(255,255,255,.07);margin-top:6px;overflow:hidden}.meter i{display:block;height:100%;background:var(--accent-2)}
+.list{display:flex;flex-direction:column}
+.row{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--border-subtle);font-size:12.5px}
+.row:first-child{border-top:0}
+.st{font:600 11px var(--mono);width:14px;text-align:center}.st.m{color:var(--warn)}.st.a{color:var(--ok)}.st.d{color:var(--err)}
+.row .r{margin-left:auto;color:var(--text-muted);font-size:11.5px}
+.envrow{display:grid;grid-template-columns:1fr 1fr 28px;gap:6px;align-items:center}
+.in{background:var(--bg-input);border:1px solid var(--border);border-radius:7px;padding:5px 8px;font:12px var(--mono);color:var(--text-subtle);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.src{font-size:10.5px;color:var(--text-muted);margin-left:4px}
+.secthd{display:flex;align-items:center;gap:8px}
+.secthd .n{font:11px var(--mono);color:var(--text-muted)}
+.secthd .r{margin-left:auto;display:flex;gap:2px}
+.acc{border-top:1px solid var(--border-subtle)}
+.acc .secthd{padding:10px 16px}
+.acc .in-body{padding:0 16px 12px}
+.acc.closed .in-body{display:none}
+.summary{margin:12px 16px 0;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-elevated);display:flex;flex-direction:column;gap:10px}
+.summary .meters{display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:11.5px;color:var(--text-muted)}
+.bar{margin-top:auto;padding:10px 12px;border-top:1px solid var(--border-subtle);display:flex;gap:6px;background:var(--bg-header)}
+.bar .btn{flex:1}
+.diffprev{font:11.5px/1.55 var(--mono);background:var(--bg-term);border:1px solid var(--border-subtle);border-radius:8px;padding:8px 10px;color:var(--text-subtle)}
+.diffprev .p{color:var(--ok)} .diffprev .m{color:var(--err)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="refresh" viewBox="0 0 16 16"><path d="M13 3v3h-3"/><path d="M13 6A5 5 0 1 0 13.5 9"/></symbol>
+  <symbol id="restart" viewBox="0 0 16 16"><path d="M3 3v3h3"/><path d="M3 6a5 5 0 1 1-.5 3"/></symbol>
+  <symbol id="stop" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5"/></symbol>
+  <symbol id="more" viewBox="0 0 16 16"><circle cx="4" cy="8" r=".8"/><circle cx="8" cy="8" r=".8"/><circle cx="12" cy="8" r=".8"/></symbol>
+  <symbol id="plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="x" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></symbol>
+  <symbol id="chev" viewBox="0 0 16 16"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></symbol>
+  <symbol id="chevr" viewBox="0 0 16 16"><path d="m6.5 4.5 3.5 3.5-3.5 3.5"/></symbol>
+  <symbol id="upload" viewBox="0 0 16 16"><path d="M8 11V3M5 6l3-3 3 3M3 13h10"/></symbol>
+  <symbol id="diff" viewBox="0 0 16 16"><path d="M5 3v6M2 6h6M3 13h6M11 3v10"/></symbol>
+  <symbol id="term" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="m5 7 2 1.5L5 10M9 10h2"/></symbol>
+  <symbol id="lock" viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></symbol>
+  <symbol id="file" viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4z"/><path d="M9 2v3h3"/></symbol>
+</svg>
+
+<nav class="sk-nav" id="nav">
+  <h1>Sandbox panel · 3 options (+ splitter)</h1>
+  <button data-v="A" class="on">A · Tabbed inspector</button>
+  <button data-v="B">B · Collapsible sections</button>
+  <button data-v="C">C · Summary + actions bar</button>
+</nav>
+<p class="sk-note" id="note"></p>
+
+<div class="stage">
+
+<!-- A -->
+<section class="v on" id="A" data-note="<b>A · Tabbed inspector (Docker Desktop / Xcode inspector style).</b> Header: status dot, name, agent chip, branch, and icon actions (Restart, Stop, More). Tabs: <b>Overview</b> (fact cards with CPU/RAM meters + changed files) · <b>Files</b> · <b>Env</b> (this sandbox's variables, editable) · <b>MCP</b> · <b>Logs</b>. One focus at a time, lots of room for each part, scales well as features grow. The splitter between terminal and panel drags from 260 to 560 px (double-click resets; width remembered).">
+<div class="win">
+  <div class="term"><div class="h"><span class="dot"></span>claude <span class="muted mono">3cf31efa</span></div>&gt; add a retry to the supervisor client<br>● Reading crates/host/src/supervisor.rs<br>● Update(client.rs)<br>&nbsp;&nbsp;⎿ Updated with 18 additions</div>
+  <div class="split" title="Drag to resize · double-click to reset"><i></i></div>
+  <aside class="side">
+    <div class="hd">
+      <div class="t"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="acts"><span class="ib" title="Restart"><svg class="i"><use href="#restart"/></svg></span><span class="ib" title="Stop"><svg class="i"><use href="#stop"/></svg></span><span class="ib" title="More"><svg class="i"><use href="#more"/></svg></span></span></div>
+      <div class="muted" style="font-size:12px;margin-top:4px">examples · <span class="chip br">⎇ nanosb/3cf31efa</span> · up 14m</div>
+    </div>
+    <div class="tabs"><span class="on">Overview</span><span>Files</span><span>Env <span class="muted">4</span></span><span>MCP</span><span>Logs</span></div>
+    <div class="body">
+      <div class="facts">
+        <div class="fact"><div class="k">CPU · 2 vCPU</div><div class="vv">38 %</div><div class="meter"><i style="width:38%"></i></div></div>
+        <div class="fact"><div class="k">Memory · 4 GB</div><div class="vv">1.2 GB</div><div class="meter"><i style="width:30%"></i></div></div>
+        <div class="fact"><div class="k">Project</div><div class="vv">examples</div></div>
+        <div class="fact"><div class="k">Model</div><div class="vv">opus-4</div></div>
+      </div>
+      <div>
+        <div class="secthd"><span class="cap">Changed files</span><span class="n">3</span><span class="r"><span class="ib" title="View diff"><svg class="i"><use href="#diff"/></svg></span><span class="ib" title="Refresh"><svg class="i"><use href="#refresh"/></svg></span></span></div>
+        <div class="list">
+          <div class="row"><span class="st m">M</span><span class="mono">src/supervisor/client.rs</span><span class="r">+18 −2</span></div>
+          <div class="row"><span class="st m">M</span><span class="mono">src/lib.rs</span><span class="r">+1</span></div>
+          <div class="row"><span class="st a">A</span><span class="mono">tests/retry.rs</span><span class="r">+42</span></div>
+        </div>
+      </div>
+      <div style="display:flex;gap:6px"><span class="btn"><svg class="i"><use href="#upload"/></svg>Upload files</span><span class="btn"><svg class="i"><use href="#term"/></svg>Open shell</span></div>
+    </div>
+  </aside>
+</div>
+</section>
+
+<!-- B -->
+<section class="v" id="B" data-note="<b>B · Collapsible sections (VS Code side bar style).</b> Same header and icon actions. Below, one scrolling column of sections that open and close (remembered): <b>Details</b>, <b>Changes</b>, <b>Environment</b> (key / value rows, add, edit, remove; inherited global vars shown greyed), <b>MCP servers</b>, <b>Snapshots</b>. Each section header carries its count and its own actions. Everything is one scroll away; denser than A, closest to today's panel.">
+<div class="win">
+  <div class="term"><div class="h"><span class="dot"></span>claude <span class="muted mono">3cf31efa</span></div>&gt; add a retry to the supervisor client<br>● Update(client.rs)</div>
+  <div class="split"><i></i></div>
+  <aside class="side">
+    <div class="hd"><div class="t"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="acts"><span class="ib" title="Restart"><svg class="i"><use href="#restart"/></svg></span><span class="ib" title="Stop"><svg class="i"><use href="#stop"/></svg></span><span class="ib" title="More"><svg class="i"><use href="#more"/></svg></span></span></div></div>
+    <div style="overflow:auto">
+      <div class="acc"><div class="secthd"><svg class="i muted"><use href="#chev"/></svg><span class="cap">Details</span></div>
+        <div class="in-body" style="display:grid;grid-template-columns:80px 1fr;gap:4px 10px;font-size:12.5px"><span class="muted">project</span><span>examples</span><span class="muted">branch</span><span class="mono" style="color:var(--accent-2)">nanosb/3cf31efa</span><span class="muted">resources</span><span>2 vCPU · 4 GB · 38 % CPU</span><span class="muted">uptime</span><span>14m</span></div></div>
+      <div class="acc"><div class="secthd"><svg class="i muted"><use href="#chev"/></svg><span class="cap">Changes</span><span class="n">3</span><span class="r"><span class="ib" title="View diff"><svg class="i"><use href="#diff"/></svg></span><span class="ib" title="Refresh"><svg class="i"><use href="#refresh"/></svg></span></span></div>
+        <div class="in-body list"><div class="row"><span class="st m">M</span><span class="mono">src/supervisor/client.rs</span></div><div class="row"><span class="st a">A</span><span class="mono">tests/retry.rs</span></div></div></div>
+      <div class="acc"><div class="secthd"><svg class="i muted"><use href="#chev"/></svg><span class="cap">Environment</span><span class="n">4</span><span class="r"><span class="ib" title="Add variable"><svg class="i"><use href="#plus"/></svg></span><span class="ib" title="Load .env file"><svg class="i"><use href="#file"/></svg></span></span></div>
+        <div class="in-body" style="display:flex;flex-direction:column;gap:6px">
+          <div class="envrow"><span class="in">LOG_LEVEL</span><span class="in">debug</span><span class="ib"><svg class="i"><use href="#x"/></svg></span></div>
+          <div class="envrow"><span class="in">DB_URL</span><span class="in">•••••••• <svg class="i" style="width:12px;height:12px;vertical-align:-2px"><use href="#lock"/></svg></span><span class="ib"><svg class="i"><use href="#x"/></svg></span></div>
+          <div class="envrow" style="opacity:.55"><span class="in">HTTP_PROXY</span><span class="in">http://proxy:3128</span><span class="src">global</span></div>
+          <div class="muted" style="font-size:11.5px">Changes apply on the next restart · <span style="color:var(--accent)">Restart now</span></div>
+        </div></div>
+      <div class="acc closed"><div class="secthd"><svg class="i muted"><use href="#chevr"/></svg><span class="cap">MCP servers</span><span class="n">0</span></div></div>
+      <div class="acc closed"><div class="secthd"><svg class="i muted"><use href="#chevr"/></svg><span class="cap">Snapshots</span><span class="n">2</span></div></div>
+    </div>
+  </aside>
+</div>
+</section>
+
+<!-- C -->
+<section class="v" id="C" data-note="<b>C · Summary card + actions bar (Linear / Raycast style).</b> A summary card at the top (status, resources as meters, project and branch), then the changed files as the main list, where clicking a file shows an inline diff preview. Env and MCP are counts that open a sheet. A fixed actions bar at the bottom holds the four most-used actions (View diff, Upload, Env, Shell). Most focused on 'what is my agent changing', least room for settings.">
+<div class="win">
+  <div class="term"><div class="h"><span class="dot"></span>claude <span class="muted mono">3cf31efa</span></div>&gt; add a retry to the supervisor client</div>
+  <div class="split"><i></i></div>
+  <aside class="side">
+    <div class="summary">
+      <div style="display:flex;align-items:center;gap:8px"><span class="dot"></span><b>claude</b><span class="chip">opus-4</span><span class="muted" style="margin-left:auto;font-size:11.5px">up 14m</span><span class="ib"><svg class="i"><use href="#more"/></svg></span></div>
+      <div class="muted" style="font-size:12px">examples · <span class="chip br">⎇ nanosb/3cf31efa</span></div>
+      <div class="meters"><div>CPU 38 %<div class="meter"><i style="width:38%"></i></div></div><div>RAM 1.2 / 4 GB<div class="meter"><i style="width:30%"></i></div></div></div>
+      <div style="display:flex;gap:6px"><span class="chip">Env 4</span><span class="chip">MCP 0</span><span class="chip">Snapshots 2</span></div>
+    </div>
+    <div class="body">
+      <div class="secthd"><span class="cap">Changed files</span><span class="n">3</span><span class="r"><span class="ib" title="Refresh"><svg class="i"><use href="#refresh"/></svg></span></span></div>
+      <div class="list">
+        <div class="row" style="background:rgba(var(--accent-rgb),.08);border-radius:6px;padding:6px"><span class="st m">M</span><span class="mono">src/supervisor/client.rs</span><span class="r">+18 −2</span></div>
+        <div class="diffprev"><div class="m">- let conn = connect(path)?;</div><div class="p">+ let conn = retry(3, || connect(path))?;</div></div>
+        <div class="row"><span class="st m">M</span><span class="mono">src/lib.rs</span><span class="r">+1</span></div>
+        <div class="row"><span class="st a">A</span><span class="mono">tests/retry.rs</span><span class="r">+42</span></div>
+      </div>
+    </div>
+    <div class="bar"><span class="btn"><svg class="i"><use href="#diff"/></svg>Diff</span><span class="btn"><svg class="i"><use href="#upload"/></svg>Upload</span><span class="btn"><svg class="i"><use href="#lock"/></svg>Env</span><span class="btn"><svg class="i"><use href="#term"/></svg>Shell</span></div>
+  </aside>
+</div>
+</section>
+
+</div>
+<script>
+const nav=document.getElementById("nav"),note=document.getElementById("note");
+function show(v){document.querySelectorAll(".v").forEach(s=>s.classList.toggle("on",s.id===v));nav.querySelectorAll("button").forEach(b=>b.classList.toggle("on",b.dataset.v===v));note.innerHTML=document.getElementById(v).dataset.note;}
+nav.addEventListener("click",e=>{const b=e.target.closest("button");if(b)show(b.dataset.v);});
+show("A");
+</script>
+</body>
+</html>
