@@ -2,6 +2,8 @@
 //! the shared `runtime_config::DockerConfig`. No I/O and no `libc`, so it is
 //! unit-testable on any host.
 
+use std::time::Duration;
+
 use runtime_config::{DockerConfig, DockerNetwork, DockerStorageDriver};
 
 /// Build the daemon.json document: the user's `daemon_json` object plus the
@@ -116,6 +118,27 @@ pub fn ext4_fs_bytes(head: &[u8]) -> Option<u64> {
         return None;
     }
     blocks.checked_mul(block_size)
+}
+
+/// True iff `response` is an HTTP reply to `GET /_ping` with status `200` and
+/// body `OK`, which is what a ready dockerd answers.
+pub fn ping_ok(response: &[u8]) -> bool {
+    let Some(split) = response.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let (head, body) = (&response[..split], &response[split + 4..]);
+    let status_line = head.split(|&b| b == b'\n').next().unwrap_or_default();
+    let status_line = String::from_utf8_lossy(status_line);
+    status_line.split_whitespace().nth(1) == Some("200") && body.trim_ascii() == b"OK"
+}
+
+/// Delay before restart attempt `restarts + 1` (1 s, 2 s, 4 s), or `None` once
+/// three restarts have already been attempted.
+pub fn next_backoff(restarts: u32) -> Option<Duration> {
+    match restarts {
+        0..=2 => Some(Duration::from_secs(1 << restarts)),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -254,5 +277,21 @@ mod tests {
     fn ext4_fs_bytes_rejects_bad_heads() {
         assert_eq!(ext4_fs_bytes(&vec![0u8; 1 << 20]), None);
         assert_eq!(ext4_fs_bytes(&sb_head(1, 2, 0, 0)[..1100]), None);
+    }
+
+    #[test]
+    fn ping_ok_accepts_only_200_ok() {
+        assert!(ping_ok(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK"));
+        assert!(!ping_ok(b"HTTP/1.1 500 Internal Server Error\r\n\r\n"));
+        assert!(!ping_ok(b""));
+    }
+
+    #[test]
+    fn backoff_is_1_2_4_then_give_up() {
+        use std::time::Duration;
+        assert_eq!(next_backoff(0), Some(Duration::from_secs(1)));
+        assert_eq!(next_backoff(1), Some(Duration::from_secs(2)));
+        assert_eq!(next_backoff(2), Some(Duration::from_secs(4)));
+        assert_eq!(next_backoff(3), None);
     }
 }

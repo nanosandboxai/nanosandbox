@@ -279,6 +279,11 @@ depend on the runtime crate.
   memory_mb?, env, mounts, network, workdir?, timeout_secs?, user?, home?,
   command?, command_args, rlimits, labels, ephemeral, pull_policy, scripts,
   detached, replace, hostname?, secret_env, docker? }`.
+- **`DockerState`** — `starting` | `ready` | `restarting` | `failed` | `stopped`.
+- **`DockerStatus`** — `{ state, error?, restarts, updated_ms }`. The guest
+  writes it atomically to `/run/nanosb/docker-status.json` (`updated_ms` is
+  epoch milliseconds, `restarts` the restarts attempted so far). `ready` means
+  dockerd answered `GET /_ping`; `failed` carries the reason in `error`.
 - **`SandboxList`** — `{ sandboxes: [SandboxInfo], next_cursor? }`.
 - **`GuestEvent`** — `{ event: started | stdout | stderr | exit | error }`:
   `started { pid }`, `stdout { data }`, `stderr { data }`, `exit { code }`,

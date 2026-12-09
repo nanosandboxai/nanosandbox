@@ -147,8 +147,8 @@ serial equals the exact tag from `NANOSB_MOUNTS` (no prefix guessing), then
 inspects its first 1 MiB. It runs `mkfs.ext4` only when the disk is entirely
 blank; an ext4 disk is mounted as is; any other content is refused rather than
 formatted. A missing tag or device, a refused disk, or an `mkfs`/`mount`
-failure stops Docker: `dockerd` is not started and the failure is logged (the
-status report is added separately), never silently falling back to rootfs
+failure stops Docker: `dockerd` is not started and the failure is logged and
+recorded as status `failed` (see below), never silently falling back to rootfs
 storage. Growth is applied on the next boot: when the host enlarges
 `docker-data.img` (it grows, never shrinks), the guest runs `resize2fs` after
 mounting an existing filesystem if the device exceeds the size recorded in
@@ -156,6 +156,23 @@ its ext4 superblock by more than 1 MiB (never after a fresh `mkfs`; a resize
 failure is only a warning). The sparse image is not reserved up front, so the
 host logs a warning when free space on the sandbox directory's filesystem is
 below `data_size_bytes`; it does not fail, since oversubscription is intended.
+
+**Readiness, status, and supervision.** The guest reports dockerd's state in
+`/run/nanosb/docker-status.json` (`DockerStatus` in `nanosb-protocol`:
+`state` of `starting`/`ready`/`restarting`/`failed`/`stopped`, optional `error`,
+`restarts`, `updated_ms` in epoch milliseconds), written atomically (tmp +
+rename, mode 0644). Readiness is a successful `GET /_ping` (`200 OK`) on the
+configured socket, polled every 200 ms for up to 60 s, not the mere existence
+of the socket file. If the socket already answers, dockerd is considered
+running (`ready`) and not started again; a leftover socket file with no daemon
+is removed before spawning. A missing `dockerd` binary, an invalid config, a
+data disk failure, or a readiness timeout yields `failed` with a reason (the
+last 2000 bytes of `/var/log/dockerd.log` on timeout). After `ready`, a
+supervisor thread reaps dockerd; an unexpected exit sets `restarting` and
+restarts it after 1 s, 2 s, then 4 s, then `failed`. The restart count is
+cumulative and never reset. Only an explicit `stopped` state in the status file
+(written by the clean-shutdown path) suppresses a restart; a missing or
+unparsable file does not.
 
 **Live evidence (2026-10-19, macOS arm64, next mode).** With
 `claude-docker` from a local registry and a 4 GiB `data_size_bytes`, the sandbox

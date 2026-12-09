@@ -5,10 +5,14 @@
 
 use crate::diag;
 use exec_agent::docker_plan::{
-    daemon_json, data_disk_tag, dockerd_args, ext4_fs_bytes, needs_resize, plan_disk,
-    select_data_disk, DiskAction,
+    daemon_json, data_disk_tag, dockerd_args, ext4_fs_bytes, needs_resize, next_backoff, ping_ok,
+    plan_disk, select_data_disk, DiskAction,
 };
+use nanosb_protocol::types::{DockerState, DockerStatus};
 use runtime_config::{DockerConfig, DockerNetwork};
+use std::os::unix::net::UnixStream;
+use std::process::Child;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// List `(dev_path, serial)` for every virtio-blk device exposing a serial in
 /// `/sys/block/<dev>/serial`. The host attaches the Docker data disk with
@@ -256,8 +260,6 @@ fn write_daemon_json(cfg: &DockerConfig) {
     }
 }
 
-/// Start `dockerd` (Tier 1: no bridge, no iptables/netfilter) and wait up to
-/// 30s for its unix socket, then preload images best-effort.
 fn group_exists(name: &str) -> bool {
     std::fs::read_to_string("/etc/group")
         .map(|body| {
@@ -281,59 +283,242 @@ fn configure_bridge_sysctls() {
     set_sysctl("net.bridge.bridge-nf-call-ip6tables", "1");
 }
 
-fn start_dockerd(cfg: &DockerConfig) {
-    let socket = cfg.socket.clone();
-    if std::path::Path::new(&socket).exists() {
-        diag("docker: daemon already running; not starting dockerd");
-        return;
+const READY_TIMEOUT: Duration = Duration::from_secs(60);
+const DOCKERD_LOG: &str = "/var/log/dockerd.log";
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Atomically publish `s` to the status file (tmp + rename, mode 0644) so a
+/// reader never sees a partial document.
+fn write_status(s: &DockerStatus) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = std::path::Path::new(runtime_config::DOCKER_STATUS_PATH);
+    let Some(dir) = path.parent() else { return };
+    let result = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let tmp = path.with_extension("json.tmp");
+        let body = serde_json::to_vec(s).map_err(std::io::Error::other)?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o644)
+            .open(&tmp)?;
+        f.write_all(&body)?;
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = result {
+        diag(&format!("docker: failed to write status file: {}", e));
     }
+}
+
+fn report(state: DockerState, error: Option<String>, restarts: u32) {
+    write_status(&DockerStatus {
+        state,
+        error,
+        restarts,
+        updated_ms: now_ms(),
+    });
+}
+
+/// State recorded in the status file. A missing or unparsable file is `None`.
+fn read_status_state() -> Option<DockerState> {
+    let body = std::fs::read(runtime_config::DOCKER_STATUS_PATH).ok()?;
+    serde_json::from_slice::<DockerStatus>(&body)
+        .ok()
+        .map(|s| s.state)
+}
+
+/// Ask dockerd on `socket` whether it is serving: `GET /_ping` must answer
+/// `200 OK`. A leftover socket file with no daemon behind it fails to connect.
+fn ping(socket: &str, timeout: Duration) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut stream) = UnixStream::connect(socket) else {
+        return false;
+    };
+    if stream.set_read_timeout(Some(timeout)).is_err()
+        || stream.set_write_timeout(Some(timeout)).is_err()
+    {
+        return false;
+    }
+    if stream
+        .write_all(b"GET /_ping HTTP/1.0\r\nHost: docker\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut reply = Vec::new();
+    // HTTP/1.0: the server closes after replying. A timeout leaves a partial
+    // reply that `ping_ok` rejects.
+    let _ = stream.take(4096).read_to_end(&mut reply);
+    ping_ok(&reply)
+}
+
+/// Last 2000 bytes of the dockerd log, for failure reports.
+fn dockerd_log_tail() -> String {
+    let bytes = std::fs::read(DOCKERD_LOG).unwrap_or_default();
+    String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(2000)..]).into_owned()
+}
+
+fn log_stdio(log: &std::io::Result<std::fs::File>) -> std::process::Stdio {
+    log.as_ref()
+        .ok()
+        .and_then(|f| f.try_clone().ok())
+        .map(std::process::Stdio::from)
+        .unwrap_or(std::process::Stdio::null())
+}
+
+/// Remove a stale socket file, then spawn dockerd with its output in the log.
+fn spawn_dockerd(cfg: &DockerConfig) -> std::io::Result<Child> {
+    let _ = std::fs::remove_file(&cfg.socket);
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open("/var/log/dockerd.log");
-    let log_stdio = |log: &std::result::Result<std::fs::File, std::io::Error>| {
-        log.as_ref()
-            .ok()
-            .and_then(|f| f.try_clone().ok())
-            .map(std::process::Stdio::from)
-            .unwrap_or(std::process::Stdio::null())
-    };
+        .open(DOCKERD_LOG);
+    std::process::Command::new("dockerd")
+        .args(dockerd_args(cfg, group_exists("developer")))
+        .stdout(log_stdio(&log))
+        .stderr(log_stdio(&log))
+        .spawn()
+}
 
+fn spawn_error(e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        "dockerd not found in image; use a *-docker agent image".to_string()
+    } else {
+        format!("failed to spawn dockerd: {}", e)
+    }
+}
+
+/// Poll `ping` until dockerd answers, it exits, or `READY_TIMEOUT` elapses.
+/// On failure the child is killed and reaped.
+fn wait_ready(socket: &str, child: &mut Child) -> Result<(), String> {
+    let deadline = Instant::now() + READY_TIMEOUT;
+    loop {
+        if ping(socket, Duration::from_secs(2)) {
+            return Ok(());
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!(
+                "dockerd exited before becoming ready ({})\n{}",
+                status,
+                dockerd_log_tail()
+            ));
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "dockerd not ready after {}s\n{}",
+                READY_TIMEOUT.as_secs(),
+                dockerd_log_tail()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Block until `child` exits (reaping it) and describe how it ended.
+fn wait_cause(mut child: Child) -> String {
+    match child.wait() {
+        Ok(status) => format!("dockerd exited unexpectedly ({})", status),
+        Err(e) => format!("failed to wait for dockerd: {}", e),
+    }
+}
+
+/// One restart attempt: spawn dockerd and wait until it answers `/_ping`.
+fn restart_dockerd(cfg: &DockerConfig) -> Result<Child, String> {
+    let mut child = spawn_dockerd(cfg).map_err(|e| spawn_error(&e))?;
+    wait_ready(&cfg.socket, &mut child)?;
+    Ok(child)
+}
+
+/// Reap `child`; when it exits unexpectedly, restart it with backoff
+/// (`next_backoff`) until the budget is spent, then report `failed`. A
+/// `stopped` status (written by the clean-shutdown path before it kills
+/// dockerd) suppresses the restart; a missing or unreadable status file does
+/// not. `restarts` counts attempts across the daemon's lifetime, never reset,
+/// so a daemon that keeps crashing is eventually given up on.
+fn supervise(cfg: DockerConfig, child: Child) {
+    let mut restarts: u32 = 0;
+    let mut cause = wait_cause(child);
+    loop {
+        if read_status_state() == Some(DockerState::Stopped) {
+            return;
+        }
+        let Some(delay) = next_backoff(restarts) else {
+            diag(&format!(
+                "docker: {}; giving up after {} restarts",
+                cause, restarts
+            ));
+            report(DockerState::Failed, Some(cause), restarts);
+            return;
+        };
+        restarts += 1;
+        diag(&format!(
+            "docker: {}; restart {} in {:?}",
+            cause, restarts, delay
+        ));
+        report(DockerState::Restarting, Some(cause), restarts);
+        std::thread::sleep(delay);
+        if read_status_state() == Some(DockerState::Stopped) {
+            return;
+        }
+        cause = match restart_dockerd(&cfg) {
+            Ok(child) => {
+                report(DockerState::Ready, None, restarts);
+                wait_cause(child)
+            }
+            Err(reason) => reason,
+        };
+    }
+}
+
+/// Start `dockerd` (Tier 1: no bridge, no iptables/netfilter), wait for it to
+/// answer `/_ping`, report status, supervise it, then preload images
+/// best-effort.
+fn start_dockerd(cfg: &DockerConfig) {
+    let socket = cfg.socket.clone();
+    if ping(&socket, Duration::from_secs(2)) {
+        diag("docker: daemon already running; not starting dockerd");
+        report(DockerState::Ready, None, 0);
+        return;
+    }
     if cfg.network == DockerNetwork::Bridge {
         // Tier 2: Docker's default bridge (docker0) with iptables/NAT.
         // Requires the netfilter/bridge kernel stack (Epic 8 T1).
         configure_bridge_sysctls();
     }
-    let mut cmd = std::process::Command::new("dockerd");
-    cmd.args(dockerd_args(cfg, group_exists("developer")))
-        .stdout(log_stdio(&log))
-        .stderr(log_stdio(&log));
-
-    let mut child = match cmd.spawn() {
+    let mut child = match spawn_dockerd(cfg) {
         Ok(c) => c,
         Err(e) => {
-            diag(&format!("docker: failed to spawn dockerd: {}", e));
+            let reason = spawn_error(&e);
+            diag(&format!("docker: {}", reason));
+            report(DockerState::Failed, Some(reason), 0);
             return;
         }
     };
-
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        if std::path::Path::new(&socket).exists() {
-            diag(&format!("docker: daemon ready (socket={})", socket));
-            break;
-        }
-        if std::time::Instant::now() >= deadline {
-            let tail = std::fs::read_to_string("/var/log/dockerd.log")
-                .map(|s| s[s.len().saturating_sub(2000)..].to_string())
-                .unwrap_or_default();
-            diag(&format!("docker: daemon not ready after 30s\n{}", tail));
-            let _ = child.kill();
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+    if let Err(reason) = wait_ready(&socket, &mut child) {
+        diag(&format!("docker: {}", reason));
+        report(DockerState::Failed, Some(reason), 0);
+        return;
     }
+    diag(&format!("docker: daemon ready (socket={})", socket));
+    report(DockerState::Ready, None, 0);
 
+    let supervised = cfg.clone();
+    std::thread::spawn(move || supervise(supervised, child));
+
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(DOCKERD_LOG);
     for name in &cfg.preload_images {
         let status = std::process::Command::new("docker")
             .args(["pull", name])
@@ -358,18 +543,29 @@ pub fn bootstrap(cfg: DockerConfig) {
     }
     if let Err(violation) = cfg.validate() {
         diag(&format!("docker: refusing to start dockerd: {}", violation));
+        report(
+            DockerState::Failed,
+            Some(format!("invalid docker config: {}", violation)),
+            0,
+        );
         return;
     }
     ensure_runtime_dirs();
     ensure_run_tmpfs();
     ensure_cgroup2();
+    // After the /run tmpfs mount, which would hide an earlier status file.
+    report(DockerState::Starting, None, 0);
     if let Err(reason) = mount_docker_data_disk() {
-        // Fail closed: never run dockerd on the rootfs. Task 5 records the
-        // `failed` status here.
+        // Fail closed: never run dockerd on the rootfs.
         diag(&format!(
             "docker: data disk unavailable: {}; not starting dockerd",
             reason
         ));
+        report(
+            DockerState::Failed,
+            Some(format!("data disk unavailable: {}", reason)),
+            0,
+        );
         return;
     }
     write_daemon_json(&cfg);
