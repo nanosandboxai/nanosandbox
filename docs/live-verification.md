@@ -218,3 +218,22 @@ overlay, so the bridge live test fails with the NAT-chain error above until the
 deps bundle is rebuilt (`runtime/scripts/build-all.sh libkrunfw`). Tier 1
 (`epic7_docker_live`) passes against the same firmware. Rebuild the firmware
 before treating the bridge test as evidence.
+
+## Docker status / restart / resize / bridge-MTU tests (not yet run)
+
+Opt-in `#[ignore]` tests were added but have **not been run against a live VM
+yet**; no evidence is recorded for them. Run one VM at a time:
+
+```bash
+NANOSB_RUNTIME_BIN="$PWD/target/debug/nanosb-runtime" \
+NANOSB_TEST_DOCKER_IMAGE=localhost:5050/claude-docker:latest \
+NANOSB_TEST_PLAIN_IMAGE=localhost:5050/claude:latest \
+  cargo test -p nanosb-client --test epic7_docker_live --test epic8_bridge_live \
+  -- --ignored --nocapture --test-threads=1
+```
+
+- `docker_reaches_ready_status`, `stale_socket_is_not_running`,
+  `status_failed_when_dockerd_missing`, `grown_disk_is_resized`
+  (`epic7_docker_live`).
+- `bridge_mtu_from_daemon_json` (`epic8_bridge_live`); skips when the helper
+  does not advertise `DockerBridge` (no netfilter firmware).

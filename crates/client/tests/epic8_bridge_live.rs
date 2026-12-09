@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use nanosb_client::SandboxClient;
 use nanosb_protocol::{
-    DockerConfig, DockerNetwork, ExecRequest, GuestEvent, PortPublish, PullPolicy, SandboxSpec,
-    SandboxState,
+    Capability, DockerConfig, DockerNetwork, DockerState, ExecRequest, GuestEvent, PortPublish,
+    PullPolicy, SandboxSpec, SandboxState,
 };
 
 struct Daemon {
@@ -43,8 +43,8 @@ fn runtime_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/nanosb-runtime")
 }
 
-fn start_daemon() -> Daemon {
-    let dir = std::env::temp_dir().join(format!("nsb-e8-{}", std::process::id()));
+fn start_daemon(tag: &str) -> Daemon {
+    let dir = std::env::temp_dir().join(format!("nsb-e8-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("helper.sock");
@@ -145,7 +145,7 @@ fn wait_for_http(port: u16, timeout: Duration) -> String {
 #[test]
 #[ignore = "requires nanosb-runtime + libkrun + gvproxy + a cached Docker-enabled image"]
 fn epic8_bridge_live() {
-    let daemon = start_daemon();
+    let daemon = start_daemon("base");
     let client = SandboxClient::connect(&daemon.socket).expect("connect");
     let image = std::env::var("NANOSB_TEST_DOCKER_IMAGE")
         .unwrap_or_else(|_| "ghcr.io/nanosandboxai/agents-registry/claude-docker:latest".into());
@@ -257,4 +257,95 @@ fn epic8_bridge_live() {
     sandbox.stop(true).expect("stop");
     let _ = sandbox.remove(true);
     cleanup(&name);
+}
+
+/// Force-stops and removes a sandbox on drop, including on panic. Declare it
+/// after the `Daemon` so it drops first.
+struct SandboxGuard {
+    client: SandboxClient,
+    name: String,
+}
+
+impl Drop for SandboxGuard {
+    fn drop(&mut self) {
+        let sb = self.client.sandbox(self.name.clone());
+        let _ = sb.stop(true);
+        let _ = sb.remove(true);
+        cleanup(&self.name);
+    }
+}
+
+#[test]
+#[ignore = "requires nanosb-runtime + libkrun + gvproxy + a cached Docker-enabled image + netfilter firmware"]
+fn bridge_mtu_from_daemon_json() {
+    let daemon = start_daemon("mtu");
+    let client = SandboxClient::connect(&daemon.socket).expect("connect");
+    if !client.supports(Capability::DockerBridge) {
+        eprintln!("skipping: helper does not advertise DockerBridge (netfilter firmware missing)");
+        return;
+    }
+    let image = std::env::var("NANOSB_TEST_DOCKER_IMAGE")
+        .unwrap_or_else(|_| "ghcr.io/nanosandboxai/agents-registry/claude-docker:latest".into());
+    let name = format!("e8-mtu-{}", std::process::id());
+    let _guard = SandboxGuard {
+        client: client.clone(),
+        name: name.clone(),
+    };
+
+    let mut daemon_json = std::collections::HashMap::new();
+    daemon_json.insert("mtu".to_string(), serde_json::json!(1400));
+
+    let mut spec = SandboxSpec::new(&image);
+    spec.name = Some(name.clone());
+    spec.cpus = Some(2);
+    spec.memory_mb = Some(3072);
+    spec.pull_policy = PullPolicy::Never;
+    spec.docker = Some(DockerConfig {
+        enabled: true,
+        data_size_bytes: 4 * 1024 * 1024 * 1024,
+        network: DockerNetwork::Bridge,
+        daemon_json,
+        ..Default::default()
+    });
+    spec.network.enabled = true;
+    spec.network.dns = vec!["192.168.127.1".to_string()];
+
+    let sandbox = client.create(spec).expect("create");
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        if let Ok(Some(st)) = sandbox.docker_status() {
+            if st.state == DockerState::Ready {
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "docker status never became Ready within 120s"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    let inspect = sandbox
+        .exec(
+            "docker",
+            &[
+                "network",
+                "inspect",
+                "bridge",
+                "-f",
+                "{{index .Options \"com.docker.network.driver.mtu\"}}",
+            ],
+        )
+        .expect("docker network inspect");
+    assert_eq!(
+        inspect.exit_code, 0,
+        "network inspect failed: {}",
+        inspect.stderr
+    );
+    assert_eq!(
+        inspect.stdout.trim(),
+        "1400",
+        "bridge MTU not taken from daemon_json"
+    );
 }

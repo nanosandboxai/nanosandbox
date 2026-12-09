@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use nanosb_protocol::{
-    Capability, ExecDefaultRequest, ExecRequest, ExecResult, FsEntry, FsMkdirSpec, FsPathSpec,
-    FsStat, FsTransferSpec, FsWriteSpec, FsWriteStreamSpec, GuestEvent, LogLine, LogSource,
-    LogsSpec, Metrics, ModifySpec, MountSpec,
+    Capability, DockerStatus, ExecDefaultRequest, ExecRequest, ExecResult, FsEntry, FsMkdirSpec,
+    FsPathSpec, FsStat, FsTransferSpec, FsWriteSpec, FsWriteStreamSpec, GuestEvent, LogLine,
+    LogSource, LogsSpec, Metrics, ModifySpec, MountSpec,
     Request::{self, *},
     Response, SandboxInfo, SandboxList, SandboxSpec, SandboxState, SecretEntry, SnapshotInfo,
     StreamEvent, VolumeInfo, VolumeSpec,
@@ -279,6 +279,17 @@ impl Sandbox {
             name: self.name_arg()?,
         })? {
             Response::Status { state, .. } => Ok(state),
+            other => Err(Error::unexpected(format!("{other:?}"))),
+        }
+    }
+
+    /// In-VM Docker daemon status; `None` when Docker is not enabled for the
+    /// sandbox (or the guest has not reported yet).
+    pub fn docker_status(&self) -> Result<Option<DockerStatus>> {
+        match self.client.call(&Status {
+            name: self.name_arg()?,
+        })? {
+            Response::Status { docker, .. } => Ok(docker),
             other => Err(Error::unexpected(format!("{other:?}"))),
         }
     }
