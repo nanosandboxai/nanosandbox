@@ -436,7 +436,8 @@ fn created_sandbox_records_its_env_and_is_forgotten_with_it() {
         ],
         ..NewAgentReq::default()
     };
-    sb.record_created(&store, "box", &req).unwrap();
+    // Saved before this create started: an earlier sandbox's.
+    sb.record_created(&store, "box", &req, u64::MAX).unwrap();
     assert_eq!(
         store.get("sandbox:box:OLD").unwrap(),
         None,
@@ -454,14 +455,14 @@ fn created_sandbox_records_its_env_and_is_forgotten_with_it() {
     sb.set_var(&store, "box", &input("MORE", Some("1"), false))
         .unwrap();
     assert!(sb.load("box").unwrap().pending);
-    sb.mark_applied("box").unwrap();
+    sb.mark_applied("box", u64::MAX).unwrap();
     assert!(!sb.load("box").unwrap().pending);
 
     sb.forget(&store, "box").unwrap();
     assert!(walk(dir.path()).is_empty(), "file deleted");
     assert_eq!(store.get("sandbox:box:API_TOKEN").unwrap(), None);
     sb.forget(&store, "box").unwrap();
-    sb.mark_applied("box").unwrap();
+    sb.mark_applied("box", 0).unwrap();
     assert!(walk(dir.path()).is_empty(), "nothing recreated");
 }
 
@@ -708,7 +709,7 @@ fn record_created_refuses_a_variable_without_a_value() {
         env: vec![input("NOVALUE", None, true)],
         ..NewAgentReq::default()
     };
-    let err = sb.record_created(&store, "box", &req).unwrap_err();
+    let err = sb.record_created(&store, "box", &req, 0).unwrap_err();
     assert!(err.message.contains("type a value for NOVALUE"));
     assert_eq!(store.get("sandbox:box:NOVALUE").unwrap(), None);
 }
@@ -789,6 +790,52 @@ fn recreate_refuses_a_project_without_a_recorded_branch() {
     // No project: nothing to carry over, so it may be recreated.
     p.project = None;
     assert!(recreate_request("claude-1", None, Some(&p), None).is_ok());
+}
+
+#[test]
+fn record_created_keeps_variables_saved_while_the_sandbox_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let sb = SandboxEnvStore::new(dir.path().to_path_buf());
+    let store = MemoryStore::default();
+    let req = NewAgentReq {
+        agent: "claude".into(),
+        env: vec![
+            input("REGION", Some("eu"), false),
+            input("SHARED", Some("from-sheet"), false),
+        ],
+        ..NewAgentReq::default()
+    };
+    // The create starts; the user saves variables in the Loading pane's panel.
+    let started = 1;
+    sb.set_var(&store, "box", &input("LATE", Some(SECRET), true))
+        .unwrap();
+    sb.set_var(&store, "box", &input("SHARED", Some("from-panel"), false))
+        .unwrap();
+    sb.record_created(&store, "box", &req, started).unwrap();
+    let file = sb.load("box").unwrap();
+    let names: Vec<&str> = file.vars.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, ["REGION", "LATE", "SHARED"]);
+    let shared = file.vars.iter().find(|v| v.name == "SHARED").unwrap();
+    assert_eq!(
+        shared.value.as_deref(),
+        Some("from-panel"),
+        "the later save wins"
+    );
+    assert_eq!(
+        store.get("sandbox:box:LATE").unwrap().as_deref(),
+        Some(SECRET),
+        "its keychain value is kept"
+    );
+    assert!(file.pending, "the sandbox did not get them yet");
+    assert!(file.request.is_some());
+
+    // A recreate that started before a later save leaves it pending.
+    sb.mark_applied("box", u64::MAX).unwrap();
+    assert!(!sb.load("box").unwrap().pending);
+    sb.set_var(&store, "box", &input("AGAIN", Some("1"), false))
+        .unwrap();
+    sb.mark_applied("box", 1).unwrap();
+    assert!(sb.load("box").unwrap().pending);
 }
 
 #[test]

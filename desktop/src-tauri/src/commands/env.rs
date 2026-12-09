@@ -315,6 +315,8 @@ pub fn start_recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
 }
 
 fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
+    // The saved variables are read now; one saved after this stays pending.
+    let started_ms = super::agents::now_ms();
     let ws = app.state::<Workspace>();
     let store = app.state::<SandboxEnvStore>();
     let keys = app.state::<Keys>().inner().clone();
@@ -398,7 +400,7 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
         None => ws.add_creating(prepared.pane.clone(), first_step(&prepared)),
     };
     emit(app);
-    spawn_create(app, id, prepared, status, |app, name, ok| {
+    spawn_create(app, id, prepared, status, move |app, name, ok| {
         app.state::<Recreating>().end(name);
         if !ok {
             super::app::notify(
@@ -409,7 +411,10 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             );
             return;
         }
-        if let Err(e) = app.state::<SandboxEnvStore>().mark_applied(name) {
+        if let Err(e) = app
+            .state::<SandboxEnvStore>()
+            .mark_applied(name, started_ms)
+        {
             eprintln!(
                 "nanosb-desktop: could not update the saved environment of {name}: {}",
                 e.message

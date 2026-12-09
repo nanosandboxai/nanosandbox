@@ -147,6 +147,9 @@ pub(crate) fn env_layers(
 /// before any pane appears. Once created, the sandbox's own variables, env
 /// file and request are saved ([`env_vars::SandboxEnvStore::record_created`]).
 pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> {
+    // Variables saved in the pane's panel from now on are kept by
+    // `record_created`.
+    let started_ms = now_ms();
     let auto_sync = sandbox::UserSettings::load().gitsync.auto_sync;
     let keys = app.state::<super::keys::Keys>().inner().clone();
     let own =
@@ -178,10 +181,12 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
             return;
         }
         let keys = app.state::<super::keys::Keys>();
-        if let Err(e) =
-            app.state::<env_vars::SandboxEnvStore>()
-                .record_created(keys.secrets(), name, &req)
-        {
+        if let Err(e) = app.state::<env_vars::SandboxEnvStore>().record_created(
+            keys.secrets(),
+            name,
+            &req,
+            started_ms,
+        ) {
             super::app::notify(
                 app,
                 format!(

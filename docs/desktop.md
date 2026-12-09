@@ -539,10 +539,14 @@ numbers and reasons (never the values).
 Storage. App-wide variables are `settings.json` `env.vars`
 (`[{ name, value?, secret }]`, the value only when not secret). A sandbox's
 own variables are `$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`
-(`{ version: 1, vars: [{ name, value?, secret }], env_file?, pending, request }`:
+(`{ version: 1, vars: [{ name, value?, secret }], env_file?, pending, changed_ms, request }`:
 `request` is the New sandbox request it was created from, without variables,
-so it can be recreated; `pending` = changed since), written atomically with
-mode 0600 when the sandbox is created. A secret's value lives only in the OS
+so it can be recreated; `pending` = changed since; `changed_ms` = when the
+panel last changed it), written atomically with mode 0600 when the sandbox is
+created. Variables saved in a sandbox's panel while it is still starting (or
+being recreated) are kept and stay pending, since the sandbox did not get
+them; anything older in the file was left by an earlier sandbox of the same
+name and is replaced. A secret's value lives only in the OS
 keychain (service `ai.nanosandbox.desktop`): account `env:<NAME>` for an
 app-wide variable, `sandbox:<sandbox>:<NAME>` for a sandbox's own. The file
 and its keychain entries are deleted with the sandbox (`/kill`, `/destroy`,

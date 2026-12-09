@@ -752,6 +752,9 @@ pub struct SandboxEnvFile {
     pub env_file: Option<PathBuf>,
     /// Changed since the sandbox was created or recreated.
     pub pending: bool,
+    /// When it was last changed in the panel (epoch ms; 0 = never): a
+    /// change saved after a create or recreate started is kept pending.
+    pub changed_ms: u64,
     /// What it was created from (no variables: they are `vars`), so
     /// recreating it keeps its agent, model, resources, project and branch.
     pub request: Option<NewAgentReq>,
@@ -764,9 +767,17 @@ impl Default for SandboxEnvFile {
             vars: Vec::new(),
             env_file: None,
             pending: false,
+            changed_ms: 0,
             request: None,
         }
     }
+}
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
 }
 
 /// Write `bytes` to `file` atomically (tmp file, fsync, rename), mode 0600.
@@ -898,6 +909,7 @@ impl SandboxEnvStore {
             None => file.vars.push(entry.clone()),
         }
         file.pending = true;
+        file.changed_ms = epoch_ms();
         self.save(sandbox, &file)?;
         if !entry.secret && current.is_some_and(|c| c.secret) {
             store.remove(&account).map_err(|e| {
@@ -926,6 +938,7 @@ impl SandboxEnvStore {
         };
         let gone = file.vars.remove(at);
         file.pending = true;
+        file.changed_ms = epoch_ms();
         self.save(sandbox, &file)?;
         if gone.secret {
             store.remove(&sandbox_account(sandbox, name)).map_err(|e| {
@@ -950,6 +963,7 @@ impl SandboxEnvStore {
         let mut file = self.load(sandbox)?;
         file.env_file = path;
         file.pending = true;
+        file.changed_ms = epoch_ms();
         self.save(sandbox, &file)
     }
 
@@ -965,24 +979,57 @@ impl SandboxEnvStore {
         import_each(&inputs, |i| self.set_var(store, sandbox, i))
     }
 
-    /// A sandbox was created from `req`: its variables (secrets into the
-    /// keychain), env file and request become its file, not pending. A
-    /// file left by an earlier sandbox of the same name is replaced (its
-    /// keychain entries removed first).
+    /// A sandbox whose create started at `started_ms` (epoch ms) was
+    /// created from `req`: its variables (secrets into the keychain), env
+    /// file and request become its file, in one locked step. Changes saved
+    /// in its panel after `started_ms` (while it was starting) are kept on
+    /// top and stay pending: the sandbox did not get them. Anything else in
+    /// the file was left by an earlier sandbox of the same name and is
+    /// replaced (its secrets' keychain entries removed).
     pub fn record_created(
         &self,
         store: &dyn SecretStore,
         sandbox: &str,
         req: &NewAgentReq,
+        started_ms: u64,
     ) -> Result<(), ApiError> {
-        self.forget(store, sandbox)?;
-        let _g = self.guard();
-        let mut vars = Vec::new();
+        let mut values = Vec::new();
         for input in &req.env {
             let value = input
                 .value
                 .clone()
                 .ok_or_else(|| conflict(format!("type a value for {}", input.name)))?;
+            values.push((input, value));
+        }
+        let _g = self.guard();
+        let old = match self.load(sandbox) {
+            Ok(f) => f,
+            // An unreadable file is replaced; its secrets' names are unknown.
+            Err(e) if e.code == ApiErrorCode::Internal => SandboxEnvFile::default(),
+            Err(e) => return Err(e),
+        };
+        let keep = old.pending && old.changed_ms >= started_ms;
+        let kept: Vec<EnvEntry> = if keep { old.vars.clone() } else { Vec::new() };
+        let is_kept = |name: &str| kept.iter().any(|k| k.name == name);
+        // A leftover secret's keychain entry goes first (a new value under
+        // the same name is set right after).
+        let mut failed = Vec::new();
+        for v in old.vars.iter().filter(|v| v.secret && !is_kept(&v.name)) {
+            if store.remove(&sandbox_account(sandbox, &v.name)).is_err() {
+                failed.push(v.name.clone());
+            }
+        }
+        if !failed.is_empty() {
+            return Err(conflict(format!(
+                "could not remove {} from the keychain",
+                failed.join(", ")
+            )));
+        }
+        let mut vars = Vec::new();
+        for (input, value) in values {
+            if is_kept(&input.name) {
+                continue;
+            }
             if input.secret {
                 store
                     .set(&sandbox_account(sandbox, &input.name), &value)
@@ -995,27 +1042,36 @@ impl SandboxEnvStore {
                 ..EnvEntry::default()
             });
         }
+        vars.extend(kept);
+        let env_file = if keep {
+            old.env_file.or_else(|| req.env_file.clone())
+        } else {
+            req.env_file.clone()
+        };
         self.save(
             sandbox,
             &SandboxEnvFile {
                 vars,
-                env_file: req.env_file.clone(),
-                pending: false,
+                env_file,
+                pending: keep,
+                changed_ms: if keep { old.changed_ms } else { 0 },
                 request: Some(req.clone()),
                 ..SandboxEnvFile::default()
             },
         )
     }
 
-    /// The sandbox was recreated with its current variables.
-    pub fn mark_applied(&self, sandbox: &str) -> Result<(), ApiError> {
+    /// The sandbox was recreated (the recreate started at `started_ms`)
+    /// with its current variables; a change saved after that start stays
+    /// pending.
+    pub fn mark_applied(&self, sandbox: &str, started_ms: u64) -> Result<(), ApiError> {
         let _g = self.guard();
         let path = self.path(sandbox)?;
         if !path.exists() {
             return Ok(());
         }
         let mut file = self.load(sandbox)?;
-        file.pending = false;
+        file.pending = file.pending && file.changed_ms >= started_ms;
         self.save(sandbox, &file)
     }
 
