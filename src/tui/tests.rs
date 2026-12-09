@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use super::app::{AgentPanel, App, ChatMessage, MessageRole, PanelMode};
 use super::commands::{self, Command, ParseResult};
 use super::event::AppEvent;
-use super::run::{handle_command, handle_event};
+use super::run::{detect_agent_type_from_image, handle_command, handle_event};
 use super::terminal::SshTerminal;
 use super::theme::ThemeName;
 
@@ -892,4 +892,26 @@ async fn handler_discard_falls_back_to_host_reset() {
         String::from_utf8_lossy(&status.stdout).trim().is_empty(),
         "clone working tree should be clean after /discard"
     );
+}
+
+#[test]
+fn docker_variant_images_detect_their_agent() {
+    for (img, agent) in [
+        (
+            "ghcr.io/nanosandboxai/agents-registry/claude-docker:latest",
+            "claude",
+        ),
+        ("localhost:5050/codex-docker", "codex"),
+        ("goose-docker:1.2", "goose"),
+        ("cursor-docker:latest", "cursor"),
+        ("nanosb-codex-docker:latest", "codex"),
+    ] {
+        assert_eq!(
+            detect_agent_type_from_image(img).as_deref(),
+            Some(agent),
+            "{img}"
+        );
+    }
+    // The suffix is only stripped as a variant marker, not matched loosely.
+    assert_eq!(detect_agent_type_from_image("unknown-docker"), None);
 }

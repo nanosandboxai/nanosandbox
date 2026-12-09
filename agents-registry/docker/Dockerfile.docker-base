@@ -1,0 +1,44 @@
+# =============================================================================
+# Docker-enabled base image for nanosandbox agent containers.
+#
+# Adds the Docker engine, CLI, buildx and compose plugins on top of the shared
+# base image. Every agent is built on this image (BASE_IMAGE=<docker-base>) to
+# produce its `<agent>-docker` variant. No daemon is started here: the microVM
+# boot path owns dockerd (see docs/decisions/docker-in-microvm.md).
+# =============================================================================
+ARG BASE_IMAGE=agents-registry/base:latest
+FROM ${BASE_IMAGE}
+
+LABEL org.opencontainers.image.description="Shared base image for nanosandbox Docker-enabled agent containers (Docker CE, compose, buildx)"
+
+# Docker CE version from Docker's Debian apt repo (bookworm, the Debian release
+# of node:22-slim). Verified present for both amd64 and arm64.
+ARG DOCKER_VERSION=5:29.10.1-1~debian.12~bookworm
+
+USER root
+
+# Docker's official apt repo with its signed key. e2fsprogs provides mkfs.ext4
+# and resize2fs for the guest's ext4 data disk.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl e2fsprogs \
+    && install -m 0755 -d /etc/apt/keyrings \
+    && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
+    && chmod a+r /etc/apt/keyrings/docker.asc \
+    && . /etc/os-release \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian ${VERSION_CODENAME} stable" \
+        > /etc/apt/sources.list.d/docker.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        docker-ce=${DOCKER_VERSION} \
+        docker-ce-cli=${DOCKER_VERSION} \
+        containerd.io \
+        docker-buildx-plugin \
+        docker-compose-plugin \
+    && rm -rf /var/lib/apt/lists/* \
+    && usermod -aG docker developer
+
+# Verify the toolchain landed and report versions.
+RUN dockerd --version && docker compose version && docker buildx version \
+    && mkfs.ext4 -V && resize2fs 2>&1 | head -1
+
+# Agents refuse --dangerously-skip-permissions as root; the microVM is the boundary.
+USER developer

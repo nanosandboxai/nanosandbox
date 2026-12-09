@@ -4447,17 +4447,16 @@ fn truncate_str(s: &str, max: usize) -> String {
     }
 }
 
-fn detect_agent_type_from_image(image: &str) -> Option<String> {
+pub(crate) fn detect_agent_type_from_image(image: &str) -> Option<String> {
     // Get the last path segment first, then strip the tag.
     // This avoids confusing registry port (localhost:5050) with tag separator.
     let last_segment = image.rsplit('/').next().unwrap_or(image);
     // Strip tag (the part after the last colon in the segment)
     let image_name = last_segment.split(':').next().unwrap_or(last_segment);
 
-    // claude-docker is the claude agent plus a Docker toolchain (Dockerfile.claude-docker).
-    if image_name == "claude-docker" {
-        return Some("claude".to_string());
-    }
+    // `<agent>-docker` is the agent image built on docker-base (Docker toolchain
+    // added); detect the agent before the suffix.
+    let image_name = image_name.strip_suffix("-docker").unwrap_or(image_name);
 
     for agent in KNOWN_AGENTS {
         // Match patterns: "agent-claude", "nanosb-claude", "claude", etc.

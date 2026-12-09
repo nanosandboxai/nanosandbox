@@ -99,12 +99,20 @@ This repo also contains Docker images for running agents inside nanosandbox VMs.
 ```
 Dockerfile.base (node:22-slim + MCP packages + agent tooling)
     |
-    ├── Dockerfile.claude  → ghcr.io/nanosandboxai/agents-registry/claude
-    ├── Dockerfile.claude-docker → ghcr.io/nanosandboxai/agents-registry/claude-docker
-    ├── Dockerfile.codex   → ghcr.io/nanosandboxai/agents-registry/codex
-    ├── Dockerfile.goose   → ghcr.io/nanosandboxai/agents-registry/goose
-    └── Dockerfile.cursor  → ghcr.io/nanosandboxai/agents-registry/cursor
+    ├── Dockerfile.claude  → .../agents-registry/claude
+    ├── Dockerfile.codex   → .../agents-registry/codex
+    ├── Dockerfile.goose   → .../agents-registry/goose
+    ├── Dockerfile.cursor  → .../agents-registry/cursor
+    |
+    └── Dockerfile.docker-base (Docker CE + compose + buildx) → .../agents-registry/docker-base
+            |
+            └── the same agent Dockerfiles, built with BASE_IMAGE=<docker-base>
+                → .../claude-docker, codex-docker, goose-docker, cursor-docker
 ```
+
+Each agent has a plain image and a `<agent>-docker` variant. There are no
+per-agent Docker files: the variant is the same `Dockerfile.<agent>` built on
+`docker-base` instead of `base`.
 
 ### Base Image Contents
 
@@ -118,18 +126,28 @@ Dockerfile.base (node:22-slim + MCP packages + agent tooling)
 | Image | Agent | Registry |
 |-------|-------|----------|
 | claude | Claude Code | `ghcr.io/nanosandboxai/agents-registry/claude:latest` |
-| claude-docker | Claude Code + Docker toolchain (dockerd, containerd, runc, mkfs.ext4) | `ghcr.io/nanosandboxai/agents-registry/claude-docker:latest` |
 | codex | OpenAI Codex | `ghcr.io/nanosandboxai/agents-registry/codex:latest` |
 | goose | Goose | `ghcr.io/nanosandboxai/agents-registry/goose:latest` |
 | cursor | Cursor Agent | `ghcr.io/nanosandboxai/agents-registry/cursor:latest` |
+| docker-base | Shared base for the `-docker` variants (Docker CE, compose, buildx, e2fsprogs) | `ghcr.io/nanosandboxai/agents-registry/docker-base:latest` |
+| `<agent>-docker` | Each agent above on `docker-base` (`claude-docker`, `codex-docker`, `goose-docker`, `cursor-docker`) | `ghcr.io/nanosandboxai/agents-registry/<agent>-docker:latest` |
 
-> `claude-docker` adds the Docker engine binaries on top of the claude image.
-> No daemon is started inside the image — the microVM boot path owns that
+> The `-docker` variants add the Docker engine (`docker-ce`, `containerd.io`),
+> the Docker CLI, the `docker compose` and `docker buildx` plugins, and
+> `e2fsprogs` (`mkfs.ext4`, `resize2fs`) on top of the agent image. The Docker
+> version is pinned by `ARG DOCKER_VERSION` in `Dockerfile.docker-base` (a
+> `5:x.y.z-1~debian.12~bookworm` string from Docker's official apt repo, which
+> must exist for both amd64 and arm64). A build-time check prints the versions.
+> No daemon is started inside the image: the microVM boot path owns that
 > (see `docs/decisions/docker-in-microvm.md`). In a sandbox with
 > `docker.enabled: true`, containers use the guest network:
 > `docker run --rm --network host <image> ...` (Tier 1 has no default bridge).
 > The `developer` user is a member of the `docker` group, and the guest daemon
 > creates its socket with that group, so the agent can use Docker without root.
+>
+> Tags follow the plain images: `latest` (stable release tags), the semver
+> version, the short git SHA, and the optional dispatch `tag` input. The CI
+> workflow builds `base`, then `docker-base`, then every agent twice.
 
 ### Building Locally
 
@@ -138,7 +156,9 @@ cd docker
 docker build -f Dockerfile.base -t base:local .
 docker build -f Dockerfile.claude -t claude:local .
 docker build -f Dockerfile.base -t agents-registry/base:latest ..
-docker build -f Dockerfile.claude-docker -t claude-docker:local ..
+docker build -f Dockerfile.docker-base -t agents-registry/docker-base:latest ..
+docker build -f Dockerfile.claude -t claude-docker:local \
+  --build-arg BASE_IMAGE=agents-registry/docker-base:latest ..
 ```
 
 ## Contributing

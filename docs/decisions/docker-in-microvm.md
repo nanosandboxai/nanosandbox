@@ -247,7 +247,7 @@ booted with `/dev/vda` (virtio-blk serial `disk0`) formatted ext4 and mounted at
 `crates/client/tests/epic7_docker_live.rs`.
 
 `dockerd` is started with `--group developer` when that group exists, and the
-`claude-docker` image adds `developer` to the `docker` group, so the non-root
+`docker-base` image (and so every `<agent>-docker` image, including `claude-docker`) adds `developer` to the `docker` group, so the non-root
 code agent can use the daemon. Socket access is still guest-root-equivalent
 (§2): the agent is the intended privileged guest actor.
 

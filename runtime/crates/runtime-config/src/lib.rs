@@ -1936,11 +1936,15 @@ pub const DEFAULT_AGENTS_REGISTRY: &str = "ghcr.io/nanosandboxai/agents-registry
 /// Known code-agent image names hosted in the agents registry.
 const AGENT_IMAGES: &[&str] = &[
     "base",
+    "docker-base",
     "claude",
     "claude-docker",
     "codex",
+    "codex-docker",
     "cursor",
+    "cursor-docker",
     "goose",
+    "goose-docker",
     "legacy",
 ];
 
