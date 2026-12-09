@@ -487,7 +487,9 @@ fn conflict(msg: String) -> ApiError {
 /// `settings.json` and, when `value` is given, store the value in the
 /// keychain. A catalog key passes to the agents that accept it (`agents` is
 /// ignored); another name passes to `agents` (empty = every agent). A name
-/// that is already listed as common or added is refused.
+/// that is already listed (common, added, or a catalog key that has a value)
+/// is refused. The `keys.custom` change is one read-modify-write under the
+/// settings lock.
 pub fn add_key(
     resolver: &KeyResolver,
     settings: &SettingsStore,
@@ -496,13 +498,17 @@ pub fn add_key(
     value: Option<&str>,
 ) -> Result<(), ApiError> {
     let name = name.trim();
-    if COMMON_KEYS.contains(&name) || resolver.is_added(name) {
-        return Err(conflict(format!(
-            "{name} is already in the list; use its Set key or Edit"
-        )));
-    }
     check_added_name(name).map_err(conflict)?;
     let catalog = known_keys();
+    let listed_with_value = catalog.contains_key(name) && resolver.lookup().value(name).is_some();
+    let already = || {
+        conflict(format!(
+            "{name} is already in the list; use its Set key or Edit"
+        ))
+    };
+    if COMMON_KEYS.contains(&name) || listed_with_value {
+        return Err(already());
+    }
     let agents: Vec<String> = match catalog.get(name) {
         Some(accepting) => accepting.clone(),
         None => {
@@ -523,14 +529,18 @@ pub fn add_key(
     if let Some(v) = value {
         check_value(name, v).map_err(conflict)?;
     }
-    let mut custom = settings.get().keys.custom;
-    custom.push(CustomKey {
-        name: name.to_string(),
-        agents,
-        ..CustomKey::default()
-    });
-    let patch = serde_json::json!({ "keys": { "custom": custom } });
-    let next = settings.update(&patch)?;
+    let next = settings.update_with(|cur| {
+        if cur.keys.custom.iter().any(|k| k.name == name) {
+            return Err(already());
+        }
+        let mut custom = cur.keys.custom.clone();
+        custom.push(CustomKey {
+            name: name.to_string(),
+            agents,
+            ..CustomKey::default()
+        });
+        Ok(serde_json::json!({ "keys": { "custom": custom } }))
+    })?;
     resolver.set_custom(next.keys.custom);
     if let Some(v) = value {
         resolver.store.set(name, v).map_err(|e| {
@@ -542,18 +552,18 @@ pub fn add_key(
     Ok(())
 }
 
-/// Delete a provider key (Settings → Delete / Remove): its keychain value
-/// and, for an added key, its entry in `settings.json`. `NotFound` when
-/// there was nothing to delete.
+/// Delete a provider key (Settings → Delete / Remove): for an added key its
+/// entry in `settings.json` goes first (a read-only file fails before the
+/// value is touched), then its keychain value; any other key loses its
+/// keychain value only (`NotFound` when there was none).
 pub fn delete_key(
     resolver: &KeyResolver,
     settings: &SettingsStore,
     name: &str,
 ) -> Result<(), ApiError> {
     resolver.check_known(name).map_err(conflict)?;
-    let removed = resolver.store.remove(name).map_err(conflict)?;
     if !resolver.is_added(name) {
-        if !removed {
+        if !resolver.store.remove(name).map_err(conflict)? {
             return Err(ApiError::new(
                 ApiErrorCode::NotFound,
                 format!("{name} is not in the keychain"),
@@ -561,16 +571,22 @@ pub fn delete_key(
         }
         return Ok(());
     }
-    let custom: Vec<CustomKey> = settings
-        .get()
-        .keys
-        .custom
-        .into_iter()
-        .filter(|k| k.name != name)
-        .collect();
-    let patch = serde_json::json!({ "keys": { "custom": custom } });
-    let next = settings.update(&patch)?;
+    let next = settings.update_with(|cur| {
+        let custom: Vec<CustomKey> = cur
+            .keys
+            .custom
+            .iter()
+            .filter(|k| k.name != name)
+            .cloned()
+            .collect();
+        Ok(serde_json::json!({ "keys": { "custom": custom } }))
+    })?;
     resolver.set_custom(next.keys.custom);
+    resolver.store.remove(name).map_err(|e| {
+        conflict(format!(
+            "{name} was removed from the list, but its keychain value was not: {e}"
+        ))
+    })?;
     Ok(())
 }
 

@@ -709,3 +709,66 @@ fn login_shell_import_includes_added_names() {
     let vars = import_login_shell(&shell, LOGIN_SHELL_TIMEOUT, &r.names()).unwrap();
     assert_eq!(vars, HashMap::from([("MY_PROXY_TOKEN".into(), "t".into())]));
 }
+
+#[test]
+fn key_add_refuses_a_catalog_key_listed_for_its_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let r = resolver(&[("BAKERYHUB_API_KEY", SECRET)]);
+    let err = add_key(&r, &settings, "BAKERYHUB_API_KEY", &[], None).unwrap_err();
+    assert!(err.message.contains("already in the list"));
+    assert!(!err.message.contains(SECRET));
+    assert!(settings.get().keys.custom.is_empty());
+}
+
+#[test]
+fn delete_keeps_the_value_when_settings_cannot_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = crate::settings_store::settings_file(dir.path());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        r#"{"version":99,"keys":{"custom":[{"name":"MY_PROXY_TOKEN","agents":[]}]}}"#,
+    )
+    .unwrap();
+    let settings = SettingsStore::open(file);
+    let r = resolver(&[]);
+    r.set_custom(settings.get().keys.custom);
+    r.set("MY_PROXY_TOKEN", SECRET).unwrap();
+    assert!(delete_key(&r, &settings, "MY_PROXY_TOKEN").is_err());
+    assert_eq!(r.status().source("MY_PROXY_TOKEN"), KeySource::Keychain);
+    assert!(r.is_added("MY_PROXY_TOKEN"));
+}
+
+#[test]
+fn concurrent_adds_lose_no_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let r = resolver(&[]);
+    std::thread::scope(|s| {
+        for i in 0..8 {
+            let (r, settings) = (&r, &settings);
+            s.spawn(move || add_key(r, settings, &format!("MY_KEY_{i}"), &[], None).unwrap());
+        }
+    });
+    let mut names: Vec<String> = settings
+        .get()
+        .keys
+        .custom
+        .into_iter()
+        .map(|k| k.name)
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        (0..8).map(|i| format!("MY_KEY_{i}")).collect::<Vec<_>>()
+    );
+    // Two adds of one name: exactly one wins.
+    let results: Vec<bool> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..2)
+            .map(|_| s.spawn(|| add_key(&r, &settings, "SAME_KEY", &[], None).is_ok()))
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(results.iter().filter(|ok| **ok).count(), 1);
+}

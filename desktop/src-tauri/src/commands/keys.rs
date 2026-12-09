@@ -113,13 +113,16 @@ pub async fn key_add(
     value: Option<String>,
 ) -> Result<ProviderKeys, ApiError> {
     super::sandboxes::blocking(move || {
-        keys::add_key(
+        let result = keys::add_key(
             &app.state::<Keys>(),
             &app.state::<SettingsStore>(),
             &name,
             &agents,
             value.as_deref(),
-        )?;
+        );
+        // A half-done add (row saved, value not) still changed settings.json.
+        super::prefs::emit_settings(&app, &app.state::<SettingsStore>().get());
+        result?;
         Ok(overview(&app))
     })
     .await
@@ -130,7 +133,9 @@ pub async fn key_add(
 #[tauri::command]
 pub async fn key_delete(app: AppHandle, name: String) -> Result<ProviderKeys, ApiError> {
     super::sandboxes::blocking(move || {
-        keys::delete_key(&app.state::<Keys>(), &app.state::<SettingsStore>(), &name)?;
+        let result = keys::delete_key(&app.state::<Keys>(), &app.state::<SettingsStore>(), &name);
+        super::prefs::emit_settings(&app, &app.state::<SettingsStore>().get());
+        result?;
         Ok(overview(&app))
     })
     .await

@@ -449,7 +449,11 @@ Every choice is saved by the Rust core to `settings.json` (see
   key), can be saved, removed or imported. `settings.json` keeps an added
   key's name and agents only; its value lives in the keychain. `key_add`
   takes an optional value once (never logged or returned) and `key_delete`
-  removes the keychain value and, for an added key, its entry.
+  removes the added entry first (so a read-only `settings.json` fails
+  before the value is touched), then the keychain value. Both change
+  `keys.custom` atomically under the settings lock and broadcast
+  `app://settings`; a generic `settings_set` patch that would change
+  `keys.custom` is refused (`Conflict`).
 - The keychain is read at most once per key name per request: the Provider
   keys page, `agents_catalog` and `env_keys` take one snapshot of which known
   keys it holds, and agent creation memoizes its lookups; unknown names never

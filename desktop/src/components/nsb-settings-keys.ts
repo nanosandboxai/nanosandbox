@@ -284,6 +284,8 @@ export class NsbSettingsKeys extends LitElement {
       this.editing = false;
     } catch (err) {
       this.patchForm({ error: toApiError(err).message });
+      // A half-done add (row saved, value not) shows, and a retry is not "already in the list".
+      await this.load();
     } finally {
       this.busy = false;
     }

@@ -205,6 +205,28 @@ describe("provider keys section", () => {
     expect(el.shadowRoot?.querySelector('nsb-section > [role="alert"]')).toBeNull();
   });
 
+  it("a_failed_add_reloads_the_list", async () => {
+    let loads = 0;
+    const half = keysData({ rows: [...keysData().rows, { key: "MY_PROXY_TOKEN", used_by: [], source: "Missing", in_keychain: false, added: true }] });
+    stubIpc({
+      provider_keys: () => (++loads === 1 ? keysData() : half),
+      key_add: () => {
+        throw { code: "Conflict", message: "MY_PROXY_TOKEN was added, but its value was not saved: denied" };
+      }
+    });
+    const el = await mount();
+    el.shadowRoot?.querySelector<HTMLElement>('nsb-card[aria-label="Keys"] nsb-button[slot="actions"]')?.click();
+    await el.updateComplete;
+    await typeName(el, "MY_PROXY_TOKEN");
+    const value = valueField(el);
+    if (!value) throw new Error("no value field");
+    value.value = VALUE;
+    saveBtn(el)?.click();
+    await vi.waitFor(() => expect(row(el, "MY_PROXY_TOKEN")).toBeDefined());
+    expect(text(formDialog(el)?.querySelector('[role="alert"]'))).toContain("its value was not saved");
+    expect(formDialog(el)?.open).toBe(true);
+  });
+
   it("a_second_enter_during_a_slow_save_sends_nothing", async () => {
     const sets: unknown[] = [];
     const pending: { finish?: () => void } = {};

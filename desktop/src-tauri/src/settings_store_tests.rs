@@ -349,3 +349,23 @@ fn added_keys_round_trip_and_are_read_tolerantly() {
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("\"future\": 1"));
 }
+
+#[test]
+fn a_generic_patch_cannot_change_added_keys() {
+    let mut cur = Settings::default();
+    cur.keys.custom.push(CustomKey {
+        name: "MY_PROXY_TOKEN".into(),
+        ..Default::default()
+    });
+    for patch in [
+        json!({ "keys": { "custom": [] } }),
+        json!({ "keys": null }),
+        json!({ "keys": { "custom": [{ "name": "OTHER_KEY" }] } }),
+    ] {
+        let err = generic_patch(&cur, &patch).unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Conflict, "{patch}");
+        assert!(err.message.contains("key_add"));
+    }
+    let ok = json!({ "keys": { "import_login_shell": true } });
+    assert_eq!(generic_patch(&cur, &ok).unwrap(), ok);
+}

@@ -573,6 +573,19 @@ pub fn patched(current: &Settings, patch: &Value) -> Result<Settings, ApiError> 
     Ok(next)
 }
 
+/// `patch` for `settings_set`: added provider keys (`keys.custom`) change
+/// only through `key_add` / `key_delete`, which keep the key resolver in
+/// step, so a generic patch that would change them is a `Conflict`.
+pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiError> {
+    if patched(current, patch)?.keys.custom != current.keys.custom {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            "added provider keys change through Add key / Delete (key_add / key_delete), not settings_set",
+        ));
+    }
+    Ok(patch.clone())
+}
+
 /// The app's settings: the file and the current value (managed state).
 pub struct SettingsStore {
     file: PathBuf,
@@ -608,6 +621,15 @@ impl SettingsStore {
     /// notices are cleared once the user saves (the file now holds valid
     /// values).
     pub fn update(&self, patch: &Value) -> Result<Settings, ApiError> {
+        self.update_with(|_| Ok(patch.clone()))
+    }
+
+    /// Like [`Self::update`], with the patch built from the current settings
+    /// under the store's lock (an atomic read-modify-write).
+    pub fn update_with(
+        &self,
+        make_patch: impl FnOnce(&Settings) -> Result<Value, ApiError>,
+    ) -> Result<Settings, ApiError> {
         let mut cur = self.lock();
         if cur.read_only {
             return Err(ApiError::new(
@@ -618,7 +640,8 @@ impl SettingsStore {
                 ),
             ));
         }
-        let next = patched(&cur.settings, patch)?;
+        let patch = make_patch(&cur.settings)?;
+        let next = patched(&cur.settings, &patch)?;
         write_atomic(&self.file, &next).map_err(|e| {
             ApiError::internal(format!("could not save {}: {e}", self.file.display()))
         })?;

@@ -62,6 +62,14 @@ test("provider_keys_never_show_a_value", async ({ page }) => {
   const view = await openSettings(page, "keys");
   const keys = view.getByRole("region", { name: "Keys" });
   await expect(keys.locator("tbody tr")).toHaveCount(5);
+  // The added row's Edit / Remove / Delete fit the actions column on one line.
+  const acts = keys.locator("tbody tr").filter({ hasText: "MY_PROXY_TOKEN" }).locator("td.acts");
+  const cell = await acts.boundingBox();
+  const boxes = await acts.locator("nsb-button").evaluateAll((bs) => bs.map((b) => b.getBoundingClientRect()).map((r) => ({ x: r.x, y: r.y, right: r.right })));
+  expect(boxes).toHaveLength(3);
+  expect(new Set(boxes.map((b) => Math.round(b.y))).size).toBe(1);
+  expect(cell && boxes[0].x >= cell.x).toBe(true);
+  expect(cell && boxes[2].right <= cell.x + cell.width).toBe(true);
   await expect(keys.locator("tbody tr").first()).toContainText("ANTHROPIC_API_KEY");
   await expect(keys.locator("tbody tr").first()).toContainText("Keychain");
   await view.getByRole("button", { name: "Set key GEMINI_API_KEY" }).click();

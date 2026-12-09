@@ -9,6 +9,13 @@ use crate::settings_store::{Settings, SettingsStore, SettingsView};
 /// Broadcast after every saved change (payload: [`Settings`]).
 pub const SETTINGS_EVENT: &str = "app://settings";
 
+/// Broadcast `settings` as [`SETTINGS_EVENT`] (a failure is logged).
+pub fn emit_settings(app: &AppHandle, settings: &Settings) {
+    if let Err(e) = app.emit(SETTINGS_EVENT, settings) {
+        eprintln!("nanosb-desktop: failed to emit {SETTINGS_EVENT}: {e}");
+    }
+}
+
 /// The settings and what was wrong with the saved file.
 #[tauri::command]
 pub fn settings_get(app: AppHandle) -> SettingsView {
@@ -24,15 +31,13 @@ pub async fn settings_set(app: AppHandle, patch: serde_json::Value) -> Result<Se
     super::sandboxes::blocking(move || {
         let store = app.state::<SettingsStore>();
         let was_importing = store.get().keys.import_login_shell;
-        let next = store.update(&patch)?;
+        let next = store.update_with(|cur| crate::settings_store::generic_patch(cur, &patch))?;
         match (was_importing, next.keys.import_login_shell) {
             (false, true) => super::keys::spawn_login_shell_import(&app),
             (true, false) => super::keys::clear_login_shell(&app),
             _ => {}
         }
-        if let Err(e) = app.emit(SETTINGS_EVENT, &next) {
-            eprintln!("nanosb-desktop: failed to emit {SETTINGS_EVENT}: {e}");
-        }
+        emit_settings(&app, &next);
         Ok(next)
     })
     .await
