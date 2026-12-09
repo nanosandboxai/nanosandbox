@@ -16,7 +16,7 @@ trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/scripts" \
          "$TMP/sdk/python" "$TMP/sdk/typescript" "$TMP/sdk/java" "$TMP/sdk/rust" \
          "$TMP/guest/crates/exec-agent" "$TMP/crates/client" \
-         "$TMP/desktop/src-tauri"
+         "$TMP/desktop/src-tauri" "$TMP/ui"
 
 cp "$REPO_ROOT/scripts/set-version.sh" "$TMP/scripts/set-version.sh"
 cp "$REPO_ROOT/Cargo.toml"              "$TMP/Cargo.toml"
@@ -30,6 +30,8 @@ cp "$REPO_ROOT/crates/client/Cargo.toml"          "$TMP/crates/client/Cargo.toml
 cp "$REPO_ROOT/desktop/package.json"               "$TMP/desktop/package.json"
 cp "$REPO_ROOT/desktop/package-lock.json"          "$TMP/desktop/package-lock.json"
 cp "$REPO_ROOT/desktop/src-tauri/tauri.conf.json"  "$TMP/desktop/src-tauri/tauri.conf.json"
+cp "$REPO_ROOT/ui/package.json"                    "$TMP/ui/package.json"
+cp "$REPO_ROOT/ui/package-lock.json"               "$TMP/ui/package-lock.json"
 
 # --- run set-version.sh against the temp copy -------------------------------
 "$TMP/scripts/set-version.sh" 9.9.9
@@ -100,6 +102,18 @@ check "desktop/package-lock.json root versions are 9.9.9 (deps untouched)" \
     /"version": "9.9.9"/ { n++ }
     END { exit !(top && root && n == 2) }
   ' "$TMP/desktop/package-lock.json"
+
+check "ui/package.json version is 9.9.9" \
+  grep -q '^  "version": "9.9.9"' "$TMP/ui/package.json"
+
+check "ui/package-lock.json root versions are 9.9.9 (deps untouched)" \
+  awk '
+    /^  "version": / && !t { t=1; top = ($0 ~ /"9.9.9"/) }
+    /^    "": \{/ { inr=1 }
+    inr && /^      "version": / { root = ($0 ~ /"9.9.9"/); inr=0 }
+    /"version": "9.9.9"/ { n++ }
+    END { exit !(top && root && n == 2) }
+  ' "$TMP/ui/package-lock.json"
 
 # --- prerelease versions must be accepted (release candidates) --------------
 "$TMP/scripts/set-version.sh" 9.9.9-rc1

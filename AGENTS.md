@@ -26,6 +26,7 @@ tooling.
 | `install-deps/` | Runtime dependency (libkrunfw + gvproxy) installer |
 | `guest/crates/exec-agent` | In-guest exec agent (linux/aarch64, cross-compiled) |
 | `desktop/` | Nanosandbox Desktop (Tauri 2 + Lit + Vite): `desktop/src` UI, `desktop/src-tauri` Rust core (`nanosb-desktop` workspace member; protocol client only, no FFI), `desktop/design/sketches` visual design |
+| `ui/` | `@nanosandbox/ui`: the shared UI kit (design tokens + `nsb-*` Lit components, Lit as the only, peer, dependency), its gallery (`ui/gallery.html`) and size gate; consumed as TypeScript sources by `desktop/` |
 | `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports |
 | `scripts/` | Install, packaging, and smoke-test scripts |
 | `test/` | Shell-based CLI/config integration tests |
@@ -62,6 +63,9 @@ cargo clippy -p nanosb-desktop --all-targets --no-deps -- -D warnings
 # Desktop app: frontend tests (Vitest) and production build (tsc + vite)
 npm --prefix desktop ci && npm --prefix desktop test
 npm --prefix desktop run build
+# UI kit (@nanosandbox/ui): Vitest + happy-dom, then tsc + library build +
+# the 25 KB gz size gate (whole kit, Lit excluded)
+npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build
 # Desktop app: browser tests (Playwright, against `vite` + a test-only IPC stub
 # injected by desktop/e2e/support — the app itself has no mock;
 # needs Playwright's Chromium: `npx --prefix desktop playwright install chromium`)
@@ -144,9 +148,10 @@ additive only.
   every component manifest that carries a version (root `Cargo.toml`
   `[workspace.package] version`, the workspace-member entries in `Cargo.lock`,
   `sdk/python/pyproject.toml`, `sdk/typescript/package.json`, `sdk/java/pom.xml`,
-  `guest/crates/exec-agent/Cargo.toml`, and the desktop app's
+  `guest/crates/exec-agent/Cargo.toml`, the desktop app's
   `desktop/package.json`, `desktop/package-lock.json` and
-  `desktop/src-tauri/tauri.conf.json`). Member crates use
+  `desktop/src-tauri/tauri.conf.json`, and the UI kit's `ui/package.json` and
+  `ui/package-lock.json`). Member crates use
   `version.workspace = true`. Exception: `guest/crates/exec-agent` is excluded
   from the workspace (linux-only, cross-compiled) and carries its own version.
 - **Never suppress type errors** (`as any`, `@ts-ignore`, `unwrap_or_default`
@@ -359,6 +364,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | Desktop docs (architecture, keymap, budgets, limitations) and pending web-docs pages | `docs/desktop.md`, `docs/web-docs-pending/desktop/` |
 | Desktop terminal fast path (exec-pty → coalescing bridge → xterm.js; pane command `<sandbox_dir>/desktop-pane.json`, else `/bin/sh -l`); headless panes follow `logs_follow` read-only instead | `desktop/src-tauri/src/{pty_bridge.rs,commands/pty.rs}`, `desktop/src/components/{nsb-terminal,nsb-log-view}.ts`, bench `desktop/bench/pty.md` |
 | Desktop New sandbox sheet + ⌘K palette (`NewAgentReq` ⇄ `/add` line, credential check, labels `nanosb.{agent,model,project,branch}`, `desktop-pane.json`, recent projects `$NANOSB_HOME/desktop/recent.json` = `[{path, last_used_ms}]`, max 20) | `desktop/src-tauri/src/{new_agent,recent}.rs`, `desktop/src-tauri/src/commands/{agents,palette}.rs`, `desktop/src/components/{nsb-new-agent,nsb-palette}.ts`, `desktop/src/{new-agent,palette}.ts`, Playwright `desktop/e2e/` |
+| UI kit (`@nanosandbox/ui`: tokens, `nsb-*` components, gallery, size gate) | `ui/src/tokens.css`, `ui/src/*.ts` (one file per component, shared helpers in `ui/src/internal/`), `ui/gallery.{html,ts}`, `ui/scripts/size.mjs`, `ui/README.md`; visual reference `desktop/design/sketches/ui-kit.html` |
 | Desktop visual spec, parity screenshots, bundled fonts | `desktop/design/sketches/index.html`, `desktop/design/parity/README.md`, `desktop/src/styles/{tokens,fonts}.css`, `desktop/src/assets/fonts/README.md` |
 | Desktop Workspace (pane store + TUI grid parity `grid_dims`, slash command → desktop handler map `plan()`, `/kill` = protocol kill + `ProjectMount::teardown`, drawer git via `nanosb_host::gitcmd`) | `desktop/src-tauri/src/{store.rs,agents.rs,commands/workspace.rs}`, `desktop/src/components/{nsb-workspace,nsb-pane}.ts`, `desktop/src/grid.ts`, theme `desktop/src/theme.ts` + `desktop/src/styles/tokens.css` |
 | `nanosb apply` orchestration (plan/action/apply, registry resolution; CLI + desktop import) | `crates/host/src/apply.rs` (called by `src/main.rs` `cmd_apply`); desktop Import sandbox.yml `desktop/src-tauri/src/{import.rs,commands/import.rs}`, `desktop/src/components/nsb-import-sheet.ts` |

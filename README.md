@@ -20,6 +20,7 @@ sandboxes (via [libkrun](https://github.com/containers/libkrun)).
 | `install-deps/` | Runtime dependency (libkrunfw + gvproxy) installer |
 | `guest/` | In-guest exec agent (linux/aarch64, cross-compiled) |
 | `desktop/` | Nanosandbox Desktop app (Tauri 2 + Lit; see [`docs/desktop.md`](docs/desktop.md)): runtime manager with the bundled runtime, Workspace (agent panes as tabs, the default, or a grid) with the TUI's slash commands and `/kill` project teardown, Sandboxes view with a detail drawer (logs, files with upload, snapshots, secrets), Images and Volumes views, New sandbox sheet (`/add` as a form, ⌘N), ⌘K command palette and Settings (Sandboxes: the new-sandbox defaults, provider keys in the OS keychain, runtime & storage, terminal & appearance). `desktop/src-tauri` is the `nanosb-desktop` crate (protocol client only, no FFI) |
+| `ui/` | `@nanosandbox/ui`: the shared UI kit (design tokens and `nsb-*` Lit components) used by the desktop app; see [`ui/README.md`](ui/README.md) |
 | `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports |
 | `examples/` | Runnable sample sandboxes (`sandbox.yml`) across all agent types |
 | `scripts/`, `test/` | Install/packaging scripts and shell-based CLI/config tests |

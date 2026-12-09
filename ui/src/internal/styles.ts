@@ -1,0 +1,123 @@
+import { css } from "lit";
+
+/**
+ * Token bridge: every component reads the public tokens (ui/src/tokens.css)
+ * through private `--_*` names with the dark values as fallbacks, so a
+ * component renders even where only part of the token set is defined (the
+ * desktop app's own tokens.css defines the colour roles, not the new ones).
+ */
+export const tokens = css`
+  :host {
+    --_accent: var(--accent, #ff6b6b);
+    --_accent-rgb: var(--accent-rgb, 255, 107, 107);
+    --_accent-ink: var(--accent-ink, #ff8f8f);
+    --_on-accent: var(--on-accent, #1a0a0c);
+    --_text: var(--text, #f0eded);
+    --_text-subtle: var(--text-subtle, #c9c4d4);
+    --_text-muted: var(--text-muted, #8f8999);
+    --_text-rgb: var(--text-rgb, 240, 237, 237);
+    --_err: var(--err, #f14c4c);
+    --_err-rgb: var(--err-rgb, 241, 76, 76);
+    --_bg-surface: var(--bg-surface, #121018);
+    --_bg-elevated: var(--bg-elevated, #1a1722);
+    --_bg-input: var(--bg-input, #1e1c26);
+    --_border: var(--border, rgba(255, 255, 255, 0.08));
+    --_border-strong: var(--border-strong, rgba(255, 255, 255, 0.16));
+    --_border-subtle: var(--border-subtle, rgba(255, 255, 255, 0.05));
+    --_border-focus: var(--border-focus, rgba(255, 107, 107, 0.55));
+    --_focus-ring: var(--focus-ring, rgba(255, 107, 107, 0.75));
+    --_sans: var(--sans, Inter, system-ui, sans-serif);
+    --_mono: var(--mono, "JetBrains Mono", ui-monospace, monospace);
+    --_r-xs: var(--radius-xs, 4px);
+    --_r-sm: var(--radius-sm, 6px);
+    --_r-md: var(--radius-md, 8px);
+    --_r-lg: var(--radius-lg, 10px);
+    --_shadow-1: var(--shadow-1, 0 1px 2px rgba(0, 0, 0, 0.35));
+    --_shadow-2: var(--shadow-2, 0 12px 30px rgba(0, 0, 0, 0.5));
+    --_hover: var(--state-hover, 0.08);
+    --_focus: var(--state-focus, 0.1);
+    --_pressed: var(--state-pressed, 0.12);
+    --_disabled: var(--state-disabled, 0.38);
+    --_fast: var(--motion-fast, 120ms);
+    --_base: var(--motion-base, 200ms);
+    --_ease: var(--ease-standard, cubic-bezier(0.2, 0, 0, 1));
+    --_ease-dec: var(--ease-decelerate, cubic-bezier(0, 0, 0, 1));
+    --_ease-acc: var(--ease-accelerate, cubic-bezier(0.3, 0, 1, 1));
+    --_pop-scale: var(--move-pop-scale, 0.96);
+    --_pop-y: var(--move-pop-y, -4px);
+    --_move-ind: var(--move-indicator, var(--_base));
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :host {
+      --_base: var(--_fast);
+      --_pop-scale: 1;
+      --_pop-y: 0px;
+      --_move-ind: 0ms;
+    }
+  }
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+`;
+
+/**
+ * The state layer (one overlay in currentColor, opacity per state) and the
+ * single focus ring. `data-state="hover|focus|pressed"` on the host forces a
+ * state so the gallery can draw every state side by side.
+ */
+export const interaction = css`
+  .sl {
+    position: relative;
+    isolation: isolate;
+  }
+  .sl::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: currentColor;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--_fast) var(--_ease);
+  }
+  .sl:hover::after,
+  :host([data-state="hover"]) .sl::after {
+    opacity: var(--_hover);
+  }
+  .sl:focus-visible::after,
+  :host([data-state="focus"]) .sl::after {
+    opacity: var(--_focus);
+  }
+  .sl:active::after,
+  :host([data-state="pressed"]) .sl::after {
+    opacity: var(--_pressed);
+  }
+  .fr:focus {
+    outline: none;
+  }
+  .fr:focus-visible,
+  :host([data-state="focus"]) .fr {
+    outline: var(--focus-ring-width, 2px) solid var(--_focus-ring);
+    outline-offset: var(--focus-ring-offset, 2px);
+  }
+`;
+
+/** Help / error text under a standalone field. */
+export const helpText = css`
+  .help {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font: 400 11.5px/1.4 var(--_sans);
+    color: var(--_text-muted);
+  }
+  .help.err {
+    color: var(--_err);
+  }
+  .help svg {
+    width: 13px;
+    height: 13px;
+  }
+`;

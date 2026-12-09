@@ -13,6 +13,7 @@
 #   - sdk/java/pom.xml
 #   - guest/crates/exec-agent/Cargo.toml
 #   - desktop/package.json, desktop/package-lock.json (root package entries)
+#   - ui/package.json, ui/package-lock.json (@nanosandbox/ui, root entries)
 #   - desktop/src-tauri/tauri.conf.json
 #
 # desktop/src-tauri/Cargo.toml (nanosb-desktop) uses `version.workspace = true`.
@@ -144,10 +145,10 @@ rewrite "$REPO_ROOT/guest/crates/exec-agent/Cargo.toml" '[package]' '
   END { exit (bad || !found) }
 '
 
-# --- 7b. desktop app (package.json, package-lock.json, tauri.conf.json) -----
-# Only the top-level `"version"` key (2-space indent) is the app's own version;
-# nested `"version"` keys in the lockfile belong to dependencies.
-for f in "$REPO_ROOT/desktop/package.json" "$REPO_ROOT/desktop/src-tauri/tauri.conf.json"; do
+# --- 7b. desktop app + UI kit (package.json, package-lock.json, tauri.conf.json)
+# Only the top-level `"version"` key (2-space indent) is the package's own
+# version; nested `"version"` keys in the lockfiles belong to dependencies.
+for f in "$REPO_ROOT/desktop/package.json" "$REPO_ROOT/desktop/src-tauri/tauri.conf.json" "$REPO_ROOT/ui/package.json"; do
   rewrite "$f" '  "version": ' '
     !done && /^  "version": "/ { sub(/"version": "[^"]*"/, "\"version\": \"" new "\""); done=1 }
     { print }
@@ -157,18 +158,20 @@ for f in "$REPO_ROOT/desktop/package.json" "$REPO_ROOT/desktop/src-tauri/tauri.c
   '
 done
 # package-lock.json: the top-level version and the root package (`"": {`) entry.
-rewrite "$REPO_ROOT/desktop/package-lock.json" '    "": {' '
-  !top && /^  "version": "/ { sub(/"version": "[^"]*"/, "\"version\": \"" new "\""); top=1 }
-  /^    "": \{/ { in_root=1 }
-  in_root && /^    \}/ { in_root=0 }
-  in_root && /^      "version": "/ { sub(/"version": "[^"]*"/, "\"version\": \"" new "\""); in_root=0 }
-  { print }
-' '
-  /^  "version": "/ && !top { top=1; if ($0 !~ "\"" new "\"") bad=1 }
-  /^    "": \{/ { in_root=1 }
-  in_root && /^      "version": "/ { root=1; if ($0 !~ "\"" new "\"") bad=1; in_root=0 }
-  END { exit (bad || !top || !root) }
-'
+for f in "$REPO_ROOT/desktop/package-lock.json" "$REPO_ROOT/ui/package-lock.json"; do
+  rewrite "$f" '    "": {' '
+    !top && /^  "version": "/ { sub(/"version": "[^"]*"/, "\"version\": \"" new "\""); top=1 }
+    /^    "": \{/ { in_root=1 }
+    in_root && /^    \}/ { in_root=0 }
+    in_root && /^      "version": "/ { sub(/"version": "[^"]*"/, "\"version\": \"" new "\""); in_root=0 }
+    { print }
+  ' '
+    /^  "version": "/ && !top { top=1; if ($0 !~ "\"" new "\"") bad=1 }
+    /^    "": \{/ { in_root=1 }
+    in_root && /^      "version": "/ { root=1; if ($0 !~ "\"" new "\"") bad=1; in_root=0 }
+    END { exit (bad || !top || !root) }
+  '
+done
 
 # --- 9. intra-workspace path-dependency pins --------------------------------
 # Member crates pin each other with `{ version = "X.Y.Z", path = ... }`; those
