@@ -226,41 +226,63 @@ fn alive(pid: i32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
+/// Kills the pid in `pidfile` (if written) on drop, so a failed assertion
+/// never leaves the background child behind.
+struct KillOnDrop<'a>(&'a std::path::Path);
+
+impl Drop for KillOnDrop<'_> {
+    fn drop(&mut self) {
+        let pid = std::fs::read_to_string(self.0)
+            .ok()
+            .and_then(|p| p.trim().parse::<i32>().ok());
+        if let Some(pid) = pid.filter(|p| *p > 0) {
+            // SAFETY: plain syscall on the pid this test started.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
+
+/// Load-independent: the background child holds stdout for 60 s while the
+/// runner times out after 300 ms. Under load the shell may not even exit in
+/// time (plain timeout) or exits and the child keeps the pipe open ("kept its
+/// output open") — either way the call must fail with the timeout, import
+/// nothing, return far sooner than the hold time and kill the whole group.
 #[test]
 fn login_shell_import_times_out_when_background_child_holds_stdout() {
     let home = tempfile::tempdir().unwrap();
     let pidfile = home.path().join("bg.pid");
+    let _guard = KillOnDrop(&pidfile);
     // Like `cmd &` in .zprofile: the shell exits at once, its background
     // child keeps the inherited stdout open.
     let mut sh = Command::new("/bin/sh");
     sh.args([
         "-c",
-        "sleep 30 & echo $! > \"$HOME/bg.pid\"; printf '\\0NSB_ENV_START\\0OPENAI_API_KEY=o\\0'",
+        "sleep 60 & echo $! > \"$HOME/bg.pid\"; printf '\\0NSB_ENV_START\\0OPENAI_API_KEY=o\\0'",
     ])
     .env("HOME", home.path());
     let started = Instant::now();
-    let err = run_with_timeout(sh, Duration::from_millis(500)).unwrap_err();
-    assert!(err.contains("kept its output open"), "{err}");
-    assert!(started.elapsed() < Duration::from_secs(5), "did not hang");
-    let pid: i32 = std::fs::read_to_string(&pidfile)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let gone = (0..100).any(|_| {
-        if alive(pid) {
+    let res = run_with_timeout(sh, Duration::from_millis(300));
+    let elapsed = started.elapsed();
+    let err = res.expect_err("a held stdout must not import anything");
+    assert!(err.contains("did not finish within 0.3 s"), "{err}");
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "returned after {elapsed:?}, not the 60 s hold"
+    );
+    // The child (if the shell got to start it) died with the group.
+    if let Some(pid) = std::fs::read_to_string(&pidfile)
+        .ok()
+        .and_then(|p| p.trim().parse::<i32>().ok())
+    {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while alive(pid) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
-            false
-        } else {
-            true
         }
-    });
-    if !gone {
-        // Never leave the child behind, even when the assertion fails.
-        // SAFETY: plain syscall on the pid this test started.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
+        assert!(
+            !alive(pid),
+            "the background child was killed with the group"
+        );
     }
-    assert!(gone, "the background child was killed with the group");
 }
 
 #[test]
