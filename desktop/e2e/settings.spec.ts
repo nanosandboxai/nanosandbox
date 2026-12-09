@@ -31,7 +31,7 @@ test("settings_navigates_and_finds_a_setting", async ({ page }) => {
   await expect(view.getByRole("button", { name: /Keyboard shortcuts/ })).toHaveAttribute("aria-current", "page");
   await expect(view.getByRole("region", { name: "Keyboard shortcuts" })).toContainText("New sandbox");
   await find.press("Escape");
-  await expect(view.locator("nsb-nav-item")).toHaveCount(6);
+  await expect(view.locator("nsb-nav-item")).toHaveCount(7);
   await view.getByRole("button", { name: /Terminal & appearance/ }).click();
   await view.getByRole("radiogroup", { name: "Theme" }).getByRole("radio", { name: "Light" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
@@ -86,8 +86,8 @@ test("provider_keys_never_show_a_value", async ({ page }) => {
   await expect(form).toBeHidden();
   await expect(page.locator("nsb-toaster nsb-toast")).toContainText("GEMINI_API_KEY saved to the macOS Keychain");
   await expect(view).not.toContainText("sk-typed-value");
-  await expect(view.getByRole("region", { name: "Environment" })).toContainText("sandbox env-file → app env → login shell → Keychain");
-  await expect(view.getByRole("switch", { name: "Import from login shell" })).toHaveAttribute("aria-checked", "true");
+  // The login-shell import and the resolution order live in Settings → Environment.
+  await expect(view.getByRole("region", { name: "Environment" })).toHaveCount(0);
 
   // Remove asks first, in the kit's danger dialog.
   await view.getByRole("button", { name: "Remove ANTHROPIC_API_KEY" }).click();
@@ -245,7 +245,7 @@ for (const theme of ["dark", "light"]) {
 }
 
 // Parity captures for desktop/design/parity (NSB_PARITY=1 npx playwright test e2e/settings.spec.ts).
-for (const section of ["keys", "defaults", "storage", "terminal", "shortcuts", "about"]) {
+for (const section of ["keys", "env", "defaults", "storage", "terminal", "shortcuts", "about"]) {
   test(`parity_settings_${section}`, async ({ page }) => {
     test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
     await openSettings(page, section);
@@ -254,9 +254,9 @@ for (const section of ["keys", "defaults", "storage", "terminal", "shortcuts", "
   });
 }
 
-/** Provider keys in the light theme with keyboard focus on the first nav item. */
-async function openLightKeys(page: Page): Promise<ReturnType<Page["locator"]>> {
-  const view = await openSettings(page, "keys");
+/** A Settings section in the light theme with keyboard focus on the first nav item. */
+async function openLightKeys(page: Page, section = "keys"): Promise<ReturnType<Page["locator"]>> {
+  const view = await openSettings(page, section);
   await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
   await view.getByRole("searchbox", { name: "Find a setting" }).focus();
   await page.keyboard.press("Tab");
@@ -266,7 +266,7 @@ async function openLightKeys(page: Page): Promise<ReturnType<Page["locator"]>> {
 // The light theme (runs in CI): the kit tokens fill what the app's light theme
 // lacks, so the focused nav item has a visible ring and the switch track shows.
 test("settings_light_theme_shows_focus_ring_and_switch_track", async ({ page }) => {
-  const view = await openLightKeys(page);
+  const view = await openLightKeys(page, "env");
   const look = await page.evaluate(() => {
     let focused: Element | null = document.activeElement;
     while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
@@ -276,7 +276,7 @@ test("settings_light_theme_shows_focus_ring_and_switch_track", async ({ page }) 
       outlineStyle: focused ? getComputedStyle(focused).outlineStyle : ""
     };
   });
-  const env = view.getByRole("region", { name: "Environment" });
+  const env = view.getByRole("region", { name: "Where values come from" });
   const track = await env.locator("nsb-switch").evaluate((el) => {
     const t = el.shadowRoot?.querySelector('[role="switch"]');
     return t ? getComputedStyle(t).backgroundColor : "";

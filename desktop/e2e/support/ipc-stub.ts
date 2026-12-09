@@ -426,6 +426,11 @@ class StubBackend {
     }
     const id = this.nextId++;
     const name = `${req.agent}-${id.toString(16).padStart(6, "0")}`;
+    // The sandbox's own variables (as `/env` lists them: a secret is masked).
+    this.envs.set(
+      id,
+      req.env.map((v) => ({ key: v.name, masked: v.secret ? "****" : (v.value ?? "") }))
+    );
     const interactive = req.headless_prompt === null;
     const ids = createStepIds(req.project !== null, interactive);
     const at = (i: number) => startupAt(ids, i, Date.now(), [], ids[i] === "clone" ? req.project : null);
@@ -443,6 +448,8 @@ class StubBackend {
   }
 
   private readonly creating = new Set<number>();
+  /** `pane_env_list` for panes the stub created. */
+  private readonly envs = new Map<number, { key: string; masked: string }[]>();
 
   /** `import_apply`: an applied entry's headless pane (apply has no exec PTY). */
   private importPane(sandbox: string, agent: string | null, model: string | null): number {
@@ -527,7 +534,7 @@ class StubBackend {
       case "pane_diff":
         return FILES.map((f) => `${f.status}\t${f.path}`).join("\n");
       case "pane_env_list":
-        return [{ key: "GITHUB_TOKEN", masked: "ghp_****" }];
+        return this.envs.get(id) ?? [{ key: "GITHUB_TOKEN", masked: "ghp_****" }];
       case "pane_focus":
         // The response comes before the snapshot event (the order a real
         // invoke can take), so the UI must not rely on the event arriving first.

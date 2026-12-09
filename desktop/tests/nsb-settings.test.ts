@@ -85,6 +85,7 @@ function backend(over: Partial<Backend> = {}): Backend {
       return b.settings;
     },
     agents_catalog: () => CATALOG,
+    env_vars_get: () => ({ vars: [], store: "macOS Keychain", import_login_shell: false, login_shell: { ran: false, imported: [], error: null } }),
     "plugin:opener|open_url": (a) => {
       b.opened.push(String(a.url));
       return null;
@@ -179,7 +180,7 @@ describe("nsb-settings", () => {
     expect(el.shadowRoot?.querySelector("nsb-nav-list .ic, nsb-nav-list [style]")).toBeNull();
     const icons = items.map((b) => b.querySelector('svg[slot="icon"].icon'));
     expect(icons.every((i) => i?.getAttribute("viewBox") === "0 0 24 24" && i.getAttribute("aria-hidden") === "true")).toBe(true);
-    expect(SECTIONS.map((s) => s.icon)).toEqual(["box", "key", "disk", "terminal", "keyboard", "info"]);
+    expect(SECTIONS.map((s) => s.icon)).toEqual(["box", "key", "braces", "disk", "terminal", "keyboard", "info"]);
     // The same stroke geometry as the rail's (shared ICONS).
     const probe = document.createElement("div");
     probe.innerHTML = `<svg>${ICONS.key.strings.join("")}</svg>`;

@@ -3,7 +3,7 @@
 import { html, type TemplateResult } from "lit";
 import type { IconName } from "./components/icons";
 
-export type SettingsSection = "defaults" | "keys" | "storage" | "terminal" | "shortcuts" | "about";
+export type SettingsSection = "defaults" | "keys" | "env" | "storage" | "terminal" | "shortcuts" | "about";
 
 export interface SectionInfo {
   key: SettingsSection;
@@ -17,6 +17,7 @@ export interface SectionInfo {
 export const SECTIONS: readonly SectionInfo[] = [
   { key: "defaults", title: "Sandboxes", group: "Sandboxes", icon: "box" },
   { key: "keys", title: "Provider keys", group: "Sandboxes", icon: "key" },
+  { key: "env", title: "Environment", group: "Sandboxes", icon: "braces" },
   { key: "storage", title: "Runtime & storage", group: "System", icon: "disk" },
   { key: "terminal", title: "Terminal & appearance", group: "System", icon: "terminal" },
   { key: "shortcuts", title: "Keyboard shortcuts", group: "System", icon: "keyboard" },
@@ -48,9 +49,10 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   entry("defaults", "Timeout", "lifetime", "seconds"),
   entry("defaults", "Permissions", "accept-edits", "allow-all", "policy"),
   entry("keys", "Keys", "api key", "keychain", "secret service", "anthropic", "openai", "gemini", "openrouter", "token", "credentials", "provider"),
-  entry("keys", "Environment", "env", "dock"),
-  entry("keys", "Import from login shell", "shell", "environment", "env", "zsh", "bash", "dock"),
-  entry("keys", "Resolution order", "env-file", "environment", "keychain", "order"),
+  entry("env", "Variables", "env", "environment variables", "app-wide", "global", "secret", ".env", "dotenv", "import", "add variable"),
+  entry("env", "Where values come from", "env", "dock"),
+  entry("env", "Import from login shell", "shell", "environment", "env", "zsh", "bash", "dock"),
+  entry("env", "Resolution order", "env-file", "environment", "keychain", "order", "precedence"),
   entry("storage", "Runtime", "helper", "nanosb-runtime"),
   entry("storage", "Version", "runtime", "protocol", "outdated", "update"),
   entry("storage", "Source", "helper", "bundled", "installed"),

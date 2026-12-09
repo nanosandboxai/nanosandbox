@@ -1,6 +1,7 @@
 // Test-only stub data for the Secrets and Settings pages, the toolbar's
 // project menu and window controls, file pickers and upload progress (see
 // ipc-stub.ts).
+import { STUB_ENV_FILE } from "./stub-settings";
 import { emit } from "@tauri-apps/api/event";
 import type { AppBootstrap } from "../../src/ipc/bindings/AppBootstrap";
 import type { ProjectPill } from "../../src/ipc/bindings/ProjectPill";
@@ -116,8 +117,9 @@ export class PagesStub {
         this.selected = typeof args.path === "string" ? args.path : null;
         return this.selected === null ? null : pill(this.selected);
       case "plugin:dialog|open": {
-        const options = (args.options ?? {}) as { directory?: boolean; filters?: { extensions: string[] }[] };
+        const options = (args.options ?? {}) as { directory?: boolean; title?: string; filters?: { extensions: string[] }[] };
         if (options.filters?.some((f) => f.extensions.includes("yml"))) return STUB_MANIFEST;
+        if (options.title?.endsWith(".env file")) return STUB_ENV_FILE;
         return options.directory ? STUB_FOLDER : STUB_FILES;
       }
       case "fs_upload":

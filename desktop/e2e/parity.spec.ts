@@ -88,6 +88,10 @@ test.describe("parity", () => {
     await sketch(page, "set", "settings-shortcuts-sketch.png", "shortcuts");
   });
 
+  test("parity_settings_env_sketch", async ({ page }) => {
+    await sketch(page, "set", "settings-env-sketch.png", "env");
+  });
+
   // The other screens whose icons and labels the SVG-icon pass touched.
   const SKETCHES: [string, string][] = [
     ["ws", "ws-sketch.png"],

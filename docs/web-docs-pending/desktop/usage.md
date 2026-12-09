@@ -164,6 +164,20 @@ catalog), project and branch, CPUs/memory, timeout, permissions, environment
 image. It shows the equivalent `/add` command line, so you can copy it into the
 TUI. Missing provider credentials are reported before anything is created.
 
+Its **Environment** section sets variables for this sandbox only: *Add
+variable* (name, value and a *Secret* switch — a secret is kept in your
+Keychain and never shown again) and *Load .env file* (the file stays where it
+is and is read when the sandbox starts). It also lists, collapsed, the
+app-wide variables from Settings → Environment the sandbox inherits. Your
+own variables are not part of the `/add` line.
+
+Changing a running sandbox's variables (its panel, or `/env KEY=VALUE` in the
+palette) saves them — "Saved. Applies when you recreate the sandbox." —
+and *Apply and recreate* applies them: after you confirm, the sandbox stops
+and is created again with the same name, agent, model, resources, project
+and branch, in the same pane. Its terminal session restarts; its work is
+committed and kept on its branch.
+
 While the sandbox starts, its new pane lists what happens: Cloning project,
 Preparing sandbox, Checking resources, Image (`cached`, or the pull's progress
 in MB with a bar), Root filesystem, Network, Starting microVM, Guest boot,
@@ -272,9 +286,20 @@ matching setting and highlights it. Everything you change is saved at once in
   key, unset it in your shell). *Import from
   login shell* (off by default) runs your login shell once at launch
   (`$SHELL -l -c 'env -0'`, 3 s timeout) and takes only the provider key names
-  the app knows from it, nothing else. New sandboxes look for a key in this
-  order: the sandbox's env file, the app's environment, the login shell, the
-  Keychain.
+  the app knows from it, nothing else (the switch is in Settings →
+  Environment). New sandboxes look for a key in the app's environment, then
+  the login shell, then the Keychain.
+- **Environment** — variables every new sandbox starts with. *Add variable*
+  takes a name (letters, digits and `_`; names such as `PATH`, `HOME` or
+  `NANOSB_*` are refused), a value (up to 32 KiB) and *Secret* (the value
+  goes to your Keychain and is shown as `••••••••` from then on). *Import
+  .env file* reads a `.env` file (`KEY=VALUE`, `export KEY=…`, comments,
+  quotes; up to 256 KiB) and shows what it found first: you choose which
+  variables to add, which are secret, and for a name you already have,
+  *Keep* or *Replace*; lines it cannot read are listed with the reason.
+  *Import from login shell* is here too. When a name is set in several
+  places, the later one wins: app-wide variables, provider keys, the
+  sandbox's env file, the sandbox's own variables, `--use-env`.
 - **Runtime & storage** — the runtime the app is connected to (version,
   protocol, whether the app started it or it was already running, socket,
   capabilities — the runtime is shared with the CLI, TUI and SDKs, so the app

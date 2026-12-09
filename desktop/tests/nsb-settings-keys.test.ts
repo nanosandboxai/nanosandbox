@@ -1,14 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderKeys } from "../src/ipc/bindings/ProviderKeys";
-import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
+import { clearIpc, stubIpc } from "./support/ipc";
 import "../src/components/nsb-settings-keys";
 import type { NsbSettingsKeys } from "../src/components/nsb-settings-keys";
-import { RESERVED_KEY_NAMES, RESOLUTION_ORDER, SHELL_KEY_TIP, SOURCE_CHIP, keyNameError } from "../src/components/nsb-settings-keys";
+import { RESERVED_KEY_NAMES, SHELL_KEY_TIP, SOURCE_CHIP, keyNameError } from "../src/components/nsb-settings-keys";
 import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import type { NsbChip } from "@nanosandbox/ui/chip";
 import type { NsbDialog } from "@nanosandbox/ui/dialog";
-import type { NsbRow } from "@nanosandbox/ui/row";
-import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { NsbCombobox } from "@nanosandbox/ui/combobox";
 import { defaultSettings, resetSettingsForTests } from "../src/settings";
@@ -154,7 +152,8 @@ describe("provider keys section", () => {
     expect([chip?.tone, text(chip?.shadowRoot?.querySelector("span")), chip?.shadowRoot?.querySelector("slot")?.textContent]).toEqual(["error", "○", "Missing"]);
     expect(btn(el, "Remove ANTHROPIC_API_KEY")?.getAttribute("variant")).toBe("danger");
     expect(el.shadowRoot?.querySelector("nsb-section")?.sub).toContain("Stored in your macOS Keychain");
-    expect(text(env(el))).toContain(RESOLUTION_ORDER);
+    // The login-shell import and the resolution order moved to Settings → Environment.
+    expect(env(el)).toBeNull();
   });
 
   it("set_key_opens_a_dialog_sends_the_value_once_and_clears_it", async () => {
@@ -401,30 +400,6 @@ describe("provider keys section", () => {
     expect(RESERVED_KEY_NAMES).toHaveLength(12);
   });
 
-  it("a_failed_import_toggle_snaps_back_every_time", async () => {
-    const patches: unknown[] = [];
-    stubIpc({
-      provider_keys: () => keysData(),
-      settings_set: (a) => {
-        patches.push(a.patch);
-        throw { code: "Conflict", message: "settings.json is read-only" };
-      }
-    });
-    const el = await mount();
-    const tog = env(el)?.querySelector<NsbSwitch>("nsb-switch");
-    if (!tog) throw new Error("no switch");
-    for (let i = 1; i <= 2; i++) {
-      tog.click();
-      await vi.waitFor(() => expect(patches).toHaveLength(i));
-      await vi.waitFor(() => expect(noticeStore.items).toHaveLength(i));
-      expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not change the login-shell import", detail: "settings.json is read-only." });
-      await el.updateComplete;
-      // Off again after each failure, the second one with the same message too.
-      await vi.waitFor(() => expect(tog.checked).toBe(false));
-    }
-    expect(patches).toEqual([{ keys: { import_login_shell: true } }, { keys: { import_login_shell: true } }]);
-  });
-
   it("remove_and_save_ask_first", async () => {
     const calls = backend();
     const el = await mount();
@@ -454,35 +429,5 @@ describe("provider keys section", () => {
     expect(text(d)).toContain("from the login shell");
     d.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(calls.save).toEqual([{ key: "OPENROUTER_API_KEY" }]));
-  });
-
-  it("login_shell_import_is_off_by_default_and_toggles", async () => {
-    const calls = backend(keysData({ import_login_shell: false }));
-    const el = await mount();
-    const tog = env(el)?.querySelector<NsbSwitch>("nsb-switch");
-    expect(tog?.checked).toBe(false);
-    // Named by its row.
-    expect(tog?.label).toBe("Import from login shell");
-    tog?.click();
-    await vi.waitFor(() => expect(calls.patches).toEqual([{ keys: { import_login_shell: true } }]));
-    expect(ipcCalls).toContain("settings_set");
-  });
-
-  it("shows_the_imports_result", async () => {
-    backend(keysData({ login_shell: { ran: true, imported: ["OPENROUTER_API_KEY"], error: null } }));
-    const el = await mount();
-    el.settings = { ...defaultSettings(), keys: { import_login_shell: true, custom: [] } };
-    await el.updateComplete;
-    expect(text(env(el))).toContain("Imported at launch: OPENROUTER_API_KEY");
-    // Row rule: the explanation and the result sit under the label (the row's help slot); the switch alone on the right.
-    const row = env(el)?.querySelector<NsbRow>("nsb-row");
-    expect(text(row?.querySelector('[slot="help"]'))).toContain("Imported at launch: OPENROUTER_API_KEY");
-    expect([...(row?.children ?? [])].filter((c) => c.slot === "").map((c) => c.localName)).toEqual(["nsb-switch"]);
-    el.remove();
-    backend(keysData({ login_shell: { ran: true, imported: [], error: "/bin/zsh did not finish within 3 s" } }));
-    const failed = await mount();
-    failed.settings = { ...defaultSettings(), keys: { import_login_shell: true, custom: [] } };
-    await failed.updateComplete;
-    expect(text(env(failed)?.querySelector('[role="alert"]'))).toContain("did not finish within 3 s");
   });
 });

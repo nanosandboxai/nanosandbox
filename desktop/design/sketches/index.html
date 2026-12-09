@@ -303,6 +303,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3"/></symbol>
   <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+  <symbol id="i-braces" viewBox="0 0 24 24"><path d="M8 4H7a2 2 0 0 0-2 2v3a2 2 0 0 1-2 2 2 2 0 0 1 2 2v3a2 2 0 0 0 2 2h1M16 4h1a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2 2 2 0 0 0-2 2v3a2 2 0 0 1-2 2h-1"/></symbol>
   <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
 </svg>
@@ -499,7 +500,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 3 NEW AGENT -->
-<section class="screen" id="new" data-note="“New sandbox” = /add with a form. Agent → model (from the provider catalog) → project/branch → resources. Every control is the kit’s: Model and Project are nsb-combobox (free text + a themed list at least the field’s width, whole names), Resources are number fields with units and steppers, Permissions an nsb-select, Mode an nsb-segmented. The exact /add command line is shown so CLI and GUI stay teachable from each other. Env/secret keys come from the runtime secret store, never typed in plain text.">
+<section class="screen" id="new" data-note="“New sandbox” = /add with a form. Agent → model (from the provider catalog) → project/branch → resources. Every control is the kit’s: Model and Project are nsb-combobox (free text + a themed list at least the field’s width, whole names), Resources are number fields with units and steppers, Permissions an nsb-select, Mode an nsb-segmented. The exact /add command line is shown so CLI and GUI stay teachable from each other. Env/secret keys come from the runtime secret store, never typed in plain text. Environment: the sandbox's own variables (nsb-env-editor: Name / Value / Edit · Delete; a secret shows a lock and a mask, never its value), Add variable (a dialog: Name, Value, Secret switch), Load .env file (kept as the sandbox's env file, read when it starts; its names join the inherited list) and the app-wide variables it inherits, collapsed to a count.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div><div class="main"><div class="empty"></div></div></div>
@@ -521,6 +522,11 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
       <label>Resources</label><div style="display:flex;gap:8px"><div class="field kf" style="flex:1"><span class="num">2</span><span class="af">vCPU</span><span class="stp"><i><svg class="b s" viewBox="0 0 16 16"><path d="M4 8h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg></i><i><svg class="b s"><use href="#b-plus"/></svg></i></span></div><div class="field kf" style="flex:1"><span class="num">2</span><span class="af">GB</span><span class="stp"><i><svg class="b s" viewBox="0 0 16 16"><path d="M4 8h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg></i><i><svg class="b s"><use href="#b-plus"/></svg></i></span></div><div class="field kf" style="flex:1"><span class="num pl">no timeout</span><span class="stp"><i><svg class="b s" viewBox="0 0 16 16"><path d="M4 8h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg></i><i><svg class="b s"><use href="#b-plus"/></svg></i></span></div></div>
       <label>Permissions</label><div class="field kf"><span class="v">workspace-write</span><svg class="b s"><use href="#b-chev"/></svg></div>
       <label>Secrets</label><div style="display:flex;gap:6px"><span class="chip">ANTHROPIC_API_KEY <svg class="b s"><use href="#b-dot"/></svg></span><span class="chip">GITHUB_TOKEN <svg class="b s"><use href="#b-dot"/></svg></span><span class="chip" style="color:var(--text-muted)"><svg class="b s"><use href="#b-plus"/></svg>add</span></div>
+      <label>Environment</label><div>
+        <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px"><span style="flex:1;font-size:12px;color:var(--text-muted)">1 variable</span><span class="btn sm ghost">Load .env file</span><span class="btn sm ghost">Add variable</span></div>
+        <table style="table-layout:fixed"><tbody><tr><td class="mono" style="width:36%">FEATURE_FLAG</td><td class="mono">on</td><td style="width:132px;text-align:right"><span class="btn sm ghost">Edit</span> <span class="btn sm ghost danger">Delete</span></td></tr></tbody></table>
+        <div style="margin-top:6px"><span class="btn sm ghost" style="border:0"><svg class="b s"><use href="#b-chev"/></svg> Inherited (3)</span></div>
+      </div>
     </div>
     <div class="cmdline">$ /add claude --model claude-opus-4 --project ~/devdone-labs/nanosandbox --use-env GITHUB_TOKEN <span style="float:right"><svg class="b s"><use href="#b-copy"/></svg> copy</span></div>
     <footer><span class="btn ghost">Cancel</span><span class="btn primary">Create &amp; open terminal ⌘↵</span></footer>
@@ -690,7 +696,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 7 SETTINGS (Variant A, the decision record is settings-variants.html) -->
-<section class="screen" id="set" data-note="Settings = Variant A “Sidebar sections” (settings-variants.html): a 220 px sub-navigation with a “Find a setting” filter (filters the list, jumps to the first matching setting and highlights it), grouped headers and the rail's monochrome stroke icons (muted; accent tint + indicator when active); one section at a time on the right as cards of rows — label and help on the left, the control at the right end; text, number, select, slider and segmented controls share one width (--nsb-control-width, 280 px), so a card's controls share one left edge. Everything is saved to $NANOSB_HOME/desktop/settings.json by the app's Rust core; provider key values live only in the OS keychain. Keyboard shortcuts (System): each action is a row with an nsb-shortcut-field (key caps; click, press the keys; Esc cancels, Backspace clears), a Reset icon button when it differs from the default (an empty slot otherwise, so the fields keep one edge), Reset all in the card head (asks first); a combination another action uses shows “Already used by <action>.” under the label with Use here / Cancel; locked keys (Quit, the macOS menu’s ⌘M and ⌃⌘F, /) are disabled with a lock that says why. Click a section to switch.">
+<section class="screen" id="set" data-note="Settings = Variant A “Sidebar sections” (settings-variants.html): a 220 px sub-navigation with a “Find a setting” filter (filters the list, jumps to the first matching setting and highlights it), grouped headers and the rail's monochrome stroke icons (muted; accent tint + indicator when active); one section at a time on the right as cards of rows — label and help on the left, the control at the right end; text, number, select, slider and segmented controls share one width (--nsb-control-width, 280 px), so a card's controls share one left edge. Everything is saved to $NANOSB_HOME/desktop/settings.json by the app's Rust core; provider key values and secret environment variables live only in the OS keychain. Environment (Sandboxes): the app-wide variables every new sandbox gets (Name / Value — a secret shows a lock and a mask — Edit, Delete; Add variable opens a dialog with Name, Value and a Secret switch; Import .env file opens a file picker, then a preview dialog listing each variable with Secret and Add, a name that exists already with Keep | Replace, and the skipped lines with their reasons), then the login-shell import and the resolution order (moved from Provider keys). Keyboard shortcuts (System): each action is a row with an nsb-shortcut-field (key caps; click, press the keys; Esc cancels, Backspace clears), a Reset icon button when it differs from the default (an empty slot otherwise, so the fields keep one edge), Reset all in the card head (asks first); a combination another action uses shows “Already used by <action>.” under the label with Use here / Cancel; locked keys (Quit, the macOS menu’s ⌘M and ⌃⌘F, /) are disabled with a lock that says why. Click a section to switch.">
 <div class="win" data-rail="set">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -700,6 +706,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
         <div class="sgrp">Sandboxes</div>
         <a data-sec="defaults"><svg><use href="#i-box"/></svg>Sandboxes</a>
         <a data-sec="keys" class="on"><svg><use href="#i-key"/></svg>Provider keys</a>
+        <a data-sec="env"><svg><use href="#i-braces"/></svg>Environment</a>
         <div class="sgrp">System</div>
         <a data-sec="storage"><svg><use href="#i-disk"/></svg>Runtime &amp; storage</a>
         <a data-sec="terminal"><svg><use href="#i-terminal"/></svg>Terminal &amp; appearance</a>
@@ -746,10 +753,26 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
             </tbody>
           </table>
         </div>
+      </div>
+
+      <div class="content" data-sec="env">
+        <div><h2 class="h2">Environment</h2><div class="sub">Variables every new sandbox starts with. Secret values are stored in your macOS Keychain — never shown again, never written to disk by the app.</div></div>
         <div class="card">
-          <h4>Environment</h4><p class="hint">Apps opened from the Dock don't see your shell's variables.</p>
+          <h4>Variables</h4><p class="hint">Passed to every new sandbox. A sandbox's env file and its own variables override them.</p>
+          <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px"><span style="flex:1;font-size:12px;color:var(--text-muted)">3 variables</span><span class="btn sm ghost">Import .env file</span><span class="btn sm ghost">Add variable</span></div>
+          <table style="table-layout:fixed">
+            <thead><tr><th style="width:36%">Name</th><th>Value</th><th style="width:132px"></th></tr></thead>
+            <tbody>
+              <tr><td class="mono">GITHUB_TOKEN</td><td><span class="muted" style="display:inline-flex;align-items:center;gap:4px"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td><td style="text-align:right"><span class="btn sm ghost">Edit</span> <span class="btn sm ghost danger">Delete</span></td></tr>
+              <tr><td class="mono">NODE_ENV</td><td class="mono">development</td><td style="text-align:right"><span class="btn sm ghost">Edit</span> <span class="btn sm ghost danger">Delete</span></td></tr>
+              <tr><td class="mono">HTTP_PROXY</td><td class="mono">http://proxy.internal:3128</td><td style="text-align:right"><span class="btn sm ghost">Edit</span> <span class="btn sm ghost danger">Delete</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="card">
+          <h4>Where values come from</h4><p class="hint">Apps opened from the Dock don't see your shell's variables.</p>
           <div class="row"><div class="lab"><label>Import from login shell</label><span class="help">Runs <span class="mono">$SHELL -l</span> once at launch · known key names only</span></div><span><span class="tog on"></span></span></div>
-          <div class="row"><label>Resolution order</label><span class="mono">sandbox env-file → app env → login shell → Keychain</span></div>
+          <div class="row"><div class="lab"><label>Resolution order</label><span class="help">Later wins</span></div><span class="mono">app-wide → provider keys (app env → login shell → Keychain) → sandbox env file → sandbox variables → --use-env</span></div>
         </div>
       </div>
 

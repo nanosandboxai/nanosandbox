@@ -3,6 +3,7 @@ import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
+import { RESERVED_NAMES, isReserved } from "../env-vars";
 
 import type { CatalogKey } from "../ipc/bindings/CatalogKey";
 import type { KeySource } from "../ipc/bindings/KeySource";
@@ -11,23 +12,21 @@ import type { ProviderKeys } from "../ipc/bindings/ProviderKeys";
 import type { Settings } from "../ipc/bindings/Settings";
 import { keyAdd, keyDelete, providerKeyRemove, providerKeySave, providerKeySet, providerKeys } from "../ipc/settings";
 import { highlight, isHit } from "../settings-search";
-import { defaultSettings, patchSettings } from "../settings";
+import { defaultSettings } from "../settings";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/checkbox";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/combobox";
 import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/row";
-import "@nanosandbox/ui/switch";
 import "@nanosandbox/ui/text-field";
 import "@nanosandbox/ui/tooltip";
 import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import type { ChipSource } from "@nanosandbox/ui/chip";
 import type { ComboboxOption } from "@nanosandbox/ui/combobox";
-import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { Confirm } from "./confirm";
-import { cardHit, findRow } from "./settings-row";
+import { cardHit } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 
 /** The kit's credential-source chip per source (Variant A's colours, mark and label). */
@@ -43,16 +42,13 @@ interface KeyConfirm extends Confirm {
   danger: boolean;
 }
 
-/** The resolution order agent creation uses (keys.rs, new_agent.rs). */
-export const RESOLUTION_ORDER = "sandbox env-file → app env → login shell → Keychain";
-
 /** Why a row from the environment or the login shell has no Remove. */
 export const SHELL_KEY_TIP = "Unset it in your shell to remove it";
 
 /** A name a non-catalog key may take (keys.rs `check_added_name`). */
 export const KEY_NAME_RULE = /^[A-Z_][A-Z0-9_]{1,63}$/;
 /** Names reserved for the sandbox or the runtime; `*` = the prefix (keys.rs `RESERVED_NAMES`). */
-export const RESERVED_KEY_NAMES = ["PATH", "HOME", "USER", "SHELL", "TERM", "LANG", "PWD", "TMPDIR", "LD_*", "DYLD_*", "NANOSB_*", "KRUN_*"];
+export const RESERVED_KEY_NAMES = RESERVED_NAMES;
 
 /**
  * Why `name` cannot be added ("" when it can): a listed key is set from its
@@ -64,8 +60,7 @@ export function keyNameError(name: string, data: Pick<ProviderKeys, "rows" | "ca
   if (data.rows.some((r) => r.key === name)) return `${name} is already in the list; use its Set key or Edit`;
   if (data.catalog.some((c) => c.key === name)) return "";
   if (!KEY_NAME_RULE.test(name)) return "Use 2–64 capital letters, digits and _, not starting with a digit";
-  const reserved = RESERVED_KEY_NAMES.some((r) => (r.endsWith("*") ? name.startsWith(r.slice(0, -1)) : name === r));
-  return reserved ? `${name} is reserved for the sandbox or the runtime` : "";
+  return isReserved(name) ? `${name} is reserved for the sandbox or the runtime` : "";
 }
 
 /** The Add key / Set key / Edit dialog. */
@@ -91,7 +86,8 @@ interface KeyForm {
  * never logged) that stores the value in the OS keychain; Save to Keychain
  * copies the value the app already sees; Remove (the keychain value) and
  * Delete (an added key: value and row) ask first (`nsb-dialog`, danger).
- * The Environment card holds the login-shell import (off by default).
+ * The login-shell import and the resolution order are in Settings →
+ * Environment.
  */
 export class NsbSettingsKeys extends LitElement {
   static properties = {
@@ -324,22 +320,6 @@ export class NsbSettingsKeys extends LitElement {
     if (value === "confirm" && c) await c.run();
   }
 
-  private async toggleImport(): Promise<void> {
-    const on = !this.settings.keys.import_login_shell;
-    try {
-      await patchSettings({ keys: { import_login_shell: on } });
-      // The switch shows its own state; turning it on starts work in the background, so say so.
-      if (on) notify({ tone: "info", title: "Importing provider keys from your login shell", detail: "The result shows under Import from login shell.", source: "settings-keys" });
-      // The import runs in the background; show its result when it lands.
-      setTimeout(() => void this.load(), on ? 3500 : 0);
-    } catch (err) {
-      notifyError("Could not change the login-shell import", err, { source: "settings-keys" });
-      // The switch flipped itself: put it back on the saved state.
-      const sw = this.renderRoot.querySelector<NsbSwitch>('nsb-card[aria-label="Environment"] nsb-switch');
-      if (sw) sw.checked = this.settings.keys.import_login_shell;
-    }
-  }
-
   /** Fixed right-aligned actions per source; an added row also has Delete. */
   private renderActions(row: ProviderKeyRow) {
     const k = row.key;
@@ -484,37 +464,6 @@ export class NsbSettingsKeys extends LitElement {
     </nsb-dialog>`;
   }
 
-  private renderEnvironment(d: ProviderKeys) {
-    const q = this.query;
-    const on = this.settings.keys.import_login_shell;
-    const ls = d.login_shell;
-    const status = !on
-      ? null
-      : ls.error
-        ? html`<span class="notice" role="alert">Import failed: ${ls.error}</span>`
-        : ls.ran
-          ? html`<span class="muted">Imported at launch: ${ls.imported.length === 0 ? "no provider keys" : ls.imported.join(", ")}</span>`
-          : html`<span class="muted">Runs at the next launch.</span>`;
-    return html`<nsb-card
-      role="region"
-      aria-label="Environment"
-      heading="Environment"
-      hint="Apps opened from the Dock don't see your shell's variables."
-      class=${cardHit("keys", "Environment", q)}
-      data-setting="Environment"
-    >
-      ${findRow(
-        "keys",
-        "Import from login shell",
-        q,
-        html`<nsb-switch .checked=${live(on)} @change=${() => void this.toggleImport()}></nsb-switch>`,
-        html`<div>Runs <span class="mono">$SHELL -l -c 'env -0'</span> once at launch (3 s timeout) · known key names only</div>
-          ${status ?? nothing}`
-      )}
-      ${findRow("keys", "Resolution order", q, html`<span class="mono">${RESOLUTION_ORDER}</span>`)}
-    </nsb-card>`;
-  }
-
   render() {
     const d = this.data;
     const c = this.confirm;
@@ -523,7 +472,7 @@ export class NsbSettingsKeys extends LitElement {
         sub="Keys agents use to reach model providers. Stored in your ${d?.store ?? "OS keychain"} — never shown again, never written to disk by the app."
       >
         ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
-        ${d ? html`${this.renderKeys(d)} ${this.renderEnvironment(d)}` : nothing}
+        ${d ? this.renderKeys(d) : nothing}
       </nsb-section>
       ${this.renderForm(d)}
       <nsb-dialog

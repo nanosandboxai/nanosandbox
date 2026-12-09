@@ -219,3 +219,25 @@ describe("pane start-up steps", () => {
     expect(el.shadowRoot?.querySelector(".loading .steps")?.textContent).toContain("Waiting for runtime");
   });
 });
+
+describe("recreate in place", () => {
+  it("a_running_pane_created_again_reopens_its_terminal_once_attached", async () => {
+    const el = await mount(pane({ status: { kind: "Connected" }, startup: null }));
+    await vi.waitFor(() => expect(ipc.ptyOpens).toBeGreaterThan(0));
+    const before = ipc.ptyOpens;
+    el.pane = pane({ status: { kind: "Loading", step: "Preparing sandbox" }, startup: null });
+    await el.updateComplete;
+    el.pane = pane({ status: { kind: "Loading", step: "Attaching terminal" } });
+    await el.updateComplete;
+    await vi.waitFor(() => expect(ipc.ptyOpens).toBe(before + 1));
+    // A runtime wait is not a recreate: no extra open.
+    el.pane = pane({ status: { kind: "Connected" }, startup: null });
+    await el.updateComplete;
+    el.pane = pane({ status: { kind: "Loading", step: "Waiting for runtime" }, startup: null });
+    await el.updateComplete;
+    el.pane = pane({ status: { kind: "Connected" }, startup: null });
+    await el.updateComplete;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ipc.ptyOpens).toBe(before + 1);
+  });
+});

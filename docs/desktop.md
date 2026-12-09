@@ -186,6 +186,7 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | `commands::secrets` | Drawer Env tab and the Secrets page (`secrets_overview`): secret **names** per running sandbox; values only ever go into the runtime |
 | `commands::settings` | Settings page (`settings_snapshot`, `settings_reveal` of a named directory only) |
 | `keys`, `commands::keys` | Provider keys: the resolver agent creation and the sheet's key status use (app env → login-shell import → OS keychain via `keyring`, behind the `SecretStore` trait), the opt-in login-shell import, and Settings → Provider keys (`provider_keys`, `provider_key_set`, `provider_key_save`, `provider_key_remove`, `key_add`, `key_delete`; added keys in `settings.json` `keys.custom`) — key names and sources only cross IPC toward the WebView |
+| `env_vars`, `commands::env` | Environment variables: app-wide (`settings.json` `env.vars`) and per sandbox (`$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`), secret values in the keychain, the `.env` parser and import, the merge order agent creation uses, and *Apply and recreate* (`sandbox_recreate`) — names, non-secret values and the `secret` flag only cross IPC toward the WebView ([Environment variables](#environment-variables)) |
 | `settings_store`, `commands::prefs` | `settings.json` (`settings_get`, `settings_set` with a JSON merge patch): Rust owns the file, validates every value and writes it atomically; the WebView never writes it |
 | `commands::ws_upload` | Workspace drawer Upload (`fs_upload_workspace`): create `/home/developer/.uploads` (the TUI's `UPLOAD_DIR`), then the Files tab's checked upload |
 | `commands::project` | Toolbar project menu (`project_current`, `project_select`, `project_pills` for the recent projects' branches; branch via hardened `git rev-parse --abbrev-ref HEAD`) |
@@ -254,8 +255,9 @@ All under `$NANOSB_HOME/desktop/` (default `~/.nanosandbox/desktop/`):
 | File | Contents |
 |---|---|
 | `workspace.json` | `version: 1`; `{ panes: [{ id, sandbox, agent, display_name, mode, model, project, branch, project_clone, created }], focused, zoomed, hidden, project?, created_sandboxes?, layout?, drawer_width? }` (`layout`: `"tabs"` (default) or `"grid"`, the Workspace layout — a file without it opens in Tabs; `drawer_width`: the side drawer's width in px set with the [panel splitter](#workspace-layouts), clamped to 260–560 on load and on save, absent (written only once the splitter is used) = 340; `project`: the toolbar's selected project, absent for "All projects"; `created_sandboxes`: `[{ name, ino, born_secs, born_nanos, started_at }]`, the sandboxes the app created with the fingerprint of their dir taken when they were created (inode, birth time — the inode change time where the platform has none — and `state.json`'s `started_at`), kept after their panes close and dropped once the dir is absent (checked on load and on every `/gc` scan) or the runtime says the sandbox is gone — the only sandboxes the app's `/gc` may remove, and only while every field still matches. All optional, so older files load unchanged; for a file without `created_sandboxes`, panes it marked `created` are fingerprinted from their current dir on load, when it exists and is readable). Written atomically (tmp + fsync + rename), debounced 250 ms, flushed on exit. A corrupt or unknown-version file is moved to `workspace.json.bak` and the app starts empty |
+| `sandbox-env/<sandbox>.json` | A sandbox's own environment variables, env file and creation request (see [Environment variables](#environment-variables)); no secret values; deleted with the sandbox |
 | `recent.json` | Recent projects, `[{ path, last_used_ms }]`, most recent first, at most 20; written on every successful create |
-| `settings.json` | The Settings page's choices, owned by the Rust core (`settings_get` / `settings_set(patch)`, a JSON merge patch where `null` resets a value): `{ version: 1, defaults: { agent, models: { <agent>: <model> }, cpus, memory_mb, timeout_secs, permissions, project: "last_used" \| "ask" }, keys: { import_login_shell, custom: [{ name, agents }] }, terminal: { font_size, scrollback, cursor_style, cursor_blink }, appearance: { theme, default_layout, theme_migrated }, shortcuts: { <action id>: <binding> \| null } }` (`keys.custom`: the provider keys added in Settings → Provider keys, names and agents only (empty `agents` = every agent), the value lives in the OS keychain; `shortcuts`: custom keyboard shortcuts, action id (`new-sandbox`, `focus-1`, …) → canonical binding such as `"Meta+Shift+KeyK"` or `null` (unbound); an action not listed keeps its default, unknown ids are kept and ignored, and a patch's `shortcuts` replaces the whole map). Never holds a secret. Written atomically (tmp + fsync + rename, mode 0600). Missing → built-in defaults; unreadable or corrupt → moved to `settings.json.bak` and the defaults are used; a newer `version` (written by a newer app) → the values this app knows are used, the file is never set aside or rewritten, Settings says "Settings were saved by a newer Nanosandbox — changes can't be saved here" and `settings_set` returns `Conflict`; unknown fields (top level or in a section) are kept and written back unchanged; a value of the wrong type or out of range (an unknown agent, a permission level `/add` does not take, …) falls back to its built-in value — each fallback is a notification (toast + bell) and a note on Settings → Sandboxes. `settings_set` rejects an invalid value (`Conflict`) and changes nothing |
+| `settings.json` | The Settings page's choices, owned by the Rust core (`settings_get` / `settings_set(patch)`, a JSON merge patch where `null` resets a value): `{ version: 1, defaults: { agent, models: { <agent>: <model> }, cpus, memory_mb, timeout_secs, permissions, project: "last_used" \| "ask" }, keys: { import_login_shell, custom: [{ name, agents }] }, env: { vars: [{ name, value?, secret }] }, terminal: { font_size, scrollback, cursor_style, cursor_blink }, appearance: { theme, default_layout, theme_migrated }, shortcuts: { <action id>: <binding> \| null } }` (`keys.custom`: the provider keys added in Settings → Provider keys, names and agents only (empty `agents` = every agent), the value lives in the OS keychain; `shortcuts`: custom keyboard shortcuts, action id (`new-sandbox`, `focus-1`, …) → canonical binding such as `"Meta+Shift+KeyK"` or `null` (unbound); an action not listed keeps its default, unknown ids are kept and ignored, and a patch's `shortcuts` replaces the whole map; `env.vars`: the app-wide environment variables, a secret's value in the OS keychain, changed only through the env commands — a `settings_set` patch that would change them is `Conflict`). Never holds a secret. Written atomically (tmp + fsync + rename, mode 0600). Missing → built-in defaults; unreadable or corrupt → moved to `settings.json.bak` and the defaults are used; a newer `version` (written by a newer app) → the values this app knows are used, the file is never set aside or rewritten, Settings says "Settings were saved by a newer Nanosandbox — changes can't be saved here" and `settings_set` returns `Conflict`; unknown fields (top level or in a section) are kept and written back unchanged; a value of the wrong type or out of range (an unknown agent, a permission level `/add` does not take, …) falls back to its built-in value — each fallback is a notification (toast + bell) and a note on Settings → Sandboxes. `settings_set` rejects an invalid value (`Conflict`) and changes nothing |
 
 Closing the app never kills sandboxes. On launch every saved pane waits
 ("Waiting for runtime") until the runtime answers; then a running sandbox
@@ -300,7 +302,7 @@ bottom.
 | Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running and the page shows the progress (Cancel pull) and then "Pulled …"; errors stay in the dialog. Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal. Needs the `images` capability |
 | Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there. "Mounted in" reloads when a sandbox starts or stops |
 | Secrets | Secret **names** across every running sandbox (Name / Sandbox / Remove (x icon), with a confirm), Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new sandboxes read provider keys through [Settings → Provider keys](#settings) (app environment, login shell, keychain). With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name |
-| Settings (gear) | [Settings](#settings): Sandboxes, Provider keys, Runtime & storage, Terminal & appearance, About — a sub-navigation with *Find a setting* and one section at a time |
+| Settings (gear) | [Settings](#settings): Sandboxes, Provider keys, Environment, Runtime & storage, Terminal & appearance, Keyboard shortcuts, About — a sub-navigation with *Find a setting* and one section at a time |
 
 ### Window chrome
 
@@ -442,12 +444,30 @@ Every choice is saved by the Rust core to `settings.json` (see
   (it never reaches the WebView; its tooltip says to unset the variable in
   your shell to remove it); *Remove* deletes the keychain value and an added
   row's *Delete* removes its value and the row — both ask first (danger
-  dialog). The **Environment** card
-  holds *Import from login shell* (off by default) and the resolution order:
-  `sandbox env-file → app env → login shell → Keychain` (a sandbox's
-  `--use-env` keys resolve the same way). The New sandbox sheet's key status
+  dialog). A key's value is looked up in the app's environment, then the
+  login-shell import, then the keychain (a sandbox's `--use-env` keys resolve
+  the same way). The New sandbox sheet's key status
   (`agents_catalog`, `env_keys`) uses the same resolver, so it shows what
   creation will actually find.
+- **Environment** — the app-wide variables every new sandbox starts with, in
+  the shared `nsb-env-editor`: Name / Value (a secret shows a lock and
+  `••••••••`, never its value; a secret whose keychain value is gone says
+  *Value missing*) / *Edit* · *Delete* (asks first). *Add variable* opens a
+  dialog: Name (`^[A-Za-z_][A-Za-z0-9_]{0,127}$`, not PATH, HOME, USER,
+  SHELL, TERM, LANG, PWD, TMPDIR, LD_*, DYLD_*, NANOSB_* or KRUN_*), Value
+  (≤ 32 KiB, no NUL; a password field once *Secret* is on) and a *Secret*
+  switch. *Import .env file* opens a file picker, then a preview dialog:
+  every variable found (`KEY=VALUE`, `export KEY=…`, `#` comments, blank
+  lines, single quotes (literal) and double quotes with `\n`, `\r`, `\t`,
+  `\"`, `\\` escapes, no interpolation; files over 256 KiB are refused) with
+  *Secret* (on by default for names containing KEY, TOKEN, SECRET, PASS, PWD,
+  CREDENTIAL, AUTH or PRIVATE — their values stay in Rust, the file is read
+  again on save) and *Add*, a name that exists already with *Keep* |
+  *Replace*, and the lines it skips with the reason. Below, **Where values
+  come from**: *Import from login shell* (off by default; moved here from
+  Provider keys) and the resolution order, later wins:
+  `app-wide → provider keys (app env → login shell → Keychain) → sandbox env
+  file → sandbox variables → --use-env`.
 - **Runtime & storage** — runtime and protocol version, where the helper came
   from, its socket and capabilities (read-only: the helper is shared, so there
   is no restart), the outdated-runtime warning, and the data folders
@@ -473,6 +493,67 @@ Every choice is saved by the Rust core to `settings.json` (see
   with the locked keys shown with a lock; see [Custom shortcuts](#custom-shortcuts).
 - **About** — the logo, app and runtime versions, licence and links (opened in
   the browser).
+
+#### Environment variables
+
+Where a new sandbox's environment comes from, later wins
+(`new_agent::agent_env`):
+
+1. **App-wide variables** (Settings → Environment).
+2. **Provider keys** the agent accepts, and the keys you added for it (the
+   resolver: app environment → login-shell import → keychain).
+3. **The sandbox's env file** (`--env-file`, *Load .env file* in the sheet).
+4. **The sandbox's own variables** (the sheet's *Environment* section,
+   `NewAgentReq.env`; later the sandbox's panel).
+5. **`--use-env` picks** (explicit, highest).
+
+The New sandbox sheet's **Environment** section shows the sandbox's own
+variables (*Add variable*, *Edit*, *Delete*; a secret is masked), *Load .env
+file* (kept as the sandbox's env file and read when it starts; its names join
+the list it inherits) and the app-wide variables it inherits, collapsed to a
+count. The same `nsb-env-editor` component (`desktop/src/components`) is the
+sandbox panel's editor.
+
+Storage. App-wide variables are `settings.json` `env.vars`
+(`[{ name, value?, secret }]`, the value only when not secret). A sandbox's
+own variables are `$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`
+(`{ version: 1, vars: [{ name, value?, secret }], env_file?, pending, request }`:
+`request` is the New sandbox request it was created from, without variables,
+so it can be recreated; `pending` = changed since), written atomically with
+mode 0600 when the sandbox is created. A secret's value lives only in the OS
+keychain (service `ai.nanosandbox.desktop`): account `env:<NAME>` for an
+app-wide variable, `sandbox:<sandbox>:<NAME>` for a sandbox's own. The file
+and its keychain entries are deleted with the sandbox (`/kill`, `/destroy`,
+Remove, *Remove stopped*, `/gc`).
+
+Commands: `env_vars_get`, `env_var_set(name, value?, secret)` (`value: null`
+on an edit keeps the stored value), `env_var_delete(name)`,
+`env_import_preview(path, sandbox?)`, `env_import_apply(path, picks)`;
+per sandbox `sandbox_env_get(name)` (own and inherited rows, each with its
+source), `sandbox_env_set(name, var)`, `sandbox_env_delete(name, key)`,
+`sandbox_env_file_set(name, path?)`, `sandbox_env_import_apply(name, path,
+picks)` and `sandbox_recreate(name)`.
+
+Changing a running sandbox's variables. The runtime's `restart` re-boots the
+sandbox's stored config, which cannot take a new environment, so a change is
+saved (pending: "Saved. Applies when you recreate the sandbox.") and applied
+by **Apply and recreate** (`sandbox_recreate`), after a confirm ("The sandbox
+stops and is created again with these variables. Its terminal session
+restarts; its project branch is kept."). It checks the saved request,
+credentials and variables first, then kills the sandbox and tears its project
+clone down (work committed and fetched back to the source repo's
+`refs/nanosb/<branch>`), and creates it again with the **same name**, agent,
+model, resources, project and branch name in the **same pane** (a new pane
+when none shows it). A kill or teardown failure is returned (the clone is
+kept and nothing is recreated); the create's progress and failure show on the
+pane and in the notifications. `/env KEY=VALUE` saves a secret variable of
+the pane's sandbox the same way.
+
+Security: no DTO carries a secret's value (`EnvInput`, the only type with
+one, drops it when serialized and never prints it); nothing logs one; no file
+holds one (`settings.json` drops a secret's value it finds, with a notice).
+An import never sends a secret-looking value to the WebView. Tests use the
+in-memory keychain and temp dirs only.
 
 #### Provider keys: security
 
@@ -687,7 +768,7 @@ commands open a confirm that lists exactly what they touch and run only on
 | `/agent list`, `/agent show <name>` | Registry agents (table) / one agent's facts, skills, MCPs and prompt (first 300 characters) |
 | `/focus`, `/close`, `/open`, `/zoom`, `/copy`, `/reconnect` | Pane layout and terminal, as in the TUI |
 | `/kill [n]` | Confirm, then kill the sandbox and tear down its project clone |
-| `/env [KEY=VALUE]` | List (masked) / set the pane's env for its next restart |
+| `/env [KEY=VALUE]` | List (masked) the pane's sandbox's own variables / save `KEY` as a secret variable of it: "Saved. Applies when you recreate the sandbox." ([Environment variables](#environment-variables)) |
 | `/theme [name]` | `dark` / `light` / `system` (the TUI's `nanosandbox`, `nanosandbox-light` map to dark / light) |
 | `/branches`, `/diff [--stat]`, `/status` | The project's `nanosb/*` branches and review refs, the agent's diff, the clone's changed files |
 | `/sync` | Auto-sync state, notify-on-commit and the clone branch. Default from `[gitsync]` in `~/.nanosandbox/config.toml` |

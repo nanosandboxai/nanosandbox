@@ -7,6 +7,9 @@ import type { ProviderKeys } from "../../src/ipc/bindings/ProviderKeys";
 import type { Settings } from "../../src/ipc/bindings/Settings";
 import type { SettingsView } from "../../src/ipc/bindings/SettingsView";
 import type { StorageSummary } from "../../src/ipc/bindings/StorageSummary";
+import type { AppEnv } from "../../src/ipc/bindings/AppEnv";
+import type { EnvImportPreview } from "../../src/ipc/bindings/EnvImportPreview";
+import type { EnvRow } from "../../src/ipc/bindings/EnvRow";
 import { defaultSettings } from "../../src/settings";
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
@@ -75,6 +78,25 @@ const CATALOG: ProviderKeys["catalog"] = [
   { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"] }
 ];
 
+/** The `.env` file the stub's file picker returns for Import / Load .env file. */
+export const STUB_ENV_FILE = "/Users/me/devdone-labs/nanosandbox/.env";
+
+/** Settings → Environment as sketched (names, non-secret values; a secret is masked). */
+function envRows(): EnvRow[] {
+  return [
+    { name: "GITHUB_TOKEN", value: null, secret: true, source: "App", missing: false },
+    { name: "NODE_ENV", value: "development", secret: false, source: "App", missing: false },
+    { name: "HTTP_PROXY", value: "http://proxy.internal:3128", secret: false, source: "App", missing: false }
+  ];
+}
+
+/** What the stub's `.env` file holds (env_import_preview; a secret-looking value stays in "Rust"). */
+const ENV_FILE_ROWS: EnvImportPreview["rows"] = [
+  { line: 1, name: "OPENAI_API_KEY", value: null, secret: true, exists: false },
+  { line: 2, name: "NODE_ENV", value: "production", secret: false, exists: true },
+  { line: 4, name: "LOG_LEVEL", value: "debug", secret: false, exists: false }
+];
+
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
 
@@ -93,6 +115,36 @@ function storage(): StorageSummary {
 export class SettingsStub {
   private value: Settings;
   private keys: ProviderKeyRow[] = keyRows();
+  private env: EnvRow[] = envRows();
+
+  private appEnv(): AppEnv {
+    return {
+      vars: this.env,
+      store: "macOS Keychain",
+      import_login_shell: this.value.keys.import_login_shell,
+      login_shell: { ran: this.value.keys.import_login_shell, imported: this.value.keys.import_login_shell ? ["OPENROUTER_API_KEY"] : [], error: null }
+    };
+  }
+
+  /** env_var_set: add or replace (a secret's value is dropped, as the app keeps it in the keychain). */
+  private setEnv(args: Record<string, unknown>): AppEnv {
+    const name = String(args.name ?? "");
+    const secret = args.secret === true;
+    const was = this.env.find((r) => r.name === name);
+    const value = secret ? null : typeof args.value === "string" ? args.value : (was?.value ?? "");
+    const row: EnvRow = { name, value, secret, source: "App", missing: false };
+    this.env = was ? this.env.map((r) => (r.name === name ? row : r)) : [...this.env, row];
+    return this.appEnv();
+  }
+
+  private importEnv(args: Record<string, unknown>): AppEnv {
+    const picks = Array.isArray(args.picks) ? (args.picks as { name: string; secret: boolean }[]) : [];
+    for (const p of picks) {
+      const r = ENV_FILE_ROWS.find((x) => x.name === p.name);
+      this.setEnv({ name: p.name, secret: p.secret, value: r?.value ?? "from-file" });
+    }
+    return this.appEnv();
+  }
 
   private providerKeys(): ProviderKeys {
     return {
@@ -168,6 +220,19 @@ export class SettingsStub {
         return this.addKey(args);
       case "key_delete":
         return this.deleteKey(args.name);
+      case "env_vars_get":
+        return this.appEnv();
+      case "env_var_set":
+        return this.setEnv(args);
+      case "env_var_delete":
+        this.env = this.env.filter((r) => r.name !== args.name);
+        return this.appEnv();
+      case "env_import_preview": {
+        const names = new Set(this.env.map((r) => r.name));
+        return { path: String(args.path), rows: ENV_FILE_ROWS.map((r) => ({ ...r, exists: names.has(r.name) })), skipped: [{ line: 3, reason: "no = sign" }] } satisfies EnvImportPreview;
+      }
+      case "env_import_apply":
+        return this.importEnv(args);
       default:
         return undefined;
     }

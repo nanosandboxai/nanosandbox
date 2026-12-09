@@ -19,7 +19,8 @@ import {
   shortId,
   showsStartup,
   statusDot,
-  stepTime
+  stepTime,
+  WAITING_STEP as WAITING
 } from "../panes";
 import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
 import type { NsbTerminal } from "./nsb-terminal";
@@ -79,6 +80,12 @@ export class NsbPane extends LitElement {
   menuOpen = false;
   /** `Loading` steps seen so far, oldest first (the step list's done items). */
   steps: string[] = [];
+  /**
+   * The pane's sandbox is being created again in place (Apply and recreate:
+   * a running pane went back to its start-up steps): its terminal reopens
+   * once the new sandbox attaches.
+   */
+  private recreating = false;
   /** Show log: the boot log under the start-up steps is expanded. */
   logOpen = false;
   /** The boot log's last lines (null: not read yet), or why it could not be read. */
@@ -344,6 +351,8 @@ export class NsbPane extends LitElement {
     }
     const prev = changed.get("pane") as Pane | null | undefined;
     const pane = this.pane;
+    // A running pane back at a start-up step (not a runtime wait or reattach): its sandbox is created again.
+    if (prev && prev.status.kind !== "Loading" && pane?.status.kind === "Loading" && !canOpenTerminal(pane.status) && pane.status.step !== WAITING) this.recreating = true;
     const starting = pane !== null && showsStartup(pane);
     if (!starting) {
       this.logOpen = false;
@@ -359,6 +368,14 @@ export class NsbPane extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.syncTicker(false);
+  }
+
+  protected updated(changed: Map<PropertyKey, unknown>): void {
+    const pane = this.pane;
+    if (changed.has("pane") && this.recreating && pane && canOpenTerminal(pane.status)) {
+      this.recreating = false;
+      void this.reconnect();
+    }
   }
 
   /** Tick the running step's time (and refresh an open boot log) while starting. */

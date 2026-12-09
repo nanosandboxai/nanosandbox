@@ -16,6 +16,9 @@ import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
 import type { SandboxDefaults } from "../ipc/bindings/SandboxDefaults";
 import { agentAddCommand, agentCreate, agentsCatalog, envKeys, projectStatus, toApiError } from "../ipc/client";
+import type { EnvRow } from "../ipc/bindings/EnvRow";
+import { envImportPreview, envVarsGet } from "../ipc/env";
+import { pickEnvFile, type EnvChangeDetail, type EnvDeleteDetail } from "./nsb-env-editor";
 import {
   PERMISSIONS,
   agentSubtitle,
@@ -62,7 +65,9 @@ export class NsbNewAgent extends LitElement {
     error: { state: true },
     busy: { state: true },
     allAgents: { state: true },
-    adding: { state: true }
+    adding: { state: true },
+    appEnv: { state: true },
+    fileEnv: { state: true }
   };
 
   /** Agents to offer; loaded on connect when not given. */
@@ -93,6 +98,11 @@ export class NsbNewAgent extends LitElement {
   busy = false;
   allAgents = false;
   adding = false;
+  /** Settings → Environment's variables (every new sandbox gets them). */
+  appEnv: EnvRow[] = [];
+  /** The env file's variable names (its values stay in the file). */
+  fileEnv: EnvRow[] = [];
+  private envStore = "keychain";
 
   private commandSeq = 0;
   private projectSeq = 0;
@@ -105,6 +115,69 @@ export class NsbNewAgent extends LitElement {
     window.addEventListener("keydown", this.onKey, true);
     this.reset();
     if (this.catalog.length === 0) void this.loadCatalog();
+    void this.loadAppEnv();
+  }
+
+  private async loadAppEnv(): Promise<void> {
+    try {
+      const d = await envVarsGet();
+      this.appEnv = d.vars;
+      this.envStore = d.store;
+    } catch (err) {
+      // The inherited list is informative; creation still merges them in Rust.
+      console.warn(`nanosb: could not list the app-wide variables: ${toApiError(err).message}`);
+    }
+  }
+
+  /** The sheet's own variables as the editor shows them (a secret's value never shown). */
+  private ownRows(): EnvRow[] {
+    return this.req.env.map((v) => ({ name: v.name, value: v.secret ? null : v.value, secret: v.secret, source: "Sandbox", missing: false }));
+  }
+
+  private addVar(e: CustomEvent<EnvChangeDetail>): void {
+    const { name, value, secret } = e.detail;
+    this.set({ env: [...this.req.env, { name, value: value ?? "", secret }] });
+  }
+
+  private editVar(e: CustomEvent<EnvChangeDetail>): void {
+    const { name, value, secret } = e.detail;
+    this.set({ env: this.req.env.map((v) => (v.name === name ? { name, value: value ?? v.value, secret } : v)) });
+  }
+
+  private deleteVar(e: CustomEvent<EnvDeleteDetail>): void {
+    this.set({ env: this.req.env.filter((v) => v.name !== e.detail.name) });
+  }
+
+  /** Load .env file: kept as the sandbox's env file (read when it starts); its names are listed. */
+  private async loadEnvFile(): Promise<void> {
+    try {
+      const path = await pickEnvFile("Load .env file");
+      if (!path) return;
+      const preview = await envImportPreview(path);
+      this.fileEnv = preview.rows.map((r) => ({ name: r.name, value: null, secret: false, source: "File", missing: false }));
+      this.set({ env_file: path });
+    } catch (err) {
+      this.error = `Could not read the .env file: ${errorText(err)}`;
+    }
+  }
+
+  private renderEnv() {
+    return html`<nsb-env-editor
+      .own=${this.ownRows()}
+      .inherited=${[...this.appEnv, ...this.fileEnv]}
+      .envFile=${this.req.env_file}
+      .store=${this.envStore}
+      .confirmDeletes=${false}
+      file-label="Load .env file"
+      @nsb-env-add=${(e: CustomEvent<EnvChangeDetail>) => this.addVar(e)}
+      @nsb-env-edit=${(e: CustomEvent<EnvChangeDetail>) => this.editVar(e)}
+      @nsb-env-delete=${(e: CustomEvent<EnvDeleteDetail>) => this.deleteVar(e)}
+      @nsb-env-load-file=${() => void this.loadEnvFile()}
+      @nsb-env-file-clear=${() => {
+        this.fileEnv = [];
+        this.set({ env_file: null });
+      }}
+    ></nsb-env-editor>`;
   }
 
   disconnectedCallback(): void {
@@ -232,6 +305,8 @@ export class NsbNewAgent extends LitElement {
     // Esc in an open suggestion list or select closes that list (the control handles it), not the sheet.
     const listOpen = e.composedPath().some((n) => (n instanceof NsbCombobox || n instanceof NsbSelect) && n.expanded);
     if (e.key === "Escape" && listOpen) return;
+    // A dialog opened from the sheet (Add variable) handles its own keys.
+    if (e.composedPath().some((n) => n instanceof Element && n.localName === "nsb-dialog")) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -414,6 +489,8 @@ export class NsbNewAgent extends LitElement {
       ></nsb-select>
       <label>Secrets</label>
       ${this.renderSecrets()}
+      <label>Environment</label>
+      ${this.renderEnv()}
     </div>`;
   }
 
