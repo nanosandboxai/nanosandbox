@@ -7,7 +7,7 @@ import type { ApiError } from "../ipc/bindings/ApiError";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
 import type { StartupStep } from "../ipc/bindings/StartupStep";
-import { paneBootLog, toApiError } from "../ipc/client";
+import { paneBootLog } from "../ipc/client";
 import {
   canFollowLogs,
   canOpenTerminal,
@@ -27,7 +27,7 @@ import type { NsbLogView } from "./nsb-log-view";
 import "./nsb-terminal";
 import "./nsb-log-view";
 import { notify } from "../notices";
-import { notifyError } from "../errors";
+import { errorText, notifyError, plainFailure } from "../errors";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/progress";
 
@@ -386,7 +386,7 @@ export class NsbPane extends LitElement {
       const lines = await paneBootLog(id);
       if (current()) this.bootLog = lines;
     } catch (err) {
-      if (current()) this.bootLog = `Could not read the boot log: ${toApiError(err).message}`;
+      if (current()) this.bootLog = `Could not read the boot log: ${errorText(err)}`;
     }
   }
 
@@ -528,9 +528,16 @@ export class NsbPane extends LitElement {
     const pct = step.state === "active" ? pullPercent(step) : null;
     return html`<div class="st ${cls}" data-step=${step.id}>
       ${icon}<span>${step.label}</span><span class="t">${stepTime(step, this.now)}</span>
-      ${step.detail ? html`<span class="det" title=${step.detail}>${step.detail}</span>` : nothing}
+      ${step.detail ? this.renderDetail(step) : nothing}
       ${pct !== null ? html`<nsb-progress class="bar" value=${pct} label="Pulling image"></nsb-progress>` : nothing}
     </div>`;
+  }
+
+  /** A step's detail; a failed step's (the runtime's `code: message`) in plain words, the raw text in the tooltip. */
+  private renderDetail(step: StartupStep) {
+    const detail = step.detail ?? "";
+    const shown = step.state === "failed" ? plainFailure(detail) : detail;
+    return html`<span class="det" title=${detail}>${shown}</span>`;
   }
 
   private renderStartup(pane: Pane) {

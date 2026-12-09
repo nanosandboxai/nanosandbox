@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
+import { errorText } from "../errors";
 import { live } from "lit/directives/live.js";
 import "@nanosandbox/ui/checkbox";
 import type { CheckedDetail } from "@nanosandbox/ui/switch";
@@ -6,7 +7,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { boxSizing } from "../styles/shared";
-import { importApply, importPreview, inTauri, toApiError } from "../ipc/client";
+import { importApply, importPreview, inTauri } from "../ipc/client";
 import type { ImportEntry } from "../ipc/bindings/ImportEntry";
 import type { ImportEvent } from "../ipc/bindings/ImportEvent";
 import type { ImportPreview } from "../ipc/bindings/ImportPreview";
@@ -308,7 +309,7 @@ export class NsbImportSheet extends LitElement {
       this.preview = p;
       this.error = null;
     } catch (err) {
-      if (seq === this.seq) this.error = toApiError(err).message;
+      if (seq === this.seq) this.error = errorText(err);
     }
   }
 
@@ -342,7 +343,7 @@ export class NsbImportSheet extends LitElement {
       const rows = await importApply(p.file, this.force, [...this.selected], (ev) => this.onEvent(ev));
       this.results = Object.fromEntries(rows.map((r) => [r.name, r]));
     } catch (err) {
-      this.error = toApiError(err).message;
+      this.error = errorText(err);
     } finally {
       this.applying = null;
       this.phase = Object.keys(this.results).length > 0 ? "done" : "preview";

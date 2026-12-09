@@ -374,10 +374,19 @@ not enough memory or CPUs. The raw `Code: message` stays in the bell entry;
 no `snake_case:` code reaches a toast. A notification never carries a secret
 or provider key value.
 
+The stack is a manual popover in the top layer; while a dialog or sheet is
+open it moves into it (a modal makes the rest of the page inert), so a toast
+raised then is drawn above it and its action can be clicked. Settings
+controls that apply instantly show no "saved" toast; only a failure is
+notified.
+
 Inline messages stay only where they belong to a place: validation next to
 its field, errors inside an open dialog or sheet, progress lines, and page
 states (a failed load with Retry, empty, unsupported, read-only Settings, the
-runtime banner).
+runtime banner). They use the same plain words (`errorText`): a disk-full
+refusal in New sandbox reads "Not enough disk space to start a sandbox.
+785 MB free, 2 GB needed." in the sheet, and a failed start-up step shows
+its plain sentence with the raw text in its tooltip.
 
 ### Settings
 

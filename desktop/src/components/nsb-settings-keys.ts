@@ -1,9 +1,9 @@
 import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
-import { notifyError } from "../errors";
+import { errorText, notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
-import { toApiError } from "../ipc/client";
+
 import type { CatalogKey } from "../ipc/bindings/CatalogKey";
 import type { KeySource } from "../ipc/bindings/KeySource";
 import type { ProviderKeyRow } from "../ipc/bindings/ProviderKeyRow";
@@ -185,7 +185,7 @@ export class NsbSettingsKeys extends LitElement {
       this.data = await providerKeys();
       this.error = null;
     } catch (err) {
-      this.error = toApiError(err).message;
+      this.error = errorText(err);
     }
   }
 
@@ -273,7 +273,7 @@ export class NsbSettingsKeys extends LitElement {
       this.editing = false;
       notify({ tone: "success", title: done, source: "settings-keys" });
     } catch (err) {
-      this.patchForm({ error: toApiError(err).message });
+      this.patchForm({ error: errorText(err) });
       // A half-done add (row saved, value not) shows, and a retry is not "already in the list".
       await this.load();
     } finally {
@@ -328,11 +328,8 @@ export class NsbSettingsKeys extends LitElement {
     const on = !this.settings.keys.import_login_shell;
     try {
       await patchSettings({ keys: { import_login_shell: on } });
-      notify(
-        on
-          ? { tone: "info", title: "Importing provider keys from your login shell", detail: "The result shows under Import from login shell.", source: "settings-keys" }
-          : { tone: "success", title: "Login-shell import turned off", source: "settings-keys" }
-      );
+      // The switch shows its own state; turning it on starts work in the background, so say so.
+      if (on) notify({ tone: "info", title: "Importing provider keys from your login shell", detail: "The result shows under Import from login shell.", source: "settings-keys" });
       // The import runs in the background; show its result when it lands.
       setTimeout(() => void this.load(), on ? 3500 : 0);
     } catch (err) {

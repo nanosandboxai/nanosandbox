@@ -200,7 +200,7 @@ describe("provider keys section", () => {
     stubIpc({
       provider_keys: () => keysData(),
       provider_key_set: () => {
-        throw { code: "Conflict", message: "keychain write GEMINI_API_KEY: denied" };
+        throw { code: "Conflict", message: "Keychain write GEMINI_API_KEY: denied." };
       }
     });
     const el = await mount();
@@ -210,7 +210,7 @@ describe("provider keys section", () => {
     if (!input) throw new Error("no value field");
     input.value = VALUE;
     saveBtn(el)?.click();
-    await vi.waitFor(() => expect(text(formDialog(el)?.querySelector('[role="alert"]'))).toBe("keychain write GEMINI_API_KEY: denied"));
+    await vi.waitFor(() => expect(text(formDialog(el)?.querySelector('[role="alert"]'))).toBe("Keychain write GEMINI_API_KEY: denied."));
     expect(formDialog(el)?.open).toBe(true);
     expect(input.value).toBe("");
     expect(el.shadowRoot?.querySelector('nsb-section > [role="alert"]')).toBeNull();

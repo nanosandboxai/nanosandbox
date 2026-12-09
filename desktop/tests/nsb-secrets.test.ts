@@ -95,7 +95,7 @@ describe("nsb-secrets", () => {
       ["OPENAI_API_KEY", "codex-7be210"]
     ]);
     expect(el.shadowRoot?.querySelector("td.key")).not.toBeNull(); // mono
-    expect(text(el)).toContain("Could not list web-preview's secrets: exec channel is not available");
+    expect(text(el)).toContain("Could not list web-preview's secrets: Exec channel is not available.");
     expect(secretsSummary(RUNNING)).toBe("2 secrets · 2 running sandboxes · in memory");
     el.remove();
   });

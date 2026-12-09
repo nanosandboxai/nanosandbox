@@ -176,6 +176,14 @@ placeholders ("Filter projects…") and in-progress or status text
 - Inline stays only for: validation next to its field, errors inside an open
   dialog/sheet, progress, and page states (load failed, empty, unsupported,
   read-only, runtime banner).
+- An error shown inline (inside a dialog or sheet, a page state, a failed
+  start-up step, the terminal) is `errorText(err)` from `errors.ts`, never
+  `toApiError(err).message` or an ApiError's `.message` (guard in
+  `desktop/tests/notify.test.ts`, allowlist with reasons).
+- The toaster is a manual popover and moves into the newest open kit modal,
+  so toasts are drawn and clickable above dialogs and sheets.
+- Instant-apply controls (switches, selects, sliders in Settings) show no
+  "saved" toast; only their failure is notified.
 - Title: one plain sentence, no trailing period ("Volume pgdata created",
   "Could not remove pgdata"). No `snake_case:` codes, no secret values (name
   the key, never its value).
@@ -195,8 +203,9 @@ placeholders ("Filter projects…") and in-progress or status text
 
 ## 9. Known kit limits (do not work around silently)
 
-- Toasts are inert behind an open modal (`nsb-dialog` / `nsb-sheet`); shown and
-  announced, buttons work again after the modal closes.
+- The kit's own `toast()` toasts are inert behind an open modal (`nsb-dialog` /
+  `nsb-sheet`); the app's toaster (`nsb-app-toaster`) works around it by
+  moving its stack into the open modal.
 - `nsb-tooltip` `aria-describedby` does not reach the inner focusable of a kit
   host (`nsb-icon-button`, `nsb-button`); give the host a `label`.
 - Overlay `close` does not bubble: listen on the dialog or sheet itself.

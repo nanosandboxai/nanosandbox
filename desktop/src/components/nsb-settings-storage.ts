@@ -1,8 +1,8 @@
 import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
-import { notifyError } from "../errors";
+import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
-import { commandConfirm, commandRun, imageList, settingsReveal, toApiError } from "../ipc/client";
+import { commandConfirm, commandRun, imageList, settingsReveal } from "../ipc/client";
 import type { CommandOutcome } from "../ipc/bindings/CommandOutcome";
 import type { RuntimeSource } from "../ipc/bindings/RuntimeSource";
 import type { SettingsPath } from "../ipc/bindings/SettingsPath";
@@ -184,7 +184,7 @@ export class NsbSettingsStorage extends LitElement {
     try {
       this.usage = await storageSummary();
     } catch (err) {
-      this.note = `Could not measure the disk usage: ${toApiError(err).message}`;
+      this.note = `Could not measure the disk usage: ${errorText(err)}`;
     }
   }
 
@@ -196,7 +196,7 @@ export class NsbSettingsStorage extends LitElement {
     try {
       this.imageBytes = (await imageList()).reduce((sum, i) => sum + i.size_bytes, 0);
     } catch (err) {
-      this.note = `Could not list the image cache: ${toApiError(err).message}`;
+      this.note = `Could not list the image cache: ${errorText(err)}`;
     }
   }
 
@@ -209,7 +209,7 @@ export class NsbSettingsStorage extends LitElement {
       if (confirm) this.gcConfirm = confirm;
       this.asking = confirm !== null;
     } catch (err) {
-      this.gcResult = { kind: "text", text: toApiError(err).message, error: true };
+      this.gcResult = { kind: "text", text: errorText(err), error: true };
     } finally {
       this.busy = false;
     }
@@ -225,7 +225,7 @@ export class NsbSettingsStorage extends LitElement {
       this.gcResult = gcOutcome(await commandConfirm(c.action)).result;
       void this.loadUsage();
     } catch (err) {
-      this.gcResult = { kind: "text", text: toApiError(err).message, error: true };
+      this.gcResult = { kind: "text", text: errorText(err), error: true };
     } finally {
       this.busy = false;
     }

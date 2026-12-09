@@ -41,13 +41,15 @@ test("sandbox_defaults_prefill_new_sandbox", async ({ page }) => {
   const view = await openSettings(page, "defaults");
   await view.getByRole("combobox", { name: "Default agent" }).click();
   await page.getByRole("option", { name: "Codex" }).click();
-  await expect(page.locator("nsb-app-toaster nsb-toast").filter({ hasText: "Saved: default agent" })).toBeVisible();
+  // Instant-apply controls show their own state: no "saved" toast.
+  await expect(view.getByRole("combobox", { name: "Codex" })).toBeVisible();
   await view.getByRole("combobox", { name: "Codex" }).click();
   await page.getByRole("option", { name: "gpt-5.4-mini" }).click();
   await view.getByRole("spinbutton", { name: "Timeout" }).fill("900");
   await view.getByRole("spinbutton", { name: "Timeout" }).press("Tab");
   await view.getByRole("radio", { name: "Ask" }).click();
-  await expect(page.locator("nsb-app-toaster nsb-toast").filter({ hasText: "Saved: project" })).toBeVisible();
+  await expect(view.getByRole("radio", { name: "Ask" })).toBeChecked();
+  await expect(page.locator("nsb-toaster nsb-toast")).toHaveCount(0);
 
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
@@ -82,7 +84,7 @@ test("provider_keys_never_show_a_value", async ({ page }) => {
   await field.fill("sk-typed-value");
   await field.press("Enter");
   await expect(form).toBeHidden();
-  await expect(page.locator("nsb-app-toaster nsb-toast")).toContainText("GEMINI_API_KEY saved to the macOS Keychain");
+  await expect(page.locator("nsb-toaster nsb-toast")).toContainText("GEMINI_API_KEY saved to the macOS Keychain");
   await expect(view).not.toContainText("sk-typed-value");
   await expect(view.getByRole("region", { name: "Environment" })).toContainText("sandbox env-file → app env → login shell → Keychain");
   await expect(view.getByRole("switch", { name: "Import from login shell" })).toHaveAttribute("aria-checked", "true");
@@ -123,7 +125,7 @@ test("provider_keys_add_a_custom_key_and_delete_it", async ({ page }) => {
   await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Delete" }).click();
   await expect(confirm).toBeHidden();
   await expect(keys.locator("tbody tr").filter({ hasText: "TEAM_TOKEN" })).toHaveCount(0);
-  await expect(page.locator("nsb-app-toaster nsb-toast").filter({ hasText: "TEAM_TOKEN deleted" })).toBeVisible();
+  await expect(page.locator("nsb-toaster nsb-toast").filter({ hasText: "TEAM_TOKEN deleted" })).toBeVisible();
 });
 
 test("runtime_storage_shows_usage_and_previews_cleanup", async ({ page }) => {

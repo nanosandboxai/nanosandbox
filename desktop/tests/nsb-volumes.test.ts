@@ -335,7 +335,7 @@ describe("Create volume dialog", () => {
     await el.submitCreate();
     await settle(el);
     expect(createDialog(el)?.open).toBe(true);
-    expect(createDialog(el)?.querySelector('[role="alert"]')?.textContent).toBe("an incomplete volume 'half' exists; remove it");
+    expect(createDialog(el)?.querySelector('[role="alert"]')?.textContent).toBe("An incomplete volume 'half' exists; remove it.");
     expect(q(el, "nsb-banner")).toBeNull();
     expect(noticeStore.items).toEqual([]);
   });

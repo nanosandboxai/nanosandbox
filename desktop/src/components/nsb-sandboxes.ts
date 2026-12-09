@@ -5,7 +5,7 @@ import type { ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
 import { sandboxAction, sandboxesPruneStopped } from "../ipc/client";
 import { notify } from "../notices";
-import { humanError, notifyError } from "../errors";
+import { errorText, humanError, notifyError } from "../errors";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { SandboxAction } from "../ipc/bindings/SandboxAction";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
@@ -431,7 +431,7 @@ export class NsbSandboxes extends LitElement {
       run: async () => {
         const report = await sandboxesPruneStopped();
         if (report.failed.length > 0) {
-          const detail = report.failed.map((f) => `${f.name} (${f.error.message})`).join("; ");
+          const detail = report.failed.map((f) => `${f.name} (${errorText(f.error)})`).join("; ");
           throw { code: "Internal", message: `Removed ${report.removed.length}, failed ${report.failed.length}: ${detail}` };
         }
       }

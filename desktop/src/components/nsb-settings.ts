@@ -1,6 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
+import { errorText } from "../errors";
 import { boxSizing } from "../styles/shared";
-import { settingsSnapshot, toApiError } from "../ipc/client";
+import { settingsSnapshot } from "../ipc/client";
 import type { Settings } from "../ipc/bindings/Settings";
 import type { SettingsSnapshot } from "../ipc/bindings/SettingsSnapshot";
 import { SECTIONS, findSettings, isSection, visibleSections, type SettingsSection } from "../settings-search";
@@ -125,7 +126,7 @@ export class NsbSettings extends LitElement {
       this.snap = await settingsSnapshot();
       this.error = null;
     } catch (err) {
-      this.error = toApiError(err).message;
+      this.error = errorText(err);
     }
   }
 

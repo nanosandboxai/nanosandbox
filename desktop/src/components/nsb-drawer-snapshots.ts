@@ -1,8 +1,8 @@
 import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
-import { notifyError } from "../errors";
+import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
-import { snapshotCreate, snapshotFork, snapshotList, snapshotRemove, snapshotRestore, toApiError } from "../ipc/client";
+import { snapshotCreate, snapshotFork, snapshotList, snapshotRemove, snapshotRestore } from "../ipc/client";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { SnapshotRow } from "../ipc/bindings/SnapshotRow";
 import { ago } from "../format";
@@ -67,7 +67,7 @@ export class NsbDrawerSnapshots extends LitElement {
       this.rows = await snapshotList(this.sandbox);
       this.error = null;
     } catch (err) {
-      this.error = toApiError(err).message;
+      this.error = errorText(err);
     }
   }
 

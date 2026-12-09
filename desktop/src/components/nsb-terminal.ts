@@ -1,4 +1,5 @@
 import { LitElement, css, html, unsafeCSS } from "lit";
+import { errorText } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -405,7 +406,7 @@ export class NsbTerminal extends LitElement {
   private fail(error: ApiError): void {
     this.exited = true;
     this.dropPendingInput();
-    this.term?.write(`\x1b[31m${error.message}\x1b[0m\r\n`);
+    this.term?.write(`\x1b[31m${errorText(error)}\x1b[0m\r\n`);
     this.dispatchEvent(new CustomEvent<ApiError>("nsb-pty-error", { detail: error, bubbles: true, composed: true }));
   }
 

@@ -1,11 +1,11 @@
 import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
-import { notifyError } from "../errors";
+import { errorText, notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import "@nanosandbox/ui/text-field";
 import { NsbTextField, type ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
-import { secretList, secretRemove, secretSet, toApiError } from "../ipc/client";
+import { secretList, secretRemove, secretSet } from "../ipc/client";
 import type { SecretName } from "../ipc/bindings/SecretName";
 import { validSecretKey } from "../drawer";
 import { drawerStyles } from "./drawer.styles";
@@ -77,7 +77,7 @@ export class NsbDrawerEnv extends LitElement {
       this.keys = await secretList(this.sandbox);
       this.error = null;
     } catch (err) {
-      this.error = toApiError(err).message;
+      this.error = errorText(err);
     }
   }
 

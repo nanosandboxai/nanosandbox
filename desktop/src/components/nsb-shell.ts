@@ -41,7 +41,7 @@ import "./nsb-workspace";
 import { renderPage } from "./shell-pages";
 import { windowAction } from "../window";
 import { noticeStore } from "../notices";
-import { OPEN_SETTINGS_EVENT, notifyError, type SettingsTarget } from "../errors";
+import { OPEN_SETTINGS_EVENT, errorText, notifyError, type SettingsTarget } from "../errors";
 import type { NsbSettings } from "./nsb-settings";
 import "./nsb-app-toaster";
 import { pickManifest } from "./nsb-import-sheet";
@@ -510,7 +510,7 @@ export class NsbShell extends LitElement {
       return errorBanner("Runtime unavailable", this.error.message, { label: "Retry", run: () => void this.load() });
     }
     if (this.sandboxesError) {
-      return errorBanner("Could not load sandboxes", this.sandboxesError.message, { label: "Retry", run: () => void this.loadSandboxes() });
+      return errorBanner("Could not load sandboxes", errorText(this.sandboxesError), { label: "Retry", run: () => void this.loadSandboxes() });
     }
     const rt = this.bootstrap?.runtime;
     if (rt && !rt.compatible) {

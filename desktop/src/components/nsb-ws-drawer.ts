@@ -1,6 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
-import { notifyError } from "../errors";
+import { errorText, notifyError } from "../errors";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { boxSizing } from "../styles/shared";
@@ -280,7 +280,7 @@ export class NsbWsDrawer extends LitElement {
       const files = await paneChangedFiles(id);
       if (this.pane?.id === id) this.files = files;
     } catch (err) {
-      if (this.pane?.id === id) this.filesError = toApiError(err).message;
+      if (this.pane?.id === id) this.filesError = errorText(err);
     }
     if (!pane.project) return;
     try {

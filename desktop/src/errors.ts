@@ -95,6 +95,23 @@ export function humanError(err: unknown, doing: string): HumanError {
   return { title: doing, detail: sentence(e), raw };
 }
 
+/**
+ * `err` as one line for a place that shows it inline (a dialog or sheet, a
+ * page state, a failed start-up step, the terminal): the plain sentence,
+ * led by the specific title for a runtime refusal ("Not enough disk space
+ * to start a sandbox. 785 MB free, 2 GB needed."). Never the raw code.
+ */
+export function errorText(err: unknown): string {
+  const e = toApiError(err);
+  const known = admission(e.message);
+  return known ? `${known.title}. ${known.detail}` : sentence(e);
+}
+
+/** A runtime-written failure line (a start-up step's detail, a stream error) in plain words. */
+export function plainFailure(text: string): string {
+  return errorText({ code: "Internal", message: text });
+}
+
 /** `notify` a caught error, plainly worded; `extra` adds an action (Retry) when the error has none. */
 export function notifyError(doing: string, err: unknown, extra: { action?: NoticeAction; source?: string } = {}): Notice {
   const h = humanError(err, doing);

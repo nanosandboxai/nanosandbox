@@ -321,7 +321,7 @@ describe("nsb-settings", () => {
     el.remove();
     backend({ snap: null });
     const failed = await mount("storage");
-    expect(text(failed.shadowRoot?.querySelector('[role="alert"]'))).toBe("no helper");
+    expect(text(failed.shadowRoot?.querySelector('[role="alert"]'))).toBe("The runtime is not running or cannot be reached. Retry, or restart the app.");
   });
 
   it("about_shows_logo_versions_and_links", async () => {

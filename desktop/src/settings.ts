@@ -2,9 +2,10 @@
 // Rust core (settings_get / settings_set); this module keeps the current
 // value and announces every change with a window `nsb-settings` event so
 // terminals, the theme and the New sandbox sheet can follow.
+import { errorText } from "./errors";
 import type { Settings } from "./ipc/bindings/Settings";
 import type { TerminalSettings } from "./ipc/bindings/TerminalSettings";
-import { toApiError } from "./ipc/client";
+
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { onSettingsSaved, settingsGet, settingsSet, type SettingsPatch } from "./ipc/settings";
 
@@ -53,7 +54,7 @@ export async function loadSettings(): Promise<Settings> {
     loadNotices = view.notices;
     readOnly = view.read_only;
   } catch (err) {
-    loadNotices = [`Could not read the settings, using the built-in ones: ${toApiError(err).message}`];
+    loadNotices = [`Could not read the settings, using the built-in ones: ${errorText(err)}`];
     console.warn(`nanosb: ${loadNotices[0]}`);
   }
   announce();

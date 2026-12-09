@@ -1,11 +1,11 @@
 import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
-import { notifyError } from "../errors";
+import { errorText, notifyError } from "../errors";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { boxSizing } from "../styles/shared";
-import { FS_PREVIEW_BYTES, fsList, fsRead, fsUpload, inTauri, onUpload, toApiError } from "../ipc/client";
+import { FS_PREVIEW_BYTES, fsList, fsRead, fsUpload, inTauri, onUpload } from "../ipc/client";
 import type { FsEntryDto } from "../ipc/bindings/FsEntryDto";
 import type { FsPreview } from "../ipc/bindings/FsPreview";
 import type { UploadProgress } from "../ipc/bindings/UploadProgress";
@@ -167,7 +167,7 @@ export class NsbDrawerFiles extends LitElement {
       if (this.isConnected) this.unlisten.push(...fns);
       else for (const f of fns) f();
     } catch (err) {
-      this.error = `Upload events unavailable: ${toApiError(err).message}`;
+      this.error = `Upload events unavailable: ${errorText(err)}`;
     }
   }
 
@@ -196,7 +196,7 @@ export class NsbDrawerFiles extends LitElement {
       this.preview = null;
       this.error = null;
     } catch (err) {
-      if (gen === this.loadGen) this.error = toApiError(err).message;
+      if (gen === this.loadGen) this.error = errorText(err);
     }
   }
 

@@ -1,9 +1,9 @@
 import { LitElement, html, nothing } from "lit";
 import { notify } from "../notices";
-import { notifyError } from "../errors";
+import { errorText, notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
-import { agentsCatalog, toApiError } from "../ipc/client";
+import { agentsCatalog } from "../ipc/client";
 import type { AgentOption } from "../ipc/bindings/AgentOption";
 import type { ProjectDefault } from "../ipc/bindings/ProjectDefault";
 import type { Settings } from "../ipc/bindings/Settings";
@@ -52,7 +52,7 @@ export class NsbSettingsDefaults extends LitElement {
     try {
       this.catalog = await agentsCatalog();
     } catch (err) {
-      this.error = `Could not load the agents: ${toApiError(err).message}`;
+      this.error = `Could not load the agents: ${errorText(err)}`;
     }
   }
 
@@ -65,7 +65,8 @@ export class NsbSettingsDefaults extends LitElement {
     try {
       await patchSettings(patch);
       this.error = null;
-      notify({ tone: "success", title: `Saved: ${what}`, source: "settings" });
+      // Controls apply instantly and show their own state: only the Reset button says it worked.
+      if (patch.defaults === null) notify({ tone: "success", title: "Sandbox defaults reset", source: "settings" });
     } catch (err) {
       notifyError(`Could not save ${what}`, err, { source: "settings" });
       restore?.();

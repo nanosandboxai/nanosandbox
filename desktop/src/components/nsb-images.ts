@@ -1,9 +1,9 @@
 import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
-import { notifyError } from "../errors";
+import { errorText, notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
-import { imageList, imagePrune, imagePull, imagePullCancel, imageRemove, toApiError } from "../ipc/client";
+import { imageList, imagePrune, imagePull, imagePullCancel, imageRemove } from "../ipc/client";
 import type { ImageRow } from "../ipc/bindings/ImageRow";
 import type { PullHandle } from "../ipc/bindings/PullHandle";
 import { size } from "../drawer";
@@ -222,7 +222,7 @@ export class NsbImages extends LitElement {
       this.error = null;
     } catch (err) {
       this.rows = [];
-      this.error = toApiError(err).message;
+      this.error = errorText(err);
     } finally {
       this.loaded = true;
     }
@@ -269,7 +269,7 @@ export class NsbImages extends LitElement {
     } catch (err) {
       if (gen === this.generation) {
         this.pull = null;
-        this.fail(ref, toApiError(err).message, err);
+        this.fail(ref, errorText(err), err);
       }
     } finally {
       this.starting = false;
@@ -373,7 +373,7 @@ export class NsbImages extends LitElement {
       this.error = null;
       this.asking = false;
     } catch (err) {
-      this.confirm = { ...c, error: toApiError(err).message };
+      this.confirm = { ...c, error: errorText(err) };
     } finally {
       this.confirmBusy = false;
     }

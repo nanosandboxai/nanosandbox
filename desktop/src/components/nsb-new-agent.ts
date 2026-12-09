@@ -1,4 +1,5 @@
 import { LitElement, html, nothing } from "lit";
+import { errorText } from "../errors";
 import { live } from "lit/directives/live.js";
 import "@nanosandbox/ui/combobox";
 import "@nanosandbox/ui/segmented";
@@ -116,7 +117,7 @@ export class NsbNewAgent extends LitElement {
       this.catalog = await agentsCatalog();
       this.applyAgentDefaults();
     } catch (err) {
-      this.error = `Could not load the agents: ${toApiError(err).message}`;
+      this.error = `Could not load the agents: ${errorText(err)}`;
     }
   }
 
@@ -187,7 +188,8 @@ export class NsbNewAgent extends LitElement {
         if (seq !== this.commandSeq) return;
         const e = toApiError(err);
         this.command = "";
-        this.commandNote = e.code === "Conflict" ? e.message : `Preview unavailable: ${e.message}`;
+        // A Conflict here is the app's own sentence ("Can't be expressed as a single /add line: …").
+        this.commandNote = e.code === "Conflict" ? e.message : `Preview unavailable: ${errorText(e)}`;
       });
     if (!patch || "project" in patch) void this.loadProjectInfo();
     if (!patch || "use_env" in patch) void this.loadEnvStatus();
@@ -254,7 +256,7 @@ export class NsbNewAgent extends LitElement {
       const paneId = await agentCreate(this.req);
       this.dispatchEvent(new CustomEvent<CreatedDetail>("nsb-created", { detail: { paneId }, bubbles: true, composed: true }));
     } catch (err) {
-      this.error = toApiError(err).message;
+      this.error = errorText(err);
     } finally {
       this.busy = false;
     }
@@ -264,7 +266,7 @@ export class NsbNewAgent extends LitElement {
     try {
       await navigator.clipboard.writeText(this.command);
     } catch (err) {
-      this.error = `Could not copy: ${toApiError(err).message}`;
+      this.error = `Could not copy: ${errorText(err)}`;
     }
   }
 

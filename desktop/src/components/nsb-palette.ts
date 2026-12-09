@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
+import { errorText } from "../errors";
 import { live } from "lit/directives/live.js";
 import "@nanosandbox/ui/text-field";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
@@ -170,7 +171,7 @@ export class NsbPalette extends LitElement {
       this.items = items;
       this.error = null;
     } catch (err) {
-      if (seq === this.seq) this.error = toApiError(err).message;
+      if (seq === this.seq) this.error = errorText(err);
     }
     if (seq === this.seq) this.selected = 0;
   }

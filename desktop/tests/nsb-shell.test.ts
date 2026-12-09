@@ -423,7 +423,7 @@ describe("nsb-shell", () => {
     const el = await mount();
     await vi.waitFor(() => expect(el.sandboxesError?.message).toBe("list exploded"));
     await el.updateComplete;
-    expect(text(el)).toContain("Could not load sandboxes: list exploded");
+    expect(text(el)).toContain("Could not load sandboxes: List exploded.");
     boot.listError = null;
     el.shadowRoot?.querySelector<HTMLButtonElement>(".banner button")?.click();
     await vi.waitFor(() => expect(el.sandboxesError).toBeNull());

@@ -1,12 +1,12 @@
 import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
-import { notifyError } from "../errors";
+import { errorText, notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import "@nanosandbox/ui/select";
 import "@nanosandbox/ui/text-field";
 import { NsbTextField, type ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
-import { secretRemove, secretSet, secretsOverview, toApiError } from "../ipc/client";
+import { secretRemove, secretSet, secretsOverview } from "../ipc/client";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { SecretRow } from "../ipc/bindings/SecretRow";
 import type { SecretsOverview } from "../ipc/bindings/SecretsOverview";
@@ -160,7 +160,7 @@ export class NsbSecrets extends LitElement {
       if (!this.data.sandboxes.includes(this.target)) this.target = this.data.sandboxes[0] ?? "";
     } catch (err) {
       this.data = EMPTY;
-      this.error = toApiError(err).message;
+      this.error = errorText(err);
     } finally {
       this.loaded = true;
     }
@@ -292,7 +292,7 @@ export class NsbSecrets extends LitElement {
       <p class="info">${SECRETS_MODEL}</p>
       ${this.renderForm()}
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
-      ${this.data.failed.map((f) => html`<div class="notice" role="alert">Could not list ${f.sandbox}'s secrets: ${f.error.message}</div>`)}
+      ${this.data.failed.map((f) => html`<div class="notice" role="alert">Could not list ${f.sandbox}'s secrets: ${errorText(f.error)}</div>`)}
       <div class="tablewrap">${this.renderTable()}</div>
       ${renderConfirm(this.confirm, () => (this.confirm = null), () => void this.confirmed())}
     `;

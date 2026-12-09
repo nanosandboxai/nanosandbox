@@ -19,7 +19,7 @@ import "@nanosandbox/ui/skeleton";
 import "@nanosandbox/ui/text-field";
 import type { SegmentedOption } from "@nanosandbox/ui/segmented";
 import { notify } from "../notices";
-import { notifyError } from "../errors";
+import { errorText, notifyError } from "../errors";
 
 /** Column widths (%) measured from the sketch's Volumes table (screen 5, 1120 px wide). */
 export const VOLUME_COLUMNS = [15.95, 21.5, 18.21, 30.48, 13.85] as const;
@@ -304,7 +304,7 @@ export class NsbVolumes extends LitElement {
       const picked = await openDialog({ directory: true, multiple: false, title: "Choose the folder that backs the volume" });
       if (typeof picked === "string") this.patchForm({ dir: picked, error: "" });
     } catch (err) {
-      this.patchForm({ error: toApiError(err).message });
+      this.patchForm({ error: errorText(err) });
     }
   }
 
@@ -330,7 +330,7 @@ export class NsbVolumes extends LitElement {
       notify({ tone: "success", title: `Volume ${name} created`, detail: dir === null ? "Managed by Nanosandbox" : `Backed by ${dir}`, source: "volumes" });
       await this.load();
     } catch (err) {
-      this.patchForm({ error: toApiError(err).message });
+      this.patchForm({ error: errorText(err) });
     } finally {
       this.createBusy = false;
     }
@@ -352,7 +352,7 @@ export class NsbVolumes extends LitElement {
       notify({ tone: "success", title: `Volume ${r.row.name} removed`, source: "volumes" });
       await this.load();
     } catch (err) {
-      this.removing = { ...r, error: toApiError(err).message };
+      this.removing = { ...r, error: errorText(err) };
     } finally {
       this.removeBusy = false;
     }
@@ -377,8 +377,8 @@ export class NsbVolumes extends LitElement {
     const err = this.loadError;
     if (err) {
       const old = isOldHelper(err);
-      return html`<nsb-banner tone=${old ? "warning" : "error"} details=${!old && err.message.length > 100 ? err.message : ""}>
-        ${old ? err.message : html`<b>Could not load volumes.</b> ${err.message}`}
+      return html`<nsb-banner tone=${old ? "warning" : "error"} details=${old ? "" : `${err.code}: ${err.message}`}>
+        ${old ? err.message : html`<b>Could not load volumes.</b> ${errorText(err)}`}
         <nsb-button slot="actions" size="sm" variant="ghost" @click=${() => void this.load()}>Retry</nsb-button>
       </nsb-banner>`;
     }

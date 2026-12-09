@@ -138,6 +138,12 @@ try { await volumeRemove(name); } catch (err) { notifyError(`Could not remove ${
   the status bar, newest at the bottom, at most 3 ("+N more" opens the bell);
   the bell keeps every one. It is the only place that draws `nsb-toast`
   (guarded by `desktop/tests/notify.test.ts`).
+- An error shown inline (dialog, sheet, page state, failed start-up step,
+  terminal) goes through `errorText(err)`: never a raw `.message`.
+- Instant-apply Settings controls show no "saved" toast; only a failure is
+  notified.
+- Toasts stay clickable above an open dialog or sheet: the stack is a manual
+  popover that moves into the newest open kit modal.
 - Inline messages stay only for validation next to its field, errors inside
   an open dialog or sheet, progress, and page *states* (loading failed,
   empty, unsupported, read-only, the runtime banner).
@@ -206,8 +212,9 @@ Playwright stub (`desktop/e2e/support/`). Tests never touch the real HOME,
 
 ## Known kit limits
 
-- Toasts are inert behind an open `nsb-dialog` / `nsb-sheet`: shown and
-  announced, buttons work again once the modal closes.
+- The kit's own `toast()` toasts are inert behind an open `nsb-dialog` /
+  `nsb-sheet`; the app's toaster works around it by moving its stack into
+  the open modal (`nsb-app-toaster`).
 - `nsb-tooltip` `aria-describedby` does not reach the inner focusable of a kit
   host; the host's `label` carries the name.
 - Overlay `close` does not bubble: listen on the dialog or sheet itself.

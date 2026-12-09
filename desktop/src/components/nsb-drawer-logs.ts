@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
+import { errorText } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { logsFollow, logsStop, toApiError } from "../ipc/client";
 import type { LogEvent } from "../ipc/bindings/LogEvent";
@@ -104,7 +105,7 @@ export class NsbDrawerLogs extends LitElement {
       }
       this.handle = handle;
     } catch (err) {
-      if (gen === this.gen) this.error = toApiError(err).message;
+      if (gen === this.gen) this.error = errorText(err);
     }
   }
 

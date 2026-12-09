@@ -1,8 +1,8 @@
 import { LitElement, css, html, nothing } from "lit";
 import { notify, type NotifyOptions } from "../notices";
-import { notifyError } from "../errors";
+import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
-import { logsRecent, sandboxFork, snapshotCreate, toApiError } from "../ipc/client";
+import { logsRecent, sandboxFork, snapshotCreate } from "../ipc/client";
 import type { LogLineDto } from "../ipc/bindings/LogLineDto";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { SandboxAction } from "../ipc/bindings/SandboxAction";
@@ -325,7 +325,7 @@ export class NsbSandboxDrawer extends LitElement {
       const lines = await logsRecent(name, RECENT_LOG_LINES);
       if (this.row?.name === name) this.recent = lines;
     } catch (err) {
-      if (this.row?.name === name) this.error = `Recent logs: ${toApiError(err).message}`;
+      if (this.row?.name === name) this.error = `Recent logs: ${errorText(err)}`;
     }
   }
 
