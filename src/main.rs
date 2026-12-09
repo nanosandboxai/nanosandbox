@@ -1059,10 +1059,6 @@ mod cli {
         Ok(vars)
     }
 
-    fn sha256_hex(data: &str) -> String {
-        nanosb_cli::deploy::sha256_hex(data)
-    }
-
     async fn wait_supervisor_stopped(
         client: &crate::supervisor::client::SupervisorClient,
         timeout_secs: u64,
@@ -1135,19 +1131,6 @@ mod cli {
         nanosb_cli::deploy::materialize_plan(sandbox_dir, plan)
     }
 
-    fn extra_mounts_from_plan(
-        plan: &sandbox::deploy::DeployPlan,
-    ) -> Vec<runtime::config::ExtraMount> {
-        nanosb_cli::deploy::extra_mounts_from_plan(plan)
-    }
-
-    fn deploy_plan_for(
-        config: &sandbox::AgentSandboxConfig,
-        sandbox_dir: &std::path::Path,
-    ) -> anyhow::Result<(sandbox::deploy::DeployPlan, runtime::config::SandboxConfig)> {
-        nanosb_cli::deploy::deploy_plan_for(config, sandbox_dir)
-    }
-
     async fn cmd_apply(
         file: &str,
         prune: bool,
@@ -1193,38 +1176,24 @@ mod cli {
             }
 
             let sandbox_dir = SupervisorClient::new(&name).sandbox_dir().to_path_buf();
-            let (plan, mut rc) = deploy_plan_for(config, &sandbox_dir)?;
-            let mut extra_mounts = extra_mounts_from_plan(&plan);
-            // Docker: same wiring as the spec path (data disk + resident exec
-            // agent). It writes into the sandbox dir, so a dry run skips it.
-            if !dry_run {
-                if let Some(agent_mount) = nanosb_cli::deploy::wire_docker(&mut rc, &sandbox_dir)? {
-                    // The guest init aborts the extra-mount loop on the first
-                    // failure; `/agent` always resolves, so mount it first.
-                    extra_mounts.insert(0, agent_mount);
-                }
-            }
-            let config_json_full = serde_json::to_string(&rc)?;
-            let desired_hash = sha256_hex(&config_json_full);
-            let (config_json, boot_env_json) =
-                nanosb_cli::deploy::extract_boot_env(&config_json_full)?;
-            let extra_mounts_json = serde_json::to_string(&extra_mounts)?;
+            // Pure: Docker wiring is planned (and hashed) here, so `--dry-run`
+            // reports the same action as a real apply; its files are only
+            // created below when the sandbox is actually (re)spawned.
+            let ap = nanosb_cli::deploy::apply_plan_for(config, &sandbox_dir)?;
+            let (plan, rc) = (&ap.plan, &ap.rc);
+            let (config_json, boot_env_json, extra_mounts_json) =
+                (&ap.config_json, &ap.boot_env_json, &ap.extra_mounts_json);
 
             let client = SupervisorClient::new(&name);
             let state = client.read_state();
             let running = client.is_running();
 
-            let action = if state.is_none() {
-                "created"
-            } else if force
-                || state.as_ref().map(|s| s.config_hash.as_str()) != Some(desired_hash.as_str())
-            {
-                "recreated"
-            } else if running {
-                "unchanged"
-            } else {
-                "started"
-            };
+            let action = nanosb_cli::deploy::apply_action(
+                state.as_ref().map(|s| s.config_hash.as_str()),
+                &ap.desired_hash,
+                force,
+                running,
+            );
 
             if verbose {
                 eprintln!("apply: {} -> {}", name, action);
@@ -1246,7 +1215,11 @@ mod cli {
                     wait_supervisor_stopped(&client, 20).await;
                 }
                 if outcome.is_ok() && action != "started" {
-                    outcome = materialize_plan(&sandbox_dir, &plan);
+                    outcome = materialize_plan(&sandbox_dir, plan);
+                }
+                if outcome.is_ok() {
+                    // No VM is running now (stopped above, or never started).
+                    outcome = nanosb_cli::deploy::apply_side_effects(&ap, &sandbox_dir);
                 }
                 if outcome.is_ok() {
                     let origin = nanosb_cli::deploy::Origin::manifest(
@@ -1255,9 +1228,9 @@ mod cli {
                     );
                     outcome = spawn_supervisor(
                         &name,
-                        &config_json,
-                        &extra_mounts_json,
-                        &boot_env_json,
+                        config_json,
+                        extra_mounts_json,
+                        boot_env_json,
                         &origin.to_json(),
                         rc.timeout_secs,
                     );

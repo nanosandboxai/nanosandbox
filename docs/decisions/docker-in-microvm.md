@@ -162,17 +162,30 @@ error is a clear validation message rather than a parse failure.
 Guest delivery is `NANOSB_DOCKER` JSON, present only when Docker is configured
 and omitted otherwise.
 
-Every front door wires Docker through one host helper,
-`nanosb_host::deploy::wire_docker`: the spec path (`prepare_supervisor_spawn`,
-used by `nanosb supervise` and the helper's `create_sandbox`), `nanosb apply`,
-and the TUI. With `docker.enabled: true` it provisions the data disk
-(`ensure_docker_data_disk`) and, when the exec channel is not wired yet, stages
-the guest exec-agent (resident next to a workload `command`, or as PID 1
-without one) with the `agent` extra mount, because the exec-agent is what
-bootstraps `dockerd`. A `sandbox.yml` `docker:` block therefore needs the
-exec-agent installed in the guest-bin dir, the same as `nanosb exec`.
-`nanosb apply --dry-run` skips this wiring because it writes into the sandbox
-dir.
+Every front door wires Docker through one host helper, split into a pure
+half and a side-effect half in `nanosb_host::deploy`:
+
+- `plan_docker` (no I/O) adds the `/var/lib/docker` disk-image mount and, when
+  the exec channel is not wired yet, plans the guest exec-agent (resident next
+  to a workload `command`, or PID 1 without one) with the `agent` extra mount,
+  because the exec-agent is what bootstraps `dockerd`.
+- `materialize_docker` creates/grows the sparse data disk and, when planned,
+  stages the exec-agent binary. Staging writes a temp file and renames it over
+  the old one (identical content is left alone), so a guest executing the old
+  binary keeps its inode; it also clears a stale `exec.sock` from a previous
+  VM (libkrun unlinks and rebinds that path at boot).
+- `wire_docker` = both, used by the paths that always (re)spawn: the spec path
+  (`prepare_supervisor_spawn`, used by `nanosb supervise` and the helper's
+  `create_sandbox`) and the TUI.
+- `nanosb apply` hashes the *planned* config, so `--dry-run` reports the same
+  action as a real apply and a running, unchanged Docker sandbox stays
+  `unchanged`. It runs `materialize_docker` only for a sandbox it is about to
+  spawn (`created`, `recreated` or `started`), after stopping any running VM,
+  so it never unlinks a live `exec.sock` or rewrites the agent a running guest
+  executes.
+
+A `sandbox.yml` `docker:` block therefore needs the exec-agent installed in
+the guest-bin dir, the same as `nanosb exec`.
 
 **Tier 1 is implemented.** Setting `docker.enabled: true` provisions a sparse
 raw data disk (`disk_image: "raw"`, `fstype: "ext4"`) attached as virtio-blk

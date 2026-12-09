@@ -47,14 +47,43 @@ pub fn stage_exec_agent(dest: &Path) -> anyhow::Result<String> {
         )
     })?;
     std::fs::create_dir_all(dest)?;
-    let target = dest.join("exec-agent");
-    std::fs::copy(&src, &target)?;
+    install_file_atomically(&src, &dest.join("exec-agent"))?;
+    Ok(EXEC_AGENT_GUEST_PATH.to_string())
+}
+
+/// Guest-visible path of the staged exec agent (the `agent` share at `/agent`).
+pub const EXEC_AGENT_GUEST_PATH: &str = "/agent/exec-agent";
+
+/// Install `src` at `target` (mode 0755) without disturbing a running guest:
+/// identical content is left alone, and new content is written to a temp file
+/// and renamed over `target`, so a process executing the old file over
+/// virtiofs keeps its open inode instead of seeing it truncated.
+fn install_file_atomically(src: &Path, target: &Path) -> anyhow::Result<()> {
+    let body = std::fs::read(src)?;
+    let unchanged = std::fs::read(target).is_ok_and(|cur| cur == body);
+    if !unchanged {
+        let file_name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let tmp = target.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
+        std::fs::write(&tmp, &body)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+        }
+        if let Err(e) = std::fs::rename(&tmp, target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+        let _ = std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o755));
     }
-    Ok("/agent/exec-agent".to_string())
+    Ok(())
 }
 
 /// Where a sandbox's env/secrets came from, recorded so `restart` can
@@ -260,59 +289,121 @@ pub fn prepare_supervisor_spawn(
     })
 }
 
-/// Stage the guest exec-agent into `<sandbox_dir>/agent`, bridge the vsock
-/// `exec.sock`, and return the `agent` virtiofs extra mount.
+/// Pure half of the exec-agent wiring (no I/O): point the vsock fields at
+/// `<sandbox_dir>/exec.sock` and return the `agent` virtiofs extra mount for
+/// `<sandbox_dir>/agent`.
 ///
 /// With no workload `command` the agent becomes PID 1 and serves exec directly;
 /// with a workload, the workload stays PID 1 (exit/stdio/signal contract) and
 /// the agent runs resident alongside it (`exec_agent`). Running the agent also
 /// moves the boot env into the guest env file instead of the kernel cmdline.
-pub fn wire_exec_agent(
+pub fn plan_exec_agent(
     config: &mut runtime_config::SandboxConfig,
     sandbox_dir: &Path,
-) -> anyhow::Result<runtime_config::ExtraMount> {
+) -> runtime_config::ExtraMount {
     let agent_dir = sandbox_dir.join("agent");
-    let guest_path = stage_exec_agent(&agent_dir)?;
     let exec_sock = sandbox_dir.join("exec.sock");
-    let _ = std::fs::remove_file(&exec_sock);
     config.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
     config.vsock_port = Some(EXEC_VSOCK_PORT);
     if config.command.is_none() {
-        config.command = Some(guest_path);
+        config.command = Some(EXEC_AGENT_GUEST_PATH.to_string());
         config.command_args = vec![EXEC_VSOCK_PORT.to_string()];
     } else {
-        config.exec_agent = Some(guest_path);
+        config.exec_agent = Some(EXEC_AGENT_GUEST_PATH.to_string());
     }
-    Ok(runtime_config::ExtraMount {
+    runtime_config::ExtraMount {
         tag: "agent".to_string(),
         host_path: agent_dir.to_string_lossy().to_string(),
         target: "/agent".to_string(),
         readonly: false,
-    })
+    }
 }
 
-/// Docker wiring shared by every front door (spec/helper, `nanosb apply`, the
-/// TUI) so they cannot drift. Strict no-op unless `config.docker.enabled`.
+/// Side-effect half of the exec-agent wiring, for a sandbox about to be
+/// (re)spawned with no VM running: stage the binary (atomic, skipped when
+/// identical) and clear a stale `exec.sock` left by a previous VM, so
+/// `wait_for_exec_channel` cannot mistake it for the new listener. Never call
+/// it for a running sandbox: that socket is the live libkrun listener (libkrun
+/// itself also unlinks the path right before binding at boot).
+pub fn materialize_exec_agent(sandbox_dir: &Path) -> anyhow::Result<()> {
+    stage_exec_agent(&sandbox_dir.join("agent"))?;
+    let _ = std::fs::remove_file(sandbox_dir.join("exec.sock"));
+    Ok(())
+}
+
+/// [`plan_exec_agent`] + [`materialize_exec_agent`], for front doors that
+/// always (re)spawn (the spec path, the TUI).
+pub fn wire_exec_agent(
+    config: &mut runtime_config::SandboxConfig,
+    sandbox_dir: &Path,
+) -> anyhow::Result<runtime_config::ExtraMount> {
+    materialize_exec_agent(sandbox_dir)?;
+    Ok(plan_exec_agent(config, sandbox_dir))
+}
+
+/// What [`plan_docker`] decided; feed it to [`materialize_docker`].
+#[derive(Debug, Clone, Default)]
+pub struct DockerWiring {
+    /// The `agent` extra mount when the plan wired the exec-agent; the caller
+    /// must mount it FIRST.
+    pub agent_mount: Option<runtime_config::ExtraMount>,
+}
+
+/// Pure half of the Docker wiring shared by every front door (spec/helper,
+/// `nanosb apply`, the TUI). Strict no-op unless `config.docker.enabled`.
 ///
-/// When enabled: provisions the `/var/lib/docker` data disk
-/// ([`ensure_docker_data_disk`]) and, if the exec channel is not wired yet
-/// (`vsock_socket` unset), stages the exec-agent via [`wire_exec_agent`] — the
-/// agent is what bootstraps dockerd in the guest. Returns the `agent` extra
-/// mount when it staged one; the caller must mount it FIRST.
+/// When enabled: adds the `/var/lib/docker` data disk mount and, if the exec
+/// channel is not wired yet (`vsock_socket` unset), plans the exec-agent via
+/// [`plan_exec_agent`] (the agent is what bootstraps dockerd in the guest).
+/// No I/O, so `nanosb apply` can hash the final config (and `--dry-run` report
+/// the same action as a real apply) without touching a running sandbox.
+pub fn plan_docker(
+    config: &mut runtime_config::SandboxConfig,
+    sandbox_dir: &Path,
+) -> anyhow::Result<DockerWiring> {
+    if !docker_enabled(config) {
+        return Ok(DockerWiring::default());
+    }
+    let agent_mount = if config.vsock_socket.is_none() {
+        Some(plan_exec_agent(config, sandbox_dir))
+    } else {
+        None
+    };
+    add_docker_data_mount(config, sandbox_dir)?;
+    Ok(DockerWiring { agent_mount })
+}
+
+/// Side-effect half of the Docker wiring: create/grow the data disk image and,
+/// when the plan wired the exec-agent, [`materialize_exec_agent`]. Run it only
+/// right before (re)spawning the sandbox, never for a running one.
+pub fn materialize_docker(
+    config: &runtime_config::SandboxConfig,
+    sandbox_dir: &Path,
+    wiring: &DockerWiring,
+) -> anyhow::Result<()> {
+    if !docker_enabled(config) {
+        return Ok(());
+    }
+    if wiring.agent_mount.is_some() {
+        materialize_exec_agent(sandbox_dir)?;
+    }
+    create_docker_data_image(config, sandbox_dir)
+}
+
+/// [`plan_docker`] + [`materialize_docker`], for front doors that always
+/// (re)spawn (the spec path, the TUI). Returns the `agent` extra mount when it
+/// wired one; the caller must mount it FIRST.
 pub fn wire_docker(
     config: &mut runtime_config::SandboxConfig,
     sandbox_dir: &Path,
 ) -> anyhow::Result<Option<runtime_config::ExtraMount>> {
-    if !config.docker.as_ref().is_some_and(|d| d.enabled) {
-        return Ok(None);
-    }
-    let agent_mount = if config.vsock_socket.is_none() {
-        Some(wire_exec_agent(config, sandbox_dir)?)
-    } else {
-        None
-    };
-    ensure_docker_data_disk(config, sandbox_dir)?;
-    Ok(agent_mount)
+    let wiring = plan_docker(config, sandbox_dir)?;
+    materialize_docker(config, sandbox_dir, &wiring)?;
+    Ok(wiring.agent_mount)
+}
+
+fn docker_enabled(config: &runtime_config::SandboxConfig) -> bool {
+    config.docker.as_ref().is_some_and(|d| d.enabled)
 }
 
 /// Free bytes available to unprivileged users on the filesystem holding `dir`.
@@ -349,7 +440,8 @@ fn warn_if_low_free_space(dir: &Path, data_size_bytes: u64) {
 }
 
 /// When Docker is enabled, allocate a sparse raw ext4 data disk for
-/// `/var/lib/docker` and register it as a disk-image mount on the config.
+/// `/var/lib/docker` and register it as a disk-image mount on the config
+/// ([`create_docker_data_image`] + [`add_docker_data_mount`]).
 ///
 /// Idempotent across restarts: the image is created only if missing, grown
 /// (never shrunk) if smaller than the requested size, and a mount is added only
@@ -360,16 +452,32 @@ pub fn ensure_docker_data_disk(
     config: &mut runtime_config::SandboxConfig,
     sandbox_dir: &std::path::Path,
 ) -> anyhow::Result<()> {
-    let Some(docker) = config.docker.as_ref() else {
+    create_docker_data_image(config, sandbox_dir)?;
+    add_docker_data_mount(config, sandbox_dir)
+}
+
+/// `docker.data_size_bytes` when Docker is enabled; errors on zero.
+fn docker_data_size(config: &runtime_config::SandboxConfig) -> anyhow::Result<Option<u64>> {
+    match config.docker.as_ref() {
+        Some(docker) if docker.enabled => {
+            if docker.data_size_bytes == 0 {
+                anyhow::bail!("docker.data_size_bytes must be non-zero");
+            }
+            Ok(Some(docker.data_size_bytes))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// I/O half of [`ensure_docker_data_disk`]: create the sparse image if
+/// missing, grow it (never shrink) if smaller than requested.
+pub fn create_docker_data_image(
+    config: &runtime_config::SandboxConfig,
+    sandbox_dir: &std::path::Path,
+) -> anyhow::Result<()> {
+    let Some(size) = docker_data_size(config)? else {
         return Ok(());
     };
-    if !docker.enabled {
-        return Ok(());
-    }
-    let size = docker.data_size_bytes;
-    if size == 0 {
-        anyhow::bail!("docker.data_size_bytes must be non-zero");
-    }
     std::fs::create_dir_all(sandbox_dir)?;
     let image = sandbox_dir.join("docker-data.img");
     warn_if_low_free_space(sandbox_dir, size);
@@ -384,13 +492,26 @@ pub fn ensure_docker_data_disk(
                 .set_len(size)?;
         }
     }
+    Ok(())
+}
+
+/// Pure half of [`ensure_docker_data_disk`]: register the
+/// `<sandbox_dir>/docker-data.img` disk-image mount at `/var/lib/docker`
+/// unless one already exists.
+pub fn add_docker_data_mount(
+    config: &mut runtime_config::SandboxConfig,
+    sandbox_dir: &std::path::Path,
+) -> anyhow::Result<()> {
+    if docker_data_size(config)?.is_none() {
+        return Ok(());
+    }
     let already_mounted = config
         .mounts
         .iter()
         .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some());
     if !already_mounted {
         config.mounts.push(runtime_config::Mount {
-            host_path: image,
+            host_path: sandbox_dir.join("docker-data.img"),
             container_path: "/var/lib/docker".to_string(),
             readonly: false,
             mount_type: runtime_config::MountType::Bind,
@@ -515,6 +636,83 @@ mod tests {
 
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         std::env::remove_var("NANOSB_HOME");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Restaging never truncates the file a running guest executes: new
+    /// content is renamed over it (new inode), identical content is skipped
+    /// (same inode).
+    #[cfg(unix)]
+    #[test]
+    fn stage_exec_agent_replaces_by_rename_and_skips_identical() {
+        use std::os::unix::fs::MetadataExt;
+        let _guard = ENV_LOCK.lock().unwrap();
+        let tmp = std::env::temp_dir().join(format!("nanosb-host-stage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let guest_bin = tmp.join("guest-bin");
+        std::fs::create_dir_all(&guest_bin).unwrap();
+        std::fs::write(guest_bin.join("exec-agent"), b"v1").unwrap();
+        std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+
+        let dest = tmp.join("agent");
+        let staged = dest.join("exec-agent");
+        assert_eq!(stage_exec_agent(&dest).unwrap(), EXEC_AGENT_GUEST_PATH);
+        // A "running guest" holds the old file open.
+        let held = std::fs::File::open(&staged).unwrap();
+        let ino1 = std::fs::metadata(&staged).unwrap().ino();
+
+        stage_exec_agent(&dest).unwrap();
+        assert_eq!(
+            std::fs::metadata(&staged).unwrap().ino(),
+            ino1,
+            "identical: skipped"
+        );
+
+        std::fs::write(guest_bin.join("exec-agent"), b"v2-longer").unwrap();
+        stage_exec_agent(&dest).unwrap();
+        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+        assert_ne!(
+            std::fs::metadata(&staged).unwrap().ino(),
+            ino1,
+            "renamed over"
+        );
+        assert_eq!(std::fs::read(&staged).unwrap(), b"v2-longer");
+        // The held inode still has the old content (not truncated).
+        let mut old = Vec::new();
+        std::io::Read::read_to_end(&mut &held, &mut old).unwrap();
+        assert_eq!(old, b"v1");
+        let leftovers: Vec<_> = std::fs::read_dir(&dest)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `plan_docker` is pure: it never stages, creates the disk, or unlinks a
+    /// live `exec.sock`.
+    #[test]
+    fn plan_docker_has_no_side_effects() {
+        let tmp = std::env::temp_dir().join(format!("nanosb-host-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("exec.sock"), b"live").unwrap();
+        let mut cfg = runtime_config::SandboxConfig {
+            command: Some("claude".to_string()),
+            docker: Some(runtime_config::DockerConfig {
+                enabled: true,
+                data_size_bytes: runtime_config::DOCKER_MIN_DATA_SIZE_BYTES,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let wiring = plan_docker(&mut cfg, &tmp).unwrap();
+        assert!(wiring.agent_mount.is_some());
+        assert_eq!(cfg.exec_agent.as_deref(), Some(EXEC_AGENT_GUEST_PATH));
+        assert!(tmp.join("exec.sock").exists());
+        assert!(!tmp.join("agent").exists());
+        assert!(!tmp.join("docker-data.img").exists());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
