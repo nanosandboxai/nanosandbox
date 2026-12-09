@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use nanosb_protocol::{VolumeInfo, VolumeSpec};
+use nanosb_protocol::{ProtocolError, Request, Response, VolumeInfo, VolumeSpec};
 
 /// Default size of an owned raw disk-image volume when no quota is given.
 const DEFAULT_DISK_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
@@ -306,6 +306,27 @@ impl VolumeRegistry {
         }
         std::fs::remove_dir_all(&marker).map_err(VolumeError::Io)
     }
+}
+
+/// Answer a volume verb (`volume_create` / `volume_list` / `volume_get` /
+/// `volume_remove`) from `registry`, mapping a [`VolumeError`] with
+/// [`VolumeError::to_protocol`]. Shared by a sandbox's supervisor and the
+/// runtime helper (which serves the verbs without a sandbox name), so both
+/// answer alike. The request's sandbox `name` is ignored: the registry is
+/// host-wide. Any other verb is a `bad_request`.
+pub fn respond(registry: &VolumeRegistry, req: &Request) -> Response {
+    let result = match req {
+        Request::VolumeCreate(s) => registry.create(&s.volume).map(Response::Volume),
+        Request::VolumeList { .. } => Ok(Response::Volumes {
+            volumes: registry.list(),
+        }),
+        Request::VolumeGet(r) => registry.get(&r.volume).map(Response::Volume),
+        Request::VolumeRemove(r) => registry.remove(&r.volume).map(|()| Response::Ok {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        }),
+        _ => return Response::Error(ProtocolError::bad_request("not a volume verb".to_string())),
+    };
+    result.unwrap_or_else(|e| Response::Error(e.to_protocol()))
 }
 
 impl Default for VolumeRegistry {

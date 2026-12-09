@@ -262,6 +262,15 @@ a streamed write; `fs_data` frames follow.
 
 **`VolumeRef`** — `{ name?, volume }`.
 
+The volume registry is host-wide (`$NANOSB_HOME/volumes`), so `name` on
+`volume_create` / `volume_list` / `volume_get` / `volume_remove` only picks
+which sandbox's supervisor answers. Without `name` the runtime helper serves
+the host registry directly, with no sandbox running; the responses and errors
+are the same (`volume_create` of a taken name → `invalid_state`, unknown
+volume → `not_found`), except that the helper refuses `volume_remove`
+(`invalid_state`, naming the sandboxes) while a running sandbox mounts the
+volume's backing path. `mount_add` always needs a sandbox.
+
 **`MountAddSpec`** — `{ name?, mount: MountSpec }`.
 
 **`SecretSetSpec`** — `{ name?, key, value }`.

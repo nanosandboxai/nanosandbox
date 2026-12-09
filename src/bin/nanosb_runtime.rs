@@ -496,6 +496,17 @@ fn dispatch(writer: &mut UnixStream, req: Request) -> anyhow::Result<()> {
             s.name = None;
             proxy(writer, n, Request::SecretRemove(s))
         }
+        // Without a sandbox name the helper serves the host volume registry
+        // itself; with one it proxies to that sandbox's supervisor as before.
+        req @ (Request::VolumeCreate(_)
+        | Request::VolumeList { .. }
+        | Request::VolumeGet(_)
+        | Request::VolumeRemove(_))
+            if volume_sandbox(&req).is_none() =>
+        {
+            let registry = nanosb_cli::supervisor::volumes::VolumeRegistry::new();
+            send(writer, &host_volume(&registry, &sandboxes_dir(), &req))
+        }
         Request::VolumeCreate(mut s) => {
             let n = require_name(s.name.clone())?;
             s.name = None;
@@ -590,6 +601,49 @@ fn create(writer: &mut UnixStream, spec: nanosb_protocol::SandboxSpec) -> anyhow
             version: HELPER_VERSION.to_string(),
         },
     )
+}
+
+/// The sandbox a volume verb targets (`None` = the host registry).
+fn volume_sandbox(req: &Request) -> Option<&str> {
+    match req {
+        Request::VolumeCreate(s) => s.name.as_deref(),
+        Request::VolumeList { name } => name.as_deref(),
+        Request::VolumeGet(r) | Request::VolumeRemove(r) => r.name.as_deref(),
+        _ => None,
+    }
+}
+
+/// Answer a name-less volume verb from the host `registry`, exactly as a
+/// supervisor would ([`volumes::respond`]), except that removing a volume a
+/// running sandbox under `sandboxes_root` mounts is refused (`invalid_state`,
+/// naming the sandboxes).
+///
+/// [`volumes::respond`]: nanosb_cli::supervisor::volumes::respond
+fn host_volume(
+    registry: &nanosb_cli::supervisor::volumes::VolumeRegistry,
+    sandboxes_root: &Path,
+    req: &Request,
+) -> Response {
+    if let Request::VolumeRemove(r) = req {
+        if let Ok(info) = registry.get(&r.volume) {
+            if let Some(backing) = info.disk_image.or(info.dir) {
+                let mut users: Vec<String> =
+                    nanosb_host::mounts::running_mounts_of(sandboxes_root, Path::new(&backing))
+                        .into_iter()
+                        .map(|m| m.sandbox)
+                        .collect();
+                users.dedup();
+                if !users.is_empty() {
+                    return Response::Error(ProtocolError::invalid_state(format!(
+                        "volume '{}' is mounted by running sandbox(es): {}; stop them first",
+                        info.name,
+                        users.join(", ")
+                    )));
+                }
+            }
+        }
+    }
+    nanosb_cli::supervisor::volumes::respond(registry, req)
 }
 
 fn require_name(name: Option<String>) -> anyhow::Result<String> {
@@ -1219,6 +1273,156 @@ mod tests {
             .is_some());
     }
     use nanosb_protocol::{ErrorCode, SandboxSpec, SecurityContext};
+
+    mod volumes {
+        use super::super::{host_volume, volume_sandbox};
+        use nanosb_cli::supervisor::volumes::VolumeRegistry;
+        use nanosb_protocol::{
+            ErrorCode, Request, Response, VolumeCreateSpec, VolumeRef, VolumeSpec,
+        };
+
+        /// A scratch `$NANOSB_HOME`: its registry and sandboxes root.
+        fn home() -> (tempfile::TempDir, VolumeRegistry, std::path::PathBuf) {
+            let dir = tempfile::tempdir().unwrap();
+            let reg = VolumeRegistry::with_root(dir.path().join("volumes"));
+            let sandboxes = dir.path().join("sandboxes");
+            (dir, reg, sandboxes)
+        }
+
+        fn create(name: &str) -> Request {
+            Request::VolumeCreate(VolumeCreateSpec {
+                name: None,
+                volume: VolumeSpec {
+                    name: name.into(),
+                    dir: None,
+                    disk_image: None,
+                    fstype: None,
+                    quota_bytes: None,
+                },
+            })
+        }
+
+        fn vref(volume: &str) -> VolumeRef {
+            VolumeRef {
+                name: None,
+                volume: volume.into(),
+            }
+        }
+
+        fn error_code(resp: Response) -> ErrorCode {
+            match resp {
+                Response::Error(e) => e.code,
+                other => panic!("expected an error, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn named_requests_go_to_the_sandbox_and_nameless_to_the_host() {
+            let named = Request::VolumeList {
+                name: Some("sb".into()),
+            };
+            assert_eq!(volume_sandbox(&named), Some("sb"));
+            let mut r = vref("v");
+            r.name = Some("sb".into());
+            assert_eq!(volume_sandbox(&Request::VolumeRemove(r)), Some("sb"));
+            assert_eq!(volume_sandbox(&Request::VolumeList { name: None }), None);
+            assert_eq!(volume_sandbox(&Request::VolumeGet(vref("v"))), None);
+            assert_eq!(volume_sandbox(&create("v")), None);
+        }
+
+        #[test]
+        fn create_list_get_remove_without_a_sandbox() {
+            let (_home, reg, sandboxes) = home();
+            let run = |req: &Request| host_volume(&reg, &sandboxes, req);
+            assert!(matches!(
+                run(&Request::VolumeList { name: None }),
+                Response::Volumes { ref volumes } if volumes.is_empty()
+            ));
+            let Response::Volume(v) = run(&create("data")) else {
+                panic!("create failed")
+            };
+            assert_eq!(v.name, "data");
+            assert!(std::path::Path::new(v.dir.as_deref().unwrap()).is_dir());
+            match run(&Request::VolumeList { name: None }) {
+                Response::Volumes { volumes } => {
+                    assert_eq!(volumes.len(), 1);
+                    assert_eq!(volumes[0].name, "data");
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(matches!(
+                run(&Request::VolumeGet(vref("data"))),
+                Response::Volume(ref g) if g.name == "data"
+            ));
+            assert!(matches!(
+                run(&Request::VolumeRemove(vref("data"))),
+                Response::Ok { .. }
+            ));
+            assert_eq!(
+                error_code(run(&Request::VolumeGet(vref("data")))),
+                ErrorCode::NotFound
+            );
+            assert_eq!(
+                error_code(run(&Request::VolumeRemove(vref("data")))),
+                ErrorCode::NotFound
+            );
+        }
+
+        #[test]
+        fn duplicate_create_is_invalid_state() {
+            let (_home, reg, sandboxes) = home();
+            assert!(matches!(
+                host_volume(&reg, &sandboxes, &create("dup")),
+                Response::Volume(_)
+            ));
+            assert_eq!(
+                error_code(host_volume(&reg, &sandboxes, &create("dup"))),
+                ErrorCode::InvalidState
+            );
+        }
+
+        /// A sandbox counts as running while its control socket is served.
+        #[test]
+        fn remove_is_refused_while_a_running_sandbox_mounts_the_volume() {
+            let (_home, reg, sandboxes) = home();
+            let Response::Volume(v) = host_volume(&reg, &sandboxes, &create("pg")) else {
+                panic!("create failed")
+            };
+            let backing = v.dir.unwrap();
+            for (name, guest) in [("pg-test", "/var/lib/pg"), ("idle", "/data")] {
+                let dir = sandboxes.join(name);
+                std::fs::create_dir_all(&dir).unwrap();
+                let cfg = serde_json::json!({
+                    "mounts": [{"host_path": backing, "container_path": guest}]
+                });
+                std::fs::write(dir.join("config.json"), cfg.to_string()).unwrap();
+            }
+            let socket = sandboxes
+                .join("pg-test")
+                .join(nanosb_protocol::CONTROL_SOCKET_FILE);
+            let live = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+
+            match host_volume(&reg, &sandboxes, &Request::VolumeRemove(vref("pg"))) {
+                Response::Error(e) => {
+                    assert_eq!(e.code, ErrorCode::InvalidState);
+                    assert!(e.message.contains("pg-test"), "{}", e.message);
+                    assert!(!e.message.contains("idle"), "{}", e.message);
+                }
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+            assert!(
+                reg.get("pg").is_ok(),
+                "a refused remove must keep the volume"
+            );
+
+            drop(live);
+            std::fs::remove_file(&socket).unwrap();
+            assert!(matches!(
+                host_volume(&reg, &sandboxes, &Request::VolumeRemove(vref("pg"))),
+                Response::Ok { .. }
+            ));
+        }
+    }
 
     #[test]
     fn security_rejection_names_the_unenforced_field() {

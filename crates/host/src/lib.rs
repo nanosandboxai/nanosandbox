@@ -14,5 +14,6 @@ pub mod deploy;
 pub mod disk;
 pub mod gitcmd;
 pub mod lock;
+pub mod mounts;
 pub mod spec;
 pub mod supervisor;

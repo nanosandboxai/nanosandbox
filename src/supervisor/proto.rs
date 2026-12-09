@@ -19,7 +19,7 @@ use nanosb_protocol::{
 use runtime::exec::{ExecClient, ExecEvent, ExecHandle, ExecOptions};
 
 use crate::supervisor::secrets::SecretStore;
-use crate::supervisor::volumes::{VolumeError, VolumeRegistry};
+use crate::supervisor::volumes::{self, VolumeRegistry};
 use crate::supervisor::{now_ms, read_current_state, ScrollbackRing, Subscribers};
 
 fn map_state(s: crate::supervisor::SandboxState) -> nanosb_protocol::SandboxState {
@@ -409,21 +409,10 @@ fn handle(
         Request::Create(_) => unsupported(stream, "verb is served by the helper daemon"),
         Request::Start { .. } => handle_start(stream, ctx),
         Request::Modify { spec, .. } => handle_modify(stream, ctx, spec),
-        Request::VolumeCreate(spec) => handle_volume_create(stream, ctx, spec),
-        Request::VolumeList { .. } => send(
-            stream,
-            &Response::Volumes {
-                volumes: ctx.volumes.list(),
-            },
-        ),
-        Request::VolumeGet(r) => match ctx.volumes.get(&r.volume) {
-            Ok(v) => send(stream, &Response::Volume(v)),
-            Err(e) => send_volume_error(stream, e),
-        },
-        Request::VolumeRemove(r) => match ctx.volumes.remove(&r.volume) {
-            Ok(()) => ack_ok(stream),
-            Err(e) => send_volume_error(stream, e),
-        },
+        req @ (Request::VolumeCreate(_)
+        | Request::VolumeList { .. }
+        | Request::VolumeGet(_)
+        | Request::VolumeRemove(_)) => send(stream, &volumes::respond(ctx.volumes, &req)),
         Request::MountAdd(_) => unsupported(
             stream,
             "live mounts are not supported by this engine; declare mounts at create time",
@@ -709,21 +698,6 @@ fn handle_secret_set(
 ) -> std::io::Result<()> {
     ctx.secrets.set(spec.key, spec.value);
     ack_ok(stream)
-}
-
-fn handle_volume_create(
-    stream: &mut UnixStream,
-    ctx: &Ctx,
-    spec: nanosb_protocol::VolumeCreateSpec,
-) -> std::io::Result<()> {
-    match ctx.volumes.create(&spec.volume) {
-        Ok(v) => send(stream, &Response::Volume(v)),
-        Err(e) => send_volume_error(stream, e),
-    }
-}
-
-fn send_volume_error(stream: &mut UnixStream, e: VolumeError) -> std::io::Result<()> {
-    send(stream, &Response::Error(e.to_protocol()))
 }
 
 fn handle_secret_remove(
