@@ -99,15 +99,43 @@ impl VolumeRegistry {
 
     /// Create a volume. Only dir-backed volumes are supported; disk-image and
     /// quota requests return [`VolumeError::Unsupported`].
+    ///
+    /// The marker directory is claimed with a single `mkdir`, so two
+    /// concurrent creates of the same name (the helper and a supervisor share
+    /// this directory) cannot both succeed; a create that fails after claiming
+    /// it removes the marker again, leaving no half-created volume behind.
     pub fn create(&self, spec: &VolumeSpec) -> Result<VolumeInfo, VolumeError> {
         let name = validate_name(&spec.name)?;
         let marker = self.root.join(&name);
-        if marker.exists() {
-            return Err(VolumeError::AlreadyExists(name));
+        std::fs::create_dir_all(&self.root).map_err(VolumeError::Io)?;
+        match std::fs::create_dir(&marker) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(VolumeError::AlreadyExists(name));
+            }
+            Err(e) => return Err(VolumeError::Io(e)),
         }
-        if let Some(format) = &spec.disk_image {
-            return self.create_disk_image(spec, &name, &marker, format);
+        let created = match &spec.disk_image {
+            Some(format) => self.create_disk_image(spec, &name, &marker, format),
+            None => self.create_dir_backed(spec, name, &marker),
+        };
+        if created.is_err() {
+            if let Err(e) = std::fs::remove_dir_all(&marker) {
+                eprintln!(
+                    "nanosb: cannot remove half-created volume {}: {e}",
+                    marker.display()
+                );
+            }
         }
+        created
+    }
+
+    fn create_dir_backed(
+        &self,
+        spec: &VolumeSpec,
+        name: String,
+        marker: &Path,
+    ) -> Result<VolumeInfo, VolumeError> {
         let backing = match &spec.dir {
             Some(dir) => {
                 let p = PathBuf::from(dir);
@@ -126,7 +154,6 @@ impl VolumeRegistry {
                 p
             }
         };
-        std::fs::create_dir_all(&marker).map_err(VolumeError::Io)?;
         let meta = serde_json::json!({
             "dir": backing.to_string_lossy(),
             "quota_bytes": spec.quota_bytes,
@@ -164,7 +191,6 @@ impl VolumeRegistry {
             "vmdk" => "vmdk",
             _ => "raw",
         };
-        std::fs::create_dir_all(marker).map_err(VolumeError::Io)?;
         let backing = match &spec.dir {
             Some(dir) => {
                 let p = PathBuf::from(dir);
@@ -428,6 +454,59 @@ mod tests {
         reg.create(&spec("dup")).unwrap();
         let err = reg.create(&spec("dup")).unwrap_err();
         assert!(matches!(err, VolumeError::AlreadyExists(_)), "{err}");
+    }
+
+    /// Two creates of one name racing (helper + supervisor share the root):
+    /// exactly one wins, the other is `AlreadyExists`.
+    #[test]
+    fn concurrent_creates_of_one_name_have_one_winner() {
+        for round in 0..20 {
+            let (_tmp, reg) = temp_registry();
+            let reg = std::sync::Arc::new(reg);
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let handles: Vec<_> = (0..2)
+                .map(|_| {
+                    let reg = std::sync::Arc::clone(&reg);
+                    let barrier = std::sync::Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        reg.create(&spec("race"))
+                    })
+                })
+                .collect();
+            let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            let ok = results.iter().filter(|r| r.is_ok()).count();
+            assert_eq!(ok, 1, "round {round}: {results:?}");
+            assert!(results
+                .iter()
+                .any(|r| matches!(r, Err(VolumeError::AlreadyExists(_)))));
+        }
+    }
+
+    /// A create refused after the marker was claimed leaves nothing behind,
+    /// so the name stays free.
+    #[test]
+    fn failed_create_leaves_no_marker() {
+        let (_tmp, reg) = temp_registry();
+        let mut s = spec("img");
+        s.disk_image = Some("qcow2".to_string());
+        assert!(matches!(reg.create(&s), Err(VolumeError::Unsupported(_))));
+        assert!(!reg.root().join("img").exists(), "orphan marker left");
+
+        let mut s = spec("img");
+        s.disk_image = Some("raw".to_string());
+        s.dir = Some(reg.root().join("missing.raw").to_string_lossy().to_string());
+        assert!(matches!(reg.create(&s), Err(VolumeError::Invalid(_))));
+        assert!(!reg.root().join("img").exists(), "orphan marker left");
+
+        let file = reg.root().join("not-a-dir");
+        std::fs::write(&file, b"x").unwrap();
+        let mut s = spec("ext");
+        s.dir = Some(file.to_string_lossy().to_string());
+        assert!(matches!(reg.create(&s), Err(VolumeError::Invalid(_))));
+        assert!(!reg.root().join("ext").exists(), "orphan marker left");
+
+        reg.create(&spec("img")).unwrap();
     }
 
     #[test]
