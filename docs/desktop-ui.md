@@ -218,6 +218,9 @@ Playwright stub (`desktop/e2e/support/`). Tests never touch the real HOME,
 - `nsb-tooltip` `aria-describedby` does not reach the inner focusable of a kit
   host; the host's `label` carries the name.
 - Overlay `close` does not bubble: listen on the dialog or sheet itself.
+- `nsb-chip` is not interactive: a chip that opens something (the sandbox
+  panel's Env / MCP / Snapshots counts) is the kit chip inside a bare
+  `<button>`. Follow-up for the kit (frozen at its size gate): a button chip.
 - Native form behaviour (submit, reset, fieldset) is only verified in browsers
   (`desktop/e2e/kit-form.spec.ts`, Chromium).
 - Enter in a kit text field does not submit its `<form>` (the input is in the

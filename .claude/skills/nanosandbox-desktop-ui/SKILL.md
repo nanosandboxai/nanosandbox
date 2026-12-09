@@ -209,6 +209,9 @@ placeholders ("Filter projects…") and in-progress or status text
 - `nsb-tooltip` `aria-describedby` does not reach the inner focusable of a kit
   host (`nsb-icon-button`, `nsb-button`); give the host a `label`.
 - Overlay `close` does not bubble: listen on the dialog or sheet itself.
+- `nsb-chip` is not interactive: a chip that opens something (the sandbox
+  panel's Env / MCP / Snapshots counts) is the kit chip inside a bare
+  `<button>`. Follow-up for the kit (frozen at its size gate): a button chip.
 - Native form behaviour (submit, reset, fieldset) is verified in browsers only,
   not in happy-dom (`desktop/e2e/kit-form.spec.ts` covers it in Chromium).
 - Enter in a kit text field does not submit its `<form>` (the input is in the
