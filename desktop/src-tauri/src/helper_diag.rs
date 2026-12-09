@@ -50,17 +50,29 @@ pub fn socket_path_error(socket: &Path, limit: usize) -> Option<ApiError> {
     })
 }
 
-/// Make the log ready for a spawn: create its directory, truncate it when it
-/// has grown past 1 MiB, and return its length — where this spawn's output
-/// starts.
-pub fn prepare_log(log: &Path) -> io::Result<u64> {
-    if let Some(dir) = log.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let file = std::fs::OpenOptions::new()
+/// Open `log` for appending, creating it private (0600). An existing file
+/// keeps its mode, so a stricter one is never loosened.
+pub fn open_log(log: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(log)?;
+        .mode(0o600)
+        .open(log)
+}
+
+/// Make the log ready for a spawn: create its directory (0700, only the
+/// directories it creates), truncate it when it has grown past 1 MiB, and
+/// return its length — where this spawn's output starts.
+pub fn prepare_log(log: &Path) -> io::Result<u64> {
+    use std::os::unix::fs::DirBuilderExt;
+    if let Some(dir) = log.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    let file = open_log(log)?;
     let len = file.metadata()?.len();
     if len > LOG_ROTATE_BYTES {
         file.set_len(0)?;
@@ -120,6 +132,30 @@ mod tests {
         std::fs::write(&log, format!("{long}\n")).unwrap();
         let tail = log_tail(&log, 0).unwrap();
         assert_eq!(tail.chars().count(), LINE_MAX_CHARS + 1);
+    }
+
+    fn mode(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn helper_log_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = helper_log_path(dir.path());
+        prepare_log(&log).unwrap();
+        assert_eq!(mode(log.parent().unwrap()), 0o700);
+        assert_eq!(mode(&log), 0o600);
+        // Existing, stricter modes are kept (not loosened to 0600 / 0700).
+        let dir_path = log.parent().unwrap();
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o200)).unwrap();
+        std::fs::set_permissions(dir_path, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let again = prepare_log(&log);
+        let (dir_mode, log_mode) = (mode(dir_path), mode(&log));
+        std::fs::set_permissions(dir_path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        again.unwrap();
+        assert_eq!((dir_mode, log_mode), (0o300, 0o200));
     }
 
     #[test]

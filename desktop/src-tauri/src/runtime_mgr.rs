@@ -502,12 +502,7 @@ impl Spawner for DetachedSpawner {
             .arg(socket)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(log)?,
-            );
+            .stderr(helper_diag::open_log(log)?);
         // SAFETY: `setsid` is async-signal-safe and touches no Rust state, so
         // it is sound to call between fork and exec.
         unsafe {

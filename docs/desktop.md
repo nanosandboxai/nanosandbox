@@ -191,7 +191,7 @@ replaced, even by a newer bundled one.
 macOS, 108 on Linux, including the terminating NUL); if not, it spawns nothing
 and reports "NANOSB_HOME path is too long for a Unix socket (*n* bytes, limit
 *m*). Use a shorter NANOSB_HOME." A spawned helper's stderr is appended to
-`$NANOSB_HOME/logs/helper.log` (a file, not a pipe, so the detached helper can
+`$NANOSB_HOME/logs/helper.log` (created private: `logs/` 0700, the log 0600; a file, not a pipe, so the detached helper can
 never get `SIGPIPE` once the app quits; the file is truncated before a spawn
 once it passes 1 MiB). When the helper exits before answering, the error says
 so at once with the last line it wrote since the spawn (e.g. "Runtime helper
