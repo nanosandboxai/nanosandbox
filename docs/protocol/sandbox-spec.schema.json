@@ -43,6 +43,7 @@
         "stat_virtualization": { "enum": ["strict", "relaxed", "off"] },
         "security_profile": { "enum": ["default", "restricted"] },
         "security": { "$ref": "#/$defs/SecurityContext" },
+        "docker": { "$ref": "#/$defs/DockerConfig" },
         "agent_config": { "type": "object", "additionalProperties": { "type": "string" } }
       },
       "required": ["image"],
@@ -188,6 +189,22 @@
         "apparmor_profile": { "type": "string" },
         "no_new_privileges": { "type": "boolean" },
         "run_as_user": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "DockerConfig": {
+      "description": "Docker-in-VM configuration. Every field has a default; `enabled: false` (the default) has no runtime effect and is not validated. When enabled, a create is rejected unless runtime is dockerd, storage_driver is overlay2 or vfs, network is host or bridge, data_size_bytes >= 1073741824 (1 GiB), rootless is false, socket is under /run/ or /var/run/ (no `..`, no whitespace), daemon_json uses only the Tier-1 allowlist, and preload_images carry no credentials. See sandbox-spec.md.",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "runtime": { "enum": ["dockerd", "podman", "containerd"], "default": "dockerd" },
+        "storage_driver": { "enum": ["overlay2", "vfs", "fuse-overlayfs"], "default": "overlay2" },
+        "data_size_bytes": { "type": "integer", "minimum": 0, "default": 21474836480 },
+        "network": { "enum": ["host", "bridge", "none"], "default": "host" },
+        "daemon_json": { "type": "object" },
+        "preload_images": { "type": "array", "items": { "type": "string" } },
+        "rootless": { "type": "boolean", "default": false },
+        "socket": { "type": "string", "default": "/var/run/docker.sock" }
       },
       "additionalProperties": false
     },

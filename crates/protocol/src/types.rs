@@ -1052,6 +1052,10 @@ mod tests {
         });
         spec.agent_config
             .insert(".omo/omo.jsonc".into(), "{}".into());
+        spec.docker = Some(DockerConfig {
+            enabled: true,
+            ..Default::default()
+        });
         spec
     }
 
@@ -1121,6 +1125,26 @@ mod tests {
                         assert!(value.is_object(), "{key} should be an object");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn docker_config_schema_properties_match_struct() {
+        let schema: serde_json::Value = serde_json::from_str(SANDBOX_SPEC_SCHEMA).unwrap();
+        let props = schema["$defs"]["DockerConfig"]["properties"]
+            .as_object()
+            .unwrap();
+        let json = serde_json::to_value(DockerConfig::default()).unwrap();
+        let mut emitted: Vec<&String> = json.as_object().unwrap().keys().collect();
+        let mut declared: Vec<&String> = props.keys().collect();
+        emitted.sort();
+        declared.sort();
+        assert_eq!(emitted, declared, "DockerConfig schema drifted from the struct");
+        // Defaults in the schema match the serde defaults.
+        for (key, value) in json.as_object().unwrap() {
+            if let Some(default) = props[key].get("default") {
+                assert_eq!(default, value, "schema default for docker.{key} drifted");
             }
         }
     }

@@ -62,6 +62,7 @@ or has a serde default, so a minimal create is `{"image":"alpine"}`.
 | `stat_virtualization` | `Option<StatVirtualization>` | `stat_virtualization` | `None` (skip) | no | — | `strict` \| `relaxed` \| `off`. |
 | `security_profile` | `SecurityProfile` | `security_profile` | `default` | no | — | `default` \| `restricted`. |
 | `security` | `Option<SecurityContext>` | `security` | `None` (skip) | no | — | See [`SecurityContext`](#securitycontext). |
+| `docker` | `Option<DockerConfig>` | `docker` | `None` (skip) | no | — | Docker-in-VM. Absent (or `enabled: false`) means no Docker and no runtime change. See [`DockerConfig`](#dockerconfig). |
 | `agent_config` | `HashMap<String,String>` | `agent_config` | `{}` (skip) | no | — | Inline agent-native config files. Keys are guest-relative to the guest home (e.g. `.omo/omo.jsonc`); values are the raw file body. The host layer writes each file to `<sandbox_dir>/agent-config/<key>` and mounts it at `<home>/<key>` (read-write, single-file). Keys must be relative, non-empty, NUL-free, and contain no `..`, `.`, or empty components; limits are 32 files / 256 KiB each / 1 MiB total; symlinked host parents or targets are rejected. |
 
 ## `MountSpec`
@@ -175,6 +176,66 @@ seccomp/capabilities/apparmor; any unenforced field is rejected at create (see
 | `no_new_privileges` | `Option<bool>` | `no_new_privileges` | `None` (skip) | no | `true` → rejected. |
 | `run_as_user` | `Option<String>` | `run_as_user` | `None` (skip) | no | Allowed; cloud `security_context.run_as_user`. |
 
+## `DockerConfig`
+
+Docker-in-VM configuration: a `dockerd` inside the sandbox microVM, with its
+data root on a dedicated ext4 disk image. Every field has a serde default, so
+`{"enabled":true}` is a complete block. The same struct backs the `docker:`
+block of `sandbox.yml`, and both front doors (local CLI and `nanosb supervise
+--spec -`) apply the same validation (`DockerConfig::validate` in
+`runtime/crates/runtime-config`). A block with `enabled: false` is never
+validated and has no runtime effect.
+
+| Field | Type | JSON key | Default | Required | Units | Notes |
+|---|---|---|---|---|---|---|
+| `enabled` | `bool` | `enabled` | `false` | no | — | Start the in-VM Docker daemon. |
+| `runtime` | `DockerRuntime` | `runtime` | `dockerd` | no | — | Wire values `dockerd` \| `podman` \| `containerd`; only `dockerd` is supported, the others are rejected at create. |
+| `storage_driver` | `DockerStorageDriver` | `storage_driver` | `overlay2` | no | — | Wire values `overlay2` \| `vfs` \| `fuse-overlayfs`; `overlay2` and `vfs` are supported, `fuse-overlayfs` is rejected at create. |
+| `data_size_bytes` | `u64` | `data_size_bytes` | `21474836480` (20 GiB) | no | bytes | Size of the sparse ext4 data disk mounted at `/var/lib/docker`. Minimum `1073741824` (1 GiB, `DOCKER_MIN_DATA_SIZE_BYTES`). An existing disk is grown to a larger size on the next create and never shrunk; the host warns when free space is short. |
+| `network` | `DockerNetwork` | `network` | `host` | no | — | Wire values `host` \| `bridge` \| `none`; `host` and `bridge` are supported, `none` is rejected at create. `bridge` (Tier 2) needs the netfilter-enabled libkrunfw: the helper advertises the `docker_bridge` capability only then, and create fails without it. With `host`, containers use the guest network (`docker run --network host ...`). |
+| `daemon_json` | `HashMap<String, JSON>` | `daemon_json` | `{}` | no | — | Extra `daemon.json` keys. Only the Tier-1 allowlist is accepted (`log-driver`, `log-level`, `log-opts`, `registry-mirrors`, `insecure-registries`, `dns`, `dns-opts`, `dns-search`, `mtu`, `default-address-pools`, `max-concurrent-downloads`, `max-concurrent-uploads`, `max-download-attempts`, `shutdown-timeout`, `default-ulimits`, `labels`, `features`, `live-restore`); keys that would widen isolation (`iptables`, `bridge`, `data-root`, `storage-driver`, `hosts`, `tls*`, `runtimes`, `userns-remap`, ...) are rejected. Mirror and insecure-registry entries must be strings without embedded credentials. |
+| `preload_images` | `Vec<String>` | `preload_images` | `[]` | no | — | Images pulled once the daemon is ready. Entries must be non-empty, not URLs, and must not embed credentials. |
+| `rootless` | `bool` | `rootless` | `false` | no | — | `true` is rejected at create (rootless Docker is not supported). |
+| `socket` | `String` | `socket` | `/var/run/docker.sock` | no | — | Daemon socket path in the guest. Must be an absolute path under `/run/` or `/var/run/` (the guest tmpfs) with no `..` and no whitespace. The socket is group-owned by `developer` when that guest group exists. |
+
+Registry credentials are not part of `DockerConfig`. When `enabled` is true,
+every [`RegistrySpec`](#registryspec) entry with both `username` and `password`
+also logs the in-VM daemon in to that registry. The credentials travel only in
+the boot env (`NANOSB_DOCKER_AUTH`), never in `config.json`; the workload gets
+`DOCKER_CONFIG=/run/nanosb/docker`.
+
+Example:
+
+```json
+{
+  "image": "ghcr.io/nanosandboxai/nanosandbox/claude-docker:latest",
+  "docker": {
+    "enabled": true,
+    "data_size_bytes": 21474836480,
+    "network": "host",
+    "daemon_json": { "log-driver": "json-file" },
+    "preload_images": ["alpine:3.20"]
+  }
+}
+```
+
+### `DockerStatus` (in the `status` response)
+
+`Response::Status` carries an optional `docker` field of type `DockerStatus`.
+It is present only when the sandbox's config enables Docker and is omitted
+otherwise (so a status without Docker is wire-identical to older builds). A
+sandbox whose VM is not running reports no `docker` field.
+
+| Field | Type | JSON key | Default | Required | Units | Notes |
+|---|---|---|---|---|---|---|
+| `state` | `DockerState` | `state` | — | **yes** | — | `starting` \| `ready` \| `restarting` \| `failed` \| `stopped`. `ready` means dockerd answered `GET /_ping`. The supervisor reports `starting` until the guest has written its status (or when the guest cannot be reached within 3 s). |
+| `error` | `Option<String>` | `error` | `None` (skip) | no | — | Failure reason when `state` is `failed`, or the last restart cause. |
+| `restarts` | `u32` | `restarts` | `0` | no | count | Daemon restarts attempted so far. |
+| `updated_ms` | `u64` | `updated_ms` | — | **yes** | ms since epoch | Time of the guest's last status write. |
+
+The guest writes the status atomically to `/run/nanosb/docker-status.json`.
+Example: `{"type":"status","state":"running","pid":4242,"docker":{"state":"ready","restarts":0,"updated_ms":1765280000000}}`.
+
 ## `SecretEntry`
 
 | Field | Type | JSON key | Default | Required | Notes |
@@ -185,4 +246,8 @@ seccomp/capabilities/apparmor; any unenforced field is rejected at create (see
 ## Related enums
 
 - **`PullPolicy`** — `always` | `missing` | `never` (serde `snake_case`).
+- **`DockerRuntime`** — `dockerd` | `podman` | `containerd` (serde `snake_case`); only `dockerd` is supported.
+- **`DockerStorageDriver`** — `overlay2` | `vfs` | `fuse-overlayfs`; `fuse-overlayfs` is rejected.
+- **`DockerNetwork`** — `host` | `bridge` | `none` (serde `snake_case`); `none` is rejected.
+- **`DockerState`** — `starting` | `ready` | `restarting` | `failed` | `stopped` (serde `snake_case`).
 - **`StatVirtualization`** — `strict` | `relaxed` | `off` (serde `snake_case`).

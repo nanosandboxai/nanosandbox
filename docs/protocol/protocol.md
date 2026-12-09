@@ -281,7 +281,9 @@ depend on the runtime crate.
 - **`SandboxSpec`** — the full creation spec: `{ name?, image, cpus?,
   memory_mb?, env, mounts, network, workdir?, timeout_secs?, user?, home?,
   command?, command_args, rlimits, labels, ephemeral, pull_policy, scripts,
-  detached, replace, hostname?, secret_env, registry, docker? }`.
+  detached, replace, hostname?, secret_env, registry, agent_config, docker? }`
+  (field-by-field: [`sandbox-spec.md`](sandbox-spec.md), including the
+  `docker` block and `DockerStatus`).
 - **`RegistrySpec`** — `{ host, insecure, skip_tls_verify, username?, password? }`.
   When `docker.enabled` is true, every entry with both `username` and
   `password` also authenticates the in-VM Docker daemon: the credentials reach
