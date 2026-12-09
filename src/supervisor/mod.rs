@@ -505,16 +505,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
         if restart_requested.swap(false, Ordering::SeqCst) {
             info!("Restart requested for sandbox '{}'", args.sandbox_name);
-            {
-                let mut guard = sandbox.lock().unwrap();
-                if let Some(sb) = guard.as_mut() {
-                    if let Some(runtime) = sb.runtime_ref() {
-                        // A SIGSTOPped VMM defers SIGTERM; SIGCONT first so the
-                        // graceful stop is not stalled for the full kill timeout.
-                        let _ = runtime.signal(sb.id(), libc::SIGCONT);
-                    }
-                }
-            }
+            resume_vm_for_stop(&sandbox);
             // A restart is a graceful stop: drain dockerd so its data disk is
             // synced before the VM goes down (the lock is not held meanwhile).
             drain_docker_if_needed(&sandbox, &sandbox_dir, false);
@@ -625,6 +616,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = tx.send(Err("sandbox is stopping".to_string()));
     }
     let force = force_stop.load(Ordering::SeqCst);
+    // A paused VM can neither answer the drain exec nor act on SIGTERM.
+    resume_vm_for_stop(&sandbox);
     // Drain dockerd first so its data disk is cleanly synced before the VM goes
     // down. Skipped on a forced stop/kill or when the guest agent is unreachable.
     drain_docker_if_needed(&sandbox, &sandbox_dir, force);
@@ -737,6 +730,19 @@ pub const GRACEFUL_STOP_WAIT: Duration =
 /// graceful (not `--force`/kill), and the guest exec agent is reachable.
 fn should_drain_docker(config: &SandboxConfig, force: bool, exec_available: bool) -> bool {
     config.docker.as_ref().is_some_and(|d| d.enabled) && !force && exec_available
+}
+
+/// Resume a possibly paused (SIGSTOPped) VMM before stopping it. A stopped VMM
+/// defers SIGTERM and cannot serve the dockerd drain exec, so without this a
+/// graceful stop stalls for the full kill timeout and skips the drain.
+/// Harmless when the VM is running.
+fn resume_vm_for_stop(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) {
+    let mut guard = sandbox.lock().unwrap();
+    if let Some(sb) = guard.as_mut() {
+        if let Some(runtime) = sb.runtime_ref() {
+            let _ = runtime.signal(sb.id(), libc::SIGCONT);
+        }
+    }
 }
 
 /// Drain dockerd when [`should_drain_docker`] says so. The sandbox lock is only
