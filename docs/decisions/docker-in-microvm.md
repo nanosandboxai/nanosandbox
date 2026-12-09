@@ -121,7 +121,11 @@ and how each is contained.
   env, so exec sessions do not inherit them. Sandbox secrets are deliberately
   not scrubbed — they are meant for the workload and exec sessions. Guest root
   can still read the exec-agent's initial environment
-  (`/proc/<pid>/environ`). The runtime refuses to put
+  (`/proc/<pid>/environ`). Verified live on macOS/HVF (2026-12-09) by
+  `crates/client/tests/boot_env_live.rs`: the env file is gone in the guest
+  and on the host, the workload and exec sessions keep the sandbox secret
+  without `NANOSB_DOCKER_AUTH`, and `config.json` still carries the
+  registry. The runtime refuses to put
   `NANOSB_DOCKER_AUTH` on the kernel command line: with no boot env file
   (legacy mode, or next mode without an `agent` extra mount) it drops the
   credentials and logs why. `auths` keys are the registry host verbatim,
