@@ -4,7 +4,10 @@
 //! travel to the WebView; a secret's value only ever travels the other way
 //! and goes straight into the OS keychain. See [`crate::env_vars`].
 
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 
@@ -242,14 +245,76 @@ pub async fn sandbox_env_import_apply(
 
 // ── Recreate ──────────────────────────────────────────────────────────────
 
+/// Sandboxes being recreated (managed state): a second *Apply and
+/// recreate* of the same sandbox while one runs is refused.
+#[derive(Default)]
+pub struct Recreating(Mutex<HashSet<String>>);
+
+impl Recreating {
+    fn set(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Mark `name` as being recreated (`Conflict` when it already is).
+    pub fn begin(&self, name: &str) -> Result<(), ApiError> {
+        if self.set().insert(name.to_string()) {
+            Ok(())
+        } else {
+            Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                format!("{name} is already being recreated. Wait for it to finish."),
+            ))
+        }
+    }
+
+    pub fn end(&self, name: &str) {
+        self.set().remove(name);
+    }
+}
+
+/// How long a recreate waits for the killed sandbox's supervisor to exit.
+pub const STOP_WAIT: Duration = Duration::from_secs(15);
+
+/// What a recreate says when the old sandbox outlives [`STOP_WAIT`].
+pub const STILL_STOPPING: &str =
+    "The old sandbox is still stopping. Try Apply and recreate again in a moment.";
+
+/// Poll `running` every `step` until it is false or `timeout` passed;
+/// `true` once it stopped.
+pub fn wait_until_stopped(running: &dyn Fn() -> bool, timeout: Duration, step: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if !running() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(step);
+    }
+}
+
 /// Recreate `sandbox` so its saved variables apply: everything is checked
 /// first (request, credentials, variables), then the sandbox is killed and
-/// its project clone torn down (work committed and fetched back), and it is
-/// created again with the same name, agent, model, resources, project and
-/// branch name in the same pane (a new pane when none shows it). Kill and
-/// teardown failures are returned; the create's progress and failure show
-/// on the pane (and in the notifications).
+/// its project clone torn down (work committed and fetched back to the
+/// source's `refs/nanosb/<branch>`), the old supervisor is waited for (up to
+/// [`STOP_WAIT`]), and it is created again with the same name, agent, model,
+/// resources, project and branch — resumed from that saved ref, so the new
+/// clone has the earlier work — in the same pane (a new pane when none shows
+/// it). One recreate per sandbox at a time ([`Recreating`]). Kill, teardown
+/// and wait failures are returned (the pane and the saved variables stay);
+/// the create's progress and failure show on the pane.
 pub fn start_recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
+    let recreating = app.state::<Recreating>();
+    recreating.begin(sandbox)?;
+    let result = recreate(app, sandbox);
+    if result.is_err() {
+        recreating.end(sandbox);
+    }
+    result
+}
+
+fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     let ws = app.state::<Workspace>();
     let store = app.state::<SandboxEnvStore>();
     let keys = app.state::<Keys>().inner().clone();
@@ -266,7 +331,7 @@ pub fn start_recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
         Some(p) => ws.auto_sync(p.id),
         None => sandbox::UserSettings::load().gitsync.auto_sync,
     };
-    let prepared = {
+    let mut prepared = {
         let lookup = keys.lookup();
         prepare(
             &req,
@@ -276,6 +341,8 @@ pub fn start_recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             &layers,
         )?
     };
+    // The new clone starts where the old one's work was saved.
+    prepared.resume_branch = true;
     let status = super::sandboxes::current_status(app)?;
     if !status.compatible {
         return Err(ApiError::new(
@@ -286,10 +353,36 @@ pub fn start_recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     let killer = ProtocolKiller {
         helper_socket: status.helper_socket.clone(),
     };
-    let id = match pane {
+    match &pane {
         Some(p) => {
             ws.stop_for_recreate(p.id, &killer)?;
             app.state::<super::pty::PtyPanes>().close(p.id);
+        }
+        None => match killer.kill(sandbox) {
+            Ok(()) => {}
+            Err(e) if e.code == ApiErrorCode::NotFound => {}
+            Err(e) => return Err(e),
+        },
+    }
+    let client = nanosb_host::supervisor::client::SupervisorClient::new(sandbox);
+    if !wait_until_stopped(
+        &|| client.is_running(),
+        STOP_WAIT,
+        Duration::from_millis(100),
+    ) {
+        if let Some(p) = &pane {
+            ws.set_status(
+                p.id,
+                crate::store::PaneStatus::Error {
+                    msg: STILL_STOPPING.to_string(),
+                },
+            );
+            emit(app);
+        }
+        return Err(ApiError::new(ApiErrorCode::Conflict, STILL_STOPPING));
+    }
+    let id = match pane {
+        Some(p) => {
             ws.set_status(
                 p.id,
                 crate::store::PaneStatus::Loading {
@@ -298,17 +391,20 @@ pub fn start_recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             );
             p.id
         }
-        None => {
-            match killer.kill(sandbox) {
-                Ok(()) => {}
-                Err(e) if e.code == ApiErrorCode::NotFound => {}
-                Err(e) => return Err(e),
-            }
-            ws.add_creating(prepared.pane.clone(), first_step(&prepared))
-        }
+        None => ws.add_creating(prepared.pane.clone(), first_step(&prepared)),
     };
     emit(app);
-    spawn_create(app, id, prepared, status, true, |app, name| {
+    spawn_create(app, id, prepared, status, |app, name, ok| {
+        app.state::<Recreating>().end(name);
+        if !ok {
+            super::app::notify(
+                app,
+                format!(
+                    "Could not recreate {name}. The pane shows why; its saved variables are kept."
+                ),
+            );
+            return;
+        }
         if let Err(e) = app.state::<SandboxEnvStore>().mark_applied(name) {
             eprintln!(
                 "nanosb-desktop: could not update the saved environment of {name}: {}",
@@ -324,4 +420,43 @@ pub fn start_recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
 #[tauri::command]
 pub async fn sandbox_recreate(app: AppHandle, name: String) -> Result<u32, ApiError> {
     blocking(move || start_recreate(&app, &name)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_second_recreate_of_the_same_sandbox_is_refused_until_the_first_ends() {
+        let r = Recreating::default();
+        r.begin("box").unwrap();
+        let err = r.begin("box").unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+        assert!(err.message.contains("already being recreated"));
+        r.begin("other").unwrap();
+        r.end("box");
+        r.begin("box").unwrap();
+    }
+
+    #[test]
+    fn the_wait_reports_a_supervisor_that_outlives_it() {
+        let polls = Cell::new(0);
+        let stops = || {
+            polls.set(polls.get() + 1);
+            polls.get() < 3
+        };
+        assert!(wait_until_stopped(
+            &stops,
+            Duration::from_secs(5),
+            Duration::from_millis(1)
+        ));
+        assert_eq!(polls.get(), 3);
+        assert!(!wait_until_stopped(
+            &|| true,
+            Duration::from_millis(20),
+            Duration::from_millis(5)
+        ));
+        assert!(STILL_STOPPING.contains("Try Apply and recreate again"));
+    }
 }

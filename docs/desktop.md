@@ -539,15 +539,22 @@ sandbox's stored config, which cannot take a new environment, so a change is
 saved (pending: "Saved. Applies when you recreate the sandbox.") and applied
 by **Apply and recreate** (`sandbox_recreate`), after a confirm ("The sandbox
 stops and is created again with these variables. Its terminal session
-restarts; its project branch is kept."). It checks the saved request,
-credentials and variables first, then kills the sandbox and tears its project
-clone down (work committed and fetched back to the source repo's
-`refs/nanosb/<branch>`), and creates it again with the **same name**, agent,
-model, resources, project and branch name in the **same pane** (a new pane
-when none shows it). A kill or teardown failure is returned (the clone is
-kept and nothing is recreated); the create's progress and failure show on the
-pane and in the notifications. `/env KEY=VALUE` saves a secret variable of
-the pane's sandbox the same way.
+restarts; its project branch and committed work are kept."). It checks the
+saved request, credentials and variables first, then kills the sandbox and
+tears its project clone down (uncommitted changes are auto-committed and the
+branch is fetched back to the source repo's `refs/nanosb/<branch>`), waits up
+to 15 s for the old supervisor to exit, and creates it again with the **same
+name**, agent, model, resources, project and branch in the **same pane** (a
+new pane when none shows it). The new clone's branch **resumes** at that saved
+ref (`sandbox::BranchStrategy::Resume`, `CreateAgent.resume_branch`; HEAD when
+there is none), so the earlier commits are in it and its next fetch-back only
+moves the ref forward. Only one recreate of a sandbox runs at a time (a
+second is refused). A kill or teardown failure is returned (the clone is kept
+and nothing is recreated); an old supervisor still running after 15 s gives
+"The old sandbox is still stopping. Try Apply and recreate again in a
+moment." (the pane shows it; the saved variables stay pending); the create's
+progress and failure show on the pane and in the notifications.
+`/env KEY=VALUE` saves a secret variable of the pane's sandbox the same way.
 
 Security: no DTO carries a secret's value (`EnvInput`, the only type with
 one, drops it when serialized and never prints it); nothing logs one; no file

@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { errorText } from "../errors";
+import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { APPLIES_ON_RECREATE, RECREATE_BODY, RECREATE_TITLE, SECRET_MASK, envNameError, envValueError, overridden, sourceLabel } from "../env-vars";
 import type { EnvImportPick } from "../ipc/bindings/EnvImportPick";
@@ -288,21 +288,33 @@ export class NsbEnvEditor extends LitElement {
     return this.own.map((r) => r.name);
   }
 
-  /** Dispatch a respondable event; resolve to the work's error text ("" when it went well). */
-  private async send<T extends object>(type: string, fields: T): Promise<string> {
+  /** Dispatch a respondable event; resolve to the work's error (`null` when it went well). */
+  private async dispatchWork<T extends object>(type: string, fields: T): Promise<unknown> {
     const { detail, work } = respondable(fields);
     this.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
     const p = work();
-    if (!p) return "";
+    if (!p) return null;
     this.busy = true;
     try {
       await p;
-      return "";
+      return null;
     } catch (err) {
-      return errorText(err);
+      return err ?? new Error("failed");
     } finally {
       this.busy = false;
     }
+  }
+
+  /** Like {@link dispatchWork}, for a dialog: the error as its inline text ("" when it went well). */
+  private async send<T extends object>(type: string, fields: T): Promise<string> {
+    const err = await this.dispatchWork(type, fields);
+    return err === null ? "" : errorText(err);
+  }
+
+  /** Like {@link dispatchWork}, with no dialog open: a failure is a notification. */
+  private async sendAndNotify<T extends object>(type: string, fields: T, doing: string): Promise<void> {
+    const err = await this.dispatchWork(type, fields);
+    if (err !== null) notifyError(doing, err, { source: "env-editor" });
   }
 
   // ── Add / Edit ──────────────────────────────────────────────────────
@@ -375,7 +387,7 @@ export class NsbEnvEditor extends LitElement {
 
   private askDelete(name: string): void {
     if (!this.confirmDeletes) {
-      void this.send("nsb-env-delete", { name });
+      void this.sendAndNotify("nsb-env-delete", { name }, `Could not delete ${name}`);
       return;
     }
     this.deleting = name;
@@ -384,14 +396,14 @@ export class NsbEnvEditor extends LitElement {
 
   private async deleteClosed(value: string): Promise<void> {
     this.asking = false;
-    if (value === "confirm") await this.send("nsb-env-delete", { name: this.deleting });
+    if (value === "confirm") await this.sendAndNotify("nsb-env-delete", { name: this.deleting }, `Could not delete ${this.deleting}`);
   }
 
   // ── Recreate ────────────────────────────────────────────────────────
 
   private async recreateClosed(value: string): Promise<void> {
     this.askingRecreate = false;
-    if (value === "confirm") await this.send("nsb-env-recreate", {});
+    if (value === "confirm") await this.sendAndNotify("nsb-env-recreate", {}, "Could not recreate the sandbox");
   }
 
   // ── Import ──────────────────────────────────────────────────────────

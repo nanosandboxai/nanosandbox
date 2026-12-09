@@ -69,6 +69,7 @@ pub fn run() {
         .manage(settings)
         .manage(key_resolver)
         .manage(env_vars::SandboxEnvStore::for_home(&home))
+        .manage(commands::env::Recreating::default())
         .manage(commands::app::Notices::default())
         .manage(commands::logs::LogStreams::default())
         .manage(commands::images::ImagePulls::default())

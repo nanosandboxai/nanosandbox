@@ -175,8 +175,10 @@ Changing a running sandbox's variables (its panel, or `/env KEY=VALUE` in the
 palette) saves them — "Saved. Applies when you recreate the sandbox." —
 and *Apply and recreate* applies them: after you confirm, the sandbox stops
 and is created again with the same name, agent, model, resources, project
-and branch, in the same pane. Its terminal session restarts; its work is
-committed and kept on its branch.
+and branch, in the same pane. Its terminal session restarts; its project
+branch and committed work are kept (uncommitted changes are committed first),
+and the new sandbox continues from them. If the old sandbox takes long to
+stop, the app says so: try again in a moment.
 
 While the sandbox starts, its new pane lists what happens: Cloning project,
 Preparing sandbox, Checking resources, Image (`cached`, or the pull's progress

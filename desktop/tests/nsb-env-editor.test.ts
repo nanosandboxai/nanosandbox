@@ -181,6 +181,18 @@ describe("nsb-env-editor", () => {
     await vi.waitFor(() => expect(recreated).toBe(1));
   });
 
+  it("a_failed_recreate_is_a_plain_notification", async () => {
+    const el = await editor({ own: [row("A")], pending: true, recreate: true });
+    const stopping = "The old sandbox is still stopping. Try Apply and recreate again in a moment.";
+    el.addEventListener("nsb-env-recreate", (e) => (e as CustomEvent<{ respondWith(p: Promise<unknown>): void }>).detail.respondWith(Promise.reject({ code: "Conflict", message: stopping })));
+    btnText(el, "Apply and recreate")?.click();
+    await el.updateComplete;
+    root(el).querySelector<NsbDialog>("nsb-dialog.recreate")?.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
+    await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not recreate the sandbox", detail: stopping }));
+    // The saved changes are still pending.
+    expect(text(root(el).querySelector(".pending"))).toContain(APPLIES_ON_RECREATE);
+  });
+
   it("import_preview_keeps_existing_names_unless_replaced", async () => {
     const el = await editor({ own: [row("REGION")], fileLabel: "Import .env file" });
     const preview: EnvImportPreview = {

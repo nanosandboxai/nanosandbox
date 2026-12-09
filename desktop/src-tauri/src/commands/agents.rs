@@ -173,7 +173,10 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
         .state::<Workspace>()
         .add_creating(prepared.pane.clone(), first_step(&prepared));
     emit(app);
-    spawn_create(app, id, prepared, status, false, move |app, name| {
+    spawn_create(app, id, prepared, status, move |app, name, ok| {
+        if !ok {
+            return;
+        }
         let keys = app.state::<super::keys::Keys>();
         if let Err(e) =
             app.state::<env_vars::SandboxEnvStore>()
@@ -192,15 +195,15 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
 }
 
 /// Run the create of `prepared` for pane `id` (already `Loading`) on its own
-/// thread; `created` runs once it succeeded. `wait_stopped`: wait (up to
-/// [`STOP_WAIT`]) for a just-killed sandbox of the same name to stop first.
+/// thread; `done` runs when it ends (`ok`: the sandbox was created). A
+/// failure shows on the pane. When the thread cannot start, `done` never
+/// runs and the error is returned.
 pub(crate) fn spawn_create(
     app: &AppHandle,
     id: u32,
     prepared: Prepared,
     status: crate::runtime_mgr::RuntimeStatus,
-    wait_stopped: bool,
-    created: impl FnOnce(&AppHandle, &str) + Send + 'static,
+    done: impl FnOnce(&AppHandle, &str, bool) + Send + 'static,
 ) -> Result<(), ApiError> {
     let exe = crate::runtime_mgr::supervisor_exe(&status);
     let handle = app.clone();
@@ -223,25 +226,14 @@ pub(crate) fn spawn_create(
                 clock: &now_ms,
             };
             let name = prepared.name.clone();
-            let create = |req: nanosb_host::agent::CreateAgent| {
-                if wait_stopped {
-                    wait_until_stopped(&req.name);
-                }
-                nanosb_host::agent::create_agent(req)
-            };
-            match run_create(&env, id, prepared, exe, &create) {
+            match run_create(&env, id, prepared, exe, &nanosb_host::agent::create_agent) {
                 Ok(()) => {
-                    created(&app, &name);
+                    done(&app, &name, true);
                     app.state::<crate::watchers::Watchers>().nudge();
                 }
                 Err(e) => {
                     eprintln!("nanosb-desktop: creating '{name}' failed: {}", e.message);
-                    if wait_stopped {
-                        super::app::notify(
-                            &app,
-                            format!("Could not recreate {name}: {}", e.message),
-                        );
-                    }
+                    done(&app, &name, false);
                 }
             }
         });
@@ -253,19 +245,6 @@ pub(crate) fn spawn_create(
         return Err(ApiError::internal(msg));
     }
     Ok(())
-}
-
-/// How long a recreate waits for the killed sandbox's supervisor to exit.
-pub const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
-
-/// Wait (up to [`STOP_WAIT`]) until `name`'s supervisor no longer runs (the
-/// create then reports a sandbox that is still running).
-fn wait_until_stopped(name: &str) {
-    let client = nanosb_host::supervisor::client::SupervisorClient::new(name);
-    let deadline = std::time::Instant::now() + STOP_WAIT;
-    while client.is_running() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
 }
 
 /// The agents the sheet offers. A key counts as configured when the same
