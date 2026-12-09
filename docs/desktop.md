@@ -339,7 +339,8 @@ The rest of the bar, left to right: a separator, empty space, one centred
 command group (≈680 px) that joins three controls — the project segment (see
 [Workspace layouts](#workspace-layouts) → *Project switcher*) │ the search
 segment (*Search sandboxes, files, /commands…*, ⌘K — it opens the command
-palette) │ the split primary button **＋ New sandbox | ▾** at its right end
+palette) │ the icon-only split primary button **＋ | ▾** at its right end
+(＋: New sandbox, ⌘N, named by its tooltip and aria-label)
 (▾: *New sandbox… ⌘N* and *Import sandbox.yml…*, which opens the
 [import sheet](#import-sandboxyml) over the current view) — then empty space
 and the notifications bell. The bell lists this session's notices, newest first
@@ -382,7 +383,8 @@ Every choice is saved by the Rust core to `settings.json` (see
   *Environment* (the app's own environment), *Login shell* (the opt-in
   import), *Keychain* (macOS Keychain / Linux Secret Service, service
   `ai.nanosandbox.desktop`, account = the key name) or *Missing*. *Set…* /
-  *Replace…* take the value in a password field that is cleared once sent;
+  *Edit* take a new value (the stored one is never shown) in a password
+  field that is cleared once sent;
   *Save to Keychain…* copies the value the app already sees into the keychain
   (it never reaches the WebView); *Remove* asks first. The **Environment** card
   holds *Import from login shell* (off by default) and the resolution order:

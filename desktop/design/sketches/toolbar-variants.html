@@ -120,13 +120,13 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stro
 <div class="stage">
 
 <!-- A -->
-<section class="v on" id="A" data-note="<b>A · Unified bar.</b> One 42 px bar we draw ourselves (native title bar hidden). Window controls on the left as our own small dots (grey, coloured on hover, macOS order) — same look in full screen, no white native strip. Project, search and New sandbox are joined into one centred command group: project + branch (opens the project menu) │ search (opens the ⌘K palette) │ the coral “＋ New sandbox ▾” split button at its right end (▾ = Import sandbox.yml). Notifications stay on the right. Closest to today, cleanest upgrade.">
+<section class="v on" id="A" data-note="<b>A · Unified bar.</b> One 42 px bar we draw ourselves (native title bar hidden). Window controls on the left as our own small dots (grey, coloured on hover, macOS order) — same look in full screen, no white native strip. Project, search and New sandbox are joined into one centred command group: project + branch (opens the project menu) │ search (opens the ⌘K palette) │ the coral icon-only “＋ ▾” split button at its right end (＋ = New sandbox ⌘N, ▾ = New sandbox / Import sandbox.yml). Notifications stay on the right. Closest to today, cleanest upgrade.">
   <div class="cap">Window</div>
   <div class="win"><header class="bar">
     <span class="dots"><i></i><i></i><i></i></span>
     <span class="sep"></span>
     <span class="drag"></span>
-    <span class="cmd"><span class="proj"><svg class="i"><use href="#folder"/></svg><b>nanosandbox</b><span class="br">⎇ main</span><svg class="i" style="width:12px;height:12px"><use href="#chev"/></svg></span><span class="search"><svg class="i"><use href="#search"/></svg>Search sandboxes, files, /commands…<span class="kbd" style="margin-left:auto">⌘K</span></span><span class="split"><span class="btn primary"><svg class="i"><use href="#plus"/></svg>New sandbox</span><span class="btn primary"><svg class="i"><use href="#chev"/></svg></span></span></span>
+    <span class="cmd"><span class="proj"><svg class="i"><use href="#folder"/></svg><b>nanosandbox</b><span class="br">⎇ main</span><svg class="i" style="width:12px;height:12px"><use href="#chev"/></svg></span><span class="search"><svg class="i"><use href="#search"/></svg>Search sandboxes, files, /commands…<span class="kbd" style="margin-left:auto">⌘K</span></span><span class="split"><span class="btn primary icon" title="New sandbox (⌘N)"><svg class="i"><use href="#plus"/></svg></span><span class="btn primary"><svg class="i"><use href="#chev"/></svg></span></span></span>
     <span class="drag"></span>
     <span class="btn icon"><svg class="i"><use href="#bell"/></svg></span>
   </header><div class="body"><div slot="rail"></div><div class="content"><div class="ph">Workspace</div></div></div></div>
@@ -142,7 +142,7 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stro
         <div class="it on"><svg class="i"><use href="#folder"/></svg>nanosandbox<span class="d">⎇ main · 3</span></div>
         <div class="it"><svg class="i"><use href="#folder"/></svg>cloud<span class="d">⎇ dev · 1</span></div>
         <div class="it"><svg class="i"><use href="#folder"/></svg>nanosandbox-shim<span class="d">—</span></div>
-        <div class="it" style="border-top:1px solid var(--border-subtle);margin-top:4px"><svg class="i"><use href="#plus"/></svg>Open folder…<span class="d">⌘O</span></div></div></span><span class="search"><svg class="i"><use href="#search"/></svg>Search sandboxes, files, /commands…<span class="kbd" style="margin-left:auto">⌘K</span></span><span class="split"><span class="btn primary"><svg class="i"><use href="#plus"/></svg>New sandbox</span><span class="btn primary"><svg class="i"><use href="#chev"/></svg></span></span></span>
+        <div class="it" style="border-top:1px solid var(--border-subtle);margin-top:4px"><svg class="i"><use href="#plus"/></svg>Open folder…<span class="d">⌘O</span></div></div></span><span class="search"><svg class="i"><use href="#search"/></svg>Search sandboxes, files, /commands…<span class="kbd" style="margin-left:auto">⌘K</span></span><span class="split"><span class="btn primary icon" title="New sandbox (⌘N)"><svg class="i"><use href="#plus"/></svg></span><span class="btn primary"><svg class="i"><use href="#chev"/></svg></span></span></span>
     <span class="drag"></span>
     <span class="btn icon"><svg class="i"><use href="#bell"/></svg></span>
   </header><div class="body"><div slot="rail"></div><div class="content"><div class="ph">Workspace</div></div></div></div>
@@ -180,7 +180,7 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stro
     <span class="crumbs"><span class="c"><svg class="i" style="vertical-align:-3px"><use href="#folder"/></svg> <b style="color:var(--text);font-weight:500">nanosandbox</b></span><span class="s">›</span><span class="c"><svg class="i" style="vertical-align:-3px;color:var(--accent-2)"><use href="#branch"/></svg> main</span><span class="s">›</span><span class="c">Workspace</span></span>
     <span class="drag"></span>
     <span class="btn icon"><svg class="i"><use href="#search"/></svg></span><span class="btn icon"><svg class="i"><use href="#bell"/></svg></span>
-    <span class="btn primary"><svg class="i"><use href="#plus"/></svg>New sandbox</span>
+    <span class="btn primary icon" title="New sandbox (⌘N)"><svg class="i"><use href="#plus"/></svg></span>
   </header><div class="body"><div slot="rail"></div><div class="content"><div class="ph">Workspace</div></div></div></div>
   <div class="cap">Search focused (⌘K) — field expands, results drop down</div>
   <div class="win"><header class="bar">
@@ -188,7 +188,7 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stro
     <span class="crumbs"><span class="c"><b style="color:var(--text);font-weight:500">nanosandbox</b></span><span class="s">›</span><span class="c">main</span></span>
     <span class="drag"></span>
     <span class="search" style="width:520px;border-color:var(--border-focus);color:var(--text)"><svg class="i"><use href="#search"/></svg>claude<span class="kbd" style="margin-left:auto">esc</span></span>
-    <span class="btn primary"><svg class="i"><use href="#plus"/></svg>New sandbox</span>
+    <span class="btn primary icon" title="New sandbox (⌘N)"><svg class="i"><use href="#plus"/></svg></span>
   </header><div class="body"><div slot="rail"></div><div class="content"><div class="ph">Workspace</div></div></div></div>
 </section>
 
@@ -209,7 +209,7 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stro
       <span class="muted" style="font-size:12px">Tabs · Grid · Zoom</span>
       <span class="drag"></span>
       <span class="btn">Show hidden (1)</span>
-      <span class="btn primary"><svg class="i"><use href="#plus"/></svg>New sandbox</span>
+      <span class="btn primary icon" title="New sandbox (⌘N)"><svg class="i"><use href="#plus"/></svg></span>
     </div>
   </header><div class="body"><div slot="rail"></div><div class="content"><div class="ph">Workspace</div></div></div></div>
 </section>

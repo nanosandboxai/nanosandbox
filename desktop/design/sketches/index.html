@@ -248,7 +248,7 @@ td .muted{color:var(--text-muted)}
 <template id="tpl-title">
   <header class="titlebar">
     <div class="lights"><i></i><i></i><i></i></div>
-    <div class="cmd"><div class="proj">◇ <b>nanosandbox</b> <span class="muted">· main</span> ▾</div><div class="search">⌕ Search sandboxes, run /commands… <span class="kbd" style="margin-left:auto">⌘K</span></div><span class="btn primary">＋ New sandbox ▾</span></div>
+    <div class="cmd"><div class="proj">◇ <b>nanosandbox</b> <span class="muted">· main</span> ▾</div><div class="search">⌕ Search sandboxes, run /commands… <span class="kbd" style="margin-left:auto">⌘K</span></div><span class="btn primary" title="New sandbox (⌘N)">＋ ▾</span></div>
   </header>
 </template>
 <template id="tpl-status">
@@ -582,7 +582,7 @@ td .muted{color:var(--text-muted)}
           <table>
             <thead><tr><th>Key</th><th>Used by</th><th>Source</th><th></th></tr></thead>
             <tbody>
-              <tr><td class="mono">ANTHROPIC_API_KEY</td><td>claude, goose</td><td><span class="chip ok">● Keychain</span></td><td style="text-align:right"><span class="btn sm ghost">Replace…</span> <span class="btn sm ghost danger">Remove</span></td></tr>
+              <tr><td class="mono">ANTHROPIC_API_KEY</td><td>claude, goose</td><td><span class="chip ok">● Keychain</span></td><td style="text-align:right"><span class="btn sm ghost">Edit</span> <span class="btn sm ghost danger">Remove</span></td></tr>
               <tr><td class="mono">OPENAI_API_KEY</td><td>codex, aider</td><td><span class="chip v">● Environment</span></td><td style="text-align:right"><span class="btn sm ghost">Save to Keychain…</span></td></tr>
               <tr><td class="mono">OPENROUTER_API_KEY</td><td>goose, opencode</td><td><span class="chip v">● Login shell</span></td><td style="text-align:right"><span class="btn sm ghost">Save to Keychain…</span></td></tr>
               <tr><td class="mono">GEMINI_API_KEY</td><td>gemini</td><td><span class="chip e">○ Missing</span></td><td style="text-align:right"><span class="btn sm">Set…</span></td></tr>

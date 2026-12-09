@@ -149,7 +149,11 @@ describe("toolbar", () => {
     const split = bar.shadowRoot?.querySelector<Lit>("nsb-split-button");
     const root = split?.shadowRoot;
     root?.querySelector<HTMLButtonElement>(".btn.main")?.click();
-    expect(root?.querySelector(".btn.main")?.textContent?.trim()).toBe("New sandbox");
+    // Icon only: the ＋ carries the name for screen readers and the tooltip.
+    const main = root?.querySelector(".btn.main");
+    expect(main?.textContent?.trim()).toBe("");
+    expect(main?.getAttribute("aria-label")).toBe("New sandbox");
+    expect(main?.querySelector("svg")).not.toBeNull();
     const more = root?.querySelector<HTMLButtonElement>(".btn.more");
     more?.click();
     await vi.waitFor(() => expect(root?.querySelector('[role="menu"]')).not.toBeNull());

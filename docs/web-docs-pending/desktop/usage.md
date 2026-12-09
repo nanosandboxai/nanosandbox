@@ -112,10 +112,10 @@ New sandbox starts in it. The choice is remembered.
 ### Toolbar
 
 The project, the search field (opens the command palette, ⌘K) and
-**＋ New sandbox** are joined into one group in the middle of the toolbar;
+the coral **＋** (New sandbox, ⌘N) are joined into one group in the middle of the toolbar;
 the bell sits at the right. The bell lists this session's notifications
 — background notices such as leftover clones cleaned up at launch, and
-errors — with a dot while there are unread ones. The ▾ beside New sandbox
+errors — with a dot while there are unread ones. The ▾ beside the ＋
 offers *New sandbox…* and *Import sandbox.yml…*.
 
 ### Side drawer

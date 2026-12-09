@@ -11,7 +11,8 @@ export const SPLIT_ITEMS = [
 ] as const;
 
 /**
- * The toolbar's split primary button (Variant A): "＋ New sandbox" fires
+ * The toolbar's split primary button (Variant A): the icon-only "＋"
+ * (tooltip and accessible name "New sandbox") fires
  * `nsb-new-agent`; "▾" opens a menu of New sandbox… (⌘N) and Import
  * sandbox.yml… (`nsb-import`). The menu takes ↑/↓ (Tab stays inside),
  * Enter and Esc, and closes on an outside click. `joined`: the right end of
@@ -115,8 +116,13 @@ export class NsbSplitButton extends LitElement {
   }
 
   render() {
-    return html`<button class="btn primary main" title="New sandbox (${shortcut("N")})" @click=${() => this.fire("nsb-new-agent")}>
-        ${barIcon("plus")}New sandbox</button
+    return html`<button
+        class="btn primary main icon"
+        title="New sandbox (${shortcut("N")})"
+        aria-label="New sandbox"
+        @click=${() => this.fire("nsb-new-agent")}
+      >
+        ${barIcon("plus")}</button
       ><button
         class="btn primary more"
         title="More ways to create a sandbox"
