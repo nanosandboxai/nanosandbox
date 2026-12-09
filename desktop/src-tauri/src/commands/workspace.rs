@@ -44,9 +44,6 @@ pub struct PaneProject {
 struct Inner {
     store: Store,
     projects: HashMap<u32, PaneProject>,
-    /// `/env` assignments per pane (kept for the pane's next restart, like
-    /// the TUI's panel env).
-    env: HashMap<u32, BTreeMap<String, String>>,
     /// The title bar's selected project (`None` = all projects).
     selected: Option<String>,
     /// Panes whose agent the desktop created (New agent, `/add`), as opposed
@@ -259,7 +256,6 @@ impl Workspace {
             inner: Mutex::new(Inner {
                 store,
                 projects,
-                env: HashMap::new(),
                 selected: saved.project,
                 drawer_width: saved.drawer_width.map(clamp_drawer_width),
                 created,
@@ -422,6 +418,60 @@ impl Workspace {
                 Err(e)
             }
         }
+    }
+
+    /// Recreate pane `id`'s sandbox, first half: kill it and tear down its
+    /// project clone (work committed and fetched back to the source repo),
+    /// keeping the pane. On a failed kill nothing changes; on a failed
+    /// teardown the clone stays with the pane and the error says where it
+    /// is (nothing is recreated). The caller closes the terminal and creates
+    /// the sandbox again in the same pane.
+    pub(crate) fn stop_for_recreate(
+        &self,
+        id: u32,
+        killer: &dyn crate::agents::SandboxKiller,
+    ) -> Result<String, ApiError> {
+        let sandbox = self.sandbox_of(id)?;
+        let mut project = self.lock().projects.remove(&id);
+        let result = kill_and_teardown(killer, &sandbox, project.as_mut().map(|p| &mut p.mount));
+        let restore = |project: Option<PaneProject>| {
+            if let Some(p) = project {
+                self.lock().projects.insert(id, p);
+            }
+        };
+        match result {
+            Ok(Teardown::Failed { error }) => {
+                let clone = project
+                    .as_ref()
+                    .and_then(|p| p.mount.worktree_base.as_ref())
+                    .map(|c| c.display().to_string())
+                    .unwrap_or_default();
+                restore(project);
+                Err(ApiError::internal(format!(
+                    "Stopped {sandbox}, but saving its project work failed: {error}. The clone was kept at {clone}; the sandbox was not recreated."
+                )))
+            }
+            Ok(_) => {
+                let mut inner = self.lock();
+                inner.heads.remove(&id);
+                inner.created.remove(&id);
+                Ok(sandbox)
+            }
+            Err(e) => {
+                restore(project);
+                Err(e)
+            }
+        }
+    }
+
+    /// The pane showing `sandbox`, if any.
+    pub(crate) fn pane_of(&self, sandbox: &str) -> Option<Pane> {
+        self.lock()
+            .store
+            .panes
+            .iter()
+            .find(|p| p.sandbox == sandbox)
+            .cloned()
     }
 
     /// Pane `id`'s sandbox name.
@@ -610,7 +660,6 @@ impl Inner {
     /// which the caller tears down or drops).
     fn forget_pane(&mut self, id: u32) {
         self.store.remove(id);
-        self.env.remove(&id);
         self.created.remove(&id);
         self.sync_override.remove(&id);
         self.heads.remove(&id);
@@ -1145,34 +1194,48 @@ pub fn branches(project: &Path) -> Result<Vec<String>, ApiError> {
         .collect())
 }
 
-fn env_list(ws: &Workspace, id: u32) -> Result<Vec<EnvVar>, ApiError> {
-    let inner = ws.lock();
-    inner.store.get(id).ok_or_else(|| not_found(id))?;
-    Ok(inner
-        .env
-        .get(&id)
-        .map(|env| {
-            env.iter()
-                .map(|(k, v)| EnvVar {
-                    key: k.clone(),
-                    masked: mask_env_value(v),
-                })
-                .collect()
+/// Pane `id`'s sandbox's own variables (`/env`), masked: a secret shows
+/// `****`, any other value like the TUI's `/env` list.
+fn env_list(
+    ws: &Workspace,
+    store: &crate::env_vars::SandboxEnvStore,
+    id: u32,
+) -> Result<Vec<EnvVar>, ApiError> {
+    let sandbox = ws.sandbox_of(id)?;
+    Ok(store
+        .load(&sandbox)?
+        .vars
+        .into_iter()
+        .map(|v| EnvVar {
+            masked: match (&v.value, v.secret) {
+                (Some(value), false) => mask_env_value(value),
+                _ => "****".to_string(),
+            },
+            key: v.name,
         })
-        .unwrap_or_default())
+        .collect())
 }
 
-fn env_set(ws: &Workspace, id: u32, key: String, value: String) -> Result<(), ApiError> {
-    if key.is_empty() || key.contains('=') {
-        return Err(ApiError::new(
-            ApiErrorCode::Conflict,
-            "invalid variable name",
-        ));
-    }
-    let mut inner = ws.lock();
-    inner.store.get(id).ok_or_else(|| not_found(id))?;
-    inner.env.entry(id).or_default().insert(key, value);
-    Ok(())
+/// `/env KEY=VALUE`: save a secret variable of pane `id`'s sandbox (it
+/// applies when the sandbox is recreated).
+fn env_set(
+    ws: &Workspace,
+    store: &crate::env_vars::SandboxEnvStore,
+    secrets: &dyn crate::keys::SecretStore,
+    id: u32,
+    key: String,
+    value: String,
+) -> Result<(), ApiError> {
+    let sandbox = ws.sandbox_of(id)?;
+    store.set_var(
+        secrets,
+        &sandbox,
+        &crate::env_vars::EnvInput {
+            name: key,
+            value: Some(value),
+            secret: true,
+        },
+    )
 }
 
 /// The pane's `sandbox.yml` entry (needs a project).
@@ -1299,7 +1362,7 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
             let id = target(ws, None)?;
             message(lines(
                 "Environment variables:",
-                env_list(ws, id)?
+                env_list(ws, &app.state::<crate::env_vars::SandboxEnvStore>(), id)?
                     .into_iter()
                     .map(|v| format!("{}={}", v.key, v.masked)),
                 "No environment variables set.\nUse /env KEY=VALUE to set one.",
@@ -1307,8 +1370,15 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
         }
         Plan::Env(Some((key, value))) => {
             let id = target(ws, None)?;
-            env_set(ws, id, key.clone(), value)?;
-            message(format!("Set {key}. It applies when the sandbox restarts."))
+            env_set(
+                ws,
+                &app.state::<crate::env_vars::SandboxEnvStore>(),
+                app.state::<super::keys::Keys>().secrets(),
+                id,
+                key.clone(),
+                value,
+            )?;
+            message(format!("{key}: {}", crate::env_vars::APPLIES_ON_RECREATE))
         }
         Plan::Branches => {
             let id = target(ws, None)?;
@@ -1549,6 +1619,7 @@ pub async fn pane_kill(app: AppHandle, id: u32) -> Result<PaneKilled, ApiError> 
         };
         let (sandbox, teardown) = app.state::<Workspace>().kill_pane(id, &killer)?;
         app.state::<super::pty::PtyPanes>().close(id);
+        super::env::forget_sandbox_env(&app, &sandbox);
         emit(&app);
         app.state::<crate::watchers::Watchers>().nudge();
         let message = teardown.message(&sandbox);
@@ -1578,18 +1649,35 @@ pub async fn project_branches(project: String) -> Result<Vec<String>, ApiError> 
 }
 
 #[tauri::command]
-pub fn pane_env_list(ws: tauri::State<'_, Workspace>, id: u32) -> Result<Vec<EnvVar>, ApiError> {
-    env_list(&ws, id)
+pub async fn pane_env_list(app: AppHandle, id: u32) -> Result<Vec<EnvVar>, ApiError> {
+    blocking(move || {
+        env_list(
+            &app.state::<Workspace>(),
+            &app.state::<crate::env_vars::SandboxEnvStore>(),
+            id,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn pane_env_set(
-    ws: tauri::State<'_, Workspace>,
+pub async fn pane_env_set(
+    app: AppHandle,
     id: u32,
     key: String,
     value: String,
 ) -> Result<(), ApiError> {
-    env_set(&ws, id, key, value)
+    blocking(move || {
+        env_set(
+            &app.state::<Workspace>(),
+            &app.state::<crate::env_vars::SandboxEnvStore>(),
+            app.state::<super::keys::Keys>().secrets(),
+            id,
+            key,
+            value,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1938,19 +2026,52 @@ mod tests {
     }
 
     #[test]
-    fn env_is_kept_per_pane_and_masked() {
+    fn env_is_saved_per_sandbox_as_a_secret_and_masked() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::env_vars::SandboxEnvStore::new(dir.path().to_path_buf());
+        let secrets = crate::keys::MemoryStore::default();
         let ws = Workspace::default();
-        let id = ws.add(NewPane::default(), None);
-        env_set(&ws, id, "TOKEN".into(), "abcdefghijkl".into()).unwrap();
+        let id = ws.add(
+            NewPane {
+                sandbox: "claude-1".into(),
+                ..NewPane::default()
+            },
+            None,
+        );
+        env_set(
+            &ws,
+            &store,
+            &secrets,
+            id,
+            "TOKEN".into(),
+            "abcdefghijkl".into(),
+        )
+        .unwrap();
         assert_eq!(
-            env_list(&ws, id).unwrap(),
+            env_list(&ws, &store, id).unwrap(),
             vec![EnvVar {
                 key: "TOKEN".into(),
-                masked: "abcd...ijkl".into()
+                masked: "****".into()
             }]
         );
-        assert!(env_set(&ws, id, "A=B".into(), "x".into()).is_err());
-        assert_eq!(env_list(&ws, 99).unwrap_err().code, ApiErrorCode::NotFound);
+        let file = std::fs::read_to_string(dir.path().join("claude-1.json")).unwrap();
+        assert!(
+            !file.contains("abcdefghijkl"),
+            "a secret never reaches the file"
+        );
+        assert_eq!(
+            crate::keys::SecretStore::get(&secrets, "sandbox:claude-1:TOKEN")
+                .unwrap()
+                .as_deref(),
+            Some("abcdefghijkl")
+        );
+        assert!(store.load("claude-1").unwrap().pending);
+        assert!(env_set(&ws, &store, &secrets, id, "A=B".into(), "x".into()).is_err());
+        assert!(env_set(&ws, &store, &secrets, id, "PATH".into(), "x".into()).is_err());
+        assert_eq!(
+            env_list(&ws, &store, 99).unwrap_err().code,
+            ApiErrorCode::NotFound
+        );
     }
 
     #[test]

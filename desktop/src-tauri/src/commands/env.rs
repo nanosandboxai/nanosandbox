@@ -1,5 +1,6 @@
-//! Environment variables over IPC: Settings → Environment (app-wide) and
-//! `.env` import. Names, non-secret values and the `secret` flag
+//! Environment variables over IPC: Settings → Environment (app-wide), a
+//! sandbox's own variables, `.env` import, and recreating a sandbox so its
+//! changed variables apply. Names, non-secret values and the `secret` flag
 //! travel to the WebView; a secret's value only ever travels the other way
 //! and goes straight into the OS keychain. See [`crate::env_vars`].
 
@@ -7,10 +8,16 @@ use std::path::PathBuf;
 
 use tauri::{AppHandle, Manager};
 
+use super::agents::{env_layers, spawn_create};
 use super::keys::Keys;
 use super::sandboxes::blocking;
-use crate::env_vars::{self, AppEnv, EnvImportPick, EnvImportPreview, EnvInput, SandboxEnvStore};
-use crate::error::ApiError;
+use super::workspace::{emit, Workspace};
+use crate::agents::{ProtocolKiller, SandboxKiller};
+use crate::env_vars::{
+    self, AppEnv, EnvImportPick, EnvImportPreview, EnvInput, SandboxEnv, SandboxEnvStore,
+};
+use crate::error::{ApiError, ApiErrorCode};
+use crate::new_agent::{first_step, prepare, recreate_request};
 use crate::settings_store::SettingsStore;
 
 fn app_env(app: &AppHandle) -> AppEnv {
@@ -24,9 +31,32 @@ fn app_env(app: &AppHandle) -> AppEnv {
     }
 }
 
+fn sandbox_env(app: &AppHandle, name: &str) -> Result<SandboxEnv, ApiError> {
+    app.state::<SandboxEnvStore>().view(
+        &app.state::<SettingsStore>(),
+        app.state::<Keys>().secrets(),
+        name,
+    )
+}
+
 /// Broadcast `settings.json` after an app-wide change (even a half-done one).
 fn settings_changed(app: &AppHandle) {
     super::prefs::emit_settings(app, &app.state::<SettingsStore>().get());
+}
+
+/// Delete `sandbox`'s saved environment (file and keychain entries): the
+/// sandbox is gone. A failure is logged by name only.
+pub fn forget_sandbox_env(app: &AppHandle, sandbox: &str) {
+    let keys = app.state::<Keys>();
+    if let Err(e) = app
+        .state::<SandboxEnvStore>()
+        .forget(keys.secrets(), sandbox)
+    {
+        eprintln!(
+            "nanosb-desktop: could not delete the saved environment of {sandbox}: {}",
+            e.message
+        );
+    }
 }
 
 // ── App-wide ──────────────────────────────────────────────────────────────
@@ -132,4 +162,166 @@ pub async fn env_import_apply(
         Ok(app_env(&app))
     })
     .await
+}
+
+// ── Per sandbox ───────────────────────────────────────────────────────────
+
+/// A sandbox's own variables and what it inherits, each with its source.
+#[tauri::command]
+pub async fn sandbox_env_get(app: AppHandle, name: String) -> Result<SandboxEnv, ApiError> {
+    blocking(move || sandbox_env(&app, &name)).await
+}
+
+/// Add or replace one of a sandbox's own variables. It applies when the
+/// sandbox is recreated ([`sandbox_recreate`]).
+#[tauri::command]
+pub async fn sandbox_env_set(
+    app: AppHandle,
+    name: String,
+    var: EnvInput,
+) -> Result<SandboxEnv, ApiError> {
+    blocking(move || {
+        app.state::<SandboxEnvStore>()
+            .set_var(app.state::<Keys>().secrets(), &name, &var)?;
+        sandbox_env(&app, &name)
+    })
+    .await
+}
+
+/// Delete one of a sandbox's own variables.
+#[tauri::command]
+pub async fn sandbox_env_delete(
+    app: AppHandle,
+    name: String,
+    key: String,
+) -> Result<SandboxEnv, ApiError> {
+    blocking(move || {
+        app.state::<SandboxEnvStore>()
+            .delete_var(app.state::<Keys>().secrets(), &name, &key)?;
+        sandbox_env(&app, &name)
+    })
+    .await
+}
+
+/// Set (or, with `null`, clear) a sandbox's env file.
+#[tauri::command]
+pub async fn sandbox_env_file_set(
+    app: AppHandle,
+    name: String,
+    path: Option<String>,
+) -> Result<SandboxEnv, ApiError> {
+    blocking(move || {
+        app.state::<SandboxEnvStore>()
+            .set_env_file(&name, path.map(PathBuf::from))?;
+        sandbox_env(&app, &name)
+    })
+    .await
+}
+
+/// Save the chosen rows of the `.env` file at `path` as a sandbox's own
+/// variables (read again here; no value crosses IPC).
+#[tauri::command]
+pub async fn sandbox_env_import_apply(
+    app: AppHandle,
+    name: String,
+    path: String,
+    picks: Vec<EnvImportPick>,
+) -> Result<SandboxEnv, ApiError> {
+    blocking(move || {
+        let parsed = env_vars::read_dotenv(&PathBuf::from(path))?;
+        app.state::<SandboxEnvStore>().import(
+            app.state::<Keys>().secrets(),
+            &name,
+            &parsed,
+            &picks,
+        )?;
+        sandbox_env(&app, &name)
+    })
+    .await
+}
+
+// ── Recreate ──────────────────────────────────────────────────────────────
+
+/// Recreate `sandbox` so its saved variables apply: everything is checked
+/// first (request, credentials, variables), then the sandbox is killed and
+/// its project clone torn down (work committed and fetched back), and it is
+/// created again with the same name, agent, model, resources, project and
+/// branch name in the same pane (a new pane when none shows it). Kill and
+/// teardown failures are returned; the create's progress and failure show
+/// on the pane (and in the notifications).
+pub fn start_recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
+    let ws = app.state::<Workspace>();
+    let store = app.state::<SandboxEnvStore>();
+    let keys = app.state::<Keys>().inner().clone();
+    let saved = store.load(sandbox)?;
+    let pane = ws.pane_of(sandbox);
+    let req = recreate_request(
+        sandbox,
+        saved.request.clone(),
+        pane.as_ref(),
+        saved.env_file.clone(),
+    )?;
+    let layers = env_layers(app, store.layer(keys.secrets(), sandbox)?)?;
+    let auto_sync = match &pane {
+        Some(p) => ws.auto_sync(p.id),
+        None => sandbox::UserSettings::load().gitsync.auto_sync,
+    };
+    let prepared = {
+        let lookup = keys.lookup();
+        prepare(
+            &req,
+            &|k: &str| lookup.value(k),
+            &keys.custom(),
+            auto_sync,
+            &layers,
+        )?
+    };
+    let status = super::sandboxes::current_status(app)?;
+    if !status.compatible {
+        return Err(ApiError::new(
+            ApiErrorCode::RuntimeIncompatible,
+            "the runtime is incompatible with this app",
+        ));
+    }
+    let killer = ProtocolKiller {
+        helper_socket: status.helper_socket.clone(),
+    };
+    let id = match pane {
+        Some(p) => {
+            ws.stop_for_recreate(p.id, &killer)?;
+            app.state::<super::pty::PtyPanes>().close(p.id);
+            ws.set_status(
+                p.id,
+                crate::store::PaneStatus::Loading {
+                    step: first_step(&prepared).to_string(),
+                },
+            );
+            p.id
+        }
+        None => {
+            match killer.kill(sandbox) {
+                Ok(()) => {}
+                Err(e) if e.code == ApiErrorCode::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            ws.add_creating(prepared.pane.clone(), first_step(&prepared))
+        }
+    };
+    emit(app);
+    spawn_create(app, id, prepared, status, true, |app, name| {
+        if let Err(e) = app.state::<SandboxEnvStore>().mark_applied(name) {
+            eprintln!(
+                "nanosb-desktop: could not update the saved environment of {name}: {}",
+                e.message
+            );
+        }
+    })?;
+    Ok(id)
+}
+
+/// Recreate a sandbox so its saved variables apply (see [`start_recreate`]).
+/// Returns the pane it is created in.
+#[tauri::command]
+pub async fn sandbox_recreate(app: AppHandle, name: String) -> Result<u32, ApiError> {
+    blocking(move || start_recreate(&app, &name)).await
 }

@@ -349,8 +349,15 @@ pub fn destroy(app: &AppHandle, ids: &[u32]) -> Result<CommandOutcome, ApiError>
     };
     let ws = app.state::<Workspace>();
     let ptys = app.state::<super::pty::PtyPanes>();
+    let names: std::collections::HashMap<u32, String> = ids
+        .iter()
+        .filter_map(|&id| ws.sandbox_of(id).ok().map(|s| (id, s)))
+        .collect();
     let out = destroy_with(&ws, ids, &killer, |id| {
         ptys.close(id);
+        if let Some(sandbox) = names.get(&id) {
+            super::env::forget_sandbox_env(app, sandbox);
+        }
     });
     emit(app);
     app.state::<crate::watchers::Watchers>().nudge();

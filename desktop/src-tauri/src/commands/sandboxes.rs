@@ -135,7 +135,10 @@ pub(crate) fn run_action(
         SandboxAction::Pause => sb.pause()?,
         SandboxAction::Resume => sb.resume()?,
         SandboxAction::Restart => sb.restart()?,
-        SandboxAction::Remove => sb.remove(false)?,
+        SandboxAction::Remove => {
+            sb.remove(false)?;
+            super::env::forget_sandbox_env(app, name);
+        }
     }
     app.state::<Watchers>().nudge();
     Ok(())
@@ -151,6 +154,9 @@ pub async fn sandboxes_prune_stopped(app: AppHandle) -> Result<PruneReport, ApiE
         let report = prune_with(names, |n| {
             client.sandbox(n).remove(false).map_err(ApiError::from)
         });
+        for name in &report.removed {
+            super::env::forget_sandbox_env(&app, name);
+        }
         app.state::<Watchers>().nudge();
         Ok(report)
     })

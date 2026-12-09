@@ -636,3 +636,38 @@ fn recreate_keeps_the_request_name_and_branch() {
     );
     assert!(recreate_request("claude-1", None, None, None).is_err());
 }
+
+struct Killer(Result<(), ApiErrorCode>);
+
+impl crate::agents::SandboxKiller for Killer {
+    fn kill(&self, _: &str) -> Result<(), ApiError> {
+        self.0.map_err(|c| ApiError::new(c, "kill failed"))
+    }
+}
+
+#[test]
+fn stop_for_recreate_keeps_the_pane() {
+    use crate::commands::workspace::Workspace;
+    use crate::store::NewPane;
+    let ws = Workspace::default();
+    let id = ws.add(
+        NewPane {
+            sandbox: "claude-1".into(),
+            ..NewPane::default()
+        },
+        None,
+    );
+    assert!(ws
+        .stop_for_recreate(id, &Killer(Err(ApiErrorCode::Conflict)))
+        .is_err());
+    assert!(ws.has_pane(id));
+    assert_eq!(
+        ws.stop_for_recreate(id, &Killer(Ok(()))).unwrap(),
+        "claude-1"
+    );
+    assert!(ws.has_pane(id), "the pane stays for the new sandbox");
+    assert_eq!(ws.pane_of("claude-1").map(|p| p.id), Some(id));
+    assert!(ws
+        .stop_for_recreate(id, &Killer(Err(ApiErrorCode::NotFound)))
+        .is_ok());
+}

@@ -315,6 +315,12 @@ pub fn confirm(
             ptys.close(id);
         },
     );
+    let sandboxes = nanosb_host::supervisor::nanosb_home().join("sandboxes");
+    for name in names {
+        if !sandboxes.join(name).exists() {
+            super::env::forget_sandbox_env(app, name);
+        }
+    }
     // The created set (and maybe panes) changed: broadcast and save.
     emit(app);
     app.state::<crate::watchers::Watchers>().nudge();

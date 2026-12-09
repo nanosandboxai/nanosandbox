@@ -23,6 +23,7 @@ export function emptyRequest(agent: string): NewAgentReq {
     permissions: null,
     use_env: [],
     env_file: null,
+    env: [],
     image: null,
     tag: null,
     run_as_root: false
