@@ -522,6 +522,11 @@ pub const RECREATE_NOT_GIT: &str = "This sandbox's project folder isn't a git re
 /// recreated: its clone is only torn down (work saved) through that pane.
 pub const RECREATE_NO_PANE: &str = "This sandbox's project clone isn't open in a pane, so its work can't be saved before it is recreated.";
 
+/// Why a sandbox on a multi-repo project can't be recreated (yet): a
+/// sub-repo whose branch got a `-2` suffix would resume, and later write
+/// back to, the base name's saved ref, which may be another sandbox's.
+pub const RECREATE_MULTI_REPO: &str = "This project holds several git repositories; recreating it could overwrite saved work in one of them, so it isn't offered yet.";
+
 /// The project clone the pane of a sandbox being recreated holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneClone {
@@ -608,21 +613,20 @@ pub fn check_recreate(
 }
 
 /// Whether `branch` can be resumed in `project`'s clone: the project is a
-/// git repository (a plain folder is copied into its clone, which the
-/// teardown deletes with the work in it) and `branch` is not a branch the
-/// project (or one of its repos) has checked out, which the clone already
-/// has under that name. Checked before a recreate kills anything.
+/// single git repository (a plain folder is copied into its clone, which
+/// the teardown deletes with the work in it; a multi-repo project is not
+/// offered, [`RECREATE_MULTI_REPO`]) and `branch` is not the project's
+/// checked-out branch, which the clone already has under that name.
+/// Checked before a recreate kills anything.
 pub fn check_resume_branch(project: &Path, branch: &str) -> Result<(), ApiError> {
     let pm = sandbox::ProjectMount::detect(&expand_home(project))
         .map_err(|e| ApiError::new(ApiErrorCode::NotFound, e))?;
-    let checked_out: Vec<String> = match &pm.layout {
-        sandbox::ProjectLayout::SingleRepo { current_branch, .. } => vec![current_branch.clone()],
-        sandbox::ProjectLayout::MultiRepo { repos, .. } => {
-            repos.iter().map(|r| r.current_branch.clone()).collect()
-        }
+    let checked_out = match &pm.layout {
+        sandbox::ProjectLayout::SingleRepo { current_branch, .. } => current_branch,
+        sandbox::ProjectLayout::MultiRepo { .. } => return Err(conflict(RECREATE_MULTI_REPO)),
         sandbox::ProjectLayout::NoGit => return Err(conflict(RECREATE_NOT_GIT)),
     };
-    if checked_out.iter().any(|b| b == branch) {
+    if checked_out == branch {
         return Err(conflict(format!(
             "The sandbox's branch {branch} is the project's checked-out branch, so the sandbox can't be recreated on it"
         )));

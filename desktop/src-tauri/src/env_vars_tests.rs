@@ -926,6 +926,57 @@ fn record_created_keeps_variables_saved_while_the_sandbox_started() {
 }
 
 #[test]
+fn recreate_is_not_offered_for_a_multi_repo_project() {
+    use crate::new_agent::{check_recreate, PaneClone, RECREATE_MULTI_REPO};
+    use crate::store::PaneMode;
+    let dir = tempfile::tempdir().unwrap();
+    for repo in ["api", "web"] {
+        let path = dir.path().join(repo);
+        std::fs::create_dir(&path).unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&path)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(path.join("f"), "x").unwrap();
+        git(&["add", "f"]);
+        git(&["commit", "-qm", "init"]);
+    }
+    assert!(matches!(
+        sandbox::ProjectMount::detect(dir.path()).unwrap().layout,
+        sandbox::ProjectLayout::MultiRepo { .. }
+    ));
+    let err = crate::new_agent::check_resume_branch(dir.path(), "nanosb/abc12345").unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    assert_eq!(
+        err.message,
+        "This project holds several git repositories; recreating it could overwrite saved work in one of them, so it isn't offered yet."
+    );
+    // Refused up front, even with a pane holding its clone.
+    let path = dir.path().display().to_string();
+    let mut p = pane(PaneMode::Interactive);
+    p.project = Some(path.clone());
+    let err = check_recreate(
+        "claude-1",
+        stored(Some(&path)),
+        Some(&p),
+        None,
+        PaneClone::Git,
+    )
+    .unwrap_err();
+    assert_eq!(err.message, RECREATE_MULTI_REPO);
+}
+
+#[test]
 fn recreate_refuses_the_projects_checked_out_branch() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {

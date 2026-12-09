@@ -598,16 +598,18 @@ front, before anything is stopped:
   still starting or only attached ("This sandbox's project clone isn't open
   in a pane, so its work can't be saved before it is recreated."): its clone
   is torn down, and its work saved, only through that pane;
+- a multi-repo project (a folder holding several git repositories): "This
+  project holds several git repositories; recreating it could overwrite
+  saved work in one of them, so it isn't offered yet." — a sub-repo whose
+  branch got a `-2` suffix at creation would resume, and later write back
+  to, the base name's `refs/nanosb/<name>`, which may be another sandbox's
+  saved work. Recreate is offered for single-repository projects only (and
+  for sandboxes without a project);
 - a project but no recorded branch ("This sandbox has no recorded project
   branch, so its work can't be carried over.") and a branch that is the
   project's checked-out branch.
 
-In a multi-repo project every sub-repo resumes the pane's branch name. A
-sub-repo whose branch got a `-2` suffix at creation is recreated on the base
-name instead: it resumes `refs/nanosb/<name>` when that sub-repo has one —
-possibly another sandbox's saved work — and otherwise starts at its HEAD; its
-own saved ref `refs/nanosb/<name>-2` is kept, not overwritten (its later
-fetch-backs go to `refs/nanosb/<name>`). A kill or teardown failure is returned (the clone is kept
+A kill or teardown failure is returned (the clone is kept
 and nothing is recreated); an old supervisor still running after 15 s gives
 "The old sandbox is still stopping. Try Apply and recreate again in a
 moment." (the pane shows it; the saved variables stay pending); the create's
