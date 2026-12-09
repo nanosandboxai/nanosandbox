@@ -50,10 +50,6 @@ export class NsbSettingsTerminal extends LitElement {
     boxSizing,
     settingsStyles,
     css`
-      /* The sketch's text size next to the segmented control (12 px). */
-      .blink {
-        font-size: 12px;
-      }
       td.keys {
         font: 12px var(--mono);
         color: var(--text);
@@ -144,9 +140,13 @@ export class NsbSettingsTerminal extends LitElement {
         "terminal",
         "Cursor",
         q,
-        html`${this.seg("Cursor style", ["block", "bar", "underline"] as const, CURSOR_LABEL, t.cursor_style, (c) => void this.save({ terminal: { cursor_style: c } }))}
-          <nsb-switch label="Cursor blink" .checked=${live(t.cursor_blink)} @change=${(e: CustomEvent<CheckedDetail>) => void this.save({ terminal: { cursor_blink: e.detail.checked } })}></nsb-switch
-          ><span class="muted blink" aria-hidden="true">Blink</span>`
+        this.seg("Cursor style", ["block", "bar", "underline"] as const, CURSOR_LABEL, t.cursor_style, (c) => void this.save({ terminal: { cursor_style: c } }))
+      )}
+      ${findRow(
+        "terminal",
+        "Cursor blink",
+        q,
+        html`<nsb-switch label="Cursor blink" .checked=${live(t.cursor_blink)} @change=${(e: CustomEvent<CheckedDetail>) => void this.save({ terminal: { cursor_blink: e.detail.checked } })}></nsb-switch>`
       )}
     </nsb-card>`;
   }

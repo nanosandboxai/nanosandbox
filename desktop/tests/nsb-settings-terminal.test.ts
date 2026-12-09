@@ -116,10 +116,12 @@ describe("terminal & appearance", () => {
     await vi.waitFor(() => expect(b.patches).toEqual([{ terminal: { scrollback: 1000 } }]));
     expect(scroll.value).toBe("1000");
     expect(el.shadowRoot?.querySelector('[role="alert"]')).toBeNull();
-    // The Blink label matches the muted 12 px text beside the segmented control.
-    const css = (el.constructor as unknown as { styles: { cssText: string }[] }).styles.map((x) => x.cssText).join("");
-    expect(el.shadowRoot?.querySelector(".blink")?.textContent).toBe("Blink");
-    expect(css).toMatch(/\.blink \{\s*font-size: 12px;/);
+    // Cursor style and blink are two rows, so the segmented control keeps the
+    // card's one control width and the switch sits at the row's right end.
+    const cursor = el.shadowRoot?.querySelector('nsb-row[label="Cursor"]');
+    expect(cursor?.querySelectorAll("nsb-segmented")).toHaveLength(1);
+    expect(cursor?.querySelector("nsb-switch")).toBeNull();
+    expect(el.shadowRoot?.querySelector('nsb-row[label="Cursor blink"] nsb-switch')).not.toBeNull();
   });
 
   it("failed_saves_snap_controls_back_but_rejected_typing_stays", async () => {

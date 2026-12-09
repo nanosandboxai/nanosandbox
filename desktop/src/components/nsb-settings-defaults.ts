@@ -182,15 +182,15 @@ export class NsbSettingsDefaults extends LitElement {
       class=${cardHit("defaults", "Resources & policy", q)}
       data-setting="Resources & policy"
     >
-      ${this.numberRow("vCPUs", "cpus", d.cpus === null ? "" : String(d.cpus), "agent default", "vCPU", (t, restore) => {
+      ${this.numberRow("vCPUs", "cpus", d.cpus === null ? "" : String(d.cpus), "Agent default", "vCPU", (t, restore) => {
         const v = parsed(t, "vCPUs", positiveInt);
         if (v !== undefined) void this.save({ defaults: { cpus: v } }, "vCPUs", restore);
       })}
-      ${this.numberRow("Memory", "memory", d.memory_mb === null ? "" : mbToGb(d.memory_mb), "agent default", "GB", (t, restore) => {
+      ${this.numberRow("Memory", "memory", d.memory_mb === null ? "" : mbToGb(d.memory_mb), "Agent default", "GB", (t, restore) => {
         const v = parsed(t, "Memory", gbToMb);
         if (v !== undefined) void this.save({ defaults: { memory_mb: v } }, "memory", restore);
       })}
-      ${this.numberRow("Timeout", "timeout", d.timeout_secs === null ? "" : String(d.timeout_secs), "no timeout", "seconds", (t, restore) => {
+      ${this.numberRow("Timeout", "timeout", d.timeout_secs === null ? "" : String(d.timeout_secs), "No timeout", "seconds", (t, restore) => {
         const v = parsed(t, "Timeout", positiveInt);
         if (v !== undefined) void this.save({ defaults: { timeout_secs: v } }, "timeout", restore);
       })}

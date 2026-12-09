@@ -43,3 +43,24 @@ test("cmd_n_opens_and_escape_closes_the_sheet", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();
 });
+
+// One control width: every form control of the sheet fills the same field
+// column (the Resources trio together), so they share a left and a right edge.
+test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page }) => {
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  await expect(sheet).toBeVisible();
+  const boxes = await page.locator("nsb-new-agent").evaluate((el) =>
+    [...(el.shadowRoot?.querySelectorAll(".form > .field, .form > .seg, .form > .res") ?? [])].map((c) => {
+      const r = c.getBoundingClientRect();
+      return [r.left, r.right];
+    })
+  );
+  // Model, Project, Branch, Mode, Resources, Permissions.
+  expect(boxes).toHaveLength(6);
+  for (const [left, right] of boxes) {
+    expect(Math.abs(left - boxes[0][0])).toBeLessThanOrEqual(1);
+    expect(Math.abs(right - boxes[0][1])).toBeLessThanOrEqual(1);
+  }
+});

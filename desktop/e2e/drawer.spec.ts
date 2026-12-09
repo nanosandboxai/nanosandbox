@@ -41,3 +41,25 @@ test("volumes_lists_and_confirms_remove", async ({ page }) => {
   await view.getByRole("button", { name: "Remove scratch" }).click();
   await expect(view.getByRole("alertdialog", { name: "Remove volume scratch?" })).toBeVisible();
 });
+
+// At the default 1180 × 720 window with the drawer open, the Sandboxes table
+// fits beside the drawer: no sideways scroll, every row action in view.
+test("row_actions_stay_visible_with_the_drawer_open", async ({ page }) => {
+  await openScreen(page, "sb");
+  await expect(page.locator("nsb-sandbox-drawer").getByRole("heading", { name: "claude-a3f9c1" })).toBeVisible();
+  const fit = await page.locator("nsb-sandboxes").evaluate((el) => {
+    const root = el.shadowRoot;
+    const wrap = root?.querySelector<HTMLElement>(".tablewrap");
+    if (!root || !wrap) throw new Error("no table");
+    const edge = wrap.getBoundingClientRect().right;
+    const buttons = [...root.querySelectorAll<HTMLElement>("tbody td.acts button")];
+    return {
+      scrolls: wrap.scrollWidth > wrap.clientWidth,
+      buttons: buttons.length,
+      hidden: buttons.filter((b) => b.getBoundingClientRect().right > edge + 0.5).map((b) => b.getAttribute("aria-label"))
+    };
+  });
+  expect(fit.scrolls).toBe(false);
+  expect(fit.buttons).toBeGreaterThan(6);
+  expect(fit.hidden).toEqual([]);
+});

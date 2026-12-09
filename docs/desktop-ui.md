@@ -66,9 +66,16 @@ field, switch, segmented control, slider, button) at the **right end**. Help
 text never goes under the control. The control takes at most 65 % of the row.
 
 Every input-type control in a row (text, number, select, slider, segmented
-control) has one width, `--nsb-control-width` (full width below the row's wrap
-point), so the controls of a section share a left edge. Switches and
-checkboxes sit at the right end; buttons align right.
+control) has one width, `--nsb-control-width: 280px` (a size token in
+`ui/src/tokens.css`, the same in both themes; full width under the label below
+the row's 480 px wrap point), so the controls of a card share one left and one
+right edge. Switches and checkboxes sit at the right end; buttons align right.
+Screens set no width of their own on these controls. Several input controls in
+one row break the edge: give each its own row (the terminal's *Cursor* and
+*Cursor blink*). A number field keeps its placeholder ("Agent default", "No
+timeout") left and its unit as a muted suffix ("vCPU", "GB", "seconds").
+Hand-rolled form grids (the New sandbox sheet) fill one field column, so their
+controls share a left and right edge too.
 
 ```text
 Right

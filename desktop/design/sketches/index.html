@@ -17,6 +17,7 @@
   --border:rgba(255,255,255,.08); --border-subtle:rgba(255,255,255,.05); --border-focus:rgba(255,107,107,.55);
   --scrim:rgba(8,7,13,.72);
   --sans:Inter,system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+  --nsb-control-width:280px; /* one width for every input-type control in a row (kit token) */
 }
 *{box-sizing:border-box} html,body{margin:0;height:100%}
 body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-font-smoothing:antialiased}
@@ -177,11 +178,15 @@ td .muted{color:var(--text-muted)}
 .setA .row .help{color:var(--text-muted);font-size:11.5px}
 .setA .field{min-width:0;display:inline-flex;align-items:center;gap:6px;color:var(--text-subtle)}
 .setA .seg{display:inline-flex}
+/* One control width: fields, selects, segmented controls and sliders are all --nsb-control-width, so a card's controls share one left edge. */
+.setA .row .field,.setA .row .seg,.setA .row .slider{width:var(--nsb-control-width);flex:none;justify-content:space-between}
+.setA .row .seg span{flex:1;text-align:center}
+.setA .field .fv{margin-left:auto;color:var(--text)}.setA .field .fu{margin-left:2px;font:11.5px var(--mono);color:var(--text-muted)}
 .setA .btn.sm{padding:3px 8px;font-size:11.5px}
 .setA .tog{width:30px;height:17px;border-radius:9px;background:var(--border);position:relative;display:inline-block;vertical-align:middle}
 .setA .tog::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:var(--text-muted)}
 .setA .tog.on{background:rgba(var(--accent-rgb),.55)}.setA .tog.on::after{left:15px;background:#fff}
-.setA .slider{display:inline-flex;align-items:center;gap:10px}.setA .slider .track{width:160px;height:4px;border-radius:2px;background:var(--border);position:relative}
+.setA .slider{display:inline-flex;align-items:center;gap:10px}.setA .slider .track{flex:1;height:4px;border-radius:2px;background:var(--border);position:relative}
 .setA .slider .track i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--accent)}.setA .slider .track b{position:absolute;top:-5px;width:14px;height:14px;border-radius:50%;background:#fff;border:2px solid var(--accent)}
 .setA .chip{font:10.5px var(--mono);padding:1px 6px;border-radius:4px;border:1px solid var(--border);color:var(--text-subtle);white-space:nowrap}
 .setA .chip.ok{color:var(--ok);border-color:rgba(110,231,183,.3)}.setA .chip.w{color:var(--warn);border-color:rgba(252,211,77,.3)}.setA .chip.e{color:var(--err);border-color:rgba(241,76,76,.3)}.setA .chip.v{color:var(--accent-2);border-color:rgba(139,123,255,.35)}
@@ -460,7 +465,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
       <label>Model</label><div class="field">claude-opus-4 <svg class="b s"><use href="#b-chev"/></svg></div>
       <label>Project</label><div class="field">~/devdone-labs/nanosandbox <svg class="b s"><use href="#b-chev"/></svg> &nbsp;<span style="color:var(--text-muted)">(git, clean)</span></div>
       <label>Branch</label><div class="field">nanosb/&lt;auto&gt;</div>
-      <label>Mode</label><div class="seg" style="width:max-content"><span class="on">Interactive</span><span>Headless (-p)</span></div>
+      <label>Mode</label><div class="seg"><span class="on" style="flex:1;text-align:center">Interactive</span><span style="flex:1;text-align:center">Headless (-p)</span></div>
       <label>Resources</label><div style="display:flex;gap:8px"><div class="field" style="min-width:0;flex:1">2 vCPU</div><div class="field" style="min-width:0;flex:1">2 GB</div><div class="field" style="min-width:0;flex:1">no timeout</div></div>
       <label>Permissions</label><div class="field">workspace-write <svg class="b s"><use href="#b-chev"/></svg></div>
       <label>Secrets</label><div style="display:flex;gap:6px"><span class="chip">ANTHROPIC_API_KEY <svg class="b s"><use href="#b-dot"/></svg></span><span class="chip">GITHUB_TOKEN <svg class="b s"><use href="#b-dot"/></svg></span><span class="chip" style="color:var(--text-muted)"><svg class="b s"><use href="#b-plus"/></svg>add</span></div>
@@ -555,7 +560,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 7 SETTINGS (Variant A, the decision record is settings-variants.html) -->
-<section class="screen" id="set" data-note="Settings = Variant A “Sidebar sections” (settings-variants.html): a 220 px sub-navigation with a “Find a setting” filter (filters the list, jumps to the first matching setting and highlights it), grouped headers and the rail's monochrome stroke icons (muted; accent tint + indicator when active); one section at a time on the right as cards of rows — label and help on the left, the control at the right end. Everything is saved to $NANOSB_HOME/desktop/settings.json by the app's Rust core; provider key values live only in the OS keychain. Click a section to switch.">
+<section class="screen" id="set" data-note="Settings = Variant A “Sidebar sections” (settings-variants.html): a 220 px sub-navigation with a “Find a setting” filter (filters the list, jumps to the first matching setting and highlights it), grouped headers and the rail's monochrome stroke icons (muted; accent tint + indicator when active); one section at a time on the right as cards of rows — label and help on the left, the control at the right end; text, number, select, slider and segmented controls share one width (--nsb-control-width, 280 px), so a card's controls share one left edge. Everything is saved to $NANOSB_HOME/desktop/settings.json by the app's Rust core; provider key values live only in the OS keychain. Click a section to switch.">
 <div class="win" data-rail="set">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -588,9 +593,9 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
         </div>
         <div class="card">
           <h4>Resources &amp; policy</h4><p class="hint">Blank uses each agent's built-in value.</p>
-          <div class="row"><label>vCPUs</label><span><span class="field">agent default</span></span></div>
-          <div class="row"><label>Memory</label><span><span class="field">4 GB</span></span></div>
-          <div class="row"><label>Timeout</label><span><span class="field">no timeout</span></span></div>
+          <div class="row"><label>vCPUs</label><span><span class="field"><span>Agent default</span><span class="fu">vCPU</span></span></span></div>
+          <div class="row"><label>Memory</label><span><span class="field"><span class="fv">4</span><span class="fu">GB</span></span></span></div>
+          <div class="row"><label>Timeout</label><span><span class="field"><span>No timeout</span><span class="fu">seconds</span></span></span></div>
           <div class="row"><div class="lab"><label>Permissions</label><span class="help">default · accept-edits · allow-all (<span class="mono">/add --permissions</span>)</span></div><span><span class="field">default <svg class="b s"><use href="#b-chev"/></svg></span></span></div>
         </div>
       </div>
@@ -647,8 +652,9 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
         <div class="card">
           <h4>Terminal</h4><p class="hint">Applies to every open terminal.</p>
           <div class="row"><label>Font size</label><span class="slider"><span class="track"><i style="width:20%"></i><b style="left:17%"></b></span><span class="mono">12 px</span></span></div>
-          <div class="row"><label>Scrollback</label><span><span class="field mono">5 000</span> <span class="muted">lines</span></span></div>
-          <div class="row"><label>Cursor</label><span><span class="seg"><span class="on">Block</span><span>Bar</span><span>Underline</span></span> <span class="tog on" style="margin-left:8px"></span> <span class="muted">Blink</span></span></div>
+          <div class="row"><label>Scrollback</label><span><span class="field mono"><span class="fv">5 000</span><span class="fu">lines</span></span></span></div>
+          <div class="row"><label>Cursor</label><span><span class="seg"><span class="on">Block</span><span>Bar</span><span>Underline</span></span></span></div>
+          <div class="row"><label>Cursor blink</label><span><span class="tog on"></span></span></div>
         </div>
         <div class="card">
           <h4>Keyboard shortcuts</h4>

@@ -115,6 +115,49 @@ test("terminal_settings_save_and_persist", async ({ page }) => {
   await expect(view.getByRole("switch", { name: "Cursor blink" })).toHaveAttribute("aria-checked", "false");
 });
 
+/**
+ * Every input-type kit control (text, number, select, slider, segmented) in
+ * each card of the open Settings section: [card, left, right] per control.
+ */
+const cardControls = (view: ReturnType<Page["locator"]>) =>
+  view.locator("nsb-card").evaluateAll((cards) =>
+    cards.map((card) => ({
+      card: card.getAttribute("aria-label") ?? card.getAttribute("heading") ?? "",
+      boxes: [...card.querySelectorAll("nsb-text-field, nsb-select, nsb-slider, nsb-segmented")].map((el) => {
+        const r = el.getBoundingClientRect();
+        return [r.left, r.right];
+      })
+    }))
+  );
+
+// One control width (--nsb-control-width): in every card the input-type
+// controls share one left and one right edge, in both themes.
+for (const theme of ["dark", "light"]) {
+  test(`settings_controls_align_in_each_card_${theme}`, async ({ page }) => {
+    const view = await openSettings(page, "defaults");
+    await page.evaluate((t) => document.documentElement.setAttribute("data-theme", t), theme);
+    let checked = 0;
+    for (const section of [/^Sandboxes/, /Runtime & storage/, /Terminal & appearance/]) {
+      await view.getByRole("button", { name: section }).click();
+      await expect(view.getByRole("button", { name: section })).toHaveAttribute("aria-current", "page");
+      // Let the catalog-driven rows (Default model) render.
+      await expect(view.locator("nsb-card").first()).toBeVisible();
+      await page.waitForTimeout(100);
+      for (const { card, boxes } of await cardControls(view)) {
+        for (const [left, right] of boxes) {
+          expect(Math.abs(left - boxes[0][0]), `${card}: left edge`).toBeLessThanOrEqual(1);
+          expect(Math.abs(right - boxes[0][1]), `${card}: right edge`).toBeLessThanOrEqual(1);
+          expect(Math.round(right - left), `${card}: width`).toBe(280);
+          checked++;
+        }
+      }
+    }
+    // Sandboxes: agent, project, 4 models, vCPUs, memory, timeout, permissions;
+    // Terminal & appearance: theme, layout, font size, scrollback, cursor.
+    expect(checked).toBeGreaterThanOrEqual(13);
+  });
+}
+
 // Parity captures for desktop/design/parity (NSB_PARITY=1 npx playwright test e2e/settings.spec.ts).
 for (const section of ["keys", "defaults", "storage", "terminal", "about"]) {
   test(`parity_settings_${section}`, async ({ page }) => {

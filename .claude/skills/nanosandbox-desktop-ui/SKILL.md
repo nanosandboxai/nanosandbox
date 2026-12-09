@@ -73,9 +73,16 @@ The control is at most 65 % of the row width. Applies to every Settings section
 and every future form.
 
 **One control width.** Every input-type control in an `nsb-row` (text, number,
-select, slider, segmented) uses the same width, `--nsb-control-width` (full
-width below the row's wrap point), so the controls of a section share one left
-edge. Switches and checkboxes sit at the right end; buttons align right.
+select, slider, segmented) uses the same width, `--nsb-control-width: 280px`
+(`ui/src/tokens.css`, both themes; full width under the label below the row's
+480 px wrap point), so the controls of a card share one left and right edge.
+Switches and checkboxes sit at the right end; buttons align right. Never set a
+width on these controls in a screen (no per-section overrides); one input
+control per row (split e.g. *Cursor* / *Cursor blink*). Number fields: the
+placeholder says what blank means ("Agent default", "No timeout"), the unit
+goes in the `suffix` slot. Hand-rolled form grids fill one field column.
+Checked by `ui/tests/control-width.test.ts`, `desktop/e2e/kit-rows.spec.ts`
+and `desktop/e2e/settings.spec.ts`.
 
 **Create and edit open a dialog or sheet.** A create or edit flow opens an
 `nsb-dialog` (short) or `nsb-sheet` (more room), never a form that appears

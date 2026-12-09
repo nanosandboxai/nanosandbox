@@ -381,7 +381,12 @@ describe("sandbox defaults section", () => {
 
     const cpus = root?.querySelector<NsbTextField>("nsb-text-field#cpus");
     if (!cpus) throw new Error("no cpus");
-    expect([cpus.type, cpus.placeholder]).toEqual(["number", "agent default"]);
+    expect([cpus.type, cpus.placeholder]).toEqual(["number", "Agent default"]);
+    // Placeholder and unit are separate: the unit is the field's muted suffix.
+    const unitOf = (id: string) => root?.querySelector(`nsb-text-field#${id} [slot="suffix"]`)?.textContent;
+    expect([unitOf("cpus"), unitOf("memory"), unitOf("timeout")]).toEqual(["vCPU", "GB", "seconds"]);
+    expect(root?.querySelector<NsbTextField>("nsb-text-field#memory")?.placeholder).toBe("Agent default");
+    expect(root?.querySelector<NsbTextField>("nsb-text-field#timeout")?.placeholder).toBe("No timeout");
     change(cpus, { value: "4" });
     await vi.waitFor(() => expect(b.patches[2]).toEqual({ defaults: { cpus: 4 } }));
     change(root?.querySelector("nsb-text-field#memory"), { value: "4" });

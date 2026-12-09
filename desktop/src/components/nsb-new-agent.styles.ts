@@ -174,14 +174,16 @@ export const newAgentStyles = css`
     margin-left: 6px;
     white-space: nowrap;
   }
+  /* Fills the field column like every other control of the form (one width,
+     one left and right edge); the options share it equally. */
   .seg {
     display: flex;
-    width: max-content;
     border: 1px solid var(--border);
     border-radius: 6px;
     overflow: hidden;
   }
   .seg button {
+    flex: 1 1 0;
     padding: 4px 10px;
     font: 12px/1.45 var(--sans);
     color: var(--text-muted);

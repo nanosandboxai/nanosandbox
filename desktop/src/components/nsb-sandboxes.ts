@@ -44,6 +44,14 @@ export const COLUMN_WIDTHS = [17.6, 20.42, 11.08, 9.11, 8.94, 11.33, 8.35, 13.17
 /** The table's natural width (px); narrower windows scroll it. */
 export const TABLE_MIN_WIDTH = 760;
 
+/**
+ * The table's width (px) with the drawer open: the 700 px beside the 420 px
+ * drawer at the default 1180 px window, so every row action stays in view.
+ * Cells pad 8 px instead of 12 and the actions pack tighter (3 × 28 px + 2 ×
+ * 2 px gap + 4 px = 92 px, inside the 13.17 % column).
+ */
+export const TABLE_MIN_WIDTH_DRAWER = 700;
+
 /** CPU samples kept per sandbox for the table's sparkline. */
 export const SPARK_SAMPLES = 5;
 
@@ -221,6 +229,21 @@ export class NsbSandboxes extends LitElement {
     /* The row actions: 28 px icon buttons, so less padding keeps the row height. */
     td.acts {
       padding: 4px 8px 4px 4px;
+    }
+    /* Drawer open: narrower, so every row action stays in view beside it. */
+    .split.open table {
+      min-width: ${TABLE_MIN_WIDTH_DRAWER}px;
+    }
+    .split.open th,
+    .split.open td {
+      padding-left: 8px;
+      padding-right: 8px;
+    }
+    .split.open td.acts {
+      padding: 4px 4px 4px 0;
+    }
+    .split.open .rowact {
+      gap: 2px;
     }
     /* Fixed columns: a long name or image is cut, not spread over its neighbours. */
     td:nth-child(-n + 2) {

@@ -7,7 +7,9 @@ import "@nanosandbox/ui/section";
  * > `nsb-row`, Variant A of desktop/design/sketches/settings-variants.html):
  * the sketch's 12 px rhythm between the page head and the cards, a rich card
  * hint (mono spans), the "Find a setting" highlight, inline notices, the
- * tables (Keys, Keyboard shortcuts) and the mono / muted text roles.
+ * tables (Keys, Keyboard shortcuts) and the mono / muted text roles. The
+ * row controls keep the kit's one width (`--nsb-control-width`): no width
+ * overrides here or in a section.
  */
 export const settingsStyles = css`
   :host {
@@ -93,13 +95,5 @@ export const settingsStyles = css`
     color: var(--accent);
     text-decoration: none;
     cursor: pointer;
-  }
-  /* Room for the longest value ("First in the list (Claude Code)", a
-     placeholder plus its unit and stepper). */
-  nsb-row nsb-select {
-    width: 260px;
-  }
-  nsb-text-field[type="number"] {
-    width: 200px;
   }
 `;

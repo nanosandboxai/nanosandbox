@@ -409,8 +409,8 @@ Every choice is saved by the Rust core to `settings.json` (see
   `localStorage` is moved there once, `appearance.theme_migrated`), the
   default Workspace layout (Tabs / Grid: the layout of a workspace that starts
   with no panes; the Workspace's own toggle still switches), the terminal
-  font size (10–20 px), scrollback (1,000–100,000 lines) and cursor (block /
-  bar / underline, blink) — applied live to every open terminal and to new
+  font size (10–20 px), scrollback (1,000–100,000 lines), cursor style (block /
+  bar / underline) and cursor blink (its own row) — applied live to every open terminal and to new
   ones — and the keyboard shortcuts with this platform's modifier.
 - **About** — the logo, app and runtime versions, licence and links (opened in
   the browser).
