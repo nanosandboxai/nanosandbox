@@ -10,7 +10,10 @@ import { storageSummary } from "../ipc/settings";
 import { bytes, outdatedMessage } from "../format";
 import "./nsb-cmd-output";
 import type { CmdConfirm, CmdResult } from "./nsb-cmd-output";
-import { cardTitle, settingRow } from "./settings-row";
+import "@nanosandbox/ui/button";
+import "@nanosandbox/ui/chip";
+import "@nanosandbox/ui/dialog";
+import { cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 
 /** How the Settings page names where the helper came from. */
@@ -87,6 +90,7 @@ export class NsbSettingsStorage extends LitElement {
     imageBytes: { state: true },
     gcResult: { state: true },
     gcConfirm: { state: true },
+    asking: { state: true },
     busy: { state: true }
   };
 
@@ -98,7 +102,10 @@ export class NsbSettingsStorage extends LitElement {
   /** The image cache's size (`image_list`), when the runtime has `images`. */
   imageBytes: number | null = null;
   gcResult: CmdResult | null = null;
+  /** `/gc`'s confirm (kept while its dialog fades out). */
   gcConfirm: CmdConfirm | null = null;
+  /** The cleanup dialog is open. */
+  asking = false;
   busy = false;
   private imagesFor: SettingsSnapshot | null = null;
 
@@ -144,6 +151,18 @@ export class NsbSettingsStorage extends LitElement {
         margin: 10px 0 0;
         max-height: none;
       }
+      ul {
+        margin: 0;
+        padding: 8px 10px 8px 26px;
+        max-height: 180px;
+        overflow: auto;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--bg-elevated);
+        font: 11.5px/1.6 var(--mono);
+        color: var(--text-subtle);
+        overflow-wrap: anywhere;
+      }
     `
   ];
 
@@ -185,7 +204,8 @@ export class NsbSettingsStorage extends LitElement {
     try {
       const { result, confirm } = gcOutcome(await commandRun(dryRun ? "/gc --dry-run" : "/gc"));
       this.gcResult = result;
-      this.gcConfirm = confirm;
+      if (confirm) this.gcConfirm = confirm;
+      this.asking = confirm !== null;
     } catch (err) {
       this.gcResult = { kind: "text", text: toApiError(err).message, error: true };
     } finally {
@@ -193,8 +213,11 @@ export class NsbSettingsStorage extends LitElement {
     }
   }
 
-  private async gcConfirmed(c: CmdConfirm): Promise<void> {
-    this.gcConfirm = null;
+  /** The cleanup dialog closed: run `/gc` when its button closed it. */
+  private async gcClosed(value: string): Promise<void> {
+    this.asking = false;
+    const c = this.gcConfirm;
+    if (value !== "confirm" || !c) return;
     this.busy = true;
     try {
       this.gcResult = gcOutcome(await commandConfirm(c.action)).result;
@@ -229,22 +252,22 @@ export class NsbSettingsStorage extends LitElement {
     const rt = s.runtime;
     if (!rt) return html`<div class="notice" role="alert">No runtime: ${s.runtime_error?.message ?? "unknown"}</div>`;
     return html`${rt.outdated ? html`<div class="warnbox" role="alert">${outdatedMessage(rt.runtime_version, rt.app_version)}</div>` : nothing}
-      ${settingRow("storage", "Version", q, html`${rt.runtime_version} · protocol ${rt.protocol_version}${rt.compatible ? "" : html` <span class="chip e">incompatible</span>`}`)}
-      ${settingRow("storage", "Source", q, SOURCE_LABEL[rt.source])}
-      ${settingRow("storage", "Helper socket", q, html`<span class="mono">${rt.helper_socket}</span>`)}
-      ${settingRow("storage", "Capabilities", q, html`${rt.capabilities.map((c) => html`<span class="chip">${c}</span>`)}`)}`;
+      ${findRow("storage", "Version", q, html`<span>${rt.runtime_version} · protocol ${rt.protocol_version}</span>${rt.compatible ? nothing : html`<nsb-chip tone="error">incompatible</nsb-chip>`}`)}
+      ${findRow("storage", "Source", q, html`<span>${SOURCE_LABEL[rt.source]}</span>`)}
+      ${findRow("storage", "Helper socket", q, html`<span class="mono">${rt.helper_socket}</span>`)}
+      ${findRow("storage", "Capabilities", q, html`${rt.capabilities.map((c) => html`<nsb-chip>${c}</nsb-chip>`)}`)}`;
   }
 
   private renderPaths(s: SettingsSnapshot) {
     return pathRows(s).map((r) =>
-      settingRow(
+      findRow(
         "storage",
         r.label,
         this.query,
         html`<span class="mono">${r.path}</span>
-          <button class="btn sm ghost" aria-label="Reveal ${r.label}" @click=${() => void this.reveal(r.reveal)}>Reveal</button>
-          <button class="btn sm ghost" aria-label="Copy ${r.label} path" @click=${() => void this.copy(r.path)}>Copy</button>`,
-        { help: r.detail }
+          <nsb-button size="sm" variant="outline" label="Reveal ${r.label}" @click=${() => void this.reveal(r.reveal)}>Reveal</nsb-button>
+          <nsb-button size="sm" variant="outline" label="Copy ${r.label} path" @click=${() => void this.copy(r.path)}>Copy</nsb-button>`,
+        r.detail
       )
     );
   }
@@ -253,8 +276,7 @@ export class NsbSettingsStorage extends LitElement {
     const q = this.query;
     const u = this.usage;
     const total = u?.total_bytes ?? 0;
-    return html`<section class="card" aria-label="Disk usage">
-      ${cardTitle("storage", "Disk usage", q)}
+    return html`<nsb-card role="region" aria-label="Disk usage" heading="Disk usage" class=${cardHit("storage", "Disk usage", q)} data-setting="Disk usage">
       <p class="hint">
         Everything under <span class="mono">${u?.home ?? this.snap?.nanosb_home ?? "NANOSB_HOME"}</span>${u?.disk_free_bytes != null ? ` · ${bytes(u.disk_free_bytes)} free on this disk` : ""}.
       </p>
@@ -265,49 +287,59 @@ export class NsbSettingsStorage extends LitElement {
             </div>
             <div class="legend">${u.categories.map((c) => html`<span style="--c:${CATEGORY_COLOR[c.label] ?? "#8f8999"}">${title(c.label)} ${bytes(c.bytes)}</span>`)}</div>`
         : html`<div class="muted">Measuring…</div>`}
-      ${settingRow(
+      ${findRow(
         "storage",
         "Image cache",
         q,
-        this.imageBytes === null ? html`<span class="muted">Needs the runtime's <span class="mono">images</span> capability</span>` : bytes(this.imageBytes)
+        this.imageBytes === null ? html`<span class="muted">Needs the runtime's <span class="mono">images</span> capability</span>` : html`<span>${bytes(this.imageBytes)}</span>`
       )}
-    </section>`;
+    </nsb-card>`;
   }
 
   private renderCleanup() {
     const q = this.query;
-    return html`<section class="card" aria-label="Cleanup">
-      ${cardTitle("storage", "Cleanup", q)}
+    const c = this.gcConfirm;
+    return html`<nsb-card role="region" aria-label="Cleanup" heading="Cleanup" class=${cardHit("storage", "Cleanup", q)} data-setting="Cleanup">
       <p class="hint">Removes only stopped sandboxes this app created (<span class="mono">/gc</span>); asks first.</p>
       <div class="actions">
-        <button class="btn" ?disabled=${this.busy} @click=${() => void this.gc(true)}>Preview cleanup</button>
-        <button class="btn danger" ?disabled=${this.busy} @click=${() => void this.gc(false)}>Clean up…</button>
+        <nsb-button ?disabled=${this.busy} @click=${() => void this.gc(true)}>Preview cleanup</nsb-button>
+        <nsb-button variant="danger" ?disabled=${this.busy} @click=${() => void this.gc(false)}>Clean up…</nsb-button>
       </div>
       ${this.gcResult ? html`<nsb-cmd-output .result=${this.gcResult} @nsb-dismiss=${() => (this.gcResult = null)}></nsb-cmd-output>` : nothing}
-      <nsb-cmd-confirm
-        .confirm=${this.gcConfirm}
-        @nsb-cancel=${() => (this.gcConfirm = null)}
-        @nsb-confirm=${() => this.gcConfirm && void this.gcConfirmed(this.gcConfirm)}
-      ></nsb-cmd-confirm>
-    </section>`;
+      <nsb-dialog
+        heading=${c?.title ?? ""}
+        tone="danger"
+        .open=${this.asking}
+        @close=${(e: CustomEvent<{ value: string }>) => void this.gcClosed(e.detail.value)}
+      >
+        ${c?.body ?? ""}
+        ${c && c.items.length > 0 ? html`<ul slot="body" aria-label="Affected">${c.items.map((i) => html`<li>${i}</li>`)}</ul>` : nothing}
+        <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
+        <nsb-button slot="actions" variant="danger" solid data-close="confirm">${c?.confirm ?? ""}</nsb-button>
+      </nsb-dialog>
+    </nsb-card>`;
   }
 
   render() {
     const s = this.snap;
     const q = this.query;
-    return html`<div><h2 class="h2">Runtime &amp; storage</h2><div class="sub">The shared runtime helper and what Nanosandbox keeps on disk.</div></div>
+    return html`<nsb-section heading="Runtime &amp; storage" sub="The shared runtime helper and what Nanosandbox keeps on disk.">
       ${this.note ? html`<div class="note" role="status">${this.note}</div>` : nothing}
-      <section class="card" aria-label="Runtime">
-        ${cardTitle("storage", "Runtime", q)}
-        <p class="hint">One helper serves every Nanosandbox front end on this NANOSB_HOME (CLI, TUI, SDKs, this app), so the app never restarts or stops it.</p>
+      <nsb-card
+        role="region"
+        aria-label="Runtime"
+        heading="Runtime"
+        hint="One helper serves every Nanosandbox front end on this NANOSB_HOME (CLI, TUI, SDKs, this app), so the app never restarts or stops it."
+        class=${cardHit("storage", "Runtime", q)}
+        data-setting="Runtime"
+      >
         ${s ? this.renderRuntime(s) : nothing}
-      </section>
-      <section class="card" aria-label="Data location">
-        ${cardTitle("storage", "Data location", q)}
-        <p class="hint">Where Nanosandbox and this app keep their files.</p>
+      </nsb-card>
+      <nsb-card role="region" aria-label="Data location" heading="Data location" hint="Where Nanosandbox and this app keep their files." class=${cardHit("storage", "Data location", q)} data-setting="Data location">
         ${s ? this.renderPaths(s) : nothing}
-      </section>
-      ${this.renderUsage()} ${this.renderCleanup()}`;
+      </nsb-card>
+      ${this.renderUsage()} ${this.renderCleanup()}
+    </nsb-section>`;
   }
 }
 

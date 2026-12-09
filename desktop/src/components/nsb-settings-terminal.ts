@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
 import { toApiError } from "../ipc/client";
 import type { CursorStyle } from "../ipc/bindings/CursorStyle";
@@ -8,7 +9,15 @@ import type { SettingsPatch } from "../ipc/settings";
 import { THEMES, themeSet, type Theme } from "../theme";
 import { keymap } from "../keymap";
 import { defaultSettings, patchSettings } from "../settings";
-import { cardTitle, settingRow } from "./settings-row";
+import "@nanosandbox/ui/segmented";
+import "@nanosandbox/ui/slider";
+import "@nanosandbox/ui/switch";
+import "@nanosandbox/ui/text-field";
+import type { SegmentedOption } from "@nanosandbox/ui/segmented";
+import type { NumberDetail } from "@nanosandbox/ui/slider";
+import type { CheckedDetail } from "@nanosandbox/ui/switch";
+import type { ValueDetail } from "@nanosandbox/ui/text-field";
+import { cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 
 const THEME_LABEL: Record<Theme, string> = { dark: "Dark", light: "Light", system: "System" };
@@ -44,10 +53,6 @@ export class NsbSettingsTerminal extends LitElement {
         color: var(--text);
         width: 40%;
       }
-      input[type="range"] {
-        width: 160px;
-        accent-color: var(--accent);
-      }
     `
   ];
 
@@ -61,78 +66,84 @@ export class NsbSettingsTerminal extends LitElement {
   }
 
   private seg<T extends string>(label: string, values: readonly T[], names: Record<T, string>, current: T, pick: (v: T) => void) {
-    return html`<div class="seg" role="group" aria-label=${label}>
-      ${values.map((v) => html`<button class=${v === current ? "on" : ""} aria-pressed=${v === current ? "true" : "false"} @click=${() => pick(v)}>${names[v]}</button>`)}
-    </div>`;
+    const options: SegmentedOption[] = values.map((v) => ({ value: v, label: names[v] }));
+    return html`<nsb-segmented label=${label} .options=${options} .value=${live(current)} @change=${(e: CustomEvent<ValueDetail>) => {
+      const v = values.find((x) => x === e.detail.value);
+      if (v !== undefined) pick(v);
+    }}></nsb-segmented>`;
   }
 
   private renderAppearance() {
     const q = this.query;
     const a = this.settings.appearance;
-    return html`<section class="card" aria-label="Appearance">
-      ${cardTitle("terminal", "Appearance", q)}
+    return html`<nsb-card role="region" aria-label="Appearance" heading="Appearance" class=${cardHit("terminal", "Appearance", q)} data-setting="Appearance">
       <p class="hint">Also <span class="mono">/theme dark|light|system</span> in the Workspace.</p>
-      ${settingRow("terminal", "Theme", q, this.seg("Theme", THEMES, THEME_LABEL, a.theme, (t) => themeSet(t)))}
-      ${settingRow(
+      ${findRow("terminal", "Theme", q, this.seg("Theme", THEMES, THEME_LABEL, a.theme, (t) => themeSet(t)))}
+      ${findRow(
         "terminal",
         "Default workspace layout",
         q,
         this.seg("Default workspace layout", ["tabs", "grid"] as const, LAYOUT_LABEL, a.default_layout, (l) => void this.save({ appearance: { default_layout: l } })),
-        { help: "For a new (empty) workspace at launch; the Workspace's own toggle still switches." }
+        "For a new (empty) workspace at launch; the Workspace's own toggle still switches."
       )}
-    </section>`;
+    </nsb-card>`;
   }
 
   private renderTerminal() {
     const q = this.query;
     const t = this.settings.terminal;
-    return html`<section class="card" aria-label="Terminal">
-      ${cardTitle("terminal", "Terminal", q)}
-      <p class="hint">Applies to every open terminal and to new ones.</p>
-      ${settingRow(
+    return html`<nsb-card role="region" aria-label="Terminal" heading="Terminal" hint="Applies to every open terminal and to new ones." class=${cardHit("terminal", "Terminal", q)} data-setting="Terminal">
+      ${findRow(
         "terminal",
         "Font size",
         q,
-        html`<input id="font-size" type="range" min=${FONT_SIZE.min} max=${FONT_SIZE.max} step="1" .value=${String(t.font_size)} @change=${(e: Event) => void this.save({ terminal: { font_size: Number((e.target as HTMLInputElement).value) } })} /><span class="mono">${t.font_size} px</span>`,
-        { forId: "font-size" }
+        html`<nsb-slider
+          id="font-size"
+          min=${FONT_SIZE.min}
+          max=${FONT_SIZE.max}
+          step="1"
+          unit=" px"
+          .value=${t.font_size}
+          @change=${(e: CustomEvent<NumberDetail>) => void this.save({ terminal: { font_size: e.detail.value } })}
+        ></nsb-slider>`
       )}
-      ${settingRow(
+      ${findRow(
         "terminal",
         "Scrollback",
         q,
-        html`<input id="scrollback" class="field mono" type="number" min=${SCROLLBACK.min} max=${SCROLLBACK.max} step="1000" .value=${String(t.scrollback)} @change=${(e: Event) => {
-            const v = Number((e.target as HTMLInputElement).value);
-            if (!Number.isInteger(v) || v < SCROLLBACK.min || v > SCROLLBACK.max) {
-              this.error = `Scrollback must be ${SCROLLBACK.min.toLocaleString("en-US")}–${SCROLLBACK.max.toLocaleString("en-US")} lines`;
-              return;
-            }
-            void this.save({ terminal: { scrollback: v } });
-          }} /><span class="muted">lines</span>`,
-        { forId: "scrollback" }
+        html`<nsb-text-field id="scrollback" type="number" mono step="1000" .value=${String(t.scrollback)} @change=${(e: CustomEvent<ValueDetail>) => {
+          const v = Number(e.detail.value);
+          if (!Number.isInteger(v) || v < SCROLLBACK.min || v > SCROLLBACK.max) {
+            this.error = `Scrollback must be ${SCROLLBACK.min.toLocaleString("en-US")}–${SCROLLBACK.max.toLocaleString("en-US")} lines`;
+            return;
+          }
+          void this.save({ terminal: { scrollback: v } });
+        }}><span slot="suffix" class="muted">lines</span></nsb-text-field>`
       )}
-      ${settingRow(
+      ${findRow(
         "terminal",
         "Cursor",
         q,
         html`${this.seg("Cursor style", ["block", "bar", "underline"] as const, CURSOR_LABEL, t.cursor_style, (c) => void this.save({ terminal: { cursor_style: c } }))}
-          <button class="tog ${t.cursor_blink ? "on" : ""}" role="switch" aria-checked=${t.cursor_blink ? "true" : "false"} aria-label="Cursor blink" @click=${() => void this.save({ terminal: { cursor_blink: !t.cursor_blink } })}></button><span class="muted">Blink</span>`
+          <nsb-switch label="Cursor blink" .checked=${live(t.cursor_blink)} @change=${(e: CustomEvent<CheckedDetail>) => void this.save({ terminal: { cursor_blink: e.detail.checked } })}></nsb-switch
+          ><span class="muted" aria-hidden="true">Blink</span>`
       )}
-    </section>`;
+    </nsb-card>`;
   }
 
   render() {
     const q = this.query;
-    return html`<div><h2 class="h2">Terminal &amp; appearance</h2><div class="sub">How the app and its terminals look. Changes apply right away.</div></div>
+    return html`<nsb-section heading="Terminal &amp; appearance" sub="How the app and its terminals look. Changes apply right away.">
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       ${this.renderAppearance()} ${this.renderTerminal()}
-      <section class="card" aria-label="Keyboard shortcuts">
-        ${cardTitle("terminal", "Keyboard shortcuts", q)}
+      <nsb-card role="region" aria-label="Keyboard shortcuts" heading="Keyboard shortcuts" class=${cardHit("terminal", "Keyboard shortcuts", q)} data-setting="Keyboard shortcuts">
         <table>
           <tbody>
             ${keymap().map((k) => html`<tr><td class="keys">${k.keys}</td><td>${k.action}</td></tr>`)}
           </tbody>
         </table>
-      </section>`;
+      </nsb-card>
+    </nsb-section>`;
   }
 }
 

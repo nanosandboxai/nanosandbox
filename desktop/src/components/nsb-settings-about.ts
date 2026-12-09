@@ -3,7 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { boxSizing } from "../styles/shared";
 import { toApiError } from "../ipc/client";
 import type { SettingsSnapshot } from "../ipc/bindings/SettingsSnapshot";
-import { settingRow } from "./settings-row";
+import { findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 import logoUrl from "../assets/logo.svg";
 
@@ -32,6 +32,9 @@ export class NsbSettingsAbout extends LitElement {
         font-size: 15px;
         font-weight: 600;
       }
+      .brand .muted {
+        font-size: 12px;
+      }
     `
   ];
 
@@ -55,21 +58,24 @@ export class NsbSettingsAbout extends LitElement {
     const s = this.snap;
     const q = this.query;
     const rt = s?.runtime ?? null;
-    return html`<div><h2 class="h2">About</h2><div class="sub">Nanosandbox runs AI coding agents in hardware-isolated microVMs.</div></div>
-      <section class="card brand" aria-label="Nanosandbox">
-        <img class="logo" src=${logoUrl} alt="Nanosandbox" width="48" height="48" />
-        <div><div class="name">Nanosandbox</div><div class="sub">${s ? `Version ${s.app_version}` : ""}</div></div>
-      </section>
+    return html`<nsb-section heading="About" sub="Nanosandbox runs AI coding agents in hardware-isolated microVMs.">
+      <nsb-card role="region" aria-label="Nanosandbox">
+        <div class="brand">
+          <img class="logo" src=${logoUrl} alt="Nanosandbox" width="48" height="48" />
+          <div><div class="name">Nanosandbox</div><div class="muted">${s ? `Version ${s.app_version}` : ""}</div></div>
+        </div>
+      </nsb-card>
       ${s
-        ? html`<section class="card" aria-label="About">
-            ${settingRow("about", "App version", q, s.app_version)}
-            ${settingRow("about", "Runtime version", q, rt ? `${rt.runtime_version} · protocol ${rt.protocol_version}` : `— (${s.runtime_error?.message ?? "no runtime"})`)}
-            ${settingRow("about", "Licence", q, s.license)}
-            ${settingRow("about", "Repository", q, this.link(s.repository))}
-            ${settingRow("about", "Docs", q, this.link(s.docs))}
-          </section>`
+        ? html`<nsb-card role="region" aria-label="About">
+            ${findRow("about", "App version", q, html`<span>${s.app_version}</span>`)}
+            ${findRow("about", "Runtime version", q, html`<span>${rt ? `${rt.runtime_version} · protocol ${rt.protocol_version}` : `— (${s.runtime_error?.message ?? "no runtime"})`}</span>`)}
+            ${findRow("about", "Licence", q, html`<span>${s.license}</span>`)}
+            ${findRow("about", "Repository", q, this.link(s.repository))}
+            ${findRow("about", "Docs", q, this.link(s.docs))}
+          </nsb-card>`
         : nothing}
-      ${this.note ? html`<div class="notice" role="alert">${this.note}</div>` : nothing}`;
+      ${this.note ? html`<div class="notice" role="alert">${this.note}</div>` : nothing}
+    </nsb-section>`;
   }
 }
 

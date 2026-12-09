@@ -6,6 +6,9 @@ import type { SettingsSnapshot } from "../ipc/bindings/SettingsSnapshot";
 import { SECTIONS, findSettings, isSection, visibleSections, type SettingsSection } from "../settings-search";
 import { onSettings, settings, settingsReadOnly } from "../settings";
 import { ICONS, strokeIconStyles } from "./icons";
+import "@nanosandbox/ui/nav-list";
+import "@nanosandbox/ui/text-field";
+import type { ValueDetail } from "@nanosandbox/ui/text-field";
 import "./nsb-settings-defaults";
 import "./nsb-settings-keys";
 import "./nsb-settings-storage";
@@ -35,9 +38,9 @@ function rememberSection(section: SettingsSection): void {
 
 /**
  * Settings page (gear), Variant A "Sidebar sections"
- * (desktop/design/sketches/settings-variants.html): a 220 px sub-navigation
- * with "Find a setting" (filters the list, jumps to the first matching
- * setting and highlights it) and one section at a time on the right. Every
+ * (desktop/design/sketches/settings-variants.html): the kit's sidebar
+ * `nsb-nav-list` with "Find a setting" (filters the list, jumps to the first
+ * matching setting and highlights it) and one section at a time on the right. Every
  * choice is saved by the app to `$NANOSB_HOME/desktop/settings.json`.
  */
 export class NsbSettings extends LitElement {
@@ -69,94 +72,19 @@ export class NsbSettings extends LitElement {
       align-self: stretch;
       justify-self: stretch;
     }
-    nav {
+    nsb-nav-list {
       border-right: 1px solid var(--border-subtle);
-      padding: 14px 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      background: var(--bg-surface);
       min-height: 0;
       overflow: auto;
     }
+    /* The sketch's group headings are regular weight (the kit's are 600). */
+    [data-group] {
+      font-weight: 400;
+    }
     .find {
+      display: block;
+      width: auto;
       margin: 0 4px 10px;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      border: 1px solid var(--border);
-      background: var(--bg-input);
-      border-radius: 6px;
-      padding: 5px 10px;
-      color: var(--text-subtle);
-      font-size: 12px;
-    }
-    .find:focus-within {
-      border-color: var(--border-focus);
-    }
-    .find input {
-      flex: 1;
-      min-width: 0;
-      border: 0;
-      outline: 0;
-      padding: 0;
-      background: transparent;
-      color: var(--text);
-      font: inherit;
-    }
-    .find input::placeholder {
-      color: var(--text-subtle);
-      opacity: 1;
-    }
-    .grp {
-      font-size: 10.5px;
-      text-transform: uppercase;
-      letter-spacing: 0.07em;
-      color: var(--text-muted);
-      padding: 12px 10px 4px;
-    }
-    /* Items look like the main rail's: a muted monochrome stroke icon, and
-       when active the accent tint, the accent icon and the 2 px indicator. */
-    nav button {
-      position: relative;
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 7px 10px;
-      border-radius: 7px;
-      color: var(--text-subtle);
-      font: 12.5px var(--sans);
-      border: 0;
-      background: transparent;
-      text-align: left;
-      cursor: pointer;
-    }
-    nav button svg.icon {
-      color: var(--text-muted);
-    }
-    nav button:hover,
-    nav button:hover svg.icon {
-      color: var(--text);
-    }
-    nav button:focus-visible {
-      outline: 1px solid var(--border-focus);
-    }
-    nav button.on {
-      background: rgba(var(--accent-rgb), 0.12);
-      color: var(--text);
-    }
-    nav button.on svg.icon {
-      color: var(--accent);
-    }
-    nav button.on::before {
-      content: "";
-      position: absolute;
-      left: -8px;
-      top: 8px;
-      bottom: 8px;
-      width: 2px;
-      border-radius: 2px;
-      background: var(--accent);
     }
     .none {
       padding: 8px 10px;
@@ -173,7 +101,7 @@ export class NsbSettings extends LitElement {
       margin-bottom: 12px;
       border-radius: 6px;
       font-size: 12px;
-      background: rgba(241, 76, 76, 0.1);
+      background: rgba(var(--err-rgb), 0.1);
       color: var(--err);
     }
   `;
@@ -215,36 +143,42 @@ export class NsbSettings extends LitElement {
     await this.updateComplete;
     const page = this.shadowRoot?.querySelector(".content > :last-child");
     if (page instanceof LitElement) await page.updateComplete;
-    const target = page?.shadowRoot?.querySelector(".hit, mark");
+    const target = page?.shadowRoot?.querySelector(".hit");
     target?.scrollIntoView({ block: "nearest" });
   }
 
   private renderNav() {
     const shown = visibleSections(this.query);
     let group = "";
-    return html`<nav aria-label="Settings sections">
-      <label class="find">⌕<input
-          type="search"
-          placeholder="Find a setting"
-          aria-label="Find a setting"
-          .value=${this.query}
-          @input=${(e: Event) => void this.find((e.target as HTMLInputElement).value)}
-          @keydown=${(e: KeyboardEvent) => {
-            if (e.key === "Escape" && this.query !== "") {
-              e.stopPropagation();
-              void this.find("");
-            }
-          }}
-      /></label>
+    return html`<nsb-nav-list
+      label="Settings sections"
+      .value=${this.section}
+      @change=${(e: CustomEvent<ValueDetail>) => {
+        // The filter field's own change events bubble through the list too.
+        if (e.target === e.currentTarget && isSection(e.detail.value)) this.select(e.detail.value);
+      }}
+    >
+      <nsb-text-field
+        class="find"
+        type="search"
+        label="Find a setting"
+        placeholder="Find a setting"
+        .value=${this.query}
+        @input=${(e: CustomEvent<ValueDetail>) => void this.find(e.detail.value)}
+        @keydown=${(e: KeyboardEvent) => {
+          if (e.key === "Escape" && this.query !== "") {
+            e.stopPropagation();
+            void this.find("");
+          }
+        }}
+      ></nsb-text-field>
       ${shown.length === 0 ? html`<div class="none" role="status">No setting matches “${this.query}”.</div>` : nothing}
       ${shown.map((s) => {
-        const head = s.group !== group ? html`<div class="grp">${s.group}</div>` : nothing;
+        const head = s.group !== group ? html`<div data-group>${s.group}</div>` : nothing;
         group = s.group;
-        return html`${head}<button class=${s.key === this.section ? "on" : ""} aria-current=${s.key === this.section ? "page" : "false"} @click=${() => this.select(s.key)}>
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[s.icon]}</svg>${s.title}
-          </button>`;
+        return html`${head}<nsb-nav-item value=${s.key}><svg slot="icon" class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[s.icon]}</svg>${s.title}</nsb-nav-item>`;
       })}
-    </nav>`;
+    </nsb-nav-list>`;
   }
 
   private renderSection() {

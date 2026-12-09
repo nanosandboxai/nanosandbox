@@ -11,7 +11,10 @@ import { keymap } from "../src/keymap";
 import { defaultSettings, loadSettings, resetSettingsForTests, settings } from "../src/settings";
 import { SECTIONS, findSettings, visibleSections, type SettingsSection } from "../src/settings-search";
 import { ICONS } from "../src/components/icons";
-import { settingsStyles } from "../src/components/settings.styles";
+import type { NsbRow } from "@nanosandbox/ui/row";
+import type { NsbSelect } from "@nanosandbox/ui/select";
+import type { NsbTextField } from "@nanosandbox/ui/text-field";
+import type { NsbCard } from "@nanosandbox/ui/card";
 
 type El = InstanceType<typeof NsbSettings>;
 
@@ -117,10 +120,19 @@ function page(el: El): HTMLElement & { updateComplete: Promise<boolean> } {
 }
 
 const text = (node: Element | ShadowRoot | null | undefined) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
-const card = (el: El, name: string) => page(el).shadowRoot?.querySelector<HTMLElement>(`section[aria-label="${name}"]`);
+const card = (el: El, name: string) => page(el).shadowRoot?.querySelector<NsbCard>(`nsb-card[aria-label="${name}"]`);
+/** An `nsb-row` as "label value": its label and its slotted controls' text. */
+const rowText = (r: NsbRow) => [r.label, ...[...r.children].filter((c) => c.slot === "").map((c) => text(c))].join(" ").trim();
 /** A card's rows as "label value" strings. */
-const rows = (node: Element | null | undefined) => [...(node?.querySelectorAll(".row") ?? [])].map((r) => text(r));
-const navItems = (el: El) => [...(el.shadowRoot?.querySelectorAll("nav button") ?? [])].map((b) => text(b));
+const rows = (node: Element | null | undefined) => [...(node?.querySelectorAll<NsbRow>("nsb-row") ?? [])].map(rowText);
+const navItems = (el: El) => [...(el.shadowRoot?.querySelectorAll("nsb-nav-item") ?? [])].map((b) => text(b));
+/** The page head (`nsb-section`) title. */
+const heading = (el: El) => page(el).shadowRoot?.querySelector("nsb-section")?.heading;
+/** Fire a kit control's typed `change`, as the control does when the user settles a value. */
+function change<T>(target: Element | null | undefined, detail: T): void {
+  if (!target) throw new Error("no control");
+  target.dispatchEvent(new CustomEvent<T>("change", { detail, bubbles: true, composed: true }));
+}
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -143,32 +155,39 @@ describe("nsb-settings", () => {
   it("shows_the_variant_a_sub_navigation", async () => {
     backend();
     const el = await mount();
-    const groups = [...(el.shadowRoot?.querySelectorAll("nav .grp") ?? [])].map((g) => text(g));
+    const list = el.shadowRoot?.querySelector("nsb-nav-list");
+    expect(list?.label).toBe("Settings sections");
+    expect(list?.variant).toBe("sidebar");
+    const groups = [...(list?.querySelectorAll("[data-group]") ?? [])].map((g) => text(g));
     expect(groups).toEqual([...new Set(SECTIONS.map((s) => s.group))]);
     expect(navItems(el)).toEqual(SECTIONS.map((s) => s.title));
-    expect(el.shadowRoot?.querySelector("nav button.on")?.getAttribute("aria-current")).toBe("page");
-    expect(text(page(el).shadowRoot?.querySelector(".h2"))).toBe("Sandboxes");
+    const current = [...(el.shadowRoot?.querySelectorAll("nsb-nav-item") ?? [])].filter((i) => i.current);
+    expect(current.map((i) => i.value)).toEqual(["defaults"]);
+    await current[0]?.updateComplete;
+    expect(current[0]?.shadowRoot?.querySelector("button")?.getAttribute("aria-current")).toBe("page");
+    expect(heading(el)).toBe("Sandboxes");
   });
 
   it("nav_uses_rail_style_icons_not_coloured_tiles", async () => {
     backend();
     const el = await mount();
-    const buttons = [...(el.shadowRoot?.querySelectorAll("nav button") ?? [])];
-    expect(buttons).toHaveLength(SECTIONS.length);
-    expect(el.shadowRoot?.querySelector("nav .ic, nav [style]")).toBeNull();
-    const icons = buttons.map((b) => b.querySelector("svg.icon"));
+    const items = [...(el.shadowRoot?.querySelectorAll("nsb-nav-item") ?? [])];
+    expect(items).toHaveLength(SECTIONS.length);
+    expect(el.shadowRoot?.querySelector("nsb-nav-list .ic, nsb-nav-list [style]")).toBeNull();
+    const icons = items.map((b) => b.querySelector('svg[slot="icon"].icon'));
     expect(icons.every((i) => i?.getAttribute("viewBox") === "0 0 24 24" && i.getAttribute("aria-hidden") === "true")).toBe(true);
     expect(SECTIONS.map((s) => s.icon)).toEqual(["box", "key", "disk", "terminal", "info"]);
     // The same stroke geometry as the rail's (shared ICONS).
     const probe = document.createElement("div");
     probe.innerHTML = `<svg>${ICONS.key.strings.join("")}</svg>`;
     expect(icons[1]?.innerHTML.replace(/<!--[^]*?-->/g, "")).toBe(probe.querySelector("svg")?.innerHTML);
-    // 18 px, stroke 1.6, muted when idle; active gets the accent and the indicator.
+    // 18 px, stroke 1.6; the kit item mutes it when idle and gives the current one the accent and the indicator.
     const css = (el.constructor as unknown as { styles: { cssText: string } }).styles.cssText;
     expect(css).toMatch(/svg\.icon \{[^}]*width: 18px;[^}]*stroke-width: 1\.6;/);
-    expect(css).toMatch(/nav button svg\.icon \{\s*color: var\(--text-muted\);/);
-    expect(css).toMatch(/nav button\.on svg\.icon \{\s*color: var\(--accent\);/);
-    expect(css).toMatch(/nav button\.on::before \{[^}]*background: var\(--accent\);/);
+    const item = customElements.get("nsb-nav-item") as unknown as { styles: { cssText: string }[] };
+    const kit = item.styles.map((x) => x.cssText).join("");
+    expect(kit).toMatch(/::slotted\(\[slot="icon"\]\) \{[^}]*color: var\(--_text-muted\);/);
+    expect(kit).toMatch(/:host\(\[current\]\) ::slotted\(\[slot="icon"\]\) \{\s*color: var\(--_accent\);/);
   });
 
   it("sandboxes_is_the_renamed_defaults_section", async () => {
@@ -178,37 +197,39 @@ describe("nsb-settings", () => {
     // A remembered "defaults" (the old id) still opens it.
     const el = await mount("defaults");
     expect(el.section).toBe("defaults");
-    expect(text(page(el).shadowRoot?.querySelector(".h2"))).toBe("Sandboxes");
+    expect(heading(el)).toBe("Sandboxes");
     expect(page(el).getAttribute("aria-label") ?? el.shadowRoot?.querySelector(".content")?.getAttribute("aria-label")).toBe("Sandboxes");
   });
 
-  // Row rule: label (+ help under it) on the left, controls at the right end.
+  // Row rule: every line is an nsb-row — label (+ help under it) on the left, controls at the right end.
   it.each(SECTIONS.map((s) => s.key))("every_row_has_label_left_and_control_right_in_%s", async (key: SettingsSection) => {
     backend();
     await loadSettings();
     const el = await mount(key);
     await settle(page(el));
     const root = page(el).shadowRoot;
-    const all = [...(root?.querySelectorAll(".row") ?? [])];
+    const all = [...(root?.querySelectorAll<NsbRow>("nsb-row") ?? [])];
     if (key !== "keys") expect(all.length).toBeGreaterThan(0);
+    expect(root?.querySelector(".row, .lab, .val, .help")).toBeNull();
     for (const row of all) {
-      expect([...row.children].map((c) => c.className)).toEqual(["lab", "val"]);
-      const lab = row.children[0];
-      expect(lab.firstElementChild?.matches("label, .label")).toBe(true);
-      expect([...lab.children].slice(1).every((c) => c.classList.contains("help"))).toBe(true);
+      await row.updateComplete;
+      expect(row.label).not.toBe("");
+      const shadow = row.shadowRoot;
+      expect([...(shadow?.querySelector(".row")?.children ?? [])].map((c) => c.className)).toEqual(["lab", "ctl"]);
+      expect(shadow?.querySelector(".lab .label")).not.toBeNull();
+      // Help (attribute or the `help` slot) sits under the label, never among the controls.
+      expect(shadow?.querySelector('.lab .help slot[name="help"]')).not.toBeNull();
+      expect(shadow?.querySelector('.ctl slot[name="help"], .ctl .help')).toBeNull();
+      expect([...row.children].every((c) => c.slot === "" || c.slot === "label" || c.slot === "help")).toBe(true);
     }
-    expect(root?.querySelector(".val > .help, .row > .help")).toBeNull();
-    const css = settingsStyles.cssText;
-    expect(css).toMatch(/\.row \{[^}]*display: flex;[^}]*justify-content: space-between;/);
-    expect(css).toMatch(/\.row > \.val \{[^}]*margin-left: auto;[^}]*justify-content: flex-end;/);
   });
 
   it("remembers_the_selected_section", async () => {
     backend();
     const el = await mount();
-    [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>("nav button") ?? [])].find((b) => text(b).endsWith("About"))?.click();
+    [...(el.shadowRoot?.querySelectorAll("nsb-nav-item") ?? [])].find((b) => text(b).endsWith("About"))?.click();
     await settle(el);
-    expect(text(page(el).shadowRoot?.querySelector(".h2"))).toBe("About");
+    expect(heading(el)).toBe("About");
     el.remove();
     const again = await mount("about");
     expect(again.section).toBe("about");
@@ -218,20 +239,35 @@ describe("nsb-settings", () => {
   it("find_a_setting_filters_jumps_and_highlights", async () => {
     backend();
     const el = await mount();
-    const input = el.shadowRoot?.querySelector<HTMLInputElement>('input[aria-label="Find a setting"]');
+    const input = el.shadowRoot?.querySelector<NsbTextField>('nsb-text-field[label="Find a setting"]');
     if (!input) throw new Error("no filter");
-    input.value = "socket";
-    input.dispatchEvent(new Event("input"));
+    expect(input.type).toBe("search");
+    const type = (value: string) => {
+      input.value = value;
+      input.dispatchEvent(new CustomEvent("input", { detail: { value }, bubbles: true, composed: true }));
+    };
+    type("socket");
     await vi.waitFor(() => expect(el.section).toBe("storage"));
     await settle(el);
     expect(navItems(el)).toEqual(["Runtime & storage"]);
     await settle(page(el));
-    const mark = page(el).shadowRoot?.querySelector(".row.hit mark");
+    const mark = page(el).shadowRoot?.querySelector('nsb-row.hit [slot="label"] mark');
     expect(text(mark)).toBe("socket");
-    input.value = "nothing-matches";
-    input.dispatchEvent(new Event("input"));
+    // A change of the filter field never reads as picking a section.
+    change(input, { value: "socket" });
+    expect(el.section).toBe("storage");
+    // A matched card heading is marked whole (the kit heading is a string).
+    type("cleanup");
     await settle(el);
-    expect(text(el.shadowRoot?.querySelector('nav [role="status"]'))).toContain("No setting matches");
+    await settle(page(el));
+    expect(page(el).shadowRoot?.querySelector('nsb-card.hit[data-setting="Cleanup"]')).not.toBeNull();
+    type("nothing-matches");
+    await settle(el);
+    expect(text(el.shadowRoot?.querySelector('nsb-nav-list [role="status"]'))).toContain("No setting matches");
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
+    await settle(el);
+    expect(el.query).toBe("");
+    expect(navItems(el)).toEqual(SECTIONS.map((s) => s.title));
   });
 
   it("runtime_and_storage_show_the_helper_and_paths", async () => {
@@ -241,29 +277,29 @@ describe("nsb-settings", () => {
     expect(rt).toContain("Version 0.3.0 · protocol 1.0.0");
     expect(rt).toContain(`Source ${SOURCE_LABEL.SpawnedBundled}`);
     expect(rt).toContain("/home/u/.nanosandbox/helper.sock");
-    expect([...(card(el, "Runtime")?.querySelectorAll(".chip") ?? [])].map((c) => text(c))).toEqual(["lifecycle", "secrets"]);
-    expect(text(card(el, "Runtime"))).toContain("never restarts or stops it");
-    expect(card(el, "Runtime")?.querySelector("button")).toBeNull();
+    expect([...(card(el, "Runtime")?.querySelectorAll("nsb-chip") ?? [])].map((c) => text(c))).toEqual(["lifecycle", "secrets"]);
+    expect(card(el, "Runtime")?.hint).toContain("never restarts or stops it");
+    expect(card(el, "Runtime")?.querySelector("nsb-button, button")).toBeNull();
     expect(pathRows(SNAP).map((r) => [r.label, r.reveal])).toEqual([
       ["NANOSB_HOME", "NanosbHome"],
       ["Desktop data", "DesktopData"],
       ["Sandbox logs", "Logs"]
     ]);
-    expect(text(card(el, "Data location"))).toContain("workspace.json, recent.json, settings.json");
+    expect(card(el, "Data location")?.querySelector<NsbRow>('nsb-row[data-setting="Desktop data"]')?.help).toBe("workspace.json, recent.json, settings.json");
   });
 
   it("reveals_and_copies_paths", async () => {
     const b = backend();
     const el = await mount("storage");
     const root = page(el).shadowRoot;
-    root?.querySelector<HTMLButtonElement>('button[aria-label="Reveal Sandbox logs"]')?.click();
+    root?.querySelector<HTMLElement>('nsb-button[label="Reveal Sandbox logs"]')?.click();
     await vi.waitFor(() => expect(b.revealed).toEqual(["Logs"]));
     b.revealError = { code: "NotFound", message: "/Users/me/.nanosandbox/sandboxes does not exist yet" };
-    root?.querySelector<HTMLButtonElement>('button[aria-label="Reveal Desktop data"]')?.click();
+    root?.querySelector<HTMLElement>('nsb-button[label="Reveal Desktop data"]')?.click();
     await vi.waitFor(() => expect(text(page(el).shadowRoot?.querySelector('[role="status"]'))).toContain("does not exist yet"));
     const writes: string[] = [];
     Object.defineProperty(navigator, "clipboard", { value: { writeText: async (t: string) => void writes.push(t) }, configurable: true });
-    root?.querySelector<HTMLButtonElement>('button[aria-label="Copy NANOSB_HOME path"]')?.click();
+    root?.querySelector<HTMLElement>('nsb-button[label="Copy NANOSB_HOME path"]')?.click();
     await vi.waitFor(() => expect(writes).toEqual(["/Users/me/.nanosandbox"]));
   });
 
@@ -328,44 +364,42 @@ describe("sandbox defaults section", () => {
     const b = backend();
     await loadSettings();
     const el = await mount("defaults");
-    await vi.waitFor(() => expect(page(el).shadowRoot?.querySelectorAll("#agent option").length).toBe(3));
     const root = page(el).shadowRoot;
-    const agent = root?.querySelector<HTMLSelectElement>("#agent");
+    await vi.waitFor(() => expect(root?.querySelector<NsbSelect>("nsb-select#agent")?.options.length).toBe(3));
+    const agent = root?.querySelector<NsbSelect>("nsb-select#agent");
     if (!agent) throw new Error("no agent select");
-    expect([...agent.options].map((o) => o.textContent?.trim())).toEqual(["First in the list (Claude Code)", "Claude Code", "Codex"]);
-    agent.value = "codex";
-    agent.dispatchEvent(new Event("change"));
+    expect(agent.options.map((o) => o.label)).toEqual(["First in the list (Claude Code)", "Claude Code", "Codex"]);
+    expect(agent.value).toBe("");
+    // Named by its row.
+    expect(agent.label).toBe("Default agent");
+    change(agent, { value: "codex" });
     await vi.waitFor(() => expect(b.patches).toEqual([{ defaults: { agent: "codex" } }]));
     await vi.waitFor(() => expect(settings().defaults.agent).toBe("codex"));
 
-    const model = root?.querySelector<HTMLSelectElement>("#model-claude");
-    if (!model) throw new Error("no model select");
-    model.value = "claude-sonnet-4-5";
-    model.dispatchEvent(new Event("change"));
+    change(root?.querySelector("nsb-select#model-claude"), { value: "claude-sonnet-4-5" });
     await vi.waitFor(() => expect(b.patches[1]).toEqual({ defaults: { models: { claude: "claude-sonnet-4-5" } } }));
 
-    const cpus = root?.querySelector<HTMLInputElement>("#cpus");
+    const cpus = root?.querySelector<NsbTextField>("nsb-text-field#cpus");
     if (!cpus) throw new Error("no cpus");
-    cpus.value = "4";
-    cpus.dispatchEvent(new Event("change"));
+    expect([cpus.type, cpus.placeholder]).toEqual(["number", "agent default"]);
+    change(cpus, { value: "4" });
     await vi.waitFor(() => expect(b.patches[2]).toEqual({ defaults: { cpus: 4 } }));
-    const memory = root?.querySelector<HTMLInputElement>("#memory");
-    if (!memory) throw new Error("no memory");
-    memory.value = "4";
-    memory.dispatchEvent(new Event("change"));
+    change(root?.querySelector("nsb-text-field#memory"), { value: "4" });
     await vi.waitFor(() => expect(b.patches[3]).toEqual({ defaults: { memory_mb: 4096 } }));
     await vi.waitFor(() => expect(settings().defaults.memory_mb).toBe(4096));
     await settle(page(el));
-    cpus.value = "-1";
-    cpus.dispatchEvent(new Event("change"));
+    expect(root?.querySelector<NsbTextField>("nsb-text-field#memory")?.value).toBe("4");
+    change(cpus, { value: "-1" });
     await settle(page(el));
     expect(text(page(el).shadowRoot?.querySelector('[role="alert"]'))).toContain("vCPUs: '-1' is not a positive number");
     expect(b.patches).toHaveLength(4);
 
-    [...(root?.querySelectorAll<HTMLButtonElement>('[aria-label="Project"] button') ?? [])].find((x) => text(x) === "Ask")?.click();
+    // The kit's segmented control: a click on its "Ask" radio.
+    const project = root?.querySelector('nsb-row[data-setting="Project"] nsb-segmented');
+    [...(project?.shadowRoot?.querySelectorAll<HTMLElement>('[role="radio"]') ?? [])].find((x) => text(x) === "Ask")?.click();
     await vi.waitFor(() => expect(b.patches[4]).toEqual({ defaults: { project: "ask" } }));
 
-    [...(root?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((x) => text(x) === "Reset to built-in defaults")?.click();
+    [...(root?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((x) => text(x) === "Reset to built-in defaults")?.click();
     await vi.waitFor(() => expect(b.patches[5]).toEqual({ defaults: null }));
     await vi.waitFor(() => expect(settings().defaults).toEqual(defaultSettings().defaults));
     expect(ipcCalls.filter((c) => c === "settings_set")).toHaveLength(6);
@@ -374,10 +408,9 @@ describe("sandbox defaults section", () => {
   it("shows_the_apps_rejection", async () => {
     const b = backend({ setError: { code: "Conflict", message: "defaults.permissions 'root' is not valid" } });
     const el = await mount("defaults");
-    const perm = page(el).shadowRoot?.querySelector<HTMLSelectElement>("#permissions");
-    if (!perm) throw new Error("no permissions");
-    perm.value = "allow-all";
-    perm.dispatchEvent(new Event("change"));
+    const perm = page(el).shadowRoot?.querySelector<NsbSelect>("nsb-select#permissions");
+    expect(perm?.options.map((o) => o.value)).toEqual(["default", "accept-edits", "allow-all"]);
+    change(perm, { value: "allow-all" });
     await vi.waitFor(() => expect(b.patches).toHaveLength(1));
     await settle(page(el));
     expect(text(page(el).shadowRoot?.querySelector('[role="alert"]'))).toContain("is not valid");

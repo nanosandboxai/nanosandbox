@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
 import { toApiError } from "../ipc/client";
 import type { KeySource } from "../ipc/bindings/KeySource";
@@ -8,17 +9,29 @@ import type { Settings } from "../ipc/bindings/Settings";
 import { providerKeyRemove, providerKeySave, providerKeySet, providerKeys } from "../ipc/settings";
 import { highlight, isHit } from "../settings-search";
 import { defaultSettings, patchSettings } from "../settings";
-import { confirmStyles, renderConfirm, type Confirm } from "./confirm";
-import { cardTitle, settingRow } from "./settings-row";
+import "@nanosandbox/ui/button";
+import "@nanosandbox/ui/chip";
+import "@nanosandbox/ui/dialog";
+import "@nanosandbox/ui/switch";
+import "@nanosandbox/ui/text-field";
+import type { ChipSource } from "@nanosandbox/ui/chip";
+import type { NsbTextField } from "@nanosandbox/ui/text-field";
+import type { Confirm } from "./confirm";
+import { cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 
-/** The Source chip per source (Variant A's colours). */
-export const SOURCE_CHIP: Record<KeySource, { label: string; cls: string; dot: string }> = {
-  Keychain: { label: "Keychain", cls: "ok", dot: "●" },
-  Environment: { label: "Environment", cls: "v", dot: "●" },
-  LoginShell: { label: "Login shell", cls: "v", dot: "●" },
-  Missing: { label: "Missing", cls: "e", dot: "○" }
+/** The kit's credential-source chip per source (Variant A's colours, mark and label). */
+export const SOURCE_CHIP: Record<KeySource, ChipSource> = {
+  Keychain: "keychain",
+  Environment: "environment",
+  LoginShell: "login-shell",
+  Missing: "missing"
 };
+
+/** A confirm of this page: Remove is destructive (danger), Save to Keychain is not. */
+interface KeyConfirm extends Confirm {
+  danger: boolean;
+}
 
 /** The resolution order agent creation uses (keys.rs, new_agent.rs). */
 export const RESOLUTION_ORDER = "sandbox env-file → app env → login shell → Keychain";
@@ -27,8 +40,9 @@ export const RESOLUTION_ORDER = "sandbox env-file → app env → login shell �
  * Settings → Provider keys: every provider key the catalog knows, who uses it
  * and where its value comes from — names and sources only, the page never
  * sees a value. Set… / Replace… take a value in a password field (cleared
- * once sent) and store it in the OS keychain; Save to Keychain… copies the
- * value the app already sees; Remove asks first. The Environment card holds
+ * once sent, never logged) and store it in the OS keychain; Save to
+ * Keychain… copies the value the app already sees; Remove asks first
+ * (`nsb-dialog`, danger). The Environment card holds
  * the login-shell import (off by default).
  */
 export class NsbSettingsKeys extends LitElement {
@@ -40,7 +54,8 @@ export class NsbSettingsKeys extends LitElement {
     busy: { state: true },
     error: { state: true },
     note: { state: true },
-    confirm: { state: true }
+    confirm: { state: true },
+    asking: { state: true }
   };
 
   query = "";
@@ -51,18 +66,20 @@ export class NsbSettingsKeys extends LitElement {
   busy = false;
   error: string | null = null;
   note: string | null = null;
-  confirm: Confirm | null = null;
+  /** The last confirm asked (kept while the dialog fades out). */
+  confirm: KeyConfirm | null = null;
+  /** The confirm dialog is open. */
+  asking = false;
 
   static styles = [
     boxSizing,
     settingsStyles,
-    confirmStyles,
     css`
-      :host {
-        position: relative;
-      }
       td.acts {
         text-align: right;
+      }
+      td.acts nsb-button + nsb-button {
+        margin-left: 4px;
       }
       tr.hit td {
         background: rgba(var(--accent-rgb), 0.05);
@@ -71,8 +88,9 @@ export class NsbSettingsKeys extends LitElement {
         display: flex;
         gap: 6px;
         justify-content: flex-end;
+        align-items: center;
       }
-      .setval input {
+      .setval nsb-text-field {
         width: 240px;
       }
     `
@@ -107,9 +125,9 @@ export class NsbSettingsKeys extends LitElement {
   }
 
   /** Send the typed value once and clear the field, whatever happens. */
-  private async submit(key: string, input: HTMLInputElement): Promise<void> {
-    const value = input.value;
-    input.value = "";
+  private async submit(key: string, field: NsbTextField): Promise<void> {
+    const value = field.value;
+    field.value = "";
     if (value.trim() === "") {
       this.error = `Type a value for ${key}`;
       return;
@@ -122,29 +140,37 @@ export class NsbSettingsKeys extends LitElement {
     return this.data?.store ?? "keychain";
   }
 
+  private ask(c: KeyConfirm): void {
+    this.confirm = c;
+    this.asking = true;
+  }
+
   private askRemove(key: string): void {
-    this.confirm = {
+    this.ask({
+      danger: true,
       title: `Remove ${key}?`,
       body: `Deletes ${key} from the ${this.store()}. New sandboxes then take it from the next source, if any.`,
       label: "Remove",
       run: () => this.run(() => providerKeyRemove(key), `${key} removed from the ${this.store()}`)
-    };
+    });
   }
 
   private askSave(row: ProviderKeyRow): void {
     const from = row.source === "LoginShell" ? "the login shell" : "the app's environment";
-    this.confirm = {
+    this.ask({
+      danger: false,
       title: `Save ${row.key} to the ${this.store()}?`,
       body: `Copies the value from ${from} into the ${this.store()}, so new sandboxes keep it when the app is opened from the Dock. The value is not shown.`,
       label: "Save",
       run: () => this.run(() => providerKeySave(row.key), `${row.key} saved to the ${this.store()}`)
-    };
+    });
   }
 
-  private async confirmed(): Promise<void> {
+  /** The dialog closed: run the confirm when its button closed it. */
+  private async closed(value: string): Promise<void> {
+    this.asking = false;
     const c = this.confirm;
-    this.confirm = null;
-    if (c) await c.run();
+    if (value === "confirm" && c) await c.run();
   }
 
   private async toggleImport(): Promise<void> {
@@ -165,54 +191,71 @@ export class NsbSettingsKeys extends LitElement {
     if (this.editing === k) {
       return html`<form class="setval" @submit=${(e: Event) => {
         e.preventDefault();
-        const input = (e.currentTarget as HTMLFormElement).querySelector("input");
-        if (input) void this.submit(k, input);
+        const field = (e.currentTarget as HTMLFormElement).querySelector("nsb-text-field");
+        if (field) void this.submit(k, field);
       }}>
-        <input class="field mono" type="password" aria-label="Value for ${k}" placeholder="value" autocomplete="off" autofocus />
-        <button class="btn sm primary" type="submit" ?disabled=${this.busy}>Save</button>
-        <button class="btn sm ghost" type="button" @click=${() => (this.editing = null)}>Cancel</button>
+        <nsb-text-field
+          type="password"
+          mono
+          label="Value for ${k}"
+          placeholder="value"
+          autocomplete="off"
+          autofocus
+          @keydown=${(e: KeyboardEvent) => {
+            // The field's input lives in its shadow root, so Enter does not submit the form by itself.
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            (e.currentTarget as HTMLElement).closest("form")?.requestSubmit();
+          }}
+        ></nsb-text-field>
+        <nsb-button size="sm" variant="filled" type="submit" ?disabled=${this.busy}>Save</nsb-button>
+        <nsb-button size="sm" variant="ghost" @click=${() => (this.editing = null)}>Cancel</nsb-button>
       </form>`;
     }
-    const set = (label: string, ghost: boolean) =>
-      html`<button class="btn sm ${ghost ? "ghost" : ""}" aria-label="${label} ${k}" @click=${() => (this.editing = k)}>${label}</button>`;
-    const remove = html`<button class="btn sm ghost danger" aria-label="Remove ${k}" @click=${() => this.askRemove(k)}>Remove</button>`;
+    // The sketch's `.btn.sm` / `.btn.sm.ghost` are both bordered: the kit's outline.
+    const set = (label: string) => html`<nsb-button size="sm" variant="outline" label="${label} ${k}" @click=${() => (this.editing = k)}>${label}</nsb-button>`;
+    const remove = html`<nsb-button size="sm" variant="danger" label="Remove ${k}" @click=${() => this.askRemove(k)}>Remove</nsb-button>`;
     switch (row.source) {
       case "Keychain":
-        return html`${set("Replace…", true)} ${remove}`;
+        return html`${set("Replace…")}${remove}`;
       case "Environment":
       case "LoginShell":
         return row.in_keychain
-          ? html`${set("Replace…", true)} ${remove}`
-          : html`<button class="btn sm ghost" aria-label="Save ${k} to Keychain" @click=${() => this.askSave(row)}>Save to Keychain…</button>`;
+          ? html`${set("Replace…")}${remove}`
+          : html`<nsb-button size="sm" variant="outline" label="Save ${k} to Keychain" @click=${() => this.askSave(row)}>Save to Keychain…</nsb-button>`;
       case "Missing":
-        return set("Set…", false);
+        return set("Set…");
     }
   }
 
   private renderKeys(d: ProviderKeys) {
     const q = this.query;
     const filter = isHit("keys", "Keys", q) ? "" : q.trim().toUpperCase();
-    return html`<section class="card" aria-label="Keys">
-      ${cardTitle("keys", "Keys", q)}
-      <p class="hint">Status shows where each key comes from. New sandboxes use the first source found.</p>
+    return html`<nsb-card
+      role="region"
+      aria-label="Keys"
+      heading="Keys"
+      hint="Status shows where each key comes from. New sandboxes use the first source found."
+      class=${cardHit("keys", "Keys", q)}
+      data-setting="Keys"
+    >
       <table>
         <thead>
           <tr><th>Key</th><th>Used by</th><th>Source</th><th></th></tr>
         </thead>
         <tbody>
           ${d.rows.map((r) => {
-            const chip = SOURCE_CHIP[r.source];
             const hit = filter !== "" && r.key.includes(filter);
             return html`<tr class=${hit ? "hit" : ""}>
               <td class="mono">${highlight(r.key, hit ? filter : "")}</td>
               <td>${r.used_by.join(", ")}</td>
-              <td><span class="chip ${chip.cls}">${chip.dot} ${chip.label}</span></td>
+              <td><nsb-chip source=${SOURCE_CHIP[r.source]}></nsb-chip></td>
               <td class="acts">${this.renderActions(r)}</td>
             </tr>`;
           })}
         </tbody>
       </table>
-    </section>`;
+    </nsb-card>`;
   }
 
   private renderEnvironment(d: ProviderKeys) {
@@ -226,33 +269,47 @@ export class NsbSettingsKeys extends LitElement {
         : ls.ran
           ? html`<span class="muted">Imported at launch: ${ls.imported.length === 0 ? "no provider keys" : ls.imported.join(", ")}</span>`
           : html`<span class="muted">Runs at the next launch.</span>`;
-    return html`<section class="card" aria-label="Environment">
-      ${cardTitle("keys", "Environment", q)}
-      <p class="hint">Apps opened from the Dock don't see your shell's variables.</p>
-      ${settingRow(
+    return html`<nsb-card
+      role="region"
+      aria-label="Environment"
+      heading="Environment"
+      hint="Apps opened from the Dock don't see your shell's variables."
+      class=${cardHit("keys", "Environment", q)}
+      data-setting="Environment"
+    >
+      ${findRow(
         "keys",
         "Import from login shell",
         q,
-        html`<button class="tog ${on ? "on" : ""}" role="switch" aria-checked=${on ? "true" : "false"} aria-label="Import from login shell" @click=${() => void this.toggleImport()}></button>`,
-        {
-          help: html`<div>Runs <span class="mono">$SHELL -l -c 'env -0'</span> once at launch (3 s timeout) · known key names only</div>
-            ${status ?? nothing}`
-        }
+        html`<nsb-switch .checked=${live(on)} @change=${() => void this.toggleImport()}></nsb-switch>`,
+        html`<div>Runs <span class="mono">$SHELL -l -c 'env -0'</span> once at launch (3 s timeout) · known key names only</div>
+          ${status ?? nothing}`
       )}
-      ${settingRow("keys", "Resolution order", q, html`<span class="mono">${RESOLUTION_ORDER}</span>`)}
-    </section>`;
+      ${findRow("keys", "Resolution order", q, html`<span class="mono">${RESOLUTION_ORDER}</span>`)}
+    </nsb-card>`;
   }
 
   render() {
     const d = this.data;
-    return html`<div>
-        <h2 class="h2">Provider keys</h2>
-        <div class="sub">Keys agents use to reach model providers. Stored in your ${d?.store ?? "OS keychain"} — never shown again, never written to disk by the app.</div>
-      </div>
-      ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
-      ${this.note ? html`<div class="note" role="status">${this.note}</div>` : nothing}
-      ${d ? html`${this.renderKeys(d)} ${this.renderEnvironment(d)}` : nothing}
-      ${renderConfirm(this.confirm, () => (this.confirm = null), () => void this.confirmed())}`;
+    const c = this.confirm;
+    return html`<nsb-section
+        heading="Provider keys"
+        sub="Keys agents use to reach model providers. Stored in your ${d?.store ?? "OS keychain"} — never shown again, never written to disk by the app."
+      >
+        ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
+        ${this.note ? html`<div class="note" role="status">${this.note}</div>` : nothing}
+        ${d ? html`${this.renderKeys(d)} ${this.renderEnvironment(d)}` : nothing}
+      </nsb-section>
+      <nsb-dialog
+        heading=${c?.title ?? ""}
+        tone=${c?.danger ? "danger" : "default"}
+        .open=${this.asking}
+        @close=${(e: CustomEvent<{ value: string }>) => void this.closed(e.detail.value)}
+      >
+        ${c?.body ?? ""}
+        <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
+        <nsb-button slot="actions" variant=${c?.danger ? "danger" : "filled"} ?solid=${c?.danger ?? false} data-close="confirm">${c?.label ?? ""}</nsb-button>
+      </nsb-dialog>`;
   }
 }
 

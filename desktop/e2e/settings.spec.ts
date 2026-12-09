@@ -14,28 +14,36 @@ test("settings_navigates_and_finds_a_setting", async ({ page }) => {
   const view = await openSettings(page, "defaults");
   await expect(view.getByRole("heading", { name: "Sandboxes" })).toBeVisible();
   await view.getByRole("button", { name: /Runtime & storage/ }).click();
+  await expect(view.getByRole("button", { name: /Runtime & storage/ })).toHaveAttribute("aria-current", "page");
   const runtime = view.getByRole("region", { name: "Runtime" });
   await expect(runtime).toContainText("Started by the app (bundled)");
   await expect(runtime).toContainText("/Users/me/.nanosandbox/helper.sock");
   await expect(runtime.getByRole("button")).toHaveCount(0);
   await expect(view.getByRole("region", { name: "Data location" })).toContainText("/Users/me/.nanosandbox/desktop");
 
-  await view.getByRole("searchbox", { name: "Find a setting" }).fill("shortcut");
+  const find = view.getByRole("searchbox", { name: "Find a setting" });
+  await find.fill("scroll");
   await expect(view.getByRole("heading", { name: "Terminal & appearance" })).toBeVisible();
-  await expect(view.locator("mark").first()).toHaveText("shortcut");
-  await expect(view.getByRole("navigation").getByRole("button")).toHaveCount(1);
+  await expect(view.locator("mark").first()).toHaveText("Scroll");
+  // The items are slotted into the kit list's <nav>, so count the hosts.
+  await expect(view.locator("nsb-nav-item")).toHaveCount(1);
+  await find.fill("shortcut");
   await expect(view.getByRole("region", { name: "Keyboard shortcuts" })).toContainText("New sandbox");
-  await view.getByRole("button", { name: "Light" }).click();
+  await find.press("Escape");
+  await expect(view.locator("nsb-nav-item")).toHaveCount(5);
+  await view.getByRole("radiogroup", { name: "Theme" }).getByRole("radio", { name: "Light" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });
 
 test("sandbox_defaults_prefill_new_sandbox", async ({ page }) => {
   const view = await openSettings(page, "defaults");
-  await view.getByLabel("Default agent").selectOption("codex");
+  await view.getByRole("combobox", { name: "Default agent" }).click();
+  await page.getByRole("option", { name: "Codex" }).click();
   await expect(view.getByRole("status").filter({ hasText: "Saved: default agent" })).toBeVisible();
-  await view.getByLabel("Codex").selectOption("gpt-5.4-mini");
-  await view.getByLabel("Timeout").fill("900");
-  await view.getByLabel("Timeout").press("Tab");
+  await view.getByRole("combobox", { name: "Codex" }).click();
+  await page.getByRole("option", { name: "gpt-5.4-mini" }).click();
+  await view.getByRole("spinbutton", { name: "Timeout" }).fill("900");
+  await view.getByRole("spinbutton", { name: "Timeout" }).press("Tab");
   await view.getByRole("radio", { name: "Ask" }).click();
   await expect(view.getByRole("status").filter({ hasText: "Saved: project" })).toBeVisible();
 
@@ -57,7 +65,7 @@ test("provider_keys_never_show_a_value", async ({ page }) => {
   await expect(keys.locator("tbody tr").first()).toContainText("ANTHROPIC_API_KEY");
   await expect(keys.locator("tbody tr").first()).toContainText("Keychain");
   await view.getByRole("button", { name: "Set… GEMINI_API_KEY" }).click();
-  const field = view.getByLabel("Value for GEMINI_API_KEY");
+  const field = view.getByRole("textbox", { name: "Value for GEMINI_API_KEY" });
   await expect(field).toHaveAttribute("type", "password");
   await field.fill("sk-typed-value");
   await field.press("Enter");
@@ -65,6 +73,13 @@ test("provider_keys_never_show_a_value", async ({ page }) => {
   await expect(view).not.toContainText("sk-typed-value");
   await expect(view.getByRole("region", { name: "Environment" })).toContainText("sandbox env-file → app env → login shell → Keychain");
   await expect(view.getByRole("switch", { name: "Import from login shell" })).toHaveAttribute("aria-checked", "true");
+
+  // Remove asks first, in the kit's danger dialog.
+  await view.getByRole("button", { name: "Remove ANTHROPIC_API_KEY" }).click();
+  const confirm = page.getByRole("alertdialog", { name: "Remove ANTHROPIC_API_KEY?" });
+  await expect(confirm).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(confirm).toBeHidden();
 });
 
 test("runtime_storage_shows_usage_and_previews_cleanup", async ({ page }) => {
@@ -76,20 +91,28 @@ test("runtime_storage_shows_usage_and_previews_cleanup", async ({ page }) => {
   await view.getByRole("button", { name: "Preview cleanup" }).click();
   await expect(view.getByRole("region", { name: "Cleanup" })).toContainText("gc dry run");
   await view.getByRole("button", { name: "Clean up…" }).click();
-  await expect(view.getByRole("alertdialog")).toBeVisible();
-  await view.getByRole("alertdialog").getByRole("button", { name: "Cancel" }).click();
-  await expect(view.getByRole("alertdialog")).toBeHidden();
+  const confirm = page.getByRole("alertdialog");
+  await expect(confirm).toBeVisible();
+  // The actions are slotted into the kit dialog (light DOM of nsb-dialog).
+  await expect(view.locator("nsb-dialog")).toContainText("opencode-91aa4e");
+  await view.locator("nsb-dialog").getByRole("button", { name: "Cancel" }).click();
+  await expect(confirm).toBeHidden();
 });
 
 test("terminal_settings_save_and_persist", async ({ page }) => {
   const view = await openSettings(page, "terminal");
-  await view.getByRole("group", { name: "Cursor style" }).getByRole("button", { name: "Bar" }).click();
-  await expect(view.getByRole("group", { name: "Cursor style" }).getByRole("button", { name: "Bar" })).toHaveAttribute("aria-pressed", "true");
-  await view.getByLabel("Font size").fill("16");
-  await view.getByLabel("Font size").dispatchEvent("change");
+  const cursor = view.getByRole("radiogroup", { name: "Cursor style" });
+  await cursor.getByRole("radio", { name: "Bar" }).click();
+  await expect(cursor.getByRole("radio", { name: "Bar" })).toHaveAttribute("aria-checked", "true");
+  const font = view.getByRole("slider", { name: "Font size" });
+  await font.focus();
+  for (let i = 0; i < 4; i++) await font.press("ArrowRight");
   await expect(view.locator('[data-setting="Font size"]')).toContainText("16 px");
-  await view.getByRole("group", { name: "Default workspace layout" }).getByRole("button", { name: "Grid" }).click();
-  await expect(view.getByRole("group", { name: "Default workspace layout" }).getByRole("button", { name: "Grid" })).toHaveAttribute("aria-pressed", "true");
+  const layout = view.getByRole("radiogroup", { name: "Default workspace layout" });
+  await layout.getByRole("radio", { name: "Grid" }).click();
+  await expect(layout.getByRole("radio", { name: "Grid" })).toHaveAttribute("aria-checked", "true");
+  await view.getByRole("switch", { name: "Cursor blink" }).click();
+  await expect(view.getByRole("switch", { name: "Cursor blink" })).toHaveAttribute("aria-checked", "false");
 });
 
 // Parity captures for desktop/design/parity (NSB_PARITY=1 npx playwright test e2e/settings.spec.ts).
@@ -101,3 +124,14 @@ for (const section of ["keys", "defaults", "storage", "terminal", "about"]) {
     await page.screenshot({ path: `design/parity/settings-${section}-app.png` });
   });
 }
+
+// The light theme on one section: the kit's switch track and focus ring must show.
+test("parity_settings_keys_light", async ({ page }) => {
+  test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
+  const view = await openSettings(page, "keys");
+  await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+  await view.getByRole("searchbox", { name: "Find a setting" }).focus();
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: "design/parity/settings-keys-light-app.png" });
+});

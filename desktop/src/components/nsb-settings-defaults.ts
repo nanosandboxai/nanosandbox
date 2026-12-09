@@ -1,4 +1,5 @@
 import { LitElement, html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
 import { agentsCatalog, toApiError } from "../ipc/client";
 import type { AgentOption } from "../ipc/bindings/AgentOption";
@@ -7,7 +8,14 @@ import type { Settings } from "../ipc/bindings/Settings";
 import type { SettingsPatch } from "../ipc/settings";
 import { PERMISSIONS, gbToMb, mbToGb, positiveInt } from "../new-agent";
 import { defaultSettings, patchSettings, settingsNotices } from "../settings";
-import { cardTitle, settingRow } from "./settings-row";
+import "@nanosandbox/ui/button";
+import "@nanosandbox/ui/segmented";
+import "@nanosandbox/ui/select";
+import "@nanosandbox/ui/text-field";
+import type { SegmentedOption } from "@nanosandbox/ui/segmented";
+import type { SelectOption } from "@nanosandbox/ui/select";
+import type { ValueDetail } from "@nanosandbox/ui/text-field";
+import { cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 
 const PROJECT_LABEL: Record<ProjectDefault, string> = { last_used: "Last used", ask: "Ask" };
@@ -64,72 +72,70 @@ export class NsbSettingsDefaults extends LitElement {
     const d = this.settings.defaults;
     const q = this.query;
     const first = this.catalog[0];
-    return html`<section class="card" aria-label="New sandbox">
-      ${cardTitle("defaults", "New sandbox", q)}
-      <p class="hint">Pre-filled in the New sandbox sheet.</p>
-      ${settingRow(
+    const agents: SelectOption[] = [
+      { value: "", label: `First in the list${first ? ` (${first.label})` : ""}` },
+      ...this.catalog.map((a) => ({ value: a.name, label: a.label }))
+    ];
+    const projects: SegmentedOption[] = (["last_used", "ask"] as const).map((p) => ({ value: p, label: PROJECT_LABEL[p] }));
+    return html`<nsb-card role="region" aria-label="New sandbox" heading="New sandbox" hint="Pre-filled in the New sandbox sheet." class=${cardHit("defaults", "New sandbox", q)} data-setting="New sandbox">
+      ${findRow(
         "defaults",
         "Default agent",
         q,
-        html`<select id="agent" class="field" @change=${(e: Event) => {
-          const v = (e.target as HTMLSelectElement).value;
+        html`<nsb-select id="agent" .options=${agents} .value=${live(d.agent ?? "")} @change=${(e: CustomEvent<ValueDetail>) => {
+          const v = e.detail.value;
           void this.save({ defaults: { agent: v === "" ? null : v } }, "default agent");
-        }}>
-          <option value="" ?selected=${d.agent === null}>First in the list${first ? ` (${first.label})` : ""}</option>
-          ${this.catalog.map((a) => html`<option value=${a.name} ?selected=${d.agent === a.name}>${a.label}</option>`)}
-        </select>`,
-        { forId: "agent" }
+        }}></nsb-select>`
       )}
-      ${settingRow(
+      ${findRow(
         "defaults",
         "Project",
         q,
-        html`<div class="seg" role="radiogroup" aria-label="Project">
-          ${(["last_used", "ask"] as const).map(
-            (p) => html`<button role="radio" class=${d.project === p ? "on" : ""} aria-checked=${d.project === p} @click=${() => void this.save({ defaults: { project: p } }, "project")}>
-              ${PROJECT_LABEL[p]}
-            </button>`
-          )}
-        </div>`,
-        { help: "Last used: the selected, focused or most recent project. Ask: start with no project unless one is selected in the title bar." }
+        html`<nsb-segmented .options=${projects} .value=${live(d.project)} @change=${(e: CustomEvent<ValueDetail>) => {
+          const p = e.detail.value;
+          if (p === "last_used" || p === "ask") void this.save({ defaults: { project: p } }, "project");
+        }}></nsb-segmented>`,
+        "Last used: the selected, focused or most recent project. Ask: start with no project unless one is selected in the title bar."
       )}
-    </section>`;
+    </nsb-card>`;
   }
 
   private renderModels() {
     const d = this.settings.defaults;
     const q = this.query;
-    return html`<section class="card" aria-label="Default model">
-      ${cardTitle("defaults", "Default model", q)}
-      <p class="hint">Per agent, from the provider catalog. “Agent default” lets the agent pick.</p>
+    return html`<nsb-card
+      role="region"
+      aria-label="Default model"
+      heading="Default model"
+      hint="Per agent, from the provider catalog. “Agent default” lets the agent pick."
+      class=${cardHit("defaults", "Default model", q)}
+      data-setting="Default model"
+    >
       ${this.catalog.map((a) => {
-        const id = `model-${a.name}`;
         const value = d.models[a.name] ?? "";
         const models = value !== "" && !a.models.includes(value) ? [value, ...a.models] : a.models;
-        return settingRow(
+        const options: SelectOption[] = [{ value: "", label: "Agent default" }, ...models.map((m) => ({ value: m, label: m }))];
+        return findRow(
           "defaults",
           a.label,
           q,
-          html`<select id=${id} class="field" ?disabled=${models.length === 0} @change=${(e: Event) => {
-            const v = (e.target as HTMLSelectElement).value;
+          html`<nsb-select id=${`model-${a.name}`} .options=${options} .value=${live(value)} ?disabled=${models.length === 0} @change=${(e: CustomEvent<ValueDetail>) => {
+            const v = e.detail.value;
             void this.save({ defaults: { models: { [a.name]: v === "" ? null : v } } }, `${a.label} model`);
-          }}>
-            <option value="" ?selected=${value === ""}>Agent default</option>
-            ${models.map((m) => html`<option value=${m} ?selected=${m === value}>${m}</option>`)}
-          </select>`,
-          { forId: id }
+          }}></nsb-select>`
         );
       })}
-    </section>`;
+    </nsb-card>`;
   }
 
-  private numberRow(label: string, id: string, value: number | null, placeholder: string, unit: string, onSet: (v: string) => void, help?: string) {
-    return settingRow(
+  private numberRow(label: string, id: string, value: string, placeholder: string, unit: string, onSet: (v: string) => void) {
+    return findRow(
       "defaults",
       label,
       this.query,
-      html`<input id=${id} class="field" type="number" min="1" placeholder=${placeholder} .value=${value === null ? "" : String(value)} @change=${(e: Event) => onSet((e.target as HTMLInputElement).value)} /><span class="muted">${unit}</span>`,
-      { forId: id, help }
+      html`<nsb-text-field id=${id} type="number" placeholder=${placeholder} .value=${value} @change=${(e: CustomEvent<ValueDetail>) => onSet(e.detail.value)}
+        ><span slot="suffix" class="muted">${unit}</span></nsb-text-field
+      >`
     );
   }
 
@@ -145,46 +151,51 @@ export class NsbSettingsDefaults extends LitElement {
       }
       return v;
     };
-    return html`<section class="card" aria-label="Resources & policy">
-      ${cardTitle("defaults", "Resources & policy", q)}
-      <p class="hint">Blank uses each agent's built-in value.</p>
-      ${this.numberRow("vCPUs", "cpus", d.cpus, "agent default", "vCPU", (t) => {
+    const permissions: SelectOption[] = PERMISSIONS.map((p) => ({ value: p, label: p }));
+    return html`<nsb-card
+      role="region"
+      aria-label="Resources & policy"
+      heading="Resources & policy"
+      hint="Blank uses each agent's built-in value."
+      class=${cardHit("defaults", "Resources & policy", q)}
+      data-setting="Resources & policy"
+    >
+      ${this.numberRow("vCPUs", "cpus", d.cpus === null ? "" : String(d.cpus), "agent default", "vCPU", (t) => {
         const v = parsed(t, "vCPUs", positiveInt);
         if (v !== undefined) void this.save({ defaults: { cpus: v } }, "vCPUs");
       })}
-      ${this.numberRow("Memory", "memory", d.memory_mb === null ? null : Number(mbToGb(d.memory_mb)), "agent default", "GB", (t) => {
+      ${this.numberRow("Memory", "memory", d.memory_mb === null ? "" : mbToGb(d.memory_mb), "agent default", "GB", (t) => {
         const v = parsed(t, "Memory", gbToMb);
         if (v !== undefined) void this.save({ defaults: { memory_mb: v } }, "memory");
       })}
-      ${this.numberRow("Timeout", "timeout", d.timeout_secs, "no timeout", "seconds", (t) => {
+      ${this.numberRow("Timeout", "timeout", d.timeout_secs === null ? "" : String(d.timeout_secs), "no timeout", "seconds", (t) => {
         const v = parsed(t, "Timeout", positiveInt);
         if (v !== undefined) void this.save({ defaults: { timeout_secs: v } }, "timeout");
       })}
-      ${settingRow(
+      ${findRow(
         "defaults",
         "Permissions",
         q,
-        html`<select id="permissions" class="field" @change=${(e: Event) => {
-          const v = (e.target as HTMLSelectElement).value;
+        html`<nsb-select id="permissions" .options=${permissions} .value=${live(d.permissions ?? "default")} @change=${(e: CustomEvent<ValueDetail>) => {
+          const v = e.detail.value;
           void this.save({ defaults: { permissions: v === "default" ? null : v } }, "permissions");
-        }}>
-          ${PERMISSIONS.map((p) => html`<option value=${p} ?selected=${(d.permissions ?? "default") === p}>${p}</option>`)}
-        </select>`,
-        { forId: "permissions", help: html`The levels <span class="mono">/add --permissions</span> takes.` }
+        }}></nsb-select>`,
+        html`The levels <span class="mono">/add --permissions</span> takes.`
       )}
-    </section>`;
+    </nsb-card>`;
   }
 
   render() {
     const notices = settingsNotices();
-    return html`<div><h2 class="h2">Sandboxes</h2><div class="sub">What New sandbox starts with. You can still change any of it per sandbox.</div></div>
+    return html`<nsb-section heading="Sandboxes" sub="What New sandbox starts with. You can still change any of it per sandbox.">
       ${notices.length > 0 ? html`<div class="warnbox" role="status">${notices.map((n) => html`<div>${n}</div>`)}</div>` : nothing}
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       ${this.renderNew()} ${this.renderModels()} ${this.renderResources()}
       <div class="actions">
-        <button class="btn ghost" @click=${() => void this.save({ defaults: null }, "built-in defaults")}>Reset to built-in defaults</button>
+        <nsb-button variant="outline" @click=${() => void this.save({ defaults: null }, "built-in defaults")}>Reset to built-in defaults</nsb-button>
         ${this.saved ? html`<span class="note" role="status">${this.saved}</span>` : nothing}
-      </div>`;
+      </div>
+    </nsb-section>`;
   }
 }
 

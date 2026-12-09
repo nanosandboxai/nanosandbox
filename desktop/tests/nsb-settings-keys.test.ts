@@ -3,7 +3,12 @@ import type { ProviderKeys } from "../src/ipc/bindings/ProviderKeys";
 import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 import "../src/components/nsb-settings-keys";
 import type { NsbSettingsKeys } from "../src/components/nsb-settings-keys";
-import { RESOLUTION_ORDER } from "../src/components/nsb-settings-keys";
+import { RESOLUTION_ORDER, SOURCE_CHIP } from "../src/components/nsb-settings-keys";
+import type { NsbChip } from "@nanosandbox/ui/chip";
+import type { NsbDialog } from "@nanosandbox/ui/dialog";
+import type { NsbRow } from "@nanosandbox/ui/row";
+import type { NsbSwitch } from "@nanosandbox/ui/switch";
+import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import { defaultSettings, resetSettingsForTests } from "../src/settings";
 
 type El = InstanceType<typeof NsbSettingsKeys>;
@@ -66,7 +71,9 @@ async function mount(): Promise<El> {
 
 const text = (n: Element | null | undefined) => (n?.textContent ?? "").replace(/\s+/g, " ").trim();
 const row = (el: El, key: string) => [...(el.shadowRoot?.querySelectorAll("tbody tr") ?? [])].find((r) => text(r.querySelector("td")) === key);
-const btn = (el: El, label: string) => el.shadowRoot?.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+const btn = (el: El, label: string) => el.shadowRoot?.querySelector<HTMLElement>(`nsb-button[label="${label}"]`);
+const dialog = (el: El) => el.shadowRoot?.querySelector<NsbDialog>("nsb-dialog");
+const env = (el: El) => el.shadowRoot?.querySelector('nsb-card[aria-label="Environment"]');
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -78,18 +85,30 @@ describe("provider keys section", () => {
   it("lists_names_sources_and_the_variant_a_actions", async () => {
     backend();
     const el = await mount();
-    const rows = [...(el.shadowRoot?.querySelectorAll("tbody tr") ?? [])].map((r) => [...r.querySelectorAll("td")].map((c) => text(c)));
+    const cells = (r: Element) => [...r.querySelectorAll("td")];
+    const rows = [...(el.shadowRoot?.querySelectorAll("tbody tr") ?? [])].map((r) => {
+      const [key, used, source, acts] = cells(r);
+      return [
+        text(key),
+        text(used),
+        source.querySelector<NsbChip>("nsb-chip")?.source,
+        [...acts.querySelectorAll("nsb-button")].map((b) => text(b)).join(" ")
+      ];
+    });
     expect(rows).toEqual([
-      ["ANTHROPIC_API_KEY", "claude, goose", "● Keychain", "Replace… Remove"],
-      ["GEMINI_API_KEY", "gemini", "○ Missing", "Set…"],
-      ["OPENAI_API_KEY", "codex, aider", "● Environment", "Save to Keychain…"],
-      ["OPENROUTER_API_KEY", "goose, opencode", "● Login shell", "Save to Keychain…"]
+      ["ANTHROPIC_API_KEY", "claude, goose", "keychain", "Replace… Remove"],
+      ["GEMINI_API_KEY", "gemini", "missing", "Set…"],
+      ["OPENAI_API_KEY", "codex, aider", "environment", "Save to Keychain…"],
+      ["OPENROUTER_API_KEY", "goose, opencode", "login-shell", "Save to Keychain…"]
     ]);
-    expect(row(el, "ANTHROPIC_API_KEY")?.querySelector(".chip.ok")).not.toBeNull();
-    expect(row(el, "GEMINI_API_KEY")?.querySelector(".chip.e")).not.toBeNull();
-    expect(row(el, "OPENAI_API_KEY")?.querySelector(".chip.v")).not.toBeNull();
-    expect(text(el.shadowRoot?.querySelector(".sub"))).toContain("Stored in your macOS Keychain");
-    expect(text(el.shadowRoot?.querySelector('section[aria-label="Environment"]'))).toContain(RESOLUTION_ORDER);
+    expect(SOURCE_CHIP).toEqual({ Keychain: "keychain", Environment: "environment", LoginShell: "login-shell", Missing: "missing" });
+    // The kit's source chips carry the Variant A tones, marks and labels.
+    const chip = row(el, "GEMINI_API_KEY")?.querySelector<NsbChip>("nsb-chip");
+    await chip?.updateComplete;
+    expect([chip?.tone, text(chip?.shadowRoot?.querySelector("span")), chip?.shadowRoot?.querySelector("slot")?.textContent]).toEqual(["error", "○", "Missing"]);
+    expect(btn(el, "Remove ANTHROPIC_API_KEY")?.getAttribute("variant")).toBe("danger");
+    expect(el.shadowRoot?.querySelector("nsb-section")?.sub).toContain("Stored in your macOS Keychain");
+    expect(text(env(el))).toContain(RESOLUTION_ORDER);
   });
 
   it("sets_a_value_once_and_clears_the_field", async () => {
@@ -97,12 +116,17 @@ describe("provider keys section", () => {
     const el = await mount();
     btn(el, "Set… GEMINI_API_KEY")?.click();
     await el.updateComplete;
-    const input = el.shadowRoot?.querySelector<HTMLInputElement>('input[aria-label="Value for GEMINI_API_KEY"]');
+    const input = el.shadowRoot?.querySelector<NsbTextField>('nsb-text-field[label="Value for GEMINI_API_KEY"]');
     if (!input) throw new Error("no value field");
     expect(input.type).toBe("password");
+    await input.updateComplete;
+    expect(input.shadowRoot?.querySelector("input")?.type).toBe("password");
     input.value = VALUE;
+    await input.updateComplete;
     input.closest("form")?.dispatchEvent(new Event("submit", { cancelable: true }));
     expect(input.value).toBe("");
+    await input.updateComplete;
+    expect(input.shadowRoot?.querySelector("input")?.value).toBe("");
     await vi.waitFor(() => expect(calls.set).toEqual([{ key: "GEMINI_API_KEY", value: VALUE }]));
     await vi.waitFor(() => expect(el.editing).toBeNull());
     expect(el.shadowRoot?.innerHTML).not.toContain(VALUE);
@@ -114,7 +138,8 @@ describe("provider keys section", () => {
     const el = await mount();
     btn(el, "Replace… ANTHROPIC_API_KEY")?.click();
     await el.updateComplete;
-    el.shadowRoot?.querySelector("form")?.dispatchEvent(new Event("submit", { cancelable: true }));
+    // Enter in the field submits its form (the input lives in the field's shadow root).
+    el.shadowRoot?.querySelector("nsb-text-field")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true }));
     await el.updateComplete;
     expect(calls.set).toEqual([]);
     expect(text(el.shadowRoot?.querySelector('[role="alert"]'))).toBe("Type a value for ANTHROPIC_API_KEY");
@@ -123,26 +148,41 @@ describe("provider keys section", () => {
   it("remove_and_save_ask_first", async () => {
     const calls = backend();
     const el = await mount();
+    expect(dialog(el)?.open).toBe(false);
     btn(el, "Remove ANTHROPIC_API_KEY")?.click();
     await el.updateComplete;
-    const dialog = el.shadowRoot?.querySelector('[role="alertdialog"]');
-    expect(dialog?.getAttribute("aria-label")).toBe("Remove ANTHROPIC_API_KEY?");
+    const d = dialog(el);
+    if (!d) throw new Error("no dialog");
+    expect([d.open, d.heading, d.tone]).toEqual([true, "Remove ANTHROPIC_API_KEY?", "danger"]);
+    await d.updateComplete;
+    expect(d.shadowRoot?.querySelector("dialog")?.getAttribute("role")).toBe("alertdialog");
+    const confirm = d.querySelector<HTMLElement>('nsb-button[data-close="confirm"]');
+    expect([text(confirm), confirm?.getAttribute("variant"), confirm?.hasAttribute("solid")]).toEqual(["Remove", "danger", true]);
     expect(calls.remove).toEqual([]);
-    dialog?.querySelector<HTMLButtonElement>(".btn.danger")?.click();
+    // Cancel closes without removing.
+    d.querySelector<HTMLElement>('nsb-button[data-close="cancel"]')?.click();
+    await vi.waitFor(() => expect(el.asking).toBe(false));
+    expect(calls.remove).toEqual([]);
+    btn(el, "Remove ANTHROPIC_API_KEY")?.click();
+    await el.updateComplete;
+    confirm?.click();
     await vi.waitFor(() => expect(calls.remove).toEqual([{ key: "ANTHROPIC_API_KEY" }]));
 
     btn(el, "Save OPENROUTER_API_KEY to Keychain")?.click();
     await el.updateComplete;
-    expect(text(el.shadowRoot?.querySelector('[role="alertdialog"] p'))).toContain("from the login shell");
-    el.shadowRoot?.querySelector<HTMLButtonElement>('[role="alertdialog"] .btn.danger')?.click();
+    expect([d.open, d.tone]).toEqual([true, "default"]);
+    expect(text(d)).toContain("from the login shell");
+    d.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(calls.save).toEqual([{ key: "OPENROUTER_API_KEY" }]));
   });
 
   it("login_shell_import_is_off_by_default_and_toggles", async () => {
     const calls = backend(keysData({ import_login_shell: false }));
     const el = await mount();
-    const tog = el.shadowRoot?.querySelector<HTMLButtonElement>('[role="switch"]');
-    expect(tog?.getAttribute("aria-checked")).toBe("false");
+    const tog = env(el)?.querySelector<NsbSwitch>("nsb-switch");
+    expect(tog?.checked).toBe(false);
+    // Named by its row.
+    expect(tog?.label).toBe("Import from login shell");
     tog?.click();
     await vi.waitFor(() => expect(calls.patches).toEqual([{ keys: { import_login_shell: true } }]));
     expect(ipcCalls).toContain("settings_set");
@@ -153,17 +193,16 @@ describe("provider keys section", () => {
     const el = await mount();
     el.settings = { ...defaultSettings(), keys: { import_login_shell: true } };
     await el.updateComplete;
-    expect(text(el.shadowRoot?.querySelector('section[aria-label="Environment"]'))).toContain("Imported at launch: OPENROUTER_API_KEY");
-    // Row rule: the explanation and the result sit under the label; the switch alone on the right.
-    const row = el.shadowRoot?.querySelector('section[aria-label="Environment"] .row');
-    expect([...(row?.children ?? [])].map((c) => c.className)).toEqual(["lab", "val"]);
-    expect(text(row?.querySelector(".lab .help"))).toContain("Imported at launch: OPENROUTER_API_KEY");
-    expect([...(row?.querySelector(".val")?.children ?? [])].map((c) => c.getAttribute("role"))).toEqual(["switch"]);
+    expect(text(env(el))).toContain("Imported at launch: OPENROUTER_API_KEY");
+    // Row rule: the explanation and the result sit under the label (the row's help slot); the switch alone on the right.
+    const row = env(el)?.querySelector<NsbRow>("nsb-row");
+    expect(text(row?.querySelector('[slot="help"]'))).toContain("Imported at launch: OPENROUTER_API_KEY");
+    expect([...(row?.children ?? [])].filter((c) => c.slot === "").map((c) => c.localName)).toEqual(["nsb-switch"]);
     el.remove();
     backend(keysData({ login_shell: { ran: true, imported: [], error: "/bin/zsh did not finish within 3 s" } }));
     const failed = await mount();
     failed.settings = { ...defaultSettings(), keys: { import_login_shell: true } };
     await failed.updateComplete;
-    expect(text(failed.shadowRoot?.querySelector('section[aria-label="Environment"] [role="alert"]'))).toContain("did not finish within 3 s");
+    expect(text(env(failed)?.querySelector('[role="alert"]'))).toContain("did not finish within 3 s");
   });
 });
