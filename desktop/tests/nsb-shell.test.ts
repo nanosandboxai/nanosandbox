@@ -294,8 +294,7 @@ describe("nsb-shell", () => {
     // A refused selection shows why, and the bell keeps it.
     await el.selectProject("/gone");
     await el.updateComplete;
-    expect(text(el)).toContain("no such directory: /gone");
-    expect(noticeStore.items[0]).toMatchObject({ text: "no such directory: /gone", kind: "error" });
+    expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not open the project", detail: "No such directory: /gone." });
     el.remove();
   });
 

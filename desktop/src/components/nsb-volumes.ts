@@ -18,7 +18,8 @@ import "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/skeleton";
 import "@nanosandbox/ui/text-field";
 import type { SegmentedOption } from "@nanosandbox/ui/segmented";
-import "./nsb-toast";
+import { notify } from "../notices";
+import { notifyError } from "../errors";
 
 /** Column widths (%) measured from the sketch's Volumes table (screen 5, 1120 px wide). */
 export const VOLUME_COLUMNS = [15.95, 21.5, 18.21, 30.48, 13.85] as const;
@@ -46,8 +47,6 @@ export function isOldHelper(err: ApiError): boolean {
 
 /** The skeleton waits this long before showing (a fast first load shows nothing). */
 export const SKELETON_DELAY_MS = 300;
-/** How long the "Volume … created" toast stays. */
-export const TOAST_MS = 4000;
 
 type Backing = "managed" | "external";
 
@@ -99,14 +98,12 @@ export class NsbVolumes extends LitElement {
     loaded: { state: true },
     slow: { state: true },
     loadError: { state: true },
-    actionError: { state: true },
     form: { state: true },
     creating: { state: true },
     removing: { state: true },
     asking: { state: true },
     createBusy: { state: true },
     removeBusy: { state: true },
-    toastText: { state: true }
   };
 
   capabilities: string[] = [];
@@ -120,7 +117,6 @@ export class NsbVolumes extends LitElement {
   /** The last read failed. */
   loadError: ApiError | null = null;
   /** Browse failed. */
-  actionError: string | null = null;
   /** The last create form (kept while its dialog fades out). */
   form: CreateForm | null = null;
   /** The Create volume dialog is open. */
@@ -133,11 +129,9 @@ export class NsbVolumes extends LitElement {
   createBusy = false;
   /** A remove is running. */
   removeBusy = false;
-  toastText: string | null = null;
 
   private seenSandboxes: string | null = null;
   private slowTimer: ReturnType<typeof setTimeout> | undefined;
-  private toastTimer: ReturnType<typeof setTimeout> | undefined;
 
   static styles = css`
     ${boxSizing}
@@ -258,7 +252,6 @@ export class NsbVolumes extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     clearTimeout(this.slowTimer);
-    clearTimeout(this.toastTimer);
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
@@ -291,12 +284,6 @@ export class NsbVolumes extends LitElement {
       this.slow = false;
       this.loaded = true;
     }
-  }
-
-  private showToast(text: string): void {
-    clearTimeout(this.toastTimer);
-    this.toastText = text;
-    this.toastTimer = setTimeout(() => (this.toastText = null), TOAST_MS);
   }
 
   /** Open the Create volume dialog with a fresh form. */
@@ -340,7 +327,7 @@ export class NsbVolumes extends LitElement {
     try {
       await volumeCreate(name, null, dir);
       this.creating = false;
-      this.showToast(`Volume ${name} created`);
+      notify({ tone: "success", title: `Volume ${name} created`, detail: dir === null ? "Managed by Nanosandbox" : `Backed by ${dir}`, source: "volumes" });
       await this.load();
     } catch (err) {
       this.patchForm({ error: toApiError(err).message });
@@ -362,7 +349,7 @@ export class NsbVolumes extends LitElement {
     try {
       await volumeRemove(r.row.name);
       this.asking = false;
-      this.showToast(`Volume ${r.row.name} removed`);
+      notify({ tone: "success", title: `Volume ${r.row.name} removed`, source: "volumes" });
       await this.load();
     } catch (err) {
       this.removing = { ...r, error: toApiError(err).message };
@@ -374,9 +361,8 @@ export class NsbVolumes extends LitElement {
   private async browse(v: VolumeRow): Promise<void> {
     try {
       await volumeBrowse(v.name);
-      this.actionError = null;
     } catch (err) {
-      this.actionError = toApiError(err).message;
+      notifyError(`Could not open ${v.name} in the file manager`, err, { source: "volumes" });
     }
   }
 
@@ -394,12 +380,6 @@ export class NsbVolumes extends LitElement {
       return html`<nsb-banner tone=${old ? "warning" : "error"} details=${!old && err.message.length > 100 ? err.message : ""}>
         ${old ? err.message : html`<b>Could not load volumes.</b> ${err.message}`}
         <nsb-button slot="actions" size="sm" variant="ghost" @click=${() => void this.load()}>Retry</nsb-button>
-      </nsb-banner>`;
-    }
-    if (this.actionError) {
-      return html`<nsb-banner tone="error">
-        ${this.actionError}
-        <nsb-button slot="actions" size="sm" variant="ghost" @click=${() => (this.actionError = null)}>Dismiss</nsb-button>
       </nsb-banner>`;
     }
     return nothing;
@@ -535,9 +515,6 @@ export class NsbVolumes extends LitElement {
       ${this.renderBanner()}
       <div class="tablewrap">${this.renderBody()}</div>
       ${this.renderCreate()} ${this.renderRemove()}
-      ${this.toastText
-        ? html`<nsb-toast heading=${this.toastText} @nsb-dismiss=${() => (this.toastText = null)}></nsb-toast>`
-        : nothing}
     `;
   }
 }

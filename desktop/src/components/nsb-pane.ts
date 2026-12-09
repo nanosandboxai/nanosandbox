@@ -26,7 +26,8 @@ import type { NsbTerminal } from "./nsb-terminal";
 import type { NsbLogView } from "./nsb-log-view";
 import "./nsb-terminal";
 import "./nsb-log-view";
-import "./nsb-toast";
+import { notify } from "../notices";
+import { notifyError } from "../errors";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/progress";
 
@@ -66,8 +67,6 @@ export class NsbPane extends LitElement {
     // Reactive so a hidden headless pane stops following its logs.
     hidden: { type: Boolean, reflect: true },
     menuOpen: { state: true },
-    authUrl: { state: true },
-    notice: { state: true },
     steps: { state: true },
     logOpen: { state: true },
     bootLog: { state: true },
@@ -78,10 +77,6 @@ export class NsbPane extends LitElement {
   focused = false;
   zoomed = false;
   menuOpen = false;
-  /** A detected sign-in link awaiting the user's choice. */
-  authUrl: string | null = null;
-  /** Outcome of the last toast action (e.g. a failed open). */
-  notice: string | null = null;
   /** `Loading` steps seen so far, oldest first (the step list's done items). */
   steps: string[] = [];
   /** Show log: the boot log under the start-up steps is expanded. */
@@ -450,27 +445,33 @@ export class NsbPane extends LitElement {
     this.terminal?.sendText(`${text}\r`);
   }
 
+  /** A sign-in link in the output: offer it (it stays until dismissed: it has an action). */
   private onAuthUrl(url: string): void {
-    this.authUrl = url;
-    this.notice = null;
+    const who = this.pane?.agent ?? this.pane?.sandbox;
+    notify({
+      tone: "info",
+      title: who ? `Sign-in link detected · ${who}` : "Sign-in link detected",
+      detail: url,
+      action: { label: "Open in browser", run: () => void this.open(url) },
+      source: "pane"
+    });
   }
 
   private async open(url: string): Promise<void> {
     if (!isWebUrl(url)) return;
     try {
       await openUrl(url);
-      if (url === this.authUrl) this.authUrl = null;
     } catch (err) {
-      this.notice = `Could not open the browser: ${toApiError(err).message}`;
+      notifyError("Could not open the browser", err, { action: { label: "Copy link", run: () => void this.copyUrl(url) }, source: "pane" });
     }
   }
 
   private async copyUrl(url: string): Promise<void> {
     try {
       await navigator.clipboard.writeText(url);
-      this.notice = "Copied to the clipboard.";
+      notify({ tone: "success", title: "Link copied to the clipboard", source: "pane" });
     } catch (err) {
-      this.notice = `Could not copy: ${toApiError(err).message}`;
+      notifyError("Could not copy the link", err, { source: "pane" });
     }
   }
 
@@ -481,20 +482,6 @@ export class NsbPane extends LitElement {
     } catch (err) {
       console.warn(`nanosb: copy failed: ${toApiError(err).message}`);
     }
-  }
-
-  private renderToast() {
-    const url = this.authUrl;
-    if (!url) return nothing;
-    return html`<nsb-toast
-      heading=${this.pane?.agent ? `Sign-in link detected · ${this.pane.agent}` : "Sign-in link detected"}
-      .body=${this.notice ?? url}
-      .actions=${[
-        { label: "Open in browser", run: () => void this.open(url) },
-        { label: "Copy", run: () => void this.copyUrl(url) }
-      ]}
-      @nsb-dismiss=${() => (this.authUrl = null)}
-    ></nsb-toast>`;
   }
 
   private renderMenu() {
@@ -620,7 +607,6 @@ export class NsbPane extends LitElement {
         ></nsb-terminal>`}
         ${this.renderSteps(pane)}
       </div>
-      ${this.renderToast()}
     `;
   }
 }

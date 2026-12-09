@@ -103,7 +103,6 @@ vi.mock("../src/components/nsb-pane", () => {
 const { NsbWorkspace, projectView, shownPanes, workspaceKey } = await import("../src/components/nsb-workspace");
 const { DRAWER_WIDTH, clampDrawer, drawerBounds, gridDims } = await import("../src/workspace");
 const { shortcut } = await import("../src/keymap");
-const { noticeStore } = await import("../src/notices");
 const { runtimeChecks } = await import("../src/components/nsb-first-run");
 const { WORKSPACE_UPLOAD_DEST } = await import("../src/components/nsb-ws-drawer");
 
@@ -681,22 +680,6 @@ describe("nsb-workspace", () => {
     await el.updateComplete;
     expect(el.shadowRoot?.querySelector("nsb-splitter")).toBeNull();
     ipc.drawerWidth = 340;
-    el.remove();
-  });
-
-  it("shows_background_notices_once", async () => {
-    // The store reads the startup notices once per page: start this page afresh.
-    noticeStore.reset();
-    ipc.startup = ["Cleaned up 1 leftover project clone"];
-    const el = await mount(snap(1));
-    await vi.waitFor(() => expect(text(el)).toContain("Cleaned up 1 leftover project clone"));
-    // The same notice arriving live as well is not shown twice; a new one is.
-    ipc.onNotice?.("Cleaned up 1 leftover project clone");
-    ipc.onNotice?.("Another notice");
-    await el.updateComplete;
-    expect(text(el)).toContain("Another notice");
-    expect(text(el)).not.toContain("Cleaned up");
-    ipc.startup = [];
     el.remove();
   });
 });

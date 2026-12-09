@@ -30,8 +30,8 @@ in `ui-kit.html`, add `ui/src/<name>.ts`, export it (index, `KIT_TAGS`,
 and stay under the 28 KB gz size gate (`npm --prefix ui run build`).
 
 Import per-component entries in the app (`@nanosandbox/ui/button`), never the
-index: the app still defines some `nsb-*` tags of its own (`nsb-toast`,
-`nsb-split-button`) and defining a tag twice throws.
+index: the app still defines an `nsb-*` tag of its own (`nsb-split-button`)
+and defining a tag twice throws.
 
 | Tag | Use it for |
 |-----|------------|
@@ -54,7 +54,7 @@ index: the app still defines some `nsb-*` tags of its own (`nsb-toast`,
 | `nsb-badge` | A count or "new" dot on a rail item or tab. |
 | `nsb-status-dot` | A sandbox's state next to its name. |
 | `nsb-tooltip` | Naming an icon button (label + shortcut); never interactive content. |
-| `nsb-toast` / `toast()` | Something finished or failed, out of the way. |
+| `nsb-toast` | Something finished or failed, out of the way. In the app only through `notify()` (see Notifications). |
 | `nsb-banner` | A problem with the app itself, under the title bar. |
 | `nsb-progress` | Work under way; determinate when known. |
 | `nsb-skeleton` | First loads over 300 ms, shaped like the content. |
@@ -104,6 +104,43 @@ Wrong
   <nsb-select .options=${agents} .value=${agent}></nsb-select>
 </nsb-row>
 ```
+
+## Notifications
+
+One place for them (`desktop/design/sketches/toast-variants.html`, variant A;
+sketch screen 5d). A page that has to tell the user something finished or
+failed calls `notify()` from `desktop/src/notices.ts`, never a toast or
+an inline "saved" / error strip of its own:
+
+```ts
+import { notify } from "../notices";
+import { notifyError } from "../errors";
+
+notify({ tone: "success", title: `Volume ${name} created`, detail: "Managed by Nanosandbox" });
+notify({ tone: "warning", title: "Drag-and-drop unavailable", detail });
+try { await volumeRemove(name); } catch (err) { notifyError(`Could not remove ${name}`, err); }
+```
+
+- `tone`: `success` | `info` (hide after 4 s, paused while hovered or
+  focused) | `warning` | `error` (stay until dismissed). A toast with an
+  `action` (`{ label, run }`, one button) also stays.
+- `title`: one plain sentence, sentence case, no trailing period; `detail`
+  the second line (what to do, the numbers).
+- `notifyError(doing, err)` words a caught error plainly (`desktop/src/errors.ts`):
+  `doing` is the title ("Could not remove pgdata"), the detail is one sentence
+  for the class of failure (runtime not reachable, timeout, permission, not
+  found, conflict), runtime refusals get their own title and action (disk full
+  → *Not enough disk space to start a sandbox*, "785 MB free, 2 GB needed.",
+  **Open storage**). The raw `Code: message` stays in the bell entry; no
+  `snake_case:` prefix reaches the UI.
+- Never put a secret or provider key value in a notification: name the key.
+- The shell's one toaster (`nsb-app-toaster`) draws them bottom right, above
+  the status bar, newest at the bottom, at most 3 ("+N more" opens the bell);
+  the bell keeps every one. It is the only place that draws `nsb-toast`
+  (guarded by `desktop/tests/notify.test.ts`).
+- Inline messages stay only for validation next to its field, errors inside
+  an open dialog or sheet, progress, and page *states* (loading failed,
+  empty, unsupported, read-only, the runtime banner).
 
 ## Create and edit flows
 

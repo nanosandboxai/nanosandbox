@@ -132,8 +132,13 @@ New sandbox starts in it. The choice is remembered.
 The project, the search field (opens the command palette, ⌘K) and
 the coral **+** button (New sandbox, ⌘N) are joined into one group in the middle of the toolbar;
 the bell sits at the right. The bell lists this session's notifications
-— background notices such as leftover clones cleaned up at launch, and
-errors — with a dot while there are unread ones. The chevron beside the +
+— everything the app told you, and background notices such as leftover
+clones cleaned up at launch — with a dot while there are unread ones.
+Notifications pop up at the bottom right, above the status bar, at most
+three at a time ("+N more" opens the bell): confirmations fade after 4
+seconds, errors and warnings stay until you dismiss them. Errors say in
+plain words what went wrong and, when there is an obvious next step, offer
+it (a full disk offers **Open storage**). The chevron beside the +
 offers *New sandbox* and *Import sandbox.yml*.
 
 ### Side drawer

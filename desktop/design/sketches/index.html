@@ -181,8 +181,14 @@ td .muted{color:var(--text-muted)}
 .dlg .prog .bar{height:4px;border-radius:2px;background:var(--border);overflow:hidden}.dlg .prog .bar i{display:block;height:100%;background:var(--accent)}
 .dlg .prog .mut{color:var(--text-muted)}
 .dlg footer{display:flex;gap:8px;justify-content:flex-end;padding:14px 18px;border-top:1px solid var(--border-subtle);margin-top:14px}
-.toast{position:absolute;right:14px;bottom:36px;width:320px;background:var(--bg-elevated);border:1px solid var(--border);border-left:3px solid var(--accent-2);border-radius:8px;padding:10px 12px;font-size:12px;box-shadow:0 12px 30px rgba(0,0,0,.5)}
-.toast b{display:block;margin-bottom:3px}.toast .a{display:flex;gap:8px;margin-top:8px}
+/* The app's one toaster (toast-variants.html A): bottom right, 12 px in, above the 24 px status bar; newest at the bottom; max 3. */
+.toaster{position:absolute;right:12px;bottom:34px;display:flex;flex-direction:column;align-items:flex-end;gap:8px;z-index:6}
+.toaster .more{font-size:12px;padding:3px 10px}
+.tst{--bar:var(--accent-2);width:320px;display:grid;grid-template-columns:16px 1fr auto;gap:2px 10px;align-items:start;padding:10px 10px 10px 12px;background:var(--bg-elevated);border:1px solid var(--border);border-left:3px solid var(--bar);border-radius:8px;box-shadow:0 12px 30px rgba(0,0,0,.5);font-size:12px;line-height:1.45}
+.tst.ok{--bar:var(--ok)}.tst.err{--bar:var(--err)}.tst.warn{--bar:var(--warn)}
+.tst>svg.b{color:var(--bar);margin-top:1px}
+.tst b{display:block;font-weight:600;font-size:12.5px}.tst .m{margin-top:2px;color:var(--text-muted);overflow-wrap:anywhere}
+.tst .a{display:flex;gap:6px;margin-top:8px}.tst .btn.sm{padding:3px 8px;font-size:11.5px}.tst .x{color:var(--text-muted);margin:-2px -2px 0 0}
 .empty{flex:1;display:grid;place-items:center;text-align:center;color:var(--text-muted)}
 .empty h3{color:var(--text);font-size:15px;margin:10px 0 4px}
 
@@ -257,6 +263,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="vol">5 · Images &amp; Volumes</button>
   <button data-s="vol-new">5b · Create volume</button>
   <button data-s="img-pull">5c · Pull image</button>
+  <button data-s="notify">5d · Notifications</button>
   <button data-s="first">6 · First run</button>
   <button data-s="set">7 · Settings</button>
   <button data-s="arch">8 · Architecture</button>
@@ -269,6 +276,9 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 <svg width="0" height="0" style="position:absolute">
   <symbol id="b-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
   <symbol id="b-refresh" viewBox="0 0 16 16"><path d="M13.3 8a5.3 5.3 0 1 1-1.5-3.8l1.5 1.5"/><path d="M13.3 2.7v3h-3"/></symbol>
+  <symbol id="b-ok" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="m5.5 8 1.8 1.8L10.5 6.5"/></symbol>
+  <symbol id="b-err" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="m6 6 4 4M10 6l-4 4"/></symbol>
+  <symbol id="b-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 7.5v3.5M8 5.3h.01"/></symbol>
   <symbol id="b-check" viewBox="0 0 16 16"><path d="m3.3 8.3 3 3L12.7 5"/></symbol>
   <symbol id="b-ring" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3.5"/></symbol>
   <symbol id="b-dot" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.5" fill="currentColor"/></symbol>
@@ -540,7 +550,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
       <div class="it"><code>pg-test</code><span class="d">sandbox · postgres:17</span></div>
     </div>
   </div></div>
-  <div class="toast"><b>Sign-in link detected · claude</b>https://claude.ai/oauth/authorize?…<div class="a"><span class="btn primary">Open in browser</span><span class="btn">Copy</span></div></div>
+  <div class="toaster"><div class="tst"><svg class="b"><use href="#b-info"/></svg><div><b>Sign-in link detected · claude</b><div class="m">https://claude.ai/oauth/authorize?code=true</div><div class="a"><span class="btn sm">Open in browser</span></div></div><svg class="b x"><use href="#b-x"/></svg></div></div>
 </div>
 </section>
 
@@ -576,7 +586,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 5b CREATE VOLUME -->
-<section class="screen" id="vol-new" data-note="Volumes with nothing yet: the empty state says what a volume is and offers Create volume (as does the head). Create volume opens a dialog, never an inline form: Name (checked as you type: letters, digits, . _ -, not a listed name), Backing Managed | Existing folder (a read-only path + Choose folder, sent as the spec's dir; removing the volume leaves the folder), Quota shown disabled (not supported in this build). Errors stay in the dialog; on success it closes, the list reloads and a toast says “Volume npm-cache created”. Loading shows skeleton rows; a failed read is an error banner with Retry (an older runtime helper: a warning banner).">
+<section class="screen" id="vol-new" data-note="Volumes with nothing yet: the empty state says what a volume is and offers Create volume (as does the head). Create volume opens a dialog, never an inline form: Name (checked as you type: letters, digits, . _ -, not a listed name), Backing Managed | Existing folder (a read-only path + Choose folder, sent as the spec's dir; removing the volume leaves the folder), Quota shown disabled (not supported in this build). Errors stay in the dialog; on success it closes, the list reloads and the app toaster (5d) says “Volume npm-cache created”. Loading shows skeleton rows; a failed read is an error banner with Retry (an older runtime helper: a warning banner).">
 <div class="win" data-rail="vol">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -625,6 +635,30 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
     <footer><span class="btn ghost" style="border-color:transparent">Cancel pull</span><span class="btn">Close</span></footer>
   </div></div>
   <div slot="status"></div>
+</div>
+</section>
+
+<!-- 5d NOTIFICATIONS -->
+<section class="screen" id="notify" data-note="One place for notifications (toast-variants.html, variant A): every notify() shows in the shell's one toaster, bottom right, 12 px from the right edge and just above the status bar, newest at the bottom. At most 3 show; older ones collapse into “+N more”, which opens the bell. Success and info hide after 4 s (paused while hovered or focused); warnings, errors and anything with an action stay until dismissed. Errors are worded plainly with an action when there is an obvious one (disk full → Open storage); the raw code stays in the bell entry. Every notification is also kept in the bell’s list (unread dot). Pages draw no toasts or inline “saved” notes; inline messages stay only for validation next to a field, errors inside a dialog, and page states (empty, unsupported, runtime banner).">
+<div class="win" data-rail="vol">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>Volumes</h2><span class="sub">3 volumes · 2.1 GB</span><div class="r"><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Create volume</span></div></div>
+      <div class="tablewrap"><table><thead><tr><th>Name</th><th>Backing</th><th>Size / quota</th><th>Mounted in</th><th></th></tr></thead>
+        <tbody>
+          <tr><td><b>pg-data</b></td><td class="mono">disk-image · ext4</td><td>1.8 GB / 10 GB</td><td>pg-test:/var/lib/postgresql</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td><b>npm-cache</b></td><td class="mono">dir</td><td>290 MB</td><td class="muted">—</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td><b>scratch</b></td><td class="mono">dir</td><td>12 MB</td><td class="muted">—</td><td class="rowact"><span class="ib" title="Browse"><svg class="b"><use href="#b-folder"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+  <div slot="status"></div>
+  <div class="toaster">
+    <span class="btn more">+1 more</span>
+    <div class="tst ok"><svg class="b"><use href="#b-ok"/></svg><div><b>Volume npm-cache created</b><div class="m">Managed by Nanosandbox</div></div><svg class="b x"><use href="#b-x"/></svg></div>
+    <div class="tst err"><svg class="b"><use href="#b-err"/></svg><div><b>Not enough disk space to start a sandbox</b><div class="m">785 MB free, 2 GB needed.</div><div class="a"><span class="btn sm">Open storage</span></div></div><svg class="b x"><use href="#b-x"/></svg></div>
+  </div>
 </div>
 </section>
 

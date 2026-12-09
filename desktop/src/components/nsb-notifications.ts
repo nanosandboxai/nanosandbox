@@ -1,15 +1,17 @@
 import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
 import { ago } from "../format";
-import { noticeStore, type Notice, type NoticeStore } from "../notices";
+import { OPEN_BELL_EVENT, noticeStore, type Notice, type NoticeStore } from "../notices";
 import { barIcon, barIconStyles } from "./icons";
 import { toolbarStyles } from "./toolbar.styles";
 
 /**
  * The toolbar's bell (Variant A): a badge dot while a notice is unread, and
- * a popover listing this session's notices, newest first — background ones
- * from the core (startup cleanup, reconcile results, …) and errors the app
- * reported. Opening it marks them read; Esc or an outside click closes it.
+ * a popover listing this session's notifications, newest first: every
+ * `notify()` (the toaster shows them too) and the core's background notices
+ * (startup cleanup, reconcile results, …). An error's entry keeps the raw
+ * `code: message` under its plain words. Opening it marks them read; Esc or
+ * an outside click closes it; the toaster's "+N more" opens it.
  */
 export class NsbNotifications extends LitElement {
   static properties = {
@@ -25,6 +27,9 @@ export class NsbNotifications extends LitElement {
   unread = 0;
 
   private unsubscribe: (() => void) | null = null;
+  private readonly onOpenRequest = () => {
+    if (!this.open) this.toggle();
+  };
 
   static styles = [
     toolbarStyles,
@@ -84,14 +89,33 @@ export class NsbNotifications extends LitElement {
         border-radius: 50%;
         background: var(--accent-2);
       }
+      .n.success i {
+        background: var(--ok);
+      }
+      .n.warning i {
+        background: var(--warn);
+      }
       .n.error i {
         background: var(--err);
       }
-      .n p {
-        margin: 0;
+      .n .t {
         flex: 1;
         min-width: 0;
         overflow-wrap: anywhere;
+      }
+      .n p {
+        margin: 0;
+      }
+      .n .d {
+        color: var(--text-muted);
+      }
+      .n code {
+        display: block;
+        margin-top: 2px;
+        color: var(--text-muted);
+        font: 10.5px/1.4 var(--mono);
+        user-select: text;
+        -webkit-user-select: text;
       }
       .n time {
         flex: none;
@@ -110,6 +134,7 @@ export class NsbNotifications extends LitElement {
     super.connectedCallback();
     this.sync();
     this.unsubscribe = this.store.subscribe(() => this.sync());
+    window.addEventListener(OPEN_BELL_EVENT, this.onOpenRequest);
     void this.store.start();
   }
 
@@ -117,6 +142,7 @@ export class NsbNotifications extends LitElement {
     super.disconnectedCallback();
     this.unsubscribe?.();
     this.unsubscribe = null;
+    window.removeEventListener(OPEN_BELL_EVENT, this.onOpenRequest);
   }
 
   private sync(): void {
@@ -160,9 +186,13 @@ export class NsbNotifications extends LitElement {
         ${this.items.length === 0
           ? html`<div class="empty">No notifications yet.</div>`
           : this.items.map(
-              (n) => html`<div class="n ${n.kind}" role=${n.kind === "error" ? "alert" : "status"}>
+              (n) => html`<div class="n ${n.tone}">
                 <i aria-hidden="true"></i>
-                <p>${n.text}</p>
+                <div class="t">
+                  <p>${n.title}</p>
+                  ${n.detail ? html`<p class="d">${n.detail}</p>` : nothing}
+                  ${n.raw ? html`<code>${n.raw}</code>` : nothing}
+                </div>
                 <time>${ago(n.at, now) ?? ""}</time>
               </div>`
             )}

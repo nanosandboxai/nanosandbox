@@ -71,7 +71,7 @@ test("volumes_create_and_remove_with_no_running_sandbox", async ({ page }) => {
   await expect(dialog.getByRole("textbox").nth(1)).toHaveValue("/Users/me/code/new-project");
   await dialog.getByRole("button", { name: "Create", exact: true }).click();
   await expect(view.getByRole("dialog", { name: "Create volume" })).toBeHidden();
-  await expect(view.locator("nsb-toast")).toContainText("Volume build-cache created");
+  await expect(page.locator("nsb-app-toaster nsb-toast")).toContainText("Volume build-cache created");
   await expect(view.getByRole("row", { name: /build-cache/ })).toBeVisible();
   await expect(view.locator(".sub")).toHaveText("4 volumes · 2.1 GB");
 

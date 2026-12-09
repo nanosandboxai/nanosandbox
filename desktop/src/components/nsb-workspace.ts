@@ -25,7 +25,6 @@ import {
 import { gridLayout } from "../grid";
 import { isMac } from "../keymap";
 import { settings } from "../settings";
-import { noticeStore } from "../notices";
 import type { AppAction } from "../palette";
 import {
   DRAWER_WIDTH,
@@ -127,7 +126,6 @@ export class NsbWorkspace extends LitElement {
   project: string | null = null;
 
   private unlisten: UnlistenFn | null = null;
-  private unlistenNotice: (() => void) | null = null;
   private reportedProject: string | null | undefined = undefined;
   /** A pane whose terminal should get keyboard focus as soon as it shows (tab switch, ⌘1–9). */
   private pendingFocus: number | null = null;
@@ -152,8 +150,6 @@ export class NsbWorkspace extends LitElement {
     this.sizeObserver = null;
     this.unlisten?.();
     this.unlisten = null;
-    this.unlistenNotice?.();
-    this.unlistenNotice = null;
   }
 
   private async subscribe(): Promise<void> {
@@ -168,19 +164,6 @@ export class NsbWorkspace extends LitElement {
     } catch (err) {
       this.show(`Could not load the workspace: ${toApiError(err).message}`, true);
     }
-    await this.subscribeNotices();
-  }
-
-  /**
-   * Background notices (the toolbar bell keeps them too): the ones kept so
-   * far, then live ones. The store shows each text once.
-   */
-  private async subscribeNotices(): Promise<void> {
-    if (!this.isConnected) return;
-    this.unlistenNotice = noticeStore.subscribe((n) => {
-      if (n?.kind === "notice") this.show(n.text);
-    }, true);
-    await noticeStore.start();
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {

@@ -21,8 +21,8 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 - Import **per-component entries** in the app: `@nanosandbox/ui/button`,
   `@nanosandbox/ui/row`, and `@nanosandbox/ui/tokens.css` once at the root.
   Never import the index (`@nanosandbox/ui`): it registers every tag and the
-  app still defines its own `nsb-toast` and `nsb-split-button` tags;
-  defining a tag twice throws.
+  app still defines its own `nsb-split-button` tag; defining a tag twice
+  throws.
 - Settings is on the kit (the reference migration): its rows are `nsb-row`
   via `findRow()` in `desktop/src/components/settings-row.ts`, which only adds
   the *Find a setting* highlight.
@@ -60,7 +60,7 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 - `nsb-badge` count or "new" dot on a rail item or tab.
 - `nsb-status-dot` sandbox state next to its name.
 - `nsb-tooltip` names an icon button (label + shortcut); never interactive content.
-- `nsb-toast` / `toast()` something finished or failed, out of the way.
+- `nsb-toast` something finished or failed, out of the way; in the app only through `notify()` (section 6a).
 - `nsb-banner` a problem with the app itself, under the title bar.
 - `nsb-progress` work under way; determinate when known.
 - `nsb-skeleton` first loads over 300 ms, shaped like the content.
@@ -161,6 +161,24 @@ placeholders ("Filter projects…") and in-progress or status text
 - Reduced motion (`prefers-reduced-motion`, or `data-motion="reduce"` on
   `<html>`): no movement or scale; every transition is a 120 ms opacity fade.
 - Sheet: 24 px slide + fade.
+
+## 6a. Notifications: `notify()`, never page toasts
+
+- Something finished or failed → `notify({ tone, title, detail?, action?, source? })`
+  from `desktop/src/notices.ts`; a caught error → `notifyError(doing, err)`
+  from `desktop/src/errors.ts` (plain words, raw code only in the bell).
+  `tone`: success / info hide after 4 s; warning / error, and any toast with
+  an `action: { label, run }`, stay until dismissed.
+- The shell's `nsb-app-toaster` is the only place that draws `nsb-toast`
+  (bottom right, max 3, "+N more" opens the bell); every notification is also
+  in the bell. Never render a toast, an inline "saved" note or an action-error
+  strip in a page (guard: `desktop/tests/notify.test.ts`).
+- Inline stays only for: validation next to its field, errors inside an open
+  dialog/sheet, progress, and page states (load failed, empty, unsupported,
+  read-only, runtime banner).
+- Title: one plain sentence, no trailing period ("Volume pgdata created",
+  "Could not remove pgdata"). No `snake_case:` codes, no secret values (name
+  the key, never its value).
 
 ## 7. Copy
 

@@ -298,7 +298,7 @@ bottom.
 | Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the side drawer (focused pane's facts, changed files, View diff, **Upload…**, Env, MCP). Upload… sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the drawer, the result in the output area |
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, the detail drawer (Overview, Logs, Files, Snapshots, Env), and [Import sandbox.yml](#import-sandboxyml) |
 | Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running and the page shows the progress (Cancel pull) and then "Pulled …"; errors stay in the dialog. Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal. Needs the `images` capability |
-| Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" toast. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there. "Mounted in" reloads when a sandbox starts or stops |
+| Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there. "Mounted in" reloads when a sandbox starts or stops |
 | Secrets | Secret **names** across every running sandbox (Name / Sandbox / Remove (x icon), with a confirm), Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new sandboxes read provider keys through [Settings → Provider keys](#settings) (app environment, login shell, keychain). With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name |
 | Settings (gear) | [Settings](#settings): Sandboxes, Provider keys, Runtime & storage, Terminal & appearance, About — a sub-navigation with *Find a setting* and one section at a time |
 
@@ -344,13 +344,40 @@ palette) │ the icon-only split primary button (plus icon | chevron) at its
 right end (plus: New sandbox, ⌘N, named by its tooltip and aria-label)
 (chevron: *New sandbox ⌘N* and *Import sandbox.yml*, which opens the
 [import sheet](#import-sandboxyml) over the current view) — then empty space
-and the notifications bell. The bell lists this session's notices, newest first
-— the core's background notices (`app://notice` and the ones raised before
-the page loaded: leftover-clone cleanup, reconcile results, settings
-fallbacks, commit-poller messages; the Workspace's output area shows them
-too) and the errors the app reported (a failed action, the runtime becoming
-unavailable) — with a dot while any is unread; nothing is persisted. The
-runtime banners show below the bar.
+and the notifications bell. The bell lists this session's notifications,
+newest first (see [Notifications](#notifications)), with a dot while any is
+unread; nothing is persisted. The runtime banners show below the bar.
+
+### Notifications
+
+One place for them (variant A of `desktop/design/sketches/toast-variants.html`,
+sketch screen 5d). Every page reports through `notify({ tone, title, detail?,
+action?, source? })` (`desktop/src/notices.ts`); the shell's one toaster shows
+it bottom right, 12 px from the right edge and just above the status bar,
+newest at the bottom, at most three at a time (older ones collapse into
+"+N more", which opens the bell). Success and info hide after 4 s (paused
+while hovered or focused); warnings, errors and any toast with an action
+(Open storage, Open in browser) stay until dismissed. Each is a live region
+(status, alert for errors); reduced motion fades only. Every notification is
+also kept in the bell, including the core's background notices (`app://notice`
+and the ones raised before the page loaded: leftover-clone cleanup, reconcile
+results, settings fallbacks, commit-poller messages), which arrive as info.
+
+Errors are worded plainly (`desktop/src/errors.ts`): the title says what
+failed ("Could not remove pgdata"), the detail one sentence for the class of
+failure (the runtime is not running or cannot be reached; it did not answer
+in time; permission denied; not found; the runtime's own reason for a
+conflict). Runtime admission refusals get their own title: disk full →
+*Not enough disk space to start a sandbox*, "785 MB free, 2 GB needed.", with
+**Open storage** (Settings → Runtime & storage); too many sandboxes running;
+not enough memory or CPUs. The raw `Code: message` stays in the bell entry;
+no `snake_case:` code reaches a toast. A notification never carries a secret
+or provider key value.
+
+Inline messages stay only where they belong to a place: validation next to
+its field, errors inside an open dialog or sheet, progress lines, and page
+states (a failed load with Retry, empty, unsupported, read-only Settings, the
+runtime banner).
 
 ### Settings
 

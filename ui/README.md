@@ -25,7 +25,7 @@ import "@nanosandbox/ui/row";          // registers <nsb-row>
 ```
 
 Import **per-component entries** in an app that already defines some
-`nsb-*` names of its own (the desktop app has its own `nsb-toast` and
+`nsb-*` names of its own (the desktop app has its own
 `nsb-split-button`): the `.` entry registers every tag in the
 kit, and defining a tag twice throws.
 

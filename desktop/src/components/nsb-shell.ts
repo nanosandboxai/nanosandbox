@@ -41,6 +41,8 @@ import "./nsb-workspace";
 import { renderPage } from "./shell-pages";
 import { windowAction } from "../window";
 import { noticeStore } from "../notices";
+import { notifyError } from "../errors";
+import "./nsb-app-toaster";
 import { pickManifest } from "./nsb-import-sheet";
 import { bannerStyles, errorBanner, incompatibleMessage } from "./shell-banner";
 import { settings } from "../settings";
@@ -95,8 +97,7 @@ export class NsbShell extends LitElement {
     importPath: { attribute: false },
     sandboxes: { attribute: false },
     metrics: { attribute: false },
-    sandboxesError: { attribute: false },
-    actionError: { attribute: false }
+    sandboxesError: { attribute: false }
   };
 
   bootstrap: AppBootstrap | null = null;
@@ -122,8 +123,6 @@ export class NsbShell extends LitElement {
   metrics: Record<string, MetricsEvent> = {};
   /** Why the last `sandboxes_list` failed, shown in a banner. */
   sandboxesError: ApiError | null = null;
-  /** Why the last user action (e.g. opening a terminal) failed. */
-  actionError: ApiError | null = null;
 
   private unlisten: UnlistenFn[] = [];
   private focused = true;
@@ -228,9 +227,6 @@ export class NsbShell extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
-    // The toolbar bell keeps the errors this shell reports.
-    if (changed.has("actionError") && this.actionError) noticeStore.add(this.actionError.message, "error");
-    if (changed.has("error") && this.error) noticeStore.add(`Runtime unavailable: ${this.error.message}`, "error");
     if (changed.has("view")) {
       this.reportVisibility();
       // The table that owned the metrics subscription is gone.
@@ -318,9 +314,8 @@ export class NsbShell extends LitElement {
   async selectProject(path: string | null): Promise<void> {
     try {
       this.project = await projectSelect(path);
-      this.actionError = null;
     } catch (err) {
-      this.actionError = toApiError(err);
+      notifyError("Could not open the project", err, { source: "shell" });
     }
   }
 
@@ -330,7 +325,7 @@ export class NsbShell extends LitElement {
       const picked = await openDialog({ directory: true, multiple: false, title: "Open a project folder" });
       if (typeof picked === "string") await this.selectProject(picked);
     } catch (err) {
-      this.actionError = toApiError(err);
+      notifyError("Could not open the folder", err, { source: "shell" });
     }
   }
 
@@ -390,7 +385,7 @@ export class NsbShell extends LitElement {
         this.importPath = path;
       }
     } catch (err) {
-      this.actionError = toApiError(err);
+      notifyError("Could not open sandbox.yml", err, { source: "shell" });
     }
   }
 
@@ -503,9 +498,6 @@ export class NsbShell extends LitElement {
     if (this.sandboxesError) {
       return errorBanner("Could not load sandboxes", this.sandboxesError.message, { label: "Retry", run: () => void this.loadSandboxes() });
     }
-    if (this.actionError) {
-      return errorBanner(null, this.actionError.message, { label: "Dismiss", run: () => (this.actionError = null) });
-    }
     const rt = this.bootstrap?.runtime;
     if (rt && !rt.compatible) {
       return html`<div class="banner warn" role="alert">${incompatibleMessage(rt.runtime_version)}</div>`;
@@ -530,10 +522,9 @@ export class NsbShell extends LitElement {
         project: row?.project ?? null,
         branch: row?.branch ?? null
       });
-      this.actionError = null;
       this.view = "workspace";
     } catch (err) {
-      this.actionError = toApiError(err);
+      notifyError(`Could not open ${name}'s terminal`, err, { source: "shell" });
     }
   }
 
@@ -589,6 +580,7 @@ export class NsbShell extends LitElement {
         .starting=${startingCount(this.sandboxes)}
       ></nsb-statusbar>
       ${this.renderOverlay()}
+      <nsb-app-toaster></nsb-app-toaster>
     `;
   }
 }

@@ -110,6 +110,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
 
 const { NsbPane, canOpenTerminal, loadingSteps, paneStatusText, shortId } = await import("../src/components/nsb-pane");
 const { AckBatcher, AuthUrlScanner } = await import("../src/components/nsb-terminal");
+const { noticeStore } = await import("../src/notices");
 
 const enc = new TextEncoder();
 
@@ -257,16 +258,19 @@ describe("nsb-terminal", () => {
     el.remove();
   });
 
-  it("offers_a_detected_sign_in_link_in_a_toast", async () => {
+  it("offers_a_detected_sign_in_link_through_notify", async () => {
     opener.opened = [];
+    noticeStore.reset();
     const el = await mountPane();
     feed(enc.encode("Open https://claude.ai/oauth/authorize?code=true to sign in\r\n"));
-    await el.updateComplete;
-    const toast = el.shadowRoot?.querySelector("nsb-toast");
-    expect(toast).not.toBeNull();
-    await (toast as unknown as { updateComplete: Promise<boolean> }).updateComplete;
-    expect((toast?.shadowRoot?.textContent ?? "")).toContain("https://claude.ai/oauth/authorize?code=true");
-    toast?.shadowRoot?.querySelector<HTMLButtonElement>("button")?.click();
+    await vi.waitFor(() => expect(noticeStore.items).toHaveLength(1));
+    const n = noticeStore.items[0];
+    expect(n).toMatchObject({ tone: "info", detail: "https://claude.ai/oauth/authorize?code=true", source: "pane" });
+    expect(n.title).toMatch(/^Sign-in link detected/);
+    // The pane draws no toast of its own: the shell's toaster shows it.
+    expect(el.shadowRoot?.querySelector("nsb-toast")).toBeNull();
+    expect(n.action?.label).toBe("Open in browser");
+    n.action?.run();
     await vi.waitFor(() => expect(opener.opened).toEqual(["https://claude.ai/oauth/authorize?code=true"]));
     el.remove();
   });

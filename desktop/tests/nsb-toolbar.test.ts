@@ -187,19 +187,19 @@ describe("toolbar", () => {
     const bell = bar.shadowRoot?.querySelector<Lit>("nsb-notifications");
     const root = bell?.shadowRoot;
     expect(root?.querySelector(".badge")).toBeNull();
-    noticeStore.add("Cleaned up 1 leftover project clone");
-    noticeStore.add("Cleaned up 1 leftover project clone");
-    noticeStore.add("could not attach claude-a3f9c1", "error");
+    noticeStore.background("Cleaned up 1 leftover project clone");
+    noticeStore.background("Cleaned up 1 leftover project clone");
+    noticeStore.notify({ tone: "error", title: "Could not attach claude-a3f9c1", detail: "The runtime did not answer in time. Try again.", raw: "RuntimeUnavailable: timed out: attach" });
     await bell?.updateComplete;
     expect(root?.querySelector(".badge")).not.toBeNull();
     expect(root?.querySelector(".bell")?.getAttribute("aria-label")).toBe("Notifications (2 unread)");
     root?.querySelector<HTMLButtonElement>(".bell")?.click();
     await bell?.updateComplete;
     // Newest first; opening marks them read.
-    const notes = [...(root?.querySelectorAll(".n") ?? [])].map((n) => [n.className, n.querySelector("p")?.textContent]);
+    const notes = [...(root?.querySelectorAll(".n") ?? [])].map((n) => [n.className, n.querySelector("p")?.textContent, n.querySelector(".d")?.textContent, n.querySelector("code")?.textContent]);
     expect(notes).toEqual([
-      ["n error", "could not attach claude-a3f9c1"],
-      ["n notice", "Cleaned up 1 leftover project clone"]
+      ["n error", "Could not attach claude-a3f9c1", "The runtime did not answer in time. Try again.", "RuntimeUnavailable: timed out: attach"],
+      ["n info", "Cleaned up 1 leftover project clone", undefined, undefined]
     ]);
     expect(root?.querySelector(".badge")).toBeNull();
     expect(noticeStore.unread).toBe(0);

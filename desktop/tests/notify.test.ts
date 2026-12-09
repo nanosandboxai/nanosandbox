@@ -1,0 +1,220 @@
+// One place for notifications (sketch toast-variants.html, variant A):
+// notify() → the shell's toaster (max 3, "+N more", auto-hide, pause, actions)
+// and the bell's history; background notices from the core; plain-language
+// errors (errors.ts) and the guards that keep page toasts and raw codes out.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { NsbToast } from "@nanosandbox/ui/toast";
+
+const ipc = vi.hoisted(() => ({
+  startup: [] as string[],
+  onNotice: null as ((text: string) => void) | null
+}));
+
+vi.mock("../src/ipc/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/ipc/client")>()),
+  onNotice: async (cb: (text: string) => void) => {
+    ipc.onNotice = cb;
+    return () => (ipc.onNotice = null);
+  },
+  startupNotices: async () => ipc.startup
+}));
+
+const { NOTIFY_MS, OPEN_BELL_EVENT, noticeStore, notify } = await import("../src/notices");
+const { MAX_TOASTS, NsbAppToaster } = await import("../src/components/nsb-app-toaster");
+const { humanError, plainMessage } = await import("../src/errors");
+
+
+async function mountToaster(): Promise<InstanceType<typeof NsbAppToaster>> {
+  const el = document.createElement("nsb-app-toaster");
+  document.body.append(el);
+  await el.updateComplete;
+  return el;
+}
+
+function toasts(el: HTMLElement): NsbToast[] {
+  return [...(el.shadowRoot?.querySelectorAll<NsbToast>("nsb-toast") ?? [])];
+}
+
+async function settle(el: InstanceType<typeof NsbAppToaster>): Promise<void> {
+  await el.updateComplete;
+  await Promise.all(toasts(el).map((t) => t.updateComplete));
+}
+
+function shown(el: HTMLElement): string[] {
+  return toasts(el).map((t) => t.heading);
+}
+
+describe("notify and the bell history", () => {
+  beforeEach(() => noticeStore.reset());
+
+  it("keeps every notification, newest first, and counts unread", () => {
+    notify({ tone: "success", title: "Volume pgdata created" });
+    notify({ tone: "error", title: "Could not remove cache", detail: "It is in use." });
+    expect(noticeStore.items.map((n) => [n.tone, n.title])).toEqual([
+      ["error", "Could not remove cache"],
+      ["success", "Volume pgdata created"]
+    ]);
+    expect(noticeStore.unread).toBe(2);
+    noticeStore.markRead();
+    expect(noticeStore.unread).toBe(0);
+  });
+
+  it("takes the core's background notices as info, once per text", async () => {
+    ipc.startup = ["Cleaned up 1 leftover project clone"];
+    await noticeStore.start();
+    ipc.onNotice?.("Cleaned up 1 leftover project clone");
+    ipc.onNotice?.("Another notice");
+    expect(noticeStore.items.map((n) => [n.tone, n.title, n.source])).toEqual([
+      ["info", "Another notice", "core"],
+      ["info", "Cleaned up 1 leftover project clone", "core"]
+    ]);
+    ipc.startup = [];
+  });
+});
+
+describe("the toaster", () => {
+  beforeEach(() => {
+    noticeStore.reset();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    document.body.replaceChildren();
+    vi.useRealTimers();
+  });
+
+  it("stacks newest at the bottom with tone, title, detail and role", async () => {
+    const el = await mountToaster();
+    notify({ tone: "success", title: "Volume pgdata created", detail: "Managed by Nanosandbox" });
+    notify({ tone: "error", title: "Not enough disk space to start a sandbox", detail: "785 MB free, 2 GB needed." });
+    await settle(el);
+    expect(shown(el)).toEqual(["Volume pgdata created", "Not enough disk space to start a sandbox"]);
+    const [ok, err] = toasts(el);
+    expect(ok.tone).toBe("success");
+    expect(err.message).toBe("785 MB free, 2 GB needed.");
+    expect(ok.shadowRoot?.querySelector(".toast")?.getAttribute("role")).toBe("status");
+    expect(err.shadowRoot?.querySelector(".toast")?.getAttribute("role")).toBe("alert");
+    // The stack is the one labelled region, bottom right above the status bar.
+    expect(el.shadowRoot?.querySelector("nsb-toaster")?.getAttribute("aria-label")).toBe("Notifications");
+  });
+
+  it("hides success and info after 4 s; warnings and errors stay", async () => {
+    const el = await mountToaster();
+    notify({ tone: "info", title: "Theme: light" });
+    notify({ tone: "warning", title: "Drag-and-drop unavailable" });
+    notify({ tone: "error", title: "Could not remove cache" });
+    await settle(el);
+    expect(toasts(el)[1].classList.contains("warning")).toBe(true);
+    await vi.advanceTimersByTimeAsync(NOTIFY_MS - 10);
+    expect(shown(el)).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(500);
+    await settle(el);
+    expect(shown(el)).toEqual(["Drag-and-drop unavailable", "Could not remove cache"]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle(el);
+    expect(shown(el)).toHaveLength(2);
+  });
+
+  it("pauses the timer while hovered", async () => {
+    const el = await mountToaster();
+    notify({ tone: "success", title: "Saved" });
+    await settle(el);
+    const t = toasts(el)[0];
+    await vi.advanceTimersByTimeAsync(3000);
+    t.dispatchEvent(new Event("pointerenter"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(shown(el)).toEqual(["Saved"]);
+    t.dispatchEvent(new Event("pointerleave"));
+    await vi.advanceTimersByTimeAsync(1500);
+    await settle(el);
+    expect(shown(el)).toEqual([]);
+  });
+
+  it(`shows at most ${MAX_TOASTS}; "+N more" opens the bell`, async () => {
+    const el = await mountToaster();
+    for (const n of [1, 2, 3, 4, 5]) notify({ tone: "error", title: `Failure ${n}` });
+    await settle(el);
+    expect(shown(el)).toEqual(["Failure 3", "Failure 4", "Failure 5"]);
+    const more = el.shadowRoot?.querySelector<HTMLElement>(".more");
+    expect(more?.textContent?.trim()).toBe("+2 more");
+    const opened = vi.fn();
+    window.addEventListener(OPEN_BELL_EVENT, opened);
+    more?.click();
+    expect(opened).toHaveBeenCalledOnce();
+    window.removeEventListener(OPEN_BELL_EVENT, opened);
+    // Dismissing one brings an older one back.
+    toasts(el)[2].dismiss();
+    await vi.advanceTimersByTimeAsync(300);
+    await settle(el);
+    expect(shown(el)).toEqual(["Failure 2", "Failure 3", "Failure 4"]);
+    // A success pushed out of view is dropped (the bell keeps it).
+    noticeStore.reset();
+    const fresh = await mountToaster();
+    notify({ tone: "success", title: "Old success" });
+    for (const n of [1, 2, 3]) notify({ tone: "error", title: `E${n}` });
+    await settle(fresh);
+    expect(fresh.shadowRoot?.querySelector(".more")).toBeNull();
+  });
+
+  it("runs an action, then dismisses; a toast with an action stays", async () => {
+    const el = await mountToaster();
+    const run = vi.fn();
+    notify({ tone: "info", title: "Sign-in link detected", detail: "https://x.test", action: { label: "Open in browser", run } });
+    await settle(el);
+    await vi.advanceTimersByTimeAsync(NOTIFY_MS * 3);
+    expect(shown(el)).toEqual(["Sign-in link detected"]);
+    const button = toasts(el)[0].querySelector<HTMLElement>('nsb-button[slot="action"]');
+    expect(button?.textContent).toBe("Open in browser");
+    button?.click();
+    expect(run).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(300);
+    await settle(el);
+    expect(shown(el)).toEqual([]);
+    expect(noticeStore.items[0].title).toBe("Sign-in link detected");
+  });
+});
+
+describe("plain-language errors", () => {
+  const cases: [string, { code: string; message: string }, { title: string; detail: string; action?: string }][] = [
+    ["not found", { code: "NotFound", message: "not_found: sandbox 'web' not found" }, { title: "Could not stop web", detail: "Sandbox 'web' not found." }],
+    [
+      "conflict",
+      { code: "Conflict", message: "invalid_state: volume 'cache' is mounted by running sandbox(es): web" },
+      { title: "Could not stop web", detail: "Volume 'cache' is mounted by running sandbox(es): web." }
+    ],
+    [
+      "no runtime",
+      { code: "RuntimeUnavailable", message: "connect failed: /tmp/nanosb.sock: No such file" },
+      { title: "Could not stop web", detail: "The runtime is not running or cannot be reached. Retry, or restart the app." }
+    ],
+    ["timeout", { code: "RuntimeUnavailable", message: "timed out: stop web" }, { title: "Could not stop web", detail: "The runtime did not answer in time. Try again." }],
+    [
+      "permission",
+      { code: "Internal", message: "io error: Permission denied (os error 13)" },
+      { title: "Could not stop web", detail: "Permission denied. Check that Nanosandbox may use this file or folder." }
+    ],
+    ["plain text", { code: "Internal", message: "something broke" }, { title: "Could not stop web", detail: "Something broke." }]
+  ];
+
+  it.each(cases)("maps %s", (_name, err, want) => {
+    const h = humanError(err, "Could not stop web");
+    expect({ title: h.title, detail: h.detail, action: h.action?.label }).toEqual({ ...want, action: want.action });
+    expect(h.raw).toBe(`${err.code}: ${err.message}`);
+    expect(`${h.title} ${h.detail}`).not.toMatch(/\b[a-z]+_[a-z_]+:/);
+  });
+
+  it("strips stacked prefixes", () => {
+    expect(plainMessage("unexpected response: invalid_state: busy")).toBe("Busy.");
+    expect(plainMessage("Already done!")).toBe("Already done!");
+  });
+});
+
+describe("guards", () => {
+  const SOURCES = import.meta.glob<string>(["../src/**/*.ts", "!../src/ipc/bindings/**"], { query: "?raw", import: "default", eager: true });
+
+  it("draws nsb-toast only in the shell's toaster", () => {
+    const users = Object.entries(SOURCES)
+      .filter(([, src]) => /<nsb-toast\b|createElement\("nsb-toast"\)|@nanosandbox\/ui\/toast/.test(src))
+      .map(([f]) => f);
+    expect(users).toEqual(["../src/components/nsb-app-toaster.ts"]);
+  });
+});

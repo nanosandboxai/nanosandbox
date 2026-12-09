@@ -1,0 +1,63 @@
+// Plain-language errors. An `ApiError` from the core carries a UI class
+// (`code`) and the runtime's message, which often starts with a protocol
+// code (`invalid_state: host disk too full (785 MiB free, need at least
+// 2048 MiB); free disk space`). `humanError` turns it into a title and one
+// sentence a person can act on; the raw `code: message` goes only into the bell entry. No `snake_case:`
+// prefix ever reaches the UI.
+import type { ApiError } from "./ipc/bindings/ApiError";
+import { toApiError } from "./ipc/client";
+import { notify, type Notice, type NoticeAction } from "./notices";
+
+export interface HumanError {
+  title: string;
+  detail: string;
+  action?: NoticeAction;
+  /** `Code: message` as the core sent it (bell details only). */
+  raw: string;
+}
+
+/** Wire codes (crates/protocol `ErrorCode::as_str`) and client prefixes the runtime puts in front of a message. */
+const PREFIX = /^(?:[a-z]+(?:_[a-z]+)*|connect failed|io error|timed out|unexpected response):\s+/;
+
+/** The message without its code prefixes, as a sentence: capitalised, ending in a period. */
+export function plainMessage(message: string): string {
+  let m = message.trim().split("\n", 1)[0].trim();
+  for (let p = m.match(PREFIX); p; p = m.match(PREFIX)) m = m.slice(p[0].length);
+  if (m === "") return "";
+  m = m[0].toUpperCase() + m.slice(1);
+  return /[.!?]$/.test(m) ? m : `${m}.`;
+}
+
+/** One sentence per class of failure, by the code and the message's own prefix. */
+function sentence(e: ApiError): string {
+  const m = e.message.toLowerCase();
+  if (/permission denied|operation not permitted|^unauthorized:|eacces/.test(m)) {
+    return "Permission denied. Check that Nanosandbox may use this file or folder.";
+  }
+  if (/^timed out:|^timeout:|timed out/.test(m)) return "The runtime did not answer in time. Try again.";
+  if (e.code === "RuntimeUnavailable" || /^connect failed:|^transport:/.test(m)) {
+    return "The runtime is not running or cannot be reached. Retry, or restart the app.";
+  }
+  if (e.code === "RuntimeIncompatible") return "The runtime is incompatible with this app. Update Nanosandbox.";
+  if (e.code === "NotFound" || m.startsWith("not_found:")) {
+    return plainMessage(e.message) || "It no longer exists. It may have been removed outside the app.";
+  }
+  if (e.code === "Unsupported") return plainMessage(e.message) || "This runtime does not support it. Update Nanosandbox.";
+  return plainMessage(e.message) || "Something went wrong.";
+}
+
+/**
+ * `err` in plain words. `doing` titles it when nothing more specific
+ * matches: "Could not remove pgdata".
+ */
+export function humanError(err: unknown, doing: string): HumanError {
+  const e = toApiError(err);
+  const raw = `${e.code}: ${e.message}`;
+  return { title: doing, detail: sentence(e), raw };
+}
+
+/** `notify` a caught error, plainly worded; `extra` adds an action (Retry) when the error has none. */
+export function notifyError(doing: string, err: unknown, extra: { action?: NoticeAction; source?: string } = {}): Notice {
+  const h = humanError(err, doing);
+  return notify({ tone: "error", title: h.title, detail: h.detail, action: h.action ?? extra.action, source: extra.source, raw: h.raw });
+}

@@ -61,6 +61,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
 
 const lib = await import("../src/components/nsb-volumes");
 const drawerLib = await import("../src/drawer");
+const { noticeStore } = await import("../src/notices");
 type El = InstanceType<typeof lib.NsbVolumes>;
 
 const ALL = ["lifecycle", "volumes", "host_volumes"];
@@ -119,6 +120,7 @@ async function typeName(el: El, value: string): Promise<NsbTextField> {
 
 afterEach(() => {
   document.body.innerHTML = "";
+  noticeStore.reset();
   vi.useRealTimers();
 });
 
@@ -260,7 +262,7 @@ describe("Create volume dialog", () => {
     await settle(el);
     expect(ipc.calls).toEqual([["volumeCreate", "cache", null, null], ["volumeList"]]);
     expect(createDialog(el)?.open).toBe(false);
-    expect(q(el, "nsb-toast")?.getAttribute("heading")).toBe("Volume cache created");
+    expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "Volume cache created", detail: "Managed by Nanosandbox" });
     expect(text(el)).toContain("cache");
     expect(q(el, ".sub")?.textContent).toBe("3 volumes · 1.8 GB");
   });
@@ -335,7 +337,7 @@ describe("Create volume dialog", () => {
     expect(createDialog(el)?.open).toBe(true);
     expect(createDialog(el)?.querySelector('[role="alert"]')?.textContent).toBe("an incomplete volume 'half' exists; remove it");
     expect(q(el, "nsb-banner")).toBeNull();
-    expect(q(el, "nsb-toast")).toBeNull();
+    expect(noticeStore.items).toEqual([]);
   });
 });
 
