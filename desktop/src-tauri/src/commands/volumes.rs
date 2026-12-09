@@ -131,6 +131,18 @@ pub fn check_external_dir(
             dir.trim()
         ));
     }
+    // A folder that does not exist yet is not canonicalised, so `..` could
+    // walk it into the state; existing ones resolve it below.
+    if !raw.exists()
+        && raw
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+    {
+        return refuse(format!(
+            "The volume folder can't contain '..': '{}'.",
+            raw.display()
+        ));
+    }
     let path = if raw.exists() {
         if !raw.is_dir() {
             return refuse(format!(
@@ -474,6 +486,8 @@ mod tests {
             s(&state.join("volumes/x")),
             // `..` resolves into the state once canonicalised.
             s(&home.join("../nsb/volumes")),
+            // A folder that does not exist yet can't hide `..` either.
+            s(&home.join("../nsb/not-yet")),
         ] {
             let err = check(&bad).unwrap_err();
             assert_eq!(err.code, ApiErrorCode::Conflict, "{bad}: {err:?}");
