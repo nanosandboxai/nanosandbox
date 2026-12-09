@@ -28,8 +28,48 @@ async function toolbarSketch(page: Page, n: number, file: string): Promise<void>
   await page.locator("#A .win").nth(n).screenshot({ path: `design/parity/${file}` });
 }
 
+/** panel-variants.html variant C: its window, frame removed (`panel-sketch.png`). */
+async function panelSketch(page: Page, file: string): Promise<void> {
+  await page.setViewportSize({ width: 1180, height: 640 });
+  await page.goto("/design/sketches/panel-variants.html");
+  await page.locator('#nav button[data-v="C"]').click();
+  await page.addStyleTag({
+    content: ".sk-nav,.sk-note{display:none!important}.stage{padding:0!important}.win{border:0!important;border-radius:0!important;box-shadow:none!important}"
+  });
+  await page.waitForTimeout(600);
+  await page.locator("#C .win").screenshot({ path: `design/parity/${file}` });
+}
+
+/** The app's sandbox panel at 1180 × 640 (the sketch window), the first changed file's preview open. */
+async function panelApp(page: Page, file: string, width?: number): Promise<void> {
+  await page.setViewportSize({ width: 1180, height: 640 });
+  await openScreen(page, "ws");
+  const drawer = page.locator("nsb-workspace nsb-ws-drawer");
+  if (width !== undefined) {
+    const split = page.getByRole("separator", { name: "Resize the sandbox panel" });
+    await split.focus();
+    await page.keyboard.press(width <= 260 ? "Home" : "End");
+  }
+  await drawer.getByRole("button", { name: /client\.rs/ }).click();
+  await drawer.locator(".diffprev .p").first().waitFor();
+  await page.waitForTimeout(1200);
+  await page.locator("nsb-workspace .ws").screenshot({ path: `design/parity/${file}` });
+}
+
 test.describe("parity", () => {
   test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
+
+  test("parity_panel_sketch", async ({ page }) => {
+    await panelSketch(page, "panel-sketch.png");
+  });
+
+  test("parity_panel_app", async ({ page }) => {
+    await panelApp(page, "panel-app.png");
+  });
+
+  test("parity_panel_narrow_app", async ({ page }) => {
+    await panelApp(page, "panel-narrow-app.png", 260);
+  });
 
   test("parity_ws_tabs_app", async ({ page }) => {
     await openScreen(page, "ws");

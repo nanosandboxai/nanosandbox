@@ -316,6 +316,7 @@ impl Source for ProtoSource {
             name: name.to_string(),
             cpu_pct: m.cpu_percent,
             mem_bytes: m.memory_used_bytes,
+            mem_total_bytes: m.memory_total_bytes,
             disk_bytes: m.disk_used_bytes,
         })
     }
@@ -546,6 +547,7 @@ mod tests {
                 name: name.into(),
                 cpu_pct: 1.0,
                 mem_bytes: 1,
+                mem_total_bytes: 4,
                 disk_bytes: 1,
             })
         }

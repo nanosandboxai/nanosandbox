@@ -1,0 +1,321 @@
+import { css } from "lit";
+import { boxSizing } from "../styles/shared";
+import { barIconStyles } from "./icons";
+
+/**
+ * The sandbox panel (`nsb-ws-drawer`), variant C of
+ * `desktop/design/sketches/panel-variants.html`: `.summary` card, the
+ * changed files (`.secthd`, `.file` rows, `.diffprev`) and the fixed
+ * actions `.bar`.
+ */
+export const wsDrawerStyles = css`
+  ${boxSizing}
+  ${barIconStyles}
+  :host {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    border-left: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+  }
+  .note {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+  }
+  .empty {
+    padding: 16px;
+  }
+  .muted {
+    color: var(--text-muted);
+  }
+  .mono {
+    font-family: var(--mono);
+  }
+
+  /* ── summary card ── */
+  .summary {
+    margin: 12px 12px 0;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg-elevated);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+  .line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .name {
+    font-size: 14px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .line nsb-chip {
+    flex: none;
+    max-width: 45%;
+    overflow: hidden;
+  }
+  .up {
+    margin-left: auto;
+    font-size: 11.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .where {
+    font-size: 12px;
+    color: var(--text-muted);
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .where nsb-chip {
+    max-width: 100%;
+  }
+  .where .proj {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .meters {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+  .meters > div {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* The sketch's meters: the second accent (the accent stays for actions). */
+  .meters nsb-progress {
+    color: var(--accent-2);
+  }
+  .counts {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  /* A count chip that opens a sheet: the kit chip inside a bare button. */
+  button.count {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    border-radius: 999px;
+    cursor: pointer;
+    font: inherit;
+  }
+  button.count:hover {
+    background: rgba(var(--accent-rgb), 0.08);
+  }
+  button.count:focus-visible {
+    outline: 1px solid var(--border-focus);
+    outline-offset: 2px;
+  }
+
+  /* ── changed files ── */
+  .body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .secthd {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .cap {
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+  .secthd .n {
+    font: 11px var(--mono);
+    color: var(--text-muted);
+  }
+  .secthd nsb-icon-button {
+    margin-left: auto;
+  }
+  .list {
+    display: flex;
+    flex-direction: column;
+  }
+  button.file {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    margin: 0;
+    padding: 6px;
+    border: 0;
+    border-top: 1px solid var(--border-subtle);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-subtle);
+    font: 12.5px var(--sans);
+    text-align: left;
+    cursor: pointer;
+    min-width: 0;
+  }
+  button.file:first-child {
+    border-top: 0;
+  }
+  button.file:hover {
+    background: rgba(var(--accent-rgb), 0.05);
+  }
+  button.file[aria-expanded="true"] {
+    background: rgba(var(--accent-rgb), 0.08);
+    border-radius: 6px;
+    border-top-color: transparent;
+  }
+  button.file[aria-expanded="true"] + .diffprev + button.file {
+    border-top-color: transparent;
+  }
+  button.file:focus-visible {
+    outline: 1px solid var(--border-focus);
+    outline-offset: -1px;
+    border-radius: 6px;
+  }
+  .st {
+    font: 600 11px var(--mono);
+    width: 14px;
+    flex: none;
+    text-align: center;
+  }
+  .st.M,
+  .st.R {
+    color: var(--warn);
+  }
+  .st.A,
+  .st.Q {
+    color: var(--ok);
+  }
+  .st.D {
+    color: var(--err);
+  }
+  .path {
+    font-family: var(--mono);
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 1;
+  }
+  .delta {
+    flex: none;
+    font: 11.5px var(--mono);
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .diffprev {
+    margin: 4px 0 6px;
+    font: 11.5px/1.55 var(--mono);
+    background: var(--bg-term);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    padding: 8px 10px;
+    color: var(--text-subtle);
+    overflow-x: auto;
+  }
+  .diffprev div {
+    white-space: pre;
+  }
+  .diffprev .p {
+    color: var(--ok);
+  }
+  .diffprev .m {
+    color: var(--err);
+  }
+  .diffprev .h,
+  .diffprev .more {
+    color: var(--text-muted);
+  }
+  .upload {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 0 12px 10px;
+  }
+
+  /* ── actions bar ── */
+  .bar {
+    flex: none;
+    margin-top: auto;
+    padding: 10px 8px;
+    border-top: 1px solid var(--border-subtle);
+    display: flex;
+    gap: 6px;
+    background: var(--bg-header);
+  }
+  .bar > nsb-button {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .bar > nsb-button::part(control) {
+    padding: 0 8px;
+  }
+  .bar.narrow {
+    justify-content: space-around;
+  }
+  .bar.narrow > nsb-tooltip {
+    flex: none;
+  }
+
+  /* ── sheets ── */
+  nsb-sheet.env {
+    --sheet-width: min(560px, 92vw);
+  }
+  nsb-sheet.snapshots {
+    --sheet-width: min(520px, 92vw);
+  }
+  .mcp {
+    display: flex;
+    flex-direction: column;
+  }
+  .mcp > div {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 0;
+    border-top: 1px solid var(--border-subtle);
+    font-size: 12.5px;
+    min-width: 0;
+  }
+  .mcp > div:first-child {
+    border-top: 0;
+  }
+  .mcp .cmd {
+    font: 11.5px var(--mono);
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 1;
+  }
+`;

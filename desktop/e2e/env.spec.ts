@@ -79,9 +79,10 @@ test("create_a_sandbox_with_its_own_variable_and_see_it_listed", async ({ page }
   await expect(sheet).toBeHidden();
   const pane = page.locator("nsb-pane").filter({ hasText: "claude" });
   await expect(pane).toHaveCount(1);
-  // The Workspace panel lists the new sandbox's own variables.
-  await page.locator("nsb-ws-drawer").getByRole("button", { name: "Env", exact: true }).click();
-  await expect(page.getByText("FEATURE_FLAG=on")).toBeVisible();
+  // The Workspace panel's Env sheet lists the new sandbox's own variables.
+  await page.locator("nsb-ws-drawer").getByRole("toolbar", { name: "Sandbox actions" }).getByRole("button", { name: "Env", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Environment" })).toBeVisible();
+  await expect(page.locator("nsb-ws-drawer nsb-sheet.env")).toContainText("FEATURE_FLAG");
 });
 
 // Parity capture of the sheet's Environment section (NSB_PARITY=1).

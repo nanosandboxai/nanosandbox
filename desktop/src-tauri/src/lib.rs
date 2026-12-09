@@ -147,6 +147,7 @@ pub fn run() {
             commands::workflow::command_confirm,
             commands::workspace::pane_changed_files,
             commands::workspace::pane_diff,
+            commands::workspace::pane_file_diff,
             commands::workspace::project_branches,
             commands::workspace::pane_env_list,
             commands::workspace::pane_env_set,

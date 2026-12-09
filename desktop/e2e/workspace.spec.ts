@@ -33,7 +33,8 @@ test("tabs_default_and_switch_to_grid", async ({ page }) => {
   await strip.getByRole("tab", { name: /codex/ }).click();
   await expect(strip.getByRole("tab", { selected: true })).toContainText("codex");
   await expect(ws.locator("nsb-pane:visible")).toContainText("codex");
-  await expect(ws.locator("nsb-ws-drawer")).toContainText("codex · 7be210");
+  await expect(ws.locator("nsb-ws-drawer .summary")).toContainText("codex");
+  await expect(ws.locator("nsb-ws-drawer .summary")).toContainText("7be210");
 
   // Ctrl+Tab goes to the next tab, Ctrl+Shift+Tab back — and the keyboard
   // lands in the shown tab's terminal, so typing (even "/") goes to its shell.
@@ -131,4 +132,56 @@ test("panel_splitter_resizes_the_drawer_and_keeps_the_width", async ({ page }) =
   await ws.getByRole("menuitemcheckbox", { name: /Side drawer/ }).click();
   await expect(split).toHaveCount(0);
   await expect(drawer).toHaveCount(0);
+});
+
+// The sandbox panel (panel-variants.html C): the changed files with +/−
+// counts; a click shows the file's diff inline, a second click hides it.
+test("panel_shows_a_files_diff_preview_inline", async ({ page }) => {
+  await openScreen(page, "ws");
+  const drawer = page.locator("nsb-workspace nsb-ws-drawer");
+  const row = drawer.getByRole("button", { name: /client\.rs/ });
+  await expect(row).toContainText("+18 −2");
+  await row.click();
+  await expect(row).toHaveAttribute("aria-expanded", "true");
+  const preview = drawer.locator(".diffprev");
+  await expect(preview).toContainText("+        let conn = retry(3, || connect(path))?;");
+  await expect(preview.locator(".m")).toHaveText("-        let conn = connect(path)?;");
+  await row.click();
+  await expect(preview).toHaveCount(0);
+  // The summary card: name, model, branch, meters from the metrics feed, counts.
+  const summary = drawer.locator(".summary");
+  await expect(summary).toContainText("claude");
+  await expect(summary).toContainText("nanosb/a3f9c1");
+  await expect(summary.locator(".meters")).toContainText("RAM 812 MB / 4.0 GB");
+  await expect(summary.locator(".counts")).toHaveText(/Env 4\s*MCP 2\s*Snapshots 2/);
+  // The MCP chip opens its sheet.
+  await summary.locator("button.count", { hasText: "MCP" }).click();
+  await expect(page.getByRole("dialog", { name: "MCP servers" })).toBeVisible();
+  await expect(drawer.locator("nsb-sheet.mcp-sheet .mcp")).toContainText("context7");
+});
+
+// Narrow panel (< 300 px): the actions bar shows icons only, each named.
+test("panel_actions_bar_is_icons_only_when_narrow", async ({ page }) => {
+  await openScreen(page, "ws");
+  const ws = page.locator("nsb-workspace");
+  const split = ws.getByRole("separator", { name: "Resize the sandbox panel" });
+  await split.focus();
+  await page.keyboard.press("Home");
+  await expect(split).toHaveAttribute("aria-valuenow", "260");
+  const bar = ws.locator("nsb-ws-drawer").getByRole("toolbar", { name: "Sandbox actions" });
+  for (const name of ["Diff", "Upload", "Env", "Shell"]) await expect(bar.getByRole("button", { name, exact: true })).toBeVisible();
+  await expect(bar.locator("nsb-button[icon-only]")).toHaveCount(4);
+  // At 300 px the labels come back and the four buttons still fit the bar.
+  await ws.evaluate((el: HTMLElement & { drawerWidth: number }) => (el.drawerWidth = 300));
+  await expect(bar.locator("nsb-button[icon-only]")).toHaveCount(0);
+  const fits = async () => {
+    const box = await bar.boundingBox();
+    const last = await bar.locator("nsb-button").last().boundingBox();
+    return (last?.x ?? 0) + (last?.width ?? 0) <= (box?.x ?? 0) + (box?.width ?? 0);
+  };
+  expect(await fits()).toBe(true);
+  for (const label of ["Diff", "Upload", "Env", "Shell"]) {
+    const b = bar.getByRole("button", { name: label, exact: true });
+    expect(await b.evaluate((n) => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
+  }
 });

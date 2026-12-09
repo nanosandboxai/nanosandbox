@@ -7,4 +7,13 @@ export type ChangedFile = {
 /**
  * `M` | `A` | `D` | `R` | `?`
  */
-status: string, path: string, };
+status: string, path: string, 
+/**
+ * Lines added against `HEAD` (`git diff --numstat`; an untracked text
+ * file: its line count). Null for a binary file or when not known.
+ */
+added: number | null, 
+/**
+ * Lines removed against `HEAD`; null like `added`.
+ */
+removed: number | null, };

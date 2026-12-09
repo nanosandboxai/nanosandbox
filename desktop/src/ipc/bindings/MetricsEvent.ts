@@ -3,4 +3,8 @@
 /**
  * Payload of [`METRICS_EVENT`].
  */
-export type MetricsEvent = { name: string, cpu_pct: number, mem_bytes: number, disk_bytes: number, };
+export type MetricsEvent = { name: string, cpu_pct: number, mem_bytes: number, 
+/**
+ * The sandbox's memory size (0 when the runtime does not say).
+ */
+mem_total_bytes: number, disk_bytes: number, };

@@ -19,6 +19,7 @@ import type { ApiError } from "../../src/ipc/bindings/ApiError";
 import type { AppBootstrap } from "../../src/ipc/bindings/AppBootstrap";
 import type { ChangedFile } from "../../src/ipc/bindings/ChangedFile";
 import type { CommandOutcome } from "../../src/ipc/bindings/CommandOutcome";
+import type { FileDiff } from "../../src/ipc/bindings/FileDiff";
 import type { McpServer } from "../../src/ipc/bindings/McpServer";
 import type { MetricsEvent } from "../../src/ipc/bindings/MetricsEvent";
 import type { Pane } from "../../src/ipc/bindings/Pane";
@@ -132,8 +133,8 @@ function sandboxes(now: number): SandboxRow[] {
 }
 
 /** Five CPU samples per running sandbox (the sketch's sparklines), then memory/disk. */
-const METRICS: Record<string, { cpu: number[]; mem: number; disk: number }> = {
-  "claude-a3f9c1": { cpu: [7, 23, 13, 33, 12], mem: 812 * MIB, disk: 1.9 * GIB },
+const METRICS: Record<string, { cpu: number[]; mem: number; disk: number; total?: number }> = {
+  "claude-a3f9c1": { cpu: [7, 23, 13, 33, 12], mem: 812 * MIB, disk: 1.9 * GIB, total: 4 * GIB },
   "codex-7be210": { cpu: [27, 33, 37, 20, 41], mem: 1.1 * GIB, disk: 1.4 * GIB },
   "web-preview": { cpu: [3, 6, 3, 9, 2], mem: 96 * MIB, disk: 220 * MIB },
   "pg-test": { cpu: [1, 3, 1, 1, 1], mem: 148 * MIB, disk: 310 * MIB }
@@ -247,10 +248,22 @@ function headlessLogs(): LogLineDto[] {
 const SIGN_IN = "\r\nhttps://claude.ai/oauth/authorize?code=true&client_id=9d1c250a&state=nsb\r\n\r\n";
 
 const FILES: ChangedFile[] = [
-  { status: "M", path: "crates/host/src/supervisor/client.rs" },
-  { status: "M", path: "crates/host/src/lib.rs" },
-  { status: "A", path: "crates/host/tests/retry.rs" }
+  { status: "M", path: "crates/host/src/supervisor/client.rs", added: 18, removed: 2 },
+  { status: "M", path: "crates/host/src/lib.rs", added: 1, removed: 0 },
+  { status: "A", path: "crates/host/tests/retry.rs", added: 42, removed: 0 }
 ];
+
+/** pane_file_diff: the sketch's preview of client.rs; the others a short hunk. */
+function fileDiff(path: string): FileDiff {
+  if (path === "crates/host/src/supervisor/client.rs") {
+    return {
+      lines: ["@@ -41,7 +41,9 @@ impl SupervisorClient {", "     pub fn connect(path: &Path) -> Result<Self> {", "-        let conn = connect(path)?;", "+        let conn = retry(3, || connect(path))?;", "         Ok(Self { conn })"],
+      truncated: false,
+      binary: false
+    };
+  }
+  return { lines: ["@@ -1,1 +1,2 @@", "+pub mod retry;"], truncated: false, binary: false };
+}
 
 const MCP: McpServer[] = [
   { name: "github", enabled: true, command: "github-mcp" },
@@ -431,6 +444,7 @@ class StubBackend {
       id,
       req.env.map((v) => ({ key: v.name, masked: v.secret ? "****" : (v.value ?? "") }))
     );
+    this.settings.seedSandboxEnv(name, req.env);
     const interactive = req.headless_prompt === null;
     const ids = createStepIds(req.project !== null, interactive);
     const at = (i: number) => startupAt(ids, i, Date.now(), [], ids[i] === "clone" ? req.project : null);
@@ -473,7 +487,7 @@ class StubBackend {
     for (let i = 0; i < 5; i++) {
       for (const name of wanted) {
         const m = METRICS[name];
-        await emit<MetricsEvent>(METRICS_EVENT, { name, cpu_pct: m.cpu[i], mem_bytes: m.mem, disk_bytes: m.disk });
+        await emit<MetricsEvent>(METRICS_EVENT, { name, cpu_pct: m.cpu[i], mem_bytes: m.mem, mem_total_bytes: m.total ?? 0, disk_bytes: m.disk });
       }
       await delay(40);
     }
@@ -533,6 +547,8 @@ class StubBackend {
         return id === 1 ? MCP : [];
       case "pane_diff":
         return FILES.map((f) => `${f.status}\t${f.path}`).join("\n");
+      case "pane_file_diff":
+        return fileDiff(String(args.path));
       case "pane_env_list":
         return this.envs.get(id) ?? [{ key: "GITHUB_TOKEN", masked: "ghp_****" }];
       case "pane_focus":

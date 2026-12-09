@@ -979,7 +979,30 @@ pub struct ChangedFile {
     /// `M` | `A` | `D` | `R` | `?`
     pub status: String,
     pub path: String,
+    /// Lines added against `HEAD` (`git diff --numstat`; an untracked text
+    /// file: its line count). Null for a binary file or when not known.
+    pub added: Option<u32>,
+    /// Lines removed against `HEAD`; null like `added`.
+    pub removed: Option<u32>,
 }
+
+/// The first lines of one changed file's diff (the panel's inline preview).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct FileDiff {
+    /// Hunk lines from the first `@@` on (an untracked file: its lines as
+    /// `+` lines), at most [`PREVIEW_LINES`].
+    pub lines: Vec<String>,
+    /// More lines follow.
+    pub truncated: bool,
+    /// A binary file (or one too large to read): no lines.
+    pub binary: bool,
+}
+
+/// How many diff lines the panel's preview shows.
+pub const PREVIEW_LINES: usize = 40;
+/// Largest untracked file the panel counts or previews.
+const UNTRACKED_MAX_BYTES: u64 = 1 << 20;
 
 /// Parse `git status --porcelain` (v1) output.
 pub fn parse_porcelain(out: &str) -> Vec<ChangedFile> {
@@ -1004,9 +1027,80 @@ pub fn parse_porcelain(out: &str) -> Vec<ChangedFile> {
             ChangedFile {
                 status: status.to_string(),
                 path: path.trim_matches('"').to_string(),
+                added: None,
+                removed: None,
             }
         })
         .collect()
+}
+
+/// Parse `git diff --numstat -z --no-renames` output (`added\tremoved\tpath\0`):
+/// path → (added, removed). A binary file (`-\t-`) is left out.
+pub fn parse_numstat_z(out: &str) -> HashMap<String, (u32, u32)> {
+    out.split('\0')
+        .filter_map(|rec| {
+            let mut it = rec.splitn(3, '\t');
+            let added = it.next()?.trim_start_matches('\n').parse().ok()?;
+            let removed = it.next()?.parse().ok()?;
+            let path = it.next().filter(|p| !p.is_empty())?;
+            Some((path.to_string(), (added, removed)))
+        })
+        .collect()
+}
+
+/// An untracked file's text, read without following symlinks (the clone is
+/// the agent's): `None` for a path leaving the clone, a non-regular file, one
+/// over [`UNTRACKED_MAX_BYTES`] or a binary (NUL byte) one.
+fn read_untracked(clone: &Path, rel: &str) -> Option<String> {
+    use std::io::Read;
+    use std::path::Component;
+    let rel = Path::new(rel);
+    if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return None;
+    }
+    let mut at = clone.to_path_buf();
+    for c in rel.components() {
+        at.push(c);
+        if std::fs::symlink_metadata(&at)
+            .ok()?
+            .file_type()
+            .is_symlink()
+        {
+            return None;
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(&at).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > UNTRACKED_MAX_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(UNTRACKED_MAX_BYTES)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The first [`PREVIEW_LINES`] of `lines`.
+fn preview<I: Iterator<Item = String>>(lines: I) -> FileDiff {
+    let mut lines: Vec<String> = lines.take(PREVIEW_LINES + 1).collect();
+    let truncated = lines.len() > PREVIEW_LINES;
+    lines.truncate(PREVIEW_LINES);
+    FileDiff {
+        lines,
+        truncated,
+        binary: false,
+    }
 }
 
 /// One `/env` entry with its value masked.
@@ -1112,13 +1206,11 @@ fn refuse_unreal_git(clone: &Path) -> Result<(), ApiError> {
     }
 }
 
-/// `git status --porcelain` in the pane's clone (the TUI sidebar's list).
-pub fn changed_files(ws: &Workspace, id: u32) -> Result<Vec<ChangedFile>, ApiError> {
-    let CloneInfo { clone, .. } = clone_of(ws, id)?;
-    refuse_unreal_git(&clone)?;
+/// `git status --porcelain` in `clone`.
+fn status_in(clone: &Path) -> Result<Vec<ChangedFile>, ApiError> {
     let out = host_git()
         .args(["status", "--porcelain"])
-        .current_dir(&clone)
+        .current_dir(clone)
         .output()
         .map_err(|e| ApiError::internal(format!("git status: {e}")))?;
     if !out.status.success() {
@@ -1128,6 +1220,97 @@ pub fn changed_files(ws: &Workspace, id: u32) -> Result<Vec<ChangedFile>, ApiErr
         )));
     }
     Ok(parse_porcelain(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// A hardened `git diff` against `HEAD` in `clone` (no external diff or
+/// textconv drivers, no colour, no rename pairing, literal pathspecs).
+fn diff_head(clone: &Path) -> std::process::Command {
+    let mut cmd = host_git();
+    cmd.env("GIT_LITERAL_PATHSPECS", "1")
+        .args([
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+        ])
+        .current_dir(clone);
+    cmd
+}
+
+/// `git status --porcelain` in the pane's clone (the TUI sidebar's list),
+/// with each file's +/− line counts (`git diff --numstat HEAD`; an
+/// untracked text file counts its lines). Counts that cannot be read stay
+/// null: the list itself never fails on them.
+pub fn changed_files(ws: &Workspace, id: u32) -> Result<Vec<ChangedFile>, ApiError> {
+    let CloneInfo { clone, .. } = clone_of(ws, id)?;
+    refuse_unreal_git(&clone)?;
+    let mut files = status_in(&clone)?;
+    let counts = diff_head(&clone)
+        .args(["--numstat", "-z", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_numstat_z(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+    for f in &mut files {
+        if f.status == "?" {
+            if let Some(text) = read_untracked(&clone, &f.path) {
+                f.added = Some(u32::try_from(text.lines().count()).unwrap_or(u32::MAX));
+                f.removed = Some(0);
+            }
+        } else if let Some((a, r)) = counts.get(&f.path) {
+            f.added = Some(*a);
+            f.removed = Some(*r);
+        }
+    }
+    Ok(files)
+}
+
+/// The panel's inline preview of one changed file: its diff against `HEAD`
+/// from the first hunk on (an untracked file: its lines as `+` lines), at
+/// most [`PREVIEW_LINES`]. Only a path `git status` lists is read.
+pub fn file_diff(ws: &Workspace, id: u32, path: &str) -> Result<FileDiff, ApiError> {
+    let CloneInfo { clone, .. } = clone_of(ws, id)?;
+    refuse_unreal_git(&clone)?;
+    let files = status_in(&clone)?;
+    let file = files.iter().find(|f| f.path == path).ok_or_else(|| {
+        ApiError::new(
+            ApiErrorCode::NotFound,
+            format!("{path} has no uncommitted changes"),
+        )
+    })?;
+    if file.status == "?" {
+        return Ok(match read_untracked(&clone, path) {
+            Some(text) => preview(text.lines().map(|l| format!("+{l}"))),
+            None => FileDiff {
+                lines: Vec::new(),
+                truncated: false,
+                binary: true,
+            },
+        });
+    }
+    let out = diff_head(&clone)
+        .args(["HEAD", "--"])
+        .arg(path)
+        .output()
+        .map_err(|e| ApiError::internal(format!("git diff: {e}")))?;
+    if !out.status.success() {
+        return Err(ApiError::internal(format!(
+            "git diff failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut body = text.lines().skip_while(|l| !l.starts_with("@@")).peekable();
+    if body.peek().is_none() {
+        return Ok(FileDiff {
+            lines: Vec::new(),
+            truncated: false,
+            binary: text.lines().any(|l| l.starts_with("Binary files ")),
+        });
+    }
+    Ok(preview(body.map(str::to_string)))
 }
 
 /// `/diff [--stat]`, like the TUI: the source repo's `refs/nanosb/<id>`
@@ -1639,6 +1822,11 @@ pub async fn pane_changed_files(app: AppHandle, id: u32) -> Result<Vec<ChangedFi
 }
 
 #[tauri::command]
+pub async fn pane_file_diff(app: AppHandle, id: u32, path: String) -> Result<FileDiff, ApiError> {
+    blocking(move || file_diff(&app.state::<Workspace>(), id, &path)).await
+}
+
+#[tauri::command]
 pub async fn pane_diff(app: AppHandle, id: u32) -> Result<String, ApiError> {
     blocking(move || diff(&app.state::<Workspace>(), id, false)).await
 }
@@ -1898,6 +2086,47 @@ mod tests {
     }
 
     #[test]
+    fn numstat_counts_are_parsed_and_binaries_left_out() {
+        let out = [
+            "18\t2\tsrc/client.rs",
+            "1\t0\tsrc/lib.rs",
+            "-\t-\tlogo.png",
+            "",
+        ]
+        .join("\0");
+        let got = parse_numstat_z(&out);
+        assert_eq!(got.get("src/client.rs"), Some(&(18, 2)));
+        assert_eq!(got.get("logo.png"), None);
+        assert_eq!(got.len(), 2, "{got:?}");
+    }
+
+    #[test]
+    fn untracked_preview_is_capped_and_never_follows_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let long: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(dir.path().join("long.txt"), long).unwrap();
+        std::fs::write(dir.path().join("bin"), b"a\0b").unwrap();
+        let text = read_untracked(dir.path(), "long.txt").unwrap();
+        let p = preview(text.lines().map(|l| format!("+{l}")));
+        assert_eq!(
+            (p.lines.len(), p.truncated, p.lines[0].as_str()),
+            (PREVIEW_LINES, true, "+line 0")
+        );
+        assert_eq!(read_untracked(dir.path(), "bin"), None, "binary");
+        assert_eq!(
+            read_untracked(dir.path(), "../long.txt"),
+            None,
+            "leaves the clone"
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("long.txt"), dir.path().join("link"))
+                .unwrap();
+            assert_eq!(read_untracked(dir.path(), "link"), None, "symlink");
+        }
+    }
+
+    #[test]
     fn porcelain_statuses_are_normalized() {
         let out = " M src/a.rs\nM  src/b.rs\nA  new.rs\n D gone.rs\nR  old.rs -> moved.rs\n?? scratch.txt\n";
         let files = parse_porcelain(out);
@@ -1962,13 +2191,37 @@ mod tests {
             vec![
                 ChangedFile {
                     status: "M".into(),
-                    path: "README".into()
+                    path: "README".into(),
+                    added: Some(1),
+                    removed: Some(1),
                 },
                 ChangedFile {
                     status: "?".into(),
-                    path: "new.txt".into()
+                    path: "new.txt".into(),
+                    added: Some(1),
+                    removed: Some(0),
                 },
             ]
+        );
+        // The inline preview: the hunk from `@@` on; an untracked file as `+` lines.
+        let d = file_diff(&ws, id, "README").unwrap();
+        assert!(d.lines[0].starts_with("@@"), "{d:?}");
+        assert_eq!(
+            &d.lines[1..],
+            [
+                "-hi",
+                "\\ No newline at end of file",
+                "+changed",
+                "\\ No newline at end of file"
+            ]
+        );
+        assert!(!d.truncated && !d.binary);
+        let d = file_diff(&ws, id, "new.txt").unwrap();
+        assert_eq!(d.lines, ["+x"]);
+        // Only a listed path is read: nothing outside the clone, nothing unchanged.
+        assert_eq!(
+            file_diff(&ws, id, "../../etc/passwd").unwrap_err().code,
+            ApiErrorCode::NotFound
         );
         git(&clone, &["add", "-A"]);
         git(&clone, &["commit", "-q", "-m", "work"]);

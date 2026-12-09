@@ -19,6 +19,10 @@ const ipc = vi.hoisted(() => ({
 }));
 
 const dialog = vi.hoisted(() => ({ picked: null as string[] | null }));
+vi.mock("../src/ipc/env", () => ({
+  sandboxEnvGet: async (name: string) => ({ sandbox: name, own: [], inherited: [], env_file: null, env_file_error: null, pending: false }),
+  envVarsGet: async () => ({ vars: [], store: "macOS Keychain", import_login_shell: false, login_shell: { ran: false, imported: [], error: null } })
+}));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => dialog.picked }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
@@ -58,7 +62,10 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       ipc.calls.push(`commandConfirm(${JSON.stringify(action)})`);
       return ipc.confirmed;
     },
-    paneChangedFiles: async () => [{ status: "M", path: "src/lib.rs" }],
+    paneChangedFiles: async () => [{ status: "M", path: "src/lib.rs", added: 3, removed: 1 }],
+    paneFileDiff: async () => ({ lines: ["@@ -1 +1 @@", "-a", "+b"], truncated: false, binary: false }),
+    snapshotList: async () => [],
+    sandboxAction: record("sandboxAction"),
     paneMcp: async () => [],
     paneDiff: async () => "M\tsrc/lib.rs",
     paneEnvList: async () => [],
@@ -392,33 +399,67 @@ describe("nsb-workspace", () => {
 
   it("shows_the_focused_panes_changed_files_in_the_drawer", async () => {
     const el = await mount(snap(1, { panes: [pane(1, { branch: "nanosb/a3f9c1", project: "/p/nanosandbox" })] }));
-    await vi.waitFor(() => expect(text(el)).toContain("Changed files · 1"));
+    const drawer = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-drawer");
+    await vi.waitFor(() => expect(drawer.shadowRoot?.querySelector(".secthd .n")?.textContent).toBe("1"));
     expect(text(el)).toContain("src/lib.rs");
     expect(text(el)).toContain("nanosb/a3f9c1");
     el.remove();
   });
 
-  // Sketch screen 1 `.side`: "<agent> · <id>" facts, changed files with coloured
-  // status letters, View diff / Upload / Env, MCP list.
-  it("renders_the_sketch_side_drawer", async () => {
+  // panel-variants.html C: summary card, changed files, actions bar; the
+  // panel gets the splitter's width and the sandbox's live metrics.
+  it("renders_the_sandbox_panel", async () => {
     const el = await mount(snap(1, { panes: [pane(1, { branch: "nanosb/a3f9c1", project: "/p/nanosandbox" })] }));
     el.runtime = RELAY_RUNTIME;
+    el.metrics = { "sb-1": { name: "sb-1", cpu_pct: 38, mem_bytes: 1, mem_total_bytes: 4, disk_bytes: 0 } };
     await el.updateComplete;
-    const drawer = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-drawer");
-    await vi.waitFor(() => expect(drawer.shadowRoot?.querySelector(".files .M")?.textContent).toBe("M"));
-    const titles = [...(drawer.shadowRoot?.querySelectorAll("h4") ?? [])].map((h) => h.textContent?.replace(/\s+/g, " ").trim());
-    expect(titles).toEqual(["claude · a3f9c1", "Changed files · 1", "MCP · 0"]);
-    const refresh = drawer.shadowRoot?.querySelector<HTMLButtonElement>("h4 button.ib.refresh");
-    expect([refresh?.getAttribute("aria-label"), refresh?.querySelector("svg.i") !== null]).toEqual(["Refresh changed files", true]);
-    const buttons = [...(drawer.shadowRoot?.querySelectorAll<HTMLButtonElement>(".actions .btn") ?? [])];
+    const drawer = sub<HTMLElement & { updateComplete: Promise<boolean>; width: number; metrics: unknown }>(el, "nsb-ws-drawer");
+    await vi.waitFor(() => expect(drawer.shadowRoot?.querySelector(".st.M")?.textContent).toBe("M"));
+    expect(drawer.width).toBe(340);
+    expect(drawer.metrics).toMatchObject({ name: "sb-1", cpu_pct: 38 });
+    expect(drawer.shadowRoot?.querySelector(".summary .name")?.textContent).toBe("claude");
+    const refresh = drawer.shadowRoot?.querySelector<HTMLElement & { label: string }>(".secthd nsb-icon-button");
+    expect([refresh?.label, refresh?.querySelector("svg.i") !== null]).toEqual(["Refresh changed files", true]);
+    const buttons = [...(drawer.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button") ?? [])];
     expect(buttons.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([
-      ["View diff", false],
+      ["Diff", false],
       ["Upload", false],
-      ["Env", false]
+      ["Env", false],
+      ["Shell", false]
     ]);
     expect(buttons[1]?.title).toBe(`Upload host files into sb-1:${WORKSPACE_UPLOAD_DEST}`);
     // The Rust command is the source of the folder; this copy must match it.
     expect(wsUploadRs).toContain(`pub const UPLOAD_DIR: &str = "${WORKSPACE_UPLOAD_DEST}";`);
+    el.remove();
+  });
+
+  // Shell focuses the pane's terminal; Kill asks the Workspace's confirm.
+  it("panel_shell_and_kill_go_through_the_workspace", async () => {
+    const el = await mount(snap(2, { focused: 2 }));
+    const drawer = sub<HTMLElement & { updateComplete: Promise<boolean>; onMenu(v: string): Promise<void> }>(el, "nsb-ws-drawer");
+    await drawer.updateComplete;
+    ipc.calls = [];
+    [...(drawer.shadowRoot?.querySelectorAll<HTMLElement>(".bar nsb-button") ?? [])][3]?.click();
+    await vi.waitFor(() => expect(ipc.calls).toEqual(["paneFocus(2)"]));
+    await drawer.onMenu("kill");
+    await el.updateComplete;
+    expect(text(el)).toContain("Kill claude?");
+    el.remove();
+  });
+
+  // The panel asks the shell for its sandbox's metrics (none while it is closed).
+  it("reports_the_panel_sandbox_for_its_metrics", async () => {
+    const seen: (string | null)[] = [];
+    const el = document.createElement("nsb-workspace") as InstanceType<typeof NsbWorkspace>;
+    el.addEventListener("nsb-panel-sandbox", (e) => seen.push((e as CustomEvent<string | null>).detail));
+    document.body.append(el);
+    await vi.waitFor(() => expect(ipc.onWorkspace).not.toBeNull());
+    await new Promise((r) => setTimeout(r, 0));
+    ipc.onWorkspace?.(snap(2, { focused: 2 }));
+    await el.updateComplete;
+    el.drawer = false;
+    await el.updateComplete;
+    expect(seen).toEqual([null, "sb-2", null]);
     el.remove();
   });
 
@@ -430,7 +471,7 @@ describe("nsb-workspace", () => {
     await el.updateComplete;
     const drawer = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-drawer");
     await drawer.updateComplete;
-    const upload = [...(drawer.shadowRoot?.querySelectorAll<HTMLButtonElement>(".actions .btn") ?? [])][1];
+    const upload = [...(drawer.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button") ?? [])][1];
     expect(upload?.textContent?.trim()).toBe("Upload");
     expect(upload?.disabled).toBe(true);
     expect(upload?.title).toContain("update Nanosandbox");
@@ -449,7 +490,7 @@ describe("nsb-workspace", () => {
     const drawer = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-drawer");
     await vi.waitFor(() => expect(ipc.onUpload).not.toBeNull());
     dialog.picked = ["/Users/me/notes.md", "/Users/me/data"];
-    const upload = () => [...(drawer.shadowRoot?.querySelectorAll<HTMLButtonElement>(".actions .btn") ?? [])][1];
+    const upload = () => [...(drawer.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button") ?? [])][1];
     upload()?.click();
     await vi.waitFor(() => expect(ipc.uploads).toEqual([["sb-2", ["/Users/me/notes.md", "/Users/me/data"]]]));
     await drawer.updateComplete;
@@ -458,7 +499,7 @@ describe("nsb-workspace", () => {
     ipc.onUpload?.({ ...progress, upload_id: 3 }); // another upload (the Files tab's): ignored
     ipc.onUpload?.(progress);
     await drawer.updateComplete;
-    expect(drawer.shadowRoot?.querySelector('[role="status"]')?.textContent?.replace(/\s+/g, " ")).toContain("Uploading notes.md 25%");
+    expect(drawer.shadowRoot?.querySelector('.upload [role="status"]')?.textContent?.replace(/\s+/g, " ")).toContain("Uploading notes.md 25%");
     ipc.onUpload?.({ ...progress, sent: 200, done: true, skipped: ["/Users/me/data/link (symlink)"] });
     await el.updateComplete;
     expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "Uploaded 200 B into sb-2:/home/developer/.uploads", detail: "Skipped 1: /Users/me/data/link (symlink)." });

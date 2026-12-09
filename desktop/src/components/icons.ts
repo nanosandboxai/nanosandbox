@@ -1,4 +1,4 @@
-import { css, html, svg, type SVGTemplateResult } from "lit";
+import { css, html, nothing, svg, type SVGTemplateResult } from "lit";
 
 /**
  * The app's monochrome stroke icons: the sketch's `<symbol>` defs
@@ -63,7 +63,12 @@ export const BAR_ICONS = {
   chevRight: svg`<path d="m6.5 4.5 3.5 3.5-3.5 3.5"/>`,
   chevLeft: svg`<path d="m9.5 4.5-3.5 3.5 3.5 3.5"/>`,
   lock: svg`<rect x="3.5" y="7" width="9" height="6.5" rx="1.3"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>`,
-  reset: svg`<path d="M2.7 8a5.3 5.3 0 1 0 1.5-3.8L2.7 5.7"/><path d="M2.7 2.7v3h3"/>`
+  reset: svg`<path d="M2.7 8a5.3 5.3 0 1 0 1.5-3.8L2.7 5.7"/><path d="M2.7 2.7v3h3"/>`,
+  // panel-variants.html (variant C's actions bar).
+  diff: svg`<path d="M5 3v6M2 6h6M3 13h6M11 3v10"/>`,
+  upload: svg`<path d="M8 11V3M5 6l3-3 3 3M3 13h10"/>`,
+  term: svg`<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="m5 7 2 1.5L5 10M9 10h2"/>`,
+  open: svg`<path d="M9 3h4v4M13 3 7.5 8.5"/><path d="M11.5 9.5V13H3V4.5h3.5"/>`
 } satisfies Record<string, SVGTemplateResult>;
 
 export type BarIconName = keyof typeof BAR_ICONS;
@@ -71,6 +76,28 @@ export type BarIconName = keyof typeof BAR_ICONS;
 /** `<svg class="i">` for a 16-grid icon (16 px; `.chev` 12 px, `.sm` 12 px). */
 export function barIcon(name: BarIconName, cls = "i") {
   return html`<svg class=${cls} viewBox="0 0 16 16" aria-hidden="true">${BAR_ICONS[name]}</svg>`;
+}
+
+/**
+ * A 16-grid icon that carries its own stroke look (no stylesheet needed):
+ * for a kit control's slot (`slot="icon"` of `nsb-button`) or a kit menu
+ * item's `icon`, which render it inside the kit's shadow root.
+ */
+export function kitIcon(name: BarIconName, slot?: string) {
+  return html`<svg
+    slot=${slot ?? nothing}
+    width="16"
+    height="16"
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    ${BAR_ICONS[name]}
+  </svg>`;
 }
 
 /** The toolbar's icon look: 16 px, `currentColor` stroke 1.6, round caps. */

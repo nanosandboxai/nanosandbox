@@ -141,16 +141,33 @@ plain words what went wrong and, when there is an obvious next step, offer
 it (a full disk offers **Open storage**). The chevron beside the +
 offers *New sandbox* and *Import sandbox.yml*.
 
-### Side drawer
+### Sandbox panel
 
-The drawer next to the panes shows the focused pane's (in Tabs, the active
-tab's) project, branch, model
-and uptime, its changed files, *View diff*, *Upload* and *Env*, and the MCP
-servers from `sandbox.yml`. *Upload* copies host files into the sandbox at
-`/home/developer/.uploads` (the same folder as the TUI's uploads, created if
-missing; 100 MB per file, symlinks skipped), with progress in the drawer.
+The panel next to the panes follows the focused pane (in Tabs, the active
+tab):
 
-Drag the line between the panes and the drawer to make the drawer wider or
+- **Summary** — the sandbox's status, name, model and uptime; its project and
+  branch; CPU and RAM meters (when the runtime reports metrics); and the
+  counts **Env**, **MCP** and **Snapshots**: click one to open it in a sheet.
+  **More** (the ⋯ button) offers *Restart*, *Stop* and *Kill* (both ask
+  first), *Open in Sandboxes* and *Copy name*.
+- **Changed files** — what the agent changed in its project clone, with the
+  lines added and removed. Click a file to see the first 40 lines of its diff
+  right there; click it again to hide them. The refresh button reads the
+  list again.
+- **Actions bar** — *Diff* (the whole diff in the output area), *Upload*
+  (copies host files into the sandbox at `/home/developer/.uploads`, the same
+  folder as the TUI's uploads, created if missing; 100 MB per file, symlinks
+  skipped; progress in the panel), *Env* (the sandbox's variables, see
+  below) and *Shell* (puts the keyboard in the sandbox's terminal). When the
+  panel is narrower than 300 px the bar shows icons only; hover one for its
+  name.
+
+**Env** lists the variables the sandbox gets: its own and, with their
+source, the app-wide and env-file ones it inherits. A secret's value is never
+shown.
+
+Drag the line between the panes and the panel to make the panel wider or
 narrower (260 to 560 px, at most half the window's Workspace); with the line
 focused, ← and → move it 16 px and Home / End go to the narrowest / widest.
 Double-click the line to go back to 340 px. The width is remembered across

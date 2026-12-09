@@ -10,6 +10,7 @@ import type { StorageSummary } from "../../src/ipc/bindings/StorageSummary";
 import type { AppEnv } from "../../src/ipc/bindings/AppEnv";
 import type { EnvImportPreview } from "../../src/ipc/bindings/EnvImportPreview";
 import type { EnvRow } from "../../src/ipc/bindings/EnvRow";
+import type { SandboxEnv } from "../../src/ipc/bindings/SandboxEnv";
 import { defaultSettings } from "../../src/settings";
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
@@ -116,6 +117,31 @@ export class SettingsStub {
   private value: Settings;
   private keys: ProviderKeyRow[] = keyRows();
   private env: EnvRow[] = envRows();
+  /** Each sandbox's own variables (sandbox_env_*), and whether they changed since it was created. */
+  private sandboxEnv = new Map<string, { own: EnvRow[]; pending: boolean }>([
+    ["claude-a3f9c1", { own: [{ name: "RUST_LOG", value: "debug", secret: false, source: "Sandbox", missing: false }], pending: false }]
+  ]);
+
+  /** A sandbox the stub created starts with the New sandbox sheet's variables (a secret's value stays in "Rust"). */
+  seedSandboxEnv(name: string, vars: readonly { name: string; value: string | null; secret: boolean }[]): void {
+    this.sandboxEnv.set(name, { own: vars.map((v) => SettingsStub.sandboxRow(v.name, v.value, v.secret)), pending: false });
+  }
+
+  private sandboxEnvOf(name: string): SandboxEnv {
+    const mine = this.sandboxEnv.get(name) ?? { own: [], pending: false };
+    return { sandbox: name, own: mine.own, inherited: this.env, env_file: null, env_file_error: null, pending: mine.pending };
+  }
+
+  /** sandbox_env_set / _delete / _import_apply: change the sandbox's own rows (a secret's value stays in "Rust"). */
+  private editSandboxEnv(name: string, f: (own: EnvRow[]) => EnvRow[]): SandboxEnv {
+    const mine = this.sandboxEnv.get(name) ?? { own: [], pending: false };
+    this.sandboxEnv.set(name, { own: f(mine.own), pending: true });
+    return this.sandboxEnvOf(name);
+  }
+
+  private static sandboxRow(name: string, value: unknown, secret: boolean): EnvRow {
+    return { name, value: secret ? null : typeof value === "string" ? value : "", secret, source: "Sandbox", missing: false };
+  }
 
   private appEnv(): AppEnv {
     return {
@@ -233,6 +259,29 @@ export class SettingsStub {
       }
       case "env_import_apply":
         return this.importEnv(args);
+      case "sandbox_env_get":
+        return this.sandboxEnvOf(String(args.name));
+      case "sandbox_env_set": {
+        const v = (args.var ?? {}) as { name?: unknown; value?: unknown; secret?: unknown };
+        const key = String(v.name ?? "");
+        const row = SettingsStub.sandboxRow(key, v.value, v.secret === true);
+        return this.editSandboxEnv(String(args.name), (own) => (own.some((r) => r.name === key) ? own.map((r) => (r.name === key ? row : r)) : [...own, row]));
+      }
+      case "sandbox_env_delete":
+        return this.editSandboxEnv(String(args.name), (own) => own.filter((r) => r.name !== args.key));
+      case "sandbox_env_file_set":
+        return this.sandboxEnvOf(String(args.name));
+      case "sandbox_env_import_apply": {
+        const picks = Array.isArray(args.picks) ? (args.picks as { name: string; secret: boolean }[]) : [];
+        const rows = picks.map((p) => SettingsStub.sandboxRow(p.name, ENV_FILE_ROWS.find((x) => x.name === p.name)?.value ?? "from-file", p.secret));
+        return this.editSandboxEnv(String(args.name), (own) => [...own.filter((r) => !rows.some((n) => n.name === r.name)), ...rows]);
+      }
+      case "sandbox_recreate": {
+        const name = String(args.name);
+        const mine = this.sandboxEnv.get(name);
+        if (mine) this.sandboxEnv.set(name, { ...mine, pending: false });
+        return 1;
+      }
       default:
         return undefined;
     }

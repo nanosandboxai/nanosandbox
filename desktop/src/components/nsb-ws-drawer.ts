@@ -1,24 +1,56 @@
-import { LitElement, css, html, nothing } from "lit";
+import { LitElement, html, nothing } from "lit";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { boxSizing } from "../styles/shared";
 import type { ChangedFile } from "../ipc/bindings/ChangedFile";
+import type { FileDiff } from "../ipc/bindings/FileDiff";
 import type { McpServer } from "../ipc/bindings/McpServer";
+import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { Pane } from "../ipc/bindings/Pane";
+import type { SandboxEnv } from "../ipc/bindings/SandboxEnv";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { UploadProgress } from "../ipc/bindings/UploadProgress";
-import { fsUploadWorkspace, onUpload, paneChangedFiles, paneDiff, paneEnvList, paneMcp, toApiError } from "../ipc/client";
-import { duration } from "../format";
-import { fileSize, percent , uploadBlocked } from "../drawer";
-import { shortId } from "../panes";
-import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
+import {
+  fsUploadWorkspace,
+  onUpload,
+  paneChangedFiles,
+  paneDiff,
+  paneFileDiff,
+  paneMcp,
+  sandboxAction,
+  snapshotList,
+  toApiError
+} from "../ipc/client";
+import { envVarsGet, sandboxEnvGet } from "../ipc/env";
+import { bytes, duration } from "../format";
+import { fileSize, percent, uploadBlocked } from "../drawer";
+import type { MenuEntry } from "@nanosandbox/ui/menu";
+import type { StatusTone } from "@nanosandbox/ui/status-dot";
+import "@nanosandbox/ui/button";
+import "@nanosandbox/ui/chip";
+import "@nanosandbox/ui/dialog";
+import "@nanosandbox/ui/icon-button";
+import "@nanosandbox/ui/menu";
+import "@nanosandbox/ui/progress";
+import "@nanosandbox/ui/sheet";
+import "@nanosandbox/ui/status-dot";
+import "@nanosandbox/ui/tooltip";
+import { failedTitle, type Confirm } from "./confirm";
+import { barIcon, kitIcon, type BarIconName } from "./icons";
+import "./nsb-drawer-snapshots";
+import { wsDrawerStyles } from "./ws-drawer.styles";
 
 /** Detail of `nsb-show`: text for the workspace's output area. */
 export interface ShowDetail {
   text: string;
   error: boolean;
+}
+
+/** Detail of `nsb-panel-action`: what the Workspace does for the panel (Kill confirms there; Shell focuses the terminal). */
+export interface PanelActionDetail {
+  action: "kill" | "shell";
+  id: number;
 }
 
 /**
@@ -28,38 +60,124 @@ export interface ShowDetail {
  */
 export const WORKSPACE_UPLOAD_DEST = "/home/developer/.uploads";
 
+/** Below this panel width the actions bar shows icons only (with tooltips). */
+export const NARROW_PANEL = 300;
+
+/** Which count chip's sheet is open. */
+export type PanelSheet = "env" | "mcp" | "snapshots";
+
+/** A file's inline preview: loading, its diff, or why it could not be read. */
+type Preview = { kind: "loading" } | { kind: "diff"; diff: FileDiff } | { kind: "error"; text: string };
+
+/** The status dot's tone for the pane's sandbox (its row, else the pane's connection). */
+export function panelTone(pane: Pane, row: SandboxRow | null): StatusTone {
+  if (row) {
+    switch (row.state) {
+      case "running":
+        return "ok";
+      case "starting":
+        return "warn";
+      case "error":
+        return "error";
+      default:
+        return "idle";
+    }
+  }
+  switch (pane.status.kind) {
+    case "Connected":
+      return "ok";
+    case "Loading":
+      return "warn";
+    case "Error":
+      return "error";
+    default:
+      return "idle";
+  }
+}
+
+/** "+18 −2" parts of a changed file (zero sides left out; nothing for a binary). */
+export function deltaParts(f: ChangedFile): { add: string | null; del: string | null } {
+  return {
+    add: f.added !== null && f.added > 0 ? `+${f.added}` : null,
+    del: f.removed !== null && f.removed > 0 ? `−${f.removed}` : null
+  };
+}
+
+/** How many variables the sandbox gets: its own and the inherited ones, each name once. */
+export function envCount(env: SandboxEnv): number {
+  return new Set([...env.own, ...env.inherited].map((r) => r.name)).size;
+}
+
 /**
- * The Workspace's right drawer (sketch `.side`; 340 px, 260-560 by the
- * Workspace's splitter): the focused pane's
- * facts, its changed files (`git status` of the project clone), View diff /
- * Upload / Env, and the MCP servers from `sandbox.yml`. Fires `nsb-show`
- * (detail: ShowDetail) with the diff / env output; upload results and
- * failures are notifications (`notify`). Upload
- * uses the Files tab's upload rules (same plan, size limit and symlink rules)
- * into [`WORKSPACE_UPLOAD_DEST`] of the focused pane's sandbox (created
- * first; a failure to create it is shown), with progress here.
+ * The Workspace's sandbox panel (variant C of
+ * `desktop/design/sketches/panel-variants.html`; 340 px, 260–560 by the
+ * Workspace's splitter), following the focused pane:
+ *
+ * - **Summary card:** status dot, name, model chip, uptime and More
+ *   (`nsb-menu`: Restart, Stop and Kill — both confirmed — Open in
+ *   Sandboxes, Copy name); project and branch; CPU and RAM meters from the
+ *   `metrics` feed (only with the runtime's `metrics` capability); and the
+ *   **Env N**, **MCP N**, **Snapshots N** counts, each opening an
+ *   `nsb-sheet` (Env: the sandbox's own variables and the inherited ones;
+ *   Snapshots: the Sandboxes drawer's tab).
+ * - **Changed files:** `git status` of the pane's project clone with +/−
+ *   line counts; a click shows the file's first 40 diff lines inline, a
+ *   second hides them.
+ * - **Actions bar:** Diff (the workspace output), Upload (into
+ *   [`WORKSPACE_UPLOAD_DEST`], the Files tab's upload rules, progress
+ *   here), Env (the Env sheet), Shell (focuses the pane's terminal). Under
+ *   [`NARROW_PANEL`] px: icons only, with tooltips.
+ *
+ * Fires `nsb-show` (ShowDetail), `nsb-panel-action` (PanelActionDetail),
+ * and `nsb-open-sandbox` (detail: the sandbox name); every outcome is a
+ * notification (`notify`).
  */
 export class NsbWsDrawer extends LitElement {
   static properties = {
     pane: { attribute: false },
     row: { attribute: false },
     capabilities: { attribute: false },
+    metrics: { attribute: false },
+    width: { type: Number },
     now: { type: Number },
     files: { state: true },
     filesError: { state: true },
+    expanded: { state: true },
+    previews: { state: true },
     mcp: { state: true },
+    env: { state: true },
+    store: { state: true },
+    snapshots: { state: true },
+    sheet: { state: true },
+    confirm: { state: true },
     upload: { state: true }
   };
 
   pane: Pane | null = null;
-  /** The pane's sandbox in the Sandboxes list, if known (uptime). */
+  /** The pane's sandbox in the Sandboxes list, if known (state, uptime). */
   row: SandboxRow | null = null;
-  /** The runtime's capabilities: Upload needs `fs_write_relay`. */
+  /** The runtime's capabilities: Upload needs `fs_write_relay`, the meters `metrics`, Snapshots `snapshots`. */
   capabilities: string[] = [];
-  now = Date.now();
+  /** The latest live metrics of the pane's sandbox. */
+  metrics: MetricsEvent | null = null;
+  /** The panel's width in px (the splitter's); under {@link NARROW_PANEL} the actions bar is icons only. */
+  width = 340;
+  /** Clock for the uptime; 0 = now. */
+  now = 0;
   files: ChangedFile[] = [];
   filesError: string | null = null;
+  /** The changed file whose preview shows. */
+  expanded: string | null = null;
+  previews: Map<string, Preview> = new Map();
   mcp: McpServer[] = [];
+  /** The sandbox's environment (null until read, or when it cannot be). */
+  env: SandboxEnv | null = null;
+  store = "OS keychain";
+  /** The sandbox's snapshot count (null until read, or without the capability). */
+  snapshots: number | null = null;
+  sheet: PanelSheet | null = null;
+  /** A destructive action waiting for its OK (Stop, a snapshot's Restore or delete). */
+  confirm: Confirm | null = null;
   /** The upload this drawer started, while it runs. */
   upload: UploadProgress | null = null;
 
@@ -70,116 +188,7 @@ export class NsbWsDrawer extends LitElement {
   /** An `fs_upload` call is in flight (its id is not known yet). */
   private starting = false;
 
-  static styles = css`
-    ${boxSizing}
-    :host {
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-      min-height: 0;
-      padding: 12px;
-      overflow: auto;
-      border-left: 1px solid var(--border-subtle);
-    }
-    h4 {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      margin: 0 0 6px;
-      font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--text-muted);
-      font-weight: 600;
-    }
-    ${barIconStyles}
-    ${iconButtonStyles}
-    /* In the 11 px section heading: the 24 px minimum hit target. */
-    h4 .refresh {
-      margin-left: auto;
-      width: 24px;
-      height: 24px;
-    }
-    .kv {
-      display: grid;
-      grid-template-columns: auto 1fr;
-      gap: 3px 10px;
-      font-size: 12px;
-    }
-    .kv span {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .kv span:nth-child(odd) {
-      color: var(--text-muted);
-    }
-    .files div {
-      font: 11.5px var(--mono);
-      display: flex;
-      gap: 8px;
-      padding: 2px 0;
-      color: var(--text-subtle);
-      white-space: nowrap;
-    }
-    .files .path {
-      overflow: hidden;
-    }
-    .files .M,
-    .files .R {
-      color: var(--warn);
-    }
-    .files .A,
-    .files .\\? {
-      color: var(--ok);
-    }
-    .files .D {
-      color: var(--err);
-    }
-    .note {
-      margin: 0;
-      font-size: 12px;
-      color: var(--text-muted);
-    }
-    .actions {
-      display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
-    }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      border: 1px solid var(--border);
-      background: var(--bg-elevated);
-      color: var(--text);
-      border-radius: 6px;
-      padding: 5px 10px;
-      font: 500 12px var(--sans);
-      white-space: nowrap;
-      cursor: pointer;
-    }
-    .btn:disabled {
-      cursor: default;
-    }
-    .ok {
-      color: var(--ok);
-    }
-    .meter {
-      display: inline-block;
-      width: 70px;
-      height: 4px;
-      border-radius: 2px;
-      background: var(--border);
-      overflow: hidden;
-      vertical-align: middle;
-    }
-    .meter i {
-      display: block;
-      height: 100%;
-      background: var(--accent);
-    }
-  `;
+  static styles = wsDrawerStyles;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -191,6 +200,12 @@ export class NsbWsDrawer extends LitElement {
     this.unlistenUpload?.();
     this.unlistenUpload = null;
   }
+
+  private has(cap: string): boolean {
+    return this.capabilities.includes(cap);
+  }
+
+  // ── upload ──────────────────────────────────────────────────────────────
 
   private async listenUploads(): Promise<void> {
     try {
@@ -253,48 +268,121 @@ export class NsbWsDrawer extends LitElement {
     }
   }
 
-  private renderUpload() {
-    const u = this.upload;
-    if (!u) return nothing;
-    const pct = percent(u.sent, u.total);
-    return html`<p class="note" role="status">Uploading ${u.file.split("/").pop() || "…"} <span class="meter"><i style="width:${pct}%"></i></span> ${pct}%</p>`;
-  }
+  // ── loading ─────────────────────────────────────────────────────────────
 
-  protected updated(): void {
+  /** A new pane: close its sheet and read what the panel shows (state set here costs no second update). */
+  protected willUpdate(): void {
     const id = this.pane?.id ?? null;
     if (id !== this.loadedFor) {
       this.loadedFor = id;
+      this.sheet = null;
       void this.load();
     }
   }
 
-  /** (Re)load the focused pane's changed files and MCP servers. */
+  /** Is `id` still the pane this panel shows? */
+  private still(id: number): boolean {
+    return this.pane?.id === id;
+  }
+
+  /** (Re)load everything the panel shows for the focused pane. */
   async load(): Promise<void> {
+    const pane = this.pane;
+    this.mcp = [];
+    this.env = null;
+    this.snapshots = null;
+    if (!pane) {
+      this.files = [];
+      this.filesError = null;
+      return;
+    }
+    await Promise.all([this.loadFiles(), this.loadMcp(pane), this.loadEnv(pane), this.loadSnapshots(pane)]);
+  }
+
+  /** (Re)load the changed files; open previews are read again when shown. */
+  async loadFiles(): Promise<void> {
     const pane = this.pane;
     this.files = [];
     this.filesError = null;
-    this.mcp = [];
+    this.expanded = null;
+    this.previews = new Map();
     if (!pane) return;
     const id = pane.id;
     try {
       const files = await paneChangedFiles(id);
-      if (this.pane?.id === id) this.files = files;
+      if (this.still(id)) this.files = files;
     } catch (err) {
-      if (this.pane?.id === id) this.filesError = errorText(err);
-    }
-    if (!pane.project) return;
-    try {
-      const mcp = await paneMcp(id);
-      if (this.pane?.id === id) this.mcp = mcp;
-    } catch (err) {
-      // No sandbox.yml (or no entry for this sandbox) is normal: show none.
-      console.info(`nanosb: no MCP servers for pane ${id}: ${toApiError(err).message}`);
+      if (this.still(id)) this.filesError = errorText(err);
     }
   }
 
-  /** Content for the Workspace's output area (diff, env); outcomes are notifications. */
+  private async loadMcp(pane: Pane): Promise<void> {
+    if (!pane.project) return;
+    try {
+      const mcp = await paneMcp(pane.id);
+      if (this.still(pane.id)) this.mcp = mcp;
+    } catch (err) {
+      // No sandbox.yml (or no entry for this sandbox) is normal: show none.
+      console.info(`nanosb: no MCP servers for pane ${pane.id}: ${toApiError(err).message}`);
+    }
+  }
+
+  private async loadEnv(pane: Pane): Promise<void> {
+    try {
+      const [env, app] = await Promise.all([sandboxEnvGet(pane.sandbox), envVarsGet().catch(() => null)]);
+      if (!this.still(pane.id)) return;
+      this.env = env;
+      if (app) this.store = app.store;
+    } catch (err) {
+      // The Env chip then shows no count; its sheet says why.
+      console.info(`nanosb: no environment for ${pane.sandbox}: ${toApiError(err).message}`);
+    }
+  }
+
+  private async loadSnapshots(pane: Pane): Promise<void> {
+    if (!this.has("snapshots")) return;
+    try {
+      const rows = await snapshotList(pane.sandbox);
+      if (this.still(pane.id)) this.snapshots = rows.length;
+    } catch (err) {
+      console.info(`nanosb: no snapshots for ${pane.sandbox}: ${toApiError(err).message}`);
+    }
+  }
+
+  // ── changed files ───────────────────────────────────────────────────────
+
+  /** Show `path`'s inline diff preview; a second click hides it. */
+  async toggle(path: string): Promise<void> {
+    if (this.expanded === path) {
+      this.expanded = null;
+      return;
+    }
+    this.expanded = path;
+    const pane = this.pane;
+    if (!pane || this.previews.get(path)?.kind === "diff") return;
+    const id = pane.id;
+    this.setPreview(path, { kind: "loading" });
+    try {
+      const diff = await paneFileDiff(id, path);
+      if (this.still(id)) this.setPreview(path, { kind: "diff", diff });
+    } catch (err) {
+      if (this.still(id)) this.setPreview(path, { kind: "error", text: errorText(err) });
+    }
+  }
+
+  private setPreview(path: string, p: Preview): void {
+    this.previews = new Map(this.previews).set(path, p);
+  }
+
+  // ── actions ─────────────────────────────────────────────────────────────
+
+  /** Content for the Workspace's output area (the diff); outcomes are notifications. */
   private show(text: string): void {
     this.dispatchEvent(new CustomEvent<ShowDetail>("nsb-show", { detail: { text, error: false }, bubbles: true, composed: true }));
+  }
+
+  private emit(action: PanelActionDetail["action"], id: number): void {
+    this.dispatchEvent(new CustomEvent<PanelActionDetail>("nsb-panel-action", { detail: { action, id }, bubbles: true, composed: true }));
   }
 
   private async viewDiff(id: number): Promise<void> {
@@ -305,77 +393,278 @@ export class NsbWsDrawer extends LitElement {
     }
   }
 
-  private async viewEnv(id: number): Promise<void> {
-    try {
-      const vars = await paneEnvList(id);
-      this.show(
-        vars.length === 0
-          ? "No environment variables set.\nUse /env KEY=VALUE to set one."
-          : ["Environment variables:", ...vars.map((v) => `  ${v.key}=${v.masked}`)].join("\n")
-      );
-    } catch (err) {
-      notifyError("Could not list the environment", err, { source: "workspace-drawer" });
+  /** A More menu item. */
+  async onMenu(value: string): Promise<void> {
+    const pane = this.pane;
+    if (!pane) return;
+    const name = pane.sandbox;
+    switch (value) {
+      case "restart":
+        try {
+          await sandboxAction(name, "restart");
+          notify({ tone: "info", title: `Restarting ${name}`, source: "workspace-drawer" });
+        } catch (err) {
+          notifyError(`Could not restart ${name}`, err, { source: "workspace-drawer" });
+        }
+        return;
+      case "stop":
+        this.confirm = {
+          title: `Stop ${name}?`,
+          body: "The sandbox shuts down and its terminal session ends. Its project clone and branch are kept; Start it again from Sandboxes.",
+          label: "Stop",
+          run: async () => {
+            await sandboxAction(name, "stop");
+            notify({ tone: "success", title: `${name} stopped`, source: "workspace-drawer" });
+          }
+        };
+        return;
+      case "kill":
+        this.emit("kill", pane.id);
+        return;
+      case "sandboxes":
+        this.dispatchEvent(new CustomEvent<string>("nsb-open-sandbox", { detail: name, bubbles: true, composed: true }));
+        return;
+      case "copy":
+        try {
+          await navigator.clipboard.writeText(name);
+          notify({ tone: "success", title: `Copied ${name}`, source: "workspace-drawer" });
+        } catch (err) {
+          notifyError("Could not copy the name", err, { source: "workspace-drawer" });
+        }
+        return;
     }
   }
 
-  private uptime(): string {
+  private async confirmClosed(value: string): Promise<void> {
+    const c = this.confirm;
+    this.confirm = null;
+    if (!c || value !== "confirm") return;
+    try {
+      await c.run();
+    } catch (err) {
+      notifyError(failedTitle(c), err, { source: "workspace-drawer" });
+    }
+  }
+
+  /** A snapshot's Restore or delete asks here (the Snapshots sheet). */
+  private onConfirmRequest(e: CustomEvent<Confirm>): void {
+    e.stopPropagation();
+    this.confirm = e.detail;
+  }
+
+  private closeSheet(): void {
+    const was = this.sheet;
+    this.sheet = null;
+    // Snapshots may have been taken or deleted in the sheet.
+    if (was === "snapshots" && this.pane) void this.loadSnapshots(this.pane);
+  }
+
+  // ── render ──────────────────────────────────────────────────────────────
+
+  private uptime(): string | null {
     const row = this.row;
-    if (!row || row.started_at_ms === null || (row.state !== "running" && row.state !== "starting")) return "—";
-    return duration(this.now - row.started_at_ms);
+    if (!row || row.started_at_ms === null || (row.state !== "running" && row.state !== "starting")) return null;
+    return `up ${duration((this.now || Date.now()) - row.started_at_ms)}`;
+  }
+
+  private menuItems(): MenuEntry[] {
+    const running = !this.row || this.row.state === "running" || this.row.state === "starting";
+    return [
+      { value: "restart", label: "Restart", icon: kitIcon("reset") },
+      { value: "stop", label: "Stop", icon: kitIcon("stop"), disabled: !running },
+      { value: "kill", label: "Kill", icon: kitIcon("x"), danger: true },
+      { separator: true },
+      { value: "sandboxes", label: "Open in Sandboxes", icon: kitIcon("open") },
+      { value: "copy", label: "Copy name", icon: kitIcon("copy") }
+    ];
+  }
+
+  private renderMeters() {
+    if (!this.has("metrics")) return nothing;
+    const m = this.row?.state === "running" ? this.metrics : null;
+    const cpu = m ? Math.round(m.cpu_pct) : null;
+    const total = m && m.mem_total_bytes > 0 ? m.mem_total_bytes : null;
+    const mem = m ? (total ? `${bytes(m.mem_bytes)} / ${bytes(total)}` : bytes(m.mem_bytes)) : "—";
+    return html`<div class="meters">
+      <div>
+        <span>CPU ${cpu === null ? "—" : `${cpu} %`}</span>
+        <nsb-progress .value=${cpu === null ? 0 : Math.min(100, cpu)} label="CPU"></nsb-progress>
+      </div>
+      <div>
+        <span title=${mem}>RAM ${mem}</span>
+        <nsb-progress .value=${m && total ? Math.min(100, (m.mem_bytes / total) * 100) : 0} label="Memory"></nsb-progress>
+      </div>
+    </div>`;
+  }
+
+  private renderCount(sheet: PanelSheet, label: string, n: number | null) {
+    return html`<button class="count" aria-haspopup="dialog" @click=${() => (this.sheet = sheet)}>
+      <nsb-chip>${n === null ? label : `${label} ${n}`}</nsb-chip>
+    </button>`;
+  }
+
+  private renderSummary(pane: Pane) {
+    const name = pane.display_name ?? pane.agent ?? pane.sandbox;
+    const up = this.uptime();
+    const project = pane.project?.split("/").pop() ?? null;
+    return html`<section class="summary" aria-label="Summary">
+      <div class="line">
+        <nsb-status-dot tone=${panelTone(pane, this.row)} label=${this.row?.state ?? pane.status.kind.toLowerCase()}></nsb-status-dot>
+        <span class="name" title=${pane.sandbox}>${name}</span>
+        ${pane.model ? html`<nsb-chip title=${pane.model}>${pane.model}</nsb-chip>` : nothing}
+        ${up ? html`<span class="up">${up}</span>` : html`<span class="up"></span>`}
+        <nsb-menu label="Sandbox actions" align="end" .items=${this.menuItems()} @select=${(e: CustomEvent<{ value: string }>) => void this.onMenu(e.detail.value)}>
+          <nsb-icon-button slot="trigger" label="More actions for ${pane.sandbox}">${barIcon("more")}</nsb-icon-button>
+        </nsb-menu>
+      </div>
+      <div class="line where">
+        ${project ? html`<span class="proj" title=${pane.project ?? ""}>${project}</span>` : html`<span class="proj mono">${pane.sandbox}</span>`}
+        ${pane.branch ? html`<span aria-hidden="true">·</span><nsb-chip tone="info" title=${pane.branch}>⎇ ${pane.branch}</nsb-chip>` : nothing}
+        ${pane.mode === "Headless" ? html`<nsb-chip>headless</nsb-chip>` : nothing}
+      </div>
+      ${this.renderMeters()}
+      <div class="counts">
+        ${this.renderCount("env", "Env", this.env ? envCount(this.env) : null)} ${this.renderCount("mcp", "MCP", this.mcp.length)}
+        ${this.has("snapshots") ? this.renderCount("snapshots", "Snapshots", this.snapshots) : nothing}
+      </div>
+    </section>`;
+  }
+
+  private renderPreview(path: string) {
+    const p = this.previews.get(path);
+    if (!p || p.kind === "loading") return html`<div class="diffprev" role="status"><div class="h">Loading…</div></div>`;
+    if (p.kind === "error") return html`<div class="diffprev"><div class="m">${p.text}</div></div>`;
+    const d = p.diff;
+    if (d.binary) return html`<div class="diffprev"><div class="h">Binary file: no preview.</div></div>`;
+    if (d.lines.length === 0) return html`<div class="diffprev"><div class="h">No line changes.</div></div>`;
+    return html`<div class="diffprev" aria-label="Diff of ${path}">
+      ${d.lines.map((l) => html`<div class=${l.startsWith("+") ? "p" : l.startsWith("-") ? "m" : l.startsWith("@@") || l.startsWith("\\") ? "h" : ""}>${l}</div>`)}
+      ${d.truncated ? html`<div class="more">Showing the first ${d.lines.length} lines · Diff shows all.</div>` : nothing}
+    </div>`;
   }
 
   private renderFiles() {
     if (this.filesError) return html`<p class="note">${this.filesError}</p>`;
     if (this.files.length === 0) return html`<p class="note">No changes.</p>`;
-    return this.files.map(
-      (f) => html`<div><span class=${f.status}>${f.status}</span><span class="path" title=${f.path}>${f.path}</span></div>`
-    );
+    return html`<div class="list">
+      ${this.files.map((f) => {
+        const open = this.expanded === f.path;
+        const { add, del } = deltaParts(f);
+        return html`<button class="file" aria-expanded=${open ? "true" : "false"} @click=${() => void this.toggle(f.path)}>
+            <span class="st ${f.status === "?" ? "Q" : f.status}">${f.status}</span>
+            <span class="path" title=${f.path}>${f.path}</span>
+            ${add || del ? html`<span class="delta">${[add, del].filter((x) => x !== null).join(" ")}</span>` : nothing}
+          </button>
+          ${open ? this.renderPreview(f.path) : nothing}`;
+      })}
+    </div>`;
+  }
+
+  private renderUpload() {
+    const u = this.upload;
+    if (!u) return nothing;
+    const pct = percent(u.sent, u.total);
+    return html`<div class="upload">
+      <p class="note" role="status">Uploading ${u.file.split("/").pop() || "files"} ${pct}%</p>
+      <nsb-progress .value=${pct} label="Uploading"></nsb-progress>
+    </div>`;
+  }
+
+  private renderAction(icon: BarIconName, label: string, title: string, run: () => void, disabled = false) {
+    if (this.width < NARROW_PANEL) {
+      return html`<nsb-tooltip text=${title}>
+        <nsb-button icon-only label=${label} ?disabled=${disabled} @click=${run}>${kitIcon(icon, "icon")}</nsb-button>
+      </nsb-tooltip>`;
+    }
+    return html`<nsb-button title=${title} ?disabled=${disabled} @click=${run}>${kitIcon(icon, "icon")}${label}</nsb-button>`;
+  }
+
+  private renderBar(pane: Pane) {
+    const blocked = uploadBlocked(this.capabilities);
+    return html`<div class="bar ${this.width < NARROW_PANEL ? "narrow" : ""}" role="toolbar" aria-label="Sandbox actions">
+      ${this.renderAction("diff", "Diff", "Show the diff of this sandbox's work", () => void this.viewDiff(pane.id))}
+      ${this.renderAction("upload", "Upload", blocked ?? `Upload host files into ${pane.sandbox}:${WORKSPACE_UPLOAD_DEST}`, () => void this.pickUpload(), this.upload !== null || blocked !== null)}
+      ${this.renderAction("lock", "Env", `Environment variables of ${pane.sandbox}`, () => (this.sheet = "env"))}
+      ${this.renderAction("term", "Shell", "Focus this sandbox's terminal", () => this.emit("shell", pane.id))}
+    </div>`;
+  }
+
+  private renderSheets(pane: Pane) {
+    const s = this.sheet;
+    return html`<nsb-sheet
+        class="env"
+        heading="Environment"
+        sub="${pane.sandbox} · the variables it gets"
+        .open=${s === "env"}
+        @close=${() => this.closeSheet()}
+      >
+        ${s === "env"
+          ? this.env
+            ? html`<div class="mcp">
+                ${[...this.env.own, ...this.env.inherited].map(
+                  (v) => html`<div>
+                    <span class="mono">${v.name}</span><span class="cmd">${v.secret ? "secret" : (v.value ?? "")}</span>
+                    <nsb-chip>${v.source === "Sandbox" ? "This sandbox" : v.source === "File" ? "Env file" : "App-wide"}</nsb-chip>
+                  </div>`
+                )}
+              </div>`
+            : html`<p class="note">This sandbox's environment could not be read.</p>`
+          : nothing}
+      </nsb-sheet>
+      <nsb-sheet class="mcp-sheet" heading="MCP servers" sub="${pane.sandbox} · from sandbox.yml" .open=${s === "mcp"} @close=${() => this.closeSheet()}>
+        ${this.mcp.length === 0
+          ? html`<p class="note">None in sandbox.yml.</p>`
+          : html`<div class="mcp">
+              ${this.mcp.map(
+                (m) => html`<div>
+                  <span>${m.name}</span><span class="cmd" title=${m.command}>${m.command}</span>
+                  <nsb-chip tone=${m.enabled ? "ok" : "neutral"}>${m.enabled ? "enabled" : "disabled"}</nsb-chip>
+                </div>`
+              )}
+            </div>`}
+      </nsb-sheet>
+      ${this.has("snapshots")
+        ? html`<nsb-sheet class="snapshots" heading="Snapshots" sub=${pane.sandbox} .open=${s === "snapshots"} @close=${() => this.closeSheet()}>
+            ${s === "snapshots"
+              ? html`<nsb-drawer-snapshots
+                  .sandbox=${pane.sandbox}
+                  .state=${this.row?.state ?? "running"}
+                  .now=${this.now || Date.now()}
+                  @nsb-confirm=${(e: CustomEvent<Confirm>) => this.onConfirmRequest(e)}
+                ></nsb-drawer-snapshots>`
+              : nothing}
+          </nsb-sheet>`
+        : nothing}`;
+  }
+
+  private renderConfirm() {
+    const c = this.confirm;
+    return html`<nsb-dialog
+      class="confirm"
+      tone="danger"
+      heading=${c?.title ?? ""}
+      .open=${c !== null}
+      @close=${(e: CustomEvent<{ value: string }>) => void this.confirmClosed(e.detail.value)}
+    >
+      ${c?.body ?? ""}
+      <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
+      <nsb-button slot="actions" variant="danger" solid data-close="confirm">${c?.label ?? "OK"}</nsb-button>
+    </nsb-dialog>`;
   }
 
   render() {
     const pane = this.pane;
-    if (!pane) return html`<p class="note">Focus a pane to see its sandbox.</p>`;
+    if (!pane) return html`<p class="note empty">Focus a pane to see its sandbox.</p>`;
     return html`
-      <div>
-        <h4>${pane.agent ?? pane.sandbox} · ${shortId(pane)}</h4>
-        <div class="kv">
-          <span>project</span><span title=${pane.project ?? ""}>${pane.project?.split("/").pop() ?? "—"}</span>
-          <span>branch</span><span>${pane.branch ?? "—"}</span>
-          <span>model</span><span>${pane.model ?? "—"}</span>
-          ${pane.mode === "Headless" ? html`<span>mode</span><span>headless</span>` : nothing}
-          <span>uptime</span><span>${this.uptime()}</span>
+      ${this.renderSummary(pane)}
+      <section class="body" aria-label="Changed files">
+        <div class="secthd">
+          <span class="cap">Changed files</span><span class="n">${this.files.length}</span>
+          <nsb-icon-button label="Refresh changed files" @click=${() => void this.loadFiles()}>${barIcon("refresh")}</nsb-icon-button>
         </div>
-      </div>
-      <div class="files">
-        <h4>
-          Changed files · ${this.files.length}
-          <button class="ib refresh" title="Refresh changed files" aria-label="Refresh changed files" @click=${() => void this.load()}>${barIcon("refresh")}</button>
-        </h4>
         ${this.renderFiles()}
-      </div>
-      <div class="actions">
-        <button class="btn" @click=${() => void this.viewDiff(pane.id)}>View diff</button>
-        <button
-          class="btn"
-          ?disabled=${this.upload !== null || uploadBlocked(this.capabilities) !== null}
-          title=${uploadBlocked(this.capabilities) ?? `Upload host files into ${pane.sandbox}:${WORKSPACE_UPLOAD_DEST}`}
-          @click=${() => void this.pickUpload()}
-        >
-          Upload
-        </button>
-        <button class="btn" @click=${() => void this.viewEnv(pane.id)}>Env</button>
-      </div>
-      ${this.renderUpload()}
-      <div>
-        <h4>MCP · ${this.mcp.length}</h4>
-        ${this.mcp.length === 0
-          ? html`<p class="note">None in sandbox.yml.</p>`
-          : html`<div class="kv">
-              ${this.mcp.map(
-                (s) => html`<span>${s.name}</span><span class=${s.enabled ? "ok" : "note"}>${s.enabled ? "enabled" : "disabled"}</span>`
-              )}
-            </div>`}
-      </div>
+      </section>
+      ${this.renderUpload()} ${this.renderBar(pane)} ${this.renderSheets(pane)} ${this.renderConfirm()}
     `;
   }
 }

@@ -297,7 +297,7 @@ bottom.
 
 | View | What it does |
 |---|---|
-| Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the side drawer (focused pane's facts, changed files, View diff, **Upload…**, Env, MCP). Upload… sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the drawer, the result as a [notification](#notifications) |
+| Workspace (⌘1) | The panes, as [tabs or a grid](#workspace-layouts) (interactive panes run the agent in a terminal; **headless** panes — agents started headless from New sandbox and imported sandboxes, which have no exec PTY — show the sandbox's log stream read-only, following it while the pane is shown and stopping the stream when it is hidden, killed or closed; `/reconnect` resumes, `/copy` copies the lines, typed text is not sent), the output of the slash commands run from the [palette](#slash-commands) and the [sandbox panel](#sandbox-panel) (summary card, changed files with an inline diff preview, actions bar: Diff, **Upload**, Env, Shell). Upload sends host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's uploads folder, inside the agent's project mount; created first with `fs_mkdir`, and a failure to create it is shown and nothing is sent) through the same upload rules as the Files tab: 100 MB per file, at most 10,000 files, symlinks refused (top level) or skipped (inside a folder), progress in the panel, the result as a [notification](#notifications) |
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, the detail drawer (Overview, Logs, Files, Snapshots, Env), and [Import sandbox.yml](#import-sandboxyml) |
 | Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running and the page shows the progress (Cancel pull) and then "Pulled …"; errors stay in the dialog. Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal. Needs the `images` capability |
 | Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there. "Mounted in" reloads when a sandbox starts or stops |
@@ -690,6 +690,53 @@ keep running, just not placed; ⌘1–9 and the tabs count the shown ones) and m
 agent's default project; *All projects* clears it. The branch is the folder's
 own checked-out branch (omitted when the folder is not itself a git repo). The
 selection is saved in `workspace.json`.
+
+### Sandbox panel
+
+The panel beside the panes (`nsb-ws-drawer`; variant C of
+`desktop/design/sketches/panel-variants.html`, the binding sketch for it)
+follows the focused pane (in Tabs, the active tab) and works across the
+splitter's 260–560 px:
+
+- **Summary card** — status dot (the sandbox's state, else the pane's
+  connection), name, model chip, uptime and **More** (the kit's `nsb-menu`:
+  *Restart* — `sandbox_action restart`; *Stop* — confirmed in an
+  `nsb-dialog`, then `sandbox_action stop`; *Kill* — the Workspace's kill
+  confirm, i.e. `pane_kill` with the clone teardown; *Open in Sandboxes* —
+  the Sandboxes view with the sandbox selected; *Copy name*). Then the
+  project and the branch chip, and the **CPU** and **RAM** meters
+  (`nsb-progress`) from the live metrics feed: the Workspace reports the
+  panel's sandbox (`nsb-panel-sandbox`) and the shell subscribes it with
+  `metrics_subscribe` while the Workspace shows (the Sandboxes view's rows
+  otherwise). `MetricsEvent.mem_total_bytes` is the protocol's
+  `memory_total_bytes` (0 when the runtime does not say: RAM shows the used
+  size alone). The meters are hidden when the runtime lacks the `metrics`
+  capability. Last, the counts **Env N** (the sandbox's own and inherited
+  variables, each name once; `sandbox_env_get`), **MCP N** (`sandbox.yml`,
+  `pane_mcp`) and **Snapshots N** (`snapshot_list`; only with the
+  `snapshots` capability), each opening an `nsb-sheet`: Env (below), the MCP
+  servers (name, command, enabled), and the Sandboxes drawer's Snapshots tab
+  (its Restore and delete confirm in the panel).
+- **Changed files** — `pane_changed_files`: `git status --porcelain` of the
+  pane's project clone with +/− line counts from `git diff --numstat -z
+  --no-renames HEAD` (an untracked text file counts its lines; a binary or
+  unreadable file shows none; the counts never fail the list), all through
+  the hardened `nanosb_host::gitcmd::host_git` with `--no-ext-diff
+  --no-textconv` and literal pathspecs. A click on a file shows its first 40
+  diff lines inline (`pane_file_diff` → `FileDiff { lines, truncated,
+  binary }`: the hunks from the first `@@` on, `+` green, `−` red; an
+  untracked file as `+` lines, read without following symlinks and at most
+  1 MiB); a second click hides it. Only a path `git status` lists is read. A
+  pane with no project clone says so.
+- **Actions bar** (fixed at the bottom) — **Diff** (`pane_diff`, into the
+  Workspace's output area), **Upload** (above), **Env** (the Env sheet) and
+  **Shell** (focuses the pane's terminal: the desktop has no separate shell
+  session; the pane's terminal is the sandbox's exec PTY). Under 300 px the
+  bar shows icons only, each with an `nsb-tooltip` and an accessible name.
+
+The **Env sheet** lists the variables the sandbox gets — its own, then the
+app-wide and env-file ones it inherits — with their source; a secret shows
+as "secret", never its value.
 
 ### Start-up progress
 

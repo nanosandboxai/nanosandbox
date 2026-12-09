@@ -1,0 +1,274 @@
+// The Workspace's sandbox panel (panel-variants.html, variant C): summary
+// card, count chips that open sheets, changed files with the inline diff
+// preview, the actions bar (icons only when narrow) and the Env sheet host.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ChangedFile } from "../src/ipc/bindings/ChangedFile";
+import type { Pane } from "../src/ipc/bindings/Pane";
+import type { SandboxEnv } from "../src/ipc/bindings/SandboxEnv";
+import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
+import { clearIpc, ipcCalls, stubIpc, type IpcHandlers } from "./support/ipc";
+import { NARROW_PANEL, deltaParts, envCount, panelTone, type NsbWsDrawer, type PanelActionDetail } from "../src/components/nsb-ws-drawer";
+import "../src/components/nsb-ws-drawer";
+import type { NsbSheet } from "@nanosandbox/ui/sheet";
+import type { NsbMenu } from "@nanosandbox/ui/menu";
+import { noticeStore } from "../src/notices";
+
+const PANE: Pane = {
+  id: 1,
+  sandbox: "claude-3cf31efa",
+  agent: "claude",
+  display_name: null,
+  model: "opus-4",
+  project: "/Users/me/code/examples",
+  branch: "nanosb/3cf31efa",
+  mode: "Interactive",
+  status: { kind: "Connected" },
+  startup: null
+};
+
+const ROW: SandboxRow = {
+  name: "claude-3cf31efa",
+  image: "claude:latest",
+  agent: "claude",
+  model: "opus-4",
+  state: "running",
+  exit_code: null,
+  ports: [],
+  project: "/Users/me/code/examples",
+  branch: "nanosb/3cf31efa",
+  started_at_ms: 1_000_000,
+  labels: {}
+};
+
+const FILES: ChangedFile[] = [
+  { status: "M", path: "src/supervisor/client.rs", added: 18, removed: 2 },
+  { status: "M", path: "src/lib.rs", added: 1, removed: 0 },
+  { status: "?", path: "tests/retry.rs", added: 42, removed: 0 },
+  { status: "M", path: "logo.png", added: null, removed: null }
+];
+
+const ENV: SandboxEnv = {
+  sandbox: "claude-3cf31efa",
+  own: [{ name: "RUST_LOG", value: "debug", secret: false, source: "Sandbox", missing: false }],
+  inherited: [
+    { name: "GITHUB_TOKEN", value: null, secret: true, source: "App", missing: false },
+    { name: "NODE_ENV", value: "development", secret: false, source: "App", missing: false },
+    { name: "RUST_LOG", value: "info", secret: false, source: "App", missing: false }
+  ],
+  env_file: null,
+  env_file_error: null,
+  pending: false
+};
+
+const ALL_CAPS = ["lifecycle", "exec_pty", "metrics", "snapshots", "fs", "fs_write_relay"];
+
+function handlers(over: IpcHandlers = {}): IpcHandlers {
+  return {
+    pane_changed_files: () => FILES,
+    pane_mcp: () => [{ name: "github", enabled: true, command: "github-mcp" }],
+    sandbox_env_get: () => ENV,
+    env_vars_get: () => ({ vars: [], store: "macOS Keychain", import_login_shell: false, login_shell: { ran: false, imported: [], error: null } }),
+    snapshot_list: () => [
+      { id: "a", sandbox: "claude-3cf31efa", image: "i", created_at_ms: 1, includes_memory: false },
+      { id: "b", sandbox: "claude-3cf31efa", image: "i", created_at_ms: 2, includes_memory: false }
+    ],
+    pane_file_diff: (a) => ({ lines: ["@@ -1,2 +1,2 @@", " fn x() {", `-  old(${String(a.path)})`, "+  new()"], truncated: true, binary: false }),
+    ...over
+  };
+}
+
+const root = (el: Element) => el.shadowRoot as ShadowRoot;
+const text = (n: Element | null | undefined) => (n?.textContent ?? "").replace(/\s+/g, " ").trim();
+
+async function mount(props: Partial<NsbWsDrawer> = {}, over: IpcHandlers = {}): Promise<NsbWsDrawer> {
+  stubIpc(handlers(over));
+  const el = document.createElement("nsb-ws-drawer");
+  Object.assign(el, { pane: PANE, row: ROW, capabilities: ALL_CAPS, now: 1_000_000 + 14 * 60_000, ...props });
+  document.body.append(el);
+  await el.updateComplete;
+  await vi.waitFor(() => expect(root(el).querySelectorAll("button.file").length).toBe(FILES.length));
+  await vi.waitFor(() => expect(text(root(el).querySelector(".counts"))).toBe("Env 3 MCP 1 Snapshots 2"));
+  return el;
+}
+
+afterEach(() => {
+  document.body.innerHTML = "";
+  clearIpc();
+});
+
+describe("nsb-ws-drawer", () => {
+  it("summarises_the_sandbox", async () => {
+    const el = await mount({ metrics: { name: "claude-3cf31efa", cpu_pct: 38.4, mem_bytes: 1.2 * 1024 ** 3, mem_total_bytes: 4 * 1024 ** 3, disk_bytes: 0 } });
+    const r = root(el);
+    expect(text(r.querySelector(".summary .line"))).toBe("claude opus-4 up 14m");
+    expect(r.querySelector("nsb-status-dot")?.getAttribute("tone")).toBe("ok");
+    expect(text(r.querySelector(".where"))).toBe("examples ·⎇ nanosb/3cf31efa");
+    expect(text(r.querySelector(".meters"))).toBe("CPU 38 % RAM 1.2 GB / 4.0 GB");
+    const bars = [...r.querySelectorAll<HTMLElement & { value: number }>(".meters nsb-progress")].map((p) => Math.round(p.value));
+    expect(bars).toEqual([38, 30]);
+    // The More menu: Restart, Stop, Kill, Open in Sandboxes, Copy name (no "…").
+    const menu = r.querySelector<NsbMenu>("nsb-menu");
+    expect(menu?.items.flatMap((i) => ("label" in i ? [i.label] : []))).toEqual(["Restart", "Stop", "Kill", "Open in Sandboxes", "Copy name"]);
+    expect(r.querySelector("nsb-menu nsb-icon-button")?.getAttribute("label")).toBe("More actions for claude-3cf31efa");
+  });
+
+  it("hides_the_meters_without_the_metrics_capability", async () => {
+    const el = await mount({ capabilities: ["lifecycle", "snapshots"] });
+    expect(root(el).querySelector(".meters")).toBeNull();
+    // Stopped, with the capability: the meters stay, with no values.
+    el.capabilities = ALL_CAPS;
+    el.row = { ...ROW, state: "stopped", started_at_ms: null };
+    await el.updateComplete;
+    expect(text(root(el).querySelector(".meters"))).toBe("CPU — RAM —");
+    expect(root(el).querySelector("nsb-status-dot")?.getAttribute("tone")).toBe("idle");
+    expect(text(root(el).querySelector(".summary .line"))).toBe("claude opus-4");
+  });
+
+  it("opens_a_sheet_from_each_count_chip", async () => {
+    const el = await mount();
+    const r = root(el);
+    const chips = [...r.querySelectorAll<HTMLButtonElement>("button.count")];
+    const open = () => [...r.querySelectorAll<NsbSheet>("nsb-sheet")].filter((s) => s.open).map((s) => s.heading);
+    expect(open()).toEqual([]);
+    chips[0]?.click();
+    await el.updateComplete;
+    expect(open()).toEqual(["Environment"]);
+    expect(text(r.querySelector("nsb-sheet.env .mcp"))).toBe("RUST_LOGdebug This sandbox GITHUB_TOKENsecret App-wide NODE_ENVdevelopment App-wide RUST_LOGinfo App-wide");
+    el.sheet = null;
+    chips[1]?.click();
+    await el.updateComplete;
+    expect(open()).toEqual(["MCP servers"]);
+    expect(text(r.querySelector(".mcp"))).toBe("githubgithub-mcp enabled");
+    el.sheet = null;
+    chips[2]?.click();
+    await el.updateComplete;
+    expect(open()).toEqual(["Snapshots"]);
+    expect(r.querySelector<HTMLElement & { sandbox: string }>("nsb-drawer-snapshots")?.sandbox).toBe("claude-3cf31efa");
+    // Without the snapshots capability there is no Snapshots chip.
+    el.capabilities = ["metrics"];
+    await el.updateComplete;
+    expect(text(r.querySelector(".counts"))).toBe("Env 3 MCP 1");
+  });
+
+  it("lists_changed_files_with_counts_and_toggles_the_diff_preview", async () => {
+    const el = await mount();
+    const r = root(el);
+    const rows = [...r.querySelectorAll<HTMLButtonElement>("button.file")];
+    expect(rows.map((b) => text(b))).toEqual(["M src/supervisor/client.rs +18 −2", "M src/lib.rs +1", "? tests/retry.rs +42", "M logo.png"]);
+    expect(rows[0]?.querySelector(".path")?.getAttribute("title")).toBe("src/supervisor/client.rs");
+    expect(text(r.querySelector(".secthd"))).toBe("Changed files4");
+    rows[0]?.click();
+    await vi.waitFor(() => expect(r.querySelectorAll(".diffprev div").length).toBe(5));
+    expect(rows[0]?.getAttribute("aria-expanded")).toBe("true");
+    const lines = [...r.querySelectorAll(".diffprev div")].map((d) => [d.className, d.textContent]);
+    expect(lines).toEqual([
+      ["h", "@@ -1,2 +1,2 @@"],
+      ["", " fn x() {"],
+      ["m", "-  old(src/supervisor/client.rs)"],
+      ["p", "+  new()"],
+      ["more", "Showing the first 4 lines · Diff shows all."]
+    ]);
+    // A second click hides it; opening it again does not read it again.
+    rows[0]?.click();
+    await el.updateComplete;
+    expect(r.querySelector(".diffprev")).toBeNull();
+    expect(rows[0]?.getAttribute("aria-expanded")).toBe("false");
+    rows[0]?.click();
+    await el.updateComplete;
+    expect(ipcCalls.filter((c) => c === "pane_file_diff")).toHaveLength(1);
+    // Another file: the first closes.
+    rows[1]?.click();
+    await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toContain("old(src/lib.rs)"));
+    expect(r.querySelectorAll(".diffprev")).toHaveLength(1);
+  });
+
+  it("shows_why_a_preview_or_the_list_cannot_be_read", async () => {
+    const el = await mount({}, { pane_file_diff: () => ({ lines: [], truncated: false, binary: true }) });
+    const r = root(el);
+    r.querySelector<HTMLButtonElement>("button.file")?.click();
+    await vi.waitFor(() => expect(text(r.querySelector(".diffprev"))).toBe("Binary file: no preview."));
+    // A pane with no project clone keeps the list's empty state.
+    stubIpc(handlers({ pane_changed_files: () => Promise.reject({ code: "NotFound", message: "no project clone for this pane" }) }));
+    el.pane = { ...PANE, id: 2, project: null, branch: null };
+    await vi.waitFor(() => expect(text(r.querySelector(".body .note"))).toBe("No project clone for this pane."));
+    expect(text(r.querySelector(".where"))).toBe("claude-3cf31efa");
+  });
+
+  it("shows_the_actions_bar_with_icons_only_when_narrow", async () => {
+    const el = await mount();
+    const r = root(el);
+    const labels = () => [...r.querySelectorAll<HTMLElement & { label: string }>(".bar nsb-button")].map((b) => [text(b), b.label, b.hasAttribute("icon-only")]);
+    expect(labels()).toEqual([
+      ["Diff", "", false],
+      ["Upload", "", false],
+      ["Env", "", false],
+      ["Shell", "", false]
+    ]);
+    expect(r.querySelectorAll(".bar nsb-tooltip")).toHaveLength(0);
+    el.width = NARROW_PANEL - 1;
+    await el.updateComplete;
+    expect(labels()).toEqual([
+      ["", "Diff", true],
+      ["", "Upload", true],
+      ["", "Env", true],
+      ["", "Shell", true]
+    ]);
+    const tips = [...r.querySelectorAll<HTMLElement & { text: string }>(".bar nsb-tooltip")].map((t) => t.text);
+    expect(tips).toEqual([
+      "Show the diff of this sandbox's work",
+      "Upload host files into claude-3cf31efa:/home/developer/.uploads",
+      "Environment variables of claude-3cf31efa",
+      "Focus this sandbox's terminal"
+    ]);
+    // Every bar button carries an SVG icon.
+    expect([...r.querySelectorAll(".bar nsb-button")].every((b) => b.querySelector('svg[slot="icon"]') !== null)).toBe(true);
+  });
+
+  it("bar_actions_show_the_diff_open_env_and_ask_for_the_shell", async () => {
+    const el = await mount({}, { pane_diff: () => "M\tsrc/lib.rs" });
+    const r = root(el);
+    const seen: unknown[] = [];
+    el.addEventListener("nsb-show", (e) => seen.push((e as CustomEvent).detail));
+    el.addEventListener("nsb-panel-action", (e) => seen.push((e as CustomEvent<PanelActionDetail>).detail));
+    const bar = [...r.querySelectorAll<HTMLElement>(".bar nsb-button")];
+    bar[0]?.click();
+    await vi.waitFor(() => expect(seen).toEqual([{ text: "M\tsrc/lib.rs", error: false }]));
+    bar[2]?.click();
+    await el.updateComplete;
+    expect(el.sheet).toBe("env");
+    bar[3]?.click();
+    expect(seen.at(-1)).toEqual({ action: "shell", id: 1 });
+  });
+
+  it("stop_asks_first_and_restart_runs_at_once", async () => {
+    const actions: unknown[] = [];
+    const el = await mount({}, { sandbox_action: (a) => void actions.push([a.name, a.action]) });
+    await el.onMenu("restart");
+    expect(actions).toEqual([["claude-3cf31efa", "restart"]]);
+    expect(noticeStore.items[0]).toMatchObject({ tone: "info", title: "Restarting claude-3cf31efa" });
+    await el.onMenu("stop");
+    await el.updateComplete;
+    const dialog = root(el).querySelector<HTMLElement & { open: boolean; heading: string }>("nsb-dialog.confirm");
+    expect([dialog?.open, dialog?.heading]).toEqual([true, "Stop claude-3cf31efa?"]);
+    expect(actions).toHaveLength(1);
+    dialog?.dispatchEvent(new CustomEvent("close", { detail: { value: "confirm" } }));
+    await vi.waitFor(() => expect(actions).toEqual([["claude-3cf31efa", "restart"], ["claude-3cf31efa", "stop"]]));
+    await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "claude-3cf31efa stopped" }));
+    // Open in Sandboxes names the sandbox; Kill goes to the Workspace's confirm.
+    const seen: unknown[] = [];
+    el.addEventListener("nsb-open-sandbox", (e) => seen.push((e as CustomEvent).detail));
+    el.addEventListener("nsb-panel-action", (e) => seen.push((e as CustomEvent).detail));
+    await el.onMenu("sandboxes");
+    await el.onMenu("kill");
+    expect(seen).toEqual(["claude-3cf31efa", { action: "kill", id: 1 }]);
+  });
+
+  it("helpers", () => {
+    expect(deltaParts({ status: "D", path: "x", added: 0, removed: 9 })).toEqual({ add: null, del: "−9" });
+    expect(deltaParts({ status: "M", path: "x", added: null, removed: null })).toEqual({ add: null, del: null });
+    expect(envCount(ENV)).toBe(3);
+    expect(panelTone(PANE, null)).toBe("ok");
+    expect(panelTone({ ...PANE, status: { kind: "Loading", step: "x" } }, null)).toBe("warn");
+    expect(panelTone(PANE, { ...ROW, state: "error" })).toBe("error");
+  });
+});

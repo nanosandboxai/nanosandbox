@@ -7,6 +7,7 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { CommandOutcome } from "../ipc/bindings/CommandOutcome";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { Layout } from "../ipc/bindings/Layout";
+import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { RuntimeStatus } from "../ipc/bindings/RuntimeStatus";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { WorkspaceSnapshot } from "../ipc/bindings/WorkspaceSnapshot";
@@ -45,7 +46,7 @@ import { isTheme, themeSet } from "../theme";
 import type { NsbPane, PaneActionDetail } from "./nsb-pane";
 import type { RecentProject } from "./nsb-first-run";
 import type { ViewKey } from "./nsb-rail";
-import type { ShowDetail } from "./nsb-ws-drawer";
+import type { PanelActionDetail, ShowDetail } from "./nsb-ws-drawer";
 import type { BarAction } from "./nsb-ws-bar";
 import type { TabAction, TabItem } from "./nsb-ws-tabs";
 import "./nsb-pane";
@@ -98,6 +99,7 @@ export class NsbWorkspace extends LitElement {
     runtime: { attribute: false },
     recentProjects: { attribute: false },
     sandboxes: { attribute: false },
+    metrics: { attribute: false },
     project: { attribute: false },
     drawer: { state: true },
     drawerWidth: { state: true },
@@ -124,11 +126,14 @@ export class NsbWorkspace extends LitElement {
   recentProjects: RecentProject[] = [];
   /** Every sandbox (from the shell), for the drawer's uptime. */
   sandboxes: SandboxRow[] = [];
+  /** Latest live metrics by sandbox name (from the shell), for the panel's meters. */
+  metrics: Record<string, MetricsEvent> = {};
   /** The title bar's selected project path; null = all projects. */
   project: string | null = null;
 
   private unlisten: UnlistenFn | null = null;
   private reportedProject: string | null | undefined = undefined;
+  private reportedPanel: string | null | undefined = undefined;
   /** A pane whose terminal should get keyboard focus as soon as it shows (tab switch, ⌘1–9). */
   private pendingFocus: number | null = null;
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
@@ -170,11 +175,17 @@ export class NsbWorkspace extends LitElement {
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
     this.flushFocus();
-    if (!changed.has("snapshot") && !changed.has("project")) return;
+    if (!changed.has("snapshot") && !changed.has("project") && !changed.has("drawer")) return;
     const project = this.focusedPane()?.project ?? null;
     if (project !== this.reportedProject) {
       this.reportedProject = project;
       this.dispatchEvent(new CustomEvent<string | null>("nsb-focus-project", { detail: project, bubbles: true, composed: true }));
+    }
+    // The sandbox whose live metrics the panel's meters want (none while it is closed).
+    const panel = this.drawer ? (this.focusedPane()?.sandbox ?? null) : null;
+    if (panel !== this.reportedPanel) {
+      this.reportedPanel = panel;
+      this.dispatchEvent(new CustomEvent<string | null>("nsb-panel-sandbox", { detail: panel, bubbles: true, composed: true }));
     }
   }
 
@@ -473,14 +484,22 @@ export class NsbWorkspace extends LitElement {
     ></nsb-splitter>`;
   }
 
-  private renderDrawer() {
+  private onPanelAction(d: PanelActionDetail): void {
+    if (d.action === "kill") this.askKill(d.id);
+    else void this.focusPane(d.id, true);
+  }
+
+  private renderDrawer(width: number) {
     if (!this.drawer) return nothing;
     const pane = this.focusedPane();
     return html`<nsb-ws-drawer
       .pane=${pane}
       .row=${pane ? (this.sandboxes.find((r) => r.name === pane.sandbox) ?? null) : null}
+      .metrics=${pane ? (this.metrics[pane.sandbox] ?? null) : null}
       .capabilities=${this.runtime?.capabilities ?? []}
+      .width=${width}
       @nsb-show=${(e: CustomEvent<ShowDetail>) => this.show(e.detail.text, e.detail.error)}
+      @nsb-panel-action=${(e: CustomEvent<PanelActionDetail>) => this.onPanelAction(e.detail)}
     ></nsb-ws-drawer>`;
   }
 
@@ -581,7 +600,7 @@ export class NsbWorkspace extends LitElement {
         <div class="col">
           ${this.renderTabs()} ${this.renderGrid()} ${this.renderOutput()}
         </div>
-        ${this.drawer ? this.renderSplitter(drawerW) : nothing} ${this.renderDrawer()}
+        ${this.drawer ? this.renderSplitter(drawerW) : nothing} ${this.renderDrawer(drawerW)}
       </div>
       ${this.renderConfirm()} ${this.renderCmdConfirm()}
     `;

@@ -122,6 +122,8 @@ export class NsbShell extends LitElement {
   sandboxes: SandboxRow[] = [];
   /** Latest live metrics by sandbox name (`app://metrics`). */
   metrics: Record<string, MetricsEvent> = {};
+  /** The Workspace panel's sandbox, whose metrics the panel's meters want. */
+  private panelSandbox: string | null = null;
   /** Why the last `sandboxes_list` failed, shown in a banner. */
   sandboxesError: ApiError | null = null;
 
@@ -235,8 +237,10 @@ export class NsbShell extends LitElement {
   protected updated(changed: Map<PropertyKey, unknown>): void {
     if (changed.has("view")) {
       this.reportVisibility();
-      // The table that owned the metrics subscription is gone.
-      if (changed.get("view") === "sandboxes") this.subscribeMetrics([]);
+      // The table that owned the metrics subscription is gone; on the
+      // Workspace the panel's meters want its sandbox.
+      if (this.view === "workspace") this.subscribeMetrics(this.panelSandbox ? [this.panelSandbox] : []);
+      else if (changed.get("view") === "sandboxes" || changed.get("view") === "workspace") this.subscribeMetrics([]);
     }
   }
 
@@ -443,6 +447,20 @@ export class NsbShell extends LitElement {
     await this.shadowRoot?.querySelector<NsbSandboxes>("nsb-sandboxes")?.openLogs(d.sandbox, d.tail);
   }
 
+  /** The sandbox panel's Open in Sandboxes: the Sandboxes view with `name` selected. */
+  async openSandbox(name: string): Promise<void> {
+    this.view = "sandboxes";
+    await this.updateComplete;
+    const table = this.shadowRoot?.querySelector<NsbSandboxes>("nsb-sandboxes");
+    if (table) table.selected = name;
+  }
+
+  /** The Workspace panel's sandbox (null: none, or the panel is closed). */
+  private onPanelSandbox(name: string | null): void {
+    this.panelSandbox = name;
+    if (this.view === "workspace") this.subscribeMetrics(name ? [name] : []);
+  }
+
   /** `/projects forget`, `/project <n|path>`: reload the recent list and the selection. */
   private onProjectsChanged(): void {
     void this.loadRecent();
@@ -571,11 +589,14 @@ export class NsbShell extends LitElement {
             .runtime=${this.bootstrap?.runtime ?? null}
             .recentProjects=${this.recentProjects}
             .sandboxes=${this.sandboxes}
+            .metrics=${this.metrics}
             .project=${this.project?.path ?? null}
             @nsb-navigate=${(e: CustomEvent<ViewKey>) => (this.view = e.detail)}
             @nsb-focus-project=${(e: CustomEvent<string | null>) => (this.focusProject = e.detail)}
             @nsb-new-agent=${(e: CustomEvent<Partial<NewAgentReq>>) => this.openSheet(e.detail)}
             @nsb-open-logs=${(e: CustomEvent<OpenLogsDetail>) => void this.openLogs(e.detail)}
+            @nsb-open-sandbox=${(e: CustomEvent<string>) => void this.openSandbox(e.detail)}
+            @nsb-panel-sandbox=${(e: CustomEvent<string | null>) => this.onPanelSandbox(e.detail)}
             @nsb-projects-changed=${() => this.onProjectsChanged()}
           ></nsb-workspace>
           ${renderPage(this.view, {

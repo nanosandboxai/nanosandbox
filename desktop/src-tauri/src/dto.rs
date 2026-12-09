@@ -85,6 +85,9 @@ pub struct MetricsEvent {
     pub cpu_pct: f64,
     #[ts(type = "number")]
     pub mem_bytes: u64,
+    /// The sandbox's memory size (0 when the runtime does not say).
+    #[ts(type = "number")]
+    pub mem_total_bytes: u64,
     #[ts(type = "number")]
     pub disk_bytes: u64,
 }
