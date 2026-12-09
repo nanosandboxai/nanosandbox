@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "exec-agent"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "nanosb-protocol",
@@ -33,7 +33,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "nanosb-protocol"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -59,7 +59,7 @@ dependencies = [
 
 [[package]]
 name = "runtime-config"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
