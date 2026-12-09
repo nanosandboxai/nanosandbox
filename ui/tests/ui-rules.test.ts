@@ -9,7 +9,13 @@ const SOURCES = import.meta.glob<string>(["../src/**/*.ts", "../gallery.ts"], { 
  * mark (`nsb-chip source=…`, "● Keychain", "○ Missing" in ui-kit.html) is
  * part of the chip's text, not an icon or an action.
  */
-const ALLOWED = new Set(["../src/chip.ts:9 ●", "../src/chip.ts:10 ●", "../src/chip.ts:11 ●", "../src/chip.ts:12 ○"]);
+function allowed(violation: string): boolean {
+  const m = /^(.+):(\d+) (.+)$/.exec(violation);
+  if (!m || m[1] !== "../src/chip.ts" || !["●", "○"].includes(m[3])) return false;
+  // The SOURCES preset row itself: `<source>: ["<tone>", "<Label>", "●|○"]`.
+  const line = SOURCES[m[1]]?.split("\n")[Number(m[2]) - 1] ?? "";
+  return /^\s*"?[\w-]+"?: \["\w+", "[^"]+", "[●○]"\],?$/.test(line);
+}
 
 // docs/desktop-ui.md: icons are SVG, never text glyphs; actions never end in "…".
 describe("kit UI rules", () => {
@@ -18,7 +24,7 @@ describe("kit UI rules", () => {
   });
 
   it("has no glyph icons and no action label ending in an ellipsis", () => {
-    expect(uiRuleViolations(SOURCES).filter((v) => !ALLOWED.has(v))).toEqual([]);
+    expect(uiRuleViolations(SOURCES).filter((v) => !allowed(v))).toEqual([]);
   });
 
   it("the scanner catches what it should and skips comments, css and genuine text", () => {
@@ -32,13 +38,18 @@ describe("kit UI rules", () => {
       "html`<div role=\"menuitem\">${icon}Open folder…<span>⌘O</span></div>`;",
       "const ITEMS = [{ label: \"Import sandbox.yml…\" }];",
       "html`<input placeholder=\"Filter…\" />`;",
-      "html`<button>${icon}<span class=\"ph\">Search sandboxes…</span></button>`;"
+      "html`<button>${icon}<span class=\"ph\">Search sandboxes…</span></button>`;",
+      "html`<button title=\"Set…\" aria-label=\"Kill…\">${icon}</button>`;",
+      "const ACTIONS = [{ title: \"Rename…\", text: \"Loading…\" }];"
     ].join("\n");
     expect(glyphViolations("f.ts", src)).toEqual([{ file: "f.ts", line: 3, text: "✕" }]);
     expect(ellipsisViolations("f.ts", src).map((v) => `${v.line} ${v.text}`)).toEqual([
       "5 Pull…",
       "7 Open folder…",
-      "8 Import sandbox.yml…"
+      "11 Set…",
+      "8 Import sandbox.yml…",
+      "11 Kill…",
+      "12 Rename…"
     ]);
   });
 });

@@ -9,6 +9,7 @@ import type { FsPreview } from "../ipc/bindings/FsPreview";
 import type { UploadProgress } from "../ipc/bindings/UploadProgress";
 import { crumbs, fileSize, parentPath, percent , uploadBlocked } from "../drawer";
 import { drawerStyles } from "./drawer.styles";
+import { barIcon } from "./icons";
 
 /** Where the Files tab starts. */
 export const FILES_START = "/";
@@ -246,7 +247,7 @@ export class NsbDrawerFiles extends LitElement {
     if (p) {
       const note = p.binary ? `Binary file · ${fileSize(p.size)}` : p.truncated ? `First ${fileSize(p.text.length)} of ${fileSize(p.size)}` : fileSize(p.size);
       return html`<div class="bar">
-          <button class="btn ghost" @click=${() => (this.preview = null)}>← Back</button>
+          <button class="btn ghost" @click=${() => (this.preview = null)}>${barIcon("chevLeft")}Back</button>
           <span class="mono">${p.path}</span><span class="r">${note}</span>
         </div>
         <div class="logs preview">${p.binary ? html`<span class="muted">No preview for binary files.</span>` : p.text}</div>`;

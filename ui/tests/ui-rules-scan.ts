@@ -12,7 +12,8 @@
  * 2. "…" on actions. The text of every `<button>`, `<nsb-button>` and
  *    `role="menuitem…"` element (its template text and the string literals
  *    in its `${}` parts, split at tags, quotes and `${ }`), every
- *    `label:` field and every `label=` attribute must not end in "…". In-
+ *    `label:` / `title:` / `text:` field, every `label=` attribute and each
+ *    action's literal `aria-label=` / `title=` must not end in "…". In-
  *    progress text ("Applying…", "Creating…": last word ends in "ing") is
  *    allowed, as are placeholders (attributes are not scanned; a search
  *    trigger's `<span class="ph">` text is skipped).
@@ -164,6 +165,10 @@ export function ellipsisViolations(file: string, raw: string): Violation[] {
     const tag = m[1];
     const isAction = tag === "button" || tag === "nsb-button" || /role="menuitem/.test(src.slice(m.index, end));
     if (!isAction) continue;
+    // The action's tooltip: a literal `title="…"` (its `aria-label=` is a `label=` below).
+    for (const a of src.slice(m.index, end).matchAll(/\stitle=(["'])([^"']*)\1/g)) {
+      if (endsInEllipsis(a[2])) add(m.index + (a.index ?? 0), a[2]);
+    }
     // The closing tag may wrap before its `>` (Prettier's `</button\n>`).
     const closing = new RegExp(`</${tag}\\s*>`, "g");
     closing.lastIndex = end;
@@ -175,8 +180,9 @@ export function ellipsisViolations(file: string, raw: string): Violation[] {
       if (endsInEllipsis(part)) add(end + content.indexOf(part), part);
     }
   }
-  // Menu / split items and kit labels: `label: "…"` fields, `label="…"` attributes.
-  for (const m of src.matchAll(/\blabel(?::\s*|=)(["'`])([^"'`]*)\1/g)) {
+  // Menu / split / palette items and kit labels: `label:` / `title:` / `text:`
+  // fields and `label="…"` attributes (aria-label included).
+  for (const m of src.matchAll(/\b(?:label(?::\s*|=)|title:\s*|text:\s*)(["'`])([^"'`]*)\1/g)) {
     if (endsInEllipsis(m[2])) add(m.index ?? 0, m[2]);
   }
   return found;

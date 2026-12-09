@@ -58,7 +58,8 @@ export const BAR_ICONS = {
   copy: svg`<rect x="6" y="6" width="7.3" height="7.3" rx="1.3"/><path d="M3.3 10V4a1.3 1.3 0 0 1 1.3-1.3H10"/>`,
   layout: svg`<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/>`,
   chevUp: svg`<path d="m4.5 9.5 3.5-3.5 3.5 3.5"/>`,
-  chevRight: svg`<path d="m6.5 4.5 3.5 3.5-3.5 3.5"/>`
+  chevRight: svg`<path d="m6.5 4.5 3.5 3.5-3.5 3.5"/>`,
+  chevLeft: svg`<path d="m9.5 4.5-3.5 3.5 3.5 3.5"/>`
 } satisfies Record<string, SVGTemplateResult>;
 
 export type BarIconName = keyof typeof BAR_ICONS;

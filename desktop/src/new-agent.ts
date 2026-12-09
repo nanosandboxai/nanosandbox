@@ -29,12 +29,12 @@ export function emptyRequest(agent: string): NewAgentReq {
   };
 }
 
-/** Card subtitle: provider, then `oauth ✓` / `key ✓` when a credential is configured. */
+/** Card subtitle: provider, then `oauth set` / `key set` when a credential is configured. */
 export function agentSubtitle(a: AgentOption): string {
   const provider = a.provider ?? "multi-provider";
   const configured = a.providers.filter((p) => p.configured).map((p) => p.key);
-  if (configured.some((k) => k.includes("OAUTH"))) return `${provider} · oauth ✓`;
-  if (configured.length > 0) return `${provider} · key ✓`;
+  if (configured.some((k) => k.includes("OAUTH"))) return `${provider} · oauth set`;
+  if (configured.length > 0) return `${provider} · key set`;
   return provider;
 }
 

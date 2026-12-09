@@ -116,9 +116,11 @@ Wrong (control inline under the label, help below the control, own layout):
 - **Icon-only buttons** (`nsb-icon-button`, or the app's `.btn.icon` /
   `.ib` + `barIcon()`) always have a tooltip (`title`) and an accessible name
   (`label` / `aria-label`).
-- Guarded by `desktop/tests/ui-rules.test.ts` (and `ui/tests/ui-rules.test.ts`
-  for the kit): a glyph inside an `html` template, or an action label ending
-  in "…", fails the tests with file:line.
+- Guarded by `desktop/tests/ui-rules.test.ts` (all of `desktop/src` but the
+  generated `ipc/bindings`) and `ui/tests/ui-rules.test.ts` (`ui/src`, the
+  gallery): a glyph used as an icon, or an action label / `title` /
+  `aria-label` / item `label:` `title:` `text:` ending in "…", fails the
+  tests with file:line.
 
 ## 4a. No "…" on actions
 

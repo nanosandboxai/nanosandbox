@@ -121,8 +121,10 @@ placeholders ("Filter projects…") and in text that reports work in progress
 ("Loading…", "Waiting for output…", "Creating…").
 
 `desktop/tests/ui-rules.test.ts` (and `ui/tests/ui-rules.test.ts` for the kit)
-enforce both rules: it scans the component sources and fails on a glyph icon
-inside an `html` template or an action label ending in "…", naming file and
+enforce both rules: it scans every app source (`desktop/src`, minus the
+generated `ipc/bindings`; for the kit `ui/src` and the gallery) and fails on a
+glyph used as an icon, or on an action's label, tooltip (`title`), accessible
+name or menu-item `label:` / `title:` / `text:` ending in "…", naming file and
 line.
 
 ## Tokens and theming

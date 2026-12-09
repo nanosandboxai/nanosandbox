@@ -22,8 +22,8 @@ function agent(name: string, provider: string | null, configured: string[] = [])
 
 describe("new agent sheet helpers", () => {
   it("card_subtitles_follow_the_sketch", () => {
-    expect(agentSubtitle(agent("claude", "anthropic", ["CLAUDE_CODE_OAUTH_TOKEN"]))).toBe("anthropic · oauth ✓");
-    expect(agentSubtitle(agent("codex", "openai", ["OPENAI_API_KEY"]))).toBe("openai · key ✓");
+    expect(agentSubtitle(agent("claude", "anthropic", ["CLAUDE_CODE_OAUTH_TOKEN"]))).toBe("anthropic · oauth set");
+    expect(agentSubtitle(agent("codex", "openai", ["OPENAI_API_KEY"]))).toBe("openai · key set");
     expect(agentSubtitle(agent("goose", "openrouter"))).toBe("openrouter");
     expect(agentSubtitle(agent("opencode", null))).toBe("multi-provider");
   });
