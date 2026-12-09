@@ -152,8 +152,11 @@ td .muted{color:var(--text-muted)}
 .setA nav{border-right:1px solid var(--border-subtle);padding:14px 10px;display:flex;flex-direction:column;gap:2px;background:var(--bg-surface)}
 .setA nav .find{margin:0 4px 10px;min-width:0;display:flex;align-items:center;gap:6px;color:var(--text-subtle)}
 .setA nav a{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:7px;color:var(--text-subtle);font-size:12.5px;cursor:pointer}
-.setA nav a .ic{width:22px;height:22px;border-radius:6px;display:grid;place-items:center;font-size:12px;color:#fff}
+.setA nav a{position:relative}
+.setA nav a svg{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--text-muted)}
 .setA nav a.on{background:rgba(var(--accent-rgb),.12);color:var(--text)}
+.setA nav a.on svg{color:var(--accent)}
+.setA nav a.on::before{content:"";position:absolute;left:-8px;top:8px;bottom:8px;width:2px;border-radius:2px;background:var(--accent)}
 .setA nav .sgrp{font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-muted);padding:12px 10px 4px}
 .setA .content{overflow:hidden;padding:18px 24px;display:none;flex-direction:column;gap:12px}
 .setA .content.on{display:flex}
@@ -162,10 +165,12 @@ td .muted{color:var(--text-muted)}
 .setA .card{border:1px solid var(--border);border-radius:10px;background:var(--bg-surface);padding:14px 16px}
 .setA .card h4{margin:0 0 2px;font-size:13px;font-weight:600}
 .setA .card .hint{color:var(--text-muted);font-size:12px;margin:0 0 12px}
-.setA .row{display:grid;grid-template-columns:170px 1fr;gap:12px;align-items:center;padding:7px 0;border-top:1px solid var(--border-subtle)}
+.setA .row{display:flex;justify-content:space-between;gap:16px;align-items:center;padding:8px 0;border-top:1px solid var(--border-subtle)}
+.setA .row > .lab{flex:1 1 180px;min-width:140px;display:flex;flex-direction:column;gap:2px}
+.setA .row > :last-child:not(.lab){flex:0 1 auto;max-width:65%;min-width:0;margin-left:auto;display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px;text-align:right}
 .setA .row:first-of-type{border-top:0}
 .setA .row label{color:var(--text-subtle);font-size:12.5px}
-.setA .row .help{grid-column:2;color:var(--text-muted);font-size:11.5px;margin-top:-4px}
+.setA .row .help{color:var(--text-muted);font-size:11.5px}
 .setA .field{min-width:0;display:inline-flex;align-items:center;gap:6px;color:var(--text-subtle)}
 .setA .seg{display:inline-flex}
 .setA .btn.sm{padding:3px 8px;font-size:11.5px}
@@ -218,6 +223,8 @@ td .muted{color:var(--text-muted)}
   <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></symbol>
   <symbol id="i-disk" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
   <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
 </svg>
 
@@ -525,7 +532,7 @@ td .muted{color:var(--text-muted)}
 </section>
 
 <!-- 7 SETTINGS (Variant A, the decision record is settings-variants.html) -->
-<section class="screen" id="set" data-note="Settings = Variant A “Sidebar sections” (settings-variants.html): a 220 px sub-navigation with a “Find a setting” filter (filters the list, jumps to the first matching setting and highlights it), grouped headers and coloured icon tiles; one section at a time on the right as cards of 170 px label rows. Everything is saved to $NANOSB_HOME/desktop/settings.json by the app's Rust core; provider key values live only in the OS keychain. Click a section to switch.">
+<section class="screen" id="set" data-note="Settings = Variant A “Sidebar sections” (settings-variants.html): a 220 px sub-navigation with a “Find a setting” filter (filters the list, jumps to the first matching setting and highlights it), grouped headers and the rail's monochrome stroke icons (muted; accent tint + indicator when active); one section at a time on the right as cards of rows — label and help on the left, the control at the right end. Everything is saved to $NANOSB_HOME/desktop/settings.json by the app's Rust core; provider key values live only in the OS keychain. Click a section to switch.">
 <div class="win" data-rail="set">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -533,21 +540,21 @@ td .muted{color:var(--text-muted)}
       <nav>
         <div class="field find">⌕ Find a setting</div>
         <div class="sgrp">Sandboxes</div>
-        <a data-sec="defaults"><span class="ic" style="background:#3b82f6">▣</span>Sandbox defaults</a>
-        <a data-sec="keys" class="on"><span class="ic" style="background:#f59e0b">⚿</span>Provider keys</a>
+        <a data-sec="defaults"><svg><use href="#i-box"/></svg>Sandboxes</a>
+        <a data-sec="keys" class="on"><svg><use href="#i-key"/></svg>Provider keys</a>
         <div class="sgrp">System</div>
-        <a data-sec="storage"><span class="ic" style="background:#10b981">◎</span>Runtime &amp; storage</a>
-        <a data-sec="terminal"><span class="ic" style="background:#8b5cf6">▤</span>Terminal &amp; appearance</a>
+        <a data-sec="storage"><svg><use href="#i-disk"/></svg>Runtime &amp; storage</a>
+        <a data-sec="terminal"><svg><use href="#i-terminal"/></svg>Terminal &amp; appearance</a>
         <div class="sgrp">App</div>
-        <a data-sec="about"><span class="ic" style="background:#ff6b6b">›_</span>About</a>
+        <a data-sec="about"><svg><use href="#i-info"/></svg>About</a>
       </nav>
 
       <div class="content" data-sec="defaults">
-        <div><h2 class="h2">Sandbox defaults</h2><div class="sub">What New sandbox starts with. You can still change any of it per sandbox.</div></div>
+        <div><h2 class="h2">Sandboxes</h2><div class="sub">What New sandbox starts with. You can still change any of it per sandbox.</div></div>
         <div class="card">
           <h4>New sandbox</h4><p class="hint">Pre-filled in the New sandbox sheet.</p>
           <div class="row"><label>Default agent</label><span><span class="field">Claude Code ▾</span></span></div>
-          <div class="row"><label>Project</label><span><span class="seg"><span class="on">Last used</span><span>Ask</span></span></span><span class="help">Last used: the selected or most recent project. Ask: start with no project.</span></div>
+          <div class="row"><div class="lab"><label>Project</label><span class="help">Last used: the selected or most recent project. Ask: start with no project.</span></div><span><span class="seg"><span class="on">Last used</span><span>Ask</span></span></span></div>
         </div>
         <div class="card">
           <h4>Default model</h4><p class="hint">Per agent, from the provider catalog. “Agent default” lets the agent pick.</p>
@@ -561,7 +568,7 @@ td .muted{color:var(--text-muted)}
           <div class="row"><label>vCPUs</label><span><span class="field">agent default</span></span></div>
           <div class="row"><label>Memory</label><span><span class="field">4 GB</span></span></div>
           <div class="row"><label>Timeout</label><span><span class="field">no timeout</span></span></div>
-          <div class="row"><label>Permissions</label><span><span class="field">default ▾</span></span><span class="help">default · accept-edits · allow-all (<span class="mono">/add --permissions</span>)</span></div>
+          <div class="row"><div class="lab"><label>Permissions</label><span class="help">default · accept-edits · allow-all (<span class="mono">/add --permissions</span>)</span></div><span><span class="field">default ▾</span></span></div>
         </div>
       </div>
 
@@ -581,7 +588,7 @@ td .muted{color:var(--text-muted)}
         </div>
         <div class="card">
           <h4>Environment</h4><p class="hint">Apps opened from the Dock don't see your shell's variables.</p>
-          <div class="row"><label>Import from login shell</label><span><span class="tog on"></span> <span class="muted" style="margin-left:8px">Runs <span class="mono">$SHELL -l</span> once at launch · known key names only</span></span></div>
+          <div class="row"><div class="lab"><label>Import from login shell</label><span class="help">Runs <span class="mono">$SHELL -l</span> once at launch · known key names only</span></div><span><span class="tog on"></span></span></div>
           <div class="row"><label>Resolution order</label><span class="mono">sandbox env-file → app env → login shell → Keychain</span></div>
         </div>
       </div>
@@ -612,7 +619,7 @@ td .muted{color:var(--text-muted)}
         <div class="card">
           <h4>Appearance</h4><p class="hint">Also <span class="mono">/theme dark|light|system</span>.</p>
           <div class="row"><label>Theme</label><span><span class="seg"><span class="on">Dark</span><span>Light</span><span>System</span></span></span></div>
-          <div class="row"><label>Default workspace layout</label><span><span class="seg"><span class="on">Tabs</span><span>Grid</span></span></span><span class="help">For a new (empty) workspace; the Workspace's own toggle still switches.</span></div>
+          <div class="row"><div class="lab"><label>Default workspace layout</label><span class="help">For a new (empty) workspace; the Workspace's own toggle still switches.</span></div><span><span class="seg"><span class="on">Tabs</span><span>Grid</span></span></span></div>
         </div>
         <div class="card">
           <h4>Terminal</h4><p class="hint">Applies to every open terminal.</p>

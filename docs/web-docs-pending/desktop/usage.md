@@ -173,7 +173,7 @@ the list narrows to the sections that have it, the page jumps to the first
 matching setting and highlights it. Everything you change is saved at once in
 `~/.nanosandbox/desktop/settings.json` (by the app, never with a secret in it).
 
-- **Sandbox defaults** — what *New sandbox* starts with: the agent, a default
+- **Sandboxes** — the defaults *New sandbox* starts with: the agent, a default
   model for each agent, vCPUs, memory, timeout, permissions, and whether it
   starts in the last used project or asks. Leave a resource blank to use the
   agent's own default. You can still change everything in the sheet for one

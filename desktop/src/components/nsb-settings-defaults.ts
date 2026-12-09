@@ -13,7 +13,7 @@ import { settingsStyles } from "./settings.styles";
 const PROJECT_LABEL: Record<ProjectDefault, string> = { last_used: "Last used", ask: "Ask" };
 
 /**
- * Settings → Sandbox defaults: what the New sandbox sheet starts with
+ * Settings → Sandboxes: the defaults the New sandbox sheet starts with
  * (agent, model per agent, resources, timeout, permissions, project). Only
  * the options `/add` and the sheet already support. Each change is saved
  * at once; the sheet can still override every value per sandbox.
@@ -106,18 +106,19 @@ export class NsbSettingsDefaults extends LitElement {
         const id = `model-${a.name}`;
         const value = d.models[a.name] ?? "";
         const models = value !== "" && !a.models.includes(value) ? [value, ...a.models] : a.models;
-        return html`<div class="row" data-setting=${a.label}>
-          <label for=${id}>${a.label}</label>
-          <div class="val">
-            <select id=${id} class="field" ?disabled=${models.length === 0} @change=${(e: Event) => {
-              const v = (e.target as HTMLSelectElement).value;
-              void this.save({ defaults: { models: { [a.name]: v === "" ? null : v } } }, `${a.label} model`);
-            }}>
-              <option value="" ?selected=${value === ""}>Agent default</option>
-              ${models.map((m) => html`<option value=${m} ?selected=${m === value}>${m}</option>`)}
-            </select>
-          </div>
-        </div>`;
+        return settingRow(
+          "defaults",
+          a.label,
+          q,
+          html`<select id=${id} class="field" ?disabled=${models.length === 0} @change=${(e: Event) => {
+            const v = (e.target as HTMLSelectElement).value;
+            void this.save({ defaults: { models: { [a.name]: v === "" ? null : v } } }, `${a.label} model`);
+          }}>
+            <option value="" ?selected=${value === ""}>Agent default</option>
+            ${models.map((m) => html`<option value=${m} ?selected=${m === value}>${m}</option>`)}
+          </select>`,
+          { forId: id }
+        );
       })}
     </section>`;
   }
@@ -176,7 +177,7 @@ export class NsbSettingsDefaults extends LitElement {
 
   render() {
     const notices = settingsNotices();
-    return html`<div><h2 class="h2">Sandbox defaults</h2><div class="sub">What New sandbox starts with. You can still change any of it per sandbox.</div></div>
+    return html`<div><h2 class="h2">Sandboxes</h2><div class="sub">What New sandbox starts with. You can still change any of it per sandbox.</div></div>
       ${notices.length > 0 ? html`<div class="warnbox" role="status">${notices.map((n) => html`<div>${n}</div>`)}</div>` : nothing}
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       ${this.renderNew()} ${this.renderModels()} ${this.renderResources()}

@@ -233,9 +233,11 @@ export class NsbSettingsKeys extends LitElement {
         "keys",
         "Import from login shell",
         q,
-        html`<button class="tog ${on ? "on" : ""}" role="switch" aria-checked=${on ? "true" : "false"} aria-label="Import from login shell" @click=${() => void this.toggleImport()}></button>
-          <span class="muted">Runs <span class="mono">$SHELL -l -c 'env -0'</span> once at launch (3 s timeout) · known key names only</span>`,
-        { help: status ?? undefined }
+        html`<button class="tog ${on ? "on" : ""}" role="switch" aria-checked=${on ? "true" : "false"} aria-label="Import from login shell" @click=${() => void this.toggleImport()}></button>`,
+        {
+          help: html`<div>Runs <span class="mono">$SHELL -l -c 'env -0'</span> once at launch (3 s timeout) · known key names only</div>
+            ${status ?? nothing}`
+        }
       )}
       ${settingRow("keys", "Resolution order", q, html`<span class="mono">${RESOLUTION_ORDER}</span>`)}
     </section>`;

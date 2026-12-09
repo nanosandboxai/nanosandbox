@@ -4,8 +4,8 @@ import { drawerStyles } from "./drawer.styles";
 /**
  * The Settings sections' visual language: Variant A of
  * desktop/design/sketches/settings-variants.html (page title + muted
- * subtitle, `.card` groups with a title and a hint, `.row`s with a 170 px
- * label column, `.field`, `.seg`, `.tog`, `.chip`, `.btn.sm`), over the
+ * subtitle, `.card` groups with a title and a hint, `.row`s with the label
+ * and help on the left and the controls at the right end, `.field`, `.seg`, `.tog`, `.chip`, `.btn.sm`), over the
  * drawer's shared `.btn` / `table` / `.notice` styles.
  */
 export const settingsStyles = css`
@@ -44,35 +44,46 @@ export const settingsStyles = css`
     font-size: 12px;
     margin: 0 0 12px;
   }
+  /* Row rule (see settingRow): label + help on the left, controls on the right. */
   .row {
-    display: grid;
-    grid-template-columns: 170px 1fr;
-    gap: 12px;
+    display: flex;
     align-items: center;
-    padding: 7px 0;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 8px 0;
     border-top: 1px solid var(--border-subtle);
   }
   .row:first-of-type {
     border-top: 0;
   }
-  .row > label,
-  .row > .label {
+  .row > .lab {
+    flex: 1 1 180px;
+    min-width: 140px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .row > .lab > label,
+  .row > .lab > .label {
     color: var(--text-subtle);
     font-size: 12.5px;
   }
-  .row > .val {
-    min-width: 0;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    overflow-wrap: anywhere;
-  }
   .row .help {
-    grid-column: 2;
     color: var(--text-muted);
     font-size: 11.5px;
-    margin-top: -4px;
+  }
+  .row > .val {
+    flex: 0 1 auto;
+    max-width: 65%;
+    min-width: 0;
+    margin-left: auto;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 8px;
+    text-align: right;
+    overflow-wrap: anywhere;
   }
   .row.hit {
     background: rgba(var(--accent-rgb), 0.05);

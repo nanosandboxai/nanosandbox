@@ -5,6 +5,7 @@ import type { Settings } from "../ipc/bindings/Settings";
 import type { SettingsSnapshot } from "../ipc/bindings/SettingsSnapshot";
 import { SECTIONS, findSettings, isSection, visibleSections, type SettingsSection } from "../settings-search";
 import { onSettings, settings, settingsReadOnly } from "../settings";
+import { ICONS, strokeIconStyles } from "./icons";
 import "./nsb-settings-defaults";
 import "./nsb-settings-keys";
 import "./nsb-settings-storage";
@@ -13,7 +14,7 @@ import "./nsb-settings-about";
 
 const SECTION_KEY = "nsb.settings.section";
 
-/** The section the page opened on last (per viewer; Sandbox defaults when none). */
+/** The section the page opened on last (per viewer; Sandboxes when none). */
 export function storedSection(): SettingsSection {
   try {
     const v = window.localStorage.getItem(SECTION_KEY);
@@ -58,6 +59,7 @@ export class NsbSettings extends LitElement {
 
   static styles = css`
     ${boxSizing}
+    ${strokeIconStyles}
     :host {
       display: grid;
       grid-template-columns: 220px 1fr;
@@ -113,7 +115,10 @@ export class NsbSettings extends LitElement {
       color: var(--text-muted);
       padding: 12px 10px 4px;
     }
+    /* Items look like the main rail's: a muted monochrome stroke icon, and
+       when active the accent tint, the accent icon and the 2 px indicator. */
     nav button {
+      position: relative;
       display: flex;
       align-items: center;
       gap: 10px;
@@ -126,22 +131,32 @@ export class NsbSettings extends LitElement {
       text-align: left;
       cursor: pointer;
     }
-    nav button:hover {
+    nav button svg.icon {
+      color: var(--text-muted);
+    }
+    nav button:hover,
+    nav button:hover svg.icon {
       color: var(--text);
+    }
+    nav button:focus-visible {
+      outline: 1px solid var(--border-focus);
     }
     nav button.on {
       background: rgba(var(--accent-rgb), 0.12);
       color: var(--text);
     }
-    .ic {
-      width: 22px;
-      height: 22px;
-      border-radius: 6px;
-      display: grid;
-      place-items: center;
-      font-size: 12px;
-      color: #fff;
-      flex: none;
+    nav button.on svg.icon {
+      color: var(--accent);
+    }
+    nav button.on::before {
+      content: "";
+      position: absolute;
+      left: -8px;
+      top: 8px;
+      bottom: 8px;
+      width: 2px;
+      border-radius: 2px;
+      background: var(--accent);
     }
     .none {
       padding: 8px 10px;
@@ -226,7 +241,7 @@ export class NsbSettings extends LitElement {
         const head = s.group !== group ? html`<div class="grp">${s.group}</div>` : nothing;
         group = s.group;
         return html`${head}<button class=${s.key === this.section ? "on" : ""} aria-current=${s.key === this.section ? "page" : "false"} @click=${() => this.select(s.key)}>
-            <span class="ic" style="background:${s.color}" aria-hidden="true">${s.icon}</span>${s.title}
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[s.icon]}</svg>${s.title}
           </button>`;
       })}
     </nav>`;

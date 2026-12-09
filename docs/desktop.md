@@ -218,7 +218,7 @@ All under `$NANOSB_HOME/desktop/` (default `~/.nanosandbox/desktop/`):
 |---|---|
 | `workspace.json` | `version: 1`; `{ panes: [{ id, sandbox, agent, display_name, mode, model, project, branch, project_clone, created }], focused, zoomed, hidden, project?, created_sandboxes?, layout? }` (`layout`: `"tabs"` (default) or `"grid"`, the Workspace layout — a file without it opens in Tabs; `project`: the title bar's selected project, absent for "All projects"; `created_sandboxes`: `[{ name, ino, born_secs, born_nanos, started_at }]`, the sandboxes the app created with the fingerprint of their dir taken when they were created (inode, birth time — the inode change time where the platform has none — and `state.json`'s `started_at`), kept after their panes close and dropped once the dir is absent (checked on load and on every `/gc` scan) or the runtime says the sandbox is gone — the only sandboxes the app's `/gc` may remove, and only while every field still matches. All three optional, so older files load unchanged; for a file without `created_sandboxes`, panes it marked `created` are fingerprinted from their current dir on load, when it exists and is readable). Written atomically (tmp + fsync + rename), debounced 250 ms, flushed on exit. A corrupt or unknown-version file is moved to `workspace.json.bak` and the app starts empty |
 | `recent.json` | Recent projects, `[{ path, last_used_ms }]`, most recent first, at most 20; written on every successful create |
-| `settings.json` | The Settings page's choices, owned by the Rust core (`settings_get` / `settings_set(patch)`, a JSON merge patch where `null` resets a value): `{ version: 1, defaults: { agent, models: { <agent>: <model> }, cpus, memory_mb, timeout_secs, permissions, project: "last_used" \| "ask" }, keys: { import_login_shell }, terminal: { font_size, scrollback, cursor_style, cursor_blink }, appearance: { theme, default_layout, theme_migrated } }`. Never holds a secret. Written atomically (tmp + fsync + rename, mode 0600). Missing → built-in defaults; unreadable or corrupt → moved to `settings.json.bak` and the defaults are used; a newer `version` (written by a newer app) → the values this app knows are used, the file is never set aside or rewritten, Settings says "Settings were saved by a newer Nanosandbox — changes can't be saved here" and `settings_set` returns `Conflict`; unknown fields (top level or in a section) are kept and written back unchanged; a value of the wrong type or out of range (an unknown agent, a permission level `/add` does not take, …) falls back to its built-in value — each fallback is a notice in the Workspace and on Settings → Sandbox defaults. `settings_set` rejects an invalid value (`Conflict`) and changes nothing |
+| `settings.json` | The Settings page's choices, owned by the Rust core (`settings_get` / `settings_set(patch)`, a JSON merge patch where `null` resets a value): `{ version: 1, defaults: { agent, models: { <agent>: <model> }, cpus, memory_mb, timeout_secs, permissions, project: "last_used" \| "ask" }, keys: { import_login_shell }, terminal: { font_size, scrollback, cursor_style, cursor_blink }, appearance: { theme, default_layout, theme_migrated } }`. Never holds a secret. Written atomically (tmp + fsync + rename, mode 0600). Missing → built-in defaults; unreadable or corrupt → moved to `settings.json.bak` and the defaults are used; a newer `version` (written by a newer app) → the values this app knows are used, the file is never set aside or rewritten, Settings says "Settings were saved by a newer Nanosandbox — changes can't be saved here" and `settings_set` returns `Conflict`; unknown fields (top level or in a section) are kept and written back unchanged; a value of the wrong type or out of range (an unknown agent, a permission level `/add` does not take, …) falls back to its built-in value — each fallback is a notice in the Workspace and on Settings → Sandboxes. `settings_set` rejects an invalid value (`Conflict`) and changes nothing |
 
 Closing the app never kills sandboxes. On launch every saved pane waits
 ("Waiting for runtime") until the runtime answers; then a running sandbox
@@ -258,7 +258,7 @@ listed in a notice; `nanosb cleanup` stays the manual fallback.
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, the detail drawer (Overview, Logs, Files, Snapshots, Env), and [Import sandbox.yml](#import-sandboxyml) |
 | Images, Volumes | The shared image cache; volumes (through a running sandbox) |
 | Secrets | Secret **names** across every running sandbox (Name / Sandbox / ✕ remove, with a confirm), ＋ Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new sandboxes read provider keys through [Settings → Provider keys](#settings) (app environment, login shell, keychain). With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name |
-| Settings (gear) | [Settings](#settings): Sandbox defaults, Provider keys, Runtime & storage, Terminal & appearance, About — a sub-navigation with *Find a setting* and one section at a time |
+| Settings (gear) | [Settings](#settings): Sandboxes, Provider keys, Runtime & storage, Terminal & appearance, About — a sub-navigation with *Find a setting* and one section at a time |
 
 ### Settings
 
@@ -266,12 +266,16 @@ The page follows Variant A ("Sidebar sections") of
 `desktop/design/sketches/settings-variants.html` (sketch screen 7): a 220 px
 sub-navigation on the left — *Find a setting* (filters the list, jumps to the
 first matching setting and highlights it), the groups Sandboxes / System / App
-with a coloured icon per section — and one section on the right as cards of
-label rows. The selected section is remembered per viewer (`localStorage`).
+with the rail's monochrome stroke icon per section (muted; the active one gets
+the accent tint and indicator, like the rail) — and one section on the right
+as cards of rows. Every row puts the label, with its help text under it, on
+the left and the control (select, field, switch, segmented buttons, slider,
+buttons or value) at the right end of the row; tables (keys, shortcuts) keep
+their table layout. The selected section is remembered per viewer (`localStorage`).
 Every choice is saved by the Rust core to `settings.json` (see
 [Persistence](#persistence)).
 
-- **Sandbox defaults** — what the New sandbox sheet starts with: default agent,
+- **Sandboxes** (the defaults; formerly *Sandbox defaults*) — what the New sandbox sheet starts with: default agent,
   default model per agent (from the provider catalog), vCPUs, memory, timeout,
   permissions (`default` / `accept-edits` / `allow-all`, the levels
   `/add --permissions` takes) and the project (*Last used*: the title bar's

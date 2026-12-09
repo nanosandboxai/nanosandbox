@@ -12,7 +12,7 @@ async function openSettings(page: Page, section: string): Promise<ReturnType<Pag
 
 test("settings_navigates_and_finds_a_setting", async ({ page }) => {
   const view = await openSettings(page, "defaults");
-  await expect(view.getByRole("heading", { name: "Sandbox defaults" })).toBeVisible();
+  await expect(view.getByRole("heading", { name: "Sandboxes" })).toBeVisible();
   await view.getByRole("button", { name: /Runtime & storage/ }).click();
   const runtime = view.getByRole("region", { name: "Runtime" });
   await expect(runtime).toContainText("Started by the app (bundled)");

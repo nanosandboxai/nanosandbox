@@ -1,6 +1,7 @@
 // The Settings page's sections and its "Find a setting" index (Variant A of
 // desktop/design/sketches/settings-variants.html). Pure: no DOM, no IPC.
 import { html, type TemplateResult } from "lit";
+import type { IconName } from "./components/icons";
 
 export type SettingsSection = "defaults" | "keys" | "storage" | "terminal" | "about";
 
@@ -8,18 +9,17 @@ export interface SectionInfo {
   key: SettingsSection;
   title: string;
   group: "Sandboxes" | "System" | "App";
-  /** The icon tile's glyph and colour (the variant's). */
-  icon: string;
-  color: string;
+  /** The nav item's stroke icon (the rail's look, see `components/icons.ts`). */
+  icon: IconName;
 }
 
 /** The sub-navigation, in order. */
 export const SECTIONS: readonly SectionInfo[] = [
-  { key: "defaults", title: "Sandbox defaults", group: "Sandboxes", icon: "▣", color: "#3b82f6" },
-  { key: "keys", title: "Provider keys", group: "Sandboxes", icon: "⚿", color: "#f59e0b" },
-  { key: "storage", title: "Runtime & storage", group: "System", icon: "◎", color: "#10b981" },
-  { key: "terminal", title: "Terminal & appearance", group: "System", icon: "▤", color: "#8b5cf6" },
-  { key: "about", title: "About", group: "App", icon: "›_", color: "#ff6b6b" }
+  { key: "defaults", title: "Sandboxes", group: "Sandboxes", icon: "box" },
+  { key: "keys", title: "Provider keys", group: "Sandboxes", icon: "key" },
+  { key: "storage", title: "Runtime & storage", group: "System", icon: "disk" },
+  { key: "terminal", title: "Terminal & appearance", group: "System", icon: "terminal" },
+  { key: "about", title: "About", group: "App", icon: "info" }
 ];
 
 export function isSection(value: string): value is SettingsSection {
@@ -37,7 +37,7 @@ const entry = (section: SettingsSection, label: string, ...keywords: string[]): 
 
 /** Every row the filter can find, in page order. */
 export const SETTINGS_INDEX: readonly SettingEntry[] = [
-  entry("defaults", "New sandbox", "sheet", "prefill"),
+  entry("defaults", "New sandbox", "sheet", "prefill", "sandbox defaults", "defaults"),
   entry("defaults", "Default agent", "new sandbox", "claude", "codex", "goose"),
   entry("defaults", "Project", "last used", "ask", "folder"),
   entry("defaults", "Default model", "model", "provider catalog"),

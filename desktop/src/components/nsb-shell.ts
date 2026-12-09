@@ -369,7 +369,7 @@ export class NsbShell extends LitElement {
 
   /**
    * Open New sandbox. Its project: the prefill's, else the title bar's
-   * selection, else (Settings → Sandbox defaults → Project "Last used") the
+   * selection, else (Settings → Sandboxes → Project "Last used") the
    * focused pane's or the most recent one; "Ask" starts with none.
    */
   openSheet(prefill: Partial<NewAgentReq> = {}): void {

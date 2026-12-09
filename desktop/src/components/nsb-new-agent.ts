@@ -54,7 +54,7 @@ export class NsbNewAgent extends LitElement {
   /** Prefill (e.g. a project picked from Recent projects). */
   initial: Partial<NewAgentReq> = {};
   /**
-   * Settings → Sandbox defaults: used for anything `initial` leaves out.
+   * Settings → Sandboxes: used for anything `initial` leaves out.
    * Changing a field in the sheet never changes them.
    */
   defaults: SandboxDefaults | null = null;

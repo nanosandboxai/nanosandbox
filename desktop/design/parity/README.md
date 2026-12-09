@@ -5,7 +5,7 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 
 | Screen | Sketch | App |
 |--------|--------|-----|
-| 1 · Workspace · Tabs (`#tabs`, the default layout) | `ws-tabs-sketch.png` | `ws-tabs-app.png` (stub screen `ws`) |
+| 1 · Workspace · Tabs (`#tabs`, the default layout) | `ws-tabs-sketch.png` | `ws-tabs-app.png` (stub screen `ws`; this pair, re-captured for the title-bar logo, and `settings-sketch.png` come from `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts`) |
 | 1b · Workspace · Grid (`#ws`) | `ws-sketch.png` | `ws-app.png` (stub screen `ws-grid`) |
 | 2 · Sandboxes (`#sb`) | `sb-sketch.png` | `sb-app.png` (stub screen `sb`) |
 | 2 · Sandboxes, drawer Logs tab | `sb-logs-sketch.png` (the sketch draws Overview only) | `sb-logs-app.png` (stub screen `sb`, tab `logs`) |
@@ -28,7 +28,11 @@ The sketch draws no Secrets page either: it uses the page head (`h2` +
 `.sub`, buttons right) and `table` of the Volumes page. Settings is sketch
 screen 7, the chosen Variant A of `settings-variants.html` (kept as the
 decision record): the 220 px sub-navigation with *Find a setting*, and one
-section of `.card`s with 170 px label `.row`s at a time.
+section of `.card`s of `.row`s at a time — label and help on the left, the
+control at the right end (the row rule every Settings section follows). Its
+sub-navigation uses the rail's monochrome stroke icons (muted; accent tint and
+indicator when active) instead of the variant's coloured tiles, and the first
+section is named *Sandboxes* (was *Sandbox defaults*).
 
 ## Reproducing
 
@@ -65,7 +69,7 @@ inconsistency inside the sketch. No value is invented to close a gap.
 | Where | Sketch | App | Why |
 |-------|--------|-----|-----|
 | Title bar | `nanosandbox · main` | `nanosandbox · main` (`ws-app.png`, re-captured) | The switcher works: its menu lists All projects, `recent.json` and Open folder…; the pill is the selected project (saved in `workspace.json`) and its own checked-out branch (`project_current`, `git rev-parse --abbrev-ref HEAD`; "· branch" omitted when the folder is not a git repo), or "All projects". The stub selects `~/devdone-labs/nanosandbox` on `main`. |
-| Title bar | — | search box at the sketch's x (464 px) | The left group reserves the sketch's switcher width (lights + "◇ nanosandbox · main ▾" = 226.66 px), so the box stays put whatever the project's name. |
+| Title bar | — | search box at the sketch's x (464 px) | The left group reserves the sketch's switcher width (lights + 20 px logo + "◇ nanosandbox · main ▾" = 258.66 px), so the box stays put whatever the project's name. |
 | Workspace tabs | no close control | ✕ over the tab's end on hover | Hides the pane (same as ⌘W, the TUI's `/close`); it overlays the tab so tabs keep the sketch's width. |
 | Workspace tabs | — | `[n]` after the short id when two tabs share a name | The TUI's `show_index`: then every tab shows its pane index (the stub's names are unique, so the captures have none). |
 | Workspace drawer | Upload… | Upload… (works) | Uploads the picked host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's folder, created first by `fs_upload_workspace`) with the Files tab's rules; progress shows under the buttons, the result in the output area. |
@@ -103,5 +107,5 @@ inconsistency inside the sketch. No value is invented to close a gap.
 | Images | banner and rows together ("Data below is illustrative") | `img-app.png`: rows, no banner; `img-nocap-app.png`: banner, no rows | The sketch draws the no-capability banner over sample data. The app never shows invented data: with the `images` capability it lists the real cache and hides the banner, without it it shows the banner ("Preview — needs the `images` protocol capability …", the sketch's amber box) and lists nothing, with Pull… / Prune unused disabled. So the app's table starts 45 px higher (y 89) than the sketch's (y 134); head, buttons and every column x match (68 / 134 / 1000 / 1062; columns 56 / 476 / 638 / 780 / 948 / 1084 via `IMAGE_COLUMNS`). |
 | Images | `7 cached · 6.4 GB` over six rows (3.9 GB) | `7 cached · 6.4 GB` over seven rows | The subtitle is computed from the rows. The stub adds `ghcr.io/nanosandboxai/opencode:latest` (2.5 GB, used by the stub's `opencode-91aa4e`), the seventh image the sketch's own head counts; the six sketch rows keep their order (sorted by the Image column). |
 | Images | Tag in sans (the sketch's `td.mono` rule does not match its `td .mono` CSS) | Tag in mono | The sketch's markup marks the Tag cell `mono` and the task asks for it; unlike Volumes' Backing, Tag keeps the monospace face. |
-| Settings | sample rows, a filter box drawn as text | the stub's data; *Find a setting* is a real input | The stub serves the variant's four provider keys (the real catalog lists every key the agents accept, about a dozen) and the sketch's disk usage. Sandbox defaults list the stub catalog's four agents; the app lists every agent. The sketch's Sandbox defaults draw 4 GB memory as an example; the stub starts from the built-in defaults. |
+| Settings | sample rows, a filter box drawn as text | the stub's data; *Find a setting* is a real input | The stub serves the variant's four provider keys (the real catalog lists every key the agents accept, about a dozen) and the sketch's disk usage. Sandboxes list the stub catalog's four agents; the app lists every agent. The sketch's Sandboxes section draws 4 GB memory as an example; the stub starts from the built-in defaults. |
 | Images | `⟳ ✕` as text | `⟳` re-pull, `✕` remove buttons | ⟳ pulls the image again with progress; ✕ and Prune unused ask first (an image a sandbox uses needs "Remove anyway"; the runtime refuses while one of them runs). Pull… opens a reference field with a progress line and Cancel. |

@@ -154,6 +154,11 @@ describe("provider keys section", () => {
     el.settings = { ...defaultSettings(), keys: { import_login_shell: true } };
     await el.updateComplete;
     expect(text(el.shadowRoot?.querySelector('section[aria-label="Environment"]'))).toContain("Imported at launch: OPENROUTER_API_KEY");
+    // Row rule: the explanation and the result sit under the label; the switch alone on the right.
+    const row = el.shadowRoot?.querySelector('section[aria-label="Environment"] .row');
+    expect([...(row?.children ?? [])].map((c) => c.className)).toEqual(["lab", "val"]);
+    expect(text(row?.querySelector(".lab .help"))).toContain("Imported at launch: OPENROUTER_API_KEY");
+    expect([...(row?.querySelector(".val")?.children ?? [])].map((c) => c.getAttribute("role"))).toEqual(["switch"]);
     el.remove();
     backend(keysData({ login_shell: { ran: true, imported: [], error: "/bin/zsh did not finish within 3 s" } }));
     const failed = await mount();

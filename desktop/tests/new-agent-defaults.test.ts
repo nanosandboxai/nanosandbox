@@ -1,4 +1,4 @@
-// Settings → Sandbox defaults pre-fill the New sandbox sheet; changing a field
+// Settings → Sandboxes pre-fill the New sandbox sheet; changing a field
 // in the sheet never changes the saved defaults.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentOption } from "../src/ipc/bindings/AgentOption";

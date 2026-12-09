@@ -9,7 +9,9 @@ import type { NsbSettings } from "../src/components/nsb-settings";
 import { SOURCE_LABEL, pathRows } from "../src/components/nsb-settings-storage";
 import { keymap } from "../src/keymap";
 import { defaultSettings, loadSettings, resetSettingsForTests, settings } from "../src/settings";
-import { SECTIONS, findSettings, visibleSections } from "../src/settings-search";
+import { SECTIONS, findSettings, visibleSections, type SettingsSection } from "../src/settings-search";
+import { ICONS } from "../src/components/icons";
+import { settingsStyles } from "../src/components/settings.styles";
 
 type El = InstanceType<typeof NsbSettings>;
 
@@ -143,9 +145,62 @@ describe("nsb-settings", () => {
     const el = await mount();
     const groups = [...(el.shadowRoot?.querySelectorAll("nav .grp") ?? [])].map((g) => text(g));
     expect(groups).toEqual([...new Set(SECTIONS.map((s) => s.group))]);
-    expect(navItems(el)).toEqual(SECTIONS.map((s) => `${s.icon}${s.title}`));
+    expect(navItems(el)).toEqual(SECTIONS.map((s) => s.title));
     expect(el.shadowRoot?.querySelector("nav button.on")?.getAttribute("aria-current")).toBe("page");
-    expect(text(page(el).shadowRoot?.querySelector(".h2"))).toBe("Sandbox defaults");
+    expect(text(page(el).shadowRoot?.querySelector(".h2"))).toBe("Sandboxes");
+  });
+
+  it("nav_uses_rail_style_icons_not_coloured_tiles", async () => {
+    backend();
+    const el = await mount();
+    const buttons = [...(el.shadowRoot?.querySelectorAll("nav button") ?? [])];
+    expect(buttons).toHaveLength(SECTIONS.length);
+    expect(el.shadowRoot?.querySelector("nav .ic, nav [style]")).toBeNull();
+    const icons = buttons.map((b) => b.querySelector("svg.icon"));
+    expect(icons.every((i) => i?.getAttribute("viewBox") === "0 0 24 24" && i.getAttribute("aria-hidden") === "true")).toBe(true);
+    expect(SECTIONS.map((s) => s.icon)).toEqual(["box", "key", "disk", "terminal", "info"]);
+    // The same stroke geometry as the rail's (shared ICONS).
+    const probe = document.createElement("div");
+    probe.innerHTML = `<svg>${ICONS.key.strings.join("")}</svg>`;
+    expect(icons[1]?.innerHTML.replace(/<!--[^]*?-->/g, "")).toBe(probe.querySelector("svg")?.innerHTML);
+    // 18 px, stroke 1.6, muted when idle; active gets the accent and the indicator.
+    const css = (el.constructor as unknown as { styles: { cssText: string } }).styles.cssText;
+    expect(css).toMatch(/svg\.icon \{[^}]*width: 18px;[^}]*stroke-width: 1\.6;/);
+    expect(css).toMatch(/nav button svg\.icon \{\s*color: var\(--text-muted\);/);
+    expect(css).toMatch(/nav button\.on svg\.icon \{\s*color: var\(--accent\);/);
+    expect(css).toMatch(/nav button\.on::before \{[^}]*background: var\(--accent\);/);
+  });
+
+  it("sandboxes_is_the_renamed_defaults_section", async () => {
+    backend();
+    expect(SECTIONS[0]).toMatchObject({ key: "defaults", title: "Sandboxes" });
+    expect(findSettings("sandbox defaults").map((e) => e.section)).toContain("defaults");
+    // A remembered "defaults" (the old id) still opens it.
+    const el = await mount("defaults");
+    expect(el.section).toBe("defaults");
+    expect(text(page(el).shadowRoot?.querySelector(".h2"))).toBe("Sandboxes");
+    expect(page(el).getAttribute("aria-label") ?? el.shadowRoot?.querySelector(".content")?.getAttribute("aria-label")).toBe("Sandboxes");
+  });
+
+  // Row rule: label (+ help under it) on the left, controls at the right end.
+  it.each(SECTIONS.map((s) => s.key))("every_row_has_label_left_and_control_right_in_%s", async (key: SettingsSection) => {
+    backend();
+    await loadSettings();
+    const el = await mount(key);
+    await settle(page(el));
+    const root = page(el).shadowRoot;
+    const all = [...(root?.querySelectorAll(".row") ?? [])];
+    if (key !== "keys") expect(all.length).toBeGreaterThan(0);
+    for (const row of all) {
+      expect([...row.children].map((c) => c.className)).toEqual(["lab", "val"]);
+      const lab = row.children[0];
+      expect(lab.firstElementChild?.matches("label, .label")).toBe(true);
+      expect([...lab.children].slice(1).every((c) => c.classList.contains("help"))).toBe(true);
+    }
+    expect(root?.querySelector(".val > .help, .row > .help")).toBeNull();
+    const css = settingsStyles.cssText;
+    expect(css).toMatch(/\.row \{[^}]*display: flex;[^}]*justify-content: space-between;/);
+    expect(css).toMatch(/\.row > \.val \{[^}]*margin-left: auto;[^}]*justify-content: flex-end;/);
   });
 
   it("remembers_the_selected_section", async () => {
@@ -169,7 +224,7 @@ describe("nsb-settings", () => {
     input.dispatchEvent(new Event("input"));
     await vi.waitFor(() => expect(el.section).toBe("storage"));
     await settle(el);
-    expect(navItems(el)).toEqual(["◎Runtime & storage"]);
+    expect(navItems(el)).toEqual(["Runtime & storage"]);
     await settle(page(el));
     const mark = page(el).shadowRoot?.querySelector(".row.hit mark");
     expect(text(mark)).toBe("socket");
