@@ -2,11 +2,23 @@
 // (`code`) and the runtime's message, which often starts with a protocol
 // code (`invalid_state: host disk too full (785 MiB free, need at least
 // 2048 MiB); free disk space`). `humanError` turns it into a title and one
-// sentence a person can act on; the raw `code: message` goes only into the bell entry. No `snake_case:`
+// sentence a person can act on, with an action when there is an obvious one;
+// the raw `code: message` goes only into the bell entry. No `snake_case:`
 // prefix ever reaches the UI.
 import type { ApiError } from "./ipc/bindings/ApiError";
 import { toApiError } from "./ipc/client";
 import { notify, type Notice, type NoticeAction } from "./notices";
+
+/** Ask the shell to show a Settings section (the "Open storage" action). */
+export const OPEN_SETTINGS_EVENT = "nsb-open-settings";
+
+/** The Settings section an error points at. */
+export type SettingsTarget = "storage";
+
+/** Show Settings → `section` (handled by the shell). */
+export function openSettings(section: SettingsTarget): void {
+  window.dispatchEvent(new CustomEvent<SettingsTarget>(OPEN_SETTINGS_EVENT, { detail: section }));
+}
 
 export interface HumanError {
   title: string;
@@ -19,6 +31,13 @@ export interface HumanError {
 /** Wire codes (crates/protocol `ErrorCode::as_str`) and client prefixes the runtime puts in front of a message. */
 const PREFIX = /^(?:[a-z]+(?:_[a-z]+)*|connect failed|io error|timed out|unexpected response):\s+/;
 
+/** `MiB` as people read it: "785 MB", "2 GB", "1.5 GB". */
+export function mib(n: number): string {
+  if (n < 1024) return `${n} MB`;
+  const gb = Math.round((n / 1024) * 10) / 10;
+  return `${gb} GB`;
+}
+
 /** The message without its code prefixes, as a sentence: capitalised, ending in a period. */
 export function plainMessage(message: string): string {
   let m = message.trim().split("\n", 1)[0].trim();
@@ -26,6 +45,23 @@ export function plainMessage(message: string): string {
   if (m === "") return "";
   m = m[0].toUpperCase() + m.slice(1);
   return /[.!?]$/.test(m) ? m : `${m}.`;
+}
+
+const storage: NoticeAction = { label: "Open storage", run: () => openSettings("storage") };
+
+/** Runtime admission refusals (crates/host `AdmissionError`), by their message. */
+function admission(message: string): Omit<HumanError, "raw"> | null {
+  let m = message.match(/host disk too full \((\d+) MiB free, need at least (\d+) MiB\)/);
+  if (m) {
+    return { title: "Not enough disk space to start a sandbox", detail: `${mib(Number(m[1]))} free, ${mib(Number(m[2]))} needed.`, action: storage };
+  }
+  m = message.match(/sandbox VM cap reached \((\d+)\/(\d+) running\)/);
+  if (m) return { title: "Too many sandboxes running", detail: `${m[1]} of ${m[2]} allowed are running. Stop one and try again.` };
+  m = message.match(/host memory budget exceeded \(need (\d+) MiB, (\d+) MiB available\)/);
+  if (m) return { title: "Not enough memory to start a sandbox", detail: `${mib(Number(m[1]))} needed, ${mib(Number(m[2]))} available.` };
+  m = message.match(/host CPU budget exceeded \(need (\d+), (\d+) available\)/);
+  if (m) return { title: "Not enough CPUs to start a sandbox", detail: `${m[1]} needed, ${m[2]} available.` };
+  return null;
 }
 
 /** One sentence per class of failure, by the code and the message's own prefix. */
@@ -53,6 +89,8 @@ function sentence(e: ApiError): string {
 export function humanError(err: unknown, doing: string): HumanError {
   const e = toApiError(err);
   const raw = `${e.code}: ${e.message}`;
+  const known = admission(e.message);
+  if (known) return { ...known, raw };
   return { title: doing, detail: sentence(e), raw };
 }
 

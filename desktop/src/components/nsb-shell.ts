@@ -41,7 +41,8 @@ import "./nsb-workspace";
 import { renderPage } from "./shell-pages";
 import { windowAction } from "../window";
 import { noticeStore } from "../notices";
-import { notifyError } from "../errors";
+import { OPEN_SETTINGS_EVENT, notifyError, type SettingsTarget } from "../errors";
+import type { NsbSettings } from "./nsb-settings";
 import "./nsb-app-toaster";
 import { pickManifest } from "./nsb-import-sheet";
 import { bannerStyles, errorBanner, incompatibleMessage } from "./shell-banner";
@@ -128,6 +129,9 @@ export class NsbShell extends LitElement {
   private focused = true;
   private reported = "";
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
+  private readonly onOpenSettings = (e: Event) => {
+    if (e instanceof CustomEvent && e.detail === "storage") void this.openSettings(e.detail);
+  };
   private readonly onFocusChange = () => {
     this.focused = document.hasFocus() && document.visibilityState !== "hidden";
     this.reportVisibility();
@@ -200,6 +204,7 @@ export class NsbShell extends LitElement {
     window.addEventListener("focus", this.onFocusChange);
     window.addEventListener("blur", this.onFocusChange);
     window.addEventListener("keydown", this.onKey);
+    window.addEventListener(OPEN_SETTINGS_EVENT, this.onOpenSettings);
     document.addEventListener("visibilitychange", this.onFocusChange);
     void this.subscribe();
     void this.load();
@@ -211,6 +216,7 @@ export class NsbShell extends LitElement {
     window.removeEventListener("focus", this.onFocusChange);
     window.removeEventListener("blur", this.onFocusChange);
     window.removeEventListener("keydown", this.onKey);
+    window.removeEventListener(OPEN_SETTINGS_EVENT, this.onOpenSettings);
     document.removeEventListener("visibilitychange", this.onFocusChange);
     for (const un of this.unlisten) un();
     this.unlisten = [];
@@ -420,6 +426,14 @@ export class NsbShell extends LitElement {
         return;
       }
     }
+  }
+
+  /** Show Settings → `section` (an error's "Open storage"). */
+  async openSettings(section: SettingsTarget): Promise<void> {
+    this.sheet = this.palette = this.importPath = null;
+    this.view = "settings";
+    await this.updateComplete;
+    this.shadowRoot?.querySelector<NsbSettings>("nsb-settings")?.select(section);
   }
 
   /** `/logs n`: show the Sandboxes view with `sandbox`'s Logs tab. */

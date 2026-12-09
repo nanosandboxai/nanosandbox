@@ -81,6 +81,7 @@ vi.mock("../src/components/nsb-pane", () => {
 const { NsbShell, projectName } = await import("../src/components/nsb-shell");
 const { typingTarget } = await import("../src/keymap");
 const { noticeStore } = await import("../src/notices");
+const { openSettings } = await import("../src/errors");
 
 async function mount(): Promise<InstanceType<typeof NsbShell>> {
   const el = document.createElement("nsb-shell") as InstanceType<typeof NsbShell>;
@@ -328,6 +329,15 @@ describe("nsb-shell", () => {
     await el.updateComplete;
     expect(el.shadowRoot?.querySelector("nsb-settings")).not.toBeNull();
     expect(text(el)).not.toContain("Nothing to show yet");
+    el.remove();
+  });
+
+  it("an_errors_open_storage_shows_settings_runtime_and_storage", async () => {
+    const el = await mount();
+    expect(el.view).toBe("workspace");
+    openSettings("storage");
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector("nsb-settings")?.section).toBe("storage"));
+    expect(el.view).toBe("settings");
     el.remove();
   });
 

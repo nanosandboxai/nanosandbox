@@ -21,8 +21,9 @@ vi.mock("../src/ipc/client", async (importOriginal) => ({
 
 const { NOTIFY_MS, OPEN_BELL_EVENT, noticeStore, notify } = await import("../src/notices");
 const { MAX_TOASTS, NsbAppToaster } = await import("../src/components/nsb-app-toaster");
-const { humanError, plainMessage } = await import("../src/errors");
+const { OPEN_SETTINGS_EVENT, humanError, mib, notifyError, plainMessage } = await import("../src/errors");
 
+const DISK = "invalid_state: host disk too full (785 MiB free, need at least 2048 MiB); free disk space";
 
 async function mountToaster(): Promise<InstanceType<typeof NsbAppToaster>> {
   const el = document.createElement("nsb-app-toaster");
@@ -171,10 +172,41 @@ describe("the toaster", () => {
     expect(shown(el)).toEqual([]);
     expect(noticeStore.items[0].title).toBe("Sign-in link detected");
   });
+
+  it("words a disk-full refusal plainly, with Open storage", async () => {
+    const el = await mountToaster();
+    const opened: string[] = [];
+    const onOpen = (e: Event) => e instanceof CustomEvent && opened.push(String(e.detail));
+    window.addEventListener(OPEN_SETTINGS_EVENT, onOpen);
+    notifyError("Could not start claude-3cf3", { code: "Conflict", message: DISK });
+    await settle(el);
+    const t = toasts(el)[0];
+    expect(t.heading).toBe("Not enough disk space to start a sandbox");
+    expect(t.message).toBe("785 MB free, 2 GB needed.");
+    t.querySelector<HTMLElement>('nsb-button[slot="action"]')?.click();
+    expect(opened).toEqual(["storage"]);
+    window.removeEventListener(OPEN_SETTINGS_EVENT, onOpen);
+    // The bell keeps the raw code and message.
+    expect(noticeStore.items[0].raw).toBe(`Conflict: ${DISK}`);
+    // Nothing rendered carries a raw `snake_case:` prefix.
+    const rendered = toasts(el).map((x) => `${x.heading} ${x.message} ${x.textContent}`).join(" ");
+    expect(rendered).not.toMatch(/\b[a-z]+_[a-z_]+:/);
+  });
 });
 
 describe("plain-language errors", () => {
   const cases: [string, { code: string; message: string }, { title: string; detail: string; action?: string }][] = [
+    ["disk full", { code: "Conflict", message: DISK }, { title: "Not enough disk space to start a sandbox", detail: "785 MB free, 2 GB needed.", action: "Open storage" }],
+    [
+      "vm cap",
+      { code: "Conflict", message: "invalid_state: sandbox VM cap reached (4/4 running); free a sandbox or raise NANOSB_MAX_VMS" },
+      { title: "Too many sandboxes running", detail: "4 of 4 allowed are running. Stop one and try again." }
+    ],
+    [
+      "memory",
+      { code: "Conflict", message: "invalid_state: host memory budget exceeded (need 4096 MiB, 1536 MiB available); free memory" },
+      { title: "Not enough memory to start a sandbox", detail: "4 GB needed, 1.5 GB available." }
+    ],
     ["not found", { code: "NotFound", message: "not_found: sandbox 'web' not found" }, { title: "Could not stop web", detail: "Sandbox 'web' not found." }],
     [
       "conflict",
@@ -202,7 +234,8 @@ describe("plain-language errors", () => {
     expect(`${h.title} ${h.detail}`).not.toMatch(/\b[a-z]+_[a-z_]+:/);
   });
 
-  it("strips stacked prefixes", () => {
+  it("formats MiB and strips stacked prefixes", () => {
+    expect([mib(785), mib(1024), mib(2048), mib(1536)]).toEqual(["785 MB", "1 GB", "2 GB", "1.5 GB"]);
     expect(plainMessage("unexpected response: invalid_state: busy")).toBe("Busy.");
     expect(plainMessage("Already done!")).toBe("Already done!");
   });
