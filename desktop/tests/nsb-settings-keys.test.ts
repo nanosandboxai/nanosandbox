@@ -96,7 +96,7 @@ describe("provider keys section", () => {
       ];
     });
     expect(rows).toEqual([
-      ["ANTHROPIC_API_KEY", "claude, goose", "keychain", "Replace… Remove"],
+      ["ANTHROPIC_API_KEY", "claude, goose", "keychain", "Edit Remove"],
       ["GEMINI_API_KEY", "gemini", "missing", "Set…"],
       ["OPENAI_API_KEY", "codex, aider", "environment", "Save to Keychain…"],
       ["OPENROUTER_API_KEY", "goose, opencode", "login-shell", "Save to Keychain…"]
@@ -136,7 +136,7 @@ describe("provider keys section", () => {
   it("an_empty_value_is_not_sent", async () => {
     const calls = backend();
     const el = await mount();
-    btn(el, "Replace… ANTHROPIC_API_KEY")?.click();
+    btn(el, "Edit ANTHROPIC_API_KEY")?.click();
     await el.updateComplete;
     // Enter in the field submits its form (the input lives in the field's shadow root).
     el.shadowRoot?.querySelector("nsb-text-field")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true }));

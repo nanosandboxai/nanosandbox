@@ -251,7 +251,7 @@ function foundations(): TemplateResult {
 const VARIANTS = [
   ["filled", "Create"],
   ["tonal", "Snapshot"],
-  ["outline", "Replace…"],
+  ["outline", "Edit"],
   ["ghost", "Cancel"],
   ["danger", "Remove"]
 ] as const;
@@ -301,7 +301,7 @@ function actions(): TemplateResult {
           <div class="g-flex">
             <span class="g-cap g-mono" style="width:30px">sm</span>
             <nsb-button variant="filled" size="sm">${I.plus("icon")}Set…</nsb-button>
-            <nsb-button variant="outline" size="sm">Replace…</nsb-button>
+            <nsb-button variant="outline" size="sm">Edit</nsb-button>
             <nsb-button variant="ghost" size="sm">${I.copy("icon")}Copy</nsb-button>
             <nsb-button variant="danger" size="sm">Remove</nsb-button>
             <nsb-button variant="outline" size="sm" icon-only label="More">${I.more()}</nsb-button>

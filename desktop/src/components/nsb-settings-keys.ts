@@ -40,7 +40,7 @@ export const RESOLUTION_ORDER = "sandbox env-file → app env → login shell �
 /**
  * Settings → Provider keys: every provider key the catalog knows, who uses it
  * and where its value comes from — names and sources only, the page never
- * sees a value. Set… / Replace… take a value in a password field (cleared
+ * sees a value. Set… / Edit take a value in a password field (cleared
  * once sent, never logged) and store it in the OS keychain; Save to
  * Keychain… copies the value the app already sees; Remove asks first
  * (`nsb-dialog`, danger). The Environment card holds
@@ -62,7 +62,7 @@ export class NsbSettingsKeys extends LitElement {
   query = "";
   settings: Settings = defaultSettings();
   data: ProviderKeys | null = null;
-  /** The key whose value field is open (Set… / Replace…). */
+  /** The key whose value field is open (Set… / Edit). */
   editing: string | null = null;
   busy = false;
   error: string | null = null;
@@ -225,11 +225,11 @@ export class NsbSettingsKeys extends LitElement {
     const remove = html`<nsb-button size="sm" variant="danger" label="Remove ${k}" @click=${() => this.askRemove(k)}>Remove</nsb-button>`;
     switch (row.source) {
       case "Keychain":
-        return html`${set("Replace…")}${remove}`;
+        return html`${set("Edit")}${remove}`;
       case "Environment":
       case "LoginShell":
         return row.in_keychain
-          ? html`${set("Replace…")}${remove}`
+          ? html`${set("Edit")}${remove}`
           : html`<nsb-button size="sm" variant="outline" label="Save ${k} to Keychain" @click=${() => this.askSave(row)}>Save to Keychain…</nsb-button>`;
       case "Missing":
         return set("Set…");

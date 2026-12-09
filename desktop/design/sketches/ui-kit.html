@@ -776,7 +776,7 @@ button{font:inherit;color:inherit}
         <div class="g-flex">
           <span class="g-cap mono" style="width:24px">sm</span>
           <button class="button filled sm sl fr"><svg class="i"><use href="#i-plus"/></svg>Set…</button>
-          <button class="button outline sm sl fr">Replace…</button>
+          <button class="button outline sm sl fr">Edit</button>
           <button class="button ghost sm sl fr"><svg class="i"><use href="#i-copy"/></svg>Copy</button>
           <button class="button danger sm sl fr">Remove</button>
           <button class="button outline sm icon-only sl fr" aria-label="More"><svg class="i"><use href="#i-more"/></svg></button>
@@ -1369,7 +1369,7 @@ $$("[data-play-dur]").forEach(b => b.addEventListener("click", () => { const i =
 $("#play-all").addEventListener("click", () => { $$("[data-play-ease],[data-play-dur]").forEach(b => b.click()); });
 
 /* ---------- actions ---------- */
-const VARIANTS = [["filled", "Create"], ["tonal", "Snapshot"], ["outline", "Replace…"], ["ghost", "Cancel"], ["danger", "Remove"]];
+const VARIANTS = [["filled", "Create"], ["tonal", "Snapshot"], ["outline", "Edit"], ["ghost", "Cancel"], ["danger", "Remove"]];
 const STATES = [["Default", ""], ["Hover", "is-hover"], ["Focus", "is-focus"], ["Pressed", "is-active"], ["Disabled", "is-disabled"], ["Loading", "is-loading"]];
 const spinner = `<svg class="spinner" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>`;
 $("#btn-matrix").innerHTML = `<span></span>` + STATES.map(([s]) => `<span class="ch">${s}</span>`).join("") +
