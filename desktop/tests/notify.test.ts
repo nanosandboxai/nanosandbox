@@ -21,7 +21,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => ({
 
 const { NOTIFY_MS, OPEN_BELL_EVENT, noticeStore, notify } = await import("../src/notices");
 const { MAX_TOASTS, NsbAppToaster } = await import("../src/components/nsb-app-toaster");
-const { OPEN_SETTINGS_EVENT, humanError, mib, notifyError, plainMessage } = await import("../src/errors");
+const { OPEN_SETTINGS_EVENT, errorText, humanError, mib, notifyError, plainFailure, plainMessage } = await import("../src/errors");
 
 const DISK = "invalid_state: host disk too full (785 MiB free, need at least 2048 MiB); free disk space";
 
@@ -33,7 +33,7 @@ async function mountToaster(): Promise<InstanceType<typeof NsbAppToaster>> {
 }
 
 function toasts(el: HTMLElement): NsbToast[] {
-  return [...(el.shadowRoot?.querySelectorAll<NsbToast>("nsb-toast") ?? [])];
+  return [...(el.querySelectorAll<NsbToast>("nsb-toast") ?? [])];
 }
 
 async function settle(el: InstanceType<typeof NsbAppToaster>): Promise<void> {
@@ -95,7 +95,7 @@ describe("the toaster", () => {
     expect(ok.shadowRoot?.querySelector(".toast")?.getAttribute("role")).toBe("status");
     expect(err.shadowRoot?.querySelector(".toast")?.getAttribute("role")).toBe("alert");
     // The stack is the one labelled region, bottom right above the status bar.
-    expect(el.shadowRoot?.querySelector("nsb-toaster")?.getAttribute("aria-label")).toBe("Notifications");
+    expect(el.querySelector("nsb-toaster")?.getAttribute("aria-label")).toBe("Notifications");
   });
 
   it("hides success and info after 4 s; warnings and errors stay", async () => {
@@ -135,7 +135,7 @@ describe("the toaster", () => {
     for (const n of [1, 2, 3, 4, 5]) notify({ tone: "error", title: `Failure ${n}` });
     await settle(el);
     expect(shown(el)).toEqual(["Failure 3", "Failure 4", "Failure 5"]);
-    const more = el.shadowRoot?.querySelector<HTMLElement>(".more");
+    const more = el.querySelector<HTMLElement>(".more");
     expect(more?.textContent?.trim()).toBe("+2 more");
     const opened = vi.fn();
     window.addEventListener(OPEN_BELL_EVENT, opened);
@@ -153,7 +153,7 @@ describe("the toaster", () => {
     notify({ tone: "success", title: "Old success" });
     for (const n of [1, 2, 3]) notify({ tone: "error", title: `E${n}` });
     await settle(fresh);
-    expect(fresh.shadowRoot?.querySelector(".more")).toBeNull();
+    expect(fresh.querySelector(".more")).toBeNull();
   });
 
   it("runs an action, then dismisses; a toast with an action stays", async () => {
@@ -238,13 +238,54 @@ describe("plain-language errors", () => {
     expect([mib(785), mib(1024), mib(2048), mib(1536)]).toEqual(["785 MB", "1 GB", "2 GB", "1.5 GB"]);
     expect(plainMessage("unexpected response: invalid_state: busy")).toBe("Busy.");
     expect(plainMessage("Already done!")).toBe("Already done!");
+    // Inline (dialogs, page states, a failed start-up step): one line, the refusal's title first.
+    expect(errorText({ code: "Conflict", message: DISK })).toBe("Not enough disk space to start a sandbox. 785 MB free, 2 GB needed.");
+    expect(plainFailure("timed out: boot")).toBe("The runtime did not answer in time. Try again.");
     // A file or key name keeps its case.
     expect(plainMessage("invalid_state: settings.json is read-only")).toBe("settings.json is read-only.");
   });
 });
 
+/**
+ * Places a component may still show an error's own `.message` (or hand core
+ * text to `notifyText`), each with its reason. Everything else goes through
+ * `errorText` / `humanError` / `notifyError` (errors.ts).
+ */
+const RAW_MESSAGE_ALLOWED: Record<string, string> = {
+  "nsb-shell.ts|this.error.message": "the runtime banner: the app's own start-up error (paths on further lines), summary + Details disclosure",
+  "nsb-volumes.ts|err.message.startsWith(OLD_HELPER_PREFIX)": "a test on the text, not shown",
+  "nsb-volumes.ts|`${err.code}: ${err.message}`": "the raw code + message, only in the banner's Details disclosure",
+  "nsb-volumes.ts|old ? err.message": "the old-helper warning is the app's own sentence (OLD_HELPER_PREFIX)",
+  "nsb-new-agent.ts|e.message : `Preview": "a Conflict here is the app's own sentence (Can't be expressed as a single /add line)",
+  "nsb-workspace.ts|notifyText(res.message": "the kill teardown report is the core's human text, not an error code",
+  "nsb-workspace.ts|notifyText(o.message": "an Invalid command's message is the shared parser's human text (usage), not an error code"
+};
+
+/** `<file>:<line> <code>` for every raw error message a component shows, minus the allowlist. */
+function rawMessages(sources: Record<string, string>): string[] {
+  const found: string[] = [];
+  const pattern = /toApiError\([^)]*\)\.message|\b(e|err|error|[a-z]+Error|[a-z.]*\.error)\.message\b|notifyText\(/;
+  for (const [file, src] of Object.entries(sources)) {
+    if (!file.startsWith("../src/components/")) continue;
+    const name = file.split("/").pop() ?? file;
+    src.split("\n").forEach((line, i) => {
+      if (/^\s*(\/\/|\*|\/\*)/.test(line) || line.includes("console.") || !pattern.test(line)) return;
+      if (Object.keys(RAW_MESSAGE_ALLOWED).some((k) => k.startsWith(`${name}|`) && line.includes(k.slice(name.length + 1)))) return;
+      found.push(`${name}:${i + 1} ${line.trim()}`);
+    });
+  }
+  return found;
+}
+
+const SOURCES = import.meta.glob<string>(["../src/**/*.ts", "!../src/ipc/bindings/**"], { query: "?raw", import: "default", eager: true });
+
 describe("guards", () => {
-  const SOURCES = import.meta.glob<string>(["../src/**/*.ts", "!../src/ipc/bindings/**"], { query: "?raw", import: "default", eager: true });
+  it("shows no raw error message in a component (plain words via errors.ts)", () => {
+    expect(rawMessages(SOURCES)).toEqual([]);
+    // The scan catches the forms it is for.
+    const bad = ["this.error = toApiError(err).message;", "html`${f.error.message}`", "x(e.message)"].join("\n");
+    expect(rawMessages({ "../src/components/x.ts": bad })).toHaveLength(3);
+  });
 
   it("draws nsb-toast only in the shell's toaster", () => {
     const users = Object.entries(SOURCES)

@@ -4,7 +4,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openScreen } from "./support/app";
 
-const toasts = (page: Page) => page.locator("nsb-app-toaster nsb-toast");
+const toasts = (page: Page) => page.locator("nsb-toaster nsb-toast");
 
 test("an_action_failure_is_one_toast_bottom_right_and_a_bell_entry", async ({ page }) => {
   await openScreen(page, "sb");
@@ -57,4 +57,58 @@ test("a_full_disk_says_so_plainly_and_opens_storage", async ({ page }) => {
   await toast.getByRole("button", { name: "Open storage" }).click();
   await expect(page.locator("nsb-settings").getByRole("heading", { name: "Runtime & storage" })).toBeVisible();
   await expect(toasts(page)).toHaveCount(0);
+});
+
+test("a_full_disk_in_new_sandbox_is_a_plain_sentence_in_the_sheet", async ({ page }) => {
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  await sheet.getByRole("combobox", { name: "Model" }).fill("full-disk");
+  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  const alert = sheet.getByRole("alert");
+  await expect(alert).toHaveText("Not enough disk space to start a sandbox. 785 MB free, 2 GB needed.");
+  await expect(sheet).not.toContainText("invalid_state");
+  await expect(sheet).toBeVisible();
+});
+
+test("a_toast_raised_over_an_open_dialog_is_above_it_and_clickable", async ({ page }) => {
+  await openScreen(page, "vol");
+  const view = page.locator("nsb-volumes");
+  await view.locator(".pagehead").getByRole("button", { name: "Create volume" }).click();
+  await expect(view.getByRole("dialog", { name: "Create volume" })).toBeVisible();
+  await page.evaluate(async (url) => {
+    const { notify }: typeof import("../src/notices") = await import(url);
+    notify({ tone: "error", title: "Something failed", action: { label: "Retry", run: () => document.body.setAttribute("data-retried", "yes") } });
+  }, "/src/notices.ts");
+  const toast = page.locator("nsb-toaster nsb-toast");
+  await expect(toast).toContainText("Something failed");
+  // A real click (hit-tested): it reaches the toast, not the dialog's backdrop.
+  await toast.getByRole("button", { name: "Retry" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-retried", "yes");
+  await expect(toast).toHaveCount(0);
+  await expect(view.getByRole("dialog", { name: "Create volume" })).toBeVisible();
+});
+
+test("a_toast_shown_before_a_dialog_opens_moves_above_it", async ({ page }) => {
+  await openScreen(page, "vol");
+  const view = page.locator("nsb-volumes");
+  await expect(view.getByRole("row", { name: /pg-data/ })).toBeVisible();
+  await page.evaluate(async (url) => {
+    const { notify }: typeof import("../src/notices") = await import(url);
+    notify({ tone: "warning", title: "Heads up", action: { label: "Got it", run: () => document.body.setAttribute("data-ack", "yes") } });
+  }, "/src/notices.ts");
+  const toast = page.locator("nsb-toaster nsb-toast");
+  await expect(toast).toContainText("Heads up");
+  await view.locator(".pagehead").getByRole("button", { name: "Create volume" }).click();
+  await expect(view.getByRole("dialog", { name: "Create volume" })).toBeVisible();
+  await toast.getByRole("button", { name: "Got it" }).click();
+  await expect(page.locator("body")).toHaveAttribute("data-ack", "yes");
+  // Closing the dialog brings the stack home; a new toast shows there.
+  await page.keyboard.press("Escape");
+  await expect(view.getByRole("dialog", { name: "Create volume" })).toBeHidden();
+  await page.evaluate(async (url) => {
+    const { notify }: typeof import("../src/notices") = await import(url);
+    notify({ tone: "error", title: "Back home" });
+  }, "/src/notices.ts");
+  await expect(page.locator("nsb-app-toaster nsb-toaster nsb-toast")).toContainText("Back home");
 });

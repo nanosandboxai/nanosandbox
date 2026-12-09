@@ -1,12 +1,33 @@
-import { LitElement, css, html, nothing } from "lit";
+import { LitElement, html, nothing, render } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/toast";
-import type { NsbToast } from "@nanosandbox/ui/toast";
+import type { NsbToast, NsbToaster } from "@nanosandbox/ui/toast";
 import { NOTIFY_MS, OPEN_BELL_EVENT, noticeStore, sticky, type Notice, type NoticeStore } from "../notices";
 
 /** How many toasts show at once; older ones collapse into "+N more". */
 export const MAX_TOASTS = 3;
+
+/** What can open a modal: the toaster looks again after each. */
+const INTERACTIONS = ["click", "keyup", "focusin"] as const;
+
+/** A kit modal (`nsb-dialog` / `nsb-sheet`, opened with `showModal()`). */
+type Modal = HTMLElement & { open: boolean };
+
+/** The open kit modals under `root` (shadow roots included), in tree order. */
+export function openModals(root: ParentNode): Modal[] {
+  const found: Modal[] = [];
+  const walk = (node: ParentNode): void => {
+    for (const el of node.querySelectorAll("*")) {
+      if ((el.localName === "nsb-dialog" || el.localName === "nsb-sheet") && "open" in el && el.open === true && el instanceof HTMLElement) {
+        found.push(el as Modal);
+      }
+      if (el.shadowRoot) walk(el.shadowRoot);
+    }
+  };
+  walk(root);
+  return found;
+}
 
 /**
  * The app's one toaster (sketch `toast-variants.html`, variant A), mounted
@@ -17,6 +38,14 @@ export const MAX_TOASTS = 3;
  * focused); warnings, errors and toasts with an action stay until dismissed.
  * The toasts are the kit's `nsb-toast` (role=status, role=alert for errors;
  * reduced motion fades only). This is the only place that draws `nsb-toast`.
+ *
+ * Above modals: the stack (`nsb-toaster`) is a manual popover, so it is in
+ * the top layer, shown again on every new toast and after a click, key or
+ * focus change that opened a modal, so it stays above the newest modal. A modal makes everything outside it inert, so while one
+ * is open the stack lives in that modal's light DOM (its `actions` slot, a
+ * sheet's default slot): a flat-tree descendant of the modal, not inert,
+ * still drawn from the top layer at the bottom right. It comes back here
+ * when the modal closes.
  */
 export class NsbAppToaster extends LitElement {
   static properties = {
@@ -28,31 +57,53 @@ export class NsbAppToaster extends LitElement {
   /** Toasts not dismissed yet, oldest first. */
   active: Notice[] = [];
 
+  /** The stack, rendered here by hand so it can move into an open modal. */
+  private readonly stack: NsbToaster = document.createElement("nsb-toaster");
+  /** The modal the stack is in, or null when it is home. */
+  private host: Modal | null = null;
   private unsubscribe: (() => void) | null = null;
+  /**
+   * After a click, key or focus change (what opens a modal), let a modal
+   * that opened since take the stack. Nothing moves while the newest modal
+   * is the one it is in, so a click on a toast is never disturbed.
+   */
+  private readonly onInteraction = () => {
+    if (this.active.length === 0) return;
+    setTimeout(() => {
+      if (this.active.length > 0 && (openModals(document).at(-1) ?? null) !== this.host) this.place();
+    }, 0);
+  };
+  private readonly onModalClose = () => {
+    // Its dialog stays up for the leave motion; the stack goes home now.
+    this.place(true);
+  };
 
-  static styles = css`
-    nsb-toaster {
-      /* Above the 24 px status bar, 12 px in from the right (sketch A). */
-      inset: auto 12px 34px auto;
-      z-index: 60;
-    }
-    nsb-toast.warning {
-      --_bar: var(--warn);
-    }
-    .more {
-      align-self: flex-end;
-    }
-  `;
+  constructor() {
+    super();
+    // Above the 24 px status bar, 12 px in from the right (sketch A).
+    this.stack.style.inset = "auto 12px 34px auto";
+    this.stack.setAttribute("popover", "manual");
+  }
+
+  /** No shadow root of its own: the stack is a plain child (or a modal's). */
+  protected createRenderRoot(): HTMLElement {
+    return this;
+  }
 
   connectedCallback(): void {
     super.connectedCallback();
     this.unsubscribe = this.store.subscribe((n) => n && this.push(n));
+    for (const type of INTERACTIONS) window.addEventListener(type, this.onInteraction, true);
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.unsubscribe?.();
     this.unsubscribe = null;
+    for (const type of INTERACTIONS) window.removeEventListener(type, this.onInteraction, true);
+    this.host?.removeEventListener("close", this.onModalClose);
+    this.host = null;
+    this.stack.remove();
   }
 
   /** Add `n`; hidden toasts that would have hidden themselves anyway are dropped (the bell keeps them). */
@@ -71,13 +122,42 @@ export class NsbAppToaster extends LitElement {
     if (e.currentTarget instanceof Element) e.currentTarget.closest<NsbToast>("nsb-toast")?.dismiss();
   }
 
-  render() {
+  /**
+   * Put the stack where it is not inert (the newest open modal, else here)
+   * and show it on top of the top layer. `leaving`: the current modal is
+   * closing, so it does not count.
+   */
+  private place(leaving = false): void {
+    const modals = this.isConnected ? openModals(document).filter((m) => !(leaving && m === this.host)) : [];
+    const target = this.active.length === 0 ? null : (modals.at(-1) ?? null);
+    if (target !== this.host) {
+      this.host?.removeEventListener("close", this.onModalClose);
+      this.host = target;
+      target?.addEventListener("close", this.onModalClose);
+    }
+    if (this.active.length === 0) {
+      if (this.stack.isConnected) this.stack.remove();
+      return;
+    }
+    const parent: HTMLElement = target ?? this;
+    this.stack.slot = target?.localName === "nsb-dialog" ? "actions" : "";
+    if (this.stack.parentElement !== parent) parent.append(this.stack);
+    if (typeof this.stack.showPopover !== "function") return;
+    if (this.stack.matches(":popover-open")) this.stack.hidePopover();
+    this.stack.showPopover();
+  }
+
+  protected updated(changed: Map<PropertyKey, unknown>): void {
     const shown = this.active.slice(-MAX_TOASTS);
     const more = this.active.length - shown.length;
-    if (shown.length === 0) return nothing;
-    return html`<nsb-toaster>
-      ${more > 0
-        ? html`<nsb-button class="more" size="sm" variant="outline" @click=${() => window.dispatchEvent(new CustomEvent(OPEN_BELL_EVENT))}
+    render(
+      html`${more > 0
+        ? html`<nsb-button
+            style="align-self: flex-end"
+            class="more"
+            size="sm"
+            variant="outline"
+            @click=${() => window.dispatchEvent(new CustomEvent(OPEN_BELL_EVENT))}
             >+${more} more</nsb-button
           >`
         : nothing}
@@ -86,6 +166,7 @@ export class NsbAppToaster extends LitElement {
         (n) => n.id,
         (n) => html`<nsb-toast
           class=${n.tone}
+          style=${n.tone === "warning" ? "--_bar: var(--warn)" : ""}
           data-id=${n.id}
           .tone=${n.tone === "warning" ? "info" : n.tone}
           .heading=${n.title}
@@ -96,8 +177,17 @@ export class NsbAppToaster extends LitElement {
             ? html`<nsb-button slot="action" size="sm" variant="outline" @click=${(e: Event) => this.run(n, e)}>${n.action.label}</nsb-button>`
             : nothing}</nsb-toast
         >`
-      )}
-    </nsb-toaster>`;
+      )}`,
+      this.stack
+    );
+    const before = changed.get("active");
+    const grew = Array.isArray(before) && this.active.some((n) => !before.includes(n));
+    // A new toast: raise the stack above everything shown since; a dismissal only re-homes it.
+    if (grew || this.active.length === 0 || !this.stack.isConnected) this.place();
+  }
+
+  render() {
+    return nothing;
   }
 }
 
