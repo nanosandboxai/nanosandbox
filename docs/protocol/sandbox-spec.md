@@ -14,6 +14,11 @@ projects onto.
 - **Machine-readable form**: [`sandbox-spec.schema.json`](sandbox-spec.schema.json)
   (JSON Schema, draft 2020-12), guarded against drift by a Rust test in
   `crates/protocol`.
+- **Unknown keys**: the schema is strict (`additionalProperties: false` on
+  `SandboxSpec` and its nested objects, including `docker`): clients must send
+  only declared keys. The helper's serde decoding ignores unknown keys, so an
+  older helper tolerates a newer client's additions instead of rejecting the
+  create. Both rules apply to every spec object alike.
 - **Cloud ↔ runtime naming**: [`sandbox-resource-naming.md`](sandbox-resource-naming.md).
 
 ## Conventions used in the tables

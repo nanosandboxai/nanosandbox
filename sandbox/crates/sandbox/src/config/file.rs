@@ -144,6 +144,7 @@ pub struct NetworkDef {
 
 /// Docker-in-VM configuration in YAML.
 #[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct DockerDef {
     pub enabled: Option<bool>,
     pub runtime: Option<runtime::config::DockerRuntime>,
@@ -1740,6 +1741,19 @@ sandboxes:
         assert_eq!(docker.preload_images.as_ref().unwrap().len(), 2);
         assert_eq!(docker.rootless, Some(true));
         assert_eq!(docker.socket.as_deref(), Some("/run/docker.sock"));
+    }
+
+    #[test]
+    fn test_docker_block_rejects_unknown_fields() {
+        let yaml = r#"
+sandboxes:
+  test:
+    image: alpine
+    docker:
+      enable: true
+"#;
+        let err = parse_sandbox_file(yaml).unwrap_err().to_string();
+        assert!(err.contains("enable"), "{err}");
     }
 
     #[test]

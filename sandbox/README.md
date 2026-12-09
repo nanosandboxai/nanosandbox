@@ -163,7 +163,7 @@ aliases `omo` (Oh-My-OpenAgent), `omx` (Oh-My-Codex), and `omc`
 
 `sandbox.yml` is validated strictly before any microVM is created. Unknown or
 misspelled fields are rejected at every level (`defaults`, each sandbox, `mcp`
-servers, `network`, `mounts`, `project`, `claude`, `workspace`), unknown
+servers, `network`, `docker`, `mounts`, `project`, `claude`, `workspace`), unknown
 `skills` are rejected when an agents registry is available, and an unknown or
 invalid `model` fails fast with a clear error. The model catalog is compiled
 into the binary and can be overridden at `~/.nanosandbox/models.json`.

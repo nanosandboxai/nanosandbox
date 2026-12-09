@@ -582,7 +582,10 @@ pub enum DockerNetwork {
     Bridge,
 }
 
-/// Docker-in-VM configuration (Epic 7 D5). No runtime behavior yet.
+/// Docker-in-VM configuration (Epic 7 D5 + Epic 8 Tier 2). When `enabled`,
+/// the host provisions a sparse ext4 data disk at `/var/lib/docker` and the
+/// guest exec-agent starts and supervises `dockerd`; progress is reported as
+/// [`DockerStatus`]. See `docs/decisions/docker-in-microvm.md`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DockerConfig {
     #[serde(default)]
@@ -1150,6 +1153,28 @@ mod tests {
                 assert_eq!(default, value, "schema default for docker.{key} drifted");
             }
         }
+    }
+
+    /// Unknown-key convention, shared by every spec object: the published
+    /// schema is strict (`additionalProperties: false`, what clients must
+    /// send) while serde ignores unknown keys (an older helper tolerates a
+    /// newer client). `DockerConfig` follows the same rule as `SandboxSpec`.
+    #[test]
+    fn docker_config_unknown_keys_follow_the_spec_convention() {
+        let schema: serde_json::Value = serde_json::from_str(SANDBOX_SPEC_SCHEMA).unwrap();
+        for def in ["SandboxSpec", "DockerConfig"] {
+            assert_eq!(
+                schema["$defs"][def]["additionalProperties"],
+                serde_json::json!(false),
+                "{def} schema must be strict"
+            );
+        }
+        let spec: SandboxSpec =
+            serde_json::from_str(r#"{"image":"alpine","future_field":1}"#).unwrap();
+        assert_eq!(spec.image, "alpine");
+        let docker: DockerConfig =
+            serde_json::from_str(r#"{"enabled":true,"future_field":1}"#).unwrap();
+        assert!(docker.enabled);
     }
 
     #[test]
