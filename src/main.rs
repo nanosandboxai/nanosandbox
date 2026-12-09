@@ -1193,12 +1193,22 @@ mod cli {
             }
 
             let sandbox_dir = SupervisorClient::new(&name).sandbox_dir().to_path_buf();
-            let (plan, rc) = deploy_plan_for(config, &sandbox_dir)?;
+            let (plan, mut rc) = deploy_plan_for(config, &sandbox_dir)?;
+            let mut extra_mounts = extra_mounts_from_plan(&plan);
+            // Docker: same wiring as the spec path (data disk + resident exec
+            // agent). It writes into the sandbox dir, so a dry run skips it.
+            if !dry_run {
+                if let Some(agent_mount) = nanosb_cli::deploy::wire_docker(&mut rc, &sandbox_dir)? {
+                    // The guest init aborts the extra-mount loop on the first
+                    // failure; `/agent` always resolves, so mount it first.
+                    extra_mounts.insert(0, agent_mount);
+                }
+            }
             let config_json_full = serde_json::to_string(&rc)?;
             let desired_hash = sha256_hex(&config_json_full);
             let (config_json, boot_env_json) =
                 nanosb_cli::deploy::extract_boot_env(&config_json_full)?;
-            let extra_mounts_json = serde_json::to_string(&extra_mounts_from_plan(&plan))?;
+            let extra_mounts_json = serde_json::to_string(&extra_mounts)?;
 
             let client = SupervisorClient::new(&name);
             let state = client.read_state();

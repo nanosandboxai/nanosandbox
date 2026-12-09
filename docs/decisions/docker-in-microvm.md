@@ -152,6 +152,18 @@ error is a clear validation message rather than a parse failure.
 Guest delivery is `NANOSB_DOCKER` JSON, present only when Docker is configured
 and omitted otherwise.
 
+Every front door wires Docker through one host helper,
+`nanosb_host::deploy::wire_docker`: the spec path (`prepare_supervisor_spawn`,
+used by `nanosb supervise` and the helper's `create_sandbox`), `nanosb apply`,
+and the TUI. With `docker.enabled: true` it provisions the data disk
+(`ensure_docker_data_disk`) and, when the exec channel is not wired yet, stages
+the guest exec-agent (resident next to a workload `command`, or as PID 1
+without one) with the `agent` extra mount, because the exec-agent is what
+bootstraps `dockerd`. A `sandbox.yml` `docker:` block therefore needs the
+exec-agent installed in the guest-bin dir, the same as `nanosb exec`.
+`nanosb apply --dry-run` skips this wiring because it writes into the sandbox
+dir.
+
 **Tier 1 is implemented.** Setting `docker.enabled: true` provisions a sparse
 raw data disk (`disk_image: "raw"`, `fstype: "ext4"`) attached as virtio-blk
 with block_id `diskN`, mounts it at `/var/lib/docker`, writes `/etc/docker/daemon.json`, and starts

@@ -239,29 +239,10 @@ pub fn prepare_supervisor_spawn(
         }
     }
 
-    let agent_dir = sandbox_dir.join("agent");
-    let guest_path = stage_exec_agent(&agent_dir)?;
-    let exec_sock = sandbox_dir.join("exec.sock");
-    let _ = std::fs::remove_file(&exec_sock);
-    let extra_mounts = vec![runtime_config::ExtraMount {
-        tag: "agent".to_string(),
-        host_path: agent_dir.to_string_lossy().to_string(),
-        target: "/agent".to_string(),
-        readonly: false,
-    }];
-    config.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
-    config.vsock_port = Some(EXEC_VSOCK_PORT);
-    if config.command.is_none() {
-        // No workload: the agent itself is PID 1 and serves exec directly.
-        config.command = Some(guest_path);
-        config.command_args = vec![EXEC_VSOCK_PORT.to_string()];
-    } else {
-        // Workload present: keep it as PID 1 (exit/stdio/signal contract) and
-        // run the agent resident alongside it so exec still works.
-        config.exec_agent = Some(guest_path);
-    }
-
-    ensure_docker_data_disk(&mut config, &sandbox_dir)?;
+    let mut extra_mounts = vec![wire_exec_agent(&mut config, &sandbox_dir)?];
+    // The exec channel is already wired above, so this only adds the data disk;
+    // it is the same call the local front doors (`apply`, the TUI) make.
+    extra_mounts.extend(wire_docker(&mut config, &sandbox_dir)?);
 
     let extra_mounts_json = serde_json::to_string(&extra_mounts)?;
     let config_json = serde_json::to_string(&config)?;
@@ -277,6 +258,61 @@ pub fn prepare_supervisor_spawn(
         origin_json,
         timeout_secs: config.timeout_secs,
     })
+}
+
+/// Stage the guest exec-agent into `<sandbox_dir>/agent`, bridge the vsock
+/// `exec.sock`, and return the `agent` virtiofs extra mount.
+///
+/// With no workload `command` the agent becomes PID 1 and serves exec directly;
+/// with a workload, the workload stays PID 1 (exit/stdio/signal contract) and
+/// the agent runs resident alongside it (`exec_agent`). Running the agent also
+/// moves the boot env into the guest env file instead of the kernel cmdline.
+pub fn wire_exec_agent(
+    config: &mut runtime_config::SandboxConfig,
+    sandbox_dir: &Path,
+) -> anyhow::Result<runtime_config::ExtraMount> {
+    let agent_dir = sandbox_dir.join("agent");
+    let guest_path = stage_exec_agent(&agent_dir)?;
+    let exec_sock = sandbox_dir.join("exec.sock");
+    let _ = std::fs::remove_file(&exec_sock);
+    config.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
+    config.vsock_port = Some(EXEC_VSOCK_PORT);
+    if config.command.is_none() {
+        config.command = Some(guest_path);
+        config.command_args = vec![EXEC_VSOCK_PORT.to_string()];
+    } else {
+        config.exec_agent = Some(guest_path);
+    }
+    Ok(runtime_config::ExtraMount {
+        tag: "agent".to_string(),
+        host_path: agent_dir.to_string_lossy().to_string(),
+        target: "/agent".to_string(),
+        readonly: false,
+    })
+}
+
+/// Docker wiring shared by every front door (spec/helper, `nanosb apply`, the
+/// TUI) so they cannot drift. Strict no-op unless `config.docker.enabled`.
+///
+/// When enabled: provisions the `/var/lib/docker` data disk
+/// ([`ensure_docker_data_disk`]) and, if the exec channel is not wired yet
+/// (`vsock_socket` unset), stages the exec-agent via [`wire_exec_agent`] — the
+/// agent is what bootstraps dockerd in the guest. Returns the `agent` extra
+/// mount when it staged one; the caller must mount it FIRST.
+pub fn wire_docker(
+    config: &mut runtime_config::SandboxConfig,
+    sandbox_dir: &Path,
+) -> anyhow::Result<Option<runtime_config::ExtraMount>> {
+    if !config.docker.as_ref().is_some_and(|d| d.enabled) {
+        return Ok(None);
+    }
+    let agent_mount = if config.vsock_socket.is_none() {
+        Some(wire_exec_agent(config, sandbox_dir)?)
+    } else {
+        None
+    };
+    ensure_docker_data_disk(config, sandbox_dir)?;
+    Ok(agent_mount)
 }
 
 /// Free bytes available to unprivileged users on the filesystem holding `dir`.
@@ -320,7 +356,7 @@ fn warn_if_low_free_space(dir: &Path, data_size_bytes: u64) {
 /// if no `/var/lib/docker` disk-image mount already exists. Strict no-op when
 /// Docker is absent or disabled. The image is sparse and not reserved up front; see
 /// `warn_if_low_free_space`. Guest-side mkfs/mount lives in the exec-agent.
-fn ensure_docker_data_disk(
+pub fn ensure_docker_data_disk(
     config: &mut runtime_config::SandboxConfig,
     sandbox_dir: &std::path::Path,
 ) -> anyhow::Result<()> {
@@ -479,6 +515,68 @@ mod tests {
 
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         std::env::remove_var("NANOSB_HOME");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The local front doors (`nanosb apply`, the TUI) build a config from
+    /// sandbox.yml and call `wire_docker`: it must add the data disk mount and
+    /// stage the exec-agent resident next to the agent workload.
+    #[test]
+    fn wire_docker_for_local_config_adds_disk_and_resident_exec_agent() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let tmp =
+            std::env::temp_dir().join(format!("nanosb-host-wire-docker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let guest_bin = tmp.join("guest-bin");
+        std::fs::create_dir_all(&guest_bin).unwrap();
+        std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
+        std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+
+        let sandbox_dir = tmp.join("sb");
+        let mut cfg = runtime_config::SandboxConfig {
+            command: Some("claude".to_string()),
+            docker: Some(runtime_config::DockerConfig {
+                enabled: true,
+                data_size_bytes: runtime_config::DOCKER_MIN_DATA_SIZE_BYTES,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mount = wire_docker(&mut cfg, &sandbox_dir).unwrap().unwrap();
+        assert_eq!(mount.tag, "agent");
+        assert_eq!(mount.target, "/agent");
+        assert_eq!(cfg.command.as_deref(), Some("claude"));
+        assert_eq!(cfg.exec_agent.as_deref(), Some("/agent/exec-agent"));
+        assert_eq!(cfg.vsock_port, Some(EXEC_VSOCK_PORT));
+        assert!(sandbox_dir.join("agent/exec-agent").exists());
+        assert!(sandbox_dir.join("docker-data.img").exists());
+        let disks: Vec<_> = cfg
+            .mounts
+            .iter()
+            .filter(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some())
+            .collect();
+        assert_eq!(disks.len(), 1);
+
+        // Exec channel already wired (interactive TUI: agent is PID 1): only
+        // the disk is added, no second agent mount.
+        let mut cfg2 = cfg.clone();
+        cfg2.mounts.clear();
+        assert!(wire_docker(&mut cfg2, &sandbox_dir).unwrap().is_none());
+        assert_eq!(
+            cfg2.mounts
+                .iter()
+                .filter(|m| m.container_path == "/var/lib/docker")
+                .count(),
+            1
+        );
+
+        // Docker disabled: strict no-op.
+        let mut cfg3 = runtime_config::SandboxConfig::default();
+        assert!(wire_docker(&mut cfg3, &tmp.join("sb3")).unwrap().is_none());
+        assert!(cfg3.vsock_socket.is_none() && cfg3.mounts.is_empty());
+        assert!(!tmp.join("sb3").exists());
+
+        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

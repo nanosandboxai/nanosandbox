@@ -6,8 +6,9 @@
 use crate::supervisor::client::SupervisorClient;
 
 pub use nanosb_host::deploy::{
-    exec_agent_path, extract_boot_env, guest_bin_dir, prepare_supervisor_spawn, stage_exec_agent,
-    wait_for_exec_channel, wait_for_running, Origin, SupervisorSpawn, EXEC_VSOCK_PORT,
+    ensure_docker_data_disk, exec_agent_path, extract_boot_env, guest_bin_dir,
+    prepare_supervisor_spawn, stage_exec_agent, wait_for_exec_channel, wait_for_running,
+    wire_docker, wire_exec_agent, Origin, SupervisorSpawn, EXEC_VSOCK_PORT,
     SUPERVISOR_START_TIMEOUT_SECS,
 };
 
@@ -454,6 +455,44 @@ mod tests {
         let (_plan, rc) = deploy_plan_for(&config, &dir).unwrap();
         assert_eq!(rc.user.as_deref(), Some("developer"));
         assert_eq!(rc.home.as_deref(), Some("/home/developer"));
+    }
+
+    /// sandbox.yml `docker:` on the local front doors (`nanosb apply`, TUI):
+    /// `deploy_plan_for` carries the docker block and `wire_docker` adds the
+    /// `/var/lib/docker` disk plus a resident exec-agent next to the agent.
+    #[test]
+    fn deploy_plan_with_docker_wires_data_disk_and_exec_agent() {
+        let tmp =
+            std::env::temp_dir().join(format!("nanosb-deploy-test-docker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let guest_bin = tmp.join("guest-bin");
+        std::fs::create_dir_all(&guest_bin).unwrap();
+        std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
+        std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "d".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        config.sandbox.docker = Some(runtime::config::DockerConfig {
+            enabled: true,
+            data_size_bytes: runtime::config::DOCKER_MIN_DATA_SIZE_BYTES,
+            ..Default::default()
+        });
+        let sandbox_dir = tmp.join("sb");
+        let (_plan, mut rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
+        let agent_mount = wire_docker(&mut rc, &sandbox_dir).unwrap();
+        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+
+        assert_eq!(agent_mount.map(|m| m.tag).as_deref(), Some("agent"));
+        assert_eq!(rc.exec_agent.as_deref(), Some("/agent/exec-agent"));
+        assert!(rc.command.is_some_and(|c| c != "/agent/exec-agent"));
+        assert!(rc
+            .mounts
+            .iter()
+            .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some()));
+        assert!(sandbox_dir.join("docker-data.img").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

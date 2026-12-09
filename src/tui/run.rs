@@ -1596,6 +1596,24 @@ async fn spawn_supervisor_panel(
         }
     }
 
+    // Docker: same wiring as the spec path. Provisions the `/var/lib/docker`
+    // data disk and, when the exec agent is not already PID 1 (interactive),
+    // stages it resident so it can bootstrap dockerd.
+    match deploy::wire_docker(&mut rc, &sandbox_dir) {
+        Ok(Some(mount)) => exec_agent_mount = Some(mount),
+        Ok(None) => {}
+        Err(e) => {
+            if let Some(mut pm) = project_mount {
+                let _ = pm.teardown();
+            }
+            let _ = tx.send(AppEvent::SandboxFailed {
+                panel_id,
+                error: format!("Failed to set up Docker: {}", e),
+            });
+            return;
+        }
+    }
+
     let config_json = match serde_json::to_string(&rc) {
         Ok(json) => json,
         Err(e) => {
