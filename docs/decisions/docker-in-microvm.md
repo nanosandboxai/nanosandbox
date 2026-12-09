@@ -138,7 +138,9 @@ Tier 1 has no default bridge. Containers that need outbound networking must use
 default bridge requires the Tier-2 kernel. With a helper that advertises the
 `docker_bridge` capability, set `docker.network: bridge` and Docker starts with
 its default `docker0` bridge, iptables/NAT, and IPv4 forwarding (the exec-agent
-enables the bridge sysctls at boot). `docker run hello-world` works once the
+enables the bridge sysctls at boot, and passes no networking flags to
+`dockerd`: an `mtu` comes only from `daemon.json`, since a duplicate `--mtu`
+flag makes dockerd refuse to start). `docker run hello-world` works once the
 image is present because it needs no networking.
 
 **Live evidence (2026-10-19, macOS arm64, next mode).** With

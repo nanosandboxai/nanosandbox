@@ -2,7 +2,7 @@
 //! the shared `runtime_config::DockerConfig`. No I/O and no `libc`, so it is
 //! unit-testable on any host.
 
-use runtime_config::{DockerConfig, DockerStorageDriver};
+use runtime_config::{DockerConfig, DockerNetwork, DockerStorageDriver};
 
 /// Build the daemon.json document: the user's `daemon_json` object plus the
 /// `data-root` / `storage-driver` fields pinned from the typed config (they
@@ -30,20 +30,15 @@ pub fn daemon_json(cfg: &DockerConfig) -> serde_json::Value {
 }
 
 /// Build the `dockerd` argument list. Host/none: no bridge, no iptables.
-/// Bridge: no networking flags (MTU and friends come from daemon.json only).
+/// Bridge: no networking flags at all.
 pub fn dockerd_args(cfg: &DockerConfig, developer_group: bool) -> Vec<String> {
     let mut args = Vec::new();
-    match cfg.network {
-        runtime_config::DockerNetwork::Bridge => {
-            if let Some(mtu) = cfg.daemon_json.get("mtu").and_then(|v| v.as_u64()) {
-                args.push(format!("--mtu={}", mtu));
-            }
-        }
-        runtime_config::DockerNetwork::Host | runtime_config::DockerNetwork::None => {
-            args.push("--bridge=none".to_string());
-            args.push("--iptables=false".to_string());
-            args.push("--ip6tables=false".to_string());
-        }
+    // Bridge mode adds no networking flags: MTU and friends come from
+    // daemon.json only (dockerd refuses a flag that duplicates a daemon.json key).
+    if cfg.network != DockerNetwork::Bridge {
+        args.push("--bridge=none".to_string());
+        args.push("--iptables=false".to_string());
+        args.push("--ip6tables=false".to_string());
     }
     args.push(format!("--host=unix://{}", cfg.socket));
     if developer_group {
@@ -56,7 +51,6 @@ pub fn dockerd_args(cfg: &DockerConfig, developer_group: bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime_config::DockerNetwork;
     use std::collections::HashMap;
 
     #[test]
