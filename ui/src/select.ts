@@ -310,6 +310,8 @@ export class NsbSelect extends FormElement {
     this.expanded = true;
     this.rendered = true;
     await this.updateComplete;
+    // Closed again while rendering: do not start following or listening.
+    if (!this.expanded) return;
     this.anchored.show();
     nextFrame(() => {
       if (this.expanded) this.visible = true;

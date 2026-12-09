@@ -177,4 +177,22 @@ describe("nsb-row labelling and description", () => {
     await settle(row);
     expect(sw.description).toBe("Runs $SHELL -l once");
   });
+
+  it("never overrides a control's own description and clears only what it set", async () => {
+    const own = document.createElement("nsb-switch");
+    own.description = "Own description";
+    const plain = document.createElement("nsb-switch");
+    const row = await mount("nsb-row", (r) => {
+      r.label = "Auto-start";
+      r.help = "Row help";
+      r.append(own, plain);
+    });
+    await settle(row);
+    expect(own.description).toBe("Own description");
+    expect(plain.description).toBe("Row help");
+    row.help = "";
+    await settle(row);
+    expect(own.description).toBe("Own description");
+    expect(plain.description).toBe("");
+  });
 });

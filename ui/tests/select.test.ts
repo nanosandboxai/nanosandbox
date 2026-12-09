@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import "../src/select";
 import type { NsbSelect, SelectOption } from "../src/select";
 import type { ValueDetail } from "../src/text-field";
@@ -208,5 +208,16 @@ describe("nsb-select", () => {
     key(t, "ArrowDown");
     await settle(el);
     expect(el.expanded).toBe(false);
+  });
+
+  it("a hide during the opening render leaves no document listener behind", async () => {
+    const el = await select();
+    const add = vi.spyOn(document, "addEventListener");
+    const opening = el.show();
+    el.hide(false);
+    await opening;
+    await settle(el);
+    expect(add.mock.calls.filter(([type]) => type === "click")).toEqual([]);
+    add.mockRestore();
   });
 });

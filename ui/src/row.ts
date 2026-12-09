@@ -25,7 +25,8 @@ const namedByContent = (el: Element) => el.localName === "nsb-checkbox" && Boole
  * between them. Slots: default (controls), `label`, `help` (rich text).
  * A slotted kit control without a `label` of its own gets the row's label
  * as its accessible name (and follows it when the row's label changes), and
- * the row's help as its `description` (aria-describedby); clicking the label
+ * the row's help as its `description` (aria-describedby) unless it has its
+ * own; clicking the label
  * focuses the first control.
  */
 export class NsbRow extends LitElement {
@@ -103,6 +104,8 @@ export class NsbRow extends LitElement {
 
   /** Controls whose label came from this row (so it may be updated). */
   private readonly named = new WeakSet<Element>();
+  /** Controls whose description came from this row (so it may be cleared). */
+  private readonly described = new WeakSet<Element>();
 
   /** Name and describe the slotted kit controls. */
   private onSlot(): void {
@@ -112,7 +115,14 @@ export class NsbRow extends LitElement {
         el.label = this.label;
         this.named.add(el);
       }
-      if (isDescribed(el)) el.description = help;
+      if (!isDescribed(el)) continue;
+      if (help && (this.described.has(el) || !el.description)) {
+        el.description = help;
+        this.described.add(el);
+      } else if (!help && this.described.has(el)) {
+        el.description = "";
+        this.described.delete(el);
+      }
     }
   }
 
