@@ -916,8 +916,11 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Whether a pid is alive (or exists but is not signalable, i.e. EPERM).
-/// Recursive logical size of a directory tree, in bytes.
+/// Recursive on-disk size of a directory tree, in bytes.
+///
+/// On unix this counts allocated blocks, not the apparent length: the sparse
+/// Docker data disk (`docker-data.img`, 20 GiB apparent by default) lives in
+/// the sandbox dir and must only count what the guest has actually written.
 fn dir_size(path: &std::path::Path) -> u64 {
     let mut total = 0;
     if let Ok(entries) = std::fs::read_dir(path) {
@@ -927,7 +930,7 @@ fn dir_size(path: &std::path::Path) -> u64 {
                 if meta.is_dir() {
                     total += dir_size(&p);
                 } else {
-                    total += meta.len();
+                    total += allocated_size(&meta);
                 }
             }
         }
@@ -935,6 +938,18 @@ fn dir_size(path: &std::path::Path) -> u64 {
     total
 }
 
+#[cfg(unix)]
+fn allocated_size(meta: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.blocks().saturating_mul(512)
+}
+
+#[cfg(not(unix))]
+fn allocated_size(meta: &std::fs::Metadata) -> u64 {
+    meta.len()
+}
+
+/// Whether a pid is alive (or exists but is not signalable, i.e. EPERM).
 fn pid_alive(pid: i32) -> bool {
     let rc = unsafe { libc::kill(pid, 0) };
     if rc == 0 {
@@ -1545,6 +1560,24 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn dir_size_counts_allocated_bytes_of_sparse_files() {
+        let dir = std::env::temp_dir().join(format!("nanosb-dir-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        // 20 GiB apparent, nothing written: must not count toward the quota.
+        std::fs::File::create(dir.join("docker-data.img"))
+            .unwrap()
+            .set_len(20 * 1024 * 1024 * 1024)
+            .unwrap();
+        std::fs::write(dir.join("sub/real"), vec![1u8; 64 * 1024]).unwrap();
+        let size = dir_size(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(size >= 64 * 1024, "real data counted: {size}");
+        assert!(size < 16 * 1024 * 1024, "sparse image not counted: {size}");
+    }
+
     #[test]
     fn drain_only_on_graceful_stop_with_docker() {
         let mut cfg: SandboxConfig =
@@ -1592,8 +1625,14 @@ mod tests {
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("a"), vec![0u8; 100]).unwrap();
         std::fs::write(dir.join("sub").join("b"), vec![0u8; 50]).unwrap();
-        assert_eq!(dir_size(&dir), 150);
+        // Allocated bytes: whole filesystem blocks, so at least the 150 bytes
+        // written and exactly the per-file allocations summed.
+        let expected = allocated_size(&std::fs::metadata(dir.join("a")).unwrap())
+            + allocated_size(&std::fs::metadata(dir.join("sub").join("b")).unwrap());
+        let size = dir_size(&dir);
         let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(size, expected);
+        assert!(size >= 150);
     }
 
     #[test]

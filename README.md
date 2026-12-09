@@ -310,6 +310,11 @@ overridable via the `NANOSB_*` environment variables above.
   supervisor; concurrent spawns are serialized with short-lived reservations.
 - `disk` and `max_pids` are per-sandbox and enforced by the supervisor / guest
   cgroup. `max_inodes` and `io_bps` are reserved and not enforced.
+- The `disk` quota counts allocated bytes in the sandbox dir (and image
+  bundle), not apparent file sizes. With Docker enabled, the sparse
+  `docker-data.img` counts only what the in-VM daemon has written (images,
+  containers, volumes), so its 20 GiB apparent size does not trip the quota,
+  but Docker usage does count toward it.
 
 Full details: <https://nanosandboxai.github.io/docs/architecture/resource-management>.
 

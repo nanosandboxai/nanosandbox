@@ -268,6 +268,16 @@ can use the daemon. Otherwise the workload runs as root, and the socket and
 `DOCKER_CONFIG` stay root-only. Socket access is still guest-root-equivalent
 (§2): the agent is the intended privileged guest actor.
 
+**Disk quota.** The data disk image (`<sandbox_dir>/docker-data.img`) lives in
+the sandbox dir that the supervisor's per-sandbox disk quota
+(`resources.disk` / `NANOSB_SANDBOX_DISK_MB`) monitors. The quota counts
+allocated blocks (`st_blocks × 512` on unix), not apparent sizes, so the sparse
+image counts only what `dockerd` has actually written: images, containers,
+build cache and volumes all count toward the quota, and exceeding it stops the
+VM like any other sandbox write. Set `disk` with Docker's working set in mind
+(or leave it unlimited). Deleting images inside the guest does not shrink the
+image's allocation unless the guest discards the freed blocks.
+
 ## 5. Acceptance criteria mapping
 
 - **#137 AC1** — The `docker` config round-trips protocol → runtime → guest.
