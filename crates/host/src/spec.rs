@@ -195,6 +195,25 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
             preload_images: docker.preload_images.clone(),
             rootless: docker.rootless,
             socket: docker.socket.clone(),
+            // Secret: `extract_boot_env` moves these into the boot env before
+            // `config.json` is written.
+            registry_auths: if docker.enabled {
+                spec.registry
+                    .iter()
+                    .filter_map(|r| match (&r.username, &r.password) {
+                        (Some(username), Some(password)) => {
+                            Some(runtime_config::DockerRegistryAuth {
+                                host: r.host.clone(),
+                                username: username.clone(),
+                                password: password.clone(),
+                            })
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
         };
         docker_config
             .validate()

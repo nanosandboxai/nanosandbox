@@ -97,9 +97,14 @@ impl Origin {
 ///
 /// Secrets must not be persisted to disk nor placed on the supervisor command
 /// line; the env is delivered separately via the supervisor's process environment.
+/// Docker registry credentials are secrets too: they move out of
+/// `docker.registry_auths` into the env (`NANOSB_DOCKER_AUTH`, `DOCKER_CONFIG`).
 pub fn extract_boot_env(config_json: &str) -> anyhow::Result<(String, String)> {
     let mut cfg: runtime_config::SandboxConfig = serde_json::from_str(config_json)?;
-    let env = std::mem::take(&mut cfg.env);
+    let mut env = std::mem::take(&mut cfg.env);
+    if let Some(docker) = cfg.docker.as_mut() {
+        docker.move_registry_auths_into_env(&mut env);
+    }
     Ok((serde_json::to_string(&cfg)?, serde_json::to_string(&env)?))
 }
 
@@ -412,6 +417,81 @@ mod tests {
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
         std::env::remove_var("NANOSB_HOME");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn docker_registry_password_never_in_config_json() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "nanosb-host-deploy-docker-auth-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let guest_bin = tmp.join("guest-bin");
+        std::fs::create_dir_all(&guest_bin).unwrap();
+        std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
+
+        std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+        std::env::set_var("NANOSB_HOME", tmp.join("home"));
+
+        let mut spec = nanosb_protocol::SandboxSpec::new("alpine");
+        spec.name = Some("host-deploy-docker-auth-test".to_string());
+        spec.docker = Some(nanosb_protocol::DockerConfig {
+            enabled: true,
+            data_size_bytes: runtime_config::DOCKER_MIN_DATA_SIZE_BYTES,
+            ..Default::default()
+        });
+        spec.registry.push(nanosb_protocol::RegistrySpec {
+            host: "ghcr.io".to_string(),
+            insecure: false,
+            skip_tls_verify: false,
+            username: Some("u".to_string()),
+            password: Some("s3cr3t".to_string()),
+        });
+        let sp = prepare_supervisor_spawn(&spec).unwrap();
+
+        assert!(!sp.config_json.contains("s3cr3t"), "{}", sp.config_json);
+        assert!(!sp.config_json.contains("registry_auths"));
+        let env: std::collections::HashMap<String, String> =
+            serde_json::from_str(&sp.boot_env_json).unwrap();
+        let auths: Vec<runtime_config::DockerRegistryAuth> =
+            serde_json::from_str(env.get(runtime_config::DOCKER_AUTH_ENV).unwrap()).unwrap();
+        assert_eq!(auths.len(), 1);
+        assert_eq!(auths[0].host, "ghcr.io");
+        assert_eq!(auths[0].username, "u");
+        assert_eq!(auths[0].password, "s3cr3t");
+        assert_eq!(
+            env.get("DOCKER_CONFIG").map(String::as_str),
+            Some(runtime_config::DOCKER_CONFIG_DIR)
+        );
+        // Nothing under the sandbox dir (data disk image included) holds it.
+        for entry in std::fs::read_dir(&sp.sandbox_dir).unwrap().flatten() {
+            if entry.path().is_file() {
+                let body = std::fs::read(entry.path()).unwrap();
+                assert!(!body.windows(6).any(|w| w == b"s3cr3t"));
+            }
+        }
+
+        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+        std::env::remove_var("NANOSB_HOME");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn registry_creds_ignored_when_docker_disabled() {
+        let mut spec = nanosb_protocol::SandboxSpec::new("alpine");
+        spec.registry.push(nanosb_protocol::RegistrySpec {
+            host: "ghcr.io".to_string(),
+            insecure: false,
+            skip_tls_verify: false,
+            username: Some("u".to_string()),
+            password: Some("s3cr3t".to_string()),
+        });
+        let cfg = crate::spec::spec_to_config(&spec).unwrap();
+        let (cfg_json, env_json) = extract_boot_env(&serde_json::to_string(&cfg).unwrap()).unwrap();
+        assert!(!cfg_json.contains("s3cr3t"));
+        assert!(!env_json.contains("s3cr3t"));
+        assert!(!env_json.contains("DOCKER_CONFIG"));
     }
 
     #[test]

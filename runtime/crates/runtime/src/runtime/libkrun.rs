@@ -141,15 +141,22 @@ fn default_security_profile() -> String {
     "default".to_string()
 }
 
-/// Build the optional `NANOSB_DOCKER` guest env pair.
-fn docker_guest_env(docker: Option<&DockerConfig>) -> Option<(String, String)> {
-    docker.and_then(|d| match serde_json::to_string(d) {
+/// Build the optional `NANOSB_DOCKER` guest env pair. Registry credentials are
+/// never serialized into it: any still on the config move into `env` (the
+/// workload env, i.e. the secrets channel) as `NANOSB_DOCKER_AUTH`.
+fn docker_guest_env(
+    docker: Option<&DockerConfig>,
+    env: &mut HashMap<String, String>,
+) -> Option<(String, String)> {
+    let mut docker = docker.cloned()?;
+    docker.move_registry_auths_into_env(env);
+    match serde_json::to_string(&docker) {
         Ok(json) => Some(("NANOSB_DOCKER".to_string(), json)),
         Err(e) => {
             warn!("Failed to serialize docker config for guest: {}", e);
             None
         }
-    })
+    }
 }
 
 /// Build the optional `DOCKER_HOST` guest env pair when Docker is enabled.
@@ -574,7 +581,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
         "NANOSB_MOUNTS".to_string(),
         serde_json::to_string(&mounts_env_json(&config.mount_specs)).unwrap_or_default(),
     );
-    if let Some((key, value)) = docker_guest_env(config.docker.as_ref()) {
+    if let Some((key, value)) = docker_guest_env(config.docker.as_ref(), &mut env) {
         env.insert(key, value);
     }
     if let Some((key, value)) = docker_host_env(config.docker.as_ref()) {
@@ -2845,7 +2852,34 @@ mod tests {
 
     #[test]
     fn docker_guest_env_none_when_docker_absent() {
-        assert!(docker_guest_env(None).is_none());
+        assert!(docker_guest_env(None, &mut HashMap::new()).is_none());
+    }
+
+    #[test]
+    fn docker_guest_env_routes_registry_auths_out_of_nanosb_docker() {
+        let mut docker = DockerConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        docker
+            .registry_auths
+            .push(crate::config::DockerRegistryAuth {
+                host: "ghcr.io".to_string(),
+                username: "u".to_string(),
+                password: "s3cr3t".to_string(),
+            });
+        let mut env = HashMap::new();
+        let (key, json) = docker_guest_env(Some(&docker), &mut env).expect("docker env pair");
+        assert_eq!(key, "NANOSB_DOCKER");
+        assert!(!json.contains("s3cr3t"), "{json}");
+        assert!(!json.contains("registry_auths"), "{json}");
+        assert!(env
+            .get(crate::config::DOCKER_AUTH_ENV)
+            .is_some_and(|v| v.contains("s3cr3t")));
+        assert_eq!(
+            env.get("DOCKER_CONFIG").map(String::as_str),
+            Some(crate::config::DOCKER_CONFIG_DIR)
+        );
     }
 
     #[test]
@@ -2863,9 +2897,12 @@ mod tests {
             preload_images: vec!["busybox:latest".to_string()],
             rootless: true,
             socket: "/run/docker.sock".to_string(),
+            registry_auths: Vec::new(),
         };
 
-        let (key, json) = docker_guest_env(Some(&docker)).expect("docker env pair");
+        let mut env = HashMap::new();
+        let (key, json) = docker_guest_env(Some(&docker), &mut env).expect("docker env pair");
+        assert!(env.is_empty());
         assert_eq!(key, "NANOSB_DOCKER");
         let back: DockerConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(back, docker);

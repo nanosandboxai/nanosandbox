@@ -90,6 +90,22 @@ and how each is contained.
   Docker storage directory, image layers, or container metadata. `preload_images`
   must not embed secret material, and registry mirror / insecure-registry
   entries must not carry `userinfo@`; both are rejected by `validate()`.
+- **Registry credentials authenticate the daemon without touching disk.** There
+  is no Docker-specific credential field: `spec_to_config` copies every
+  `SandboxSpec.registry[]` entry with both `username` and `password` into
+  `DockerConfig.registry_auths` when Docker is enabled (`DockerRegistryAuth`'s
+  `Debug` redacts the password). `extract_boot_env` moves them into the boot env
+  as `NANOSB_DOCKER_AUTH` (plus `DOCKER_CONFIG=/run/nanosb/docker` unless the
+  user set it), the same out-of-band channel as sandbox secrets, so
+  `config.json`, `deploy.json`, the supervisor argv and `NANOSB_DOCKER` never
+  carry them; the runtime strips any left on the config before building
+  `NANOSB_DOCKER`. Like other secrets they reach the guest in the agent-share env
+  file, not on the kernel command line. The exec-agent reads and unsets
+  `NANOSB_DOCKER_AUTH` (exec sessions do not inherit it), then writes
+  `/run/nanosb/docker/config.json` atomically, mode 0640, group `developer` when
+  it exists, only once `/run` is a tmpfs; preload pulls run with
+  `DOCKER_CONFIG=/run/nanosb/docker`. Credentials are not re-resolved on
+  `nanosb restart` (the helper records no origin for them).
 
 ## 4. Current state (Tier 1 daemon + Tier 2 bridge networking)
 

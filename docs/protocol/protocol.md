@@ -278,7 +278,14 @@ depend on the runtime crate.
 - **`SandboxSpec`** — the full creation spec: `{ name?, image, cpus?,
   memory_mb?, env, mounts, network, workdir?, timeout_secs?, user?, home?,
   command?, command_args, rlimits, labels, ephemeral, pull_policy, scripts,
-  detached, replace, hostname?, secret_env, docker? }`.
+  detached, replace, hostname?, secret_env, registry, docker? }`.
+- **`RegistrySpec`** — `{ host, insecure, skip_tls_verify, username?, password? }`.
+  When `docker.enabled` is true, every entry with both `username` and
+  `password` also authenticates the in-VM Docker daemon: the credentials reach
+  the guest through the boot env (the secrets channel, `NANOSB_DOCKER_AUTH`),
+  never `config.json` or `NANOSB_DOCKER`, and the guest writes them to
+  `/run/nanosb/docker/config.json` on the `/run` tmpfs (mode 0640, group
+  `developer`). The workload gets `DOCKER_CONFIG=/run/nanosb/docker`.
 - **`DockerState`** — `starting` | `ready` | `restarting` | `failed` | `stopped`.
 - **`DockerStatus`** — `{ state, error?, restarts, updated_ms }`. The guest
   writes it atomically to `/run/nanosb/docker-status.json` (`updated_ms` is

@@ -5,8 +5,8 @@
 
 use crate::diag;
 use exec_agent::docker_plan::{
-    bridge_precheck, daemon_json, data_disk_tag, dockerd_args, ext4_fs_bytes, needs_resize,
-    ping_ok, plan_disk, select_data_disk, DiskAction, RestartBudget,
+    bridge_precheck, daemon_json, data_disk_tag, docker_auth_json, dockerd_args, ext4_fs_bytes,
+    mount_fstype, needs_resize, ping_ok, plan_disk, select_data_disk, DiskAction, RestartBudget,
 };
 use nanosb_protocol::types::{DockerState, DockerStatus};
 use runtime_config::{DockerConfig, DockerNetwork};
@@ -260,6 +260,70 @@ fn write_daemon_json(cfg: &DockerConfig) {
     }
 }
 
+/// Write the Docker client config with the registry auths to
+/// `DOCKER_CONFIG_DIR/config.json` on the `/run` tmpfs: atomically (a temp
+/// file, then rename), mode 0640, group `developer` when it exists. Refuses
+/// unless `/run` is a tmpfs, so the credentials never reach a disk. Returns
+/// whether the file is in place.
+fn write_docker_auth_config(auths: &[runtime_config::DockerRegistryAuth]) -> bool {
+    use std::io::Write as _;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
+    if mount_fstype(&mounts, "/run") != Some("tmpfs") {
+        diag("docker: /run is not a tmpfs; not writing registry credentials");
+        return false;
+    }
+    let dir = std::path::Path::new(runtime_config::DOCKER_CONFIG_DIR);
+    let gid = group_gid("developer");
+    let result = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o750))?;
+        let body = serde_json::to_vec(&docker_auth_json(auths)).map_err(std::io::Error::other)?;
+        let tmp = dir.join(".config.json.tmp");
+        let _ = std::fs::remove_file(&tmp);
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(&body)?;
+        f.sync_all()?;
+        drop(f);
+        if let Some(gid) = gid {
+            chown_group(dir, gid)?;
+            chown_group(&tmp, gid)?;
+        }
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o640))?;
+        std::fs::rename(&tmp, dir.join("config.json"))
+    })();
+    match result {
+        Ok(()) => true,
+        Err(e) => {
+            diag(&format!(
+                "docker: failed to write {}/config.json: {}",
+                runtime_config::DOCKER_CONFIG_DIR,
+                e
+            ));
+            false
+        }
+    }
+}
+
+fn group_gid(name: &str) -> Option<u32> {
+    let body = std::fs::read_to_string("/etc/group").ok()?;
+    body.lines().find_map(|line| {
+        let mut f = line.split(':');
+        (f.next() == Some(name))
+            .then(|| f.nth(1).and_then(|g| g.parse().ok()))
+            .flatten()
+    })
+}
+
+fn chown_group(path: &std::path::Path, gid: u32) -> std::io::Result<()> {
+    std::os::unix::fs::chown(path, None, Some(gid))
+}
+
 fn group_exists(name: &str) -> bool {
     std::fs::read_to_string("/etc/group")
         .map(|body| {
@@ -489,7 +553,7 @@ fn supervise(cfg: DockerConfig, child: Child) {
 /// Start `dockerd` (Tier 1: no bridge, no iptables/netfilter), wait for it to
 /// answer `/_ping`, report status, supervise it, then preload images
 /// best-effort.
-fn start_dockerd(cfg: &DockerConfig) {
+fn start_dockerd(cfg: &DockerConfig, auth_ready: bool) {
     let socket = cfg.socket.clone();
     if ping(&socket, Duration::from_secs(2)) {
         diag("docker: daemon already running; not starting dockerd");
@@ -526,7 +590,11 @@ fn start_dockerd(cfg: &DockerConfig) {
         .append(true)
         .open(DOCKERD_LOG);
     for name in &cfg.preload_images {
-        let status = std::process::Command::new("docker")
+        let mut pull = std::process::Command::new("docker");
+        if auth_ready {
+            pull.env("DOCKER_CONFIG", runtime_config::DOCKER_CONFIG_DIR);
+        }
+        let status = pull
             .args(["pull", name])
             .stdout(log_stdio(&log))
             .stderr(log_stdio(&log))
@@ -558,6 +626,9 @@ pub fn bootstrap(cfg: DockerConfig) {
     }
     ensure_runtime_dirs();
     ensure_run_tmpfs();
+    // Only after the /run tmpfs exists: the credentials must never hit a disk.
+    let auth_ready =
+        !cfg.registry_auths.is_empty() && write_docker_auth_config(&cfg.registry_auths);
     ensure_cgroup2();
     // After the /run tmpfs mount, which would hide an earlier status file.
     report(DockerState::Starting, None, 0);
@@ -581,7 +652,7 @@ pub fn bootstrap(cfg: DockerConfig) {
         return;
     }
     write_daemon_json(&cfg);
-    start_dockerd(&cfg);
+    start_dockerd(&cfg, auth_ready);
     diag(&format!(
         "docker: bootstrap complete (socket={})",
         cfg.socket

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use runtime_config::{DockerConfig, DockerNetwork, DockerStorageDriver};
+use runtime_config::{DockerConfig, DockerNetwork, DockerRegistryAuth, DockerStorageDriver};
 
 /// Build the daemon.json document: the user's `daemon_json` object plus the
 /// `data-root` / `storage-driver` fields pinned from the typed config (they
@@ -181,6 +181,61 @@ impl RestartBudget {
 pub fn bridge_precheck(network: DockerNetwork, bridge_nf_present: bool) -> Option<&'static str> {
     (network == DockerNetwork::Bridge && !bridge_nf_present)
         .then_some("guest kernel lacks bridge netfilter")
+}
+
+/// Standard-alphabet (RFC 4648) base64 with `=` padding.
+pub fn base64_encode(input: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Docker client `config.json` body: `{"auths": {"<host>": {"auth": base64("user:pass")}}}`.
+pub fn docker_auth_json(auths: &[DockerRegistryAuth]) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    for a in auths {
+        let token = base64_encode(format!("{}:{}", a.username, a.password).as_bytes());
+        map.insert(a.host.clone(), serde_json::json!({ "auth": token }));
+    }
+    serde_json::json!({ "auths": map })
+}
+
+/// Parse the `NANOSB_DOCKER_AUTH` env value. The error never echoes the input
+/// (it holds passwords).
+pub fn registry_auths_from_env(raw: &str) -> Result<Vec<DockerRegistryAuth>, String> {
+    serde_json::from_str(raw).map_err(|e| {
+        format!(
+            "invalid registry auth list (line {}, column {})",
+            e.line(),
+            e.column()
+        )
+    })
+}
+
+/// Filesystem type of the topmost mount at `target` in a `/proc/mounts` body.
+pub fn mount_fstype<'a>(mounts: &'a str, target: &str) -> Option<&'a str> {
+    mounts.lines().rev().find_map(|l| {
+        let mut f = l.split_whitespace();
+        let _src = f.next()?;
+        let tgt = f.next()?;
+        let fstype = f.next()?;
+        (tgt == target).then_some(fstype)
+    })
 }
 
 #[cfg(test)]
@@ -378,5 +433,66 @@ mod tests {
         );
         assert_eq!(bridge_precheck(DockerNetwork::Bridge, true), None);
         assert_eq!(bridge_precheck(DockerNetwork::Host, false), None);
+    }
+
+    fn auth(host: &str, user: &str, pass: &str) -> DockerRegistryAuth {
+        DockerRegistryAuth {
+            host: host.to_string(),
+            username: user.to_string(),
+            password: pass.to_string(),
+        }
+    }
+
+    #[test]
+    fn auth_json_is_base64_user_pass() {
+        let v = docker_auth_json(&[auth("ghcr.io", "u", "p")]);
+        assert_eq!(
+            v,
+            serde_json::json!({"auths": {"ghcr.io": {"auth": "dTpw"}}})
+        );
+    }
+
+    #[test]
+    fn auth_json_lists_every_host() {
+        let v = docker_auth_json(&[auth("a.io", "u", "p"), auth("b.io", "x", "y")]);
+        assert_eq!(v["auths"]["a.io"]["auth"], "dTpw");
+        assert_eq!(v["auths"]["b.io"]["auth"], "eDp5");
+    }
+
+    #[test]
+    fn base64_matches_rfc4648_vectors() {
+        for (input, want) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64_encode(input.as_bytes()), want, "{input}");
+        }
+        assert_eq!(base64_encode(&[0xfb, 0xff, 0xfe]), "+//+");
+    }
+
+    #[test]
+    fn registry_auths_from_env_parses_and_rejects_garbage() {
+        let raw = serde_json::to_string(&[auth("ghcr.io", "u", "p")]).unwrap();
+        assert_eq!(
+            registry_auths_from_env(&raw).unwrap(),
+            vec![auth("ghcr.io", "u", "p")]
+        );
+        let err = registry_auths_from_env("not json").unwrap_err();
+        assert!(!err.contains("not json"));
+    }
+
+    #[test]
+    fn mount_fstype_reads_proc_mounts() {
+        let mounts = "rootfs / virtiofs rw 0 0\ntmpfs /run tmpfs rw,nosuid 0 0\n";
+        assert_eq!(mount_fstype(mounts, "/run"), Some("tmpfs"));
+        assert_eq!(mount_fstype(mounts, "/"), Some("virtiofs"));
+        assert_eq!(mount_fstype(mounts, "/tmp"), None);
+        let shadowed = "tmpfs /run tmpfs rw 0 0\nvirtiofs /run virtiofs rw 0 0\n";
+        assert_eq!(mount_fstype(shadowed, "/run"), Some("virtiofs"));
     }
 }

@@ -376,8 +376,8 @@ mod tests {
             host: "h".to_string(),
             insecure: true,
             skip_tls_verify: true,
-            username: None,
-            password: None,
+            username: Some("ru".to_string()),
+            password: Some("rp".to_string()),
         });
         spec.rootfs = Some(RootfsSpec {
             kind: RootfsKind::LocalDir,
@@ -462,6 +462,10 @@ mod tests {
         assert_eq!(docker.preload_images, vec!["busybox:latest".to_string()]);
         assert!(!docker.rootless);
         assert_eq!(docker.socket, "/run/docker.sock");
+        assert_eq!(docker.registry_auths.len(), 1);
+        assert_eq!(docker.registry_auths[0].host, "h");
+        assert_eq!(docker.registry_auths[0].username, "ru");
+        assert_eq!(docker.registry_auths[0].password, "rp");
     }
 
     #[test]

@@ -219,12 +219,25 @@ fn apply_startup_config() {
             Err(e) => diag(&format!("exec-agent: bad NANOSB_MOUNTS: {}", e)),
         }
     }
+    // Registry credentials ride the boot env (secrets channel), never
+    // NANOSB_DOCKER. Drop the var from our env while still single-threaded so
+    // exec sessions do not inherit it; docker.rs writes them to the /run tmpfs.
+    let registry_auths = std::env::var(runtime_config::DOCKER_AUTH_ENV)
+        .ok()
+        .and_then(|raw| {
+            exec_agent::docker_plan::registry_auths_from_env(&raw)
+                .map_err(|e| diag(&format!("exec-agent: {}", e)))
+                .ok()
+        })
+        .unwrap_or_default();
+    std::env::remove_var(runtime_config::DOCKER_AUTH_ENV);
     if let Ok(docker) = std::env::var("NANOSB_DOCKER") {
         match serde_json::from_str::<runtime_config::DockerConfig>(&docker) {
             // Docker bootstrap runs on a background thread so the vsock
             // listener binds immediately: dockerd startup can take tens of
             // seconds and must not delay the exec channel.
-            Ok(cfg) => {
+            Ok(mut cfg) => {
+                cfg.registry_auths = registry_auths;
                 std::thread::spawn(move || docker::bootstrap(cfg));
             }
             Err(e) => diag(&format!("exec-agent: bad NANOSB_DOCKER: {}", e)),

@@ -923,7 +923,39 @@ pub struct DockerConfig {
     /// Docker socket path inside the VM.
     #[serde(default = "default_docker_socket")]
     pub socket: String,
+    /// Registry credentials for the in-VM daemon, copied from
+    /// `SandboxSpec.registry[]`. Secret: never persisted in `config.json` nor
+    /// sent in `NANOSB_DOCKER`; see [`DockerConfig::move_registry_auths_into_env`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub registry_auths: Vec<DockerRegistryAuth>,
 }
+
+/// One registry login for the in-VM Docker daemon. `Debug` redacts `password`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DockerRegistryAuth {
+    /// Registry host, e.g. `ghcr.io` or `localhost:5050`.
+    pub host: String,
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for DockerRegistryAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DockerRegistryAuth")
+            .field("host", &self.host)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Guest env var carrying `DockerConfig.registry_auths` (JSON array). It rides
+/// the boot env (the sandbox-secrets channel), never `config.json`.
+pub const DOCKER_AUTH_ENV: &str = "NANOSB_DOCKER_AUTH";
+
+/// Guest tmpfs directory holding the Docker client `config.json` with the
+/// registry auths; exported to the workload as `DOCKER_CONFIG`.
+pub const DOCKER_CONFIG_DIR: &str = "/run/nanosb/docker";
 
 fn default_docker_runtime() -> DockerRuntime {
     DockerRuntime::Dockerd
@@ -957,6 +989,7 @@ impl Default for DockerConfig {
             preload_images: Vec::new(),
             rootless: false,
             socket: default_docker_socket(),
+            registry_auths: Vec::new(),
         }
     }
 }
@@ -1018,6 +1051,22 @@ pub const DOCKER_MIN_DATA_SIZE_BYTES: u64 = 1024 * 1024 * 1024;
 pub const DOCKER_STATUS_PATH: &str = "/run/nanosb/docker-status.json";
 
 impl DockerConfig {
+    /// Move `registry_auths` out of this config into the boot env: the JSON
+    /// array under [`DOCKER_AUTH_ENV`] and `DOCKER_CONFIG` (unless the user
+    /// set it). No-op without auths. Callers serialize the config afterwards,
+    /// so the credentials travel only with the env (the secrets channel).
+    pub fn move_registry_auths_into_env(&mut self, env: &mut HashMap<String, String>) {
+        if self.registry_auths.is_empty() {
+            return;
+        }
+        let auths = std::mem::take(&mut self.registry_auths);
+        if let Ok(json) = serde_json::to_string(&auths) {
+            env.insert(DOCKER_AUTH_ENV.to_string(), json);
+            env.entry("DOCKER_CONFIG".to_string())
+                .or_insert_with(|| DOCKER_CONFIG_DIR.to_string());
+        }
+    }
+
     /// Validate this block against the Tier-1 Docker constraints. Returns a
     /// human-readable error (prefixed `docker:`) the caller surfaces loudly.
     /// A disabled block never fails: it has no runtime effect.
@@ -1542,6 +1591,7 @@ mod tests {
             preload_images: vec!["alpine".to_string()],
             rootless: true,
             socket: "/run/docker.sock".to_string(),
+            registry_auths: Vec::new(),
         };
         let json = serde_json::to_string(&cfg).unwrap();
         let back: DockerConfig = serde_json::from_str(&json).unwrap();
@@ -1587,6 +1637,7 @@ mod tests {
             preload_images: vec!["busybox".to_string()],
             rootless: true,
             socket: "/run/docker.sock".to_string(),
+            registry_auths: Vec::new(),
         });
         let json = serde_json::to_string(&config).unwrap();
         let back: SandboxConfig = serde_json::from_str(&json).unwrap();
@@ -1796,6 +1847,75 @@ mod tests {
             };
             assert!(c.validate().is_ok(), "{good}");
         }
+    }
+
+    fn sample_auth() -> DockerRegistryAuth {
+        DockerRegistryAuth {
+            host: "ghcr.io".to_string(),
+            username: "u".to_string(),
+            password: "s3cr3t".to_string(),
+        }
+    }
+
+    #[test]
+    fn registry_auth_debug_redacts_password() {
+        let auth = sample_auth();
+        let dbg = format!("{:?}", auth);
+        assert!(!dbg.contains("s3cr3t"), "{dbg}");
+        assert!(dbg.contains("ghcr.io") && dbg.contains("u"), "{dbg}");
+        let mut cfg = DockerConfig::default();
+        cfg.registry_auths.push(sample_auth());
+        assert!(!format!("{:?}", cfg).contains("s3cr3t"));
+    }
+
+    #[test]
+    fn docker_config_without_auths_serializes_unchanged() {
+        let json = serde_json::to_string(&DockerConfig::default()).unwrap();
+        assert!(!json.contains("registry_auths"), "{json}");
+    }
+
+    #[test]
+    fn move_registry_auths_into_env_strips_config_and_fills_env() {
+        let mut cfg = DockerConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        cfg.registry_auths.push(sample_auth());
+        let mut env = HashMap::new();
+        cfg.move_registry_auths_into_env(&mut env);
+        assert!(cfg.registry_auths.is_empty());
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("s3cr3t"));
+        let auths: Vec<DockerRegistryAuth> =
+            serde_json::from_str(env.get(DOCKER_AUTH_ENV).unwrap()).unwrap();
+        assert_eq!(auths, vec![sample_auth()]);
+        assert_eq!(
+            env.get("DOCKER_CONFIG").map(String::as_str),
+            Some(DOCKER_CONFIG_DIR)
+        );
+    }
+
+    #[test]
+    fn move_registry_auths_into_env_noop_without_auths() {
+        let mut cfg = DockerConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut env = HashMap::new();
+        cfg.move_registry_auths_into_env(&mut env);
+        assert!(env.is_empty());
+    }
+
+    #[test]
+    fn move_registry_auths_into_env_keeps_user_docker_config() {
+        let mut cfg = DockerConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        cfg.registry_auths.push(sample_auth());
+        let mut env = HashMap::from([("DOCKER_CONFIG".to_string(), "/mine".to_string())]);
+        cfg.move_registry_auths_into_env(&mut env);
+        assert_eq!(env.get("DOCKER_CONFIG").map(String::as_str), Some("/mine"));
+        assert!(env.contains_key(DOCKER_AUTH_ENV));
     }
 
     #[test]
