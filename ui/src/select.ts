@@ -256,7 +256,7 @@ export class NsbSelect extends FormElement {
 
   /** Open the list, highlighting `at` (default: the selected option). */
   async show(at?: "first" | "last"): Promise<void> {
-    if (this.isDisabled || this.expanded) return;
+    if (this.isDisabled || this.expanded || this.forced === "open") return;
     const en = this.enabled();
     const sel = this.options.findIndex((o) => o.value === this.value);
     this.active = at === "first" ? (en[0] ?? -1) : at === "last" ? (en[en.length - 1] ?? -1) : en.includes(sel) ? sel : (en[0] ?? -1);

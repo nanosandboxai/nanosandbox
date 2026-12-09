@@ -234,5 +234,10 @@ describe("nsb-select", () => {
     expect(t.getAttribute("aria-controls")).toBe(list.id);
     expect(activeLabel(el)).toContain("Codex");
     expect(parts(el, ".option.active").length).toBe(1);
+    t.click();
+    key(t, "ArrowDown");
+    await settle(el);
+    expect(el.expanded).toBe(false);
+    expect(part(el, '[role="listbox"]').classList.contains("open")).toBe(true);
   });
 });

@@ -226,6 +226,7 @@ export class NsbTable extends LitElement {
   render() {
     const n = this.selected.length;
     const all = n > 0 && n === this.rows.length;
+    const tabRow = Math.min(this.focusRow, this.rows.length - 1);
     // The row checkboxes' own `change` events stay inside the table.
     const stop = (e: Event) => e.stopPropagation();
     return html`<div class="wrap ${this.scrolled ? "scrolled" : ""}" part="scroller" @scroll=${(e: Event) => {
@@ -256,7 +257,7 @@ export class NsbTable extends LitElement {
           ${this.rows.map((r, i) => {
             const on = this.selected.includes(r.id);
             return html`<tr
-              tabindex=${i === this.focusRow ? "0" : "-1"}
+              tabindex=${i === tabRow ? "0" : "-1"}
               aria-selected=${String(on)}
               data-state=${r.state ?? nothing}
               @click=${(e: MouseEvent) => this.onRowClick(e, r, i)}

@@ -123,6 +123,14 @@ describe("nsb-table", () => {
     expect(sorts).toEqual([{ key: "name" }]);
   });
 
+  it("keeps a row in the tab order when the rows shrink", async () => {
+    const el = await table();
+    rows(el)[3].click();
+    el.rows = ROWS.slice(0, 2);
+    await settle(el);
+    expect(rows(el).map((r) => r.getAttribute("tabindex"))).toEqual(["-1", "0"]);
+  });
+
   it("the header gains its shadow once scrolled", async () => {
     const el = await table();
     const wrap = part(el, ".wrap");

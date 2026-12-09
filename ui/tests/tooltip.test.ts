@@ -88,5 +88,7 @@ describe("nsb-tooltip", () => {
     const s = surface(el);
     expect(s?.classList.contains("open")).toBe(true);
     expect(s?.hasAttribute("popover")).toBe(false);
+    await el.show();
+    expect(el.shown).toBe(false);
   });
 });

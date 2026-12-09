@@ -149,7 +149,7 @@ export class NsbMenu extends LitElement {
 
   /** Open with `at` highlighted and focus in the menu. */
   async show(at: "first" | "last" = "first"): Promise<void> {
-    if (this.expanded) return;
+    if (this.expanded || this.forced === "open") return;
     const en = this.enabled();
     this.active = (at === "first" ? en[0] : en[en.length - 1]) ?? -1;
     this.expanded = true;

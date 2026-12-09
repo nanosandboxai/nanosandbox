@@ -59,6 +59,9 @@ export function placeAnchored(anchor: Rect, size: Size, viewport: Size, o: Place
   return { top, left, up, room };
 }
 
+/** The engine has popovers and the surface is one (frozen pictures are not). */
+const inTopLayer = (surface: HTMLElement) => typeof surface.showPopover === "function" && surface.hasAttribute("popover");
+
 export interface AnchoredOptions {
   /** The component; clicks inside it are not "outside". */
   host: HTMLElement;
@@ -91,7 +94,7 @@ export class AnchoredPopover {
   show(): void {
     const surface = this.o.surface();
     if (!surface) return;
-    if (typeof surface.showPopover === "function" && !surface.matches(":popover-open")) surface.showPopover();
+    if (inTopLayer(surface) && !surface.matches(":popover-open")) surface.showPopover();
     if (!this.active) {
       this.active = true;
       window.addEventListener("scroll", this.reposition, { capture: true, passive: true });
@@ -115,7 +118,7 @@ export class AnchoredPopover {
     const surface = this.o.surface();
     const anchor = this.o.anchor();
     if (!surface || !anchor) return;
-    const topLayer = typeof surface.showPopover === "function";
+    const topLayer = inTopLayer(surface);
     const a = anchor.getBoundingClientRect();
     // Fixed and sized from the anchor before measuring: percentages in the
     // surface's own CSS would otherwise resolve against the viewport.

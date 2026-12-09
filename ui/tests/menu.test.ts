@@ -154,5 +154,8 @@ describe("nsb-menu", () => {
     expect(list(el).hasAttribute("popover")).toBe(false);
     expect(list(el).classList.contains("open")).toBe(true);
     expect(activeLabel(el)).toContain("Rename");
+    el.dispatchEvent(new MouseEvent("click"));
+    await el.show();
+    expect(el.expanded).toBe(false);
   });
 });

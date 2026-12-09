@@ -168,7 +168,7 @@ export class NsbTooltip extends LitElement {
   /** Show now (no delay). */
   async show(): Promise<void> {
     clearTimeout(this.timer);
-    if (this.shown || !this.text) return;
+    if (this.shown || !this.text || this.forced === "open") return;
     this.shown = true;
     this.rendered = true;
     document.addEventListener("keydown", this.onDocKey, true);

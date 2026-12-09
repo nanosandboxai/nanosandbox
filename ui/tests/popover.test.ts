@@ -63,6 +63,7 @@ function setup(topLayer: boolean) {
   Object.defineProperty(surface, "offsetWidth", { value: 240 });
   let shown = 0;
   if (topLayer) {
+    surface.setAttribute("popover", "manual");
     surface.showPopover = () => void shown++;
     // happy-dom does not know :popover-open; the surface starts hidden.
     Object.defineProperty(surface, "matches", { value: (sel: string) => sel !== ":popover-open" && Element.prototype.matches.call(surface, sel) });
@@ -79,6 +80,15 @@ function setup(topLayer: boolean) {
 }
 
 describe("AnchoredPopover", () => {
+  it("leaves a surface without the popover attribute in place (frozen pictures)", () => {
+    const { surface, pop, shown } = setup(true);
+    surface.removeAttribute("popover");
+    pop.show();
+    expect(shown()).toBe(0);
+    expect(surface.style.position).toBe("");
+    pop.release();
+  });
+
   it("shows in the top layer, fixed at the anchor, flipped up near the bottom", () => {
     const { surface, pop, events, shown } = setup(true);
     pop.show();
