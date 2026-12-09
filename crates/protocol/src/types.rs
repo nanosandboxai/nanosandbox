@@ -528,6 +528,31 @@ pub enum DockerRuntime {
     Containerd,
 }
 
+/// Lifecycle state of the in-VM Docker daemon, as reported by the guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockerState {
+    Starting,
+    Ready,
+    Restarting,
+    Failed,
+    Stopped,
+}
+
+/// Docker daemon status the guest writes to `/run/nanosb/docker-status.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DockerStatus {
+    pub state: DockerState,
+    /// Failure reason when `state` is `failed` (or the last restart cause).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Restarts attempted so far.
+    #[serde(default)]
+    pub restarts: u32,
+    /// Milliseconds since the UNIX epoch at the time of the write.
+    pub updated_ms: u64,
+}
+
 /// Storage driver for the in-VM Docker daemon (Epic 7 D5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -897,5 +922,18 @@ mod tests {
             serde_json::to_string(&DockerStorageDriver::FuseOverlayfs).unwrap(),
             "\"fuse-overlayfs\""
         );
+    }
+
+    #[test]
+    fn docker_status_round_trips() {
+        let st = DockerStatus {
+            state: DockerState::Ready,
+            error: None,
+            restarts: 0,
+            updated_ms: 1,
+        };
+        let json = serde_json::to_string(&st).unwrap();
+        assert_eq!(json, r#"{"state":"ready","restarts":0,"updated_ms":1}"#);
+        assert_eq!(serde_json::from_str::<DockerStatus>(&json).unwrap(), st);
     }
 }
