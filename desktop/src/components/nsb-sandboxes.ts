@@ -3,7 +3,9 @@ import { live } from "lit/directives/live.js";
 import "@nanosandbox/ui/text-field";
 import type { ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
-import { sandboxAction, sandboxesPruneStopped, toApiError } from "../ipc/client";
+import { sandboxAction, sandboxesPruneStopped } from "../ipc/client";
+import { notify } from "../notices";
+import { humanError, notifyError } from "../errors";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { SandboxAction } from "../ipc/bindings/SandboxAction";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
@@ -30,7 +32,7 @@ import {
 import "./nsb-sandbox-drawer";
 import { onManifestDrop, pickManifest } from "./nsb-import-sheet";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { confirmStyles, renderConfirm, type Confirm } from "./confirm";
+import { confirmStyles, failedTitle, renderConfirm, type Confirm } from "./confirm";
 import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
 
 /** Tooltip of Import sandbox.yml. */
@@ -82,7 +84,6 @@ export class NsbSandboxes extends LitElement {
     selected: {},
     now: { type: Number },
     confirm: { state: true },
-    notice: { state: true },
     cpuHistory: { state: true },
     importPath: { state: true }
   };
@@ -95,7 +96,6 @@ export class NsbSandboxes extends LitElement {
   selected: string | null = null;
   now = Date.now();
   confirm: Confirm | null = null;
-  notice: string | null = null;
   /** The last SPARK_SAMPLES CPU readings per sandbox (from `metrics` updates). */
   cpuHistory: Record<string, number[]> = {};
   /** The manifest the Import sheet shows, or null when it is closed. */
@@ -334,14 +334,6 @@ export class NsbSandboxes extends LitElement {
       color: var(--text-muted);
       font-size: 12.5px;
     }
-    .notice {
-      margin: 0 16px 10px;
-      padding: 6px 10px;
-      border-radius: 6px;
-      font-size: 12px;
-      background: rgba(241, 76, 76, 0.1);
-      color: var(--err);
-    }
   `;
 
   connectedCallback(): void {
@@ -353,7 +345,10 @@ export class NsbSandboxes extends LitElement {
       if (this.selected === null) this.importPath = path;
     })
       .then((u) => (this.isConnected ? (this.unlistenDrop = u) : u()))
-      .catch((err: unknown) => (this.notice = `Drag-and-drop unavailable: ${toApiError(err).message}`));
+      .catch((err: unknown) => {
+        const h = humanError(err, "Drag-and-drop unavailable");
+        notify({ tone: "warning", title: h.title, detail: h.detail, raw: h.raw, source: "sandboxes" });
+      });
   }
 
   disconnectedCallback(): void {
@@ -370,7 +365,7 @@ export class NsbSandboxes extends LitElement {
       const path = await pickManifest();
       if (path !== null) this.importPath = path;
     } catch (err) {
-      this.notice = toApiError(err).message;
+      notifyError("Could not open sandbox.yml", err, { source: "sandboxes" });
     }
   }
 
@@ -411,7 +406,7 @@ export class NsbSandboxes extends LitElement {
   /** Ask for confirmation when the action is destructive, else run it. */
   requestAction(name: string, action: SandboxAction): void {
     if (!needsConfirm(action)) {
-      void this.run(() => sandboxAction(name, action));
+      void this.run(`Could not ${ACTION_LABEL[action].toLowerCase()} ${name}`, () => sandboxAction(name, action));
       return;
     }
     this.confirm = {
@@ -443,19 +438,19 @@ export class NsbSandboxes extends LitElement {
     };
   }
 
-  private async run(fn: () => Promise<void>): Promise<void> {
-    this.notice = null;
+  /** Run an action; a failure is notified under `doing` ("Could not stop web"). */
+  private async run(doing: string, fn: () => Promise<void>): Promise<void> {
     try {
       await fn();
     } catch (err) {
-      this.notice = toApiError(err).message;
+      notifyError(doing, err, { source: "sandboxes" });
     }
   }
 
   private async confirmed(): Promise<void> {
     const c = this.confirm;
     this.confirm = null;
-    if (c) await this.run(c.run);
+    if (c) await this.run(failedTitle(c), c.run);
   }
 
   private rowAction(row: SandboxRow, a: ActionButton): void {
@@ -520,10 +515,9 @@ export class NsbSandboxes extends LitElement {
   /** `/logs n`: select `name` and show its drawer's Logs tab with the last `tail` lines. */
   async openLogs(name: string, tail: number): Promise<void> {
     if (!this.rows.some((r) => r.name === name)) {
-      this.notice = `${name} is not in the sandbox list, so its logs cannot be shown.`;
+      notify({ tone: "warning", title: `No logs for ${name}`, detail: `${name} is not in the sandbox list, so its logs cannot be shown.`, source: "sandboxes" });
       return;
     }
-    this.notice = null;
     this.selected = name;
     await this.updateComplete;
     await this.renderRoot.querySelector<NsbSandboxDrawer>("nsb-sandbox-drawer")?.showLogs(tail);
@@ -556,7 +550,6 @@ export class NsbSandboxes extends LitElement {
           )}
         </div>
       </div>
-      ${this.notice ? html`<div class="notice" role="alert">${this.notice}</div>` : nothing}
       <div class="split ${selected ? "open" : ""}">
         <div class="tablewrap">
           ${rows.length === 0

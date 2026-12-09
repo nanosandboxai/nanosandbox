@@ -14,6 +14,7 @@ import type { NsbRow } from "@nanosandbox/ui/row";
 import type { NsbSelect } from "@nanosandbox/ui/select";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { NsbCard } from "@nanosandbox/ui/card";
+import { noticeStore } from "../src/notices";
 
 type El = InstanceType<typeof NsbSettings>;
 
@@ -137,6 +138,7 @@ function change<T>(target: Element | null | undefined, detail: T): void {
 
 afterEach(() => {
   document.body.innerHTML = "";
+  noticeStore.reset();
   clearIpc();
   resetSettingsForTests();
 });
@@ -297,11 +299,13 @@ describe("nsb-settings", () => {
     await vi.waitFor(() => expect(b.revealed).toEqual(["Logs"]));
     b.revealError = { code: "NotFound", message: "/Users/me/.nanosandbox/sandboxes does not exist yet" };
     root?.querySelector<HTMLElement>('nsb-button[label="Reveal Desktop data"]')?.click();
-    await vi.waitFor(() => expect(text(page(el).shadowRoot?.querySelector('[role="status"]'))).toContain("does not exist yet"));
+    await vi.waitFor(() => expect(noticeStore.items[0]?.detail).toContain("does not exist yet"));
+    expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not show it in the file manager" });
     const writes: string[] = [];
     Object.defineProperty(navigator, "clipboard", { value: { writeText: async (t: string) => void writes.push(t) }, configurable: true });
     root?.querySelector<HTMLElement>('nsb-button[label="Copy NANOSB_HOME path"]')?.click();
     await vi.waitFor(() => expect(writes).toEqual(["/Users/me/.nanosandbox"]));
+    await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "Path copied", detail: "/Users/me/.nanosandbox" }));
   });
 
   it("warns_when_the_runtime_is_older_than_the_app", async () => {
@@ -441,7 +445,7 @@ describe("sandbox defaults section", () => {
     change(cpus, { value: "4" });
     await vi.waitFor(() => expect(b.patches).toEqual([{ defaults: { cpus: 4 } }]));
     await vi.waitFor(() => expect(cpus.value).toBe(""));
-    expect(text(page(el).shadowRoot?.querySelector('[role="alert"]'))).toContain("read-only");
+    expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not save vCPUs", detail: "settings.json is read-only." });
     cpus.value = "-1";
     change(cpus, { value: "-1" });
     await settle(page(el));
@@ -458,6 +462,6 @@ describe("sandbox defaults section", () => {
     change(perm, { value: "allow-all" });
     await vi.waitFor(() => expect(b.patches).toHaveLength(1));
     await settle(page(el));
-    expect(text(page(el).shadowRoot?.querySelector('[role="alert"]'))).toContain("is not valid");
+    expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not save permissions", detail: "defaults.permissions 'root' is not valid." });
   });
 });

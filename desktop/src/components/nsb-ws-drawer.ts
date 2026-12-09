@@ -1,4 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
+import { notify } from "../notices";
+import { notifyError } from "../errors";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { boxSizing } from "../styles/shared";
@@ -31,7 +33,8 @@ export const WORKSPACE_UPLOAD_DEST = "/home/developer/.uploads";
  * Workspace's splitter): the focused pane's
  * facts, its changed files (`git status` of the project clone), View diff /
  * Upload / Env, and the MCP servers from `sandbox.yml`. Fires `nsb-show`
- * (detail: ShowDetail) with diff/env/upload output and failures. Upload
+ * (detail: ShowDetail) with the diff / env output; upload results and
+ * failures are notifications (`notify`). Upload
  * uses the Files tab's upload rules (same plan, size limit and symlink rules)
  * into [`WORKSPACE_UPLOAD_DEST`] of the focused pane's sandbox (created
  * first; a failure to create it is shown), with progress here.
@@ -210,9 +213,9 @@ export class NsbWsDrawer extends LitElement {
       return;
     }
     this.upload = null;
-    const skipped = p.skipped.length > 0 ? `\nSkipped ${p.skipped.length}: ${p.skipped.join(", ")}` : "";
-    if (p.error) this.show(`Upload to ${p.sandbox} failed: ${p.error}${skipped}`, true);
-    else this.show(`Uploaded ${fileSize(p.sent)} into ${p.sandbox}:${WORKSPACE_UPLOAD_DEST}${skipped}`);
+    const skipped = p.skipped.length > 0 ? `Skipped ${p.skipped.length}: ${p.skipped.join(", ")}.` : undefined;
+    if (p.error) notifyError(`Upload to ${p.sandbox} failed`, { code: "Internal", message: p.error }, { source: "workspace-drawer" });
+    else notify({ tone: "success", title: `Uploaded ${fileSize(p.sent)} into ${p.sandbox}:${WORKSPACE_UPLOAD_DEST}`, detail: skipped, source: "workspace-drawer" });
   }
 
   /** Upload host paths into the focused pane's sandbox. */
@@ -221,7 +224,7 @@ export class NsbWsDrawer extends LitElement {
     if (!pane || paths.length === 0) return;
     const blocked = uploadBlocked(this.capabilities);
     if (blocked) {
-      this.show(blocked, true);
+      notify({ tone: "warning", title: "Upload unavailable", detail: blocked, source: "workspace-drawer" });
       return;
     }
     this.starting = true;
@@ -233,7 +236,7 @@ export class NsbWsDrawer extends LitElement {
       this.early.clear();
       if (seen) this.onProgress(seen);
     } catch (err) {
-      this.show(`Upload to ${pane.sandbox} failed: ${toApiError(err).message}`, true);
+      notifyError(`Upload to ${pane.sandbox} failed`, err, { source: "workspace-drawer" });
     } finally {
       this.starting = false;
       this.early.clear();
@@ -246,7 +249,7 @@ export class NsbWsDrawer extends LitElement {
       if (picked === null) return;
       await this.uploadPaths(Array.isArray(picked) ? picked : [picked]);
     } catch (err) {
-      this.show(`Upload failed: ${toApiError(err).message}`, true);
+      notifyError("Could not choose files to upload", err, { source: "workspace-drawer" });
     }
   }
 
@@ -289,15 +292,16 @@ export class NsbWsDrawer extends LitElement {
     }
   }
 
-  private show(text: string, error = false): void {
-    this.dispatchEvent(new CustomEvent<ShowDetail>("nsb-show", { detail: { text, error }, bubbles: true, composed: true }));
+  /** Content for the Workspace's output area (diff, env); outcomes are notifications. */
+  private show(text: string): void {
+    this.dispatchEvent(new CustomEvent<ShowDetail>("nsb-show", { detail: { text, error: false }, bubbles: true, composed: true }));
   }
 
   private async viewDiff(id: number): Promise<void> {
     try {
       this.show(await paneDiff(id));
     } catch (err) {
-      this.show(`Diff failed: ${toApiError(err).message}`, true);
+      notifyError("Could not show the diff", err, { source: "workspace-drawer" });
     }
   }
 
@@ -310,7 +314,7 @@ export class NsbWsDrawer extends LitElement {
           : ["Environment variables:", ...vars.map((v) => `  ${v.key}=${v.masked}`)].join("\n")
       );
     } catch (err) {
-      this.show(`Env failed: ${toApiError(err).message}`, true);
+      notifyError("Could not list the environment", err, { source: "workspace-drawer" });
     }
   }
 

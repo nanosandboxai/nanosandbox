@@ -9,6 +9,12 @@ export interface Confirm {
   run: () => Promise<void>;
 }
 
+/** The notification title when `c` fails: "Remove web?" → "Could not remove web". */
+export function failedTitle(c: Confirm): string {
+  const what = c.title.replace(/\?$/, "");
+  return `Could not ${what.charAt(0).toLowerCase()}${what.slice(1)}`;
+}
+
 /** Event a drawer tab fires (bubbling, composed) to ask its host to confirm. */
 export const CONFIRM_EVENT = "nsb-confirm";
 

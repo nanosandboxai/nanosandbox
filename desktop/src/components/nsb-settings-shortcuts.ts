@@ -1,7 +1,7 @@
-import { LitElement, css, html, nothing } from "lit";
+import { LitElement, css, html } from "lit";
+import { notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
-import { toApiError } from "../ipc/client";
 import type { Settings } from "../ipc/bindings/Settings";
 import {
   ACTIONS,
@@ -79,7 +79,6 @@ export class NsbSettingsShortcuts extends LitElement {
   static properties = {
     query: {},
     settings: { attribute: false },
-    error: { state: true },
     pending: { state: true },
     asking: { state: true },
     saving: { state: true }
@@ -87,7 +86,6 @@ export class NsbSettingsShortcuts extends LitElement {
 
   query = "";
   settings: Settings = defaultSettings();
-  error: string | null = null;
   pending: Pending | null = null;
   /** The Reset all confirm is open. */
   asking = false;
@@ -130,9 +128,8 @@ export class NsbSettingsShortcuts extends LitElement {
     this.saving = true;
     try {
       await patchSettings({ shortcuts: map });
-      this.error = null;
     } catch (err) {
-      this.error = toApiError(err).message;
+      notifyError("Could not save the shortcuts", err, { source: "settings" });
     } finally {
       this.pending = null;
       this.saving = false;
@@ -251,7 +248,6 @@ export class NsbSettingsShortcuts extends LitElement {
     const rows = SHORTCUT_ROWS.filter((r) => !(mac && r.ids.some((id) => MENU_OWNED.has(id))));
     const custom = Object.keys(this.map).some((id) => ACTIONS.some((a) => a.id === id));
     return html`<nsb-section heading="Keyboard shortcuts" sub="Click a shortcut and press the keys you want. Esc cancels, Backspace clears. Changes apply right away.">
-        ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
         <nsb-card role="region" aria-label="Keyboard shortcuts" heading="Keyboard shortcuts" class=${cardHit("shortcuts", "Keyboard shortcuts", q)} data-setting="Keyboard shortcuts">
           <nsb-button slot="actions" size="sm" variant="outline" ?disabled=${!custom || this.saving} @click=${() => (this.asking = true)}>Reset all</nsb-button>
           ${rows.map((r) => this.renderRow(r, mac))} ${this.renderLocked(mac)}

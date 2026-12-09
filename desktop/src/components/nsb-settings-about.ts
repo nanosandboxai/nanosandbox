@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
+import { notifyError } from "../errors";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { boxSizing } from "../styles/shared";
-import { toApiError } from "../ipc/client";
 import type { SettingsSnapshot } from "../ipc/bindings/SettingsSnapshot";
 import { findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
@@ -11,13 +11,11 @@ import logoUrl from "../assets/logo.svg";
 export class NsbSettingsAbout extends LitElement {
   static properties = {
     query: {},
-    snap: { attribute: false },
-    note: { state: true }
+    snap: { attribute: false }
   };
 
   query = "";
   snap: SettingsSnapshot | null = null;
-  note: string | null = null;
 
   static styles = [
     boxSizing,
@@ -41,9 +39,8 @@ export class NsbSettingsAbout extends LitElement {
   private async open(url: string): Promise<void> {
     try {
       await openUrl(url);
-      this.note = null;
     } catch (err) {
-      this.note = `Could not open ${url}: ${toApiError(err).message}`;
+      notifyError(`Could not open ${url}`, err, { source: "settings" });
     }
   }
 
@@ -74,7 +71,6 @@ export class NsbSettingsAbout extends LitElement {
             ${findRow("about", "Docs", q, this.link(s.docs))}
           </nsb-card>`
         : nothing}
-      ${this.note ? html`<div class="notice" role="alert">${this.note}</div>` : nothing}
     </nsb-section>`;
   }
 }

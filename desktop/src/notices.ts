@@ -141,5 +141,16 @@ export function notify(o: NotifyOptions): Notice {
   return noticeStore.notify(o);
 }
 
+/**
+ * `notify` a message the core wrote as text (a command's reply, a teardown
+ * report): its first line is the title (without a final period), the rest
+ * the detail.
+ */
+export function notifyText(text: string, tone: NoticeTone, source = "workspace"): Notice {
+  const [first = "", ...rest] = text.trim().split("\n");
+  const detail = rest.join("\n").trim();
+  return notify({ tone, title: first.trim().replace(/\.$/, ""), detail: detail === "" ? undefined : detail, source });
+}
+
 /** Ask the toolbar's bell to open (the toaster's "+N more"). */
 export const OPEN_BELL_EVENT = "nsb-open-notifications";

@@ -25,7 +25,7 @@ test("images_pull_via_the_dialog_shows_progress_then_completes", async ({ page }
   await dialog.getByRole("button", { name: "Pull", exact: true }).click();
   await expect(dialog.getByRole("status")).toContainText("Pulling alpine:3.20");
   await expect(view.getByRole("dialog", { name: "Pull image" })).toBeHidden();
-  await expect(view.locator(".note")).toContainText("Pulled alpine:3.20.");
+  await expect(page.locator("nsb-app-toaster nsb-toast")).toContainText("Pulled alpine:3.20");
 });
 
 test("images_closing_the_pull_dialog_keeps_the_pull_running", async ({ page }) => {

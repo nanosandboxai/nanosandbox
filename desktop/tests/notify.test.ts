@@ -238,6 +238,8 @@ describe("plain-language errors", () => {
     expect([mib(785), mib(1024), mib(2048), mib(1536)]).toEqual(["785 MB", "1 GB", "2 GB", "1.5 GB"]);
     expect(plainMessage("unexpected response: invalid_state: busy")).toBe("Busy.");
     expect(plainMessage("Already done!")).toBe("Already done!");
+    // A file or key name keeps its case.
+    expect(plainMessage("invalid_state: settings.json is read-only")).toBe("settings.json is read-only.");
   });
 });
 

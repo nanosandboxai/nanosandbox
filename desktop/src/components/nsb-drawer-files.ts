@@ -1,4 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
+import { notify } from "../notices";
+import { notifyError } from "../errors";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -169,10 +171,18 @@ export class NsbDrawerFiles extends LitElement {
     }
   }
 
+  /** Upload progress: shown inline while it runs; the outcome is a notification. */
   private onProgress(p: UploadProgress): void {
     if (p.sandbox !== this.sandbox) return;
-    this.upload = p;
-    if (p.done && !p.error) void this.load(this.path);
+    const skipped = p.skipped.length > 0 ? `Skipped ${p.skipped.length}: ${p.skipped.join(", ")}.` : undefined;
+    if (p.error) {
+      this.upload = null;
+      notifyError(`Upload into ${this.sandbox} failed`, { code: "Internal", message: p.error }, { source: "drawer-files" });
+    } else if (p.done) {
+      this.upload = null;
+      notify({ tone: "success", title: `Uploaded ${fileSize(p.sent)} into ${this.sandbox}:${this.path}`, detail: skipped, source: "drawer-files" });
+      void this.load(this.path);
+    } else this.upload = p;
   }
 
   /** List `path` (and close any preview). */
@@ -197,9 +207,8 @@ export class NsbDrawerFiles extends LitElement {
     }
     try {
       this.preview = await fsRead(this.sandbox, entry.path, FS_PREVIEW_BYTES);
-      this.error = null;
     } catch (err) {
-      this.error = toApiError(err).message;
+      notifyError(`Could not open ${entry.name}`, err, { source: "drawer-files" });
     }
   }
 
@@ -207,16 +216,15 @@ export class NsbDrawerFiles extends LitElement {
   async uploadPaths(paths: string[]): Promise<void> {
     const blocked = uploadBlocked(this.capabilities);
     if (blocked) {
-      this.error = blocked;
+      notify({ tone: "warning", title: "Upload unavailable", detail: blocked, source: "drawer-files" });
       return;
     }
     if (paths.length === 0) return;
     try {
       const h = await fsUpload(this.sandbox, paths, this.path);
       this.upload = { upload_id: h.upload_id, sandbox: this.sandbox, file: "", sent: 0, total: 0, done: false, error: null, skipped: [] };
-      this.error = null;
     } catch (err) {
-      this.error = toApiError(err).message;
+      notifyError(`Could not upload into ${this.sandbox}`, err, { source: "drawer-files" });
     }
   }
 
@@ -226,16 +234,14 @@ export class NsbDrawerFiles extends LitElement {
       if (picked === null) return;
       await this.uploadPaths(Array.isArray(picked) ? picked : [picked]);
     } catch (err) {
-      this.error = toApiError(err).message;
+      notifyError("Could not choose files to upload", err, { source: "drawer-files" });
     }
   }
 
   private renderUpload() {
     const u = this.upload;
     if (!u) return nothing;
-    if (u.error) return html`<div class="notice" role="alert">Upload failed: ${u.error}</div>`;
     const skipped = u.skipped.length > 0 ? html` · skipped ${u.skipped.length} (${u.skipped.join(", ")})` : nothing;
-    if (u.done) return html`<div class="note">Uploaded ${fileSize(u.sent)} into ${this.path}${skipped}</div>`;
     const pct = percent(u.sent, u.total);
     return html`<div class="note" role="status">
       Uploading ${u.file || "…"} <span class="meter"><i style="width:${pct}%"></i></span> ${pct}%${skipped}

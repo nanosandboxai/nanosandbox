@@ -1,4 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
+import { notify } from "../notices";
+import { notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import "@nanosandbox/ui/text-field";
 import { NsbTextField, type ValueDetail } from "@nanosandbox/ui/text-field";
@@ -24,7 +26,6 @@ export class NsbDrawerEnv extends LitElement {
     keys: { state: true },
     key: { state: true },
     error: { state: true },
-    note: { state: true },
     busy: { state: true }
   };
 
@@ -33,7 +34,6 @@ export class NsbDrawerEnv extends LitElement {
   /** The new secret's name (the value lives only in the password input). */
   key = "";
   error: string | null = null;
-  note: string | null = null;
   busy = false;
 
   static styles = css`
@@ -68,7 +68,6 @@ export class NsbDrawerEnv extends LitElement {
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     if (changed.has("sandbox") && changed.get("sandbox") !== undefined && this.isConnected) {
-      this.note = null;
       void this.load();
     }
   }
@@ -105,10 +104,10 @@ export class NsbDrawerEnv extends LitElement {
     try {
       await secretSet(this.sandbox, key, value);
       this.key = "";
-      this.note = `${key} set.`;
       this.error = null;
+      notify({ tone: "success", title: `${key} set in ${this.sandbox}`, source: "drawer-env" });
     } catch (err) {
-      this.error = toApiError(err).message;
+      notifyError(`Could not set ${key}`, err, { source: "drawer-env" });
     } finally {
       this.busy = false;
     }
@@ -122,7 +121,7 @@ export class NsbDrawerEnv extends LitElement {
       label: "Remove",
       run: async () => {
         await secretRemove(this.sandbox, key);
-        this.note = `${key} removed.`;
+        notify({ tone: "success", title: `${key} removed from ${this.sandbox}`, source: "drawer-env" });
         await this.load();
       }
     });
@@ -135,7 +134,6 @@ export class NsbDrawerEnv extends LitElement {
         <div class="sub">Runtime secret store · values are never shown</div>
       </div>
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
-      ${this.note ? html`<div class="note" role="status">${this.note}</div>` : nothing}
       ${this.keys.length === 0
         ? html`<div class="empty">No secrets in ${this.sandbox}.</div>`
         : html`<table>

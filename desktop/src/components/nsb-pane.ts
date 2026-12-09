@@ -479,8 +479,9 @@ export class NsbPane extends LitElement {
     this.menuOpen = false;
     try {
       await this.copy();
+      notify({ tone: "success", title: "Copied the pane's output to the clipboard", source: "pane" });
     } catch (err) {
-      console.warn(`nanosb: copy failed: ${toApiError(err).message}`);
+      notifyError("Could not copy the pane's output", err, { source: "pane" });
     }
   }
 

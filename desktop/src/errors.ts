@@ -38,12 +38,13 @@ export function mib(n: number): string {
   return `${gb} GB`;
 }
 
-/** The message without its code prefixes, as a sentence: capitalised, ending in a period. */
+/** The message without its code prefixes, as a sentence: a plain first word capitalised, ending in a period. */
 export function plainMessage(message: string): string {
   let m = message.trim().split("\n", 1)[0].trim();
   for (let p = m.match(PREFIX); p; p = m.match(PREFIX)) m = m.slice(p[0].length);
   if (m === "") return "";
-  m = m[0].toUpperCase() + m.slice(1);
+  // Capitalise a plain first word only: a file or key name keeps its case.
+  if (/^[a-z]+\b(?![.\/_-])/.test(m)) m = m[0].toUpperCase() + m.slice(1);
   return /[.!?]$/.test(m) ? m : `${m}.`;
 }
 

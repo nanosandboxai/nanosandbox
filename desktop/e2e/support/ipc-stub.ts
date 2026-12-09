@@ -504,8 +504,13 @@ class StubBackend {
       case "pty_resize":
       case "pty_ack":
       case "pty_close":
-      case "sandbox_action":
       case "plugin:opener|open_url":
+        return null;
+      case "sandbox_action":
+        // A runtime refusal for the notifications test (e2e/notify.spec.ts).
+        if (args.name === "web-preview" && args.action === "kill") {
+          throw { code: "Conflict", message: "invalid_state: sandbox 'web-preview' is busy" } satisfies ApiError;
+        }
         return null;
       case "pty_open":
         return this.ptyOpen(typeof args.paneId === "number" ? args.paneId : -1, args.onData);

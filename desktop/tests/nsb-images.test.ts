@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ImagePullEvent } from "../src/ipc/bindings/ImagePullEvent";
 import type { ImageRow } from "../src/ipc/bindings/ImageRow";
 import type { NsbDialog } from "@nanosandbox/ui/dialog";
@@ -59,6 +59,13 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
 
 await import("../src/components/nsb-images");
 const lib = await import("../src/images");
+const { noticeStore } = await import("../src/notices");
+
+/** The latest notification as `title · detail`. */
+function last(): string {
+  const n = noticeStore.items[0];
+  return n ? `${n.title} · ${n.detail ?? ""}` : "";
+}
 
 type Lit = HTMLElement & { updateComplete: Promise<boolean> };
 
@@ -108,6 +115,7 @@ async function typeReference(el: HTMLElement & { updateComplete: Promise<boolean
 }
 
 describe("nsb-images with the images capability", () => {
+  beforeEach(() => noticeStore.reset());
   it("renders_the_sketch_table_without_the_banner", async () => {
     const el = await mount();
     const head = [...(el.shadowRoot?.querySelectorAll("th") ?? [])].map((t) => t.textContent);
@@ -181,7 +189,7 @@ describe("nsb-images with the images capability", () => {
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["imageList"]));
     await settle(el);
     expect(pullDialog(el)?.open).toBe(false);
-    expect(text(el)).toContain("Pulled alpine:3.20.");
+    expect(last()).toContain("Pulled alpine:3.20");
     el.remove();
   });
 
@@ -228,7 +236,7 @@ describe("nsb-images with the images capability", () => {
     expect(pullDialog(el)?.textContent).toContain("Pulling node:22");
     el.pulling = false;
     ipc.pulls[0]({ kind: "End", error: null, cancelled: false });
-    await vi.waitFor(() => expect(text(el)).toContain("Pulled node:22."));
+    await vi.waitFor(() => expect(last()).toContain("Pulled node:22"));
     el.remove();
   });
 
@@ -240,7 +248,7 @@ describe("nsb-images with the images capability", () => {
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["imagePullCancel", 1]));
     ipc.pulls[0]({ kind: "End", error: null, cancelled: true });
     await settle(el);
-    expect(text(el)).toContain("cancelled; nothing was kept");
+    expect(last()).toBe("Pull of alpine:3.20 cancelled · Nothing was kept.");
 
     await el.startPull("node:22");
     el.remove();
@@ -256,16 +264,16 @@ describe("nsb-images with the images capability", () => {
     ipc.pulls[0]({ kind: "End", error: "manifest unknown", cancelled: false });
     await vi.waitFor(() => expect(pullDialog(el)?.querySelector('[role="alert"]')?.textContent).toBe("Pull of nope:1 failed: manifest unknown"));
     expect(pullDialog(el)?.open).toBe(true);
-    // Not on the page.
-    expect([...(el.shadowRoot?.children ?? [])].some((c) => c.classList.contains("notice"))).toBe(false);
+    // Not a notification as well.
+    expect(noticeStore.items.some((n) => n.tone === "error")).toBe(false);
     el.remove();
   });
 
-  it("a_failed_pull_with_the_dialog_closed_says_why_on_the_page", async () => {
+  it("a_failed_pull_with_the_dialog_closed_is_notified", async () => {
     const el = await mount();
     await el.startPull("nope:1");
     ipc.pulls[0]({ kind: "End", error: "manifest unknown", cancelled: false });
-    await vi.waitFor(() => expect(text(el)).toContain("Pull of nope:1 failed: manifest unknown"));
+    await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not pull nope:1", detail: "Manifest unknown." }));
     el.remove();
   });
 
@@ -319,7 +327,7 @@ describe("nsb-images with the images capability", () => {
     kitButton(d, "Prune").click();
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["imagePrune"]));
     await settle(el);
-    expect(text(el)).toContain("Removed 1 image · freed 78 MB.");
+    expect(last()).toBe("Removed 1 image · Freed 78 MB.");
     el.remove();
   });
 });

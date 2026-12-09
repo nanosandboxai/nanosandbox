@@ -1,4 +1,6 @@
 import { LitElement, html, nothing } from "lit";
+import { notify } from "../notices";
+import { notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
 import { agentsCatalog, toApiError } from "../ipc/client";
@@ -31,16 +33,13 @@ export class NsbSettingsDefaults extends LitElement {
     query: {},
     settings: { attribute: false },
     catalog: { state: true },
-    error: { state: true },
-    saved: { state: true }
+    error: { state: true }
   };
 
   query = "";
   settings: Settings = defaultSettings();
   catalog: AgentOption[] = [];
   error: string | null = null;
-  /** The last saved change, for the status line. */
-  saved: string | null = null;
 
   static styles = [boxSizing, settingsStyles];
 
@@ -66,10 +65,9 @@ export class NsbSettingsDefaults extends LitElement {
     try {
       await patchSettings(patch);
       this.error = null;
-      this.saved = `Saved: ${what}`;
+      notify({ tone: "success", title: `Saved: ${what}`, source: "settings" });
     } catch (err) {
-      this.error = toApiError(err).message;
-      this.saved = null;
+      notifyError(`Could not save ${what}`, err, { source: "settings" });
       restore?.();
       // Re-render even when the message is the same, so live() puts a kit
       // control that already moved back on the saved value.
@@ -215,7 +213,6 @@ export class NsbSettingsDefaults extends LitElement {
       ${this.renderNew()} ${this.renderModels()} ${this.renderResources()}
       <div class="actions">
         <nsb-button variant="outline" @click=${() => void this.save({ defaults: null }, "built-in defaults")}>Reset to built-in defaults</nsb-button>
-        ${this.saved ? html`<span class="note" role="status">${this.saved}</span>` : nothing}
       </div>
     </nsb-section>`;
   }

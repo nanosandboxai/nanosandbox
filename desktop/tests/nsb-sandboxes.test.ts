@@ -29,6 +29,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
 
 const { IMPORT_TITLE, NsbSandboxes, SPARK_SAMPLES, sparkHeight } = await import("../src/components/nsb-sandboxes");
 const { applyPatch, filterRows, runningCount } = await import("../src/sandboxes");
+const { noticeStore } = await import("../src/notices");
 
 function row(name: string, state: SandboxRow["state"], over: Partial<SandboxRow> = {}): SandboxRow {
   return {
@@ -79,7 +80,8 @@ describe("nsb-sandboxes", () => {
 
     await el.openLogs("gone", 5);
     await el.updateComplete;
-    expect(el.shadowRoot?.querySelector(".notice")?.textContent).toContain("gone is not in the sandbox list");
+    expect(noticeStore.items[0]).toMatchObject({ tone: "warning", title: "No logs for gone" });
+    expect(noticeStore.items[0].detail).toContain("gone is not in the sandbox list");
     expect(el.selected).toBe("db");
     el.remove();
   });

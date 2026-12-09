@@ -1,4 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
+import { notify, type NotifyOptions } from "../notices";
+import { notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { logsRecent, sandboxFork, snapshotCreate, toApiError } from "../ipc/client";
 import type { LogLineDto } from "../ipc/bindings/LogLineDto";
@@ -122,7 +124,6 @@ export class NsbSandboxDrawer extends LitElement {
     logTail: { attribute: false },
     menuOpen: { state: true },
     recent: { state: true },
-    note: { state: true },
     error: { state: true },
     busy: { state: true }
   };
@@ -137,7 +138,7 @@ export class NsbSandboxDrawer extends LitElement {
   logTail: number | null = null;
   /** The Overview's Recent logs (null until loaded). */
   recent: LogLineDto[] | null = null;
-  note: string | null = null;
+  /** Why the Overview's Recent logs could not be read (a page state). */
   error: string | null = null;
   busy = false;
 
@@ -295,7 +296,6 @@ export class NsbSandboxDrawer extends LitElement {
     const name = this.row?.name ?? "";
     if (name !== this.shownFor) {
       this.shownFor = name;
-      this.note = null;
       this.error = null;
     }
     // A tab the runtime cannot serve falls back to Overview.
@@ -369,25 +369,34 @@ export class NsbSandboxDrawer extends LitElement {
     this.dispatchEvent(new CustomEvent("nsb-close", { bubbles: true, composed: true }));
   }
 
-  /** Run an Overview action, showing its result line or error. */
-  private async act(fn: () => Promise<string>): Promise<void> {
+  /** Run an Overview action and notify its outcome (`doing` titles a failure). */
+  private async act(doing: string, fn: () => Promise<NotifyOptions>): Promise<void> {
     this.busy = true;
     try {
-      this.note = await fn();
-      this.error = null;
+      notify(await fn());
     } catch (err) {
-      this.error = toApiError(err).message;
+      notifyError(doing, err, { source: "sandbox-drawer" });
     } finally {
       this.busy = false;
     }
   }
 
   private snapshot(name: string): void {
-    void this.act(async () => `Snapshot ${shortId((await snapshotCreate(name)).id)} created (Snapshots tab).`);
+    void this.act(`Could not snapshot ${name}`, async () => ({
+      tone: "success",
+      title: `Snapshot ${shortId((await snapshotCreate(name)).id)} created`,
+      detail: "See the Snapshots tab.",
+      source: "sandbox-drawer"
+    }));
   }
 
   private fork(name: string): void {
-    void this.act(async () => `Forked into ${await sandboxFork(name)} (stopped).`);
+    void this.act(`Could not fork ${name}`, async () => ({
+      tone: "success",
+      title: `Forked into ${await sandboxFork(name)}`,
+      detail: "The fork is stopped.",
+      source: "sandbox-drawer"
+    }));
   }
 
   private renderMenu(row: SandboxRow) {
@@ -446,7 +455,6 @@ export class NsbSandboxDrawer extends LitElement {
         )}
       </div>
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
-      ${this.note ? html`<div class="note" role="status">${this.note}</div>` : nothing}
     `;
   }
 

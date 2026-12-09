@@ -97,6 +97,7 @@ test.describe("parity", () => {
     ["vol-new", "vol-new-sketch.png"],
     ["img-pull", "img-pull-sketch.png"],
     ["new", "new-sketch.png"],
+    ["pal", "pal-sketch.png"],
     ["first", "first-sketch.png"]
   ];
   for (const [id, file] of SKETCHES) {
@@ -113,6 +114,32 @@ test.describe("parity", () => {
     await page.getByRole("dialog", { name: "New sandbox" }).getByRole("combobox", { name: "Model" }).click();
     await page.waitForTimeout(400);
     await page.screenshot({ path: "design/parity/new-model-open-app.png" });
+  });
+
+  // Sketch screen 5d: the app's one toaster over the Volumes page (a success,
+  // a disk-full error with its action, "+1 more"). The notifications go in
+  // through the app's own notify() / notifyError() (same module instances
+  // as the page's, served by vite).
+  test("parity_notify_sketch", async ({ page }) => {
+    await sketch(page, "notify", "notify-sketch.png");
+  });
+
+  test("parity_notify_app", async ({ page }) => {
+    await openScreen(page, "vol");
+    await page.locator("nsb-volumes").getByRole("row", { name: /pg-data/ }).waitFor();
+    await page.evaluate(async ([noticesUrl, errorsUrl]) => {
+      const { notify }: typeof import("../src/notices") = await import(noticesUrl);
+      const { notifyError }: typeof import("../src/errors") = await import(errorsUrl);
+      notifyError("Could not remove scratch", { code: "Conflict", message: "invalid_state: volume 'scratch' is busy" });
+      notify({ tone: "success", title: "Volume npm-cache created", detail: "Managed by Nanosandbox" });
+      notifyError("Could not start claude-3cf3", {
+        code: "Conflict",
+        message: "invalid_state: host disk too full (785 MiB free, need at least 2048 MiB); free disk space"
+      });
+      notify({ tone: "success", title: "Volume pgdata created" });
+    }, ["/src/notices.ts", "/src/errors.ts"]);
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/notify-app.png" });
   });
 
   const APPS: [StubScreen, string][] = [

@@ -1,4 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
+import { notify } from "../notices";
+import { notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { commandConfirm, commandRun, imageList, settingsReveal, toApiError } from "../ipc/client";
 import type { CommandOutcome } from "../ipc/bindings/CommandOutcome";
@@ -232,18 +234,17 @@ export class NsbSettingsStorage extends LitElement {
   private async reveal(which: SettingsPath): Promise<void> {
     try {
       await settingsReveal(which);
-      this.note = null;
     } catch (err) {
-      this.note = toApiError(err).message;
+      notifyError("Could not show it in the file manager", err, { source: "settings" });
     }
   }
 
   private async copy(path: string): Promise<void> {
     try {
       await navigator.clipboard.writeText(path);
-      this.note = `Copied ${path}`;
+      notify({ tone: "success", title: "Path copied", detail: path, source: "settings" });
     } catch (err) {
-      this.note = `Copy failed: ${toApiError(err).message}`;
+      notifyError("Could not copy the path", err, { source: "settings" });
     }
   }
 

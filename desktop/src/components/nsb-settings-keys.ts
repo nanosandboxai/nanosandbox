@@ -1,4 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
+import { notify } from "../notices";
+import { notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
 import { toApiError } from "../ipc/client";
@@ -100,7 +102,6 @@ export class NsbSettingsKeys extends LitElement {
     editing: { state: true },
     busy: { state: true },
     error: { state: true },
-    note: { state: true },
     confirm: { state: true },
     asking: { state: true }
   };
@@ -114,7 +115,6 @@ export class NsbSettingsKeys extends LitElement {
   editing = false;
   busy = false;
   error: string | null = null;
-  note: string | null = null;
   /** The last confirm asked (kept while the dialog fades out). */
   confirm: KeyConfirm | null = null;
   /** The confirm dialog is open. */
@@ -189,15 +189,14 @@ export class NsbSettingsKeys extends LitElement {
     }
   }
 
-  private async run(what: () => Promise<ProviderKeys>, done: string): Promise<void> {
+  /** Run a confirmed action and notify its outcome (`doing` titles a failure). Never a key value. */
+  private async run(what: () => Promise<ProviderKeys>, done: string, doing: string): Promise<void> {
     this.busy = true;
     try {
       this.data = await what();
-      this.error = null;
-      this.note = done;
+      notify({ tone: "success", title: done, source: "settings-keys" });
     } catch (err) {
-      this.error = toApiError(err).message;
-      this.note = null;
+      notifyError(doing, err, { source: "settings-keys" });
     } finally {
       this.busy = false;
     }
@@ -271,9 +270,8 @@ export class NsbSettingsKeys extends LitElement {
     this.busy = true;
     try {
       this.data = await what();
-      this.error = null;
-      this.note = done;
       this.editing = false;
+      notify({ tone: "success", title: done, source: "settings-keys" });
     } catch (err) {
       this.patchForm({ error: toApiError(err).message });
       // A half-done add (row saved, value not) shows, and a retry is not "already in the list".
@@ -294,7 +292,7 @@ export class NsbSettingsKeys extends LitElement {
       title: `Remove ${key}?`,
       body: `Deletes ${key} from the ${this.store()}. New sandboxes then take it from the next source, if any.`,
       label: "Remove",
-      run: () => this.run(() => providerKeyRemove(key), `${key} removed from the ${this.store()}`)
+      run: () => this.run(() => providerKeyRemove(key), `${key} removed from the ${this.store()}`, `Could not remove ${key}`)
     });
   }
 
@@ -304,7 +302,7 @@ export class NsbSettingsKeys extends LitElement {
       title: `Delete ${key}?`,
       body: `Removes ${key}'s value from the ${this.store()} and the key from this list. New sandboxes no longer get it from the app.`,
       label: "Delete",
-      run: () => this.run(() => keyDelete(key), `${key} deleted`)
+      run: () => this.run(() => keyDelete(key), `${key} deleted`, `Could not delete ${key}`)
     });
   }
 
@@ -315,7 +313,7 @@ export class NsbSettingsKeys extends LitElement {
       title: `Save ${row.key} to the ${this.store()}?`,
       body: `Copies the value from ${from} into the ${this.store()}, so new sandboxes keep it when the app is opened from the Dock. The value is not shown.`,
       label: "Save",
-      run: () => this.run(() => providerKeySave(row.key), `${row.key} saved to the ${this.store()}`)
+      run: () => this.run(() => providerKeySave(row.key), `${row.key} saved to the ${this.store()}`, `Could not save ${row.key}`)
     });
   }
 
@@ -330,14 +328,16 @@ export class NsbSettingsKeys extends LitElement {
     const on = !this.settings.keys.import_login_shell;
     try {
       await patchSettings({ keys: { import_login_shell: on } });
-      this.error = null;
-      this.note = on ? "Importing provider keys from your login shell…" : "Login-shell import turned off";
+      notify(
+        on
+          ? { tone: "info", title: "Importing provider keys from your login shell", detail: "The result shows under Import from login shell.", source: "settings-keys" }
+          : { tone: "success", title: "Login-shell import turned off", source: "settings-keys" }
+      );
       // The import runs in the background; show its result when it lands.
       setTimeout(() => void this.load(), on ? 3500 : 0);
     } catch (err) {
-      this.error = toApiError(err).message;
-      // The switch flipped itself: put it back on the saved state, even when
-      // this error message is the same as the last one (no re-render then).
+      notifyError("Could not change the login-shell import", err, { source: "settings-keys" });
+      // The switch flipped itself: put it back on the saved state.
       const sw = this.renderRoot.querySelector<NsbSwitch>('nsb-card[aria-label="Environment"] nsb-switch');
       if (sw) sw.checked = this.settings.keys.import_login_shell;
     }
@@ -526,7 +526,6 @@ export class NsbSettingsKeys extends LitElement {
         sub="Keys agents use to reach model providers. Stored in your ${d?.store ?? "OS keychain"} — never shown again, never written to disk by the app."
       >
         ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
-        ${this.note ? html`<div class="note" role="status">${this.note}</div>` : nothing}
         ${d ? html`${this.renderKeys(d)} ${this.renderEnvironment(d)}` : nothing}
       </nsb-section>
       ${this.renderForm(d)}

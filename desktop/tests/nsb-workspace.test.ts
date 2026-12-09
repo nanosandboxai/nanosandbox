@@ -104,6 +104,7 @@ const { NsbWorkspace, projectView, shownPanes, workspaceKey } = await import("..
 const { DRAWER_WIDTH, clampDrawer, drawerBounds, gridDims } = await import("../src/workspace");
 const { shortcut } = await import("../src/keymap");
 const { runtimeChecks } = await import("../src/components/nsb-first-run");
+const { noticeStore } = await import("../src/notices");
 const { WORKSPACE_UPLOAD_DEST } = await import("../src/components/nsb-ws-drawer");
 
 function pane(id: number, extra: Partial<Pane> = {}): Pane {
@@ -270,7 +271,7 @@ describe("nsb-workspace", () => {
     await vi.waitFor(() => expect(ipc.calls).toEqual(["paneKill(1)"]));
     await el.updateComplete;
     expect(el.shadowRoot?.querySelector('[role="alertdialog"]')).toBeNull();
-    expect(text(el)).toContain("Killed pane 1.");
+    expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "Killed pane 1" });
     el.remove();
   });
 
@@ -289,7 +290,7 @@ describe("nsb-workspace", () => {
     await run("/help", { kind: "Message", text: "Available commands:" });
     expect(text(el)).toContain("Available commands:");
     await run("/exec ls", { kind: "Unsupported", reason: "type the command in the pane's terminal instead" });
-    expect(text(el)).toContain("Not available in the desktop app: type the command");
+    expect(noticeStore.items[0]).toMatchObject({ tone: "warning", title: "Not available in the desktop app", detail: "type the command in the pane's terminal instead" });
     await run("/kill", { kind: "ConfirmKill", pane_id: 2, label: "codex" });
     expect(el.shadowRoot?.querySelector('[role="alertdialog"]')?.textContent).toContain("Kill codex?");
     await run("hello", { kind: "Input", pane_id: 2, text: "hello" });
@@ -299,7 +300,7 @@ describe("nsb-workspace", () => {
     await run("/copy", { kind: "Copy", pane_id: 1 });
     expect(fake.copies).toBe(1);
     await run("/clearhistory", { kind: "ClearHistory" });
-    expect(text(el)).toContain("No command history to clear");
+    expect(noticeStore.items[0]).toMatchObject({ tone: "info", title: "No command history to clear" });
     expect(el.shadowRoot?.querySelector("input")).toBeNull();
     el.remove();
   });
@@ -460,18 +461,20 @@ describe("nsb-workspace", () => {
     expect(drawer.shadowRoot?.querySelector('[role="status"]')?.textContent?.replace(/\s+/g, " ")).toContain("Uploading notes.md 25%");
     ipc.onUpload?.({ ...progress, sent: 200, done: true, skipped: ["/Users/me/data/link (symlink)"] });
     await el.updateComplete;
-    expect(text(el)).toContain("Uploaded 200 B into sb-2:/home/developer/.uploads");
-    expect(text(el)).toContain("Skipped 1: /Users/me/data/link (symlink)");
+    expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "Uploaded 200 B into sb-2:/home/developer/.uploads", detail: "Skipped 1: /Users/me/data/link (symlink)." });
     await drawer.updateComplete;
     expect(upload()?.disabled).toBe(false);
     // The uploads folder could not be created: the reason is shown, nothing runs.
     ipc.uploadError = { code: "Internal", message: "cannot create /home/developer/.uploads: permission denied" };
     upload()?.click();
-    await vi.waitFor(() => expect(text(el)).toContain("Upload to sb-2 failed: cannot create /home/developer/.uploads: permission denied"));
+    await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Upload to sb-2 failed" }));
+    expect(noticeStore.items[0].detail).toBe("Permission denied. Check that Nanosandbox may use this file or folder.");
+    expect(noticeStore.items[0].raw).toContain("cannot create /home/developer/.uploads: permission denied");
     // A refused plan (e.g. a file over 100 MB) is shown, nothing runs.
     ipc.uploadError = { code: "Conflict", message: "big.iso is 120 MB; the limit is 100 MB" };
     upload()?.click();
-    await vi.waitFor(() => expect(text(el)).toContain("Upload to sb-2 failed: big.iso is 120 MB; the limit is 100 MB"));
+    await vi.waitFor(() => expect(noticeStore.items[0]?.detail).toBe("big.iso is 120 MB; the limit is 100 MB."));
+    expect(noticeStore.items[0].title).toBe("Upload to sb-2 failed");
     ipc.uploadError = null;
     dialog.picked = null;
     el.remove();

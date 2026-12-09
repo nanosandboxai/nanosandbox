@@ -10,6 +10,7 @@ import type { NsbSettingsTerminal } from "../src/components/nsb-settings-termina
 import type { NsbSettingsStorage } from "../src/components/nsb-settings-storage";
 import { defaultSettings, loadSettings, resetSettingsForTests, settings, xtermOptions } from "../src/settings";
 import { LEGACY_THEME_KEY, migrateLegacyTheme } from "../src/theme";
+import { noticeStore } from "../src/notices";
 import type { NsbDialog } from "@nanosandbox/ui/dialog";
 import type { NsbRow } from "@nanosandbox/ui/row";
 import type { NsbSegmented } from "@nanosandbox/ui/segmented";
@@ -147,7 +148,9 @@ describe("terminal & appearance", () => {
     font.value = 16;
     change(font, { value: 16 });
     await vi.waitFor(() => expect(patches).toHaveLength(1));
-    await vi.waitFor(() => expect(alert()).toBe("settings.json is read-only"));
+    // The failure is a notification, worded plainly.
+    await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not save the setting", detail: "settings.json is read-only." }));
+    expect(root?.querySelector('[role="alert"]')).toBeNull();
     await vi.waitFor(() => expect(font.value).toBe(12));
 
     // Scrollback: an IPC failure restores the saved value…

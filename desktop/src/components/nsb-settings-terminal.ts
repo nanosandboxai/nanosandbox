@@ -1,7 +1,7 @@
 import { LitElement, html, nothing } from "lit";
+import { notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
-import { toApiError } from "../ipc/client";
 import type { CursorStyle } from "../ipc/bindings/CursorStyle";
 import type { Layout } from "../ipc/bindings/Layout";
 import type { Settings } from "../ipc/bindings/Settings";
@@ -53,7 +53,7 @@ export class NsbSettingsTerminal extends LitElement {
       await patchSettings(patch);
       this.error = null;
     } catch (err) {
-      this.error = toApiError(err).message;
+      notifyError("Could not save the setting", err, { source: "settings" });
       restore?.();
       // Re-render even when the message is the same, so live() puts a kit
       // control that already moved back on the saved value.

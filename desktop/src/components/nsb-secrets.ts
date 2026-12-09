@@ -1,4 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
+import { notify } from "../notices";
+import { notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import "@nanosandbox/ui/select";
 import "@nanosandbox/ui/text-field";
@@ -10,7 +12,7 @@ import type { SecretRow } from "../ipc/bindings/SecretRow";
 import type { SecretsOverview } from "../ipc/bindings/SecretsOverview";
 import { drawerStyles } from "./drawer.styles";
 import { barIcon } from "./icons";
-import { confirmStyles, renderConfirm, type Confirm } from "./confirm";
+import { confirmStyles, failedTitle, renderConfirm, type Confirm } from "./confirm";
 
 /** The model, said plainly (page info line). */
 export const SECRETS_MODEL =
@@ -164,13 +166,13 @@ export class NsbSecrets extends LitElement {
     }
   }
 
-  private async run(fn: () => Promise<unknown>): Promise<boolean> {
+  /** Run an action; a failure is notified under `doing`. */
+  private async run(doing: string, fn: () => Promise<unknown>): Promise<boolean> {
     try {
       await fn();
-      this.error = null;
       return true;
     } catch (err) {
-      this.error = toApiError(err).message;
+      notifyError(doing, err, { source: "secrets" });
       return false;
     }
   }
@@ -191,10 +193,13 @@ export class NsbSecrets extends LitElement {
       this.error = "A secret needs a value.";
       return;
     }
-    const ok = await this.run(() => secretSet(this.target, key, value));
+    const target = this.target;
+    this.error = null;
+    const ok = await this.run(`Could not set ${key} in ${target}`, () => secretSet(target, key, value));
     if (ok) {
       this.key = "";
       this.setting = false;
+      notify({ tone: "success", title: `${key} set in ${target}`, source: "secrets" });
     }
     await this.load();
   }
@@ -206,6 +211,7 @@ export class NsbSecrets extends LitElement {
       label: "Remove",
       run: async () => {
         await secretRemove(r.sandbox, r.key);
+        notify({ tone: "success", title: `${r.key} removed from ${r.sandbox}`, source: "secrets" });
         await this.load();
       }
     };
@@ -214,7 +220,7 @@ export class NsbSecrets extends LitElement {
   private async confirmed(): Promise<void> {
     const c = this.confirm;
     this.confirm = null;
-    if (c) await this.run(c.run);
+    if (c) await this.run(failedTitle(c), c.run);
   }
 
   private renderForm() {

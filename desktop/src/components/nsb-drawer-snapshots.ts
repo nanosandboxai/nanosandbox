@@ -1,4 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
+import { notify } from "../notices";
+import { notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { snapshotCreate, snapshotFork, snapshotList, snapshotRemove, snapshotRestore, toApiError } from "../ipc/client";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
@@ -25,7 +27,6 @@ export class NsbDrawerSnapshots extends LitElement {
     now: { type: Number },
     rows: { state: true },
     error: { state: true },
-    note: { state: true },
     busy: { state: true }
   };
 
@@ -34,7 +35,6 @@ export class NsbDrawerSnapshots extends LitElement {
   now = Date.now();
   rows: SnapshotRow[] = [];
   error: string | null = null;
-  note: string | null = null;
   busy = false;
 
   static styles = css`
@@ -58,7 +58,6 @@ export class NsbDrawerSnapshots extends LitElement {
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     if (changed.has("sandbox") && changed.get("sandbox") !== undefined && this.isConnected) {
-      this.note = null;
       void this.load();
     }
   }
@@ -72,14 +71,13 @@ export class NsbDrawerSnapshots extends LitElement {
     }
   }
 
-  /** Run `fn`, then show `note` (or the error) and reload the list. */
-  private async act(fn: () => Promise<string>): Promise<void> {
+  /** Run `fn`, notify its outcome (`doing` titles a failure) and reload the list. */
+  private async act(doing: string, fn: () => Promise<string>): Promise<void> {
     this.busy = true;
     try {
-      this.note = await fn();
-      this.error = null;
+      notify({ tone: "success", title: await fn(), source: "drawer-snapshots" });
     } catch (err) {
-      this.error = toApiError(err).message;
+      notifyError(doing, err, { source: "drawer-snapshots" });
     } finally {
       this.busy = false;
     }
@@ -87,7 +85,7 @@ export class NsbDrawerSnapshots extends LitElement {
   }
 
   private snapshotNow(): void {
-    void this.act(async () => `Snapshot ${shortId((await snapshotCreate(this.sandbox)).id)} created.`);
+    void this.act(`Could not snapshot ${this.sandbox}`, async () => `Snapshot ${shortId((await snapshotCreate(this.sandbox)).id)} created`);
   }
 
   private restore(s: SnapshotRow): void {
@@ -95,15 +93,16 @@ export class NsbDrawerSnapshots extends LitElement {
       title: `Restore ${this.sandbox}?`,
       body: `Its state is replaced by snapshot ${shortId(s.id)}. Changes since then are lost; this cannot be undone.`,
       label: "Restore",
-      run: () => this.act(async () => {
-        await snapshotRestore(s.id, this.sandbox);
-        return `Restored ${this.sandbox} from ${shortId(s.id)}.`;
-      })
+      run: () =>
+        this.act(`Could not restore ${this.sandbox}`, async () => {
+          await snapshotRestore(s.id, this.sandbox);
+          return `Restored ${this.sandbox} from ${shortId(s.id)}`;
+        })
     });
   }
 
   private fork(s: SnapshotRow): void {
-    void this.act(async () => `Forked into ${await snapshotFork(s.id, this.sandbox)} (stopped).`);
+    void this.act(`Could not fork ${shortId(s.id)}`, async () => `Forked into ${await snapshotFork(s.id, this.sandbox)} (stopped)`);
   }
 
   private removeSnapshot(s: SnapshotRow): void {
@@ -111,10 +110,11 @@ export class NsbDrawerSnapshots extends LitElement {
       title: `Delete snapshot ${shortId(s.id)}?`,
       body: "The snapshot is deleted. This cannot be undone.",
       label: "Delete",
-      run: () => this.act(async () => {
-        await snapshotRemove(s.id);
-        return `Deleted snapshot ${shortId(s.id)}.`;
-      })
+      run: () =>
+        this.act(`Could not delete snapshot ${shortId(s.id)}`, async () => {
+          await snapshotRemove(s.id);
+          return `Deleted snapshot ${shortId(s.id)}`;
+        })
     });
   }
 
@@ -126,7 +126,6 @@ export class NsbDrawerSnapshots extends LitElement {
         <span class="r"><button class="btn" ?disabled=${this.busy} @click=${() => this.snapshotNow()}>Snapshot now</button></span>
       </div>
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
-      ${this.note ? html`<div class="note" role="status">${this.note}</div>` : nothing}
       ${this.rows.length === 0
         ? html`<div class="empty">No snapshots of ${this.sandbox} yet.</div>`
         : html`<table>

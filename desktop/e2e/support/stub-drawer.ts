@@ -214,8 +214,13 @@ export function drawerHandle(cmd: string, args: Record<string, unknown>, send: S
       return args.sandbox === "claude-a3f9c1" ? SNAPSHOTS : [];
     case "snapshot_create":
       return SNAPSHOTS[0];
-    case "snapshot_fork":
     case "sandbox_fork":
+      // The runtime's disk-full refusal, for the plain-language test (e2e/notify.spec.ts).
+      if (args.sandbox === "codex-7be210") {
+        throw { code: "Conflict", message: "invalid_state: host disk too full (785 MiB free, need at least 2048 MiB); free disk space" };
+      }
+      return `${String(args.sandbox)}-fork-1a2b`;
+    case "snapshot_fork":
       return `${String(args.sandbox)}-fork-1a2b`;
     case "snapshot_restore":
     case "snapshot_remove":

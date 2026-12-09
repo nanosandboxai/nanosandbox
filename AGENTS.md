@@ -126,6 +126,9 @@ project skill `.claude/skills/nanosandbox-desktop-ui/SKILL.md` (human version:
   a missing control is added to the kit, not hand-rolled in the app.
 - Row rule: in every Settings section and form, the label (and its help) sits
   on the left and the control at the right end of an `nsb-row`.
+- Notifications: report through `notify()` / `notifyError()`
+  (`desktop/src/{notices,errors}.ts`), never a page toast or inline
+  "saved" / action-error strip.
 
 ## TUI is tested in Rust (MANDATORY)
 
@@ -380,6 +383,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | Desktop New sandbox sheet + ⌘K palette (`NewAgentReq` ⇄ `/add` line, credential check, labels `nanosb.{agent,model,project,branch}`, `desktop-pane.json`, recent projects `$NANOSB_HOME/desktop/recent.json` = `[{path, last_used_ms}]`, max 20) | `desktop/src-tauri/src/{new_agent,recent}.rs`, `desktop/src-tauri/src/commands/{agents,palette}.rs`, `desktop/src/components/{nsb-new-agent,nsb-palette}.ts`; the new pane's start-up steps (`Pane.startup`) and Show log (`pane_boot_log`) `desktop/src-tauri/src/startup.rs`, `desktop/src-tauri/src/commands/logs.rs`, `desktop/src/components/nsb-pane.ts`, `desktop/src/{new-agent,palette}.ts`, Playwright `desktop/e2e/` |
 | Desktop keyboard shortcuts (actions + per-platform defaults, overrides from `settings.json` `shortcuts`, locked / refused keys; binding syntax checked by Rust) | `desktop/src/keymap.ts`, `desktop/src/key-hints.ts`, `desktop/src/components/nsb-settings-shortcuts.ts`, `desktop/src-tauri/src/settings_store.rs` (`valid_binding`), kit control `ui/src/shortcut-field.ts`, `docs/desktop.md` (Keymap) |
 | UI kit (`@nanosandbox/ui`: tokens, `nsb-*` components, gallery, size gate) | `ui/src/tokens.css`, `ui/src/*.ts` (one file per component, shared helpers in `ui/src/internal/`), `ui/gallery.{html,ts}`, `ui/scripts/size.mjs`, `ui/README.md`; visual reference `desktop/design/sketches/ui-kit.html` |
+| Desktop notifications (`notify()`, the shell's one toaster, the bell's history, plain-language errors) | `desktop/src/{notices,errors}.ts`, `desktop/src/components/{nsb-app-toaster,nsb-notifications}.ts`, `docs/desktop.md` (Notifications) |
 | Desktop visual spec, parity screenshots, bundled fonts | `desktop/design/sketches/index.html`, `desktop/design/parity/README.md`, `desktop/src/styles/{tokens,fonts}.css`, `desktop/src/assets/fonts/README.md` |
 | Desktop Workspace (pane store + TUI grid parity `grid_dims`, slash command → desktop handler map `plan()`, `/kill` = protocol kill + `ProjectMount::teardown`, drawer git via `nanosb_host::gitcmd`) | `desktop/src-tauri/src/{store.rs,agents.rs,commands/workspace.rs}`, `desktop/src/components/{nsb-workspace,nsb-pane}.ts`, `desktop/src/grid.ts`, theme `desktop/src/theme.ts` + `desktop/src/styles/tokens.css` |
 | `nanosb apply` orchestration (plan/action/apply, registry resolution; CLI + desktop import) | `crates/host/src/apply.rs` (called by `src/main.rs` `cmd_apply`); desktop Import sandbox.yml `desktop/src-tauri/src/{import.rs,commands/import.rs}`, `desktop/src/components/nsb-import-sheet.ts` |

@@ -12,6 +12,7 @@ import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { NsbCombobox } from "@nanosandbox/ui/combobox";
 import { defaultSettings, resetSettingsForTests } from "../src/settings";
+import { noticeStore } from "../src/notices";
 
 type El = InstanceType<typeof NsbSettingsKeys>;
 
@@ -114,8 +115,14 @@ async function typeName(el: El, name: string): Promise<void> {
 }
 const env = (el: El) => el.shadowRoot?.querySelector('nsb-card[aria-label="Environment"]');
 
+/** The latest notification's title (the page reports outcomes through notify()). */
+const noticeTitle = () => noticeStore.items[0]?.title;
+/** Every notification as text: a key value must never be in it. */
+const noticesText = () => noticeStore.items.map((n) => `${n.title} ${n.detail ?? ""} ${n.raw ?? ""}`).join("\n");
+
 afterEach(() => {
   document.body.innerHTML = "";
+  noticeStore.reset();
   clearIpc();
   resetSettingsForTests();
 });
@@ -169,7 +176,8 @@ describe("provider keys section", () => {
     await vi.waitFor(() => expect(calls.set).toEqual([{ key: "GEMINI_API_KEY", value: VALUE }]));
     await vi.waitFor(() => expect(el.editing).toBe(false));
     expect(el.shadowRoot?.innerHTML).not.toContain(VALUE);
-    expect(text(el.shadowRoot?.querySelector('[role="status"]'))).toBe("GEMINI_API_KEY saved to the macOS Keychain");
+    expect(noticeTitle()).toBe("GEMINI_API_KEY saved to the macOS Keychain");
+    expect(noticesText()).not.toContain(VALUE);
   });
 
   it("edit_never_shows_the_stored_value_and_an_empty_value_is_not_sent", async () => {
@@ -315,7 +323,7 @@ describe("provider keys section", () => {
     saveBtn(el)?.click();
     await vi.waitFor(() => expect(calls.add).toEqual([{ name: "BAKERYHUB_API_KEY", agents: [], value: null }]));
     await vi.waitFor(() => expect(el.editing).toBe(false));
-    expect(text(el.shadowRoot?.querySelector('[role="status"]'))).toBe("BAKERYHUB_API_KEY added");
+    expect(noticeTitle()).toBe("BAKERYHUB_API_KEY added");
   });
 
   it("add_key_passes_a_custom_key_to_all_or_chosen_agents", async () => {
@@ -344,7 +352,7 @@ describe("provider keys section", () => {
     saveBtn(el)?.click();
     expect(value.value).toBe("");
     await vi.waitFor(() => expect(calls.add).toEqual([{ name: "MY_PROXY_TOKEN", agents: ["claude", "codex"], value: VALUE }]));
-    await vi.waitFor(() => expect(text(el.shadowRoot?.querySelector('[role="status"]'))).toBe("MY_PROXY_TOKEN added and its value saved to the macOS Keychain"));
+    await vi.waitFor(() => expect(noticeTitle()).toBe("MY_PROXY_TOKEN added and its value saved to the macOS Keychain"));
     expect(el.shadowRoot?.innerHTML).not.toContain(VALUE);
   });
 
@@ -377,7 +385,7 @@ describe("provider keys section", () => {
     await el.updateComplete;
     d.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(calls.del).toEqual([{ name: "MY_PROXY_TOKEN" }]));
-    expect(text(el.shadowRoot?.querySelector('[role="status"]'))).toBe("MY_PROXY_TOKEN deleted");
+    expect(noticeTitle()).toBe("MY_PROXY_TOKEN deleted");
   });
 
   it("key_names_follow_the_apps_rule", () => {
@@ -408,7 +416,8 @@ describe("provider keys section", () => {
     for (let i = 1; i <= 2; i++) {
       tog.click();
       await vi.waitFor(() => expect(patches).toHaveLength(i));
-      await vi.waitFor(() => expect(text(el.shadowRoot?.querySelector('[role="alert"]'))).toBe("settings.json is read-only"));
+      await vi.waitFor(() => expect(noticeStore.items).toHaveLength(i));
+      expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not change the login-shell import", detail: "settings.json is read-only." });
       await el.updateComplete;
       // Off again after each failure, the second one with the same message too.
       await vi.waitFor(() => expect(tog.checked).toBe(false));

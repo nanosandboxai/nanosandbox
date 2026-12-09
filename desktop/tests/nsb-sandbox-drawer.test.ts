@@ -74,6 +74,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
 
 await import("../src/components/nsb-sandbox-drawer");
 const drawerLib = await import("../src/drawer");
+const { noticeStore } = await import("../src/notices");
 
 const ALL = ["lifecycle", "pause", "logs", "fs", "snapshots", "secrets", "volumes"];
 
@@ -182,10 +183,13 @@ describe("nsb-sandbox-drawer tabs", () => {
     expect(ipc.calls).toContainEqual(["logsRecent", "claude-a", 4]);
     const btn = (label: string) =>
       [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>(".actions .btn") ?? [])].find((b) => b.textContent?.trim() === label);
+    noticeStore.reset();
     btn("Snapshot")?.click();
-    await vi.waitFor(() => expect(text(el)).toContain("Snapshot a3f9c1-new created"));
+    await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "Snapshot a3f9c1-new created" }));
     btn("Fork")?.click();
-    await vi.waitFor(() => expect(text(el)).toContain("Forked into claude-a-fork-1a2b (stopped)"));
+    await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "Forked into claude-a-fork-1a2b", detail: "The fork is stopped." }));
+    // The drawer draws no result line of its own.
+    expect(el.shadowRoot?.querySelector(".note")).toBeNull();
     const actions: string[] = [];
     el.addEventListener("nsb-action", (e) => actions.push((e as CustomEvent<{ action: string }>).detail.action));
     btn("Pause")?.click();
@@ -316,7 +320,8 @@ describe("nsb-sandbox-drawer tabs", () => {
     expect(btn?.title).toContain("newer runtime");
     await (files as unknown as { uploadPaths(p: string[]): Promise<void> }).uploadPaths(["/Users/me/a.txt"]);
     expect(ipc.calls.some((c) => c[0] === "fsUpload")).toBe(false);
-    await vi.waitFor(() => expect(text(files)).toContain("update Nanosandbox"));
+    expect(noticeStore.items[0]).toMatchObject({ tone: "warning", title: "Upload unavailable" });
+    expect(noticeStore.items[0].detail).toContain("update Nanosandbox");
     el.remove();
   });
 

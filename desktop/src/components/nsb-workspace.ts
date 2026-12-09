@@ -1,4 +1,6 @@
 import { LitElement, html, nothing } from "lit";
+import { notify, notifyText } from "../notices";
+import { notifyError } from "../errors";
 import { workspaceStyles } from "./nsb-workspace.styles";
 import { repeat } from "lit/directives/repeat.js";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -162,7 +164,7 @@ export class NsbWorkspace extends LitElement {
     try {
       this.snapshot = await workspaceSnapshot();
     } catch (err) {
-      this.show(`Could not load the workspace: ${toApiError(err).message}`, true);
+      notifyError("Could not load the workspace", err, { source: "workspace" });
     }
   }
 
@@ -196,8 +198,9 @@ export class NsbWorkspace extends LitElement {
     this.output = { kind: "text", text, error };
   }
 
-  private report(what: string, err: unknown): void {
-    this.show(`${what}: ${toApiError(err).message}`, true);
+  /** A failed action: a notification titled `doing` ("Could not hide the pane"). */
+  private report(doing: string, err: unknown): void {
+    notifyError(doing, err, { source: "workspace" });
   }
 
   // ── keyboard ────────────────────────────────────────────────────────────
@@ -226,10 +229,10 @@ export class NsbWorkspace extends LitElement {
         this.cycleTab(key.step);
         return;
       case "zoom":
-        if (focused !== null) paneZoom(focused).catch((err: unknown) => this.report("Zoom failed", err));
+        if (focused !== null) paneZoom(focused).catch((err: unknown) => this.report("Could not zoom the pane", err));
         return;
       case "hide":
-        if (focused !== null) paneHide(focused).catch((err: unknown) => this.report("Hide failed", err));
+        if (focused !== null) paneHide(focused).catch((err: unknown) => this.report("Could not hide the pane", err));
         return;
       case "kill":
         if (focused !== null) this.askKill(focused);
@@ -260,7 +263,7 @@ export class NsbWorkspace extends LitElement {
       if (zoomed !== null) await paneZoom(zoomed);
       if (this.snapshot.layout !== layout) await layoutSet(layout);
     } catch (err) {
-      this.report("Layout failed", err);
+      this.report("Could not change the layout", err);
     }
   }
 
@@ -270,7 +273,7 @@ export class NsbWorkspace extends LitElement {
       await paneFocus(id);
     } catch (err) {
       if (this.pendingFocus === id) this.pendingFocus = null;
-      this.report("Focus failed", err);
+      this.report("Could not focus the pane", err);
       return;
     }
     this.flushFocus();
@@ -304,10 +307,10 @@ export class NsbWorkspace extends LitElement {
         void this.focusPane(d.id, false);
         return;
       case "zoom":
-        paneZoom(d.id).catch((err: unknown) => this.report("Zoom failed", err));
+        paneZoom(d.id).catch((err: unknown) => this.report("Could not zoom the pane", err));
         return;
       case "hide":
-        paneHide(d.id).catch((err: unknown) => this.report("Hide failed", err));
+        paneHide(d.id).catch((err: unknown) => this.report("Could not hide the pane", err));
         return;
       case "kill":
         this.askKill(d.id);
@@ -318,7 +321,7 @@ export class NsbWorkspace extends LitElement {
   private onBar(a: BarAction): void {
     switch (a.kind) {
       case "zoom":
-        paneZoom(a.id).catch((err: unknown) => this.report("Zoom failed", err));
+        paneZoom(a.id).catch((err: unknown) => this.report("Could not zoom the pane", err));
         return;
       case "layout":
         void this.setLayout(a.layout);
@@ -341,9 +344,9 @@ export class NsbWorkspace extends LitElement {
     this.confirmKill = null;
     try {
       const res = await paneKill(id);
-      this.show(res.message, res.teardown.kind === "Failed");
+      notifyText(res.message, res.teardown.kind === "Failed" ? "error" : "success");
     } catch (err) {
-      this.report("Kill failed", err);
+      this.report("Could not kill the pane", err);
     }
   }
 
@@ -355,7 +358,7 @@ export class NsbWorkspace extends LitElement {
     try {
       outcome = await commandRun(line);
     } catch (err) {
-      this.report(line.split(/\s/)[0] ?? line, err);
+      this.report(`Could not run ${line.split(/\s/)[0] ?? line}`, err);
       return;
     }
     await this.apply(outcome);
@@ -375,9 +378,9 @@ export class NsbWorkspace extends LitElement {
       case "Copy":
         try {
           await this.pane(o.pane_id)?.copy();
-          this.show("Copied the pane's output to the clipboard.");
+          notify({ tone: "success", title: "Copied the pane's output to the clipboard", source: "workspace" });
         } catch (err) {
-          this.report("Copy failed", err);
+          this.report("Could not copy the pane's output", err);
         }
         return;
       case "Reconnect":
@@ -386,7 +389,7 @@ export class NsbWorkspace extends LitElement {
       case "Theme":
         if (isTheme(o.theme)) {
           themeSet(o.theme);
-          this.show(`Theme: ${o.theme}`);
+          notify({ tone: "success", title: `Theme: ${o.theme}`, source: "workspace" });
         }
         return;
       case "ToggleDrawer":
@@ -394,16 +397,16 @@ export class NsbWorkspace extends LitElement {
         return;
       case "ClearHistory":
         // The Workspace has no command line, so there is no history to forget.
-        this.show("No command history to clear: commands run from the palette are not kept.");
+        notify({ tone: "info", title: "No command history to clear", detail: "Commands run from the palette are not kept.", source: "workspace" });
         return;
       case "Input":
         this.pane(o.pane_id)?.sendText(o.text);
         return;
       case "Invalid":
-        this.show(o.message, true);
+        notifyText(o.message, "error");
         return;
       case "Unsupported":
-        this.show(`Not available in the desktop app: ${o.reason}`, true);
+        notify({ tone: "warning", title: "Not available in the desktop app", detail: o.reason, source: "workspace" });
         return;
       case "Table":
         this.output = { kind: "table", title: o.title, columns: o.columns, rows: o.rows, note: o.note };
@@ -433,7 +436,7 @@ export class NsbWorkspace extends LitElement {
     try {
       await this.apply(await commandConfirm(c.action));
     } catch (err) {
-      this.report(c.confirm, err);
+      this.report(`Could not ${c.confirm.charAt(0).toLowerCase()}${c.confirm.slice(1)}`, err);
     }
   }
 
@@ -485,7 +488,7 @@ export class NsbWorkspace extends LitElement {
 
   private onTab(a: TabAction): void {
     if (a.kind === "select") void this.focusPane(a.id, true);
-    else paneHide(a.id).catch((err: unknown) => this.report("Hide failed", err));
+    else paneHide(a.id).catch((err: unknown) => this.report("Could not hide the pane", err));
   }
 
   /** The tab strip (Tabs layout): one tab per visible pane, numbered by its index among all panes. */

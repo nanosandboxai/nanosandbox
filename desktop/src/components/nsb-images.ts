@@ -1,4 +1,6 @@
 import { LitElement, css, html, nothing } from "lit";
+import { notify } from "../notices";
+import { notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
 import { imageList, imagePrune, imagePull, imagePullCancel, imageRemove, toApiError } from "../ipc/client";
@@ -51,7 +53,6 @@ export class NsbImages extends LitElement {
     capabilities: { attribute: false },
     rows: { state: true },
     error: { state: true },
-    note: { state: true },
     pulling: { state: true },
     reference: { state: true },
     tried: { state: true },
@@ -68,8 +69,6 @@ export class NsbImages extends LitElement {
   rows: ImageRow[] = [];
   /** A page-level error (the list, a pull started from a row). */
   error: string | null = null;
-  /** The last finished action's summary (pull done, prune result). */
-  note: string | null = null;
   /** The Pull image dialog is open. */
   pulling = false;
   reference = "";
@@ -239,10 +238,10 @@ export class NsbImages extends LitElement {
     this.pulling = true;
   }
 
-  /** A pull's failure goes to the dialog while it is open, else to the page. */
-  private fail(message: string): void {
+  /** A pull's failure goes to the dialog while it is open, else to a notification. */
+  private fail(ref: string, message: string, cause: unknown): void {
     if (this.pulling) this.dialogError = message;
-    else this.error = message;
+    else notifyError(`Could not pull ${ref}`, cause, { source: "images" });
   }
 
   /** Start pulling `reference` (the dialog's Pull, or Pull again on a row). */
@@ -250,13 +249,11 @@ export class NsbImages extends LitElement {
     const ref = reference.trim();
     const why = referenceError(ref);
     if (why !== "") {
-      this.fail(why);
+      this.fail(ref, why, { code: "Conflict", message: why });
       return;
     }
     if (this.busy) return;
     const gen = ++this.generation;
-    this.note = null;
-    this.error = null;
     this.dialogError = "";
     this.pull = newPull(ref);
     this.starting = true;
@@ -272,7 +269,7 @@ export class NsbImages extends LitElement {
     } catch (err) {
       if (gen === this.generation) {
         this.pull = null;
-        this.fail(toApiError(err).message);
+        this.fail(ref, toApiError(err).message, err);
       }
     } finally {
       this.starting = false;
@@ -284,12 +281,11 @@ export class NsbImages extends LitElement {
     this.handle = null;
     if (!p || gen !== this.generation) return;
     this.pull = null;
-    // Reload first: `load` clears `error`, and the pull's outcome must stay.
     await this.load();
-    if (p.error) this.fail(`Pull of ${p.reference} failed: ${p.error}`);
-    else if (p.cancelled) this.note = `Pull of ${p.reference} cancelled; nothing was kept.`;
+    if (p.error) this.fail(p.reference, `Pull of ${p.reference} failed: ${p.error}`, { code: "Internal", message: p.error });
+    else if (p.cancelled) notify({ tone: "info", title: `Pull of ${p.reference} cancelled`, detail: "Nothing was kept.", source: "images" });
     else {
-      this.note = `Pulled ${p.reference}.`;
+      notify({ tone: "success", title: `Pulled ${p.reference}`, source: "images" });
       this.pulling = false;
       this.reference = "";
     }
@@ -303,7 +299,7 @@ export class NsbImages extends LitElement {
       try {
         await imagePullCancel(h);
       } catch (err) {
-        this.error = toApiError(err).message;
+        notifyError("Could not cancel the pull", err, { source: "images" });
       }
     }
   }
@@ -337,7 +333,7 @@ export class NsbImages extends LitElement {
       label: used ? "Remove anyway" : "Remove",
       run: async () => {
         await imageRemove(r.reference, used);
-        this.note = `Removed ${r.reference}.`;
+        notify({ tone: "success", title: `Removed ${r.reference}`, source: "images" });
         await this.load();
       }
     });
@@ -346,8 +342,7 @@ export class NsbImages extends LitElement {
   private requestPrune(): void {
     const unused = unusedImages(this.rows);
     if (unused.length === 0) {
-      this.error = null;
-      this.note = "Every cached image is used by a sandbox; nothing to prune.";
+      notify({ tone: "info", title: "Nothing to prune", detail: "Every cached image is used by a sandbox.", source: "images" });
       return;
     }
     const total = size(unused.reduce((n, r) => n + r.size_bytes, 0));
@@ -357,7 +352,12 @@ export class NsbImages extends LitElement {
       label: "Prune",
       run: async () => {
         const report = await imagePrune();
-        this.note = `Removed ${report.removed.length} image${report.removed.length === 1 ? "" : "s"} · freed ${size(report.freed_bytes)}.`;
+        notify({
+          tone: "success",
+          title: `Removed ${report.removed.length} image${report.removed.length === 1 ? "" : "s"}`,
+          detail: `Freed ${size(report.freed_bytes)}.`,
+          source: "images"
+        });
         await this.load();
       }
     });
@@ -507,7 +507,6 @@ export class NsbImages extends LitElement {
       </div>
       ${this.renderPull()}
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
-      ${this.note && !this.busy ? html`<div class="note" role="status">${this.note}</div>` : nothing}
       <div class="tablewrap">${this.renderTable()}</div>
       ${this.renderPullDialog()} ${this.renderConfirm()}
     `;
