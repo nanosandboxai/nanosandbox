@@ -209,3 +209,77 @@ describe("nsb-sheet", () => {
     expect(bare.getAttribute("placement")).toBe("bottom");
   });
 });
+
+describe("nested overlays", () => {
+  async function nested(): Promise<{ sheet: NsbSheet; dialog: NsbDialog }> {
+    const sheet = await mount("nsb-sheet", (s) => {
+      s.heading = "Environment";
+      s.innerHTML = `<button id="outer">Outer</button>
+        <nsb-dialog heading="Discard changes?">
+          <button slot="actions" data-close="cancel" id="inner-cancel">Cancel</button>
+          <button slot="actions" data-close="discard" id="inner-discard">Discard</button>
+        </nsb-dialog>
+        <button slot="footer" data-close="save">Save</button>`;
+    });
+    const dialog = sheet.querySelector("nsb-dialog");
+    if (!dialog) throw new Error("no dialog");
+    await settle(dialog);
+    await open(sheet);
+    await open(dialog);
+    return { sheet, dialog };
+  }
+
+  it("a data-close click in the inner dialog closes only the dialog", async () => {
+    const { sheet, dialog } = await nested();
+    const outer = record<CloseDetail>(sheet, "close");
+    const inner = record<CloseDetail>(dialog, "close");
+    dialog.querySelector<HTMLElement>("#inner-cancel")?.click();
+    await settle(dialog);
+    await settle(sheet);
+    expect(dialog.open).toBe(false);
+    expect(sheet.open).toBe(true);
+    expect(inner).toEqual([{ value: "cancel" }]);
+    expect(outer).toEqual([]);
+  });
+
+  it("Tab inside the nested dialog moves exactly one stop", async () => {
+    const { dialog } = await nested();
+    const first = dialog.querySelector<HTMLElement>("#inner-cancel");
+    first?.focus();
+    if (first) key(first, "Tab");
+    expect(deepActive()?.id).toBe("inner-discard");
+    const second = dialog.querySelector<HTMLElement>("#inner-discard");
+    if (second) key(second, "Tab");
+    expect(deepActive()?.id).toBe("inner-cancel");
+  });
+});
+
+describe("overlay lifecycle", () => {
+  it("reopened during the leave motion, focus still returns after the next close", async () => {
+    const back = opener();
+    const el = await confirmDialog();
+    await open(el);
+    el.close();
+    await settle(el);
+    await vi.advanceTimersByTimeAsync(40);
+    await open(el);
+    expect(document.activeElement).not.toBe(back);
+    el.close();
+    await settle(el);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(document.activeElement).toBe(back);
+  });
+
+  it("removed while open, it comes back closed", async () => {
+    const el = await confirmDialog();
+    await open(el);
+    el.remove();
+    await settle(el);
+    document.body.append(el);
+    await settle(el);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(el.open).toBe(false);
+    expect(dlg(el).open).toBe(false);
+  });
+});
+

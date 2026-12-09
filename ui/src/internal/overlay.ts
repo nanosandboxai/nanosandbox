@@ -165,9 +165,15 @@ export abstract class OverlayElement extends LitElement {
     // shadow tree alike.
     this.addEventListener("keydown", (e) => this.onKey(e));
     this.addEventListener("click", (e) => {
+      // The nearest overlay around a [data-close] element owns it: a dialog
+      // nested in a sheet closes alone.
+      let value: string | null = null;
       for (const n of e.composedPath()) {
-        if (n === this) return;
-        if (n instanceof Element && n.hasAttribute("data-close")) return this.close(n.getAttribute("data-close") ?? "");
+        if (n instanceof OverlayElement) {
+          if (n === this && value !== null) this.close(value);
+          return;
+        }
+        if (value === null && n instanceof Element && n.hasAttribute("data-close")) value = n.getAttribute("data-close") ?? "";
       }
     });
   }
@@ -181,6 +187,8 @@ export abstract class OverlayElement extends LitElement {
     super.disconnectedCallback();
     clearTimeout(this.leaveTimer);
     if (this.dialog?.open) this.dialog.close();
+    // Removed while open: it comes back closed (and reports the close).
+    this.close();
   }
 
   /** Open it. */
@@ -236,17 +244,20 @@ export abstract class OverlayElement extends LitElement {
 
   private leave(): void {
     this.visible = false;
-    const back = this.returnTo;
-    this.returnTo = null;
     // The dialog stays up for the leave motion; focus goes back once it is
-    // closed (the page behind is inert until then).
+    // closed (the page behind is inert until then). Reopened meanwhile, it
+    // keeps `returnTo` for the next close.
     this.leaveTimer = setTimeout(() => {
       this.dialog?.close();
+      const back = this.returnTo;
+      this.returnTo = null;
       if (back?.isConnected) back.focus();
     }, this.leaveMs);
     const value = this.closeValue;
     this.closeValue = "";
-    this.dispatchEvent(new CustomEvent<CloseDetail>("close", { detail: { value }, bubbles: true, composed: true }));
+    // Like the native dialog's: it does not bubble, so a nested dialog's close
+    // is never mistaken for its sheet's.
+    this.dispatchEvent(new CustomEvent<CloseDetail>("close", { detail: { value } }));
   }
 
   private dismiss(): void {
@@ -261,6 +272,8 @@ export abstract class OverlayElement extends LitElement {
       e.preventDefault();
       this.dismiss();
     } else if (e.key === "Tab") {
+      // A nested overlay already moved focus for this key.
+      if (e.defaultPrevented) return;
       const panel = this.panelEl;
       if (panel) trapTab(e, panel);
     }

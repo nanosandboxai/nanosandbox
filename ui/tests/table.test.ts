@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { html } from "lit";
 import "../src/table";
-import type { NsbTable, SelectionDetail, TableColumn, TableRow } from "../src/table";
+import type { NsbTable, SelectionDetail, SortDetail, TableColumn, TableRow } from "../src/table";
 import { key, mount, part, parts, record, settle } from "./helpers";
 
 const COLUMNS: TableColumn[] = [
@@ -21,7 +21,7 @@ async function table(set: (t: NsbTable) => void = () => undefined): Promise<NsbT
     t.rows = ROWS;
     t.selectable = true;
     t.label = "Sandboxes";
-    t.rowActions = (r) => html`<button class="act">Open ${r.id}</button>`;
+    t.rowActions = (r) => html`<button class="act" tabindex="-1" aria-label="Open terminal for ${r.id}">Open</button>`;
     set(t);
   });
 }
@@ -35,7 +35,7 @@ describe("nsb-table", () => {
     expect(grid.getAttribute("aria-label")).toBe("Sandboxes");
     expect(grid.getAttribute("aria-multiselectable")).toBe("true");
     expect(parts(el, "th").map((t) => t.textContent?.trim())).toEqual(["", "Name", "Agent", "CPU", "Actions"]);
-    expect(part(el, "th.sortable svg")).toBeTruthy();
+    expect(part(el, "th button.sort svg")).toBeTruthy();
     expect(rows(el).length).toBe(4);
     expect(rows(el)[1].querySelectorAll("td")[3].classList.contains("num")).toBe(true);
     expect(rows(el).map((r) => r.getAttribute("tabindex"))).toEqual(["0", "-1", "-1", "-1"]);
@@ -110,17 +110,51 @@ describe("nsb-table", () => {
     expect(all().checked).toBe(false);
   });
 
-  it("row actions do not select; checkbox changes stay inside; sort fires with the key", async () => {
+  it("row actions do not select; checkbox changes stay inside", async () => {
     const el = await table();
     const outside = record(el, "change");
-    const sorts = record<{ key: string }>(el, "sort");
     part(el, "button.act").click();
     await settle(el);
     expect(el.selected).toEqual([]);
     rows(el)[0].querySelector("nsb-checkbox")?.click();
     expect(outside).toEqual([]);
-    part(el, "th.sortable").click();
-    expect(sorts).toEqual([{ key: "name" }]);
+  });
+
+  it("sortable headers are native buttons (Enter / Space activate them) that sort and set aria-sort", async () => {
+    const el = await table();
+    const sorts = record<SortDetail>(el, "sort");
+    const th = () => parts(el, "th")[1];
+    const btn = part<HTMLButtonElement>(el, "th button.sort");
+    expect(btn.type).toBe("button");
+    expect(btn.textContent?.trim()).toBe("Name");
+    expect(th().getAttribute("aria-sort")).toBe("none");
+    expect(parts(el, "th")[2].hasAttribute("aria-sort")).toBe(false);
+    // happy-dom does not turn Enter / Space into a click; the platform does.
+    btn.focus();
+    btn.click();
+    await settle(el);
+    expect(th().getAttribute("aria-sort")).toBe("ascending");
+    btn.click();
+    await settle(el);
+    expect(th().getAttribute("aria-sort")).toBe("descending");
+    expect(sorts).toEqual([
+      { key: "name", direction: "ascending" },
+      { key: "name", direction: "descending" }
+    ]);
+  });
+
+  it("→ / ← walk from a focused row into its row actions and back", async () => {
+    const el = await table();
+    const row = rows(el)[1];
+    row.focus();
+    expect(key(row, "ArrowRight")).toBe(true);
+    const act = row.querySelector<HTMLElement>("button.act");
+    expect(el.shadowRoot?.activeElement).toBe(act);
+    if (act) key(act, "ArrowRight");
+    expect(el.shadowRoot?.activeElement).toBe(act);
+    if (act) key(act, "ArrowLeft");
+    expect(el.shadowRoot?.activeElement).toBe(row);
+    expect(el.selected).toEqual([]);
   });
 
   it("keeps a row in the tab order when the rows shrink", async () => {

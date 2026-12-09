@@ -949,9 +949,9 @@ const TABLE_ROWS: TableRow[] = SANDBOXES.map(([name, agent, tone, status, branch
     up
   }
 }));
-const rowActions = () =>
-  html`<nsb-icon-button size="sm" label="Open terminal" tabindex="-1">${I.terminal()}</nsb-icon-button
-    ><nsb-icon-button size="sm" label="More" tabindex="-1">${I.more()}</nsb-icon-button>`;
+const rowActions = (r: TableRow) =>
+  html`<nsb-icon-button size="sm" label="Open terminal for ${r.id}" tabindex="-1">${I.terminal()}</nsb-icon-button
+    ><nsb-icon-button size="sm" label="More for ${r.id}" tabindex="-1">${I.more()}</nsb-icon-button>`;
 
 function data(): TemplateResult {
   return html`<section class="g-sec" id="data">

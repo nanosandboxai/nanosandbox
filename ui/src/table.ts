@@ -12,7 +12,7 @@ export interface TableColumn {
   label: string;
   /** "end" right-aligns the column in mono (numbers). */
   align?: "start" | "end";
-  /** Draws the sort glyph and fires `sort` with `{ key }` on a header click. */
+  /** The header is a sort button: it fires `sort` with `{ key, direction }`. */
   sortable?: boolean;
 }
 
@@ -29,6 +29,13 @@ export interface SelectionDetail {
   selected: string[];
 }
 
+export type SortDirection = "ascending" | "descending";
+
+export interface SortDetail {
+  key: string;
+  direction: SortDirection;
+}
+
 /**
  * `<nsb-table .columns=${…} .rows=${…} selectable>`: a light data table
  * (role=grid). Sticky header that gains a shadow once scrolled (cap the
@@ -38,7 +45,12 @@ export interface SelectionDetail {
  * select-all checkbox (mixed when some). Click selects one row; ⌘/Ctrl-click
  * or a row checkbox toggles one; ↑ ↓ move and select, Space toggles, Home /
  * End jump. `selected` holds the row ids; changes fire `selection-change`
- * with `{ selected }`.
+ * with `{ selected }`. Sortable headers are buttons: activating one fires
+ * `sort` with `{ key, direction }` and sets aria-sort (`sort-key` /
+ * `sort-direction` set it from outside); the app reorders `rows`. Row
+ * actions are not tab stops (the grid is one): give their buttons
+ * `tabindex="-1"` and a label naming the row ("Open terminal for
+ * api-refactor"); → / ← on a focused row walk into them and back.
  */
 export class NsbTable extends LitElement {
   static properties = {
@@ -48,6 +60,8 @@ export class NsbTable extends LitElement {
     rowActions: { attribute: false },
     selectable: { type: Boolean, reflect: true },
     label: {},
+    sortKey: { attribute: "sort-key" },
+    sortDirection: { attribute: "sort-direction" },
     focusRow: { state: true },
     scrolled: { state: true }
   };
@@ -60,6 +74,9 @@ export class NsbTable extends LitElement {
   selectable = false;
   /** Accessible name of the table. */
   label = "";
+  /** The sorted column (shown as aria-sort; the rows are sorted by the app). */
+  sortKey = "";
+  sortDirection: SortDirection = "ascending";
   /** The row in the tab order. */
   focusRow = 0;
   scrolled = false;
@@ -104,11 +121,17 @@ export class NsbTable extends LitElement {
       .scrolled th {
         box-shadow: 0 6px 12px -8px rgba(0, 0, 0, 0.5);
       }
-      th.sortable {
+      .sort {
+        all: unset;
         cursor: pointer;
+        border-radius: var(--_r-xs);
       }
-      th.sortable:hover {
+      .sort:hover {
         color: var(--_text-subtle);
+      }
+      .sort:focus-visible {
+        outline: var(--focus-ring-width, 2px) solid var(--_focus-ring);
+        outline-offset: 2px;
       }
       th svg {
         width: 12px;
@@ -201,8 +224,32 @@ export class NsbTable extends LitElement {
     else this.setSelection([r.id]);
   }
 
+  /** A sort header: the same column flips direction, another starts ascending. */
+  private onSort(key: string): void {
+    this.sortDirection = this.sortKey === key && this.sortDirection === "ascending" ? "descending" : "ascending";
+    this.sortKey = key;
+    this.dispatchEvent(
+      new CustomEvent<SortDetail>("sort", { detail: { key, direction: this.sortDirection }, bubbles: true, composed: true })
+    );
+  }
+
+  /** → / ← walk from the focused row into its row actions and back. */
+  private onActionKey(e: KeyboardEvent): boolean {
+    const row = e.currentTarget;
+    if ((e.key !== "ArrowRight" && e.key !== "ArrowLeft") || !(row instanceof HTMLElement)) return false;
+    const acts = [...row.querySelectorAll<HTMLElement>(".rowact > *")];
+    if (!acts.length) return false;
+    e.preventDefault();
+    const path = e.composedPath();
+    const at = acts.findIndex((a) => path.includes(a));
+    const next = at + (e.key === "ArrowRight" ? 1 : -1);
+    if (next < 0) row.focus();
+    else acts[Math.min(next, acts.length - 1)].focus();
+    return true;
+  }
+
   private onRowKey(e: KeyboardEvent, r: TableRow, i: number): void {
-    if (e.target !== e.currentTarget) return;
+    if (this.onActionKey(e) || e.target !== e.currentTarget) return;
     const last = this.rows.length - 1;
     const to = e.key === "ArrowDown" ? i + 1 : e.key === "ArrowUp" ? i - 1 : e.key === "Home" ? 0 : e.key === "End" ? last : undefined;
     if (to !== undefined) {
@@ -242,11 +289,8 @@ export class NsbTable extends LitElement {
               : nothing}
             ${this.columns.map((c) =>
               c.sortable
-                ? html`<th
-                    class="sortable ${c.align === "end" ? "num" : ""}"
-                    @click=${() => this.dispatchEvent(new CustomEvent("sort", { detail: { key: c.key }, bubbles: true, composed: true }))}
-                  >
-                    ${c.label}${icons.sort()}
+                ? html`<th class=${c.align === "end" ? "num" : ""} aria-sort=${this.sortKey === c.key ? this.sortDirection : "none"}>
+                    <button class="sort" type="button" @click=${() => this.onSort(c.key)}>${c.label}${icons.sort()}</button>
                   </th>`
                 : html`<th class=${c.align === "end" ? "num" : ""}>${c.label}</th>`
             )}
