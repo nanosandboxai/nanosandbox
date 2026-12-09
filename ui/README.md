@@ -46,7 +46,7 @@ states in the gallery; the doc comment at the top of its file is the API.
 | `nsb-checkbox` | Choices in lists, tables and dialogs; mixed for "some". |
 | `nsb-segmented` | 2–4 exclusive options shown side by side (layout, theme). |
 | `nsb-slider` | A bounded number where the range matters (memory, vCPUs). |
-| `nsb-shortcut-field` | A keyboard shortcut as key caps (`mac`: ⌃⌥⇧⌘); click or Enter records the next combination, Esc cancels, Backspace clears; `check(combo)` refuses one with a reason; `digits` picks modifiers for 1–9. Value: canonical `"Meta+Shift+KeyK"` (`KeyboardEvent.code`). `shortcutParts` / `shortcutText` format a binding. |
+| `nsb-shortcut-field` | A keyboard shortcut as key caps (`mac`: ⌃⌥⇧⌘); click or Enter records the next combination, Esc cancels, Backspace clears; `check(combo)` refuses one with a reason; `digits` picks modifiers for 1–9. Value: canonical `"Meta+Shift+KeyK"` (`KeyboardEvent.code` names; a letter is the one the layout types, other keys are physical). `shortcutParts` / `shortcutText` format a binding. |
 | `nsb-card` | A group of rows or a stat tile; `empty` for an empty state. |
 | `nsb-section` | A screen or Settings section heading with actions. |
 | `nsb-divider` | Hairlines between rows, groups and toolbar items. |

@@ -81,11 +81,46 @@ describe("data-driven keymap", () => {
 
   it("canonical_combos_use_the_code", () => {
     expect(comboOf({ metaKey: true, ctrlKey: true, altKey: true, shiftKey: true, key: "K", code: "KeyK" })).toBe("Meta+Ctrl+Alt+Shift+KeyK");
-    // Shift+1 is "!" but its code is Digit1; a layout's letter does not matter either.
+    // Shift+1 is "!" but its code is Digit1: digits and punctuation are physical.
     expect(comboOf({ metaKey: false, ctrlKey: true, altKey: false, shiftKey: true, key: "!", code: "Digit1" })).toBe("Ctrl+Shift+Digit1");
-    expect(comboOf({ metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, key: "z", code: "KeyY" })).toBe("Meta+KeyY");
+    // A letter is the one the layout types (QWERTZ: the KeyY position types "z").
+    expect(comboOf({ metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, key: "z", code: "KeyY" })).toBe("Meta+KeyZ");
+    // No ASCII letter typed (another script, ⌥ on macOS): the physical code.
+    expect(comboOf({ metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, key: "ц", code: "KeyW" })).toBe("Meta+KeyW");
+    expect(comboOf({ metaKey: true, ctrlKey: false, altKey: true, shiftKey: false, key: "˚", code: "KeyK" })).toBe("Meta+Alt+KeyK");
     expect(comboOf({ metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, key: "1", code: "Numpad1" })).toBe("Meta+Digit1");
     expect(comboOf({ metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, key: "Meta", code: "MetaLeft" })).toBeNull();
+  });
+
+  it("letters_follow_the_layout_digits_and_punctuation_stay_physical", () => {
+    const e = (init: Partial<Keys>): Keys => ({ metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, key: "", ...init });
+    // AZERTY: "w" sits on the KeyZ position, "z" on KeyW.
+    expect(appKey(e({ metaKey: true, key: "w", code: "KeyZ" }), true)).toEqual({ kind: "hide" });
+    expect(appKey(e({ metaKey: true, key: "z", code: "KeyW" }), true)).toBeNull();
+    expect(appKey(e({ ctrlKey: true, shiftKey: true, key: "W", code: "KeyZ" }), false)).toEqual({ kind: "hide" });
+    // AZERTY ⌘1 types "&" (unshifted) on Digit1: still tab 1.
+    expect(appKey(e({ metaKey: true, key: "&", code: "Digit1" }), true)).toEqual({ kind: "focus", index: 0 });
+    // Dvorak: "k" on KeyV, "n" on KeyL, "o" on KeyS; the KeyK position types "t".
+    expect(appKey(e({ metaKey: true, key: "k", code: "KeyV" }), true)).toEqual({ kind: "palette" });
+    expect(appKey(e({ metaKey: true, key: "n", code: "KeyL" }), true)).toEqual({ kind: "newAgent" });
+    expect(appKey(e({ metaKey: true, key: "o", code: "KeyS" }), true)).toEqual({ kind: "openFolder" });
+    expect(appKey(e({ metaKey: true, key: "t", code: "KeyK" }), true)).toBeNull();
+    // Punctuation stays physical: on Dvorak the BracketRight position types "+" with Shift.
+    expect(appKey(e({ metaKey: true, shiftKey: true, key: "+", code: "BracketRight" }), true)).toEqual({ kind: "tab", step: 1 });
+    // A user binding of a letter follows the layout too.
+    expect(appKey(e({ metaKey: true, shiftKey: true, key: "J", code: "KeyC" }), true, { kill: "Meta+Shift+KeyJ" })).toEqual({ kind: "kill" });
+  });
+
+  it("refuses_the_macos_menu_keys_by_the_typed_letter", () => {
+    // ⌘ + the key that types "v" is Paste whatever its position (Dvorak: KeyPeriod, AZERTY: KeyV).
+    for (const code of ["KeyV", "Period", "KeyK"]) {
+      const combo = comboOf({ metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, key: "v", code });
+      expect(combo).toBe("Meta+KeyV");
+      expect(refusal(combo ?? "", true), code).toBe("Used by the macOS menu (Paste)");
+    }
+    // AZERTY: the KeyQ position types "a" (Select All), KeyA types "q" (Quit, locked).
+    expect(refusal(comboOf({ metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, key: "a", code: "KeyQ" }) ?? "", true)).toBe("Used by the macOS menu (Select All)");
+    expect(refusal(comboOf({ metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, key: "q", code: "KeyA" }) ?? "", true)).toBe("Quits the app on every platform");
   });
 
   it("overrides_replace_and_unbind", () => {

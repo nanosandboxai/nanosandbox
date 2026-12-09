@@ -700,9 +700,14 @@ Bindings are stored in `settings.json` under `shortcuts`: action id
 (`focus-1` … `focus-9`, `next-tab`, `prev-tab`, `zoom`, `hide`, `kill`,
 `palette`, `new-sandbox`, `open-folder`, `minimize`, `fullscreen`) → a
 canonical binding — modifiers `Meta`, `Ctrl`, `Alt`, `Shift` in that order,
-then the key's `KeyboardEvent.code` (`KeyK`, `Digit1`, `Enter`,
+then the key's `KeyboardEvent.code` name (`KeyK`, `Digit1`, `Enter`,
 `BracketRight`, `PageDown`, `Tab`, `F5`), e.g. `"Meta+Shift+KeyN"` — or `null`
-(unbound). An action that is not listed keeps its defaults (an override
+(unbound). Letters follow the keyboard layout, like the macOS menu: `KeyW` is
+the key that types "w" (on AZERTY or Dvorak too; a key that types no ASCII
+letter, e.g. in another script or with ⌥ on macOS, falls back to its
+physical position). Digits and punctuation are physical (`Digit1`,
+`BracketRight`), so ⌘1 and ⌘⇧] stay put across layouts. The recorder, the
+macOS menu-key refusal and the locked keys compare the same way. An action that is not listed keeps its defaults (an override
 replaces all of them, e.g. both ⌘⇧] and Ctrl+Tab); unknown ids are kept and
 ignored. The Rust core checks the syntax on `settings_set` (a bad binding is a
 `Conflict`; a bad one in the file falls back to the default with a notice), and

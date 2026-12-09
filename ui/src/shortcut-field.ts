@@ -37,7 +37,8 @@ export function shortcutText(value: string, mac: boolean): string {
  * `digits`: only the modifiers are picked, with any digit 1–9 (value
  * "Meta+Digit", drawn ⌘1–9). The value is canonical: modifiers in the order
  * Meta, Ctrl, Alt, Shift, then the key's `KeyboardEvent.code` ("KeyK",
- * "Digit1", "Enter", "BracketRight"), so layouts and Shift don't change it.
+ * "Digit1", "Enter", "BracketRight"); a letter is the one `e.key` types
+ * (layout-aware: "KeyW" is the key typing w), other keys are physical.
  * Fires `change` with `{ value }`. `label` is the accessible name (`nsb-row`
  * fills it in). Form-associated: submits the value, resets to its first value.
  */
@@ -152,7 +153,8 @@ export class NsbShortcutField extends FormElement {
   }
 
   private onKey(e: KeyboardEvent): void {
-    const plain = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
+    const held = [e.metaKey, e.ctrlKey, e.altKey, e.shiftKey];
+    const plain = !held.includes(true);
     if (!this.recording) {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
@@ -166,7 +168,7 @@ export class NsbShortcutField extends FormElement {
     if (plain && e.key === "Escape") return this.stop();
     if (plain && (e.key === "Backspace" || e.key === "Delete")) return this.take("");
     if (["Meta", "Control", "Alt", "Shift", "OS"].includes(e.key)) return;
-    let code = e.code;
+    let code = /^[a-z]$/i.test(e.key) ? "Key" + e.key.toUpperCase() : e.code;
     if (this.digits) {
       if (!/^Digit[1-9]$/.test(code)) {
         this.refused = "Press modifiers with a digit 1–9";
@@ -174,9 +176,8 @@ export class NsbShortcutField extends FormElement {
       }
       code = "Digit";
     }
-    const held = [e.metaKey, e.ctrlKey, e.altKey, e.shiftKey];
     const combo = [...MODS.filter((_, i) => held[i]), code].join("+");
-    const why = this.check?.(combo) ?? "";
+    const why = this.check?.(combo);
     if (why) this.refused = why;
     else this.take(combo);
   }

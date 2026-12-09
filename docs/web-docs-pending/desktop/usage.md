@@ -112,7 +112,9 @@ or Ctrl (F1–F12 work alone), and Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L, Ctrl+R and
 plain Tab stay with the terminal. On macOS the keys of the app menu (⌘H,
 ⌥⌘H, ⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V, ⌘A and the ones above) can't be used either. A
 custom shortcut replaces all of an action's default keys; *Reset* brings them
-back (and asks first if another action has taken one).
+back (and asks first if another action has taken one). Letter shortcuts follow
+your keyboard layout (⌘W is the key that types "w" on AZERTY or Dvorak too);
+digits and punctuation keep their position, so ⌘1–9 and ⌘⇧] work on any layout.
 
 ### Project switcher
 

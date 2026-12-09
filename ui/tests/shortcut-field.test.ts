@@ -47,6 +47,31 @@ describe("nsb-shortcut-field", () => {
     expect(el.recording).toBe(true);
   });
 
+  it("records a letter by the character it types, other keys by code", async () => {
+    const el = await mount("nsb-shortcut-field");
+    const f = field(el);
+    // AZERTY: ⌘ + the key typing "w" (on the KeyZ position) is Meta+KeyW.
+    f.click();
+    key(f, "w", { metaKey: true, code: "KeyZ" });
+    await settle(el);
+    expect(el.value).toBe("Meta+KeyW");
+    // Shift's capital is the same letter.
+    f.click();
+    key(f, "N", { ctrlKey: true, shiftKey: true, code: "KeyL" });
+    await settle(el);
+    expect(el.value).toBe("Ctrl+Shift+KeyN");
+    // No ASCII letter typed (⌥ on macOS, another script): the code.
+    f.click();
+    key(f, "˚", { metaKey: true, altKey: true, code: "KeyK" });
+    await settle(el);
+    expect(el.value).toBe("Meta+Alt+KeyK");
+    // AZERTY ⌘1 types "&": the digit's code.
+    f.click();
+    key(f, "&", { metaKey: true, code: "Digit1" });
+    await settle(el);
+    expect(el.value).toBe("Meta+Digit1");
+  });
+
   it("Esc cancels, Backspace clears, Tab leaves", async () => {
     const el = await mount("nsb-shortcut-field", (f) => (f.value = "Meta+KeyN"));
     const changes = record<ValueDetail>(el, "change");

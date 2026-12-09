@@ -70,7 +70,9 @@ const DIGITS = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 /**
  * Every rebindable action, in match order. A binding is canonical:
  * modifiers `Meta`, `Ctrl`, `Alt`, `Shift` (in that order) then the key's
- * `KeyboardEvent.code`, joined by `+` (settings_store.rs `valid_binding`).
+ * `KeyboardEvent.code` name, joined by `+` (settings_store.rs
+ * `valid_binding`). A letter (`KeyW`) means the key that types it in the
+ * current layout; other keys are physical (see `codeOf`).
  */
 export const ACTIONS: readonly Action[] = [
   // Ctrl+Tab / Ctrl+Shift+Tab are next / previous on both platforms.
@@ -115,12 +117,18 @@ const MODIFIER_KEYS = new Set(["Meta", "Control", "Alt", "Shift", "OS"]);
 /** `KeyboardEvent.code` for a `key` when the event has no code (synthetic events). */
 const KEY_CODES: Record<string, string> = { "]": "BracketRight", "}": "BracketRight", "[": "BracketLeft", "{": "BracketLeft", "/": "Slash", " ": "Space" };
 
-/** The physical key of `e` (`code`; numpad digits count as digits). */
+/**
+ * The key of `e` as a binding names it: a letter by the character it types
+ * (`e.key`, so ⌘W is the key that types "w" on AZERTY or Dvorak too, like
+ * the macOS menu), anything else by its physical `code` (digits and
+ * punctuation stay put across layouts; numpad digits count as digits). A key
+ * that types no ASCII letter (another script, ⌥ on macOS) falls back to `code`.
+ */
 function codeOf(e: Keys): string {
+  if (/^[a-z]$/i.test(e.key)) return `Key${e.key.toUpperCase()}`;
   const pad = /^Numpad([0-9])$/.exec(e.code ?? "");
   if (pad) return `Digit${pad[1]}`;
   if (e.code) return e.code;
-  if (/^[a-z]$/i.test(e.key)) return `Key${e.key.toUpperCase()}`;
   if (/^[0-9]$/.test(e.key)) return `Digit${e.key}`;
   return KEY_CODES[e.key] ?? e.key;
 }
