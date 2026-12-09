@@ -15,10 +15,11 @@ sandboxes (via [libkrun](https://github.com/containers/libkrun)).
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` holds the FFI-free config types |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
 | `sdk/` | Eight language SDKs + conformance harness (see [`sdk/README.md`](sdk/README.md)) |
-| `agents-registry/` | Agent definitions, skills, MCP sources, model catalog, Docker images |
+| `registries/` | Open-source MCP registry sources, agent VM images |
 | `install-deps/` | Runtime dependency (libkrunfw + gvproxy) installer |
 | `guest/` | In-guest exec agent (linux/aarch64, cross-compiled) |
 | `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports |
+| `examples/` | Runnable sample sandboxes (`sandbox.yml`) across all agent types |
 | `scripts/`, `test/` | Install/packaging scripts and shell-based CLI/config tests |
 
 ## Install
@@ -47,6 +48,13 @@ cargo build --release -p nanosb-cli
 
 The binary will be at `target/release/nanosb`.
 
+`cargo check`/`cargo test` for the workspace need **no libclang and no prebuilt
+libkrun**: `runtime/crates/libkrun-sys/build.rs` links the static library only when
+it exists. Building libkrun itself (`runtime/scripts/build-libkrun.sh`, which the CI
+`rust` job and local VM runs need) does require libclang — `libclang-dev` on Linux
+with `LIBCLANG_PATH="$(llvm-config --prefix)/lib"`, or `brew install llvm` with
+`LIBCLANG_PATH="$(brew --prefix llvm)/lib"` on macOS.
+
 ## Quick Start
 
 ```bash
@@ -54,7 +62,7 @@ The binary will be at `target/release/nanosb`.
 nanosb doctor
 
 # Pull an agent image
-nanosb pull ghcr.io/nanosandboxai/agents-registry/claude:latest
+nanosb pull ghcr.io/nanosandboxai/nanosandbox/claude:latest
 
 # Run a sandbox from sandbox.yml in the current directory
 nanosb
@@ -95,24 +103,78 @@ Notes:
 - `sandbox.yml` env values take precedence over startup env for matching keys.
 - Local `.env` is auto-loaded only when no `sandbox.yml` is active.
 - `/add` does not import startup env automatically; select keys explicitly with `--use-env`.
+- `/add --permissions <default|accept-edits|allow-all>` sets the per-agent
+  permission level: `allow-all` runs the agent unattended, `accept-edits` and
+  `default` require human approval of edits. `--headless` always forces `allow-all`.
+- `/add` pre-accepts the agent's workspace-trust prompt (Cursor `--trust`,
+  Gemini `--skip-trust`, Codex `trust_level`, Claude `hasTrustDialogAccepted`),
+  since the mounted workspace is a disposable per-sandbox clone.
+- On agent failure the panel keeps the agent's last output and shows the exit
+  reason as a banner (no pre-flight credential popup).
 - Type `/help` in the TUI for the full command list. The command surface is
   generated from a single table, so it is always in sync with what the TUI
   accepts.
 - Agent, MCP, and skill configuration is **declarative**: it lives in
   `sandbox.yml` and is applied by redeploying (`nanosb apply`). There is no
   in-TUI hot-reload.
+- `/add` validates that the agent has the credentials it needs before it
+  creates the sandbox. Validation is **advisory** for the built-in agents that
+  support browser sign-in: a missing variable is shown as a hint but the agent
+  still starts and signs in through the auto-opened browser URL. Agents without
+  a browser sign-in path are blocked, so they cannot start and immediately exit
+  with code 1. This includes the three `oh-my-*` agents (`oh-my-openagent`,
+  `oh-my-codex`, `oh-my-claude`), which have no browser sign-in and are blocked
+  when their API key is missing. See
+  [Prerequisite validation](https://nanosandboxai.github.io/docs/cli/tui-mode#prerequisite-validation)
+  for the per-agent requirements and the browser sign-in hosts.
+- When the TUI opens a browser sign-in URL that carries a `localhost` OAuth
+  callback port (e.g. Codex's `redirect_uri=http://localhost:1455/auth/callback`),
+  it first forwards that port to the guest's loopback via gvproxy so the
+  browser redirect reaches the callback server inside the VM. Device-code flows
+  remain the fallback for agents whose callback binds loopback and cannot be
+  forwarded.
 
 ```bash
 # Add panel and import selected startup env keys
 /add claude --use-env OPENAI_API_KEY --use-env GITHUB_TOKEN
+
+# Supported agents: claude, codex, goose, cursor, opencode, aider, gemini, crush, oh-my-openagent, oh-my-codex, oh-my-claude
+# Interactive (the default): opens the agent's TUI
+/add opencode
+# Headless (auto-approved run): --headless (or the alias --auto-mode) with -p
+/add opencode --headless -p "list files"
+/add aider --headless -p "refactor the module"
+# Explicit permission level: default | accept-edits | allow-all
+/add claude --permissions allow-all
 ```
 
 ### Language SDKs
 
 Eight protocol clients — **Rust, Python, TypeScript/Node, Go, Ruby, Java, C#/.NET, Kotlin** —
 plus a language-agnostic conformance harness, all speaking protocol **v1.0.0**
-(35 conformance scenarios). See [`sdk/README.md`](sdk/README.md) and the per-language
+(40 conformance scenarios). See [`sdk/README.md`](sdk/README.md) and the per-language
 READMEs under `sdk/<lang>/`.
+
+```bash
+cargo add nanosandbox-sdk                              # Rust
+pip install nanosandbox-sdk                            # Python
+npm install nanosandbox-sdk                            # TypeScript/Node
+go get github.com/nanosandboxai/nanosandbox/sdk/go     # Go
+gem install nanosandbox-sdk                            # Ruby
+dotnet add package Nanosandbox.Sdk                     # C#/.NET
+```
+
+Java and Kotlin publish to Maven Central (`ai.nanosandbox:nanosandbox-sdk` /
+`nanosandbox-sdk-kotlin`) — no extra repository needed.
+
+Every SDK **ships the runtime and auto-provisions it on first use** — there is
+no separate nanosandbox install step. `ManagedRuntime` locates the
+`nanosb-runtime` helper and, if it is missing, downloads and installs the
+runtime into `$NANOSB_HOME`, pinned to the SDK's release version. Tune this with
+the
+`NANOSB_VERSION` (version to download), `NANOSB_HOME` (install root, default
+`~/.nanosandbox`), and `NANOSB_OFFLINE=1` (never download) environment
+variables.
 
 ```bash
 # Run the conformance harness
@@ -174,11 +236,14 @@ nanosb ps [-a]                 # List sandboxes (running, or all with -a)
 nanosb logs <sandbox> [-f]     # Tail a sandbox console log
 nanosb attach <sandbox>        # Attach to a running sandbox
 nanosb stop <sandbox>          # Stop a running sandbox
-nanosb restart <sandbox>       # Restart a sandbox
+nanosb pause <sandbox>         # Pause a running sandbox (freeze the guest)
+nanosb resume <sandbox>        # Resume a paused sandbox
+nanosb restart <sandbox>       # Restart a sandbox (in place when running)
 nanosb rm [-f] <sandbox>       # Remove a sandbox
 nanosb describe <sandbox>      # Show a sandbox's resolved configuration (and `docker: <state>` when Docker is enabled)
 nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune
 nanosb doctor                  # Check runtime prerequisites
+nanosb capacity                # Show host capacity, admission budget, and usage
 nanosb cleanup [--dry-run]     # Clean up stale project clones
 nanosb sessions [--project P]  # List saved sessions
 nanosb projects                # List registered projects
@@ -200,6 +265,8 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 | `--cpus <n>` | Override CPU cores |
 | `--memory <mb>` | Override memory (MB) |
 | `--timeout <secs>` | Override timeout (seconds) |
+| `--disk <mb>` | Override per-sandbox disk quota (MB) |
+| `--max-pids <n>` | Override guest process cap |
 | `--permissions <level>` | Agent permissions: default, accept-edits, allow-all |
 | `-e KEY=VALUE` | Inject environment variable |
 | `--env-file <path>` | Load env vars from file |
@@ -218,9 +285,33 @@ nanosb supervise [--foreground] --name <n> --spec <spec.json>  # Spawn a supervi
 | `NANOSB_EXEC_AGENT` | Path to a local `exec-agent` binary to install (skips download) |
 | `NANOSB_HOME` | Runtime state root (default: `~/.nanosandbox`) |
 | `NANOSB_LOG` | Log level for the file log |
-| `NANOSB_REGISTRY_PATH` | Path to the agents registry (default: `~/.nanosandbox/agents-registry`) |
+| `NANOSB_REGISTRY_PATH` | Path to the registries directory (default: `~/.nanosandbox/registries`) |
 | `NANOSB_GUEST_BIN_DIR` | Directory holding `exec-agent` (default: `$NANOSB_HOME/guest-bin`) |
 | `NANOSB_BINARY_PATH` | Path to the `nanosb` binary used to spawn the supervisor |
+| `NANOSB_MAX_VMS` | Admission budget: max concurrent sandboxes (default: `2 × CPU count`) |
+| `NANOSB_MEMORY_BUDGET_MB` | Admission budget: total memory (MiB; default: 80% of host RAM) |
+| `NANOSB_CPU_BUDGET` | Admission budget: total vCPU (default: `2 × CPU count`) |
+| `NANOSB_DISK_BUDGET_MB` | Admission budget: minimum free disk (MiB) required to start (default: 2048) |
+| `NANOSB_SANDBOX_DISK_MB` | Default per-sandbox disk cap (MiB) when `disk` is unset |
+| `NANOSB_ADMISSION` | Set to `off` to disable admission control |
+
+## Resource management & admission control
+
+Every sandbox request (`cpus`, `memory`, `timeout`, `disk`, `max_pids`) is
+checked against a host budget before it starts, so the TUI and headless modes
+cannot run more sandboxes than the machine allows. Budgets are auto-derived and
+overridable via the `NANOSB_*` environment variables above.
+
+- Inspect capacity, budget, and live usage: `nanosb capacity` (or `--format json`).
+- The TUI sandbox sidebar (open by default; toggle with `/sb`) shows a host
+  header and per-sandbox `cpu / mem / disk` numbers, flagging `tight` or
+  `OVER RAM` when requests exceed available memory.
+- The same budget governs `nanosb run`, `nanosb apply`, the TUI, and the
+  supervisor; concurrent spawns are serialized with short-lived reservations.
+- `disk` and `max_pids` are per-sandbox and enforced by the supervisor / guest
+  cgroup. `max_inodes` and `io_bps` are reserved and not enforced.
+
+Full details: <https://nanosandboxai.github.io/docs/architecture/resource-management>.
 
 ## sandbox.yml
 
@@ -231,7 +322,10 @@ defaults:
   cpus: 2
   memory: 4096
   timeout: 600
+  disk: 20480             # per-sandbox disk quota in MB (0 = unlimited)
+  max_pids: 512           # guest process cap (0 = default 512)
   permissions: default
+  workdir: /home/developer  # guest working directory (default: the guest home)
   workspace:
     mode: isolated        # isolated (default) | shared
     fresh_rootfs: false
@@ -242,7 +336,6 @@ sandboxes:
     env:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
     env_file: .env.claude
-    agent: python-developer
     skills: [git-workflow, tdd]
     model: claude-sonnet-4
     permissions: accept-edits
@@ -270,31 +363,123 @@ sandboxes:
     project:
       path: .
       branch: main
-      mount_point: /workspace
+      mount_point: /home/developer
       auto_sync: false
 
   codex:
     image: codex
     cpus: 4
+    disk: 40960             # per-sandbox override: 40 GB
+    max_pids: 1024          # per-sandbox override
     run_as_root: false
     env:
       OPENAI_API_KEY: ${OPENAI_API_KEY}
     auto_mode: true
-    prompt: "Refactor the module in /workspace."
+    prompt: "Refactor the module in /home/developer."
 
   cursor:
     type: cursor
     image: cursor
     interactive: true
+
+  goose:
+    type: goose
+    image: goose
+
+  opencode:
+    type: opencode
+    image: opencode
+    auto_mode: true
+    prompt: "Scan the project in /home/developer for TODOs."
+
+  aider:
+    type: aider
+    image: aider
+
+  gemini:
+    type: gemini
+    image: gemini
+    env:
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+
+  crush:
+    type: crush
+    image: crush
+    auto_mode: true
+    prompt: "Add tests for the parser and run them."
+
+  oh-my-openagent:
+    type: oh-my-openagent
+    image: oh-my-openagent
+    env:
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+    auto_mode: true
+    prompt: "Scan the project in /home/developer for TODOs."
+    agent_config:
+      .omo/omo.jsonc: |
+        {
+          "[native]": {
+            "model_profile": "anthropic/claude-sonnet-4-5",
+            "categories": { "default": { "model": "anthropic/claude-sonnet-4-5" } }
+          }
+        }
+      .omo/agent/settings.json: |
+        {
+          "defaultProvider": "anthropic",
+          "defaultModel": "claude-sonnet-4-5"
+        }
+
+  oh-my-codex:
+    type: oh-my-codex
+    image: oh-my-codex
+    env:
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+    auto_mode: true
+    prompt: "Refactor the module in /home/developer."
+
+  oh-my-claude:
+    type: oh-my-claude
+    image: oh-my-claude
+    env:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+    auto_mode: true
+    prompt: "Audit the codebase in /home/developer."
 ```
 
-Bare image names (e.g., `claude`, `codex`) are automatically resolved to `ghcr.io/nanosandboxai/agents-registry/<name>:latest`.
+Bare agent image names (`claude`, `codex`, `goose`, `cursor`, `opencode`,
+`aider`, `gemini`, `crush`, `oh-my-openagent`, `oh-my-codex`,
+`oh-my-claude`) are automatically resolved to
+`ghcr.io/nanosandboxai/nanosandbox/<name>:latest`; any other bare name
+resolves to the matching Docker Hub library image.
+
+The guest working directory and the project mount point default to the guest
+user's **home directory** (`/home/developer`). There is no mandatory
+`/workspace`: set `workdir` or `project.mount_point` explicitly when your agent
+should start in a different directory.
+
+`sandbox.yml` is validated strictly before any microVM is created. Unknown or
+misspelled fields are rejected at every level (`defaults`, each sandbox, `mcp`
+servers, `network`, `mounts`, `project`, `claude`, `workspace`), unknown
+`skills` are rejected when an agents registry is available, and an unknown or
+invalid `model` fails fast with a clear error. The model catalog is compiled
+into the binary and can be overridden at `~/.nanosandbox/models.json`.
+
+`agent_config` injects agent-native config files inline, so a sandbox can run
+with a different model or provider set without editing host state dirs or
+baking a custom image. Keys are guest-relative paths under the agent's state
+dirs (for example `.omo/omo.jsonc` for OmO); values are the raw file body,
+written verbatim into the guest. It is available on `defaults` and per-sandbox,
+with per-sandbox entries overriding `defaults` per key. `agent_config` is for
+non-secret settings only: secrets belong in `env:`/`secrets`, which are
+encrypted and never written to disk. See
+[`sandbox/README.md`](sandbox/README.md) for the full field reference.
 
 ### Interactive agent panels
 
-By default an agent panel runs **headless**: the agent's output is captured as
-structured events. Set `interactive: true` to instead run the agent's own
-interactive UI in the panel, on a real TTY (keystrokes are forwarded to it):
+By default an agent panel runs **interactively**: the agent's own interactive UI
+opens in the panel, on a real TTY (keystrokes are forwarded to it). Set
+`interactive: false` in `sandbox.yml` or use `--headless -p <prompt>` from the
+TUI to run the agent headless, with its output captured as structured events:
 
 ```yaml
 sandboxes:
@@ -306,11 +491,70 @@ sandboxes:
 Or per panel from the TUI:
 
 ```
-/add claude --image localhost:5050/claude:latest --interactive
+/add claude --image localhost:5050/claude:latest         # interactive (default)
+/add claude --headless -p "audit the codebase"           # headless
 ```
 
-`interactive` and `auto_mode` are mutually exclusive. Interactive panels are
-backed by the in-guest exec agent's PTY (the same channel as `nanosb exec --tty`).
+`--auto-mode` is accepted as a backwards-compatible alias of `--headless`.
+Interactive panels are backed by the in-guest exec agent's PTY (the same channel
+as `nanosb exec --tty`).
+
+### Supported agents
+
+Nanosandbox ships images for eleven agent CLIs in
+`ghcr.io/nanosandboxai/nanosandbox/`. At boot, nanosb runs the agent's CLI
+inside the VM with the invocation below (bare when interactive, with the listed
+flags when headless). API keys are injected from the panel environment via
+`/add --use-env <KEY>` or `nanosb --env <KEY>=...`:
+
+| Agent | Default image | Interactive | Headless (default permissions) | API key env var(s) |
+|-------|----------------|-------------|--------------------------------|--------------------|
+| Claude | `.../claude:latest` | `claude` | `claude --print <prompt> --verbose --output-format stream-json --include-partial-messages` | `ANTHROPIC_API_KEY` (required) |
+| Codex | `.../codex:latest` | `codex` | `codex exec --skip-git-repo-check --json <prompt>` | `OPENAI_API_KEY` (required) |
+| Goose | `.../goose:latest` | `goose session` | `goose run --text <prompt>` | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (either) |
+| Cursor | `.../cursor:latest` | `cursor-agent` | `cursor-agent --message <prompt>` | none declared |
+| OpenCode | `.../opencode:latest` | `opencode` | `opencode run <prompt>` | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (either) |
+| Aider | `.../aider:latest` | `aider` | `aider --message <prompt> --yes --no-auto-commits` | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (either) |
+| Gemini CLI | `.../gemini:latest` | `gemini` | `gemini -p <prompt>` | `GEMINI_API_KEY` (required) |
+| Crush | `.../crush:latest` | `crush` | `crush run <prompt>` | `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (either) |
+| Oh-My-OpenAgent (OmO) | `.../oh-my-openagent:latest` | `omo` | `omo -p --no-session "<prompt>"` | one of the provider keys (e.g. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`; see `registries/models/providers.yaml`) |
+| Oh-My-Codex (OMX) | `.../oh-my-codex:latest` | `omx --direct` | `omx exec --skip-git-repo-check --json "<prompt>"` | `OPENAI_API_KEY` or `CODEX_API_KEY` (either) |
+| Oh-My-Claude (OMC) | `.../oh-my-claude:latest` | `omc launch` | `omc ask claude "<prompt>"` | `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (either) |
+
+Image references above are shorthand for
+`ghcr.io/nanosandboxai/nanosandbox/<name>:latest`. Permission flags are added
+per agent rather than globally, and apply in **both** interactive and headless
+modes unless noted:
+
+- **Claude** — `--dangerously-skip-permissions` (allow-all) /
+  `--permission-mode acceptEdits` (accept-edits)
+- **Codex** — `--dangerously-bypass-approvals-and-sandbox` (allow-all);
+  `-a on-request -s workspace-write` (accept-edits, interactive); headless
+  accept-edits uses the bypass flag
+- **Goose** — `GOOSE_MODE` env var (`auto` for allow-all, `smart_approve` for
+  accept-edits)
+- **Cursor** — `--force` (allow-all; plus `--trust --approve-mcps` in
+  auto-mode); `--trust` under accept-edits auto-mode
+- **OpenCode** — `--auto` (allow-all)
+- **Aider** — `--yes-always` in interactive mode under allow-all and
+  accept-edits (headless always passes `--yes`)
+- **Gemini** — `--approval-mode yolo` (allow-all) / `--approval-mode auto_edit`
+  (accept-edits)
+- **Crush** — `--yolo` (allow-all)
+- **OmO** — `--permission-preset full-access` (allow-all) /
+  `--permission-preset accept-edits` (accept-edits)
+- **OMX** — `--yolo` (interactive) /
+  `--dangerously-bypass-approvals-and-sandbox` (headless), under allow-all and
+  accept-edits
+- **OMC** — `--madmax` (interactive and headless), under allow-all and
+  accept-edits
+
+Unlike the built-in agents, the `oh-my-*` agents have no browser sign-in and no
+generated MCP or skills config (MCP/skills delivery is deferred for them).
+
+Interactive OMX launches with `omx --direct`: the panel already owns the PTY, and
+OMX's default detached tmux leader fails its authority handshake under the
+sandbox (`malformed detached leader authority`).
 
 ### Reviewing and applying agent changes
 
@@ -334,7 +578,10 @@ Housekeeping: `/disk` shows state usage, `/gc` reclaims dead supervisor dirs
 clones.
 
 Other TUI commands: `/logs [n]` (console tail), `/stop [n|name]` (stop a
-sandbox, keep the panel), `/exec <cmd>` (run in an exec-channel sandbox),
+sandbox, keep the panel), `/restart [n|name]` (re-boot it in place),
+`/reconnect` (re-attach the panel's terminal; if the sandbox stopped, redeploy
+it from its saved config first), `/pause` and `/resume` (freeze/thaw a running
+sandbox), `/exec <cmd>` (run in an exec-channel sandbox),
 `/mounts`, and `/apply` (fast-forward-merge `refs/nanosb/<id>` into your
 branch). Registered projects can be listed and switched with `/projects` and
 `/project <n|path>` — panels from different projects coexist in one TUI.
@@ -355,7 +602,10 @@ snapshots, published ports, and an explicit security context. Design decisions:
 
 Self-contained per-language runtime bundles (helper + libkrunfw + gvproxy +
 `exec-agent` + SDK sources + `LICENSE`) can be produced with
-[`scripts/package-sdk.sh`](scripts/package-sdk.sh); see
+[`scripts/package-sdk.sh`](scripts/package-sdk.sh); the SDK runtime bundle the
+language SDKs auto-provision (`nanosandbox-runtime-<os>-<arch>.tar.gz`, helper +
+gvproxy + libkrunfw + exec-agent) is built with
+[`scripts/sdk/build-runtime-bundle.sh`](scripts/sdk/build-runtime-bundle.sh); see
 [`docs/runtime-setup.md`](docs/runtime-setup.md) for the runtime setup and bundle layout.
 
 ## License

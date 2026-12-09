@@ -7,10 +7,13 @@
 - `dbdc12a3` — next-mode init (extra virtiofs mounts + static network)
 - `a148cff4` — macOS virtiofs raw-FUSE traversal hardening
 - `0a2cfd46` — background workload exec agent (`KRUN_EXEC_AGENT`)
-- `78c8c5b7` — load workload env from `NANOSB_ENV_FILE`; CRI boot fixes (IRQs, cmdline, GSIs)
+- `78c8c5b7` — fix CRI app-container VM boot (IRQs, cmdline, GSIs); load the workload env from `NANOSB_ENV_FILE`
+- `e43537c1` — fix extra-virtiofs parser so every `KRUN_EXTRA_MOUNTS` entry mounts
+- `a35080e9` — `mkdir -p` extra mount targets (nested agent-state dirs)
 
 `runtime/scripts/build-libkrun.sh` builds that branch at the pinned SHA
-(see `LIBKRUN_SHA` in that script) and no longer applies patches at build time. The patch file below
+(`a35080e9`, the `nanosandbox` tip as of 2026-12-09; it contains `78c8c5b7`)
+and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 
 ## Purpose

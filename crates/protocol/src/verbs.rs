@@ -38,6 +38,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// Re-boot the sandbox: a running sandbox is stopped and re-started in
+    /// place; a stopped sandbox with a persisted spec is started by the helper.
+    Restart {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     Stop {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
@@ -47,8 +53,9 @@ pub enum Request {
     Kill {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        /// POSIX signal to deliver. `None` (or `SIGKILL`) force-stops; `SIGTERM`
-        /// requests a graceful stop. Any other signal is `unsupported`.
+        /// Signal selector, not an arbitrary delivery path. `None` (or `SIGKILL`)
+        /// force-stops immediately; `SIGTERM` requests a graceful stop. Any other
+        /// signal is rejected with `unsupported`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         signal: Option<i32>,
     },
@@ -592,6 +599,29 @@ mod tests {
     }
 
     #[test]
+    fn restart_round_trips_with_and_without_name() {
+        assert_eq!(
+            serde_json::to_string(&Request::Restart {
+                name: Some("box".into())
+            })
+            .unwrap(),
+            r#"{"type":"restart","name":"box"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Request::Restart { name: None }).unwrap(),
+            r#"{"type":"restart"}"#
+        );
+        assert_eq!(
+            roundtrip(&Request::Restart {
+                name: Some("box".into())
+            }),
+            Request::Restart {
+                name: Some("box".into())
+            }
+        );
+    }
+
+    #[test]
     fn status_with_docker_round_trips() {
         let resp = Response::Status {
             state: SandboxState::Running,
@@ -612,6 +642,17 @@ mod tests {
     }
 
     #[test]
+    fn legacy_lifecycle_frames_still_parse() {
+        for (frame, want) in [
+            (r#"{"type":"start"}"#, Request::Start { name: None }),
+            (r#"{"type":"pause"}"#, Request::Pause { name: None }),
+            (r#"{"type":"resume"}"#, Request::Resume { name: None }),
+        ] {
+            assert_eq!(serde_json::from_str::<Request>(frame).unwrap(), want);
+        }
+    }
+
+    #[test]
     fn legacy_status_frame_still_parses() {
         // The legacy CLI sends `{"type":"status"}` with no name.
         let req: Request = serde_json::from_str("{\"type\":\"status\"}").unwrap();
@@ -629,8 +670,7 @@ mod tests {
                 signal: None
             }
         );
-        let req: Request =
-            serde_json::from_str("{\"type\":\"kill\",\"name\":\"box\"}").unwrap();
+        let req: Request = serde_json::from_str("{\"type\":\"kill\",\"name\":\"box\"}").unwrap();
         assert_eq!(
             req,
             Request::Kill {
@@ -686,7 +726,10 @@ mod tests {
             Request::ExecInput {
                 data: "ls\n".into(),
             },
-            Request::ExecResize { cols: 120, rows: 40 },
+            Request::ExecResize {
+                cols: 120,
+                rows: 40,
+            },
         ] {
             assert_eq!(roundtrip(&req), req);
         }
@@ -698,8 +741,9 @@ mod tests {
         e.tty = true;
         e.cols = 120;
         e.rows = 40;
-        assert_eq!(roundtrip(&Request::Exec(Box::new(e))), Request::Exec(Box::new(
-            ExecRequest {
+        assert_eq!(
+            roundtrip(&Request::Exec(Box::new(e))),
+            Request::Exec(Box::new(ExecRequest {
                 name: None,
                 command: "cat".into(),
                 args: Vec::new(),
@@ -713,8 +757,8 @@ mod tests {
                 tty: true,
                 cols: 120,
                 rows: 40,
-            }
-        )));
+            }))
+        );
         // A legacy exec frame without tty/cols/rows must decode with defaults.
         let legacy = r#"{"type":"exec","command":"echo","args":[]}"#;
         let req: Request = serde_json::from_str(legacy).unwrap();

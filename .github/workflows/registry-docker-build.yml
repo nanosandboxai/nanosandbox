@@ -4,6 +4,10 @@ on:
   push:
     tags:
       - 'v*'
+    branches:
+      - main
+    paths:
+      - 'registries/docker/**'
   workflow_dispatch:
     inputs:
       tag:
@@ -20,10 +24,17 @@ on:
           - goose
           - codex
           - cursor
+          - opencode
+          - aider
+          - gemini
+          - crush
+          - oh-my-openagent
+          - oh-my-codex
+          - oh-my-claude
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_PREFIX: nanosandboxai/agents-registry
+  IMAGE_PREFIX: nanosandboxai/nanosandbox
 
 jobs:
   # ===========================================================================
@@ -45,15 +56,15 @@ jobs:
 
       - name: Log in to Container Registry
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
-          password: ${{ secrets.AGENTS_REGISTRY_PAT }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/base
           tags: |
@@ -63,10 +74,10 @@ jobs:
             type=raw,value=${{ inputs.tag }},enable=${{ inputs.tag != '' }}
 
       - name: Build and push base image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
-          context: agents-registry
-          file: agents-registry/docker/Dockerfile.base
+          context: registries
+          file: registries/docker/Dockerfile.base
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -94,15 +105,15 @@ jobs:
 
       - name: Log in to Container Registry
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
-          password: ${{ secrets.AGENTS_REGISTRY_PAT }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/docker-base
           tags: |
@@ -112,10 +123,10 @@ jobs:
             type=raw,value=${{ inputs.tag }},enable=${{ inputs.tag != '' }}
 
       - name: Build and push docker-base image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
-          context: agents-registry
-          file: agents-registry/docker/Dockerfile.docker-base
+          context: registries
+          file: registries/docker/Dockerfile.docker-base
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -143,7 +154,7 @@ jobs:
           if [ -n "$AGENT_INPUT" ]; then
             agents="[\"$AGENT_INPUT\"]"
           else
-            agents='["claude","goose","codex","cursor"]'
+            agents='["claude","goose","codex","cursor","opencode","aider","gemini","crush","oh-my-openagent","oh-my-codex","oh-my-claude"]'
           fi
           matrix=$(echo "$agents" | jq -c '[.[] | (
             {name: ., agent: ., base: "base"},
@@ -172,17 +183,31 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Resolve pinned agent versions from package.json
+        id: versions
+        run: |
+          cd registries/docker
+          {
+            echo "claude=$(node -p "require('./package.json').dependencies['@anthropic-ai/claude-code']")"
+            echo "codex=$(node -p "require('./package.json').dependencies['@openai/codex']")"
+            echo "gemini=$(node -p "require('./package.json').dependencies['@google/gemini-cli']")"
+            echo "crush=$(node -p "require('./package.json').dependencies['@charmland/crush']")"
+            echo "omo=$(node -p "require('./package.json').dependencies['omo-ai']")"
+            echo "omx=$(node -p "require('./package.json').dependencies['oh-my-codex']")"
+            echo "omc=$(node -p "require('./package.json').dependencies['oh-my-claude-sisyphus']")"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Log in to Container Registry
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
-          password: ${{ secrets.AGENTS_REGISTRY_PAT }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.name }}
           tags: |
@@ -192,23 +217,53 @@ jobs:
             type=raw,value=${{ inputs.tag }},enable=${{ inputs.tag != '' }}
 
       - name: Build and push agent image
-        uses: docker/build-push-action@v5
+        id: build
+        uses: docker/build-push-action@v7
         with:
-          context: agents-registry
-          file: agents-registry/docker/Dockerfile.${{ matrix.agent }}
+          context: registries
+          file: registries/docker/Dockerfile.${{ matrix.agent }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             BASE_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.base }}:${{ matrix.base == 'base' && needs.build-base.outputs.base-tag || needs.build-docker-base.outputs.base-tag }}
+            CLAUDE_VERSION=${{ steps.versions.outputs.claude }}
+            CODEX_VERSION=${{ steps.versions.outputs.codex }}
+            GEMINI_VERSION=${{ steps.versions.outputs.gemini }}
+            CRUSH_VERSION=${{ steps.versions.outputs.crush }}
+            OMO_VERSION=${{ steps.versions.outputs.omo }}
+            OMX_VERSION=${{ steps.versions.outputs.omx }}
+            OMC_VERSION=${{ steps.versions.outputs.omc }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,scope=${{ matrix.name }},mode=max
           platforms: linux/amd64,linux/arm64
+
+      # Run the just-pushed image *from the registry* (not from the local build
+      # cache) to prove the GHCR artifact is actually runnable. Pulls by the
+      # pushed manifest digest, so this validates exactly what consumers get.
+      - name: Run pushed image from registry
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          # The in-image binary name differs from the image repository for a few
+          # agents (see registries/README.md).
+          bin="${{ matrix.agent }}"
+          case "$bin" in
+            cursor) bin=cursor-agent ;;
+            oh-my-openagent) bin=omo ;;
+            oh-my-codex) bin=omx ;;
+            oh-my-claude) bin=omc ;;
+          esac
+          image="${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}"
+          echo "Pulling and running from registry: $image"
+          docker pull "$image"
+          docker run --rm "$image" "$bin" --version
 
       - name: Generate build summary
         run: |
           echo "## ${{ matrix.name }} Agent Image" >> $GITHUB_STEP_SUMMARY
           echo "**Image:** \`${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.name }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**Digest:** \`${{ steps.build.outputs.digest }}\`" >> $GITHUB_STEP_SUMMARY
           echo "### Tags" >> $GITHUB_STEP_SUMMARY
           echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
           echo "${{ steps.meta.outputs.tags }}" >> $GITHUB_STEP_SUMMARY

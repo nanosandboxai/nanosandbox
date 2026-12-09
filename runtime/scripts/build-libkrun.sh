@@ -32,7 +32,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 #   - background workload exec agent (KRUN_EXEC_AGENT)
 # Base upstream tag: v1.19.5.
 LIBKRUN_TAG="nanosandbox"
-LIBKRUN_SHA="78c8c5b721fda87f926f27b5895929f1bbfe6ebb"
+LIBKRUN_SHA="a35080e9ab488a6659f6e6244cbbf2d4ce43c178"
 
 # Nanosandbox libkrun fork (source of truth)
 LIBKRUN_REPO="https://github.com/nanosandboxai/libkrun.git"
@@ -118,13 +118,36 @@ if [ -z "${LIBCLANG_PATH:-}" ]; then
     if [ "$(uname)" = "Darwin" ]; then
         export LIBCLANG_PATH="$(brew --prefix llvm 2>/dev/null)/lib"
     else
-        libclang=$(find /usr/lib /usr/local/lib -name 'libclang*.so*' -print -quit 2>/dev/null || true)
-        if [ -n "$libclang" ]; then
-            export LIBCLANG_PATH="$(dirname "$libclang")"
+        # Prefer the LLVM the toolchain actually reports: runner images often
+        # leave stale `/usr/lib/llvm-<old>/lib` directories behind, and picking
+        # one of those makes clang-sys fail with "couldn't find any valid
+        # shared libraries matching libclang.so".
+        llvm_prefix="$(llvm-config --prefix 2>/dev/null || true)"
+        if [ -n "$llvm_prefix" ] && [ -f "$llvm_prefix/lib/libclang.so" ]; then
+            export LIBCLANG_PATH="$llvm_prefix/lib"
+        else
+            # Fall back to the newest llvm dir that actually ships libclang.so.
+            libclang=$(find /usr/lib/llvm-*/lib /usr/lib /usr/local/lib \
+                -name 'libclang.so' -print 2>/dev/null | sort -V | tail -1 || true)
+            if [ -n "$libclang" ]; then
+                export LIBCLANG_PATH="$(dirname "$libclang")"
+            fi
         fi
     fi
 fi
+if [ -z "${LIBCLANG_PATH:-}" ] || { [ ! -e "${LIBCLANG_PATH}/libclang.so" ] && [ ! -e "${LIBCLANG_PATH}/libclang.dylib" ]; }; then
+    err "libclang not found (LIBCLANG_PATH=${LIBCLANG_PATH:-<unset>}).
+  The libkrun build needs libclang for bindgen. Install it and set LIBCLANG_PATH:
+    Ubuntu/Debian: sudo apt-get install -y libclang-dev && export LIBCLANG_PATH=\$(llvm-config --prefix)/lib
+    macOS:         brew install llvm && export LIBCLANG_PATH=\$(brew --prefix llvm)/lib"
+    exit 1
+fi
 echo "==> LIBCLANG_PATH=${LIBCLANG_PATH:-<unset>}"
+# Some build scripts (krun-input) link libclang dynamically, so the loader must
+# find it at build-script runtime too.
+if [ "$(uname)" != "Darwin" ]; then
+    export LD_LIBRARY_PATH="${LIBCLANG_PATH}:${LD_LIBRARY_PATH:-}"
+fi
 export NET=1
 export BLK=1
 export INIT_BLOB=1
@@ -148,6 +171,19 @@ cargo build --release -p libkrun --features "$LIBKRUN_FEATURES" -j "$JOBS" 2>&1
 
 # Restore the original Cargo.toml
 mv "$CARGO_TOML.bak" "$CARGO_TOML"
+
+# A Rust staticlib bundles its own std. Linking it into another Rust binary
+# duplicates std symbols; GNU ld accepts --allow-multiple-definition for that,
+# but zig cc (the glibc-2.28 cross linker) rejects it. Weaken the archive's
+# globals instead so the final binary's strong std definitions win.
+if [ "$(uname)" != "Darwin" ]; then
+    weakdir="$(mktemp -d)"
+    lib_abs="$PWD/target/release/libkrun.a"
+    ( cd "$weakdir" && ar x "$lib_abs" \
+      && for o in *.o; do objcopy --weaken "$o"; done \
+      && ar rcs "$lib_abs" *.o )
+    rm -rf "$weakdir"
+fi
 
 # 4. Copy the static library to the output directory
 mkdir -p "$LIBKRUN_OUTPUT_DIR"

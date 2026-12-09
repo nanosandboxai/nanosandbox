@@ -8,6 +8,7 @@ use crate::supervisor::client::SupervisorClient;
 pub use nanosb_host::deploy::{
     exec_agent_path, extract_boot_env, guest_bin_dir, prepare_supervisor_spawn, stage_exec_agent,
     wait_for_exec_channel, wait_for_running, Origin, SupervisorSpawn, EXEC_VSOCK_PORT,
+    SUPERVISOR_START_TIMEOUT_SECS,
 };
 
 /// Spawn a detached supervisor process for `sandbox_name`.
@@ -61,9 +62,7 @@ pub fn spawn_supervisor_with_pid(
 /// Spawn the supervisor as a live child of the caller (no `setsid`, no `drop`),
 /// so an external parent (the shim) owns and reaps it. Used by
 /// `nanosb supervise --foreground`.
-pub fn spawn_supervisor_foreground(
-    sp: &SupervisorSpawn,
-) -> anyhow::Result<std::process::Child> {
+pub fn spawn_supervisor_foreground(sp: &SupervisorSpawn) -> anyhow::Result<std::process::Child> {
     spawn_supervisor_child(sp, true)
 }
 
@@ -114,9 +113,14 @@ fn spawn_supervisor_child(
         &origin_path,
         &supervisor_log_path,
     ] {
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
     }
     let supervisor_log_err = supervisor_log.try_clone()?;
+
+    let (need_mb, need_cpus) = sandbox_resources(&sp.config_json);
+    nanosb_host::capacity::reserve(&sp.name, need_mb, need_cpus)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("__supervise")
         .arg(&sp.name)
@@ -132,8 +136,21 @@ fn spawn_supervisor_child(
     if foreground {
         cmd.arg("--foreground");
     }
-    cmd.spawn()
-        .map_err(|e| anyhow::anyhow!("failed to spawn supervisor: {}", e))
+    match cmd.spawn() {
+        Ok(child) => Ok(child),
+        Err(e) => {
+            nanosb_host::capacity::release_reservation(&sp.name);
+            Err(anyhow::anyhow!("failed to spawn supervisor: {}", e))
+        }
+    }
+}
+
+/// Extract `(memory_mb, cpus)` from a serialized sandbox config JSON.
+fn sandbox_resources(config_json: &str) -> (u64, u32) {
+    let v: serde_json::Value = serde_json::from_str(config_json).unwrap_or_default();
+    let memory_mb = v.get("memory_mb").and_then(|x| x.as_u64()).unwrap_or(0);
+    let cpus = v.get("cpus").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+    (memory_mb, cpus)
 }
 
 /// Poll until the supervisor reports `Running`, `Error`, or the timeout elapses.
@@ -173,6 +190,7 @@ pub fn materialize_plan(
             anyhow::bail!("mount host path does not exist: {}", host.display());
         }
     }
+
     for file in &plan.config_files {
         let path = match sandbox::deploy::merged_config_path(&file.relative_path) {
             Some(merged) => sandbox_dir.join("state").join(merged),
@@ -182,6 +200,50 @@ pub fn materialize_plan(
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(&path, &file.content)?;
+    }
+
+    // Inline agent-config files are written AFTER generated config files so
+    // user overrides win at the same guest path. They carry absolute host
+    // paths under the sandbox state dir; parents are created and the file is
+    // mode 0644 on Unix (agent config is non-secret and must be guest-readable).
+    for file in &plan.agent_config_files {
+        if let Some(parent) = file.host_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&file.host_path, &file.content)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file.host_path, std::fs::Permissions::from_mode(0o644))?;
+        }
+    }
+
+    // Agent state dirs hold session state and tokens, so keep them private
+    // (0700). OmO's device service refuses a state dir that other users can
+    // read (`insecure_state_dir`), which otherwise breaks its sign-in.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let state = sandbox_dir.join("state");
+        let mut state_dirs: Vec<&std::path::Path> = Vec::new();
+        state_dirs.push(&state);
+        for mount in &plan.mounts {
+            if mount.host_path.starts_with(&state) {
+                state_dirs.push(&mount.host_path);
+            }
+        }
+        for file in &plan.agent_config_files {
+            if let Some(parent) = file.host_path.parent() {
+                if parent.starts_with(&state) {
+                    state_dirs.push(parent);
+                }
+            }
+        }
+        for dir in state_dirs {
+            if dir.exists() {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+            }
+        }
     }
     Ok(())
 }
@@ -206,25 +268,33 @@ pub fn extra_mounts_from_plan(
 pub fn deploy_plan_for(
     config: &sandbox::AgentSandboxConfig,
     sandbox_dir: &std::path::Path,
-) -> (sandbox::deploy::DeployPlan, runtime::config::SandboxConfig) {
-    let resolved = config
-        .resolved_agent
-        .clone()
-        .unwrap_or_else(|| sandbox::ResolvedAgentConfig {
-            agent_name: config
-                .agent
-                .clone()
-                .unwrap_or_else(|| "default".to_string()),
-            prompt: config.prompt.clone().unwrap_or_default(),
-            skills: Vec::new(),
-            mcp_servers: config.mcp_servers.clone(),
-            auto_mode: config.auto_mode,
-            interactive: config.interactive,
-            permissions: config.permissions,
-            agent_type: config.agent_type,
-            claude_settings: config.claude_settings.clone(),
-        });
-    let plan = sandbox::deploy::DeployPlanner::plan(config, &resolved, sandbox_dir, None);
+) -> anyhow::Result<(sandbox::deploy::DeployPlan, runtime::config::SandboxConfig)> {
+    let mut resolved =
+        config
+            .resolved_agent
+            .clone()
+            .unwrap_or_else(|| sandbox::ResolvedAgentConfig {
+                agent_name: config
+                    .agent
+                    .clone()
+                    .unwrap_or_else(|| "default".to_string()),
+                prompt: config.prompt.clone().unwrap_or_default(),
+                skills: Vec::new(),
+                mcp_servers: config.mcp_servers.clone(),
+                auto_mode: config.auto_mode,
+                interactive: config.interactive,
+                permissions: config.permissions,
+                agent_type: config.agent_type,
+                claude_settings: config.claude_settings.clone(),
+            });
+    // The sandbox.yml `prompt` is authoritative. Registry resolution (skills-only
+    // or an agent definition) can leave the resolved prompt empty, which would
+    // boot a headless agent with no task and no `--print` input.
+    if let Some(prompt) = config.prompt.as_ref().filter(|p| !p.is_empty()) {
+        resolved.prompt = prompt.clone();
+    }
+    let plan = sandbox::deploy::DeployPlanner::plan(config, &resolved, sandbox_dir, None)
+        .map_err(|e| anyhow::anyhow!("{}", e))?;
     let mut rc = config.sandbox.clone();
     rc.runtime_mode = runtime::config::RuntimeMode::Next;
     let has_agent = config.agent_type.is_some()
@@ -247,8 +317,13 @@ pub fn deploy_plan_for(
             config.permissions,
             &plan.env,
         );
+        // Goose needs `GOOSE_PROVIDER`/`GOOSE_MODEL`; reuse the TUI resolver
+        // (no-op when `GOOSE_PROVIDER` is already set, so explicit env wins).
+        if agent_type == sandbox::AgentType::Goose {
+            crate::agent_env::resolve_goose_env(&mut rc.env, config.model.as_deref());
+        }
     }
-    (plan, rc)
+    Ok((plan, rc))
 }
 
 /// SHA-256 hex digest of a string (used for deploy config hashing).
@@ -341,7 +416,7 @@ mod tests {
         config.sandbox.image = "claude".to_string();
         config.agent_type = Some(sandbox::AgentType::Claude);
         let dir = std::env::temp_dir().join("nanosb-deploy-test-defaults");
-        let (_plan, rc) = deploy_plan_for(&config, &dir);
+        let (_plan, rc) = deploy_plan_for(&config, &dir).unwrap();
         assert_eq!(rc.user.as_deref(), Some("developer"));
         assert_eq!(rc.home.as_deref(), Some("/home/developer"));
     }
@@ -354,8 +429,173 @@ mod tests {
         config.sandbox.user = Some("2000".to_string());
         config.agent_type = Some(sandbox::AgentType::Claude);
         let dir = std::env::temp_dir().join("nanosb-deploy-test-explicit");
-        let (_plan, rc) = deploy_plan_for(&config, &dir);
+        let (_plan, rc) = deploy_plan_for(&config, &dir).unwrap();
         assert_eq!(rc.user.as_deref(), Some("2000"));
+    }
+
+    #[test]
+    fn materialize_writes_config_into_sandbox_state_not_workspace() {
+        use std::collections::HashMap;
+
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "materialize-test".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        config.mcp_servers = HashMap::from([(
+            "github".to_string(),
+            sandbox::McpServerConfig {
+                command: "npx".to_string(),
+                args: vec![
+                    "-y".to_string(),
+                    "@modelcontextprotocol/server-github".to_string(),
+                ],
+                env: HashMap::new(),
+                enabled: true,
+            },
+        )]);
+        let ws = tempfile::tempdir().unwrap();
+        config.sandbox.project = Some(runtime::config::ProjectConfig {
+            path: ws.path().to_path_buf(),
+            branch: None,
+            mount_point: sandbox::deploy::GUEST_HOME.to_string(),
+            auto_sync: false,
+        });
+
+        let sandbox_dir = std::env::temp_dir().join("nanosb-materialize-test");
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+        let (plan, _rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
+        materialize_plan(&sandbox_dir, &plan).unwrap();
+
+        // Merged config lives in the sandbox state dir (mounted at ~/.claude), not the workspace.
+        assert!(
+            sandbox_dir.join("state/.claude/.claude.json").exists(),
+            "merged config must be written under the sandbox state dir"
+        );
+        assert!(
+            !ws.path().join(".claude").exists(),
+            "config must not be written into the workspace dir"
+        );
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+    }
+
+    #[test]
+    fn materialize_writes_agent_config_byte_identical_with_0644() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "agent-config-materialize".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::OhMyOpenAgent);
+        config.agent_config.insert(
+            ".omo/omo.jsonc".to_string(),
+            "{\"categories\":{\"default\":{\"model\":\"x\"}}}\n".to_string(),
+        );
+
+        let sandbox_dir = std::env::temp_dir().join("nanosb-agent-config-materialize");
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+        let (plan, _rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
+        materialize_plan(&sandbox_dir, &plan).unwrap();
+
+        let written = sandbox_dir.join("state/.omo/omo.jsonc");
+        assert!(written.exists(), "agent_config file must be written");
+        assert_eq!(
+            std::fs::read_to_string(&written).unwrap(),
+            "{\"categories\":{\"default\":{\"model\":\"x\"}}}\n",
+            "content must be byte-identical"
+        );
+        let mode = std::fs::metadata(&written).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644, "agent_config file must be 0644");
+
+        // No writes outside the sandbox state dir.
+        assert!(
+            !sandbox_dir.join("config").join(".omo").exists(),
+            "agent_config must not be written under config/"
+        );
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+    }
+
+    #[test]
+    fn materialize_keeps_state_dirs_private_0700() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "state-dir-private-0700".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::OhMyOpenAgent);
+        config
+            .agent_config
+            .insert(".omo/omo.jsonc".to_string(), "{}\n".to_string());
+        config
+            .agent_config
+            .insert(".omo/agent/settings.json".to_string(), "{}\n".to_string());
+
+        let sandbox_dir = std::env::temp_dir().join("nanosb-state-dir-private-0700");
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+        let (plan, _rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
+        materialize_plan(&sandbox_dir, &plan).unwrap();
+
+        for dir in [
+            sandbox_dir.join("state"),
+            sandbox_dir.join("state/.omo"),
+            sandbox_dir.join("state/.omo/agent"),
+        ] {
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                mode,
+                0o700,
+                "{} must be 0700, got {:o}",
+                dir.display(),
+                mode
+            );
+        }
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+    }
+
+    #[test]
+    fn materialize_keeps_all_oh_my_state_dirs_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for (agent, name) in [
+            (sandbox::AgentType::OhMyOpenAgent, "omo"),
+            (sandbox::AgentType::OhMyCodex, "omx"),
+            (sandbox::AgentType::OhMyClaude, "omc"),
+        ] {
+            let mut config = sandbox::AgentSandboxConfig::default();
+            config.sandbox.name = format!("state-private-{name}");
+            config.sandbox.image = "x".to_string();
+            config.agent_type = Some(agent);
+
+            let sandbox_dir = std::env::temp_dir().join(format!("nanosb-state-private-{name}"));
+            let _ = std::fs::remove_dir_all(&sandbox_dir);
+            let (plan, _rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
+            materialize_plan(&sandbox_dir, &plan).unwrap();
+
+            let state = sandbox_dir.join("state");
+            let state_mounts: Vec<_> = plan
+                .mounts
+                .iter()
+                .filter(|m| m.host_path.starts_with(&state))
+                .collect();
+            assert!(
+                !state_mounts.is_empty(),
+                "{name}: expected at least one state mount"
+            );
+            for mount in state_mounts {
+                let mode = std::fs::metadata(&mount.host_path)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(
+                    mode, 0o700,
+                    "{name}: state dir {:?} must be 0700, got {:o}",
+                    mount.host_path, mode
+                );
+            }
+            let state_mode = std::fs::metadata(&state).unwrap().permissions().mode() & 0o777;
+            assert_eq!(state_mode, 0o700, "{name}: state root must be 0700");
+            let _ = std::fs::remove_dir_all(&sandbox_dir);
+        }
     }
 
     #[test]
@@ -395,7 +635,260 @@ mod tests {
         config.sandbox.run_as_root = true;
         config.agent_type = Some(sandbox::AgentType::Claude);
         let dir = std::env::temp_dir().join("nanosb-deploy-test-root");
-        let (_plan, rc) = deploy_plan_for(&config, &dir);
+        let (_plan, rc) = deploy_plan_for(&config, &dir).unwrap();
         assert_ne!(rc.user.as_deref(), Some("developer"));
+    }
+
+    #[test]
+    fn deploy_plan_prefers_sandbox_prompt_over_empty_resolved() {
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "prompt-test".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        config.prompt = Some("do the thing".to_string());
+        config.resolved_agent = Some(sandbox::ResolvedAgentConfig {
+            agent_name: String::new(),
+            prompt: String::new(),
+            skills: Vec::new(),
+            mcp_servers: Default::default(),
+            auto_mode: false,
+            interactive: false,
+            permissions: sandbox::Permissions::Default,
+            agent_type: Some(sandbox::AgentType::Claude),
+            claude_settings: None,
+        });
+        let dir = std::env::temp_dir().join("nanosb-deploy-test-prompt");
+        let (plan, _rc) = deploy_plan_for(&config, &dir).unwrap();
+        assert!(plan.agent_command.args.contains(&"--print".to_string()));
+        assert!(plan
+            .agent_command
+            .args
+            .contains(&"do the thing".to_string()));
+    }
+
+    #[test]
+    fn deploy_plan_forwards_model_to_agent_command() {
+        let dir = std::env::temp_dir().join(format!("nanosb-deploy-model-{}", std::process::id()));
+
+        // (a) Claude + model → `--model <id>` on the agent CLI.
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "model-test".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        config.model = Some("claude-sonnet-4-5-20250929".to_string());
+        let (plan, _rc) = deploy_plan_for(&config, &dir).unwrap();
+        assert!(plan.agent_command.args.contains(&"--model".to_string()));
+        assert!(plan
+            .agent_command
+            .args
+            .contains(&"claude-sonnet-4-5-20250929".to_string()));
+
+        // (b) Claude + no model → no `--model` flag.
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "model-test".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        config.model = None;
+        let (plan, _rc) = deploy_plan_for(&config, &dir).unwrap();
+        assert!(!plan.agent_command.args.contains(&"--model".to_string()));
+
+        // (c) Goose + model → GOOSE_PROVIDER/GOOSE_MODEL env, prefix stripped.
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "model-test".to_string();
+        config.sandbox.image = "goose".to_string();
+        config.agent_type = Some(sandbox::AgentType::Goose);
+        config.model = Some("anthropic/claude-sonnet-4-5-20250929".to_string());
+        let (_plan, rc) = deploy_plan_for(&config, &dir).unwrap();
+        assert_eq!(
+            rc.env.get("GOOSE_PROVIDER").map(String::as_str),
+            Some("anthropic")
+        );
+        assert_eq!(
+            rc.env.get("GOOSE_MODEL").map(String::as_str),
+            Some("claude-sonnet-4-5-20250929")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Parse `KEY=VALUE` flags and `.env`-style files (later files override earlier).
+pub fn parse_env_vars(
+    env_args: &[String],
+    env_files: &[String],
+) -> anyhow::Result<Vec<(String, String)>> {
+    let mut vars = Vec::new();
+    for path in env_files {
+        const MAX_ENV_FILE: u64 = 1 << 20;
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                anyhow::bail!("env file '{}' is a symlink; refusing", path)
+            }
+            Ok(m) if !m.is_file() => anyhow::bail!("env file '{}' is not a regular file", path),
+            Ok(m) if m.len() > MAX_ENV_FILE => {
+                anyhow::bail!("env file '{}' is too large ({} bytes)", path, m.len())
+            }
+            Ok(_) => {}
+            Err(e) => anyhow::bail!("failed to access env file '{}': {}", path, e),
+        }
+        let content = std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("Failed to read env file '{}': {}", path, e))?;
+        for line in content.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                vars.push((key.trim().to_string(), value.trim().to_string()));
+            }
+        }
+    }
+    for entry in env_args {
+        if let Some((key, value)) = entry.split_once('=') {
+            vars.push((key.to_string(), value.to_string()));
+        } else if let Ok(value) = std::env::var(entry) {
+            vars.push((entry.to_string(), value));
+        } else {
+            anyhow::bail!(
+                "Environment variable '{}' not found. Use KEY=VALUE format.",
+                entry
+            );
+        }
+    }
+    Ok(vars)
+}
+
+/// Re-resolve a sandbox's boot env from its recorded origin.
+pub fn resolve_boot_env(origin: &Origin) -> anyhow::Result<Option<String>> {
+    if origin.source.is_empty() {
+        return Ok(None);
+    }
+    let mut env: Vec<(String, String)> = Vec::new();
+    if origin.source == "cli" {
+        for path in &origin.env_files {
+            env.extend(parse_env_vars(&[], &[path.clone()])?);
+        }
+        let mut missing: Vec<String> = Vec::new();
+        for key in &origin.env_keys {
+            match std::env::var(key) {
+                Ok(val) => {
+                    if !env.iter().any(|(k, _)| k == key) {
+                        env.push((key.clone(), val));
+                    }
+                }
+                Err(_) => {
+                    if !env.iter().any(|(k, _)| k == key) {
+                        missing.push(key.clone());
+                    }
+                }
+            }
+        }
+        if !missing.is_empty() {
+            anyhow::bail!(
+                "cannot re-resolve env for restart; not set on host: {}",
+                missing.join(", ")
+            );
+        }
+    }
+    let map: std::collections::HashMap<String, String> = env.into_iter().collect();
+    Ok(Some(
+        serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string()),
+    ))
+}
+
+/// Start (or restart) a stopped sandbox from its persisted `deploy.json`.
+///
+/// The supervisor is one-shot: once a sandbox stops, its supervisor has exited
+/// and removed the control socket. This spawns a fresh supervisor from the
+/// persisted spec and waits until it is running.
+pub fn restart_sandbox(
+    sandbox_id: &str,
+    allow_no_env: bool,
+    timeout_secs: u64,
+) -> anyhow::Result<()> {
+    let client = SupervisorClient::new(sandbox_id);
+    let dir = client.sandbox_dir().to_path_buf();
+    if !dir.exists() {
+        anyhow::bail!("sandbox not found: {}", sandbox_id);
+    }
+    let deploy_raw = std::fs::read_to_string(dir.join("deploy.json")).map_err(|_| {
+        anyhow::anyhow!(
+            "sandbox '{}' has no persisted spec (deploy.json); cannot start",
+            sandbox_id
+        )
+    })?;
+    let deploy: serde_json::Value = serde_json::from_str(&deploy_raw)?;
+    let config_json = deploy["config_json"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let extra_mounts_json = deploy["extra_mounts_json"]
+        .as_str()
+        .unwrap_or("[]")
+        .to_string();
+    let boot_timeout = serde_json::from_str::<runtime::config::SandboxConfig>(&config_json)
+        .map(|c| c.timeout_secs)
+        .unwrap_or(600);
+    let origin = std::fs::read_to_string(dir.join("origin.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Origin>(&raw).ok())
+        .unwrap_or_default();
+
+    let boot_env_json = if allow_no_env {
+        resolve_boot_env(&origin)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "{}".into())
+    } else {
+        match resolve_boot_env(&origin)? {
+            Some(env) => env,
+            None => anyhow::bail!(
+                "cannot start '{}': its env/secrets cannot be re-resolved (source: {}). \
+                 Restart it with the CLI and --allow-no-env to boot without them.",
+                sandbox_id,
+                if origin.source.is_empty() {
+                    "unknown (pre-dates origin tracking)"
+                } else {
+                    origin.source.as_str()
+                }
+            ),
+        }
+    };
+
+    if client.is_running() {
+        let _ = client.stop(true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while client.is_running() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    let _ = std::fs::remove_file(dir.join("state.json"));
+    let _ = std::fs::remove_file(dir.join("config.json"));
+    let _ = std::fs::remove_dir_all(dir.join("logs"));
+
+    spawn_supervisor(
+        sandbox_id,
+        &config_json,
+        &extra_mounts_json,
+        &boot_env_json,
+        &origin.to_json(),
+        boot_timeout,
+    )?;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    loop {
+        if let Some(state) = client.read_state() {
+            match state.state {
+                crate::supervisor::SandboxState::Running => return Ok(()),
+                crate::supervisor::SandboxState::Error => {
+                    anyhow::bail!("sandbox failed to start (see supervisor.log)")
+                }
+                _ => {}
+            }
+        }
+        if std::time::Instant::now() > deadline {
+            anyhow::bail!("timed out waiting for sandbox to start");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
 }

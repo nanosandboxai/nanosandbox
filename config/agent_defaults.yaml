@@ -31,3 +31,31 @@ goose:
 cursor:
   cpus: 2
   memory_mb: 2048
+
+opencode:
+  cpus: 2
+  memory_mb: 2048
+
+aider:
+  cpus: 2
+  memory_mb: 2048
+
+gemini:
+  cpus: 2
+  memory_mb: 2048
+
+crush:
+  cpus: 2
+  memory_mb: 2048
+
+oh-my-openagent:
+  cpus: 2
+  memory_mb: 2048
+
+oh-my-codex:
+  cpus: 2
+  memory_mb: 2048
+
+oh-my-claude:
+  cpus: 2
+  memory_mb: 2048

@@ -63,6 +63,16 @@ pub enum AgentType {
     Codex,
     Goose,
     Cursor,
+    Opencode,
+    Aider,
+    Gemini,
+    Crush,
+    #[serde(rename = "oh-my-openagent")]
+    OhMyOpenAgent,
+    #[serde(rename = "oh-my-codex")]
+    OhMyCodex,
+    #[serde(rename = "oh-my-claude")]
+    OhMyClaude,
 }
 
 impl AgentType {
@@ -71,6 +81,13 @@ impl AgentType {
         AgentType::Codex,
         AgentType::Goose,
         AgentType::Cursor,
+        AgentType::Opencode,
+        AgentType::Aider,
+        AgentType::Gemini,
+        AgentType::Crush,
+        AgentType::OhMyOpenAgent,
+        AgentType::OhMyCodex,
+        AgentType::OhMyClaude,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -79,6 +96,13 @@ impl AgentType {
             AgentType::Codex => "codex",
             AgentType::Goose => "goose",
             AgentType::Cursor => "cursor",
+            AgentType::Opencode => "opencode",
+            AgentType::Aider => "aider",
+            AgentType::Gemini => "gemini",
+            AgentType::Crush => "crush",
+            AgentType::OhMyOpenAgent => "oh-my-openagent",
+            AgentType::OhMyCodex => "oh-my-codex",
+            AgentType::OhMyClaude => "oh-my-claude",
         }
     }
 }
@@ -97,8 +121,15 @@ impl std::str::FromStr for AgentType {
             "codex" => Ok(AgentType::Codex),
             "goose" => Ok(AgentType::Goose),
             "cursor" | "cursor-agent" => Ok(AgentType::Cursor),
+            "opencode" | "open-code" => Ok(AgentType::Opencode),
+            "aider" => Ok(AgentType::Aider),
+            "gemini" | "gemini-cli" => Ok(AgentType::Gemini),
+            "crush" => Ok(AgentType::Crush),
+            "oh-my-openagent" | "omo" => Ok(AgentType::OhMyOpenAgent),
+            "oh-my-codex" | "omx" => Ok(AgentType::OhMyCodex),
+            "oh-my-claude" | "omc" => Ok(AgentType::OhMyClaude),
             _ => Err(format!(
-                "unknown agent type '{}': expected claude, codex, goose, or cursor",
+                "unknown agent type '{}': expected claude, codex, goose, cursor, opencode, aider, gemini, crush, oh-my-openagent, oh-my-codex, or oh-my-claude",
                 s
             )),
         }
@@ -145,10 +176,83 @@ pub struct AgentDefaultsFile(pub HashMap<String, AgentComputeDefaults>);
 /// the largest (~1.5-2 GB); other agents are comfortable at 2 GB.
 fn builtin_agent_defaults() -> HashMap<AgentType, AgentComputeDefaults> {
     let mut m = HashMap::new();
-    m.insert(AgentType::Claude, AgentComputeDefaults { cpus: 2, memory_mb: 4096 });
-    m.insert(AgentType::Codex, AgentComputeDefaults { cpus: 2, memory_mb: 2048 });
-    m.insert(AgentType::Goose, AgentComputeDefaults { cpus: 2, memory_mb: 2048 });
-    m.insert(AgentType::Cursor, AgentComputeDefaults { cpus: 2, memory_mb: 2048 });
+    m.insert(
+        AgentType::Claude,
+        AgentComputeDefaults {
+            cpus: 2,
+            memory_mb: 4096,
+        },
+    );
+    m.insert(
+        AgentType::Codex,
+        AgentComputeDefaults {
+            cpus: 2,
+            memory_mb: 2048,
+        },
+    );
+    m.insert(
+        AgentType::Goose,
+        AgentComputeDefaults {
+            cpus: 2,
+            memory_mb: 2048,
+        },
+    );
+    m.insert(
+        AgentType::Cursor,
+        AgentComputeDefaults {
+            cpus: 2,
+            memory_mb: 2048,
+        },
+    );
+    m.insert(
+        AgentType::Opencode,
+        AgentComputeDefaults {
+            cpus: 2,
+            memory_mb: 2048,
+        },
+    );
+    m.insert(
+        AgentType::Aider,
+        AgentComputeDefaults {
+            cpus: 2,
+            memory_mb: 2048,
+        },
+    );
+    m.insert(
+        AgentType::Gemini,
+        AgentComputeDefaults {
+            cpus: 2,
+            memory_mb: 2048,
+        },
+    );
+    m.insert(
+        AgentType::Crush,
+        AgentComputeDefaults {
+            cpus: 2,
+            memory_mb: 2048,
+        },
+    );
+    m.insert(
+        AgentType::OhMyOpenAgent,
+        AgentComputeDefaults {
+            cpus: 2,
+            memory_mb: 2048,
+        },
+    );
+    m.insert(
+        AgentType::OhMyCodex,
+        AgentComputeDefaults {
+            cpus: 2,
+            memory_mb: 2048,
+        },
+    );
+    m.insert(
+        AgentType::OhMyClaude,
+        AgentComputeDefaults {
+            cpus: 2,
+            memory_mb: 2048,
+        },
+    );
     m
 }
 
@@ -191,7 +295,10 @@ pub fn load_agent_defaults() -> HashMap<AgentType, AgentComputeDefaults> {
 pub fn agent_compute_for(agent_type: AgentType) -> AgentComputeDefaults {
     load_agent_defaults()
         .remove(&agent_type)
-        .unwrap_or(AgentComputeDefaults { cpus: 2, memory_mb: 2048 })
+        .unwrap_or(AgentComputeDefaults {
+            cpus: 2,
+            memory_mb: 2048,
+        })
 }
 
 fn default_enabled() -> bool {
@@ -200,6 +307,7 @@ fn default_enabled() -> bool {
 
 /// MCP server definition for agent tooling inside the sandbox.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct McpServerConfig {
     pub command: String,
     pub args: Vec<String>,
@@ -329,6 +437,15 @@ pub struct AgentSandboxConfig {
     pub model: Option<String>,
     /// Claude-specific settings (theme, etc.) written to ~/.claude/settings.json.
     pub claude_settings: Option<ClaudeSettings>,
+    /// Agent-native session id to resume (e.g. codex `resume <id>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_session_id: Option<String>,
+    /// Inline agent-native config files. Keys are guest-relative to the guest
+    /// home (e.g. `.omo/omo.jsonc`, `.claude/settings.json`); values are the
+    /// raw file bodies, written verbatim into the sandbox state dir at deploy
+    /// time. `agent_config` wins over any generated config at the same path.
+    #[serde(default)]
+    pub agent_config: HashMap<String, String>,
 }
 
 impl Default for AgentSandboxConfig {
@@ -346,6 +463,8 @@ impl Default for AgentSandboxConfig {
             agent_type: None,
             model: None,
             claude_settings: None,
+            resume_session_id: None,
+            agent_config: HashMap::new(),
         }
     }
 }
@@ -395,7 +514,7 @@ impl AgentSandboxConfigBuilder {
         self.config.sandbox.project = Some(runtime::ProjectConfig {
             path: path.into(),
             branch: branch.map(String::from),
-            mount_point: "/workspace".to_string(),
+            mount_point: "/home/developer".to_string(),
             auto_sync: false,
         });
         self
@@ -410,6 +529,10 @@ impl AgentSandboxConfigBuilder {
     }
     pub fn model(mut self, model: impl Into<String>) -> Self {
         self.config.model = Some(model.into());
+        self
+    }
+    pub fn agent_config(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.config.agent_config.insert(key.into(), value.into());
         self
     }
     pub fn build(self) -> AgentSandboxConfig {
@@ -440,6 +563,122 @@ mod tests {
             "claude_settings": null
         }"#;
         let cfg: AgentSandboxConfig = serde_json::from_str(json).expect("old session must load");
-        assert!(!cfg.interactive, "missing interactive must default to false");
+        assert!(
+            !cfg.interactive,
+            "missing interactive must default to false"
+        );
+    }
+
+    #[test]
+    fn agent_config_deserializes_without_resume_session_id() {
+        // Sessions saved before the `resume_session_id` field existed must still load.
+        let json = r#"{
+            "sandbox": {"name": "s", "image": "alpine"},
+            "mcp_servers": {},
+            "agent": null,
+            "skills": [],
+            "resolved_agent": null,
+            "auto_mode": false,
+            "permissions": "default",
+            "prompt": null,
+            "agent_type": null,
+            "model": null,
+            "claude_settings": null
+        }"#;
+        let cfg: AgentSandboxConfig = serde_json::from_str(json).expect("old session must load");
+        assert!(
+            cfg.resume_session_id.is_none(),
+            "missing resume_session_id must default to None"
+        );
+    }
+
+    #[test]
+    fn oh_my_agents_serialize_to_kebab_case_names() {
+        assert_eq!(
+            serde_json::to_string(&AgentType::OhMyOpenAgent).unwrap(),
+            "\"oh-my-openagent\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AgentType::OhMyCodex).unwrap(),
+            "\"oh-my-codex\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AgentType::OhMyClaude).unwrap(),
+            "\"oh-my-claude\""
+        );
+    }
+
+    #[test]
+    fn oh_my_agents_deserialize_round_trip() {
+        for (name, variant) in [
+            ("oh-my-openagent", AgentType::OhMyOpenAgent),
+            ("oh-my-codex", AgentType::OhMyCodex),
+            ("oh-my-claude", AgentType::OhMyClaude),
+        ] {
+            let parsed: AgentType = serde_json::from_str(&format!("\"{}\"", name)).unwrap();
+            assert_eq!(parsed, variant);
+            assert_eq!(
+                serde_json::to_string(&parsed).unwrap(),
+                format!("\"{}\"", name)
+            );
+        }
+    }
+
+    #[test]
+    fn oh_my_agents_parse_from_aliases_and_canonical_names() {
+        assert_eq!(
+            "omo".parse::<AgentType>().unwrap(),
+            AgentType::OhMyOpenAgent
+        );
+        assert_eq!("omx".parse::<AgentType>().unwrap(), AgentType::OhMyCodex);
+        assert_eq!("omc".parse::<AgentType>().unwrap(), AgentType::OhMyClaude);
+        assert_eq!(
+            "oh-my-openagent".parse::<AgentType>().unwrap(),
+            AgentType::OhMyOpenAgent
+        );
+        assert_eq!(
+            "oh-my-codex".parse::<AgentType>().unwrap(),
+            AgentType::OhMyCodex
+        );
+        assert_eq!(
+            "oh-my-claude".parse::<AgentType>().unwrap(),
+            AgentType::OhMyClaude
+        );
+    }
+
+    #[test]
+    fn existing_agents_still_serialize_to_lowercase() {
+        assert_eq!(
+            serde_json::to_string(&AgentType::Opencode).unwrap(),
+            "\"opencode\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AgentType::Claude).unwrap(),
+            "\"claude\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AgentType::Codex).unwrap(),
+            "\"codex\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AgentType::Goose).unwrap(),
+            "\"goose\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AgentType::Cursor).unwrap(),
+            "\"cursor\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AgentType::Aider).unwrap(),
+            "\"aider\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AgentType::Gemini).unwrap(),
+            "\"gemini\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AgentType::Crush).unwrap(),
+            "\"crush\""
+        );
     }
 }

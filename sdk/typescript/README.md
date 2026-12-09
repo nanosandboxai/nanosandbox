@@ -15,22 +15,51 @@ and the driver contract in `sdk/conformance/SPEC.md`.
 
 ## Install
 
-The SDK is a plain directory — copy it or add it to your project:
+```bash
+npm install nanosandbox-sdk
+```
+
+or vendor the sources directly:
 
 ```bash
 cp -r sdk/typescript/nanosandbox ./vendor/nanosandbox
 ```
 
-or import it directly from the repo:
+## Quickstart (complete program)
 
-```js
-import { SandboxClient } from "./sdk/typescript/nanosandbox/index.mjs";
+Requires Node.js 24+ and an ESM package; the first run downloads the runtime
+bundle. Save as `demo.mjs` and run `node demo.mjs`:
+
+```javascript
+import { ManagedRuntime, SandboxBuilder, SandboxClient } from "nanosandbox-sdk";
+
+const rt = await ManagedRuntime.start();
+try {
+  const client = await SandboxClient.connect(rt.socket);
+  const box = await client.create(
+    new SandboxBuilder("library/alpine:latest").withName("demo").withResources(1, 512).build(),
+  );
+  await box.start();
+
+  const out = await box.exec("echo", ["hello from a microVM"]);
+  process.stdout.write(out.stdout);
+
+  await box.remove(true);
+} finally {
+  await rt.close();
+}
+```
+
+Expected output:
+
+```text
+hello from a microVM
 ```
 
 ## Usage
 
 ```js
-import { SandboxClient, SandboxBuilder } from "nanosandbox";
+import { SandboxClient, SandboxBuilder } from "nanosandbox-sdk";
 
 // Connect to the helper socket (performs the hello handshake).
 const client = await SandboxClient.connect("/path/to/helper.sock");
@@ -110,7 +139,7 @@ until the terminal frame (`guest exit/error` or `event done`).
 you can boot and manage microVMs without launching it yourself:
 
 ```js
-import { ManagedRuntime, SandboxClient } from "nanosandbox";
+import { ManagedRuntime, SandboxClient } from "nanosandbox-sdk";
 
 const rt = await ManagedRuntime.start();
 try {
@@ -125,6 +154,22 @@ try {
 The helper is found via `NANOSB_RUNTIME_BIN` → `$NANOSB_HOME/bin/nanosb-runtime`
 → `PATH` → the repo `target/debug/nanosb-runtime`.
 
+If the helper is **not** installed, `ManagedRuntime.start()` auto-provisions it:
+it runs the shared `ensure-runtime.sh` provisioner (found via `NANOSB_PROVISIONER`
+→ `scripts/sdk/ensure-runtime.sh` → an embedded copy), which downloads and
+verifies the per-platform runtime bundle into `$NANOSB_HOME`, pinned to the SDK's
+release version. Config comes from the environment: `NANOSB_HOME`,
+`NANOSB_VERSION` (required to download), `NANOSB_RUNTIME_URL`,
+`NANOSB_RUNTIME_SHA256`, `NANOSB_OFFLINE=1` to never download, and
+`NANOSB_PROVISIONER`. So `npm install nanosandbox-sdk` is the only setup step
+needed.
+
+## Headless code agents
+
+Run Claude, Codex, or another coding agent in the sandbox instead of Alpine:
+see [Headless Code Agents](https://nanosandbox.ai/docs/sdk/agents) and the
+shared example in [`../README.md`](../README.md).
+
 ## Testing
 
 Unit tests exercise the client against an in-process fake NDJSON helper on a
@@ -134,7 +179,7 @@ temp Unix socket:
 node --test "sdk/typescript/tests/*.test.mjs"
 ```
 
-Conformance driver — runs all 35 scenarios in `sdk/conformance/scenarios/`
+Conformance driver — runs all 40 scenarios in `sdk/conformance/scenarios/`
 against the `nanosb-conformance` harness:
 
 ```bash
@@ -142,7 +187,7 @@ node sdk/typescript/conformance/run.mjs
 # NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance node sdk/typescript/conformance/run.mjs
 ```
 
-Expected output: `35 passed, 0 failed`, exit code 0.
+Expected output: `40 passed, 0 failed`, exit code 0.
 
 Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
 

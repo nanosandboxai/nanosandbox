@@ -83,7 +83,7 @@ fn epic7_docker_live() {
     let daemon = start_daemon("base");
     let client = SandboxClient::connect(&daemon.socket).expect("connect");
     let image = std::env::var("NANOSB_TEST_DOCKER_IMAGE")
-        .unwrap_or_else(|_| "ghcr.io/nanosandboxai/agents-registry/claude-docker:latest".into());
+        .unwrap_or_else(|_| "ghcr.io/nanosandboxai/nanosandbox/claude-docker:latest".into());
     let name = format!("e7-{}", std::process::id());
 
     let mut spec = SandboxSpec::new(&image);
@@ -186,7 +186,7 @@ const GIB: u64 = 1024 * 1024 * 1024;
 
 fn docker_image() -> String {
     std::env::var("NANOSB_TEST_DOCKER_IMAGE")
-        .unwrap_or_else(|_| "ghcr.io/nanosandboxai/agents-registry/claude-docker:latest".into())
+        .unwrap_or_else(|_| "ghcr.io/nanosandboxai/nanosandbox/claude-docker:latest".into())
 }
 
 /// Force-stops and removes a sandbox (and its state dir) on drop, including on
@@ -348,7 +348,7 @@ fn status_failed_when_dockerd_missing() {
     };
     // The plain `claude` image has no dockerd.
     let image = std::env::var("NANOSB_TEST_PLAIN_IMAGE")
-        .unwrap_or_else(|_| "ghcr.io/nanosandboxai/agents-registry/claude:latest".into());
+        .unwrap_or_else(|_| "ghcr.io/nanosandboxai/nanosandbox/claude:latest".into());
 
     let sandbox = client
         .create(docker_spec(&image, &name, 4 * GIB))

@@ -14,6 +14,32 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  workspace-check:
+    name: Workspace check (no libkrun build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.94.0
+
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-mono-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-mono-cargo-
+
+      # runtime/crates/libkrun-sys/build.rs tolerates a missing libkrun.a, so a
+      # plain `cargo check` needs neither libkrun nor libclang. Building libkrun
+      # (and the tests that link it) is the `rust` job's responsibility.
+      - name: Check full workspace
+        run: cargo check --workspace
+
   rust:
     name: Rust workspace checks
     runs-on: ubuntu-latest
@@ -27,10 +53,10 @@ jobs:
         run: bash runtime/scripts/ci/install-deps-apt.sh
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.94.0
 
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -39,11 +65,22 @@ jobs:
           key: ${{ runner.os }}-mono-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ runner.os }}-mono-cargo-
 
+      - name: Resolve libclang for the libkrun build
+        run: |
+          set -euo pipefail
+          lib="$(find /usr/lib/llvm-*/lib /usr/lib /usr/local/lib -maxdepth 1 \
+                   -name 'libclang.so' -print 2>/dev/null | sort -V | tail -1)"
+          if [ -z "$lib" ]; then
+            echo "::error::libclang.so not found; the libkrun build needs libclang-dev"
+            exit 1
+          fi
+          echo "LIBCLANG_PATH=$(dirname "$lib")" >> "$GITHUB_ENV"
+
       - name: Build upstream libkrun
         run: bash runtime/scripts/build-libkrun.sh
 
-      - name: Check CLI + sandbox SDK + runtime
-        run: cargo check -p nanosb-cli -p sandbox -p gateway -p runtime
+      - name: Check full workspace
+        run: cargo check --workspace
 
       - name: Unit tests (CLI/TUI)
         run: cargo test -p nanosb-cli
@@ -54,6 +91,9 @@ jobs:
       - name: Unit tests (runtime)
         run: cargo test -p runtime --lib
 
+      - name: Unit tests (protocol)
+        run: cargo test -p nanosb-protocol
+
   host-layer:
     name: Host layer (FFI/TUI-free)
     runs-on: ubuntu-latest
@@ -62,7 +102,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.94.0
 
       - name: Build nanosb-host
         run: cargo build -p nanosb-host
@@ -84,4 +124,84 @@ jobs:
             echo "$tree" | grep -E 'ratatui|tui-term|arboard'
             exit 1
           fi
+
+  docs:
+    name: Docs accuracy gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run docs gate on real docs
+        run: bash scripts/check-docs.sh
+
+      - name: Assert gate fails on the negative fixture
+        run: |
+          if bash scripts/check-docs.sh test/check-docs/fixtures; then
+            echo "::error::docs gate passed on the negative fixture; it must fail"
+            exit 1
+          fi
+          echo "gate correctly rejected the negative fixture"
+
+      - name: Upload CLI/TUI surface artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: cli-surface
+          path: scripts/docs/cli-surface.json
+
+  agent-image-deps:
+    name: Agent image dependency gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run agent-image-deps gate on real tree
+        run: bash scripts/check-agent-image-deps.sh
+
+      - name: Assert gate fails on every negative fixture
+        run: |
+          count=0
+          for fx in test/check-agent-image-deps/fixtures/*/; do
+            [ -d "$fx" ] || continue
+            count=$((count + 1))
+            if bash scripts/check-agent-image-deps.sh "$fx"; then
+              echo "::error::agent-image-deps gate passed on $fx; it must fail"
+              exit 1
+            fi
+            echo "gate correctly rejected $fx"
+          done
+          if [ "$count" -lt 2 ]; then
+            echo "::error::expected at least 2 negative fixtures, found $count"
+            exit 1
+          fi
+
+  models:
+    name: Models registry gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML + pytest
+        run: pip install pyyaml pytest
+
+      - name: Validate models registry (schema v2 + provider prefixes)
+        run: python3 scripts/models/validate.py
+
+      - name: Unit tests (models tooling)
+        run: python -m pytest scripts/models -q
+
+      - name: Assert registry is in sync with its sources
+        run: python3 scripts/models/sync.py --check --offline
 

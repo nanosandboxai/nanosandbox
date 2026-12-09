@@ -246,9 +246,11 @@ booted with `/dev/vda` (virtio-blk serial `disk0`) formatted ext4 and mounted at
 "Hello from Docker!". The opt-in assertion is
 `crates/client/tests/epic7_docker_live.rs`.
 
-`dockerd` is started with `--group developer` when that group exists, and the
-`docker-base` image (and so every `<agent>-docker` image, including `claude-docker`) adds `developer` to the `docker` group, so the non-root
-code agent can use the daemon. Socket access is still guest-root-equivalent
+`dockerd` is started with `--group developer` when that group exists. Like
+the plain agent images, `docker-base` (and so every `<agent>-docker` image,
+including `claude-docker`) ships no user: the runtime creates the `developer`
+guest user and group at boot, so the socket is group-owned by `developer` and
+the non-root code agent can use the daemon. Socket access is still guest-root-equivalent
 (§2): the agent is the intended privileged guest actor.
 
 ## 5. Acceptance criteria mapping

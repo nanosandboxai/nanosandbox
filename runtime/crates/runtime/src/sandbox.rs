@@ -80,7 +80,7 @@ impl Sandbox {
     /// The callback is invoked at each phase of sandbox creation with a
     /// human-readable message (e.g. "Pulling image...", "Preparing rootfs...").
     pub async fn create_with_progress(
-        config: SandboxConfig,
+        mut config: SandboxConfig,
         on_progress: Option<&ProgressFn>,
     ) -> Result<Self> {
         let progress = |msg: &str| {
@@ -119,6 +119,14 @@ impl Sandbox {
             progress("Pulling image...");
             debug!("Pulling image: {}", config.image);
             let pulled = image_manager.pull(&config.image).await?;
+            // Adopt the image's own ENV (notably PATH: agent CLIs install under
+            // dirs like /root/.opencode/bin). Sandbox config wins on conflict.
+            for (key, value) in &pulled.env {
+                config
+                    .env
+                    .entry(key.clone())
+                    .or_insert_with(|| value.clone());
+            }
 
             // Create OCI bundle directory (empty rootfs)
             let bundles_dir = image_manager.cache_dir().join("bundles");
@@ -169,7 +177,7 @@ impl Sandbox {
 
     /// Create a sandbox with a pre-existing image manager and progress callback.
     pub async fn create_with_manager_progress(
-        config: SandboxConfig,
+        mut config: SandboxConfig,
         image_manager: Arc<ImageManager>,
         on_progress: Option<&ProgressFn>,
     ) -> Result<Self> {
@@ -197,6 +205,12 @@ impl Sandbox {
                 progress("Pulling image...");
                 debug!("Pulling image: {}", config.image);
                 let pulled_image = image_manager.pull(&config.image).await?;
+                for (key, value) in &pulled_image.env {
+                    config
+                        .env
+                        .entry(key.clone())
+                        .or_insert_with(|| value.clone());
+                }
 
                 // Create OCI bundle directory (empty rootfs)
                 let bundles_dir = image_manager.cache_dir().join("bundles");
@@ -418,10 +432,15 @@ impl Sandbox {
 
     /// Dynamically forward a guest port to the same host port via gvproxy.
     pub fn expose_port(&self, port: u16) -> std::result::Result<(), String> {
+        self.expose_port_to(port, crate::runtime::gvproxy::GUEST_IP)
+    }
+
+    /// Forward a guest port to an explicit remote host inside the guest stack.
+    pub fn expose_port_to(&self, port: u16, remote_host: &str) -> std::result::Result<(), String> {
         self.runtime
             .as_ref()
             .ok_or_else(|| "no runtime".to_string())
-            .and_then(|r| r.expose_port(&self.id, port))
+            .and_then(|r| r.expose_port_to(&self.id, port, remote_host))
     }
 
     /// Get the guest IP address for this sandbox.
@@ -446,44 +465,48 @@ impl Sandbox {
         Ok(())
     }
 
-    /// Restart a stopped sandbox
-    pub async fn restart(&mut self) -> Result<()> {
-        if self.status == SandboxStatus::Running {
-            self.stop().await?;
-        }
+    /// Freeze the VM (SIGSTOP). `exec` and console I/O stall until [`resume`].
+    pub fn pause(&mut self) -> Result<()> {
+        self.signal(libc::SIGSTOP)
+    }
 
-        if self.status != SandboxStatus::Stopped {
-            error!(sandbox_id = %self.id, "Cannot restart sandbox in {:?} state", self.status);
-            return Err(Error::InvalidState(format!(
-                "Cannot restart sandbox in {:?} state",
-                self.status
-            )));
-        }
+    /// Thaw the VM (SIGCONT).
+    pub fn resume(&mut self) -> Result<()> {
+        self.signal(libc::SIGCONT)
+    }
 
-        let bundle_path = self.bundle.as_ref().map(|b| b.path.as_path());
-
-        info!("Restarting sandbox {}", self.id);
-
-        // Initialize runtime
-        let runtime = Runtime::new().await?;
-
-        // Delete old container state if exists
-        runtime.delete(&self.id).await?;
-
-        // Create and start the container again
-        debug!("Creating container via runtime");
-        runtime
-            .create(&self.id, &self.config, bundle_path)
-            .await?;
-
-        debug!("Starting container via runtime");
-        runtime.start(&self.id).await?;
-
-        self.runtime = Some(runtime);
-        self.status = SandboxStatus::Running;
-
-        info!("Sandbox {} restarted successfully", self.id);
+    /// Force-stop the VM immediately (SIGKILL), without the graceful SIGTERM
+    /// prelude used by [`stop`].
+    pub fn kill(&mut self) -> Result<()> {
+        self.signal(libc::SIGKILL)?;
+        self.status = SandboxStatus::Stopped;
         Ok(())
+    }
+
+    /// Block until the sandbox reaches a terminal state, returning
+    /// `(exit_code, exited_at_ms, state)`.
+    pub fn wait(&self, timeout: Option<std::time::Duration>) -> Result<(i32, u64, SandboxStatus)> {
+        let deadline = timeout.map(|t| std::time::Instant::now() + t);
+        loop {
+            if matches!(self.status, SandboxStatus::Stopped | SandboxStatus::Error) {
+                let code = self.vm_exit_code().unwrap_or(0);
+                return Ok((code, 0, self.status));
+            }
+            if let Some(d) = deadline {
+                if std::time::Instant::now() > d {
+                    return Err(Error::Timeout(0));
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    fn signal(&self, sig: i32) -> Result<()> {
+        let runtime = self
+            .runtime
+            .as_ref()
+            .ok_or_else(|| Error::InvalidState("no runtime".to_string()))?;
+        runtime.signal(&self.id, sig)
     }
 
     /// Destroy the sandbox and clean up all resources

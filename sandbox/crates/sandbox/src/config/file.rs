@@ -13,6 +13,7 @@ use super::{AgentSandboxConfig, ClaudeSettings, McpServerConfig};
 
 /// Represents a parsed `sandbox.yml` file.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SandboxFile {
     /// Default configuration inherited by all sandboxes.
     #[serde(default)]
@@ -24,11 +25,14 @@ pub struct SandboxFile {
 
 /// Defaults block — all fields optional to allow partial override.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SandboxDefaults {
     pub image: Option<String>,
     pub cpus: Option<u32>,
     pub memory: Option<u32>,
     pub timeout: Option<u32>,
+    pub disk: Option<u64>,
+    pub max_pids: Option<u32>,
     /// Run agent commands as root inside the guest VM.
     /// Accepts both snake_case (`run_as_root`) and camelCase (`runAsRoot`).
     #[serde(alias = "runAsRoot")]
@@ -60,10 +64,15 @@ pub struct SandboxDefaults {
     /// Host project sharing mode (`isolated` default, `shared` legacy).
     pub workspace: Option<WorkspaceDef>,
     pub docker: Option<DockerDef>,
+    /// Working directory for the guest command (default: the guest home).
+    pub workdir: Option<String>,
+    /// Inline agent-native config files (guest-relative keys, verbatim bodies).
+    pub agent_config: Option<HashMap<String, String>>,
 }
 
 /// Per-sandbox definition — same fields as defaults plus a name override.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SandboxDefinition {
     /// Display name override (defaults to the map key).
     pub name: Option<String>,
@@ -71,6 +80,8 @@ pub struct SandboxDefinition {
     pub cpus: Option<u32>,
     pub memory: Option<u32>,
     pub timeout: Option<u32>,
+    pub disk: Option<u64>,
+    pub max_pids: Option<u32>,
     /// Run agent commands as root inside the guest VM.
     /// Accepts both snake_case (`run_as_root`) and camelCase (`runAsRoot`).
     #[serde(alias = "runAsRoot")]
@@ -105,10 +116,15 @@ pub struct SandboxDefinition {
     /// Host project sharing mode (`isolated` default, `shared` legacy).
     pub workspace: Option<WorkspaceDef>,
     pub docker: Option<DockerDef>,
+    /// Working directory for the guest command (default: the guest home).
+    pub workdir: Option<String>,
+    /// Inline agent-native config files (guest-relative keys, verbatim bodies).
+    pub agent_config: Option<HashMap<String, String>>,
 }
 
 /// Host project sharing mode in YAML.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkspaceDef {
     pub mode: Option<WorkspaceMode>,
     /// Give each boot a CoW clone of the rootfs (default false).
@@ -117,6 +133,7 @@ pub struct WorkspaceDef {
 
 /// Network configuration in YAML.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NetworkDef {
     pub enabled: Option<bool>,
     pub mode: Option<NetworkMode>,
@@ -141,6 +158,7 @@ pub struct DockerDef {
 
 /// Mount definition in YAML.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MountDef {
     pub host: String,
     pub container: String,
@@ -152,6 +170,7 @@ pub struct MountDef {
 
 /// Claude-specific settings in YAML.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClaudeSettingsDef {
     /// UI theme: "dark", "light", "dark-ansi", "light-ansi",
     /// "dark-colorblind", or "light-colorblind".
@@ -160,6 +179,7 @@ pub struct ClaudeSettingsDef {
 
 /// Project mount definition in YAML.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectDef {
     pub path: Option<String>,
     pub branch: Option<String>,
@@ -279,7 +299,7 @@ pub fn resolve_sandbox_configs(
         let mut agent_config = AgentSandboxConfig::default();
 
         // Image (required after merge). Bare names like "claude" are normalized
-        // to the agents registry (ghcr.io/nanosandboxai/agents-registry/claude:latest).
+        // to the agents registry (ghcr.io/nanosandboxai/nanosandbox/claude:latest).
         config.image = def
             .image
             .clone()
@@ -302,6 +322,12 @@ pub fn resolve_sandbox_configs(
         if let Some(timeout) = def.timeout.or(defaults.timeout) {
             config.timeout_secs = timeout;
         }
+        if let Some(disk) = def.disk.or(defaults.disk) {
+            config.disk_quota_mb = disk;
+        }
+        if let Some(max_pids) = def.max_pids.or(defaults.max_pids) {
+            config.max_pids = max_pids;
+        }
         if let Some(run_as_root) = def.run_as_root.or(defaults.run_as_root) {
             config.run_as_root = run_as_root;
         }
@@ -320,6 +346,9 @@ pub fn resolve_sandbox_configs(
             .or_else(|| defaults.workspace.as_ref().and_then(|w| w.fresh_rootfs))
         {
             config.fresh_rootfs = fr;
+        }
+        if let Some(wd) = def.workdir.clone().or_else(|| defaults.workdir.clone()) {
+            config.workdir = wd;
         }
 
         // Env vars merge order: defaults env_file → defaults env → per-sandbox env_file → per-sandbox env
@@ -517,7 +546,7 @@ pub fn resolve_sandbox_configs(
                 mount_point: proj
                     .mount_point
                     .clone()
-                    .unwrap_or_else(|| "/workspace".to_string()),
+                    .unwrap_or_else(|| "/home/developer".to_string()),
                 auto_sync: proj.auto_sync.unwrap_or(false),
             });
         }
@@ -571,6 +600,32 @@ pub fn resolve_sandbox_configs(
                     .map_err(|e| format!("Sandbox '{}': {}", key, e))?,
             );
         }
+
+        // Agent config: defaults then per-sandbox (per-sandbox wins per key).
+        // Requires a resolved `type:` so paths can be validated against the
+        // agent's allowed state dirs.
+        let mut agent_config_map = HashMap::new();
+        if let Some(ref defaults_ac) = defaults.agent_config {
+            for (k, v) in defaults_ac {
+                agent_config_map.insert(k.clone(), v.clone());
+            }
+        }
+        if let Some(ref def_ac) = def.agent_config {
+            for (k, v) in def_ac {
+                agent_config_map.insert(k.clone(), v.clone());
+            }
+        }
+        if !agent_config_map.is_empty() {
+            let agent_type = agent_config.agent_type.ok_or_else(|| {
+                format!(
+                    "Sandbox '{}': 'agent_config' requires a resolved 'type:' (agent type)",
+                    key
+                )
+            })?;
+            crate::deploy::validate_agent_config(&agent_config_map, agent_type)
+                .map_err(|e| format!("Sandbox '{}': {}", key, e))?;
+        }
+        agent_config.agent_config = agent_config_map;
 
         // Model: per-sandbox overrides defaults.
         agent_config.model = def.model.clone().or_else(|| defaults.model.clone());
@@ -727,6 +782,8 @@ pub fn apply_cli_overrides(
     cpus: Option<u32>,
     memory: Option<u32>,
     timeout: Option<u32>,
+    disk: Option<u64>,
+    max_pids: Option<u32>,
     permissions: Option<super::Permissions>,
     cli_env: &[(String, String)],
 ) {
@@ -739,6 +796,12 @@ pub fn apply_cli_overrides(
         }
         if let Some(timeout) = timeout {
             config.sandbox.timeout_secs = timeout;
+        }
+        if let Some(disk) = disk {
+            config.sandbox.disk_quota_mb = disk;
+        }
+        if let Some(max_pids) = max_pids {
+            config.sandbox.max_pids = max_pids;
         }
         if let Some(perm) = permissions {
             config.permissions = perm;
@@ -804,7 +867,7 @@ sandboxes:
     fn test_resolve_run_as_root_snake_and_camel() {
         let yaml = r#"
 defaults:
-  image: ghcr.io/nanosandboxai/agents-registry/claude:rc23
+  image: ghcr.io/nanosandboxai/nanosandbox/claude:rc23
   runAsRoot: true
 
 sandboxes:
@@ -1181,7 +1244,16 @@ sandboxes:
 "#;
         let file = parse_sandbox_file(yaml).unwrap();
         let mut configs = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap();
-        apply_cli_overrides(&mut configs, Some(8), None, Some(1200), None, &[]);
+        apply_cli_overrides(
+            &mut configs,
+            Some(8),
+            None,
+            Some(1200),
+            None,
+            None,
+            None,
+            &[],
+        );
         assert_eq!(configs[0].1.sandbox.cpus, 8);
         assert_eq!(configs[0].1.sandbox.memory_mb, 4096);
         assert_eq!(configs[0].1.sandbox.timeout_secs, 1200);
@@ -1571,8 +1643,7 @@ sandboxes:
     }
 
     #[test]
-    fn test_workdir_is_silently_ignored() {
-        // workdir was removed from the schema; existing configs must still parse
+    fn test_workdir_is_honored() {
         let yaml = r#"
 defaults:
   workdir: /some/custom/path
@@ -1580,15 +1651,23 @@ sandboxes:
   test:
     image: test:latest
     workdir: /another/path
+  inherited:
+    image: test:latest
 "#;
-        let result = parse_sandbox_file(yaml);
-        assert!(
-            result.is_ok(),
-            "workdir in yaml should be silently ignored, got: {:?}",
-            result.err()
-        );
-        let file = result.unwrap();
-        assert_eq!(file.sandboxes.len(), 1);
+        let file = parse_sandbox_file(yaml).unwrap();
+        let configs = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap();
+        let workdir = |name: &str| {
+            configs
+                .iter()
+                .find(|(n, _)| n == name)
+                .unwrap()
+                .1
+                .sandbox
+                .workdir
+                .clone()
+        };
+        assert_eq!(workdir("test"), "/another/path");
+        assert_eq!(workdir("inherited"), "/some/custom/path");
     }
 
     #[test]
@@ -1600,7 +1679,7 @@ sandboxes:
 "#;
         let file = parse_sandbox_file(yaml).unwrap();
         let configs = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap();
-        assert_eq!(configs[0].1.sandbox.workdir, "/workspace");
+        assert_eq!(configs[0].1.sandbox.workdir, "/home/developer");
     }
 
     #[test]
@@ -1618,7 +1697,7 @@ sandboxes:
             ("NEW_KEY".to_string(), "new_value".to_string()),
             ("EXISTING".to_string(), "overridden".to_string()),
         ];
-        apply_cli_overrides(&mut configs, None, None, None, None, &cli_env);
+        apply_cli_overrides(&mut configs, None, None, None, None, None, None, &cli_env);
         assert_eq!(configs[0].1.sandbox.env["NEW_KEY"], "new_value");
         assert_eq!(configs[0].1.sandbox.env["EXISTING"], "overridden");
     }
@@ -1879,5 +1958,273 @@ sandboxes:
         let docker = configs[0].1.sandbox.docker.as_ref().unwrap();
         assert!(!docker.enabled);
         assert_eq!(docker.network, runtime::config::DockerNetwork::Bridge);
+    }
+
+    #[test]
+    fn test_parse_rejects_unknown_sandbox_field() {
+        let yaml = r#"
+sandboxes:
+  s:
+    image: alpine
+    interactivee: true
+"#;
+        let err = parse_sandbox_file(yaml).unwrap_err();
+        assert!(err.contains("interactivee"), "got: {err}");
+    }
+
+    #[test]
+    fn test_parse_rejects_unknown_top_level_key() {
+        let yaml = r#"
+frobnicate: 1
+sandboxes:
+  s:
+    image: alpine
+"#;
+        assert!(parse_sandbox_file(yaml).is_err());
+    }
+
+    #[test]
+    fn test_parse_rejects_unknown_defaults_field() {
+        let yaml = r#"
+defaults:
+  cpus: 2
+  memroy: 512
+sandboxes:
+  s:
+    image: alpine
+"#;
+        let err = parse_sandbox_file(yaml).unwrap_err();
+        assert!(err.contains("memroy"), "got: {err}");
+    }
+
+    #[test]
+    fn test_parse_rejects_unknown_mcp_field() {
+        let yaml = r#"
+sandboxes:
+  s:
+    image: alpine
+    mcp:
+      github:
+        command: npx
+        args: []
+        commmand: npx
+"#;
+        assert!(parse_sandbox_file(yaml).is_err());
+    }
+
+    #[test]
+    fn test_yaml_agent_config_parses_on_defaults_and_sandbox() {
+        let yaml = r#"
+defaults:
+  image: base:latest
+  agent_config:
+    .omo/omo.jsonc: |
+      {"categories": {"default": {"model": "a"}}}
+sandboxes:
+  test:
+    type: oh-my-openagent
+    agent_config:
+      .claude/settings.json: |
+        {"theme": "dark"}
+"#;
+        let file = parse_sandbox_file(yaml).unwrap();
+        assert_eq!(
+            file.defaults.agent_config.as_ref().unwrap()[".omo/omo.jsonc"],
+            "{\"categories\": {\"default\": {\"model\": \"a\"}}}\n"
+        );
+        assert_eq!(
+            file.sandboxes["test"].agent_config.as_ref().unwrap()[".claude/settings.json"],
+            "{\"theme\": \"dark\"}\n"
+        );
+    }
+
+    #[test]
+    fn test_yaml_agent_config_merges_defaults_then_sandbox() {
+        let yaml = r#"
+defaults:
+  image: base:latest
+  agent_config:
+    .omc/config.json: from-defaults
+    .claude/settings.json: from-defaults
+sandboxes:
+  test:
+    type: oh-my-claude
+    agent_config:
+      .claude/settings.json: from-sandbox
+"#;
+        let file = parse_sandbox_file(yaml).unwrap();
+        let configs = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap();
+        let ac = &configs[0].1.agent_config;
+        assert_eq!(ac[".omc/config.json"], "from-defaults");
+        assert_eq!(ac[".claude/settings.json"], "from-sandbox");
+    }
+
+    #[test]
+    fn test_yaml_agent_config_requires_type() {
+        let yaml = r#"
+sandboxes:
+  test:
+    image: base:latest
+    agent_config:
+      .omo/omo.jsonc: "{}"
+"#;
+        let file = parse_sandbox_file(yaml).unwrap();
+        let err = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap_err();
+        assert!(err.contains("requires a resolved 'type:'"), "got: {err}");
+    }
+
+    #[test]
+    fn test_yaml_agent_config_rejects_traversal_key() {
+        let yaml = r#"
+sandboxes:
+  test:
+    image: base:latest
+    type: oh-my-openagent
+    agent_config:
+      ../escape: "{}"
+"#;
+        let file = parse_sandbox_file(yaml).unwrap();
+        let err = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap_err();
+        assert!(err.contains(".."), "got: {err}");
+    }
+
+    #[test]
+    fn test_yaml_agent_config_rejects_outside_prefix() {
+        let yaml = r#"
+sandboxes:
+  test:
+    image: base:latest
+    type: oh-my-openagent
+    agent_config:
+      /etc/passwd: "{}"
+"#;
+        let file = parse_sandbox_file(yaml).unwrap();
+        let err = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap_err();
+        assert!(err.contains("relative to the guest home"), "got: {err}");
+    }
+
+    #[test]
+    fn test_yaml_agent_config_rejects_oversized_file() {
+        let big = "x".repeat(256 * 1024 + 1);
+        let yaml = format!(
+            r#"
+sandboxes:
+  test:
+    image: base:latest
+    type: oh-my-openagent
+    agent_config:
+      .omo/big.json: "{}"
+"#,
+            big
+        );
+        let file = parse_sandbox_file(&yaml).unwrap();
+        let err = resolve_sandbox_configs(&file, std::path::Path::new("/tmp")).unwrap_err();
+        assert!(err.contains("256 KiB"), "got: {err}");
+    }
+
+    #[test]
+    fn test_yaml_agent_config_unknown_field_still_rejected() {
+        let yaml = r#"
+sandboxes:
+  test:
+    image: base:latest
+    type: oh-my-openagent
+    agent_config:
+      .omo/omo.jsonc: "{}"
+    agent_configg: {}
+"#;
+        let err = parse_sandbox_file(yaml).unwrap_err();
+        assert!(err.contains("agent_configg"), "got: {err}");
+    }
+
+    #[test]
+    fn test_parse_accepts_known_fields_and_aliases() {
+        let yaml = r#"
+defaults:
+  image: alpine
+  cpus: 2
+  memory: 512
+  timeout: 60
+  disk: 1024
+  max_pids: 128
+  runAsRoot: true
+  env:
+    FOO: bar
+  env_file: .env
+  network:
+    enabled: true
+    mode: tsi
+    scope: public
+    ports: ["8080:80"]
+    dns: ["8.8.8.8"]
+  mounts:
+    - host: /tmp
+      container: /mnt
+      readonly: true
+      type: bind
+  mcp:
+    github:
+      command: npx
+      args: ["-y", "@modelcontextprotocol/server-github"]
+      env:
+        TOKEN: abc
+      enabled: true
+  project:
+    path: ~/repos/frontend
+    branch: main
+    mount_point: /home/developer
+    auto_sync: true
+  agent: python-developer
+  skills: [tdd]
+  auto_mode: false
+  interactive: false
+  permissions: default
+  prompt: hi
+  model: claude-sonnet-4-5-20250929
+  claude:
+    theme: dark
+  workspace:
+    mode: isolated
+    fresh_rootfs: true
+  workdir: /home/developer
+
+sandboxes:
+  s:
+    name: my-sandbox
+    image: alpine
+    type: claude
+    run_as_root: false
+    interactive: true
+    model: claude-opus-4-20250514
+    skills: [git-workflow]
+    env:
+      BAR: baz
+    mcp:
+      filesystem:
+        command: npx
+        args: ["-y", "@modelcontextprotocol/server-filesystem"]
+    workspace:
+      mode: shared
+      fresh_rootfs: false
+    network:
+      enabled: false
+      mode: bridge
+      scope: any
+      ports: ["3000:3000/udp"]
+      dns: ["1.1.1.1"]
+    mounts:
+      - host: /data
+        container: /data
+        readonly: false
+        type: bind
+    claude:
+      theme: light
+    project:
+      path: ~/repos/backend
+      branch: dev
+      mount_point: /home/developer
+      auto_sync: false
+"#;
+        assert!(parse_sandbox_file(yaml).is_ok());
     }
 }

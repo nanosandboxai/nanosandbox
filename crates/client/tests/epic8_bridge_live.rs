@@ -148,7 +148,7 @@ fn epic8_bridge_live() {
     let daemon = start_daemon("base");
     let client = SandboxClient::connect(&daemon.socket).expect("connect");
     let image = std::env::var("NANOSB_TEST_DOCKER_IMAGE")
-        .unwrap_or_else(|_| "ghcr.io/nanosandboxai/agents-registry/claude-docker:latest".into());
+        .unwrap_or_else(|_| "ghcr.io/nanosandboxai/nanosandbox/claude-docker:latest".into());
     let name = format!("e8-{}", std::process::id());
     let host_port = free_port();
 
@@ -285,7 +285,7 @@ fn bridge_mtu_from_daemon_json() {
         return;
     }
     let image = std::env::var("NANOSB_TEST_DOCKER_IMAGE")
-        .unwrap_or_else(|_| "ghcr.io/nanosandboxai/agents-registry/claude-docker:latest".into());
+        .unwrap_or_else(|_| "ghcr.io/nanosandboxai/nanosandbox/claude-docker:latest".into());
     let name = format!("e8-mtu-{}", std::process::id());
     let _guard = SandboxGuard {
         client: client.clone(),

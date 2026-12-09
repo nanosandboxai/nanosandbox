@@ -1,0 +1,46 @@
+# =============================================================================
+# Docker-enabled base image for nanosandbox agent containers.
+#
+# Adds the Docker engine, CLI, buildx and compose plugins on top of the shared
+# base image. Every agent is built on this image (BASE_IMAGE=<docker-base>) to
+# produce its `<agent>-docker` variant. No daemon is started here: the microVM
+# boot path owns dockerd (see docs/decisions/docker-in-microvm.md).
+# =============================================================================
+ARG BASE_IMAGE=ghcr.io/nanosandboxai/nanosandbox/base:latest
+FROM ${BASE_IMAGE}
+
+LABEL org.opencontainers.image.description="Shared base image for nanosandbox Docker-enabled agent containers (Docker CE, compose, buildx)"
+
+# Docker CE upstream version. The full apt version string
+# (`5:<ver>-1~debian.<VERSION_ID>~<VERSION_CODENAME>`) is derived from the base
+# image's /etc/os-release, so the pin keeps working when the base's Debian
+# release changes. 29.10.1 is present for bookworm and trixie, amd64 and arm64.
+ARG DOCKER_VERSION=29.10.1
+
+# Docker's official apt repo with its signed key. e2fsprogs provides mkfs.ext4
+# and resize2fs for the guest's ext4 data disk.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl e2fsprogs \
+    && install -m 0755 -d /etc/apt/keyrings \
+    && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
+    && chmod a+r /etc/apt/keyrings/docker.asc \
+    && . /etc/os-release \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian ${VERSION_CODENAME} stable" \
+        > /etc/apt/sources.list.d/docker.list \
+    && pkg_version="5:${DOCKER_VERSION}-1~debian.${VERSION_ID}~${VERSION_CODENAME}" \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        docker-ce="${pkg_version}" \
+        docker-ce-cli="${pkg_version}" \
+        containerd.io \
+        docker-buildx-plugin \
+        docker-compose-plugin \
+    && rm -rf /var/lib/apt/lists/*
+
+# Verify the toolchain landed and report versions.
+RUN dockerd --version && docker compose version && docker buildx version \
+    && mkfs.ext4 -V && resize2fs 2>&1 | head -1
+
+# Pure installation like Dockerfile.base: no user, no CMD/ENTRYPOINT. The
+# runtime creates the `developer` guest user at boot, and the guest dockerd
+# creates its socket with group `developer`, so the agent can use Docker
+# without root.

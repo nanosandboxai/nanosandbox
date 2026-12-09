@@ -7,7 +7,7 @@ the standard library (`socket`, `json`, `base64`) — no third-party dependencie
 The client surface mirrors the Rust reference client
 (`crates/client/src/client.rs`) and the driver contract in
 [`sdk/conformance/SPEC.md`](../conformance/SPEC.md). It passes the shared
-conformance suite (35/35).
+conformance suite (40/40).
 
 ## Requirements
 
@@ -15,16 +15,40 @@ conformance suite (35/35).
 
 ## Install
 
-The package is a plain directory (no build step needed for local use):
+```bash
+pip install nanosandbox-sdk
+```
+
+For local development, install from the repo:
 
 ```bash
 pip install ./sdk/python          # or: pip install -e ./sdk/python
 ```
 
-or put it on `sys.path`:
+## Quickstart (complete program)
+
+`ManagedRuntime` starts the helper on first use; the first run also downloads
+the runtime bundle. Save as `demo.py` and run `python demo.py`:
 
 ```python
-import sys; sys.path.insert(0, "sdk/python")
+from nanosandbox import ManagedRuntime, SandboxBuilder, SandboxClient
+
+with ManagedRuntime() as rt:
+    client = SandboxClient.connect(str(rt.socket))
+    box = client.create_with(
+        SandboxBuilder("library/alpine:latest").with_name("demo").with_resources(1, 512)
+    )
+    box.start()
+
+    print(box.exec("echo", ["hello from a microVM"])["stdout"], end="")
+
+    box.remove(force=True)
+```
+
+Expected output:
+
+```text
+hello from a microVM
 ```
 
 ## Usage
@@ -64,7 +88,7 @@ box.fs_read_to_string("/tmp/x")          # "hello"
 box.fs_read("/tmp/x")                    # b"hello"
 box.fs_exists("/tmp/x")                  # True
 box.fs_mkdir("/tmp/dir", recursive=True)
-box.fs_stat("/tmp/dir")["stat"]["is_dir"]  # True
+box.fs_stat("/tmp/dir")["is_dir"]  # True
 
 # Logs (buffered + follow) and metrics (+ stream).
 lines = box.logs_with(tail=10, cursor=0, source="stdout")   # list of log lines
@@ -108,6 +132,21 @@ with ManagedRuntime() as rt:
 The helper is found via `NANOSB_RUNTIME_BIN` → `$NANOSB_HOME/bin/nanosb-runtime`
 → `PATH` → the repo `target/debug/nanosb-runtime`.
 
+If the helper is missing, `ManagedRuntime` auto-provisions it: it runs the shared
+`ensure-runtime.sh` provisioner (located via `NANOSB_PROVISIONER` → the repo
+`scripts/sdk/ensure-runtime.sh`, or an embedded copy shipped with the package),
+which downloads, verifies, and installs the runtime into `$NANOSB_HOME`, pinned
+to the SDK's release version. So `pip install nanosandbox-sdk` is the only step
+needed. Config comes from the environment: `NANOSB_HOME`, `NANOSB_VERSION`
+(required to download), `NANOSB_RUNTIME_URL`, `NANOSB_RUNTIME_SHA256`,
+`NANOSB_OFFLINE=1` to never download, and `NANOSB_PROVISIONER`.
+
+## Headless code agents
+
+Run Claude, Codex, or another coding agent in the sandbox instead of Alpine:
+see [Headless Code Agents](https://nanosandbox.ai/docs/sdk/agents) and the
+shared example in [`../README.md`](../README.md).
+
 ## Testing
 
 Unit tests (in-process fake helper, no VM):
@@ -116,7 +155,7 @@ Unit tests (in-process fake helper, no VM):
 python3 -m unittest discover -s sdk/python/tests
 ```
 
-Conformance driver — all 35 scenarios in `sdk/conformance/scenarios/`:
+Conformance driver — all 40 scenarios in `sdk/conformance/scenarios/`:
 
 ```bash
 python3 sdk/python/conformance/run.py

@@ -37,7 +37,7 @@ jobs:
 
       - name: Cache kernel bundles
         id: kernel-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             kernel-x86_64.c
@@ -95,7 +95,7 @@ jobs:
           ls -lh kernel-x86_64.c kernel-aarch64.c kernel-x86_64.docker-netfilter kernel-aarch64.docker-netfilter
 
       - name: Upload kernel bundles
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: kernel-bundles
           path: |
@@ -237,7 +237,7 @@ jobs:
 
       - name: Upload artifacts
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: deps-${{ matrix.distro.name }}
           path: |
@@ -261,7 +261,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: '1.27'
 
@@ -293,7 +293,7 @@ jobs:
           ls -la /usr/local/lib/libkrunfw*
 
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -346,7 +346,7 @@ jobs:
 
       - name: Upload macOS artifacts
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: deps-macOS
           path: |

@@ -68,6 +68,9 @@ pub struct BootVmRequest {
     /// Home directory (`HOME`) to set for the guest command.
     #[serde(default)]
     pub home: Option<String>,
+    /// Working directory for the guest PID-1 workload (container `process.cwd`).
+    #[serde(default)]
+    pub workdir: Option<String>,
     /// Runtime mode: "legacy" or "next".
     #[serde(default = "default_runtime_mode")]
     pub runtime_mode: String,
@@ -127,6 +130,16 @@ pub struct BootVmRequest {
     /// byte-identical boot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker: Option<DockerConfig>,
+}
+
+/// libkrun serializes the exec argv (and bootstrap env) into the kernel command
+/// line, which only accepts printable ASCII (`' '..='~'`). Replace any other
+/// character — e.g. a newline from a multi-line prompt — with a space so the VM
+/// can boot.
+fn printable_cmdline(s: &str) -> String {
+    s.chars()
+        .map(|c| if (' '..='~').contains(&c) { c } else { ' ' })
+        .collect()
 }
 
 fn default_runtime_mode() -> String {
@@ -383,10 +396,49 @@ fn lookup_group_gid(
     Err(format!("group '{}' not found in guest /etc/group", name))
 }
 
+/// Create a guest user (passwd + group entries) in the rootfs when the image
+/// does not ship one. Pure agent images no longer define a `developer` user, so
+/// the runtime owns the guest user. Uses the invoking host uid/gid so the
+/// bind-mounted workspace and agent-state dirs (owned by the host user) stay
+/// writable, and a home of `/home/<name>`.
+fn create_guest_user(
+    rootfs_path: &std::path::Path,
+    name: &str,
+) -> std::result::Result<(String, String, String), String> {
+    let uid = unsafe { libc::getuid() }.to_string();
+    let gid = unsafe { libc::getgid() }.to_string();
+    let home = format!("/home/{}", name);
+
+    let etc_dir = rootfs_path.join("etc");
+    std::fs::create_dir_all(&etc_dir).map_err(|e| format!("mkdir {}: {}", etc_dir.display(), e))?;
+
+    let passwd_path = etc_dir.join("passwd");
+    let mut passwd_data = std::fs::read_to_string(&passwd_path).unwrap_or_default();
+    if !passwd_data.ends_with('\n') && !passwd_data.is_empty() {
+        passwd_data.push('\n');
+    }
+    passwd_data.push_str(&format!("{}:x:{}:{}::{}:/bin/sh\n", name, uid, gid, home));
+    std::fs::write(&passwd_path, &passwd_data)
+        .map_err(|e| format!("write {}: {}", passwd_path.display(), e))?;
+
+    let group_path = etc_dir.join("group");
+    let mut group_data = std::fs::read_to_string(&group_path).unwrap_or_default();
+    if !group_data.ends_with('\n') && !group_data.is_empty() {
+        group_data.push('\n');
+    }
+    group_data.push_str(&format!("{}:x:{}:\n", name, gid));
+    std::fs::write(&group_path, &group_data)
+        .map_err(|e| format!("write {}: {}", group_path.display(), e))?;
+
+    Ok((uid.to_string(), gid.to_string(), home))
+}
+
 /// Resolve a user spec to numeric `(uid, gid, home)` against the guest rootfs.
 ///
 /// The libkrun init blob requires **numeric** uid/gid, so usernames and group
-/// names are resolved from the guest's `/etc/passwd` and `/etc/group`.
+/// names are resolved from the guest's `/etc/passwd` and `/etc/group`. When a
+/// named user is absent from the image (pure agent images ship no `developer`
+/// user), the runtime creates it via [`create_guest_user`].
 fn resolve_guest_user(
     rootfs_path: &std::path::Path,
     spec: &str,
@@ -414,17 +466,17 @@ fn resolve_guest_user(
             .map(|l| l.split(':').collect())
             .unwrap_or_default()
     } else {
-        if passwd_data.is_empty() {
-            return Err(format!(
-                "cannot resolve user '{}': guest has no /etc/passwd (use a numeric uid, e.g. --user 1000)",
-                user_part
-            ));
-        }
         let entry = passwd_data
             .lines()
-            .find(|l| l.split(':').next() == Some(user_part))
-            .ok_or_else(|| format!("user '{}' not found in guest /etc/passwd", user_part))?;
-        entry.split(':').collect()
+            .find(|l| l.split(':').next() == Some(user_part));
+        match entry {
+            Some(l) => l.split(':').collect(),
+            None => {
+                // User absent from the image — create it with the invoking host uid/gid.
+                let (uid, gid, home) = create_guest_user(rootfs_path, user_part)?;
+                return Ok((uid, Some(gid), Some(home)));
+            }
+        }
     };
     if !entry_fields.is_empty() && entry_fields.len() < 6 {
         return Err(format!("malformed passwd entry for '{}'", user_part));
@@ -616,7 +668,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
             config.memory_mb,
             &config.command,
             &args_refs,
-            None,
+            config.workdir.as_deref(),
             &env,
             &config.network_scope,
             &config.port_mappings,
@@ -641,7 +693,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
             config.memory_mb,
             &config.command,
             &args_refs,
-            None,
+            config.workdir.as_deref(),
             &env,
             &config.network_scope,
             &config.port_mappings,
@@ -877,6 +929,8 @@ struct SandboxState {
     user: Option<String>,
     /// Home directory (`HOME`) for the guest command.
     home: Option<String>,
+    /// Working directory for the guest PID-1 workload (container `process.cwd`).
+    workdir: Option<String>,
     /// Host unix socket bridged to a guest vsock port (exec channel).
     vsock_socket: Option<String>,
     /// Guest vsock port for the exec channel.
@@ -1041,10 +1095,13 @@ impl LibkrunRuntime {
         // the final execvp() call. Including exec_path as argv[0] would cause it
         // to appear as an extra argument (e.g., /bin/sh trying to read itself as
         // a script file).
-        let exec_argv: Vec<&str> = args.iter().copied().collect();
+        let exec_argv: Vec<String> = args.iter().map(|a| printable_cmdline(a)).collect();
+        let exec_argv_refs: Vec<&str> = exec_argv.iter().map(|s| s.as_str()).collect();
+        let command = printable_cmdline(command);
+        let env_vars: Vec<String> = env_vars.iter().map(|e| printable_cmdline(e)).collect();
 
         // Set exec with explicit environment (don't inherit host env)
-        ffi::set_exec(ctx, command, &exec_argv, Some(&env_vars))?;
+        ffi::set_exec(ctx, &command, &exec_argv_refs, Some(&env_vars))?;
 
         // Remove config.json to prevent libkrun from reading stale commands.
         {
@@ -1325,6 +1382,20 @@ impl LibkrunRuntime {
             }
         }
 
+        // Materialize the working directory inside the guest rootfs so the
+        // init's chdir to it cannot fail. The default workdir is the guest
+        // home (`/home/developer`), which pure images do not ship.
+        if let Some(wd) = workdir {
+            if wd.starts_with('/') {
+                let host_wd = std::path::Path::new(rootfs_path).join(wd.trim_start_matches('/'));
+                if !host_wd.exists() {
+                    std::fs::create_dir_all(&host_wd).map_err(|e| {
+                        format!("failed to create workdir {}: {}", host_wd.display(), e)
+                    })?;
+                }
+            }
+        }
+
         // Set up console I/O (next mode)
         // Disable the implicit console first, then wire our own virtio-console.
         ffi::disable_implicit_console(ctx)?;
@@ -1353,10 +1424,13 @@ impl LibkrunRuntime {
         }
 
         // Build exec argv (vanilla entrypoint — no wrapper)
-        let exec_argv: Vec<&str> = args.iter().copied().collect();
+        let exec_argv: Vec<String> = args.iter().map(|a| printable_cmdline(a)).collect();
+        let exec_argv_refs: Vec<&str> = exec_argv.iter().map(|s| s.as_str()).collect();
+        let command = printable_cmdline(command);
+        let env_vars: Vec<String> = env_vars.iter().map(|e| printable_cmdline(e)).collect();
 
         // Set exec with explicit environment
-        ffi::set_exec(ctx, command, &exec_argv, Some(&env_vars))?;
+        ffi::set_exec(ctx, &command, &exec_argv_refs, Some(&env_vars))?;
 
         // Remove config.json to prevent libkrun from reading stale commands
         {
@@ -1409,6 +1483,17 @@ impl LibkrunRuntime {
     }
 
     pub fn expose_port(&self, id: &str, port: u16) -> std::result::Result<(), String> {
+        self.expose_port_to(id, port, super::gvproxy::GUEST_IP)
+    }
+
+    /// Forward a guest port to the same host port via gvproxy, to an explicit
+    /// remote host inside the guest network stack (default [`super::gvproxy::GUEST_IP`]).
+    pub fn expose_port_to(
+        &self,
+        id: &str,
+        port: u16,
+        remote_host: &str,
+    ) -> std::result::Result<(), String> {
         let sandboxes = self.lock_sandboxes();
         let state = sandboxes
             .get(id)
@@ -1417,7 +1502,7 @@ impl LibkrunRuntime {
             .gvproxy
             .as_ref()
             .ok_or_else(|| "no gvproxy instance".to_string())?;
-        gvproxy.expose_port(port, port, "tcp")
+        gvproxy.expose_port_to(port, port, "tcp", remote_host)
     }
 
     /// Create a sandbox from a pre-prepared OCI bundle.
@@ -1633,6 +1718,7 @@ impl LibkrunRuntime {
                 .clone()
                 .or_else(|| config.run_as_root.then(|| "0".to_string())),
             home: config.home.clone(),
+            workdir: (!config.workdir.is_empty()).then(|| config.workdir.clone()),
             vsock_socket: config.vsock_socket.clone(),
             vsock_port: config.vsock_port,
             exec_agent: config.exec_agent.clone(),
@@ -1708,6 +1794,7 @@ impl LibkrunRuntime {
             env,
             user,
             home,
+            workdir,
             boot,
         ) = {
             let sandboxes = self.lock_sandboxes();
@@ -1729,6 +1816,7 @@ impl LibkrunRuntime {
                 state.env.clone(),
                 state.user.clone(),
                 state.home.clone(),
+                state.workdir.clone(),
                 state.boot.clone(),
             )
         };
@@ -1753,6 +1841,7 @@ impl LibkrunRuntime {
                 &env,
                 user.as_deref(),
                 home.as_deref(),
+                workdir.as_deref(),
                 boot,
             )
         })
@@ -1863,6 +1952,7 @@ impl LibkrunRuntime {
         gvproxy_socket: Option<&str>,
         user: Option<&str>,
         home: Option<&str>,
+        workdir: Option<&str>,
         env: &HashMap<String, String>,
         console: Option<ConsoleSpec>,
         extra_mounts: Vec<ExtraMount>,
@@ -1887,6 +1977,7 @@ impl LibkrunRuntime {
             run_as_root: false,
             user: user.map(|s| s.to_string()),
             home: home.map(|s| s.to_string()),
+            workdir: workdir.map(|s| s.to_string()),
             runtime_mode: "next".to_string(),
             console,
             extra_mounts,
@@ -2047,6 +2138,7 @@ impl LibkrunRuntime {
         env: &HashMap<String, String>,
         user: Option<&str>,
         home: Option<&str>,
+        workdir: Option<&str>,
         boot: BootConfig,
     ) -> std::result::Result<i32, String> {
         // Serialize VM configuration for the subprocess
@@ -2069,6 +2161,7 @@ impl LibkrunRuntime {
             run_as_root: false,
             user: user.map(|s| s.to_string()),
             home: home.map(|s| s.to_string()),
+            workdir: workdir.map(|s| s.to_string()),
             runtime_mode,
             console: None,            // Set by the supervisor via env or config
             extra_mounts: Vec::new(), // Set by the supervisor via config
@@ -2239,6 +2332,7 @@ impl LibkrunRuntime {
             env,
             user,
             home,
+            workdir,
             vsock_socket,
             vsock_port,
             exec_agent,
@@ -2264,6 +2358,7 @@ impl LibkrunRuntime {
                 state.env.clone(),
                 state.user.clone(),
                 state.home.clone(),
+                state.workdir.clone(),
                 state.vsock_socket.clone(),
                 state.vsock_port,
                 state.exec_agent.clone(),
@@ -2290,6 +2385,7 @@ impl LibkrunRuntime {
                 gvproxy_socket.as_deref(),
                 user.as_deref(),
                 home.as_deref(),
+                workdir.as_deref(),
                 &env,
                 console,
                 extra_mounts,
@@ -2635,10 +2731,21 @@ mod tests {
     }
 
     #[test]
-    fn unknown_name_errors() {
+    fn unknown_name_creates_user() {
         let root = fixture_rootfs(PASSWD, GROUP);
-        let err = resolve_guest_user(&root, "nobody", None).unwrap_err();
-        assert!(err.contains("not found"), "{}", err);
+        let (uid, gid, home) = resolve_guest_user(&root, "nobody", None).unwrap();
+        let host_uid = unsafe { libc::getuid() }.to_string();
+        let host_gid = unsafe { libc::getgid() }.to_string();
+        assert_eq!(uid, host_uid);
+        assert_eq!(gid.as_deref(), Some(host_gid.as_str()));
+        assert_eq!(home.as_deref(), Some("/home/nobody"));
+        // The passwd entry must have been written back to the rootfs.
+        let passwd = std::fs::read_to_string(root.join("etc/passwd")).unwrap();
+        assert!(passwd.contains(&format!(
+            "nobody:x:{host_uid}:{host_gid}::/home/nobody:/bin/sh"
+        )));
+        let group = std::fs::read_to_string(root.join("etc/group")).unwrap();
+        assert!(group.contains(&format!("nobody:x:{host_gid}:")));
     }
 
     #[test]
@@ -2648,16 +2755,24 @@ mod tests {
     }
 
     #[test]
-    fn name_without_passwd_gives_actionable_error() {
+    fn name_without_passwd_creates_user() {
         let dir = std::env::temp_dir().join(format!(
             "nanosb-nopasswd-{}-{}",
             std::process::id(),
             unique_nonce()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let err = resolve_guest_user(&dir, "developer", None).unwrap_err();
-        assert!(err.contains("/etc/passwd"), "{}", err);
-        assert!(err.contains("numeric uid"), "{}", err);
+        let (uid, gid, home) = resolve_guest_user(&dir, "developer", None).unwrap();
+        let host_uid = unsafe { libc::getuid() }.to_string();
+        let host_gid = unsafe { libc::getgid() }.to_string();
+        assert_eq!(uid, host_uid);
+        assert_eq!(gid.as_deref(), Some(host_gid.as_str()));
+        assert_eq!(home.as_deref(), Some("/home/developer"));
+        // /etc/passwd and /etc/group must have been created.
+        let passwd = std::fs::read_to_string(dir.join("etc/passwd")).unwrap();
+        assert!(passwd.contains(&format!(
+            "developer:x:{host_uid}:{host_gid}::/home/developer:/bin/sh"
+        )));
     }
 
     #[test]

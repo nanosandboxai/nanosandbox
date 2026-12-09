@@ -2,16 +2,27 @@
 #
 # Nanosandbox CLI Installer
 #
-# Installs the nanosb CLI binary and its runtime dependencies.
+# Installs the nanosb CLI binary, the runtime (helper + gvproxy + libkrunfw +
+# exec-agent), and its runtime dependencies.
 # Everything is installed under ~/.nanosandbox/ (no sudo required):
 #
-#   ~/.nanosandbox/bin/nanosb     — CLI binary
-#   ~/.nanosandbox/bin/gvproxy    — networking daemon (via install-deps)
-#   ~/.nanosandbox/libs/          — shared libraries (via install-deps)
+#   ~/.nanosandbox/bin/nanosb        — CLI binary
+#   ~/.nanosandbox/bin/nanosb-runtime — slim SDK/helper runtime
+#   ~/.nanosandbox/bin/gvproxy       — networking daemon
+#   ~/.nanosandbox/libs/             — shared libraries (libkrunfw)
+#   ~/.nanosandbox/guest-bin/exec-agent — in-guest exec agent
 #
-#   1. Installs runtime dependencies via install-deps (libkrunfw + gvproxy)
-#   2. Downloads the nanosb binary
-#   3. Codesigns on macOS (Hypervisor.framework entitlement)
+#   1. Installs the SDK runtime bundle (nanosb-runtime + gvproxy + libkrunfw +
+#      exec-agent) from nanosandbox-runtime-<os>-<arch>.tar.gz
+#   2. Installs runtime dependencies via install-deps (libkrunfw + gvproxy)
+#   3. Downloads the nanosb binary
+#   4. Codesigns on macOS (Hypervisor.framework entitlement)
+#
+# Interop with the SDK provisioner (scripts/sdk/ensure-runtime.sh): this
+# installer and the SDK provisioner install the SAME runtime into the SAME
+# $NANOSB_HOME (default ~/.nanosandbox), in the exact bundle layout
+# (bin/nanosb-runtime, bin/gvproxy, libs/, guest-bin/exec-agent,
+# entitlements.plist). Running either satisfies the other.
 #
 # Usage:
 #   curl -fsSL https://github.com/nanosandboxai/nanosandbox/releases/latest/download/install.sh | bash
@@ -60,17 +71,33 @@ info "Platform: ${OS} ${ARCH}"
 
 # ─── Step 1: Runtime dependencies (libkrunfw + gvproxy) ──────────────────────
 
-# Resolve "latest" to the most recent release tag, including prereleases.
-# Required because GitHub's /releases/latest/ redirect only matches stable
-# (non-prerelease) releases — if the repo has only prereleases, the /latest/
-# URL returns 404.
-resolve_deps_version() {
+# Resolve "latest" to the newest stable product release. SDK releases share
+# this repository but are not product installers, so ignore `sdk-*` tags.
+# Fall back to the newest non-SDK prerelease when no stable release exists.
+resolve_latest_tag() {
+    local tag
+    tag="$(
+        curl -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${RELEASE_REPO}/releases/latest" \
+            2>/dev/null \
+            | grep -m1 '"tag_name":' \
+            | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' \
+            || true
+    )"
+    if [[ -n "$tag" ]]; then
+        printf '%s\n' "$tag"
+        return 0
+    fi
+
     curl -fsSL \
         -H "Accept: application/vnd.github+json" \
         "https://api.github.com/repos/${RELEASE_REPO}/releases" \
         2>/dev/null \
-        | grep -m1 '"tag_name":' \
-        | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/'
+        | grep '"tag_name":' \
+        | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' \
+        | grep -v '^sdk-' \
+        | head -n 1
 }
 
 install_deps() {
@@ -78,7 +105,7 @@ install_deps() {
 
     local resolved_version="$DEPS_VERSION"
     if [[ "$DEPS_VERSION" == "latest" ]]; then
-        resolved_version="$(resolve_deps_version || true)"
+        resolved_version="$(resolve_latest_tag || true)"
         if [[ -z "$resolved_version" ]]; then
             warn "Could not resolve latest release tag"
             info "Install libkrunfw + gvproxy manually — see:"
@@ -132,11 +159,12 @@ download_binary() {
     # Pick the right release asset for the current platform.
     local asset
     case "${OS}-${ARCH}" in
-        Darwin-arm64)            asset="nanosb" ;;
-        Linux-x86_64|Linux-amd64) asset="nanosb-linux-amd64" ;;
+        Darwin-arm64)               asset="nanosb" ;;
+        Linux-x86_64|Linux-amd64)   asset="nanosb-linux-amd64" ;;
+        Linux-aarch64|Linux-arm64)  asset="nanosb-linux-arm64" ;;
         *)
             warn "No pre-built binary for ${OS} ${ARCH}."
-            info "Available pre-built targets: macOS arm64, Linux x86_64."
+            info "Available pre-built targets: macOS arm64, Linux x86_64/arm64."
             info "For other platforms, build from source:"
             info "  git clone https://github.com/nanosandboxai/nanosandbox.git"
             info "  cd nanosandbox && cargo build --release -p nanosb-cli"
@@ -144,12 +172,22 @@ download_binary() {
             ;;
     esac
 
-    local url
+    # GitHub's /releases/latest/ 404s when the newest release is a prerelease —
+    # resolve a concrete tag (prerelease-aware) and download from the tagged URL.
+    local tag
     if [[ "$NANOSB_VERSION" == "latest" ]]; then
-        url="https://github.com/${RELEASE_REPO}/releases/latest/download/${asset}"
+        tag="$(resolve_latest_tag || true)"
+        if [[ -z "$tag" ]]; then
+            warn "Could not resolve latest release tag"
+            info "Build from source instead — see project README"
+            return 0
+        fi
+        info "Resolved latest → ${tag}"
     else
-        url="https://github.com/${RELEASE_REPO}/releases/download/v${NANOSB_VERSION}/${asset}"
+        tag="v${NANOSB_VERSION}"
     fi
+
+    local url="https://github.com/${RELEASE_REPO}/releases/download/${tag}/${asset}"
 
     if command -v nanosb &>/dev/null; then
         success "nanosb already installed: $(nanosb --version 2>/dev/null || echo 'unknown')"
@@ -183,12 +221,22 @@ install_config() {
         return 0
     fi
 
-    local url
+    # GitHub's /releases/latest/ 404s when the newest release is a prerelease —
+    # resolve a concrete tag (prerelease-aware) and download from the tagged URL.
+    local tag
     if [[ "$NANOSB_VERSION" == "latest" ]]; then
-        url="https://github.com/${RELEASE_REPO}/releases/latest/download/agent_defaults.yaml"
+        tag="$(resolve_latest_tag || true)"
+        if [[ -z "$tag" ]]; then
+            warn "Could not resolve latest release tag"
+            warn "Using built-in defaults"
+            return 0
+        fi
+        info "Resolved latest → ${tag}"
     else
-        url="https://github.com/${RELEASE_REPO}/releases/download/v${NANOSB_VERSION}/agent_defaults.yaml"
+        tag="v${NANOSB_VERSION}"
     fi
+
+    local url="https://github.com/${RELEASE_REPO}/releases/download/${tag}/agent_defaults.yaml"
 
     info "Downloading agent_defaults.yaml..."
     if curl -fsSL "$url" -o "$dest"; then
@@ -217,6 +265,20 @@ codesign_binary() {
 
     if [[ ! -f "$binary_path" ]]; then
         info "nanosb binary not found — skipping codesign"
+        return 0
+    fi
+
+    # Only re-sign when necessary. Release binaries are Developer-ID signed and
+    # notarized in CI with the hypervisor entitlement already applied — re-signing
+    # one ad-hoc would STRIP the Developer ID signature and invalidate
+    # notarization, so Gatekeeper blocks the primary install. Skip whenever the
+    # binary is already validly signed with the hypervisor entitlement (a prior
+    # dev re-sign also satisfies this). Only unsigned / ad-hoc / un-entitled
+    # binaries (local dev builds) get re-signed ad-hoc with the entitlement.
+    if codesign --verify --deep --strict "$binary_path" 2>/dev/null \
+        && codesign -d --entitlements :- "$binary_path" 2>/dev/null \
+            | grep -q 'com.apple.security.hypervisor'; then
+        info "Already validly signed with com.apple.security.hypervisor — skipping re-sign"
         return 0
     fi
 
@@ -267,12 +329,20 @@ install_exec_agent() {
     esac
 
     local asset="exec-agent-${arch}"
-    local url
+    local tag
     if [[ "$NANOSB_VERSION" == "latest" ]]; then
-        url="https://github.com/${RELEASE_REPO}/releases/latest/download/${asset}"
+        tag="$(resolve_latest_tag || true)"
+        if [[ -z "$tag" ]]; then
+            warn "Could not resolve latest release tag"
+            warn "Sandboxes need it at ${dest} to run."
+            return 0
+        fi
+        info "Resolved latest → ${tag}"
     else
-        url="https://github.com/${RELEASE_REPO}/releases/download/v${NANOSB_VERSION}/${asset}"
+        tag="v${NANOSB_VERSION}"
     fi
+
+    local url="https://github.com/${RELEASE_REPO}/releases/download/${tag}/${asset}"
 
     info "Downloading ${asset}..."
     if curl -fsSL "$url" -o "$dest"; then
@@ -283,6 +353,71 @@ install_exec_agent() {
         rm -f "$dest"
         info "Sandboxes need it at ${dest} to run."
     fi
+}
+
+# ─── Step 5b: SDK runtime bundle (helper + gvproxy + libkrunfw + exec-agent) ──
+#
+# Downloads the same `nanosandbox-runtime-<os>-<arch>.tar.gz` bundle the SDK
+# provisioner (scripts/sdk/ensure-runtime.sh) auto-provisions, and unpacks it
+# into $NANOSANDBOX_HOME. This guarantees the exact bundle layout
+# (bin/nanosb-runtime, bin/gvproxy, libs/, guest-bin/exec-agent,
+# entitlements.plist) so running either this installer or the SDK provisioner
+# satisfies the other.
+
+install_runtime_bundle() {
+    header "Installing SDK runtime bundle"
+
+    local os arch
+    case "${OS}" in
+        Darwin) os="darwin" ;;
+        Linux)  os="linux" ;;
+        *)      os="" ;;
+    esac
+    case "${ARCH}" in
+        arm64|aarch64)  arch="arm64" ;;
+        x86_64|amd64)   arch="x86_64" ;;
+        *)              arch="" ;;
+    esac
+    if [[ -z "$os" || -z "$arch" ]]; then
+        warn "No SDK runtime bundle for ${OS} ${ARCH}."
+        return 0
+    fi
+
+    local asset="nanosandbox-runtime-${os}-${arch}.tar.gz"
+
+    # Resolve a concrete tag for "latest": GitHub's /releases/latest/ 404s when
+    # the newest release is a prerelease, so use the same prerelease-aware
+    # resolver as the CLI and deps downloads.
+    local tag
+    if [[ "$NANOSB_VERSION" == "latest" ]]; then
+        tag="$(resolve_latest_tag || true)"
+        if [[ -z "$tag" ]]; then
+            warn "Could not resolve latest release tag for ${asset}"
+            return 0
+        fi
+    else
+        tag="v${NANOSB_VERSION}"
+    fi
+    local url="https://github.com/${RELEASE_REPO}/releases/download/${tag}/${asset}"
+
+    local tmpdir
+    tmpdir="$(mktemp -d)"
+    info "Downloading ${asset}..."
+    if ! curl -fsSL "$url" -o "${tmpdir}/${asset}"; then
+        warn "Could not download ${asset} (release may not include it yet)"
+        info "The CLI still installs; the helper/gvproxy/libs/exec-agent may be absent."
+        rm -rf "$tmpdir"
+        return 0
+    fi
+
+    mkdir -p "$NANOSANDBOX_HOME"
+    tar xzf "${tmpdir}/${asset}" -C "$NANOSANDBOX_HOME"
+    chmod +x "$NANOSANDBOX_HOME/bin/nanosb-runtime" 2>/dev/null || true
+    chmod +x "$NANOSANDBOX_HOME/bin/gvproxy" 2>/dev/null || true
+    chmod +x "$NANOSANDBOX_HOME/guest-bin/exec-agent" 2>/dev/null || true
+    rm -rf "$tmpdir"
+
+    success "Installed SDK runtime bundle under ${NANOSANDBOX_HOME}"
 }
 
 # ─── /usr/local/bin symlink ──────────────────────────────────────────────────
@@ -323,6 +458,7 @@ install_symlink() {
 
 # ─── Main ────────────────────────────────────────────────────────────────────
 
+install_runtime_bundle
 install_deps
 download_binary
 install_config
@@ -365,12 +501,13 @@ case "$OS" in
     *)      backend="$OS" ;;
 esac
 cat <<EOF
-  nanosb     → ${INSTALL_DIR}/nanosb
-  symlink    → /usr/local/bin/nanosb
-  libkrunfw  → ${NANOSANDBOX_HOME}/libs/
-  gvproxy    → ${INSTALL_DIR}/gvproxy
-  exec-agent → ${NANOSANDBOX_HOME}/guest-bin/exec-agent
-  backend    → ${backend}
+  nanosb        → ${INSTALL_DIR}/nanosb
+  nanosb-runtime → ${NANOSANDBOX_HOME}/bin/nanosb-runtime
+  symlink       → /usr/local/bin/nanosb
+  libkrunfw     → ${NANOSANDBOX_HOME}/libs/
+  gvproxy       → ${INSTALL_DIR}/gvproxy
+  exec-agent    → ${NANOSANDBOX_HOME}/guest-bin/exec-agent
+  backend       → ${backend}
 
   Run 'nanosb doctor' to verify the installation.
 EOF

@@ -5,7 +5,7 @@ Guidance for AI coding agents (and humans) working in the **Nanosandbox** monore
 Nanosandbox runs AI coding agents inside hardware-isolated microVM sandboxes
 (via [libkrun](https://github.com/containers/libkrun)). This monorepo contains
 the `nanosb` CLI + TUI, the microVM runtime, the agent-aware sandbox SDK, the
-protocol-first language SDKs, the agents registry, and the release/dependency
+protocol-first language SDKs, the registries, and the release/dependency
 tooling.
 
 ## Repository layout
@@ -20,7 +20,8 @@ tooling.
 | `runtime/` | MicroVM engine (libkrun FFI), OCI images; `runtime/crates/runtime-config` is the FFI-free config-types crate (re-exported as `runtime::config`) |
 | `sandbox/` | Agent-aware sandbox SDK + `deploy` module + `sandbox.yml` parsing |
 | `sdk/` | 8 language SDKs (Rust, Python, TypeScript/Node, Go, Ruby, Java, C#/.NET, Kotlin) + `conformance/` |
-| `agents-registry/` | Agent definitions, skills, MCP sources, model catalog, Docker images |
+| `registries/` | Open-source MCP registry sources, agent VM images |
+| `examples/` | Runnable sample sandboxes (`sandbox.yml`) across all agent types |
 | `install-deps/` | Runtime dependency (libkrunfw + gvproxy) installer |
 | `guest/crates/exec-agent` | In-guest exec agent (linux/aarch64, cross-compiled) |
 | `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports |
@@ -39,7 +40,8 @@ cargo build -p nanosb-cli
 # Build the CLI (release)
 cargo build --release -p nanosb-cli
 
-# TUI/CLI unit tests (no TTY, no VM) — runs in CI
+# TUI + CLI tests (no TTY, no VM) — runs in CI
+#   nanosb-cli includes the headless TUI suite (src/tui/tests.rs, ratatui TestBackend)
 cargo test -p nanosb-cli
 cargo test -p sandbox -p gateway
 cargo test -p runtime --lib
@@ -65,15 +67,45 @@ NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
 # Protocol conformance harness
 cargo build -p nanosb-conformance
 
-# Local PTY smoke harness
+# Local PTY smoke harness (launch + /help only — NOT the TUI test suite)
 scripts/tui-smoke.sh
 ```
+
+## TUI is tested in Rust (MANDATORY)
+
+The TUI is Rust, so its behavior MUST be covered by the Rust test harness under
+`src/tui/` — not only by the shell scripts. `scripts/tui-smoke.sh` is a PTY
+launch smoke check, never the primary TUI coverage.
+
+- **Frames, layout, styling** — render with `ratatui::backend::TestBackend` and
+  assert on the buffer text and per-cell styles. Helpers live in
+  [`src/tui/tests.rs`](src/tui/tests.rs) (`render_screen` / `render_backend`).
+  No TTY, no VM.
+- **Commands, keybindings, events** — drive `handle_command` / `handle_event`
+  from `#[tokio::test]`, plus the synthetic event loop, in the same file.
+- **End-to-end lifecycle** (create → connect → send → reconnect → kill over the
+  real supervisor + in-guest exec channel) — [`src/tui/vm_test.rs`](src/tui/vm_test.rs).
+  `NANOSB_BINARY_PATH` MUST point at a codesigned `nanosb` binary (the supervisor
+  is spawned from it; an unset/wrong path makes the panel never connect):
+  ```bash
+  NANOSB_BINARY_PATH="$PWD/target/release/nanosb" \
+    cargo test -p nanosb-cli tui::vm_test -- --ignored --nocapture
+  ```
+
+Every TUI change — a new slash command, keybinding, layout/grid, panel state, or
+theme — MUST add or update Rust tests under `src/tui/tests.rs` (or
+`vm_test.rs`) in the same change, and they MUST pass. Shell harnesses are
+additive only.
 
 ## Conventions
 
 - **Rust edition 2021.** Match the existing style in the file you are editing.
-- **Single version source of truth.** The workspace version lives in the root
-  `Cargo.toml` `[workspace.package] version`; member crates use
+- **Single version source of truth.** The canonical version lives in the root
+  `VERSION` file. `scripts/set-version.sh <semver>` writes it there and rewrites
+  every component manifest that carries a version (root `Cargo.toml`
+  `[workspace.package] version`, the workspace-member entries in `Cargo.lock`,
+  `sdk/python/pyproject.toml`, `sdk/typescript/package.json`, `sdk/java/pom.xml`,
+  and `guest/crates/exec-agent/Cargo.toml`). Member crates use
   `version.workspace = true`. Exception: `guest/crates/exec-agent` is excluded
   from the workspace (linux-only, cross-compiled) and carries its own version.
 - **Never suppress type errors** (`as any`, `@ts-ignore`, `unwrap_or_default`
@@ -83,6 +115,60 @@ scripts/tui-smoke.sh
 - **Atomic commits.** One logical change per commit, with a conventional-commit
   subject (`feat:`, `fix:`, `chore:`, `docs:`, `ci:`) matching existing history.
 - Never commit unless the user asked for it.
+- **Resolve every merge conflict (MANDATORY).** All conflicts in a PR or branch
+  MUST be resolved before merge — never merge with conflict markers, and never
+  resolve by dropping a side. Resolve by combining both sides so **no new or
+  existing feature is broken**; after resolving, re-run the affected builds,
+  tests, and linters (and regenerate generated files such as `Cargo.lock`) to
+  prove nothing regressed.
+
+## Versioning and releases (MANDATORY)
+
+The canonical version is the root `VERSION` file; `scripts/set-version.sh <semver>`
+propagates it to every manifest (see "Single version source of truth" above).
+The release pipeline (`.github/workflows/release.yml`) is **tag-driven**: pushing
+a `v*` tag runs `scripts/set-version.sh` with the tag's version and publishes all
+artifacts under that version. Never hand-edit a single manifest.
+
+### Choose the bump from the largest change in the release
+
+We follow SemVer, applied pre-1.0 (`0.y.z`). Pick the highest level that **any
+single change** in the release warrants. It is decided by the *furthest-reaching*
+change, not by the number of changes and not by an average.
+
+| Bump | When any single change qualifies | Examples |
+|------|----------------------------------|----------|
+| **MAJOR** `X.0.0` | Breaking change to a **stable public contract** | `SandboxSpec` / wire-protocol break; removing or renaming a CLI command/flag; removing a `sandbox.yml` field or changing its type incompatibly; an install-layout change that breaks existing installs; dropping a supported platform |
+| **MINOR** `0.Y.0` | **Backward-compatible** new surface, or a notable behavior / milestone change | new CLI command/flag; new `sandbox.yml` field; new platform, SDK, or agent; a security-model or release-pipeline overhaul |
+| **PATCH** `0.0.Z` | **Backward-compatible** fix with no new surface | bug fix; documentation-accuracy correction; dependency bump; internal refactor |
+
+Rules:
+
+- **Furthest-reaching wins.** One breaking change in an otherwise fix-only release
+  is still a MAJOR-class release.
+- **Pre-1.0 exception.** While the version is `0.y.z`, breaking changes take a
+  **MINOR** bump. Reserve `v1.0.0` for when you deliberately declare the public
+  surface stable. Call out every breaking change in the release notes.
+- **1.0 gate.** Promote `0.x` → `1.0.0` only once the wire `SandboxSpec`, the
+  `nanosb` CLI surface, and the `sandbox.yml` schema are frozen and
+  version-compatible across all three front doors (local, cloud node agent,
+  containerd shim).
+- **Docs move with the version.** Update every doc that states the current
+  version (install examples, component READMEs) in the same change. Leave purely
+  historical references (e.g. "in v0.2.0 we changed X") intact.
+
+### Cutting a release
+
+1. `scripts/set-version.sh <X.Y.Z>` — writes `VERSION` and every manifest, including
+   intra-workspace `{ version, path }` pins; then `scripts/test-set-version.sh` must pass.
+   Also run `scripts/set-sdk-version.sh <X.Y.Z>` for the Ruby/Dotnet/Kotlin SDK manifests
+   and confirm `scripts/set-sdk-version.sh --check` reports no drift (the SDK CI gate).
+2. Commit `VERSION` + all manifests together (`chore(release): vX.Y.Z`).
+3. `git tag vX.Y.Z && git push origin vX.Y.Z` — the tag triggers
+   `release.yml`, which builds and publishes the release (assets, checksums,
+   install scripts).
+4. Verify the published assets and write release notes that summarize the changes
+   and call out any breaking change.
 
 ## Documentation is part of the change (MANDATORY)
 
@@ -96,7 +182,7 @@ first-party document:
    `sandbox.yml`, platform support.
 2. **Component READMEs** — [`runtime/README.md`](runtime/README.md),
    [`sandbox/README.md`](sandbox/README.md),
-   [`agents-registry/README.md`](agents-registry/README.md),
+   [`registries/README.md`](registries/README.md),
    [`install-deps/README.md`](install-deps/README.md).
 3. **SDK docs** — [`sdk/README.md`](sdk/README.md) and `sdk/<lang>/README.md`.
 4. **Docs** — everything under `docs/**/*.md` (protocol spec, ADRs,
@@ -125,6 +211,29 @@ grep -rn "<the symbol/command/field you changed>" --include='*.md' . \
 ```
 
 Vendored content under `runtime/deps/**` is out of scope.
+
+### Web documentation sync (MANDATORY)
+
+The public documentation site (`https://nanosandboxai.github.io`) is a separate
+repository: `nanosandboxai/nanosandboxai.github.io`, with its Markdown sources
+under `content/docs/**/*.md`. **Every change that alters the CLI surface,
+`sandbox.yml` schema, environment variables, defaults, or user-visible behavior
+MUST also update the corresponding page(s) there** — repo docs and web docs move
+together, never as a follow-up.
+
+Minimum web-doc touch-points for a new/renamed surface:
+
+- New/changed **CLI command or flag** → `content/docs/cli/commands.md` and, for
+  global flags, `content/docs/cli/global-flags.md`.
+- New/changed **`sandbox.yml` field** → `content/docs/cli/configuration.md`.
+- New/changed **env var or admission/resource behavior** →
+  `content/docs/cli/tui-mode.md` and `content/docs/architecture/resource-management.md`.
+- New **concept or subsystem** → a page under `content/docs/architecture/`,
+  registered in that folder's `_meta.json`.
+
+Do not merge a feature whose web docs are missing. When a feature spans both
+repositories, open the web-docs change in the same PR series and link it from the
+primary issue/PR.
 
 ## libkrun fork — check for new changes on every runtime change (MANDATORY)
 
@@ -192,6 +301,38 @@ config overlay instead of a fork:
 - The submodule working tree is expected to be dirty after a build; never commit
   those config edits upstream. Re-run `git submodule update` to reset, then
   rebuild (the script re-applies them).
+## Runtime compatibility: local + cloud MUST always stay compatible (MANDATORY)
+
+The `nanosb` runtime is one engine behind three front doors, and they must
+**always** stay mutually compatible and version-compatible:
+
+- **Local (personal machine):** the `nanosb` CLI (`nanosb run`, `nanosb
+  supervise`, `nanosb apply` + `sandbox.yml`) driving libkrun directly.
+- **Cloud — node agent:** the cloud API's node agent (`nanosandboxai/cloud`)
+  shells out to `nanosb supervise --spec -` with a runtime `SandboxSpec`.
+- **Cloud — containerd shim:** `nanosandboxai/nanosandbox-shim` maps an
+  OCI bundle / Kubernetes Pod into a `SandboxSpec` and spawns `nanosb supervise`.
+
+Every runtime change — config fields, defaults, the protocol `SandboxSpec`
+contract, the VM-boot path, guest-init hooks — MUST satisfy all three:
+
+1. **Never break local usage.** Local inputs (`sandbox.yml`, CLI flags) and the
+   `SandboxConfig` defaults must keep working on a personal machine; never
+   require a cloud-only input for a local path. Any change to local-visible
+   behavior must be intentional and documented.
+2. **Never break the cloud paths.** The node agent and the shim build a
+   `SandboxSpec` and hand it to `nanosb supervise`; the runtime must honor that
+   contract (e.g. `workdir`, `mounts`, `network`, `command`) exactly as the
+   local CLI does.
+3. **Stay version-compatible across front doors.** A single runtime build must
+   be usable by both local and cloud consumers of the same contract — do not
+   add a field or behavior only one front door can supply. Prefer additive,
+   backward-compatible changes; when the `SandboxSpec` schema changes, update
+   `docs/protocol/sandbox-spec.md` + `sandbox-spec.schema.json` and the cloud /
+   shim consumers in the same change.
+
+Before finishing any runtime change, exercise it through the **local CLI**
+(`nanosb run` / `nanosb supervise`) and state the cloud / shim impact.
 
 ## Sources of truth (for keeping docs accurate)
 
@@ -199,14 +340,132 @@ config overlay instead of a fork:
 |---------|-----------------|
 | CLI commands, flags, subcommands | `src/main.rs` (clap definitions) |
 | TUI slash-commands | `src/tui/commands.rs` (`HELP_ENTRIES`) |
+| TUI tests (frames/handlers/E2E) | `src/tui/tests.rs` (ratatui `TestBackend`) + `src/tui/vm_test.rs` |
 | `sandbox.yml` schema / defaults | `sandbox/crates/sandbox/src/config/file.rs` + `config/mod.rs` |
 | Runtime `SandboxConfig` defaults | `runtime/crates/runtime/src/config/mod.rs` |
 | Wire protocol | `docs/protocol/protocol.md` + `crates/protocol` |
 | Environment variables | `src/deploy.rs`, `src/supervisor/mod.rs`, `src/tui/run.rs`, `sandbox/crates/sandbox/src/agents_registry.rs`, `scripts/install.sh` |
-| Install paths / bundles | `scripts/install.sh`, `install-deps/install.sh`, `scripts/package-sdk.sh` |
+| Agent model catalog + per-agent providers | `registries/models/models.json` (schema `models.schema.json`, provider map `providers.yaml`, sync `scripts/models/`, adapters `scripts/models/sources/`) |
+| Install paths / bundles | `scripts/install.sh`, `install-deps/install.sh`, `scripts/package-sdk.sh`, `scripts/sdk/build-runtime-bundle.sh` |
 | Host/shim supervisor entrypoint (`nanosb supervise`) | `src/main.rs` (`cmd_supervise`), `crates/host/src/deploy.rs`, `docs/runtime-capability-contract.md` |
 | libkrun fork (pin, commits, init-hook env) | `runtime/scripts/build-libkrun.sh` (`LIBKRUN_SHA`), `runtime/scripts/patches/README.md`, `nanosandboxai/libkrun`@`nanosandbox` |
 | libkrunfw carry (submodule pin + Docker netfilter overlay + kernel tarball) | `runtime/deps/libkrunfw` gitlink, `runtime/scripts/ci/enable-docker-netfilter.py`, `runtime/scripts/ci/check-docker-netfilter-config.py`, `runtime/scripts/ci/fetch-kernel-tarball.sh`, `runtime/scripts/ci/write-netfilter-marker.sh`, `runtime/crates/runtime/src/firmware.rs`, `.github/workflows/{deps-build,release}.yml` |
+| SDK version (single source of truth) | `VERSION` + `scripts/set-sdk-version.sh` (`--check` = drift gate) |
+| SDK publish pipeline | `.github/workflows/sdk-{ci,release,smoke}.yml` + `scripts/sdk/{check-published,publish,install-smoke}.sh` |
+| SDK runtime provisioner | `scripts/sdk/ensure-runtime.sh` (embedded in each SDK) |
+| Per-platform runtime bundle | `nanosandbox-runtime-<os>-<arch>.tar.gz` under the `v<VERSION>` release (layout below) |
+
+## SDK runtime provisioning (MANDATORY)
+
+The nanosandbox runtime is **auto-provisioned by each SDK** — installing the SDK
+is the only step a user needs. `ManagedRuntime` resolves the `nanosb-runtime`
+helper (`NANOSB_RUNTIME_BIN` → `$NANOSB_HOME/bin/nanosb-runtime` → `PATH` → the
+repo `target/debug/nanosb-runtime`) and, if it is absent, runs the shared
+provisioner to download, verify, and install it. Rules:
+
+1. **No separate runtime install step.** Each SDK's `ManagedRuntime` provisions
+   the runtime itself on first use. The package-manager install of the SDK is the
+   only step.
+2. **The provisioner is a single source of truth, embedded in every SDK.**
+   [`scripts/sdk/ensure-runtime.sh`](scripts/sdk/ensure-runtime.sh) is the
+   canonical provisioner. Its content is **embedded byte-identical** in every
+   SDK so auto-provisioning works from an installed package with no repo present.
+   Any change to it MUST be re-synced into every embed (see "7 embed locations"
+   below).
+3. **Version is pinned to the SDK release.** The runtime version is the SDK's
+   release version (root [`VERSION`](VERSION)); the provisioner downloads
+   `v${NANOSB_VERSION}/nanosandbox-runtime-<os>-<arch>.tar.gz` and verifies it
+   with `NANOSB_RUNTIME_SHA256`.
+4. **The release MUST publish per-platform runtime bundles.** Every release must
+   attach `nanosandbox-runtime-<os>-<arch>.tar.gz` for each supported platform.
+   Bundle layout: `bin/nanosb-runtime`, `bin/gvproxy`, `libs/libkrunfw*.dylib`,
+   `guest-bin/exec-agent`, and `entitlements.plist`.
+5. **macOS: re-sign with the hypervisor entitlement.** After unpacking, the
+   provisioner ad-hoc re-signs `nanosb-runtime` with the
+   `com.apple.security.hypervisor` entitlement (from `entitlements.plist`) so
+   Hypervisor.framework works.
+
+Config comes from the environment: `NANOSB_HOME` (install root), `NANOSB_VERSION`
+(version to download), `NANOSB_RUNTIME_URL` (release base URL), `NANOSB_OFFLINE=1`
+(never download), `NANOSB_RUNTIME_SHA256` (expected sha256), `NANOSB_PROVISIONER`
+(explicit provisioner path).
+
+### The 7 embed locations
+
+The provisioner is embedded in these files, one per SDK. Keep them in sync with
+`scripts/sdk/ensure-runtime.sh`:
+
+| SDK | Embed location |
+|-----|----------------|
+| Rust | `sdk/rust/src/ensure_runtime.sh` (included by `sdk/rust/src/managed_runtime.rs`) |
+| Python | `sdk/python/nanosandbox/runtime.py` |
+| TypeScript/Node | `sdk/typescript/nanosandbox/runtime.mjs` |
+| Go | `sdk/go/nanosandbox/runtime.go` |
+| Ruby | `sdk/ruby/lib/nanosandbox/runtime.rb` |
+| Java | `sdk/java/src/main/java/nanosandbox/ManagedRuntime.java` |
+| C#/.NET | `sdk/dotnet/nanosandbox/ManagedRuntime.cs` |
+
+(Kotlin reuses the Java SDK's `ManagedRuntime`, so it has no separate embed.)
+
+## SDK versioning & publishing
+
+The eight language SDKs share one version, held in the root [`VERSION`](VERSION)
+file. `scripts/set-sdk-version.sh <semver>` propagates it to every manifest
+(root `Cargo.toml`, `Cargo.lock` workspace members, Python, TypeScript, Java,
+Ruby gemspec, .NET csproj, Kotlin Gradle); `--check` fails on drift and runs as
+the `version-drift` gate in CI. Never hand-edit a single manifest.
+
+Publishing is tag-driven and independent of the product `v*` release:
+
+- `.github/workflows/sdk-ci.yml` — PR gate: the conformance harness artifact,
+  one job per language (unit + conformance + dry-run package), and `version-drift`.
+- `.github/workflows/sdk-release.yml` — `sdk-v*` tag (or `workflow_dispatch`
+  with `dry_run`) publishes every SDK behind the `sdk-release` environment using
+  registry token secrets: `CARGO_REGISTRY_TOKEN` (crates.io), `PYPI_API_TOKEN`
+  (PyPI), `NPM_TOKEN` (npm), `RUBYGEMS_API_KEY` (RubyGems), `NUGET_API_KEY`
+  (NuGet), Go via a `sdk/go/v*` tag, and Java + Kotlin to Maven Central
+  (`MAVEN_TOKEN` plus a mandatory GPG key via `MAVEN_GPG_PRIVATE_KEY` /
+  `MAVEN_GPG_PASSPHRASE`).
+  `scripts/sdk/publish.sh` skips already-published versions (idempotent).
+- `.github/workflows/sdk-smoke.yml` — installs each published SDK from its real
+  package manager in a scratch environment (`scripts/sdk/install-smoke.sh`).
+
+Each SDK **auto-provisions the runtime** on first use (see "SDK runtime
+provisioning" above), so publishing an SDK is the only delivery step — no
+separate runtime install is shipped or expected. The runtime version is pinned
+to the SDK release version (`VERSION`); the release pipeline must therefore also
+publish the per-platform `nanosandbox-runtime-<os>-<arch>.tar.gz` bundle at
+`v${NANOSB_VERSION}` for that version to be resolvable.
+
+Registry targets: Rust/Python/npm/Ruby as `nanosandbox-sdk`; .NET as
+`Nanosandbox.Sdk`; Go module path unchanged; Java
+`ai.nanosandbox:nanosandbox-sdk`, Kotlin `ai.nanosandbox:nanosandbox-sdk-kotlin`.
+| Current version + release policy | `VERSION`, `scripts/set-version.sh`, this file ("Versioning and releases") |
+
+## Models registry is CI-managed (MANDATORY)
+
+`registries/models/models.json` (schema **v2**) is the source of truth for the per-agent
+model lists and the **credential providers** each agent can be configured with. The
+per-agent resolution rules (mode single/collapse/derived, overrides, OAuth) live in
+`registries/models/providers.yaml` and are compiled by `scripts/models/sync.py` into
+`registries/models/provider-catalog.json`. Every consumer reads that artifact:
+
+- runtime — `sandbox/crates/sandbox/src/providers.rs` (embedded via `include_str!`)
+- configurator — `nanosandbox-ai/src/app/lib/agentKeys.ts` (reads the copied artifact)
+- validator — `scripts/models/validate.py` (collapse-aware)
+
+- **Never hand-edit any of these.** Regenerate with `python3 scripts/models/sync.py` (or
+  `scripts/models/update-models.py`): `--offline` derives from the committed snapshot,
+  `--check` verifies `models.json` + `provider-catalog.json` are in sync. Adapters live in
+  `scripts/models/sources/`; the schema is `registries/models/models.schema.json`.
+- **Never rewrite model strings.** A model's provider is derived from its `/`-prefix; the
+  rules normalize provider *keys* (e.g. `vertex` → `vertex_ai`; goose collapses every
+  non-first-party provider to `openrouter`) and never touch the model string.
+- **Keep it validated.** `python3 scripts/models/validate.py` must pass; the `models` job in
+  `.github/workflows/ci.yml` enforces it on every push and
+  `.github/workflows/update-models.yml` refreshes the catalog weekly via PR. Any change to an
+  agent's models/providers MUST keep the Rust `sandbox::providers` tests and the
+  `nanosandbox-ai` `verify-resolver` gate green.
 
 ## License
 

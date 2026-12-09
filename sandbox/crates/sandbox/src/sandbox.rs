@@ -68,12 +68,9 @@ impl Sandbox {
         on_progress: Option<&ProgressFn>,
     ) -> Result<Self> {
         let project_mount = setup_project_mount(&mut config, on_progress)?;
-        let inner = runtime::Sandbox::create_with_manager_progress(
-            config,
-            image_manager,
-            on_progress,
-        )
-        .await?;
+        let inner =
+            runtime::Sandbox::create_with_manager_progress(config, image_manager, on_progress)
+                .await?;
         Ok(Self {
             inner,
             project_mount,
@@ -142,16 +139,12 @@ impl Sandbox {
 
     /// Get a reference to the gateway client, or error if not available.
     pub fn gateway(&self) -> gateway::Result<&gateway::GatewayClient> {
-        self.gateway
-            .as_ref()
-            .ok_or(gateway::Error::NotAvailable)
+        self.gateway.as_ref().ok_or(gateway::Error::NotAvailable)
     }
 
     /// Get a mutable reference to the gateway client, or error if not available.
     pub fn gateway_mut(&mut self) -> gateway::Result<&mut gateway::GatewayClient> {
-        self.gateway
-            .as_mut()
-            .ok_or(gateway::Error::NotAvailable)
+        self.gateway.as_mut().ok_or(gateway::Error::NotAvailable)
     }
 
     /// SSH port for connecting to the sandbox, if available.
@@ -178,6 +171,36 @@ impl Sandbox {
             key_path.display(),
             port
         ))
+    }
+
+    /// Freeze the guest (SIGSTOP). `exec` stalls until [`resume`].
+    pub fn pause(&mut self) -> Result<()> {
+        self.inner.pause()
+    }
+
+    /// Thaw the guest (SIGCONT).
+    pub fn resume(&mut self) -> Result<()> {
+        self.inner.resume()
+    }
+
+    /// Force-stop the guest immediately (SIGKILL).
+    pub fn kill(&mut self) -> Result<()> {
+        self.inner.kill()
+    }
+
+    /// Re-boot the sandbox: stop the VM, then start it again from the same
+    /// config (Next mode re-derives the console and extra mounts).
+    pub async fn restart(&mut self) -> Result<()> {
+        self.inner.stop().await?;
+        self.inner.start().await
+    }
+
+    /// Block until the sandbox reaches a terminal state.
+    pub fn wait(
+        &self,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<(i32, u64, runtime::SandboxStatus)> {
+        self.inner.wait(timeout)
     }
 
     /// Start the sandbox.
@@ -207,8 +230,7 @@ impl Sandbox {
                 || rootfs.join(".nanosb-layers").exists();
 
             if has_init {
-                self.inner.config_mut().command =
-                    Some("/usr/local/bin/nanosb-init.sh".to_string());
+                self.inner.config_mut().command = Some("/usr/local/bin/nanosb-init.sh".to_string());
                 self.inner.config_mut().command_args = vec![];
             }
 
@@ -280,16 +302,13 @@ impl Sandbox {
                             self.inner.id(),
                             key_path.display()
                         );
-                        if let Err(e) =
-                            gateway::inject_pubkey_into_rootfs(&rootfs_path, &pubkey)
-                        {
+                        if let Err(e) = gateway::inject_pubkey_into_rootfs(&rootfs_path, &pubkey) {
                             warn!(
                                 "Failed to inject SSH pubkey into rootfs: {} (SSH may not work)",
                                 e
                             );
                         }
-                        self.inner.config_mut().ssh_pubkey =
-                            Some(pubkey.trim().to_string());
+                        self.inner.config_mut().ssh_pubkey = Some(pubkey.trim().to_string());
                         self.ssh_key_path = Some(key_path);
                     }
                     Err(e) => {

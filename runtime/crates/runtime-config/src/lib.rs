@@ -88,7 +88,7 @@ pub struct SandboxConfig {
     /// Unique name for the sandbox
     pub name: String,
 
-    /// OCI image reference (e.g., "ghcr.io/nanosandboxai/agents-registry/claude:latest")
+    /// OCI image reference (e.g., "ghcr.io/nanosandboxai/nanosandbox/claude:latest")
     pub image: String,
 
     /// CPU cores to allocate
@@ -115,7 +115,7 @@ pub struct SandboxConfig {
     #[serde(default = "default_workdir")]
     pub workdir: String,
 
-    /// Timeout in seconds
+    /// Timeout in seconds; `0` means "no timeout" (unlimited).
     #[serde(default = "default_timeout")]
     pub timeout_secs: u32,
 
@@ -184,6 +184,11 @@ pub struct SandboxConfig {
     /// Guest disk I/O limit in bytes/sec (0 = unlimited). Opt-in.
     #[serde(default)]
     pub io_bps: u64,
+
+    /// Per-sandbox disk cap in MB (0 = unlimited). The supervisor stops the
+    /// sandbox when its state dir + rootfs bundle exceed this.
+    #[serde(default)]
+    pub disk_quota_mb: u64,
 
     /// Give each boot a copy-on-write clone of the rootfs so guest writes never
     /// dirty the pristine template (default false = the template is the boot root).
@@ -271,11 +276,12 @@ fn default_memory() -> u32 {
 }
 
 fn default_workdir() -> String {
-    "/workspace".to_string()
+    "/home/developer".to_string()
 }
 
+/// Default sandbox timeout in seconds. `0` means "no timeout" (unlimited).
 fn default_timeout() -> u32 {
-    300
+    0
 }
 
 impl Default for SandboxConfig {
@@ -303,6 +309,7 @@ impl Default for SandboxConfig {
             max_inodes: 0,
             max_pids: 0,
             io_bps: 0,
+            disk_quota_mb: 0,
             fresh_rootfs: false,
             console: None,
             extra_mounts: Vec::new(),
@@ -452,6 +459,18 @@ impl SandboxConfigBuilder {
         self
     }
 
+    /// Set the per-sandbox disk cap in MB (0 = unlimited).
+    pub fn disk_quota_mb(mut self, disk_quota_mb: u64) -> Self {
+        self.config.disk_quota_mb = disk_quota_mb;
+        self
+    }
+
+    /// Set the guest process cap (0 = default 512).
+    pub fn max_pids(mut self, max_pids: u32) -> Self {
+        self.config.max_pids = max_pids;
+        self
+    }
+
     /// Set whether agent commands run as root in guest.
     pub fn run_as_root(mut self, run_as_root: bool) -> Self {
         self.config.run_as_root = run_as_root;
@@ -487,7 +506,7 @@ impl SandboxConfigBuilder {
         self.config.project = Some(ProjectConfig {
             path: path.into(),
             branch: branch.map(String::from),
-            mount_point: "/workspace".to_string(),
+            mount_point: default_project_mount_point(),
             auto_sync: false,
         });
         self
@@ -498,7 +517,7 @@ impl SandboxConfigBuilder {
         self.config.project = Some(ProjectConfig {
             path: path.into(),
             branch: Some(branch.to_string()),
-            mount_point: "/workspace".to_string(),
+            mount_point: default_project_mount_point(),
             auto_sync: false,
         });
         self
@@ -1266,7 +1285,7 @@ pub struct ProjectConfig {
     pub path: PathBuf,
     /// Optional branch name (auto-generated if None).
     pub branch: Option<String>,
-    /// Mount point inside the VM (default: /workspace).
+    /// Mount point inside the VM (default: the guest user's home).
     #[serde(default = "default_project_mount_point")]
     pub mount_point: String,
     /// Whether auto-sync is enabled. When false, clones are created without source branches.
@@ -1275,7 +1294,7 @@ pub struct ProjectConfig {
 }
 
 fn default_project_mount_point() -> String {
-    "/workspace".to_string()
+    "/home/developer".to_string()
 }
 
 #[cfg(test)]
@@ -1294,7 +1313,16 @@ mod tests {
         let proj = config.project.unwrap();
         assert_eq!(proj.path, std::path::PathBuf::from("/tmp/myproject"));
         assert!(proj.branch.is_none());
-        assert_eq!(proj.mount_point, "/workspace");
+        assert_eq!(proj.mount_point, "/home/developer");
+    }
+
+    #[test]
+    fn default_timeout_is_unlimited() {
+        assert_eq!(
+            SandboxConfig::default().timeout_secs,
+            0,
+            "the default sandbox timeout must be unlimited (0)"
+        );
     }
 
     #[test]
@@ -1895,6 +1923,22 @@ mod tests {
     }
 
     #[test]
+    fn test_normalize_image_oh_my_agents() {
+        assert_eq!(
+            normalize_image("oh-my-codex"),
+            "ghcr.io/nanosandboxai/nanosandbox/oh-my-codex:latest"
+        );
+        assert_eq!(
+            normalize_image("oh-my-openagent"),
+            "ghcr.io/nanosandboxai/nanosandbox/oh-my-openagent:latest"
+        );
+        assert_eq!(
+            normalize_image("oh-my-claude"),
+            "ghcr.io/nanosandboxai/nanosandbox/oh-my-claude:latest"
+        );
+    }
+
+    #[test]
     fn move_registry_auths_into_env_noop_without_auths() {
         let mut cfg = DockerConfig {
             enabled: true,
@@ -1928,10 +1972,18 @@ mod tests {
         };
         assert!(c.validate().is_ok());
     }
+
+    #[test]
+    fn test_normalize_image_claude_unchanged() {
+        assert_eq!(
+            normalize_image("claude"),
+            "ghcr.io/nanosandboxai/nanosandbox/claude:latest"
+        );
+    }
 }
 
 /// Default OCI registry for agent images.
-pub const DEFAULT_AGENTS_REGISTRY: &str = "ghcr.io/nanosandboxai/agents-registry";
+pub const DEFAULT_AGENTS_REGISTRY: &str = "ghcr.io/nanosandboxai/nanosandbox";
 
 /// Known code-agent image names hosted in the agents registry.
 const AGENT_IMAGES: &[&str] = &[
@@ -1945,12 +1997,26 @@ const AGENT_IMAGES: &[&str] = &[
     "cursor-docker",
     "goose",
     "goose-docker",
+    "opencode",
+    "opencode-docker",
+    "aider",
+    "aider-docker",
+    "gemini",
+    "gemini-docker",
+    "crush",
+    "crush-docker",
+    "oh-my-openagent",
+    "oh-my-openagent-docker",
+    "oh-my-codex",
+    "oh-my-codex-docker",
+    "oh-my-claude",
+    "oh-my-claude-docker",
     "legacy",
 ];
 
-/// Normalize an image reference: known agent names get the agents-registry
-/// prefix, other bare names get `docker.io/library/`, fully-qualified refs are
-/// returned unchanged.
+/// Normalize an image reference: known agent names get the nanosandbox agent
+/// image registry prefix, other bare names get `docker.io/library/`,
+/// fully-qualified refs are returned unchanged.
 pub fn normalize_image(image: &str) -> String {
     if image.is_empty() {
         return image.to_string();

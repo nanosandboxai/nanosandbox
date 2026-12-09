@@ -10,8 +10,8 @@
 //! The runtime is a pure VM engine. Gateway communication, SSH setup, and
 //! orchestration logic belong in the sandbox layer.
 
-pub mod validation;
 pub mod sandbox;
+pub mod validation;
 
 pub use validation::{
     validate_runtime_prerequisites, validate_runtime_prerequisites_detailed, ValidationResult,
@@ -96,8 +96,18 @@ impl RuntimeBackend {
 
     /// Dynamically forward a guest port to the same host port via gvproxy.
     pub fn expose_port(&self, id: &str, port: u16) -> std::result::Result<(), String> {
+        self.expose_port_to(id, port, gvproxy::GUEST_IP)
+    }
+
+    /// Forward a guest port to an explicit remote host inside the guest stack.
+    pub fn expose_port_to(
+        &self,
+        id: &str,
+        port: u16,
+        remote_host: &str,
+    ) -> std::result::Result<(), String> {
         match self {
-            RuntimeBackend::Libkrun(r) => r.expose_port(id, port),
+            RuntimeBackend::Libkrun(r) => r.expose_port_to(id, port, remote_host),
         }
     }
 
@@ -197,6 +207,16 @@ impl Runtime {
         self.backend.expose_port(id, port)
     }
 
+    /// Forward a guest port to an explicit remote host inside the guest stack.
+    pub fn expose_port_to(
+        &self,
+        id: &str,
+        port: u16,
+        remote_host: &str,
+    ) -> std::result::Result<(), String> {
+        self.backend.expose_port_to(id, port, remote_host)
+    }
+
     /// Get the guest IP address for a sandbox.
     pub fn guest_ip(&self, id: &str) -> Option<String> {
         self.backend.guest_ip(id)
@@ -217,9 +237,24 @@ impl Runtime {
         self.backend.vm_exit_code(id)
     }
 
-    /// Stop a VM (force kill).
+    /// Graceful stop: SIGTERM to the VM process group, SIGKILL after a timeout.
     pub async fn kill(&self, id: &str) -> Result<()> {
         self.backend.stop(id).await
+    }
+
+    /// Send a signal to the VM process. Synchronous: callers may hold a
+    /// `std::sync::MutexGuard` (the supervisor teardown does).
+    pub fn signal(&self, id: &str, sig: i32) -> Result<()> {
+        let pid = self.backend.vm_pid(id).ok_or_else(|| {
+            crate::error::Error::InvalidState(format!("sandbox {id} has no running VM"))
+        })?;
+        if unsafe { libc::kill(pid, sig) } != 0 {
+            return Err(crate::error::Error::InvalidState(format!(
+                "failed to signal VM {pid}: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        Ok(())
     }
 
     /// Delete a VM and clean up resources.

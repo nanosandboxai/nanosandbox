@@ -1,0 +1,15 @@
+{
+  "name": "nanosandbox-agent-images",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pinned versions for the npm-installed agent CLIs in registries/docker. Managed by Dependabot (npm ecosystem).",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.330",
+    "@openai/codex": "0.171.0",
+    "@google/gemini-cli": "0.70.0",
+    "@charmland/crush": "0.102.0",
+    "omo-ai": "5.1.81",
+    "oh-my-codex": "0.22.15",
+    "oh-my-claude-sisyphus": "5.8.4"
+  }
+}

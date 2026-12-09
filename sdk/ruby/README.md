@@ -11,6 +11,40 @@ and the driver contract in `sdk/conformance/SPEC.md`.
 
 - Ruby 2.6+ (uses stdlib-only code; tested on the system Ruby 2.6.10).
 
+## Install
+
+```bash
+gem install nanosandbox-sdk
+```
+
+## Quickstart (complete program)
+
+Requires Ruby 2.6+; the first run downloads the runtime bundle. Save as
+`demo.rb` and run `ruby demo.rb`:
+
+```ruby
+require "nanosandbox"
+require "nanosandbox/runtime"
+
+Nanosandbox::ManagedRuntime.open do |rt|
+  client = Nanosandbox::SandboxClient.connect(rt.socket)
+  box = client.create(
+    Nanosandbox::SandboxBuilder.new("library/alpine:latest").with_name("demo").with_resources(1, 512).build
+  )
+  box.start
+
+  print box.exec("echo", ["hello from a microVM"])["stdout"]
+
+  box.remove(true)
+end
+```
+
+Expected output:
+
+```text
+hello from a microVM
+```
+
 ## Usage
 
 ```ruby
@@ -61,9 +95,16 @@ opening `ok` ack, then frames until the terminal frame (`guest exit/error` or
 ## Managing a real sandbox (`ManagedRuntime`)
 
 `Nanosandbox::ManagedRuntime` locates and starts the real `nanosb-runtime` helper
-so you can boot and manage microVMs without launching it yourself:
+so you can boot and manage microVMs without launching it yourself. If the helper
+is not installed, `ManagedRuntime` auto-provisions it: it runs the shared
+`ensure-runtime.sh` provisioner, which downloads the per-platform runtime bundle
+(nanosb-runtime + libkrunfw + gvproxy + exec-agent) from the release, verifies
+it, and installs it under `$NANOSB_HOME`, pinned to the SDK's release version.
+So `gem install nanosandbox-sdk` is the only step needed — the first
+`ManagedRuntime.open` downloads and installs the runtime automatically.
 
 ```ruby
+require "nanosandbox"
 require "nanosandbox/runtime"
 
 Nanosandbox::ManagedRuntime.open do |rt|
@@ -74,7 +115,24 @@ end
 ```
 
 The helper is found via `NANOSB_RUNTIME_BIN` → `$NANOSB_HOME/bin/nanosb-runtime`
-→ `PATH` → the repo `target/debug/nanosb-runtime`.
+→ `PATH` → the repo `target/debug/nanosb-runtime`. When missing, the provisioner
+is located via `NANOSB_PROVISIONER` → the repo `scripts/sdk/ensure-runtime.sh` →
+an embedded copy shipped in the gem. Provisioning is configured by env:
+
+| Variable | Description |
+|---|---|
+| `NANOSB_HOME` | Install root (default `~/.nanosandbox`) |
+| `NANOSB_VERSION` | Runtime version to install (defaults to the SDK's own version, e.g. `0.3.0`) |
+| `NANOSB_RUNTIME_URL` | Release base URL (default the GitHub release) |
+| `NANOSB_RUNTIME_SHA256` | Expected sha256 of the bundle (optional, verified) |
+| `NANOSB_OFFLINE` | `1` = never download (fail if missing) |
+| `NANOSB_PROVISIONER` | Explicit path to the provisioner script |
+
+## Headless code agents
+
+Run Claude, Codex, or another coding agent in the sandbox instead of Alpine:
+see [Headless Code Agents](https://nanosandbox.ai/docs/sdk/agents) and the
+shared example in [`../README.md`](../README.md).
 
 ## Testing
 
@@ -84,14 +142,14 @@ Unit tests (minitest, in-process fake helper):
 ruby -I sdk/ruby/lib sdk/ruby/test/test_client.rb
 ```
 
-Conformance driver — runs all 35 scenarios in `sdk/conformance/scenarios/`:
+Conformance driver — runs all 40 scenarios in `sdk/conformance/scenarios/`:
 
 ```bash
 ruby -I sdk/ruby/lib sdk/ruby/conformance/run.rb
 # NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance ruby -I sdk/ruby/lib sdk/ruby/conformance/run.rb
 ```
 
-Expected output: `35 passed, 0 failed`, exit code 0.
+Expected output: `40 passed, 0 failed`, exit code 0.
 
 Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
 
