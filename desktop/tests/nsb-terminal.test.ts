@@ -418,7 +418,7 @@ describe("nsb-terminal", () => {
     el.remove();
   });
 
-  // Sketch screen 1 `.ph`: dot, bold agent, mono id, violet branch chip, model chip, ⤢ ⊖ ⋯.
+  // Sketch screen 1 `.ph`: dot, bold agent, mono id, violet branch chip, model chip, Zoom / Hide / More icons.
   it("header_has_the_sketch_branch_and_model_chips", async () => {
     const el = await mountPane("claude-a3f9c1");
     const root = el.shadowRoot;
@@ -427,11 +427,16 @@ describe("nsb-terminal", () => {
     expect(root?.querySelector(".ph .m")?.textContent).toBe("a3f9c1");
     expect(root?.querySelector(".ph .chip.br")?.textContent).toBe("nanosb/a3f9c1");
     expect([...(root?.querySelectorAll(".ph .chip:not(.br)") ?? [])].map((c) => c.textContent)).toEqual(["opus-4"]);
-    expect([...(root?.querySelectorAll(".act button") ?? [])].map((b) => b.textContent)).toEqual(["⤢", "⊖", "⋯"]);
+    const acts = [...(root?.querySelectorAll(".act button") ?? [])];
+    expect(acts.map((b) => [b.getAttribute("aria-label"), b.classList.contains("ib"), b.querySelector("svg.i") !== null, b.textContent?.trim()])).toEqual([
+      ["Zoom", true, true, ""],
+      ["Hide", true, true, ""],
+      ["More", true, true, ""]
+    ]);
     el.remove();
   });
 
-  // Sketch: the loading pane lists ✓ done (green), ◌ current (amber), ○ pending steps.
+  // Sketch: the loading pane lists done (check, green), current (spinner, amber), pending (ring) steps.
   it("loading_pane_lists_its_steps_and_only_the_more_action", async () => {
     const el = await mountPane("goose-c41d08");
     const base = el.pane;
@@ -441,16 +446,20 @@ describe("nsb-terminal", () => {
       await el.updateComplete;
     }
     const root = el.shadowRoot;
-    const steps = [...(root?.querySelectorAll(".steps div") ?? [])].map((d) => [d.className, d.textContent]);
+    const steps = [...(root?.querySelectorAll(".steps div") ?? [])].map((d) => [
+      d.className,
+      d.querySelector("svg.i") ? "icon" : d.querySelector("nsb-progress[circular]") ? "spinner" : "none",
+      d.textContent?.trim()
+    ]);
     expect(steps).toEqual([
-      ["done", "✓ Pulled image goose:1.12 (cached)"],
-      ["done", "✓ Cloned project → nanosb/c41d08"],
-      ["now", "◌ Booting microVM… 1.4s"],
-      ["pending", "○ Attaching terminal"]
+      ["done", "icon", "Pulled image goose:1.12 (cached)"],
+      ["done", "icon", "Cloned project → nanosb/c41d08"],
+      ["now", "spinner", "Booting microVM… 1.4s"],
+      ["pending", "icon", "Attaching terminal"]
     ]);
     expect(root?.querySelector(".ph .dot")?.className).toBe("dot w");
     expect([...(root?.querySelectorAll(".ph .chip") ?? [])].map((c) => c.textContent)).toEqual(["starting"]);
-    expect([...(root?.querySelectorAll(".act button") ?? [])].map((b) => b.textContent)).toEqual(["⋯"]);
+    expect([...(root?.querySelectorAll(".act button") ?? [])].map((b) => b.getAttribute("aria-label"))).toEqual(["More"]);
     // Connected: the step list goes away and the terminal shows.
     el.pane = { ...base, status: { kind: "Connected" } };
     await el.updateComplete;

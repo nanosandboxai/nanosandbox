@@ -14,7 +14,7 @@ test("images_lists_the_cache_like_the_sketch", async ({ page }) => {
 test("images_pull_shows_progress_then_completes", async ({ page }) => {
   await openScreen(page, "img");
   const view = page.locator("nsb-images");
-  await view.getByRole("button", { name: "Pull…" }).click();
+  await view.getByRole("button", { name: "Pull image" }).click();
   await view.getByLabel("Image reference").fill("alpine:3.20");
   await view.getByRole("button", { name: "Pull", exact: true }).click();
   await expect(view.getByRole("status")).toContainText("Pulling alpine:3.20");
@@ -37,5 +37,5 @@ test("images_without_the_capability_shows_the_preview_banner", async ({ page }) 
   const view = page.locator("nsb-images");
   await expect(view.locator(".banner")).toContainText("Preview — needs the images protocol capability");
   await expect(view.locator("table")).toHaveCount(0);
-  await expect(view.getByRole("button", { name: "Pull…" })).toBeDisabled();
+  await expect(view.getByRole("button", { name: "Pull image" })).toBeDisabled();
 });

@@ -8,10 +8,10 @@ const ITEMS: MenuEntry[] = [
   { value: "terminal", label: "Open terminal", shortcut: "↵" },
   { value: "logs", label: "View logs", shortcut: "⌘L" },
   { value: "snapshot", label: "Take snapshot", disabled: true },
-  { value: "rename", label: "Rename…" },
+  { value: "rename", label: "Rename" },
   { separator: true },
   { value: "stop", label: "Stop" },
-  { value: "remove", label: "Remove…", danger: true }
+  { value: "remove", label: "Remove", danger: true }
 ];
 
 async function menu(): Promise<{ el: NsbMenu; btn: HTMLButtonElement }> {
@@ -46,7 +46,7 @@ describe("nsb-menu", () => {
     expect(list(el).getAttribute("aria-label")).toBe("Sandbox actions");
     expect(parts(el, '[role="menuitem"]').length).toBe(6);
     expect(parts(el, '[role="separator"]').length).toBe(1);
-    expect(part(el, ".option.danger").textContent).toContain("Remove…");
+    expect(part(el, ".option.danger").textContent).toContain("Remove");
     expect(parts(el, ".meta").map((m) => m.textContent)).toEqual(["↵", "⌘L"]);
     expect(el.shadowRoot?.activeElement).toBe(list(el));
     // No aria-controls: the menu lives in the shadow root, an id reference would dangle.

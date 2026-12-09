@@ -75,7 +75,7 @@ body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-fon
 .pane.focus{border-color:var(--border-focus);box-shadow:0 0 0 1px rgba(var(--accent-rgb),.15)}
 .ph{height:28px;display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--bg-header);border-bottom:1px solid var(--border-subtle);font-size:12px}
 .ph .n{font-weight:600}.ph .m{color:var(--text-muted);font:11px var(--mono)}
-.ph .act{margin-left:auto;display:flex;gap:10px;color:var(--text-muted)}
+.ph .act{margin-left:auto;display:flex;align-items:center;gap:2px;color:var(--text-muted)}.ph .ib{width:24px;height:24px}
 .chip{font:10.5px var(--mono);padding:0 6px;border-radius:4px;border:1px solid var(--border);color:var(--text-subtle)}
 .chip.br{color:var(--accent-2);border-color:rgba(139,123,255,.35)}
 .term{flex:1;padding:8px 10px;font:12px/1.55 var(--mono);color:#d7d3de;white-space:pre;overflow:hidden}
@@ -109,7 +109,7 @@ tr.sel td{background:rgba(var(--accent-rgb),.06)}
 td .mono{font:11.5px var(--mono);color:var(--text-subtle)}
 td .muted{color:var(--text-muted)}
 .st{display:inline-flex;align-items:center;gap:6px}
-.rowact{color:var(--text-muted);display:flex;gap:12px;justify-content:flex-end}
+.rowact{color:var(--text-muted);display:flex;align-items:center;gap:2px;justify-content:flex-end}.rowact .ib{margin:-5px 0}
 .spark{display:inline-flex;align-items:flex-end;gap:1px;height:14px;vertical-align:middle;margin-right:6px}.spark i{width:2px;background:var(--text-muted);border-radius:1px}
 .tablewrap{flex:1;overflow:hidden;padding:0 4px}
 .split{flex:1;display:grid;grid-template-columns:1fr 420px;min-height:0}
@@ -200,6 +200,9 @@ td .muted{color:var(--text-muted)}
 .legend{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:18px}
 .legend div{border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--bg-surface);font-size:12.5px;color:var(--text-subtle)}
 .legend b{display:block;color:var(--text);margin-bottom:4px}
+/* 16-grid stroke icons (desktop/src/components/icons.ts BAR_ICONS): 16 px; .s 12 px.
+   .ib = icon-only action, 16 px glyph in a 28 px hit target (24 px in a 28 px header). */
+svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px}svg.b.s{width:12px;height:12px;vertical-align:-1px}.ib{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:6px;color:var(--text-muted)}
 </style>
 </head>
 <body>
@@ -222,6 +225,23 @@ td .muted{color:var(--text-muted)}
 
 <!-- SVG icon defs -->
 <svg width="0" height="0" style="position:absolute">
+  <symbol id="b-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+  <symbol id="b-refresh" viewBox="0 0 16 16"><path d="M13.3 8a5.3 5.3 0 1 1-1.5-3.8l1.5 1.5"/><path d="M13.3 2.7v3h-3"/></symbol>
+  <symbol id="b-check" viewBox="0 0 16 16"><path d="m3.3 8.3 3 3L12.7 5"/></symbol>
+  <symbol id="b-ring" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3.5"/></symbol>
+  <symbol id="b-dot" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.5" fill="currentColor"/></symbol>
+  <symbol id="b-more" viewBox="0 0 16 16"><circle cx="3.7" cy="8" r=".7"/><circle cx="8" cy="8" r=".7"/><circle cx="12.3" cy="8" r=".7"/></symbol>
+  <symbol id="b-full" viewBox="0 0 16 16"><path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3"/></symbol>
+  <symbol id="b-hide" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M5.5 8h5"/></symbol>
+  <symbol id="b-pause" viewBox="0 0 16 16"><path d="M5.5 3.5v9M10.5 3.5v9"/></symbol>
+  <symbol id="b-copy" viewBox="0 0 16 16"><rect x="6" y="6" width="7.3" height="7.3" rx="1.3"/><path d="M3.3 10V4a1.3 1.3 0 0 1 1.3-1.3H10"/></symbol>
+  <symbol id="b-layout" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></symbol>
+  <symbol id="b-chev" viewBox="0 0 16 16"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></symbol>
+  <symbol id="b-chev-right" viewBox="0 0 16 16"><path d="m6.5 4.5 3.5 3.5-3.5 3.5"/></symbol>
+  <symbol id="b-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="b-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></symbol>
+  <symbol id="b-folder" viewBox="0 0 16 16"><path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3A1 1 0 0 0 2 4.5z"/></symbol>
+  <symbol id="b-spin" viewBox="0 0 16 16"><path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5"/></symbol>
   <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></symbol>
   <symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol>
   <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></symbol>
@@ -248,7 +268,7 @@ td .muted{color:var(--text-muted)}
 <template id="tpl-title">
   <header class="titlebar">
     <div class="lights"><i></i><i></i><i></i></div>
-    <div class="cmd"><div class="proj">◇ <b>nanosandbox</b> <span class="muted">· main</span> ▾</div><div class="search">⌕ Search sandboxes, run /commands… <span class="kbd" style="margin-left:auto">⌘K</span></div><span class="btn primary" title="New sandbox (⌘N)">＋ ▾</span></div>
+    <div class="cmd"><div class="proj"><svg class="b"><use href="#b-folder"/></svg> <b>nanosandbox</b> <span class="muted">· main</span> <svg class="b s"><use href="#b-chev"/></svg></div><div class="search"><svg class="b"><use href="#b-search"/></svg> Search sandboxes, run /commands… <span class="kbd" style="margin-left:auto">⌘K</span></div><span class="btn primary" title="New sandbox (⌘N)"><svg class="b"><use href="#b-plus"/></svg><svg class="b s"><use href="#b-chev"/></svg></span></div>
   </header>
 </template>
 <template id="tpl-status">
@@ -264,7 +284,7 @@ td .muted{color:var(--text-muted)}
 </template>
 
 <!-- 1 WORKSPACE · TABS (default) -->
-<section class="screen on" id="tabs" data-note="Home screen = the TUI, in a window, as tabs (the default, like the TUI): one tab per visible pane — status dot, name, short id — and the active pane full size below; the active tab gets the coral underline and its pane the coral ring. Tabs | Grid | Zoom (and Layout ▾) switch to the auto-tiling grid (1b). Inactive tabs keep running. ⌘1–9 / Ctrl+Tab switch tabs; ✕ on hover hides a pane. Right drawer shows the focused sandbox's modified files (git status of its clone) and quick facts. No command line under the panes: you type into the terminal; “/” outside a terminal opens the ⌘K palette pre-filled with “/”.">
+<section class="screen on" id="tabs" data-note="Home screen = the TUI, in a window, as tabs (the default, like the TUI): one tab per visible pane — status dot, name, short id — and the active pane full size below; the active tab gets the coral underline and its pane the coral ring. Tabs | Grid | Zoom (and the Layout menu) switch to the auto-tiling grid (1b). Inactive tabs keep running. ⌘1–9 / Ctrl+Tab switch tabs; the x on hover hides a pane. Right drawer shows the focused sandbox's modified files (git status of its clone) and quick facts. No command line under the panes: you type into the terminal; “/” outside a terminal opens the ⌘K palette pre-filled with “/”.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -272,14 +292,14 @@ td .muted{color:var(--text-muted)}
       <div class="ws-bar">
         <div class="tabs"><span class="tab on">Tabs</span><span class="tab">Grid</span><span class="tab">Zoom</span></div>
         <span class="muted" style="color:var(--text-muted);font-size:12px">4 panels · 1 hidden</span>
-        <span style="margin-left:auto;display:flex;gap:6px"><span class="btn ghost">⊞ Layout ▾</span><span class="btn ghost">Show hidden (1)</span></span>
+        <span style="margin-left:auto;display:flex;gap:6px"><span class="btn ghost"><svg class="b"><use href="#b-layout"/></svg>Layout<svg class="b s"><use href="#b-chev"/></svg></span><span class="btn ghost">Show hidden (1)</span></span>
       </div>
       <div class="ws">
         <div style="display:flex;flex-direction:column;min-height:0">
         <div class="ptabs"><span class="ptab on"><span class="dot"></span><span class="n">claude</span><span class="m">a3f9c1</span></span><span class="ptab"><span class="dot"></span><span class="n">codex</span><span class="m">7be210</span></span><span class="ptab"><span class="dot w"></span><span class="n">goose</span><span class="m">c41d08</span></span><span class="ptab"><span class="dot i"></span><span class="n">opencode</span><span class="m">91aa4e</span></span></div>
         <div class="grid" style="flex:1;grid-template-columns:1fr;grid-template-rows:1fr">
           <div class="pane focus">
-            <div class="ph"><span class="dot"></span><span class="n">claude</span><span class="m">a3f9c1</span><span class="chip br">nanosb/a3f9c1</span><span class="chip">opus-4</span><span class="act">⤢ ⊖ ⋯</span></div>
+            <div class="ph"><span class="dot"></span><span class="n">claude</span><span class="m">a3f9c1</span><span class="chip br">nanosb/a3f9c1</span><span class="chip">opus-4</span><span class="act"><span class="ib" title="Zoom (⌘⏎)"><svg class="b"><use href="#b-full"/></svg></span><span class="ib" title="Hide (⌘W)"><svg class="b"><use href="#b-hide"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
             <div class="term"><span class="d">╭─────────────────────────────────────────╮</span>
 <span class="d">│</span> <span class="p">✻</span> Welcome to Claude Code              <span class="d">│</span>
 <span class="d">╰─────────────────────────────────────────╯</span>
@@ -300,7 +320,7 @@ td .muted{color:var(--text-muted)}
             <div><span class="M">M</span>crates/host/src/supervisor/client.rs</div>
             <div><span class="M">M</span>crates/host/src/lib.rs</div>
             <div><span class="A">A</span>crates/host/tests/retry.rs</div></div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap"><span class="btn">View diff</span><span class="btn">Upload…</span><span class="btn">Env</span></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap"><span class="btn">View diff</span><span class="btn">Upload</span><span class="btn">Env</span></div>
           <div><h4>MCP · 2</h4><div class="kv"><span>github</span><span style="color:var(--ok)">running</span><span>context7</span><span style="color:var(--ok)">running</span></div></div>
         </aside>
       </div>
@@ -319,13 +339,13 @@ td .muted{color:var(--text-muted)}
       <div class="ws-bar">
         <div class="tabs"><span class="tab">Tabs</span><span class="tab on">Grid</span><span class="tab">Zoom</span></div>
         <span class="muted" style="color:var(--text-muted);font-size:12px">4 panels · 1 hidden</span>
-        <span style="margin-left:auto;display:flex;gap:6px"><span class="btn ghost">⊞ Layout ▾</span><span class="btn ghost">Show hidden (1)</span></span>
+        <span style="margin-left:auto;display:flex;gap:6px"><span class="btn ghost"><svg class="b"><use href="#b-layout"/></svg>Layout<svg class="b s"><use href="#b-chev"/></svg></span><span class="btn ghost">Show hidden (1)</span></span>
       </div>
       <div class="ws">
         <div style="display:flex;flex-direction:column;min-height:0">
         <div class="grid" style="flex:1">
           <div class="pane focus">
-            <div class="ph"><span class="dot"></span><span class="n">claude</span><span class="m">a3f9c1</span><span class="chip br">nanosb/a3f9c1</span><span class="chip">opus-4</span><span class="act">⤢ ⊖ ⋯</span></div>
+            <div class="ph"><span class="dot"></span><span class="n">claude</span><span class="m">a3f9c1</span><span class="chip br">nanosb/a3f9c1</span><span class="chip">opus-4</span><span class="act"><span class="ib" title="Zoom (⌘⏎)"><svg class="b"><use href="#b-full"/></svg></span><span class="ib" title="Hide (⌘W)"><svg class="b"><use href="#b-hide"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
             <div class="term"><span class="d">╭─────────────────────────────────────────╮</span>
 <span class="d">│</span> <span class="p">✻</span> Welcome to Claude Code              <span class="d">│</span>
 <span class="d">╰─────────────────────────────────────────╯</span>
@@ -338,7 +358,7 @@ td .muted{color:var(--text-muted)}
 <span class="p">&gt;</span> <span class="cursor"></span></div>
           </div>
           <div class="pane">
-            <div class="ph"><span class="dot"></span><span class="n">codex</span><span class="m">7be210</span><span class="chip br">nanosb/7be210</span><span class="chip">gpt-5</span><span class="act">⤢ ⊖ ⋯</span></div>
+            <div class="ph"><span class="dot"></span><span class="n">codex</span><span class="m">7be210</span><span class="chip br">nanosb/7be210</span><span class="chip">gpt-5</span><span class="act"><span class="ib" title="Zoom (⌘⏎)"><svg class="b"><use href="#b-full"/></svg></span><span class="ib" title="Hide (⌘W)"><svg class="b"><use href="#b-hide"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
             <div class="term"><span class="v">codex</span> <span class="d">›</span> write docs for helper.sock
 
 <span class="d">• Explored</span>
@@ -348,11 +368,11 @@ td .muted{color:var(--text-muted)}
 <span class="y">▌</span> Working (12s · esc to interrupt)</div>
           </div>
           <div class="pane loading">
-            <div class="ph"><span class="dot w"></span><span class="n">goose</span><span class="m">c41d08</span><span class="chip">starting</span><span class="act">⋯</span></div>
-            <div class="term"><div class="steps"><div class="ok">✓ Pulled image goose:1.12 (cached)</div><div class="ok">✓ Cloned project → nanosb/c41d08</div><div class="now">◌ Booting microVM… 1.4s</div><div>○ Attaching terminal</div></div></div>
+            <div class="ph"><span class="dot w"></span><span class="n">goose</span><span class="m">c41d08</span><span class="chip">starting</span><span class="act"><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
+            <div class="term"><div class="steps"><div class="ok"><svg class="b"><use href="#b-check"/></svg> Pulled image goose:1.12 (cached)</div><div class="ok"><svg class="b"><use href="#b-check"/></svg> Cloned project → nanosb/c41d08</div><div class="now"><svg class="b"><use href="#b-spin"/></svg> Booting microVM… 1.4s</div><div><svg class="b"><use href="#b-ring"/></svg> Attaching terminal</div></div></div>
           </div>
           <div class="pane">
-            <div class="ph"><span class="dot i"></span><span class="n">opencode</span><span class="m">91aa4e</span><span class="chip">headless</span><span class="act">⤢ ⊖ ⋯</span></div>
+            <div class="ph"><span class="dot i"></span><span class="n">opencode</span><span class="m">91aa4e</span><span class="chip">headless</span><span class="act"><span class="ib" title="Zoom (⌘⏎)"><svg class="b"><use href="#b-full"/></svg></span><span class="ib" title="Hide (⌘W)"><svg class="b"><use href="#b-hide"/></svg></span><span class="ib" title="More"><svg class="b"><use href="#b-more"/></svg></span></span></div>
             <div class="term"><span class="d">[headless] -p "bump deps and run tests"</span>
 <span class="d">12:04:11</span> updating Cargo.lock
 <span class="d">12:04:38</span> cargo test --workspace
@@ -368,7 +388,7 @@ td .muted{color:var(--text-muted)}
             <div><span class="M">M</span>crates/host/src/supervisor/client.rs</div>
             <div><span class="M">M</span>crates/host/src/lib.rs</div>
             <div><span class="A">A</span>crates/host/tests/retry.rs</div></div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap"><span class="btn">View diff</span><span class="btn">Upload…</span><span class="btn">Env</span></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap"><span class="btn">View diff</span><span class="btn">Upload</span><span class="btn">Env</span></div>
           <div><h4>MCP · 2</h4><div class="kv"><span>github</span><span style="color:var(--ok)">running</span><span>context7</span><span style="color:var(--ok)">running</span></div></div>
         </aside>
       </div>
@@ -386,21 +406,21 @@ td .muted{color:var(--text-muted)}
     <div class="main">
       <div class="pagehead"><h2>Sandboxes</h2><span class="sub">6 total · 5 running</span>
         <div class="r"><span class="btn ghost">Import sandbox.yml</span><span class="btn">Prune stopped</span></div></div>
-      <div class="filters"><div class="field">⌕ Filter by name, agent, label…</div>
+      <div class="filters"><div class="field"><svg class="b"><use href="#b-search"/></svg> Filter by name, agent, label…</div>
         <div class="seg"><span class="on">All</span><span>Running</span><span>Stopped</span><span>Agents</span></div></div>
       <div class="split">
         <div class="tablewrap"><table>
           <thead><tr><th>Name</th><th>Agent / image</th><th>State</th><th>CPU</th><th>Mem</th><th>Ports</th><th>Uptime</th><th></th></tr></thead>
           <tbody>
-            <tr class="sel"><td><b>claude-a3f9c1</b></td><td><span class="mono">claude · opus-4</span></td><td><span class="st"><span class="dot"></span>running</span></td><td><span class="spark"><i style="height:4px"></i><i style="height:9px"></i><i style="height:6px"></i><i style="height:12px"></i><i style="height:7px"></i></span>12%</td><td>812 MB</td><td class="muted">—</td><td>14m</td><td class="rowact">▸ ⏸ ✕</td></tr>
-            <tr><td><b>codex-7be210</b></td><td><span class="mono">codex · gpt-5</span></td><td><span class="st"><span class="dot"></span>running</span></td><td><span class="spark"><i style="height:10px"></i><i style="height:12px"></i><i style="height:13px"></i><i style="height:8px"></i><i style="height:11px"></i></span>41%</td><td>1.1 GB</td><td class="muted">—</td><td>9m</td><td class="rowact">▸ ⏸ ✕</td></tr>
-            <tr><td><b>goose-c41d08</b></td><td><span class="mono">goose · sonnet</span></td><td><span class="st"><span class="dot w"></span>starting</span></td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>2s</td><td class="rowact">✕</td></tr>
-            <tr><td><b>opencode-91aa4e</b></td><td><span class="mono">opencode · headless</span></td><td><span class="st"><span class="dot i"></span>exited 0</span></td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>—</td><td class="rowact">↻ ✕</td></tr>
-            <tr><td><b>web-preview</b></td><td><span class="mono">node:22-alpine</span></td><td><span class="st"><span class="dot"></span>running</span></td><td><span class="spark"><i style="height:3px"></i><i style="height:4px"></i><i style="height:3px"></i><i style="height:5px"></i><i style="height:3px"></i></span>2%</td><td>96 MB</td><td><span class="mono">3000→3000</span></td><td>2h</td><td class="rowact">▸ ⏸ ✕</td></tr>
-            <tr><td><b>pg-test</b></td><td><span class="mono">postgres:17</span></td><td><span class="st"><span class="dot"></span>running</span></td><td><span class="spark"><i style="height:2px"></i><i style="height:3px"></i><i style="height:2px"></i><i style="height:2px"></i><i style="height:3px"></i></span>1%</td><td>148 MB</td><td><span class="mono">5432→5432</span></td><td>2h</td><td class="rowact">▸ ⏸ ✕</td></tr>
+            <tr class="sel"><td><b>claude-a3f9c1</b></td><td><span class="mono">claude · opus-4</span></td><td><span class="st"><span class="dot"></span>running</span></td><td><span class="spark"><i style="height:4px"></i><i style="height:9px"></i><i style="height:6px"></i><i style="height:12px"></i><i style="height:7px"></i></span>12%</td><td>812 MB</td><td class="muted">—</td><td>14m</td><td class="rowact"><span class="ib" title="Open terminal"><svg class="b"><use href="#b-chev-right"/></svg></span><span class="ib" title="Pause"><svg class="b"><use href="#b-pause"/></svg></span><span class="ib" title="Kill"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+            <tr><td><b>codex-7be210</b></td><td><span class="mono">codex · gpt-5</span></td><td><span class="st"><span class="dot"></span>running</span></td><td><span class="spark"><i style="height:10px"></i><i style="height:12px"></i><i style="height:13px"></i><i style="height:8px"></i><i style="height:11px"></i></span>41%</td><td>1.1 GB</td><td class="muted">—</td><td>9m</td><td class="rowact"><span class="ib" title="Open terminal"><svg class="b"><use href="#b-chev-right"/></svg></span><span class="ib" title="Pause"><svg class="b"><use href="#b-pause"/></svg></span><span class="ib" title="Kill"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+            <tr><td><b>goose-c41d08</b></td><td><span class="mono">goose · sonnet</span></td><td><span class="st"><span class="dot w"></span>starting</span></td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>2s</td><td class="rowact"><span class="ib" title="Kill"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+            <tr><td><b>opencode-91aa4e</b></td><td><span class="mono">opencode · headless</span></td><td><span class="st"><span class="dot i"></span>exited 0</span></td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td>—</td><td class="rowact"><span class="ib" title="Restart"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+            <tr><td><b>web-preview</b></td><td><span class="mono">node:22-alpine</span></td><td><span class="st"><span class="dot"></span>running</span></td><td><span class="spark"><i style="height:3px"></i><i style="height:4px"></i><i style="height:3px"></i><i style="height:5px"></i><i style="height:3px"></i></span>2%</td><td>96 MB</td><td><span class="mono">3000→3000</span></td><td>2h</td><td class="rowact"><span class="ib" title="Open terminal"><svg class="b"><use href="#b-chev-right"/></svg></span><span class="ib" title="Pause"><svg class="b"><use href="#b-pause"/></svg></span><span class="ib" title="Kill"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+            <tr><td><b>pg-test</b></td><td><span class="mono">postgres:17</span></td><td><span class="st"><span class="dot"></span>running</span></td><td><span class="spark"><i style="height:2px"></i><i style="height:3px"></i><i style="height:2px"></i><i style="height:2px"></i><i style="height:3px"></i></span>1%</td><td>148 MB</td><td><span class="mono">5432→5432</span></td><td>2h</td><td class="rowact"><span class="ib" title="Open terminal"><svg class="b"><use href="#b-chev-right"/></svg></span><span class="ib" title="Pause"><svg class="b"><use href="#b-pause"/></svg></span><span class="ib" title="Kill"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
           </tbody></table></div>
         <aside class="drawer">
-          <div class="dh"><div class="t"><span class="dot"></span><h3>claude-a3f9c1</h3><span style="margin-left:auto;display:flex;gap:6px"><span class="btn primary">Open terminal</span><span class="btn">⋯</span></span></div>
+          <div class="dh"><div class="t"><span class="dot"></span><h3>claude-a3f9c1</h3><span style="margin-left:auto;display:flex;gap:6px"><span class="btn primary">Open terminal</span><span class="btn" title="More actions"><svg class="b"><use href="#b-more"/></svg></span></span></div>
             <div style="color:var(--text-muted);font-size:12px;margin-top:4px">claude · opus-4 · nanosb/a3f9c1 · ~/devdone-labs/nanosandbox</div></div>
           <div class="dtabs"><span class="on">Overview</span><span>Logs</span><span>Files</span><span>Snapshots</span><span>Env</span></div>
           <div class="dbody">
@@ -422,14 +442,14 @@ td .muted{color:var(--text-muted)}
 </section>
 
 <!-- 3 NEW AGENT -->
-<section class="screen" id="new" data-note="“＋ New sandbox” = /add with a form. Agent → model (from the provider catalog) → project/branch → resources. The exact /add command line is shown so CLI and GUI stay teachable from each other. Env/secret keys come from the runtime secret store, never typed in plain text.">
+<section class="screen" id="new" data-note="“New sandbox” = /add with a form. Agent → model (from the provider catalog) → project/branch → resources. The exact /add command line is shown so CLI and GUI stay teachable from each other. Env/secret keys come from the runtime secret store, never typed in plain text.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div><div class="main"><div class="empty"></div></div></div>
   <div slot="status"></div>
   <div class="scrim"><div class="sheet">
     <header><h3>New sandbox</h3><span style="margin-left:auto" class="kbd">esc</span></header>
-    <div class="stepper"><span class="done">✓ Agent</span><span class="on">Configure</span><span>Review</span></div>
+    <div class="stepper"><span class="done"><svg class="b s"><use href="#b-check"/></svg> Agent</span><span class="on">Configure</span><span>Review</span></div>
     <div class="agents">
       <div class="ag on"><b>Claude Code</b><span>anthropic · oauth ✓</span></div>
       <div class="ag"><b>Codex</b><span>openai · key ✓</span></div>
@@ -437,15 +457,15 @@ td .muted{color:var(--text-muted)}
       <div class="ag"><b>OpenCode</b><span>multi-provider</span></div>
     </div>
     <div class="form">
-      <label>Model</label><div class="field">claude-opus-4 ▾</div>
-      <label>Project</label><div class="field">~/devdone-labs/nanosandbox ▾ &nbsp;<span style="color:var(--text-muted)">(git, clean)</span></div>
+      <label>Model</label><div class="field">claude-opus-4 <svg class="b s"><use href="#b-chev"/></svg></div>
+      <label>Project</label><div class="field">~/devdone-labs/nanosandbox <svg class="b s"><use href="#b-chev"/></svg> &nbsp;<span style="color:var(--text-muted)">(git, clean)</span></div>
       <label>Branch</label><div class="field">nanosb/&lt;auto&gt;</div>
       <label>Mode</label><div class="seg" style="width:max-content"><span class="on">Interactive</span><span>Headless (-p)</span></div>
       <label>Resources</label><div style="display:flex;gap:8px"><div class="field" style="min-width:0;flex:1">2 vCPU</div><div class="field" style="min-width:0;flex:1">2 GB</div><div class="field" style="min-width:0;flex:1">no timeout</div></div>
-      <label>Permissions</label><div class="field">workspace-write ▾</div>
-      <label>Secrets</label><div style="display:flex;gap:6px"><span class="chip">ANTHROPIC_API_KEY ●</span><span class="chip">GITHUB_TOKEN ●</span><span class="chip" style="color:var(--text-muted)">＋ add</span></div>
+      <label>Permissions</label><div class="field">workspace-write <svg class="b s"><use href="#b-chev"/></svg></div>
+      <label>Secrets</label><div style="display:flex;gap:6px"><span class="chip">ANTHROPIC_API_KEY <svg class="b s"><use href="#b-dot"/></svg></span><span class="chip">GITHUB_TOKEN <svg class="b s"><use href="#b-dot"/></svg></span><span class="chip" style="color:var(--text-muted)"><svg class="b s"><use href="#b-plus"/></svg>add</span></div>
     </div>
-    <div class="cmdline">$ /add claude --model claude-opus-4 --project ~/devdone-labs/nanosandbox --use-env GITHUB_TOKEN <span style="float:right">⧉ copy</span></div>
+    <div class="cmdline">$ /add claude --model claude-opus-4 --project ~/devdone-labs/nanosandbox --use-env GITHUB_TOKEN <span style="float:right"><svg class="b s"><use href="#b-copy"/></svg> copy</span></div>
     <footer><span class="btn ghost">Cancel</span><span class="btn primary">Create &amp; open terminal ⌘↵</span></footer>
   </div></div>
 </div>
@@ -483,24 +503,24 @@ td .muted{color:var(--text-muted)}
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
     <div class="main">
-      <div class="pagehead"><h2>Images</h2><span class="sub">7 cached · 6.4 GB</span><div class="r"><span class="btn">Pull…</span><span class="btn">Prune unused</span></div></div>
+      <div class="pagehead"><h2>Images</h2><span class="sub">7 cached · 6.4 GB</span><div class="r"><span class="btn">Pull image</span><span class="btn">Prune unused</span></div></div>
       <div style="margin:0 16px 10px;padding:8px 12px;border:1px solid rgba(252,211,77,.3);background:rgba(252,211,77,.06);border-radius:8px;font-size:12px;color:var(--warn)">Preview — needs the <span class="mono">images</span> protocol capability (planned). Data below is illustrative.</div>
       <div class="tablewrap"><table>
         <thead><tr><th>Image</th><th>Tag</th><th>Size</th><th>Used by</th><th>Pulled</th><th></th></tr></thead>
         <tbody>
-          <tr><td><b>ghcr.io/nanosandboxai/claude</b></td><td class="mono">latest</td><td>1.2 GB</td><td>1 sandbox</td><td>2d ago</td><td class="rowact">⟳ ✕</td></tr>
-          <tr><td><b>ghcr.io/nanosandboxai/codex</b></td><td class="mono">latest</td><td>1.1 GB</td><td>1 sandbox</td><td>2d ago</td><td class="rowact">⟳ ✕</td></tr>
-          <tr><td><b>ghcr.io/nanosandboxai/goose</b></td><td class="mono">1.12</td><td>980 MB</td><td>1 sandbox</td><td>5d ago</td><td class="rowact">⟳ ✕</td></tr>
-          <tr><td><b>node</b></td><td class="mono">22-alpine</td><td>142 MB</td><td>1 sandbox</td><td>1w ago</td><td class="rowact">⟳ ✕</td></tr>
-          <tr><td><b>postgres</b></td><td class="mono">17</td><td>438 MB</td><td>1 sandbox</td><td>1w ago</td><td class="rowact">⟳ ✕</td></tr>
-          <tr><td><b>ubuntu</b></td><td class="mono">24.04</td><td>78 MB</td><td class="muted">unused</td><td>3w ago</td><td class="rowact">⟳ ✕</td></tr>
+          <tr><td><b>ghcr.io/nanosandboxai/claude</b></td><td class="mono">latest</td><td>1.2 GB</td><td>1 sandbox</td><td>2d ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td><b>ghcr.io/nanosandboxai/codex</b></td><td class="mono">latest</td><td>1.1 GB</td><td>1 sandbox</td><td>2d ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td><b>ghcr.io/nanosandboxai/goose</b></td><td class="mono">1.12</td><td>980 MB</td><td>1 sandbox</td><td>5d ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td><b>node</b></td><td class="mono">22-alpine</td><td>142 MB</td><td>1 sandbox</td><td>1w ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td><b>postgres</b></td><td class="mono">17</td><td>438 MB</td><td>1 sandbox</td><td>1w ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td><b>ubuntu</b></td><td class="mono">24.04</td><td>78 MB</td><td class="muted">unused</td><td>3w ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
         </tbody></table>
-      <div class="pagehead" style="padding-top:22px"><h2>Volumes</h2><span class="sub">3 · 2.1 GB</span><div class="r"><span class="btn">＋ Create</span></div></div>
+      <div class="pagehead" style="padding-top:22px"><h2>Volumes</h2><span class="sub">3 · 2.1 GB</span><div class="r"><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Create</span></div></div>
       <table><thead><tr><th>Name</th><th>Backing</th><th>Size / quota</th><th>Mounted in</th><th></th></tr></thead>
         <tbody>
-          <tr><td><b>pg-data</b></td><td class="mono">disk-image · ext4</td><td>1.8 GB / 10 GB</td><td>pg-test:/var/lib/postgresql</td><td class="rowact">Browse ✕</td></tr>
-          <tr><td><b>npm-cache</b></td><td class="mono">dir</td><td>290 MB</td><td>web-preview:/root/.npm</td><td class="rowact">Browse ✕</td></tr>
-          <tr><td><b>scratch</b></td><td class="mono">dir</td><td>12 MB</td><td class="muted">—</td><td class="rowact">Browse ✕</td></tr>
+          <tr><td><b>pg-data</b></td><td class="mono">disk-image · ext4</td><td>1.8 GB / 10 GB</td><td>pg-test:/var/lib/postgresql</td><td class="rowact">Browse<span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td><b>npm-cache</b></td><td class="mono">dir</td><td>290 MB</td><td>web-preview:/root/.npm</td><td class="rowact">Browse<span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td><b>scratch</b></td><td class="mono">dir</td><td>12 MB</td><td class="muted">—</td><td class="rowact">Browse<span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
         </tbody></table></div>
     </div>
   </div>
@@ -517,7 +537,7 @@ td .muted{color:var(--text-muted)}
       <img src="../logo.svg" alt="Nanosandbox" width="56" height="56" style="display:block;margin:0 auto">
       <h3>No agents running</h3>
       <div>Start an agent in a microVM, or open an existing sandbox.</div>
-      <div style="display:flex;gap:8px;justify-content:center;margin:16px 0 22px"><span class="btn primary">＋ New sandbox ⌘N</span><span class="btn">Browse sandboxes ⌘2</span></div>
+      <div style="display:flex;gap:8px;justify-content:center;margin:16px 0 22px"><span class="btn primary"><svg class="b"><use href="#b-plus"/></svg>New sandbox ⌘N</span><span class="btn">Browse sandboxes ⌘2</span></div>
       <div style="text-align:left;width:420px;margin:0 auto">
         <div style="font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Recent projects</div>
         <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden">
@@ -525,7 +545,7 @@ td .muted{color:var(--text-muted)}
           <div class="it" style="border-top:1px solid var(--border-subtle)"><code>cloud</code><span class="d">~/devdone-labs</span><span class="k d">yesterday</span></div>
           <div class="it" style="border-top:1px solid var(--border-subtle)"><code>nanosandbox-shim</code><span class="d">~/devdone-labs</span><span class="k d">3d ago</span></div>
         </div>
-        <div style="margin-top:16px;font:11.5px/1.8 var(--mono)"><span style="color:var(--ok)">✓</span> nanosb-runtime 0.3.0 (bundled) · helper.sock<br><span style="color:var(--ok)">✓</span> protocol 1.0 · lifecycle exec_pty logs metrics fs volumes secrets snapshots<br><span style="color:var(--warn)">○</span> images — not advertised by this runtime</div>
+        <div style="margin-top:16px;font:11.5px/1.8 var(--mono)"><span style="color:var(--ok)"><svg class="b"><use href="#b-check"/></svg></span> nanosb-runtime 0.3.0 (bundled) · helper.sock<br><span style="color:var(--ok)"><svg class="b"><use href="#b-check"/></svg></span> protocol 1.0 · lifecycle exec_pty logs metrics fs volumes secrets snapshots<br><span style="color:var(--warn)"><svg class="b"><use href="#b-ring"/></svg></span> images — not advertised by this runtime</div>
         <div style="margin-top:14px;font-size:12px">Press <span class="kbd">/</span> for the command palette — every TUI /command.</div>
       </div>
     </div></div></div>
@@ -541,7 +561,7 @@ td .muted{color:var(--text-muted)}
   <div class="body"><div slot="rail"></div>
     <div class="main"><div class="setA">
       <nav>
-        <div class="field find">⌕ Find a setting</div>
+        <div class="field find"><svg class="b"><use href="#b-search"/></svg> Find a setting</div>
         <div class="sgrp">Sandboxes</div>
         <a data-sec="defaults"><svg><use href="#i-box"/></svg>Sandboxes</a>
         <a data-sec="keys" class="on"><svg><use href="#i-key"/></svg>Provider keys</a>
@@ -556,22 +576,22 @@ td .muted{color:var(--text-muted)}
         <div><h2 class="h2">Sandboxes</h2><div class="sub">What New sandbox starts with. You can still change any of it per sandbox.</div></div>
         <div class="card">
           <h4>New sandbox</h4><p class="hint">Pre-filled in the New sandbox sheet.</p>
-          <div class="row"><label>Default agent</label><span><span class="field">Claude Code ▾</span></span></div>
+          <div class="row"><label>Default agent</label><span><span class="field">Claude Code <svg class="b s"><use href="#b-chev"/></svg></span></span></div>
           <div class="row"><div class="lab"><label>Project</label><span class="help">Last used: the selected or most recent project. Ask: start with no project.</span></div><span><span class="seg"><span class="on">Last used</span><span>Ask</span></span></span></div>
         </div>
         <div class="card">
           <h4>Default model</h4><p class="hint">Per agent, from the provider catalog. “Agent default” lets the agent pick.</p>
-          <div class="row"><label>Claude Code</label><span><span class="field">claude-opus-4 ▾</span></span></div>
-          <div class="row"><label>Codex</label><span><span class="field">gpt-5 ▾</span></span></div>
-          <div class="row"><label>Goose</label><span><span class="field">Agent default ▾</span></span></div>
-          <div class="row"><label>OpenCode</label><span><span class="field">Agent default ▾</span></span></div>
+          <div class="row"><label>Claude Code</label><span><span class="field">claude-opus-4 <svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+          <div class="row"><label>Codex</label><span><span class="field">gpt-5 <svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+          <div class="row"><label>Goose</label><span><span class="field">Agent default <svg class="b s"><use href="#b-chev"/></svg></span></span></div>
+          <div class="row"><label>OpenCode</label><span><span class="field">Agent default <svg class="b s"><use href="#b-chev"/></svg></span></span></div>
         </div>
         <div class="card">
           <h4>Resources &amp; policy</h4><p class="hint">Blank uses each agent's built-in value.</p>
           <div class="row"><label>vCPUs</label><span><span class="field">agent default</span></span></div>
           <div class="row"><label>Memory</label><span><span class="field">4 GB</span></span></div>
           <div class="row"><label>Timeout</label><span><span class="field">no timeout</span></span></div>
-          <div class="row"><div class="lab"><label>Permissions</label><span class="help">default · accept-edits · allow-all (<span class="mono">/add --permissions</span>)</span></div><span><span class="field">default ▾</span></span></div>
+          <div class="row"><div class="lab"><label>Permissions</label><span class="help">default · accept-edits · allow-all (<span class="mono">/add --permissions</span>)</span></div><span><span class="field">default <svg class="b s"><use href="#b-chev"/></svg></span></span></div>
         </div>
       </div>
 
@@ -583,9 +603,9 @@ td .muted{color:var(--text-muted)}
             <thead><tr><th>Key</th><th>Used by</th><th>Source</th><th></th></tr></thead>
             <tbody>
               <tr><td class="mono">ANTHROPIC_API_KEY</td><td>claude, goose</td><td><span class="chip ok">● Keychain</span></td><td style="text-align:right"><span class="btn sm ghost">Edit</span> <span class="btn sm ghost danger">Remove</span></td></tr>
-              <tr><td class="mono">OPENAI_API_KEY</td><td>codex, aider</td><td><span class="chip v">● Environment</span></td><td style="text-align:right"><span class="btn sm ghost">Save to Keychain…</span></td></tr>
-              <tr><td class="mono">OPENROUTER_API_KEY</td><td>goose, opencode</td><td><span class="chip v">● Login shell</span></td><td style="text-align:right"><span class="btn sm ghost">Save to Keychain…</span></td></tr>
-              <tr><td class="mono">GEMINI_API_KEY</td><td>gemini</td><td><span class="chip e">○ Missing</span></td><td style="text-align:right"><span class="btn sm">Set…</span></td></tr>
+              <tr><td class="mono">OPENAI_API_KEY</td><td>codex, aider</td><td><span class="chip v">● Environment</span></td><td style="text-align:right"><span class="btn sm ghost">Save to Keychain</span></td></tr>
+              <tr><td class="mono">OPENROUTER_API_KEY</td><td>goose, opencode</td><td><span class="chip v">● Login shell</span></td><td style="text-align:right"><span class="btn sm ghost">Save to Keychain</span></td></tr>
+              <tr><td class="mono">GEMINI_API_KEY</td><td>gemini</td><td><span class="chip e">○ Missing</span></td><td style="text-align:right"><span class="btn sm">Set key</span></td></tr>
             </tbody>
           </table>
         </div>
@@ -613,7 +633,7 @@ td .muted{color:var(--text-muted)}
         </div>
         <div class="card">
           <h4>Cleanup</h4><p class="hint">Removes only stopped sandboxes this app created (<span class="mono">/gc</span>); asks first.</p>
-          <div style="display:flex;gap:8px"><span class="btn">Preview cleanup</span><span class="btn danger">Clean up…</span></div>
+          <div style="display:flex;gap:8px"><span class="btn">Preview cleanup</span><span class="btn danger">Clean up</span></div>
         </div>
       </div>
 

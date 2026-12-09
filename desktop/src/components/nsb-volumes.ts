@@ -4,6 +4,7 @@ import { toApiError, volumeBrowse, volumeCreate, volumeList, volumeRemove } from
 import type { VolumeRow } from "../ipc/bindings/VolumeRow";
 import { sizeQuota, volumeSummary } from "../drawer";
 import { drawerStyles } from "./drawer.styles";
+import { barIcon } from "./icons";
 import { confirmStyles, renderConfirm, type Confirm } from "./confirm";
 
 /** Column widths (%) measured from the sketch's Volumes table (screen 5, 1120 px wide). */
@@ -16,7 +17,7 @@ export function validVolumeName(name: string): boolean {
 
 /**
  * Volumes view (sketch screen 5, lower half): head "Volumes · N · size" with
- * ＋ Create, then Name / Backing / Size·quota / Mounted in / Browse ✕.
+ * Create, then Name / Backing / Size·quota / Mounted in / Browse, Remove.
  * Hidden behind a notice when the runtime lacks the `volumes` capability.
  */
 export class NsbVolumes extends LitElement {
@@ -33,7 +34,7 @@ export class NsbVolumes extends LitElement {
   capabilities: string[] = [];
   rows: VolumeRow[] = [];
   error: string | null = null;
-  /** The ＋ Create form is open. */
+  /** The Create form is open. */
   creating = false;
   name = "";
   confirm: Confirm | null = null;
@@ -188,7 +189,7 @@ export class NsbVolumes extends LitElement {
             <td>
               <span class="rowact">
                 <button title=${v.host_path ?? "Show the backing directory"} @click=${() => void this.run(() => volumeBrowse(v.name))}>Browse</button>
-                <button aria-label="Remove ${v.name}" title="Remove" @click=${() => this.requestRemove(v)}>✕</button>
+                <button class="ib" aria-label="Remove ${v.name}" title="Remove" @click=${() => this.requestRemove(v)}>${barIcon("x")}</button>
               </span>
             </td>
           </tr>`
@@ -206,7 +207,7 @@ export class NsbVolumes extends LitElement {
       <div class="pagehead">
         <h2>Volumes</h2>
         <span class="sub">${volumeSummary(this.rows)}</span>
-        <div class="r"><button class="btn" @click=${() => (this.creating = !this.creating)}>＋ Create</button></div>
+        <div class="r"><button class="btn" @click=${() => (this.creating = !this.creating)}>${barIcon("plus")}Create</button></div>
       </div>
       ${this.creating
         ? html`<form @submit=${(e: Event) => void this.create(e)}>

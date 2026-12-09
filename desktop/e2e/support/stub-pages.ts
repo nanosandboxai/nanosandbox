@@ -13,7 +13,7 @@ import { STUB_MANIFEST } from "./stub-import";
 
 const HOME = "/Users/me/.nanosandbox";
 
-/** What "Open folder…" picks. */
+/** What "Open folder" picks. */
 export const STUB_FOLDER = "/Users/me/code/new-project";
 /** What a file picker picks. */
 export const STUB_FILES = ["/Users/me/notes.md"];

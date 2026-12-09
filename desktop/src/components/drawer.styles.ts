@@ -1,9 +1,11 @@
 import { css } from "lit";
+import { barIconStyles, iconButtonStyles } from "./icons";
 
 /**
  * The sketch's shared visual language for the drawer tabs and the Volumes
  * view (`desktop/design/sketches/index.html`): `.btn`, `.kv`, `.logs`,
- * `table`, `.rowact`, plus inline notices.
+ * `table`, `.rowact`, plus inline notices; icon-only actions are
+ * `button.ib` + `barIcon()` (icons.ts).
  */
 export const drawerStyles = css`
   .btn {
@@ -89,9 +91,12 @@ export const drawerStyles = css`
     border-bottom: 1px solid var(--border-subtle);
     white-space: nowrap;
   }
+  /* Row actions: 28 px icon buttons; the negative margin keeps the row height. */
   .rowact {
     color: var(--text-muted);
     display: flex;
+    align-items: center;
+    margin: -5px 0;
     gap: 12px;
     justify-content: flex-end;
   }
@@ -157,4 +162,6 @@ export const drawerStyles = css`
   input.field::placeholder {
     color: var(--text-muted);
   }
+  ${barIconStyles}
+  ${iconButtonStyles}
 `;

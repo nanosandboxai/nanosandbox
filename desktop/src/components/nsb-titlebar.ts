@@ -39,7 +39,7 @@ export function menuItems(paths: readonly string[], branches: ReadonlyMap<string
  * left to right: our window controls · separator · drag space · the joined
  * ≈680 px command group (project segment: folder, bold name, violet
  * `⎇ branch`, chevron │ search segment, opens the palette │ the split
- * "＋ New sandbox | ▾" at its right end) · drag space · notifications bell.
+ * (plus icon, New sandbox | chevron) at its right end) · drag space · notifications bell.
  * Empty space and separators drag the window; a
  * double-click there toggles maximised. Fires `nsb-select-project` (detail:
  * path or null for all), `nsb-open-folder`, `nsb-open-palette`,

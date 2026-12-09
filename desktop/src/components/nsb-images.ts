@@ -17,6 +17,7 @@ import {
   type PullState
 } from "../images";
 import { drawerStyles } from "./drawer.styles";
+import { barIcon } from "./icons";
 import { confirmStyles, renderConfirm, type Confirm } from "./confirm";
 
 /** Column widths (%) measured from the sketch's Images table (screen 5, 1118 px wide). */
@@ -24,8 +25,8 @@ export const IMAGE_COLUMNS = [37.49, 14.48, 12.7, 14.94, 12.18, 8.21] as const;
 
 /**
  * Images view (sketch screen 5, upper half): head "Images · N cached · size"
- * with Pull… and Prune unused, then Image / Tag / Size / Used by / Pulled /
- * ⟳ ✕. Without the runtime's `images` capability it shows the sketch's amber
+ * with Pull image and Prune unused, then Image / Tag / Size / Used by /
+ * Pulled / pull again (refresh) and remove (x). Without the runtime's `images` capability it shows the sketch's amber
  * "Preview — needs the images protocol capability" banner and lists nothing.
  */
 export class NsbImages extends LitElement {
@@ -46,7 +47,7 @@ export class NsbImages extends LitElement {
   error: string | null = null;
   /** The last finished action's summary (pull done, prune result). */
   note: string | null = null;
-  /** The Pull… form is open. */
+  /** The Pull image form is open. */
   pulling = false;
   reference = "";
   /** The running or last pull. */
@@ -200,7 +201,7 @@ export class NsbImages extends LitElement {
     }
   }
 
-  /** Start pulling `reference` (Pull… submit, or ⟳ on a row). */
+  /** Start pulling `reference` (Pull image submit, or Pull again on a row). */
   async startPull(reference: string): Promise<void> {
     const ref = reference.trim();
     if (!validReference(ref)) {
@@ -319,7 +320,7 @@ export class NsbImages extends LitElement {
 
   private renderTable() {
     if (!this.loaded) return nothing;
-    if (this.rows.length === 0) return html`<div class="empty">${this.error ? "" : "No cached images. Pull… one, or create a sandbox."}</div>`;
+    if (this.rows.length === 0) return html`<div class="empty">${this.error ? "" : "No cached images. Pull one, or create a sandbox."}</div>`;
     const now = Date.now();
     return html`<table>
       <colgroup>${IMAGE_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
@@ -337,8 +338,8 @@ export class NsbImages extends LitElement {
             <td>${pulledAgo(r.pulled_at_ms, now)}</td>
             <td>
               <span class="rowact">
-                <button aria-label="Pull ${r.reference} again" title="Pull again" ?disabled=${this.busy} @click=${() => void this.startPull(r.reference)}>⟳</button>
-                <button aria-label="Remove ${r.reference}" title="Remove" @click=${() => this.requestRemove(r)}>✕</button>
+                <button class="ib" aria-label="Pull ${r.reference} again" title="Pull again" ?disabled=${this.busy} @click=${() => void this.startPull(r.reference)}>${barIcon("refresh")}</button>
+                <button class="ib" aria-label="Remove ${r.reference}" title="Remove" @click=${() => this.requestRemove(r)}>${barIcon("x")}</button>
               </span>
             </td>
           </tr>`;
@@ -353,7 +354,7 @@ export class NsbImages extends LitElement {
         <div class="pagehead">
           <h2>Images</h2>
           <div class="r">
-            <button class="btn" disabled>Pull…</button>
+            <button class="btn" disabled>Pull image</button>
             <button class="btn" disabled>Prune unused</button>
           </div>
         </div>
@@ -368,7 +369,7 @@ export class NsbImages extends LitElement {
         <h2>Images</h2>
         <span class="sub">${imageSummary(this.rows)}</span>
         <div class="r">
-          <button class="btn" ?disabled=${this.busy} @click=${() => (this.pulling = !this.pulling)}>Pull…</button>
+          <button class="btn" ?disabled=${this.busy} @click=${() => (this.pulling = !this.pulling)}>Pull image</button>
           <button class="btn" ?disabled=${this.busy || !this.loaded} @click=${() => this.requestPrune()}>Prune unused</button>
         </div>
       </div>

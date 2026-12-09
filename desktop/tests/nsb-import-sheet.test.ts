@@ -196,8 +196,13 @@ describe("nsb-import-sheet", () => {
     await el.updateComplete;
     expect(ipc.applies).toEqual([["/p/sandbox.yml", false, ["web", "db"]]]);
     const t = text(el);
-    expect(t).toContain("✓ created");
-    expect(t).toContain("✕ failed");
+    // Outcome chips: a check or x icon (SVG) before the outcome.
+    const chips = [...(el.shadowRoot?.querySelectorAll(".side .chip") ?? [])].map((c) => [c.querySelector("svg.i")?.innerHTML.includes("path") ?? false, c.textContent?.trim()]);
+    expect(chips).toEqual([
+      [true, "created"],
+      [true, "failed"],
+      [false, "create"]
+    ]);
     expect(t).toContain("timed out waiting for sandbox to start (the supervisor was stopped)");
     expect(t).toContain("1 created · 1 failed");
     expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Done"]);

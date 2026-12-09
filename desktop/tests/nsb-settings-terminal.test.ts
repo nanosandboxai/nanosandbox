@@ -258,11 +258,11 @@ describe("runtime & storage", () => {
     expect([cache?.label, text(cache)]).toEqual(["Image cache", "3.0 GB"]);
 
     const button = (label: string) => [...(el.shadowRoot?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((b) => text(b) === label);
-    expect(button("Clean up…")?.getAttribute("variant")).toBe("danger");
+    expect(button("Clean up")?.getAttribute("variant")).toBe("danger");
     button("Preview cleanup")?.click();
     await vi.waitFor(() => expect(el.gcResult?.kind).toBe("table"));
     expect(runs).toEqual(["/gc --dry-run"]);
-    button("Clean up…")?.click();
+    button("Clean up")?.click();
     await vi.waitFor(() => expect(el.gcConfirm?.title).toBe("Remove 1 stopped sandbox?"));
     expect(confirmed).toEqual([]);
     await el.updateComplete;

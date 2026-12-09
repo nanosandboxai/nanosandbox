@@ -52,8 +52,8 @@ test("tabs_default_and_switch_to_grid", async ({ page }) => {
   await expect(ws.locator("nsb-pane:visible")).toHaveCount(4);
   await expect(ws.getByRole("button", { name: "Grid", pressed: true })).toBeVisible();
 
-  // Layout ▾ → Tabs comes back to the tab strip.
-  await ws.getByRole("button", { name: "⊞ Layout ▾" }).click();
+  // Layout → Tabs comes back to the tab strip.
+  await ws.getByRole("button", { name: "Layout", exact: true }).click();
   await ws.getByRole("menuitemradio", { name: /Tabs/ }).click();
   await expect(strip).toBeVisible();
   await expect(ws.locator("nsb-pane:visible")).toHaveCount(1);

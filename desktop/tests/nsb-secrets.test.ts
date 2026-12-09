@@ -77,7 +77,7 @@ describe("nsb-secrets", () => {
     expect(text(el)).toContain(SECRETS_MODEL);
     expect(text(el)).toContain("No running sandbox, so no secrets.");
     expect(el.shadowRoot?.querySelector("table")).toBeNull();
-    const set = button(el, "＋ Set secret");
+    const set = button(el, "Set secret");
     expect([set.disabled, set.title]).toEqual([true, SET_NEEDS_RUNNING]);
     expect(el.shadowRoot?.querySelector(".sub")?.textContent).toBe("0 secrets · 0 running sandboxes · in memory");
     el.remove();
@@ -102,7 +102,7 @@ describe("nsb-secrets", () => {
   it("sets_a_secret_and_clears_the_value", async () => {
     ipc.data = RUNNING;
     const el = await mount();
-    button(el, "＋ Set secret").click();
+    button(el, "Set secret").click();
     await el.updateComplete;
     const form = el.shadowRoot?.querySelector("form");
     const select = form?.querySelector("select");
@@ -119,7 +119,7 @@ describe("nsb-secrets", () => {
     expect(el.setting).toBe(false);
     expect(el.shadowRoot?.textContent).not.toContain("sk-s3cret");
     // An invalid name never reaches the runtime, and the value is still cleared.
-    button(el, "＋ Set secret").click();
+    button(el, "Set secret").click();
     await el.updateComplete;
     const again = el.shadowRoot?.querySelector<HTMLInputElement>('form input[type="password"]');
     el.key = "1BAD";

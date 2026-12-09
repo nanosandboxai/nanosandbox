@@ -300,7 +300,7 @@ function actions(): TemplateResult {
           </div>
           <div class="g-flex">
             <span class="g-cap g-mono" style="width:30px">sm</span>
-            <nsb-button variant="filled" size="sm">${I.plus("icon")}Set…</nsb-button>
+            <nsb-button variant="filled" size="sm">${I.plus("icon")}Set key</nsb-button>
             <nsb-button variant="outline" size="sm">Edit</nsb-button>
             <nsb-button variant="ghost" size="sm">${I.copy("icon")}Copy</nsb-button>
             <nsb-button variant="danger" size="sm">Remove</nsb-button>
@@ -537,8 +537,8 @@ function layout(): TemplateResult {
           </nsb-row>
         </div>
         <div class="g-cols">
-          <span class="g-cap">✓ Help text sits under the label. Several controls in one row wrap right-aligned. Rows are ≥ 44 px with a hairline between them.</span>
-          <span class="g-cap">✗ No help under the control, no label above a lone field in a form, no centred controls, no full-width selects inside a row.</span>
+          <span class="g-cap">Do: help text sits under the label. Several controls in one row wrap right-aligned. Rows are ≥ 44 px with a hairline between them.</span>
+          <span class="g-cap">Don't: no help under the control, no label above a lone field in a form, no centred controls, no full-width selects inside a row.</span>
         </div>
       </div>
     </div>
@@ -556,7 +556,7 @@ function layout(): TemplateResult {
           <nsb-row label="Auto-start on launch"><nsb-switch></nsb-switch></nsb-row>
           <nsb-row label="Env file" help="Loaded before the app env.">
             <code>~/.config/nanosb/.env</code>
-            <nsb-button size="sm">Choose…</nsb-button>
+            <nsb-button size="sm">Choose file</nsb-button>
           </nsb-row>
         </nsb-card>
       </nsb-section>
@@ -740,10 +740,10 @@ const MENU: MenuEntry[] = [
   { value: "terminal", label: "Open terminal", icon: I.terminal(), shortcut: "↵" },
   { value: "logs", label: "View logs", icon: I.log(), shortcut: "⌘L" },
   { value: "snapshot", label: "Take snapshot", icon: I.camera(), shortcut: "⌘⇧S" },
-  { value: "rename", label: "Rename…", icon: I.edit() },
+  { value: "rename", label: "Rename", icon: I.edit() },
   { separator: true },
   { value: "stop", label: "Stop", icon: I.stop(), shortcut: "⌘." },
-  { value: "remove", label: "Remove…", icon: I.trash(), danger: true, shortcut: "⌘⌫" }
+  { value: "remove", label: "Remove", icon: I.trash(), danger: true, shortcut: "⌘⌫" }
 ];
 
 const live = (id: string) => () => document.querySelector<NsbDialog | NsbSheet>(`#${id}`)?.show();
@@ -765,7 +765,7 @@ function dialogContent(): TemplateResult {
 
 function sheetContent(): TemplateResult {
   return html`<nsb-chip slot="meta" variant="soft">api-refactor</nsb-chip>
-    <nsb-row label="Env file" help="Loaded first."><nsb-button size="sm">Choose…</nsb-button></nsb-row>
+    <nsb-row label="Env file" help="Loaded first."><nsb-button size="sm">Choose file</nsb-button></nsb-row>
     <nsb-row label="Login shell" help="Import known keys."><nsb-switch checked></nsb-switch></nsb-row>
     <nsb-row label="Permissions"
       ><nsb-select size="sm" style="width:130px" .options=${[{ value: "default", label: "default" }, { value: "strict", label: "strict" }]} value="default"></nsb-select

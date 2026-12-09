@@ -43,7 +43,7 @@ type Row = { kind: "all" } | { kind: "project"; item: ProjectMenuItem } | { kind
 /**
  * The toolbar's project menu (Variant A, "project menu open"): a filter
  * field, *All projects* with the sandbox count, the *Recent* projects
- * (folder icon, name, `⎇ branch · n`), and *Open folder… ⌘O*. Keyboard:
+ * (folder icon, name, `⎇ branch · n`), and *Open folder ⌘O*. Keyboard:
  * ↑/↓ (and Tab, which stays inside), Enter, Esc. Fires
  * `nsb-select-project` (detail: path, or null for all), `nsb-open-folder`
  * and `nsb-close`.
@@ -142,7 +142,7 @@ export class NsbProjectMenu extends LitElement {
     }
     if (row.kind === "open") {
       return html`<button role="menuitem" tabindex="-1" class="it sepd${act}" @click=${click}>
-        ${barIcon("plus")}Open folder…<span class="d">${shortcut("O")}</span>
+        ${barIcon("plus")}Open folder<span class="d">${shortcut("O")}</span>
       </button>`;
     }
     const { item } = row;

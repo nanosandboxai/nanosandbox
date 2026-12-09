@@ -392,7 +392,7 @@ describe("nsb-workspace", () => {
   });
 
   // Sketch screen 1 `.side`: "<agent> · <id>" facts, changed files with coloured
-  // status letters, View diff / Upload… / Env, MCP list.
+  // status letters, View diff / Upload / Env, MCP list.
   it("renders_the_sketch_side_drawer", async () => {
     const el = await mount(snap(1, { panes: [pane(1, { branch: "nanosb/a3f9c1", project: "/p/nanosandbox" })] }));
     el.runtime = RELAY_RUNTIME;
@@ -400,11 +400,13 @@ describe("nsb-workspace", () => {
     const drawer = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-drawer");
     await vi.waitFor(() => expect(drawer.shadowRoot?.querySelector(".files .M")?.textContent).toBe("M"));
     const titles = [...(drawer.shadowRoot?.querySelectorAll("h4") ?? [])].map((h) => h.textContent?.replace(/\s+/g, " ").trim());
-    expect(titles).toEqual(["claude · a3f9c1", "Changed files · 1 ↻", "MCP · 0"]);
+    expect(titles).toEqual(["claude · a3f9c1", "Changed files · 1", "MCP · 0"]);
+    const refresh = drawer.shadowRoot?.querySelector<HTMLButtonElement>("h4 button.ib.refresh");
+    expect([refresh?.getAttribute("aria-label"), refresh?.querySelector("svg.i") !== null]).toEqual(["Refresh changed files", true]);
     const buttons = [...(drawer.shadowRoot?.querySelectorAll<HTMLButtonElement>(".actions .btn") ?? [])];
     expect(buttons.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([
       ["View diff", false],
-      ["Upload…", false],
+      ["Upload", false],
       ["Env", false]
     ]);
     expect(buttons[1]?.title).toBe(`Upload host files into sb-1:${WORKSPACE_UPLOAD_DEST}`);
@@ -422,7 +424,7 @@ describe("nsb-workspace", () => {
     const drawer = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-drawer");
     await drawer.updateComplete;
     const upload = [...(drawer.shadowRoot?.querySelectorAll<HTMLButtonElement>(".actions .btn") ?? [])][1];
-    expect(upload?.textContent?.trim()).toBe("Upload…");
+    expect(upload?.textContent?.trim()).toBe("Upload");
     expect(upload?.disabled).toBe(true);
     expect(upload?.title).toContain("update Nanosandbox");
     await (drawer as unknown as { uploadPaths(p: string[]): Promise<void> }).uploadPaths(["/Users/me/a"]);
@@ -514,24 +516,27 @@ describe("nsb-workspace", () => {
     el.remove();
   });
 
-  // Sketch `.ws-bar`: Tabs/Grid/Zoom, "N panels · M hidden", Layout ▾, Show hidden (n).
+  // Sketch `.ws-bar`: Tabs/Grid/Zoom, "N panels · M hidden", Layout menu, Show hidden (n).
   it("renders_the_sketch_toolbar", async () => {
     const el = await mount(snap(5, { hidden: [5] }));
     const bar = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-bar");
     const t = deep(bar.shadowRoot).replace(/\s+/g, " ");
     expect(t).toContain("Tabs Grid Zoom");
     expect(t).toContain("4 panels · 1 hidden");
-    expect(t).toContain("⊞ Layout ▾");
+    expect(t).toContain("Layout Show hidden (1)");
+    const layout = bar.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
+    expect(layout?.querySelectorAll("svg.i").length).toBe(2);
     expect(t).toContain("Show hidden (1)");
-    // Layout ▾ picks Tabs or the grid and toggles the side drawer (same as /mcp).
+    // Layout picks Tabs or the grid and toggles the side drawer (same as /mcp).
     bar.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.click();
     await bar.updateComplete;
     const items = [...(bar.shadowRoot?.querySelectorAll<HTMLButtonElement>(".menu button") ?? [])];
     expect(items.map((b) => [b.textContent?.replace(/\s+/g, " ").trim(), b.getAttribute("aria-checked")])).toEqual([
       ["Tabs", "false"],
-      ["✓ Auto grid", "true"],
-      ["✓ Side drawer /mcp", "true"]
+      ["Auto grid", "true"],
+      ["Side drawer /mcp", "true"]
     ]);
+    expect(items.map((b) => b.querySelector(".ck svg.i") !== null)).toEqual([false, true, true]);
     [...(bar.shadowRoot?.querySelectorAll<HTMLButtonElement>(".menu button") ?? [])].find((b) => b.textContent?.includes("Side drawer"))?.click();
     await el.updateComplete;
     expect(el.drawer).toBe(false);
@@ -567,7 +572,7 @@ describe("nsb-workspace", () => {
     expect(root?.querySelector(".mark")).toBeNull();
     const ctas = [...(root?.querySelectorAll<HTMLButtonElement>(".cta .btn") ?? [])];
     expect(ctas.map((b) => [b.textContent, b.disabled])).toEqual([
-      [`＋ New sandbox ${shortcut("N")}`, false],
+      [`New sandbox ${shortcut("N")}`, false],
       [`Browse sandboxes ${shortcut("2")}`, false]
     ]);
     // New sandbox (and a recent project, below) open the sheet via the shell.
@@ -579,10 +584,12 @@ describe("nsb-workspace", () => {
     expect(root?.textContent).not.toContain("Recent projects");
     const checks = [...(root?.querySelectorAll(".checks div") ?? [])].map((d) => d.textContent?.replace(/\s+/g, " ").trim());
     expect(checks).toEqual([
-      "✓ nanosb-runtime 0.3.0 (bundled) · helper.sock",
-      "✓ protocol 1.0 · lifecycle exec_pty logs metrics fs volumes secrets snapshots",
-      "○ images — not advertised by this runtime"
+      "nanosb-runtime 0.3.0 (bundled) · helper.sock",
+      "protocol 1.0 · lifecycle exec_pty logs metrics fs volumes secrets snapshots",
+      "images — not advertised by this runtime"
     ]);
+    // A check icon for each present capability, a hollow ring for a missing one.
+    expect([...(root?.querySelectorAll(".checks span") ?? [])].map((s) => s.className)).toEqual(["ok", "ok", "no"]);
     // The hint for the palette (the Workspace has no command line).
     expect(root?.querySelector(".hint")?.textContent).toBe("Press / for the command palette — every TUI /command.");
 

@@ -775,7 +775,7 @@ button{font:inherit;color:inherit}
         </div>
         <div class="g-flex">
           <span class="g-cap mono" style="width:24px">sm</span>
-          <button class="button filled sm sl fr"><svg class="i"><use href="#i-plus"/></svg>Set…</button>
+          <button class="button filled sm sl fr"><svg class="i"><use href="#i-plus"/></svg>Set key</button>
           <button class="button outline sm sl fr">Edit</button>
           <button class="button ghost sm sl fr"><svg class="i"><use href="#i-copy"/></svg>Copy</button>
           <button class="button danger sm sl fr">Remove</button>
@@ -950,7 +950,7 @@ button{font:inherit;color:inherit}
         <div class="row"><div class="lab"><label>Project</label><span class="help">Last used, or start with no project.</span></div><div class="ctl"><div class="segmented" role="group"><span class="ind"></span><button aria-pressed="true">Last used</button><button aria-pressed="false">Ask</button></div></div></div>
         <div class="row"><div class="lab"><label>Memory</label><span class="help">Per sandbox. Blank uses the agent's value.</span></div><div class="ctl"><span class="slider"><input type="range" min="1" max="16" value="4" data-unit=" GB" aria-label="Memory"><output>4 GB</output></span></div></div>
         <div class="row"><div class="lab"><label>Auto-start on launch</label></div><div class="ctl"><button class="switch fr" role="switch" aria-checked="false" aria-label="Auto-start"></button></div></div>
-        <div class="row"><div class="lab"><label>Env file</label><span class="help">Loaded before the app env.</span></div><div class="ctl"><span class="mono">~/.config/nanosb/.env</span><button class="button outline sm sl fr">Choose…</button></div></div>
+        <div class="row"><div class="lab"><label>Env file</label><span class="help">Loaded before the app env.</span></div><div class="ctl"><span class="mono">~/.config/nanosb/.env</span><button class="button outline sm sl fr">Choose file</button></div></div>
       </div>
     </div>
     <div style="display:flex;flex-direction:column;gap:16px">
@@ -1445,10 +1445,10 @@ popover($("#sel-live"), $("#sel-live-list"), {
 const MENU = `<div class="option" role="menuitem" id="m-0">${icon("terminal")}Open terminal<span class="meta">↵</span></div>
   <div class="option" role="menuitem" id="m-1">${icon("log")}View logs<span class="meta">⌘L</span></div>
   <div class="option" role="menuitem" id="m-2">${icon("camera")}Take snapshot<span class="meta">⌘⇧S</span></div>
-  <div class="option" role="menuitem" id="m-3">${icon("edit")}Rename…</div>
+  <div class="option" role="menuitem" id="m-3">${icon("edit")}Rename</div>
   <hr>
   <div class="option" role="menuitem" id="m-4">${icon("stop")}Stop<span class="meta">⌘.</span></div>
-  <div class="option danger" role="menuitem" id="m-5">${icon("trash")}Remove…<span class="meta">⌘⌫</span></div>`;
+  <div class="option danger" role="menuitem" id="m-5">${icon("trash")}Remove<span class="meta">⌘⌫</span></div>`;
 $("#menu-static").innerHTML = MENU.replace('class="option" role="menuitem" id="m-2"', 'class="option is-active" role="menuitem" id="m-2"');
 [["#menu-live-btn", "#menu-live"], ["#menu-live-btn-2", "#menu-live-2"]].forEach(([t, l]) =>
   popover($(t), $(l), { render: list => { list.innerHTML = MENU; }, onPick: o => { if (o.classList.contains("danger")) openLayer("dialog"); else toast("ok", o.textContent.replace(/[↵⌘⇧.⌫LS]+$/, "").trim(), "api-refactor"); } }));
@@ -1524,7 +1524,7 @@ const DIALOG = id => `<header><span class="glyph">${icon("trash")}</span><div><h
 const SHEET = live => `<header><h3>Environment</h3><span class="chip soft">api-refactor</span><button class="icon-button sl fr" aria-label="Close" ${live ? "data-close" : ""}>${icon("x")}</button></header>
   <div class="sub">Variables for this sandbox. Secrets come from your Keychain.</div>
   <div class="content">
-    <div class="row"><div class="lab"><label>Env file</label><span class="help">Loaded first.</span></div><div class="ctl"><button class="button outline sm sl fr">Choose…</button></div></div>
+    <div class="row"><div class="lab"><label>Env file</label><span class="help">Loaded first.</span></div><div class="ctl"><button class="button outline sm sl fr">Choose file</button></div></div>
     <div class="row"><div class="lab"><label>Login shell</label><span class="help">Import known keys.</span></div><div class="ctl"><button class="switch fr" role="switch" aria-checked="true" aria-label="Login shell"></button></div></div>
     <div class="row"><div class="lab"><label>Permissions</label></div><div class="ctl"><span class="text-field select" style="width:130px"><span class="val">default</span>${icon("chev-down", "i sm chev")}</span></div></div>
     <div class="row"><div class="lab"><label>ANTHROPIC_API_KEY</label></div><div class="ctl"><span class="chip ok">● Keychain</span></div></div>

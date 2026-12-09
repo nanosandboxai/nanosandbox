@@ -15,7 +15,7 @@ export const FILES_START = "/";
 
 /**
  * Drawer Files tab: browse the guest filesystem, preview a file (first
- * 1 MiB), and upload host files — Upload… or drop them on the tab. Upload
+ * 1 MiB), and upload host files — Upload or drop them on the tab. Upload
  * progress arrives on `app://upload`.
  */
 export class NsbDrawerFiles extends LitElement {
@@ -284,7 +284,7 @@ export class NsbDrawerFiles extends LitElement {
             title=${uploadBlocked(this.capabilities) ?? `Upload host files into ${this.path} (or drop them here)`}
             @click=${() => void this.pick()}
           >
-            Upload…
+            Upload
           </button></span
         >
       </div>

@@ -1,9 +1,11 @@
 import { css } from "lit";
 import { boxSizing } from "../styles/shared";
+import { barIconStyles } from "./icons";
 
 /** The New sandbox sheet's styles (sketch screen 3 `#new`). */
 export const newAgentStyles = css`
   ${boxSizing}
+  ${barIconStyles}
   :host {
     display: block;
     width: 640px;
@@ -44,6 +46,9 @@ export const newAgentStyles = css`
     color: var(--text-muted);
   }
   .stepper span {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     padding: 2px 8px;
     border-radius: 999px;
     border: 1px solid var(--border);
@@ -56,6 +61,9 @@ export const newAgentStyles = css`
     color: var(--ok);
   }
   .stepper button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     margin-left: auto;
     border: 0;
     background: transparent;
@@ -199,6 +207,9 @@ export const newAgentStyles = css`
     align-items: center;
   }
   .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     font: 10.5px var(--mono);
     padding: 0 6px;
     border-radius: 4px;
@@ -247,6 +258,9 @@ export const newAgentStyles = css`
     cursor: default;
   }
   .cmdline button {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     float: right;
     margin-left: 10px;
     border: 0;

@@ -4,17 +4,17 @@ import { shortcut } from "../keymap";
 import { barIcon, barIconStyles } from "./icons";
 import { navIndex, toolbarStyles } from "./toolbar.styles";
 
-/** The ▾ menu's items: what each fires. */
+/** The chevron menu's items: what each fires. */
 export const SPLIT_ITEMS = [
-  { event: "nsb-new-agent", label: "New sandbox…", kbd: () => shortcut("N") },
-  { event: "nsb-import", label: "Import sandbox.yml…", kbd: () => "" }
+  { event: "nsb-new-agent", label: "New sandbox", kbd: () => shortcut("N") },
+  { event: "nsb-import", label: "Import sandbox.yml", kbd: () => "" }
 ] as const;
 
 /**
- * The toolbar's split primary button (Variant A): the icon-only "＋"
+ * The toolbar's split primary button (Variant A): the icon-only plus
  * (tooltip and accessible name "New sandbox") fires
- * `nsb-new-agent`; "▾" opens a menu of New sandbox… (⌘N) and Import
- * sandbox.yml… (`nsb-import`). The menu takes ↑/↓ (Tab stays inside),
+ * `nsb-new-agent`; the chevron opens a menu of New sandbox (⌘N) and Import
+ * sandbox.yml (`nsb-import`). The menu takes ↑/↓ (Tab stays inside),
  * Enter and Esc, and closes on an outside click. `joined`: the right end of
  * the toolbar's command group (square left edge, full group height).
  */
@@ -23,7 +23,7 @@ export class NsbSplitButton extends LitElement {
     open: { state: true }
   };
 
-  /** The ▾ menu is open. */
+  /** The chevron menu is open. */
   open = false;
 
   static styles = [

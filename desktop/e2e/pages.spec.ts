@@ -9,7 +9,7 @@ test("secrets_lists_names_and_sets_one", async ({ page }) => {
   await expect(view).toContainText("Secrets live in a running sandbox's memory and are lost when it stops.");
   await expect(view.getByRole("row", { name: /POSTGRES_PASSWORD/ })).toContainText("pg-test");
 
-  await view.getByRole("button", { name: "＋ Set secret" }).click();
+  await view.getByRole("button", { name: "Set secret" }).click();
   await view.getByLabel("Sandbox").selectOption("web-preview");
   await view.getByLabel("Secret name").fill("API_TOKEN");
   const value = view.getByLabel("Secret value");
@@ -37,9 +37,9 @@ test("project_switcher_filters_the_workspace", async ({ page }) => {
     /nanosandbox\s*⎇ main · 4/,
     /cloud\s*⎇ dev/,
     /nanosandbox-shim\s*—/,
-    /Open folder…\s*⌘O/
+    /Open folder\s*⌘O/
   ]);
-  await menu.getByRole("menuitem", { name: /Open folder…/ }).click();
+  await menu.getByRole("menuitem", { name: /Open folder/ }).click();
   await expect(pill).toHaveText(/^\s*new-project\s*$/);
   await expect(page.locator("nsb-workspace")).toContainText("No panes in new-project.");
 
@@ -52,6 +52,6 @@ test("project_switcher_filters_the_workspace", async ({ page }) => {
 test("workspace_drawer_uploads_with_progress", async ({ page }) => {
   await openScreen(page, "ws");
   const drawer = page.locator("nsb-ws-drawer");
-  await drawer.getByRole("button", { name: "Upload…" }).click();
+  await drawer.getByRole("button", { name: "Upload", exact: true }).click();
   await expect(page.locator("nsb-workspace .out")).toContainText("Uploaded 4.0 KB into claude-a3f9c1:/home/developer/.uploads");
 });

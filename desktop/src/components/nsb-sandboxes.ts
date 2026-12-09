@@ -15,7 +15,7 @@ import {
   type SandboxFilter
 } from "../sandboxes";
 import {
-  ACTION_GLYPH,
+  ACTION_ICON,
   ACTION_LABEL,
   dotClass,
   rowActions,
@@ -28,19 +28,21 @@ import "./nsb-sandbox-drawer";
 import { onManifestDrop, pickManifest } from "./nsb-import-sheet";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { confirmStyles, renderConfirm, type Confirm } from "./confirm";
+import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
 
 /** Tooltip of Import sandbox.yml. */
 export const IMPORT_TITLE = "Preview and deploy a sandbox.yml like nanosb apply (or drop one on this page)";
 
 /**
  * Column widths (%) measured from the sketch's Sandboxes table (screen 2:
- * 133.7 / 155.1 / 84.2 / 69.2 / 67.9 / 86.1 / 63.4 / 54.3 px of 713.9 px),
- * so every column starts where the sketch's does.
+ * 133.7 / 155.1 / 84.2 / 69.2 / 67.9 / 86.1 / 63.4 px), so every column
+ * starts where the sketch's does, then 100 px for the row actions (three
+ * 28 px icon buttons, 2 px apart, 4 + 8 px padding) — of 759.6 px.
  */
-export const COLUMN_WIDTHS = [18.73, 21.73, 11.79, 9.69, 9.51, 12.06, 8.88, 7.61] as const;
+export const COLUMN_WIDTHS = [17.6, 20.42, 11.08, 9.11, 8.94, 11.33, 8.35, 13.17] as const;
 
-/** The sketch table's natural width (px); narrower windows scroll it. */
-export const TABLE_MIN_WIDTH = 714;
+/** The table's natural width (px); narrower windows scroll it. */
+export const TABLE_MIN_WIDTH = 760;
 
 /** CPU samples kept per sandbox for the table's sparkline. */
 export const SPARK_SAMPLES = 5;
@@ -216,6 +218,10 @@ export class NsbSandboxes extends LitElement {
       border-bottom: 1px solid var(--border-subtle);
       white-space: nowrap;
     }
+    /* The row actions: 28 px icon buttons, so less padding keeps the row height. */
+    td.acts {
+      padding: 4px 8px 4px 4px;
+    }
     /* Fixed columns: a long name or image is cut, not spread over its neighbours. */
     td:nth-child(-n + 2) {
       overflow: hidden;
@@ -292,6 +298,8 @@ export class NsbSandboxes extends LitElement {
       opacity: 0.5;
       cursor: default;
     }
+    ${barIconStyles}
+    ${iconButtonStyles}
     .btn {
       display: inline-flex;
       align-items: center;
@@ -489,16 +497,17 @@ export class NsbSandboxes extends LitElement {
       <td class=${live && m ? "" : "muted"}>${live && m ? bytes(m.mem_bytes) : "—"}</td>
       ${row.ports.length > 0 ? html`<td><span class="mono">${row.ports.join(", ")}</span></td>` : html`<td class="muted">—</td>`}
       <td class=${uptime === "—" ? "muted" : ""}>${uptime}</td>
-      <td @click=${(e: Event) => e.stopPropagation()}>
+      <td class="acts" @click=${(e: Event) => e.stopPropagation()}>
         <span class="rowact">
           ${rowActions(row, this.capabilities).map(
             (a) => html`<button
+              class="ib"
               aria-label="${a.label} ${row.name}"
               title=${a.disabled ?? `${a.label} ${row.name}`}
               ?disabled=${a.disabled !== null}
               @click=${() => this.rowAction(row, a)}
             >
-              ${ACTION_GLYPH[a.action]}
+              ${barIcon(ACTION_ICON[a.action])}
             </button>`
           )}
         </span>
@@ -541,7 +550,7 @@ export class NsbSandboxes extends LitElement {
       </div>
       <div class="filters">
         <label class="field">
-          <span aria-hidden="true">⌕</span>
+          ${barIcon("search")}
           <input
             type="search"
             placeholder="Filter by name, agent, label…"

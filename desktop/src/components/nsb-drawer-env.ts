@@ -4,6 +4,7 @@ import { secretList, secretRemove, secretSet, toApiError } from "../ipc/client";
 import type { SecretName } from "../ipc/bindings/SecretName";
 import { validSecretKey } from "../drawer";
 import { drawerStyles } from "./drawer.styles";
+import { barIcon } from "./icons";
 import { requestConfirm } from "./confirm";
 
 /** How a stored value is shown: never the value itself. */
@@ -138,7 +139,7 @@ export class NsbDrawerEnv extends LitElement {
                 (s) => html`<tr>
                   <td><span class="mono">${s.key}</span></td>
                   <td class="muted">${MASK}</td>
-                  <td><span class="rowact"><button aria-label="Remove ${s.key}" title="Remove" @click=${() => this.removeSecret(s.key)}>✕</button></span></td>
+                  <td><span class="rowact"><button class="ib" aria-label="Remove ${s.key}" title="Remove" @click=${() => this.removeSecret(s.key)}>${barIcon("x")}</button></span></td>
                 </tr>`
               )}
             </tbody>

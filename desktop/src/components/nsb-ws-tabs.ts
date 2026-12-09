@@ -5,8 +5,9 @@ import { shortcut } from "../keymap";
 import type { Pane } from "../ipc/bindings/Pane";
 import { isAttaching, shortId, statusDot } from "../panes";
 import { duplicateNames, tabName } from "../workspace";
+import { barIcon, barIconStyles } from "./icons";
 
-/** What a tab asks the workspace to do: show its pane, or hide it (✕, same as ⌘W). */
+/** What a tab asks the workspace to do: show its pane, or hide it (its x, same as ⌘W). */
 export type TabAction = { kind: "select"; id: number } | { kind: "hide"; id: number };
 
 /** One tab: a visible pane and its index among all panes (`/kill <n>`, the TUI's `[n]`). */
@@ -19,7 +20,7 @@ export interface TabItem {
  * The Workspace tab strip (the TUI's `render_agent_tabs`, in the sketch's
  * `.ph` language): one 28 px tab per visible pane — status dot, bold name,
  * mono short id — with the active tab underlined in the focus coral. When
- * two tabs share a name every tab shows its pane index. ✕ on hover hides the
+ * two tabs share a name every tab shows its pane index. Hide (x) on hover hides the
  * pane. Overflow scrolls horizontally (fading at the edges); tabs never
  * wrap. Fires `nsb-tab` (detail: TabAction).
  */
@@ -36,6 +37,7 @@ export class NsbWsTabs extends LitElement {
 
   static styles = css`
     ${boxSizing}
+    ${barIconStyles}
     :host {
       display: block;
       position: relative;
@@ -127,7 +129,9 @@ export class NsbWsTabs extends LitElement {
       top: 0;
       right: 0;
       bottom: 0;
-      width: 22px;
+      width: 24px;
+      display: grid;
+      place-items: center;
       border: 0;
       padding: 0;
       background: var(--bg-header);
@@ -214,7 +218,7 @@ export class NsbWsTabs extends LitElement {
                 this.emit({ kind: "hide", id: pane.id });
               }}
             >
-              ✕
+              ${barIcon("x")}
             </button>
           </div>`;
         }

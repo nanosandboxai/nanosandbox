@@ -7,11 +7,13 @@ import type { Pane } from "../ipc/bindings/Pane";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
 import { toApiError } from "../ipc/client";
 import { canFollowLogs, canOpenTerminal, isAttaching, isWebUrl, loadingSteps, paneStatusText, shortId, statusDot } from "../panes";
+import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
 import type { NsbTerminal } from "./nsb-terminal";
 import type { NsbLogView } from "./nsb-log-view";
 import "./nsb-terminal";
 import "./nsb-log-view";
 import "./nsb-toast";
+import "@nanosandbox/ui/progress";
 
 /** What a pane header asks the workspace to do. */
 export type PaneAction = "focus" | "zoom" | "hide" | "kill";
@@ -34,7 +36,7 @@ export {
 
 /**
  * One workspace pane (sketch `.pane` / `.ph`): header with status dot, agent,
- * short id, branch and model chips and ⤢ ⊖ ⋯ actions, around one
+ * short id, branch and model chips and Zoom / Hide / More icon actions, around one
  * `nsb-terminal`. Fires `nsb-pane-action` (detail: PaneActionDetail). Offers
  * detected sign-in links in a toast.
  */
@@ -64,6 +66,7 @@ export class NsbPane extends LitElement {
 
   static styles = css`
     ${boxSizing}
+    ${barIconStyles}
     :host {
       display: flex;
       flex-direction: column;
@@ -139,7 +142,8 @@ export class NsbPane extends LitElement {
     .act {
       margin-left: auto;
       display: flex;
-      gap: 4px;
+      align-items: center;
+      gap: 2px;
       color: var(--text-muted);
       position: relative;
     }
@@ -154,9 +158,15 @@ export class NsbPane extends LitElement {
     .act button:hover {
       color: var(--text);
     }
+    ${iconButtonStyles}
+    /* The 28 px header: icon actions take the 24 px minimum hit target. */
+    .act button.ib {
+      width: 24px;
+      height: 24px;
+    }
     .menu {
       position: absolute;
-      top: 22px;
+      top: 26px;
       right: 0;
       z-index: 5;
       min-width: 150px;
@@ -204,10 +214,20 @@ export class NsbPane extends LitElement {
       font-size: 12px;
       line-height: 2;
     }
+    .steps > div {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .steps svg.i,
+    .steps nsb-progress {
+      flex: none;
+    }
     .steps .done {
       color: var(--ok);
     }
-    .steps .now {
+    .steps .now,
+    .steps .now nsb-progress {
       color: var(--warn);
     }
   `;
@@ -323,7 +343,7 @@ export class NsbPane extends LitElement {
         void this.reconnect();
       }}>Reconnect</button>
       <button role="menuitem" @click=${() => void this.copyOutput()}>Copy output</button>
-      <button role="menuitem" class="danger" @click=${() => this.act("kill")}>Kill…</button>
+      <button role="menuitem" class="danger" @click=${() => this.act("kill")}>Kill</button>
     </div>`;
   }
 
@@ -349,10 +369,13 @@ export class NsbPane extends LitElement {
     if (pane.status.kind !== "Loading") return nothing;
     // The log view is already showing: nothing to wait for.
     if (pane.mode === "Headless" && isAttaching(pane.status)) return nothing;
-    const glyph = { done: "✓", now: "◌", pending: "○" } as const;
     return html`<div class="loading" role="status">
       <div class="steps">
-        ${loadingSteps(this.steps, pane.status.step).map((s) => html`<div class=${s.state}>${glyph[s.state]} ${s.label}</div>`)}
+        ${loadingSteps(this.steps, pane.status.step).map((s) => html`<div class=${s.state}>${s.state === "done"
+              ? barIcon("check")
+              : s.state === "now"
+                ? html`<nsb-progress circular plain size="16" label="In progress"></nsb-progress>`
+                : barIcon("ring")}${s.label}</div>`)}
       </div>
     </div>`;
   }
@@ -370,9 +393,9 @@ export class NsbPane extends LitElement {
         <span class="act">
           ${loading
             ? nothing
-            : html`<button aria-label="Zoom" title="Zoom (${shortcut("⏎")})" @click=${() => this.act("zoom")}>⤢</button>
-                <button aria-label="Hide" title="Hide (${shortcut("W")})" @click=${() => this.act("hide")}>⊖</button>`}
-          <button aria-label="More" title="More" aria-haspopup="menu" @click=${() => (this.menuOpen = !this.menuOpen)}>⋯</button>
+            : html`<button class="ib" aria-label="Zoom" title="Zoom (${shortcut("⏎")})" @click=${() => this.act("zoom")}>${barIcon("full")}</button>
+                <button class="ib" aria-label="Hide" title="Hide (${shortcut("W")})" @click=${() => this.act("hide")}>${barIcon("hide")}</button>`}
+          <button class="ib" aria-label="More" title="More" aria-haspopup="menu" @click=${() => (this.menuOpen = !this.menuOpen)}>${barIcon("more")}</button>
           ${this.renderMenu()}
         </span>
       </div>

@@ -20,9 +20,9 @@ header shows the agent, name, sandbox id, branch and a status dot.
 **Tabs or grid.** By default the Workspace shows panes as **tabs**, like the
 TUI: a tab strip with one tab per visible pane (status dot, name, short id)
 and the active pane full size below it. Click a tab, press ⌘1–9 or Ctrl+Tab /
-Ctrl+Shift+Tab to switch; ✕ on a tab hides its pane. When two tabs share a
+Ctrl+Shift+Tab to switch; the x on a tab hides its pane. When two tabs share a
 name, each shows its pane number. Switch to **Grid** in the toolbar (or
-`⊞ Layout ▾`) to tile every pane automatically (1, 2, 2×2, 3×2…), exactly
+the *Layout* menu) to tile every pane automatically (1, 2, 2×2, 3×2…), exactly
 like the TUI grid; **Zoom** shows one pane alone in either layout. The choice
 is remembered. Panes in other tabs keep running and their output keeps
 arriving — switching never restarts a terminal.
@@ -104,7 +104,7 @@ terminal pane, and plain Tab always does on both platforms. Settings → Termina
 The toolbar's centred command group starts with the selected project:
 folder icon, name and `⎇ <branch>`. Its menu has a filter field, *All projects* (with how many
 sandboxes there are), your recent projects (each with its branch and
-sandbox count) and *Open folder…* (⌘O, Ctrl+Shift+O on Linux). Use the
+sandbox count) and *Open folder* (⌘O, Ctrl+Shift+O on Linux). Use the
 arrow keys and Enter, or Esc to close it. With a project selected, the
 Workspace shows only that project's panes (the others keep running) and
 New sandbox starts in it. The choice is remembered.
@@ -112,18 +112,18 @@ New sandbox starts in it. The choice is remembered.
 ### Toolbar
 
 The project, the search field (opens the command palette, ⌘K) and
-the coral **＋** (New sandbox, ⌘N) are joined into one group in the middle of the toolbar;
+the coral **+** button (New sandbox, ⌘N) are joined into one group in the middle of the toolbar;
 the bell sits at the right. The bell lists this session's notifications
 — background notices such as leftover clones cleaned up at launch, and
-errors — with a dot while there are unread ones. The ▾ beside the ＋
-offers *New sandbox…* and *Import sandbox.yml…*.
+errors — with a dot while there are unread ones. The chevron beside the +
+offers *New sandbox* and *Import sandbox.yml*.
 
 ### Side drawer
 
 The drawer next to the panes shows the focused pane's (in Tabs, the active
 tab's) project, branch, model
-and uptime, its changed files, *View diff*, *Upload…* and *Env*, and the MCP
-servers from `sandbox.yml`. *Upload…* copies host files into the sandbox at
+and uptime, its changed files, *View diff*, *Upload* and *Env*, and the MCP
+servers from `sandbox.yml`. *Upload* copies host files into the sandbox at
 `/home/developer/.uploads` (the same folder as the TUI's uploads, created if
 missing; 100 MB per file, symlinks skipped), with progress in the drawer.
 
@@ -143,7 +143,7 @@ row opens the drawer:
 
 - **Overview** — metric cards, facts about the sandbox and its recent logs;
 - **Logs** — live, followable;
-- **Files** — browse and preview (up to 1 MiB); drag and drop or *Upload…* to
+- **Files** — browse and preview (up to 1 MiB); drag and drop or *Upload* to
   copy host files in (symlinks are skipped, 100 MB per file);
 - **Snapshots** — create, restore, fork, remove;
 - **Env / Secrets** — names only; values only ever go into the runtime.
@@ -182,8 +182,8 @@ volume operations through a running sandbox, so the view needs one.
 ## Secrets
 
 The **Secrets** page lists the names of the secrets in every running sandbox
-(never their values). *＋ Set secret* stores one in a running sandbox (the
-value field is cleared once sent); ✕ removes one after a confirm. Secrets live
+(never their values). *Set secret* stores one in a running sandbox (the
+value field is cleared once sent); *Remove* (the x) removes one after a confirm. Secrets live
 in a running sandbox's memory and are lost when it stops; new agents read
 provider keys from Settings → Provider keys instead (your Keychain, the app's
 environment or your login shell). With no sandbox running
@@ -206,10 +206,10 @@ matching setting and highlights it. Everything you change is saved at once in
   tells you.
 - **Provider keys** — the provider API keys agents use (`ANTHROPIC_API_KEY`,
   `OPENAI_API_KEY`, …), with the agents that use each one and where the app
-  finds it: *Environment*, *Login shell* or *Keychain* — or *Missing*. *Set…*
+  finds it: *Environment*, *Login shell* or *Keychain* — or *Missing*. *Set key*
   saves a key in your macOS Keychain (Secret Service on Linux); the value is
   typed into a password field, never shown again and never written to disk by
-  the app. *Save to Keychain…* keeps a key the app found in its environment,
+  the app. *Save to Keychain* keeps a key the app found in its environment,
   so it is still there when you open the app from the Dock. *Import from
   login shell* (off by default) runs your login shell once at launch
   (`$SHELL -l -c 'env -0'`, 3 s timeout) and takes only the provider key names
@@ -223,7 +223,7 @@ matching setting and highlights it. Everything you change is saved at once in
   `~/.nanosandbox/desktop` with `workspace.json`, `recent.json` and
   `settings.json`, and `~/.nanosandbox/sandboxes` with each sandbox's logs),
   each with *Reveal* and *Copy*; how much disk Nanosandbox uses, by folder,
-  and the size of the image cache; and *Preview cleanup* / *Clean up…*, which
+  and the size of the image cache; and *Preview cleanup* / *Clean up*, which
   remove only stopped sandboxes the app created (the same as `/gc`, and it
   asks first).
 - **Terminal & appearance** — the theme (Dark / Light / System), the layout a

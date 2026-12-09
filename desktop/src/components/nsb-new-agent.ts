@@ -1,5 +1,6 @@
 import { LitElement, html, nothing } from "lit";
 import { newAgentStyles } from "./nsb-new-agent.styles";
+import { barIcon } from "./icons";
 import { modHeld, shortcut } from "../keymap";
 import type { AgentOption } from "../ipc/bindings/AgentOption";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
@@ -27,7 +28,8 @@ export interface CreatedDetail {
  * The New sandbox sheet (sketch screen 3 `#new`): `/add` as a form. Agent
  * cards, then model / project / branch / mode / resources / permissions /
  * secrets, the equivalent `/add …` line, and Create. Secrets are key NAMES
- * only (configured provider keys shown with ●; values never reach the page).
+ * only (configured provider keys shown with a filled dot; values never
+ * reach the page).
  * Fires `nsb-close` and `nsb-created` (detail: {@link CreatedDetail}).
  */
 export class NsbNewAgent extends LitElement {
@@ -287,19 +289,19 @@ export class NsbNewAgent extends LitElement {
     const configured = (this.option()?.providers ?? []).filter((p) => p.configured).map((p) => p.key);
     const picked = this.req.use_env.filter((k) => !configured.includes(k));
     return html`<div class="chips">
-      ${configured.map((k) => html`<span class="chip" title="Found by the app (environment, login shell or keychain — Settings → Provider keys)">${k} ●</span>`)}
+      ${configured.map((k) => html`<span class="chip" title="Found by the app (environment, login shell or keychain — Settings → Provider keys)">${k}${barIcon("dot", "i sm")}</span>`)}
       ${picked.map(
         (k) => html`<button
           class="chip"
           title=${this.envStatus[k] === false ? "Not found in the app's environment, login shell or keychain — click to remove" : "Passed with --use-env — click to remove"}
           @click=${() => this.set({ use_env: this.req.use_env.filter((x) => x !== k) })}
         >
-          ${k} ${this.envStatus[k] === false ? "○" : "●"}
+          ${k}${barIcon(this.envStatus[k] === false ? "ring" : "dot", "i sm")}
         </button>`
       )}
       ${this.adding
         ? html`<span class="chip add"><input aria-label="Environment key" placeholder="KEY_NAME" autofocus @keydown=${(e: KeyboardEvent) => this.addEnvKey(e)} /></span>`
-        : html`<button class="chip add" @click=${() => (this.adding = true)}>＋ add</button>`}
+        : html`<button class="chip add" @click=${() => (this.adding = true)}>${barIcon("plus", "i sm")}add</button>`}
     </div>`;
   }
 
@@ -310,12 +312,12 @@ export class NsbNewAgent extends LitElement {
     return html`<div class="form">
       <label for="model">Model</label>
       <label class="field">
-        <input id="model" list="models" placeholder="agent default" .value=${r.model ?? ""} @change=${(e: Event) => this.set({ model: optional((e.target as HTMLInputElement).value) })} />▾
+        <input id="model" list="models" placeholder="agent default" .value=${r.model ?? ""} @change=${(e: Event) => this.set({ model: optional((e.target as HTMLInputElement).value) })} />${barIcon("chev", "i chev")}
         <datalist id="models">${models.map((m) => html`<option value=${m}></option>`)}</datalist>
       </label>
       <label for="project">Project</label>
       <label class="field">
-        <input id="project" list="recent" placeholder="no project" .value=${r.project ?? ""} @change=${(e: Event) => this.set({ project: optional((e.target as HTMLInputElement).value) })} />▾
+        <input id="project" list="recent" placeholder="no project" .value=${r.project ?? ""} @change=${(e: Event) => this.set({ project: optional((e.target as HTMLInputElement).value) })} />${barIcon("chev", "i chev")}
         ${this.projectInfo ? html`<span class="info">(${this.projectInfo})</span>` : nothing}
         <datalist id="recent">${this.recent.map((p) => html`<option value=${p.path}></option>`)}</datalist>
       </label>
@@ -354,7 +356,7 @@ export class NsbNewAgent extends LitElement {
         <select id="permissions" @change=${(e: Event) => this.set({ permissions: (e.target as HTMLSelectElement).value === "default" ? null : (e.target as HTMLSelectElement).value })}>
           ${PERMISSIONS.map((p) => html`<option value=${p} ?selected=${(r.permissions ?? "default") === p}>${p}</option>`)}
         </select>
-        ▾
+        ${barIcon("chev", "i chev")}
       </label>
       <label>Secrets</label>
       ${this.renderSecrets()}
@@ -366,17 +368,17 @@ export class NsbNewAgent extends LitElement {
     return html`<div role="dialog" aria-modal="true" aria-labelledby="new-title">
       <header><h3 id="new-title">New sandbox</h3><span class="kbd">esc</span></header>
       <div class="stepper">
-        <span class=${chosen ? "done" : "on"}>${chosen ? "✓ " : ""}Agent</span>
-        <span class=${chosen && !this.busy ? "on" : this.busy ? "done" : ""}>${this.busy ? "✓ " : ""}Configure</span>
+        <span class=${chosen ? "done" : "on"}>${chosen ? barIcon("check", "i sm") : nothing}Agent</span>
+        <span class=${chosen && !this.busy ? "on" : this.busy ? "done" : ""}>${this.busy ? barIcon("check", "i sm") : nothing}Configure</span>
         <span class=${this.busy ? "on" : ""}>Review</span>
         ${this.catalog.length > 4
-          ? html`<button @click=${() => (this.allAgents = !this.allAgents)}>${this.allAgents ? "Fewer agents ▴" : `All agents (${this.catalog.length}) ▾`}</button>`
+          ? html`<button @click=${() => (this.allAgents = !this.allAgents)}>${this.allAgents ? html`Fewer agents${barIcon("chevUp", "i chev")}` : html`All agents (${this.catalog.length})${barIcon("chev", "i chev")}`}</button>`
           : nothing}
       </div>
       ${this.renderAgents()} ${this.renderForm()}
       ${this.commandNote === null
-        ? html`<div class="cmdline"><code>$ ${this.command.split(" ").map((t) => html`<span class="tok">${t}</span> `)}</code><button @click=${() => void this.copyCommand()}>⧉ copy</button></div>`
-        : html`<div class="cmdline note" role="note">${this.commandNote} <button disabled title="Nothing to copy">⧉ copy</button></div>`}
+        ? html`<div class="cmdline"><code>$ ${this.command.split(" ").map((t) => html`<span class="tok">${t}</span> `)}</code><button @click=${() => void this.copyCommand()}>${barIcon("copy", "i sm")}copy</button></div>`
+        : html`<div class="cmdline note" role="note">${this.commandNote} <button disabled title="Nothing to copy">${barIcon("copy", "i sm")}copy</button></div>`}
       ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
       <footer>
         <button class="btn ghost" @click=${() => this.close()}>Cancel</button>

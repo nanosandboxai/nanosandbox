@@ -3,6 +3,7 @@ import { boxSizing } from "../styles/shared";
 import type { Layout } from "../ipc/bindings/Layout";
 import type { WorkspaceSnapshot } from "../ipc/bindings/WorkspaceSnapshot";
 import { EMPTY_SNAPSHOT, currentPane } from "../workspace";
+import { barIcon, barIconStyles } from "./icons";
 
 /** What the toolbar asks the workspace to do. */
 export type BarAction =
@@ -13,7 +14,7 @@ export type BarAction =
 
 /**
  * The Workspace toolbar (sketch `.ws-bar`): Tabs/Grid/Zoom, "N panels · M
- * hidden", `⊞ Layout ▾` (Tabs or the auto grid, side drawer toggle) and
+ * hidden", the Layout menu (Tabs or the auto grid, side drawer toggle) and
  * `Show hidden (n)`. Fires `nsb-bar` (detail: BarAction).
  */
 export class NsbWsBar extends LitElement {
@@ -32,6 +33,7 @@ export class NsbWsBar extends LitElement {
 
   static styles = css`
     ${boxSizing}
+    ${barIconStyles}
     :host {
       display: flex;
       align-items: center;
@@ -121,6 +123,12 @@ export class NsbWsBar extends LitElement {
     .menu button:hover:enabled {
       background: var(--bg-input);
     }
+    /* The check column: a check icon when on, empty space otherwise. */
+    .menu .ck {
+      flex: none;
+      display: inline-flex;
+      width: 16px;
+    }
     .menu button:disabled {
       color: var(--text-subtle);
       cursor: default;
@@ -142,7 +150,7 @@ export class NsbWsBar extends LitElement {
         this.emit({ kind: "layout", layout });
       }}
     >
-      ${on ? "✓" : " "} ${label}
+      <span class="ck">${on ? barIcon("check") : nothing}</span>${label}
     </button>`;
   }
 
@@ -159,7 +167,7 @@ export class NsbWsBar extends LitElement {
           this.emit({ kind: "drawer" });
         }}
       >
-        ${this.drawer ? "✓" : " "} Side drawer <span class="kbd">/mcp</span>
+        <span class="ck">${this.drawer ? barIcon("check") : nothing}</span>Side drawer <span class="kbd">/mcp</span>
       </button>
     </div>`;
   }
@@ -216,7 +224,7 @@ export class NsbWsBar extends LitElement {
             this.layoutOpen = !this.layoutOpen;
           }}
         >
-          ⊞ Layout ▾
+          ${barIcon("layout")}Layout${barIcon("chev", "i chev")}
         </button>
         <button
           class="btn"

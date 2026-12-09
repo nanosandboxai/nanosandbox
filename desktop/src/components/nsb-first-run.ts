@@ -6,6 +6,7 @@ import type { RuntimeStatus } from "../ipc/bindings/RuntimeStatus";
 import { majorMinor } from "../format";
 import logoUrl from "../assets/logo.svg";
 import type { ViewKey } from "./nsb-rail";
+import { barIcon, barIconStyles } from "./icons";
 
 /** One entry of the empty Workspace's "Recent projects" list. */
 export interface RecentProject {
@@ -17,7 +18,7 @@ export interface RecentProject {
   when?: string;
 }
 
-/** Capabilities the desktop has views for; a missing one gets a `○` line. */
+/** Capabilities the desktop has views for; a missing one gets a hollow-ring line. */
 export const DESKTOP_CAPABILITIES: readonly string[] = ["logs", "metrics", "fs", "volumes", "secrets", "snapshots", "images"];
 
 const SOURCE: Record<RuntimeSource, string> = {
@@ -73,6 +74,7 @@ export class NsbFirstRun extends LitElement {
 
   static styles = css`
     ${boxSizing}
+    ${barIconStyles}
     :host {
       flex: 1;
       display: grid;
@@ -175,10 +177,17 @@ export class NsbFirstRun extends LitElement {
       margin-top: 16px;
       font: 11.5px/1.8 var(--mono);
     }
+    .checks div {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
     .checks .ok {
+      display: inline-flex;
       color: var(--ok);
     }
     .checks .no {
+      display: inline-flex;
       color: var(--warn);
     }
     .hint {
@@ -227,14 +236,14 @@ export class NsbFirstRun extends LitElement {
       <h3>No agents running</h3>
       <div>Start an agent in a microVM, or open an existing sandbox.</div>
       <div class="cta">
-        <button class="btn primary" @click=${() => this.newAgent()}>＋ New sandbox ${shortcut("N")}</button>
+        <button class="btn primary" @click=${() => this.newAgent()}>${barIcon("plus")}New sandbox ${shortcut("N")}</button>
         <button class="btn" @click=${() => this.browse()}>Browse sandboxes ${shortcut("2")}</button>
       </div>
       <div class="more">
         ${this.renderRecent()}
         <div class="checks">
           ${runtimeChecks(this.runtime).map(
-            (l) => html`<div><span class=${l.ok ? "ok" : "no"}>${l.ok ? "✓" : "○"}</span> ${l.text}</div>`
+            (l) => html`<div><span class=${l.ok ? "ok" : "no"}>${barIcon(l.ok ? "check" : "ring")}</span>${l.text}</div>`
           )}
         </div>
         <div class="hint">Press <span class="kbd">/</span> for the command palette — every TUI /command.</div>

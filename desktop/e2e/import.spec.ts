@@ -33,8 +33,8 @@ test("import_sheet_previews_and_applies", async ({ page }) => {
   await sheet.getByLabel("Apply pg-test").check();
   await sheet.getByRole("button", { name: "Apply 4 sandboxes" }).click();
   await expect(sheet.getByRole("button", { name: "Done" })).toBeVisible();
-  await expect(sheet.locator(".entry").filter({ hasText: "claude-fullstack" })).toContainText("✓ created");
-  await expect(sheet.locator(".entry").filter({ hasText: "web-preview" })).toContainText("✓ skipped · unchanged");
+  await expect(sheet.locator(".entry").filter({ hasText: "claude-fullstack" })).toContainText("created");
+  await expect(sheet.locator(".entry").filter({ hasText: "web-preview" })).toContainText("skipped · unchanged");
   await expect(sheet.locator(".entry").filter({ hasText: "pg-test" })).toContainText("sandbox failed to start");
   await expect(sheet).toContainText("2 created · 1 skipped · 1 failed");
 

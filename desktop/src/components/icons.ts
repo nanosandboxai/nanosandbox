@@ -41,12 +41,29 @@ export const BAR_ICONS = {
   plus: svg`<path d="M8 3v10M3 8h10"/>`,
   chev: svg`<path d="m4.5 6.5 3.5 3.5 3.5-3.5"/>`,
   folder: svg`<path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3A1 1 0 0 0 2 4.5z"/>`,
-  bell: svg`<path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3z"/><path d="M6.5 13.5a1.5 1.5 0 0 0 3 0"/>`
+  bell: svg`<path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3z"/><path d="M6.5 13.5a1.5 1.5 0 0 0 3 0"/>`,
+  // The ui-kit.html 24-grid symbols redrawn on the 16 grid (x, full are the
+  // toolbar sketch's own).
+  x: svg`<path d="M4 4l8 8M12 4l-8 8"/>`,
+  refresh: svg`<path d="M13.3 8a5.3 5.3 0 1 1-1.5-3.8l1.5 1.5"/><path d="M13.3 2.7v3h-3"/>`,
+  check: svg`<path d="m3.3 8.3 3 3L12.7 5"/>`,
+  ring: svg`<circle cx="8" cy="8" r="3.5"/>`,
+  dot: svg`<circle cx="8" cy="8" r="2.5" fill="currentColor"/>`,
+  more: svg`<circle cx="3.7" cy="8" r=".7"/><circle cx="8" cy="8" r=".7"/><circle cx="12.3" cy="8" r=".7"/>`,
+  full: svg`<path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3"/>`,
+  hide: svg`<circle cx="8" cy="8" r="5.5"/><path d="M5.5 8h5"/>`,
+  stop: svg`<rect x="4" y="4" width="8" height="8" rx="1.3"/>`,
+  play: svg`<path d="M5 3.3v9.4l7.3-4.7z"/>`,
+  pause: svg`<path d="M5.5 3.5v9M10.5 3.5v9"/>`,
+  copy: svg`<rect x="6" y="6" width="7.3" height="7.3" rx="1.3"/><path d="M3.3 10V4a1.3 1.3 0 0 1 1.3-1.3H10"/>`,
+  layout: svg`<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/>`,
+  chevUp: svg`<path d="m4.5 9.5 3.5-3.5 3.5 3.5"/>`,
+  chevRight: svg`<path d="m6.5 4.5 3.5 3.5-3.5 3.5"/>`
 } satisfies Record<string, SVGTemplateResult>;
 
 export type BarIconName = keyof typeof BAR_ICONS;
 
-/** `<svg class="i">` for a toolbar icon (16 px; `.chev` 12 px). */
+/** `<svg class="i">` for a 16-grid icon (16 px; `.chev` 12 px, `.sm` 12 px). */
 export function barIcon(name: BarIconName, cls = "i") {
   return html`<svg class=${cls} viewBox="0 0 16 16" aria-hidden="true">${BAR_ICONS[name]}</svg>`;
 }
@@ -63,8 +80,43 @@ export const barIconStyles = css`
     stroke-linecap: round;
     stroke-linejoin: round;
   }
-  svg.i.chev {
+  svg.i.chev,
+  svg.i.sm {
     width: 12px;
     height: 12px;
+  }
+`;
+
+/**
+ * `.ib`: an icon-only `<button>` (a {@link barIcon} inside, with `title` and
+ * `aria-label`): a 16 px glyph in a 28 px hit target, muted until hovered.
+ * Use with {@link barIconStyles}; screens on the kit use `nsb-icon-button`.
+ */
+export const iconButtonStyles = css`
+  button.ib {
+    flex: none;
+    width: 28px;
+    height: 28px;
+    display: inline-grid;
+    place-items: center;
+    margin: 0;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  button.ib:hover:enabled {
+    color: var(--text);
+    background: var(--bg-elevated);
+  }
+  button.ib:focus-visible {
+    outline: 1px solid var(--border-focus);
+    outline-offset: 1px;
+  }
+  button.ib:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
 `;

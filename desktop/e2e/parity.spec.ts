@@ -4,6 +4,7 @@
 // Settings sections are captured by e2e/settings.spec.ts.
 import { test, type Page } from "@playwright/test";
 import { openScreen } from "./support/app";
+import type { StubScreen } from "./support/ipc-stub";
 
 /** Screenshot sketch screen `id` as the README describes: nav/note hidden, no frame. */
 async function sketch(page: Page, id: string, file: string): Promise<void> {
@@ -65,4 +66,38 @@ test.describe("parity", () => {
   test("parity_settings_sketch", async ({ page }) => {
     await sketch(page, "set", "settings-sketch.png");
   });
+
+  // The other screens whose icons and labels the SVG-icon pass touched.
+  const SKETCHES: [string, string][] = [
+    ["ws", "ws-sketch.png"],
+    ["sb", "sb-sketch.png"],
+    ["vol", "vol-sketch.png"],
+    ["vol", "img-sketch.png"],
+    ["new", "new-sketch.png"],
+    ["first", "first-sketch.png"]
+  ];
+  for (const [id, file] of SKETCHES) {
+    test(`parity_sketch_${file}`, async ({ page }) => {
+      await sketch(page, id, file);
+    });
+  }
+
+  const APPS: [StubScreen, string][] = [
+    ["ws-grid", "ws-app.png"],
+    ["sb", "sb-app.png"],
+    ["vol", "vol-app.png"],
+    ["img", "img-app.png"],
+    ["img-nocap", "img-nocap-app.png"],
+    ["new", "new-app.png"],
+    ["first", "first-app.png"],
+    ["secrets", "secrets-app.png"],
+    ["import", "import-app.png"]
+  ];
+  for (const [screen, file] of APPS) {
+    test(`parity_app_${file}`, async ({ page }) => {
+      await openScreen(page, screen);
+      await page.waitForTimeout(1200);
+      await page.screenshot({ path: `design/parity/${file}` });
+    });
+  }
 });

@@ -64,7 +64,7 @@ test("provider_keys_never_show_a_value", async ({ page }) => {
   await expect(keys.locator("tbody tr")).toHaveCount(4);
   await expect(keys.locator("tbody tr").first()).toContainText("ANTHROPIC_API_KEY");
   await expect(keys.locator("tbody tr").first()).toContainText("Keychain");
-  await view.getByRole("button", { name: "Set… GEMINI_API_KEY" }).click();
+  await view.getByRole("button", { name: "Set key GEMINI_API_KEY" }).click();
   const field = view.getByRole("textbox", { name: "Value for GEMINI_API_KEY" });
   await expect(field).toHaveAttribute("type", "password");
   await field.fill("sk-typed-value");
@@ -90,7 +90,7 @@ test("runtime_storage_shows_usage_and_previews_cleanup", async ({ page }) => {
   await expect(usage).toContainText("200.0 GB free on this disk");
   await view.getByRole("button", { name: "Preview cleanup" }).click();
   await expect(view.getByRole("region", { name: "Cleanup" })).toContainText("gc dry run");
-  await view.getByRole("button", { name: "Clean up…" }).click();
+  await view.getByRole("button", { name: "Clean up" }).click();
   const confirm = page.getByRole("alertdialog");
   await expect(confirm).toBeVisible();
   // The actions are slotted into the kit dialog (light DOM of nsb-dialog).

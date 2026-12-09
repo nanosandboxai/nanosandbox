@@ -270,7 +270,7 @@ describe("nsb-shell", () => {
       return [...(menu?.shadowRoot?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
     };
     const items = await open();
-    expect(items.map((b) => b.textContent?.replace(/\s+/g, " ").trim())).toEqual(["All projects0 sandboxes", "app—", "Open folder…⌘O"]);
+    expect(items.map((b) => b.textContent?.replace(/\s+/g, " ").trim())).toEqual(["All projects0 sandboxes", "app—", "Open folder⌘O"]);
     // A recent project: selected, saved, shown with its branch; New sandbox starts there.
     items[1]?.click();
     await vi.waitFor(() => expect(el.project?.path).toBe("/Users/me/code/app"));
@@ -281,7 +281,7 @@ describe("nsb-shell", () => {
     el.openSheet();
     expect(el.sheet?.project).toBe("/Users/me/code/app");
     el.sheet = null;
-    // Open folder… → the dialog's directory (no branch when not git).
+    // Open folder → the dialog's directory (no branch when not git).
     boot.dialog = "/Users/me/code/nogit";
     (await open()).at(-1)?.click();
     await vi.waitFor(() => expect(el.project?.path).toBe("/Users/me/code/nogit"));

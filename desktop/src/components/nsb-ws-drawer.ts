@@ -11,6 +11,7 @@ import { fsUploadWorkspace, onUpload, paneChangedFiles, paneDiff, paneEnvList, p
 import { duration } from "../format";
 import { fileSize, percent , uploadBlocked } from "../drawer";
 import { shortId } from "../panes";
+import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
 
 /** Detail of `nsb-show`: text for the workspace's output area. */
 export interface ShowDetail {
@@ -19,7 +20,7 @@ export interface ShowDetail {
 }
 
 /**
- * Where the drawer's Upload… puts files: the TUI's uploads folder. The Rust
+ * Where the drawer's Upload puts files: the TUI's uploads folder. The Rust
  * `commands::ws_upload::UPLOAD_DIR` is the source (it creates the folder
  * first); a test keeps this copy equal to it.
  */
@@ -28,8 +29,8 @@ export const WORKSPACE_UPLOAD_DEST = "/home/developer/.uploads";
 /**
  * The Workspace's 240 px right drawer (sketch `.side`): the focused pane's
  * facts, its changed files (`git status` of the project clone), View diff /
- * Upload… / Env, and the MCP servers from `sandbox.yml`. Fires `nsb-show`
- * (detail: ShowDetail) with diff/env/upload output and failures. Upload…
+ * Upload / Env, and the MCP servers from `sandbox.yml`. Fires `nsb-show`
+ * (detail: ShowDetail) with diff/env/upload output and failures. Upload
  * uses the Files tab's upload rules (same plan, size limit and symlink rules)
  * into [`WORKSPACE_UPLOAD_DEST`] of the focused pane's sandbox (created
  * first; a failure to create it is shown), with progress here.
@@ -49,7 +50,7 @@ export class NsbWsDrawer extends LitElement {
   pane: Pane | null = null;
   /** The pane's sandbox in the Sandboxes list, if known (uptime). */
   row: SandboxRow | null = null;
-  /** The runtime's capabilities: Upload… needs `fs_write_relay`. */
+  /** The runtime's capabilities: Upload needs `fs_write_relay`. */
   capabilities: string[] = [];
   now = Date.now();
   files: ChangedFile[] = [];
@@ -87,17 +88,13 @@ export class NsbWsDrawer extends LitElement {
       color: var(--text-muted);
       font-weight: 600;
     }
+    ${barIconStyles}
+    ${iconButtonStyles}
+    /* In the 11 px section heading: the 24 px minimum hit target. */
     h4 .refresh {
       margin-left: auto;
-      border: 0;
-      padding: 0;
-      background: transparent;
-      color: var(--text-muted);
-      font: 12px var(--sans);
-      cursor: pointer;
-    }
-    h4 .refresh:hover {
-      color: var(--text);
+      width: 24px;
+      height: 24px;
     }
     .kv {
       display: grid;
@@ -347,7 +344,7 @@ export class NsbWsDrawer extends LitElement {
       <div class="files">
         <h4>
           Changed files · ${this.files.length}
-          <button class="refresh" title="Refresh changed files" aria-label="Refresh changed files" @click=${() => void this.load()}>↻</button>
+          <button class="ib refresh" title="Refresh changed files" aria-label="Refresh changed files" @click=${() => void this.load()}>${barIcon("refresh")}</button>
         </h4>
         ${this.renderFiles()}
       </div>
@@ -359,7 +356,7 @@ export class NsbWsDrawer extends LitElement {
           title=${uploadBlocked(this.capabilities) ?? `Upload host files into ${pane.sandbox}:${WORKSPACE_UPLOAD_DEST}`}
           @click=${() => void this.pickUpload()}
         >
-          Upload…
+          Upload
         </button>
         <button class="btn" @click=${() => void this.viewEnv(pane.id)}>Env</button>
       </div>

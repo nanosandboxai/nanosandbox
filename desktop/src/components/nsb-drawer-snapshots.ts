@@ -5,6 +5,7 @@ import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { SnapshotRow } from "../ipc/bindings/SnapshotRow";
 import { ago } from "../format";
 import { drawerStyles } from "./drawer.styles";
+import { barIcon } from "./icons";
 import { requestConfirm } from "./confirm";
 
 /** Short form of a snapshot id for the table. */
@@ -146,7 +147,7 @@ export class NsbDrawerSnapshots extends LitElement {
                         Restore
                       </button>
                       <button ?disabled=${this.busy} title="Fork into a new sandbox" @click=${() => this.fork(s)}>Fork</button>
-                      <button ?disabled=${this.busy} aria-label="Delete snapshot ${s.id}" title="Delete" @click=${() => this.removeSnapshot(s)}>✕</button>
+                      <button ?disabled=${this.busy} aria-label="Delete snapshot ${s.id}" title="Delete" class="ib" @click=${() => this.removeSnapshot(s)}>${barIcon("x")}</button>
                     </span>
                   </td>
                 </tr>`

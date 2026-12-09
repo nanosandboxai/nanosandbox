@@ -110,7 +110,7 @@ describe("nsb-images with the images capability", () => {
 
   it("pull_opens_a_reference_input_and_shows_progress_then_reloads", async () => {
     const el = await mount();
-    buttonByText(el, "Pull…").click();
+    buttonByText(el, "Pull image").click();
     await el.updateComplete;
     const input = el.shadowRoot?.querySelector<HTMLInputElement>('input[aria-label="Image reference"]');
     expect(input).not.toBeNull();
@@ -220,7 +220,7 @@ describe("nsb-images without the images capability", () => {
     const banner = el.shadowRoot?.querySelector(".banner");
     expect(banner?.textContent?.replace(/\s+/g, " ")).toContain("Preview — needs the images protocol capability");
     expect(el.shadowRoot?.querySelector("table")).toBeNull();
-    expect(buttonByText(el, "Pull…").disabled).toBe(true);
+    expect(buttonByText(el, "Pull image").disabled).toBe(true);
     expect(buttonByText(el, "Prune unused").disabled).toBe(true);
     expect(ipc.calls).toEqual([]);
     el.remove();

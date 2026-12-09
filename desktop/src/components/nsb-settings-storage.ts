@@ -78,7 +78,7 @@ export function gcOutcome(o: CommandOutcome): { result: CmdResult | null; confir
  * front end on this NANOSB_HOME, so the app never restarts or stops it) and
  * where Nanosandbox keeps its files (Reveal · Copy), disk usage by
  * directory (`/disk`), the image cache (with the `images` capability), and
- * cleanup: Preview = `/gc --dry-run`, Clean up… = `/gc` with its confirm
+ * cleanup: Preview = `/gc --dry-run`, Clean up = `/gc` with its confirm
  * (stopped sandboxes this app created only — no other destructive path).
  */
 export class NsbSettingsStorage extends LitElement {
@@ -303,7 +303,7 @@ export class NsbSettingsStorage extends LitElement {
       <p class="hint">Removes only stopped sandboxes this app created (<span class="mono">/gc</span>); asks first.</p>
       <div class="actions">
         <nsb-button ?disabled=${this.busy} @click=${() => void this.gc(true)}>Preview cleanup</nsb-button>
-        <nsb-button variant="danger" ?disabled=${this.busy} @click=${() => void this.gc(false)}>Clean up…</nsb-button>
+        <nsb-button variant="danger" ?disabled=${this.busy} @click=${() => void this.gc(false)}>Clean up</nsb-button>
       </div>
       ${this.gcResult ? html`<nsb-cmd-output .result=${this.gcResult} @nsb-dismiss=${() => (this.gcResult = null)}></nsb-cmd-output>` : nothing}
       <nsb-dialog

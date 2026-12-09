@@ -107,7 +107,7 @@ export class NsbShell extends LitElement {
   sheet: Partial<NewAgentReq> | null = null;
   /** The open palette's initial query, or null when closed. */
   palette: string | null = null;
-  /** The manifest the Import sandbox.yml sheet shows (toolbar ▾), or null when closed. */
+  /** The manifest the Import sandbox.yml sheet shows (toolbar menu), or null when closed. */
   importPath: string | null = null;
   /** The focused pane's project path (New sandbox's fallback project). */
   focusProject: string | null = null;
@@ -321,7 +321,7 @@ export class NsbShell extends LitElement {
     }
   }
 
-  /** "Open folder…": pick a directory and select it. */
+  /** "Open folder": pick a directory and select it. */
   private async openFolder(): Promise<void> {
     try {
       const picked = await openDialog({ directory: true, multiple: false, title: "Open a project folder" });
@@ -378,7 +378,7 @@ export class NsbShell extends LitElement {
     this.palette = query;
   }
 
-  /** Toolbar ▾ → Import sandbox.yml…: pick a manifest, then show its sheet. */
+  /** Toolbar menu → Import sandbox.yml: pick a manifest, then show its sheet. */
   async requestImport(): Promise<void> {
     try {
       const path = await pickManifest();

@@ -9,6 +9,7 @@ import type { ImportEvent } from "../ipc/bindings/ImportEvent";
 import type { ImportPreview } from "../ipc/bindings/ImportPreview";
 import type { ImportResult } from "../ipc/bindings/ImportResult";
 import { actionLabel, applyCommand, entryExtras, entryMode, entryResources, entryTitle, isManifestPath, isSelected, outcomeLabel, resultSummary } from "../import";
+import { barIcon, barIconStyles } from "./icons";
 
 /** Ask for a sandbox.yml (null when cancelled). */
 export async function pickManifest(): Promise<string | null> {
@@ -81,6 +82,7 @@ export class NsbImportSheet extends LitElement {
 
   static styles = css`
     ${boxSizing}
+    ${barIconStyles}
     :host {
       display: block;
       width: 720px;
@@ -171,6 +173,9 @@ export class NsbImportSheet extends LitElement {
       color: var(--text-muted);
     }
     .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
       font: 10.5px var(--mono);
       padding: 0 6px;
       border-radius: 4px;
@@ -351,7 +356,7 @@ export class NsbImportSheet extends LitElement {
   private renderSide(e: ImportEntry) {
     const result = this.results[e.name];
     if (result) {
-      return html`<span class="chip ${result.outcome}" title=${result.detail}>${result.outcome === "failed" ? "✕ failed" : `✓ ${outcomeLabel(result.outcome)}`}</span>`;
+      return html`<span class="chip ${result.outcome}" title=${result.detail}>${result.outcome === "failed" ? html`${barIcon("x", "i sm")}failed` : html`${barIcon("check", "i sm")}${outcomeLabel(result.outcome)}`}</span>`;
     }
     if (this.applying === e.name) return html`<span class="chip">applying…</span>`;
     return html`${e.existing ? html`<span class="chip">${e.existing}</span>` : nothing}${e.action

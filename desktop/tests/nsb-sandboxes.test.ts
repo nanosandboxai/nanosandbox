@@ -148,11 +148,11 @@ describe("nsb-sandboxes", () => {
     ipc.actions.length = 0;
     const el = await mount([row("a", "running")], ["lifecycle"]);
     const buttons = () => [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>(".rowact button") ?? [])];
-    // Sketch `.rowact`: ▸ ⏸ ✕ for a running sandbox.
-    expect(buttons().map((b) => [b.textContent?.trim(), b.getAttribute("aria-label"), b.disabled])).toEqual([
-      ["▸", "Open terminal a", false],
-      ["⏸", "Pause a", true],
-      ["✕", "Kill a", false]
+    // Sketch `.rowact`: open, pause, kill icons (SVG, 28 px `.ib`) for a running sandbox.
+    expect(buttons().map((b) => [b.className, b.querySelector("svg.i") !== null, b.textContent?.trim(), b.getAttribute("aria-label"), b.disabled])).toEqual([
+      ["ib", true, "", "Open terminal a", false],
+      ["ib", true, "", "Pause a", true],
+      ["ib", true, "", "Kill a", false]
     ]);
     expect(buttons()[1]?.title).toBe("Pause needs a runtime with the `pause` capability");
 
@@ -163,7 +163,7 @@ describe("nsb-sandboxes", () => {
     click(el, ".dialog .btn.danger");
     await vi.waitFor(() => expect(ipc.actions).toEqual([["a", "kill"]]));
 
-    // ▸ opens the terminal (the shell attaches a pane).
+    // Open terminal opens the terminal (the shell attaches a pane).
     const opened: string[] = [];
     el.addEventListener("nsb-open-terminal", (e) => opened.push((e as CustomEvent<{ name: string }>).detail.name));
     click(el, '.rowact button[aria-label="Open terminal a"]');
@@ -176,8 +176,8 @@ describe("nsb-sandboxes", () => {
     full.remove();
 
     const stopped = await mount([row("old", "stopped", { exit_code: 0 })], ["lifecycle"]);
-    const labels = [...(stopped.shadowRoot?.querySelectorAll(".rowact button") ?? [])].map((b) => b.textContent?.trim());
-    expect(labels).toEqual(["↻", "✕"]);
+    const labels = [...(stopped.shadowRoot?.querySelectorAll(".rowact button") ?? [])].map((b) => b.getAttribute("aria-label"));
+    expect(labels).toEqual(["Restart old", "Remove old"]);
     expect(stopped.shadowRoot?.textContent).toContain("exited 0");
     stopped.remove();
   });
@@ -245,7 +245,7 @@ describe("nsb-sandboxes", () => {
       ["Pause", true],
       ["Kill", false]
     ]);
-    // Stop lives in the ⋯ menu.
+    // Stop lives in the More menu.
     drawer?.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')?.click();
     await (drawer as unknown as { updateComplete: Promise<boolean> }).updateComplete;
     const menu = [...(drawer?.shadowRoot?.querySelectorAll(".menu button") ?? [])].map((b) => b.textContent?.trim());

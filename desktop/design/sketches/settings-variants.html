@@ -122,6 +122,9 @@ mark{background:rgba(var(--accent-rgb),.25);color:var(--text);border-radius:2px;
 .D .it .k{color:var(--text-muted);font-size:12px}
 .D .insp{border-left:1px solid var(--border);background:var(--bg-surface);padding:16px;display:flex;flex-direction:column;gap:12px}
 .D .insp .crumb{font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em}
+/* 16-grid stroke icons (desktop/src/components/icons.ts BAR_ICONS): 16 px; .s 12 px.
+   .ib = icon-only action, 16 px glyph in a 28 px hit target (24 px in a 28 px header). */
+svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px}svg.b.s{width:12px;height:12px;vertical-align:-1px}.ib{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:6px;color:var(--text-muted)}
 </style>
 </head>
 <body>
@@ -136,6 +139,10 @@ mark{background:rgba(var(--accent-rgb),.25);color:var(--text);border-radius:2px;
 <p class="sk-note" id="note"></p>
 
 <svg width="0" height="0" style="position:absolute">
+  <symbol id="b-chev" viewBox="0 0 16 16"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></symbol>
+  <symbol id="b-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="b-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></symbol>
+  <symbol id="b-folder" viewBox="0 0 16 16"><path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3A1 1 0 0 0 2 4.5z"/></symbol>
   <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></symbol>
   <symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></symbol>
   <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></symbol>
@@ -147,9 +154,9 @@ mark{background:rgba(var(--accent-rgb),.25);color:var(--text);border-radius:2px;
 <template id="chrome">
   <header class="titlebar">
     <div class="lights"><i></i><i></i><i></i></div>
-    <div class="proj">◇ <b>nanosandbox</b> · main ▾</div>
-    <div class="search">⌕ Search sandboxes, run /commands… <span class="kbd" style="margin-left:auto">⌘K</span></div>
-    <span class="btn primary">＋ New sandbox</span>
+    <div class="proj"><svg class="b"><use href="#b-folder"/></svg> <b>nanosandbox</b> · main <svg class="b s"><use href="#b-chev"/></svg></div>
+    <div class="search"><svg class="b"><use href="#b-search"/></svg> Search sandboxes, run /commands… <span class="kbd" style="margin-left:auto">⌘K</span></div>
+    <span class="btn primary"><svg class="b"><use href="#b-plus"/></svg>New sandbox</span>
   </header>
 </template>
 <template id="rail">
@@ -168,7 +175,7 @@ mark{background:rgba(var(--accent-rgb),.25);color:var(--text);border-radius:2px;
 <section class="v on" id="A" data-note="<b>A · Sidebar sections (macOS System Settings style).</b> Left list of sections with coloured icons + a filter box; one section at a time on the right as grouped cards. Familiar, scales to many sections, every setting has room for help text. Shown: Provider keys.">
 <div class="win"><div slot="c"></div><div class="body"><div slot="r"></div><div class="main"><div class="A">
   <nav>
-    <div class="field find">⌕ Find a setting</div>
+    <div class="field find"><svg class="b"><use href="#b-search"/></svg> Find a setting</div>
     <div class="grp">Sandboxes</div>
     <a><span class="ic" style="background:#3b82f6">▣</span>Sandbox defaults</a>
     <a class="on"><span class="ic" style="background:#f59e0b">⚿</span>Provider keys</a>
@@ -186,9 +193,9 @@ mark{background:rgba(var(--accent-rgb),.25);color:var(--text);border-radius:2px;
         <thead><tr><th>Key</th><th>Used by</th><th>Source</th><th></th></tr></thead>
         <tbody>
           <tr><td class="mono">ANTHROPIC_API_KEY</td><td>claude, goose</td><td><span class="chip ok">● Keychain</span></td><td style="text-align:right"><span class="btn sm ghost">Edit</span> <span class="btn sm ghost danger">Remove</span></td></tr>
-          <tr><td class="mono">OPENAI_API_KEY</td><td>codex, aider</td><td><span class="chip v">● Environment</span></td><td style="text-align:right"><span class="btn sm ghost">Save to Keychain…</span></td></tr>
-          <tr><td class="mono">OPENROUTER_API_KEY</td><td>goose, opencode</td><td><span class="chip v">● Login shell</span></td><td style="text-align:right"><span class="btn sm ghost">Save to Keychain…</span></td></tr>
-          <tr><td class="mono">GEMINI_API_KEY</td><td>gemini</td><td><span class="chip e">○ Missing</span></td><td style="text-align:right"><span class="btn sm">Set…</span></td></tr>
+          <tr><td class="mono">OPENAI_API_KEY</td><td>codex, aider</td><td><span class="chip v">● Environment</span></td><td style="text-align:right"><span class="btn sm ghost">Save to Keychain</span></td></tr>
+          <tr><td class="mono">OPENROUTER_API_KEY</td><td>goose, opencode</td><td><span class="chip v">● Login shell</span></td><td style="text-align:right"><span class="btn sm ghost">Save to Keychain</span></td></tr>
+          <tr><td class="mono">GEMINI_API_KEY</td><td>gemini</td><td><span class="chip e">○ Missing</span></td><td style="text-align:right"><span class="btn sm">Set key</span></td></tr>
         </tbody>
       </table>
     </div>
@@ -205,10 +212,10 @@ mark{background:rgba(var(--accent-rgb),.25);color:var(--text);border-radius:2px;
 <section class="v" id="B" data-note="<b>B · One scrolling page + search (VS Code / Zed style).</b> Every setting on one page in sections; the search box filters live and highlights matches; a right-hand outline jumps to sections; changed-from-default settings get a ‘modified’ marker. Fastest for power users who know what they want. Shown: search ‘font’.">
 <div class="win"><div slot="c"></div><div class="body"><div slot="r"></div><div class="main"><div class="B">
   <div class="scroll">
-    <div class="bigsearch">⌕ <span>font</span><span class="muted" style="margin-left:auto;font-size:11.5px">3 matches · ⎋ clear</span></div>
+    <div class="bigsearch"><svg class="b"><use href="#b-search"/></svg> <span>font</span><span class="muted" style="margin-left:auto;font-size:11.5px">3 matches · ⎋ clear</span></div>
     <div class="sec">Terminal &amp; appearance</div>
     <div class="line hl"><div><div class="t">Terminal <mark>font</mark> size <span class="mod">modified</span></div><div class="d">Applies live to every terminal pane.</div></div><div class="slider"><span class="track"><i style="width:45%"></i><b style="left:42%"></b></span><span class="mono">14 px</span></div></div>
-    <div class="line hl"><div><div class="t">Terminal <mark>font</mark> family</div><div class="d">Monospace font used by terminals.</div></div><span class="field">JetBrains Mono ▾</span></div>
+    <div class="line hl"><div><div class="t">Terminal <mark>font</mark> family</div><div class="d">Monospace font used by terminals.</div></div><span class="field">JetBrains Mono <svg class="b s"><use href="#b-chev"/></svg></span></div>
     <div class="line hl"><div><div class="t">Interface <mark>font</mark> size</div><div class="d">Size of labels, menus and tables.</div></div><div class="seg"><span>Small</span><span class="on">Default</span><span>Large</span></div></div>
     <div class="sec">Other settings in this section</div>
     <div class="line"><div><div class="t">Theme</div><div class="d">Follow macOS or pick one.</div></div><div class="seg"><span>Dark</span><span>Light</span><span class="on">System</span></div></div>
@@ -236,7 +243,7 @@ mark{background:rgba(var(--accent-rgb),.25);color:var(--text);border-radius:2px;
       <div class="bar" style="margin-top:10px"><i style="width:35%;background:#8b7bff"></i><i style="width:22%;background:#ff6b6b"></i><i style="width:14%;background:#6ee7b7"></i><i style="width:6%;background:#fcd34d"></i></div>
       <div class="legend"><span style="--c:#8b7bff">Images 6.4 GB</span><span style="--c:#ff6b6b">Sandboxes 4.1 GB</span><span style="--c:#6ee7b7">Clones 2.6 GB</span><span style="--c:#fcd34d">Volumes 1.1 GB</span></div>
       <div class="warnbox" style="margin-top:14px">Disk is 98% full — cleaning up stopped sandboxes would free ~3.2 GB.</div>
-      <div style="display:flex;gap:8px;margin-top:12px"><span class="btn">Preview cleanup</span><span class="btn danger">Clean up…</span><span class="btn ghost" style="margin-left:auto">Prune unused images…</span></div>
+      <div style="display:flex;gap:8px;margin-top:12px"><span class="btn">Preview cleanup</span><span class="btn danger">Clean up</span><span class="btn ghost" style="margin-left:auto">Prune unused images</span></div>
       <p class="hint" style="margin-top:10px">Cleanup only removes stopped sandboxes this app created.</p>
     </div>
     <div class="card">
@@ -259,7 +266,7 @@ mark{background:rgba(var(--accent-rgb),.25);color:var(--text);border-radius:2px;
 <section class="v" id="D" data-note="<b>D · Compact inspector (Raycast / Linear style).</b> All settings as a dense grouped list with current values inline; selecting a row opens it in the inspector on the right with full controls and explanation. Very little scrolling, everything visible at once. Shown: Sandbox defaults → Default model selected.">
 <div class="win"><div slot="c"></div><div class="body"><div slot="r"></div><div class="main"><div class="D">
   <div class="list">
-    <div class="field" style="width:100%">⌕ Filter settings</div>
+    <div class="field" style="width:100%"><svg class="b"><use href="#b-search"/></svg> Filter settings</div>
     <div class="grp"><div class="gh">▣ Sandbox defaults<span class="c">6</span></div>
       <div class="it"><span>◆</span><span>Agent</span><span class="v">claude</span></div>
       <div class="it sel"><span>◆</span><span>Model</span><span class="v">opus-4</span></div>
@@ -284,10 +291,10 @@ mark{background:rgba(var(--accent-rgb),.25);color:var(--text);border-radius:2px;
     <table>
       <thead><tr><th>Agent</th><th>Default model</th></tr></thead>
       <tbody>
-        <tr><td>claude</td><td><span class="field">opus-4 ▾</span></td></tr>
-        <tr><td>codex</td><td><span class="field">gpt-5 ▾</span></td></tr>
-        <tr><td>goose</td><td><span class="field">sonnet ▾</span></td></tr>
-        <tr><td>opencode</td><td><span class="field">Provider default ▾</span></td></tr>
+        <tr><td>claude</td><td><span class="field">opus-4 <svg class="b s"><use href="#b-chev"/></svg></span></td></tr>
+        <tr><td>codex</td><td><span class="field">gpt-5 <svg class="b s"><use href="#b-chev"/></svg></span></td></tr>
+        <tr><td>goose</td><td><span class="field">sonnet <svg class="b s"><use href="#b-chev"/></svg></span></td></tr>
+        <tr><td>opencode</td><td><span class="field">Provider default <svg class="b s"><use href="#b-chev"/></svg></span></td></tr>
       </tbody>
     </table>
     <div class="note">Models come from the provider catalog; agents without a key show only providers you can use.</div>

@@ -40,9 +40,9 @@ export const RESOLUTION_ORDER = "sandbox env-file → app env → login shell �
 /**
  * Settings → Provider keys: every provider key the catalog knows, who uses it
  * and where its value comes from — names and sources only, the page never
- * sees a value. Set… / Edit take a value in a password field (cleared
+ * sees a value. Set key / Edit take a value in a password field (cleared
  * once sent, never logged) and store it in the OS keychain; Save to
- * Keychain… copies the value the app already sees; Remove asks first
+ * Keychain copies the value the app already sees; Remove asks first
  * (`nsb-dialog`, danger). The Environment card holds
  * the login-shell import (off by default).
  */
@@ -62,7 +62,7 @@ export class NsbSettingsKeys extends LitElement {
   query = "";
   settings: Settings = defaultSettings();
   data: ProviderKeys | null = null;
-  /** The key whose value field is open (Set… / Edit). */
+  /** The key whose value field is open (Set key / Edit). */
   editing: string | null = null;
   busy = false;
   error: string | null = null;
@@ -230,9 +230,9 @@ export class NsbSettingsKeys extends LitElement {
       case "LoginShell":
         return row.in_keychain
           ? html`${set("Edit")}${remove}`
-          : html`<nsb-button size="sm" variant="outline" label="Save ${k} to Keychain" @click=${() => this.askSave(row)}>Save to Keychain…</nsb-button>`;
+          : html`<nsb-button size="sm" variant="outline" label="Save ${k} to Keychain" @click=${() => this.askSave(row)}>Save to Keychain</nsb-button>`;
       case "Missing":
-        return set("Set…");
+        return set("Set key");
     }
   }
 

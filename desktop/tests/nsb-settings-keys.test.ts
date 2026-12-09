@@ -97,9 +97,9 @@ describe("provider keys section", () => {
     });
     expect(rows).toEqual([
       ["ANTHROPIC_API_KEY", "claude, goose", "keychain", "Edit Remove"],
-      ["GEMINI_API_KEY", "gemini", "missing", "Set…"],
-      ["OPENAI_API_KEY", "codex, aider", "environment", "Save to Keychain…"],
-      ["OPENROUTER_API_KEY", "goose, opencode", "login-shell", "Save to Keychain…"]
+      ["GEMINI_API_KEY", "gemini", "missing", "Set key"],
+      ["OPENAI_API_KEY", "codex, aider", "environment", "Save to Keychain"],
+      ["OPENROUTER_API_KEY", "goose, opencode", "login-shell", "Save to Keychain"]
     ]);
     expect(SOURCE_CHIP).toEqual({ Keychain: "keychain", Environment: "environment", LoginShell: "login-shell", Missing: "missing" });
     // The kit's source chips carry the Variant A tones, marks and labels.
@@ -114,7 +114,7 @@ describe("provider keys section", () => {
   it("sets_a_value_once_and_clears_the_field", async () => {
     const calls = backend();
     const el = await mount();
-    btn(el, "Set… GEMINI_API_KEY")?.click();
+    btn(el, "Set key GEMINI_API_KEY")?.click();
     await el.updateComplete;
     const input = el.shadowRoot?.querySelector<NsbTextField>('nsb-text-field[label="Value for GEMINI_API_KEY"]');
     if (!input) throw new Error("no value field");
@@ -158,7 +158,7 @@ describe("provider keys section", () => {
       }
     });
     const el = await mount();
-    btn(el, "Set… GEMINI_API_KEY")?.click();
+    btn(el, "Set key GEMINI_API_KEY")?.click();
     await el.updateComplete;
     const field = el.shadowRoot?.querySelector<NsbTextField>('nsb-text-field[label="Value for GEMINI_API_KEY"]');
     if (!field) throw new Error("no value field");

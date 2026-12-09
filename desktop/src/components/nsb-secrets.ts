@@ -5,13 +5,14 @@ import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { SecretRow } from "../ipc/bindings/SecretRow";
 import type { SecretsOverview } from "../ipc/bindings/SecretsOverview";
 import { drawerStyles } from "./drawer.styles";
+import { barIcon } from "./icons";
 import { confirmStyles, renderConfirm, type Confirm } from "./confirm";
 
 /** The model, said plainly (page info line). */
 export const SECRETS_MODEL =
   "Secrets live in a running sandbox's memory and are lost when it stops. New sandboxes read provider keys from the app's environment.";
 
-/** Why ＋ Set secret is disabled with no running sandbox. */
+/** Why Set secret is disabled with no running sandbox. */
 export const SET_NEEDS_RUNNING = "Start a sandbox first: secrets live in a running sandbox's memory.";
 
 /** A key the runtime accepts: `[A-Za-z_][A-Za-z0-9_]*` (as `secrets::valid_key`). */
@@ -30,7 +31,7 @@ const EMPTY: SecretsOverview = { sandboxes: [], rows: [], failed: [] };
 
 /**
  * Secrets page: secret NAMES across every running sandbox (never values —
- * the IPC carries none), ＋ Set secret into one of them, ✕ remove with a
+ * the IPC carries none), Set secret into one of them, Remove with a
  * confirm. Gated on the runtime's `secrets` capability.
  */
 export class NsbSecrets extends LitElement {
@@ -52,7 +53,7 @@ export class NsbSecrets extends LitElement {
   data: SecretsOverview = EMPTY;
   loaded = false;
   error: string | null = null;
-  /** The ＋ Set secret form is open. */
+  /** The Set secret form is open. */
   setting = false;
   /** The form's sandbox. */
   target = "";
@@ -243,7 +244,7 @@ export class NsbSecrets extends LitElement {
   private renderTable() {
     if (!this.loaded) return nothing;
     if (this.data.sandboxes.length === 0) {
-      return html`<div class="empty">${this.error ? "" : "No running sandbox, so no secrets. Start one from Sandboxes or ＋ New sandbox."}</div>`;
+      return html`<div class="empty">${this.error ? "" : "No running sandbox, so no secrets. Start one from Sandboxes or New sandbox."}</div>`;
     }
     if (this.data.rows.length === 0) return html`<div class="empty">No secrets set in the running sandboxes.</div>`;
     return html`<table>
@@ -256,7 +257,7 @@ export class NsbSecrets extends LitElement {
             <td>${r.sandbox}</td>
             <td>
               <span class="rowact">
-                <button aria-label="Remove ${r.key} from ${r.sandbox}" title="Remove" @click=${() => this.requestRemove(r)}>✕</button>
+                <button class="ib" aria-label="Remove ${r.key} from ${r.sandbox}" title="Remove" @click=${() => this.requestRemove(r)}>${barIcon("x")}</button>
               </span>
             </td>
           </tr>`
@@ -276,9 +277,9 @@ export class NsbSecrets extends LitElement {
         <h2>Secrets</h2>
         <span class="sub">${this.loaded ? secretsSummary(this.data) : ""}</span>
         <div class="r">
-          <button class="btn ghost" title="Refresh" aria-label="Refresh" @click=${() => void this.load()}>↻</button>
+          <button class="btn ghost" title="Refresh" aria-label="Refresh" @click=${() => void this.load()}>${barIcon("refresh")}</button>
           <button class="btn" ?disabled=${none} title=${none ? SET_NEEDS_RUNNING : "Set a secret in a running sandbox"} @click=${() => (this.setting = !this.setting)}>
-            ＋ Set secret
+            ${barIcon("plus")}Set secret
           </button>
         </div>
       </div>

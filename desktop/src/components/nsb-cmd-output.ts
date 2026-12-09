@@ -3,6 +3,7 @@ import { boxSizing } from "../styles/shared";
 import type { ConfirmAction } from "../ipc/bindings/ConfirmAction";
 import type { Field } from "../ipc/bindings/Field";
 import { drawerStyles } from "./drawer.styles";
+import { barIcon } from "./icons";
 
 /** What the Workspace's result panel shows for a command. */
 export type CmdResult =
@@ -45,7 +46,7 @@ export class NsbCmdOutput extends LitElement {
     }
     pre {
       margin: 0;
-      padding: 8px 30px 8px 10px;
+      padding: 8px 34px 8px 10px;
       font: 11.5px/1.45 var(--mono);
       color: var(--text-subtle);
       white-space: pre-wrap;
@@ -54,7 +55,7 @@ export class NsbCmdOutput extends LitElement {
       color: var(--err);
     }
     .box {
-      padding: 10px 30px 10px 12px;
+      padding: 10px 34px 10px 12px;
       display: flex;
       flex-direction: column;
       gap: 8px;
@@ -79,12 +80,8 @@ export class NsbCmdOutput extends LitElement {
     }
     .x {
       position: absolute;
-      top: 4px;
-      right: 6px;
-      border: 0;
-      background: transparent;
-      color: var(--text-muted);
-      cursor: pointer;
+      top: 2px;
+      right: 2px;
     }
   `;
 
@@ -127,7 +124,7 @@ export class NsbCmdOutput extends LitElement {
           ? this.renderTable(r)
           : this.renderDetails(r);
     return html`<div role="status">${content}</div>
-      <button class="x" aria-label="Dismiss" @click=${() => this.dismiss()}>✕</button>`;
+      <button class="ib x" aria-label="Dismiss" title="Dismiss" @click=${() => this.dismiss()}>${barIcon("x")}</button>`;
   }
 }
 

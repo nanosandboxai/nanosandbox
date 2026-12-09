@@ -8,6 +8,7 @@ import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import { bytes, duration } from "../format";
 import { RECENT_LOG_LINES, formatLogLine, visibleTabs, type DrawerTab } from "../drawer";
 import { drawerStyles } from "./drawer.styles";
+import { barIcon, type BarIconName } from "./icons";
 import { shortId } from "./nsb-drawer-snapshots";
 import "./nsb-drawer-env";
 import "./nsb-drawer-files";
@@ -66,10 +67,10 @@ function needsCap(action: SandboxAction, capabilities: readonly string[], cap: s
 }
 
 /**
- * The state's main actions, as the sketch lays them out (row: `▸ ⏸ ✕` for a
- * running sandbox, `↻ ✕` for a stopped one; the drawer: Pause/Kill). An action
- * the runtime lacks is shown disabled with the reason; Stop lives in the
- * drawer's ⋯ menu.
+ * The state's main actions, as the sketch lays them out (row: open, pause,
+ * kill icons for a running sandbox, restart and remove for a stopped one; the
+ * drawer: Pause/Kill). An action the runtime lacks is shown disabled with the
+ * reason; Stop lives in the drawer's More menu.
  */
 export function primaryActions(row: SandboxRow, capabilities: readonly string[]): ActionButton[] {
   const kill: ActionButton = { action: "kill", label: ACTION_LABEL.kill, disabled: null };
@@ -91,20 +92,20 @@ export function rowActions(row: SandboxRow, capabilities: readonly string[]): Ac
   return [...(row.state === "running" ? [OPEN] : []), ...primaryActions(row, capabilities)];
 }
 
-/** The glyph a table row shows for an action (sketch `.rowact`). */
-export const ACTION_GLYPH: Record<SandboxAction | "open", string> = {
-  open: "▸",
-  stop: "■",
-  pause: "⏸",
-  resume: "▶",
-  restart: "↻",
-  kill: "✕",
-  remove: "✕"
+/** The icon a table row shows for an action (sketch `.rowact`, icons.ts). */
+export const ACTION_ICON: Record<SandboxAction | "open", BarIconName> = {
+  open: "chevRight",
+  stop: "stop",
+  pause: "pause",
+  resume: "play",
+  restart: "refresh",
+  kill: "x",
+  remove: "x"
 };
 
 /**
  * The 420 px sandbox detail drawer (sketch screen 2 `.drawer`): header with
- * Open terminal and a ⋯ menu (Stop, Close), the tabs (Overview · Logs ·
+ * Open terminal and a More menu (Stop, Close), the tabs (Overview · Logs ·
  * Files · Snapshots · Env — each hidden when the runtime lacks its
  * capability), and on Overview the metric cards, facts, recent logs and the
  * Snapshot / Fork / Pause / Kill actions. Fires `nsb-action`,
@@ -484,7 +485,7 @@ export class NsbSandboxDrawer extends LitElement {
               Open terminal
             </button>
             <span class="more">
-              <button class="btn" aria-label="More actions" aria-haspopup="menu" @click=${() => (this.menuOpen = !this.menuOpen)}>⋯</button>
+              <button class="btn" aria-label="More actions" title="More actions" aria-haspopup="menu" @click=${() => (this.menuOpen = !this.menuOpen)}>${barIcon("more")}</button>
               ${this.renderMenu(row)}
             </span>
           </span>
