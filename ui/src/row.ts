@@ -2,11 +2,18 @@ import { LitElement, css, html, type PropertyValues } from "lit";
 import { uid } from "./internal/ids";
 import { tokens } from "./internal/styles";
 
-/** A slotted control that takes its accessible name from the row. */
+/** A slotted kit control: named by `label`, described by `description`. */
 interface Labelled {
   label: string;
 }
+interface Described {
+  description: string;
+}
 const isLabelled = (el: Element): el is Element & Labelled => "label" in el && typeof (el as Partial<Labelled>).label === "string";
+const isDescribed = (el: Element): el is Element & Described =>
+  "description" in el && typeof (el as Partial<Described>).description === "string";
+/** A checkbox with slotted text is already named by that text. */
+const namedByContent = (el: Element) => el.localName === "nsb-checkbox" && Boolean(el.textContent?.trim());
 
 /**
  * `<nsb-row label="…" help="…"><nsb-switch></nsb-switch></nsb-row>`: the
@@ -16,8 +23,10 @@ const isLabelled = (el: Element): el is Element & Labelled => "label" in el && t
  * 65 %, wrapping right-aligned. On narrow widths the control drops below
  * the label, still at the right end. Rows are ≥ 44 px with a hairline
  * between them. Slots: default (controls), `label`, `help` (rich text).
- * A slotted kit control without a `label` gets the row's label as its
- * accessible name; clicking the label focuses the first control.
+ * A slotted kit control without a `label` of its own gets the row's label
+ * as its accessible name (and follows it when the row's label changes), and
+ * the row's help as its `description` (aria-describedby); clicking the label
+ * focuses the first control.
  */
 export class NsbRow extends LitElement {
   static properties = {
@@ -56,7 +65,7 @@ export class NsbRow extends LitElement {
         border-top: 0;
       }
       .lab {
-        flex: 1 1 140px;
+        flex: 1 1 180px;
         min-width: 140px;
         display: flex;
         flex-direction: column;
@@ -92,13 +101,33 @@ export class NsbRow extends LitElement {
     return this.renderRoot.querySelector<HTMLSlotElement>(".ctl slot")?.assignedElements() ?? [];
   }
 
-  /** Name each slotted kit control that has no label of its own. */
+  /** Controls whose label came from this row (so it may be updated). */
+  private readonly named = new WeakSet<Element>();
+
+  /** Name and describe the slotted kit controls. */
   private onSlot(): void {
-    for (const el of this.controls()) if (isLabelled(el) && !el.label && this.label) el.label = this.label;
+    const help = this.help || (this.richHelp ? this.helpText() : "");
+    for (const el of this.controls()) {
+      if (isLabelled(el) && !namedByContent(el) && (this.named.has(el) || !el.label)) {
+        el.label = this.label;
+        this.named.add(el);
+      }
+      if (isDescribed(el)) el.description = help;
+    }
+  }
+
+  private onHelpSlot(e: Event): void {
+    this.richHelp = (e.target as HTMLSlotElement).assignedNodes().length > 0;
+    this.onSlot();
+  }
+
+  private helpText(): string {
+    const slot = this.renderRoot.querySelector<HTMLSlotElement>('slot[name="help"]');
+    return (slot?.assignedNodes({ flatten: true }) ?? []).map((n) => n.textContent ?? "").join("").replace(/\s+/g, " ").trim();
   }
 
   protected updated(changed: PropertyValues<this>): void {
-    if (changed.has("label")) this.onSlot();
+    if (changed.has("label") || changed.has("help") || changed.has("richHelp")) this.onSlot();
   }
 
   private focusControl(): void {
@@ -111,7 +140,7 @@ export class NsbRow extends LitElement {
       <div class="lab" part="label">
         <span class="label" id=${this.labelId} @click=${this.focusControl}><slot name="label">${this.label}</slot></span>
         <span class="help" part="help" ?hidden=${!this.help && !this.richHelp}
-          ><slot name="help" @slotchange=${(e: Event) => (this.richHelp = (e.target as HTMLSlotElement).assignedNodes().length > 0)}
+          ><slot name="help" @slotchange=${this.onHelpSlot}
             >${this.help}</slot
           ></span
         >

@@ -37,6 +37,7 @@ describe("nsb-select", () => {
     expect(t.textContent).toContain("Claude Code");
     expect(t.getAttribute("aria-haspopup")).toBe("listbox");
     expect(t.getAttribute("aria-expanded")).toBe("false");
+    expect(t.hasAttribute("aria-controls")).toBe(false);
     expect(t.getAttribute("aria-label")).toBe("Default agent");
     expect(t.getAttribute("tabindex")).toBe("0");
     expect(el.shadowRoot?.querySelector("select")).toBeNull();
@@ -113,6 +114,7 @@ describe("nsb-select", () => {
     expect(changes).toEqual([{ value: "codex" }]);
     expect(t.getAttribute("aria-expanded")).toBe("false");
     expect(t.hasAttribute("aria-activedescendant")).toBe(false);
+    expect(t.hasAttribute("aria-controls")).toBe(false);
     expect(t.textContent).toContain("Codex");
   });
 

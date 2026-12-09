@@ -156,7 +156,8 @@ export class NsbSelect extends FormElement {
       }
       .chev {
         margin-left: auto;
-        transition: transform var(--_base) var(--_ease);
+        /* --move-indicator is 0 ms under reduced motion: the chevron flips instantly. */
+        transition: transform var(--_move-ind) var(--_ease);
       }
       .trigger[aria-expanded="true"] .chev {
         transform: rotate(180deg);
@@ -403,7 +404,7 @@ export class NsbSelect extends FormElement {
           tabindex=${this.isDisabled ? "-1" : "0"}
           aria-haspopup="listbox"
           aria-expanded=${String(this.expanded)}
-          aria-controls=${listId}
+          aria-controls=${this.expanded && this.rendered ? listId : nothing}
           aria-activedescendant=${this.expanded && this.active >= 0 ? this.optId(this.active) : nothing}
           aria-label=${this.label || nothing}
           aria-disabled=${this.isDisabled ? "true" : nothing}

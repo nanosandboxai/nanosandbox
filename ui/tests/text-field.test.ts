@@ -116,4 +116,30 @@ describe("nsb-text-field", () => {
     el.stepBy(1);
     expect(el.value).toBe("2");
   });
+
+  it("number clamps a typed value to min/max on change and on blur", async () => {
+    const el = await mount("nsb-text-field", (f) => {
+      f.type = "number";
+      f.min = 1;
+      f.max = 32;
+      f.value = "4";
+    });
+    const changes = record<ValueDetail>(el, "change");
+    const input = part<HTMLInputElement>(el, "input");
+    input.value = "64";
+    input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    input.dispatchEvent(new Event("change"));
+    expect(el.value).toBe("32");
+    expect(changes).toEqual([{ value: "32" }]);
+    input.value = "0";
+    input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    input.dispatchEvent(new Event("blur"));
+    expect(el.value).toBe("1");
+    expect(changes).toEqual([{ value: "32" }, { value: "1" }]);
+    // In range: blur reports nothing.
+    input.dispatchEvent(new Event("blur"));
+    expect(changes.length).toBe(2);
+    await settle(el);
+    expect(input.value).toBe("1");
+  });
 });

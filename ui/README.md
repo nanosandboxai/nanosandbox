@@ -49,6 +49,9 @@ Lit is a **peer dependency** (`lit` 3.3.3), so an app keeps a single Lit.
   `validationMessage`. `required` makes an empty text field or select, or an
   unchecked checkbox, invalid (`valueMissing`); `description` (set by
   `nsb-row` from its help) is announced as the control's description.
+- **Errors.** `error` on `nsb-text-field` and `nsb-select` is the message
+  string (shown under the control, announced, `customError` validity);
+  `error` on `nsb-checkbox` is a **boolean** (the red state only, no message).
 - **Events.** Controls fire `change` / `input` as `CustomEvent`s whose
   `detail` is typed (`{ value }` or `{ checked }`); they bubble and are
   composed.

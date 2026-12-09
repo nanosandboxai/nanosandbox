@@ -5,6 +5,7 @@ import "../src/row";
 import "../src/section";
 import "../src/switch";
 import "../src/select";
+import "../src/checkbox";
 import { mount, part, settle } from "./helpers";
 import styles from "../src/row.ts?raw";
 
@@ -39,6 +40,9 @@ describe("nsb-row", () => {
     const row = /\.row \{([^}]*)\}/.exec(styles)?.[1] ?? "";
     expect(row).toContain("flex-wrap: wrap");
     expect(row).toContain("min-height: 44px");
+    const lab = /\.lab \{([^}]*)\}/.exec(styles)?.[1] ?? "";
+    expect(lab).toContain("flex: 1 1 180px");
+    expect(lab).toContain("min-width: 140px");
   });
 
   it("names an unlabelled kit control with the row label, keeps an explicit one", async () => {
@@ -127,5 +131,50 @@ describe("nsb-divider", () => {
     expect(d.getAttribute("aria-orientation")).toBe("vertical");
     expect(d.hasAttribute("strong")).toBe(true);
     expect(d.hasAttribute("inset")).toBe(true);
+  });
+});
+
+describe("nsb-row labelling and description", () => {
+  it("follows a changed row label on controls it named, never on ones with their own name", async () => {
+    const row = await mount("nsb-row", (r) => {
+      r.label = "Default agent";
+      const sel = document.createElement("nsb-select");
+      const sw = document.createElement("nsb-switch");
+      sw.label = "Own name";
+      const cb = document.createElement("nsb-checkbox");
+      cb.textContent = "Mount read-write";
+      r.append(sel, sw, cb);
+    });
+    await settle(row);
+    row.label = "Agent";
+    await settle(row);
+    expect(row.querySelector("nsb-select")?.label).toBe("Agent");
+    expect(row.querySelector("nsb-switch")?.label).toBe("Own name");
+    expect(row.querySelector("nsb-checkbox")?.label).toBe("");
+  });
+
+  it("passes its help to the control as the description (aria-describedby in the control's root)", async () => {
+    const row = await mount("nsb-row", (r) => {
+      r.label = "Auto-start";
+      r.help = "Starts the last sandboxes.";
+      r.append(document.createElement("nsb-switch"));
+    });
+    await settle(row);
+    const sw = row.querySelector("nsb-switch");
+    if (!sw) throw new Error("no switch");
+    await settle(sw);
+    expect(sw.description).toBe("Starts the last sandboxes.");
+    const ctl = part(sw, '[role="switch"]');
+    const id = ctl.getAttribute("aria-describedby") ?? "";
+    expect(sw.shadowRoot?.getElementById(id)?.textContent).toBe("Starts the last sandboxes.");
+
+    const rich = document.createElement("span");
+    rich.slot = "help";
+    rich.innerHTML = "Runs <code>$SHELL -l</code> once";
+    row.help = "";
+    row.append(rich);
+    await new Promise((r) => setTimeout(r, 0));
+    await settle(row);
+    expect(sw.description).toBe("Runs $SHELL -l once");
   });
 });

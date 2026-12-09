@@ -31,6 +31,9 @@ describe("nsb-switch", () => {
   it("disabled blocks toggling and leaves the tab order", async () => {
     const el = await mount("nsb-switch", (s) => (s.disabled = true));
     const changes = record<CheckedDetail>(el, "change");
+    let clicks = 0;
+    el.addEventListener("click", () => clicks++);
+    document.body.addEventListener("click", () => clicks++, { once: true });
     const sw = part(el, '[role="switch"]');
     key(sw, " ");
     el.click();
@@ -38,6 +41,7 @@ describe("nsb-switch", () => {
     expect(changes).toEqual([]);
     expect(sw.getAttribute("aria-disabled")).toBe("true");
     expect(sw.getAttribute("tabindex")).toBe("-1");
+    expect(clicks).toBe(0);
   });
 });
 
@@ -87,9 +91,13 @@ describe("nsb-checkbox", () => {
       c.checked = true;
     });
     const changes = record<CheckedDetail>(el, "change");
+    let clicks = 0;
+    el.addEventListener("click", () => clicks++);
     const box = part(el, '[role="checkbox"]');
     key(box, " ");
     el.click();
+    box.click();
+    expect(clicks).toBe(0);
     expect(el.checked).toBe(true);
     expect(changes).toEqual([]);
     expect(box.getAttribute("aria-disabled")).toBe("true");
