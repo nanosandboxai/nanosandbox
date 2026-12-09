@@ -1,4 +1,8 @@
 import "./styles/fonts.css";
+// The kit's tokens first: they are a superset of the app's, so they fill the
+// names the app lacks (--border-strong, --focus-ring, --accent-ink, motion,
+// radii, spacing) while the app's own values still win for shared names.
+import "@nanosandbox/ui/tokens.css";
 import "./styles/tokens.css";
 import { initTheme, migrateLegacyTheme } from "./theme";
 import { loadSettings } from "./settings";
