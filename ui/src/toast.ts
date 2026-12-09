@@ -191,8 +191,12 @@ export class NsbToast extends LitElement {
 
 /**
  * `<nsb-toaster>`: the bottom-right stack toasts go into (newest at the
- * bottom), a polite live region. `toast()` creates one on first use. Each
- * new toast lifts it into the top layer, above an open dialog.
+ * bottom), a labelled region. It is not itself a live region: each toast is
+ * one (role=status polite, role=alert assertive), so nothing is announced
+ * twice. `toast()` creates one on first use. Each new toast lifts it into
+ * the top layer so it is drawn above an open dialog; while a modal dialog
+ * or sheet is open the page behind it, toasts included, is inert, so their
+ * buttons work again once it closes.
  */
 export class NsbToaster extends LitElement {
   static styles = css`
@@ -218,10 +222,9 @@ export class NsbToaster extends LitElement {
     super.connectedCallback();
     this.setAttribute("role", "region");
     this.setAttribute("aria-label", this.getAttribute("aria-label") ?? "Notifications");
-    this.setAttribute("aria-live", "polite");
   }
 
-  /** Append `t` and lift the stack above everything else. */
+  /** Append `t` and draw the stack above everything else. */
   add(t: NsbToast): void {
     this.append(t);
     if (typeof this.showPopover !== "function") return;

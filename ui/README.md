@@ -64,6 +64,22 @@ states in the gallery; the doc comment at the top of its file is the API.
 | `nsb-nav-list` / `nsb-nav-item` | Places in the app: the main rail (`variant="rail"`) and the Settings sidebar. |
 | `nsb-table` | Lists of records with columns, selection and row actions (sandboxes, images). |
 
+### Known limitations
+
+- **Tooltip descriptions and kit hosts.** `nsb-tooltip` sets
+  `aria-describedby` on the slotted element, pointing at a hidden copy of its
+  text. ID references do not cross shadow roots, so when the slotted element
+  is a kit host (`nsb-icon-button`, `nsb-button`) the inner focusable does not
+  get the description; the host's `label` carries the name instead. Planned
+  fix: ARIA element reflection (`ariaDescribedByElements`) once the target
+  WebViews support it across shadow roots.
+- **Toasts behind a modal.** A new toast lifts the toaster into the top layer,
+  so it is drawn above an open `nsb-dialog` / `nsb-sheet`, but a modal makes
+  the page behind it inert: the toast is shown and announced, and its buttons
+  work again once the modal closes. Each toast is its own live region
+  (role=status, role=alert for errors); the toaster is not, so nothing is
+  announced twice.
+
 ## Rules
 
 - **Tokens only.** Components never hard-code a colour, size or duration;
@@ -88,7 +104,10 @@ states in the gallery; the doc comment at the top of its file is the API.
   `error` on `nsb-checkbox` is a **boolean** (the red state only, no message).
 - **Events.** Controls fire `change` / `input` as `CustomEvent`s whose
   `detail` is typed (`{ value }` or `{ checked }`); they bubble and are
-  composed.
+  composed. `nsb-dialog` / `nsb-sheet` fire `close` with `{ value }` (the
+  `data-close` value of the element that closed it) on themselves only, like
+  the native dialog's `close`: it does not bubble, so a dialog nested in a
+  sheet never looks like the sheet closing.
 - **Motion is subtle** (Material 3 standard durations and easings, no
   bounce) and honours `prefers-reduced-motion` (and `data-motion="reduce"` on
   `<html>`): every transition becomes a 120 ms fade.

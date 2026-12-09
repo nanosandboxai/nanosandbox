@@ -7,12 +7,20 @@ import { tokens } from "./internal/styles";
 /** Hover delay before a tooltip shows (keyboard focus shows it at once). */
 export const TOOLTIP_DELAY_MS = 400;
 
+const FOCUS_VISIBLE = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("selector(:focus-visible)");
+
+/** Keyboard focus: the focused element matches :focus-visible (where the engine knows it). */
+function focusVisible(e: FocusEvent): boolean {
+  const el = e.composedPath()[0];
+  return !FOCUS_VISIBLE || !(el instanceof Element) || el.matches(":focus-visible");
+}
+
 const TOP_LAYER = typeof HTMLElement !== "undefined" && "showPopover" in HTMLElement.prototype;
 
 /**
  * `<nsb-tooltip text="New sandbox" kbd="⌘N"><nsb-icon-button …></nsb-tooltip>`:
  * a label (and shortcut) for the slotted element. Shows after 400 ms of
- * hover and at once on keyboard focus; hides on leave, blur, press, scroll
+ * hover and at once on keyboard focus (:focus-visible); hides on leave, blur, press, scroll
  * and Esc. Elevated dark in both themes, above the element (below when there
  * is no room), in the top layer. The element gets `aria-describedby`
  * pointing at a hidden copy of the text. Never holds interactive content:
@@ -139,8 +147,8 @@ export class NsbTooltip extends LitElement {
       this.pressed = true;
       this.hide();
     });
-    this.addEventListener("focusin", () => {
-      if (!this.pressed) this.show();
+    this.addEventListener("focusin", (e) => {
+      if (!this.pressed && focusVisible(e)) this.show();
     });
     this.addEventListener("focusout", () => {
       this.pressed = false;

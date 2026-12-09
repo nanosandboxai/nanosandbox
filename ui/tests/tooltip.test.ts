@@ -75,6 +75,14 @@ describe("nsb-tooltip", () => {
     expect(el.shown).toBe(false);
   });
 
+  it("does not show for focus that is not :focus-visible", async () => {
+    const { el, btn } = await tip();
+    Object.defineProperty(btn, "matches", { value: (sel: string) => sel !== ":focus-visible" && Element.prototype.matches.call(btn, sel) });
+    btn.focus();
+    await settle(el);
+    expect(el.shown).toBe(false);
+  });
+
   it("leaves Esc alone while hidden", async () => {
     const { btn } = await tip();
     expect(key(btn, "Escape")).toBe(false);

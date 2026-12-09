@@ -49,6 +49,24 @@ describe("nsb-menu", () => {
     expect(part(el, ".option.danger").textContent).toContain("Remove…");
     expect(parts(el, ".meta").map((m) => m.textContent)).toEqual(["↵", "⌘L"]);
     expect(el.shadowRoot?.activeElement).toBe(list(el));
+    expect(btn.getAttribute("aria-controls")).toBe(list(el).id);
+  });
+
+  it("drops aria-controls when closed and comes back closed after a removal", async () => {
+    const { el, btn } = await menu();
+    btn.click();
+    await settle(el);
+    key(list(el), "Escape");
+    await settle(el);
+    expect(btn.hasAttribute("aria-controls")).toBe(false);
+    btn.click();
+    await settle(el);
+    expect(el.expanded).toBe(true);
+    el.remove();
+    document.body.append(el);
+    await settle(el);
+    expect(el.expanded).toBe(false);
+    expect(btn.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("arrows move skipping disabled items and separators, wrapping; Home/End", async () => {

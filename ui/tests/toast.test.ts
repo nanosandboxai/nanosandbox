@@ -20,7 +20,7 @@ describe("nsb-toast", () => {
     expect(part(el, ".toast").getAttribute("role")).toBe("alert");
   });
 
-  it("toast() stacks toasts in one toaster, which is a live region", async () => {
+  it("toast() stacks toasts in one labelled toaster that is not a live region itself", async () => {
     const a = toast({ tone: "success", heading: "One" });
     const b = toast({ heading: "Two" });
     const host = document.querySelector("nsb-toaster");
@@ -28,8 +28,11 @@ describe("nsb-toast", () => {
     expect(a.parentElement).toBe(host);
     expect(b.parentElement).toBe(host);
     expect(host?.getAttribute("role")).toBe("region");
-    expect(host?.getAttribute("aria-live")).toBe("polite");
+    expect(host?.getAttribute("aria-label")).toBe("Notifications");
+    // Each toast is its own live region (status / alert): no double announcement.
+    expect(host?.hasAttribute("aria-live")).toBe(false);
     await settle(a);
+    expect(part(a, ".toast").getAttribute("role")).toBe("status");
     await vi.advanceTimersByTimeAsync(20);
     expect(part(a, ".toast").classList.contains("open")).toBe(true);
   });

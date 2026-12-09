@@ -113,6 +113,8 @@ export class NsbMenu extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    // Comes back closed, with no document listeners left behind.
+    this.hide(false);
     this.anchored.release();
     this.typeahead.clear();
   }
@@ -184,6 +186,8 @@ export class NsbMenu extends LitElement {
     if (!t) return;
     t.setAttribute("aria-haspopup", "menu");
     t.setAttribute("aria-expanded", String(this.expanded));
+    if (this.expanded) t.setAttribute("aria-controls", `${this.ids}-list`);
+    else t.removeAttribute("aria-controls");
   }
 
   private activate(i: number): void {
@@ -233,6 +237,7 @@ export class NsbMenu extends LitElement {
     const frozen = this.forced === "open";
     return html`<slot name="trigger" @slotchange=${this.syncTrigger}></slot>${this.rendered || frozen
         ? html`<div
+            id="${this.ids}-list"
             class="list pop ${this.visible || frozen ? "open" : ""} ${this.up ? "up" : ""} ${this.align === "end" ? "end" : ""}"
             part="menu"
             popover=${frozen ? nothing : "manual"}
