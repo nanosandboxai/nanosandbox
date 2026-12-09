@@ -97,6 +97,7 @@ vi.mock("../src/components/nsb-pane", () => {
 const { NsbWorkspace, projectView, shownPanes, workspaceKey } = await import("../src/components/nsb-workspace");
 const { gridDims } = await import("../src/workspace");
 const { shortcut } = await import("../src/keymap");
+const { noticeStore } = await import("../src/notices");
 const { runtimeChecks } = await import("../src/components/nsb-first-run");
 const { WORKSPACE_UPLOAD_DEST } = await import("../src/components/nsb-ws-drawer");
 
@@ -607,6 +608,8 @@ describe("nsb-workspace", () => {
   });
 
   it("shows_background_notices_once", async () => {
+    // The store reads the startup notices once per page: start this page afresh.
+    noticeStore.reset();
     ipc.startup = ["Cleaned up 1 leftover project clone"];
     const el = await mount(snap(1));
     await vi.waitFor(() => expect(text(el)).toContain("Cleaned up 1 leftover project clone"));

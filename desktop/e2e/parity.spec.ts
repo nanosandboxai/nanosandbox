@@ -1,6 +1,7 @@
 // Parity captures for desktop/design/parity that show the title bar
-// (NSB_PARITY=1 npx playwright test e2e/parity.spec.ts). The Settings
-// sections are captured by e2e/settings.spec.ts.
+// (NSB_PARITY=1 npx playwright test e2e/parity.spec.ts), including the
+// toolbar's two states next to Variant A of toolbar-variants.html. The
+// Settings sections are captured by e2e/settings.spec.ts.
 import { test, type Page } from "@playwright/test";
 import { openScreen } from "./support/app";
 
@@ -15,6 +16,16 @@ async function sketch(page: Page, id: string, file: string): Promise<void> {
   await page.locator(".screen.on .win").screenshot({ path: `design/parity/${file}` });
 }
 
+/** Variant A's window `n` (0: default, 1: hover on the controls + project menu open), frame removed. */
+async function toolbarSketch(page: Page, n: number, file: string): Promise<void> {
+  await page.goto("/design/sketches/toolbar-variants.html");
+  await page.addStyleTag({
+    content: ".sk-nav,.sk-note,.cap{display:none!important}.stage{padding:0!important}.win{border:0!important;border-radius:0!important;box-shadow:none!important}"
+  });
+  await page.waitForTimeout(600);
+  await page.locator("#A .win").nth(n).screenshot({ path: `design/parity/${file}` });
+}
+
 test.describe("parity", () => {
   test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
 
@@ -26,6 +37,29 @@ test.describe("parity", () => {
 
   test("parity_ws_tabs_sketch", async ({ page }) => {
     await sketch(page, "tabs", "ws-tabs-sketch.png");
+  });
+
+  // The app at the sketch window's size: 1180 × 300 (default), × 330 (menu).
+  test("parity_toolbar_default_app", async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 300 });
+    await openScreen(page, "ws");
+    await page.waitForTimeout(1200);
+    await page.screenshot({ path: "design/parity/toolbar-default-app.png" });
+  });
+
+  test("parity_toolbar_menu_app", async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 330 });
+    await openScreen(page, "ws");
+    await page.waitForTimeout(1200);
+    await page.locator("nsb-titlebar .proj").click();
+    await page.locator("nsb-window-controls").hover();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: "design/parity/toolbar-menu-app.png" });
+  });
+
+  test("parity_toolbar_sketches", async ({ page }) => {
+    await toolbarSketch(page, 0, "toolbar-default-sketch.png");
+    await toolbarSketch(page, 1, "toolbar-menu-sketch.png");
   });
 
   test("parity_settings_sketch", async ({ page }) => {

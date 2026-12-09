@@ -58,7 +58,7 @@ that runtime instead of its bundled one.
 
 Both live under `$NANOSB_HOME/desktop/` when `NANOSB_HOME` is set.
 
-If the runtime cannot start, a banner under the title bar says why in one line
+If the runtime cannot start, a banner under the toolbar says why in one line
 (*Details* shows the helper, socket and log paths) with a *Retry* button. The
 helper's own messages go to `~/.nanosandbox/logs/helper.log`. Keep
 `NANOSB_HOME` short: the runtime's socket, `$NANOSB_HOME/helper.sock`, must fit

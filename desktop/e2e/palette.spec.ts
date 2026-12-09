@@ -3,7 +3,7 @@ import { openScreen } from "./support/app";
 
 test("slash_k_lists_kill", async ({ page }) => {
   await openScreen(page, "ws");
-  await page.getByRole("button", { name: /Search sandboxes, run \/commands/ }).click();
+  await page.getByRole("button", { name: /Search sandboxes, files, \/commands/ }).click();
   const palette = page.getByRole("dialog", { name: "Command palette" });
   await expect(palette).toBeVisible();
   await palette.getByRole("textbox").fill("/k");
@@ -17,7 +17,7 @@ test("slash_k_lists_kill", async ({ page }) => {
 test("cmd_k_opens_and_a_view_jump_closes_it", async ({ page }) => {
   await openScreen(page, "ws");
   // The shell is mounted (fonts load first).
-  await expect(page.getByRole("button", { name: "＋ New sandbox" }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "New sandbox", exact: true })).toBeVisible();
   await page.keyboard.press("Meta+k");
   const palette = page.getByRole("dialog", { name: "Command palette" });
   await palette.getByRole("textbox").fill("sandb");

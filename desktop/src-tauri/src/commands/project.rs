@@ -61,6 +61,30 @@ pub fn pill(path: &str) -> ProjectPill {
     }
 }
 
+/// How many rows the project menu asks branches for at most.
+pub const MAX_PILLS: usize = 20;
+
+/// The pills of `paths` (the project menu's recent projects), at most
+/// [`MAX_PILLS`]. Git runs only in absolute paths; any other path, or one
+/// that is gone or not a repo, has no branch.
+pub fn pills(paths: &[String]) -> Vec<ProjectPill> {
+    paths
+        .iter()
+        .take(MAX_PILLS)
+        .map(|p| {
+            if Path::new(p).is_absolute() {
+                pill(p)
+            } else {
+                ProjectPill {
+                    path: p.clone(),
+                    name: project_name(p),
+                    branch: None,
+                }
+            }
+        })
+        .collect()
+}
+
 /// A selectable project: an absolute path to an existing directory.
 pub fn check_project(path: &str) -> Result<(), ApiError> {
     let p = Path::new(path);
@@ -90,6 +114,12 @@ pub async fn project_current(app: AppHandle) -> Result<Option<ProjectPill>, ApiE
             .map(|p| pill(&p)))
     })
     .await
+}
+
+/// The project menu's rows: name and current branch of each recent project.
+#[tauri::command]
+pub async fn project_pills(paths: Vec<String>) -> Result<Vec<ProjectPill>, ApiError> {
+    blocking(move || Ok(pills(&paths))).await
 }
 
 /// Select `path` (or "All projects" with `None`) and save it.
@@ -198,6 +228,36 @@ mod tests {
         let raw: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert!(raw.get("project").is_none(), "{raw}");
+    }
+
+    #[test]
+    fn pills_name_every_path_and_branch_only_absolute_repos() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("app");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "dev"]);
+        std::fs::write(repo.join("a"), "1").unwrap();
+        git(&repo, &["add", "a"]);
+        git(&repo, &["commit", "-q", "-m", "i"]);
+        let paths = vec![
+            repo.to_str().unwrap().to_string(),
+            dir.path().join("gone").to_str().unwrap().to_string(),
+            "app".to_string(),
+        ];
+        let got: Vec<(String, Option<String>)> = pills(&paths)
+            .into_iter()
+            .map(|p| (p.name, p.branch))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("app".to_string(), Some("dev".to_string())),
+                ("gone".to_string(), None),
+                ("app".to_string(), None),
+            ]
+        );
+        let many: Vec<String> = (0..MAX_PILLS + 5).map(|i| format!("rel{i}")).collect();
+        assert_eq!(pills(&many).len(), MAX_PILLS);
     }
 
     #[test]

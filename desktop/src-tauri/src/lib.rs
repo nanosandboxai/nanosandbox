@@ -178,6 +178,7 @@ pub fn run() {
             commands::keys::provider_key_remove,
             commands::project::project_current,
             commands::project::project_select,
+            commands::project::project_pills,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| {

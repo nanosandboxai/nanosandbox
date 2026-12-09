@@ -3,7 +3,7 @@ import { openScreen } from "./support/app";
 
 test("submit_shows_loading_pane", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "＋ New sandbox" }).first().click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet).toBeVisible();
   // The sheet starts in the most recent project and previews the /add line.
@@ -23,7 +23,7 @@ test("submit_shows_loading_pane", async ({ page }) => {
 
 test("a_value_with_spaces_shows_a_note_instead_of_a_broken_line", async ({ page }) => {
   await openScreen(page, "first");
-  await page.getByRole("button", { name: "＋ New sandbox" }).first().click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await sheet.getByLabel("Branch").fill("my branch");
   await sheet.getByLabel("Branch").press("Tab");
@@ -36,7 +36,7 @@ test("a_value_with_spaces_shows_a_note_instead_of_a_broken_line", async ({ page 
 test("cmd_n_opens_and_escape_closes_the_sheet", async ({ page }) => {
   await openScreen(page, "first");
   // The shell is mounted (fonts load first).
-  await expect(page.getByRole("button", { name: "＋ New sandbox" }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "New sandbox", exact: true })).toBeVisible();
   await page.keyboard.press("Meta+n");
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet).toBeVisible();

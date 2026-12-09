@@ -29,7 +29,7 @@ arriving — switching never restarts a terminal.
 
 Press `/` (anywhere outside a terminal or a text field) to open the command
 palette pre-filled with `/`; inside a terminal, `/` is typed into the shell —
-use ⌘K (Ctrl+Shift+P on Linux) or click the search box in the title bar
+use ⌘K (Ctrl+Shift+P on Linux) or click the search field in the toolbar
 instead. The palette runs every TUI slash command (`/add`, `/kill`, `/focus`,
 `/zoom`, `/diff`, `/sync`, `/apply`, `/logs`, `/projects`, `/destroy`, …)
 except `/exec` (type it in the pane's terminal) and `/quit` (close the
@@ -58,7 +58,7 @@ details. To talk to an agent, type straight into its terminal.
   live.
 - **`/projects`** lists your projects (the TUI's list and the app's recent
   ones); `/projects forget <path>` removes one; `/project <n|path>` selects a
-  project in the title bar.
+  project in the toolbar.
 - **`/destroy`** asks first, listing every agent the app created, then kills
   each one and tears down its project clone (work is fetched back first).
   Sandboxes you only opened a terminal in are left alone, and the app stays
@@ -100,10 +100,21 @@ terminal pane, and plain Tab always does on both platforms. Settings → Termina
 
 ### Project switcher
 
-The title bar shows the selected project as `◇ <name> · <branch> ▾`. Its
-menu offers *All projects*, your recent projects and *Open folder…*. With a
-project selected, the Workspace shows only that project's panes (the others
-keep running) and New sandbox starts in it. The choice is remembered.
+The toolbar shows the selected project as a pill: folder icon, name and
+`⎇ <branch>`. Its menu has a filter field, *All projects* (with how many
+sandboxes there are), your recent projects (each with its branch and
+sandbox count) and *Open folder…* (⌘O, Ctrl+Shift+O on Linux). Use the
+arrow keys and Enter, or Esc to close it. With a project selected, the
+Workspace shows only that project's panes (the others keep running) and
+New sandbox starts in it. The choice is remembered.
+
+### Toolbar
+
+Next to the project pill: the search field (opens the command palette, ⌘K),
+the bell and **＋ New sandbox**. The bell lists this session's notifications
+— background notices such as leftover clones cleaned up at launch, and
+errors — with a dot while there are unread ones. The ▾ beside New sandbox
+offers *New sandbox…* and *Import sandbox.yml…*.
 
 ### Side drawer
 

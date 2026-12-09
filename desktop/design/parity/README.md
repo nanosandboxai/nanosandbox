@@ -17,6 +17,8 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 | Secrets page | — (not drawn) | `secrets-app.png` (stub screen `secrets`) |
 | 7 · Settings (`#set`, Variant A of `settings-variants.html`) | `settings-sketch.png` (Provider keys) | `settings-keys-app.png`, `settings-defaults-app.png`, `settings-storage-app.png`, `settings-terminal-app.png`, `settings-about-app.png` (stub screen `settings`, one per section; `NSB_PARITY=1 npx playwright test e2e/settings.spec.ts -g parity`) |
 | Import sandbox.yml sheet | — (not drawn; New sandbox's sheet style) | `import-app.png` (stub screen `import`) |
+| Toolbar (Variant A of `toolbar-variants.html`), default window | `toolbar-default-sketch.png` | `toolbar-default-app.png` (stub screen `ws`, 1180×300) |
+| Toolbar, hover on the window controls + project menu open | `toolbar-menu-sketch.png` | `toolbar-menu-app.png` (stub screen `ws`, 1180×330; both pairs from `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts`) |
 
 The sketch draws no Logs,
 Files, Snapshots or Env tab, so those reuse its visual language: the `.logs`
@@ -58,8 +60,10 @@ The PNGs here are kept as historical evidence: they were captured with
 headless Chrome (Playwright, `channel: "chrome"`) at device scale 1 from the
 former dev-only mock screens (now the stub's screens of the same names),
 the sketch with its nav/note hidden and the window frame's border and radius
-removed. Those app captures draw the macOS traffic lights; the app no longer
-does (the real window gets native ones: overlay title bar, `tauri.conf.json`).
+removed. The older app captures draw the macOS traffic lights in the former
+38 px title bar; the app now draws its own window controls in a 42 px toolbar
+(the native title bar is hidden: `decorations: false` in `tauri.conf.json`),
+as `toolbar-*-app.png` and the re-captured `ws-tabs-app.png` show.
 
 ## Remaining differences
 
@@ -68,8 +72,10 @@ inconsistency inside the sketch. No value is invented to close a gap.
 
 | Where | Sketch | App | Why |
 |-------|--------|-----|-----|
-| Title bar | `nanosandbox · main` | `nanosandbox · main` (`ws-app.png`, re-captured) | The switcher works: its menu lists All projects, `recent.json` and Open folder…; the pill is the selected project (saved in `workspace.json`) and its own checked-out branch (`project_current`, `git rev-parse --abbrev-ref HEAD`; "· branch" omitted when the folder is not a git repo), or "All projects". The stub selects `~/devdone-labs/nanosandbox` on `main`. |
-| Title bar | — | search box at the sketch's x (464 px) | The left group reserves the sketch's switcher width (lights + "◇ nanosandbox · main ▾" = 226.66 px), so the box stays put whatever the project's name. |
+| Toolbar | `nanosandbox ⎇ main` | `nanosandbox ⎇ main` | The project pill works: its menu lists All projects, `recent.json` and Open folder…; the pill is the selected project (saved in `workspace.json`) and its own checked-out branch (`project_current`, `git rev-parse --abbrev-ref HEAD`; omitted when the folder is not a git repo), or "All projects". The stub selects `~/devdone-labs/nanosandbox` on `main`. |
+| Toolbar menu | All projects 4 sandboxes; nanosandbox `⎇ main · 3`; cloud `⎇ dev · 1` | 6 sandboxes; `⎇ main · 4`; `⎇ dev` | The counts are the stub's six sandboxes (four in nanosandbox, none in cloud); the branches come from `project_pills`. |
+| Toolbar dots (hover) | colours only | colours with ×, −, ⤢ glyphs | The task asks for the glyphs on hover, like macOS. |
+| Toolbar | search box centred between the flexible spaces | same | The search field sits between two equal drag spaces, so it moves with the pill's width (as in the sketch's flex layout). |
 | Workspace tabs | no close control | ✕ over the tab's end on hover | Hides the pane (same as ⌘W, the TUI's `/close`); it overlays the tab so tabs keep the sketch's width. |
 | Workspace tabs | — | `[n]` after the short id when two tabs share a name | The TUI's `show_index`: then every tab shows its pane index (the stub's names are unique, so the captures have none). |
 | Workspace drawer | Upload… | Upload… (works) | Uploads the picked host files into the focused pane's sandbox at `/home/developer/.uploads` (the TUI's folder, created first by `fs_upload_workspace`) with the Files tab's rules; progress shows under the buttons, the result in the output area. |

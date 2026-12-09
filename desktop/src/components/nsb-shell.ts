@@ -22,7 +22,7 @@ import { applyPatch, runningCount, startingCount } from "../sandboxes";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { AppBootstrap } from "../ipc/bindings/AppBootstrap";
 import type { RuntimeUpdate } from "../ipc/bindings/RuntimeUpdate";
-import { ago, majorMinor, outdatedMessage } from "../format";
+import { ago, outdatedMessage } from "../format";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
 import type { ProjectPill } from "../ipc/bindings/ProjectPill";
@@ -40,17 +40,13 @@ import "./nsb-titlebar";
 import "./nsb-workspace";
 import { renderPage } from "./shell-pages";
 import { windowAction } from "../window";
-import { bannerStyles, errorBanner } from "./shell-banner";
+import { noticeStore } from "../notices";
+import { pickManifest } from "./nsb-import-sheet";
+import { bannerStyles, errorBanner, incompatibleMessage } from "./shell-banner";
 import { settings } from "../settings";
 import type { RecentProject } from "./nsb-first-run";
 
 export { projectName } from "./nsb-titlebar";
-
-/** Banner text for a helper outside protocol 1.x (version unknown → omitted). */
-export function incompatibleMessage(runtimeVersion: string | null): string {
-  const which = runtimeVersion ? `Runtime ${majorMinor(runtimeVersion)}` : "The running runtime";
-  return `${which} is incompatible with this app (needs protocol 1.x). Update Nanosandbox.`;
-}
 
 /** Views the palette's Go to group offers, with their shortcuts. */
 export const GO_TO_VIEWS: readonly GoToView[] = [
@@ -93,6 +89,7 @@ export class NsbShell extends LitElement {
     project: { attribute: false },
     sheet: { attribute: false },
     palette: { attribute: false },
+    importPath: { attribute: false },
     sandboxes: { attribute: false },
     metrics: { attribute: false },
     sandboxesError: { attribute: false },
@@ -110,6 +107,8 @@ export class NsbShell extends LitElement {
   sheet: Partial<NewAgentReq> | null = null;
   /** The open palette's initial query, or null when closed. */
   palette: string | null = null;
+  /** The manifest the Import sandbox.yml sheet shows (toolbar ▾), or null when closed. */
+  importPath: string | null = null;
   /** The focused pane's project path (New sandbox's fallback project). */
   focusProject: string | null = null;
   /** The title bar's selected project (filters the Workspace), or null for all. */
@@ -202,6 +201,7 @@ export class NsbShell extends LitElement {
     document.addEventListener("visibilitychange", this.onFocusChange);
     void this.subscribe();
     void this.load();
+    void noticeStore.start();
   }
 
   disconnectedCallback(): void {
@@ -225,6 +225,9 @@ export class NsbShell extends LitElement {
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
+    // The toolbar bell keeps the errors this shell reports.
+    if (changed.has("actionError") && this.actionError) noticeStore.add(this.actionError.message, "error");
+    if (changed.has("error") && this.error) noticeStore.add(`Runtime unavailable: ${this.error.message}`, "error");
     if (changed.has("view")) {
       this.reportVisibility();
       // The table that owned the metrics subscription is gone.
@@ -374,6 +377,19 @@ export class NsbShell extends LitElement {
     this.palette = query;
   }
 
+  /** Toolbar ▾ → Import sandbox.yml…: pick a manifest, then show its sheet. */
+  async requestImport(): Promise<void> {
+    try {
+      const path = await pickManifest();
+      if (path !== null) {
+        this.sheet = this.palette = null;
+        this.importPath = path;
+      }
+    } catch (err) {
+      this.actionError = toApiError(err);
+    }
+  }
+
   private workspace(): NsbWorkspace | null {
     return this.shadowRoot?.querySelector<NsbWorkspace>("nsb-workspace") ?? null;
   }
@@ -427,6 +443,11 @@ export class NsbShell extends LitElement {
   }
 
   private renderOverlay() {
+    if (this.importPath !== null) {
+      return html`<div class="scrim sheet" @click=${(e: Event) => e.target === e.currentTarget && (this.importPath = null)}>
+        <nsb-import-sheet .path=${this.importPath} @nsb-close=${() => (this.importPath = null)}></nsb-import-sheet>
+      </div>`;
+    }
     if (this.sheet !== null) {
       return html`<div class="scrim sheet" @click=${(e: Event) => e.target === e.currentTarget && (this.sheet = null)}>
         <nsb-new-agent
@@ -518,6 +539,8 @@ export class NsbShell extends LitElement {
         data-tauri-drag-region
         .pill=${this.project}
         .recent=${this.recentEntries}
+        .sandboxes=${this.sandboxes}
+        @nsb-import=${() => void this.requestImport()}
         @nsb-select-project=${(e: CustomEvent<string | null>) => void this.selectProject(e.detail)}
         @nsb-open-folder=${() => void this.openFolder()}
         @nsb-open-palette=${(e: CustomEvent<string>) => this.openPalette(e.detail)}

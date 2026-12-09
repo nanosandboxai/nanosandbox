@@ -2,8 +2,16 @@ import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
 import type { ProjectPill } from "../ipc/bindings/ProjectPill";
 import type { RecentProject } from "../ipc/bindings/RecentProject";
-import { paletteShortcut, shortcut } from "../keymap";
+import type { SandboxRow } from "../ipc/bindings/SandboxRow";
+import { projectPills, toApiError } from "../ipc/client";
+import { paletteShortcut } from "../keymap";
 import { DRAG_REGION, onDragRegion, windowAction } from "../window";
+import { barIcon, barIconStyles } from "./icons";
+import { projectDetail, sandboxCounts, type ProjectMenuItem } from "./nsb-project-menu";
+import { toolbarStyles } from "./toolbar.styles";
+import "./nsb-notifications";
+import "./nsb-project-menu";
+import "./nsb-split-button";
 import "./nsb-window-controls";
 
 /** Last path segment of a project path (`~/code/app` → `app`). */
@@ -11,191 +19,153 @@ export function projectName(path: string): string {
   return path.replace(/\/+$/, "").split("/").pop() || path;
 }
 
-/** The switcher pill's text: `◇ app · main ▾`, `◇ All projects ▾`. */
-export function pillText(pill: ProjectPill | null): string {
-  if (!pill) return "◇ All projects ▾";
-  return `◇ ${pill.name}${pill.branch ? ` · ${pill.branch}` : ""} ▾`;
-}
-
-/** The dropdown's projects: the selected one first if `recent.json` lacks it, then recent. */
+/** The menu's projects: the selected one first if `recent.json` lacks it, then recent. */
 export function switcherProjects(pill: ProjectPill | null, recent: readonly RecentProject[]): string[] {
   const paths = recent.map((r) => r.path);
   return pill && !paths.includes(pill.path) ? [pill.path, ...paths] : paths;
 }
 
 /**
- * The 38 px title bar (sketch `tpl-title`): traffic-light room, the project
- * switcher (a dropdown of All projects, recent projects and Open folder…),
- * the centred ⌕ search box and ＋ New sandbox. Fires `nsb-select-project`
- * (detail: path or null for all), `nsb-open-folder`, `nsb-open-palette` and
- * `nsb-new-agent`.
+ * The menu's rows for `paths`: name, and `⎇ branch · n` from the branches
+ * read so far (`branches`, path → branch) and the sandboxes per project.
+ */
+export function menuItems(paths: readonly string[], branches: ReadonlyMap<string, string | null>, rows: readonly SandboxRow[]): ProjectMenuItem[] {
+  const counts = sandboxCounts(rows);
+  return paths.map((path) => ({ path, name: projectName(path), detail: projectDetail(branches.get(path), counts.get(path) ?? 0) }));
+}
+
+/**
+ * The 42 px unified toolbar (Variant A of design/sketches/toolbar-variants.html),
+ * left to right: our window controls · separator · project pill (folder,
+ * bold name, violet `⎇ branch`, chevron) · drag space · the ≈420 px search
+ * field (opens the palette) · drag space · notifications bell · split
+ * "＋ New sandbox | ▾". Empty space and separators drag the window; a
+ * double-click there toggles maximised. Fires `nsb-select-project` (detail:
+ * path or null for all), `nsb-open-folder`, `nsb-open-palette`,
+ * `nsb-new-agent` and `nsb-import`.
  */
 export class NsbTitlebar extends LitElement {
   static properties = {
     pill: { attribute: false },
     recent: { attribute: false },
-    open: { state: true }
+    sandboxes: { attribute: false },
+    open: { state: true },
+    branches: { state: true }
   };
 
   /** The selected project, or null for all projects. */
   pill: ProjectPill | null = null;
   /** `recent.json`, most recent first. */
   recent: RecentProject[] = [];
-  /** The switcher's dropdown is open. */
+  /** Every sandbox (the menu's counts). */
+  sandboxes: SandboxRow[] = [];
+  /** The project menu is open. */
   open = false;
+  /** The menu's projects' branches (path → branch, null when not git), read when it opens. */
+  branches: ReadonlyMap<string, string | null> = new Map();
 
-  static styles = css`
-    ${boxSizing}
-    :host {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      padding: 0 12px;
-      border-bottom: 1px solid var(--border-subtle);
-      background: var(--bg-header);
-      user-select: none;
-      -webkit-user-select: none;
-      min-width: 0;
-      position: relative;
-      z-index: 40;
-    }
-    .sep {
-      width: 1px;
-      height: 20px;
-      flex: none;
-      background: var(--border);
-    }
-    .proj {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      padding: 3px 10px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: transparent;
-      color: var(--text-subtle);
-      font: 12px/1.45 var(--sans);
-      white-space: nowrap;
-      cursor: pointer;
-      max-width: 260px;
-      overflow: hidden;
-    }
-    .proj b {
-      color: var(--text);
-      font-weight: 500;
-    }
-    /* The sketch's search box sits where its flex layout puts it: centred
-       between the traffic lights + "◇ nanosandbox · main ▾" switcher
-       (50 + 12 + 164.66 px) and New sandbox. Reserving that width keeps the box
-       there whatever the project's name. */
-    .left {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      flex: none;
-      min-width: 226.66px;
-      position: relative;
-    }
-    .right {
-      display: flex;
-      flex: none;
-    }
-    .search {
-      margin-left: auto;
-      margin-right: auto;
-      width: 380px;
-      max-width: 100%;
-      min-width: 0;
-      display: flex;
-      cursor: pointer;
-      text-align: left;
-      font-family: var(--sans);
-      align-items: center;
-      gap: 8px;
-      padding: 4px 10px;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      background: var(--bg-input);
-      color: var(--text-muted);
-      font-size: 12px;
-      white-space: nowrap;
-      overflow: hidden;
-    }
-    .kbd {
-      margin-left: auto;
-      font: 11px var(--mono);
-      padding: 0 5px;
-      border: 1px solid var(--border);
-      border-radius: 4px;
-      color: var(--text-muted);
-    }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      border: 1px solid var(--border);
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #1a0a0c;
-      border-radius: 6px;
-      padding: 5px 10px;
-      font: 500 12px var(--sans);
-      white-space: nowrap;
-      cursor: pointer;
-    }
-    .backdrop {
-      position: fixed;
-      inset: 0;
-      z-index: 1;
-    }
-    .menu {
-      position: absolute;
-      top: 30px;
-      left: 62px;
-      z-index: 2;
-      width: 300px;
-      padding: 4px;
-      background: var(--bg-surface);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
-    }
-    .menu button {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-start;
-      width: 100%;
-      border: 0;
-      border-radius: 6px;
-      background: transparent;
-      color: var(--text);
-      padding: 6px 8px;
-      font: 12.5px var(--sans);
-      text-align: left;
-      cursor: pointer;
-    }
-    .menu button:hover,
-    .menu button:focus-visible {
-      background: var(--bg-elevated);
-      outline: 0;
-    }
-    .menu button.on {
-      color: var(--accent);
-    }
-    .menu small {
-      color: var(--text-muted);
-      font: 11px var(--mono);
-      max-width: 100%;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .menu hr {
-      border: 0;
-      border-top: 1px solid var(--border-subtle);
-      margin: 4px 0;
-    }
-  `;
+  static styles = [
+    toolbarStyles,
+    barIconStyles,
+    css`
+      ${boxSizing}
+      :host {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0 10px;
+        height: 42px;
+        border-bottom: 1px solid var(--border-subtle);
+        background: var(--bg-header);
+        color: var(--text);
+        font: 13px/1.45 var(--sans);
+        user-select: none;
+        -webkit-user-select: none;
+        min-width: 0;
+        position: relative;
+        z-index: 40;
+      }
+      /* Above an open menu's backdrop: the window stays closable. */
+      nsb-window-controls {
+        position: relative;
+        z-index: 2;
+      }
+      .sep {
+        width: 1px;
+        height: 20px;
+        flex: none;
+        background: var(--border);
+      }
+      .drag {
+        flex: 1;
+        align-self: stretch;
+        min-width: 0;
+      }
+      .pop {
+        position: relative;
+        flex: none;
+        min-width: 0;
+      }
+      .proj {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 4px 10px;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        background: transparent;
+        color: var(--text-subtle);
+        font: 12px/1.45 var(--sans);
+        white-space: nowrap;
+        cursor: pointer;
+        max-width: 280px;
+      }
+      .proj[aria-expanded="true"],
+      .proj:focus-visible {
+        border-color: var(--border-focus);
+        outline: 0;
+      }
+      .proj b {
+        color: var(--text);
+        font-weight: 500;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .br {
+        font: 11px var(--mono);
+        color: var(--accent-2);
+      }
+      .search {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: 420px;
+        min-width: 160px;
+        flex: 0 1 420px;
+        padding: 5px 10px;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        background: var(--bg-input);
+        color: var(--text-muted);
+        font: 12px/1.45 var(--sans);
+        text-align: left;
+        white-space: nowrap;
+        overflow: hidden;
+        cursor: text;
+      }
+      .search:focus-visible {
+        border-color: var(--border-focus);
+        outline: 0;
+      }
+      .search .ph {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .search .kbd {
+        margin-left: auto;
+      }
+    `
+  ];
 
   constructor() {
     super();
@@ -223,59 +193,76 @@ export class NsbTitlebar extends LitElement {
     this.dispatchEvent(new CustomEvent<T>(name, { detail, bubbles: true, composed: true }));
   }
 
-  private choose(path: string | null): void {
+  /** Open (reading the projects' branches) or close the project menu. */
+  async toggleMenu(): Promise<void> {
+    this.open = !this.open;
+    if (!this.open) return;
+    const paths = switcherProjects(this.pill, this.recent);
+    if (paths.length === 0) return;
+    try {
+      const pills = await projectPills(paths);
+      this.branches = new Map(pills.map((p) => [p.path, p.branch]));
+    } catch (err) {
+      // Rows simply show no branch.
+      console.warn(`nanosb: could not read the projects' branches: ${toApiError(err).message}`);
+    }
+  }
+
+  /** Close the menu, then give focus back to the pill. */
+  private async closeMenu(): Promise<void> {
     this.open = false;
-    this.fire("nsb-select-project", path);
+    await this.updateComplete;
+    this.renderRoot.querySelector<HTMLButtonElement>(".proj")?.focus();
+  }
+
+  private choose(name: "nsb-select-project" | "nsb-open-folder", detail: string | null): void {
+    this.open = false;
+    this.fire(name, detail);
   }
 
   private renderMenu() {
     if (!this.open) return nothing;
-    const current = this.pill?.path ?? null;
     return html`<div class="backdrop" @click=${() => (this.open = false)}></div>
-      <div class="menu" role="menu" aria-label="Projects" @keydown=${(e: KeyboardEvent) => e.key === "Escape" && (this.open = false)}>
-        <button role="menuitem" class=${current === null ? "on" : ""} @click=${() => this.choose(null)}>All projects</button>
-        <hr />
-        ${switcherProjects(this.pill, this.recent).map(
-          (p) => html`<button role="menuitem" class=${p === current ? "on" : ""} title=${p} @click=${() => this.choose(p)}>
-            ${projectName(p)}<small>${p}</small>
-          </button>`
-        )}
-        ${this.recent.length > 0 || this.pill ? html`<hr />` : nothing}
-        <button
-          role="menuitem"
-          @click=${() => {
-            this.open = false;
-            this.fire("nsb-open-folder", null);
-          }}
-        >
-          Open folder…
-        </button>
-      </div>`;
+      <nsb-project-menu
+        .projects=${menuItems(switcherProjects(this.pill, this.recent), this.branches, this.sandboxes)}
+        .current=${this.pill?.path ?? null}
+        .total=${this.sandboxes.length}
+        @nsb-select-project=${(e: CustomEvent<string | null>) => {
+          e.stopPropagation();
+          this.choose("nsb-select-project", e.detail);
+        }}
+        @nsb-open-folder=${(e: Event) => {
+          e.stopPropagation();
+          this.choose("nsb-open-folder", null);
+        }}
+        @nsb-close=${() => void this.closeMenu()}
+      ></nsb-project-menu>`;
   }
 
   render() {
     const pill = this.pill;
     return html`
-      <div class="left" data-tauri-drag-region>
-        <nsb-window-controls></nsb-window-controls>
-        <span class="sep" data-tauri-drag-region></span>
+      <nsb-window-controls></nsb-window-controls>
+      <span class="sep" data-tauri-drag-region></span>
+      <span class="pop">
         <button
           class="proj"
           aria-haspopup="menu"
           aria-expanded=${this.open ? "true" : "false"}
           title=${pill ? pill.path : "Show the panes of every project"}
-          @click=${() => (this.open = !this.open)}
+          @click=${() => void this.toggleMenu()}
         >
-          ◇ <b>${pill ? pill.name : "All projects"}</b>${pill?.branch ? ` · ${pill.branch}` : ""} ▾
+          ${barIcon("folder")}<b>${pill ? pill.name : "All projects"}</b>${pill?.branch ? html`<span class="br">⎇ ${pill.branch}</span>` : nothing}${barIcon("chev", "i chev")}
         </button>
         ${this.renderMenu()}
-      </div>
+      </span>
+      <span class="drag" data-tauri-drag-region></span>
       <button class="search" title="Command palette (${paletteShortcut()})" @click=${() => this.fire("nsb-open-palette", "")}>
-        ⌕ Search sandboxes, run /commands… <span class="kbd">${paletteShortcut()}</span>
+        ${barIcon("search")}<span class="ph">Search sandboxes, files, /commands…</span><span class="kbd">${paletteShortcut()}</span>
       </button>
-      <div class="right" data-tauri-drag-region>
-        <button class="btn primary" title="New sandbox (${shortcut("N")})" @click=${() => this.fire("nsb-new-agent", {})}>＋ New sandbox</button>
-      </div>
+      <span class="drag" data-tauri-drag-region></span>
+      <nsb-notifications></nsb-notifications>
+      <nsb-split-button></nsb-split-button>
     `;
   }
 }

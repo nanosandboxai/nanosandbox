@@ -1,5 +1,6 @@
-// Test-only stub data for the Secrets and Settings pages, the title bar's
-// project switcher, file pickers and upload progress (see ipc-stub.ts).
+// Test-only stub data for the Secrets and Settings pages, the toolbar's
+// project menu and window controls, file pickers and upload progress (see
+// ipc-stub.ts).
 import { emit } from "@tauri-apps/api/event";
 import type { AppBootstrap } from "../../src/ipc/bindings/AppBootstrap";
 import type { ProjectPill } from "../../src/ipc/bindings/ProjectPill";
@@ -17,10 +18,22 @@ export const STUB_FOLDER = "/Users/me/code/new-project";
 /** What a file picker picks. */
 export const STUB_FILES = ["/Users/me/notes.md"];
 
+/** The sketch's project menu: nanosandbox ⎇ main, cloud ⎇ dev, nanosandbox-shim (no branch). */
 function pill(path: string): ProjectPill {
   const name = path.replace(/\/+$/, "").split("/").pop() ?? path;
-  return { path, name, branch: path === STUB_FOLDER ? null : "main" };
+  const branch = path === STUB_FOLDER || name === "nanosandbox-shim" ? null : name === "cloud" ? "dev" : "main";
+  return { path, name, branch };
 }
+
+declare global {
+  interface Window {
+    /** The window commands the toolbar's controls sent (e2e asserts on them). */
+    __NSB_WINDOW_CALLS__?: string[];
+  }
+}
+
+/** Window commands are recorded, never acted on. */
+const WINDOW_COMMANDS = new Set(["close", "minimize", "toggle_maximize", "set_fullscreen", "is_fullscreen"]);
 
 /** Stateful page data: secrets set/removed and the selected project stick. */
 export class PagesStub {
@@ -97,6 +110,8 @@ export class PagesStub {
         return null;
       case "project_current":
         return this.selected === null ? null : pill(this.selected);
+      case "project_pills":
+        return (Array.isArray(args.paths) ? args.paths : []).map((p) => pill(String(p)));
       case "project_select":
         this.selected = typeof args.path === "string" ? args.path : null;
         return this.selected === null ? null : pill(this.selected);
@@ -109,8 +124,12 @@ export class PagesStub {
         return this.upload(String(args.sandbox), Array.isArray(args.hostPaths) ? args.hostPaths.map(String) : [], String(args.dest));
       case "fs_upload_workspace":
         return this.upload(String(args.sandbox), Array.isArray(args.hostPaths) ? args.hostPaths.map(String) : [], "/home/developer/.uploads");
-      default:
-        return undefined;
+      default: {
+        const win = /^plugin:window\|(.+)$/.exec(cmd)?.[1];
+        if (win === undefined || !WINDOW_COMMANDS.has(win)) return undefined;
+        (window.__NSB_WINDOW_CALLS__ ??= []).push(win === "set_fullscreen" ? `${win}:${String(args.value)}` : win);
+        return win === "is_fullscreen" ? false : null;
+      }
     }
   }
 }

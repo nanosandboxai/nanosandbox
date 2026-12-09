@@ -1,4 +1,4 @@
-import { css, svg, type SVGTemplateResult } from "lit";
+import { css, html, svg, type SVGTemplateResult } from "lit";
 
 /**
  * The app's monochrome stroke icons: the sketch's `<symbol>` defs
@@ -29,5 +29,42 @@ export const strokeIconStyles = css`
     stroke-width: 1.6;
     stroke-linecap: round;
     stroke-linejoin: round;
+  }
+`;
+
+/**
+ * The toolbar's 16×16 icons (`toolbar-variants.html` `<symbol>`s). Render
+ * inside `<svg class="i" viewBox="0 0 16 16">` with {@link barIconStyles}.
+ */
+export const BAR_ICONS = {
+  search: svg`<circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/>`,
+  plus: svg`<path d="M8 3v10M3 8h10"/>`,
+  chev: svg`<path d="m4.5 6.5 3.5 3.5 3.5-3.5"/>`,
+  folder: svg`<path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3A1 1 0 0 0 2 4.5z"/>`,
+  bell: svg`<path d="M4 11V7a4 4 0 0 1 8 0v4l1 1H3z"/><path d="M6.5 13.5a1.5 1.5 0 0 0 3 0"/>`
+} satisfies Record<string, SVGTemplateResult>;
+
+export type BarIconName = keyof typeof BAR_ICONS;
+
+/** `<svg class="i">` for a toolbar icon (16 px; `.chev` 12 px). */
+export function barIcon(name: BarIconName, cls = "i") {
+  return html`<svg class=${cls} viewBox="0 0 16 16" aria-hidden="true">${BAR_ICONS[name]}</svg>`;
+}
+
+/** The toolbar's icon look: 16 px, `currentColor` stroke 1.6, round caps. */
+export const barIconStyles = css`
+  svg.i {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  svg.i.chev {
+    width: 12px;
+    height: 12px;
   }
 `;

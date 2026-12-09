@@ -490,6 +490,11 @@ export function projectCurrent(): Promise<ProjectPill | null> {
   return call<ProjectPill | null>("project_current");
 }
 
+/** The project menu's rows: each path's name and current branch (null when not git). */
+export function projectPills(paths: string[]): Promise<ProjectPill[]> {
+  return call<ProjectPill[]>("project_pills", { paths });
+}
+
 /** Select a project (null = all projects); returns its pill. */
 export function projectSelect(path: string | null): Promise<ProjectPill | null> {
   return call<ProjectPill | null>("project_select", { path });

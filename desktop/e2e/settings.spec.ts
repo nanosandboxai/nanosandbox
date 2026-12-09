@@ -39,14 +39,14 @@ test("sandbox_defaults_prefill_new_sandbox", async ({ page }) => {
   await view.getByRole("radio", { name: "Ask" }).click();
   await expect(view.getByRole("status").filter({ hasText: "Saved: project" })).toBeVisible();
 
-  await page.getByRole("button", { name: "＋ New sandbox" }).first().click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   // "Ask": the title bar's project is still used when one is selected.
   await expect(sheet.locator(".cmdline")).toContainText("$ /add codex --model gpt-5.4-mini --project /Users/me/devdone-labs/nanosandbox --timeout 900");
   // Overriding in the sheet leaves the saved defaults alone.
   await sheet.getByRole("radio", { name: /Claude Code/ }).click();
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "＋ New sandbox" }).first().click();
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   await expect(sheet.locator(".cmdline")).toContainText("/add codex --model gpt-5.4-mini");
 });
 

@@ -12,17 +12,16 @@ import {
   commandConfirm,
   commandRun,
   layoutSet,
-  onNotice,
   onWorkspace,
   paneFocus,
   paneHide,
   paneKill,
   paneZoom,
-  startupNotices,
   toApiError,
   workspaceSnapshot
 } from "../ipc/client";
 import { gridLayout } from "../grid";
+import { noticeStore } from "../notices";
 import type { AppAction } from "../palette";
 import { EMPTY_SNAPSHOT, activeTab, adjacentTab, currentPane, projectView, shownPanes, visiblePanes, workspaceKey } from "../workspace";
 import { isTheme, themeSet } from "../theme";
@@ -100,9 +99,7 @@ export class NsbWorkspace extends LitElement {
   project: string | null = null;
 
   private unlisten: UnlistenFn | null = null;
-  private unlistenNotice: UnlistenFn | null = null;
-  /** Notices already shown (the live event and the startup list can overlap). */
-  private readonly notices = new Set<string>();
+  private unlistenNotice: (() => void) | null = null;
   private reportedProject: string | null | undefined = undefined;
   /** A pane whose terminal should get keyboard focus as soon as it shows (tab switch, ⌘1–9). */
   private pendingFocus: number | null = null;
@@ -140,25 +137,16 @@ export class NsbWorkspace extends LitElement {
     await this.subscribeNotices();
   }
 
-  /** Background notices: live ones, then any raised before this page loaded. */
+  /**
+   * Background notices (the toolbar bell keeps them too): the ones kept so
+   * far, then live ones. The store shows each text once.
+   */
   private async subscribeNotices(): Promise<void> {
-    const unlisten = await onNotice((text) => this.notice(text));
-    if (!this.isConnected) {
-      unlisten();
-      return;
-    }
-    this.unlistenNotice = unlisten;
-    try {
-      for (const text of await startupNotices()) this.notice(text);
-    } catch (err) {
-      console.warn(`nanosb: could not read startup notices: ${toApiError(err).message}`);
-    }
-  }
-
-  private notice(text: string): void {
-    if (this.notices.has(text)) return;
-    this.notices.add(text);
-    this.show(text);
+    if (!this.isConnected) return;
+    this.unlistenNotice = noticeStore.subscribe((n) => {
+      if (n?.kind === "notice") this.show(n.text);
+    }, true);
+    await noticeStore.start();
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {

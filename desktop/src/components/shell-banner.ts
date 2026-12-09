@@ -1,4 +1,5 @@
 import { css, html, nothing, type TemplateResult } from "lit";
+import { majorMinor } from "../format";
 
 /** The longest summary a banner shows on its one line. */
 export const SUMMARY_MAX = 160;
@@ -81,3 +82,9 @@ export const bannerStyles = css`
     -webkit-user-select: text;
   }
 `;
+
+/** Banner text for a helper outside protocol 1.x (version unknown → omitted). */
+export function incompatibleMessage(runtimeVersion: string | null): string {
+  const which = runtimeVersion ? `Runtime ${majorMinor(runtimeVersion)}` : "The running runtime";
+  return `${which} is incompatible with this app (needs protocol 1.x). Update Nanosandbox.`;
+}

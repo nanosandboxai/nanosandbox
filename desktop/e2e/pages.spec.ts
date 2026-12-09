@@ -27,19 +27,25 @@ test("project_switcher_filters_the_workspace", async ({ page }) => {
   await openScreen(page, "ws");
   const bar = page.locator("nsb-titlebar");
   const pill = bar.locator(".proj");
-  await expect(pill).toHaveText(/◇ nanosandbox · main ▾/);
+  await expect(pill).toHaveText(/nanosandbox\s*⎇ main/);
   await expect(page.locator("nsb-ws-bar")).toContainText("4 panels · 1 hidden");
 
   await pill.click();
   const menu = bar.getByRole("menu", { name: "Projects" });
-  await expect(menu.getByRole("menuitem")).toHaveText(["All projects", /^\s*nanosandbox~/, /^\s*cloud~/, /^\s*nanosandbox-shim~/, "Open folder…"]);
-  await menu.getByRole("menuitem", { name: "Open folder…" }).click();
-  await expect(pill).toHaveText(/◇ new-project ▾/);
+  await expect(menu.getByRole("menuitem")).toHaveText([
+    /All projects\s*6 sandboxes/,
+    /nanosandbox\s*⎇ main · 4/,
+    /cloud\s*⎇ dev/,
+    /nanosandbox-shim\s*—/,
+    /Open folder…\s*⌘O/
+  ]);
+  await menu.getByRole("menuitem", { name: /Open folder…/ }).click();
+  await expect(pill).toHaveText(/^\s*new-project\s*$/);
   await expect(page.locator("nsb-workspace")).toContainText("No panes in new-project.");
 
   await pill.click();
-  await bar.getByRole("menuitem", { name: "All projects" }).click();
-  await expect(pill).toHaveText(/◇ All projects ▾/);
+  await bar.getByRole("menuitem", { name: /All projects/ }).click();
+  await expect(pill).toHaveText(/^\s*All projects\s*$/);
   await expect(page.locator("nsb-ws-bar")).toContainText("4 panels · 1 hidden");
 });
 
