@@ -49,17 +49,23 @@ describe("nsb-menu", () => {
     expect(part(el, ".option.danger").textContent).toContain("Remove…");
     expect(parts(el, ".meta").map((m) => m.textContent)).toEqual(["↵", "⌘L"]);
     expect(el.shadowRoot?.activeElement).toBe(list(el));
-    expect(btn.getAttribute("aria-controls")).toBe(list(el).id);
+    // No aria-controls: the menu lives in the shadow root, an id reference would dangle.
+    expect(btn.hasAttribute("aria-controls")).toBe(false);
+    expect(btn.getAttribute("aria-haspopup")).toBe("menu");
   });
 
-  it("drops aria-controls when closed and comes back closed after a removal", async () => {
+  it("aria-expanded follows the state, never aria-controls; comes back closed after a removal", async () => {
     const { el, btn } = await menu();
     btn.click();
     await settle(el);
     key(list(el), "Escape");
     await settle(el);
+    expect(btn.getAttribute("aria-expanded")).toBe("false");
     expect(btn.hasAttribute("aria-controls")).toBe(false);
     btn.click();
+    await settle(el);
+    expect(btn.getAttribute("aria-expanded")).toBe("true");
+    expect(btn.hasAttribute("aria-controls")).toBe(false);
     await settle(el);
     expect(el.expanded).toBe(true);
     el.remove();
