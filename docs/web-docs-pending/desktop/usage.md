@@ -109,7 +109,8 @@ right away and are saved in `~/.nanosandbox/desktop/settings.json` under
 `shortcuts`. A few keys can't be changed and show a lock: ⌘Q / Ctrl+Q, ⌘M
 and ⌃⌘F on macOS (they belong to the macOS menu) and `/`. A shortcut needs ⌘
 or Ctrl (F1–F12 work alone), and Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L, Ctrl+R and
-plain Tab stay with the terminal. On macOS the keys of the app menu (⌘H,
+plain Tab stay with the terminal. On Linux every Ctrl+letter without Shift or
+Alt does too (the shell's Ctrl+W, Ctrl+A, Ctrl+E, Ctrl+U, Ctrl+K …). On macOS the keys of the app menu (⌘H,
 ⌥⌘H, ⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V, ⌘A and the ones above) can't be used either. A
 custom shortcut replaces all of an action's default keys; *Reset* brings them
 back (and asks first if another action has taken one). Letter shortcuts follow

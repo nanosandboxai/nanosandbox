@@ -240,11 +240,15 @@ export function lockedKeys(mac: boolean = isMac()): LockedKey[] {
 /** Keys the terminal needs (Ctrl+C interrupt, Ctrl+D end of input, Ctrl+Z suspend, Ctrl+L clear, Ctrl+R history search). */
 const TERMINAL_KEYS = ["Ctrl+KeyC", "Ctrl+KeyD", "Ctrl+KeyZ", "Ctrl+KeyL", "Ctrl+KeyR"];
 
+/** Why Linux refuses Ctrl+<letter> without Shift or Alt (readline: Ctrl+W, A, E, U, K, …). */
+export const READLINE_REASON = "Ctrl+letter is the terminal's; add Shift or Alt";
+
 /**
  * Why `binding` can't be a user's shortcut ("" = it can): a key without
- * Meta/Ctrl (F1–F12 aside), Ctrl+C / D / Z / L / R (the terminal's), Tab
- * without Ctrl, a locked key (its reason) or, on macOS, a key of the app
- * menu (`MAC_MENU_KEYS`).
+ * Meta/Ctrl (F1–F12 aside), Ctrl+C / D / Z / L / R (the terminal's), on
+ * Linux any Ctrl+<letter> without Shift or Alt (readline's Ctrl+W / A / E /
+ * U / K …; the defaults use Ctrl+Shift), Tab without Ctrl, a locked key (its
+ * reason) or, on macOS, a key of the app menu (`MAC_MENU_KEYS`).
  */
 export function refusal(binding: string, mac: boolean = isMac()): string {
   const parts = binding.split("+");
@@ -254,6 +258,7 @@ export function refusal(binding: string, mac: boolean = isMac()): string {
   const menu = mac ? MAC_MENU_KEYS.find((m) => m.binding === binding) : undefined;
   if (menu) return `Used by the macOS menu (${menu.item})`;
   if (TERMINAL_KEYS.includes(binding)) return "The terminal needs that key";
+  if (!mac && parts.includes("Ctrl") && !parts.includes("Shift") && !parts.includes("Alt") && /^Key[A-Z]$/.test(key)) return READLINE_REASON;
   if (key === "Tab" && !parts.includes("Ctrl")) return "Tab needs Ctrl";
   if (!parts.includes("Meta") && !parts.includes("Ctrl") && !/^F([1-9]|1[0-2])$/.test(key)) return mac ? "Add ⌘ or ⌃ (or use F1–F12)" : "Add Ctrl or Meta (or use F1–F12)";
   return "";

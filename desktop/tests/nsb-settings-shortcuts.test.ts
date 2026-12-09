@@ -278,6 +278,28 @@ describe("keyboard shortcuts section", () => {
     expect(check?.("Meta+Shift+KeyN")).toBe("");
   });
 
+  it("linux_recorder_keeps_readline_keys_for_the_terminal", async () => {
+    setPlatform("linux");
+    const b = backend();
+    const el = await mount();
+    const f = field(el, "Hide the focused pane");
+    const box = f?.shadowRoot?.querySelector<HTMLElement>('[role="button"]');
+    if (!f || !box) throw new Error("no field");
+    box.click();
+    await f.updateComplete;
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "w", code: "KeyW", ctrlKey: true, bubbles: true, composed: true, cancelable: true }));
+    await f.updateComplete;
+    // Refused with the reason shown; recording goes on, nothing saved.
+    expect(f.recording).toBe(true);
+    expect(box.textContent).toContain("Ctrl+letter is the terminal's; add Shift or Alt");
+    expect(b.patches).toEqual([]);
+    for (const k of ["a", "e", "u", "k"]) expect(f.check?.(`Ctrl+Key${k.toUpperCase()}`), k).toMatch(/^Ctrl\+letter is the terminal/);
+    // With Shift (or Alt) it is the app's.
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "E", code: "KeyE", ctrlKey: true, shiftKey: true, bubbles: true, composed: true, cancelable: true }));
+    await settle(el);
+    expect(b.patches).toEqual([{ shortcuts: { hide: "Ctrl+Shift+KeyE" } }]);
+  });
+
   it("reset_all_asks_and_keeps_unknown_ids", async () => {
     setPlatform("mac");
     const b = backend({ "new-sandbox": "Meta+Shift+KeyN", teleport: "Meta+KeyT" });

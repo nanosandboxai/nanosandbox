@@ -2,7 +2,7 @@
 // hard-coded keymap before custom shortcuts, plus overrides, unbound
 // actions, conflicts and the keys a user may not bind. Pure, no DOM.
 import { describe, expect, it } from "vitest";
-import { ACTIONS, MAC_MENU_KEYS, appKey, bindings, comboOf, conflictOf, lockedKeys, refusal, type AppKey } from "../src/keymap";
+import { ACTIONS, MAC_MENU_KEYS, READLINE_REASON, appKey, bindings, comboOf, conflictOf, lockedKeys, refusal, type AppKey } from "../src/keymap";
 import { readFileSync } from "node:fs";
 
 const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf8");
@@ -164,6 +164,16 @@ describe("data-driven keymap", () => {
       expect(refusal("Ctrl+Shift+KeyC", mac)).toBe("");
       expect(refusal("Ctrl+Tab", mac)).toBe("");
     }
+    // Linux: plain Ctrl+<letter> is readline's (Ctrl+W, A, E, U, K …); with Shift or Alt it is free.
+    for (const b of ["Ctrl+KeyW", "Ctrl+KeyA", "Ctrl+KeyE", "Ctrl+KeyU", "Ctrl+KeyK", "Meta+Ctrl+KeyN"]) {
+      expect(refusal(b, false), b).toBe(READLINE_REASON);
+      expect(bindings("kill", false, { kill: b }), b).toEqual(["Ctrl+Shift+KeyK"]);
+    }
+    for (const b of ["Ctrl+Shift+KeyW", "Ctrl+Alt+KeyW", "Ctrl+Digit5", "Ctrl+F5", "Ctrl+Enter"]) expect(refusal(b, false), b).toBe("");
+    // macOS: ⌃W is not the app's default modifier but is the user's to take.
+    expect(refusal("Ctrl+KeyW", true)).toBe("");
+    // Every Linux default passes.
+    for (const a of ACTIONS) for (const b of a.linux) expect(refusal(b, false), b).toBe("");
     // A locked key says its own reason.
     expect(refusal("Meta+KeyQ", true)).toBe("Quits the app on every platform");
     expect(refusal("Meta+KeyM", true)).toBe("Owned by the macOS menu (Window → Minimize)");

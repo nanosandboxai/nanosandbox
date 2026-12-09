@@ -720,7 +720,10 @@ The WebView checks what may be bound:
   (palette outside a terminal).
 - **Refused** (the recorder says why): a key without Meta or Ctrl (F1–F12
   aside), Ctrl+C / Ctrl+D / Ctrl+Z / Ctrl+L / Ctrl+R on any platform (the
-  terminal needs them), Tab without Ctrl, any locked combination (with its
+  terminal needs them), on Linux any Ctrl+<letter> without Shift or Alt
+  ("Ctrl+letter is the terminal's; add Shift or Alt": readline's Ctrl+W, Ctrl+A,
+  Ctrl+E, Ctrl+U, Ctrl+K … belong to the shell; the defaults use Ctrl+Shift),
+  Tab without Ctrl, any locked combination (with its
   reason) and, on macOS, every key the app menu installs (`lib.rs`), "Used by
   the macOS menu (<item>)": ⌘H Hide, ⌥⌘H Hide Others, ⌘Q Quit, ⌘Z Undo,
   ⇧⌘Z Redo, ⌘X Cut, ⌘C Copy, ⌘V Paste, ⌘A Select All, ⌘M Minimize, ⌃⌘F
