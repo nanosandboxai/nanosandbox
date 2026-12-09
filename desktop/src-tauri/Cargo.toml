@@ -50,6 +50,11 @@ libc = "0.2"
 # touches it; every test uses the in-memory fake.
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "=3.6.3", features = ["apple-native"] }
+# Hide AppKit's standard window buttons (our own controls replace them while
+# the window keeps its native frame): `window_menu::hide_native_buttons`.
+# Already in the tree through tao.
+objc2 = "=0.6.4"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "=3.6.3", features = ["sync-secret-service", "crypto-rust"] }

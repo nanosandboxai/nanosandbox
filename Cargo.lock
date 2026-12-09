@@ -3604,6 +3604,8 @@ dependencies = [
  "nanosb-commands",
  "nanosb-host",
  "nanosb-protocol",
+ "objc2",
+ "objc2-app-kit",
  "sandbox",
  "serde",
  "serde_json",

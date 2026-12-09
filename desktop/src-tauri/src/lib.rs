@@ -70,6 +70,10 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            if let Some(main) = tauri::Manager::get_webview_window(app, "main") {
+                window_menu::hide_native_buttons(&main.as_ref().window());
+            }
             stage_bundled_runtime(app.handle(), &home);
             // settings.json values that fell back to built-ins.
             let notices = tauri::Manager::state::<settings_store::SettingsStore>(app)
@@ -101,6 +105,14 @@ pub fn run() {
             commands::workflow::spawn_commit_poller(app.handle().clone())?;
             persist::start(app.handle(), home, load_warning)?;
             Ok(())
+        })
+        .on_window_event(|_window, _event| {
+            // AppKit re-shows its standard buttons after full-screen
+            // transitions (which resize the window).
+            #[cfg(target_os = "macos")]
+            if let tauri::WindowEvent::Resized(_) = _event {
+                window_menu::hide_native_buttons(_window);
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::app::app_bootstrap,

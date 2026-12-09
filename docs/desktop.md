@@ -285,12 +285,25 @@ bottom.
 
 ### Window chrome
 
-The window has no native title bar (`tauri.conf.json`: `decorations: false`,
-`resizable`, minimum 900×600, native shadow) on macOS and Linux: the app draws
-one 42 px bar itself (Variant A of `desktop/design/sketches/toolbar-variants.html`),
-so full screen shows the same bar. Its left end holds our own window
-controls — three 12 px dots in macOS order: close, minimise, zoom. They are
-grey while the window is focused, take the traffic-light colours and their
+The app draws one 42 px bar itself (Variant A of
+`desktop/design/sketches/toolbar-variants.html`), the same in full screen,
+with our own window controls at its left end. Per platform:
+
+- **Linux** (`tauri.conf.json`): no native title bar — `decorations: false`,
+  `resizable`, minimum 900×600, native shadow.
+- **macOS** (`tauri.macos.conf.json`, merged over it; `app.windows` is
+  repeated whole because a merge patch replaces arrays): the native frame
+  stays — rounded corners, shadow, native full screen — with
+  `titleBarStyle: "Overlay"` (transparent title bar, content from y = 0) and
+  `hiddenTitle`, dark `theme` and `backgroundColor` (the area behind the
+  WebView and the full-screen reveal stay dark), minimum 900×600. AppKit's
+  close / minimise / zoom buttons are hidden from Rust
+  (`window_menu::hide_native_buttons`: `standardWindowButton(…).setHidden(true)`
+  on the main thread through `objc2-app-kit`), at startup and again on every
+  resize, since AppKit shows them again after full-screen transitions.
+
+The controls are three 12 px dots in macOS order: close, minimise, zoom. They
+are grey while the window is focused, take the traffic-light colours and their
 glyphs (×, −, ⤢) when the group is hovered, and dim while the window is
 unfocused. Close closes the window (the app quits; sandboxes keep running),
 minimise minimises, zoom toggles maximised; ⌥-click or a long press on zoom
@@ -298,10 +311,11 @@ toggles full screen. Empty bar space and the separators drag the window and
 a double-click there toggles maximised; the controls never drag. The calls
 go through the Tauri window API with only the permissions they need
 (`capabilities/default.json`: `core:window:allow-start-dragging`,
-`-close`, `-minimize`, `-toggle-maximize`, `-set-fullscreen`). On macOS the
-app menu's Window → Minimize (⌘M), Zoom and View → Toggle Full Screen (⌃⌘F)
-are the app's own items acting on the window (AppKit's stock ones do nothing
-on a window without a title bar); ⌘Q quits as before.
+`-close`, `-minimize`, `-toggle-maximize`, `-set-fullscreen`). Keys have one
+owner each: on macOS the app menu's own Window → Minimize (⌘M), Zoom and
+View → Toggle Full Screen (⌃⌘F) items act on the window (the page never
+handles ⌘M / ⌃⌘F); on Linux the page handles Ctrl+Shift+M / Ctrl+Shift+F.
+⌘Q quits as before.
 
 The rest of the bar, left to right: a separator, the project pill (see
 [Workspace layouts](#workspace-layouts) → *Project switcher*), empty space, the
@@ -573,7 +587,8 @@ they touch and run only on *yes*.
 | ⌘M | Ctrl+Shift+M | Minimise the window |
 | ⌃⌘F | Ctrl+Shift+F | Full screen on / off |
 
-On macOS Ctrl stays with the terminal (⌃⌘F, with ⌘, is the one exception); on Linux every plain Ctrl key
+On macOS Ctrl stays with the terminal, and ⌘M / ⌃⌘F are the app menu's
+items, not page keys. On Linux every plain Ctrl key
 (Ctrl+W, Ctrl+K, Ctrl+N, …) reaches the terminal pane, which is why the app's
 shortcuts there are Ctrl+Shift. Plain Tab always reaches the terminal; only
 Ctrl+Tab is the app's. The palette also offers *Next tab*, *Previous tab*,
@@ -655,13 +670,10 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   the core, the terminals and the runtime were exercised against real
   microVMs, the WebView only against the Playwright IPC stub; the packaged `.app` was not
   run against a VM.
-- **Frameless window not checked in a running app.** The own window
-  controls, drag regions, ⌘M / ⌃⌘F and the macOS menu items were verified in
-  Vitest/Playwright (window API stubbed) only. On macOS a window without
-  decorations has square corners (no `transparent` window or private API is
-  used) and full screen goes through tao's `toggleFullScreen` path, which
-  adds the titled style while full screen; whether macOS then reveals a
-  native strip at the top edge was not observed.
+- **Window chrome not checked in a running app.** The own window controls,
+  drag regions, the hidden native buttons on macOS, ⌘M / ⌃⌘F through the
+  menu and Linux's undecorated window were verified in Vitest/Playwright
+  (window API stubbed) and by building only.
 - **Slow bulk terminal output.** A pane's PTY delivers 1.5–5.8 MB/s (budget
   20 MB/s); the app's bridge is not the limit, the guest PTY path is
   (follow-up in `guest/crates/exec-agent`).

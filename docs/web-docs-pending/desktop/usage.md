@@ -72,7 +72,8 @@ launch.
 
 ### Window controls
 
-The app draws its own title bar. The three dots at its left end close,
+The app draws its own title bar (on macOS inside the normal rounded window).
+The three dots at its left end close,
 minimise and zoom the window (macOS order); they turn red, yellow and green
 when you hover them. ⌥-click (or hold) the green dot for full screen.
 Drag empty space in the bar to move the window; double-click it to maximise.

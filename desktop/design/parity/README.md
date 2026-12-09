@@ -62,7 +62,9 @@ former dev-only mock screens (now the stub's screens of the same names),
 the sketch with its nav/note hidden and the window frame's border and radius
 removed. The older app captures draw the macOS traffic lights in the former
 38 px title bar; the app now draws its own window controls in a 42 px toolbar
-(the native title bar is hidden: `decorations: false` in `tauri.conf.json`),
+(Linux: no native title bar, `decorations: false`; macOS: the native frame
+with a transparent overlay title bar and its buttons hidden,
+`tauri.macos.conf.json`),
 as `toolbar-*-app.png` and the re-captured `ws-tabs-app.png` show.
 
 ## Remaining differences

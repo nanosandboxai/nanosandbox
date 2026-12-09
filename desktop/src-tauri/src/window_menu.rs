@@ -1,8 +1,9 @@
-//! The window has no native title bar (`decorations: false` in
-//! `tauri.conf.json`): the WebView draws its own controls. On macOS the app
-//! menu's Window/View items act on the main window through the same window
-//! API, because AppKit's stock items (`performMiniaturize:`,
-//! `toggleFullScreen:`) do nothing on a window without a title bar.
+//! The window's own controls. Linux: no native title bar (`decorations:
+//! false` in `tauri.conf.json`). macOS (`tauri.macos.conf.json`): the native
+//! frame stays (rounded corners, shadow, full screen) with a transparent
+//! overlay title bar whose standard buttons [`hide_native_buttons`] hides, so
+//! the WebView's dots are the only controls. The app menu's Window/View items
+//! act on the main window through the window API.
 
 /// Menu id of Window → Minimize (⌘M).
 pub const MENU_MINIMIZE: &str = "window-minimize";
@@ -56,6 +57,44 @@ pub fn on_menu_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: &str) {
     }
 }
 
+/// Hide AppKit's close / minimise / zoom buttons of `window` (macOS). AppKit
+/// shows them again after full-screen transitions (and sometimes a resize),
+/// so this also runs on every `WindowEvent::Resized`. Failures are logged.
+#[cfg(target_os = "macos")]
+pub fn hide_native_buttons<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    use objc2_app_kit::{NSWindow, NSWindowButton};
+    let w = window.clone();
+    let queued = window.run_on_main_thread(move || {
+        let ptr = match w.ns_window() {
+            Ok(ptr) => ptr,
+            Err(e) => {
+                eprintln!("nanosb-desktop: no NSWindow to hide its buttons: {e}");
+                return;
+            }
+        };
+        if ptr.is_null() {
+            return;
+        }
+        // SAFETY: `ns_window` returns this Tauri window's live `NSWindow*`
+        // (owned by tao for as long as `w` exists, checked non-null above),
+        // and this closure runs on the main thread, where AppKit objects may
+        // be used. The reference does not outlive the closure.
+        let ns_window: &NSWindow = unsafe { &*ptr.cast::<NSWindow>() };
+        for kind in [
+            NSWindowButton::CloseButton,
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ] {
+            if let Some(button) = ns_window.standardWindowButton(kind) {
+                button.setHidden(true);
+            }
+        }
+    });
+    if let Err(e) = queued {
+        eprintln!("nanosb-desktop: cannot hide the native window buttons: {e}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,8 +144,9 @@ mod tests {
         assert_eq!(cap["windows"], serde_json::json!(["main"]));
     }
 
+    /// Linux (the base config): frameless; our controls are the only ones.
     #[test]
-    fn the_main_window_is_frameless_resizable_with_a_minimum_size() {
+    fn the_base_window_is_frameless_resizable_with_a_minimum_size() {
         let conf = read_json("tauri.conf.json");
         let w = &conf["app"]["windows"][0];
         assert_eq!(w["label"], "main");
@@ -115,9 +155,34 @@ mod tests {
         assert_eq!(w["shadow"], true);
         assert!(w["minWidth"].as_u64().unwrap() >= 900, "{w}");
         assert!(w["minHeight"].as_u64().unwrap() >= 600, "{w}");
-        // No macOS title-bar overlay left over (it would draw the native
-        // traffic lights on top of our own).
-        assert!(w.get("titleBarStyle").is_none(), "{w}");
-        assert!(w.get("trafficLightPosition").is_none(), "{w}");
+    }
+
+    /// macOS keeps the native frame (rounded corners, shadow, full screen)
+    /// with a transparent overlay title bar; `windows` replaces the base
+    /// array whole, so the entry must be complete.
+    #[test]
+    fn the_macos_window_keeps_its_native_frame_under_an_overlay_bar() {
+        let base = read_json("tauri.conf.json");
+        let mac = read_json("tauri.macos.conf.json");
+        let w = &mac["app"]["windows"][0];
+        assert_eq!(w["decorations"], true);
+        assert_eq!(w["titleBarStyle"], "Overlay");
+        assert_eq!(w["hiddenTitle"], true);
+        assert_ne!(w["shadow"], false, "{w}");
+        assert_eq!(w["theme"], "Dark");
+        assert!(w["backgroundColor"].is_string(), "{w}");
+        for key in [
+            "label",
+            "title",
+            "width",
+            "height",
+            "minWidth",
+            "minHeight",
+            "resizable",
+            "center",
+        ] {
+            assert_eq!(w[key], base["app"]["windows"][0][key], "{key}");
+        }
+        assert_eq!(mac["app"]["windows"].as_array().unwrap().len(), 1);
     }
 }
