@@ -1,0 +1,452 @@
+import { LitElement, css, html, nothing, type PropertyValues } from "lit";
+import type { ControlSize } from "./button";
+import { emit, internalsFor, setFormValue, setValidity } from "./internal/form";
+import { icons } from "./internal/icons";
+import { uid } from "./internal/ids";
+import { LEAVE_MS, nextFrame, popoverMotion } from "./internal/motion";
+import { helpText, tokens } from "./internal/styles";
+import type { ValueDetail } from "./text-field";
+
+export interface SelectOption {
+  value: string;
+  label: string;
+  /** Right-aligned mono detail (a model id, "no key", …). */
+  meta?: string;
+  disabled?: boolean;
+}
+
+/**
+ * `<nsb-select>`: a custom popover listbox (not a native `<select>`), set
+ * through `.options`. The trigger is a select-only combobox: focus stays on
+ * it and `aria-activedescendant` points at the highlighted option. ↑/↓ move
+ * (wrapping, skipping disabled options), Home/End, type to jump, Enter/Space
+ * pick, Esc/Tab close; outside clicks close. The list opens below, or above
+ * when there is no room below. Variants: `size="sm"`, an `icon` slot, `mono`
+ * value, `error`. Fires `change` with `{ value }`. Form-associated.
+ */
+export class NsbSelect extends LitElement {
+  static formAssociated = true;
+  static shadowRootOptions = { ...LitElement.shadowRootOptions, delegatesFocus: true };
+
+  static properties = {
+    options: { attribute: false },
+    value: { reflect: true },
+    name: { reflect: true },
+    label: {},
+    placeholder: {},
+    heading: {},
+    help: {},
+    error: { reflect: true },
+    size: { reflect: true },
+    mono: { type: Boolean, reflect: true },
+    hints: { type: Boolean },
+    disabled: { type: Boolean, reflect: true },
+    expanded: { state: true },
+    rendered: { state: true },
+    visible: { state: true },
+    up: { state: true },
+    active: { state: true }
+  };
+
+  options: SelectOption[] = [];
+  value = "";
+  name = "";
+  /** Accessible name (`nsb-row` fills it in). */
+  label = "";
+  /** Shown while no option is selected. */
+  placeholder = "";
+  /** Group label at the top of the list. */
+  heading = "";
+  help = "";
+  error = "";
+  size: ControlSize = "md";
+  mono = false;
+  /** Show the ↑↓ / ↵ / esc key hints under the list. */
+  hints = false;
+  disabled = false;
+  /** The list is open (aria-expanded). */
+  expanded = false;
+  /** The list is in the DOM (stays during the leave transition). */
+  rendered = false;
+  /** The enter transition has run. */
+  visible = false;
+  /** The list opens upwards. */
+  up = false;
+  /** Index of the highlighted option. */
+  active = -1;
+
+  private readonly internals = internalsFor(this);
+  private readonly ids = uid("select");
+  private typed = "";
+  private typedTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly onOutside = (e: Event) => {
+    if (!e.composedPath().includes(this)) this.hide(false);
+  };
+
+  static styles = [
+    tokens,
+    helpText,
+    popoverMotion,
+    css`
+      :host {
+        display: inline-flex;
+        flex-direction: column;
+        gap: 5px;
+        width: 200px;
+        min-width: 0;
+        vertical-align: middle;
+      }
+      :host([hidden]) {
+        display: none;
+      }
+      .anchor {
+        position: relative;
+      }
+      .trigger {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        height: 28px;
+        padding: 0 10px;
+        border: 1px solid var(--_border);
+        border-radius: var(--_r-sm);
+        background: var(--_bg-input);
+        color: var(--_text);
+        font: 12px/1 var(--_sans);
+        cursor: pointer;
+        outline: none;
+        user-select: none;
+        transition:
+          border-color var(--_fast) var(--_ease),
+          box-shadow var(--_fast) var(--_ease);
+      }
+      .trigger:hover,
+      :host([data-state="hover"]) .trigger {
+        border-color: var(--_border-strong);
+      }
+      .trigger[aria-expanded="true"] {
+        border-color: var(--_border-focus);
+      }
+      .trigger:focus-visible,
+      :host([data-state="focus"]) .trigger {
+        border-color: var(--_border-focus);
+        box-shadow: 0 0 0 3px rgba(var(--_accent-rgb), 0.14);
+      }
+      :host([error]:not([error=""])) .trigger {
+        border-color: rgba(var(--_err-rgb), 0.6);
+      }
+      :host([disabled]) .trigger {
+        opacity: var(--_disabled);
+        pointer-events: none;
+      }
+      :host([size="sm"]) .trigger {
+        height: 22px;
+        padding: 0 8px;
+        font-size: 11.5px;
+      }
+      ::slotted(svg),
+      .chev {
+        width: 14px;
+        height: 14px;
+        flex: none;
+        color: var(--_text-muted);
+      }
+      .chev {
+        margin-left: auto;
+        transition: transform var(--_base) var(--_ease);
+      }
+      .trigger[aria-expanded="true"] .chev {
+        transform: rotate(180deg);
+      }
+      .val {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .val.placeholder {
+        color: var(--_text-muted);
+      }
+      :host([mono]) .val {
+        font: 11.5px/1 var(--_mono);
+      }
+      .list {
+        position: absolute;
+        z-index: 30;
+        left: 0;
+        top: calc(100% + 4px);
+        min-width: 100%;
+        max-height: 280px;
+        overflow-y: auto;
+        padding: 4px;
+        background: var(--_bg-surface);
+        border: 1px solid var(--_border);
+        border-radius: var(--_r-md);
+        box-shadow: var(--_shadow-2);
+        font: 12.5px/1.2 var(--_sans);
+      }
+      .list.up {
+        top: auto;
+        bottom: calc(100% + 4px);
+      }
+      .group {
+        padding: 6px 8px 3px;
+        font: 600 10.5px/1.4 var(--_sans);
+        text-transform: uppercase;
+        letter-spacing: 0.07em;
+        color: var(--_text-muted);
+      }
+      .option {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 28px;
+        padding: 0 8px;
+        border-radius: 5px;
+        color: var(--_text-subtle);
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .option .check {
+        width: 14px;
+        height: 14px;
+        flex: none;
+        color: var(--_accent);
+        visibility: hidden;
+      }
+      .option[aria-selected="true"] {
+        color: var(--_text);
+      }
+      .option[aria-selected="true"] .check {
+        visibility: visible;
+      }
+      .option.active {
+        background: rgba(var(--_accent-rgb), 0.1);
+        color: var(--_text);
+      }
+      .option[aria-disabled="true"] {
+        opacity: var(--_disabled);
+        cursor: default;
+      }
+      .meta {
+        margin-left: auto;
+        padding-left: 16px;
+        font: 11px var(--_mono);
+        color: var(--_text-muted);
+      }
+      .foot {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        padding: 6px 8px 3px;
+        margin: 4px -4px 0;
+        border-top: 1px solid var(--_border-subtle);
+        font-size: 11px;
+        color: var(--_text-muted);
+      }
+      .kbd {
+        padding: 0 5px;
+        border: 1px solid var(--_border);
+        border-radius: var(--_r-xs);
+        font: 11px/16px var(--_mono);
+      }
+    `
+  ];
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    document.removeEventListener("click", this.onOutside, true);
+    clearTimeout(this.typedTimer);
+  }
+
+  protected updated(changed: PropertyValues<this>): void {
+    if (changed.has("value")) setFormValue(this.internals, this.value);
+    if (changed.has("error")) setValidity(this.internals, this.error);
+  }
+
+  private get trigger(): HTMLElement | null {
+    return this.renderRoot.querySelector(".trigger");
+  }
+
+  private enabled(): number[] {
+    return this.options.flatMap((o, i) => (o.disabled ? [] : [i]));
+  }
+
+  private optId(i: number): string {
+    return `${this.ids}-o${i}`;
+  }
+
+  /** Open the list, highlighting `at` (default: the selected option). */
+  async show(at?: "first" | "last"): Promise<void> {
+    if (this.disabled || this.expanded) return;
+    const en = this.enabled();
+    const sel = this.options.findIndex((o) => o.value === this.value);
+    this.active = at === "first" ? (en[0] ?? -1) : at === "last" ? (en[en.length - 1] ?? -1) : en.includes(sel) ? sel : (en[0] ?? -1);
+    this.expanded = true;
+    this.rendered = true;
+    document.addEventListener("click", this.onOutside, true);
+    await this.updateComplete;
+    this.place();
+    nextFrame(() => {
+      if (this.expanded) this.visible = true;
+    });
+  }
+
+  /** Close the list; focus goes back to (stays on) the trigger. */
+  hide(refocus = true): void {
+    if (!this.expanded) return;
+    this.expanded = false;
+    this.visible = false;
+    document.removeEventListener("click", this.onOutside, true);
+    setTimeout(() => {
+      if (!this.expanded) this.rendered = false;
+    }, LEAVE_MS);
+    if (refocus) this.trigger?.focus();
+  }
+
+  /** Open upwards when the list does not fit below the trigger. */
+  private place(): void {
+    const list = this.renderRoot.querySelector<HTMLElement>(".list");
+    if (!list) return;
+    const r = this.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom;
+    this.up = list.offsetHeight > 0 && below < list.offsetHeight + 8 && r.top > below;
+  }
+
+  private pick(i: number): void {
+    const o = this.options[i];
+    if (!o || o.disabled) return;
+    this.hide();
+    if (o.value === this.value) return;
+    this.value = o.value;
+    emit<ValueDetail>(this, "change", { value: o.value });
+  }
+
+  private moveTo(i: number): void {
+    this.active = i;
+    void this.updateComplete.then(() => this.renderRoot.querySelector(`#${this.optId(i)}`)?.scrollIntoView?.({ block: "nearest" }));
+  }
+
+  private move(dir: 1 | -1): void {
+    const en = this.enabled();
+    if (!en.length) return;
+    const at = en.indexOf(this.active);
+    const next = at < 0 ? (dir > 0 ? 0 : en.length - 1) : (at + dir + en.length) % en.length;
+    this.moveTo(en[next]);
+  }
+
+  /** Jump to the next option whose label starts with what was typed. */
+  private typeahead(ch: string): void {
+    clearTimeout(this.typedTimer);
+    this.typed += ch.toLowerCase();
+    this.typedTimer = setTimeout(() => (this.typed = ""), 500);
+    const en = this.enabled();
+    const from = Math.max(0, en.indexOf(this.active) + (this.typed.length === 1 ? 1 : 0));
+    for (let k = 0; k < en.length; k++) {
+      const i = en[(from + k) % en.length];
+      if (this.options[i].label.toLowerCase().startsWith(this.typed)) {
+        this.moveTo(i);
+        return;
+      }
+    }
+  }
+
+  private onKey(e: KeyboardEvent): void {
+    if (this.disabled || e.altKey || e.ctrlKey || e.metaKey) return;
+    const k = e.key;
+    const printable = k.length === 1 && !(k === " " && !this.typed);
+    if (!this.expanded) {
+      if (k === "ArrowDown" || k === "ArrowUp" || k === "Enter" || k === " ") void this.show();
+      else if (k === "Home" || k === "End") void this.show(k === "Home" ? "first" : "last");
+      else if (printable) void this.show().then(() => this.typeahead(k));
+      else return;
+      e.preventDefault();
+      return;
+    }
+    if (k === "ArrowDown" || k === "ArrowUp") this.move(k === "ArrowDown" ? 1 : -1);
+    else if (k === "Home" || k === "End") {
+      const en = this.enabled();
+      if (en.length) this.moveTo(k === "Home" ? en[0] : en[en.length - 1]);
+    } else if (printable) this.typeahead(k);
+    else if (k === "Enter" || k === " ") this.pick(this.active);
+    else if (k === "Escape") this.hide();
+    else if (k === "Tab") {
+      this.hide(false);
+      return;
+    } else return;
+    e.preventDefault();
+  }
+
+  render() {
+    const selected = this.options.find((o) => o.value === this.value);
+    const message = this.error || this.help;
+    const listId = `${this.ids}-list`;
+    return html`<div class="anchor">
+        <div
+          class="trigger"
+          part="control"
+          role="combobox"
+          tabindex=${this.disabled ? "-1" : "0"}
+          aria-haspopup="listbox"
+          aria-expanded=${String(this.expanded)}
+          aria-controls=${listId}
+          aria-activedescendant=${this.expanded && this.active >= 0 ? this.optId(this.active) : nothing}
+          aria-label=${this.label || nothing}
+          aria-disabled=${this.disabled ? "true" : nothing}
+          aria-invalid=${this.error ? "true" : nothing}
+          aria-describedby=${message ? `${this.ids}-help` : nothing}
+          @click=${() => (this.expanded ? this.hide() : void this.show())}
+          @keydown=${this.onKey}
+        >
+          <slot name="icon"></slot>
+          <span class="val ${selected ? "" : "placeholder"}">${selected?.label ?? this.placeholder}</span>
+          ${icons.chevDown("chev")}
+        </div>
+        ${this.rendered
+          ? html`<div
+              id=${listId}
+              class="list pop ${this.visible ? "open" : ""} ${this.up ? "up" : ""}"
+              part="list"
+              role="listbox"
+              aria-label=${this.label || nothing}
+              @mousedown=${(e: Event) => e.preventDefault()}
+            >
+              ${this.heading ? html`<div class="group" role="presentation">${this.heading}</div>` : nothing}
+              ${this.options.map(
+                (o, i) =>
+                  html`<div
+                    id=${this.optId(i)}
+                    class="option ${i === this.active ? "active" : ""}"
+                    role="option"
+                    aria-selected=${String(o.value === this.value)}
+                    aria-disabled=${o.disabled ? "true" : nothing}
+                    @mousemove=${() => !o.disabled && i !== this.active && (this.active = i)}
+                    @click=${() => this.pick(i)}
+                  >
+                    ${icons.check("check")}<span>${o.label}</span>${o.meta ? html`<span class="meta">${o.meta}</span>` : nothing}
+                  </div>`
+              )}
+              ${this.hints
+                ? html`<div class="foot" aria-hidden="true">
+                    <span class="kbd">↑↓</span>move<span class="kbd">↵</span>select<span class="kbd">esc</span>close
+                  </div>`
+                : nothing}
+            </div>`
+          : nothing}
+      </div>
+      ${message
+        ? html`<span id="${this.ids}-help" class="help ${this.error ? "err" : ""}" part="help"
+            >${this.error ? icons.err() : nothing}${message}</span
+          >`
+        : nothing}`;
+  }
+}
+
+customElements.define("nsb-select", NsbSelect);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "nsb-select": NsbSelect;
+  }
+}

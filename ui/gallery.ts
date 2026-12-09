@@ -1,0 +1,526 @@
+/**
+ * The kit gallery (`npm run dev`, then /gallery.html): every component in
+ * every state from desktop/design/sketches/ui-kit.html, with a theme and a
+ * reduced-motion toggle. A design reference page, never app data.
+ */
+import { html, nothing, render, svg, type SVGTemplateResult, type TemplateResult } from "lit";
+import "./src/tokens.css";
+import "./src/index";
+import type { NsbButton } from "./src/button";
+import type { SelectOption } from "./src/select";
+
+const root = document.documentElement;
+
+/* ---------- gallery glyphs (monochrome, 24 grid, from ui-kit.html) ---------- */
+const g = (body: SVGTemplateResult, slot?: string) =>
+  svg`<svg class="g-i" viewBox="0 0 24 24" slot=${slot ?? nothing} aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+const I = {
+  plus: (slot?: string) => g(svg`<path d="M12 5v14M5 12h14"/>`, slot),
+  chev: (slot?: string) => g(svg`<path d="m6 9 6 6 6-6"/>`, slot),
+  search: (slot?: string) => g(svg`<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>`, slot),
+  refresh: (slot?: string) => g(svg`<path d="M20 12a8 8 0 1 1-2.3-5.7L20 8.5"/><path d="M20 4v4.5h-4.5"/>`, slot),
+  copy: (slot?: string) => g(svg`<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>`, slot),
+  more: (slot?: string) => g(svg`<circle cx="5.5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="18.5" cy="12" r="1"/>`, slot),
+  camera: (slot?: string) => g(svg`<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>`, slot),
+  terminal: (slot?: string) => g(svg`<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>`, slot),
+  key: (slot?: string) => g(svg`<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M17 6l3 3"/>`, slot),
+  box: (slot?: string) => g(svg`<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>`, slot),
+  moon: (slot?: string) => g(svg`<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>`, slot),
+  sun: (slot?: string) =>
+    g(svg`<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/>`, slot),
+  play: (slot?: string) => g(svg`<path d="M7.5 5v14l11-7z"/>`, slot),
+  folder: (slot?: string) => g(svg`<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>`, slot)
+};
+
+/* ---------- theme + reduced motion ---------- */
+type Theme = "dark" | "light" | "system";
+const store = {
+  get(k: string): string | null {
+    try {
+      return localStorage.getItem(k);
+    } catch (err) {
+      console.debug("gallery: no localStorage", err);
+      return null;
+    }
+  },
+  set(k: string, v: string): void {
+    try {
+      localStorage.setItem(k, v);
+    } catch (err) {
+      console.debug("gallery: no localStorage", err);
+    }
+  }
+};
+const savedTheme = store.get("nsb-ui-theme");
+let theme: Theme = savedTheme === "light" || savedTheme === "system" ? savedTheme : "dark";
+let reduce = store.get("nsb-ui-motion") === "reduce";
+
+function applyPrefs(): void {
+  root.dataset.theme = theme;
+  if (reduce) root.dataset.motion = "reduce";
+  else delete root.dataset.motion;
+}
+
+/* ---------- 01 · foundations data ---------- */
+const ROLES: [string, [string, string][]][] = [
+  ["Surfaces", [["--bg-app", "Window and page"], ["--bg-header", "Title bar, rail, pane heads"], ["--bg-surface", "Cards, nav, popovers, sheets"], ["--bg-elevated", "Raised controls, toasts"], ["--bg-input", "Fields"], ["--bg-term", "Terminal"]]],
+  ["Content", [["--text", "Primary text"], ["--text-subtle", "Labels, secondary text"], ["--text-muted", "Help, captions, idle icons"], ["--on-accent", "Text on filled accent"]]],
+  ["Accent", [["--accent", "Primary action, current place"], ["--accent-ink", "Accent text on a tint"], ["--accent-2", "Info, branches, env sources"], ["--focus-ring", "The focus ring"]]],
+  ["Status", [["--ok", "Running, saved"], ["--warn", "Starting, degraded"], ["--err", "Failed, destructive"], ["--idle", "Stopped"]]],
+  ["Lines & scrim", [["--border", "Default outline"], ["--border-strong", "Hover outline"], ["--border-subtle", "Row hairlines"], ["--border-focus", "Focused field, open select"], ["--scrim", "Behind dialogs"], ["--tooltip-bg", "Tooltip"]]]
+];
+const TYPE: [string, string, string][] = [
+  ["--type-title", "Sandboxes", "16 · 600 · 1.3"],
+  ["--type-heading", "Remove sandbox?", "15 · 600 · 1.3"],
+  ["--type-subhead", "Resources & policy", "13 · 600 · 1.4"],
+  ["--type-body", "Keys agents use to reach providers.", "13 · 400 · 1.45"],
+  ["--type-body-sm", "Default agent", "12.5 · 400 · 1.45"],
+  ["--type-label", "New sandbox", "12 · 500 · 1.2"],
+  ["--type-caption", "Blank uses each agent's value.", "11.5 · 400 · 1.4"],
+  ["--type-overline", "SYSTEM", "10.5 · 600 · +.07em"],
+  ["--type-mono", "ANTHROPIC_API_KEY", "Mono 11.5 · 400"],
+  ["--type-term", "> cargo test -p nanosb-host", "Mono 12 · 1.55"]
+];
+const SPACING = [2, 4, 6, 8, 10, 12, 14, 16, 20, 24, 32];
+const RADII: [string, string][] = [["xs", "chip, kbd"], ["sm", "button, field"], ["md", "menu, toast"], ["lg", "card"], ["xl", "dialog"], ["full", "switch"]];
+const EASES: [string, string][] = [
+  ["--ease-standard", "On-screen changes, indicators"],
+  ["--ease-emphasized", "Dialogs and sheets entering"],
+  ["--ease-decelerate", "Menus, toasts entering"],
+  ["--ease-accelerate", "Anything leaving"]
+];
+const DURATIONS: [string, string][] = [
+  ["--motion-fast", "state layers, leaving"],
+  ["--motion-base", "menus, toasts, dialogs"],
+  ["--motion-slow", "sheets, large surfaces"]
+];
+
+const token = (name: string) => getComputedStyle(root).getPropertyValue(name).trim();
+
+/** Slide a dot across its track with a duration/easing read from the tokens. */
+function play(track: Element | null, duration: string, easing: string): void {
+  const dot = track?.querySelector("i");
+  if (!track || !(dot instanceof HTMLElement) || typeof dot.animate !== "function") return;
+  const dist = (track as HTMLElement).clientWidth - 20;
+  const ms = parseFloat(duration) || 200;
+  dot.getAnimations().forEach((a) => a.cancel());
+  const frames = reduce
+    ? [{ opacity: 0.2, transform: `translateX(${dist}px)` }, { opacity: 1, transform: `translateX(${dist}px)` }]
+    : [{ transform: "translateX(0)" }, { transform: `translateX(${dist}px)` }];
+  dot.animate(frames, { duration: reduce ? 120 : ms, easing: reduce ? "linear" : easing, fill: "forwards" });
+}
+
+function foundations(): TemplateResult {
+  return html`<section class="g-sec" id="foundations">
+    ${head("01", "Foundations", "The tokens every component reads. Components never hard-code a colour, size or duration.", ["ui/src/tokens.css"])}
+    <div class="g-spec">
+      <header><h3>Colour roles</h3><p>Dark is the default; light swaps the same roles. Swatches show the current theme.</p></header>
+      <div class="g-body g-swatches">
+        ${ROLES.map(
+          ([group, rows]) => html`<div>
+            <p class="g-ch" style="margin:0 0 6px">${group}</p>
+            ${rows.map(
+              ([name, use]) => html`<div class="g-sw" title=${name}>
+                <i style="background:var(${name})"></i>
+                <span><code>${name}</code> <span class="g-cap">· ${use}</span></span>
+              </div>`
+            )}
+          </div>`
+        )}
+      </div>
+    </div>
+    <div class="g-cols">
+      <div class="g-spec">
+        <header><h3>Type scale</h3><p>Inter for UI, JetBrains Mono for ids, paths and keys.</p></header>
+        <div class="g-body">
+          ${TYPE.map(
+            ([name, sample, spec]) => html`<div class="g-type">
+              <code>${name}</code>
+              <span style="font:var(${name});white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${sample}</span>
+              <span class="g-cap">${spec}</span>
+            </div>`
+          )}
+        </div>
+      </div>
+      <div class="g-stack">
+        <div class="g-spec">
+          <header><h3>Spacing</h3><p>4 px grid, 2 px half-steps for dense controls.</p></header>
+          <div class="g-body g-stack" style="gap:6px">
+            ${SPACING.map((n) => html`<div class="g-bar"><code>--sp-${n}</code><i style="width:calc(var(--sp-${n}) * 4)"></i></div>`)}
+          </div>
+        </div>
+        <div class="g-spec">
+          <header><h3>Radii</h3></header>
+          <div class="g-body g-tiles" style="grid-template-columns:repeat(6,minmax(0,1fr))">
+            ${RADII.map(
+              ([n, use]) => html`<div class="g-tile" style="height:56px;border-top-right-radius:min(var(--radius-${n}),28px)">
+                <code>${n}</code><span>${use}</span>
+              </div>`
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="g-cols">
+      <div class="g-spec">
+        <header><h3>Elevation</h3><p>Borders first; shadows only for things that float.</p></header>
+        <div class="g-body g-tiles">
+          <div class="g-tile" style="background:var(--bg-app);box-shadow:var(--elevation-0)"><b>0 · flat</b><span>page, panes</span></div>
+          <div class="g-tile" style="background:var(--bg-surface);box-shadow:var(--elevation-0)"><b>1 · surface</b><span>cards, nav</span></div>
+          <div class="g-tile" style="background:var(--bg-surface);box-shadow:var(--elevation-2)"><b>2 · float</b><span>menus, toasts</span></div>
+          <div class="g-tile" style="background:var(--bg-surface);box-shadow:var(--elevation-3)"><b>3 · modal</b><span>dialog, sheet</span></div>
+        </div>
+      </div>
+      <div class="g-spec">
+        <header><h3>State layers &amp; focus ring</h3><p>One overlay in the content colour, one ring.</p></header>
+        <div class="g-body g-stack" style="gap:12px">
+          ${["var(--text)", "var(--accent)"].map(
+            (c) => html`<div class="g-tiles">
+              ${[
+                ["enabled", "0", "0%"],
+                ["hover", "var(--state-hover)", "8%"],
+                ["focus", "var(--state-focus)", "10% + ring"],
+                ["pressed", "var(--state-pressed)", "12%"]
+              ].map(
+                ([n, o, label]) => html`<div
+                  class="g-tile g-layer"
+                  style="height:56px;color:${c};--o:${o};${n === "focus" ? "outline:var(--focus-ring-width) solid var(--focus-ring);outline-offset:var(--focus-ring-offset)" : ""}"
+                >
+                  <b>${n}</b><span>${label}</span>
+                </div>`
+              )}
+            </div>`
+          )}
+          <span class="g-cap g-mono">ring: 2px solid --focus-ring, offset 2px, on :focus-visible only · disabled: 38% opacity, no layer</span>
+        </div>
+      </div>
+    </div>
+    <div class="g-spec" id="motion">
+      <header>
+        <h3>Motion tokens</h3><p>Material 3 standard set. Press play to see each curve; toggle Reduce motion to compare.</p>
+      </header>
+      <div class="g-body">
+        ${EASES.map(
+          ([name, use], i) => html`<div class="g-curve">
+            <span><code>${name}</code><br /><span class="g-cap">${use}</span></span>
+            <div class="g-track" id="ease-${i}"><i></i></div>
+            <nsb-icon-button size="sm" label="Play ${name}" @click=${() => play(document.getElementById(`ease-${i}`), "600", token(name))}
+              >${I.play()}</nsb-icon-button
+            >
+          </div>`
+        )}
+        ${DURATIONS.map(
+          ([name, use], i) => html`<div class="g-curve">
+            <span><code>${name}</code><br /><span class="g-cap">${use}</span></span>
+            <div class="g-track" id="dur-${i}"><i></i></div>
+            <nsb-icon-button size="sm" label="Play ${name}" @click=${() => play(document.getElementById(`dur-${i}`), token(name), token("--ease-standard"))}
+              >${I.play()}</nsb-icon-button
+            >
+          </div>`
+        )}
+      </div>
+    </div>
+  </section>`;
+}
+
+/* ---------- 02 · actions ---------- */
+const VARIANTS = [
+  ["filled", "Create"],
+  ["tonal", "Snapshot"],
+  ["outline", "Replace…"],
+  ["ghost", "Cancel"],
+  ["danger", "Remove"]
+] as const;
+const STATES = ["Default", "Hover", "Focus", "Pressed", "Disabled", "Loading"] as const;
+const forced = (s: string) => (s === "Hover" ? "hover" : s === "Focus" ? "focus" : s === "Pressed" ? "pressed" : nothing);
+
+async function loadingDemo(e: Event): Promise<void> {
+  const b = e.currentTarget as NsbButton;
+  if (b.loading) return;
+  b.loading = true;
+  await new Promise((r) => setTimeout(r, 1600));
+  b.loading = false;
+}
+
+function actions(): TemplateResult {
+  return html`<section class="g-sec" id="actions">
+    ${head("02", "Actions", "Things you press. One filled button per view; the rest step down.", ["nsb-button", "nsb-icon-button"])}
+    <div class="g-spec">
+      <header><h3>Button</h3><code>variant · size · icon · loading</code></header>
+      <div class="g-body g-grid" style="--cols:6">
+        <span></span>${STATES.map((s) => html`<span class="g-ch">${s}</span>`)}
+        ${VARIANTS.map(
+          ([v, label]) => html`<span class="g-cap g-mono">${v}</span>${STATES.map(
+              (s) => html`<span
+                ><nsb-button variant=${v} data-state=${forced(s)} ?disabled=${s === "Disabled"} ?loading=${s === "Loading"}
+                  >${label}</nsb-button
+                ></span
+              >`
+            )}`
+        )}
+        <span class="g-cap g-mono">danger solid</span>
+        <span><nsb-button variant="danger" solid>Remove sandbox</nsb-button></span>
+        <span class="g-cap" style="grid-column:span 5">Only the confirm button of a destructive dialog.</span>
+      </div>
+    </div>
+    <div class="g-cols">
+      <div class="g-spec">
+        <header><h3>Sizes &amp; content</h3><p>md 28 px · sm 22 px</p></header>
+        <div class="g-body g-stack">
+          <div class="g-flex">
+            <span class="g-cap g-mono" style="width:30px">md</span>
+            <nsb-button variant="filled">${I.plus("icon")}New sandbox</nsb-button>
+            <nsb-button variant="outline">More ${I.chev()}</nsb-button>
+            <nsb-button variant="ghost" kbd="⌘K">${I.search("icon")}Search</nsb-button>
+            <nsb-button variant="outline" icon-only label="Refresh">${I.refresh()}</nsb-button>
+          </div>
+          <div class="g-flex">
+            <span class="g-cap g-mono" style="width:30px">sm</span>
+            <nsb-button variant="filled" size="sm">${I.plus("icon")}Set…</nsb-button>
+            <nsb-button variant="outline" size="sm">Replace…</nsb-button>
+            <nsb-button variant="ghost" size="sm">${I.copy("icon")}Copy</nsb-button>
+            <nsb-button variant="danger" size="sm">Remove</nsb-button>
+            <nsb-button variant="outline" size="sm" icon-only label="More">${I.more()}</nsb-button>
+          </div>
+          <div class="g-flex">
+            <span class="g-cap g-mono" style="width:30px">live</span>
+            <nsb-button variant="filled" @click=${loadingDemo}>${I.camera("icon")}Take snapshot</nsb-button>
+            <span class="g-cap">Click: loading for 1.6 s, width stays put.</span>
+          </div>
+        </div>
+      </div>
+      <div class="g-spec">
+        <header><h3>Icon button</h3><p>Always has a tooltip and an aria-label.</p></header>
+        <div class="g-body g-grid" style="--cols:5">
+          <span></span>${STATES.slice(0, 5).map((s) => html`<span class="g-ch">${s}</span>`)}
+          ${(["ghost", "outline", "selected"] as const).map(
+            (row) => html`<span class="g-cap g-mono">${row}</span>${STATES.slice(0, 5).map(
+                (s) => html`<span
+                  ><nsb-icon-button
+                    label="Terminal"
+                    variant=${row === "outline" ? "outline" : "ghost"}
+                    ?selected=${row === "selected"}
+                    data-state=${forced(s)}
+                    ?disabled=${s === "Disabled"}
+                    >${I.terminal()}</nsb-icon-button
+                  ></span
+                >`
+              )}`
+          )}
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
+/* ---------- 03 · inputs ---------- */
+const AGENTS: SelectOption[] = [
+  { value: "claude", label: "Claude Code", meta: "claude-opus-4" },
+  { value: "codex", label: "Codex", meta: "gpt-5" },
+  { value: "goose", label: "Goose", meta: "agent default" },
+  { value: "opencode", label: "OpenCode", meta: "agent default" },
+  { value: "aider", label: "Aider", meta: "agent default" },
+  { value: "gemini", label: "Gemini CLI", meta: "no key", disabled: true }
+];
+const LAYOUTS = [
+  { value: "tabs", label: "Tabs" },
+  { value: "grid", label: "Grid" },
+  { value: "zoom", label: "Zoom" }
+];
+const FIELD_STATES = ["Default", "Hover", "Focus", "Disabled", "Error"] as const;
+const TOGGLE_STATES = ["Default", "Hover", "Focus", "Disabled"] as const;
+
+function inputs(): TemplateResult {
+  return html`<section class="g-sec" id="inputs">
+    ${head("03", "Inputs", "Things you change. 28 px high, the same field surface everywhere.", [
+      "nsb-text-field",
+      "nsb-select",
+      "nsb-switch",
+      "nsb-checkbox",
+      "nsb-segmented",
+      "nsb-slider"
+    ])}
+    <div class="g-spec">
+      <header><h3>Text field</h3><code>text · password · number · search · prefix/suffix · error</code></header>
+      <div class="g-body g-stack" style="gap:22px">
+        <div class="g-grid" style="--cols:5;grid-template-columns:repeat(5,minmax(0,1fr))">
+          ${FIELD_STATES.map((s) => html`<span class="g-ch">${s}</span>`)}
+          ${FIELD_STATES.map(
+            (s) => html`<nsb-text-field
+              style="width:100%"
+              label="Sandbox name"
+              placeholder=${s === "Default" ? "sandbox name" : nothing}
+              value=${s === "Default" ? "" : s === "Error" ? "API Refactor" : "api-refactor"}
+              help=${s === "Disabled" ? "Set by sandbox.yml" : "Lowercase, dashes."}
+              error=${s === "Error" ? "Use a-z, 0-9 and dashes." : nothing}
+              data-state=${s === "Hover" ? "hover" : s === "Focus" ? "focus" : nothing}
+              ?disabled=${s === "Disabled"}
+            ></nsb-text-field>`
+          )}
+        </div>
+        <div class="g-grid" style="--cols:4;grid-template-columns:repeat(4,minmax(0,1fr))">
+          <span class="g-ch">Password, with reveal</span><span class="g-ch">Number, suffix + stepper</span><span class="g-ch">Prefix + suffix</span
+          ><span class="g-ch">Search</span>
+          <nsb-text-field style="width:100%" type="password" mono label="API key" value="sk-ant-api03-demo" help="Stored in your Keychain."
+            >${I.key("prefix")}</nsb-text-field
+          >
+          <nsb-text-field style="width:100%" type="number" label="Memory" value="4" min="1" max="32" help="1 – 32 GB"
+            ><span slot="suffix">GB</span></nsb-text-field
+          >
+          <nsb-text-field style="width:100%" mono label="Branch" value="a3f9c1" help="Branch for the clone."
+            ><span slot="prefix">nanosb/</span><span slot="suffix">.git</span></nsb-text-field
+          >
+          <nsb-text-field style="width:100%" type="search" label="Find a setting" placeholder="Find a setting"
+            ><span slot="suffix" class="g-kbd">/</span></nsb-text-field
+          >
+        </div>
+      </div>
+    </div>
+    <div class="g-spec">
+      <header><h3>Select</h3><p>A custom popover list: ↑ ↓ move, Home/End, type to jump, ↵ picks, Esc closes.</p></header>
+      <div class="g-body g-stack" style="gap:20px">
+        <div class="g-grid" style="--cols:4;grid-template-columns:repeat(4,minmax(0,1fr))">
+          ${TOGGLE_STATES.map((s) => html`<span class="g-ch">${s}</span>`)}
+          ${TOGGLE_STATES.map(
+            (s) => html`<nsb-select
+              style="width:100%"
+              label="Agent"
+              .options=${AGENTS}
+              value="claude"
+              data-state=${s === "Hover" ? "hover" : s === "Focus" ? "focus" : nothing}
+              ?disabled=${s === "Disabled"}
+            ></nsb-select>`
+          )}
+        </div>
+        <div class="g-flex">
+          <span class="g-cap g-mono" style="width:60px">live</span>
+          <nsb-select label="Agent" heading="Agents" hints .options=${AGENTS} value="claude" style="width:240px"></nsb-select>
+          <span class="g-cap">Open it with a click, Space or ↓. Near the bottom of the window it opens upwards.</span>
+        </div>
+        <div class="g-flex" style="gap:16px;align-items:flex-end">
+          <span class="g-cap g-mono" style="width:60px">variants</span>
+          <nsb-select size="sm" label="Profile" style="width:130px" .options=${[{ value: "default", label: "default" }, { value: "strict", label: "strict" }]} value="default"></nsb-select>
+          <nsb-select label="Agent" style="width:170px" .options=${AGENTS} value="claude">${I.box("icon")}</nsb-select>
+          <nsb-select label="Model" mono style="width:160px" .options=${[{ value: "claude-opus-4", label: "claude-opus-4" }, { value: "claude-sonnet-4", label: "claude-sonnet-4" }]} value="claude-opus-4"></nsb-select>
+          <nsb-select label="Model" style="width:180px" placeholder="Choose a model" error="Pick a model." .options=${AGENTS}></nsb-select>
+        </div>
+      </div>
+    </div>
+    <div class="g-cols">
+      <div class="g-spec">
+        <header><h3>Switch</h3><p>Instant settings. role="switch"</p></header>
+        <div class="g-body g-grid" style="--cols:4">
+          <span></span>${TOGGLE_STATES.map((s) => html`<span class="g-ch">${s}</span>`)}
+          ${[false, true].map(
+            (on) => html`<span class="g-cap g-mono">${on ? "on" : "off"}</span>${TOGGLE_STATES.map(
+                (s) => html`<span
+                  ><nsb-switch label="Switch ${on ? "on" : "off"}" ?checked=${on} data-state=${forced(s)} ?disabled=${s === "Disabled"}></nsb-switch
+                ></span>`
+              )}`
+          )}
+        </div>
+      </div>
+      <div class="g-spec">
+        <header><h3>Checkbox</h3><p>Lists, tables, dialogs.</p></header>
+        <div class="g-body g-grid" style="--cols:4">
+          <span></span>${TOGGLE_STATES.map((s) => html`<span class="g-ch">${s}</span>`)}
+          ${(["off", "on", "mixed", "error"] as const).map(
+            (row) => html`<span class="g-cap g-mono">${row}</span>${TOGGLE_STATES.map(
+                (s) => html`<span
+                  ><nsb-checkbox
+                    label="Checkbox ${row}"
+                    ?checked=${row === "on"}
+                    ?indeterminate=${row === "mixed"}
+                    ?error=${row === "error"}
+                    data-state=${forced(s)}
+                    ?disabled=${s === "Disabled"}
+                  ></nsb-checkbox
+                ></span>`
+              )}`
+          )}
+          <span class="g-cap g-mono">label</span>
+          <span style="grid-column:span 4"><nsb-checkbox checked>Mount the project read-write</nsb-checkbox></span>
+        </div>
+      </div>
+      <div class="g-spec">
+        <header><h3>Segmented control</h3><p>2–4 exclusive options; the indicator slides.</p></header>
+        <div class="g-body g-stack">
+          <div class="g-flex">
+            <span class="g-cap g-mono" style="width:60px">live</span>
+            <nsb-segmented label="Layout" .options=${LAYOUTS} value="tabs"></nsb-segmented>
+            <nsb-segmented label="Project" .options=${[{ value: "last", label: "Last used" }, { value: "ask", label: "Ask" }]} value="last"></nsb-segmented>
+          </div>
+          <div class="g-flex">
+            <span class="g-cap g-mono" style="width:60px">disabled</span>
+            <nsb-segmented label="Layout" disabled .options=${LAYOUTS} value="tabs"></nsb-segmented>
+            <span class="g-cap g-mono" style="margin-left:8px">icons</span>
+            <nsb-segmented
+              label="Theme"
+              .options=${[
+                { value: "dark", label: "Dark", icon: I.moon() },
+                { value: "light", label: "Light", icon: I.sun() }
+              ]}
+              value="dark"
+            ></nsb-segmented>
+          </div>
+          <span class="g-cap">←/→ move and select; only the selected item is in the tab order.</span>
+        </div>
+      </div>
+      <div class="g-spec">
+        <header><h3>Slider</h3><p>Always shows its value; snaps to steps.</p></header>
+        <div class="g-body g-grid" style="--cols:1">
+          <span class="g-cap g-mono">live</span><span><nsb-slider label="Memory" min="1" max="16" value="4" unit=" GB"></nsb-slider></span>
+          <span class="g-cap g-mono">hover</span><span><nsb-slider label="vCPUs" min="1" max="8" value="2" unit=" vCPU" data-state="hover"></nsb-slider></span>
+          <span class="g-cap g-mono">focus</span><span><nsb-slider label="Share" min="0" max="100" value="70" unit=" %" data-state="focus"></nsb-slider></span>
+          <span class="g-cap g-mono">disabled</span><span><nsb-slider label="Share" min="0" max="100" value="30" unit=" %" disabled></nsb-slider></span>
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
+/* ---------- page ---------- */
+function head(num: string, title: string, sub: string, tags: string[]): TemplateResult {
+  return html`<header class="g-sec-head">
+    <div><span class="num">${num}</span><h2>${title}</h2><p>${sub}</p></div>
+    <div class="g-tags">${tags.map((t) => html`<code>${t}</code>`)}</div>
+  </header>`;
+}
+
+function page(): TemplateResult {
+  return html`<div class="g-top">
+      <h1>@nanosandbox/ui</h1>
+      <span class="g-cap">Kit gallery · reference only, no app data</span>
+      <div class="end">
+        <nsb-segmented
+          label="Theme"
+          .options=${[
+            { value: "dark", label: "Dark", icon: I.moon() },
+            { value: "light", label: "Light", icon: I.sun() },
+            { value: "system", label: "System" }
+          ]}
+          .value=${theme}
+          @change=${(e: CustomEvent<{ value: string }>) => {
+            theme = e.detail.value as Theme;
+            store.set("nsb-ui-theme", theme);
+            applyPrefs();
+          }}
+        ></nsb-segmented>
+        <span class="g-cap">Reduce motion</span>
+        <nsb-switch
+          label="Reduce motion"
+          ?checked=${reduce}
+          @change=${(e: CustomEvent<{ checked: boolean }>) => {
+            reduce = e.detail.checked;
+            store.set("nsb-ui-motion", reduce ? "reduce" : "full");
+            applyPrefs();
+          }}
+        ></nsb-switch>
+      </div>
+    </div>
+    <main>${foundations()} ${actions()} ${inputs()}</main>`;
+}
+
+applyPrefs();
+const mountPoint = document.getElementById("app") ?? document.body.appendChild(document.createElement("div"));
+render(page(), mountPoint);
