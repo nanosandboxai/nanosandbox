@@ -129,7 +129,7 @@ export class SettingsStub {
 
   private sandboxEnvOf(name: string): SandboxEnv {
     const mine = this.sandboxEnv.get(name) ?? { own: [], pending: false };
-    return { sandbox: name, own: mine.own, inherited: this.env, env_file: null, env_file_error: null, pending: mine.pending };
+    return { sandbox: name, own: mine.own, inherited: this.env, env_file: null, env_file_error: null, pending: mine.pending, recreate_blocked: null };
   }
 
   /** sandbox_env_set / _delete / _import_apply: change the sandbox's own rows (a secret's value stays in "Rust"). */

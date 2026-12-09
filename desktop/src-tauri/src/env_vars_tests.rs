@@ -626,16 +626,13 @@ fn recreate_keeps_the_request_name_and_branch() {
     assert!(req.env.is_empty(), "own variables come from the saved file");
     assert_eq!(req.env_file, Some(PathBuf::from("/tmp/e.env")));
 
-    let from_pane =
-        recreate_request("claude-1", None, Some(&pane(PaneMode::Interactive)), None).unwrap();
-    assert_eq!(from_pane.agent, "claude");
-    assert_eq!(from_pane.model.as_deref(), Some("claude-opus-4"));
-    assert_eq!(from_pane.project, Some(PathBuf::from("/src/app")));
-    assert!(
-        recreate_request("claude-1", None, Some(&p), None).is_err(),
-        "headless, no prompt"
-    );
-    assert!(recreate_request("claude-1", None, None, None).is_err());
+    // No saved request (a sandbox made before it was saved): refused,
+    // rather than recreated with default image, resources and permissions.
+    for p in [Some(pane(PaneMode::Interactive)), Some(p.clone()), None] {
+        let err = recreate_request("claude-1", None, p.as_ref(), None).unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+        assert_eq!(err.message, crate::new_agent::RECREATE_NO_RECORD);
+    }
 }
 
 struct Killer(Result<(), ApiErrorCode>);
@@ -777,19 +774,104 @@ fn a_sandbox_env_file_keeps_the_tui_guards() {
         .contains("line 1 (no = sign)"));
 }
 
+fn stored(project: Option<&str>) -> Option<NewAgentReq> {
+    Some(NewAgentReq {
+        agent: "claude".into(),
+        project: project.map(PathBuf::from),
+        ..NewAgentReq::default()
+    })
+}
+
 #[test]
 fn recreate_refuses_a_project_without_a_recorded_branch() {
     use crate::store::PaneMode;
     let mut p = pane(PaneMode::Interactive);
     p.branch = None;
-    let err = recreate_request("claude-1", None, Some(&p), None).unwrap_err();
+    let err = recreate_request("claude-1", stored(Some("/src/app")), Some(&p), None).unwrap_err();
     assert_eq!(
         err.message,
         "This sandbox has no recorded project branch, so its work can't be carried over"
     );
     // No project: nothing to carry over, so it may be recreated.
     p.project = None;
-    assert!(recreate_request("claude-1", None, Some(&p), None).is_ok());
+    assert!(recreate_request("claude-1", stored(None), Some(&p), None).is_ok());
+}
+
+#[test]
+fn recreate_refuses_a_project_whose_clone_no_pane_holds() {
+    use crate::new_agent::{check_recreate, PaneClone, RECREATE_NO_PANE};
+    use crate::store::PaneMode;
+    let mut req = stored(Some("/src/app")).unwrap();
+    req.branch = Some("nanosb/abc12345".into());
+    // No pane, or a pane without the clone: killing would leave the clone
+    // (and its unsaved work) behind, so nothing is stopped.
+    for (pane, clone) in [
+        (None, PaneClone::Missing),
+        (None, PaneClone::Git),
+        (Some(pane(PaneMode::Interactive)), PaneClone::Missing),
+    ] {
+        let err =
+            check_recreate("claude-1", Some(req.clone()), pane.as_ref(), None, clone).unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+        assert_eq!(err.message, RECREATE_NO_PANE);
+    }
+    // No project: no clone, so no pane is needed.
+    assert!(check_recreate("claude-1", stored(None), None, None, PaneClone::Missing).is_ok());
+}
+
+#[test]
+fn recreate_refuses_a_project_that_is_not_a_git_repository() {
+    use crate::new_agent::{check_recreate, PaneClone, RECREATE_NOT_GIT};
+    use crate::store::PaneMode;
+    // A plain folder is copied into its clone, and the teardown deletes the
+    // clone: recreating would discard the work, so nothing is stopped.
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("plain");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("notes.txt"), "work").unwrap();
+    let err = crate::new_agent::check_resume_branch(&project, "nanosb/abc12345").unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    assert_eq!(
+        err.message,
+        "This sandbox's project folder isn't a git repository, so its work can't be carried over. Recreating would discard it."
+    );
+    // The pane's clone of it is a copy (its repo is the clone itself).
+    let mut mount = sandbox::ProjectMount::detect(&project).unwrap();
+    mount
+        .setup_in(
+            &dir.path().join("clones"),
+            "abc12345",
+            &sandbox::BranchStrategy::Auto,
+        )
+        .unwrap();
+    assert_eq!(PaneClone::of(Some(&mount)), PaneClone::Copied);
+    assert_eq!(PaneClone::of(None), PaneClone::Missing);
+    let path = project.display().to_string();
+    let mut p = pane(PaneMode::Interactive);
+    p.project = Some(path.clone());
+    let err = check_recreate(
+        "claude-1",
+        stored(Some(&path)),
+        Some(&p),
+        None,
+        PaneClone::Copied,
+    )
+    .unwrap_err();
+    assert_eq!(err.message, RECREATE_NOT_GIT);
+    // Even when the clone is reported as git, the folder itself is checked.
+    let err = check_recreate(
+        "claude-1",
+        stored(Some(&path)),
+        Some(&p),
+        None,
+        PaneClone::Git,
+    )
+    .unwrap_err();
+    assert_eq!(err.message, RECREATE_NOT_GIT);
+    assert!(
+        project.join("notes.txt").exists(),
+        "the source is untouched"
+    );
 }
 
 #[test]
@@ -865,4 +947,17 @@ fn recreate_refuses_the_projects_checked_out_branch() {
         err.message
     );
     assert!(crate::new_agent::check_resume_branch(dir.path(), "nanosb/abc12345").is_ok());
+    // A git project whose clone its pane holds can be recreated.
+    let path = dir.path().display().to_string();
+    let mut p = pane(crate::store::PaneMode::Interactive);
+    p.project = Some(path.clone());
+    let req = crate::new_agent::check_recreate(
+        "claude-1",
+        stored(Some(&path)),
+        Some(&p),
+        None,
+        crate::new_agent::PaneClone::Git,
+    )
+    .unwrap();
+    assert_eq!(req.branch.as_deref(), Some("nanosb/abc12345"));
 }

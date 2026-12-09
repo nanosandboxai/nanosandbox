@@ -20,7 +20,7 @@ use crate::env_vars::{
     self, AppEnv, EnvImportPick, EnvImportPreview, EnvInput, SandboxEnv, SandboxEnvStore,
 };
 use crate::error::{ApiError, ApiErrorCode};
-use crate::new_agent::{first_step, prepare, recreate_request};
+use crate::new_agent::{check_recreate, first_step, prepare, PaneClone};
 use crate::settings_store::SettingsStore;
 
 fn app_env(app: &AppHandle) -> AppEnv {
@@ -35,11 +35,32 @@ fn app_env(app: &AppHandle) -> AppEnv {
 }
 
 fn sandbox_env(app: &AppHandle, name: &str) -> Result<SandboxEnv, ApiError> {
-    app.state::<SandboxEnvStore>().view(
+    let store = app.state::<SandboxEnvStore>();
+    let mut env = store.view(
         &app.state::<SettingsStore>(),
         app.state::<Keys>().secrets(),
         name,
-    )
+    )?;
+    // Why Apply and recreate would be refused up front (the panel
+    // disables it with this as the reason).
+    let saved = store.load(name)?;
+    let ws = app.state::<Workspace>();
+    let pane = ws.pane_of(name);
+    let clone = pane_clone(&ws, pane.as_ref());
+    env.recreate_blocked =
+        check_recreate(name, saved.request, pane.as_ref(), saved.env_file, clone)
+            .err()
+            .map(|e| e.message);
+    Ok(env)
+}
+
+/// The project clone `pane` holds (see [`PaneClone`]).
+fn pane_clone(ws: &Workspace, pane: Option<&crate::store::Pane>) -> PaneClone {
+    let Some(p) = pane else {
+        return PaneClone::Missing;
+    };
+    ws.with_project(p.id, |project| PaneClone::of(project.map(|p| &p.mount)))
+        .unwrap_or(PaneClone::Missing)
 }
 
 /// Broadcast `settings.json` after an app-wide change (even a half-done one).
@@ -322,11 +343,16 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     let keys = app.state::<Keys>().inner().clone();
     let saved = store.load(sandbox)?;
     let pane = ws.pane_of(sandbox);
-    let req = recreate_request(
+    // Refused before anything is stopped: no saved request, a project
+    // whose clone no pane holds (it could not be torn down), a project that is
+    // not a git repository (its clone is the only copy of the work), or a
+    // branch that can't be resumed.
+    let req = check_recreate(
         sandbox,
         saved.request.clone(),
         pane.as_ref(),
         saved.env_file.clone(),
+        pane_clone(&ws, pane.as_ref()),
     )?;
     let layers = env_layers(app, store.layer(keys.secrets(), sandbox)?)?;
     let auto_sync = match &pane {
@@ -343,11 +369,7 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             &layers,
         )?
     };
-    // The new clone starts where the old one's work was saved; a branch
-    // that can't be resumed is refused before anything is stopped.
-    if let (Some(project), Some(branch)) = (&req.project, &req.branch) {
-        crate::new_agent::check_resume_branch(project, branch)?;
-    }
+    // The new clone starts where the old one's work was saved.
     prepared.resume_branch = true;
     let status = super::sandboxes::current_status(app)?;
     if !status.compatible {
@@ -364,6 +386,7 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             ws.stop_for_recreate(p.id, &killer)?;
             app.state::<super::pty::PtyPanes>().close(p.id);
         }
+        // No project (`check_recreate`): there is no clone to tear down.
         None => match killer.kill(sandbox) {
             Ok(()) => {}
             Err(e) if e.code == ApiErrorCode::NotFound => {}

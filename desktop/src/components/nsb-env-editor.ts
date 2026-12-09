@@ -102,6 +102,8 @@ function respondable<T extends object>(fields: T): { detail: T & Respond; work: 
  * - `envFile: string | null` — an env file shown with Remove.
  * - `pending: boolean` — saved changes not applied yet.
  * - `recreate: boolean` — offer Apply and recreate (confirm first) while pending.
+ * - `recreateBlocked: string` — why Apply and recreate can't run (it is then
+ *   disabled, with this as its tooltip); empty when it can.
  * - `fileLabel: string` — the file action's label ("Import .env file", "Load .env file"); empty hides it.
  * - `store: string` — where secret values go ("macOS Keychain").
  * - `confirmDeletes: boolean` — ask before Delete (default true).
@@ -122,6 +124,7 @@ export class NsbEnvEditor extends LitElement {
     envFile: { attribute: false },
     pending: { type: Boolean },
     recreate: { type: Boolean },
+    recreateBlocked: { attribute: "recreate-blocked" },
     fileLabel: { attribute: "file-label" },
     store: {},
     confirmDeletes: { type: Boolean, attribute: "confirm-deletes" },
@@ -143,6 +146,7 @@ export class NsbEnvEditor extends LitElement {
   envFile: string | null = null;
   pending = false;
   recreate = false;
+  recreateBlocked = "";
   fileLabel = "";
   store = "keychain";
   confirmDeletes = true;
@@ -618,7 +622,17 @@ export class NsbEnvEditor extends LitElement {
       ${this.pending
         ? html`<div class="pending" role="status">
             ${barIcon("dot", "i")}<span>${APPLIES_ON_RECREATE}</span>
-            ${this.recreate ? html`<nsb-button size="sm" variant="tonal" ?loading=${this.busy} @click=${() => (this.askingRecreate = true)}>Apply and recreate</nsb-button>` : nothing}
+            ${this.recreate
+              ? html`<nsb-button
+                  size="sm"
+                  variant="tonal"
+                  ?loading=${this.busy}
+                  ?disabled=${this.recreateBlocked !== ""}
+                  title=${this.recreateBlocked || nothing}
+                  @click=${() => (this.askingRecreate = true)}
+                  >Apply and recreate</nsb-button
+                >`
+              : nothing}
           </div>`
         : nothing}
       ${this.renderOwn()}

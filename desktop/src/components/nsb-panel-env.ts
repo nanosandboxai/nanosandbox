@@ -123,6 +123,7 @@ export class NsbPanelEnv extends LitElement {
       .pending=${env?.pending ?? false}
       .store=${this.store}
       recreate
+      recreate-blocked=${env?.recreate_blocked ?? ""}
       file-label="Import .env file"
       @nsb-env-add=${(e: CustomEvent<EnvChangeDetail>) => this.onAdd(e)}
       @nsb-env-edit=${(e: CustomEvent<EnvChangeDetail>) => this.onEdit(e)}

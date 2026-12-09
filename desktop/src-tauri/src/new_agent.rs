@@ -509,9 +509,53 @@ pub fn prepare(
     })
 }
 
+/// Why a sandbox created before its request was saved can't be recreated.
+pub const RECREATE_NO_RECORD: &str =
+    "There's no record of how this sandbox was created, so it can't be recreated with the same settings.";
+
+/// Why a sandbox on a project that is not a git repository can't be
+/// recreated: its clone is the only copy of its work, and the teardown
+/// deletes it.
+pub const RECREATE_NOT_GIT: &str = "This sandbox's project folder isn't a git repository, so its work can't be carried over. Recreating would discard it.";
+
+/// Why a sandbox with a project but no pane holding its clone can't be
+/// recreated: its clone is only torn down (work saved) through that pane.
+pub const RECREATE_NO_PANE: &str = "This sandbox's project clone isn't open in a pane, so its work can't be saved before it is recreated.";
+
+/// The project clone the pane of a sandbox being recreated holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneClone {
+    /// No pane, or a pane without the clone (attached, still starting).
+    Missing,
+    /// A git clone: its work is fetched back to the source at teardown.
+    Git,
+    /// A copy of a folder that is not a git repository: the clone is the
+    /// only copy of the work, and teardown deletes it.
+    Copied,
+}
+
+impl PaneClone {
+    /// What `mount` (the pane's clone, if any) is.
+    pub fn of(mount: Option<&sandbox::ProjectMount>) -> Self {
+        match mount {
+            None => PaneClone::Missing,
+            Some(m) => match &m.layout {
+                sandbox::ProjectLayout::SingleRepo { repo_path, .. }
+                    if m.worktree_base.as_ref() == Some(repo_path) =>
+                {
+                    PaneClone::Copied
+                }
+                sandbox::ProjectLayout::NoGit => PaneClone::Copied,
+                _ => PaneClone::Git,
+            },
+        }
+    }
+}
+
 /// The request to recreate `sandbox` with: the one it was created from
-/// (`stored`), else what its pane shows (an interactive agent). Always its
-/// own name, its pane's branch (the clone branch name is kept), `env_file`
+/// (`stored`; without one it is refused, so its image, resources,
+/// permissions and the rest are never silently reset). Always its own
+/// name, its pane's branch (the clone branch name is kept), `env_file`
 /// (from its saved environment) and no inline variables: its own variables
 /// come from its saved environment too.
 pub fn recreate_request(
@@ -520,27 +564,8 @@ pub fn recreate_request(
     pane: Option<&crate::store::Pane>,
     env_file: Option<PathBuf>,
 ) -> Result<NewAgentReq, ApiError> {
-    let unknown = || {
-        conflict(format!(
-            "Nanosandbox has no record of how {sandbox} was created, so it can't recreate it"
-        ))
-    };
-    let mut req = match (stored, pane) {
-        (Some(req), _) => req,
-        (None, Some(p)) => {
-            if p.mode == PaneMode::Headless {
-                return Err(conflict(format!(
-                    "{sandbox} runs headless and its prompt was not saved, so it can't be recreated"
-                )));
-            }
-            NewAgentReq {
-                agent: p.agent.clone().ok_or_else(unknown)?,
-                model: p.model.clone(),
-                project: p.project.as_ref().map(PathBuf::from),
-                ..NewAgentReq::default()
-            }
-        }
-        (None, None) => return Err(unknown()),
+    let Some(mut req) = stored else {
+        return Err(conflict(RECREATE_NO_RECORD));
     };
     req.name = Some(sandbox.to_string());
     if let Some(branch) = pane.and_then(|p| p.branch.clone()) {
@@ -556,7 +581,35 @@ pub fn recreate_request(
     Ok(req)
 }
 
-/// Whether `branch` can be resumed in `project`'s clone: not a branch the
+/// Everything that must hold before a recreate stops anything: the request
+/// ([`recreate_request`]), a pane holding the project clone to tear down
+/// (`clone`; a copied non-git folder is refused) and a project whose work
+/// can be carried over ([`check_resume_branch`]). Returns the request to
+/// create again.
+pub fn check_recreate(
+    sandbox: &str,
+    stored: Option<NewAgentReq>,
+    pane: Option<&crate::store::Pane>,
+    env_file: Option<PathBuf>,
+    clone: PaneClone,
+) -> Result<NewAgentReq, ApiError> {
+    let req = recreate_request(sandbox, stored, pane, env_file)?;
+    if let Some(project) = &req.project {
+        match (pane, clone) {
+            (_, PaneClone::Copied) => return Err(conflict(RECREATE_NOT_GIT)),
+            (None, _) | (_, PaneClone::Missing) => return Err(conflict(RECREATE_NO_PANE)),
+            (Some(_), PaneClone::Git) => {}
+        }
+        if let Some(branch) = &req.branch {
+            check_resume_branch(project, branch)?;
+        }
+    }
+    Ok(req)
+}
+
+/// Whether `branch` can be resumed in `project`'s clone: the project is a
+/// git repository (a plain folder is copied into its clone, which the
+/// teardown deletes with the work in it) and `branch` is not a branch the
 /// project (or one of its repos) has checked out, which the clone already
 /// has under that name. Checked before a recreate kills anything.
 pub fn check_resume_branch(project: &Path, branch: &str) -> Result<(), ApiError> {
@@ -567,7 +620,7 @@ pub fn check_resume_branch(project: &Path, branch: &str) -> Result<(), ApiError>
         sandbox::ProjectLayout::MultiRepo { repos, .. } => {
             repos.iter().map(|r| r.current_branch.clone()).collect()
         }
-        sandbox::ProjectLayout::NoGit => Vec::new(),
+        sandbox::ProjectLayout::NoGit => return Err(conflict(RECREATE_NOT_GIT)),
     };
     if checked_out.iter().any(|b| b == branch) {
         return Err(conflict(format!(

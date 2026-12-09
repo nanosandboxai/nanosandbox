@@ -236,6 +236,9 @@ pub struct SandboxEnv {
     pub env_file_error: Option<String>,
     /// Changed since the sandbox was created: applies when it is recreated.
     pub pending: bool,
+    /// Why Apply and recreate would be refused (no saved request, a
+    /// project that isn't a git repository, …), or `None` when it can run.
+    pub recreate_blocked: Option<String>,
 }
 
 /// A line of a `.env` file the import does not take, and why.
@@ -1167,6 +1170,7 @@ impl SandboxEnvStore {
             env_file: file.env_file.map(|p| p.display().to_string()),
             env_file_error,
             pending: file.pending,
+            recreate_blocked: None,
         })
     }
 }

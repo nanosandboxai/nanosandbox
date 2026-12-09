@@ -17,4 +17,9 @@ env_file_error: string | null,
 /**
  * Changed since the sandbox was created: applies when it is recreated.
  */
-pending: boolean, };
+pending: boolean, 
+/**
+ * Why Apply and recreate would be refused (no saved request, a
+ * project that isn't a git repository, …), or `None` when it can run.
+ */
+recreate_blocked: string | null, };

@@ -181,6 +181,21 @@ describe("nsb-env-editor", () => {
     await vi.waitFor(() => expect(recreated).toBe(1));
   });
 
+  it("a_blocked_recreate_is_disabled_with_its_reason", async () => {
+    const why = "This sandbox's project folder isn't a git repository, so its work can't be carried over. Recreating would discard it.";
+    const el = await editor({ own: [row("A")], pending: true, recreate: true, recreateBlocked: why });
+    const b = btnText(el, "Apply and recreate") as (HTMLElement & { disabled: boolean }) | undefined;
+    expect(b?.disabled).toBe(true);
+    expect(b?.getAttribute("title")).toBe(why);
+    b?.click();
+    await el.updateComplete;
+    expect(root(el).querySelector<NsbDialog>("nsb-dialog.recreate")?.open).toBe(false);
+    el.recreateBlocked = "";
+    await el.updateComplete;
+    expect(b?.disabled).toBe(false);
+    expect(b?.hasAttribute("title")).toBe(false);
+  });
+
   it("a_failed_recreate_is_a_plain_notification", async () => {
     const el = await editor({ own: [row("A")], pending: true, recreate: true });
     const stopping = "The old sandbox is still stopping. Try Apply and recreate again in a moment.";

@@ -196,8 +196,12 @@ and *Apply and recreate* applies them: after you confirm, the sandbox stops
 and is created again with the same name, agent, model, resources, project
 and branch, in the same pane. Its terminal session restarts; its project
 branch and committed work are kept (uncommitted changes are committed first),
-and the new sandbox continues from them. If the old sandbox takes long to
-stop, the app says so: try again in a moment.
+and the new sandbox continues from them. A headless sandbox runs its saved
+prompt again on that branch. If the old sandbox takes long to stop, the app
+says so: try again in a moment. *Apply and recreate* is unavailable (its
+tooltip says why) when the project folder isn't a git repository (the
+sandbox's work would be discarded), when the app has no record of how the
+sandbox was created, or when no pane holds the sandbox's project clone.
 
 While the sandbox starts, its new pane lists what happens: Cloning project,
 Preparing sandbox, Checking resources, Image (`cached`, or the pull's progress

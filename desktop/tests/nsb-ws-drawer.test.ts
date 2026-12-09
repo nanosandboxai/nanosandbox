@@ -59,7 +59,8 @@ const ENV: SandboxEnv = {
   ],
   env_file: null,
   env_file_error: null,
-  pending: false
+  pending: false,
+  recreate_blocked: null
 };
 
 const ALL_CAPS = ["lifecycle", "exec_pty", "metrics", "snapshots", "fs", "fs_write_relay"];

@@ -558,7 +558,9 @@ on an edit keeps the stored value), `env_var_delete(name)`,
 per sandbox `sandbox_env_get(name)` (own and inherited rows, each with its
 source), `sandbox_env_set(name, var)`, `sandbox_env_delete(name, key)`,
 `sandbox_env_file_set(name, path?)`, `sandbox_env_import_apply(name, path,
-picks)` and `sandbox_recreate(name)`.
+picks)` and `sandbox_recreate(name)`. `SandboxEnv.recreate_blocked` is why
+Apply and recreate would be refused up front (below), or `null`; the panel
+disables the button with it as the tooltip.
 
 Changing a running sandbox's variables. The runtime's `restart` re-boots the
 sandbox's stored config, which cannot take a new environment, so a change is
@@ -575,13 +577,34 @@ new pane when none shows it). The new clone's branch **resumes** at that saved
 ref (`sandbox::BranchStrategy::Resume`, `CreateAgent.resume_branch`; HEAD when
 there is none), so the earlier commits are in it and its next fetch-back only
 moves the ref forward. Only one recreate of a sandbox runs at a time (a
-second is refused). Refused up front, before anything is stopped: a sandbox
-with a project but no recorded branch ("This sandbox has no recorded project
-branch, so its work can't be carried over.") and a branch that is the
-project's checked-out branch. In a multi-repo project every sub-repo resumes
-the pane's branch name; a sub-repo whose branch got a `-2` suffix at creation
-has no saved ref under that name and starts at its HEAD (its own saved ref
-`refs/nanosb/<name>-2` is kept, not overwritten). A kill or teardown failure is returned (the clone is kept
+second is refused). A headless sandbox is created again with its saved
+prompt, so the agent runs that prompt again on the resumed branch. Refused up
+front, before anything is stopped:
+
+- a sandbox with no saved creation request (one created before requests
+  were saved): "There's no record of how this sandbox was created, so it
+  can't be recreated with the same settings." — recreating it from its pane
+  alone would reset its image, resources, permissions, `--use-env` and
+  run-as-root to the defaults;
+- a project that is not a git repository (the project folder detects as no
+  git, or the pane's clone is its own repository): "This sandbox's project
+  folder isn't a git repository, so its work can't be carried over.
+  Recreating would discard it." — a plain folder is copied into the clone,
+  which is the only copy of the sandbox's work and is deleted at teardown;
+- a sandbox with a project whose clone no pane holds — no pane, or a pane
+  still starting or only attached ("This sandbox's project clone isn't open
+  in a pane, so its work can't be saved before it is recreated."): its clone
+  is torn down, and its work saved, only through that pane;
+- a project but no recorded branch ("This sandbox has no recorded project
+  branch, so its work can't be carried over.") and a branch that is the
+  project's checked-out branch.
+
+In a multi-repo project every sub-repo resumes the pane's branch name. A
+sub-repo whose branch got a `-2` suffix at creation is recreated on the base
+name instead: it resumes `refs/nanosb/<name>` when that sub-repo has one —
+possibly another sandbox's saved work — and otherwise starts at its HEAD; its
+own saved ref `refs/nanosb/<name>-2` is kept, not overwritten (its later
+fetch-backs go to `refs/nanosb/<name>`). A kill or teardown failure is returned (the clone is kept
 and nothing is recreated); an old supervisor still running after 15 s gives
 "The old sandbox is still stopping. Try Apply and recreate again in a
 moment." (the pane shows it; the saved variables stay pending); the create's
