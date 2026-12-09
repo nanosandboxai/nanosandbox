@@ -215,6 +215,16 @@ pub fn docker_auth_json(auths: &[DockerRegistryAuth]) -> serde_json::Value {
     serde_json::json!({ "auths": map })
 }
 
+/// Mode of `DOCKER_CONFIG_DIR`: setgid 2770 when it is group-owned by
+/// `developer` (so `docker login` and buildx can write there), else root 0750.
+pub fn docker_config_dir_mode(developer_group: bool) -> u32 {
+    if developer_group {
+        0o2770
+    } else {
+        0o750
+    }
+}
+
 /// Parse the `NANOSB_DOCKER_AUTH` env value. The error never echoes the input
 /// (it holds passwords).
 pub fn registry_auths_from_env(raw: &str) -> Result<Vec<DockerRegistryAuth>, String> {
@@ -441,6 +451,12 @@ mod tests {
             username: user.to_string(),
             password: pass.to_string(),
         }
+    }
+
+    #[test]
+    fn docker_config_dir_is_group_writable_only_with_developer() {
+        assert_eq!(docker_config_dir_mode(true), 0o2770);
+        assert_eq!(docker_config_dir_mode(false), 0o750);
     }
 
     #[test]

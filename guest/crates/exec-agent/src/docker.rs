@@ -5,8 +5,9 @@
 
 use crate::diag;
 use exec_agent::docker_plan::{
-    bridge_precheck, daemon_json, data_disk_tag, docker_auth_json, dockerd_args, ext4_fs_bytes,
-    mount_fstype, needs_resize, ping_ok, plan_disk, select_data_disk, DiskAction, RestartBudget,
+    bridge_precheck, daemon_json, data_disk_tag, docker_auth_json, docker_config_dir_mode,
+    dockerd_args, ext4_fs_bytes, mount_fstype, needs_resize, ping_ok, plan_disk, select_data_disk,
+    DiskAction, RestartBudget,
 };
 use nanosb_protocol::types::{DockerState, DockerStatus};
 use runtime_config::{DockerConfig, DockerNetwork};
@@ -262,9 +263,12 @@ fn write_daemon_json(cfg: &DockerConfig) {
 
 /// Write the Docker client config with the registry auths to
 /// `DOCKER_CONFIG_DIR/config.json` on the `/run` tmpfs: atomically (a temp
-/// file, then rename), mode 0640, group `developer` when it exists. Refuses
-/// unless `/run` is a tmpfs, so the credentials never reach a disk. Returns
-/// whether the file is in place.
+/// file, then rename), mode 0640, group `developer` when it exists. The
+/// directory is 2770 `root:developer` so the workload's `docker login` and
+/// buildx can write their state there (root 0750 without the group). Refuses
+/// unless `/run` is a tmpfs, so this copy stays off the guest disks; the same
+/// credentials also sit in the boot env file (`/agent/env`), like every
+/// sandbox secret. Returns whether the file is in place.
 fn write_docker_auth_config(auths: &[runtime_config::DockerRegistryAuth]) -> bool {
     use std::io::Write as _;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -276,9 +280,20 @@ fn write_docker_auth_config(auths: &[runtime_config::DockerRegistryAuth]) -> boo
     }
     let dir = std::path::Path::new(runtime_config::DOCKER_CONFIG_DIR);
     let gid = group_gid("developer");
+    if gid.is_none() {
+        diag(&format!(
+            "docker: group 'developer' not found; {} stays root-only (0750)",
+            runtime_config::DOCKER_CONFIG_DIR
+        ));
+    }
     let result = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o750))?;
+        // chown before chmod: chown clears the setgid bit.
+        if let Some(gid) = gid {
+            chown_group(dir, gid)?;
+        }
+        let dir_mode = docker_config_dir_mode(gid.is_some());
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(dir_mode))?;
         let body = serde_json::to_vec(&docker_auth_json(auths)).map_err(std::io::Error::other)?;
         let tmp = dir.join(".config.json.tmp");
         let _ = std::fs::remove_file(&tmp);
@@ -291,7 +306,6 @@ fn write_docker_auth_config(auths: &[runtime_config::DockerRegistryAuth]) -> boo
         f.sync_all()?;
         drop(f);
         if let Some(gid) = gid {
-            chown_group(dir, gid)?;
             chown_group(&tmp, gid)?;
         }
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o640))?;
@@ -626,7 +640,7 @@ pub fn bootstrap(cfg: DockerConfig) {
     }
     ensure_runtime_dirs();
     ensure_run_tmpfs();
-    // Only after the /run tmpfs exists: the credentials must never hit a disk.
+    // Only after the /run tmpfs exists, so this copy never lands on a guest disk.
     let auth_ready =
         !cfg.registry_auths.is_empty() && write_docker_auth_config(&cfg.registry_auths);
     ensure_cgroup2();

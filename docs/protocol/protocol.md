@@ -283,7 +283,9 @@ depend on the runtime crate.
   When `docker.enabled` is true, every entry with both `username` and
   `password` also authenticates the in-VM Docker daemon: the credentials reach
   the guest through the boot env (the secrets channel, `NANOSB_DOCKER_AUTH`),
-  never `config.json` or `NANOSB_DOCKER`, and the guest writes them to
+  never `config.json` or `NANOSB_DOCKER`. Like sandbox secrets they rest in
+  plaintext in the boot env file (host `<sandbox_dir>/agent/env`, mode 0600;
+  guest `/agent/env`), and the guest writes them to
   `/run/nanosb/docker/config.json` on the `/run` tmpfs (mode 0640, group
   `developer`). The workload gets `DOCKER_CONFIG=/run/nanosb/docker`.
 - **`DockerState`** — `starting` | `ready` | `restarting` | `failed` | `stopped`.

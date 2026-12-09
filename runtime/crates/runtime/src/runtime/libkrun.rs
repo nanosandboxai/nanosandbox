@@ -159,6 +159,25 @@ fn docker_guest_env(
     }
 }
 
+/// Write the boot env file (it holds sandbox secrets and registry credentials)
+/// owner-only: any previous file is removed and the new one is created 0600, so
+/// it is never readable by others, not even briefly.
+fn write_private_env_file(path: &std::path::Path, body: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt;
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(body)
+}
+
 /// Build the optional `DOCKER_HOST` guest env pair when Docker is enabled.
 fn docker_host_env(docker: Option<&DockerConfig>) -> Option<(String, String)> {
     docker
@@ -1191,7 +1210,7 @@ impl LibkrunRuntime {
                     encoded.extend_from_slice(value.as_bytes());
                     encoded.push(0);
                 }
-                std::fs::write(&host_path, &encoded)
+                write_private_env_file(&host_path, &encoded)
                     .map_err(|e| format!("failed to write {}: {}", host_path.display(), e))?;
                 Ok::<String, String>(format!("{}/env", agent_mount.target))
             })
@@ -2848,6 +2867,23 @@ mod tests {
         assert_eq!(disk.get("kind").unwrap().as_str().unwrap(), "disk");
         assert_eq!(disk.get("tag").unwrap().as_str().unwrap(), "disk0");
         assert_eq!(disk.get("fstype").unwrap().as_str().unwrap(), "ext4");
+    }
+
+    #[test]
+    fn private_env_file_is_owner_only_even_when_replacing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("env");
+        std::fs::write(&path, b"OLD=1\0").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private_env_file(&path, b"K=v\0").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), b"K=v\0");
+        std::fs::remove_file(&path).unwrap();
+        write_private_env_file(&path, b"").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[test]

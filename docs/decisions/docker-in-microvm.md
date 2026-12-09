@@ -90,22 +90,40 @@ and how each is contained.
   Docker storage directory, image layers, or container metadata. `preload_images`
   must not embed secret material, and registry mirror / insecure-registry
   entries must not carry `userinfo@`; both are rejected by `validate()`.
-- **Registry credentials authenticate the daemon without touching disk.** There
-  is no Docker-specific credential field: `spec_to_config` copies every
-  `SandboxSpec.registry[]` entry with both `username` and `password` into
-  `DockerConfig.registry_auths` when Docker is enabled (`DockerRegistryAuth`'s
-  `Debug` redacts the password). `extract_boot_env` moves them into the boot env
-  as `NANOSB_DOCKER_AUTH` (plus `DOCKER_CONFIG=/run/nanosb/docker` unless the
-  user set it), the same out-of-band channel as sandbox secrets, so
+- **Registry credentials authenticate the daemon through the secrets
+  channel.** There is no Docker-specific credential field: `spec_to_config`
+  copies every `SandboxSpec.registry[]` entry with both `username` and
+  `password` into `DockerConfig.registry_auths` when Docker is enabled
+  (`DockerRegistryAuth`'s `Debug` redacts the password). `extract_boot_env`
+  moves them into the boot env as `NANOSB_DOCKER_AUTH` (plus
+  `DOCKER_CONFIG=/run/nanosb/docker` unless the user set it), so
   `config.json`, `deploy.json`, the supervisor argv and `NANOSB_DOCKER` never
   carry them; the runtime strips any left on the config before building
-  `NANOSB_DOCKER`. Like other secrets they reach the guest in the agent-share env
-  file, not on the kernel command line. The exec-agent reads and unsets
-  `NANOSB_DOCKER_AUTH` (exec sessions do not inherit it), then writes
-  `/run/nanosb/docker/config.json` atomically, mode 0640, group `developer` when
-  it exists, only once `/run` is a tmpfs; preload pulls run with
-  `DOCKER_CONFIG=/run/nanosb/docker`. Credentials are not re-resolved on
-  `nanosb restart` (the helper records no origin for them).
+  `NANOSB_DOCKER`. They are not on the kernel command line.
+  **At rest they are in plaintext in three places — the same exposure sandbox
+  secrets already have:**
+  - host `<sandbox_dir>/agent/env`, the boot env file (written owner-only
+    0600, inside the 0700 sandbox dir; it is not removed after boot);
+  - guest `/agent/env`, the same file seen through the read-write `agent`
+    virtiofs share. The guest kernel enforces its 0600 mode against the host
+    owner's uid, so guest root can read it, and so can a guest user whose uid
+    equals the host owner's uid (for example uid 1000 on a Linux host);
+  - guest `/run/nanosb/docker/config.json` on the `/run` tmpfs, mode 0640,
+    group `developer` when that group exists.
+
+  The workload's own environment also carries `NANOSB_DOCKER_AUTH` (init
+  loads the env file for it); the exec-agent unsets it, so exec sessions do
+  not inherit it. The exec-agent writes `config.json` atomically, and only
+  once `/run` is a tmpfs, so the Docker copy never lands on the data disk.
+  `/run/nanosb/docker` is setgid 2770 `root:developer`, so the workload's
+  `docker login` and buildx can keep state under `DOCKER_CONFIG`; without a
+  `developer` group it stays root 0750 and the guest logs why. Preload pulls
+  run with `DOCKER_CONFIG=/run/nanosb/docker`. Remaining edges:
+  `DOCKER_CONFIG` is exported to the workload even when the guest refused or
+  failed to write `config.json` (the Docker CLI then finds no credentials), and
+  credentials are not re-resolved on `nanosb restart` (the helper records no
+  origin for them). Unlinking `agent/env` after boot is a follow-up for the
+  whole secrets channel.
 
 ## 4. Current state (Tier 1 daemon + Tier 2 bridge networking)
 
