@@ -73,6 +73,14 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stro
 .crumbs .c{padding:3px 7px;border-radius:6px}
 .crumbs .c:hover{background:rgba(255,255,255,.05)}
 .crumbs .s{color:var(--text-muted)}
+/* A · the joined command group: project │ search │ New sandbox ▾ */
+.cmd{display:flex;align-items:stretch;height:30px;width:680px;max-width:100%;border:1px solid var(--border);border-radius:8px;background:var(--bg-input)}
+.cmd .proj{border:0;border-right:1px solid var(--border);border-radius:7px 0 0 7px;padding:0 10px}
+.cmd .proj.focus{box-shadow:inset 0 0 0 1px var(--border-focus)}
+.cmd .search{flex:1;min-width:0;border:0;border-radius:0;background:transparent;padding:0 10px;white-space:nowrap;overflow:hidden}
+.cmd .split{margin:-1px -1px -1px 0}
+.cmd .split .btn{border-radius:0}.cmd .split .btn:last-child{border-radius:0 8px 8px 0}
+.cmd .pop{display:flex}
 </style>
 </head>
 <body>
@@ -112,32 +120,31 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stro
 <div class="stage">
 
 <!-- A -->
-<section class="v on" id="A" data-note="<b>A · Unified bar.</b> One 42 px bar we draw ourselves (native title bar hidden). Window controls on the left as our own small dots (grey, coloured on hover, macOS order) — same look in full screen, no white native strip. Project switcher shows project + branch, search fills the middle, New sandbox is a split button (▾ = Import sandbox.yml). Closest to today, cleanest upgrade.">
+<section class="v on" id="A" data-note="<b>A · Unified bar.</b> One 42 px bar we draw ourselves (native title bar hidden). Window controls on the left as our own small dots (grey, coloured on hover, macOS order) — same look in full screen, no white native strip. Project, search and New sandbox are joined into one centred command group: project + branch (opens the project menu) │ search (opens the ⌘K palette) │ the coral “＋ New sandbox ▾” split button at its right end (▾ = Import sandbox.yml). Notifications stay on the right. Closest to today, cleanest upgrade.">
   <div class="cap">Window</div>
   <div class="win"><header class="bar">
     <span class="dots"><i></i><i></i><i></i></span>
     <span class="sep"></span>
-    <span class="proj"><svg class="i"><use href="#folder"/></svg><b>nanosandbox</b><span class="br">⎇ main</span><svg class="i" style="width:12px;height:12px"><use href="#chev"/></svg></span>
     <span class="drag"></span>
-    <span class="search" style="width:420px"><svg class="i"><use href="#search"/></svg>Search sandboxes, files, /commands…<span class="kbd" style="margin-left:auto">⌘K</span></span>
+    <span class="cmd"><span class="proj"><svg class="i"><use href="#folder"/></svg><b>nanosandbox</b><span class="br">⎇ main</span><svg class="i" style="width:12px;height:12px"><use href="#chev"/></svg></span><span class="search"><svg class="i"><use href="#search"/></svg>Search sandboxes, files, /commands…<span class="kbd" style="margin-left:auto">⌘K</span></span><span class="split"><span class="btn primary"><svg class="i"><use href="#plus"/></svg>New sandbox</span><span class="btn primary"><svg class="i"><use href="#chev"/></svg></span></span></span>
     <span class="drag"></span>
     <span class="btn icon"><svg class="i"><use href="#bell"/></svg></span>
-    <span class="split"><span class="btn primary"><svg class="i"><use href="#plus"/></svg>New sandbox</span><span class="btn primary"><svg class="i"><use href="#chev"/></svg></span></span>
   </header><div class="body"><div slot="rail"></div><div class="content"><div class="ph">Workspace</div></div></div></div>
   <div class="cap">Hover on window controls · project menu open</div>
   <div class="win" style="height:330px"><header class="bar">
     <span class="dots color"><i></i><i></i><i></i></span>
     <span class="sep"></span>
-    <span class="pop"><span class="proj" style="border-color:var(--border-focus)"><svg class="i"><use href="#folder"/></svg><b>nanosandbox</b><span class="br">⎇ main</span><svg class="i" style="width:12px;height:12px"><use href="#chev"/></svg></span>
+    <span class="drag"></span>
+    <span class="cmd"><span class="pop"><span class="proj focus"><svg class="i"><use href="#folder"/></svg><b>nanosandbox</b><span class="br">⎇ main</span><svg class="i" style="width:12px;height:12px"><use href="#chev"/></svg></span>
       <div class="menu"><div class="q"><svg class="i"><use href="#search"/></svg>Filter projects…</div>
         <div class="it"><b>All projects</b><span class="d">4 sandboxes</span></div>
         <div class="gl">Recent</div>
         <div class="it on"><svg class="i"><use href="#folder"/></svg>nanosandbox<span class="d">⎇ main · 3</span></div>
         <div class="it"><svg class="i"><use href="#folder"/></svg>cloud<span class="d">⎇ dev · 1</span></div>
         <div class="it"><svg class="i"><use href="#folder"/></svg>nanosandbox-shim<span class="d">—</span></div>
-        <div class="it" style="border-top:1px solid var(--border-subtle);margin-top:4px"><svg class="i"><use href="#plus"/></svg>Open folder…<span class="d">⌘O</span></div></div></span>
-    <span class="drag"></span><span class="search" style="width:420px"><svg class="i"><use href="#search"/></svg>Search sandboxes, files, /commands…<span class="kbd" style="margin-left:auto">⌘K</span></span><span class="drag"></span>
-    <span class="btn icon"><svg class="i"><use href="#bell"/></svg></span><span class="split"><span class="btn primary"><svg class="i"><use href="#plus"/></svg>New sandbox</span><span class="btn primary"><svg class="i"><use href="#chev"/></svg></span></span>
+        <div class="it" style="border-top:1px solid var(--border-subtle);margin-top:4px"><svg class="i"><use href="#plus"/></svg>Open folder…<span class="d">⌘O</span></div></div></span><span class="search"><svg class="i"><use href="#search"/></svg>Search sandboxes, files, /commands…<span class="kbd" style="margin-left:auto">⌘K</span></span><span class="split"><span class="btn primary"><svg class="i"><use href="#plus"/></svg>New sandbox</span><span class="btn primary"><svg class="i"><use href="#chev"/></svg></span></span></span>
+    <span class="drag"></span>
+    <span class="btn icon"><svg class="i"><use href="#bell"/></svg></span>
   </header><div class="body"><div slot="rail"></div><div class="content"><div class="ph">Workspace</div></div></div></div>
 </section>
 

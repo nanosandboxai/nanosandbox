@@ -36,10 +36,11 @@ export function menuItems(paths: readonly string[], branches: ReadonlyMap<string
 
 /**
  * The 42 px unified toolbar (Variant A of design/sketches/toolbar-variants.html),
- * left to right: our window controls · separator · project pill (folder,
- * bold name, violet `⎇ branch`, chevron) · drag space · the ≈420 px search
- * field (opens the palette) · drag space · notifications bell · split
- * "＋ New sandbox | ▾". Empty space and separators drag the window; a
+ * left to right: our window controls · separator · drag space · the joined
+ * ≈680 px command group (project segment: folder, bold name, violet
+ * `⎇ branch`, chevron │ search segment, opens the palette │ the split
+ * "＋ New sandbox | ▾" at its right end) · drag space · notifications bell.
+ * Empty space and separators drag the window; a
  * double-click there toggles maximised. Fires `nsb-select-project` (detail:
  * path or null for all), `nsb-open-folder`, `nsb-open-palette`,
  * `nsb-new-agent` and `nsb-import`.
@@ -101,8 +102,20 @@ export class NsbTitlebar extends LitElement {
         align-self: stretch;
         min-width: 0;
       }
+      /* Project │ search │ New sandbox, joined into one control. */
+      .cmd {
+        display: flex;
+        align-items: stretch;
+        flex: 0 1 680px;
+        min-width: 0;
+        height: 30px;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        background: var(--bg-input);
+      }
       .pop {
         position: relative;
+        display: flex;
         flex: none;
         min-width: 0;
       }
@@ -110,9 +123,10 @@ export class NsbTitlebar extends LitElement {
         display: flex;
         align-items: center;
         gap: 7px;
-        padding: 4px 10px;
-        border: 1px solid var(--border);
-        border-radius: 7px;
+        padding: 0 10px;
+        border: 0;
+        border-right: 1px solid var(--border);
+        border-radius: 7px 0 0 7px;
         background: transparent;
         color: var(--text-subtle);
         font: 12px/1.45 var(--sans);
@@ -121,8 +135,9 @@ export class NsbTitlebar extends LitElement {
         max-width: 280px;
       }
       .proj[aria-expanded="true"],
-      .proj:focus-visible {
-        border-color: var(--border-focus);
+      .proj:focus-visible,
+      .search:focus-visible {
+        box-shadow: inset 0 0 0 1px var(--border-focus);
         outline: 0;
       }
       .proj b {
@@ -139,13 +154,12 @@ export class NsbTitlebar extends LitElement {
         display: flex;
         align-items: center;
         gap: 8px;
-        width: 420px;
-        min-width: 160px;
-        flex: 0 1 420px;
-        padding: 5px 10px;
-        border: 1px solid var(--border);
-        border-radius: 7px;
-        background: var(--bg-input);
+        flex: 1 1 auto;
+        min-width: 120px;
+        padding: 0 10px;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
         color: var(--text-muted);
         font: 12px/1.45 var(--sans);
         text-align: left;
@@ -153,16 +167,16 @@ export class NsbTitlebar extends LitElement {
         overflow: hidden;
         cursor: text;
       }
-      .search:focus-visible {
-        border-color: var(--border-focus);
-        outline: 0;
-      }
       .search .ph {
         overflow: hidden;
         text-overflow: ellipsis;
       }
       .search .kbd {
         margin-left: auto;
+      }
+      /* The coral split button closes the group over its border. */
+      nsb-split-button {
+        margin: -1px -1px -1px 0;
       }
     `
   ];
@@ -244,25 +258,27 @@ export class NsbTitlebar extends LitElement {
     return html`
       <nsb-window-controls></nsb-window-controls>
       <span class="sep" data-tauri-drag-region></span>
-      <span class="pop">
-        <button
-          class="proj"
-          aria-haspopup="menu"
-          aria-expanded=${this.open ? "true" : "false"}
-          title=${pill ? pill.path : "Show the panes of every project"}
-          @click=${() => void this.toggleMenu()}
-        >
-          ${barIcon("folder")}<b>${pill ? pill.name : "All projects"}</b>${pill?.branch ? html`<span class="br">⎇ ${pill.branch}</span>` : nothing}${barIcon("chev", "i chev")}
-        </button>
-        ${this.renderMenu()}
-      </span>
       <span class="drag" data-tauri-drag-region></span>
-      <button class="search" title="Command palette (${paletteShortcut()})" @click=${() => this.fire("nsb-open-palette", "")}>
-        ${barIcon("search")}<span class="ph">Search sandboxes, files, /commands…</span><span class="kbd">${paletteShortcut()}</span>
-      </button>
+      <div class="cmd">
+        <span class="pop">
+          <button
+            class="proj"
+            aria-haspopup="menu"
+            aria-expanded=${this.open ? "true" : "false"}
+            title=${pill ? pill.path : "Show the panes of every project"}
+            @click=${() => void this.toggleMenu()}
+          >
+            ${barIcon("folder")}<b>${pill ? pill.name : "All projects"}</b>${pill?.branch ? html`<span class="br">⎇ ${pill.branch}</span>` : nothing}${barIcon("chev", "i chev")}
+          </button>
+          ${this.renderMenu()}
+        </span>
+        <button class="search" title="Command palette (${paletteShortcut()})" @click=${() => this.fire("nsb-open-palette", "")}>
+          ${barIcon("search")}<span class="ph">Search sandboxes, files, /commands…</span><span class="kbd">${paletteShortcut()}</span>
+        </button>
+        <nsb-split-button joined></nsb-split-button>
+      </div>
       <span class="drag" data-tauri-drag-region></span>
       <nsb-notifications></nsb-notifications>
-      <nsb-split-button></nsb-split-button>
     `;
   }
 }

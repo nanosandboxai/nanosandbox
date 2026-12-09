@@ -335,13 +335,14 @@ View → Toggle Full Screen (⌃⌘F) items act on the window (the page never
 handles ⌘M / ⌃⌘F); on Linux the page handles Ctrl+Shift+M / Ctrl+Shift+F.
 ⌘Q quits as before.
 
-The rest of the bar, left to right: a separator, the project pill (see
-[Workspace layouts](#workspace-layouts) → *Project switcher*), empty space, the
-centred search field (≈420 px, *Search sandboxes, files, /commands…*, ⌘K —
-it opens the command palette), empty space, the notifications bell and the
-split primary button **＋ New sandbox | ▾** (▾: *New sandbox… ⌘N* and
-*Import sandbox.yml…*, which opens the [import sheet](#import-sandboxyml)
-over the current view). The bell lists this session's notices, newest first
+The rest of the bar, left to right: a separator, empty space, one centred
+command group (≈680 px) that joins three controls — the project segment (see
+[Workspace layouts](#workspace-layouts) → *Project switcher*) │ the search
+segment (*Search sandboxes, files, /commands…*, ⌘K — it opens the command
+palette) │ the split primary button **＋ New sandbox | ▾** at its right end
+(▾: *New sandbox… ⌘N* and *Import sandbox.yml…*, which opens the
+[import sheet](#import-sandboxyml) over the current view) — then empty space
+and the notifications bell. The bell lists this session's notices, newest first
 — the core's background notices (`app://notice` and the ones raised before
 the page loaded: leftover-clone cleanup, reconcile results, settings
 fallbacks, commit-poller messages; the Workspace's output area shows them

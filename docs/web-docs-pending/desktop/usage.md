@@ -101,8 +101,8 @@ terminal pane, and plain Tab always does on both platforms. Settings → Termina
 
 ### Project switcher
 
-The toolbar shows the selected project as a pill: folder icon, name and
-`⎇ <branch>`. Its menu has a filter field, *All projects* (with how many
+The toolbar's centred command group starts with the selected project:
+folder icon, name and `⎇ <branch>`. Its menu has a filter field, *All projects* (with how many
 sandboxes there are), your recent projects (each with its branch and
 sandbox count) and *Open folder…* (⌘O, Ctrl+Shift+O on Linux). Use the
 arrow keys and Enter, or Esc to close it. With a project selected, the
@@ -111,8 +111,9 @@ New sandbox starts in it. The choice is remembered.
 
 ### Toolbar
 
-Next to the project pill: the search field (opens the command palette, ⌘K),
-the bell and **＋ New sandbox**. The bell lists this session's notifications
+The project, the search field (opens the command palette, ⌘K) and
+**＋ New sandbox** are joined into one group in the middle of the toolbar;
+the bell sits at the right. The bell lists this session's notifications
 — background notices such as leftover clones cleaned up at launch, and
 errors — with a dot while there are unread ones. The ▾ beside New sandbox
 offers *New sandbox…* and *Import sandbox.yml…*.

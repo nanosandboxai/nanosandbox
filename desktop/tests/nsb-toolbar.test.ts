@@ -73,7 +73,11 @@ describe("toolbar", () => {
   it("lays_out_the_bar_in_the_sketch_order", async () => {
     const bar = await mountBar();
     const parts = [...(bar.shadowRoot?.children ?? [])].filter((c) => c.tagName !== "STYLE").map((c) => c.className || c.tagName.toLowerCase());
-    expect(parts).toEqual(["nsb-window-controls", "sep", "pop", "drag", "search", "drag", "nsb-notifications", "nsb-split-button"]);
+    expect(parts).toEqual(["nsb-window-controls", "sep", "drag", "cmd", "drag", "nsb-notifications"]);
+    // Project │ search │ New sandbox are one joined group.
+    const group = [...(bar.shadowRoot?.querySelector(".cmd")?.children ?? [])].map((c) => c.className || c.tagName.toLowerCase());
+    expect(group).toEqual(["pop", "search", "nsb-split-button"]);
+    expect(bar.shadowRoot?.querySelector("nsb-split-button")?.hasAttribute("joined")).toBe(true);
     // Empty space and separators drag the window; controls do not.
     const drag = [...(bar.shadowRoot?.querySelectorAll("[data-tauri-drag-region]") ?? [])].map((e) => e.className);
     expect(drag).toEqual(["sep", "drag", "drag"]);

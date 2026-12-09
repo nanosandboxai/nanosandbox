@@ -239,7 +239,11 @@ describe("nsb-shell", () => {
     const search = root?.querySelector<HTMLElement>(".search");
     expect(search?.textContent?.replace(/\s+/g, " ").trim()).toBe("Search sandboxes, files, /commands…⌘K");
     const parts = [...(root?.children ?? [])].filter((c) => c.tagName !== "STYLE").map((c) => c.className || c.tagName.toLowerCase());
-    expect(parts).toEqual(["nsb-window-controls", "sep", "pop", "drag", "search", "drag", "nsb-notifications", "nsb-split-button"]);
+    expect(parts).toEqual(["nsb-window-controls", "sep", "drag", "cmd", "drag", "nsb-notifications"]);
+    // Project │ search │ New sandbox are one joined group.
+    const group = [...(root?.querySelector(".cmd")?.children ?? [])].map((c) => c.className || c.tagName.toLowerCase());
+    expect(group).toEqual(["pop", "search", "nsb-split-button"]);
+    expect(root?.querySelector("nsb-split-button")?.hasAttribute("joined")).toBe(true);
     // The logo lives in the rail; the bar draws no native-control room.
     expect(root?.querySelector("img, .lights")).toBeNull();
     expect(projectName("/a/b/")).toBe("b");

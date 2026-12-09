@@ -14,7 +14,8 @@ export const SPLIT_ITEMS = [
  * The toolbar's split primary button (Variant A): "＋ New sandbox" fires
  * `nsb-new-agent`; "▾" opens a menu of New sandbox… (⌘N) and Import
  * sandbox.yml… (`nsb-import`). The menu takes ↑/↓ (Tab stays inside),
- * Enter and Esc, and closes on an outside click.
+ * Enter and Esc, and closes on an outside click. `joined`: the right end of
+ * the toolbar's command group (square left edge, full group height).
  */
 export class NsbSplitButton extends LitElement {
   static properties = {
@@ -41,6 +42,15 @@ export class NsbSplitButton extends LitElement {
         border-radius: 0 7px 7px 0;
         border-left: 1px solid rgba(0, 0, 0, 0.25);
         padding: 5px 7px;
+      }
+      :host([joined]) {
+        align-self: stretch;
+      }
+      :host([joined]) .btn.main {
+        border-radius: 0;
+      }
+      :host([joined]) .btn.more {
+        border-radius: 0 8px 8px 0;
       }
       .menu {
         right: 0;

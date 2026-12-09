@@ -38,6 +38,10 @@ body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-fon
 .proj{display:flex;align-items:center;gap:6px;padding:3px 10px;border:1px solid var(--border);border-radius:6px;color:var(--text-subtle);font-size:12px}
 .proj b{color:var(--text);font-weight:500}
 .search{margin-left:auto;margin-right:auto;width:380px;display:flex;align-items:center;gap:8px;padding:4px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg-input);color:var(--text-muted);font-size:12px}
+.cmd{margin:0 auto;display:flex;align-items:stretch;height:28px;width:680px;max-width:100%;border:1px solid var(--border);border-radius:7px;background:var(--bg-input);overflow:hidden}
+.cmd .proj{border:0;border-right:1px solid var(--border);border-radius:0;padding:0 10px}
+.cmd .search{flex:1;min-width:0;width:auto;margin:0;white-space:nowrap;overflow:hidden;border:0;border-radius:0;background:transparent;padding:0 10px}
+.cmd .btn{border-radius:0;margin:-1px -1px -1px 0}
 .kbd{font:11px var(--mono);padding:0 5px;border:1px solid var(--border);border-radius:4px;color:var(--text-muted)}
 .btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);background:var(--bg-elevated);color:var(--text);border-radius:6px;padding:5px 10px;font:500 12px var(--sans);cursor:default;white-space:nowrap}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:#1a0a0c}
@@ -244,9 +248,7 @@ td .muted{color:var(--text-muted)}
 <template id="tpl-title">
   <header class="titlebar">
     <div class="lights"><i></i><i></i><i></i></div>
-    <div class="proj">◇ <b>nanosandbox</b> <span class="muted">· main</span> ▾</div>
-    <div class="search">⌕ Search sandboxes, run /commands… <span class="kbd" style="margin-left:auto">⌘K</span></div>
-    <span class="btn primary">＋ New sandbox</span>
+    <div class="cmd"><div class="proj">◇ <b>nanosandbox</b> <span class="muted">· main</span> ▾</div><div class="search">⌕ Search sandboxes, run /commands… <span class="kbd" style="margin-left:auto">⌘K</span></div><span class="btn primary">＋ New sandbox ▾</span></div>
   </header>
 </template>
 <template id="tpl-status">
