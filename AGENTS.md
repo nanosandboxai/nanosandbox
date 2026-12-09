@@ -179,8 +179,16 @@ config overlay instead of a fork:
   the pinned `linux-6.12.76.tar.xz` (the libkrunfw Makefile skips its own
   download when the tarball already exists), making the build deterministic and
   offline-capable after the first fetch.
-- The CI cache key includes the submodule tree and both CI scripts, so a script
-  change invalidates cached kernels.
+- `runtime/scripts/ci/write-netfilter-marker.sh <built .config> <marker>` runs
+  right after `--built` passes (in `build-all.sh` and the kernel-bundle steps of
+  the workflows) and writes the `libkrunfw.docker-netfilter` marker (content: the
+  kernel version from the `.config` header). The bundle and `install-deps` copy
+  it next to `libkrunfw*`; `runtime::firmware` (`NETFILTER_MARKER`,
+  `docker_netfilter_supported()`) gates the `docker_bridge` capability, the
+  bridge create-time check, and the guest pre-check on it. Keep the marker name
+  in sync across the script, workflows, installer and `firmware.rs`.
+- The CI cache key includes the submodule tree and the enable/check/marker scripts, so a
+  script change invalidates cached kernels.
 - The submodule working tree is expected to be dirty after a build; never commit
   those config edits upstream. Re-run `git submodule update` to reset, then
   rebuild (the script re-applies them).
@@ -198,7 +206,7 @@ config overlay instead of a fork:
 | Install paths / bundles | `scripts/install.sh`, `install-deps/install.sh`, `scripts/package-sdk.sh` |
 | Host/shim supervisor entrypoint (`nanosb supervise`) | `src/main.rs` (`cmd_supervise`), `crates/host/src/deploy.rs`, `docs/runtime-capability-contract.md` |
 | libkrun fork (pin, commits, init-hook env) | `runtime/scripts/build-libkrun.sh` (`LIBKRUN_SHA`), `runtime/scripts/patches/README.md`, `nanosandboxai/libkrun`@`nanosandbox` |
-| libkrunfw carry (submodule pin + Docker netfilter overlay + kernel tarball) | `runtime/deps/libkrunfw` gitlink, `runtime/scripts/ci/enable-docker-netfilter.py`, `runtime/scripts/ci/check-docker-netfilter-config.py`, `runtime/scripts/ci/fetch-kernel-tarball.sh`, `.github/workflows/{deps-build,release}.yml` |
+| libkrunfw carry (submodule pin + Docker netfilter overlay + kernel tarball) | `runtime/deps/libkrunfw` gitlink, `runtime/scripts/ci/enable-docker-netfilter.py`, `runtime/scripts/ci/check-docker-netfilter-config.py`, `runtime/scripts/ci/fetch-kernel-tarball.sh`, `runtime/scripts/ci/write-netfilter-marker.sh`, `runtime/crates/runtime/src/firmware.rs`, `.github/workflows/{deps-build,release}.yml` |
 
 ## License
 

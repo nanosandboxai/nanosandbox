@@ -92,7 +92,7 @@ fn sandboxes_dir() -> PathBuf {
 }
 
 fn capabilities() -> Vec<Capability> {
-    vec![
+    let mut caps = vec![
         Capability::Lifecycle,
         Capability::Exec,
         Capability::Fs,
@@ -105,8 +105,11 @@ fn capabilities() -> Vec<Capability> {
         Capability::Volumes,
         Capability::Snapshots,
         Capability::Docker,
-        Capability::DockerBridge,
-    ]
+    ];
+    if runtime::firmware::docker_netfilter_supported() {
+        caps.push(Capability::DockerBridge);
+    }
+    caps
 }
 
 fn serve(socket: &Path) -> anyhow::Result<()> {

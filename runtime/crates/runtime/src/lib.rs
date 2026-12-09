@@ -43,6 +43,7 @@ pub mod auth;
 pub use runtime_config as config;
 pub mod error;
 pub mod exec;
+pub mod firmware;
 pub mod image;
 pub mod oci;
 pub mod registry;

@@ -34,6 +34,9 @@ build_libkrunfw() {
     make
     if [ -f "linux-6.12.76/.config" ]; then
         python3 "$ROOT_DIR/scripts/ci/check-docker-netfilter-config.py" --built "linux-6.12.76/.config"
+        # Only after the check passed: tell the runtime this firmware supports
+        # Docker bridge networking (marker ships next to libkrunfw).
+        bash "$ROOT_DIR/scripts/ci/write-netfilter-marker.sh" "linux-6.12.76/.config" "$BUILD_DIR/lib/libkrunfw.docker-netfilter"
     fi
     # Copy built library to build/lib/
     find . -name 'libkrunfw*.so*' -o -name 'libkrunfw*.dylib' | head -5 | while read -r f; do

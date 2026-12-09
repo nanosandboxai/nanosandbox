@@ -45,7 +45,9 @@ jobs:
           path: |
             kernel-x86_64.c
             kernel-aarch64.c
-          key: kernel-bundles-${{ hashFiles('runtime/deps/libkrunfw/**', 'runtime/scripts/ci/enable-docker-netfilter.py', 'runtime/scripts/ci/check-docker-netfilter-config.py') }}
+            kernel-x86_64.docker-netfilter
+            kernel-aarch64.docker-netfilter
+          key: kernel-bundles-${{ hashFiles('runtime/deps/libkrunfw/**', 'runtime/scripts/ci/enable-docker-netfilter.py', 'runtime/scripts/ci/check-docker-netfilter-config.py', 'runtime/scripts/ci/write-netfilter-marker.sh') }}
 
       - name: Install kernel build dependencies
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -66,6 +68,7 @@ jobs:
           bash ../../scripts/ci/fetch-kernel-tarball.sh "$PWD"
           make kernel.c -j"$(nproc)"
           python3 ../../scripts/ci/check-docker-netfilter-config.py --built linux-6.12.76/.config
+          bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../kernel-x86_64.docker-netfilter
           cp kernel.c ../../../kernel-x86_64.c
           echo "=== x86_64 kernel.c ==="
           ls -lh ../../../kernel-x86_64.c
@@ -80,6 +83,7 @@ jobs:
           bash ../../scripts/ci/fetch-kernel-tarball.sh "$PWD"
           make kernel.c ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)"
           python3 ../../scripts/ci/check-docker-netfilter-config.py --built linux-6.12.76/.config
+          bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../kernel-aarch64.docker-netfilter
           cp kernel.c ../../../kernel-aarch64.c
           echo "=== aarch64 kernel.c ==="
           ls -lh ../../../kernel-aarch64.c
@@ -91,7 +95,7 @@ jobs:
           else
             echo "Kernel cache MISS — built from source"
           fi
-          ls -lh kernel-x86_64.c kernel-aarch64.c
+          ls -lh kernel-x86_64.c kernel-aarch64.c kernel-x86_64.docker-netfilter kernel-aarch64.docker-netfilter
 
       - name: Upload kernel bundles
         uses: actions/upload-artifact@v4
@@ -100,6 +104,8 @@ jobs:
           path: |
             kernel-x86_64.c
             kernel-aarch64.c
+            kernel-x86_64.docker-netfilter
+            kernel-aarch64.docker-netfilter
           retention-days: 7
 
   # ─── Job 2: Runtime deps — Linux (amd64 + arm64) ───
@@ -188,6 +194,7 @@ jobs:
           # deps bundle: libkrunfw + gvproxy (consumed by install-deps.sh)
           mkdir -p dist/deps-staging/lib dist/deps-staging/bin
           cp runtime/deps/libkrunfw/libkrunfw.so.5 dist/deps-staging/lib/
+          cp kernel-${{ matrix.kernel_arch }}.docker-netfilter dist/deps-staging/lib/libkrunfw.docker-netfilter
           ln -sf libkrunfw.so.5 dist/deps-staging/lib/libkrunfw.so
           cp runtime/deps/gvproxy/gvproxy dist/deps-staging/bin/
           tar czf "dist/deps-linux-${{ matrix.arch }}.tar.gz" -C dist/deps-staging .
@@ -291,6 +298,7 @@ jobs:
 
           mkdir -p dist/deps-staging/lib dist/deps-staging/bin
           cp runtime/deps/libkrunfw/libkrunfw.5.dylib dist/deps-staging/lib/
+          cp kernel-aarch64.docker-netfilter dist/deps-staging/lib/libkrunfw.docker-netfilter
           ln -sf libkrunfw.5.dylib dist/deps-staging/lib/libkrunfw.dylib
           cp runtime/deps/gvproxy/gvproxy dist/deps-staging/bin/
           tar czf dist/deps-darwin-arm64.tar.gz -C dist/deps-staging .
@@ -535,7 +543,7 @@ jobs:
           mkdir -p "$H/bin" "$H/libs" "$H/guest-bin"
           tar xzf artifacts/release-darwin-arm64/gvproxy-darwin-arm64.tar.gz -C "$H/bin"
           tar xzf artifacts/release-darwin-arm64/deps-darwin-arm64.tar.gz -C "$H"
-          mv "$H"/lib/libkrunfw*.dylib "$H/libs/" 2>/dev/null || true
+          mv "$H"/lib/libkrunfw* "$H/libs/" 2>/dev/null || true
           cp artifacts/exec-agent/exec-agent-aarch64 "$H/guest-bin/exec-agent"
           chmod +x "$H/guest-bin/exec-agent" "$H/bin/gvproxy" 2>/dev/null || true
           echo "NANOSB_HOME=$H" >> "$GITHUB_ENV"

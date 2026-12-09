@@ -42,7 +42,9 @@ jobs:
           path: |
             kernel-x86_64.c
             kernel-aarch64.c
-          key: kernel-bundles-${{ hashFiles('runtime/deps/libkrunfw/**', 'runtime/scripts/ci/enable-docker-netfilter.py', 'runtime/scripts/ci/check-docker-netfilter-config.py') }}
+            kernel-x86_64.docker-netfilter
+            kernel-aarch64.docker-netfilter
+          key: kernel-bundles-${{ hashFiles('runtime/deps/libkrunfw/**', 'runtime/scripts/ci/enable-docker-netfilter.py', 'runtime/scripts/ci/check-docker-netfilter-config.py', 'runtime/scripts/ci/write-netfilter-marker.sh') }}
 
       - name: Install kernel build dependencies
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -63,6 +65,7 @@ jobs:
           bash ../../scripts/ci/fetch-kernel-tarball.sh "$PWD"
           make kernel.c -j"$(nproc)"
           python3 ../../scripts/ci/check-docker-netfilter-config.py --built linux-6.12.76/.config
+          bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../kernel-x86_64.docker-netfilter
           cp kernel.c ../../../kernel-x86_64.c
           echo "=== x86_64 kernel.c ==="
           ls -lh ../../../kernel-x86_64.c
@@ -77,6 +80,7 @@ jobs:
           bash ../../scripts/ci/fetch-kernel-tarball.sh "$PWD"
           make kernel.c ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)"
           python3 ../../scripts/ci/check-docker-netfilter-config.py --built linux-6.12.76/.config
+          bash ../../scripts/ci/write-netfilter-marker.sh linux-6.12.76/.config ../../../kernel-aarch64.docker-netfilter
           cp kernel.c ../../../kernel-aarch64.c
           echo "=== aarch64 kernel.c ==="
           ls -lh ../../../kernel-aarch64.c
@@ -88,7 +92,7 @@ jobs:
           else
             echo "Kernel cache MISS — built from source"
           fi
-          ls -lh kernel-x86_64.c kernel-aarch64.c
+          ls -lh kernel-x86_64.c kernel-aarch64.c kernel-x86_64.docker-netfilter kernel-aarch64.docker-netfilter
 
       - name: Upload kernel bundles
         uses: actions/upload-artifact@v4
@@ -97,6 +101,8 @@ jobs:
           path: |
             kernel-x86_64.c
             kernel-aarch64.c
+            kernel-x86_64.docker-netfilter
+            kernel-aarch64.docker-netfilter
           retention-days: 7
 
   # ─── Job 2: Multi-distro Linux builds ───
@@ -283,6 +289,7 @@ jobs:
         run: |
           sudo mkdir -p /usr/local/lib
           sudo cp runtime/deps/libkrunfw/libkrunfw*.dylib /usr/local/lib/
+          sudo cp kernel-aarch64.docker-netfilter /usr/local/lib/libkrunfw.docker-netfilter
           ls -la /usr/local/lib/libkrunfw*
 
       - name: Cache cargo

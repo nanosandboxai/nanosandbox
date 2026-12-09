@@ -142,6 +142,22 @@ enables the bridge sysctls at boot, and passes no networking flags to
 flag makes dockerd refuse to start). `docker run hello-world` works once the
 image is present because it needs no networking.
 
+**Firmware gating.** Bridge mode is only advertised and allowed when the
+installed libkrunfw was built with the netfilter overlay. The build
+(`runtime/scripts/ci/write-netfilter-marker.sh`, run after
+`check-docker-netfilter-config.py --built` passes) writes the marker
+`libkrunfw.docker-netfilter` (content: the kernel version) next to the firmware;
+`install-deps` copies it alongside `libkrunfw*`. `runtime::firmware::
+docker_netfilter_supported()` searches the same directories as
+`preload_libkrunfw` (plus `/usr/lib64` and `/usr/lib` on Linux) and is true only
+when the marker sits in the first directory that contains a libkrunfw library,
+so a stale marker elsewhere never counts. When unsupported: the supervisor and
+`nanosb-runtime` omit `docker_bridge` (`docker` stays advertised), sandbox
+creation with `docker.network: bridge` fails with an actionable error, and the
+guest exec-agent reports status `failed` ("guest kernel lacks bridge netfilter")
+without starting dockerd if `/proc/sys/net/bridge/bridge-nf-call-iptables` is
+missing.
+
 **Data disk handling (fail closed).** The guest selects the disk whose virtio-blk
 serial equals the exact tag from `NANOSB_MOUNTS` (no prefix guessing), then
 inspects its first 1 MiB. It runs `mkfs.ext4` only when the disk is entirely

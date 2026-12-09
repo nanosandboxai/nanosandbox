@@ -653,28 +653,11 @@ pub fn handle_boot_vm_subprocess() -> ! {
 /// function is called in a forked child process that will be consumed by the VM.
 #[cfg(target_os = "macos")]
 fn preload_libkrunfw() {
-    // NANOSB_HOME (default ~/.nanosandbox) is authoritative, then HOME, then system.
-    let mut search_dirs: Vec<String> = Vec::new();
-    let nanosb_home = std::env::var("NANOSB_HOME").ok().or_else(|| {
-        std::env::var("HOME")
-            .ok()
-            .map(|h| format!("{h}/.nanosandbox"))
-    });
-    if let Some(base) = &nanosb_home {
-        search_dirs.push(format!("{base}/libs"));
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        search_dirs.push(format!("{}/.nanosandbox/libs", home));
-    }
-    search_dirs.extend([
-        "/opt/homebrew/lib".to_string(),
-        "/usr/local/lib".to_string(),
-    ]);
-
-    for dir in &search_dirs {
-        let path = format!("{}/libkrunfw.5.dylib", dir);
-        if std::path::Path::new(&path).exists() {
-            if let Ok(cdir) = std::ffi::CString::new(dir.as_str()) {
+    // Shared with `firmware::search_dirs` so the Docker netfilter marker check
+    // looks at the same directories, in the same order.
+    for dir in &crate::firmware::search_dirs() {
+        if dir.join("libkrunfw.5.dylib").exists() {
+            if let Ok(cdir) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) {
                 unsafe { libc::chdir(cdir.as_ptr()) };
             }
             return;
@@ -1517,6 +1500,14 @@ impl LibkrunRuntime {
                          Enable networking or set docker.network=host.",
                         id
                     )));
+                }
+                if !crate::firmware::docker_netfilter_supported() {
+                    return Err(Error::SandboxCreationFailed(
+                        "docker.network=bridge requires the netfilter-enabled libkrunfw (marker \
+                         libkrunfw.docker-netfilter not found next to libkrunfw); reinstall \
+                         runtime deps or set docker.network=host"
+                            .to_string(),
+                    ));
                 }
                 if !GvproxyManager::is_available() {
                     return Err(Error::SandboxCreationFailed(format!(

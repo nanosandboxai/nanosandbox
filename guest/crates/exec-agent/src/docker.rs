@@ -5,8 +5,8 @@
 
 use crate::diag;
 use exec_agent::docker_plan::{
-    daemon_json, data_disk_tag, dockerd_args, ext4_fs_bytes, needs_resize, ping_ok, plan_disk,
-    select_data_disk, DiskAction, RestartBudget,
+    bridge_precheck, daemon_json, data_disk_tag, dockerd_args, ext4_fs_bytes, needs_resize,
+    ping_ok, plan_disk, select_data_disk, DiskAction, RestartBudget,
 };
 use nanosb_protocol::types::{DockerState, DockerStatus};
 use runtime_config::{DockerConfig, DockerNetwork};
@@ -561,6 +561,12 @@ pub fn bootstrap(cfg: DockerConfig) {
     ensure_cgroup2();
     // After the /run tmpfs mount, which would hide an earlier status file.
     report(DockerState::Starting, None, 0);
+    let bridge_nf = std::path::Path::new("/proc/sys/net/bridge/bridge-nf-call-iptables").exists();
+    if let Some(reason) = bridge_precheck(cfg.network, bridge_nf) {
+        diag(&format!("docker: {}; not starting dockerd", reason));
+        report(DockerState::Failed, Some(reason.to_string()), 0);
+        return;
+    }
     if let Err(reason) = mount_docker_data_disk() {
         // Fail closed: never run dockerd on the rootfs.
         diag(&format!(

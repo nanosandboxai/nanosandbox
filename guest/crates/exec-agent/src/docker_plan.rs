@@ -175,6 +175,14 @@ impl RestartBudget {
     }
 }
 
+/// Pre-flight for bridge mode: docker0/NAT need the kernel's bridge netfilter
+/// (`/proc/sys/net/bridge/bridge-nf-call-iptables`). Returns the failure
+/// reason when `network` is bridge and the kernel lacks it.
+pub fn bridge_precheck(network: DockerNetwork, bridge_nf_present: bool) -> Option<&'static str> {
+    (network == DockerNetwork::Bridge && !bridge_nf_present)
+        .then_some("guest kernel lacks bridge netfilter")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,5 +368,15 @@ mod tests {
         b.begin_attempt();
         b.attempt_succeeded();
         assert_eq!(b.begin_attempt(), Some(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn bridge_precheck_requires_bridge_netfilter_only_in_bridge_mode() {
+        assert_eq!(
+            bridge_precheck(DockerNetwork::Bridge, false),
+            Some("guest kernel lacks bridge netfilter")
+        );
+        assert_eq!(bridge_precheck(DockerNetwork::Bridge, true), None);
+        assert_eq!(bridge_precheck(DockerNetwork::Host, false), None);
     }
 }

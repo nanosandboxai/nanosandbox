@@ -261,7 +261,7 @@ sandboxes:
       runtime: dockerd    # only dockerd is supported
       storage_driver: overlay2  # overlay2 (default) | vfs
       data_size_bytes: 21474836480  # minimum 1 GiB; sparse file, not reserved up front (warns if host free space is lower)
-      network: host       # host (default) | bridge (bridge requires the docker_bridge capability)
+      network: host       # host (default) | bridge (bridge requires the docker_bridge capability, i.e. a libkrunfw built with the Docker netfilter overlay)
       socket: /var/run/docker.sock  # must be under /run or /var/run
     mounts:
       - host: ./data

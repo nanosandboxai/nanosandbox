@@ -85,8 +85,10 @@ fn capabilities(ctx: &Ctx) -> Vec<Capability> {
         Capability::Signal,
         Capability::Wait,
         Capability::Docker,
-        Capability::DockerBridge,
     ];
+    if runtime::firmware::docker_netfilter_supported() {
+        caps.push(Capability::DockerBridge);
+    }
     if exec_configured(ctx) {
         caps.push(Capability::Exec);
         caps.push(Capability::ExecPty);

@@ -159,6 +159,12 @@ download_and_install() {
     else
         cp "$tmpdir"/lib/libkrunfw*.so* "$LIB_DIR/"
     fi
+    # Marker proving the firmware has the Docker netfilter overlay (bridge
+    # networking). Optional: older bundles lack it and bridge mode is then
+    # reported as unsupported.
+    if [ -f "$tmpdir/lib/libkrunfw.docker-netfilter" ]; then
+        cp "$tmpdir/lib/libkrunfw.docker-netfilter" "$LIB_DIR/"
+    fi
     success "Installed to ${LIB_DIR}/"
 
     header "Installing gvproxy"
