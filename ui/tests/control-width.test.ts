@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import "../src/row";
 import "../src/select";
 import "../src/segmented";
+import "../src/shortcut-field";
 import "../src/slider";
 import "../src/switch";
 import "../src/text-field";
@@ -10,7 +11,7 @@ import tokens from "../src/tokens.css?raw";
 import row from "../src/row.ts?raw";
 import textField from "../src/text-field.ts?raw";
 
-const INPUTS = ["nsb-text-field", "nsb-select", "nsb-slider", "nsb-segmented"] as const;
+const INPUTS = ["nsb-text-field", "nsb-select", "nsb-slider", "nsb-segmented", "nsb-shortcut-field"] as const;
 
 describe("one control width", () => {
   it("defines --nsb-control-width once, as 280 px, for both themes", () => {
@@ -29,7 +30,7 @@ describe("one control width", () => {
       if (!control) throw new Error(`${tag} not slotted`);
       widths.push(getComputedStyle(control).width);
     }
-    expect(widths).toEqual(["280px", "280px", "280px", "280px"]);
+    expect(widths).toEqual(INPUTS.map(() => "280px"));
   });
 
   it("follows the token when an app sets it", async () => {

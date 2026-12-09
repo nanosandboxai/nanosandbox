@@ -46,6 +46,7 @@ states in the gallery; the doc comment at the top of its file is the API.
 | `nsb-checkbox` | Choices in lists, tables and dialogs; mixed for "some". |
 | `nsb-segmented` | 2–4 exclusive options shown side by side (layout, theme). |
 | `nsb-slider` | A bounded number where the range matters (memory, vCPUs). |
+| `nsb-shortcut-field` | A keyboard shortcut as key caps (`mac`: ⌃⌥⇧⌘); click or Enter records the next combination, Esc cancels, Backspace clears; `check(combo)` refuses one with a reason; `digits` picks modifiers for 1–9. Value: canonical `"Meta+Shift+KeyK"` (`KeyboardEvent.code`). `shortcutParts` / `shortcutText` format a binding. |
 | `nsb-card` | A group of rows or a stat tile; `empty` for an empty state. |
 | `nsb-section` | A screen or Settings section heading with actions. |
 | `nsb-divider` | Hairlines between rows, groups and toolbar items. |
@@ -91,8 +92,8 @@ states in the gallery; the doc comment at the top of its file is the API.
   an `nsb-row`: label and help on the left, the control at the row's right end
   (≤ 65 % of the row). Help text goes under the label, never under the control.
 - **One control width.** `nsb-text-field`, `nsb-select`, `nsb-slider` (track
-  and value readout inside) and `nsb-segmented` (segments share it equally)
-  are all `--nsb-control-width` wide: **280 px**, one size token in
+  and value readout inside), `nsb-segmented` (segments share it equally) and
+  `nsb-shortcut-field` are all `--nsb-control-width` wide: **280 px**, one size token in
   `src/tokens.css` (the same in dark and light). So every row of a card puts
   them at one left and one right edge. Below 480 px an `nsb-row` puts the
   control full width under its label (a container query on the row).
@@ -105,7 +106,7 @@ states in the gallery; the doc comment at the top of its file is the API.
 - **Accessible by default.** Each component carries its role, `aria-*`,
   keyboard handling, a `:focus-visible` ring and a disabled state.
 - **Form controls.** Value-holding controls (text field, select, switch,
-  checkbox, segmented, slider) extend `src/internal/form-element.ts`: they
+  checkbox, segmented, slider, shortcut field) extend `src/internal/form-element.ts`: they
   are form-associated (`ElementInternals`), submit under `name`, reset to the
   value they had when first connected (`form.reset()`), are disabled by a
   `<fieldset disabled>`, and expose `checkValidity()` / `reportValidity()` /
@@ -148,6 +149,6 @@ item hovered or focused. These exist for the gallery, not for app code.
 `npm run build` runs a minified library build of the whole kit (Lit external)
 and of `tokens.css` into `dist/`, as an app's production build ships them, and
 [`scripts/size.mjs`](scripts/size.mjs) gzips that output; the build fails
-above **25 KB gz**. CSS inside the components' `css` templates is not
+above **26 KB gz**. CSS inside the components' `css` templates is not
 minified (an app build does not minify it either). `dist/` is only for the
 gate: apps consume the sources.

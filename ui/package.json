@@ -20,6 +20,7 @@
     "./checkbox": "./src/checkbox.ts",
     "./segmented": "./src/segmented.ts",
     "./slider": "./src/slider.ts",
+    "./shortcut-field": "./src/shortcut-field.ts",
     "./card": "./src/card.ts",
     "./section": "./src/section.ts",
     "./divider": "./src/divider.ts",

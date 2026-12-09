@@ -11,6 +11,7 @@ export { NsbSwitch, type CheckedDetail } from "./switch";
 export { NsbCheckbox } from "./checkbox";
 export { NsbSegmented, type SegmentedOption } from "./segmented";
 export { NsbSlider, type NumberDetail } from "./slider";
+export { NsbShortcutField, shortcutParts, shortcutText } from "./shortcut-field";
 export { NsbCard, type CardVariant } from "./card";
 export { NsbSection } from "./section";
 export { NsbDivider } from "./divider";
@@ -41,6 +42,7 @@ export const KIT_TAGS: readonly string[] = [
   "nsb-checkbox",
   "nsb-segmented",
   "nsb-slider",
+  "nsb-shortcut-field",
   "nsb-card",
   "nsb-section",
   "nsb-divider",

@@ -23,7 +23,7 @@ components. The app is migrating onto it screen by screen (Settings first:
 control the kit already has. If a control is missing, add it to the kit: draw it
 in `ui-kit.html`, add `ui/src/<name>.ts`, export it (index, `KIT_TAGS`,
 `package.json` `exports`), show it in `gallery.ts`, add `ui/tests/<name>.test.ts`,
-and stay under the 25 KB gz size gate (`npm --prefix ui run build`).
+and stay under the 26 KB gz size gate (`npm --prefix ui run build`).
 
 Import per-component entries in the app (`@nanosandbox/ui/button`), never the
 index: the app still defines some `nsb-*` tags of its own (`nsb-toast`,
@@ -39,6 +39,7 @@ index: the app still defines some `nsb-*` tags of its own (`nsb-toast`,
 | `nsb-checkbox` | Choices in lists, tables, dialogs; mixed for "some". |
 | `nsb-segmented` | 2-4 exclusive options side by side. |
 | `nsb-slider` | A bounded number where the range matters. |
+| `nsb-shortcut-field` | A keyboard shortcut (key caps); click records the next combination, refusals say why. |
 | `nsb-card` | A group of rows or a stat tile; `empty` for empty states. |
 | `nsb-section` | A screen or Settings section heading with actions. |
 | `nsb-divider` | Hairlines between rows, groups, toolbar items. |
@@ -66,7 +67,7 @@ field, switch, segmented control, slider, button) at the **right end**. Help
 text never goes under the control. The control takes at most 65 % of the row.
 
 Every input-type control in a row (text, number, select, slider, segmented
-control) has one width, `--nsb-control-width: 280px` (a size token in
+control, shortcut field) has one width, `--nsb-control-width: 280px` (a size token in
 `ui/src/tokens.css`, the same in both themes; full width under the label below
 the row's 480 px wrap point), so the controls of a card share one left and one
 right edge. Switches and checkboxes sit at the right end; buttons align right.

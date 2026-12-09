@@ -21,7 +21,7 @@ const namedByContent = (el: Element) => el.localName === "nsb-checkbox" && Boole
  * and help sit on the LEFT (help under the label, never under the control);
  * the slotted control(s) sit at the row's RIGHT END in a column of at most
  * 65 %, wrapping right-aligned. Input-type controls (text, number, select,
- * slider, segmented) are all `--nsb-control-width` wide, so every row of a
+ * slider, segmented, shortcut) are all `--nsb-control-width` wide, so every row of a
  * card shares one left and one right edge for them. Below 480 px the
  * control goes full width under the label. Rows are ≥ 44 px with a hairline
  * between them. Slots: default (controls), `label`, `help` (rich text).
@@ -106,7 +106,8 @@ export class NsbRow extends LitElement {
         ::slotted(nsb-text-field),
         ::slotted(nsb-select),
         ::slotted(nsb-slider),
-        ::slotted(nsb-segmented) {
+        ::slotted(nsb-segmented),
+        ::slotted(nsb-shortcut-field) {
           flex: 1;
           width: auto;
         }

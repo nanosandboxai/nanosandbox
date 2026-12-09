@@ -805,7 +805,7 @@ button{font:inherit;color:inherit}
 <section class="g-sec" id="inputs">
   <header class="g-sec-head">
     <div><span class="num">03</span><h2>Inputs</h2><p>Things you change. 28 px high, the same field surface everywhere.</p></div>
-    <div class="g-tags"><code>nsb-text-field</code><code>nsb-select</code><code>nsb-switch</code><code>nsb-checkbox</code><code>nsb-segmented</code><code>nsb-slider</code></div>
+    <div class="g-tags"><code>nsb-text-field</code><code>nsb-select</code><code>nsb-switch</code><code>nsb-checkbox</code><code>nsb-segmented</code><code>nsb-slider</code><code>nsb-shortcut-field</code></div>
   </header>
 
   <div class="g-spec">
@@ -911,6 +911,20 @@ button{font:inherit;color:inherit}
         <span class="g-cap mono">hover</span><span class="slider"><input type="range" min="1" max="8" value="2" class="is-hover" data-unit=" vCPU" tabindex="-1"><output>2 vCPU</output></span>
         <span class="g-cap mono">focus</span><span class="slider"><input type="range" min="0" max="100" value="70" class="is-focus" data-unit=" %" tabindex="-1"><output>70 %</output></span>
         <span class="g-cap mono">disabled</span><span class="slider"><input type="range" min="0" max="100" value="30" disabled data-unit=" %"><output class="muted">30 %</output></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="g-spec">
+    <header><h3>Shortcut field</h3><code>nsb-shortcut-field · mac · digits · check</code><p>A key binding as key caps. Click or ↵ records the next key combination (the app does not act on it); Esc cancels, ⌫ clears (Not set). A refused combination says why and recording goes on.</p></header>
+    <div class="g-body">
+      <div class="g-matrix" style="--cols:5;grid-template-columns:repeat(5,minmax(0,1fr))">
+        <span class="ch" style="text-align:left">macOS</span><span class="ch" style="text-align:left">Linux</span><span class="ch" style="text-align:left">Recording</span><span class="ch" style="text-align:left">Refused</span><span class="ch" style="text-align:left">Not set</span>
+        <div class="text-field" style="width:100%;gap:4px"><span class="kbd" style="color:var(--text)">⌘</span><span class="kbd" style="color:var(--text)">N</span></div>
+        <div class="text-field" style="width:100%;gap:4px"><span class="kbd" style="color:var(--text)">Ctrl</span><span class="kbd" style="color:var(--text)">Shift</span><span class="kbd" style="color:var(--text)">N</span></div>
+        <div class="text-field is-focus" style="width:100%"><span class="muted">Press keys</span></div>
+        <div class="text-field is-focus" style="width:100%"><span style="color:var(--err)">Ctrl+C is the terminal's</span></div>
+        <div class="text-field" style="width:100%"><span class="muted">Not set</span></div>
       </div>
     </div>
   </div>

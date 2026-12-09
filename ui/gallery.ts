@@ -362,7 +362,8 @@ function inputs(): TemplateResult {
       "nsb-switch",
       "nsb-checkbox",
       "nsb-segmented",
-      "nsb-slider"
+      "nsb-slider",
+      "nsb-shortcut-field"
     ])}
     <div class="g-spec">
       <header><h3>Text field</h3><code>text · password · number · search · prefix/suffix · error</code></header>
@@ -511,6 +512,16 @@ function inputs(): TemplateResult {
           <span class="g-cap g-mono">hover</span><span><nsb-slider label="vCPUs" min="1" max="8" value="2" unit=" vCPU" data-state="hover"></nsb-slider></span>
           <span class="g-cap g-mono">focus</span><span><nsb-slider label="Share" min="0" max="100" value="70" unit=" %" data-state="focus"></nsb-slider></span>
           <span class="g-cap g-mono">disabled</span><span><nsb-slider label="Share" min="0" max="100" value="30" unit=" %" disabled></nsb-slider></span>
+        </div>
+      </div>
+      <div class="g-spec">
+        <header><h3>Shortcut field</h3><p>Click or Enter records the next key combination; Esc cancels, Backspace clears.</p></header>
+        <div class="g-body g-grid" style="--cols:1">
+          <span class="g-cap g-mono">macOS</span><span><nsb-shortcut-field label="New sandbox" mac value="Meta+KeyN"></nsb-shortcut-field></span>
+          <span class="g-cap g-mono">Linux</span><span><nsb-shortcut-field label="Kill" value="Ctrl+Shift+KeyK"></nsb-shortcut-field></span>
+          <span class="g-cap g-mono">digits</span><span><nsb-shortcut-field label="Select tab 1–9" mac digits value="Meta+Digit"></nsb-shortcut-field></span>
+          <span class="g-cap g-mono">not set</span><span><nsb-shortcut-field label="Open folder" mac></nsb-shortcut-field></span>
+          <span class="g-cap g-mono">disabled</span><span><nsb-shortcut-field label="Zoom" mac value="Meta+Enter" disabled></nsb-shortcut-field></span>
         </div>
       </div>
     </div>
