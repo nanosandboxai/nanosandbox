@@ -153,6 +153,41 @@ fn an_unversioned_installed_helper_counts_as_older() {
     ));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn staged_files_lose_the_quarantine_flag() {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let name = std::ffi::CString::new(QUARANTINE_XATTR).unwrap();
+    let has = |p: &Path| {
+        let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
+        // SAFETY: valid strings; a size query (null buffer).
+        unsafe { libc::getxattr(c.as_ptr(), name.as_ptr(), std::ptr::null_mut(), 0, 0, 0) >= 0 }
+    };
+    let value = b"0083;00000000;Safari;";
+    let c = std::ffi::CString::new(b.helper.as_os_str().as_bytes()).unwrap();
+    // SAFETY: valid strings and buffer.
+    let rc = unsafe {
+        libc::setxattr(
+            c.as_ptr(),
+            name.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            0,
+        )
+    };
+    assert_eq!(rc, 0, "{}", io::Error::last_os_error());
+    assert!(has(&b.helper));
+    let home = tmp.path().join("home");
+    install(&b, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap();
+    assert!(!has(&home.join("bin/nanosb-runtime")), "quarantine cleared");
+    assert!(has(&b.helper), "the bundle itself is untouched");
+    // A file without the flag is fine too.
+    clear_quarantine(&home.join("bin/gvproxy")).unwrap();
+}
+
 #[test]
 fn an_installed_runtime_as_new_or_newer_wins() {
     for v in ["0.4.0", "0.5.0"] {

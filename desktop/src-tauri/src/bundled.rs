@@ -358,11 +358,42 @@ fn write_temp(src: &Path, dst: &Path) -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?
         .to_string_lossy();
     let tmp = dir.join(format!(".{name}.staging-{}", std::process::id()));
-    if let Err(e) = std::fs::copy(src, &tmp) {
+    // `std::fs::copy` keeps extended attributes: a runtime copied out of a
+    // downloaded app would keep its quarantine flag, and Gatekeeper could
+    // then refuse to run the helper (or load libkrunfw) from $NANOSB_HOME.
+    if let Err(e) = std::fs::copy(src, &tmp).and_then(|_| clear_quarantine(&tmp)) {
         remove_temp(&tmp);
         return Err(e);
     }
     Ok(tmp)
+}
+
+/// The extended attribute macOS sets on downloaded files.
+pub const QUARANTINE_XATTR: &str = "com.apple.quarantine";
+
+/// Remove [`QUARANTINE_XATTR`] from `path` (absent is fine).
+#[cfg(target_os = "macos")]
+pub fn clear_quarantine(path: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let c_name = std::ffi::CString::new(QUARANTINE_XATTR)?;
+    // SAFETY: two valid NUL-terminated strings; removexattr(2) only reads them.
+    let rc = unsafe { libc::removexattr(c_path.as_ptr(), c_name.as_ptr(), libc::XATTR_NOFOLLOW) };
+    if rc == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    if e.raw_os_error() == Some(libc::ENOATTR) {
+        Ok(())
+    } else {
+        Err(e)
+    }
+}
+
+/// Only macOS quarantines files.
+#[cfg(not(target_os = "macos"))]
+pub fn clear_quarantine(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 fn remove_temp(tmp: &Path) {
