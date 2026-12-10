@@ -78,6 +78,8 @@ REQUIRED = [
     "CONFIG_NFT_NAT",
     "CONFIG_NFT_MASQ",
     "CONFIG_NFT_CT",
+    # iptables-nft runs xtables extensions through nft_compat.
+    "CONFIG_NFT_COMPAT",
     # IPVS dependency chain for NETFILTER_XT_MATCH_IPVS.
     "CONFIG_IP_VS",
     "CONFIG_IP_VS_NFCT",

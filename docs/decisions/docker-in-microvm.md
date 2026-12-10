@@ -19,7 +19,10 @@ Two tiers are planned:
   through gvproxy virtio-net / TSI. No kernel change is required.
 - **Tier 2** needs kernel modules (`BRIDGE`, `NETFILTER`, `NF_NAT`, `IP_NF_*`,
   `NETFILTER_XTABLES`, `NFT_*`, `NET_SCHED`, `NET_CLS_CGROUP`), a libkrunfw
-  rebuild, and a deps bundle update. That is Epic 8 (#143); the kernel support
+  rebuild, and a deps bundle update. `NFT_COMPAT` is required too: current
+  Debian/Ubuntu images ship iptables-nft, which runs every xtables match and
+  target (`addrtype`, `MASQUERADE`, `DNAT`) through nft_compat; without it
+  dockerd fails to install its bridge NAT rules. That is Epic 8 (#143); the kernel support
   and daemon-side bridge wiring are implemented (see §4). The rebuilt firmware
   has been installed into the local deps bundle (`~/.nanosandbox/libs/`).
 

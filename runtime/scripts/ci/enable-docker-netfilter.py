@@ -61,6 +61,11 @@ OPTIONS = [
     "CONFIG_NFT_NAT",
     "CONFIG_NFT_MASQ",
     "CONFIG_NFT_CT",
+    # iptables-nft (the default iptables in current Debian/Ubuntu images)
+    # runs every xtables match/target (addrtype, conntrack, MASQUERADE, DNAT)
+    # through nft_compat; without it dockerd's bridge NAT rules fail with
+    # "Extension addrtype revision 0 not supported".
+    "CONFIG_NFT_COMPAT",
     # Docker check-config "Generally Necessary"; present in most variants but
     # disabled in the x86_64 base config (Epic 8 T1).
     "CONFIG_POSIX_MQUEUE",
