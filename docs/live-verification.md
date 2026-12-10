@@ -222,21 +222,36 @@ deps bundle is rebuilt (`runtime/scripts/build-all.sh libkrunfw`). Tier 1
 (`epic7_docker_live`) passes against the same firmware. Rebuild the firmware
 before treating the bridge test as evidence.
 
-## Docker status / restart / resize / bridge-MTU tests (not yet run)
+## Docker status / restart / resize / bridge-MTU tests (2026-12-10)
 
-Opt-in `#[ignore]` tests were added but have **not been run against a live VM
-yet**; no evidence is recorded for them. Run one VM at a time:
+**Host:** macOS 26 (Darwin 25.6), arm64, next mode. **libkrun:** fork pin
+`9fbc8426`, built with `panic=abort`. **Firmware:** libkrunfw built from the
+pinned submodule with the Docker netfilter overlay (including `NFT_COMPAT`),
+kernel 6.12.76, marker `libkrunfw.docker-netfilter` installed next to it.
+**Image:** `localhost:5050/nanosandbox/claude-docker:dev`, built from
+`registries/docker/Dockerfile.docker-base` + `Dockerfile.claude` inside a
+Docker-enabled sandbox (`docker build --network host`) and pushed to a
+registry published from that sandbox.
 
 ```bash
+NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
 NANOSB_RUNTIME_BIN="$PWD/target/debug/nanosb-runtime" \
-NANOSB_TEST_DOCKER_IMAGE=localhost:5050/claude-docker:latest \
-NANOSB_TEST_PLAIN_IMAGE=localhost:5050/claude:latest \
+NANOSB_TEST_DOCKER_IMAGE=localhost:5050/nanosandbox/claude-docker:dev \
   cargo test -p nanosb-client --test epic7_docker_live --test epic8_bridge_live \
   -- --ignored --nocapture --test-threads=1
 ```
 
-- `docker_reaches_ready_status`, `stale_socket_is_not_running`,
-  `status_failed_when_dockerd_missing`, `grown_disk_is_resized`
-  (`epic7_docker_live`).
-- `bridge_mtu_from_daemon_json` (`epic8_bridge_live`); skips when the helper
-  does not advertise `DockerBridge` (no netfilter firmware).
+| Test | Result |
+|------|--------|
+| `epic7_docker_live` (developer user, overlay2 on ext4, `hello-world`, `claude --version` as developer) | pass |
+| `docker_reaches_ready_status` (blank disk formatted by the guest) | pass |
+| `stale_socket_is_not_running` (graceful stop drains dockerd; images persist) | pass |
+| `status_failed_when_dockerd_missing` (plain `claude` image) | pass |
+| `grown_disk_is_resized` (2 GiB → 4 GiB, `resize2fs` on boot) | pass |
+| `epic8_bridge_live` (default `docker0` bridge, NAT, published port) | pass |
+| `bridge_mtu_from_daemon_json` (MTU 1400 from `daemon_json` only) | pass |
+
+The same run also passed `boot_env_live`, `epic5_live`, `helper_e2e` and the
+TUI `tui::vm_test` (3 tests). A graceful stop of a Docker sandbox took about
+3 s (drain about 2 s), and the next boot mounted the data disk with no ext4
+journal recovery. Linux/KVM was not part of this run.
