@@ -46,7 +46,11 @@ A single canonical patch is maintained:
 ## Integration with `runtime/scripts/build-libkrun.sh`
 
 The build script clones the fork branch `nanosandbox` at the pinned SHA and
-builds it directly; no patch is applied. To build from a local fork checkout:
+builds it directly; no patch is applied. It builds with
+`CARGO_PROFILE_RELEASE_PANIC=abort` (upstream leaves `panic = "abort"`
+commented out): a panic on a vCPU or device thread then ends the
+`internal-boot-vm` process instead of leaving a wedged VMM that keeps the
+sandbox "running". To build from a local fork checkout:
 
 ```bash
 LIBKRUN_CACHE_DIR=/path/to/libkrun ./runtime/scripts/build-libkrun.sh
