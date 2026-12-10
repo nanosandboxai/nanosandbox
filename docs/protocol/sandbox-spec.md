@@ -54,7 +54,7 @@ or has a serde default, so a minimal create is `{"image":"alpine"}`.
 | `rlimits` | `Vec<Rlimit>` | `rlimits` | `[]` | no | — | See [`Rlimit`](#rlimit). |
 | `labels` | `HashMap<String,String>` | `labels` | `{}` | no | — | Arbitrary labels. |
 | `ephemeral` | `bool` | `ephemeral` | `false` | no | — | Remove automatically on stop. |
-| `pull_policy` | `PullPolicy` | `pull_policy` | `always` | no | — | `always` \| `missing` \| `never`. |
+| `pull_policy` | `PullPolicy` | `pull_policy` | `always` | no | — | `always` \| `missing` \| `never`. `never` fails create when the image is not cached. The runtime re-checks the registry for the manifest on every start; if the registry is unreachable and the image's manifest record and every layer are cached, it starts from the cache (logging a warning). |
 | `scripts` | `HashMap<String,String>` | `scripts` | `{}` | no | — | Named scripts at `/.nanosb/scripts/<name>`. |
 | `detached` | `bool` | `detached` | `true` | no | — | Helper owns the lifecycle. |
 | `replace` | `bool` | `replace` | `false` | no | — | Replace an existing sandbox of the same name. |

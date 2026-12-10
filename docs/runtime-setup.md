@@ -17,6 +17,8 @@ firmware is loaded from (the first of `$NANOSB_HOME/libs`, `~/.nanosandbox/libs`
 directory a symlinked firmware resolves to (Homebrew links
 `/opt/homebrew/lib/libkrunfw.5.dylib` into `Cellar/`). The image
 cache (`blobs/`, `manifests/`, `extracted/`, `bundles/`) also lives under `$NANOSB_HOME`.
+A fully cached image (its `manifests/` record plus every layer blob) starts even
+when its registry is unreachable; the runtime logs a warning and uses the cache.
 
 ## Toolchain prerequisites
 

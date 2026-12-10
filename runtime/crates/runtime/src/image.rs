@@ -234,6 +234,10 @@ pub struct ImageInfo {
     pub layers: Vec<String>,
     /// Config digest
     pub config_digest: String,
+    /// Digest of the OCI image config blob (its `Env`, ...). Lets a cached
+    /// image start without the registry. Absent in records from older pulls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_config_digest: Option<String>,
 }
 
 /// Manages OCI images
@@ -432,6 +436,7 @@ impl ImageManager {
             pulled_at: chrono::Utc::now(),
             layers: pulled.layers.clone(),
             config_digest: pulled.config_digest.clone(),
+            image_config_digest: pulled.image_config_digest.clone(),
         };
 
         let content = serde_json::to_string_pretty(&info)?;
@@ -563,15 +568,29 @@ impl ImageManager {
                 }
             }
         }
-        let (manifest, manifest_digest) = manifest_result.ok_or_else(|| {
+        let Some((manifest, manifest_digest)) = manifest_result else {
             let msg = last_err.unwrap_or_else(|| "unknown error".to_string());
+            // Registry unreachable or the reference is gone: an image whose
+            // manifest record and every layer are cached can still start.
+            if let Some(cached) = self.cached_pull(&image_ref) {
+                warn!(
+                    "Registry unavailable for {} ({}); using the cached image",
+                    image_ref.full_ref(),
+                    msg
+                );
+                return Ok(cached);
+            }
             error!(
                 "Failed to fetch manifest for {}: {}",
                 image_ref.full_ref(),
                 msg
             );
-            Error::ImagePullFailed(format!("{}: {}", image_ref.full_ref(), msg))
-        })?;
+            return Err(Error::ImagePullFailed(format!(
+                "{}: {}",
+                image_ref.full_ref(),
+                msg
+            )));
+        };
         debug!("Manifest fetched in {:?}", manifest_start.elapsed());
 
         // Step 2: Check which layers are already cached locally
@@ -814,6 +833,7 @@ impl ImageManager {
             config_digest: manifest_digest,
             size: total_size,
             env: self.read_image_env(&config_digest),
+            image_config_digest: Some(config_digest.clone()),
         };
 
         if let Err(e) = self.save_manifest(&pulled) {
@@ -821,6 +841,40 @@ impl ImageManager {
         }
 
         Ok(pulled)
+    }
+
+    /// The cached image for `image_ref`, if its manifest record and every
+    /// layer blob are in the cache. Used when the registry cannot be reached.
+    fn cached_pull(&self, image_ref: &ImageRef) -> Option<PulledImage> {
+        let manifest_path = self
+            .cache_dir
+            .join("manifests")
+            .join(image_ref.registry.replace('/', "_"))
+            .join(image_ref.repository.replace('/', "_"))
+            .join(&image_ref.tag);
+        let info: ImageInfo =
+            serde_json::from_str(&fs::read_to_string(manifest_path).ok()?).ok()?;
+        if info.layers.is_empty() || !info.layers.iter().all(|d| self.layer_exists(d)) {
+            return None;
+        }
+        let env = match &info.image_config_digest {
+            Some(digest) => self.read_image_env(digest),
+            None => {
+                warn!(
+                    "Cached record for {} predates config tracking; starting without the image env",
+                    image_ref.full_ref()
+                );
+                HashMap::new()
+            }
+        };
+        Some(PulledImage {
+            reference: info.reference,
+            layers: info.layers,
+            config_digest: info.config_digest,
+            size: info.size,
+            env,
+            image_config_digest: info.image_config_digest,
+        })
     }
 
     /// Check if an image exists locally (all layers cached)
@@ -1574,6 +1628,8 @@ pub struct PulledImage {
     pub size: u64,
     /// Environment from the image config (`Env`), e.g. `PATH`.
     pub env: HashMap<String, String>,
+    /// Digest of the OCI image config blob, when known.
+    pub image_config_digest: Option<String>,
 }
 
 #[cfg(test)]
@@ -1668,6 +1724,41 @@ mod tests {
         assert_eq!(image_ref.full_ref(), "docker.io/library/alpine:3.19");
     }
 
+    #[test]
+    fn cached_pull_needs_the_record_and_every_layer() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(temp_dir.path().to_path_buf()).unwrap();
+        let image_ref = ImageRef::parse("localhost:5050/test/offline:v1").unwrap();
+        assert!(manager.cached_pull(&image_ref).is_none(), "no record yet");
+
+        std::fs::create_dir_all(manager.blobs_dir()).unwrap();
+        std::fs::write(manager.blobs_dir().join("aaa"), b"layer").unwrap();
+        std::fs::write(
+            manager.blobs_dir().join("cfg"),
+            br#"{"config":{"Env":["PATH=/usr/bin"]}}"#,
+        )
+        .unwrap();
+        let pulled = PulledImage {
+            reference: image_ref.clone(),
+            layers: vec!["sha256:aaa".to_string(), "sha256:bbb".to_string()],
+            config_digest: "sha256:manifest".to_string(),
+            size: 5,
+            env: Default::default(),
+            image_config_digest: Some("sha256:cfg".to_string()),
+        };
+        manager.save_manifest(&pulled).unwrap();
+        assert!(
+            manager.cached_pull(&image_ref).is_none(),
+            "a missing layer blob means it is not fully cached"
+        );
+
+        std::fs::write(manager.blobs_dir().join("bbb"), b"layer").unwrap();
+        let cached = manager.cached_pull(&image_ref).expect("fully cached");
+        assert_eq!(cached.layers, pulled.layers);
+        assert_eq!(cached.config_digest, "sha256:manifest");
+        assert_eq!(cached.env.get("PATH").map(String::as_str), Some("/usr/bin"));
+    }
+
     #[tokio::test]
     async fn test_save_manifest_roundtrip() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1679,6 +1770,7 @@ mod tests {
             config_digest: "sha256:config789".to_string(),
             size: 1024,
             env: Default::default(),
+            image_config_digest: None,
         };
 
         manager.save_manifest(&pulled).unwrap();
@@ -1780,6 +1872,7 @@ mod tests {
             config_digest: "sha256:cfg".to_string(),
             size: 100,
             env: Default::default(),
+            image_config_digest: None,
         };
         manager.save_manifest(&pulled).unwrap();
 
