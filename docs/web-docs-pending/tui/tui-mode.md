@@ -37,7 +37,13 @@ project (`git clone --local`, on a `nanosb/<id>` branch), and that clone is
 what the sandbox mounts at `/home/developer`. The agent's edits stay in the
 clone: your folder changes only when you bring them over with `/sync` (fetches
 the agent's commits to `refs/nanosb/<id>`) or `/apply`. `/diff`, `/status`
-and `/discard` work on the clone.
+and `/discard` work on the clone. A folder that is not a git repository is
+mounted directly instead (`/add` says "Not a git repository — the agent works
+in the folder directly."), so nothing the agent does there is lost at `/kill`.
+For a folder holding several repositories, the top-level files are copied into
+the clone: changes to them are not carried back. `/restart` of a sandbox whose
+clone was removed says "This sandbox's project clone was removed; recreate the
+sandbox." 
 
 Behaviour change: earlier builds mounted the project folder itself (the clone
 was created but not used), so agents edited your folder directly. Sandboxes

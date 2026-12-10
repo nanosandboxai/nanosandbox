@@ -197,7 +197,13 @@ With a project chosen, **Project as** says how the agent works on it:
   never touches the folder; `/sync`, `/apply` and `/discard` don't apply.
   `/add` has no option for this, so the sheet shows no `/add` line.
 
-It starts as Git repo for a git repository and Folder for any other folder.
+It starts as Git repo for a git repository and Folder for any other folder;
+a folder that is not a git repository is always used as a folder (also from
+`/add`), so nothing the agent does there is lost. For a folder holding several
+git repositories, each repository is cloned and the top-level files are
+copied: changes to files outside the repositories (top-level files) are not
+carried back. If a stopped sandbox's clone was removed, *Restart* says "This
+sandbox's project clone was removed; recreate the sandbox." 
 
 Its **Environment** section sets variables for this sandbox only: *Add
 variable* (name, value and a *Secret* switch — a secret is kept in your
@@ -256,6 +262,8 @@ changed; a running sandbox is stopped first), *start* (stopped, unchanged) or
 and replaces an existing sandbox, so tick it yourself. *Recreate unchanged
 sandboxes too* is `nanosb apply --force`. The sheet shows the exact
 `nanosb apply` command line for the selection (or says when there is none).
+A `project:` folder in the file is mounted directly (no clone), so those
+agents edit the folder itself.
 Environment changes alone do not count as a config change — use *Recreate
 unchanged sandboxes too*. Relative paths resolve against the file's directory.
 Apply shows a result row per sandbox (failures with the reason) and opens a

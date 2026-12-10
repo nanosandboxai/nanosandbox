@@ -815,9 +815,22 @@ Git; saved with the creation request, so a recreate keeps it):
   change; the TUI's own create path (`setup_project_mount`) is unchanged.
 
 The default follows the folder: Git repo for a git repository (one or several
-repos), Folder otherwise (this also replaces the old copy-into-a-clone of a
-non-git folder for new sandboxes), until Project as is picked by hand; a new
-project picks again. `/add` has no flag for it (it always clones), so in
+repos), Folder otherwise, until Project as is picked by hand; a new project
+picks again. A folder that is not a git repository is always worked on in
+place, also from `/add` in the palette and in the TUI
+(`nanosb_host::agent::works_in_folder`: an isolated plain folder is shared):
+a copy would be the only copy of the agent's work, deleted at teardown.
+
+A multi-repo project (a folder holding several git repositories) is cloned
+repo by repo into a clone base; its top-level files are **copied** into the
+base (real files, readable in the guest; a symlink, or a file over 50 MB, is
+left out with a warning). Changes to files outside the repositories
+(top-level files) are not carried back.
+
+Restarting a stopped sandbox re-uses its saved mounts (`deploy.json`): when
+its project clone is gone, Restart is refused with "This sandbox's project
+clone was removed; recreate the sandbox." (`check_restart_mounts`, also in
+the TUI's `/restart` and `nanosb restart`). `/add` has no flag for it (it always clones), so in
 Folder mode the sheet's command line shows "Can't be expressed as a single
 /add line: /add always works in a git clone of the project".
 
@@ -864,7 +877,10 @@ shows under the list and the log opens.
 
 *Import sandbox.yml* on the Sandboxes page or in the toolbar's New sandbox chevron menu (or a `.yml`/`.yaml` file dropped
 on the page while no sandbox drawer is open — the drawer's Files tab takes
-drops) deploys a manifest exactly like `nanosb apply -f <file>`:
+drops) deploys a manifest exactly like `nanosb apply -f <file>`. An
+entry's `project:` folder is mounted directly (like Folder mode: `nanosb
+apply` sets up no clone, whatever `workspace.mode` says), so its agent edits
+that folder:
 
 - **Preview first.** The sheet lists every entry (sorted by name): agent and
   model or image, interactive / auto mode, project, vCPUs and memory, MCP and

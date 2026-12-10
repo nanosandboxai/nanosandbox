@@ -614,10 +614,15 @@ sandbox (`malformed detached leader authority`).
 
 ### Reviewing and applying agent changes
 
-A sandbox created with a project (`/add --project`, the desktop's *Git repo*)
-works in an isolated clone of it: the clone, on its own `nanosb/<id>` branch, is
-what is mounted at `/home/developer`, so your folder changes only through
-`/sync` / `/apply` (or your own `git fetch`). Sandboxes created before this was
+A sandbox created with a git project (`/add --project`, the desktop's *Git
+repo*) works in an isolated clone of it: the clone, on its own `nanosb/<id>`
+branch, is what is mounted at `/home/developer`, so your folder changes only
+through `/sync` / `/apply` (or your own `git fetch`). A folder that is not a git
+repository is mounted directly (the agent works in the folder; nothing is
+copied). For a folder holding several repositories, each is cloned and the
+top-level files are copied in: changes to files outside the repositories
+(top-level files) are not carried back. Restarting a stopped sandbox whose
+clone was removed is refused: recreate it. Sandboxes created before this was
 fixed mounted the source folder itself; recreate them to get a clone. (`nanosb
 apply` with a `sandbox.yml` `project:` mounts the project folder directly; it
 sets up no clone.)
@@ -633,8 +638,8 @@ Agent changes stay in the sandbox clone until you review them. From the TUI:
 
 The source repo is **read-only to nanosb**: no branches are created in it and
 changes are never written to `refs/heads/*` — you review and apply them yourself
-(`git fetch origin refs/nanosb/<id>` or the equivalent). Non-git project
-directories are never modified (the repo is initialised inside the clone).
+(`git fetch origin refs/nanosb/<id>` or the equivalent). A non-git project
+directory is not cloned: the agent works in it directly (see above).
 
 Housekeeping: `/disk` shows state usage and `/gc` reclaims dead supervisor dirs,
 both under `$NANOSB_HOME` (default `~/.nanosandbox`); `/gc` checks each
