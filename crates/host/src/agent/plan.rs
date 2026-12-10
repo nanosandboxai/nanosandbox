@@ -92,9 +92,39 @@ pub fn extra_mounts_from_plan(
 }
 
 /// Build the deploy plan and next-mode runtime config for an agent sandbox config.
+///
+/// The workspace mount is the project path itself: right for a shared
+/// workspace (and no project). An isolated project's create path uses
+/// [`deploy_plan_with_clone`] so the sandbox mounts its clone instead.
 pub fn deploy_plan_for(
     config: &sandbox::AgentSandboxConfig,
     sandbox_dir: &std::path::Path,
+) -> anyhow::Result<(sandbox::deploy::DeployPlan, runtime_config::SandboxConfig)> {
+    deploy_plan_with_workspace(config, sandbox_dir, None)
+}
+
+/// [`deploy_plan_for`] for a sandbox whose project was set up as `project`
+/// (an isolated clone): the workspace mount is the clone
+/// (`ProjectMount::worktree_base`: a single repo's clone, a multi-repo
+/// project's clone base with its sub-repo clones and linked loose items, or
+/// a plain folder's copy), never the source folder. `None` (no project, or
+/// a shared workspace) mounts the project path as [`deploy_plan_for`] does.
+pub fn deploy_plan_with_clone(
+    config: &sandbox::AgentSandboxConfig,
+    sandbox_dir: &std::path::Path,
+    project: Option<&sandbox::ProjectMount>,
+) -> anyhow::Result<(sandbox::deploy::DeployPlan, runtime_config::SandboxConfig)> {
+    deploy_plan_with_workspace(
+        config,
+        sandbox_dir,
+        project.and_then(|p| p.worktree_base.as_deref()),
+    )
+}
+
+fn deploy_plan_with_workspace(
+    config: &sandbox::AgentSandboxConfig,
+    sandbox_dir: &std::path::Path,
+    workspace: Option<&std::path::Path>,
 ) -> anyhow::Result<(sandbox::deploy::DeployPlan, runtime_config::SandboxConfig)> {
     let mut resolved =
         config
@@ -120,7 +150,7 @@ pub fn deploy_plan_for(
     if let Some(prompt) = config.prompt.as_ref().filter(|p| !p.is_empty()) {
         resolved.prompt = prompt.clone();
     }
-    let plan = sandbox::deploy::DeployPlanner::plan(config, &resolved, sandbox_dir, None)
+    let plan = sandbox::deploy::DeployPlanner::plan(config, &resolved, sandbox_dir, workspace)
         .map_err(|e| anyhow::anyhow!("{}", e))?;
     let mut rc = config.sandbox.clone();
     rc.runtime_mode = runtime_config::RuntimeMode::Next;

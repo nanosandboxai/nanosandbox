@@ -188,7 +188,8 @@ TUI. Missing provider credentials are reported before anything is created.
 With a project chosen, **Project as** says how the agent works on it:
 
 - **Git repo** — the agent works in an isolated copy (a git clone) on its own
-  `nanosb/<id>` branch, which you review, sync and apply. Only for git
+  `nanosb/<id>` branch, which you review, sync and apply: your folder changes
+  only through `/sync` or `/apply`. Only for git
   repositories (otherwise it is disabled: "Not a git repository").
 - **Folder** — the agent edits the files in your folder directly: nothing is
   copied and there is no branch to review. Killing or recreating the sandbox

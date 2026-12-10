@@ -793,9 +793,13 @@ picks how the sandbox works on it (`NewAgentReq.project_mode`, `"git"` |
 `"folder"`; serde default `"git"`, so older callers and saved requests are
 Git; saved with the creation request, so a recreate keeps it):
 
-- **Git repo** — today's behaviour: the project is cloned (`git clone
-  --local`) and the agent works on a `nanosb/<id>` branch (Branch shown);
-  review, `/sync`, `/apply`, `/discard` and teardown as before. Disabled, with
+- **Git repo** — the project is cloned (`git clone --local`) and the clone,
+  on its `nanosb/<id>` branch, is what the sandbox mounts at
+  `/home/developer` (`nanosb_host::agent::deploy_plan_with_clone`: the
+  workspace mount is `ProjectMount::worktree_base`, also for a multi-repo
+  clone base or a plain folder's copy), so the folder changes only through
+  `/sync` / `/apply`; review, `/discard` and teardown work on that clone
+  (Branch shown). Disabled, with
   the tooltip "Not a git repository", when the project's status
   (`project_status`) is `no git`.
 - **Folder** — the agent works directly in the folder: no clone, no branch

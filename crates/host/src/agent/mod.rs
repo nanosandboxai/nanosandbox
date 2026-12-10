@@ -3,7 +3,7 @@
 //!
 //! [`create_agent`] is the blocking end-to-end entry point. Callers that need
 //! their own progress plumbing (the TUI's async event loop) compose the same
-//! steps from [`setup_project_mount`], [`deploy_plan_for`],
+//! steps from [`setup_project_mount`], [`deploy_plan_with_clone`],
 //! [`materialize_plan`], [`prepare_agent_spawn`] and
 //! [`spawn_supervisor_with_pid`].
 
@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 pub(crate) use abort::{abort_spawned, ControlStopper};
 pub use env::resolve_goose_env;
-pub use plan::{deploy_plan_for, extra_mounts_from_plan, materialize_plan};
+pub use plan::{deploy_plan_for, deploy_plan_with_clone, extra_mounts_from_plan, materialize_plan};
 pub use project::{create_project_mount, setup_project_mount, setup_project_mount_with};
 pub use spawn::{
     prepare_agent_spawn, spawn_supervisor_foreground, spawn_supervisor_with_pid,
@@ -227,7 +227,9 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
 
     progress(CreateProgress::step(CreateStep::Planning));
     let prepared = (|| {
-        let (plan, rc) = deploy_plan_for(&config, &sandbox_dir)
+        // The sandbox works in its clone (a shared workspace has none and
+        // mounts the project folder itself).
+        let (plan, rc) = deploy_plan_with_clone(&config, &sandbox_dir, project.as_ref())
             .map_err(|e| anyhow::anyhow!("Failed to plan deploy: {}", e))?;
         materialize_plan(&sandbox_dir, &plan)
             .map_err(|e| anyhow::anyhow!("Failed to materialize deploy plan: {}", e))?;

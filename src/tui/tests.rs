@@ -763,6 +763,76 @@ async fn handler_add_pushes_panel() {
     assert_eq!(app.panels[0].mode, PanelMode::Loading);
 }
 
+/// A `/add --project` sandbox works in its clone: the supervisor's
+/// workspace mount (`/home/developer`) is the project clone, so the agent's
+/// writes land on its `nanosb/<id>` branch and never in the source folder.
+#[test]
+fn panel_spawn_mounts_the_project_clone_not_the_source() {
+    let tmp = std::env::temp_dir().join(format!("nanosb-tui-clone-mount-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let src = tmp.join("project");
+    std::fs::create_dir_all(&src).unwrap();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(&src)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    std::fs::write(src.join("README"), "hi").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "init"]);
+
+    // The config `/add claude --project <src>` builds, headless here so no
+    // exec agent is staged.
+    let mut config = sandbox::AgentSandboxConfig::builder()
+        .image("claude")
+        .name("tui-clone-mount")
+        .project(&src, None)
+        .build();
+    config.agent_type = Some(sandbox::AgentType::Claude);
+    config.interactive = false;
+
+    // The clone, under the test's own clones dir (never $HOME).
+    let mut pm = sandbox::ProjectMount::detect(&src).unwrap();
+    let clone = pm
+        .setup_in(
+            &tmp.join("clones"),
+            "tuiclone",
+            &sandbox::BranchStrategy::Auto,
+        )
+        .unwrap();
+    let sandbox_dir = tmp.join("sandbox");
+    let spawn =
+        crate::tui::run::prepare_panel_spawn(&config, "tui-clone-mount", &sandbox_dir, Some(&pm))
+            .unwrap()
+            .spawn;
+    let mounts: Vec<runtime::ExtraMount> = serde_json::from_str(&spawn.extra_mounts_json).unwrap();
+    let ws = mounts
+        .iter()
+        .find(|m| m.target == sandbox::deploy::GUEST_HOME)
+        .expect("a workspace mount");
+    assert_eq!(std::path::PathBuf::from(&ws.host_path), clone);
+    assert_ne!(std::path::PathBuf::from(&ws.host_path), src);
+    // What the agent writes at its home lands in the clone only.
+    std::fs::write(
+        std::path::Path::new(&ws.host_path).join("agent.txt"),
+        "work",
+    )
+    .unwrap();
+    assert!(clone.join("agent.txt").exists());
+    assert!(!src.join("agent.txt").exists());
+    // `/mounts` (the panel's ProjectMount) names that same clone.
+    assert_eq!(pm.worktree_base.as_deref(), Some(clone.as_path()));
+
+    let _ = pm.teardown();
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[tokio::test]
 async fn handler_add_propagates_model_into_deploy_plan() {
     ensure_test_agent_env();

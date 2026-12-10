@@ -28,3 +28,17 @@ detail and, while pulling, the bytes), which the supervisor writes while the
 sandbox is `starting`; the Nanosandbox desktop app shows the same phases in its
 start-up checklist. No command, flag, `sandbox.yml` field or environment
 variable changed.
+
+<!-- target: content/docs/cli/tui-mode.md (add as a section) -->
+## Project clones
+
+`/add <agent> --project <path>` gives the sandbox its own clone of the
+project (`git clone --local`, on a `nanosb/<id>` branch), and that clone is
+what the sandbox mounts at `/home/developer`. The agent's edits stay in the
+clone: your folder changes only when you bring them over with `/sync` (fetches
+the agent's commits to `refs/nanosb/<id>`) or `/apply`. `/diff`, `/status`
+and `/discard` work on the clone.
+
+Behaviour change: earlier builds mounted the project folder itself (the clone
+was created but not used), so agents edited your folder directly. Sandboxes
+created by those builds keep their old mount until they are recreated.

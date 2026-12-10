@@ -99,6 +99,87 @@ mod tests {
         assert!(!ws.readonly);
     }
 
+    fn repo(dir: &std::path::Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        git(dir, &["init", "-q"]);
+        std::fs::write(dir.join("a.txt"), "a").unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-qm", "init"]);
+    }
+
+    fn agent_config(project: &std::path::Path) -> sandbox::AgentSandboxConfig {
+        let mut config = sandbox::AgentSandboxConfig::builder()
+            .image("claude")
+            .name("clone-ws")
+            .project(project, None)
+            .build();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        config
+    }
+
+    /// The workspace mount of an isolated project's plan (a clone set up
+    /// under a temp clones dir, never `$NANOSB_HOME`).
+    fn planned_workspace(src: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let clones = tempfile::tempdir().unwrap();
+        let mut pm = sandbox::ProjectMount::detect(src).unwrap();
+        pm.setup_in(clones.path(), "plan0001", &sandbox::BranchStrategy::Auto)
+            .unwrap();
+        let clone = pm.worktree_base.clone().unwrap();
+        let sandbox_dir = tempfile::tempdir().unwrap();
+        let (plan, _rc) =
+            crate::agent::deploy_plan_with_clone(&agent_config(src), sandbox_dir.path(), Some(&pm))
+                .unwrap();
+        let ws = plan.mounts[0].clone();
+        assert_eq!(ws.guest_path, sandbox::deploy::GUEST_HOME);
+        assert!(!ws.readonly);
+        let _ = pm.teardown();
+        // Keep the clones dir alive until the plan was read.
+        drop(clones);
+        (ws.host_path, clone)
+    }
+
+    #[test]
+    fn an_isolated_single_repo_mounts_its_clone() {
+        let src = tempfile::tempdir().unwrap();
+        repo(src.path());
+        let (host, clone) = planned_workspace(src.path());
+        assert_eq!(host, clone);
+        assert_ne!(host, src.path());
+    }
+
+    #[test]
+    fn an_isolated_multi_repo_mounts_its_clone_base() {
+        let src = tempfile::tempdir().unwrap();
+        repo(&src.path().join("api"));
+        repo(&src.path().join("web"));
+        std::fs::write(src.path().join("notes.md"), "n").unwrap();
+        let (host, base) = planned_workspace(src.path());
+        assert_eq!(host, base);
+        assert_ne!(host, src.path());
+    }
+
+    #[test]
+    fn an_isolated_plain_folder_mounts_its_copy() {
+        let src = tempfile::tempdir().unwrap();
+        std::fs::write(src.path().join("notes.md"), "n").unwrap();
+        let (host, copy) = planned_workspace(src.path());
+        assert_eq!(host, copy);
+        assert_ne!(host, src.path());
+    }
+
+    #[test]
+    fn without_a_clone_the_plan_mounts_the_project_path() {
+        let src = tempfile::tempdir().unwrap();
+        let sandbox_dir = tempfile::tempdir().unwrap();
+        let (plan, _rc) = crate::agent::deploy_plan_with_clone(
+            &agent_config(src.path()),
+            sandbox_dir.path(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(plan.mounts[0].host_path, src.path());
+    }
+
     #[test]
     fn no_project_means_no_mount_in_either_mode() {
         let mut rc = runtime_config::SandboxConfig::default();

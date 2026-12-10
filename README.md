@@ -614,6 +614,14 @@ sandbox (`malformed detached leader authority`).
 
 ### Reviewing and applying agent changes
 
+A sandbox created with a project (`/add --project`, the desktop's *Git repo*)
+works in an isolated clone of it: the clone, on its own `nanosb/<id>` branch, is
+what is mounted at `/home/developer`, so your folder changes only through
+`/sync` / `/apply` (or your own `git fetch`). Sandboxes created before this was
+fixed mounted the source folder itself; recreate them to get a clone. (`nanosb
+apply` with a `sandbox.yml` `project:` mounts the project folder directly; it
+sets up no clone.)
+
 Agent changes stay in the sandbox clone until you review them. From the TUI:
 
 ```

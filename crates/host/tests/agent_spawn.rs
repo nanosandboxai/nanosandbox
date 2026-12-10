@@ -419,3 +419,100 @@ fn create_agent_cleans_up_when_the_sandbox_fails_after_spawn() {
     std::env::remove_var("NANOSB_HOME");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// An isolated project's sandbox works in its clone: the workspace mount
+/// handed to the supervisor is the clone, so a file the agent writes at
+/// `/home/developer` lands in the clone, never in the source folder.
+#[test]
+fn create_agent_mounts_the_project_clone_not_the_source() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tmp_dir("clone-mount");
+    let home = tmp.join("home");
+    let guest_bin = tmp.join("guest-bin");
+    std::fs::create_dir_all(&guest_bin).unwrap();
+    std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
+    let real_home = std::env::var_os("HOME");
+    std::env::set_var("HOME", tmp.join("user"));
+    std::env::set_var("NANOSB_HOME", &home);
+    std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+    std::env::set_var("NANOSB_ADMISSION", "off");
+
+    let project = tmp.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    git(&project, &["init", "-q", "-b", "main"]);
+    std::fs::write(project.join("README"), "hi").unwrap();
+    git(&project, &["add", "README"]);
+    git(&project, &["commit", "-q", "-m", "init"]);
+
+    let argv_file = tmp.join("argv.txt");
+    let stub = tmp.join("stub-supervisor.sh");
+    write_script(
+        &stub,
+        &format!(
+            "dir=\"{home}/sandboxes/$2\"\n\
+             for a in \"$@\"; do printf '%s\\n' \"$a\"; done > {argv}.tmp\n\
+             echo __END__ >> {argv}.tmp\nmv {argv}.tmp {argv}\n\
+             printf '%s' '{{\"sandbox_name\":\"'\"$2\"'\",\"state\":\"running\",\"pid\":1,\
+             \"exit_code\":null,\"started_at\":\"now\",\"config_hash\":\"x\"}}' > \"$dir/state.json\"\n\
+             : > \"$dir/exec.sock\"\n",
+            home = home.display(),
+            argv = argv_file.display()
+        ),
+    );
+
+    let mut config = sandbox::AgentSandboxConfig::default();
+    config.sandbox.image = "claude".to_string();
+    config.agent_type = Some(sandbox::AgentType::Claude);
+    config.interactive = true;
+    config.sandbox.project = Some(runtime_config::ProjectConfig {
+        path: project.clone(),
+        branch: None,
+        mount_point: "/home/developer".to_string(),
+        auto_sync: true,
+    });
+
+    let mut created = create_agent(CreateAgent {
+        config,
+        name: "clone-mount-test".to_string(),
+        exe: stub,
+        on_progress: None,
+        branch_label: None,
+        resume_branch: false,
+    })
+    .unwrap();
+    let clone = created
+        .project
+        .as_ref()
+        .and_then(|p| p.worktree_base.clone())
+        .expect("an isolated project has a clone");
+
+    let argv = wait_for_file(&argv_file);
+    let argv: Vec<&str> = argv.lines().collect();
+    let mounts: Vec<runtime_config::ExtraMount> = serde_json::from_str(argv[4]).unwrap();
+    let ws = mounts
+        .iter()
+        .find(|m| m.target == "/home/developer")
+        .expect("a workspace mount");
+    assert_eq!(PathBuf::from(&ws.host_path), clone);
+    assert!(!ws.readonly);
+
+    // What the agent writes at its home goes through that mount.
+    std::fs::write(Path::new(&ws.host_path).join("agent.txt"), "work").unwrap();
+    assert!(clone.join("agent.txt").exists());
+    assert!(
+        !project.join("agent.txt").exists(),
+        "the source is untouched"
+    );
+
+    if let Some(pm) = created.project.as_mut() {
+        pm.teardown().unwrap();
+    }
+    match real_home {
+        Some(h) => std::env::set_var("HOME", h),
+        None => std::env::remove_var("HOME"),
+    }
+    std::env::remove_var("NANOSB_ADMISSION");
+    std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+    std::env::remove_var("NANOSB_HOME");
+    let _ = std::fs::remove_dir_all(&tmp);
+}

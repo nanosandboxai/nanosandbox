@@ -1523,13 +1523,7 @@ pub(crate) async fn spawn_supervisor_panel(
         }
     };
 
-    let prepared = (|| {
-        let (plan, rc) = agent::deploy_plan_for(&config, &sandbox_dir)
-            .map_err(|e| anyhow::anyhow!("Failed to plan deploy: {}", e))?;
-        agent::materialize_plan(&sandbox_dir, &plan)
-            .map_err(|e| anyhow::anyhow!("Failed to materialize deploy plan: {}", e))?;
-        agent::prepare_agent_spawn(&config, &name, &sandbox_dir, &plan, rc)
-    })();
+    let prepared = prepare_panel_spawn(&config, &name, &sandbox_dir, project_mount.as_ref());
     let prepared = match prepared {
         Ok(p) => p,
         Err(e) => {
@@ -1591,6 +1585,24 @@ pub(crate) async fn spawn_supervisor_panel(
         project_mount,
         exec_pty: prepared.exec_pty,
     });
+}
+
+/// Plan, materialize and prepare a panel's supervisor spawn. The workspace
+/// mount is the project's clone (`project`), never the source folder: the
+/// agent works on its `nanosb/<id>` branch and the user's folder changes only
+/// through `/sync` / `/apply`.
+pub(crate) fn prepare_panel_spawn(
+    config: &sandbox::AgentSandboxConfig,
+    name: &str,
+    sandbox_dir: &std::path::Path,
+    project: Option<&sandbox::ProjectMount>,
+) -> anyhow::Result<nanosb_host::agent::AgentSpawn> {
+    use nanosb_host::agent;
+    let (plan, rc) = agent::deploy_plan_with_clone(config, sandbox_dir, project)
+        .map_err(|e| anyhow::anyhow!("Failed to plan deploy: {}", e))?;
+    agent::materialize_plan(sandbox_dir, &plan)
+        .map_err(|e| anyhow::anyhow!("Failed to materialize deploy plan: {}", e))?;
+    agent::prepare_agent_spawn(config, name, sandbox_dir, &plan, rc)
 }
 
 /// A panel's loading message for a create step, e.g.
