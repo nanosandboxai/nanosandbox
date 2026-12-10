@@ -830,9 +830,13 @@ left out with a warning). Changes to files outside the repositories
 Restarting a stopped sandbox re-uses its saved mounts (`deploy.json`): when
 its project clone is gone, Restart is refused with "This sandbox's project
 clone was removed; recreate the sandbox." (`check_restart_mounts`, also in
-the TUI's `/restart` and `nanosb restart`). `/add` has no flag for it (it always clones), so in
-Folder mode the sheet's command line shows "Can't be expressed as a single
-/add line: /add always works in a git clone of the project".
+the TUI's `/restart` and `nanosb restart`).
+
+`/add` has no flag to choose Folder mode for a git repository (a git
+repository always gets a clone; a non-git folder is always used in place),
+so for a git repository in Folder mode the sheet's command line shows "Can't
+be expressed as a single /add line: /add always works in a git clone of the
+project".
 
 A Folder pane (`Pane.folder`, saved in `workspace.json` as `folder`) has no
 clone: `/kill` and a recreate stop the sandbox and never touch the folder;
