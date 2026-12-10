@@ -613,6 +613,11 @@ fn key_add_and_key_delete_use_settings_and_the_fake_keychain() {
     assert!(err("OTHER_KEY", &["nope".into()], None).contains("not a known agent"));
     assert!(err("OTHER_KEY", &[], Some("a\nb")).contains("single line"));
     assert!(!err("OTHER_KEY", &[], Some("a\nb")).contains("a\nb"));
+    // The Value field's 32 KiB limit, in Rust too (never repeating the value).
+    assert_eq!(
+        err("OTHER_KEY", &[], Some(&"x".repeat(32 * 1024 + 1))),
+        "Value for OTHER_KEY: The value is longer than 32 KiB"
+    );
     assert_eq!(
         settings.get().keys.custom.len(),
         1,

@@ -201,6 +201,18 @@ test("resources_fields_block_letters_and_show_the_range", async ({ page }) => {
   await expect(create).toBeDisabled();
   await memory.fill("2.5");
   await expect(create).toBeEnabled();
+  // A decimal comma is the separator (2,5 GB, not 25); a second one is refused.
+  await memory.fill("");
+  await memory.pressSequentially("2,5,");
+  await expect(memory).toHaveValue("2.5");
+  await expect(sheet.locator("nsb-text-field#memory")).toContainText("Some characters were left out (digits and one . only)");
+  await expect(create).toBeEnabled();
+  // A model outside the agent's list is passed as written, with a note.
+  const model = sheet.getByRole("combobox", { name: "Model" });
+  await model.fill("claude-next-9");
+  await model.press("Tab");
+  await expect(sheet.locator("nsb-combobox#model")).toContainText("Not in this agent's model list. It's passed to the agent as written.");
+  await expect(create).toBeEnabled();
   // A branch never gets a space.
   const branch = sheet.getByRole("textbox", { name: "Branch" });
   await branch.pressSequentially("feat x");

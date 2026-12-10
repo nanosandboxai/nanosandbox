@@ -483,7 +483,8 @@ fn check_value(key: &str, value: &str) -> Result<(), String> {
     if value.contains(['\n', '\r', '\0']) {
         return Err(format!("the value for {key} must be a single line"));
     }
-    Ok(())
+    // The Value field's rule (validation.ts `secretValue`): at most 32 KiB.
+    crate::validation::secret_value(value).map_err(|m| format!("Value for {key}: {m}"))
 }
 
 fn conflict(msg: String) -> ApiError {

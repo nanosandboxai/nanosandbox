@@ -50,15 +50,21 @@ describe("desktop UI rules", () => {
       "<!-- free text: a filter -->",
       "<nsb-text-field type=\"search\"></nsb-text-field>",
       "<!-- free text: -->",
-      "<nsb-combobox></nsb-combobox>`;"
+      "<nsb-combobox></nsb-combobox>",
+      "<nsb-text-field kind=\"text\"></nsb-text-field>`;"
     ].join("\n");
-    expect(unruledFields({ "../src/components/x.ts": src })).toEqual(["../src/components/x.ts:1 <nsb-text-field", "../src/components/x.ts:7 <nsb-combobox"]);
+    expect(unruledFields({ "../src/components/x.ts": src })).toEqual([
+      "../src/components/x.ts:1 <nsb-text-field",
+      "../src/components/x.ts:7 <nsb-combobox",
+      "../src/components/x.ts:8 <nsb-text-field"
+    ]);
   });
 });
 
 /**
  * `<file>:<line> <tag` for each `nsb-text-field` / `nsb-combobox` in a
- * component whose opening tag has no `fieldRules(`, `kind=` or `.validate=`
+ * component whose opening tag has no `fieldRules(`, `kind=` (other than
+ * `kind="text"`) or `.validate=`
  * and is not preceded (within two lines) by a `free text: <reason>` comment.
  */
 function unruledFields(sources: Record<string, string>): string[] {
@@ -80,7 +86,8 @@ function unruledFields(sources: Record<string, string>): string[] {
         else if (src[end] === ">" && depth === 0) break;
       }
       const tag = src.slice(start, end);
-      if (/fieldRules\(|\bkind=|\.validate=/.test(tag)) continue;
+      // `kind="text"` says nothing: it still needs a free-text reason.
+      if (/fieldRules\(|\bkind=(?!"?text\b)|\.validate=/.test(tag)) continue;
       const line = src.slice(0, start).split("\n").length;
       const before = src.split("\n").slice(Math.max(0, line - 3), line).join("\n");
       if (/free text:\s*(?!-->)\S/.test(before)) continue;

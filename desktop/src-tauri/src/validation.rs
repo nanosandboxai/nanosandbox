@@ -208,22 +208,34 @@ pub fn branch(v: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A model: one of `models` or `provider/model` (anything without spaces when
-/// the agent lists none).
-pub fn model(v: &str, models: &[String]) -> Result<(), String> {
-    if v.is_empty() {
-        return Ok(());
-    }
+/// A model's length limit.
+pub const MODEL_MAX: usize = 128;
+/// An environment key passed by name (`--use-env`): length limit.
+pub const ENV_KEY_MAX: usize = 128;
+
+/// A model as written: at most 128 characters, no spaces or control
+/// characters. Any such model is accepted, also one missing from the
+/// agent's list (the catalog lags new models; the TUI takes any model).
+pub fn model(v: &str) -> Result<(), String> {
+    max_chars(v, MODEL_MAX)?;
     if v.chars().any(char::is_whitespace) {
         return Err("No spaces".into());
     }
-    let provider_form = v
-        .split_once('/')
-        .is_some_and(|(p, m)| !p.is_empty() && !m.is_empty());
-    if !models.is_empty() && !models.iter().any(|m| m == v) && !provider_form {
-        return Err("Pick a model from the list, or use provider/model".into());
+    if v.chars().any(char::is_control) {
+        return Err("No control characters".into());
     }
     Ok(())
+}
+
+/// An environment key passed by name (`--use-env`, the `env-name` kind).
+pub fn env_key(v: &str) -> Result<(), String> {
+    if !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err("Letters, digits and _ only".into());
+    }
+    if v.starts_with(|c: char| c.is_ascii_digit()) {
+        return Err("Start with a letter or _".into());
+    }
+    max_chars(v, ENV_KEY_MAX)
 }
 
 /// A headless prompt: not blank, at most 32 KiB.
@@ -308,7 +320,7 @@ mod tests {
     /// The Rust check for a fixture case, or `None` when the value cannot
     /// reach Rust as typed (letters in a number field: the UI blocks them;
     /// blank: an absent value).
-    fn check(field: &str, value: &str, models: &[String]) -> Option<Result<(), String>> {
+    fn check(field: &str, value: &str) -> Option<Result<(), String>> {
         let h = host();
         Some(match field {
             "cpus" => cpus(value.parse().ok()?, &h),
@@ -320,7 +332,8 @@ mod tests {
             "scrollback" => scrollback(value.parse().ok()?),
             "name" => name(value),
             "branch" => branch(value),
-            "model" => model(value, models),
+            "model" => model(value),
+            "env_key" => env_key(value),
             "prompt" => prompt(value),
             "secret_name" => secret_name(value),
             "secret_value" => secret_value(value),
@@ -332,7 +345,6 @@ mod tests {
     #[test]
     fn the_shared_cases_get_the_uis_messages() {
         let doc: Value = serde_json::from_str(CASES).expect("validation-cases.json");
-        let models: Vec<String> = serde_json::from_value(doc["models"].clone()).expect("models");
         let mut checked = 0;
         for c in doc["cases"].as_array().expect("cases") {
             let field = c["field"].as_str().expect("field");
@@ -341,7 +353,7 @@ mod tests {
                 value = value.repeat(n as usize);
             }
             let want = c["error"].as_str().expect("error");
-            let Some(got) = check(field, &value, &models) else {
+            let Some(got) = check(field, &value) else {
                 continue;
             };
             assert_eq!(

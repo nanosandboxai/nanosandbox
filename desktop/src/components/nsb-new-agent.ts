@@ -21,7 +21,7 @@ import type { EnvRow } from "../ipc/bindings/EnvRow";
 import { envImportPreview, envVarsGet } from "../ipc/env";
 import { pickEnvFile, type EnvChangeDetail, type EnvDeleteDetail } from "./nsb-env-editor";
 import { FOLDER_HELP, PERMISSIONS, agentSubtitle, emptyRequest, optional, projectIsGit, projectModes, visibleAgents } from "../new-agent";
-import { RULES, fieldRules, gbToMb, mbToGb, numberOrNull, problem } from "../validation";
+import { RULES, fieldRules, gbToMb, hostLimits, modelNote, normalizeMemory, numberOrNull, problem } from "../validation";
 
 /** The Mode segments. */
 const MODES = [
@@ -53,6 +53,7 @@ export class NsbNewAgent extends LitElement {
     defaults: { attribute: false },
     req: { state: true },
     memoryGb: { state: true },
+    memoryNote: { state: true },
     cpusText: { state: true },
     timeoutText: { state: true },
     command: { state: true },
@@ -81,6 +82,8 @@ export class NsbNewAgent extends LitElement {
   req: NewAgentReq = emptyRequest("claude");
   /** The memory field's text (GB). */
   memoryGb = "";
+  /** Why the memory shown differs from the saved / agent value ("" when it does not). */
+  memoryNote = "";
   /** The vCPUs and timeout fields' text (the request takes them once valid). */
   cpusText = "";
   timeoutText = "";
@@ -228,12 +231,12 @@ export class NsbNewAgent extends LitElement {
     const r = this.req;
     const folder = r.project !== null && r.project_mode === "folder";
     const all: [string, string][] = [
-      ["Model", problem(r.model ?? "", RULES.model(this.option()?.models ?? []))],
+      ["Model", problem(r.model ?? "", RULES.model)],
       ["Project", problem(r.project ?? "", RULES.project) || this.projectMissing()],
       ["Branch", folder ? "" : problem(r.branch ?? "", RULES.branch)],
       ["Prompt", r.headless_prompt === null ? "" : problem(r.headless_prompt, RULES.prompt)],
       ["vCPUs", problem(this.cpusText, RULES.cpus())],
-      ["Memory", problem(this.memoryGb, RULES.memoryGb())],
+      ["Memory", problem(this.memoryGb, RULES.memoryGb()) || (r.memory_mb === null ? "" : problem(String(r.memory_mb / 1024), RULES.memoryGb()))],
       ["Timeout", problem(this.timeoutText, RULES.timeout)]
     ];
     return all.filter(([, m]) => m !== "").map(([f, m]) => `${f}: ${m}`);
@@ -262,7 +265,12 @@ export class NsbNewAgent extends LitElement {
       cpus: this.initial.cpus ?? d?.cpus ?? a.cpus,
       memory_mb: this.initial.memory_mb ?? d?.memory_mb ?? a.memory_mb
     };
-    this.memoryGb = mbToGb(this.req.memory_mb ?? a.memory_mb);
+    // The request sends what the field shows: a value off the 0.5 GB step or
+    // above this computer's RAM is adjusted, with a note under the field.
+    const mem = normalizeMemory(this.req.memory_mb ?? a.memory_mb, hostLimits().memoryGb);
+    this.req = { ...this.req, memory_mb: mem.mb };
+    this.memoryGb = mem.text;
+    this.memoryNote = mem.note;
     this.syncNumbers();
     this.refresh();
   }
@@ -394,6 +402,7 @@ export class NsbNewAgent extends LitElement {
       if (problem(text, RULES.cpus()) === "") this.set({ cpus: numberOrNull(text) });
     } else if (which === "memory") {
       this.memoryGb = text;
+      this.memoryNote = "";
       if (problem(text, RULES.memoryGb()) === "") this.set({ memory_mb: text.trim() === "" ? null : gbToMb(text) });
     } else {
       this.timeoutText = text;
@@ -519,7 +528,8 @@ export class NsbNewAgent extends LitElement {
         mono
         label="Model"
         placeholder="agent default"
-        ${fieldRules(RULES.model(this.option()?.models ?? []))}
+        ${fieldRules(RULES.model)}
+        help=${modelNote(r.model ?? "", this.option()?.models ?? [])}
         .options=${models}
         .value=${live(r.model ?? "")}
         @change=${(e: Event) => this.set({ model: optional(value(e)) })}></nsb-combobox>
@@ -579,6 +589,7 @@ export class NsbNewAgent extends LitElement {
           label="Memory (GB)"
           title="Memory"
           ${fieldRules(RULES.memoryGb())}
+          help=${this.memoryNote}
           .value=${live(this.memoryGb)}
           @input=${(e: Event) => this.setNumber("memory", value(e))}
           ><span slot="suffix">GB</span></nsb-text-field

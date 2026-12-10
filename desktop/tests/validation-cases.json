@@ -1,5 +1,5 @@
 {
- "_comment": "Field rules shared by desktop/src/validation.ts (tests/validation.test.ts) and desktop/src-tauri/src/validation.rs (its tests): the same value gets the same message. host = the limits both sides check against; models = the agent's model list for `model`. A case with `repeat` stands for its value repeated that many times.",
+ "_comment": "Field rules shared by desktop/src/validation.ts (tests/validation.test.ts) and desktop/src-tauri/src/validation.rs (its tests): the same value gets the same message. host = the limits both sides check against; models = an agent's model list (a model outside it is accepted, with a note). A case with `repeat` stands for its value repeated that many times.",
  "host": {"cpus": 10, "memory_gb": 24},
  "models": ["claude-sonnet-4-5"],
  "cases": [
@@ -44,7 +44,9 @@
   {"field": "model", "value": "anthropic/claude-x", "error": ""},
   {"field": "model", "value": "", "error": ""},
   {"field": "model", "value": "gpt 5", "error": "No spaces"},
-  {"field": "model", "value": "foo", "error": "Pick a model from the list, or use provider/model"},
+  {"field": "model", "value": "gpt\u00015", "error": "No control characters"},
+  {"field": "model", "value": "m", "repeat": 129, "error": "Use at most 128 characters"},
+  {"field": "model", "value": "foo", "error": ""},
   {"field": "prompt", "value": "fix the tests", "error": ""},
   {"field": "prompt", "value": "  ", "error": "Type the task for the agent"},
   {"field": "prompt", "value": "x", "error": "The prompt is longer than 32 KiB", "repeat": 32769},
@@ -52,6 +54,10 @@
   {"field": "secret_name", "value": "1KEY", "error": "Start with a letter or _"},
   {"field": "secret_name", "value": "MY-KEY", "error": "Letters, digits and _ only"},
   {"field": "secret_name", "value": "A", "error": "Use at most 63 characters", "repeat": 64},
+  {"field": "env_key", "value": "GITHUB_TOKEN", "error": ""},
+  {"field": "env_key", "value": "foo-bar", "error": "Letters, digits and _ only"},
+  {"field": "env_key", "value": "1X", "error": "Start with a letter or _"},
+  {"field": "env_key", "value": "A", "repeat": 129, "error": "Use at most 128 characters"},
   {"field": "secret_value", "value": "s3cret", "error": ""},
   {"field": "secret_value", "value": "a\u0000b", "error": "The value contains a NUL character"},
   {"field": "secret_value", "value": "x", "error": "The value is longer than 32 KiB", "repeat": 32769},

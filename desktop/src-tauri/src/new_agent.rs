@@ -406,14 +406,14 @@ fn expand_home(path: &Path) -> PathBuf {
 }
 
 /// The New sandbox sheet's field rules (`desktop/src/validation.ts`),
-/// checked again: a model from `models` or `provider/model`, a full path to
+/// checked again: a model as written (no spaces; one outside the agent's
+/// list is accepted), `--use-env` key names, a full path to
 /// an existing project folder, a valid branch (git mode), a non-blank
 /// prompt of at most 32 KiB (headless), a valid name, and vCPUs / memory /
 /// timeout in range for `host`. Messages are `"<Field>: <reason>"`.
 pub fn check_fields(
     req: &NewAgentReq,
     host: &crate::validation::HostLimits,
-    models: &[String],
 ) -> Result<(), ApiError> {
     use crate::validation::{self as v, field_error};
     let given = |s: &Option<String>| {
@@ -423,7 +423,10 @@ pub fn check_fields(
             .map(str::to_string)
     };
     if let Some(m) = given(&req.model) {
-        field_error("Model", v::model(&m, models))?;
+        field_error("Model", v::model(&m))?;
+    }
+    for key in &req.use_env {
+        field_error("Environment key", v::env_key(key))?;
     }
     if let Some(p) = &req.project {
         field_error("Project", v::project_path(&p.to_string_lossy()))?;
@@ -474,10 +477,7 @@ pub fn prepare(
             SUPPORTED_AGENTS.join(", ")
         )));
     }
-    let models = sandbox::config::models::ModelsRegistry::load()
-        .map(|m| m.models_for(agent).to_vec())
-        .unwrap_or_default();
-    check_fields(req, &crate::validation::HostLimits::detect(), &models)?;
+    check_fields(req, &crate::validation::HostLimits::detect())?;
     let permissions = req
         .permissions
         .as_deref()
@@ -1008,7 +1008,6 @@ mod tests {
             cpus: Some(4),
             memory_gb: Some(8.0),
         };
-        let models = vec!["claude-sonnet-4-5".to_string()];
         let dir = tempfile::tempdir().expect("tempdir");
         let ok = NewAgentReq {
             model: Some("anthropic/claude-x".into()),
@@ -1019,8 +1018,8 @@ mod tests {
             timeout_secs: Some(60),
             ..req("claude")
         };
-        assert!(check_fields(&ok, &host, &models).is_ok());
-        let msg = |r: NewAgentReq| check_fields(&r, &host, &models).unwrap_err().message;
+        assert!(check_fields(&ok, &host).is_ok());
+        let msg = |r: NewAgentReq| check_fields(&r, &host).unwrap_err().message;
         assert_eq!(
             msg(NewAgentReq {
                 cpus: Some(0),
@@ -1056,12 +1055,29 @@ mod tests {
             }),
             "Timeout: Use a value from 1 to 4,294,967,295"
         );
+        // A model outside the agent's list is passed as written; a space is not.
+        assert!(check_fields(
+            &NewAgentReq {
+                model: Some("claude-next-9".into()),
+                ..ok.clone()
+            },
+            &host
+        )
+        .is_ok());
         assert_eq!(
             msg(NewAgentReq {
-                model: Some("foo".into()),
+                model: Some("my model".into()),
                 ..ok.clone()
             }),
-            "Model: Pick a model from the list, or use provider/model"
+            "Model: No spaces"
+        );
+        // `/add --use-env foo-bar` from the palette: the Environment key rule.
+        assert_eq!(
+            msg(NewAgentReq {
+                use_env: vec!["foo-bar".into()],
+                ..ok.clone()
+            }),
+            "Environment key: Letters, digits and _ only"
         );
         assert_eq!(
             msg(NewAgentReq {
@@ -1104,7 +1120,7 @@ mod tests {
             branch: Some("a..b".into()),
             ..ok.clone()
         };
-        assert!(check_fields(&folder, &host, &models).is_ok());
+        assert!(check_fields(&folder, &host).is_ok());
     }
 
     #[test]

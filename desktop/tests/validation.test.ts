@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import cases from "./validation-cases.json";
-import { RULES, gbToMb, hostLimits, mbToGb, problem, setHostLimits, type FieldRules } from "../src/validation";
+import { RULES, gbToMb, hostLimits, mbToGb, modelNote, normalizeMemory, problem, setHostLimits, type FieldRules } from "../src/validation";
 
 const GIB = 2 ** 30;
 
@@ -20,7 +20,9 @@ function rule(field: string): FieldRules {
     case "branch":
       return RULES.branch;
     case "model":
-      return RULES.model(cases.models);
+      return RULES.model;
+    case "env_key":
+      return RULES.useEnv;
     case "prompt":
       return RULES.prompt;
     case "secret_name":
@@ -55,6 +57,22 @@ describe("validation table (shared cases with validation.rs)", () => {
       expect(problem(value, rule(c.field))).toBe(c.error);
     });
   }
+
+  it("a model outside the agent's list is accepted with a note", () => {
+    expect(problem("my-new-model", RULES.model)).toBe("");
+    expect(modelNote("my-new-model", cases.models)).toBe("Not in this agent's model list. It's passed to the agent as written.");
+    expect(modelNote("claude-sonnet-4-5", cases.models)).toBe("");
+    expect(modelNote("", cases.models)).toBe("");
+    expect(modelNote("any", [])).toBe("");
+  });
+
+  it("normalises a saved or agent memory to what the field can hold, with a note", () => {
+    expect(normalizeMemory(4096, 24)).toEqual({ text: "4", mb: 4096, note: "" });
+    expect(normalizeMemory(3000, 24)).toEqual({ text: "3", mb: 3072, note: "Set to 3 GB (was 2.93 GB): memory goes in 0.5 GB steps up to this computer's RAM" });
+    expect(normalizeMemory(256, 24)).toEqual({ text: "0.5", mb: 512, note: "Set to 0.5 GB (was 0.25 GB): memory goes in 0.5 GB steps up to this computer's RAM" });
+    expect(normalizeMemory(64 * 1024, 16).mb).toBe(16 * 1024);
+    expect(normalizeMemory(64 * 1024, null).mb).toBe(64 * 1024);
+  });
 
   it("converts memory between the field (GB) and the request (MiB)", () => {
     expect(mbToGb(2048)).toBe("2");

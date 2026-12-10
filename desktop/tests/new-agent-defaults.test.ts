@@ -8,6 +8,9 @@ import "../src/components/nsb-new-agent";
 import type { NsbNewAgent } from "../src/components/nsb-new-agent";
 import { defaultSettings } from "../src/settings";
 import type { NsbSegmented } from "@nanosandbox/ui/segmented";
+import type { NsbTextField } from "@nanosandbox/ui/text-field";
+import type { NsbCombobox } from "@nanosandbox/ui/combobox";
+import { setHostLimits } from "../src/validation";
 
 type El = InstanceType<typeof NsbNewAgent>;
 
@@ -68,6 +71,36 @@ describe("new sandbox defaults", () => {
     expect(el.req).toMatchObject({ agent: "claude", model: "claude-opus-4", cpus: 2, memory_mb: 2048, timeout_secs: null, permissions: null });
     const none = await mount(null);
     expect(none.req).toMatchObject({ agent: "claude", model: "claude-opus-4", cpus: 2 });
+  });
+
+  it("a_saved_memory_off_the_step_is_adjusted_visibly_and_the_request_matches_the_field", async () => {
+    setHostLimits({ cpu_count: 10, memory_total_bytes: 16 * 2 ** 30, memory_available_bytes: null, disk_free_bytes: null });
+    try {
+      const el = await mount(defaults({ memory_mb: 3000 }));
+      // What Create sends is what the field shows: 3 GB, not the raw 3000 MiB.
+      expect([el.memoryGb, el.req.memory_mb]).toEqual(["3", 3072]);
+      expect(el.memoryNote).toBe("Set to 3 GB (was 2.93 GB): memory goes in 0.5 GB steps up to this computer's RAM");
+      const field = el.shadowRoot?.querySelector<NsbTextField>("nsb-text-field#memory");
+      expect(field?.help).toBe(el.memoryNote);
+      expect(el.fieldErrors()).toEqual([]);
+      // Above this computer's RAM: down to it, said so.
+      const big = await mount(defaults({ memory_mb: 64 * 1024 }));
+      expect([big.memoryGb, big.req.memory_mb]).toEqual(["16", 16 * 1024]);
+      expect(big.memoryNote).toContain("was 64 GB");
+      // A request that still differs from the field is caught.
+      big.req = { ...big.req, memory_mb: 3000 };
+      expect(big.fieldErrors()).toEqual(["Memory: Use steps of 0.5"]);
+    } finally {
+      setHostLimits(null);
+    }
+  });
+
+  it("an_unknown_model_is_accepted_with_a_note", async () => {
+    const el = await mount(defaults({ models: { claude: "claude-next-9" } }));
+    expect(el.req.model).toBe("claude-next-9");
+    expect(el.fieldErrors()).toEqual([]);
+    const model = el.shadowRoot?.querySelector<NsbCombobox>("nsb-combobox#model");
+    expect(model?.help).toBe("Not in this agent's model list. It's passed to the agent as written.");
   });
 
   it("an_unknown_default_agent_falls_back_to_the_first", async () => {

@@ -176,13 +176,14 @@ form uses it; the backend checks the same values again in
 | Field | Rule |
 |---|---|
 | vCPUs | integer 1 … the host's CPUs |
-| Memory (GB) | decimal, step 0.5, 0.5 … the host's RAM |
+| Memory (GB) | decimal (a `,` is the separator), step 0.5, 0.5 … the host's RAM; a saved or agent value off the step or above the RAM is adjusted, with a note under the field |
 | Timeout (s) | integer ≥ 1 (blank = none) |
 | Scrollback | integer 1,000 … 100,000 |
 | Sandbox / volume name | `name` kind, 1–63, not `.` / `..`, starts with a letter or digit |
 | Secret name | `env-name` kind, at most 63 |
 | Branch | `git-ref` kind + the `git check-ref-format` subset (no `..`, `//`, `@{`, leading `-`, a part starting with `.` or ending in `.lock`) |
-| Model | from the agent's list or `provider/model`, no spaces |
+| Model | no spaces or control characters, at most 128; one outside the agent's list is accepted with a note ("Not in this agent's model list. It's passed to the agent as written.") |
+| Environment key (`--use-env`) | `env-name` kind, at most 128 |
 | Env / provider key names | `env-name` kind + the reserved list |
 | Env / key / secret values | at most 32 KiB, no NUL |
 | Image reference | not empty, no spaces |

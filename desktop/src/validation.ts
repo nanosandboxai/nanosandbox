@@ -4,7 +4,7 @@
 // shows the message, and a form checks its state with `problem()` (the same
 // `fieldProblem` the kit uses) to keep Create / Save disabled. Mirrored in
 // Rust by `desktop/src-tauri/src/validation.rs` with the same messages
-// (both run `tests/fixtures/validation-cases.json`). Pure: no IPC.
+// (both run `desktop/tests/validation-cases.json`). Pure: no IPC.
 import { directive, Directive, PartType, type ElementPart, type PartInfo } from "lit/directive.js";
 import { noChange } from "lit";
 import { fieldProblem, type FieldRules } from "@nanosandbox/ui/text-field";
@@ -66,12 +66,23 @@ export function branchError(v: string): string {
   return "";
 }
 
-/** A model: one from the agent's list, or `provider/model` (any model when the agent lists none). */
-export function modelError(v: string, models: readonly string[]): string {
-  if (v === "") return "";
+/** A model's length limit. */
+export const MODEL_MAX = 128;
+
+/**
+ * A model as written: no spaces or control characters. Any such model is
+ * accepted (the catalog lags new models, and the TUI takes any model); one
+ * missing from the agent's list only gets {@link modelNote}.
+ */
+export function modelError(v: string): string {
   if (/\s/.test(v)) return "No spaces";
-  if (models.length > 0 && !models.includes(v) && !/^[^/]+\/./.test(v)) return "Pick a model from the list, or use provider/model";
+  if (/[\x00-\x1f\x7f]/.test(v)) return "No control characters";
   return "";
+}
+
+/** The non-blocking note under Model for one not in the agent's list ("" otherwise). */
+export function modelNote(v: string, models: readonly string[]): string {
+  return v !== "" && models.length > 0 && !models.includes(v) && modelError(v) === "" ? "Not in this agent's model list. It's passed to the agent as written." : "";
 }
 
 /** A project path: full (`/…` or `~/…`); whether it exists is checked against the folder. */
@@ -108,8 +119,8 @@ export const RULES = {
   secretValue: { validate: envValueError } satisfies FieldRules,
   /** Branch. */
   branch: { kind: "git-ref", maxlength: BRANCH_MAX, validate: branchError } satisfies FieldRules,
-  /** Model for the agent (`models`: its list). */
-  model: (models: readonly string[]): FieldRules => ({ validate: (v) => modelError(v, models) }),
+  /** Model for the agent: any model as written (see `modelNote` for one not in the list). */
+  model: { maxlength: MODEL_MAX, validate: modelError } satisfies FieldRules,
   /** Project folder. */
   project: { kind: "path", validate: projectError } satisfies FieldRules,
   /** Headless prompt. */
@@ -168,6 +179,21 @@ export function gbToMb(text: string): number {
 export function mbToGb(mb: number): string {
   const gb = mb / 1024;
   return Number.isInteger(gb) ? String(gb) : String(Math.round(gb * 2) / 2);
+}
+
+/**
+ * A memory value (MiB, e.g. a saved default or the agent's own) as the
+ * memory field can hold it: rounded to the 0.5 GB step and kept within
+ * 0.5 … `maxGb` (the host's RAM; null: unknown). `note` says what changed
+ * ("" when nothing did), so the change is visible, never silent.
+ */
+export function normalizeMemory(mb: number, maxGb: number | null): { text: string; mb: number; note: string } {
+  const stepped = Math.round((mb / 1024) * 2) / 2;
+  const gb = Math.max(0.5, maxGb === null ? stepped : Math.min(maxGb, stepped));
+  const text = String(gb);
+  const out = gbToMb(text);
+  const was = Number((mb / 1024).toFixed(2));
+  return { text, mb: out, note: out === mb ? "" : `Set to ${gb} GB (was ${was} GB): memory goes in 0.5 GB steps up to this computer's RAM` };
 }
 
 /** A field's text as a number, or null when blank (the text passed its rule). */

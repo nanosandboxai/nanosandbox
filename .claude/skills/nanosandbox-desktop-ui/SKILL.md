@@ -215,11 +215,15 @@ Every input says what it holds, and a wrong value is never quietly replaced.
 - **Mirror the rule in Rust** (`desktop/src-tauri/src/validation.rs`): the
   backend never trusts the UI and answers `"<Field>: <same message>"`.
 - **The table** (`RULES`): vCPUs integer 1 … host CPUs; memory decimal, step
-  0.5, 0.5 … host RAM (GB); timeout integer ≥ 1, blank = none; scrollback
+  0.5, 0.5 … host RAM (GB; `,` is taken as the decimal separator; a saved
+  or agent value off the step or above the RAM is adjusted with a note
+  under the field); timeout integer ≥ 1, blank = none; scrollback
   1,000 … 100,000; sandbox / volume names `name`, 1–63, not `.` / `..`,
   starting with a letter or digit; secret names `env-name`, ≤ 63; branch
-  `git-ref` + the `git check-ref-format` subset; model from the agent's list
-  or `provider/model`, no spaces; env / key names `env-name` + the reserved
+  `git-ref` + the `git check-ref-format` subset; model any value without
+  spaces or control characters, ≤ 128 (one outside the agent's list only
+  gets a non-blocking note: "Not in this agent's model list. It's passed to
+  the agent as written."); `--use-env` keys `env-name`, ≤ 128; env / key names `env-name` + the reserved
   list; env / key / secret values ≤ 32 KiB, no NUL; image reference
   (`referenceError`); project a full path to an existing folder; prompt
   required in Headless, ≤ 32 KiB. Host limits come from `app_bootstrap`

@@ -74,6 +74,12 @@ pub fn agent_label(name: &str) -> String {
 /// the credential keys `host` (the key resolver) can find.
 pub fn catalog(host: &dyn Fn(&str) -> bool) -> Vec<AgentOption> {
     let models = sandbox::config::models::ModelsRegistry::load();
+    if models.is_none() {
+        // Every agent then lists no models (any model is still accepted):
+        // say so once, not on every catalog read.
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| eprintln!("nanosb-desktop: warning: the models registry could not be loaded; agents list no models"));
+    }
     nanosb_commands::SUPPORTED_AGENTS
         .iter()
         .map(|&name| {
