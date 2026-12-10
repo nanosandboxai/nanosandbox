@@ -90,3 +90,9 @@ or cannot be reached. Retry, or restart the app.' does not happen."
 - **K2:** raise the kit size gate 28 → 30 KB gz for input kinds and validation (recommended), or keep 28 KB and put the rules app-side only.
 - **R1:** on quit, stop the helper the app started when nothing runs and no other client uses it (recommended), or always leave it running.
 - **R2:** with sandboxes running and an older helper, offer **Restart runtime** (recommended), or replace it automatically anyway.
+
+## Decisions (user, 2026-12-10: "Approve as recommended")
+
+- **K2:** kit gate 28 → 30 KB gz.
+- **R1:** on quit, stop the helper only if the app started it, no sandbox is running and no other client is connected; otherwise leave it.
+- **R2:** with sandboxes running and an older helper, offer **Restart runtime**; replace automatically only when idle.
