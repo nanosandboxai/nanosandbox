@@ -1059,14 +1059,16 @@ mod cli {
         Ok(vars)
     }
 
+    /// Wait until the sandbox's supervisor reports a terminal state. Returns
+    /// `false` if it is still running at the deadline.
     async fn wait_supervisor_stopped(
         client: &crate::supervisor::client::SupervisorClient,
         timeout_secs: u64,
-    ) {
+    ) -> bool {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
         loop {
             match client.read_state() {
-                None => return,
+                None => return true,
                 Some(state)
                     if matches!(
                         state.state,
@@ -1074,12 +1076,12 @@ mod cli {
                             | crate::supervisor::SandboxState::Error
                     ) =>
                 {
-                    return;
+                    return true;
                 }
                 _ => {}
             }
             if std::time::Instant::now() > deadline {
-                return;
+                return false;
             }
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         }
@@ -1211,8 +1213,13 @@ mod cli {
                 if running {
                     if let Err(e) = client.stop(true) {
                         outcome = Err(anyhow::anyhow!("{}", e));
+                    } else if !wait_supervisor_stopped(&client, 20).await {
+                        // Never stage files or respawn over a live VM: that
+                        // would unlink its exec socket and rewrite its agent.
+                        outcome = Err(anyhow::anyhow!(
+                            "sandbox is still running after 20s; not recreating it"
+                        ));
                     }
-                    wait_supervisor_stopped(&client, 20).await;
                 }
                 if outcome.is_ok() && action != "started" {
                     outcome = materialize_plan(&sandbox_dir, plan);
@@ -1273,7 +1280,15 @@ mod cli {
                 let client = SupervisorClient::new(&name);
                 if client.is_running() {
                     let _ = client.stop(true);
-                    wait_supervisor_stopped(&client, 20).await;
+                    if !wait_supervisor_stopped(&client, 20).await {
+                        any_error = true;
+                        results.push((
+                            name,
+                            "error".to_string(),
+                            "still running after 20s; not deleting it".to_string(),
+                        ));
+                        continue;
+                    }
                 }
                 match std::fs::remove_dir_all(&dir) {
                     Ok(()) => results.push((name, "deleted".to_string(), String::new())),
