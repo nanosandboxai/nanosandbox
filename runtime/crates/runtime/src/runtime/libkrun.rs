@@ -488,6 +488,20 @@ fn create_guest_user(
     std::fs::write(&group_path, &group_data)
         .map_err(|e| format!("write {}: {}", group_path.display(), e))?;
 
+    // A user with no shadow entry fails PAM's account check, so even root
+    // cannot `su`/`runuser` to it. Add a locked entry (no usable password).
+    let shadow_path = etc_dir.join("shadow");
+    if shadow_path.exists() {
+        let mut shadow_data = std::fs::read_to_string(&shadow_path)
+            .map_err(|e| format!("read {}: {}", shadow_path.display(), e))?;
+        if !shadow_data.ends_with('\n') && !shadow_data.is_empty() {
+            shadow_data.push('\n');
+        }
+        shadow_data.push_str(&format!("{}:*:19000:0:99999:7:::\n", name));
+        std::fs::write(&shadow_path, &shadow_data)
+            .map_err(|e| format!("write {}: {}", shadow_path.display(), e))?;
+    }
+
     Ok((uid.to_string(), gid.to_string(), home))
 }
 
@@ -2904,6 +2918,27 @@ mod tests {
         assert!(passwd.contains(&format!(
             "developer:x:{host_uid}:{host_gid}::/home/developer:/bin/sh"
         )));
+    }
+
+    #[test]
+    fn created_user_gets_a_locked_shadow_entry_when_the_image_has_shadow() {
+        let dir = std::env::temp_dir().join(format!(
+            "nanosb-shadow-{}-{}",
+            std::process::id(),
+            unique_nonce()
+        ));
+        std::fs::create_dir_all(dir.join("etc")).unwrap();
+        std::fs::write(dir.join("etc/shadow"), "root:*:19000:0:99999:7:::").unwrap();
+        resolve_guest_user(&dir, "developer", None).unwrap();
+        let shadow = std::fs::read_to_string(dir.join("etc/shadow")).unwrap();
+        assert!(shadow.starts_with("root:*:19000:0:99999:7:::\n"));
+        assert!(shadow.contains("\ndeveloper:*:"));
+
+        // An image without /etc/shadow is left without one.
+        let bare = dir.join("bare");
+        std::fs::create_dir_all(&bare).unwrap();
+        resolve_guest_user(&bare, "developer", None).unwrap();
+        assert!(!bare.join("etc/shadow").exists());
     }
 
     #[test]
