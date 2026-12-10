@@ -274,7 +274,9 @@ unparsable file does not.
 dockerd: the host supervisor runs a short POSIX sh script in the guest through
 the exec agent (bounded to 20 s). It writes `stopped` to the status file first
 (so the supervisor thread does not restart the daemon), sends `TERM` to the pid
-in `/run/docker.pid`, waits up to 15 s for it to exit, then runs `sync`. A
+in `/run/docker.pid`, waits up to 15 s for it to exit, then runs `sync` and
+unmounts `/var/lib/docker` (falling back to a read-only remount if it is still
+busy), so the next boot mounts a clean ext4 journal instead of replaying it. A
 missing pidfile or dead pid skips the kill but still syncs. A drain failure is
 logged and the stop continues. `--force` stops and SIGKILL do not drain, nor
 does a sandbox whose exec agent is unreachable.

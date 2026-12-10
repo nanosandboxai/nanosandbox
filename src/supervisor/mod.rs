@@ -693,7 +693,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
 /// and when it exits that thread reads `stopped` and does not restart it. The
 /// status file is replaced atomically through a temp name private to this script.
 /// A missing/empty pidfile or a dead pid skips the kill and wait; `sync` always
-/// runs and the script exits 0. POSIX sh + busybox-safe commands only.
+/// runs. The Docker data disk is then unmounted (or, if still busy, remounted
+/// read-only) so its ext4 journal is clean and the next boot needs no
+/// recovery. The script always exits 0. POSIX sh + busybox-safe commands only.
 const DOCKER_DRAIN_SCRIPT: &str = r#"STATUS=/run/nanosb/docker-status.json
 mkdir -p /run/nanosb
 printf '%s' '{"state":"stopped","restarts":0,"updated_ms":0}' > "$STATUS.drain.$$" \
@@ -708,6 +710,8 @@ if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
   done
 fi
 sync
+umount /var/lib/docker 2>/dev/null || mount -o remount,ro /var/lib/docker 2>/dev/null
+exit 0
 "#;
 
 /// Cap on the drain script inside the guest.
@@ -1619,7 +1623,14 @@ mod tests {
         assert!(stopped < term, "stopped must be written before TERM");
         assert!(DOCKER_DRAIN_SCRIPT.contains(runtime::config::DOCKER_STATUS_PATH));
         assert!(DOCKER_DRAIN_SCRIPT.contains("/run/docker.pid"));
-        assert!(DOCKER_DRAIN_SCRIPT.trim_end().ends_with("sync"));
+        let sync = DOCKER_DRAIN_SCRIPT.find("\nsync\n").unwrap();
+        let umount = DOCKER_DRAIN_SCRIPT.find("umount /var/lib/docker").unwrap();
+        assert!(
+            term < sync && sync < umount,
+            "sync, then unmount the data disk"
+        );
+        assert!(DOCKER_DRAIN_SCRIPT.contains("mount -o remount,ro /var/lib/docker"));
+        assert!(DOCKER_DRAIN_SCRIPT.trim_end().ends_with("exit 0"));
     }
 
     #[test]
