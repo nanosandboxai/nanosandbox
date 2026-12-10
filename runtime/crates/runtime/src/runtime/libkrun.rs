@@ -53,7 +53,8 @@ pub struct BootVmRequest {
     pub network_scope: NetworkScope,
     /// Port mappings (host, guest, protocol)
     pub port_mappings: Vec<(u16, u16, String)>,
-    /// Mount points (host_path, container_path)
+    /// virtiofs shares as `(tag, host_path)` (the guest mount point travels in
+    /// `NANOSB_MOUNTS`).
     pub mounts: Vec<(String, String)>,
     /// DNS servers
     pub dns: Vec<String>,
@@ -629,10 +630,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
         if let Some(sock) = config.vsock_socket.as_ref() {
             writable.push(sock.clone());
         }
-        let mounts = config
-            .mounts
-            .iter()
-            .map(|(host, _container)| (host.clone(), false))
+        let mounts = virtiofs_host_paths(&config.mounts)
             .chain(
                 config
                     .disk_mounts
@@ -799,6 +797,17 @@ pub fn handle_boot_vm_subprocess() -> ! {
         eprintln!("internal-boot-vm: configure_and_start_vm failed: {}", e);
     }
     std::process::exit(1);
+}
+
+/// Host directories behind the virtiofs shares, for the VM-boot confinement
+/// profile. `mounts` holds `(tag, host_path)`: allowing the tag instead of the
+/// path left every user share outside the profile, so the virtiofs server
+/// could not open it (`failed to create worker: Operation not permitted`).
+#[cfg(any(target_os = "macos", test))]
+fn virtiofs_host_paths(mounts: &[(String, String)]) -> impl Iterator<Item = (String, bool)> + '_ {
+    mounts
+        .iter()
+        .map(|(_tag, host_path)| (host_path.clone(), false))
 }
 
 /// Shell-style exit code from a raw `waitpid` status: the exit code for a
@@ -2735,7 +2744,14 @@ fn resolve_rootfs_path(config: &SandboxConfig, bundle_path: Option<&Path>) -> Re
 
 #[cfg(test)]
 mod wait_status_tests {
-    use super::decode_wait_status;
+    use super::{decode_wait_status, virtiofs_host_paths};
+
+    #[test]
+    fn confinement_allows_the_share_host_path_not_its_tag() {
+        let mounts = vec![("mount0".to_string(), "/Users/u/project".to_string())];
+        let paths: Vec<_> = virtiofs_host_paths(&mounts).collect();
+        assert_eq!(paths, vec![("/Users/u/project".to_string(), false)]);
+    }
 
     #[test]
     fn decode_wait_status_is_shell_style() {

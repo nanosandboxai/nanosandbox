@@ -132,6 +132,11 @@ impl VmSandboxPaths {
             return;
         }
         let profile = self.to_seatbelt_profile();
+        // Diagnostics: `NANOSB_SEATBELT_DEBUG=1` prints the applied profile to
+        // the VM log, to debug a confinement denial.
+        if std::env::var("NANOSB_SEATBELT_DEBUG").as_deref() == Ok("1") {
+            eprintln!("nanosb-seatbelt: profile:\n{profile}");
+        }
         let c_profile =
             std::ffi::CString::new(profile).expect("seatbelt profile has no interior NUL");
         match unsafe { sandbox_init(c_profile.as_ptr(), 0, std::ptr::null_mut()) } {
