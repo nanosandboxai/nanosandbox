@@ -367,6 +367,7 @@ mod tests {
             model: None,
             project: None,
             branch: None,
+            folder: false,
             mode: PaneMode::Interactive,
         }
     }

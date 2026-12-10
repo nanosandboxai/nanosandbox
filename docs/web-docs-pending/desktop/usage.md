@@ -154,7 +154,9 @@ tab):
 - **Changed files** — what the agent changed in its project clone, with the
   lines added and removed. Click a file to see the first 40 lines of its diff
   right there; click it again to hide them. The refresh button reads the
-  list again.
+  list again. A sandbox that works directly in its folder (*Folder*, below)
+  has nothing to review: the panel says "Works directly in the folder:
+  nothing to review." and shows a `folder` chip instead of a branch.
 - **Actions bar** — *Diff* (the whole diff in the output area), *Upload*
   (copies host files into the sandbox at `/home/developer/.uploads`, the same
   folder as the TUI's uploads, created if missing; 100 MB per file, symlinks
@@ -183,6 +185,18 @@ catalog), project and branch, CPUs/memory, timeout, permissions, environment
 image. It shows the equivalent `/add` command line, so you can copy it into the
 TUI. Missing provider credentials are reported before anything is created.
 
+With a project chosen, **Project as** says how the agent works on it:
+
+- **Git repo** — the agent works in an isolated copy (a git clone) on its own
+  `nanosb/<id>` branch, which you review, sync and apply. Only for git
+  repositories (otherwise it is disabled: "Not a git repository").
+- **Folder** — the agent edits the files in your folder directly: nothing is
+  copied and there is no branch to review. Killing or recreating the sandbox
+  never touches the folder; `/sync`, `/apply` and `/discard` don't apply.
+  `/add` has no option for this, so the sheet shows no `/add` line.
+
+It starts as Git repo for a git repository and Folder for any other folder.
+
 Its **Environment** section sets variables for this sandbox only: *Add
 variable* (name, value and a *Secret* switch — a secret is kept in your
 Keychain and never shown again) and *Load .env file* (the file stays where it
@@ -199,13 +213,14 @@ branch and committed work are kept (uncommitted changes are committed first),
 and the new sandbox continues from them. A headless sandbox runs its saved
 prompt again on that branch. If the old sandbox takes long to stop, the app
 says so: try again in a moment. *Apply and recreate* is unavailable (its
-tooltip says why) when the project folder isn't a git repository (the
-sandbox's work would be discarded), when it holds several git repositories
+tooltip says why) when a Git repo sandbox's project folder isn't a git
+repository (the sandbox's work would be discarded; a Folder sandbox can always
+be recreated: its work is the folder itself), when it holds several git repositories
 (not offered yet: saved work in one of them could be overwritten), when the app has no record of how the
 sandbox was created, or when no pane holds the sandbox's project clone.
 
-While the sandbox starts, its new pane lists what happens: Cloning project,
-Preparing sandbox, Checking resources, Image (`cached`, or the pull's progress
+While the sandbox starts, its new pane lists what happens: Cloning project
+(Git repo only), Preparing sandbox, Checking resources, Image (`cached`, or the pull's progress
 in MB with a bar), Root filesystem, Network, Starting microVM, Guest boot,
 Starting agent and Attaching terminal, each with how long it took. *Show log*
 opens the last 40 lines of the sandbox's boot log. If start-up fails, the

@@ -595,6 +595,7 @@ fn pane(mode: crate::store::PaneMode) -> crate::store::Pane {
         model: Some("claude-opus-4".into()),
         project: Some("/src/app".into()),
         branch: Some("nanosb/abc12345".into()),
+        folder: false,
         mode,
         status: crate::store::PaneStatus::Connected,
         startup: None,

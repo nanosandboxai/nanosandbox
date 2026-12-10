@@ -23,6 +23,7 @@ const PANE: Pane = {
   model: "opus-4",
   project: "/Users/me/code/examples",
   branch: "nanosb/3cf31efa",
+  folder: false,
   mode: "Interactive",
   status: { kind: "Connected" },
   startup: null
@@ -113,6 +114,23 @@ describe("nsb-ws-drawer", () => {
     const menu = r.querySelector<NsbMenu>("nsb-menu");
     expect(menu?.items.flatMap((i) => ("label" in i ? [i.label] : []))).toEqual(["Restart", "Stop", "Kill", "Open in Sandboxes", "Copy name"]);
     expect(r.querySelector("nsb-menu nsb-icon-button")?.getAttribute("label")).toBe("More actions for claude-3cf31efa");
+  });
+
+  it("a_folder_pane_has_nothing_to_review", async () => {
+    stubIpc(handlers());
+    const el = document.createElement("nsb-ws-drawer");
+    Object.assign(el, { pane: { ...PANE, branch: null, folder: true }, row: ROW, capabilities: ALL_CAPS, now: 1_000_000 });
+    document.body.append(el);
+    await el.updateComplete;
+    const r = root(el);
+    await vi.waitFor(() => expect(text(r.querySelector(".counts"))).toBe("Env 3 MCP 1 Snapshots 2"));
+    expect(text(r.querySelector(".body .note"))).toBe("Works directly in the folder: nothing to review.");
+    expect(r.querySelectorAll("button.file")).toHaveLength(0);
+    expect(ipcCalls).not.toContain("pane_changed_files");
+    expect(r.querySelector('nsb-icon-button[label="Refresh changed files"]')).toBeNull();
+    expect(text(r.querySelector(".where"))).toBe("examples ·folder");
+    const diff = [...r.querySelectorAll<HTMLElement & { disabled: boolean }>(".bar nsb-button")].find((b) => b.textContent?.includes("Diff"));
+    expect(diff?.disabled).toBe(true);
   });
 
   it("hides_the_meters_without_the_metrics_capability", async () => {

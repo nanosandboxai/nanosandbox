@@ -61,6 +61,9 @@ pub struct Pane {
     pub project: Option<String>,
     /// The project clone's branch (`nanosb/<id>` by default).
     pub branch: Option<String>,
+    /// The sandbox works directly in `project` (no clone, no branch):
+    /// nothing to review, sync, apply or discard, and nothing to tear down.
+    pub folder: bool,
     pub mode: PaneMode,
     pub status: PaneStatus,
     /// A creating pane's start-up steps (null otherwise); kept when the
@@ -77,6 +80,8 @@ pub struct NewPane {
     pub model: Option<String>,
     pub project: Option<String>,
     pub branch: Option<String>,
+    /// See [`Pane::folder`].
+    pub folder: bool,
     pub mode: PaneMode,
 }
 
@@ -194,6 +199,7 @@ impl Store {
             model: new.model,
             project: new.project,
             branch: new.branch,
+            folder: new.folder,
             mode: new.mode,
             status: PaneStatus::Loading {
                 step: ATTACH_STEP.into(),

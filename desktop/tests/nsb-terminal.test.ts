@@ -132,6 +132,7 @@ function paneFixture(sandbox: string): Pane {
     model: "opus-4",
     project: null,
     branch: "nanosb/a3f9c1",
+    folder: false,
     mode: "Interactive",
     status: { kind: "Connected" },
     startup: null

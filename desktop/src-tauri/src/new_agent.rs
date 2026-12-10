@@ -27,6 +27,19 @@ use crate::settings_store::CustomKey;
 use crate::startup::StartupProgress;
 use crate::store::{NewPane, PaneMode, PaneStatus};
 
+/// How a sandbox works on its project: in an isolated git clone on its own
+/// branch (`git`, `/add`'s only way), or directly in the folder (`folder`:
+/// no clone, no branch; the folder is mounted read-write where the clone
+/// would be, via the runtime's `WorkspaceMode::Shared`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "lowercase")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum ProjectMode {
+    #[default]
+    Git,
+    Folder,
+}
+
 /// A New agent request: the sheet's form, or a parsed `/add` line.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
@@ -35,6 +48,10 @@ pub struct NewAgentReq {
     pub model: Option<String>,
     #[ts(type = "string | null")]
     pub project: Option<PathBuf>,
+    /// Git clone (default; older callers and saved requests) or the folder
+    /// itself. Not expressible in `/add` (it always clones).
+    #[serde(default)]
+    pub project_mode: ProjectMode,
     pub branch: Option<String>,
     pub name: Option<String>,
     /// Set → headless (`--headless -p <prompt>`); unset → interactive.
@@ -79,6 +96,9 @@ impl NewAgentReq {
                 Ok(())
             }
         };
+        if self.works_in_folder() {
+            return Err(Unrepresentable { field: "folder" });
+        }
         let mut parts: Vec<String> = vec!["/add".into()];
         check("agent", &self.agent)?;
         parts.push(self.agent.clone());
@@ -161,6 +181,7 @@ impl NewAgentReq {
             agent,
             model,
             project: project.map(PathBuf::from),
+            project_mode: ProjectMode::Git,
             branch,
             name,
             headless_prompt: if auto_mode { prompt } else { None },
@@ -180,6 +201,11 @@ impl NewAgentReq {
     fn headless(&self) -> bool {
         self.headless_prompt.is_some()
     }
+
+    /// A project the sandbox works on directly (no clone, no branch).
+    pub fn works_in_folder(&self) -> bool {
+        self.project.is_some() && self.project_mode == ProjectMode::Folder
+    }
 }
 
 /// A request that has no `/add` line: the shared parser splits on
@@ -196,6 +222,11 @@ impl std::fmt::Display for Unrepresentable {
             write!(
                 f,
                 "Can't be expressed as a single /add line: the prompt has line breaks, repeated spaces or surrounding quotes"
+            )
+        } else if self.field == "folder" {
+            write!(
+                f,
+                "Can't be expressed as a single /add line: /add always works in a git clone of the project"
             )
         } else {
             write!(
@@ -452,10 +483,18 @@ pub fn prepare(
     if let Some(t) = req.timeout_secs {
         b = b.timeout_secs(u32::try_from(t).unwrap_or(u32::MAX));
     }
+    let folder = req.works_in_folder();
+    // Folder: no clone and so no branch; the folder itself is mounted.
+    let branch = if folder { None } else { req.branch.as_deref() };
     if let Some(p) = &project {
-        b = b.project(p, req.branch.as_deref());
+        b = b.project(p, branch);
     }
     let mut config = b.build();
+    if folder {
+        // `create_agent` skips the clone for a shared workspace, and the
+        // deploy plan then mounts the project path itself read-write.
+        config.sandbox.workspace_mode = sandbox::WorkspaceMode::Shared;
+    }
     config.agent_type = agent_type;
     // A custom image with no known agent (`/add shell --image alpine`) has no
     // agent command; without one the deploy plan falls back to Claude's and
@@ -494,7 +533,8 @@ pub fn prepare(
         display_name: req.name.clone().filter(|n| !n.trim().is_empty()),
         model: model.map(str::to_string),
         project: project.as_ref().map(|p| p.display().to_string()),
-        branch: req.branch.clone(),
+        branch: branch.map(str::to_string),
+        folder,
         mode: if req.headless() {
             PaneMode::Headless
         } else {
@@ -578,7 +618,7 @@ pub fn recreate_request(
     }
     req.env = Vec::new();
     req.env_file = env_file;
-    if req.project.is_some() && req.branch.is_none() {
+    if req.project.is_some() && req.branch.is_none() && !req.works_in_folder() {
         return Err(conflict(
             "This sandbox has no recorded project branch, so its work can't be carried over",
         ));
@@ -599,6 +639,11 @@ pub fn check_recreate(
     clone: PaneClone,
 ) -> Result<NewAgentReq, ApiError> {
     let req = recreate_request(sandbox, stored, pane, env_file)?;
+    if req.works_in_folder() {
+        // No clone to save or carry over: the work is the folder itself,
+        // which the kill never touches.
+        return Ok(req);
+    }
     if let Some(project) = &req.project {
         match (pane, clone) {
             (_, PaneClone::Copied) => return Err(conflict(RECREATE_NOT_GIT)),
@@ -646,9 +691,16 @@ pub fn step_label(step: CreateStep) -> &'static str {
     }
 }
 
+/// Whether the create clones the project (a project not worked on in
+/// place).
+pub fn clones_project(config: &sandbox::AgentSandboxConfig) -> bool {
+    config.sandbox.project.is_some()
+        && config.sandbox.workspace_mode != sandbox::WorkspaceMode::Shared
+}
+
 /// The first step a new pane shows.
 pub fn first_step(prepared: &Prepared) -> &'static str {
-    step_label(if prepared.config.sandbox.project.is_some() {
+    step_label(if clones_project(&prepared.config) {
         CreateStep::Cloning
     } else {
         CreateStep::Planning
@@ -683,7 +735,7 @@ pub fn run_create(
     create: &dyn Fn(CreateAgent) -> anyhow::Result<CreatedAgent>,
 ) -> Result<(), ApiError> {
     let startup = StartupProgress::new(
-        prepared.config.sandbox.project.is_some(),
+        clones_project(&prepared.config),
         prepared.pane.mode == PaneMode::Interactive,
         (env.clock)(),
     );
@@ -774,9 +826,18 @@ pub fn finish_create(
             ));
         }
     }
+    // The clone's source, or the folder a folder-mode pane works in.
     let source = project
         .as_ref()
-        .map(|p| p.source_path.display().to_string());
+        .map(|p| p.source_path.display().to_string())
+        .or_else(|| {
+            env.ws
+                .snapshot()
+                .panes
+                .into_iter()
+                .find(|p| p.id == pane_id && p.folder)
+                .and_then(|p| p.project)
+        });
     if let Err(project) = env.ws.set_project(pane_id, project) {
         return Err(undo(
             project.map(|p| *p),
@@ -1214,6 +1275,174 @@ mod tests {
             created_branches: vec![(PathBuf::from(source), "nanosb/a3f9c1d2".into())],
             deferred_branch: None,
         }
+    }
+
+    #[test]
+    fn project_mode_defaults_to_git_for_older_requests() {
+        let old: NewAgentReq = serde_json::from_str(
+            r#"{"agent":"claude","model":null,"project":"/code/app","branch":null,"name":null,"headless_prompt":null,"cpus":null,"memory_mb":null,"timeout_secs":null,"permissions":null,"use_env":[],"env_file":null,"image":null,"tag":null,"run_as_root":false}"#,
+        )
+        .unwrap();
+        assert_eq!(old.project_mode, ProjectMode::Git);
+        assert!(!old.works_in_folder());
+        let folder = NewAgentReq {
+            project: Some("/code/app".into()),
+            project_mode: ProjectMode::Folder,
+            ..req("claude")
+        };
+        let json = serde_json::to_string(&folder).unwrap();
+        assert!(json.contains(r#""project_mode":"folder""#), "{json}");
+        assert_eq!(serde_json::from_str::<NewAgentReq>(&json).unwrap(), folder);
+        assert!(folder.works_in_folder());
+        // Folder without a project is just no project.
+        let none = NewAgentReq {
+            project_mode: ProjectMode::Folder,
+            ..req("claude")
+        };
+        assert!(!none.works_in_folder());
+    }
+
+    #[test]
+    fn folder_mode_has_no_add_line() {
+        let r = NewAgentReq {
+            project: Some("/code/app".into()),
+            project_mode: ProjectMode::Folder,
+            ..req("claude")
+        };
+        let err = r.to_add_command().unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Can't be expressed as a single /add line: /add always works in a git clone of the project"
+        );
+    }
+
+    #[test]
+    fn folder_mode_mounts_the_folder_with_no_clone_or_branch() {
+        let host = |k: &str| (k == "ANTHROPIC_API_KEY").then(|| "sk".to_string());
+        let r = NewAgentReq {
+            project: Some("/code/app".into()),
+            project_mode: ProjectMode::Folder,
+            // A branch left over from Git repo mode is ignored.
+            branch: Some("feature/x".into()),
+            ..req("claude")
+        };
+        let p = prepare(&r, &host, &[], true, &EnvLayers::default()).unwrap();
+        assert_eq!(
+            p.config.sandbox.workspace_mode,
+            sandbox::WorkspaceMode::Shared
+        );
+        let proj = p.config.sandbox.project.as_ref().unwrap();
+        assert_eq!(proj.path, PathBuf::from("/code/app"));
+        assert_eq!(proj.branch, None);
+        assert_eq!(proj.mount_point, sandbox::deploy::GUEST_HOME);
+        assert!(!clones_project(&p.config));
+        assert_eq!(first_step(&p), "Preparing sandbox");
+        assert!(p.pane.folder);
+        assert_eq!(p.pane.branch, None);
+        assert_eq!(p.pane.project.as_deref(), Some("/code/app"));
+        // The deploy plan mounts the folder itself, read-write, at the home.
+        let dir = tempfile::tempdir().unwrap();
+        let (plan, _rc) = nanosb_host::agent::deploy_plan_for(&p.config, dir.path()).unwrap();
+        assert_eq!(plan.mounts[0].host_path, PathBuf::from("/code/app"));
+        assert_eq!(plan.mounts[0].guest_path, sandbox::deploy::GUEST_HOME);
+        assert!(!plan.mounts[0].readonly);
+
+        // Git repo mode is unchanged: a clone, on the named branch.
+        let git = NewAgentReq {
+            project_mode: ProjectMode::Git,
+            ..r
+        };
+        let p = prepare(&git, &host, &[], true, &EnvLayers::default()).unwrap();
+        assert_eq!(
+            p.config.sandbox.workspace_mode,
+            sandbox::WorkspaceMode::Isolated
+        );
+        assert!(clones_project(&p.config));
+        assert_eq!(first_step(&p), "Cloning project");
+        assert!(!p.pane.folder);
+        assert_eq!(p.pane.branch.as_deref(), Some("feature/x"));
+    }
+
+    /// A folder-mode create holds no clone: `/kill` stops the sandbox and
+    /// never touches the folder; the folder is recorded as recent.
+    #[test]
+    fn a_folder_sandbox_is_killed_without_touching_the_folder() {
+        let h = Harness::new();
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("notes.txt"), "mine").unwrap();
+        let host = |k: &str| (k == "ANTHROPIC_API_KEY").then(|| "sk".to_string());
+        let r = NewAgentReq {
+            project: Some(folder.path().to_path_buf()),
+            project_mode: ProjectMode::Folder,
+            name: Some("claude-folder01".into()),
+            ..req("claude")
+        };
+        let p = prepare(&r, &host, &[], true, &EnvLayers::default()).unwrap();
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        h.run(|env| {
+            run_create(env, id, p, PathBuf::from("/x"), &|r| {
+                assert_eq!(
+                    r.config.sandbox.workspace_mode,
+                    sandbox::WorkspaceMode::Shared
+                );
+                Ok(created(&r.name, None))
+            })
+            .unwrap();
+        });
+        let pane =
+            h.ws.snapshot()
+                .panes
+                .into_iter()
+                .find(|p| p.id == id)
+                .unwrap();
+        assert!(pane.folder);
+        assert!(h.ws.persisted().panes[0].folder, "saved as folder");
+        assert!(h.ws.take_project(id).is_none(), "no clone to tear down");
+        let recent = crate::recent::read(&h.root.path().join("desktop/recent.json"));
+        assert_eq!(recent[0].path, folder.path().display().to_string());
+
+        let teardown = kill_and_teardown(&h.killer, "claude-folder01", None).unwrap();
+        assert!(!teardown.message("claude-folder01").is_empty());
+        assert_eq!(h.killed(), vec!["claude-folder01".to_string()]);
+        let left: Vec<_> = std::fs::read_dir(folder.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("notes.txt")]);
+        assert_eq!(
+            std::fs::read_to_string(folder.path().join("notes.txt")).unwrap(),
+            "mine"
+        );
+    }
+
+    #[test]
+    fn a_folder_sandbox_can_be_recreated_without_a_clone_or_branch() {
+        let stored = NewAgentReq {
+            project: Some("/code/app".into()),
+            project_mode: ProjectMode::Folder,
+            ..req("claude")
+        };
+        // No pane holding a clone, no branch, not even a git repository: the
+        // work is the folder itself, so nothing needs carrying over.
+        let ok = check_recreate(
+            "claude-1",
+            Some(stored.clone()),
+            None,
+            None,
+            PaneClone::Missing,
+        )
+        .unwrap();
+        assert_eq!(ok.project_mode, ProjectMode::Folder);
+        assert_eq!(ok.name.as_deref(), Some("claude-1"));
+        // The same project as a Git repo sandbox is still refused.
+        let git = NewAgentReq {
+            project_mode: ProjectMode::Git,
+            branch: Some("nanosb/abc".into()),
+            ..stored
+        };
+        let err =
+            check_recreate("claude-1", Some(git), None, None, PaneClone::Missing).unwrap_err();
+        assert_eq!(err.message, RECREATE_NO_PANE);
     }
 
     #[test]

@@ -18,7 +18,12 @@ project: string | null,
 /**
  * The project clone's branch (`nanosb/<id>` by default).
  */
-branch: string | null, mode: PaneMode, status: PaneStatus, 
+branch: string | null, 
+/**
+ * The sandbox works directly in `project` (no clone, no branch):
+ * nothing to review, sync, apply or discard, and nothing to tear down.
+ */
+folder: boolean, mode: PaneMode, status: PaneStatus, 
 /**
  * A creating pane's start-up steps (null otherwise); kept when the
  * create fails, so the failing step stays marked.

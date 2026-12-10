@@ -589,8 +589,10 @@ front, before anything is stopped:
   can't be recreated with the same settings." — recreating it from its pane
   alone would reset its image, resources, permissions, `--use-env` and
   run-as-root to the defaults;
-- a project that is not a git repository (the project folder detects as no
-  git, or the pane's clone is its own repository): "This sandbox's project
+- a Git repo sandbox on a project that is not a git repository (the project
+  folder detects as no git, or the pane's clone is its own repository; a
+  [Folder](#project-as-git-repo-or-folder) sandbox is never refused for
+  this): "This sandbox's project
   folder isn't a git repository, so its work can't be carried over.
   Recreating would discard it." — a plain folder is copied into the clone,
   which is the only copy of the sandbox's work and is deleted at teardown;
@@ -764,7 +766,9 @@ splitter's 260–560 px:
   untracked file as `+` lines, read without following symlinks and at most
   1 MiB; an untracked folder says "Folder: no preview"); a second click hides
   it, and an answer that arrives after a refresh is dropped. Only a path `git status` lists is read. A
-  pane with no project clone says so.
+  pane with no project clone says so; a [Folder](#project-as-git-repo-or-folder) pane says "Works
+  directly in the folder: nothing to review." (no list, no refresh; its
+  summary shows a `folder` chip instead of a branch, and **Diff** is off).
 - **Actions bar** (fixed at the bottom) — **Diff** (`pane_diff`, into the
   Workspace's output area), **Upload** (above), **Env** (the Env sheet) and
   **Shell** (focuses the pane's terminal: the desktop has no separate shell
@@ -782,10 +786,48 @@ back. Saved changes apply when the sandbox is recreated: the editor shows
 (`sandbox_recreate`, confirmed first; the Workspace then focuses the new
 pane). Every outcome is a [notification](#notifications).
 
+### Project as: Git repo or Folder
+
+Once the New sandbox sheet has a project, **Project as** (`nsb-segmented`)
+picks how the sandbox works on it (`NewAgentReq.project_mode`, `"git"` |
+`"folder"`; serde default `"git"`, so older callers and saved requests are
+Git; saved with the creation request, so a recreate keeps it):
+
+- **Git repo** — today's behaviour: the project is cloned (`git clone
+  --local`) and the agent works on a `nanosb/<id>` branch (Branch shown);
+  review, `/sync`, `/apply`, `/discard` and teardown as before. Disabled, with
+  the tooltip "Not a git repository", when the project's status
+  (`project_status`) is `no git`.
+- **Folder** — the agent works directly in the folder: no clone, no branch
+  (Branch hidden; help: "The agent edits files in this folder directly.
+  Nothing is copied, and there is no branch to review."). `prepare` keeps the
+  project (path, mount point `/home/developer`) and sets the runtime config's
+  existing `workspace_mode: shared`; `nanosb_host::agent::create_agent` skips
+  the project mount for a shared workspace (`create_project_mount`: no clone,
+  no branch, nothing written into the folder), so the deploy plan mounts the
+  folder itself read-write at `/home/developer`. No runtime or protocol
+  change; the TUI's own create path (`setup_project_mount`) is unchanged.
+
+The default follows the folder: Git repo for a git repository (one or several
+repos), Folder otherwise (this also replaces the old copy-into-a-clone of a
+non-git folder for new sandboxes), until Project as is picked by hand; a new
+project picks again. `/add` has no flag for it (it always clones), so in
+Folder mode the sheet's command line shows "Can't be expressed as a single
+/add line: /add always works in a git clone of the project".
+
+A Folder pane (`Pane.folder`, saved in `workspace.json` as `folder`) has no
+clone: `/kill` and a recreate stop the sandbox and never touch the folder;
+`/sync`, `/apply` and `/discard` answer "… doesn't apply: <pane> works
+directly in <folder>, so there is no clone or branch. Its changes are already
+in the folder."; `/mounts` lists the folder's `RW` mount. *Apply and
+recreate* is allowed (`check_recreate` accepts Folder with no pane clone or
+branch: the work is the folder itself) while the Git cases keep their
+refusals. The folder is recorded as a recent project like a clone's source.
+
 ### Start-up progress
 
 A pane created by New sandbox (or `/add`) lists its start-up steps while the
-agent is created: **Cloning project** (with a project) · **Preparing
+agent is created: **Cloning project** (with a project, Git repo only) · **Preparing
 sandbox** · **Checking resources** · **Image** · **Root filesystem** ·
 **Network** · **Starting microVM** · **Guest boot** · **Starting agent**
 (interactive agents) · **Attaching terminal**. Each step has a 16 px state

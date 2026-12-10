@@ -68,6 +68,7 @@ function pane(over: Partial<Pane> = {}): Pane {
     model: null,
     project: null,
     branch: null,
+    folder: false,
     mode: "Interactive",
     status: { kind: "Loading", step: "Image" },
     startup: { steps: pulling() },

@@ -59,6 +59,7 @@ describe("palette groups", () => {
     model: null,
     project: null,
     branch,
+    folder: false,
     mode: "Interactive",
     status,
     startup: null

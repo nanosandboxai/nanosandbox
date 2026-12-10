@@ -157,6 +157,7 @@ impl Workspace {
                     model: p.model.clone(),
                     project: p.project.clone(),
                     branch: p.branch.clone(),
+                    folder: p.folder,
                     project_clone: inner
                         .projects
                         .get(&p.id)
@@ -238,6 +239,7 @@ impl Workspace {
                 model: p.model,
                 project: p.project,
                 branch: p.branch,
+                folder: p.folder,
                 mode: p.mode,
                 status: PaneStatus::Loading {
                     step: WAITING_STEP.into(),

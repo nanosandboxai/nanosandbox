@@ -5,6 +5,7 @@ import "@nanosandbox/ui/combobox";
 import "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/select";
 import "@nanosandbox/ui/text-field";
+import "@nanosandbox/ui/tooltip";
 import { NsbCombobox } from "@nanosandbox/ui/combobox";
 import { NsbSelect } from "@nanosandbox/ui/select";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
@@ -20,6 +21,7 @@ import type { EnvRow } from "../ipc/bindings/EnvRow";
 import { envImportPreview, envVarsGet } from "../ipc/env";
 import { pickEnvFile, type EnvChangeDetail, type EnvDeleteDetail } from "./nsb-env-editor";
 import {
+  FOLDER_HELP,
   PERMISSIONS,
   agentSubtitle,
   emptyRequest,
@@ -28,6 +30,8 @@ import {
   mbToGb,
   optional,
   positiveInt,
+  projectIsGit,
+  projectModes,
   visibleAgents
 } from "../new-agent";
 
@@ -44,7 +48,10 @@ export interface CreatedDetail {
 
 /**
  * The New sandbox sheet (sketch screen 3 `#new`): `/add` as a form. Agent
- * cards, then model / project / branch / mode / resources / permissions /
+ * cards, then model / project / project as (Git repo: a clone on a branch;
+ * Folder: the folder itself, no branch; Git repo is off for a folder that
+ * is not a git repository, and the default follows the folder) / branch /
+ * mode / resources / permissions /
  * secrets, the equivalent `/add …` line, and Create. Secrets are key NAMES
  * only (configured provider keys shown with a filled dot; values never
  * reach the page).
@@ -104,6 +111,8 @@ export class NsbNewAgent extends LitElement {
   fileEnv: EnvRow[] = [];
   private envStore = "keychain";
 
+  /** Project as was picked by hand (or prefilled): the folder's kind no longer picks it. */
+  private modeTouched = false;
   private commandSeq = 0;
   private projectSeq = 0;
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
@@ -206,6 +215,7 @@ export class NsbNewAgent extends LitElement {
       permissions: d?.permissions ?? null,
       ...this.initial
     };
+    this.modeTouched = this.initial.project_mode !== undefined;
     this.applyAgentDefaults();
   }
 
@@ -243,6 +253,9 @@ export class NsbNewAgent extends LitElement {
   }
 
   private set(patch: Partial<NewAgentReq>): void {
+    // A new project's kind picks Project as again, until it is picked by hand.
+    if ("project_mode" in patch) this.modeTouched = true;
+    else if ("project" in patch) this.modeTouched = false;
     this.req = { ...this.req, ...patch };
     this.error = null;
     this.refresh(patch);
@@ -277,10 +290,26 @@ export class NsbNewAgent extends LitElement {
     }
     try {
       const info = await projectStatus(project);
-      if (seq === this.projectSeq) this.projectInfo = info;
+      if (seq === this.projectSeq) {
+        this.projectInfo = info;
+        this.followProject();
+      }
     } catch (err) {
       if (seq === this.projectSeq) this.projectInfo = toApiError(err).code === "NotFound" ? "not found" : null;
     }
+  }
+
+  /**
+   * Project as follows the folder: Folder when it is not a git repository
+   * (Git repo is off then), else Git repo unless picked by hand.
+   */
+  private followProject(): void {
+    const git = projectIsGit(this.projectInfo);
+    if (git === null) return;
+    const mode = git === false ? "folder" : this.modeTouched ? this.req.project_mode : "git";
+    if (mode === this.req.project_mode) return;
+    this.req = { ...this.req, project_mode: mode };
+    this.refresh({ project_mode: mode });
   }
 
   private async loadEnvStatus(): Promise<void> {
@@ -410,9 +439,25 @@ export class NsbNewAgent extends LitElement {
     return html`<label @click=${() => this.renderRoot.querySelector<HTMLElement>(`#${id}`)?.focus()}>${text}</label>`;
   }
 
+  /** Project as: Git repo | Folder (Git repo off, with a tooltip, for a folder with no git repository). */
+  private renderProjectMode() {
+    const git = projectIsGit(this.projectInfo);
+    const seg = html`<nsb-segmented
+      id="project-mode"
+      label="Project as"
+      .options=${projectModes(git)}
+      .value=${this.req.project_mode}
+      @change=${(e: Event) => this.set({ project_mode: (e as CustomEvent<ValueDetail>).detail.value === "folder" ? "folder" : "git" })}
+    ></nsb-segmented>`;
+    return html`${this.lab("Project as", "project-mode")}
+      ${git === false ? html`<nsb-tooltip text="Not a git repository">${seg}</nsb-tooltip>` : seg}
+      ${this.req.project_mode === "folder" ? html`<p class="help">${FOLDER_HELP}</p>` : nothing}`;
+  }
+
   private renderForm() {
     const r = this.req;
     const headless = r.headless_prompt !== null;
+    const folder = r.project !== null && r.project_mode === "folder";
     const models = (this.option()?.models ?? []).map((m) => ({ value: m }));
     const value = (e: Event) => (e as CustomEvent<ValueDetail>).detail.value;
     return html`<div class="form">
@@ -429,8 +474,11 @@ export class NsbNewAgent extends LitElement {
         @change=${(e: Event) => this.set({ project: optional(value(e)) })}
         >${this.projectInfo ? html`<span slot="suffix" class="info">(${this.projectInfo})</span>` : nothing}</nsb-combobox
       >
-      ${this.lab("Branch", "branch")}
-      <nsb-text-field id="branch" label="Branch" placeholder="nanosb/<auto>" .value=${live(r.branch ?? "")} @change=${(e: Event) => this.set({ branch: optional(value(e)) })}></nsb-text-field>
+      ${r.project ? this.renderProjectMode() : nothing}
+      ${folder
+        ? nothing
+        : html`${this.lab("Branch", "branch")}
+            <nsb-text-field id="branch" label="Branch" placeholder="nanosb/<auto>" .value=${live(r.branch ?? "")} @change=${(e: Event) => this.set({ branch: optional(value(e)) })}></nsb-text-field>`}
       ${this.lab("Mode", "mode")}
       <nsb-segmented
         id="mode"

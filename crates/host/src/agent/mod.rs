@@ -18,7 +18,7 @@ use std::path::PathBuf;
 pub(crate) use abort::{abort_spawned, ControlStopper};
 pub use env::resolve_goose_env;
 pub use plan::{deploy_plan_for, extra_mounts_from_plan, materialize_plan};
-pub use project::{setup_project_mount, setup_project_mount_with};
+pub use project::{create_project_mount, setup_project_mount, setup_project_mount_with};
 pub use spawn::{
     prepare_agent_spawn, spawn_supervisor_foreground, spawn_supervisor_with_pid,
     supervisor_exe_default, AgentSpawn, ExecPty,
@@ -33,7 +33,8 @@ use crate::supervisor::boot;
 /// (inside a [`CreateProgress`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CreateStep {
-    /// Cloning the project (`git clone --local`); only when a project is set.
+    /// Cloning the project (`git clone --local`); only when a project is set
+    /// and the workspace is not shared.
     Cloning,
     /// Planning the deploy and materializing it on disk.
     Planning,
@@ -207,13 +208,16 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         }
     }
 
-    if let Some(project) = &config.sandbox.project {
+    let shared = config.sandbox.workspace_mode == runtime_config::WorkspaceMode::Shared;
+    if let Some(project) = config.sandbox.project.as_ref().filter(|_| !shared) {
         progress(CreateProgress {
             detail: Some(project.path.display().to_string()),
             ..CreateProgress::step(CreateStep::Cloning)
         });
     }
-    let mut project = project::setup_project_mount_with(&config.sandbox, resume_branch)
+    // A shared workspace (the agent works in the folder itself) clones
+    // nothing; the deploy plan mounts the project path directly.
+    let mut project = project::create_project_mount(&config.sandbox, resume_branch)
         .map_err(|e| anyhow::anyhow!("Failed to set up project mount: {}", e))?;
     label_branch(
         &mut config.sandbox.labels,

@@ -159,6 +159,7 @@ function pane(id: number, over: Partial<Pane> & Pick<Pane, "sandbox">): Pane {
     model: null,
     project: PROJECT,
     branch: null,
+    folder: false,
     mode: "Interactive",
     status: { kind: "Connected" },
     startup: null,
@@ -310,6 +311,9 @@ const STUB_HOME = "/Users/me";
 
 /** Mirror of `NewAgentReq::to_add_command` (the stub has no Rust): a value with spaces has no line. */
 function addCommand(r: NewAgentReq): string {
+  if (r.project !== null && r.project_mode === "folder") {
+    throw { code: "Conflict", message: "Can't be expressed as a single /add line: /add always works in a git clone of the project" } satisfies ApiError;
+  }
   const parts = ["/add", r.agent];
   const flag = (field: string, name: string, v: string | number | null) => {
     if (v === null) return;
@@ -447,10 +451,11 @@ class StubBackend {
     );
     this.settings.seedSandboxEnv(name, req.env);
     const interactive = req.headless_prompt === null;
-    const ids = createStepIds(req.project !== null, interactive);
+    const folder = req.project !== null && req.project_mode === "folder";
+    const ids = createStepIds(req.project !== null && !folder, interactive);
     const at = (i: number) => startupAt(ids, i, Date.now(), [], ids[i] === "clone" ? req.project : null);
     const loading = (i: number): Pane["status"] => ({ kind: "Loading", step: at(i).steps[i].label });
-    const p = pane(id, { sandbox: name, agent: req.agent, model: req.model, project: req.project, mode: interactive ? "Interactive" : "Headless", status: loading(0), startup: at(0) });
+    const p = pane(id, { sandbox: name, agent: req.agent, model: req.model, project: req.project, folder, mode: interactive ? "Interactive" : "Headless", status: loading(0), startup: at(0) });
     this.creating.add(id);
     void this.update((s) => ({ ...s, panes: [...s.panes, p], focused: id }));
     void (async () => {
@@ -586,7 +591,8 @@ class StubBackend {
       case "recent_projects":
         return recentEntries(Date.now());
       case "project_status":
-        return "git, clean";
+        // A folder with no git repository (the New sandbox Folder mode test).
+        return String(args.project).endsWith("/notes") ? "no git" : "git, clean";
       case "project_branches":
         return args.project === PROJECT ? ["nanosb/a3f9c1", "nanosb/7be210"] : [];
       case "env_keys":

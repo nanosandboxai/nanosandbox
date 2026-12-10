@@ -96,8 +96,8 @@ test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page })
       return [r.left, r.right];
     })
   );
-  // Model, Project, Branch, Mode, Resources, Permissions.
-  expect(boxes).toHaveLength(6);
+  // Model, Project, Project as, Branch, Mode, Resources, Permissions.
+  expect(boxes).toHaveLength(7);
   for (const [left, right] of boxes) {
     expect(Math.abs(left - boxes[0][0])).toBeLessThanOrEqual(1);
     expect(Math.abs(right - boxes[0][1])).toBeLessThanOrEqual(1);
@@ -139,4 +139,31 @@ test("model_suggestions_are_a_kit_combobox", async ({ page }) => {
   // With the list closed, Esc closes the sheet.
   await page.keyboard.press("Escape");
   await expect(sheet).toBeHidden();
+});
+
+test("a_folder_that_is_not_a_git_repository_is_used_as_a_folder", async ({ page }) => {
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  // A git project: Git repo, with a branch.
+  const as = sheet.getByRole("radiogroup", { name: "Project as" });
+  await expect(as.getByRole("radio", { name: "Git repo" })).toHaveAttribute("aria-checked", "true");
+  await expect(sheet.getByLabel("Branch")).toBeVisible();
+
+  const project = sheet.getByRole("combobox", { name: "Project", exact: true });
+  await project.fill("/Users/me/notes");
+  await project.press("Tab");
+  await expect(as.getByRole("radio", { name: "Folder" })).toHaveAttribute("aria-checked", "true");
+  await expect(as.getByRole("radio", { name: "Git repo" })).toHaveAttribute("aria-disabled", "true");
+  await expect(sheet.getByLabel("Branch")).toHaveCount(0);
+  await expect(sheet.locator(".form > .help")).toHaveText("The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.");
+  await expect(sheet.getByRole("note")).toContainText("/add always works in a git clone of the project");
+
+  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  await expect(sheet).toBeHidden();
+  const pane = page.locator("nsb-pane").filter({ hasText: "claude" });
+  await expect(pane).toHaveCount(1);
+  // Nothing is cloned: no Cloning project step.
+  await expect(pane.locator(".startup .st > span:first-of-type").first()).toHaveText("Preparing sandbox");
+  await expect(pane.locator(".startup")).not.toContainText("Cloning project");
 });

@@ -127,7 +127,8 @@ export function envCount(env: SandboxEnv): number {
  *   inherited ones; Snapshots: the Sandboxes drawer's tab).
  * - **Changed files:** `git status` of the pane's project clone with +/−
  *   line counts; a click shows the file's first 40 diff lines inline, a
- *   second hides them.
+ *   second hides them. A pane that works directly in its folder (no clone)
+ *   has nothing to review: the section says so (and Diff is off).
  * - **Actions bar:** Diff (the workspace output), Upload (into
  *   [`WORKSPACE_UPLOAD_DEST`], the Files tab's upload rules, progress
  *   here), Env (the Env sheet), Shell (focuses the pane's terminal). Under
@@ -325,7 +326,7 @@ export class NsbWsDrawer extends LitElement {
     this.expanded = null;
     this.previews = new Map();
     this.filesGen++;
-    if (!pane) return;
+    if (!pane || pane.folder) return;
     const id = pane.id;
     try {
       const files = await paneChangedFiles(id);
@@ -542,6 +543,7 @@ export class NsbWsDrawer extends LitElement {
       <div class="line where">
         ${project ? html`<span class="proj" title=${pane.project ?? ""}>${project}</span>` : html`<span class="proj mono">${pane.sandbox}</span>`}
         ${pane.branch ? html`<span aria-hidden="true">·</span><nsb-chip tone="info" title=${pane.branch}>⎇ ${pane.branch}</nsb-chip>` : nothing}
+        ${pane.folder ? html`<span aria-hidden="true">·</span><nsb-chip title="Works directly in ${pane.project ?? "the folder"} (no clone, no branch)">folder</nsb-chip>` : nothing}
         ${pane.mode === "Headless" ? html`<nsb-chip>headless</nsb-chip>` : nothing}
       </div>
       ${this.renderMeters()}
@@ -567,6 +569,7 @@ export class NsbWsDrawer extends LitElement {
   }
 
   private renderFiles() {
+    if (this.pane?.folder) return html`<p class="note folder">Works directly in the folder: nothing to review.</p>`;
     if (this.filesError) return html`<p class="note">${this.filesError}</p>`;
     if (this.files.length === 0) return html`<p class="note">No changes.</p>`;
     return html`<div class="list">
@@ -605,7 +608,9 @@ export class NsbWsDrawer extends LitElement {
   private renderBar(pane: Pane) {
     const blocked = uploadBlocked(this.capabilities);
     return html`<div class="bar ${this.width < NARROW_PANEL ? "narrow" : ""}" role="toolbar" aria-label="Sandbox actions">
-      ${this.renderAction("diff", "Diff", "Show the diff of this sandbox's work", () => void this.viewDiff(pane.id))}
+      ${pane.folder
+        ? this.renderAction("diff", "Diff", "Works directly in the folder: no clone to diff", () => undefined, true)
+        : this.renderAction("diff", "Diff", "Show the diff of this sandbox's work", () => void this.viewDiff(pane.id))}
       ${this.renderAction("upload", "Upload", blocked ?? `Upload host files into ${pane.sandbox}:${WORKSPACE_UPLOAD_DEST}`, () => void this.pickUpload(), this.upload !== null || blocked !== null)}
       ${this.renderAction("lock", "Env", `Environment variables of ${pane.sandbox}`, () => (this.sheet = "env"))}
       ${pane.mode === "Headless"
@@ -684,8 +689,8 @@ export class NsbWsDrawer extends LitElement {
       ${this.renderSummary(pane)}
       <section class="body" aria-label="Changed files">
         <div class="secthd">
-          <span class="cap">Changed files</span><span class="n">${this.files.length}</span>
-          <nsb-icon-button label="Refresh changed files" @click=${() => void this.loadFiles()}>${barIcon("refresh")}</nsb-icon-button>
+          <span class="cap">Changed files</span>${pane.folder ? nothing : html`<span class="n">${this.files.length}</span>
+                <nsb-icon-button label="Refresh changed files" @click=${() => void this.loadFiles()}>${barIcon("refresh")}</nsb-icon-button>`}
         </div>
         ${this.renderFiles()}
       </section>

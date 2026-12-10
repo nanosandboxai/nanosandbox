@@ -7,6 +7,7 @@ import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 import "../src/components/nsb-new-agent";
 import type { NsbNewAgent } from "../src/components/nsb-new-agent";
 import { defaultSettings } from "../src/settings";
+import type { NsbSegmented } from "@nanosandbox/ui/segmented";
 
 type El = InstanceType<typeof NsbNewAgent>;
 
@@ -28,11 +29,11 @@ function defaults(over: Partial<SandboxDefaults> = {}): SandboxDefaults {
   return { ...defaultSettings().defaults, ...over };
 }
 
-async function mount(d: SandboxDefaults | null, initial = {}): Promise<El> {
+async function mount(d: SandboxDefaults | null, initial = {}, status: (project: string) => string = () => "git, clean"): Promise<El> {
   stubIpc({
     agents_catalog: () => CATALOG,
     agent_add_command: () => "/add",
-    project_status: () => "git, clean",
+    project_status: (args) => status(String(args.project)),
     env_keys: () => []
   });
   const el = document.createElement("nsb-new-agent") as El;
@@ -108,7 +109,7 @@ describe("new sandbox defaults", () => {
   it("kit_controls_drive_mode_prompt_and_added_keys", async () => {
     const el = await mount(defaults());
     const root = el.shadowRoot;
-    const mode = root?.querySelector("nsb-segmented");
+    const mode = root?.querySelector<NsbSegmented>("nsb-segmented#mode");
     expect(mode?.options.map((o) => o.label)).toEqual(["Interactive", "Headless (-p)"]);
     mode?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
     await el.updateComplete;
@@ -132,5 +133,84 @@ describe("new sandbox defaults", () => {
     await el.updateComplete;
     expect(el.req.use_env).toContain("MY_TOKEN");
     expect(root?.querySelector("nsb-text-field.addkey")).toBeNull();
+  });
+});
+
+describe("project as git repo or folder", () => {
+  const STATUS = (p: string) => (p.endsWith("/notes") ? "no git" : "git, clean");
+  const seg = (el: El) => el.shadowRoot?.querySelector<NsbSegmented>("nsb-segmented#project-mode") ?? null;
+  const branch = (el: El) => el.shadowRoot?.querySelector("#branch") ?? null;
+  const help = (el: El) => el.shadowRoot?.querySelector(".form > .help")?.textContent ?? null;
+
+  it("a_git_project_defaults_to_git_repo_with_a_branch", async () => {
+    const el = await mount(defaults(), { project: "/code/app" }, STATUS);
+    await vi.waitFor(() => expect(el.projectInfo).toBe("git, clean"));
+    await el.updateComplete;
+    expect(seg(el)?.options.map((o) => [o.label, o.disabled ?? false])).toEqual([
+      ["Git repo", false],
+      ["Folder", false]
+    ]);
+    expect(seg(el)?.value).toBe("git");
+    expect(el.req.project_mode).toBe("git");
+    expect(branch(el)).not.toBeNull();
+    expect(help(el)).toBeNull();
+    // Not wrapped in the "Not a git repository" tooltip.
+    expect(el.shadowRoot?.querySelector("nsb-tooltip")).toBeNull();
+
+    // Folder by hand: the branch field goes, the help says what it means.
+    seg(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "folder" } }));
+    await el.updateComplete;
+    expect(el.req.project_mode).toBe("folder");
+    expect(branch(el)).toBeNull();
+    expect(help(el)).toBe("The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.");
+  });
+
+  it("a_folder_that_is_not_a_git_repository_defaults_to_folder_and_disables_git", async () => {
+    const el = await mount(defaults(), { project: "/home/me/notes" }, STATUS);
+    await vi.waitFor(() => expect(el.req.project_mode).toBe("folder"));
+    await el.updateComplete;
+    expect(seg(el)?.options.map((o) => [o.label, o.disabled ?? false])).toEqual([
+      ["Git repo", true],
+      ["Folder", false]
+    ]);
+    const tip = el.shadowRoot?.querySelector<HTMLElement & { text: string }>("nsb-tooltip");
+    expect(tip?.text).toBe("Not a git repository");
+    expect(tip?.querySelector("nsb-segmented#project-mode")).not.toBeNull();
+    expect(branch(el)).toBeNull();
+
+    // Back to a git project: Git repo again (Folder was not picked by hand).
+    const project = el.shadowRoot?.querySelector("#project");
+    project?.dispatchEvent(new CustomEvent("change", { detail: { value: "/code/app" } }));
+    await vi.waitFor(() => expect(el.req.project_mode).toBe("git"));
+    await el.updateComplete;
+    expect(branch(el)).not.toBeNull();
+  });
+
+  it("a_new_project_picks_project_as_again", async () => {
+    const el = await mount(defaults(), { project: "/code/app" }, STATUS);
+    await vi.waitFor(() => expect(el.projectInfo).toBe("git, clean"));
+    await el.updateComplete;
+    seg(el)?.dispatchEvent(new CustomEvent("change", { detail: { value: "folder" } }));
+    await el.updateComplete;
+    // Picked by hand, then a new project: the new project's kind picks again.
+    const project = el.shadowRoot?.querySelector("#project");
+    expect(el.req.project_mode).toBe("folder");
+    project?.dispatchEvent(new CustomEvent("change", { detail: { value: "/code/other" } }));
+    await vi.waitFor(() => expect(el.req.project_mode).toBe("git"));
+    expect(el.req.project).toBe("/code/other");
+  });
+
+  it("no_project_shows_no_project_as_and_keeps_the_branch", async () => {
+    const el = await mount(defaults(), { project: null }, STATUS);
+    expect(seg(el)).toBeNull();
+    expect(branch(el)).not.toBeNull();
+  });
+
+  it("a_prefilled_folder_mode_is_kept", async () => {
+    const el = await mount(defaults(), { project: "/code/app", project_mode: "folder" }, STATUS);
+    await vi.waitFor(() => expect(el.projectInfo).toBe("git, clean"));
+    await el.updateComplete;
+    expect(el.req.project_mode).toBe("folder");
+    expect(branch(el)).toBeNull();
   });
 });

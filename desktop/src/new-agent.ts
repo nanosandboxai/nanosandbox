@@ -14,6 +14,7 @@ export function emptyRequest(agent: string): NewAgentReq {
     agent,
     model: null,
     project: null,
+    project_mode: "git",
     branch: null,
     name: null,
     headless_prompt: null,
@@ -77,3 +78,24 @@ export function optional(text: string): string | null {
   const t = text.trim();
   return t === "" ? null : t;
 }
+
+/**
+ * Whether the sheet's project is a git repository, from its status
+ * (`project_status`: `git, clean`, `git, 3 changed`, `2 repos`, `no git`);
+ * null while unknown (no project, not loaded, not found).
+ */
+export function projectIsGit(info: string | null): boolean | null {
+  if (info === null || info === "not found") return null;
+  return info !== "no git";
+}
+
+/** The Project as segments: Git repo (off for a folder with no git repository) | Folder. */
+export function projectModes(git: boolean | null): { value: string; label: string; disabled?: boolean }[] {
+  return [
+    { value: "git", label: "Git repo", disabled: git === false },
+    { value: "folder", label: "Folder" }
+  ];
+}
+
+/** Help under Project as in Folder mode. */
+export const FOLDER_HELP = "The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.";

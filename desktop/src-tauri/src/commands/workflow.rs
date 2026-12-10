@@ -28,6 +28,9 @@ pub fn run(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
     let ws = app.state::<Workspace>();
     let ws: &Workspace = &ws;
     let id = target(ws, None)?;
+    if let Some(folder) = folder_of(ws, id) {
+        return Ok(in_folder(ws, id, &folder, &plan));
+    }
     match plan {
         Plan::Sync { dry_run, action } => sync(ws, id, dry_run, action.as_deref()),
         Plan::Discard => ask_discard(ws, id),
@@ -38,6 +41,46 @@ pub fn run(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
             "not a workflow command: {other:?}"
         ))),
     }
+}
+
+/// The folder pane `id` works in directly (no clone), if it does.
+pub(crate) fn folder_of(ws: &Workspace, id: u32) -> Option<String> {
+    ws.snapshot()
+        .panes
+        .into_iter()
+        .find(|p| p.id == id && p.folder)
+        .and_then(|p| p.project)
+}
+
+/// A workflow command on a pane that works directly in `folder`: `/mounts`
+/// lists the folder's mount; `/sync`, `/apply` and `/discard` don't apply
+/// (there is no clone or branch: the agent's edits are already in the
+/// folder).
+fn in_folder(ws: &Workspace, id: u32, folder: &str, plan: &Plan) -> CommandOutcome {
+    let name = pane_label(ws, id);
+    let verb = match plan {
+        Plan::Sync { .. } => "/sync",
+        Plan::Discard => "/discard",
+        Plan::Apply { .. } => "/apply",
+        _ => {
+            return CommandOutcome::Table {
+                title: format!("Mounts · {name}"),
+                columns: vec!["Mode".into(), "Host".into(), "Guest".into()],
+                rows: vec![vec![
+                    "RW".into(),
+                    folder.to_string(),
+                    sandbox::deploy::GUEST_HOME.to_string(),
+                ]],
+                note: Some(format!(
+                    "{name} works directly in this folder (no clone).\nAlso: {}",
+                    clone_ops::MOUNTS_NOTE
+                )),
+            }
+        }
+    };
+    message(format!(
+        "{verb} doesn't apply: {name} works directly in {folder}, so there is no clone or branch. Its changes are already in the folder."
+    ))
 }
 
 /// `/sync [--dry-run] [on|off|now]`, like the TUI.
@@ -360,6 +403,62 @@ mod tests {
             CommandOutcome::Message { text } => text,
             other => panic!("expected a message, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn git_commands_say_they_do_not_apply_to_a_folder_pane() {
+        let ws = Workspace::default();
+        let id = ws.add(
+            NewPane {
+                sandbox: "sb".into(),
+                agent: Some("claude".into()),
+                project: Some("/code/app".into()),
+                folder: true,
+                ..NewPane::default()
+            },
+            None,
+        );
+        let folder = folder_of(&ws, id).unwrap();
+        assert_eq!(folder, "/code/app");
+        for (plan, verb) in [
+            (
+                Plan::Sync {
+                    dry_run: false,
+                    action: Some("now".into()),
+                },
+                "/sync",
+            ),
+            (Plan::Apply { force: false }, "/apply"),
+            (Plan::Discard, "/discard"),
+        ] {
+            assert_eq!(
+                text(in_folder(&ws, id, &folder, &plan)),
+                format!("{verb} doesn't apply: claude works directly in /code/app, so there is no clone or branch. Its changes are already in the folder.")
+            );
+        }
+        match in_folder(&ws, id, &folder, &Plan::Mounts) {
+            CommandOutcome::Table { rows, .. } => {
+                assert_eq!(
+                    rows,
+                    vec![vec![
+                        "RW".to_string(),
+                        "/code/app".into(),
+                        "/home/developer".into()
+                    ]]
+                );
+            }
+            other => panic!("expected a table, got {other:?}"),
+        }
+        // A git pane is not a folder pane.
+        let git = ws.add(
+            NewPane {
+                sandbox: "sb2".into(),
+                project: Some("/code/app".into()),
+                ..NewPane::default()
+            },
+            None,
+        );
+        assert_eq!(folder_of(&ws, git), None);
     }
 
     fn review_ref(ws: &Workspace, id: u32) -> String {

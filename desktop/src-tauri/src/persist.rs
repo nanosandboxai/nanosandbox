@@ -186,6 +186,10 @@ pub struct PersistedPane {
     pub project: Option<String>,
     #[serde(default)]
     pub branch: Option<String>,
+    /// The sandbox works directly in `project` (no clone); older files read
+    /// `false`.
+    #[serde(default)]
+    pub folder: bool,
     /// The pane's project clone, so `/kill` after a relaunch still tears it
     /// down.
     #[serde(default)]
@@ -799,6 +803,7 @@ mod tests {
             model: None,
             project: None,
             branch: None,
+            folder: false,
             project_clone: None,
             created: false,
         }
@@ -979,6 +984,7 @@ mod tests {
             model: None,
             project: None,
             branch: None,
+            folder: false,
             mode: PaneMode::Interactive,
         };
         let made_dir = stopped_dir("claude-made0001");

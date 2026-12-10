@@ -443,6 +443,7 @@ fn pane_for(env: &ImportEnv<'_>, c: &sandbox::AgentSandboxConfig, created: bool)
                 .as_ref()
                 .map(|p| p.path.display().to_string()),
             branch: None,
+            folder: false,
             mode: PaneMode::Headless,
         },
         None,

@@ -120,6 +120,7 @@ function pane(id: number, extra: Partial<Pane> = {}): Pane {
     model: null,
     project: null,
     branch: `nanosb/${id}0000${id}`,
+    folder: false,
     mode: "Interactive",
     status: { kind: "Connected" },
     startup: null,

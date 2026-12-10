@@ -122,6 +122,7 @@ function pane(id: number, extra: Partial<Pane> = {}): Pane {
     model: null,
     project: null,
     branch: null,
+    folder: false,
     mode: "Interactive",
     status: { kind: "Connected" },
     startup: null,

@@ -32,7 +32,7 @@ pub mod settings;
 // nanosandbox::SandboxConfig is the agent-layer AgentSandboxConfig (see below).
 pub use runtime_config::{
     Mount, MountType, NetworkConfig, NetworkMode, NetworkScope, PortMapping, ProjectConfig,
-    RegistryConfig,
+    RegistryConfig, WorkspaceMode,
 };
 
 // Re-exports from runtime (libkrun-backed; `vm` feature only).

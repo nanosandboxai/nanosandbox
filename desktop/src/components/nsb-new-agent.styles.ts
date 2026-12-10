@@ -123,8 +123,19 @@ export const newAgentStyles = css`
   .form > nsb-combobox,
   .form > nsb-text-field,
   .form > nsb-segmented,
-  .form > nsb-select {
+  .form > nsb-select,
+  .form > nsb-tooltip > nsb-segmented {
     width: 100%;
+  }
+  .form > nsb-tooltip {
+    display: flex;
+    width: 100%;
+  }
+  .form > .help {
+    grid-column: 2;
+    margin: -4px 0 0;
+    font-size: 11.5px;
+    color: var(--text-muted);
   }
   .muted {
     color: var(--text-muted);

@@ -41,6 +41,7 @@ function pane(over: Partial<Pane> = {}): Pane {
     model: null,
     project: null,
     branch: null,
+    folder: false,
     mode: "Headless",
     status: { kind: "Loading", step: "Attaching terminal" },
     startup: null,
