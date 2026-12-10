@@ -17,21 +17,31 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 NANOSB_HOME="${NANOSB_HOME:-$HOME/.nanosandbox}"
 
+# Replace a file with a new inode (rm, then cp). Copying over an existing
+# Mach-O in place keeps its inode, and macOS kills the next process that maps
+# it with "Code Signature Invalid" (signature cached for the old contents).
+replace_file() {
+    rm -f "$2"
+    cp "$1" "$2"
+}
+
 mkdir -p "$NANOSB_HOME/bin" "$NANOSB_HOME/libs" "$NANOSB_HOME/guest-bin"
 
-cp -f "$HERE/bin/nanosb-runtime" "$NANOSB_HOME/bin/nanosb-runtime"; chmod +x "$NANOSB_HOME/bin/nanosb-runtime"
+replace_file "$HERE/bin/nanosb-runtime" "$NANOSB_HOME/bin/nanosb-runtime"; chmod +x "$NANOSB_HOME/bin/nanosb-runtime"
 if [ -f "$HERE/bin/gvproxy" ]; then
-  cp -f "$HERE/bin/gvproxy" "$NANOSB_HOME/bin/gvproxy"; chmod +x "$NANOSB_HOME/bin/gvproxy"
+  replace_file "$HERE/bin/gvproxy" "$NANOSB_HOME/bin/gvproxy"; chmod +x "$NANOSB_HOME/bin/gvproxy"
 fi
 if ls "$HERE"/libs/libkrunfw*.dylib >/dev/null 2>&1; then
-  cp -f "$HERE"/libs/libkrunfw*.dylib "$NANOSB_HOME/libs/"
+  for f in "$HERE"/libs/libkrunfw*.dylib; do
+    replace_file "$f" "$NANOSB_HOME/libs/$(basename "$f")"
+  done
 fi
 # Marker for the Docker-netfilter firmware build; optional.
 if [ -f "$HERE/libs/libkrunfw.docker-netfilter" ]; then
   cp -f "$HERE/libs/libkrunfw.docker-netfilter" "$NANOSB_HOME/libs/"
 fi
 if [ -f "$HERE/guest-bin/exec-agent" ]; then
-  cp -f "$HERE/guest-bin/exec-agent" "$NANOSB_HOME/guest-bin/exec-agent"; chmod +x "$NANOSB_HOME/guest-bin/exec-agent"
+  replace_file "$HERE/guest-bin/exec-agent" "$NANOSB_HOME/guest-bin/exec-agent"; chmod +x "$NANOSB_HOME/guest-bin/exec-agent"
 fi
 if [ -f "$HERE/LICENSE" ]; then
   cp -f "$HERE/LICENSE" "$NANOSB_HOME/LICENSE"

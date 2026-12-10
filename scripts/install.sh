@@ -150,6 +150,7 @@ download_binary() {
     if [[ -n "${NANOSB_BINARY:-}" ]]; then
         [[ -f "$NANOSB_BINARY" ]] || error "NANOSB_BINARY not found: $NANOSB_BINARY"
         info "Using local binary: $NANOSB_BINARY"
+        rm -f "${INSTALL_DIR}/nanosb"  # new inode: see the Code Signature note in install-deps
         cp "$NANOSB_BINARY" "${INSTALL_DIR}/nanosb"
         chmod +x "${INSTALL_DIR}/nanosb"
         success "Installed at ${INSTALL_DIR}/nanosb"
