@@ -76,10 +76,44 @@ describe("input kinds: characters", () => {
     expect(part(el, ".help").textContent?.trim()).toBe("Whole vCPUs");
   });
 
+  it("a decimal takes a comma as its separator and keeps one", async () => {
+    const el = await mount("nsb-text-field", (f) => {
+      f.type = "number";
+      f.kind = "decimal";
+      f.min = 0.5;
+      f.step = 0.5;
+    });
+    const input = part<HTMLInputElement>(el, "input");
+    // Pasted "2,5" is 2.5 GB, not 25; nothing was dropped, so no note.
+    paste(input, "2,5");
+    await settle(el);
+    expect([el.value, el.note]).toEqual(["2.5", ""]);
+    // A second separator is refused, with the note.
+    input.setSelectionRange(3, 3);
+    expect(before(input, ",")).toBe(true);
+    expect(before(input, ".")).toBe(true);
+    await settle(el);
+    expect(el.value).toBe("2.5");
+    expect(part(el, ".help").textContent?.trim()).toBe("Some characters were left out (digits and one . only)");
+    paste(input, "1.5.2");
+    await settle(el);
+    expect([el.value, el.note]).toEqual(["1.52", "Some characters were left out (digits and one . only)"]);
+    // A typed comma goes in as a dot.
+    paste(input, "3");
+    input.setSelectionRange(1, 1);
+    expect(before(input, ",")).toBe(true);
+    await settle(el);
+    expect(el.value).toBe("3.");
+  });
+
   it("keepChars drops what a kind cannot hold", () => {
     expect(keepChars("env-name", "MY-KEY 1")).toBe("MYKEY1");
     expect(keepChars("integer", "-12", false)).toBe("12");
     expect(keepChars("text", "a b")).toBe("a b");
+    expect(keepChars("decimal", "2,5")).toBe("2.5");
+    expect(keepChars("decimal", "1.2.3")).toBe("1.23");
+    expect(keepChars("decimal", "5", true, true)).toBe("5");
+    expect(keepChars("decimal", ".", true, true)).toBe("");
   });
 });
 

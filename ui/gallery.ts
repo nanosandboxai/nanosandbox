@@ -423,7 +423,7 @@ function inputs(): TemplateResult {
             min="0.5"
             step="0.5"
             value="4"
-            .note=${"Some characters were left out (digits and . only)"}
+            .note=${"Some characters were left out (digits and one . only)"}
             ><span slot="suffix">GB</span></nsb-text-field
           >
           <nsb-text-field style="width:100%" mono kind="env-name" label="Variable" value="1PASSWORD" .touched=${true}></nsb-text-field>

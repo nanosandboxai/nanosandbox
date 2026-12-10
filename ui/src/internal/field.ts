@@ -28,7 +28,7 @@ export interface FieldRules {
 /** Allowed character and the short hint naming them, per kind. */
 const CHARS: Partial<Record<InputKind, [RegExp, string]>> = {
   integer: [/[\d-]/, "digits only"],
-  decimal: [/[\d.-]/, "digits and . only"],
+  decimal: [/[\d.-]/, "digits and one . only"],
   name: [/[\w.-]/, "letters, digits, . _ - only"],
   "env-name": [/\w/, "letters, digits and _ only"],
   "git-ref": [/[^\s~^:?*[\\\x00-\x1f\x7f]/, "no spaces or ~ ^ : ? * [ \\"],
@@ -36,11 +36,25 @@ const CHARS: Partial<Record<InputKind, [RegExp, string]>> = {
   url: [/\S/, "no spaces"]
 };
 
-/** `text` with the characters `kind` cannot hold left out (`-` only when `negative`). */
-export function keepChars(kind: InputKind, text: string, negative = true): string {
+/**
+ * `text` with the characters `kind` cannot hold left out (`-` only when
+ * `negative`). A `decimal` takes `,` as its separator (`2,5` → `2.5`) and
+ * keeps one: the first, or none when `dot` (the rest of the field has one).
+ */
+export function keepChars(kind: InputKind, text: string, negative = true, dot = false): string {
   const rule = CHARS[kind]?.[0];
   if (!rule) return text;
-  return [...text].filter((c) => rule.test(c) && (negative || c !== "-")).join("");
+  if (kind === "decimal") text = text.replace(/,/g, ".");
+  let out = "";
+  for (const c of text) {
+    if (!rule.test(c) || (!negative && c === "-")) continue;
+    if (kind === "decimal" && c === ".") {
+      if (dot) continue;
+      dot = true;
+    }
+    out += c;
+  }
+  return out;
 }
 
 /** Why `value` breaks `rules` ("" when it does not): required, shape, length, range, step, then `validate`. */
@@ -141,17 +155,37 @@ export abstract class KindField extends FormElement {
     return this.checkValidity();
   }
 
-  /** Typing: refuse an insert the kind cannot hold. */
+  /**
+   * Typing: refuse an insert the kind cannot hold, or insert what is left of
+   * it (a decimal's `,` as `.`): a typed key through `execCommand` so native
+   * undo keeps working, a longer insert through `setRangeText`. A dropped separator or a multi-character
+   * insert gets the note.
+   */
   protected onBeforeInput(e: InputEvent): void {
     const d = e.data;
-    if (e.isComposing || !d || e.inputType === "insertCompositionText") return;
-    const kept = keepChars(this.effectiveKind(), d, this.negative());
+    const input = this.inputEl;
+    if (e.isComposing || !d || !input || e.inputType === "insertCompositionText") return;
+    const v = input.value;
+    const s = input.selectionStart ?? v.length;
+    const end = input.selectionEnd ?? v.length;
+    const kind = this.effectiveKind();
+    const kept = keepChars(kind, d, this.negative(), (v.slice(0, s) + v.slice(end)).includes("."));
     if (kept === d) return;
     e.preventDefault();
-    const input = this.inputEl;
-    if (!kept || !input) return;
-    input.setRangeText(kept, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, "end");
-    this.take(input);
+    // A typed key (a decimal's `,`) goes in through execCommand, which keeps
+    // native undo. A longer insert (fill, replacement text) is set directly:
+    // Chromium drops a nested execCommand's edit inside such an insert.
+    const typed = d.length === 1 && e.inputType === "insertText";
+    if (kept && !(typed && document.execCommand?.("insertText", false, kept))) {
+      input.setRangeText(kept, s, end, "end");
+      this.take(input);
+    }
+    // After the insert (its `input` clears the note).
+    if (kept.length < d.length && (d.length > 1 || /[.,]/.test(d))) this.note = this.leftOut();
+  }
+
+  private leftOut(): string {
+    return `Some characters were left out (${CHARS[this.effectiveKind()]?.[1]})`;
   }
 
   /** Read the native input's text (filtered), store it and report `input`; false while composing. */
@@ -164,7 +198,8 @@ export abstract class KindField extends FormElement {
       const at = Math.max(0, (input.selectionStart ?? v.length) - (v.length - kept.length));
       input.value = kept;
       input.setSelectionRange(at, at);
-      this.note = `Some characters were left out (${CHARS[this.effectiveKind()]?.[1]})`;
+      // `2,5` → `2.5` drops nothing: no note.
+      if (kept.length < v.length) this.note = this.leftOut();
     }
     this.value = kept;
     emit(this, "input", { value: kept });

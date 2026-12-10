@@ -127,7 +127,7 @@ states in the gallery; the doc comment at the top of its file is the API.
   |---|---|---|
   | `text` (default) | anything | — |
   | `integer` | digits (`-` only when `min` < 0 or unset) | a whole number |
-  | `decimal` (a `type="number"` field with no kind) | digits, `.` | a number; a multiple of `step` from `min` |
+  | `decimal` (a `type="number"` field with no kind) | digits and one `.` (a `,` goes in as `.`) | a number; a multiple of `step` from `min` |
   | `name` | `A-Z a-z 0-9 . _ -` | — |
   | `env-name` | `A-Z a-z 0-9 _` | does not start with a digit |
   | `git-ref` | no whitespace, `~ ^ : ? * [ \` | — |
@@ -135,7 +135,10 @@ states in the gallery; the doc comment at the top of its file is the API.
   | `url` | no whitespace | `http(s)://…` |
 
   Disallowed characters are blocked while typing (`beforeinput`; never
-  during IME composition). Pasted or dropped text is filtered and a short
+  during IME composition); what is left of an insert (a decimal's `,` as
+  `.`) goes in through `execCommand("insertText")` for a typed key, so
+  native undo keeps working, and through `setRangeText` for a longer insert
+  (no undo step there). Pasted or dropped text is filtered and a short
   note under the field says characters were left out. `required`,
   `maxlength`, `min` / `max` (number kinds) and the `validate(value) => string`
   hook (field-specific rules; "" when fine) are checked in that order by
