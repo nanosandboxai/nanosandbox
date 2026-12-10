@@ -2,6 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { boxSizing } from "../styles/shared";
+import { RULES, fieldRules, problem } from "../validation";
 import { toApiError, volumeBrowse, volumeCreate, volumeList, volumeRemove } from "../ipc/client";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
@@ -26,13 +27,14 @@ export const VOLUME_COLUMNS = [15.95, 21.5, 18.21, 30.48, 13.85] as const;
 
 /** A volume name the runtime accepts (no path separators, not `.`/`..`). */
 export function validVolumeName(name: string): boolean {
-  return /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name) && name !== "." && name !== "..";
+  return name !== "" && problem(name, RULES.name) === "";
 }
 
 /** Why `name` cannot be created ("" when it can): empty, invalid, or a listed volume's name. */
 export function volumeNameError(name: string, rows: readonly VolumeRow[]): string {
   if (name === "") return "Type a volume name";
-  if (!validVolumeName(name)) return "Use letters, digits, . _ and -, starting with a letter or digit";
+  const shape = problem(name, RULES.name);
+  if (shape !== "") return shape;
   if (rows.some((r) => r.name === name)) return `A volume named ${name} already exists`;
   return "";
 }
@@ -445,6 +447,7 @@ export class NsbVolumes extends LitElement {
             mono
             placeholder="npm-cache"
             autofocus
+            ${fieldRules({ ...RULES.name, validate: (v) => volumeNameError(v, this.rows) })}
             .value=${live(f?.name ?? "")}
             .error=${nameError}
             @input=${(e: CustomEvent<{ value: string }>) => this.patchForm({ name: e.detail.value, error: "" })}
@@ -461,6 +464,7 @@ export class NsbVolumes extends LitElement {
         </nsb-row>
         ${external
           ? html`<nsb-row label="Folder" help="Created if it does not exist">
+                <!-- free text: read-only, shows the folder Choose folder picked -->
                 <nsb-text-field mono readonly placeholder="No folder chosen" .value=${live(f?.dir ?? "")}></nsb-text-field>
               </nsb-row>
               <div class="under">
@@ -468,12 +472,12 @@ export class NsbVolumes extends LitElement {
               </div>`
           : nothing}
         <nsb-row label="Quota" help="Not supported in this build">
-          <nsb-text-field type="number" disabled placeholder="No quota"><span slot="suffix">GB</span></nsb-text-field>
+          <nsb-text-field type="number" disabled placeholder="No quota" ${fieldRules(RULES.quotaGb)}><span slot="suffix">GB</span></nsb-text-field>
         </nsb-row>
         ${f?.error ? html`<div class="notice in-form" role="alert">${f.error}</div>` : nothing}
       </div>
       <nsb-button slot="actions" data-close="cancel" ?disabled=${this.createBusy}>Cancel</nsb-button>
-      <nsb-button slot="actions" variant="filled" ?loading=${this.createBusy} @click=${() => void this.submitCreate()}>Create</nsb-button>
+      <nsb-button slot="actions" variant="filled" ?loading=${this.createBusy} ?disabled=${nameError !== ""} @click=${() => void this.submitCreate()}>Create</nsb-button>
     </nsb-dialog>`;
   }
 

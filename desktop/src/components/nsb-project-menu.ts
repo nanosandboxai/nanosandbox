@@ -165,6 +165,7 @@ export class NsbProjectMenu extends LitElement {
     const recent = rows.filter((r) => r.kind === "project").length;
     return html`<div class="menu" role="menu" aria-label="Projects" @keydown=${(e: KeyboardEvent) => this.onKey(e)}>
       <div class="q">
+        <!-- free text: a filter matches any typed text -->
         <nsb-text-field type="search" label="Filter projects" placeholder="Filter projects…" .value=${live(this.query)} @input=${(e: CustomEvent<ValueDetail>) => this.onFilter(e)}></nsb-text-field>
       </div>
       ${rows.map((row, i) => html`${i === 1 && recent > 0 ? html`<div class="gl" role="presentation">Recent</div>` : nothing}${this.renderRow(row, i)}`)}

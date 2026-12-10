@@ -405,6 +405,53 @@ fn expand_home(path: &Path) -> PathBuf {
     }
 }
 
+/// The New sandbox sheet's field rules (`desktop/src/validation.ts`),
+/// checked again: a model from `models` or `provider/model`, a full path to
+/// an existing project folder, a valid branch (git mode), a non-blank
+/// prompt of at most 32 KiB (headless), a valid name, and vCPUs / memory /
+/// timeout in range for `host`. Messages are `"<Field>: <reason>"`.
+pub fn check_fields(
+    req: &NewAgentReq,
+    host: &crate::validation::HostLimits,
+    models: &[String],
+) -> Result<(), ApiError> {
+    use crate::validation::{self as v, field_error};
+    let given = |s: &Option<String>| {
+        s.as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(m) = given(&req.model) {
+        field_error("Model", v::model(&m, models))?;
+    }
+    if let Some(p) = &req.project {
+        field_error("Project", v::project_path(&p.to_string_lossy()))?;
+        field_error("Project", v::project_dir(&expand_home(p)))?;
+    }
+    if req.project_mode == ProjectMode::Git {
+        if let Some(b) = given(&req.branch) {
+            field_error("Branch", v::branch(&b))?;
+        }
+    }
+    if let Some(p) = &req.headless_prompt {
+        field_error("Prompt", v::prompt(p))?;
+    }
+    if let Some(n) = given(&req.name) {
+        field_error("Name", v::name(&n))?;
+    }
+    if let Some(c) = req.cpus {
+        field_error("vCPUs", v::cpus(c, host))?;
+    }
+    if let Some(m) = req.memory_mb {
+        field_error("Memory", v::memory_mb(m, host))?;
+    }
+    if let Some(t) = req.timeout_secs {
+        field_error("Timeout", v::timeout_secs(t))?;
+    }
+    Ok(())
+}
+
 /// Validate `req` and build its agent config (no side effects).
 /// `host` resolves key values (`keys::KeyResolver::value`), `custom` are the
 /// keys the user added, `layers` the app-wide and the sandbox's own
@@ -427,19 +474,16 @@ pub fn prepare(
             SUPPORTED_AGENTS.join(", ")
         )));
     }
+    let models = sandbox::config::models::ModelsRegistry::load()
+        .map(|m| m.models_for(agent).to_vec())
+        .unwrap_or_default();
+    check_fields(req, &crate::validation::HostLimits::detect(), &models)?;
     let permissions = req
         .permissions
         .as_deref()
         .map(str::parse::<sandbox::Permissions>)
         .transpose()
         .map_err(conflict)?;
-    if req
-        .headless_prompt
-        .as_deref()
-        .is_some_and(|p| p.trim().is_empty())
-    {
-        return Err(conflict("a headless agent needs a prompt (-p)"));
-    }
     let model = req
         .model
         .as_deref()
@@ -959,6 +1003,111 @@ mod tests {
     }
 
     #[test]
+    fn check_fields_mirrors_the_sheets_rules() {
+        let host = crate::validation::HostLimits {
+            cpus: Some(4),
+            memory_gb: Some(8.0),
+        };
+        let models = vec!["claude-sonnet-4-5".to_string()];
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ok = NewAgentReq {
+            model: Some("anthropic/claude-x".into()),
+            project: Some(dir.path().to_path_buf()),
+            branch: Some("feat/x".into()),
+            cpus: Some(4),
+            memory_mb: Some(2560),
+            timeout_secs: Some(60),
+            ..req("claude")
+        };
+        assert!(check_fields(&ok, &host, &models).is_ok());
+        let msg = |r: NewAgentReq| check_fields(&r, &host, &models).unwrap_err().message;
+        assert_eq!(
+            msg(NewAgentReq {
+                cpus: Some(0),
+                ..ok.clone()
+            }),
+            "vCPUs: Use a value from 1 to 4"
+        );
+        assert_eq!(
+            msg(NewAgentReq {
+                cpus: Some(999),
+                ..ok.clone()
+            }),
+            "vCPUs: Use a value from 1 to 4"
+        );
+        assert_eq!(
+            msg(NewAgentReq {
+                memory_mb: Some(1280),
+                ..ok.clone()
+            }),
+            "Memory: Use steps of 0.5"
+        );
+        assert_eq!(
+            msg(NewAgentReq {
+                memory_mb: Some(64 * 1024),
+                ..ok.clone()
+            }),
+            "Memory: Use a value from 0.5 to 8"
+        );
+        assert_eq!(
+            msg(NewAgentReq {
+                timeout_secs: Some(0),
+                ..ok.clone()
+            }),
+            "Timeout: Use a value from 1 to 4,294,967,295"
+        );
+        assert_eq!(
+            msg(NewAgentReq {
+                model: Some("foo".into()),
+                ..ok.clone()
+            }),
+            "Model: Pick a model from the list, or use provider/model"
+        );
+        assert_eq!(
+            msg(NewAgentReq {
+                branch: Some("a..b".into()),
+                ..ok.clone()
+            }),
+            "Branch: Can't contain .."
+        );
+        assert_eq!(
+            msg(NewAgentReq {
+                headless_prompt: Some("  ".into()),
+                ..ok.clone()
+            }),
+            "Prompt: Type the task for the agent"
+        );
+        assert_eq!(
+            msg(NewAgentReq {
+                name: Some("..".into()),
+                ..ok.clone()
+            }),
+            "Name: Can't be . or .."
+        );
+        assert_eq!(
+            msg(NewAgentReq {
+                project: Some("rel/app".into()),
+                ..ok.clone()
+            }),
+            "Project: Use a full path (starting with / or ~)"
+        );
+        assert_eq!(
+            msg(NewAgentReq {
+                project: Some(dir.path().join("missing")),
+                ..ok.clone()
+            }),
+            "Project: No folder at this path"
+        );
+        // Folder mode has no branch to check.
+        let folder = NewAgentReq {
+            project_mode: ProjectMode::Folder,
+            branch: Some("a..b".into()),
+            ..ok.clone()
+        };
+        assert!(check_fields(&folder, &host, &models).is_ok());
+    }
+
+    #[test]
     fn resources_have_no_add_flags() {
         let r = NewAgentReq {
             cpus: Some(4),
@@ -1123,9 +1272,16 @@ mod tests {
     #[test]
     fn prepare_labels_the_sandbox_and_builds_the_pane() {
         let host = |k: &str| (k == "ANTHROPIC_API_KEY").then(|| "sk".to_string());
+        // The project must be an existing folder (validation::project_dir), a git repository here.
+        let dir = tempfile::tempdir().expect("tempdir");
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.path().join("README"), "hi").expect("write");
+        git(dir.path(), &["add", "README"]);
+        git(dir.path(), &["commit", "-q", "-m", "init"]);
+        let app = dir.path().to_string_lossy().into_owned();
         let r = NewAgentReq {
             model: Some("claude-opus-4".into()),
-            project: Some("/code/app".into()),
+            project: Some(app.clone().into()),
             ..req("claude")
         };
         let p = prepare(&r, &host, &[], true, &EnvLayers::default()).unwrap();
@@ -1140,7 +1296,7 @@ mod tests {
         );
         assert_eq!(
             labels.get(label_keys::PROJECT).map(String::as_str),
-            Some("/code/app")
+            Some(app.as_str())
         );
         assert!(p.name.starts_with("claude-") && p.name.len() == "claude-".len() + 8);
         assert_eq!(p.config.sandbox.name, p.name);
@@ -1330,8 +1486,15 @@ mod tests {
     #[test]
     fn folder_mode_mounts_the_folder_with_no_clone_or_branch() {
         let host = |k: &str| (k == "ANTHROPIC_API_KEY").then(|| "sk".to_string());
+        // The project must be an existing folder (validation::project_dir), a git repository here.
+        let dir = tempfile::tempdir().expect("tempdir");
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.path().join("README"), "hi").expect("write");
+        git(dir.path(), &["add", "README"]);
+        git(dir.path(), &["commit", "-q", "-m", "init"]);
+        let app = dir.path().to_string_lossy().into_owned();
         let r = NewAgentReq {
-            project: Some("/code/app".into()),
+            project: Some(app.clone().into()),
             project_mode: ProjectMode::Folder,
             // A branch left over from Git repo mode is ignored.
             branch: Some("feature/x".into()),
@@ -1343,18 +1506,18 @@ mod tests {
             sandbox::WorkspaceMode::Shared
         );
         let proj = p.config.sandbox.project.as_ref().unwrap();
-        assert_eq!(proj.path, PathBuf::from("/code/app"));
+        assert_eq!(proj.path, PathBuf::from(&app));
         assert_eq!(proj.branch, None);
         assert_eq!(proj.mount_point, sandbox::deploy::GUEST_HOME);
         assert!(!clones_project(&p.config));
         assert_eq!(first_step(&p), "Preparing sandbox");
         assert!(p.pane.folder);
         assert_eq!(p.pane.branch, None);
-        assert_eq!(p.pane.project.as_deref(), Some("/code/app"));
+        assert_eq!(p.pane.project.as_deref(), Some(app.as_str()));
         // The deploy plan mounts the folder itself, read-write, at the home.
         let dir = tempfile::tempdir().unwrap();
         let (plan, _rc) = nanosb_host::agent::deploy_plan_for(&p.config, dir.path()).unwrap();
-        assert_eq!(plan.mounts[0].host_path, PathBuf::from("/code/app"));
+        assert_eq!(plan.mounts[0].host_path, PathBuf::from(&app));
         assert_eq!(plan.mounts[0].guest_path, sandbox::deploy::GUEST_HOME);
         assert!(!plan.mounts[0].readonly);
 

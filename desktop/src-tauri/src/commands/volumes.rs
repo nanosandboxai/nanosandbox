@@ -206,6 +206,13 @@ pub fn create(
     dir: Option<&str>,
 ) -> Result<VolumeRow, ApiError> {
     require_host_volumes(capabilities)?;
+    if name.is_empty() {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            "Name: Type a volume name",
+        ));
+    }
+    crate::validation::field_error("Name", crate::validation::name(name))?;
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let dir = dir
         .map(|d| check_external_dir(d, &nanosb_host::supervisor::nanosb_home(), home.as_deref()))
@@ -483,6 +490,26 @@ mod tests {
         let reqs = sent(&h);
         assert_eq!(reqs[0]["type"], "volume_create");
         assert_eq!(reqs[0]["volume"]["dir"], "/Users/me/data", "{reqs:?}");
+    }
+
+    /// The Name field's rule (validation.rs), before anything reaches the runtime.
+    #[test]
+    fn create_rejects_a_name_the_field_refuses() {
+        let h = FakeHelper::start();
+        let client = SandboxClient::connect(h.path()).unwrap();
+        for (name, why) in [
+            ("..", "Name: Can't be . or .."),
+            ("a/b", "Name: Letters, digits, . _ - only"),
+            ("-x", "Name: Start with a letter or digit"),
+            ("", "Name: Type a volume name"),
+        ] {
+            let err = create(&client, &caps(), name, None, None).unwrap_err();
+            assert_eq!(
+                (err.code, err.message.as_str()),
+                (ApiErrorCode::Conflict, why)
+            );
+        }
+        assert!(sent(&h).is_empty(), "invalid names never reach the runtime");
     }
 
     #[test]

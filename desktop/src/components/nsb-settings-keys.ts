@@ -3,6 +3,7 @@ import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
+import { RULES, fieldRules } from "../validation";
 import { RESERVED_NAMES, isReserved } from "../env-vars";
 
 import type { CatalogKey } from "../ipc/bindings/CatalogKey";
@@ -235,6 +236,8 @@ export class NsbSettingsKeys extends LitElement {
     const d = this.data;
     if (!f || !d || this.busy) return;
     const field = this.valueField();
+    // A value over 32 KiB or with a NUL: the field says why; nothing is sent.
+    if (field && !field.reportValidity()) return;
     const value = field?.value ?? "";
     if (field) field.value = "";
     if (f.mode === "set") {
@@ -437,6 +440,7 @@ export class NsbSettingsKeys extends LitElement {
                   mono
                   placeholder="MY_API_KEY"
                   autofocus
+                  ${fieldRules({ kind: "env-name", validate: (v) => keyNameError(v.trim(), d) })}
                   .options=${this.suggestions(d)}
                   .value=${live(f.name)}
                   .error=${nameError}
@@ -453,6 +457,7 @@ export class NsbSettingsKeys extends LitElement {
             placeholder=${add ? "Optional" : "New value"}
             autocomplete="off"
             ?autofocus=${!add}
+            ${fieldRules(RULES.secretValue)}
             @keydown=${(e: KeyboardEvent) => this.enter(e)}
           ></nsb-text-field>
         </nsb-row>
@@ -460,7 +465,7 @@ export class NsbSettingsKeys extends LitElement {
         ${f?.error ? html`<div class="notice in-form" role="alert">${f.error}</div>` : nothing}
       </div>
       <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
-      <nsb-button slot="actions" variant="filled" ?loading=${this.busy} ?disabled=${this.busy} @click=${() => void this.submitForm()}>${add ? "Add key" : "Save"}</nsb-button>
+      <nsb-button slot="actions" variant="filled" ?loading=${this.busy} ?disabled=${this.busy || nameError !== ""} @click=${() => void this.submitForm()}>${add ? "Add key" : "Save"}</nsb-button>
     </nsb-dialog>`;
   }
 

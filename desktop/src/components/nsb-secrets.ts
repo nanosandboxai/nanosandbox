@@ -6,6 +6,7 @@ import "@nanosandbox/ui/select";
 import "@nanosandbox/ui/text-field";
 import { NsbTextField, type ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
+import { RULES, fieldRules } from "../validation";
 import { secretRemove, secretSet, secretsOverview } from "../ipc/client";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { SecretRow } from "../ipc/bindings/SecretRow";
@@ -181,6 +182,9 @@ export class NsbSecrets extends LitElement {
   async submit(e?: Event): Promise<void> {
     e?.preventDefault();
     const form = this.renderRoot.querySelector<HTMLFormElement>("form");
+    // Each field shows its own reason (the validation table); nothing is sent.
+    const checks = [...(form?.querySelectorAll<NsbTextField>("nsb-text-field") ?? [])].map((f) => f.reportValidity());
+    if (checks.includes(false)) return;
     const valueInput = form?.querySelector<NsbTextField>('nsb-text-field[type="password"]');
     const value = valueInput?.value ?? "";
     if (valueInput) valueInput.value = "";
@@ -240,8 +244,8 @@ export class NsbSecrets extends LitElement {
         .value=${this.target}
         @change=${(e: CustomEvent<ValueDetail>) => (this.target = e.detail.value)}
       ></nsb-select>
-      <nsb-text-field mono label="Secret name" placeholder="NAME" .value=${live(this.key)} @input=${(e: CustomEvent<ValueDetail>) => (this.key = e.detail.value)}></nsb-text-field>
-      <nsb-text-field type="password" label="Secret value" placeholder="value" autocomplete="off"></nsb-text-field>
+      <nsb-text-field mono label="Secret name" placeholder="NAME" ${fieldRules(RULES.secretName)} .value=${live(this.key)} @input=${(e: CustomEvent<ValueDetail>) => (this.key = e.detail.value)}></nsb-text-field>
+      <nsb-text-field type="password" label="Secret value" placeholder="value" autocomplete="off" ${fieldRules(RULES.secretValue)}></nsb-text-field>
       <button class="btn primary" type="submit">Set</button>
       <button class="btn ghost" type="button" @click=${() => (this.setting = false)}>Cancel</button>
     </form>`;

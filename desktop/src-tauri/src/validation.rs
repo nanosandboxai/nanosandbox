@@ -1,0 +1,424 @@
+//! The field rules of `desktop/src/validation.ts`, checked again here (the
+//! backend never trusts the UI) with the same plain messages. Both sides run
+//! the shared cases in `desktop/tests/validation-cases.json`. A message
+//! reaching the UI from here is `"<Field>: <message>"` (the field shows the
+//! bare message under itself).
+
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::error::{ApiError, ApiErrorCode};
+
+/// Sandbox / volume names: at most this many characters.
+pub const NAME_MAX: usize = 63;
+/// Branch names: at most this many characters.
+pub const BRANCH_MAX: usize = 255;
+/// Prompts and secret values: at most this many bytes.
+pub const TEXT_MAX: usize = 32 * 1024;
+/// The largest timeout (seconds) a request or the settings keep.
+pub const TIMEOUT_MAX: u64 = u32::MAX as u64;
+
+/// The host's CPUs and memory the vCPUs / memory fields are bounded by.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HostLimits {
+    /// `None`: unknown (only the lower bound applies).
+    pub cpus: Option<u32>,
+    /// Total RAM in GB, rounded down to a 0.5 step.
+    pub memory_gb: Option<f64>,
+}
+
+impl HostLimits {
+    /// The limits of this machine (`nanosb_host::capacity`).
+    pub fn detect() -> Self {
+        Self::from_capacity(&nanosb_host::capacity::HostCapacity::detect())
+    }
+
+    /// The limits for `cap` (the same rounding as the UI's `setHostLimits`).
+    pub fn from_capacity(cap: &nanosb_host::capacity::HostCapacity) -> Self {
+        Self {
+            cpus: u32::try_from(cap.cpu_count).ok().filter(|&n| n > 0),
+            memory_gb: cap
+                .memory_total_bytes
+                .filter(|&b| b > 0)
+                .map(|b| (b as f64 / f64::from(1u32 << 30) * 2.0).floor() / 2.0),
+        }
+    }
+}
+
+/// `n` as the UI writes it (`toLocaleString("en-US")`): `1,000`, `0.5`.
+fn fmt_num(n: f64) -> String {
+    let text = format!("{}", (n * 1e6).round() / 1e6);
+    let (int, frac) = text
+        .split_once('.')
+        .map_or((text.as_str(), None), |(i, f)| (i, Some(f)));
+    let (sign, digits) = int.strip_prefix('-').map_or(("", int), |d| ("-", d));
+    let mut grouped = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    match frac {
+        Some(f) => format!("{sign}{grouped}.{f}"),
+        None => format!("{sign}{grouped}"),
+    }
+}
+
+/// The range / step part of the kit's `fieldProblem` for a number.
+fn number_problem(
+    n: f64,
+    min: Option<f64>,
+    max: Option<f64>,
+    step: Option<f64>,
+) -> Result<(), String> {
+    match (min, max) {
+        (Some(lo), Some(hi)) if n < lo || n > hi => {
+            return Err(format!(
+                "Use a value from {} to {}",
+                fmt_num(lo),
+                fmt_num(hi)
+            ))
+        }
+        (Some(lo), _) if n < lo => return Err(format!("Use at least {}", fmt_num(lo))),
+        (_, Some(hi)) if n > hi => return Err(format!("Use at most {}", fmt_num(hi))),
+        _ => {}
+    }
+    if let Some(s) = step {
+        let k = (n - min.unwrap_or(0.0)) / s;
+        if ((k * 1e6).round() / 1e6).fract() != 0.0 {
+            return Err(format!("Use steps of {}", fmt_num(s)));
+        }
+    }
+    Ok(())
+}
+
+/// vCPUs: 1 … host CPUs.
+pub fn cpus(v: u32, host: &HostLimits) -> Result<(), String> {
+    number_problem(f64::from(v), Some(1.0), host.cpus.map(f64::from), None)
+}
+
+/// Memory: 0.5 … host RAM GB in 0.5 GB steps (`mb` in MiB).
+pub fn memory_mb(mb: u32, host: &HostLimits) -> Result<(), String> {
+    number_problem(f64::from(mb) / 1024.0, Some(0.5), host.memory_gb, Some(0.5))
+}
+
+/// Timeout: 1 … [`TIMEOUT_MAX`] seconds.
+pub fn timeout_secs(v: u64) -> Result<(), String> {
+    number_problem(v as f64, Some(1.0), Some(TIMEOUT_MAX as f64), None)
+}
+
+/// Terminal scrollback lines.
+pub fn scrollback(v: u32) -> Result<(), String> {
+    use crate::settings_store::{SCROLLBACK_MAX, SCROLLBACK_MIN};
+    number_problem(
+        f64::from(v),
+        Some(f64::from(SCROLLBACK_MIN)),
+        Some(f64::from(SCROLLBACK_MAX)),
+        None,
+    )
+}
+
+/// At most `max` characters (the kit's `maxlength`, UTF-16 units there; the
+/// values here are ASCII by the time it matters).
+fn max_chars(v: &str, max: usize) -> Result<(), String> {
+    if v.encode_utf16().count() > max {
+        return Err(format!("Use at most {max} characters"));
+    }
+    Ok(())
+}
+
+/// Sandbox / volume name (`name` kind): `[A-Za-z0-9._-]`, 1–63, not `.` / `..`,
+/// starting with a letter or digit.
+pub fn name(v: &str) -> Result<(), String> {
+    if !v
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err("Letters, digits, . _ - only".into());
+    }
+    max_chars(v, NAME_MAX)?;
+    if v == "." || v == ".." {
+        return Err("Can't be . or ..".into());
+    }
+    if v.starts_with(['.', '_', '-']) {
+        return Err("Start with a letter or digit".into());
+    }
+    Ok(())
+}
+
+/// A sandbox secret's name (`env-name` kind, at most 63).
+pub fn secret_name(v: &str) -> Result<(), String> {
+    if !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err("Letters, digits and _ only".into());
+    }
+    if v.starts_with(|c: char| c.is_ascii_digit()) {
+        return Err("Start with a letter or _".into());
+    }
+    max_chars(v, NAME_MAX)
+}
+
+/// A secret's or a key's value: at most 32 KiB, no NUL (never repeats it).
+pub fn secret_value(v: &str) -> Result<(), String> {
+    if v.len() > TEXT_MAX {
+        return Err("The value is longer than 32 KiB".into());
+    }
+    if v.contains('\0') {
+        return Err("The value contains a NUL character".into());
+    }
+    Ok(())
+}
+
+/// A branch: the `git check-ref-format` subset the UI checks.
+pub fn branch(v: &str) -> Result<(), String> {
+    if v.chars()
+        .any(|c| c.is_whitespace() || c.is_control() || "~^:?*[\\".contains(c))
+    {
+        return Err("No spaces or ~ ^ : ? * [ \\".into());
+    }
+    max_chars(v, BRANCH_MAX)?;
+    let fail = |m: &str| Err(m.to_string());
+    if v.is_empty() {
+        return Ok(());
+    }
+    if v == "@" {
+        return fail("Can't be @");
+    }
+    if v.starts_with('-') {
+        return fail("Can't start with -");
+    }
+    if v.starts_with('/') || v.ends_with('/') || v.contains("//") {
+        return fail("No empty parts (a leading, trailing or double /)");
+    }
+    if v.contains("..") {
+        return fail("Can't contain ..");
+    }
+    if v.contains("@{") {
+        return fail("Can't contain @{");
+    }
+    if v.split('/')
+        .any(|p| p.starts_with('.') || p.ends_with(".lock"))
+    {
+        return fail("A part can't start with . or end with .lock");
+    }
+    if v.ends_with('.') {
+        return fail("Can't end with .");
+    }
+    Ok(())
+}
+
+/// A model: one of `models` or `provider/model` (anything without spaces when
+/// the agent lists none).
+pub fn model(v: &str, models: &[String]) -> Result<(), String> {
+    if v.is_empty() {
+        return Ok(());
+    }
+    if v.chars().any(char::is_whitespace) {
+        return Err("No spaces".into());
+    }
+    let provider_form = v
+        .split_once('/')
+        .is_some_and(|(p, m)| !p.is_empty() && !m.is_empty());
+    if !models.is_empty() && !models.iter().any(|m| m == v) && !provider_form {
+        return Err("Pick a model from the list, or use provider/model".into());
+    }
+    Ok(())
+}
+
+/// A headless prompt: not blank, at most 32 KiB.
+pub fn prompt(v: &str) -> Result<(), String> {
+    if v.trim().is_empty() {
+        return Err("Type the task for the agent".into());
+    }
+    if v.len() > TEXT_MAX {
+        return Err("The prompt is longer than 32 KiB".into());
+    }
+    Ok(())
+}
+
+/// A project path as typed: full (`/…`, `~` or `~/…`).
+pub fn project_path(v: &str) -> Result<(), String> {
+    if v.starts_with('/') || v == "~" || v.starts_with("~/") {
+        Ok(())
+    } else {
+        Err("Use a full path (starting with / or ~)".into())
+    }
+}
+
+/// A project folder (already `~`-expanded): it must exist and be a folder.
+pub fn project_dir(p: &Path) -> Result<(), String> {
+    if p.is_dir() {
+        Ok(())
+    } else {
+        Err("No folder at this path".into())
+    }
+}
+
+/// `"<field>: <message>"` as a `Conflict`.
+pub fn field_error(field: &str, r: Result<(), String>) -> Result<(), ApiError> {
+    r.map_err(|m| ApiError::new(ApiErrorCode::Conflict, format!("{field}: {m}")))
+}
+
+/// The values of a `settings_set` patch the UI checks, checked again
+/// against `host` (other fields are checked by the store's sanitize).
+pub fn check_settings_patch(patch: &Value, host: &HostLimits) -> Result<(), ApiError> {
+    let num = |section: &str, key: &str| {
+        patch
+            .get(section)
+            .and_then(|s| s.get(key))
+            .and_then(Value::as_u64)
+    };
+    if let Some(v) = num("defaults", "cpus") {
+        // A count past u32 is past any host: checked as the largest one.
+        field_error("vCPUs", cpus(u32::try_from(v).unwrap_or(u32::MAX), host))?;
+    }
+    if let Some(v) = num("defaults", "memory_mb") {
+        field_error(
+            "Memory",
+            memory_mb(u32::try_from(v).unwrap_or(u32::MAX), host),
+        )?;
+    }
+    if let Some(v) = num("defaults", "timeout_secs") {
+        field_error("Timeout", timeout_secs(v))?;
+    }
+    if let Some(v) = num("terminal", "scrollback") {
+        field_error(
+            "Scrollback",
+            scrollback(u32::try_from(v).unwrap_or(u32::MAX)),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `desktop/tests/validation-cases.json`: what the UI's table answers.
+    const CASES: &str = include_str!("../../tests/validation-cases.json");
+
+    fn host() -> HostLimits {
+        HostLimits {
+            cpus: Some(10),
+            memory_gb: Some(24.0),
+        }
+    }
+
+    /// The Rust check for a fixture case, or `None` when the value cannot
+    /// reach Rust as typed (letters in a number field: the UI blocks them;
+    /// blank: an absent value).
+    fn check(field: &str, value: &str, models: &[String]) -> Option<Result<(), String>> {
+        let h = host();
+        Some(match field {
+            "cpus" => cpus(value.parse().ok()?, &h),
+            "memory_gb" => {
+                let gb: f64 = value.parse().ok()?;
+                memory_mb((gb * 1024.0).round() as u32, &h)
+            }
+            "timeout" => timeout_secs(value.parse().ok()?),
+            "scrollback" => scrollback(value.parse().ok()?),
+            "name" => name(value),
+            "branch" => branch(value),
+            "model" => model(value, models),
+            "prompt" => prompt(value),
+            "secret_name" => secret_name(value),
+            "secret_value" => secret_value(value),
+            "project" => project_path(value),
+            other => panic!("no Rust rule for {other}"),
+        })
+    }
+
+    #[test]
+    fn the_shared_cases_get_the_uis_messages() {
+        let doc: Value = serde_json::from_str(CASES).expect("validation-cases.json");
+        let models: Vec<String> = serde_json::from_value(doc["models"].clone()).expect("models");
+        let mut checked = 0;
+        for c in doc["cases"].as_array().expect("cases") {
+            let field = c["field"].as_str().expect("field");
+            let mut value = c["value"].as_str().expect("value").to_string();
+            if let Some(n) = c.get("repeat").and_then(Value::as_u64) {
+                value = value.repeat(n as usize);
+            }
+            let want = c["error"].as_str().expect("error");
+            let Some(got) = check(field, &value, &models) else {
+                continue;
+            };
+            assert_eq!(
+                got.err().unwrap_or_default(),
+                want,
+                "{field} {:.24?}",
+                value
+            );
+            checked += 1;
+        }
+        assert!(checked > 40, "only {checked} cases reached Rust");
+    }
+
+    #[test]
+    fn numbers_are_written_like_the_ui() {
+        assert_eq!(fmt_num(1000.0), "1,000");
+        assert_eq!(fmt_num(4294967295.0), "4,294,967,295");
+        assert_eq!(fmt_num(0.5), "0.5");
+        assert_eq!(fmt_num(24.0), "24");
+        assert_eq!(fmt_num(100.0), "100");
+    }
+
+    #[test]
+    fn host_limits_round_memory_down_to_half_a_gb() {
+        let cap = nanosb_host::capacity::HostCapacity {
+            cpu_count: 8,
+            memory_total_bytes: Some((24.4 * f64::from(1u32 << 30)) as u64),
+            memory_available_bytes: None,
+            disk_free_bytes: None,
+        };
+        assert_eq!(
+            HostLimits::from_capacity(&cap),
+            HostLimits {
+                cpus: Some(8),
+                memory_gb: Some(24.0)
+            }
+        );
+    }
+
+    #[test]
+    fn a_settings_patch_is_checked_against_the_host() {
+        let h = host();
+        let err = |p: Value| check_settings_patch(&p, &h).unwrap_err().message;
+        assert_eq!(
+            err(serde_json::json!({"defaults": {"cpus": 0}})),
+            "vCPUs: Use a value from 1 to 10"
+        );
+        assert_eq!(
+            err(serde_json::json!({"defaults": {"cpus": 99}})),
+            "vCPUs: Use a value from 1 to 10"
+        );
+        assert_eq!(
+            err(serde_json::json!({"defaults": {"memory_mb": 1280}})),
+            "Memory: Use steps of 0.5"
+        );
+        assert_eq!(
+            err(serde_json::json!({"terminal": {"scrollback": 500}})),
+            "Scrollback: Use a value from 1,000 to 100,000"
+        );
+        assert_eq!(
+            err(serde_json::json!({"defaults": {"timeout_secs": 0}})),
+            "Timeout: Use a value from 1 to 4,294,967,295"
+        );
+        // Nulls reset to the default; other sections are not this check's.
+        assert!(check_settings_patch(&serde_json::json!({"defaults": {"cpus": null, "memory_mb": 4096}, "appearance": {"theme": "light"}}), &h).is_ok());
+    }
+
+    #[test]
+    fn a_project_must_be_an_existing_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(project_dir(dir.path()).is_ok());
+        let file = dir.path().join("f");
+        std::fs::write(&file, "x").expect("write");
+        assert_eq!(project_dir(&file).unwrap_err(), "No folder at this path");
+        assert_eq!(
+            project_dir(&dir.path().join("missing")).unwrap_err(),
+            "No folder at this path"
+        );
+    }
+}

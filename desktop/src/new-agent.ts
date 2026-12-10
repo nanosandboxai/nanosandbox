@@ -49,30 +49,6 @@ export function visibleAgents(catalog: readonly AgentOption[], all: boolean): Ag
   return featured.length > 0 ? featured : catalog.slice(0, 4);
 }
 
-/** `2048` MiB → `"2"` (GB shown in the Resources field). */
-export function mbToGb(mb: number): string {
-  const gb = mb / 1024;
-  return Number.isInteger(gb) ? String(gb) : gb.toFixed(1);
-}
-
-/** `"2.5"` GB → `2560` MiB; blank or invalid → null. */
-export function gbToMb(text: string): number | null {
-  const gb = Number(text.trim());
-  if (text.trim() === "" || !Number.isFinite(gb) || gb <= 0) return null;
-  return Math.round(gb * 1024);
-}
-
-/** A positive integer from a text field, or null. */
-export function positiveInt(text: string): number | null {
-  const n = Number(text.trim());
-  return text.trim() !== "" && Number.isInteger(n) && n > 0 ? n : null;
-}
-
-/** An environment key name (what `--use-env` takes): `GITHUB_TOKEN`. */
-export function isEnvKey(text: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(text);
-}
-
 /** Blank → null, else trimmed. */
 export function optional(text: string): string | null {
   const t = text.trim();

@@ -87,10 +87,14 @@ describe("terminal & appearance", () => {
     await vi.waitFor(() => expect(b.patches[2]).toEqual({ terminal: { font_size: 16 } }));
     const scroll = root?.querySelector<NsbTextField>("nsb-text-field#scrollback");
     if (!scroll) throw new Error("no scrollback");
-    expect([scroll.type, scroll.value]).toEqual(["number", "5000"]);
+    expect([scroll.type, scroll.value, scroll.kind]).toEqual(["number", "5000", "integer"]);
+    // Out of range: the field says why and nothing is saved.
+    scroll.value = "500";
     change(scroll, { value: "500" });
     await el.updateComplete;
-    expect(text(root?.querySelector('[role="alert"]'))).toContain("Scrollback must be 1,000–100,000 lines");
+    expect(scroll.validationMessage).toBe("Use a value from 1,000 to 100,000");
+    expect(b.patches).toHaveLength(3);
+    scroll.value = "20000";
     change(scroll, { value: "20000" });
     await vi.waitFor(() => expect(b.patches[3]).toEqual({ terminal: { scrollback: 20000 } }));
     pick("Cursor style", "Bar");
@@ -112,10 +116,14 @@ describe("terminal & appearance", () => {
     const scroll = el.shadowRoot?.querySelector<NsbTextField>("nsb-text-field#scrollback");
     if (!scroll) throw new Error("no scrollback");
     await scroll.updateComplete;
-    // ↓ from 1,000 would be 0: the stepper stops at 1,000 and nothing is reported as wrong.
+    // ↓ from 1,000 would be 0: the stepper stops at 1,000, nothing changes and nothing is wrong.
     scroll.shadowRoot?.querySelector("input")?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, composed: true, cancelable: true }));
-    await vi.waitFor(() => expect(b.patches).toEqual([{ terminal: { scrollback: 1000 } }]));
-    expect(scroll.value).toBe("1000");
+    await el.updateComplete;
+    expect(b.patches).toEqual([]);
+    expect([scroll.value, scroll.validationMessage]).toEqual(["1000", ""]);
+    // ↑ steps by 1,000.
+    scroll.shadowRoot?.querySelector("input")?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, composed: true, cancelable: true }));
+    await vi.waitFor(() => expect(b.patches).toEqual([{ terminal: { scrollback: 2000 } }]));
     expect(el.shadowRoot?.querySelector('[role="alert"]')).toBeNull();
     // Cursor style and blink are two rows, so the segmented control keeps the
     // card's one control width and the switch sits at the row's right end.
@@ -160,11 +168,12 @@ describe("terminal & appearance", () => {
     change(scroll, { value: "20000" });
     await vi.waitFor(() => expect(patches).toHaveLength(2));
     await vi.waitFor(() => expect(scroll.value).toBe("5000"));
-    // …while a value the section rejects itself keeps the typed text next to its message.
+    // …while a value the field rejects keeps the typed text next to its message.
     scroll.value = "500";
     change(scroll, { value: "500" });
     await el.updateComplete;
-    expect(alert()).toContain("Scrollback must be 1,000–100,000 lines");
+    expect(scroll.validationMessage).toBe("Use a value from 1,000 to 100,000");
+    expect(alert()).toBe("");
     expect(scroll.value).toBe("500");
     expect(patches).toHaveLength(2);
 

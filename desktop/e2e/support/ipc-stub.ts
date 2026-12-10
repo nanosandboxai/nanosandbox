@@ -439,7 +439,7 @@ class StubBackend {
    */
   private create(req: NewAgentReq): number {
     // The runtime's disk-full refusal, for the plain-language test (e2e/notify.spec.ts).
-    if (req.model === "full-disk") {
+    if (req.model === "stub/full-disk") {
       throw { code: "Conflict", message: "invalid_state: host disk too full (785 MiB free, need at least 2048 MiB); free disk space" } satisfies ApiError;
     }
     const id = this.nextId++;

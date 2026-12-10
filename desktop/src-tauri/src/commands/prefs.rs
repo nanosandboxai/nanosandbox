@@ -29,6 +29,8 @@ pub fn settings_get(app: AppHandle) -> SettingsView {
 #[tauri::command]
 pub async fn settings_set(app: AppHandle, patch: serde_json::Value) -> Result<Settings, ApiError> {
     super::sandboxes::blocking(move || {
+        // The UI's field rules (vCPUs / memory against this host, …), again.
+        crate::validation::check_settings_patch(&patch, &crate::validation::HostLimits::detect())?;
         let store = app.state::<SettingsStore>();
         let was_importing = store.get().keys.import_login_shell;
         let next = store.update_with(|cur| crate::settings_store::generic_patch(cur, &patch))?;

@@ -8,7 +8,8 @@ import type { AgentOption } from "../ipc/bindings/AgentOption";
 import type { ProjectDefault } from "../ipc/bindings/ProjectDefault";
 import type { Settings } from "../ipc/bindings/Settings";
 import type { SettingsPatch } from "../ipc/settings";
-import { PERMISSIONS, gbToMb, mbToGb, positiveInt } from "../new-agent";
+import { PERMISSIONS } from "../new-agent";
+import { RULES, fieldRules, gbToMb, mbToGb, numberOrNull, problem, type FieldRules } from "../validation";
 import { defaultSettings, patchSettings, settingsNotices } from "../settings";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/segmented";
@@ -17,7 +18,7 @@ import "@nanosandbox/ui/text-field";
 import type { SegmentedOption } from "@nanosandbox/ui/segmented";
 import type { SelectOption } from "@nanosandbox/ui/select";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
-import { StepBounds, cardHit, findRow } from "./settings-row";
+import { cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 
 const PROJECT_LABEL: Record<ProjectDefault, string> = { last_used: "Last used", ask: "Ask" };
@@ -136,9 +137,12 @@ export class NsbSettingsDefaults extends LitElement {
     </nsb-card>`;
   }
 
-  private numberRow(label: string, id: string, value: string, placeholder: string, unit: string, onSet: (v: string, restore: () => void) => void) {
-    // The stepper stops at 1 (the old `min="1"`); a typed value keeps its own check.
-    const bounds = new StepBounds(1);
+  /**
+   * A number row: the field checks its rule (letters never get in; a value
+   * out of range shows why under it) and only a valid value is saved; blank
+   * saves "the agent's own" (null).
+   */
+  private numberRow(label: string, id: string, value: string, placeholder: string, unit: string, rules: FieldRules, onSet: (v: string, restore: () => void) => void) {
     return findRow(
       "defaults",
       label,
@@ -147,13 +151,13 @@ export class NsbSettingsDefaults extends LitElement {
         id=${id}
         type="number"
         placeholder=${placeholder}
+        ${fieldRules(rules)}
         .value=${value}
-        @keydown=${bounds.arm}
-        @click=${bounds.arm}
         @change=${(e: CustomEvent<ValueDetail>) => {
           const field = e.currentTarget as NsbTextField;
+          if (problem(e.detail.value, rules) !== "") return;
           // `value` is the saved one this row was rendered with.
-          onSet(bounds.value(field, e.detail.value), () => (field.value = value));
+          onSet(e.detail.value, () => (field.value = value));
         }}
         ><span slot="suffix" class="muted">${unit}</span></nsb-text-field
       >`
@@ -163,15 +167,6 @@ export class NsbSettingsDefaults extends LitElement {
   private renderResources() {
     const d = this.settings.defaults;
     const q = this.query;
-    const parsed = (text: string, what: string, f: (t: string) => number | null): number | null | undefined => {
-      if (text.trim() === "") return null;
-      const v = f(text);
-      if (v === null) {
-        this.error = `${what}: '${text}' is not a positive number`;
-        return undefined;
-      }
-      return v;
-    };
     const permissions: SelectOption[] = PERMISSIONS.map((p) => ({ value: p, label: p }));
     return html`<nsb-card
       role="region"
@@ -181,18 +176,15 @@ export class NsbSettingsDefaults extends LitElement {
       class=${cardHit("defaults", "Resources & policy", q)}
       data-setting="Resources & policy"
     >
-      ${this.numberRow("vCPUs", "cpus", d.cpus === null ? "" : String(d.cpus), "Agent default", "vCPU", (t, restore) => {
-        const v = parsed(t, "vCPUs", positiveInt);
-        if (v !== undefined) void this.save({ defaults: { cpus: v } }, "vCPUs", restore);
-      })}
-      ${this.numberRow("Memory", "memory", d.memory_mb === null ? "" : mbToGb(d.memory_mb), "Agent default", "GB", (t, restore) => {
-        const v = parsed(t, "Memory", gbToMb);
-        if (v !== undefined) void this.save({ defaults: { memory_mb: v } }, "memory", restore);
-      })}
-      ${this.numberRow("Timeout", "timeout", d.timeout_secs === null ? "" : String(d.timeout_secs), "No timeout", "seconds", (t, restore) => {
-        const v = parsed(t, "Timeout", positiveInt);
-        if (v !== undefined) void this.save({ defaults: { timeout_secs: v } }, "timeout", restore);
-      })}
+      ${this.numberRow("vCPUs", "cpus", d.cpus === null ? "" : String(d.cpus), "Agent default", "vCPU", RULES.cpus(), (t, restore) =>
+        void this.save({ defaults: { cpus: numberOrNull(t) } }, "vCPUs", restore)
+      )}
+      ${this.numberRow("Memory", "memory", d.memory_mb === null ? "" : mbToGb(d.memory_mb), "Agent default", "GB", RULES.memoryGb(), (t, restore) =>
+        void this.save({ defaults: { memory_mb: t.trim() === "" ? null : gbToMb(t) } }, "memory", restore)
+      )}
+      ${this.numberRow("Timeout", "timeout", d.timeout_secs === null ? "" : String(d.timeout_secs), "No timeout", "seconds", RULES.timeout, (t, restore) =>
+        void this.save({ defaults: { timeout_secs: numberOrNull(t) } }, "timeout", restore)
+      )}
       ${findRow(
         "defaults",
         "Permissions",

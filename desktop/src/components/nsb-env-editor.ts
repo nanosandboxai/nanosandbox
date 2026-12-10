@@ -3,6 +3,7 @@ import { live } from "lit/directives/live.js";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
+import { RULES, fieldRules } from "../validation";
 import { APPLIES_ON_RECREATE, RECREATE_BODY, RECREATE_TITLE, SECRET_MASK, envNameError, envValueError, overridden, sourceLabel } from "../env-vars";
 import type { EnvImportPick } from "../ipc/bindings/EnvImportPick";
 import type { EnvImportPreview } from "../ipc/bindings/EnvImportPreview";
@@ -517,6 +518,8 @@ export class NsbEnvEditor extends LitElement {
     const add = f?.mode === "add";
     const nameError = add && f && f.name.trim() !== "" ? envNameError(f.name.trim(), this.names()) : "";
     const secretEdit = f?.mode === "edit" && f.wasSecret;
+    // Save stays off while a typed name or plain value is invalid (the field says why).
+    const invalid = nameError !== "" || (f !== null && !f.secret && envValueError(f.plain) !== "");
     const valueHelp = f?.secret
       ? `Secret: saved only in the ${this.store}, never shown again${secretEdit ? "; leave blank to keep it" : ""}.`
       : "Saved as plain text with the app's settings.";
@@ -529,6 +532,7 @@ export class NsbEnvEditor extends LitElement {
                 mono
                 autofocus
                 placeholder="MY_VARIABLE"
+                ${fieldRules(RULES.envName(this.names()))}
                 .value=${live(f.name)}
                 .error=${nameError}
                 @input=${(e: CustomEvent<ValueDetail>) => this.patchForm({ name: e.detail.value, error: "" })}
@@ -545,6 +549,7 @@ export class NsbEnvEditor extends LitElement {
             placeholder=${secretEdit && f?.secret ? "Unchanged" : "Value"}
             autocomplete="off"
             ?autofocus=${!add}
+            ${fieldRules(RULES.envValue)}
             .value=${live(f && !f.secret ? f.plain : "")}
             @input=${(e: CustomEvent<ValueDetail>) => f && !f.secret && this.patchForm({ plain: e.detail.value })}
             @keydown=${(e: KeyboardEvent) => this.enter(e)}
@@ -564,7 +569,7 @@ export class NsbEnvEditor extends LitElement {
         ${f?.error ? html`<div class="notice in-form" role="alert">${f.error}</div>` : nothing}
       </div>
       <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
-      <nsb-button slot="actions" variant="filled" ?loading=${this.busy} ?disabled=${this.busy} @click=${() => void this.submitForm()}>${add ? "Add variable" : "Save"}</nsb-button>
+      <nsb-button slot="actions" variant="filled" ?loading=${this.busy} ?disabled=${this.busy || invalid} @click=${() => void this.submitForm()}>${add ? "Add variable" : "Save"}</nsb-button>
     </nsb-dialog>`;
   }
 

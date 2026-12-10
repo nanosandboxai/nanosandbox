@@ -16,7 +16,8 @@ import type { SegmentedOption } from "@nanosandbox/ui/segmented";
 import type { NumberDetail } from "@nanosandbox/ui/slider";
 import type { CheckedDetail } from "@nanosandbox/ui/switch";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
-import { StepBounds, cardHit, findRow } from "./settings-row";
+import { cardHit, findRow } from "./settings-row";
+import { RULES, SCROLLBACK, fieldRules, problem } from "../validation";
 import { settingsStyles } from "./settings.styles";
 
 const THEME_LABEL: Record<Theme, string> = { dark: "Dark", light: "Light", system: "System" };
@@ -25,7 +26,7 @@ const CURSOR_LABEL: Record<CursorStyle, string> = { block: "Block", bar: "Bar", 
 
 /** Terminal font sizes and scrollback the app accepts (settings_store.rs). */
 export const FONT_SIZE = { min: 10, max: 20 } as const;
-export const SCROLLBACK = { min: 1000, max: 100000 } as const;
+export { SCROLLBACK };
 
 /**
  * Settings → Terminal & appearance: theme, the default Workspace layout,
@@ -42,8 +43,6 @@ export class NsbSettingsTerminal extends LitElement {
   query = "";
   settings: Settings = defaultSettings();
   error: string | null = null;
-  /** The scrollback stepper stops at the accepted range; typed values keep their message. */
-  private readonly scrollBounds = new StepBounds(SCROLLBACK.min, SCROLLBACK.max);
 
   static styles = [boxSizing, settingsStyles];
 
@@ -111,16 +110,12 @@ export class NsbSettingsTerminal extends LitElement {
           id="scrollback"
           type="number"
           mono
-          step="1000"
+          ${fieldRules({ ...RULES.scrollback, required: true })}
           .value=${String(t.scrollback)}
-          @keydown=${this.scrollBounds.arm}
-          @click=${this.scrollBounds.arm}
           @change=${(e: CustomEvent<ValueDetail>) => {
-          const v = Number(this.scrollBounds.value(e.currentTarget as NsbTextField, e.detail.value));
-          if (!Number.isInteger(v) || v < SCROLLBACK.min || v > SCROLLBACK.max) {
-            this.error = `Scrollback must be ${SCROLLBACK.min.toLocaleString("en-US")}–${SCROLLBACK.max.toLocaleString("en-US")} lines`;
-            return;
-          }
+          // The field shows why a value is refused; only a valid one is saved.
+          if (problem(e.detail.value, { ...RULES.scrollback, required: true }) !== "") return;
+          const v = Number(e.detail.value);
           const field = e.currentTarget as NsbTextField;
           void this.save({ terminal: { scrollback: v } }, () => (field.value = String(t.scrollback)));
         }}><span slot="suffix" class="muted">lines</span></nsb-text-field>`

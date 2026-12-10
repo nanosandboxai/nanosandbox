@@ -3,6 +3,7 @@ import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
+import { RULES, fieldRules } from "../validation";
 import { imageList, imagePrune, imagePull, imagePullCancel, imageRemove } from "../ipc/client";
 import type { ImageRow } from "../ipc/bindings/ImageRow";
 import type { PullHandle } from "../ipc/bindings/PullHandle";
@@ -483,6 +484,7 @@ export class NsbImages extends LitElement {
             placeholder="ghcr.io/org/image:tag"
             autofocus
             ?disabled=${running}
+            ${fieldRules(RULES.imageRef)}
             .value=${live(running && p ? p.reference : this.reference)}
             .error=${refError}
             @input=${(e: CustomEvent<{ value: string }>) => {
@@ -505,7 +507,7 @@ export class NsbImages extends LitElement {
         ? html`<nsb-button slot="actions" variant="ghost" ?disabled=${this.starting} @click=${() => void this.cancelPull()}>Cancel pull</nsb-button>
             <nsb-button slot="actions" data-close="close">Close</nsb-button>`
         : html`<nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
-            <nsb-button slot="actions" variant="filled" ?loading=${this.starting} @click=${() => void this.submitPull()}>Pull</nsb-button>`}
+            <nsb-button slot="actions" variant="filled" ?loading=${this.starting} ?disabled=${typed !== "" && refError !== ""} @click=${() => void this.submitPull()}>Pull</nsb-button>`}
     </nsb-dialog>`;
   }
 

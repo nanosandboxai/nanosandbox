@@ -63,10 +63,13 @@ test("a_value_with_spaces_shows_a_note_instead_of_a_broken_line", async ({ page 
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  // A branch can't hold a space (the field leaves it out); a project path can.
   await sheet.getByLabel("Branch").fill("my branch");
-  await sheet.getByLabel("Branch").press("Tab");
+  await expect(sheet.getByLabel("Branch")).toHaveValue("mybranch");
+  await sheet.getByRole("combobox", { name: "Project" }).fill("/Users/me/my project");
+  await sheet.getByRole("combobox", { name: "Project" }).press("Tab");
   const note = sheet.getByRole("note");
-  await expect(note).toContainText("Can't be expressed as a single /add line: branch contains spaces");
+  await expect(note).toContainText("Can't be expressed as a single /add line: project contains spaces");
   await expect(note.getByRole("button", { name: /copy/ })).toBeDisabled();
   await expect(sheet.locator("code")).toHaveCount(0);
 });
@@ -166,4 +169,40 @@ test("a_folder_that_is_not_a_git_repository_is_used_as_a_folder", async ({ page 
   // Nothing is cloned: no Cloning project step.
   await expect(pane.locator(".startup .st > span:first-of-type").first()).toHaveText("Preparing sandbox");
   await expect(pane.locator(".startup")).not.toContainText("Cloning project");
+});
+
+test("resources_fields_block_letters_and_show_the_range", async ({ page }) => {
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const create = sheet.getByRole("button", { name: /Create & open terminal/ });
+  await expect(create).toBeEnabled();
+  const cpus = sheet.getByRole("spinbutton", { name: "vCPUs" });
+  // Letters never get in.
+  await cpus.fill("");
+  await cpus.pressSequentially("ab");
+  await expect(cpus).toHaveValue("");
+  // 0 and 999 (the stub host has 10 CPUs): the range shows once left, Create is off.
+  for (const v of ["0", "999"]) {
+    await cpus.fill(v);
+    await cpus.press("Tab");
+    await expect(sheet.locator("nsb-text-field#cpus")).toContainText("Use a value from 1 to 10");
+    await expect(cpus).toHaveAttribute("aria-invalid", "true");
+    await expect(create).toBeDisabled();
+  }
+  await cpus.fill("4");
+  await expect(create).toBeEnabled();
+  await expect(sheet.locator("nsb-text-field#cpus")).not.toContainText("Use a value");
+  // Memory: 0.5 GB steps.
+  const memory = sheet.getByRole("spinbutton", { name: "Memory (GB)" });
+  await memory.fill("1.25");
+  await memory.press("Tab");
+  await expect(sheet.locator("nsb-text-field#memory")).toContainText("Use steps of 0.5");
+  await expect(create).toBeDisabled();
+  await memory.fill("2.5");
+  await expect(create).toBeEnabled();
+  // A branch never gets a space.
+  const branch = sheet.getByRole("textbox", { name: "Branch" });
+  await branch.pressSequentially("feat x");
+  await expect(branch).toHaveValue("featx");
 });

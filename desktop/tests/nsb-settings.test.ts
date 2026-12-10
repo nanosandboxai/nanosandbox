@@ -393,10 +393,13 @@ describe("sandbox defaults section", () => {
     await vi.waitFor(() => expect(settings().defaults.memory_mb).toBe(4096));
     await settle(page(el));
     expect(root?.querySelector<NsbTextField>("nsb-text-field#memory")?.value).toBe("4");
-    change(cpus, { value: "-1" });
+    // Out of range: the field says why and nothing is saved (never a silent default).
+    cpus.value = "0";
+    change(cpus, { value: "0" });
     await settle(page(el));
-    expect(text(page(el).shadowRoot?.querySelector('[role="alert"]'))).toContain("vCPUs: '-1' is not a positive number");
+    expect([cpus.kind, cpus.validationMessage]).toEqual(["integer", "Use at least 1"]);
     expect(b.patches).toHaveLength(4);
+    cpus.value = "";
 
     // The kit's segmented control: a click on its "Ask" radio.
     const project = root?.querySelector('nsb-row[data-setting="Project"] nsb-segmented');
@@ -409,7 +412,7 @@ describe("sandbox defaults section", () => {
     expect(ipcCalls.filter((c) => c === "settings_set")).toHaveLength(6);
   });
 
-  it("the_stepper_stops_at_the_old_minimum_but_typed_values_keep_their_error", async () => {
+  it("the_stepper_stops_at_the_minimum_but_typed_values_keep_their_error", async () => {
     const b = backend();
     await loadSettings();
     const el = await mount("defaults");
@@ -423,17 +426,19 @@ describe("sandbox defaults section", () => {
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, composed: true, cancelable: true }));
     await vi.waitFor(() => expect(b.patches).toEqual([{ defaults: { cpus: 1 } }]));
     expect(cpus.value).toBe("1");
-    // The stepper's − from 1 stays at 1.
-    await new Promise((r) => setTimeout(r, 0));
+    // The stepper's − from 1 stays at 1: nothing changes, nothing is saved.
     cpus.shadowRoot?.querySelector<HTMLElement>('button[aria-label="Less"]')?.click();
-    await vi.waitFor(() => expect(b.patches[1]).toEqual({ defaults: { cpus: 1 } }));
-    expect(cpus.value).toBe("1");
-    await new Promise((r) => setTimeout(r, 0));
-    // A typed value is not clamped: the section's own message shows.
-    change(cpus, { value: "-1" });
     await settle(page(el));
-    expect(text(page(el).shadowRoot?.querySelector('[role="alert"]'))).toContain("vCPUs: '-1' is not a positive number");
-    expect(b.patches).toHaveLength(2);
+    expect(cpus.value).toBe("1");
+    expect(b.patches).toHaveLength(1);
+    // A typed value is not clamped: the field's own message shows once left.
+    cpus.value = "0";
+    change(cpus, { value: "0" });
+    input.dispatchEvent(new Event("blur"));
+    await settle(page(el));
+    await cpus.updateComplete;
+    expect(cpus.shadowRoot?.querySelector(".help.err")?.textContent?.trim()).toBe("Use at least 1");
+    expect(b.patches).toHaveLength(1);
   });
 
   it("a_failed_save_restores_a_number_field_but_rejected_typing_stays", async () => {
@@ -447,11 +452,11 @@ describe("sandbox defaults section", () => {
     await vi.waitFor(() => expect(b.patches).toEqual([{ defaults: { cpus: 4 } }]));
     await vi.waitFor(() => expect(cpus.value).toBe(""));
     expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not save vCPUs", detail: "settings.json is read-only." });
-    cpus.value = "-1";
-    change(cpus, { value: "-1" });
+    cpus.value = "0";
+    change(cpus, { value: "0" });
     await settle(page(el));
-    expect(text(page(el).shadowRoot?.querySelector('[role="alert"]'))).toContain("vCPUs: '-1' is not a positive number");
-    expect(cpus.value).toBe("-1");
+    expect(cpus.validationMessage).toBe("Use at least 1");
+    expect(cpus.value).toBe("0");
     expect(b.patches).toHaveLength(1);
   });
 

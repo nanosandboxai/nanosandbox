@@ -47,6 +47,7 @@ import "./nsb-app-toaster";
 import { pickManifest } from "./nsb-import-sheet";
 import { bannerStyles, errorBanner, incompatibleMessage } from "./shell-banner";
 import { settings } from "../settings";
+import { setHostLimits } from "../validation";
 import type { RecentProject } from "./nsb-first-run";
 
 export { projectName } from "./nsb-titlebar";
@@ -276,6 +277,8 @@ export class NsbShell extends LitElement {
   async load(): Promise<void> {
     try {
       this.bootstrap = await appBootstrap();
+      // vCPUs / memory fields check against the host's CPUs and RAM.
+      setHostLimits(this.bootstrap.host);
       this.error = null;
       void this.loadSandboxes();
       void this.loadRecent();

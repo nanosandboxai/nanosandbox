@@ -1,0 +1,176 @@
+// One validation table for every field in the app (plan Part A.2). Each
+// rule is the kit's `FieldRules` (kind, min/max/step, maxlength, a
+// field-specific `validate`), so the field blocks wrong characters and
+// shows the message, and a form checks its state with `problem()` (the same
+// `fieldProblem` the kit uses) to keep Create / Save disabled. Mirrored in
+// Rust by `desktop/src-tauri/src/validation.rs` with the same messages
+// (both run `tests/fixtures/validation-cases.json`). Pure: no IPC.
+import { directive, Directive, PartType, type ElementPart, type PartInfo } from "lit/directive.js";
+import { noChange } from "lit";
+import { fieldProblem, type FieldRules } from "@nanosandbox/ui/text-field";
+import type { HostCapacityDto } from "./ipc/bindings/HostCapacityDto";
+import { ENV_VALUE_MAX, envNameError, envValueError } from "./env-vars";
+import { referenceError } from "./images";
+
+export type { FieldRules };
+
+/** The host's CPUs and memory (GB, down to a 0.5 step); null until the shell has the bootstrap. */
+export interface HostLimits {
+  cpus: number | null;
+  memoryGb: number | null;
+}
+
+let host: HostLimits = { cpus: null, memoryGb: null };
+
+/** Take the limits from `app_bootstrap`'s host capacity (the shell calls it once). */
+export function setHostLimits(cap: HostCapacityDto | null): void {
+  host = {
+    cpus: cap && cap.cpu_count > 0 ? cap.cpu_count : null,
+    memoryGb: cap?.memory_total_bytes ? Math.floor((cap.memory_total_bytes / 2 ** 30) * 2) / 2 : null
+  };
+}
+
+export function hostLimits(): HostLimits {
+  return host;
+}
+
+/** Sandbox, volume and similar names: 1–63 of `[A-Za-z0-9._-]`. */
+export const NAME_MAX = 63;
+/** A branch name's length limit. */
+export const BRANCH_MAX = 255;
+/** Settings → Terminal's scrollback (settings_store.rs). */
+export const SCROLLBACK = { min: 1000, max: 100000 } as const;
+/** The largest timeout the store keeps (u32::MAX seconds). */
+export const TIMEOUT_MAX = 4294967295;
+
+/** UTF-8 length of `s`. */
+const bytes = (s: string) => new TextEncoder().encode(s).length;
+
+/** Not `.` / `..`, starting with a letter or digit (after the `name` kind's characters). */
+export function nameError(v: string): string {
+  if (v === "." || v === "..") return "Can't be . or ..";
+  if (/^[._-]/.test(v)) return "Start with a letter or digit";
+  return "";
+}
+
+/** The `git check-ref-format` subset a branch follows (after the `git-ref` kind's characters). */
+export function branchError(v: string): string {
+  if (v === "") return "";
+  if (v === "@") return "Can't be @";
+  if (v.startsWith("-")) return "Can't start with -";
+  if (v.startsWith("/") || v.endsWith("/") || v.includes("//")) return "No empty parts (a leading, trailing or double /)";
+  if (v.includes("..")) return "Can't contain ..";
+  if (v.includes("@{")) return "Can't contain @{";
+  if (v.split("/").some((p) => p.startsWith(".") || p.endsWith(".lock"))) return "A part can't start with . or end with .lock";
+  if (v.endsWith(".")) return "Can't end with .";
+  return "";
+}
+
+/** A model: one from the agent's list, or `provider/model` (any model when the agent lists none). */
+export function modelError(v: string, models: readonly string[]): string {
+  if (v === "") return "";
+  if (/\s/.test(v)) return "No spaces";
+  if (models.length > 0 && !models.includes(v) && !/^[^/]+\/./.test(v)) return "Pick a model from the list, or use provider/model";
+  return "";
+}
+
+/** A project path: full (`/…` or `~/…`); whether it exists is checked against the folder. */
+export function projectError(v: string): string {
+  if (v === "") return "";
+  if (!(v.startsWith("/") || v === "~" || v.startsWith("~/"))) return "Use a full path (starting with / or ~)";
+  return "";
+}
+
+/** A headless prompt: required, at most 32 KiB. */
+export function promptError(v: string): string {
+  if (v.trim() === "") return "Type the task for the agent";
+  if (bytes(v) > ENV_VALUE_MAX) return "The prompt is longer than 32 KiB";
+  return "";
+}
+
+/** The rule table: one entry per kind of field. */
+export const RULES = {
+  /** vCPUs: integer 1 … host CPUs. */
+  cpus: (): FieldRules => ({ kind: "integer", min: 1, max: host.cpus ?? undefined }),
+  /** Memory (GB): decimal, step 0.5, 0.5 … host RAM. */
+  memoryGb: (): FieldRules => ({ kind: "decimal", min: 0.5, step: 0.5, max: host.memoryGb ?? undefined }),
+  /** Timeout (s): integer ≥ 1; blank = none. */
+  timeout: { kind: "integer", min: 1, max: TIMEOUT_MAX } satisfies FieldRules,
+  /** Terminal scrollback lines (the stepper moves by 1,000). */
+  scrollback: { kind: "integer", min: SCROLLBACK.min, max: SCROLLBACK.max, step: 1000 } satisfies FieldRules,
+  /** Volume quota (GB), integer ≥ 1 (the field is off in this build). */
+  quotaGb: { kind: "integer", min: 1 } satisfies FieldRules,
+  /** Sandbox / volume name. */
+  name: { kind: "name", maxlength: NAME_MAX, validate: nameError } satisfies FieldRules,
+  /** A sandbox secret's name: env-style (the runtime's secret store), at most 63. */
+  secretName: { kind: "env-name", maxlength: NAME_MAX } satisfies FieldRules,
+  /** A secret's or a provider key's value: ≤ 32 KiB, no NUL. */
+  secretValue: { validate: envValueError } satisfies FieldRules,
+  /** Branch. */
+  branch: { kind: "git-ref", maxlength: BRANCH_MAX, validate: branchError } satisfies FieldRules,
+  /** Model for the agent (`models`: its list). */
+  model: (models: readonly string[]): FieldRules => ({ validate: (v) => modelError(v, models) }),
+  /** Project folder. */
+  project: { kind: "path", validate: projectError } satisfies FieldRules,
+  /** Headless prompt. */
+  prompt: { validate: promptError } satisfies FieldRules,
+  /** Environment variable name (`taken`: names already listed). */
+  envName: (taken: readonly string[]): FieldRules => ({ kind: "env-name", validate: (v) => envNameError(v, taken) }),
+  /** An environment key passed by name (`--use-env`). */
+  useEnv: { kind: "env-name", maxlength: 128 } satisfies FieldRules,
+  /** Environment variable value. */
+  envValue: { validate: envValueError } satisfies FieldRules,
+  /** Image reference to pull. */
+  imageRef: { validate: referenceError } satisfies FieldRules
+};
+
+/** Why `value` breaks `rules` ("" when it does not): exactly what the field shows. */
+export function problem(value: string, rules: FieldRules): string {
+  return fieldProblem(value, rules);
+}
+
+/**
+ * `<nsb-text-field ${fieldRules(RULES.cpus())}>`: give a kit field a rule
+ * (kind, required, maxlength, min, max, step, validate) in one place.
+ */
+class RulesDirective extends Directive {
+  constructor(part: PartInfo) {
+    super(part);
+    if (part.type !== PartType.ELEMENT) throw new Error("fieldRules() goes on a kit field element");
+  }
+
+  render(_rules: FieldRules): typeof noChange {
+    return noChange;
+  }
+
+  update(part: ElementPart, [r]: [FieldRules]): typeof noChange {
+    Object.assign(part.element, {
+      kind: r.kind ?? "text",
+      required: r.required ?? false,
+      maxlength: r.maxlength,
+      min: r.min,
+      max: r.max,
+      step: r.step ?? 1,
+      validate: r.validate
+    });
+    return noChange;
+  }
+}
+
+export const fieldRules = directive(RulesDirective);
+
+/** `"2.5"` GB → `2560` MiB (the text passed `RULES.memoryGb`). */
+export function gbToMb(text: string): number {
+  return Math.round(Number(text) * 1024);
+}
+
+/** `2048` MiB → `"2"` (GB shown in a memory field). */
+export function mbToGb(mb: number): string {
+  const gb = mb / 1024;
+  return Number.isInteger(gb) ? String(gb) : String(Math.round(gb * 2) / 2);
+}
+
+/** A field's text as a number, or null when blank (the text passed its rule). */
+export function numberOrNull(text: string): number | null {
+  return text.trim() === "" ? null : Number(text);
+}

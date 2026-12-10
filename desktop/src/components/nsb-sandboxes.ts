@@ -537,6 +537,7 @@ export class NsbSandboxes extends LitElement {
         </div>
       </div>
       <div class="filters">
+        <!-- free text: a filter matches any typed text -->
         <nsb-text-field
           type="search"
           label="Filter sandboxes"

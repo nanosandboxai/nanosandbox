@@ -20,20 +20,8 @@ import { agentAddCommand, agentCreate, agentsCatalog, envKeys, projectStatus, to
 import type { EnvRow } from "../ipc/bindings/EnvRow";
 import { envImportPreview, envVarsGet } from "../ipc/env";
 import { pickEnvFile, type EnvChangeDetail, type EnvDeleteDetail } from "./nsb-env-editor";
-import {
-  FOLDER_HELP,
-  PERMISSIONS,
-  agentSubtitle,
-  emptyRequest,
-  gbToMb,
-  isEnvKey,
-  mbToGb,
-  optional,
-  positiveInt,
-  projectIsGit,
-  projectModes,
-  visibleAgents
-} from "../new-agent";
+import { FOLDER_HELP, PERMISSIONS, agentSubtitle, emptyRequest, optional, projectIsGit, projectModes, visibleAgents } from "../new-agent";
+import { RULES, fieldRules, gbToMb, mbToGb, numberOrNull, problem } from "../validation";
 
 /** The Mode segments. */
 const MODES = [
@@ -65,6 +53,8 @@ export class NsbNewAgent extends LitElement {
     defaults: { attribute: false },
     req: { state: true },
     memoryGb: { state: true },
+    cpusText: { state: true },
+    timeoutText: { state: true },
     command: { state: true },
     commandNote: { state: true },
     projectInfo: { state: true },
@@ -91,6 +81,9 @@ export class NsbNewAgent extends LitElement {
   req: NewAgentReq = emptyRequest("claude");
   /** The memory field's text (GB). */
   memoryGb = "";
+  /** The vCPUs and timeout fields' text (the request takes them once valid). */
+  cpusText = "";
+  timeoutText = "";
   /** The `/add …` preview. */
   command = "";
   /**
@@ -216,7 +209,39 @@ export class NsbNewAgent extends LitElement {
       ...this.initial
     };
     this.modeTouched = this.initial.project_mode !== undefined;
+    this.syncNumbers();
     this.applyAgentDefaults();
+  }
+
+  /** The vCPUs and timeout fields show the request's values. */
+  private syncNumbers(): void {
+    this.cpusText = this.req.cpus === null ? "" : String(this.req.cpus);
+    this.timeoutText = this.req.timeout_secs === null ? "" : String(this.req.timeout_secs);
+  }
+
+  /**
+   * What is wrong with the form, as "Field: reason" (the validation table;
+   * empty when Create can run). Never replaced by a default: Create stays
+   * disabled until each field is fixed.
+   */
+  fieldErrors(): string[] {
+    const r = this.req;
+    const folder = r.project !== null && r.project_mode === "folder";
+    const all: [string, string][] = [
+      ["Model", problem(r.model ?? "", RULES.model(this.option()?.models ?? []))],
+      ["Project", problem(r.project ?? "", RULES.project) || this.projectMissing()],
+      ["Branch", folder ? "" : problem(r.branch ?? "", RULES.branch)],
+      ["Prompt", r.headless_prompt === null ? "" : problem(r.headless_prompt, RULES.prompt)],
+      ["vCPUs", problem(this.cpusText, RULES.cpus())],
+      ["Memory", problem(this.memoryGb, RULES.memoryGb())],
+      ["Timeout", problem(this.timeoutText, RULES.timeout)]
+    ];
+    return all.filter(([, m]) => m !== "").map(([f, m]) => `${f}: ${m}`);
+  }
+
+  /** The project folder does not exist. */
+  private projectMissing(): string {
+    return this.req.project !== null && this.projectInfo === "not found" ? "No folder at this path" : "";
   }
 
   private option(): AgentOption | undefined {
@@ -238,6 +263,7 @@ export class NsbNewAgent extends LitElement {
       memory_mb: this.initial.memory_mb ?? d?.memory_mb ?? a.memory_mb
     };
     this.memoryGb = mbToGb(this.req.memory_mb ?? a.memory_mb);
+    this.syncNumbers();
     this.refresh();
   }
 
@@ -358,9 +384,31 @@ export class NsbNewAgent extends LitElement {
     this.dispatchEvent(new CustomEvent("nsb-close", { bubbles: true, composed: true }));
   }
 
+  /**
+   * A number field's text: kept as typed; the request takes it only when it
+   * passes its rule (else the field shows why and Create is disabled).
+   */
+  private setNumber(which: "cpus" | "memory" | "timeout", text: string): void {
+    if (which === "cpus") {
+      this.cpusText = text;
+      if (problem(text, RULES.cpus()) === "") this.set({ cpus: numberOrNull(text) });
+    } else if (which === "memory") {
+      this.memoryGb = text;
+      if (problem(text, RULES.memoryGb()) === "") this.set({ memory_mb: text.trim() === "" ? null : gbToMb(text) });
+    } else {
+      this.timeoutText = text;
+      if (problem(text, RULES.timeout) === "") this.set({ timeout_secs: numberOrNull(text) });
+    }
+  }
+
   /** Create the agent; on success the sheet's owner closes it. */
   async submit(): Promise<void> {
     if (this.busy) return;
+    if (this.fieldErrors().length > 0) {
+      // Show each field's reason (also the ones not left yet).
+      this.renderRoot.querySelectorAll<NsbTextField | NsbCombobox>("nsb-text-field, nsb-combobox").forEach((f) => f.reportValidity());
+      return;
+    }
     this.busy = true;
     this.error = null;
     try {
@@ -397,10 +445,7 @@ export class NsbNewAgent extends LitElement {
     if (e.key !== "Enter") return;
     e.preventDefault();
     const key = input.value.trim();
-    if (!isEnvKey(key)) {
-      this.error = `'${key}' is not an environment key name`;
-      return;
-    }
+    if (key === "" || !input.reportValidity()) return;
     if (!this.req.use_env.includes(key)) this.set({ use_env: [...this.req.use_env, key] });
     this.adding = false;
   }
@@ -436,7 +481,7 @@ export class NsbNewAgent extends LitElement {
         </button>`
       )}
       ${this.adding
-        ? html`<nsb-text-field class="addkey" mono label="Environment key" placeholder="KEY_NAME" @keydown=${(e: KeyboardEvent) => this.addEnvKey(e)}></nsb-text-field>`
+        ? html`<nsb-text-field class="addkey" mono label="Environment key" placeholder="KEY_NAME" ${fieldRules(RULES.useEnv)} @keydown=${(e: KeyboardEvent) => this.addEnvKey(e)}></nsb-text-field>`
         : html`<button class="chip add" @click=${() => void this.startAdding()}>${barIcon("plus", "i sm")}add</button>`}
     </div>`;
   }
@@ -469,13 +514,23 @@ export class NsbNewAgent extends LitElement {
     const value = (e: Event) => (e as CustomEvent<ValueDetail>).detail.value;
     return html`<div class="form">
       ${this.lab("Model", "model")}
-      <nsb-combobox id="model" mono label="Model" placeholder="agent default" .options=${models} .value=${live(r.model ?? "")} @change=${(e: Event) => this.set({ model: optional(value(e)) })}></nsb-combobox>
+      <nsb-combobox
+        id="model"
+        mono
+        label="Model"
+        placeholder="agent default"
+        ${fieldRules(RULES.model(this.option()?.models ?? []))}
+        .options=${models}
+        .value=${live(r.model ?? "")}
+        @change=${(e: Event) => this.set({ model: optional(value(e)) })}></nsb-combobox>
       ${this.lab("Project", "project")}
       <nsb-combobox
         id="project"
         mono
         label="Project"
         placeholder="no project"
+        ${fieldRules(RULES.project)}
+        .error=${this.projectMissing()}
         .options=${this.recent.map((p) => ({ value: p.path }))}
         .value=${live(r.project ?? "")}
         @change=${(e: Event) => this.set({ project: optional(value(e)) })}
@@ -485,7 +540,7 @@ export class NsbNewAgent extends LitElement {
       ${folder
         ? nothing
         : html`${this.lab("Branch", "branch")}
-            <nsb-text-field id="branch" label="Branch" placeholder="nanosb/<auto>" .value=${live(r.branch ?? "")} @change=${(e: Event) => this.set({ branch: optional(value(e)) })}></nsb-text-field>`}
+            <nsb-text-field id="branch" label="Branch" placeholder="nanosb/<auto>" ${fieldRules(RULES.branch)} .value=${live(r.branch ?? "")} @change=${(e: Event) => this.set({ branch: optional(value(e)) })}></nsb-text-field>`}
       ${this.lab("Mode", "mode")}
       <nsb-segmented
         id="mode"
@@ -501,37 +556,43 @@ export class NsbNewAgent extends LitElement {
               multiline
               label="Prompt"
               placeholder="the task for the agent"
+              ${fieldRules(RULES.prompt)}
               .value=${live(r.headless_prompt ?? "")}
               @change=${(e: Event) => this.set({ headless_prompt: value(e) })}
             ></nsb-text-field>`
         : nothing}
       ${this.lab("Resources", "cpus")}
       <div class="res">
-        <nsb-text-field id="cpus" type="number" min="1" label="vCPUs" title="vCPUs" .value=${live(r.cpus === null ? "" : String(r.cpus))} @change=${(e: Event) => this.set({ cpus: positiveInt(value(e)) })}
+        <nsb-text-field
+          id="cpus"
+          type="number"
+          label="vCPUs"
+          title="vCPUs"
+          ${fieldRules(RULES.cpus())}
+          .value=${live(this.cpusText)}
+          @input=${(e: Event) => this.setNumber("cpus", value(e))}
           ><span slot="suffix">vCPU</span></nsb-text-field
         >
         <nsb-text-field
+          id="memory"
           type="number"
-          min="0.5"
-          step="0.5"
           label="Memory (GB)"
           title="Memory"
+          ${fieldRules(RULES.memoryGb())}
           .value=${live(this.memoryGb)}
-          @change=${(e: Event) => {
-            this.memoryGb = value(e);
-            this.set({ memory_mb: gbToMb(this.memoryGb) });
-          }}
+          @input=${(e: Event) => this.setNumber("memory", value(e))}
           ><span slot="suffix">GB</span></nsb-text-field
         >
         <nsb-text-field
+          id="timeout"
           type="number"
-          min="1"
           label="Timeout (seconds)"
           title="Timeout in seconds (blank: none)"
           placeholder="no timeout"
-          .value=${live(r.timeout_secs === null ? "" : String(r.timeout_secs))}
-          @change=${(e: Event) => this.set({ timeout_secs: positiveInt(value(e)) })}
-          >${r.timeout_secs === null ? nothing : html`<span slot="suffix">s</span>`}</nsb-text-field
+          ${fieldRules(RULES.timeout)}
+          .value=${live(this.timeoutText)}
+          @input=${(e: Event) => this.setNumber("timeout", value(e))}
+          >${this.timeoutText === "" ? nothing : html`<span slot="suffix">s</span>`}</nsb-text-field
         >
       </div>
       ${this.lab("Permissions", "permissions")}
@@ -551,6 +612,7 @@ export class NsbNewAgent extends LitElement {
 
   render() {
     const chosen = this.option() !== undefined;
+    const invalid = this.fieldErrors();
     return html`<div role="dialog" aria-modal="true" aria-labelledby="new-title">
       <header><h3 id="new-title">New sandbox</h3><span class="kbd">esc</span></header>
       <div class="stepper">
@@ -568,7 +630,7 @@ export class NsbNewAgent extends LitElement {
       ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
       <footer>
         <button class="btn ghost" @click=${() => this.close()}>Cancel</button>
-        <button class="btn primary" ?disabled=${this.busy || !chosen} @click=${() => void this.submit()}>
+        <button class="btn primary" ?disabled=${this.busy || !chosen || invalid.length > 0} title=${invalid[0] ?? nothing} @click=${() => void this.submit()}>
           ${this.busy ? "Creating…" : `Create & open terminal ${shortcut("↵")}`}
         </button>
       </footer>

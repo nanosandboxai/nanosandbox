@@ -34,7 +34,61 @@ describe("desktop UI rules", () => {
     expect(nativeControls({ "../src/components/x.ts": src })).toEqual(["../src/components/x.ts:2 <input", "../src/components/x.ts:4 <SELECT"]);
     expect(nativeControls({ "../src/components/x.ts": src }, { "../src/components/x.ts:2": "test" })).toEqual(["../src/components/x.ts:4 <SELECT"]);
   });
+
+  // docs/desktop-ui.md "Field validation": every kit text field / combobox
+  // declares what it holds (a rule from src/validation.ts via fieldRules(),
+  // a `kind`, or a `validate` hook), or says why it is free text.
+  it("gives every text field and combobox a rule or a free-text reason", () => {
+    expect(unruledFields(SOURCES)).toEqual([]);
+  });
+
+  it("the field-rule scan reads whole tags and takes a free-text reason", () => {
+    const src = [
+      "html`<nsb-text-field placeholder=\"<auto>\" .value=${x > 1 ? a : b}></nsb-text-field>",
+      "<nsb-text-field ${fieldRules(RULES.cpus())}></nsb-text-field>",
+      "<nsb-combobox kind=\"env-name\"></nsb-combobox>",
+      "<!-- free text: a filter -->",
+      "<nsb-text-field type=\"search\"></nsb-text-field>",
+      "<!-- free text: -->",
+      "<nsb-combobox></nsb-combobox>`;"
+    ].join("\n");
+    expect(unruledFields({ "../src/components/x.ts": src })).toEqual(["../src/components/x.ts:1 <nsb-text-field", "../src/components/x.ts:7 <nsb-combobox"]);
+  });
 });
+
+/**
+ * `<file>:<line> <tag` for each `nsb-text-field` / `nsb-combobox` in a
+ * component whose opening tag has no `fieldRules(`, `kind=` or `.validate=`
+ * and is not preceded (within two lines) by a `free text: <reason>` comment.
+ */
+function unruledFields(sources: Record<string, string>): string[] {
+  const found: string[] = [];
+  for (const [file, src] of Object.entries(sources)) {
+    if (!file.startsWith("../src/components/")) continue;
+    for (const m of src.matchAll(/<(nsb-text-field|nsb-combobox)\b/g)) {
+      const start = m.index ?? 0;
+      // The opening tag ends at the first ">" outside a ${…} expression.
+      let depth = 0;
+      let end = start;
+      for (; end < src.length; end++) {
+        if (src[end] === '"' && depth === 0) {
+          // A quoted attribute value ("nanosb/<auto>") is skipped whole.
+          const q = src.indexOf('"', end + 1);
+          end = q < 0 ? src.length : q;
+        } else if (src.startsWith("${", end)) depth++;
+        else if (src[end] === "}" && depth > 0) depth--;
+        else if (src[end] === ">" && depth === 0) break;
+      }
+      const tag = src.slice(start, end);
+      if (/fieldRules\(|\bkind=|\.validate=/.test(tag)) continue;
+      const line = src.slice(0, start).split("\n").length;
+      const before = src.split("\n").slice(Math.max(0, line - 3), line).join("\n");
+      if (/free text:\s*(?!-->)\S/.test(before)) continue;
+      found.push(`${file}:${line} <${m[1]}`);
+    }
+  }
+  return found;
+}
 
 /**
  * Native controls the kit replaces; an entry here needs a written reason

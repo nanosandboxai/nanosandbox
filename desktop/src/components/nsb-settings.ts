@@ -161,6 +161,7 @@ export class NsbSettings extends LitElement {
         if (e.target === e.currentTarget && isSection(e.detail.value)) this.select(e.detail.value);
       }}
     >
+      <!-- free text: "Find a setting" matches any typed text -->
       <nsb-text-field
         class="find"
         type="search"

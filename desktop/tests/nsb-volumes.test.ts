@@ -235,8 +235,11 @@ describe("Create volume dialog", () => {
     kitButton(el.shadowRoot, "Create volume").click();
     await settle(el);
     expect(createDialog(el)?.open).toBe(true);
+    // Set directly (typing never lets "/" in: the name kind).
     const field = await typeName(el, "../etc");
-    expect(field.error).toContain("letters, digits");
+    expect(field.error).toBe("Letters, digits, . _ - only");
+    await typeName(el, "..etc");
+    expect(field.error).toBe("Start with a letter or digit");
     await typeName(el, "scratch");
     expect(field.error).toBe("A volume named scratch already exists");
     kitButton(createDialog(el), "Create").click();

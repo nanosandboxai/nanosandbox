@@ -5,6 +5,7 @@ import { live } from "lit/directives/live.js";
 import "@nanosandbox/ui/text-field";
 import { NsbTextField, type ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
+import { RULES, fieldRules } from "../validation";
 import { secretList, secretRemove, secretSet } from "../ipc/client";
 import type { SecretName } from "../ipc/bindings/SecretName";
 import { validSecretKey } from "../drawer";
@@ -88,6 +89,9 @@ export class NsbDrawerEnv extends LitElement {
   /** Send the typed value once, then clear the field. */
   async submit(e?: Event): Promise<void> {
     e?.preventDefault();
+    // Each field shows its own reason (the validation table); nothing is sent.
+    const checks = [...this.renderRoot.querySelectorAll<NsbTextField>("form nsb-text-field")].map((f) => f.reportValidity());
+    if (checks.includes(false)) return;
     const input = this.valueInput();
     const value = input?.value ?? "";
     const key = this.key.trim();
@@ -157,8 +161,8 @@ export class NsbDrawerEnv extends LitElement {
           void this.submit();
         }}
       >
-        <nsb-text-field mono label="Secret name" placeholder="NAME" .value=${live(this.key)} @input=${(e: CustomEvent<ValueDetail>) => (this.key = e.detail.value)}></nsb-text-field>
-        <nsb-text-field type="password" label="Secret value" placeholder="value" autocomplete="off"></nsb-text-field>
+        <nsb-text-field mono label="Secret name" placeholder="NAME" ${fieldRules(RULES.secretName)} .value=${live(this.key)} @input=${(e: CustomEvent<ValueDetail>) => (this.key = e.detail.value)}></nsb-text-field>
+        <nsb-text-field type="password" label="Secret value" placeholder="value" autocomplete="off" ${fieldRules(RULES.secretValue)}></nsb-text-field>
         <button class="btn" type="submit" ?disabled=${this.busy}>Set</button>
       </form>
     `;

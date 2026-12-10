@@ -63,7 +63,9 @@ test("a_full_disk_in_new_sandbox_is_a_plain_sentence_in_the_sheet", async ({ pag
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
-  await sheet.getByRole("combobox", { name: "Model" }).fill("full-disk");
+  // A provider/model the stub fails with a full disk (a model passes the Model rule).
+  await sheet.getByRole("combobox", { name: "Model" }).fill("stub/full-disk");
+  await sheet.getByRole("combobox", { name: "Model" }).press("Tab");
   await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
   const alert = sheet.getByRole("alert");
   await expect(alert).toHaveText("Not enough disk space to start a sandbox. 785 MB free, 2 GB needed.");

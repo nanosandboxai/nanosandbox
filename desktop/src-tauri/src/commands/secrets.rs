@@ -58,15 +58,15 @@ pub fn valid_key(key: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// The Secret name field's rule (`validation::secret_name`), plus non-empty.
 fn check_key(key: &str) -> Result<(), ApiError> {
-    if valid_key(key) {
-        Ok(())
-    } else {
-        Err(ApiError::new(
+    if key.is_empty() {
+        return Err(ApiError::new(
             ApiErrorCode::Conflict,
-            format!("'{key}' is not a valid secret name (letters, digits and _)"),
-        ))
+            "Secret name: Type a name",
+        ));
     }
+    crate::validation::field_error("Secret name", crate::validation::secret_name(key))
 }
 
 /// The names of `sandbox`'s secrets, sorted. Values are dropped here even if
@@ -134,6 +134,7 @@ pub fn set(
             "a secret needs a value",
         ));
     }
+    crate::validation::field_error("Secret value", crate::validation::secret_value(value))?;
     client.sandbox(sandbox.to_string()).secret_set(key, value)?;
     Ok(())
 }
@@ -246,6 +247,13 @@ mod tests {
         let client = SandboxClient::connect(h.path()).unwrap();
         let bad = set(&client, &caps(), "box", "1BAD", "v").unwrap_err();
         assert_eq!(bad.code, ApiErrorCode::Conflict);
+        // The Secret name / value fields' messages (validation.rs).
+        assert_eq!(bad.message, "Secret name: Start with a letter or _");
+        let nul = set(&client, &caps(), "box", "TOKEN", "a\0b").unwrap_err();
+        assert_eq!(
+            nul.message,
+            "Secret value: The value contains a NUL character"
+        );
         let empty = set(&client, &caps(), "box", "TOKEN", "").unwrap_err();
         assert_eq!(empty.code, ApiErrorCode::Conflict);
         set(&client, &caps(), "box", "TOKEN", "v4lue").unwrap();

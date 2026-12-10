@@ -220,6 +220,7 @@ export class NsbPalette extends LitElement {
     return html`<div role="dialog" aria-modal="true" aria-label="Command palette">
       <div class="q">
         <span class="caret">›</span>
+        <!-- free text: a search or a /command line; a command's values are checked when it runs (Rust) -->
         <nsb-text-field
           label="Search sandboxes, run /commands"
           .value=${live(this.query)}

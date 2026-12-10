@@ -287,12 +287,15 @@ describe("provider keys section", () => {
       ["NANOSB_HOME", "NANOSB_HOME is reserved for the sandbox or the runtime"],
       ["DYLD_X", "DYLD_X is reserved for the sandbox or the runtime"],
       ["1KEY", "Use 2–64 capital letters, digits and _, not starting with a digit"],
-      ["MY-KEY", "Use 2–64 capital letters, digits and _, not starting with a digit"],
       ["GEMINI_API_KEY", "GEMINI_API_KEY is already in the list; use its Set key or Edit"]
     ]) {
       await typeName(el, typed);
       expect(nameField(el)?.error, typed).toBe(why);
     }
+    // The env-name kind leaves out what a key name cannot hold.
+    await typeName(el, "MY-KEY");
+    expect([nameField(el)?.value, nameField(el)?.error]).toEqual(["MYKEY", ""]);
+    await typeName(el, "GEMINI_API_KEY");
     saveBtn(el)?.click();
     await el.updateComplete;
     expect(calls.add).toEqual([]);

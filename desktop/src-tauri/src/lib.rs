@@ -23,6 +23,7 @@ pub mod settings_store;
 pub mod startup;
 pub mod store;
 pub mod timing;
+pub mod validation;
 pub mod watchers;
 pub mod window_menu;
 

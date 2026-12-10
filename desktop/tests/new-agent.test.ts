@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { AgentOption } from "../src/ipc/bindings/AgentOption";
 import type { Pane } from "../src/ipc/bindings/Pane";
 import type { PaletteItem } from "../src/ipc/bindings/PaletteItem";
-import { agentSubtitle, emptyRequest, gbToMb, isEnvKey, mbToGb, positiveInt, visibleAgents } from "../src/new-agent";
+import { agentSubtitle, emptyRequest, visibleAgents } from "../src/new-agent";
+import { gbToMb, mbToGb } from "../src/validation";
 import { appActions, paletteGroups } from "../src/palette";
 import { ago } from "../src/format";
 
@@ -38,11 +39,6 @@ describe("new agent sheet helpers", () => {
     expect(mbToGb(2048)).toBe("2");
     expect(mbToGb(2560)).toBe("2.5");
     expect(gbToMb("2.5")).toBe(2560);
-    expect(gbToMb("")).toBeNull();
-    expect(positiveInt("4")).toBe(4);
-    expect(positiveInt("0")).toBeNull();
-    expect(isEnvKey("GITHUB_TOKEN")).toBe(true);
-    expect(isEnvKey("NOT A KEY")).toBe(false);
     expect(emptyRequest("claude")).toMatchObject({ agent: "claude", use_env: [], headless_prompt: null });
     expect(ago(0, 1)).toBeNull();
     expect(ago(1_000, 1_000 + 3 * 86_400_000)).toBe("3d ago");

@@ -297,3 +297,21 @@ test("parity_settings_keys_light", async ({ page }) => {
   await page.waitForTimeout(600);
   await page.screenshot({ path: "design/parity/settings-keys-light-app.png" });
 });
+
+test("sandbox_defaults_validate_like_the_sheet", async ({ page }) => {
+  const view = await openSettings(page, "defaults");
+  const cpus = view.getByRole("spinbutton", { name: "vCPUs" });
+  await cpus.pressSequentially("x");
+  await expect(cpus).toHaveValue("");
+  for (const v of ["0", "999"]) {
+    await cpus.fill(v);
+    await cpus.press("Tab");
+    await expect(view.locator("nsb-text-field#cpus")).toContainText("Use a value from 1 to 10");
+    await expect(cpus).toHaveAttribute("aria-invalid", "true");
+  }
+  // Nothing was saved: New sandbox still starts from the agent's own vCPUs.
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).not.toHaveValue("999");
+  await expect(sheet.getByRole("spinbutton", { name: "vCPUs" })).not.toHaveValue("0");
+});
