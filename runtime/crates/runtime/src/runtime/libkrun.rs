@@ -787,6 +787,16 @@ pub fn handle_boot_vm_subprocess() -> ! {
     std::process::exit(1);
 }
 
+/// Shell-style exit code from a raw `waitpid` status: the exit code for a
+/// normal exit, `128 + signal` for a signal death.
+fn decode_wait_status(status: libc::c_int) -> i32 {
+    if libc::WIFSIGNALED(status) {
+        128 + libc::WTERMSIG(status)
+    } else {
+        libc::WEXITSTATUS(status)
+    }
+}
+
 /// Pre-load `libkrunfw.5.dylib` using its full path so that libkrun's internal
 /// `dlopen("libkrunfw.5.dylib")` (bare name) finds it already loaded.
 ///
@@ -2178,7 +2188,11 @@ impl LibkrunRuntime {
             }
 
             if let Ok(status) = child.wait() {
-                if let Some(code) = status.code() {
+                // A VMM killed by a signal (e.g. SIGABRT from a libkrun panic)
+                // has no exit code; record it shell-style as 128 + signal so a
+                // crash is not mistaken for a clean exit.
+                use std::os::unix::process::ExitStatusExt;
+                if let Some(code) = status.code().or_else(|| status.signal().map(|s| 128 + s)) {
                     if let Ok(mut slot) = exit_code_slot.lock() {
                         *slot = Some(code);
                     }
@@ -2560,22 +2574,39 @@ impl LibkrunRuntime {
         if let Some(pid) = vm_pid {
             info!("Stopping VM for sandbox '{}' (pid: {})", id, pid);
 
-            // Kill the VM process group and wait for exit (with timeout)
+            // Kill the VM process group and wait for exit (with timeout).
+            // Reaping here races the boot thread's `child.wait()`, so record
+            // the status we reap: otherwise the exit code is lost and the
+            // supervisor waits out its exit-code grace period for nothing.
             let pid_c = pid;
+            let exit_code_slot = self.lock_sandboxes().get(id).map(|s| s.exit_code.clone());
             let _ = tokio::task::spawn_blocking(move || {
+                let record = |status: libc::c_int| {
+                    if let Some(slot) = &exit_code_slot {
+                        if let Ok(mut slot) = slot.lock() {
+                            slot.get_or_insert(decode_wait_status(status));
+                        }
+                    }
+                };
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 // Send SIGTERM first for graceful shutdown
                 unsafe { libc::kill(-pid_c, libc::SIGTERM) };
                 loop {
-                    let ret = unsafe { libc::waitpid(pid_c, std::ptr::null_mut(), libc::WNOHANG) };
-                    if ret == pid_c || ret < 0 {
-                        break; // Process exited or error
+                    let mut status: libc::c_int = 0;
+                    let ret = unsafe { libc::waitpid(pid_c, &mut status, libc::WNOHANG) };
+                    if ret == pid_c {
+                        record(status);
+                        break;
+                    }
+                    if ret < 0 {
+                        break; // Already reaped (by the boot thread) or not our child.
                     }
                     if std::time::Instant::now() > deadline {
                         // Force kill the process group if still running
-                        unsafe {
-                            libc::kill(-pid_c, libc::SIGKILL);
-                            libc::waitpid(pid_c, std::ptr::null_mut(), 0);
+                        unsafe { libc::kill(-pid_c, libc::SIGKILL) };
+                        let mut status: libc::c_int = 0;
+                        if unsafe { libc::waitpid(pid_c, &mut status, 0) } == pid_c {
+                            record(status);
                         }
                         break;
                     }
@@ -2685,6 +2716,20 @@ fn resolve_rootfs_path(config: &SandboxConfig, bundle_path: Option<&Path>) -> Re
             })?;
             Ok(bundle.join("rootfs"))
         }
+    }
+}
+
+#[cfg(test)]
+mod wait_status_tests {
+    use super::decode_wait_status;
+
+    #[test]
+    fn decode_wait_status_is_shell_style() {
+        // Raw wait(2) statuses: exit code in bits 8-15, signal in bits 0-6.
+        assert_eq!(decode_wait_status(0), 0);
+        assert_eq!(decode_wait_status(3 << 8), 3);
+        assert_eq!(decode_wait_status(libc::SIGABRT), 128 + libc::SIGABRT);
+        assert_eq!(decode_wait_status(libc::SIGKILL), 137);
     }
 }
 

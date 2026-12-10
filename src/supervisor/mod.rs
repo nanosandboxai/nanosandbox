@@ -495,6 +495,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         monitored_paths.push(bundle.clone());
     }
     let mut restart_failed = false;
+    // The VM ended without a stop request (workload exit or a VMM crash).
+    let mut vm_exited_on_its_own = false;
     let mut restart_failed_at = Instant::now();
     loop {
         if stop_requested.load(Ordering::SeqCst) || STOP_SIGNAL.load(Ordering::SeqCst) {
@@ -582,6 +584,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
         if vm_threads.iter().all(|t| t.is_finished()) {
             info!("VM exited for sandbox '{}'", args.sandbox_name);
+            vm_exited_on_its_own = true;
             break;
         }
         if deadline.is_some_and(|d| Instant::now() > d) {
@@ -650,7 +653,14 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = rt.block_on(sb.destroy());
     }
 
-    let exit_code = vm_exit_code.unwrap_or(0);
+    let exit_code = final_exit_code(vm_exited_on_its_own, vm_exit_code);
+    if vm_exited_on_its_own && exit_code > 128 {
+        warn!(
+            "VM for sandbox '{}' died from signal {}",
+            args.sandbox_name,
+            exit_code - 128
+        );
+    }
 
     broadcast_exit(&subscribers, exit_code);
 
@@ -684,6 +694,22 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     cleanup_after_stop(&sandbox_dir, ephemeral);
 
     std::process::exit(exit_code);
+}
+
+/// The exit code a supervisor records for its sandbox.
+///
+/// `recorded` is the VM process status (`128 + signal` for a signal death).
+/// When the VM ended on its own, that status is the truth: a crash (e.g.
+/// `134` for SIGABRT) must not be reported as a clean `0`, and an unknown
+/// status is `255`. When the stop was requested, the VMM is expected to die
+/// from our own signal, so a signal death stays `0`.
+fn final_exit_code(vm_exited_on_its_own: bool, recorded: Option<i32>) -> i32 {
+    match (vm_exited_on_its_own, recorded) {
+        (true, Some(code)) => code,
+        (true, None) => 255,
+        (false, Some(code)) if code < 128 => code,
+        (false, _) => 0,
+    }
 }
 
 /// Guest-side script that drains dockerd before the VM shuts down.
@@ -1614,6 +1640,20 @@ mod tests {
     fn graceful_stop_wait_covers_drain_and_stop() {
         assert!(GRACEFUL_STOP_WAIT >= DOCKER_DRAIN_IO_TIMEOUT + STOP_BASE_WAIT);
         assert!(DOCKER_DRAIN_IO_TIMEOUT.as_secs() > DOCKER_DRAIN_SCRIPT_TIMEOUT_SECS);
+    }
+
+    #[test]
+    fn final_exit_code_keeps_crashes_and_requested_stops_apart() {
+        // VM ended on its own: report what happened.
+        assert_eq!(final_exit_code(true, Some(0)), 0);
+        assert_eq!(final_exit_code(true, Some(3)), 3);
+        assert_eq!(final_exit_code(true, Some(134)), 134); // SIGABRT
+        assert_eq!(final_exit_code(true, None), 255);
+        // Requested stop: our own SIGTERM/SIGKILL is not a failure.
+        assert_eq!(final_exit_code(false, Some(143)), 0);
+        assert_eq!(final_exit_code(false, Some(137)), 0);
+        assert_eq!(final_exit_code(false, None), 0);
+        assert_eq!(final_exit_code(false, Some(1)), 1);
     }
 
     #[test]
