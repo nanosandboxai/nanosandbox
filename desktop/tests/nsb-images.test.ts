@@ -229,7 +229,13 @@ describe("nsb-images with the images capability", () => {
     expect(ipc.calls.some((c) => c[0] === "imagePullCancel")).toBe(false);
     ipc.pulls[0]({ kind: "Progress", layer: "l1", current: 1 * MIB, total: 4 * MIB, done: false });
     await settle(el);
-    expect(el.shadowRoot?.querySelector(".progress")?.textContent).toContain("Pulling node:22 · 0/1 layers");
+    // node:22 is not in the table: a temporary row at the top shows the pull.
+    const temp = el.shadowRoot?.querySelector("tbody tr.pulling-row");
+    expect([...(temp?.querySelectorAll("td") ?? [])].slice(0, 4).map((td) => td.textContent?.trim())).toEqual(["node", "22", "—", "—"]);
+    expect(temp?.querySelector(".rowpull .status")?.textContent).toBe("Pulling 1 / 4 MB");
+    expect(temp?.querySelector<HTMLElement & { value: number }>("nsb-progress")?.value).toBe(25);
+    // No page-level progress line any more.
+    expect(el.shadowRoot?.querySelector(".pagehead + .note")).toBeNull();
     // Reopening shows the running pull.
     el.openPull();
     await settle(el);
@@ -244,11 +250,14 @@ describe("nsb-images with the images capability", () => {
     const el = await mount();
     await el.startPull("alpine:3.20");
     await settle(el);
-    kitButton(el.shadowRoot, "Cancel pull").click();
+    expect(el.shadowRoot?.querySelector("tr.pulling-row")).not.toBeNull();
+    iconButton(el, "Cancel pull").click();
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["imagePullCancel", 1]));
     ipc.pulls[0]({ kind: "End", error: null, cancelled: true });
+    await vi.waitFor(() => expect(last()).toBe("Pull of alpine:3.20 cancelled · Nothing was kept."));
     await settle(el);
-    expect(last()).toBe("Pull of alpine:3.20 cancelled · Nothing was kept.");
+    expect(el.shadowRoot?.querySelector("tr.pulling-row")).toBeNull();
+    expect(el.shadowRoot?.querySelectorAll("tbody tr").length).toBe(3);
 
     await el.startPull("node:22");
     el.remove();
@@ -274,6 +283,75 @@ describe("nsb-images with the images capability", () => {
     await el.startPull("nope:1");
     ipc.pulls[0]({ kind: "End", error: "manifest unknown", cancelled: false });
     await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not pull nope:1", detail: "Manifest unknown." }));
+    el.remove();
+  });
+
+  it("a_pull_of_a_listed_image_shows_in_its_row", async () => {
+    const el = await mount();
+    // A short Docker Hub name matches the row's full reference.
+    await el.startPull("node:22-alpine");
+    await settle(el);
+    const rows = [...(el.shadowRoot?.querySelectorAll("tbody tr") ?? [])];
+    expect(rows).toHaveLength(3);
+    expect(el.shadowRoot?.querySelector("tr.pulling-row")).toBeNull();
+    const node = rows[1];
+    expect(node.querySelector(".rowpull .status")?.textContent).toBe("Resolving");
+    expect(node.querySelector<HTMLElement & { value: number | undefined }>("nsb-progress")?.value).toBeUndefined();
+    // Cancel pull replaces that row's Pull again / Remove; other rows keep theirs.
+    expect(node.querySelector('nsb-icon-button[label="Cancel pull"]')).not.toBeNull();
+    expect(node.querySelector('nsb-icon-button[label^="Remove"]')).toBeNull();
+    expect(rows[0].querySelector('nsb-icon-button[label^="Remove"]')).not.toBeNull();
+    expect(rows[0].querySelector(".rowpull")).toBeNull();
+    ipc.pulls[0]({ kind: "Progress", layer: "l1", current: 45 * MIB, total: 120 * MIB, done: false });
+    await settle(el);
+    expect(node.querySelector(".rowpull .status")?.textContent).toBe("Pulling 45 / 120 MB");
+    expect(node.querySelector<HTMLElement & { value: number }>("nsb-progress")?.value).toBe(38);
+    ipc.pulls[0]({ kind: "Progress", layer: "l1", current: 120 * MIB, total: 120 * MIB, done: true });
+    await settle(el);
+    expect(node.querySelector(".rowpull .status")?.textContent).toBe("Extracting");
+    ipc.calls = [];
+    ipc.pulls[0]({ kind: "End", error: null, cancelled: false });
+    await vi.waitFor(() => expect(ipc.calls).toContainEqual(["imageList"]));
+    await settle(el);
+    expect(el.shadowRoot?.querySelector(".rowpull")).toBeNull();
+    expect(last()).toContain("Pulled node:22-alpine");
+    el.remove();
+  });
+
+  it("a_new_reference_becomes_a_real_row_on_success", async () => {
+    const el = await mount();
+    await el.startPull("alpine:3.20");
+    await settle(el);
+    expect(el.shadowRoot?.querySelector("tbody tr")?.classList.contains("pulling-row")).toBe(true);
+    ipc.rows = [image("alpine", "3.20", 8 * MIB, [], 0), ...IMAGES];
+    ipc.pulls[0]({ kind: "End", error: null, cancelled: false });
+    await vi.waitFor(() => expect(last()).toContain("Pulled alpine:3.20"));
+    await settle(el);
+    expect(el.shadowRoot?.querySelector("tr.pulling-row")).toBeNull();
+    const first = el.shadowRoot?.querySelector("tbody tr");
+    expect(first?.querySelector("td b")?.textContent).toBe("alpine");
+    expect(first?.querySelector('nsb-icon-button[label="Remove docker.io/library/alpine:3.20"]')).not.toBeNull();
+    el.remove();
+  });
+
+  it("a_failed_new_pull_drops_its_row_and_notifies", async () => {
+    const el = await mount();
+    await el.startPull("nope:1");
+    await settle(el);
+    expect(el.shadowRoot?.querySelector("tr.pulling-row")).not.toBeNull();
+    ipc.pulls[0]({ kind: "End", error: "manifest unknown", cancelled: false });
+    await vi.waitFor(() => expect(noticeStore.items[0]?.tone).toBe("error"));
+    await settle(el);
+    expect(el.shadowRoot?.querySelector("tr.pulling-row")).toBeNull();
+    el.remove();
+  });
+
+  it("an_empty_cache_shows_the_temporary_row_while_pulling", async () => {
+    const el = await mount(["lifecycle", "images"], []);
+    await el.startPull("alpine:3.20");
+    await settle(el);
+    expect(el.shadowRoot?.querySelector("tr.pulling-row td b")?.textContent).toBe("alpine");
+    expect(text(el)).not.toContain("No cached images");
     el.remove();
   });
 
@@ -369,6 +447,20 @@ describe("images helpers", () => {
     expect(lib.validReference("a b")).toBe(false);
     expect(lib.referenceError("")).toBe("Type an image reference");
     expect(lib.referenceError(" alpine:3.20 ")).toBe("");
+  });
+
+  it("normalises_references_like_the_runtime", () => {
+    expect(lib.normalizeReference("alpine:3.19")).toBe("docker.io/library/alpine:3.19");
+    expect(lib.normalizeReference("alpine")).toBe("docker.io/library/alpine:latest");
+    expect(lib.normalizeReference("docker.io/library/alpine:3.19")).toBe("docker.io/library/alpine:3.19");
+    expect(lib.normalizeReference("bitnami/redis:7")).toBe("docker.io/bitnami/redis:7");
+    expect(lib.normalizeReference("ghcr.io/nanosandboxai/nanosandbox/claude")).toBe("ghcr.io/nanosandboxai/nanosandbox/claude:latest");
+    expect(lib.normalizeReference("localhost:5050/test/image:v1")).toBe("localhost:5050/test/image:v1");
+    expect(lib.normalizeReference("alpine@sha256:abc")).toBe("docker.io/library/alpine@sha256:abc");
+    expect(lib.splitReference("alpine:3.19")).toEqual({ name: "alpine", tag: "3.19" });
+    expect(lib.splitReference("bitnami/redis")).toEqual({ name: "bitnami/redis", tag: "latest" });
+    expect(lib.splitReference("ghcr.io/a/b:1")).toEqual({ name: "ghcr.io/a/b", tag: "1" });
+    expect(lib.splitReference("localhost:5000/x")).toEqual({ name: "localhost:5000/x", tag: "latest" });
   });
 
   // A config-less sandbox dir (a create in progress): usage is unknown, and

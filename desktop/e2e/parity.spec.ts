@@ -196,12 +196,22 @@ test.describe("parity", () => {
     await page.screenshot({ path: "design/parity/notify-app.png" });
   });
 
+  // Images with a pull of the claude image running (the stalled stub pull)
+  // and its dialog closed: the progress shows in that image's row.
+  test("parity_app_img-app.png", async ({ page }) => {
+    await openScreen(page, "img-pull");
+    const dialog = page.locator("nsb-images nsb-dialog.pull");
+    await dialog.getByRole("status").waitFor();
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/img-app.png" });
+  });
+
   const APPS: [StubScreen, string][] = [
     ["ws-grid", "ws-app.png"],
     ["sb", "sb-app.png"],
     ["vol", "vol-app.png"],
     ["vol-new", "vol-new-app.png"],
-    ["img", "img-app.png"],
     ["img-pull", "img-pull-app.png"],
     ["img-nocap", "img-nocap-app.png"],
     ["new", "new-app.png"],

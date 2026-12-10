@@ -100,3 +100,59 @@ export function pullPercent(p: PullState): number | undefined {
   const t = pullTotals(p);
   return t.total > 0 ? Math.min(100, Math.round((100 * t.current) / t.total)) : undefined;
 }
+
+/**
+ * The runtime's canonical form of an image reference (mirrors
+ * `ImageRef::parse` + `full_ref` in `runtime/crates/runtime/src/image.rs`):
+ * `alpine:3.19` → `docker.io/library/alpine:3.19`, `bitnami/redis` →
+ * `docker.io/bitnami/redis:latest`, `ghcr.io/a/b` → `ghcr.io/a/b:latest`,
+ * a digest kept as `@sha256:…`. Matches a pull to its table row.
+ */
+export function normalizeReference(reference: string): string {
+  let ref = reference.trim();
+  const first = ref.split(":")[0];
+  if (!first.includes("/") && !first.includes(".") && !ref.startsWith("localhost")) ref = `library/${ref}`;
+  const head = ref.split("/")[0];
+  const hasRegistry = ref.includes("/") && (head.includes(".") || head.includes(":") || head === "localhost");
+  const registry = hasRegistry ? head : "docker.io";
+  const rest = hasRegistry ? ref.slice(head.length + 1) : ref;
+  const at = rest.indexOf("@");
+  if (at >= 0) return `${registry}/${rest.slice(0, at).split(":")[0]}@${rest.slice(at + 1)}`;
+  const colon = rest.indexOf(":");
+  return colon >= 0 ? `${registry}/${rest}` : `${registry}/${rest}:latest`;
+}
+
+/**
+ * The Image and Tag columns of `reference` (mirrors the core's
+ * `split_reference`): Docker Hub names without `docker.io/(library/)`.
+ */
+export function splitReference(reference: string): { name: string; tag: string } {
+  const full = normalizeReference(reference);
+  const at = full.indexOf("@");
+  let repo: string;
+  let tag: string;
+  if (at >= 0) {
+    repo = full.slice(0, at);
+    tag = full.slice(at + 1);
+  } else {
+    const slash = full.lastIndexOf("/") + 1;
+    const colon = full.slice(slash).lastIndexOf(":");
+    repo = colon >= 0 ? full.slice(0, slash + colon) : full;
+    tag = colon >= 0 ? full.slice(slash + colon + 1) : "latest";
+  }
+  const name = repo.startsWith("docker.io/library/") ? repo.slice(18) : repo.startsWith("docker.io/") ? repo.slice(10) : repo;
+  return { name, tag };
+}
+
+/** The short status in a pulling row: `Resolving`, `Pulling 45 / 120 MB`, `Extracting`. */
+export function pullStatus(p: PullState): string {
+  const t = pullTotals(p);
+  if (t.layers === 0) return "Resolving";
+  if (t.done === t.layers) return "Extracting";
+  if (t.total === 0) return "Pulling";
+  const [cur, tot] = [size(t.current), size(t.total)];
+  const [cn, cu] = cur.split(" ");
+  const [, tu] = tot.split(" ");
+  // One unit when both share it: `45 / 120 MB`, else `900 MB / 1.2 GB`.
+  return cu === tu ? `Pulling ${cn} / ${tot}` : `Pulling ${cur} / ${tot}`;
+}

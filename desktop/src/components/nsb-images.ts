@@ -12,10 +12,13 @@ import {
   applyPullEvent,
   imageSummary,
   newPull,
+  normalizeReference,
   pulledAgo,
   pullLine,
   pullPercent,
+  pullStatus,
   referenceError,
+  splitReference,
   unusedImages,
   usedByLabel,
   type PullState
@@ -42,8 +45,11 @@ interface ImageConfirm extends Confirm {
  * Images view (sketch screen 5, upper half): head "Images · N cached · size"
  * with Pull image and Prune unused, then Image / Tag / Size / Used by /
  * Pulled / pull again (refresh) and remove (x). Pull image opens a dialog
- * (reference, progress while pulling; closing it keeps the pull running and
- * the page shows the progress and the result); Remove and Prune unused ask
+ * (reference, progress while pulling; closing it keeps the pull running).
+ * A running pull shows in its image's row (matched by the normalised
+ * reference) where Pulled and the row actions are: a short status, a
+ * progress bar and Cancel pull; a reference not in the table yet gets a
+ * temporary row at the top until the pull ends. Remove and Prune unused ask
  * in a danger dialog. Without the runtime's `images` capability it shows the
  * sketch's amber "Preview — needs the images protocol capability" banner and
  * lists nothing.
@@ -157,14 +163,30 @@ export class NsbImages extends LitElement {
     .rowact {
       gap: 2px;
     }
-    .progress {
+    td.rowpull {
+      padding-top: 0;
+      padding-bottom: 0;
+    }
+    .rowpull .inrow {
       display: flex;
       align-items: center;
-      gap: 10px;
+      justify-content: flex-end;
+      gap: 8px;
+      min-width: 0;
+      font-size: 12px;
+      color: var(--text-subtle);
     }
-    .progress nsb-progress {
-      width: 160px;
-      flex: none;
+    .rowpull .status {
+      flex: 0 1 auto;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+    .rowpull nsb-progress {
+      flex: 1 1 0;
+      min-width: 32px;
+      max-width: 96px;
     }
     nsb-dialog.pull {
       --dialog-width: 560px;
@@ -379,27 +401,49 @@ export class NsbImages extends LitElement {
     }
   }
 
-  /** The page's progress line, for a pull running with the dialog closed. */
-  private renderPull() {
-    const p = this.pull;
-    if (!p || this.pulling) return nothing;
-    return html`<div class="note progress" role="status">
-      <span>${pullLine(p)}</span>
-      <nsb-progress .value=${pullPercent(p)} label="Pulling ${p.reference}"></nsb-progress>
-      <nsb-button size="sm" variant="ghost" ?disabled=${this.starting} @click=${() => void this.cancelPull()}>Cancel pull</nsb-button>
-    </div>`;
+  /** The running pull, if any. */
+  private get running(): PullState | null {
+    return this.pull && !this.pull.ended ? this.pull : null;
+  }
+
+  /** The Pulled + actions cells of the pulling row: status, bar, Cancel pull. */
+  private renderRowPull(p: PullState) {
+    return html`<td class="rowpull" colspan="2">
+      <span class="inrow" role="status">
+        <span class="status" title=${pullLine(p)}>${pullStatus(p)}</span>
+        <nsb-progress .value=${pullPercent(p)} label="Pulling ${p.reference}"></nsb-progress>
+        <nsb-icon-button label="Cancel pull" ?disabled=${this.starting} @click=${() => void this.cancelPull()}>${barIcon("x")}</nsb-icon-button>
+      </span>
+    </td>`;
+  }
+
+  /** A pull of a reference not in the table yet: a temporary row at the top. */
+  private renderPullRow(p: PullState) {
+    const { name, tag } = splitReference(p.reference);
+    return html`<tr class="pulling-row">
+      <td title=${p.reference}><b>${name}</b></td>
+      <td class="mono">${tag}</td>
+      <td class="muted">—</td>
+      <td class="muted">—</td>
+      ${this.renderRowPull(p)}
+    </tr>`;
   }
 
   private renderTable() {
     if (!this.loaded) return nothing;
-    if (this.rows.length === 0) return html`<div class="empty">${this.error ? "" : "No cached images. Pull an image, or create a sandbox."}</div>`;
+    const p = this.running;
+    const key = p ? normalizeReference(p.reference) : null;
+    const inTable = key !== null && this.rows.some((r) => normalizeReference(r.reference) === key);
+    if (this.rows.length === 0 && !p) return html`<div class="empty">${this.error ? "" : "No cached images. Pull an image, or create a sandbox."}</div>`;
     const now = Date.now();
     return html`<table>
       <colgroup>${IMAGE_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
       <thead><tr><th>Image</th><th>Tag</th><th>Size</th><th>Used by</th><th>Pulled</th><th></th></tr></thead>
       <tbody>
+        ${p && !inTable ? this.renderPullRow(p) : nothing}
         ${this.rows.map((r) => {
           const used = usedByLabel(r);
+          const pulling = p !== null && normalizeReference(r.reference) === key;
           return html`<tr>
             <td title=${r.reference}><b>${r.name}</b></td>
             <td class="mono" title=${r.digest}>${r.tag}</td>
@@ -407,7 +451,9 @@ export class NsbImages extends LitElement {
             ${used
               ? html`<td class=${r.used_by.length === 0 ? "muted" : ""} title=${r.used_by_unknown ? USED_BY_UNKNOWN_TITLE : r.used_by.join(", ")}>${used}</td>`
               : html`<td class="muted">unused</td>`}
-            <td>${pulledAgo(r.pulled_at_ms, now)}</td>
+            ${pulling && p
+              ? this.renderRowPull(p)
+              : html`<td>${pulledAgo(r.pulled_at_ms, now)}</td>
             <td>
               <span class="rowact">
                 <nsb-icon-button label="Pull ${r.reference} again" ?disabled=${this.busy} @click=${() => void this.startPull(r.reference)}
@@ -415,7 +461,7 @@ export class NsbImages extends LitElement {
                 >
                 <nsb-icon-button label="Remove ${r.reference}" @click=${() => this.requestRemove(r)}>${barIcon("x")}</nsb-icon-button>
               </span>
-            </td>
+            </td>`}
           </tr>`;
         })}
       </tbody>
@@ -505,7 +551,6 @@ export class NsbImages extends LitElement {
           <nsb-button ?disabled=${this.busy || !this.loaded} @click=${() => this.requestPrune()}>Prune unused</nsb-button>
         </div>
       </div>
-      ${this.renderPull()}
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       <div class="tablewrap">${this.renderTable()}</div>
       ${this.renderPullDialog()} ${this.renderConfirm()}

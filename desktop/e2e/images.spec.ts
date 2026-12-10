@@ -24,8 +24,25 @@ test("images_pull_via_the_dialog_shows_progress_then_completes", async ({ page }
   await field.fill("alpine:3.20");
   await dialog.getByRole("button", { name: "Pull", exact: true }).click();
   await expect(dialog.getByRole("status")).toContainText("Pulling alpine:3.20");
+  // Not in the table yet: a temporary row at the top shows the pull.
+  await expect(view.locator("tbody tr").first()).toHaveClass(/pulling-row/);
+  await expect(view.locator("tr.pulling-row")).toContainText("alpine");
   await expect(view.getByRole("dialog", { name: "Pull image" })).toBeHidden();
   await expect(page.locator("nsb-toaster nsb-toast")).toContainText("Pulled alpine:3.20");
+  await expect(view.locator("tr.pulling-row")).toHaveCount(0);
+});
+
+test("images_pull_again_shows_progress_in_that_row", async ({ page }) => {
+  await openScreen(page, "img");
+  const view = page.locator("nsb-images");
+  const row = view.getByRole("row", { name: /postgres/ });
+  await row.getByRole("button", { name: "Pull docker.io/library/postgres:17 again" }).click();
+  await expect(row.locator(".rowpull nsb-progress")).toBeVisible();
+  await expect(row.getByRole("button", { name: "Cancel pull" })).toBeVisible();
+  await expect(row.getByRole("button", { name: /^Remove/ })).toHaveCount(0);
+  await expect(view.locator("tr.pulling-row")).toHaveCount(0);
+  await expect(page.locator("nsb-toaster nsb-toast")).toContainText("Pulled docker.io/library/postgres:17");
+  await expect(row.locator(".rowpull")).toHaveCount(0);
 });
 
 test("images_closing_the_pull_dialog_keeps_the_pull_running", async ({ page }) => {
@@ -34,8 +51,9 @@ test("images_closing_the_pull_dialog_keeps_the_pull_running", async ({ page }) =
   const dialog = view.locator("nsb-dialog.pull");
   await expect(dialog.getByRole("status")).toContainText("Pulling ghcr.io/nanosandboxai/claude:latest · 1/3 layers");
   await dialog.getByRole("button", { name: "Close" }).click();
-  await expect(view.locator(".progress")).toContainText("Pulling ghcr.io/nanosandboxai/claude:latest");
-  await expect(view.locator(".progress").getByRole("button", { name: "Cancel pull" })).toBeVisible();
+  const row = view.getByRole("row", { name: /ghcr\.io\/nanosandboxai\/claude/ });
+  await expect(row.locator(".rowpull .status")).toHaveText("Pulling 33 / 72 MB");
+  await expect(row.getByRole("button", { name: "Cancel pull" })).toBeVisible();
 });
 
 test("images_remove_and_prune_confirm_first", async ({ page }) => {

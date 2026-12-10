@@ -138,6 +138,7 @@ td .mono{font:11.5px var(--mono);color:var(--text-subtle)}
 td .muted{color:var(--text-muted)}
 .st{display:inline-flex;align-items:center;gap:6px}
 .rowact{color:var(--text-muted);display:flex;align-items:center;gap:2px;justify-content:flex-end}.rowact .ib{margin:-5px 0}
+.rowpull{display:flex;align-items:center;justify-content:flex-end;gap:8px;font-size:12px;color:var(--text-subtle);white-space:nowrap}.rowpull .bar{flex:1 1 0;min-width:32px;max-width:96px;height:4px;border-radius:2px;background:var(--border);overflow:hidden}.rowpull .bar i{display:block;height:100%;background:var(--accent)}.rowpull .ib{margin:-5px 0;color:var(--text-muted)}
 .spark{display:inline-flex;align-items:flex-end;gap:1px;height:14px;vertical-align:middle;margin-right:6px}.spark i{width:2px;background:var(--text-muted);border-radius:1px}
 .tablewrap{flex:1;overflow:hidden;padding:0 4px}
 .split{flex:1;display:grid;grid-template-columns:1fr 420px;min-height:0}
@@ -596,7 +597,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 5 IMAGES & VOLUMES -->
-<section class="screen" id="vol" data-note="Images needs new protocol verbs (image/list, pull, remove, prune) behind an `images` capability — until the runtime advertises it, this screen shows a ‘requires runtime ≥ x.y’ banner. Volumes, snapshots and secrets already have protocol verbs.">
+<section class="screen" id="vol" data-note="A running pull shows in its image's row (matched by the normalised reference, so alpine:3.19 is docker.io/library/alpine:3.19): Pulled and the row actions give way to a short status (Resolving, Pulling 33 / 72 MB, Extracting), a progress bar (determinate once the size is known) and a Cancel pull icon button. A reference not in the table yet gets a temporary row at the top (Size and Used by —) that becomes the real row on success and goes away on failure or cancel (a notification says which). Images needs new protocol verbs (image/list, pull, remove, prune) behind an `images` capability — until the runtime advertises it, this screen shows a ‘requires runtime ≥ x.y’ banner. Volumes, snapshots and secrets already have protocol verbs.">
 <div class="win" data-rail="img">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -606,7 +607,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
       <div class="tablewrap"><table>
         <thead><tr><th>Image</th><th>Tag</th><th>Size</th><th>Used by</th><th>Pulled</th><th></th></tr></thead>
         <tbody>
-          <tr><td><b>ghcr.io/nanosandboxai/claude</b></td><td class="mono">latest</td><td>1.2 GB</td><td>1 sandbox</td><td>2d ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td><b>ghcr.io/nanosandboxai/claude</b></td><td class="mono">latest</td><td>1.2 GB</td><td>1 sandbox</td><td colspan="2"><span class="rowpull"><span>Pulling 33 / 72 MB</span><span class="bar"><i style="width:46%"></i></span><span class="ib" title="Cancel pull"><svg class="b"><use href="#b-x"/></svg></span></span></td></tr>
           <tr><td><b>ghcr.io/nanosandboxai/codex</b></td><td class="mono">latest</td><td>1.1 GB</td><td>1 sandbox</td><td>2d ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
           <tr><td><b>ghcr.io/nanosandboxai/goose</b></td><td class="mono">1.12</td><td>980 MB</td><td>1 sandbox</td><td>5d ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
           <tr><td><b>node</b></td><td class="mono">22-alpine</td><td>142 MB</td><td>1 sandbox</td><td>1w ago</td><td class="rowact"><span class="ib" title="Pull again"><svg class="b"><use href="#b-refresh"/></svg></span><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
@@ -652,7 +653,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 5c PULL IMAGE -->
-<section class="screen" id="img-pull" data-note="Pull image opens a dialog: Image reference (mono, checked as you type: not empty, no spaces; Docker Hub names like alpine:3.20 work too), Pull / Cancel. While it pulls the dialog shows layers, bytes and a progress bar; Close keeps the pull running (the page shows the same progress line with Cancel pull, then “Pulled …”), Cancel pull stops it and keeps nothing. Errors stay in the dialog. Row actions are icon buttons (pull again, remove); Remove and Prune unused confirm in a danger dialog.">
+<section class="screen" id="img-pull" data-note="Pull image opens a dialog: Image reference (mono, checked as you type: not empty, no spaces; Docker Hub names like alpine:3.20 work too), Pull / Cancel. While it pulls the dialog shows layers, bytes and a progress bar; Close keeps the pull running (the image's row shows the progress with Cancel pull, then “Pulled …”), Cancel pull stops it and keeps nothing. Errors stay in the dialog. Row actions are icon buttons (pull again, remove); Remove and Prune unused confirm in a danger dialog.">
 <div class="win" data-rail="img">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
