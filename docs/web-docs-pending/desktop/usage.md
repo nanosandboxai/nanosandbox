@@ -192,7 +192,8 @@ With a project chosen, **Project as** says how the agent works on it:
   only through `/sync` or `/apply`. Only for git
   repositories (otherwise it is disabled: "Not a git repository").
 - **Folder** — the agent edits the files in your folder directly: nothing is
-  copied and there is no branch to review. Killing or recreating the sandbox
+  copied and there is no branch to review (the agent's own settings folders,
+  such as an empty `.claude`, may appear in it). Killing or recreating the sandbox
   never touches the folder; `/sync`, `/apply` and `/discard` don't apply.
   `/add` has no option for this, so the sheet shows no `/add` line.
 

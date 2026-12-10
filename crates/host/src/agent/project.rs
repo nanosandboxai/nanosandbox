@@ -82,7 +82,9 @@ mod tests {
         assert!(create_project_mount(&config.sandbox, false)
             .unwrap()
             .is_none());
-        // Nothing was written into the folder (no branch, no .gitignore).
+        // The host writes nothing into the folder (no branch, no
+        // .gitignore). The guest may still create empty mount-point dirs
+        // for the agent-state mounts nested under the home (`.claude`, …).
         let branches = std::process::Command::new("git")
             .args(["branch", "--list", "nanosb/*"])
             .current_dir(src.path())

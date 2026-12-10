@@ -295,7 +295,14 @@ export class NsbNewAgent extends LitElement {
         this.followProject();
       }
     } catch (err) {
-      if (seq === this.projectSeq) this.projectInfo = toApiError(err).code === "NotFound" ? "not found" : null;
+      if (seq !== this.projectSeq) return;
+      this.projectInfo = toApiError(err).code === "NotFound" ? "not found" : null;
+      // Unknown folder: Project as goes back to its default (Folder), not
+      // the previous project's choice.
+      if (!this.modeTouched && this.req.project_mode !== "folder") {
+        this.req = { ...this.req, project_mode: "folder" };
+        this.refresh({ project_mode: "folder" });
+      }
     }
   }
 

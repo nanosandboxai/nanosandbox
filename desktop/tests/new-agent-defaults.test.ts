@@ -200,6 +200,20 @@ describe("project as git repo or folder", () => {
     expect(el.req.project).toBe("/code/other");
   });
 
+  it("an_unknown_folder_resets_project_as_to_folder", async () => {
+    const status = (p: string) => {
+      if (p === "/gone") throw { code: "NotFound", message: "no such folder" };
+      return "git, clean";
+    };
+    const el = await mount(defaults(), { project: "/code/app" }, status);
+    await vi.waitFor(() => expect(el.projectInfo).toBe("git, clean"));
+    expect(el.req.project_mode).toBe("git");
+    const project = el.shadowRoot?.querySelector("#project");
+    project?.dispatchEvent(new CustomEvent("change", { detail: { value: "/gone" } }));
+    await vi.waitFor(() => expect(el.projectInfo).toBe("not found"));
+    expect(el.req.project_mode).toBe("folder");
+  });
+
   it("no_project_shows_no_project_as_and_keeps_the_branch", async () => {
     const el = await mount(defaults(), { project: null }, STATUS);
     expect(seg(el)).toBeNull();

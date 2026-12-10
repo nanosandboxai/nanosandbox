@@ -860,6 +860,24 @@ mod tests {
         assert_eq!(raw["hidden"], serde_json::json!([1]));
     }
 
+    /// A pane saved before Folder mode existed has no `folder` field: it
+    /// reads as a clone (git) pane; a folder pane round-trips.
+    #[test]
+    fn a_pane_without_folder_reads_as_not_folder() {
+        let old: PersistedPane = serde_json::from_str(
+            r#"{"id":1,"sandbox":"sb-a","project":"/code/app","branch":"nanosb/abc"}"#,
+        )
+        .unwrap();
+        assert!(!old.folder);
+        let folder = PersistedPane {
+            folder: true,
+            ..old
+        };
+        let json = serde_json::to_string(&folder).unwrap();
+        assert!(json.contains(r#""folder":true"#), "{json}");
+        assert!(serde_json::from_str::<PersistedPane>(&json).unwrap().folder);
+    }
+
     /// A `workspace.json` from before the layout existed opens in Tabs (the
     /// default); the field is additive, so it stays version 1.
     #[test]

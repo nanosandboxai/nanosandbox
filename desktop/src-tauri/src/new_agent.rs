@@ -830,14 +830,7 @@ pub fn finish_create(
     let source = project
         .as_ref()
         .map(|p| p.source_path.display().to_string())
-        .or_else(|| {
-            env.ws
-                .snapshot()
-                .panes
-                .into_iter()
-                .find(|p| p.id == pane_id && p.folder)
-                .and_then(|p| p.project)
-        });
+        .or_else(|| crate::commands::workflow::folder_of(env.ws, pane_id));
     if let Err(project) = env.ws.set_project(pane_id, project) {
         return Err(undo(
             project.map(|p| *p),

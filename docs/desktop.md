@@ -808,8 +808,10 @@ Git; saved with the creation request, so a recreate keeps it):
   project (path, mount point `/home/developer`) and sets the runtime config's
   existing `workspace_mode: shared`; `nanosb_host::agent::create_agent` skips
   the project mount for a shared workspace (`create_project_mount`: no clone,
-  no branch, nothing written into the folder), so the deploy plan mounts the
-  folder itself read-write at `/home/developer`. No runtime or protocol
+  no branch; the host writes nothing into the folder), so the deploy plan
+  mounts the folder itself read-write at `/home/developer`. The agent-state
+  mounts nested under the home (`.claude`, `.nanosandbox`, …) need mount
+  points, so the guest may create those empty directories in the folder. No runtime or protocol
   change; the TUI's own create path (`setup_project_mount`) is unchanged.
 
 The default follows the folder: Git repo for a git repository (one or several
