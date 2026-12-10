@@ -15,7 +15,10 @@ On macOS the VM's seatbelt profile allows reading exactly the directory the
 firmware is loaded from (the first of `$NANOSB_HOME/libs`, `~/.nanosandbox/libs`,
 `/opt/homebrew/lib`, `/usr/local/lib` holding `libkrunfw.5.dylib`), plus the
 directory a symlinked firmware resolves to (Homebrew links
-`/opt/homebrew/lib/libkrunfw.5.dylib` into `Cellar/`). The image
+`/opt/homebrew/lib/libkrunfw.5.dylib` into `Cellar/`), the guest rootfs, and
+each shared directory. `NANOSB_SEATBELT=0` disables this confinement and
+`NANOSB_SEATBELT_DEBUG=1` prints the applied profile to the VM log (both read
+by the VM-boot process, so set them in the supervisor's environment). The image
 cache (`blobs/`, `manifests/`, `extracted/`, `bundles/`) also lives under `$NANOSB_HOME`.
 A fully cached image (its `manifests/` record plus every layer blob) starts even
 when its registry is unreachable; the runtime logs a warning and uses the cache.
