@@ -254,6 +254,25 @@ pub struct ImageManager {
     inflight: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
+/// The image cache root (images, extracted layers, bundles): the runtime state
+/// root `$NANOSB_HOME`, else `~/.nanosandbox` (`/tmp/.nanosandbox` without a
+/// home directory).
+pub fn default_cache_dir() -> PathBuf {
+    cache_dir_from(
+        std::env::var_os("NANOSB_HOME").map(PathBuf::from),
+        dirs::home_dir(),
+    )
+}
+
+fn cache_dir_from(nanosb_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    nanosb_home
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| {
+            home.unwrap_or_else(|| PathBuf::from("/tmp"))
+                .join(".nanosandbox")
+        })
+}
+
 impl ImageManager {
     /// Create a new image manager with specified cache directory
     pub fn new(cache_dir: PathBuf) -> Result<Self> {
@@ -329,21 +348,14 @@ impl ImageManager {
         })
     }
 
-    /// Create with default cache directory (~/.nanosandbox)
+    /// Create with the default cache directory ([`default_cache_dir`]).
     pub fn with_default_cache() -> Result<Self> {
-        let cache_dir = dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join(".nanosandbox");
-
-        Self::new(cache_dir)
+        Self::new(default_cache_dir())
     }
 
     /// Create with default cache and loaded credentials
     pub fn with_default_cache_and_auth() -> Result<Self> {
-        let cache_dir = dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join(".nanosandbox");
-
+        let cache_dir = default_cache_dir();
         let credentials = CredentialStore::load().ok();
         Self::with_options(cache_dir, credentials, Vec::new())
     }
@@ -1567,6 +1579,28 @@ pub struct PulledImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_dir_honors_nanosb_home() {
+        let home = Some(PathBuf::from("/Users/u"));
+        assert_eq!(
+            cache_dir_from(Some(PathBuf::from("/opt/nanosb")), home.clone()),
+            PathBuf::from("/opt/nanosb")
+        );
+        assert_eq!(
+            cache_dir_from(None, home.clone()),
+            PathBuf::from("/Users/u/.nanosandbox")
+        );
+        // An empty NANOSB_HOME is unset, not the current directory.
+        assert_eq!(
+            cache_dir_from(Some(PathBuf::new()), home),
+            PathBuf::from("/Users/u/.nanosandbox")
+        );
+        assert_eq!(
+            cache_dir_from(None, None),
+            PathBuf::from("/tmp/.nanosandbox")
+        );
+    }
 
     #[test]
     fn unpack_archive_overwrites_existing_hardlink_destination() {

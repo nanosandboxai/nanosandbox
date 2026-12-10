@@ -11,6 +11,10 @@ protocol helper (`nanosb-runtime`) need three runtime artifacts:
 | `libkrunfw.docker-netfilter` | optional marker next to the firmware: it was built with the Docker netfilter overlay, enabling `docker.network: bridge` / `docker_bridge` | same directory as `libkrunfw` |
 
 `$NANOSB_HOME` defaults to `~/.nanosandbox` and overrides every lookup above.
+On macOS the VM's seatbelt profile allows reading exactly the directory the
+firmware is loaded from (the first of `$NANOSB_HOME/libs`, `~/.nanosandbox/libs`,
+`/opt/homebrew/lib`, `/usr/local/lib` holding `libkrunfw.5.dylib`). The image
+cache (`blobs/`, `manifests/`, `extracted/`, `bundles/`) also lives under `$NANOSB_HOME`.
 
 ## Toolchain prerequisites
 

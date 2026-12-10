@@ -54,6 +54,21 @@ pub fn search_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// The macOS libkrunfw library libkrun `dlopen`s by bare name.
+pub const MACOS_FIRMWARE: &str = "libkrunfw.5.dylib";
+
+/// The first directory of `dirs` that holds `file`.
+pub fn first_dir_with(dirs: &[PathBuf], file: &str) -> Option<PathBuf> {
+    dirs.iter().find(|d| d.join(file).exists()).cloned()
+}
+
+/// The directory the macOS firmware is loaded from: the first of
+/// [`search_dirs`] holding [`MACOS_FIRMWARE`]. `preload_libkrunfw` chdirs here
+/// and the VM's seatbelt profile allows reading it, so both always agree.
+pub fn macos_firmware_dir() -> Option<PathBuf> {
+    first_dir_with(&search_dirs(), MACOS_FIRMWARE)
+}
+
 /// Whether the marker sits in the first directory of `dirs` that contains a
 /// libkrunfw library. A stale marker in a lower-priority directory is ignored.
 pub fn marker_in(dirs: &[PathBuf]) -> bool {
@@ -73,6 +88,26 @@ mod tests {
 
     fn touch(dir: &Path, name: &str) {
         std::fs::write(dir.join(name), b"x").unwrap();
+    }
+
+    #[test]
+    fn firmware_dir_is_the_first_dir_holding_it() {
+        let home = tempfile::tempdir().unwrap();
+        let system = tempfile::tempdir().unwrap();
+        touch(system.path(), MACOS_FIRMWARE);
+        let dirs = vec![home.path().to_path_buf(), system.path().to_path_buf()];
+        // Only the lower-priority dir has it: that is the one loaded.
+        assert_eq!(
+            first_dir_with(&dirs, MACOS_FIRMWARE),
+            Some(system.path().to_path_buf())
+        );
+        // A NANOSB_HOME/libs copy takes precedence.
+        touch(home.path(), MACOS_FIRMWARE);
+        assert_eq!(
+            first_dir_with(&dirs, MACOS_FIRMWARE),
+            Some(home.path().to_path_buf())
+        );
+        assert_eq!(first_dir_with(&dirs, "missing.dylib"), None);
     }
 
     #[test]

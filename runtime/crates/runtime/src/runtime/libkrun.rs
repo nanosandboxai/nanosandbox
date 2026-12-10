@@ -566,9 +566,10 @@ pub fn handle_boot_vm_subprocess() -> ! {
     // Applied before any mount is served. Best-effort — see `sandbox.rs`.
     #[cfg(target_os = "macos")]
     {
-        let firmware_dir = std::env::var("HOME")
-            .ok()
-            .map(|h| format!("{}/.nanosandbox/libs", h));
+        // The directory `preload_libkrunfw` loads the firmware from (honors
+        // NANOSB_HOME); a fixed `~/.nanosandbox/libs` would deny that read.
+        let firmware_dir =
+            crate::firmware::macos_firmware_dir().map(|d| d.to_string_lossy().into_owned());
         let mut writable: Vec<String> = Vec::new();
         if let Some(sock) = config.gvproxy_socket.as_ref() {
             writable.push(sock.clone());
@@ -768,12 +769,9 @@ pub fn handle_boot_vm_subprocess() -> ! {
 fn preload_libkrunfw() {
     // Shared with `firmware::search_dirs` so the Docker netfilter marker check
     // looks at the same directories, in the same order.
-    for dir in &crate::firmware::search_dirs() {
-        if dir.join("libkrunfw.5.dylib").exists() {
-            if let Ok(cdir) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) {
-                unsafe { libc::chdir(cdir.as_ptr()) };
-            }
-            return;
+    if let Some(dir) = crate::firmware::macos_firmware_dir() {
+        if let Ok(cdir) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) {
+            unsafe { libc::chdir(cdir.as_ptr()) };
         }
     }
 }
