@@ -584,6 +584,11 @@ fn apply_workload_user(cmd: &mut std::process::Command) {
     }
 }
 
+/// A request's `timeout_secs` (0 = none) as a wait limit.
+fn session_timeout(secs: u64) -> Option<std::time::Duration> {
+    (secs > 0).then(|| std::time::Duration::from_secs(secs))
+}
+
 /// A running (or just-finished) command.
 struct Session {
     pid: u32,
@@ -703,23 +708,9 @@ impl Session {
             {
                 let done = done.clone();
                 let w = writer.clone();
-                let timeout = req.timeout_secs;
+                let timeout = session_timeout(req.timeout_secs);
                 std::thread::spawn(move || {
-                    if timeout > 0 {
-                        let deadline =
-                            std::time::Instant::now() + std::time::Duration::from_secs(timeout);
-                        loop {
-                            if done.load(std::sync::atomic::Ordering::Relaxed) {
-                                return;
-                            }
-                            if std::time::Instant::now() >= deadline {
-                                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-                                break;
-                            }
-                            std::thread::sleep(std::time::Duration::from_millis(100));
-                        }
-                    }
-                    let code = match child.wait() {
+                    let code = match exec_agent::process::wait_with_timeout(&mut child, timeout) {
                         Ok(st) => st.code().unwrap_or(-1),
                         Err(_) => -1,
                     };
@@ -776,25 +767,9 @@ impl Session {
         {
             let done = done.clone();
             let w = writer.clone();
-            let timeout = req.timeout_secs;
+            let timeout = session_timeout(req.timeout_secs);
             std::thread::spawn(move || {
-                if timeout > 0 {
-                    let deadline =
-                        std::time::Instant::now() + std::time::Duration::from_secs(timeout);
-                    loop {
-                        if done.load(std::sync::atomic::Ordering::Relaxed) {
-                            return;
-                        }
-                        if std::time::Instant::now() >= deadline {
-                            unsafe {
-                                libc::kill(pid as i32, libc::SIGKILL);
-                            }
-                            break;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                    }
-                }
-                let code = match child.wait() {
+                let code = match exec_agent::process::wait_with_timeout(&mut child, timeout) {
                     Ok(st) => st.code().unwrap_or(-1),
                     Err(_) => -1,
                 };
