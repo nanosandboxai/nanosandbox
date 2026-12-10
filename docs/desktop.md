@@ -223,6 +223,17 @@ version):
 - same version, or an installed runtime **newer** than the bundle, or a
   bundle whose version cannot be read: only **missing** files are copied; the
   installed runtime wins.
+- an installed helper that does not report its version is replaced only if
+  the app staged it itself (`$NANOSB_HOME/desktop/runtime-files.json` lists
+  every file the app wrote); otherwise it is left alone and a notification
+  says so — **Repair installation** replaces it. A `bin/nanosb-runtime` that
+  is a symbolic link (e.g. to your own build) is never renamed or replaced,
+  not even by a repair; nothing is updated beside it and a notification says
+  so.
+
+Every copied file has the macOS quarantine flag (`com.apple.quarantine`)
+removed, so Gatekeeper does not refuse a helper or `libkrunfw` copied out of
+a downloaded app; the bundle itself is not touched.
 
 A dev build has no bundle and installs nothing.
 
@@ -249,7 +260,12 @@ after 0.5 s the status bar says "Starting the runtime…", and pages wait
 
 A running helper **older** than the installed one (decision R2) is replaced
 automatically only while **no sandbox runs** (`$NANOSB_HOME/sandboxes/*` with
-a live supervisor): the app stops it gracefully and starts the new one. With
+a live supervisor): the app takes `helper.spawn.lock` (so no other front end
+starts a helper meanwhile), counts the sandboxes again, stops the old helper
+gracefully and starts the new one. A create already in flight through the old
+helper between that last count and the signal can still slip through: its
+sandbox starts (its supervisor runs in its own session), only the create's
+reply is lost. With
 sandboxes running it keeps using it (the "older than this app" warning stays)
 and **Restart runtime** (`runtime_restart`) replaces it on request. The app
 stops only the helper serving its own socket: the process is the socket's
@@ -262,9 +278,13 @@ peer (`LOCAL_PEERPID` / `SO_PEERCRED`), sent `SIGTERM` (then `SIGKILL` after
 (it keeps no handle and no in-memory state; `list` reads
 `$NANOSB_HOME/sandboxes`), so stopping the helper signals only its own pid
 and the next helper lists the same sandboxes. Streams proxied through the old
-helper (terminals, log follows) end; the panes reopen them when the runtime
-answers again (`runtime_sup_tests::supervisors_survive_a_helper_restart`
-checks this with a fake helper whose "supervisor" is in its own session).
+helper (terminals, log follows) end; the app's panes reopen them when the
+runtime answers again. An explicit **Restart runtime** or **Repair
+installation** (and an automatic replacement) also drops every open CLI, TUI
+or SDK stream through that helper — `nanosb` attach sessions, log follows —
+while their sandboxes keep running; reconnect them.
+(`runtime_sup_tests::supervisors_survive_a_helper_restart` checks the
+survival with a fake helper whose "supervisor" is in its own session.)
 
 **Supervise.** A health check pings the helper every 5 s and when the window
 gets focus. If it stops answering or exits, the app starts it again with
@@ -278,7 +298,9 @@ restore every bundled file that differs, whatever the versions, then
 restart; a dev build says it has no bundle) — never "restart the app". The
 app keeps retrying every 30 s meanwhile. A cause only the user can fix (no
 helper found, a socket path that is too long, a full disk, an incompatible
-helper) needs attention at once.
+helper) needs attention at once. A helper that accepts connections but never
+answers `hello` is not restarted automatically (it may be another client's,
+busy): after 3 attempts it needs attention, and **Restart runtime** stops it.
 
 Commands made while the runtime starts or restarts **wait** for it (up to
 10 s; `app_bootstrap` up to 25 s) instead of failing at once; a call that

@@ -141,16 +141,86 @@ fn rollback_puts_the_previous_runtime_back() {
 }
 
 #[test]
-fn an_unversioned_installed_helper_counts_as_older() {
+fn an_unversioned_helper_the_app_did_not_stage_is_kept_and_reported() {
     let tmp = tempfile::tempdir().unwrap();
     let b = bundle(tmp.path(), Some("0.4.0"));
     let home = tmp.path().join("home");
     installed(&home, None);
-    assert!(bundle_is_newer(&b, &home, version_file));
+    std::fs::remove_file(home.join("guest-bin/exec-agent")).unwrap();
+    assert!(!bundle_is_newer(&b, &home, version_file));
+    let Outcome::Kept { reason, staged } =
+        install(&b, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap()
+    else {
+        panic!("kept")
+    };
+    assert!(
+        reason.contains("does not report its version and was not installed by this app"),
+        "{reason}"
+    );
+    assert!(reason.contains("Repair installation"), "{reason}");
+    assert_eq!(staged, vec![home.join("guest-bin/exec-agent")]);
+    assert_eq!(read(&home.join("bin/nanosb-runtime")), "helper-old");
+    // Repair replaces it on request.
     assert!(matches!(
-        install(&b, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap(),
+        install(&b, &home, Mode::Repair, &env(&|| 0, &|_| None)).unwrap(),
         Outcome::Installed(_)
     ));
+}
+
+#[test]
+fn an_unversioned_helper_the_app_staged_is_updated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    // An earlier app staged an unversioned bundle into an empty home.
+    let old = bundle(&tmp.path().join("old"), None);
+    stage(&old, &home).unwrap();
+    assert!(staged_by_app(&home, &home.join("bin/nanosb-runtime")));
+    assert!(home.join(MANIFEST).is_file());
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    std::fs::write(b.helper.clone(), "helper-newer").unwrap();
+    assert!(bundle_is_newer(&b, &home, version_file));
+    let Outcome::Installed(done) =
+        install(&b, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap()
+    else {
+        panic!("installed")
+    };
+    assert!(done.replaced.contains(&home.join("bin/nanosb-runtime")));
+    // A rollback hands the files back: they are no longer the app's.
+    done.rollback().unwrap();
+    assert!(!staged_by_app(&home, &home.join("bin/nanosb-runtime")));
+}
+
+#[test]
+fn a_symlinked_helper_is_left_alone_even_by_repair() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let home = tmp.path().join("home");
+    installed(&home, Some("0.1.0"));
+    let mine = tmp.path().join("dev/nanosb-runtime");
+    write(&mine, "my-build", 0o755);
+    std::fs::remove_file(home.join("bin/nanosb-runtime")).unwrap();
+    std::os::unix::fs::symlink(&mine, home.join("bin/nanosb-runtime")).unwrap();
+    let Outcome::Kept { reason, .. } =
+        install(&b, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap()
+    else {
+        panic!("kept")
+    };
+    assert!(reason.contains("is a symbolic link"), "{reason}");
+    assert_eq!(read(&home.join("libs/libkrunfw.5.dylib")), "fw-old");
+    // Repair restores the other files, never the link.
+    let Outcome::Installed(done) =
+        install(&b, &home, Mode::Repair, &env(&|| 0, &|_| None)).unwrap()
+    else {
+        panic!("repair")
+    };
+    assert!(!done.replaced.contains(&home.join("bin/nanosb-runtime")));
+    assert!(std::fs::symlink_metadata(home.join("bin/nanosb-runtime"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(!prev_of(&home.join("bin/nanosb-runtime")).exists());
+    assert_eq!(read(&mine), "my-build");
+    assert_eq!(read(&home.join("libs/libkrunfw.5.dylib")), "fw-new");
 }
 
 #[cfg(target_os = "macos")]

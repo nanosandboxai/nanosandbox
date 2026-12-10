@@ -440,6 +440,11 @@ impl RuntimeMonitor {
                 );
                 None
             }
+            Ok(Outcome::Kept { reason, .. }) => {
+                drop(sup);
+                self.notice_once(reason, hooks);
+                None
+            }
             Err(e) => {
                 drop(sup);
                 self.notice_once(
@@ -467,18 +472,38 @@ impl RuntimeMonitor {
         else {
             return Ok(status);
         };
-        let running = (self.cfg.running_sandboxes)(&self.cfg.nanosb_home);
-        if running > 0 {
+        let home = &self.cfg.nanosb_home;
+        if (self.cfg.running_sandboxes)(home) > 0 {
             // R2: keep it; the UI offers Restart runtime (status.outdated).
             return Ok(status);
         }
-        eprintln!(
-            "nanosb-desktop: replacing runtime helper {} with {newer} (no sandbox running)",
-            status.runtime_version
-        );
-        if let Err(e) = deps.stopper.stop(&self.cfg.helper_socket) {
-            eprintln!("nanosb-desktop: cannot stop the older helper: {e}");
-            return Ok(status);
+        // Narrow the race with another front end: hold the spawn lock (no
+        // other app instance, TUI or SDK spawns a helper meanwhile) and count
+        // again right before signalling. What remains: a create already
+        // in flight through the old helper between that count and the
+        // signal; its supervisor still starts (it runs in its own session),
+        // only the create's reply is lost. The lock is released before the
+        // start, which takes it again (flock is per open file).
+        {
+            let lock_path = home.join(runtime_mgr::SPAWN_LOCK_FILE);
+            let _lock = match nanosb_host::lock::lock_exclusive(&lock_path) {
+                Ok(l) => l,
+                Err(e) => {
+                    eprintln!("nanosb-desktop: cannot lock {}: {e}", lock_path.display());
+                    return Ok(status);
+                }
+            };
+            if (self.cfg.running_sandboxes)(home) > 0 {
+                return Ok(status);
+            }
+            eprintln!(
+                "nanosb-desktop: replacing runtime helper {} with {newer} (no sandbox running)",
+                status.runtime_version
+            );
+            if let Err(e) = deps.stopper.stop(&self.cfg.helper_socket) {
+                eprintln!("nanosb-desktop: cannot stop the older helper: {e}");
+                return Ok(status);
+            }
         }
         runtime_mgr::ensure_progress(&self.cfg, deps.spawner, &progress)
     }
@@ -524,7 +549,8 @@ impl RuntimeMonitor {
             }
             Err(failure) => {
                 let pending = self.sup().pending.take();
-                if let Some(done) = pending {
+                // A fresh install has nothing to put back: count the failure.
+                if let Some(done) = pending.filter(|d| !d.replaced.is_empty()) {
                     match done.rollback() {
                         Ok(()) => self.notice_once(
                             "The runtime update did not start; the previous runtime was put back."

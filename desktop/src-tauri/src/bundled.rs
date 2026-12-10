@@ -118,6 +118,8 @@ pub struct Installed {
     pub replaced: Vec<PathBuf>,
     /// Files that were missing and were copied.
     pub added: Vec<PathBuf>,
+    /// The `$NANOSB_HOME` installed into (its [`MANIFEST`] is kept current).
+    pub nanosb_home: PathBuf,
 }
 
 impl Installed {
@@ -132,13 +134,17 @@ impl Installed {
         Ok(())
     }
 
-    /// The new helper never answered: put the `.prev` copies back.
+    /// The new helper never answered: put the `.prev` copies back (they are
+    /// no longer files the app staged).
     pub fn rollback(&self) -> io::Result<()> {
         for dst in &self.replaced {
             let prev = prev_of(dst);
             if prev.symlink_metadata().is_ok() {
                 std::fs::rename(&prev, dst)?;
             }
+        }
+        if !self.nanosb_home.as_os_str().is_empty() {
+            forget(&self.nanosb_home, &self.replaced)?;
         }
         Ok(())
     }
@@ -158,6 +164,93 @@ pub enum Outcome {
         running: usize,
         staged: Vec<PathBuf>,
     },
+    /// The installed runtime is left alone and needs the user's attention
+    /// (`reason`): its helper is a symbolic link, or it does not report a
+    /// version and the app did not install it. Missing files were copied.
+    Kept {
+        reason: String,
+        staged: Vec<PathBuf>,
+    },
+}
+
+/// The files the app itself wrote under `$NANOSB_HOME` (relative paths), so
+/// an installed helper that cannot report its version is replaced only when
+/// the app put it there.
+pub const MANIFEST: &str = "desktop/runtime-files.json";
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct Manifest {
+    files: Vec<String>,
+}
+
+fn manifest_path(nanosb_home: &Path) -> PathBuf {
+    nanosb_home.join(MANIFEST)
+}
+
+fn read_manifest(nanosb_home: &Path) -> Manifest {
+    match std::fs::read_to_string(manifest_path(nanosb_home)) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+            eprintln!("nanosb-desktop: ignoring an unreadable {MANIFEST}: {e}");
+            Manifest::default()
+        }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Manifest::default(),
+        Err(e) => {
+            eprintln!("nanosb-desktop: cannot read {MANIFEST}: {e}");
+            Manifest::default()
+        }
+    }
+}
+
+fn relative(nanosb_home: &Path, p: &Path) -> Option<String> {
+    p.strip_prefix(nanosb_home)
+        .ok()
+        .map(|r| r.to_string_lossy().into_owned())
+}
+
+/// Whether the app staged `path` (per [`MANIFEST`]).
+pub fn staged_by_app(nanosb_home: &Path, path: &Path) -> bool {
+    relative(nanosb_home, path).is_some_and(|r| read_manifest(nanosb_home).files.contains(&r))
+}
+
+fn write_manifest(nanosb_home: &Path, m: &Manifest) -> io::Result<()> {
+    let path = manifest_path(nanosb_home);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let body = serde_json::to_string_pretty(m).map_err(io::Error::other)?;
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, &path)
+}
+
+/// Record `paths` as written by the app.
+fn remember(nanosb_home: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut m = read_manifest(nanosb_home);
+    for p in paths {
+        if let Some(r) = relative(nanosb_home, p) {
+            if !m.files.contains(&r) {
+                m.files.push(r);
+            }
+        }
+    }
+    m.files.sort();
+    write_manifest(nanosb_home, &m)
+}
+
+fn forget(nanosb_home: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut m = read_manifest(nanosb_home);
+    let gone: Vec<String> = paths
+        .iter()
+        .filter_map(|p| relative(nanosb_home, p))
+        .collect();
+    m.files.retain(|f| !gone.contains(f));
+    write_manifest(nanosb_home, &m)
 }
 
 /// `dst.prev`.
@@ -167,24 +260,61 @@ pub fn prev_of(dst: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Whether the bundled helper is newer than the one installed under
-/// `nanosb_home` (absent, or too old to print a version, counts as older). A
-/// bundle whose version cannot be read is never newer.
+/// What [`install`] may do with the files already installed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Plan {
+    /// Replace every differing file.
+    Replace,
+    /// Copy only missing files.
+    MissingOnly,
+    /// Copy only missing files and tell the user why (Outcome::Kept).
+    Kept(String),
+}
+
+fn plan(
+    bundle: &Bundle,
+    nanosb_home: &Path,
+    mode: Mode,
+    version_of: fn(&Path) -> Option<String>,
+) -> Plan {
+    let installed = nanosb_home
+        .join("bin")
+        .join(crate::runtime_mgr::RUNTIME_BIN_NAME);
+    let meta = installed.symlink_metadata();
+    if meta.as_ref().is_ok_and(|m| m.file_type().is_symlink()) {
+        return Plan::Kept(format!(
+            "{} is a symbolic link, so the app leaves the runtime there alone (it is not updated).",
+            installed.display()
+        ));
+    }
+    if mode == Mode::Repair {
+        return Plan::Replace;
+    }
+    let Some(bundled) = version_of(&bundle.helper) else {
+        return Plan::MissingOnly;
+    };
+    if meta.is_err() {
+        return Plan::Replace;
+    }
+    match version_of(&installed) {
+        Some(i) if crate::runtime_mgr::is_outdated(&i, &bundled) => Plan::Replace,
+        Some(_) => Plan::MissingOnly,
+        None if staged_by_app(nanosb_home, &installed) => Plan::Replace,
+        None => Plan::Kept(format!(
+            "The runtime helper {} does not report its version and was not installed by this app, so the app leaves it alone. Repair installation replaces it with the bundled runtime {bundled}.",
+            installed.display()
+        )),
+    }
+}
+
+/// Whether [`install`] would replace the installed runtime with the bundle
+/// (it is newer, absent, or an unversioned helper the app staged).
 pub fn bundle_is_newer(
     bundle: &Bundle,
     nanosb_home: &Path,
     version_of: fn(&Path) -> Option<String>,
 ) -> bool {
-    let Some(bundled) = version_of(&bundle.helper) else {
-        return false;
-    };
-    let installed = nanosb_home
-        .join("bin")
-        .join(crate::runtime_mgr::RUNTIME_BIN_NAME);
-    if installed.symlink_metadata().is_err() {
-        return true;
-    }
-    version_of(&installed).is_none_or(|i| crate::runtime_mgr::is_outdated(&i, &bundled))
+    plan(bundle, nanosb_home, Mode::Update, version_of) == Plan::Replace
 }
 
 /// Install, update or repair the bundled runtime under `nanosb_home`.
@@ -199,17 +329,33 @@ pub fn install(
     env: &InstallEnv<'_>,
 ) -> io::Result<Outcome> {
     let files = bundle.files(nanosb_home);
-    let replace = mode == Mode::Repair || bundle_is_newer(bundle, nanosb_home, env.version_of);
+    let plan = plan(bundle, nanosb_home, mode, env.version_of);
+    let replace = plan == Plan::Replace || (mode == Mode::Repair && matches!(plan, Plan::Kept(_)));
     let mut missing = Vec::new();
     let mut differing = Vec::new();
     for (src, dst) in files {
-        if dst.symlink_metadata().is_err() {
-            missing.push((src, dst));
-        } else if replace && !same_contents(&src, &dst)? {
-            differing.push((src, dst));
+        match dst.symlink_metadata() {
+            Err(_) => missing.push((src, dst)),
+            // A symbolic link is the user's: never renamed or replaced.
+            Ok(m) if m.file_type().is_symlink() => {
+                eprintln!(
+                    "nanosb-desktop: {} is a symbolic link; left alone",
+                    dst.display()
+                );
+            }
+            Ok(_) if replace && !same_contents(&src, &dst)? => differing.push((src, dst)),
+            Ok(_) => {}
         }
     }
     let version = (env.version_of)(&bundle.helper);
+    if let Plan::Kept(reason) = plan {
+        if mode == Mode::Update {
+            return Ok(Outcome::Kept {
+                reason,
+                staged: copy_missing(&missing, nanosb_home, env)?,
+            });
+        }
+    }
     if differing.is_empty() {
         return Ok(Outcome::UpToDate {
             staged: copy_missing(&missing, nanosb_home, env)?,
@@ -227,6 +373,7 @@ pub fn install(
     check_room(&all, nanosb_home, env)?;
     let mut done = Installed {
         version,
+        nanosb_home: nanosb_home.to_path_buf(),
         ..Installed::default()
     };
     for (src, dst) in &differing {
@@ -243,6 +390,8 @@ pub fn install(
         copy_atomic(src, dst)?;
         done.added.push(dst.clone());
     }
+    let written: Vec<PathBuf> = done.replaced.iter().chain(&done.added).cloned().collect();
+    remember(nanosb_home, &written)?;
     Ok(Outcome::Installed(done))
 }
 
@@ -256,6 +405,7 @@ pub fn stage(bundle: &Bundle, nanosb_home: &Path) -> io::Result<Vec<PathBuf>> {
         copy_atomic(&src, &dst)?;
         staged.push(dst);
     }
+    remember(nanosb_home, &staged)?;
     Ok(staged)
 }
 
@@ -270,6 +420,7 @@ fn copy_missing(
         copy_atomic(src, dst)?;
         staged.push(dst.clone());
     }
+    remember(nanosb_home, &staged)?;
     Ok(staged)
 }
 

@@ -330,6 +330,27 @@ fn an_older_helper_is_replaced_only_while_no_sandbox_runs() {
 }
 
 #[test]
+fn a_sandbox_started_just_before_the_replacement_keeps_the_helper() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static COUNTS: AtomicUsize = AtomicUsize::new(0);
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cfg(dir.path());
+    // Idle at the first count, busy at the recount under the spawn lock.
+    c.running_sandboxes = |_| usize::from(COUNTS.fetch_add(1, Ordering::SeqCst) > 0);
+    let old = FakeHelper::bind(c.helper_socket.clone(), PROTOCOL_VERSION, "0.3.1");
+    let mon = RuntimeMonitor::new(c);
+    let sp = FakeSpawner::default();
+    let st = FakeStopper {
+        outside: Mutex::new(Some(old)),
+        ..FakeStopper::default()
+    };
+    let hooks = RecHooks::default();
+    mon.check(&deps(&sp, &st, &hooks));
+    assert_eq!(*st.calls.lock().unwrap(), 0, "recounted before signalling");
+    assert_eq!(mon.status().unwrap().runtime_version, "0.3.1");
+}
+
+#[test]
 fn a_helper_as_new_as_the_installed_one_is_kept() {
     let dir = tempfile::tempdir().unwrap();
     let c = cfg(dir.path());
@@ -482,6 +503,37 @@ fn an_update_that_does_not_start_is_rolled_back() {
         hooks.notices.lock().unwrap().as_slice(),
         &["The runtime update did not start; the previous runtime was put back.".to_string()]
     );
+}
+
+#[test]
+fn a_fresh_install_that_does_not_start_counts_as_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = cfg(dir.path());
+    let home = c.nanosb_home.clone();
+    let bundle = Bundle {
+        helper: dir.path().join("bundle/nanosb-runtime"),
+        sidecar_dir: dir.path().join("bundle"),
+        resources: dir.path().join("res"),
+    };
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
+    let (sp, st, hooks) = (
+        FakeSpawner::default(),
+        FakeStopper::default(),
+        RecHooks::default(),
+    );
+    sp.then(Next::Fail("Error: bad build"));
+    assert_eq!(mon.check(&deps(&sp, &st, &hooks)), backoff_delay(1));
+    assert!(home.join("bin/nanosb-runtime").is_file(), "installed");
+    assert!(
+        hooks
+            .notices
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|n| !n.contains("put back")),
+        "nothing was put back"
+    );
+    assert_eq!(mon.state(), RuntimeState::Starting);
 }
 
 #[test]
