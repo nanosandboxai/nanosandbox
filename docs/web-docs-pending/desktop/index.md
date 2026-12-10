@@ -40,10 +40,13 @@ Download from the [latest release](https://github.com/nanosandboxai/nanosandbox/
   user needs access to `/dev/kvm`, as for the CLI.
 
 The runtime (`nanosb-runtime`, gvproxy, libkrunfw and the guest exec agent) is
-**bundled** — no separate install step. On first launch the app copies the
-runtime files it needs into `~/.nanosandbox` (or `$NANOSB_HOME`) **only where
-they are missing**. If you already installed the CLI or an SDK, the app uses
-that runtime instead of its bundled one.
+**bundled**, and the app manages it — no separate install step. On every
+launch it installs the bundled runtime into `~/.nanosandbox` (or
+`$NANOSB_HOME`), or updates an older one there; an update waits while
+sandboxes are running, and the app tells you so. If the CLI or an SDK
+installed a **newer** runtime, the app uses that one. The app starts the
+runtime, checks it every few seconds and restarts it if it stops; your
+sandboxes keep running while it restarts.
 
 > If a release was published without Apple notarization, macOS blocks the
 > first launch. Allow it under *System Settings → Privacy & Security*, or run
@@ -58,8 +61,11 @@ that runtime instead of its bundled one.
 
 Both live under `$NANOSB_HOME/desktop/` when `NANOSB_HOME` is set.
 
-If the runtime cannot start, a banner under the toolbar says why in one line
-(*Details* shows the helper, socket and log paths) with a *Retry* button. The
+While the runtime starts or restarts, the status bar says so and the app
+waits for it. If it cannot be started after three attempts, a banner under the
+toolbar says why in one line (*Details* shows the helper's last log line and
+paths) with **Restart runtime** and **Repair installation** (puts the bundled
+runtime files back, then restarts). The
 helper's own messages go to `~/.nanosandbox/logs/helper.log`. Keep
 `NANOSB_HOME` short: the runtime's socket, `$NANOSB_HOME/helper.sock`, must fit
 in 104 bytes on macOS (108 on Linux), and the app says so instead of starting
@@ -79,6 +85,5 @@ a helper that could not listen there.
   `~/.nanosandbox/sandboxes` has no readable `config.json`; remove the stray
   directory.
 - On Linux the ⌘ shortcuts use the Super key.
-- The bundled runtime helper keeps running after the app quits. Started from
-  an AppImage (or from the mounted `.dmg`), it runs from a temporary mount;
-  prefer the `.deb` / the app in Applications, or install the CLI.
+- The runtime helper keeps running after the app quits (the app starts it
+  from `~/.nanosandbox/bin`, where it installs the bundled runtime).

@@ -12,7 +12,9 @@ const boot = vi.hoisted(() => ({
   onWorkspace: null as ((s: unknown) => void) | null,
   project: null as { path: string; name: string; branch: string | null } | null,
   selected: [] as (string | null)[],
-  dialog: null as string | null
+  dialog: null as string | null,
+  runtimeCalls: [] as string[],
+  onRuntimeState: null as ((s: unknown) => void) | null
 }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => boot.dialog }));
@@ -26,6 +28,19 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       return boot.next;
     },
     onRuntime: async () => () => {},
+    onRuntimeState: async (cb: (s: unknown) => void) => {
+      boot.onRuntimeState = cb;
+      return () => {};
+    },
+    runtimeState: async () => ({ kind: "Running" }),
+    runtimeRestart: async () => {
+      boot.runtimeCalls.push("restart");
+      return bootstrapFixture().runtime;
+    },
+    runtimeRepair: async () => {
+      boot.runtimeCalls.push("repair");
+      return bootstrapFixture().runtime;
+    },
     sandboxesList: async () => {
       if (boot.listError) throw boot.listError;
       return [];
@@ -136,20 +151,25 @@ describe("nsb-shell", () => {
     el.remove();
   });
 
-  it("shows_unavailable_banner_with_retry", async () => {
+  it("shows_unavailable_banner_with_restart_and_repair", async () => {
     boot.next = null;
+    boot.runtimeCalls = [];
     boot.error = { code: "RuntimeUnavailable", message: "no helper on helper.sock" };
     const el = await mount();
     expect(text(el)).toContain("Runtime unavailable: no helper on helper.sock");
+    const buttons = [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>(".banner button") ?? [])];
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(["Restart runtime", "Repair installation"]);
+    expect(text(el)).not.toContain("Retry");
     boot.next = bootstrapFixture();
-    el.shadowRoot?.querySelector<HTMLButtonElement>(".banner button")?.click();
+    buttons[0].click();
     await vi.waitFor(() => expect(el.error).toBeNull());
+    expect(boot.runtimeCalls).toEqual(["restart"]);
     await el.updateComplete;
     expect(text(el)).not.toContain("Runtime unavailable");
     el.remove();
   });
 
-  it("unavailable_banner_shows_a_summary_and_details_and_keeps_retry", async () => {
+  it("unavailable_banner_shows_a_summary_and_details_and_keeps_its_actions", async () => {
     const { splitMessage, SUMMARY_MAX } = await import("../src/components/shell-banner");
     const message =
       "NANOSB_HOME path is too long for a Unix socket (188 bytes, limit 104). Use a shorter NANOSB_HOME.\nSocket: /private/tmp/a/very/long/home/helper.sock";
@@ -174,6 +194,57 @@ describe("nsb-shell", () => {
     const long = `started ${"/x".repeat(120)} but it did not answer`;
     const cut = splitMessage(long);
     expect([cut.summary.length, cut.summary.endsWith("…"), cut.details]).toEqual([SUMMARY_MAX, true, long]);
+  });
+
+  it("a_starting_runtime_shows_no_error_banner_and_says_so_in_the_status_bar", async () => {
+    boot.next = null;
+    boot.error = { code: "RuntimeUnavailable", message: "the runtime is starting — try again in a moment" };
+    const el = await mount();
+    el.applyRuntimeState({ kind: "Starting" });
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector(".banner")).toBeNull();
+    const bar = el.shadowRoot?.querySelector<Lit>("nsb-statusbar");
+    await bar?.updateComplete;
+    expect(text(bar as HTMLElement)).toContain("Starting the runtime…");
+    // Running: the app loads by itself.
+    boot.next = bootstrapFixture();
+    el.applyRuntimeState({ kind: "Running" });
+    await vi.waitFor(() => expect(el.bootstrap).not.toBeNull());
+    el.remove();
+  });
+
+  it("needs_attention_shows_the_reason_the_log_line_and_both_actions", async () => {
+    boot.next = bootstrapFixture();
+    boot.runtimeCalls = [];
+    const el = await mount();
+    el.applyRuntimeState({ kind: "Restarting", attempt: 1 });
+    el.applyRuntimeState({ kind: "NeedsAttention", reason: "Runtime helper exited: bind failed.", log_line: "Error: bind failed (EADDRINUSE)" });
+    await el.updateComplete;
+    const banner = el.shadowRoot?.querySelector<HTMLElement>(".banner");
+    expect(banner?.querySelector(".msg")?.textContent?.replace(/\s+/g, " ").trim()).toBe("Runtime needs attention: Runtime helper exited: bind failed.");
+    expect(banner?.querySelector("pre")?.textContent).toContain("Helper log: Error: bind failed (EADDRINUSE)");
+    const buttons = [...(banner?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+    buttons[1].click();
+    await vi.waitFor(() => expect(boot.runtimeCalls).toEqual(["repair"]));
+    el.remove();
+  });
+
+  it("a_restart_that_ends_well_says_runtime_restarted_and_reattaches_panes", async () => {
+    boot.next = bootstrapFixture();
+    const restarted = () => noticeStore.items.filter((n) => n.title === "Runtime restarted").length;
+    const before = restarted();
+    const el = await mount();
+    let reattached = 0;
+    const onRestarted = () => reattached++;
+    window.addEventListener("nsb-runtime-restarted", onRestarted);
+    el.applyRuntimeState({ kind: "Running" });
+    el.applyRuntimeState({ kind: "Restarting", attempt: 1 });
+    expect(restarted()).toBe(before);
+    el.applyRuntimeState({ kind: "Running" });
+    expect(restarted()).toBe(before + 1);
+    expect(reattached).toBe(1);
+    window.removeEventListener("nsb-runtime-restarted", onRestarted);
+    el.remove();
   });
 
   it("rail_shows_the_logo_above_the_workspace_item", async () => {

@@ -229,7 +229,7 @@ describe("plain-language errors", () => {
     [
       "no runtime",
       { code: "RuntimeUnavailable", message: "connect failed: /tmp/nanosb.sock: No such file" },
-      { title: "Could not stop web", detail: "The runtime is not running or cannot be reached. Retry, or restart the app." }
+      { title: "Could not stop web", detail: "The runtime could not be reached. It restarts by itself — try again in a moment." }
     ],
     ["timeout", { code: "RuntimeUnavailable", message: "timed out: stop web" }, { title: "Could not stop web", detail: "The runtime did not answer in time. Try again." }],
     [

@@ -7,6 +7,8 @@ import type { ApiError } from "./bindings/ApiError";
 import type { ApiErrorCode } from "./bindings/ApiErrorCode";
 import type { AppBootstrap } from "./bindings/AppBootstrap";
 import type { RuntimeUpdate } from "./bindings/RuntimeUpdate";
+import type { RuntimeState } from "./bindings/RuntimeState";
+import type { RuntimeStatus } from "./bindings/RuntimeStatus";
 import type { MetricsEvent } from "./bindings/MetricsEvent";
 import type { PruneReport } from "./bindings/PruneReport";
 import type { SandboxAction } from "./bindings/SandboxAction";
@@ -51,6 +53,8 @@ import type { SettingsPath } from "./bindings/SettingsPath";
 import type { SettingsSnapshot } from "./bindings/SettingsSnapshot";
 
 export const RUNTIME_EVENT = "app://runtime";
+/** The runtime's lifecycle state (desktop/src-tauri/src/runtime_sup.rs). */
+export const RUNTIME_STATE_EVENT = "app://runtime-state";
 export const SANDBOXES_EVENT = "app://sandboxes";
 export const METRICS_EVENT = "app://metrics";
 
@@ -99,6 +103,26 @@ export async function appBootstrap(): Promise<AppBootstrap> {
 export async function onRuntime(cb: (update: RuntimeUpdate) => void): Promise<UnlistenFn> {
   if (!inTauri()) return () => {};
   return listen<RuntimeUpdate>(RUNTIME_EVENT, (event) => cb(event.payload));
+}
+
+export async function onRuntimeState(cb: (state: RuntimeState) => void): Promise<UnlistenFn> {
+  if (!inTauri()) return () => {};
+  return listen<RuntimeState>(RUNTIME_STATE_EVENT, (event) => cb(event.payload));
+}
+
+/** The runtime's current lifecycle state. */
+export function runtimeState(): Promise<RuntimeState> {
+  return call<RuntimeState>("runtime_state");
+}
+
+/** Stop the helper on this app's socket and start it again (sandboxes keep running). */
+export function runtimeRestart(): Promise<RuntimeStatus> {
+  return call<RuntimeStatus>("runtime_restart");
+}
+
+/** Restore the bundled runtime files, then restart the helper. */
+export function runtimeRepair(): Promise<RuntimeStatus> {
+  return call<RuntimeStatus>("runtime_repair");
 }
 
 /** `invoke` with errors normalized to `ApiError` (outside Tauri: `RuntimeUnavailable`). */

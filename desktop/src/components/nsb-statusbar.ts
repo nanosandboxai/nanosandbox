@@ -3,11 +3,15 @@ import { boxSizing } from "../styles/shared";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { AppBootstrap } from "../ipc/bindings/AppBootstrap";
 import type { HostCapacityDto } from "../ipc/bindings/HostCapacityDto";
+import type { RuntimeState } from "../ipc/bindings/RuntimeState";
+import { isStarting, runtimeStateLabel } from "../runtime-state";
 import { gibShort, majorMinor } from "../format";
 
 export type ConnectionState = "connecting" | "connected" | "incompatible" | "unavailable";
 
-export function connectionState(bootstrap: AppBootstrap | null, error: ApiError | null): ConnectionState {
+export function connectionState(bootstrap: AppBootstrap | null, error: ApiError | null, runtime: RuntimeState | null = null): ConnectionState {
+  if (isStarting(runtime)) return "connecting";
+  if (runtime?.kind === "NeedsAttention") return "unavailable";
   if (error) return error.code === "RuntimeIncompatible" ? "incompatible" : "unavailable";
   if (!bootstrap) return "connecting";
   return bootstrap.runtime.compatible ? "connected" : "incompatible";
@@ -33,12 +37,15 @@ export class NsbStatusbar extends LitElement {
   static properties = {
     bootstrap: { attribute: false },
     error: { attribute: false },
+    runtimeState: { attribute: false },
     running: { type: Number },
     starting: { type: Number }
   };
 
   bootstrap: AppBootstrap | null = null;
   error: ApiError | null = null;
+  /** The runtime's lifecycle: Starting / Restarting / Needs attention replace the version. */
+  runtimeState: RuntimeState | null = null;
   /** Running sandboxes, or `null` before the list is known. */
   running: number | null = null;
   /** Starting sandboxes (shown when > 0). */
@@ -99,6 +106,8 @@ export class NsbStatusbar extends LitElement {
 
   private renderRuntime() {
     const rt = this.bootstrap?.runtime;
+    const label = runtimeStateLabel(this.runtimeState);
+    if (label) return html`${label}`;
     if (this.error) return html`runtime ${this.error.code === "RuntimeIncompatible" ? "incompatible" : "unavailable"}`;
     if (!rt) return html`runtime …`;
     const version = `runtime ${rt.runtime_version} · protocol ${majorMinor(rt.protocol_version)}`;
@@ -118,7 +127,7 @@ export class NsbStatusbar extends LitElement {
   }
 
   render() {
-    const state = connectionState(this.bootstrap, this.error);
+    const state = connectionState(this.bootstrap, this.error, this.runtimeState);
     const host = this.bootstrap?.host;
     return html`
       <span title=${state}><span class="dot ${DOT[state]}"></span> ${this.renderRuntime()}</span>

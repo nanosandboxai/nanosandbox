@@ -392,6 +392,27 @@ describe("nsb-terminal", () => {
     el.remove();
   });
 
+  it("a_session_cut_by_a_runtime_restart_reopens_when_it_answers_again", async () => {
+    const el = await mountPane();
+    const paneId = ipc.opened.at(-1)?.paneId ?? -1;
+    const opens = () => ipc.opened.filter((o) => o.paneId === paneId).length;
+    // A clean exit is not reopened.
+    ipc.onExit?.({ pane_id: paneId, code: 0, error: null, bytes: 0 });
+    window.dispatchEvent(new Event("nsb-runtime-restarted"));
+    await tick();
+    expect(opens()).toBe(1);
+    // A stream lost without an exit status is.
+    ipc.onExit?.({ pane_id: paneId, code: null, error: "connection reset by peer", bytes: 0 });
+    window.dispatchEvent(new Event("nsb-runtime-restarted"));
+    await vi.waitFor(() => expect(opens()).toBe(2));
+    expect(writtenText()).toContain("[reconnecting…]");
+    // Once reopened, a further restart event does nothing.
+    window.dispatchEvent(new Event("nsb-runtime-restarted"));
+    await tick();
+    expect(opens()).toBe(2);
+    el.remove();
+  });
+
   it("acks_the_cumulative_rendered_total", async () => {
     ipc.acks = [];
     const el = await mountPane();

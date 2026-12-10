@@ -14,7 +14,8 @@
 # `tauri build --config src-tauri/tauri.bundle.conf.json` then places the
 # sidecars next to the app executable (where runtime_mgr::bundled_runtime_path
 # looks) and the resources under <resource dir>/runtime/ (where
-# bundled::stage copies them into $NANOSB_HOME on first launch).
+# bundled::install installs or updates them, with the helper, in $NANOSB_HOME
+# at launch).
 #
 # Only the versioned firmware (libkrunfw.5.dylib / libkrunfw.so.5) is copied,
 # never an unversioned alias, so the installer does not carry it twice. The

@@ -17,18 +17,35 @@ export function splitMessage(message: string): { summary: string; details: strin
   return { summary, details: summary === full ? null : full };
 }
 
+export interface BannerAction {
+  label: string;
+  run: () => void;
+  disabled?: boolean;
+}
+
 /**
  * An error banner: `prefix: summary` on one line, a "Details" disclosure with
- * the full message when the summary leaves something out, and one action
- * button (Retry, Dismiss) at the right end.
+ * the full message when the summary leaves something out, and its action
+ * buttons (Retry; Restart runtime, Repair installation) at the right end.
  */
-export function errorBanner(prefix: string | null, message: string, action: { label: string; run: () => void }): TemplateResult {
+export function errorBanner(prefix: string | null, message: string, actions: BannerAction | BannerAction[]): TemplateResult {
   const { summary, details } = splitMessage(message);
+  const list = Array.isArray(actions) ? actions : [actions];
   return html`<div class="banner err" role="alert">
     <span class="msg">${prefix ? `${prefix}: ` : ""}${summary}</span>
     ${details === null ? nothing : html`<details><summary>Details</summary><pre>${details}</pre></details>`}
-    <button class="btn ghost" @click=${action.run}>${action.label}</button>
+    <span class="actions">
+      ${list.map((a) => html`<button class="btn ghost" ?disabled=${a.disabled ?? false} @click=${a.run}>${a.label}</button>`)}
+    </span>
   </div>`;
+}
+
+/**
+ * The message for a runtime that needs attention: its reason, and the
+ * helper's own last log line under Details when it adds something.
+ */
+export function attentionMessage(reason: string, logLine: string | null): string {
+  return logLine && !reason.includes(logLine) ? `${reason}\nHelper log: ${logLine}` : reason;
 }
 
 /** The shell's banner row (warnings and errors under the title bar). */
@@ -56,7 +73,9 @@ export const bannerStyles = css`
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .banner .btn {
+  .banner .actions {
+    display: flex;
+    gap: 6px;
     margin-left: auto;
   }
   .banner details {

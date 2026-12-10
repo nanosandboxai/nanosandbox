@@ -8,6 +8,8 @@
 import type { ApiError } from "./ipc/bindings/ApiError";
 import { toApiError } from "./ipc/client";
 import { notify, type Notice, type NoticeAction } from "./notices";
+import type { RuntimeState } from "./ipc/bindings/RuntimeState";
+import { currentRuntimeState } from "./runtime-state";
 
 /** Ask the shell to show a Settings section (the "Open storage" action). */
 export const OPEN_SETTINGS_EVENT = "nsb-open-settings";
@@ -65,6 +67,26 @@ function admission(message: string): Omit<HumanError, "raw"> | null {
   return null;
 }
 
+/**
+ * Why the runtime could not be reached, by what it is doing (the app starts
+ * and restarts it by itself): starting / restarting, the reason it needs
+ * attention, else the core's own words. Never "restart the app".
+ */
+export function unavailableSentence(state: RuntimeState | null, message = ""): string {
+  switch (state?.kind) {
+    case "Starting":
+      return "The runtime is starting — this takes a moment.";
+    case "Restarting":
+      return "The runtime is restarting — this takes a moment.";
+    case "NeedsAttention":
+      return plainMessage(state.reason) || "The runtime needs attention. Restart it, or repair the installation.";
+    default: {
+      const own = plainMessage(message);
+      return /restarting|starting/i.test(own) ? own : "The runtime could not be reached. It restarts by itself — try again in a moment.";
+    }
+  }
+}
+
 /** One sentence per class of failure, by the code and the message's own prefix. */
 function sentence(e: ApiError): string {
   const m = e.message.toLowerCase();
@@ -73,7 +95,7 @@ function sentence(e: ApiError): string {
   }
   if (/^timed out:|^timeout:|timed out/.test(m)) return "The runtime did not answer in time. Try again.";
   if (e.code === "RuntimeUnavailable" || /^connect failed:|^transport:/.test(m)) {
-    return "The runtime is not running or cannot be reached. Retry, or restart the app.";
+    return unavailableSentence(currentRuntimeState(), e.message);
   }
   if (e.code === "RuntimeIncompatible") return "The runtime is incompatible with this app. Update Nanosandbox.";
   if (e.code === "NotFound" || m.startsWith("not_found:")) {

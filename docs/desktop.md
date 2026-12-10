@@ -43,8 +43,10 @@ Download the installer from the GitHub release (`v<VERSION>`):
   must be accessible, as for the CLI.
 
 The app **bundles the runtime** (`nanosb-runtime`, `gvproxy`, `libkrunfw`,
-`exec-agent`); no separate install is needed. If the CLI or an SDK already
-installed a runtime, the app uses that one (see [Runtime](#runtime)).
+`exec-agent`) and manages it: it installs or updates it into
+`$NANOSB_HOME`, starts it, and restarts it if it stops; no separate install
+is needed. An installed runtime newer than the app's (CLI or SDK) wins (see
+[Runtime](#runtime)).
 
 When a release is cut without the Apple signing secrets, the macOS app is
 **ad-hoc signed** (with the hypervisor entitlement) and not notarized:
@@ -71,8 +73,8 @@ npm --prefix desktop run build            # type-check + production frontend bui
 ```
 
 A dev build has no bundled runtime: it uses an installed one
-(`NANOSB_RUNTIME_BIN`, `$NANOSB_HOME/bin`, `PATH`) or shows "runtime
-unavailable".
+(`NANOSB_RUNTIME_BIN`, `$NANOSB_HOME/bin`, `PATH`) or, with none, shows
+"Runtime needs attention" with the reason.
 
 ### UI kit
 
@@ -173,10 +175,13 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 
 | Rust module | Role |
 |---|---|
-| `runtime_mgr` | Find / probe / spawn the `nanosb-runtime` helper; protocol range `>=1.0.0, <2.0.0`; capabilities gate UI |
+| `runtime_mgr` | Find / probe / spawn the `nanosb-runtime` helper (20 s to answer); protocol range `>=1.0.0, <2.0.0`; capabilities gate UI |
+| `runtime_sup`, `commands::runtime` | The runtime's lifecycle while the app is open: install/update at launch, start, replace an older idle helper, health check every 5 s and on focus, restart with backoff, `RuntimeState` (`app://runtime-state`), `runtime_state` / `runtime_restart` / `runtime_repair` |
+| `preflight` | Checks before a start, each with a plain fix: hypervisor entitlement (ad-hoc re-sign of `$NANOSB_HOME/bin/nanosb-runtime`), `libkrunfw` present and loadable, `gvproxy` executable, free disk |
+| `helper_stop` | Stop the helper serving this app's socket (its peer pid: `SIGTERM`, then `SIGKILL` after 5 s) |
 | `helper_diag` | Helper start-up diagnostics: the `sun_path` limit check, `$NANOSB_HOME/logs/helper.log` and its last line in start-up errors |
 | `backoff` | Exponential retry (1 s → 30 s) with one log line per state change, for the launch-time restore |
-| `bundled` | First-launch staging of the bundled runtime files into `$NANOSB_HOME` |
+| `bundled` | Install / update / repair of the bundled runtime in `$NANOSB_HOME` (version compare, atomic replace with `.prev`, never while a sandbox runs) |
 | `new_agent`, `agents` | New sandbox (`/add` as a form) over the shared FFI-free create path (`nanosb_host::agent::create_agent`); `/kill` + project-clone teardown |
 | `import`, `commands::import` | Import sandbox.yml (`import_preview`, `import_apply`): the `nanosb apply` path shared with the CLI (`nanosb_host::apply`) |
 | `pty_bridge`, `commands::pty` | Terminal fast path: supervisor `exec_pty` → coalesced bytes → `tauri::ipc::Channel` → `xterm.write` (see `desktop/bench/pty.md`) |
@@ -194,16 +199,99 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 
 ### Runtime
 
-Resolution follows the SDK `ManagedRuntime`: `NANOSB_RUNTIME_BIN` →
-`$NANOSB_HOME/bin/nanosb-runtime` → `PATH` → the bundled sidecar. A helper
-already answering `hello` on `$NANOSB_HOME/helper.sock` is reused, compatible or
-not; the app never replaces or kills another client's helper. Only when
-nothing is listening does it take `$NANOSB_HOME/helper.spawn.lock` and spawn
-`nanosb-runtime serve` detached (it outlives the app). In that case the bundled
-helper is preferred over one from `$NANOSB_HOME/bin` or `PATH` when it is newer
-(`nanosb-runtime --version`; a 0.3.0 helper has no `--version` and counts as
-older); an explicit `NANOSB_RUNTIME_BIN` always wins. A running helper is never
-replaced, even by a newer bundled one.
+The desktop owns the runtime's lifecycle while it is open
+(`runtime_sup`): it installs or updates the bundled runtime, starts the
+helper, and supervises it. The helper stays the shared front door: the CLI,
+TUI and SDKs use the same `$NANOSB_HOME/helper.sock`, and nothing in the
+protocol or `SandboxSpec` changed.
+
+**Install and update (every launch).** A packaged app compares its bundled
+helper with `$NANOSB_HOME/bin/nanosb-runtime` (`nanosb-runtime --version`; a
+0.3.0 helper has no `--version` and counts as older; `gvproxy`, `libkrunfw`,
+the exec agent and `entitlements.plist` ship with their helper and take its
+version):
+
+- bundle **newer** (or nothing installed): every file that differs is
+  replaced atomically (temp file + rename) into `bin/`, `libs/`,
+  `guest-bin/`; the file it replaces is kept as `<name>.prev` until the new
+  helper answers, then removed — or put back if the new helper never starts
+  ("The runtime update did not start; the previous runtime was put back.").
+  Never while a sandbox runs (those files are in use): the update waits, says
+  "Runtime x.y.z is ready to install. It installs by itself once no sandbox is
+  running.", and is retried at every health check. There must be room on the
+  disk for the files plus 64 MB.
+- same version, or an installed runtime **newer** than the bundle, or a
+  bundle whose version cannot be read: only **missing** files are copied; the
+  installed runtime wins.
+
+A dev build has no bundle and installs nothing.
+
+**Pre-flight checks** run before a helper is started, each with a plain fix:
+on macOS the helper must carry the hypervisor entitlement — one under
+`$NANOSB_HOME/bin` is re-signed ad hoc with `$NANOSB_HOME/entitlements.plist`
+(like the SDK provisioner), any other one is reported with the `codesign`
+command; `libkrunfw` must be present where the runtime looks
+(`$NANOSB_HOME/libs` first) and start like a Mach-O/ELF library; `gvproxy`
+must be executable (one under `$NANOSB_HOME/bin` gets its `x` bits back); and
+the disk needs free space (under 1 GB: a warning; under 50 MB: the start
+stops with "Free up disk space, then restart the runtime."). Warnings are
+shown once as notifications; the helper still starts.
+
+**Start.** Resolution follows the SDK `ManagedRuntime`: `NANOSB_RUNTIME_BIN` →
+`$NANOSB_HOME/bin/nanosb-runtime` → `PATH` → the bundled sidecar (preferred
+over an installed one when it is newer; an explicit `NANOSB_RUNTIME_BIN`
+always wins). A helper already answering `hello` on `$NANOSB_HOME/helper.sock`
+is reused. Only when nothing is listening does the app take
+`$NANOSB_HOME/helper.spawn.lock` and spawn `nanosb-runtime serve` detached (it
+outlives the app), giving it **20 s** to answer. The window opens at once:
+after 0.5 s the status bar says "Starting the runtime…", and pages wait
+(loading, not an error) until it answers.
+
+A running helper **older** than the installed one (decision R2) is replaced
+automatically only while **no sandbox runs** (`$NANOSB_HOME/sandboxes/*` with
+a live supervisor): the app stops it gracefully and starts the new one. With
+sandboxes running it keeps using it (the "older than this app" warning stays)
+and **Restart runtime** (`runtime_restart`) replaces it on request. The app
+stops only the helper serving its own socket: the process is the socket's
+peer (`LOCAL_PEERPID` / `SO_PEERCRED`), sent `SIGTERM` (then `SIGKILL` after
+5 s), never a process found by name. An incompatible helper (protocol outside
+1.x) is reported, not replaced.
+
+**Sandboxes survive a helper restart.** Each sandbox's supervisor calls
+`setsid` when it starts and is a separate process the helper only spawned
+(it keeps no handle and no in-memory state; `list` reads
+`$NANOSB_HOME/sandboxes`), so stopping the helper signals only its own pid
+and the next helper lists the same sandboxes. Streams proxied through the old
+helper (terminals, log follows) end; the panes reopen them when the runtime
+answers again (`runtime_sup_tests::supervisors_survive_a_helper_restart`
+checks this with a fake helper whose "supervisor" is in its own session).
+
+**Supervise.** A health check pings the helper every 5 s and when the window
+gets focus. If it stops answering or exits, the app starts it again with
+backoff — 1 s, 2 s, 5 s, 10 s, then every 30 s — and the state goes
+`Running` → `Restarting {attempt}` → `Running` with a calm "Runtime
+restarted" notification; the watchers resume and the panes whose stream was
+cut reconnect. After 3 failed attempts the state is `NeedsAttention {reason,
+log_line}`: a banner with the reason, the helper's own last log line under
+*Details*, **Restart runtime** and **Repair installation** (`runtime_repair`:
+restore every bundled file that differs, whatever the versions, then
+restart; a dev build says it has no bundle) — never "restart the app". The
+app keeps retrying every 30 s meanwhile. A cause only the user can fix (no
+helper found, a socket path that is too long, a full disk, an incompatible
+helper) needs attention at once.
+
+Commands made while the runtime starts or restarts **wait** for it (up to
+10 s; `app_bootstrap` up to 25 s) instead of failing at once; a call that
+finds the helper gone asks for a check and waits the same way. Only when the
+wait runs out does it fail, worded by the state: "The runtime is restarting —
+this takes a moment." (or *starting*, or the reason it needs attention).
+
+| `RuntimeState` (`app://runtime-state`, `runtime_state`) | Status bar | Banner |
+|---|---|---|
+| `Starting` | Starting the runtime… | — |
+| `Running` | runtime x.y.z · protocol 1.0 | outdated / incompatible warnings only |
+| `Restarting { attempt }` | Restarting the runtime… | — |
+| `NeedsAttention { reason, log_line }` | Runtime needs attention | reason, *Details* (log line), Restart runtime, Repair installation |
 
 **Start-up errors.** Before probing or spawning, the app checks that
 `$NANOSB_HOME/helper.sock` fits a Unix socket address (`sun_path`: 104 bytes on
@@ -215,10 +303,9 @@ never get `SIGPIPE` once the app quits; the file is truncated before a spawn
 once it passes 1 MiB). When the helper exits before answering, the error says
 so at once with the last line it wrote since the spawn (e.g. "Runtime helper
 exited: … path must be shorter than SUN_LEN."); when it keeps running but does
-not answer within 3 s, the error quotes that line too. Errors carry a one-line
-summary, then the helper, socket and log paths on further lines: the runtime
-banner shows the summary with a *Details* disclosure for the rest, and Retry.
-While the runtime is unavailable at launch, the workspace restore retries with
+not answer within 20 s, the error quotes that line too. Errors carry a one-line
+summary, then the helper, socket and log paths on further lines. While the
+runtime is unavailable at launch, the workspace restore retries with
 exponential backoff (1 s, doubling to 30 s) and logs one line per state
 change, not one per attempt.
 
@@ -230,12 +317,6 @@ the Workspace drawer) needs the helper's `fs_write_relay` capability (a 0.3.0
 helper drops the upload's data frames, so every upload through it would hang):
 without it the Upload buttons are disabled with that reason as their tooltip,
 and the commands refuse with `Unsupported`.
-
-The helper and its supervisors find `gvproxy`, `libkrunfw` and the exec agent
-under `$NANOSB_HOME` (`bin/`, `libs/`, `guest-bin/`), where `scripts/install.sh`
-and the SDK provisioner put them. On launch, a packaged app copies every bundled
-file that is **missing** there (atomically); it never replaces an existing
-file, so an installed runtime always wins.
 
 ### Data paths
 
@@ -367,7 +448,8 @@ results, settings fallbacks, commit-poller messages), which arrive as info.
 
 Errors are worded plainly (`desktop/src/errors.ts`): the title says what
 failed ("Could not remove pgdata"), the detail one sentence for the class of
-failure (the runtime is not running or cannot be reached; it did not answer
+failure (the runtime is starting or restarting — "this takes a moment" — or
+the reason it needs attention, never "restart the app"; it did not answer
 in time; permission denied; not found; the runtime's own reason for a
 conflict). Runtime admission refusals get their own title: disk full →
 *Not enough disk space to start a sandbox*, "785 MB free, 2 GB needed.", with
@@ -474,8 +556,8 @@ Every choice is saved by the Rust core to `settings.json` (see
   `app-wide → provider keys (app env → login shell → Keychain) → sandbox env
   file → sandbox variables → --use-env`.
 - **Runtime & storage** — runtime and protocol version, where the helper came
-  from, its socket and capabilities (read-only: the helper is shared, so there
-  is no restart), the outdated-runtime warning, and the data folders
+  from, its socket and capabilities (read-only here; Restart runtime and
+  Repair installation are on the runtime banner), the outdated-runtime warning, and the data folders
   (`$NANOSB_HOME`, `$NANOSB_HOME/desktop` with `workspace.json`, `recent.json`
   and `settings.json`, `$NANOSB_HOME/sandboxes`) with *Reveal* / *Copy*;
   **Disk usage** under `$NANOSB_HOME` as a bar by directory (`/disk`'s
@@ -1211,10 +1293,9 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   to 5 minutes for its sandbox to run).
 - **Unsigned releases.** Without the Apple secrets the macOS build is ad-hoc
   signed and not notarized (see [Install](#install)).
-- **AppImage / mounted `.dmg`.** The bundled helper is started detached and
-  outlives the app; started from an AppImage (or an app run from the mounted
-  `.dmg`) it runs from a temporary mount that goes away. Prefer the `.deb` /
-  the app in Applications, or install the CLI runtime so the app uses that.
-- **Bundled files never update an installed runtime.** First-launch staging
-  only fills missing files in `$NANOSB_HOME`; an older installed `gvproxy` or
-  `libkrunfw` keeps being used.
+- **The helper outlives the app.** The app starts it detached from
+  `$NANOSB_HOME/bin` (where it installs the bundled runtime), so it keeps
+  serving the CLI, TUI and SDKs after the app quits; stopping it on quit is
+  not implemented yet. If the install could not run (e.g. a full disk), the
+  bundled helper is started from the app bundle itself — from an AppImage or
+  the mounted `.dmg` that is a temporary mount.

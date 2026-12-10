@@ -6,12 +6,16 @@ import {
   metricsSubscribe,
   onMetrics,
   onRuntime,
+  onRuntimeState,
   onSandboxes,
   paneAttach,
   projectBranches,
   projectCurrent,
   projectSelect,
   recentProjects,
+  runtimeRepair,
+  runtimeRestart,
+  runtimeState,
   sandboxesList,
   toApiError,
   viewVisibility
@@ -22,6 +26,8 @@ import { applyPatch, runningCount, startingCount } from "../sandboxes";
 import type { ApiError } from "../ipc/bindings/ApiError";
 import type { AppBootstrap } from "../ipc/bindings/AppBootstrap";
 import type { RuntimeUpdate } from "../ipc/bindings/RuntimeUpdate";
+import type { RuntimeState } from "../ipc/bindings/RuntimeState";
+import { RUNTIME_RESTARTED_EVENT, isRecovery, isStarting, setCurrentRuntimeState } from "../runtime-state";
 import { ago, outdatedMessage } from "../format";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
@@ -40,12 +46,12 @@ import "./nsb-titlebar";
 import "./nsb-workspace";
 import { renderPage } from "./shell-pages";
 import { windowAction } from "../window";
-import { noticeStore } from "../notices";
+import { noticeStore, notify } from "../notices";
 import { OPEN_SETTINGS_EVENT, errorText, notifyError, type SettingsTarget } from "../errors";
 import type { NsbSettings } from "./nsb-settings";
 import "./nsb-app-toaster";
 import { pickManifest } from "./nsb-import-sheet";
-import { bannerStyles, errorBanner, incompatibleMessage } from "./shell-banner";
+import { attentionMessage, bannerStyles, errorBanner, incompatibleMessage, type BannerAction } from "./shell-banner";
 import { settings } from "../settings";
 import { setHostLimits } from "../validation";
 import type { RecentProject } from "./nsb-first-run";
@@ -89,6 +95,8 @@ export class NsbShell extends LitElement {
   static properties = {
     bootstrap: { attribute: false },
     error: { attribute: false },
+    runtimeState: { attribute: false },
+    runtimeBusy: { state: true },
     view: {},
     recentProjects: { attribute: false },
     recentEntries: { attribute: false },
@@ -104,6 +112,10 @@ export class NsbShell extends LitElement {
 
   bootstrap: AppBootstrap | null = null;
   error: ApiError | null = null;
+  /** The runtime's lifecycle (`app://runtime-state`), null before the first. */
+  runtimeState: RuntimeState | null = null;
+  /** A Restart runtime / Repair installation is in flight. */
+  runtimeBusy = false;
   view: ViewKey = "workspace";
   /** Recent projects for the empty Workspace. */
   recentProjects: RecentProject[] = [];
@@ -228,11 +240,19 @@ export class NsbShell extends LitElement {
   private async subscribe(): Promise<void> {
     const unlisteners = await Promise.all([
       onRuntime((u) => this.applyRuntimeUpdate(u)),
+      onRuntimeState((st) => this.applyRuntimeState(st)),
       onSandboxes((patch) => (this.sandboxes = applyPatch(this.sandboxes, patch))),
       onMetrics((m) => (this.metrics = { ...this.metrics, [m.name]: m }))
     ]);
     if (this.isConnected) this.unlisten = unlisteners;
     else for (const un of unlisteners) un();
+    // A state pushed before the listener existed.
+    try {
+      const st = await runtimeState();
+      if (this.runtimeState === null) this.applyRuntimeState(st);
+    } catch (err) {
+      console.info(`nanosb: no runtime state yet: ${toApiError(err).message}`);
+    }
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
@@ -523,12 +543,56 @@ export class NsbShell extends LitElement {
     }
   }
 
+  /**
+   * The runtime's lifecycle state: a restart that ended well says so
+   * ("Runtime restarted") and reattaches the panes; the first Running after
+   * a failed bootstrap loads the app.
+   */
+  applyRuntimeState(next: RuntimeState): void {
+    const prev = this.runtimeState;
+    this.runtimeState = next;
+    setCurrentRuntimeState(next);
+    if (next.kind !== "Running") return;
+    if (isRecovery(prev, next)) {
+      notify({ tone: "success", title: "Runtime restarted", source: "runtime" });
+      window.dispatchEvent(new Event(RUNTIME_RESTARTED_EVENT));
+    }
+    if (!this.bootstrap) void this.load();
+    else if (prev !== null && prev.kind !== "Running") void this.loadSandboxes();
+  }
+
+  /** Restart runtime / Repair installation (the banner's actions). */
+  private async runtimeAction(what: "restart" | "repair"): Promise<void> {
+    if (this.runtimeBusy) return;
+    this.runtimeBusy = true;
+    try {
+      await (what === "restart" ? runtimeRestart() : runtimeRepair());
+      if (!this.bootstrap || this.error) await this.load();
+    } catch (err) {
+      notifyError(what === "restart" ? "Could not restart the runtime" : "Could not repair the installation", err, { source: "runtime" });
+    } finally {
+      this.runtimeBusy = false;
+    }
+  }
+
+  private runtimeActions(): BannerAction[] {
+    return [
+      { label: "Restart runtime", run: () => void this.runtimeAction("restart"), disabled: this.runtimeBusy },
+      { label: "Repair installation", run: () => void this.runtimeAction("repair"), disabled: this.runtimeBusy }
+    ];
+  }
+
   private renderBanner() {
+    const st = this.runtimeState;
+    if (st?.kind === "NeedsAttention") {
+      return errorBanner("Runtime needs attention", attentionMessage(st.reason, st.log_line), this.runtimeActions());
+    }
     if (this.error?.code === "RuntimeIncompatible") {
       return html`<div class="banner warn" role="alert">${incompatibleMessage(null)}</div>`;
     }
-    if (this.error) {
-      return errorBanner("Runtime unavailable", this.error.message, { label: "Retry", run: () => void this.load() });
+    // Starting / restarting: the status bar says so; pages show loading.
+    if (this.error && !isStarting(st)) {
+      return errorBanner("Runtime unavailable", this.error.message, this.runtimeActions());
     }
     if (this.sandboxesError) {
       return errorBanner("Could not load sandboxes", errorText(this.sandboxesError), { label: "Retry", run: () => void this.loadSandboxes() });
@@ -614,6 +678,7 @@ export class NsbShell extends LitElement {
       <nsb-statusbar
         .bootstrap=${this.bootstrap}
         .error=${this.error}
+        .runtimeState=${this.runtimeState}
         .running=${this.bootstrap ? runningCount(this.sandboxes) : null}
         .starting=${startingCount(this.sandboxes)}
       ></nsb-statusbar>

@@ -6,6 +6,7 @@ import type { LogEvent } from "../ipc/bindings/LogEvent";
 import type { LogLineDto } from "../ipc/bindings/LogLineDto";
 import type { LogsHandle } from "../ipc/bindings/LogsHandle";
 import { appendLines, formatLogLine } from "../drawer";
+import { RUNTIME_RESTARTED_EVENT } from "../runtime-state";
 
 /** How long new lines are batched before a render (ms). */
 const FLUSH_MS = 50;
@@ -77,8 +78,19 @@ export class NsbLogView extends LitElement {
     }
   `;
 
+  /** The runtime answers again after a restart: follow again if its stream was cut. */
+  private readonly onRuntimeRestarted = () => {
+    if (this.active && !this.following && (this.error !== null || (this.ended !== null && this.ended !== ""))) void this.restart();
+  };
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener(RUNTIME_RESTARTED_EVENT, this.onRuntimeRestarted);
+  }
+
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    window.removeEventListener(RUNTIME_RESTARTED_EVENT, this.onRuntimeRestarted);
     this.stop();
   }
 

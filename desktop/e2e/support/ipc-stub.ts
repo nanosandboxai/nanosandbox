@@ -35,6 +35,7 @@ import { VolumesStub, drawerHandle, stalledPull } from "./stub-drawer";
 import { stubCommand, stubConfirm } from "./stub-commands";
 import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
 import { PagesStub } from "./stub-pages";
+import { RuntimeStub } from "./stub-runtime";
 import { SettingsStub } from "./stub-settings";
 import { STUB_MANIFEST, importHandle } from "./stub-import";
 import { channelId } from "./channel";
@@ -415,6 +416,7 @@ class StubBackend {
   private readonly rows: SandboxRow[];
   private nextId = 6;
   private readonly pages: PagesStub;
+  private readonly runtime = new RuntimeStub(BOOTSTRAP.runtime);
   private readonly settings = new SettingsStub();
   private readonly volumes: VolumesStub;
 
@@ -600,6 +602,8 @@ class StubBackend {
       case "palette_complete":
         return paletteItems(String(args.input ?? ""), this.snap.panes);
       default: {
+        const runtime = this.runtime.handle(cmd);
+        if (runtime !== undefined) return runtime;
         const page = this.pages.handle(cmd, args);
         if (page !== undefined) return page;
         const volume = this.volumes.handle(cmd, args);

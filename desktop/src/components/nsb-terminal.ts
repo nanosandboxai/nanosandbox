@@ -13,6 +13,7 @@ import type { ApiError } from "../ipc/bindings/ApiError";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
 import { extractUrls, offerableAuthUrls, urlDedupKey } from "../urls";
 import { THEME_EVENT } from "../theme";
+import { RUNTIME_RESTARTED_EVENT } from "../runtime-state";
 import { onSettings, settings, xtermOptions } from "../settings";
 
 /** Acknowledge rendered output once this much is pending (or after ACK_DELAY_MS). */
@@ -163,6 +164,8 @@ export class NsbTerminal extends LitElement {
   /** An open was started at least once. */
   private everOpened = false;
   private exited = false;
+  /** The session ended without an exit status (its stream was lost, e.g. the runtime restarted). */
+  private lost = false;
   private closed = false;
   /** Bumped per open so late output of an earlier session is ignored. */
   private session = 0;
@@ -178,6 +181,10 @@ export class NsbTerminal extends LitElement {
   private readonly acks = new AckBatcher((total) => {
     ptyAck(this.paneId, total).catch((err: unknown) => this.warn("pty_ack", err));
   });
+  /** The runtime answers again after a restart: reopen a session it cut. */
+  private readonly onRuntimeRestarted = () => {
+    if (this.lost && !this.closed) void this.reconnect();
+  };
   private readonly onTheme = () => {
     if (this.term) this.term.options.theme = xtermTheme(this);
   };
@@ -251,6 +258,7 @@ export class NsbTerminal extends LitElement {
     this.observer = new ResizeObserver(() => this.scheduleResize());
     this.observer.observe(this);
     window.addEventListener(THEME_EVENT, this.onTheme);
+    window.addEventListener(RUNTIME_RESTARTED_EVENT, this.onRuntimeRestarted);
     this.unlistenSettings = onSettings(() => this.applySettings());
     void this.listenAndOpen();
   }
@@ -288,6 +296,7 @@ export class NsbTerminal extends LitElement {
     const session = ++this.session;
     this.opened = false;
     this.exited = false;
+    this.lost = false;
     this.received = 0;
     this.pendingExit = null;
     this.acks.reset();
@@ -387,6 +396,7 @@ export class NsbTerminal extends LitElement {
     if (exit.pane_id !== this.paneId) return;
     this.opened = false;
     this.exited = true;
+    this.lost = exit.code === null;
     this.dropPendingInput();
     this.pendingExit = exit;
     this.finishExit();
@@ -405,6 +415,7 @@ export class NsbTerminal extends LitElement {
 
   private fail(error: ApiError): void {
     this.exited = true;
+    this.lost = error.code === "RuntimeUnavailable";
     this.dropPendingInput();
     this.term?.write(`\x1b[31m${errorText(error)}\x1b[0m\r\n`);
     this.dispatchEvent(new CustomEvent<ApiError>("nsb-pty-error", { detail: error, bubbles: true, composed: true }));
@@ -450,6 +461,7 @@ export class NsbTerminal extends LitElement {
     this.observer = null;
     if (this.resizeTimer !== null) clearTimeout(this.resizeTimer);
     window.removeEventListener(THEME_EVENT, this.onTheme);
+    window.removeEventListener(RUNTIME_RESTARTED_EVENT, this.onRuntimeRestarted);
     this.unlistenSettings?.();
     this.unlistenSettings = null;
     this.acks.dispose();

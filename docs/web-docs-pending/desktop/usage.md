@@ -6,9 +6,14 @@
 The status bar shows the runtime and protocol version with a connection dot,
 running/starting counts and host CPU/RAM. On launch the app reuses a runtime
 helper that is already running (started by the TUI, an SDK or an earlier app
-run); if none is running, it starts one in the background. A helper with an
-incompatible protocol version is reported, never replaced. Views whose
-protocol capability the runtime lacks show a notice instead of failing.
+run); if none is running, it starts one in the background ("Starting the
+runtime…"). An older helper is replaced by the app's runtime when no sandbox
+is running; otherwise the app keeps it and offers *Restart runtime*. If the
+helper stops, the app restarts it ("Restarting the runtime…", then a
+"Runtime restarted" notification) and your terminals reconnect; sandboxes
+keep running. A helper with an incompatible protocol version is reported,
+never replaced. Views whose protocol capability the runtime lacks show a
+notice instead of failing.
 
 ## Workspace
 
@@ -357,8 +362,8 @@ matching setting and highlights it. Everything you change is saved at once in
   sandbox's env file, the sandbox's own variables, `--use-env`.
 - **Runtime & storage** — the runtime the app is connected to (version,
   protocol, whether the app started it or it was already running, socket,
-  capabilities — the runtime is shared with the CLI, TUI and SDKs, so the app
-  never restarts it) and the folders it uses (`~/.nanosandbox`,
+  capabilities; the runtime is shared with the CLI, TUI and SDKs, and the
+  app restarts it only when it stops or you ask from the runtime banner) and the folders it uses (`~/.nanosandbox`,
   `~/.nanosandbox/desktop` with `workspace.json`, `recent.json` and
   `settings.json`, and `~/.nanosandbox/sandboxes` with each sandbox's logs),
   each with *Reveal* and *Copy*; how much disk Nanosandbox uses, by folder,
