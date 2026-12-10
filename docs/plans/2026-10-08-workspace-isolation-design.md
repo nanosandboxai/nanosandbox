@@ -141,7 +141,8 @@ profile dynamically from `rootfs_path`, `mounts`, `extra_mounts`,
 (allow file-write* (subpath "<each RW mount host_path>"))
 (allow file-read*  (subpath "<firmware dir>"))  ; libkrunfw dylib: the dir it loads from
                                                 ; (first of $NANOSB_HOME/libs, ~/.nanosandbox/libs,
-                                                ;  /opt/homebrew/lib, /usr/local/lib holding it)
+                                                ;  /opt/homebrew/lib, /usr/local/lib holding it),
+                                                ; plus its symlink target's dir (Homebrew Cellar)
 (allow file-read*  (subpath "/System/Library") (subpath "/usr/lib")
                     (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random"))
 (allow file-write* (literal "<gvproxy.sock>") (literal "<vsock.sock>") (literal "<console.log>"))

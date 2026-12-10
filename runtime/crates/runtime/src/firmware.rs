@@ -69,6 +69,24 @@ pub fn macos_firmware_dir() -> Option<PathBuf> {
     first_dir_with(&search_dirs(), MACOS_FIRMWARE)
 }
 
+/// Directories the VM sandbox must allow reading so `file` in `dir` can be
+/// loaded: `dir` itself plus, when `dir/file` is a symlink (Homebrew links
+/// `/opt/homebrew/lib/libkrunfw.5.dylib` into `Cellar/`), the directory of
+/// its resolved target. Seatbelt checks the resolved path, so allowing only
+/// `dir` denies the load.
+pub fn firmware_read_dirs(dir: &Path, file: &str) -> Vec<PathBuf> {
+    let mut dirs = vec![dir.to_path_buf()];
+    if let Some(real_dir) = std::fs::canonicalize(dir.join(file))
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
+        if !dirs.contains(&real_dir) {
+            dirs.push(real_dir);
+        }
+    }
+    dirs
+}
+
 /// Whether the marker sits in the first directory of `dirs` that contains a
 /// libkrunfw library. A stale marker in a lower-priority directory is ignored.
 pub fn marker_in(dirs: &[PathBuf]) -> bool {
@@ -108,6 +126,34 @@ mod tests {
             Some(home.path().to_path_buf())
         );
         assert_eq!(first_dir_with(&dirs, "missing.dylib"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn firmware_read_dirs_include_a_symlink_target_dir() {
+        let lib = tempfile::tempdir().unwrap();
+        let cellar = tempfile::tempdir().unwrap();
+        touch(cellar.path(), MACOS_FIRMWARE);
+        std::os::unix::fs::symlink(
+            cellar.path().join(MACOS_FIRMWARE),
+            lib.path().join(MACOS_FIRMWARE),
+        )
+        .unwrap();
+        let dirs = firmware_read_dirs(lib.path(), MACOS_FIRMWARE);
+        assert_eq!(dirs[0], lib.path());
+        assert_eq!(dirs.len(), 2);
+        assert_eq!(dirs[1], std::fs::canonicalize(cellar.path()).unwrap());
+
+        // A plain file adds nothing but its own (canonical) dir when that
+        // differs only by symlinked parents (e.g. /var -> /private/var).
+        let plain = tempfile::tempdir().unwrap();
+        touch(plain.path(), MACOS_FIRMWARE);
+        let dirs = firmware_read_dirs(plain.path(), MACOS_FIRMWARE);
+        assert_eq!(dirs[0], plain.path());
+        assert_eq!(
+            dirs.last().unwrap(),
+            &std::fs::canonicalize(plain.path()).unwrap()
+        );
     }
 
     #[test]

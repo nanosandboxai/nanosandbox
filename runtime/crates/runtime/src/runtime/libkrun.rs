@@ -601,8 +601,13 @@ pub fn handle_boot_vm_subprocess() -> ! {
     {
         // The directory `preload_libkrunfw` loads the firmware from (honors
         // NANOSB_HOME); a fixed `~/.nanosandbox/libs` would deny that read.
-        let firmware_dir =
-            crate::firmware::macos_firmware_dir().map(|d| d.to_string_lossy().into_owned());
+        // A symlinked firmware (Homebrew) also needs its target's directory.
+        let firmware_dirs: Vec<String> = crate::firmware::macos_firmware_dir()
+            .map(|d| crate::firmware::firmware_read_dirs(&d, crate::firmware::MACOS_FIRMWARE))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| d.to_string_lossy().into_owned())
+            .collect();
         let mut writable: Vec<String> = Vec::new();
         if let Some(sock) = config.gvproxy_socket.as_ref() {
             writable.push(sock.clone());
@@ -629,7 +634,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
         let paths = super::sandbox::VmSandboxPaths::from_parts(
             &config.rootfs_path,
             mounts,
-            firmware_dir,
+            firmware_dirs,
             writable.into_iter(),
         );
         paths.apply();
