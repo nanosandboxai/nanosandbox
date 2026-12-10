@@ -177,6 +177,7 @@ td .muted{color:var(--text-muted)}
 .form .kf{display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;color:var(--text);overflow:hidden}
 .form .kf .v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.form .kf .v.mono{font:11.5px var(--mono)}.form .kf .pl{color:var(--text-muted)}
 .form .kf .b.s{color:var(--text-muted)}.form .kf .af{font:11.5px var(--mono);color:var(--text-muted);white-space:nowrap}.form .kf .num{flex:1;text-align:right}
+.form .field.kf.err{border-color:var(--err)}.form .ferr{display:flex;align-items:center;gap:4px;color:var(--err);font-size:11.5px}.form .ferr .b.s{width:12px;height:12px}
 .form .kf .stp{display:flex;align-self:stretch;margin-right:-10px;border-left:1px solid var(--border)}.form .kf .stp i{width:22px;display:grid;place-items:center;color:var(--text-muted);font-style:normal}.form .kf .stp i+i{border-left:1px solid var(--border)}
 .form .kseg{display:flex;padding:2px;border:1px solid var(--border);border-radius:6px}.form .kseg span{flex:1;text-align:center;padding:3px 0;border-radius:4px;color:var(--text-muted);font-size:12px}.form .kseg span.on{background:var(--bg-elevated);color:var(--text);box-shadow:inset 0 0 0 1px var(--border)}
 .cmdline{margin:0 18px;padding:8px 10px;border:1px dashed var(--border);border-radius:6px;font:11.5px var(--mono);color:var(--text-muted)}
@@ -276,6 +277,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="ws">1b · Workspace · Grid</button>
   <button data-s="sb">2 · Sandboxes</button>
   <button data-s="new">3 · New sandbox</button>
+  <button data-s="new-invalid">3b · Invalid field</button>
   <button data-s="pal">4 · ⌘K palette</button>
   <button data-s="vol">5 · Images &amp; Volumes</button>
   <button data-s="vol-new">5b · Create volume</button>
@@ -567,6 +569,41 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
     </div>
     <div class="cmdline">$ /add claude --model claude-opus-4 --project ~/devdone-labs/nanosandbox --use-env GITHUB_TOKEN <span style="float:right"><svg class="b s"><use href="#b-copy"/></svg> copy</span></div>
     <footer><span class="btn ghost">Cancel</span><span class="btn primary">Create &amp; open terminal ⌘↵</span></footer>
+  </div></div>
+</div>
+</section>
+
+<section class="screen" id="new-invalid" data-note="Field validation (docs/desktop-ui.md): every field has a kind and a rule from desktop/src/validation.ts. Wrong characters never get in (letters in vCPUs do nothing; pasted text is filtered with a short note). A value that breaks its rule keeps its text and, once the field is left, shows the reason under it in red (vCPUs 0 or 999 on a 10-CPU host: “Use a value from 1 to 10”; memory in 0.5 GB steps up to the host’s RAM). It is never replaced by the agent default. Create stays disabled (its tooltip names the first problem) until every field passes; the Rust core checks the same rules with the same words.">
+<div class="win" data-rail="ws">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div><div class="main"><div class="empty"></div></div></div>
+  <div slot="status"></div>
+  <div class="scrim"><div class="sheet">
+    <header><h3>New sandbox</h3><span style="margin-left:auto" class="kbd">esc</span></header>
+    <div class="stepper"><span class="done"><svg class="b s"><use href="#b-check"/></svg> Agent</span><span class="on">Configure</span><span>Review</span></div>
+    <div class="agents">
+      <div class="ag on"><b>Claude Code</b><span>anthropic · oauth set</span></div>
+      <div class="ag"><b>Codex</b><span>openai · key set</span></div>
+      <div class="ag"><b>Goose</b><span>openrouter</span></div>
+      <div class="ag"><b>OpenCode</b><span>multi-provider</span></div>
+    </div>
+    <div class="form">
+      <label>Model</label><div class="field kf" title="nsb-combobox: type to filter, the list shows whole names"><span class="v mono">claude-opus-4</span><svg class="b s"><use href="#b-chev"/></svg></div>
+      <label>Project</label><div class="field kf" title="nsb-combobox: recent projects"><span class="v mono">~/devdone-labs/nanosandbox</span><span class="af">(git, clean)</span><svg class="b s"><use href="#b-chev"/></svg></div>
+      <label>Project as</label><div class="kseg"><span class="on">Git repo</span><span>Folder</span></div>
+      <label>Branch</label><div class="field kf"><span class="v pl">nanosb/&lt;auto&gt;</span></div>
+      <label>Mode</label><div class="kseg"><span class="on">Interactive</span><span>Headless (-p)</span></div>
+      <label>Resources</label><div style="display:flex;gap:8px;align-items:flex-start"><div style="flex:1;display:flex;flex-direction:column;gap:4px"><div class="field kf err"><span class="num">0</span><span class="af">vCPU</span><span class="stp"><i><svg class="b s" viewBox="0 0 16 16"><path d="M4 8h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg></i><i><svg class="b s"><use href="#b-plus"/></svg></i></span></div><span class="ferr"><svg class="b s"><use href="#b-err"/></svg>Use a value from 1 to 10</span></div><div class="field kf" style="flex:1"><span class="num">2</span><span class="af">GB</span><span class="stp"><i><svg class="b s" viewBox="0 0 16 16"><path d="M4 8h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg></i><i><svg class="b s"><use href="#b-plus"/></svg></i></span></div><div class="field kf" style="flex:1"><span class="num pl">no timeout</span><span class="stp"><i><svg class="b s" viewBox="0 0 16 16"><path d="M4 8h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg></i><i><svg class="b s"><use href="#b-plus"/></svg></i></span></div></div>
+      <label>Permissions</label><div class="field kf"><span class="v">workspace-write</span><svg class="b s"><use href="#b-chev"/></svg></div>
+      <label>Secrets</label><div style="display:flex;gap:6px"><span class="chip">ANTHROPIC_API_KEY <svg class="b s"><use href="#b-dot"/></svg></span><span class="chip">GITHUB_TOKEN <svg class="b s"><use href="#b-dot"/></svg></span><span class="chip" style="color:var(--text-muted)"><svg class="b s"><use href="#b-plus"/></svg>add</span></div>
+      <label>Environment</label><div>
+        <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px"><span style="flex:1;font-size:12px;color:var(--text-muted)">1 variable</span><span class="btn sm ghost">Load .env file</span><span class="btn sm ghost">Add variable</span></div>
+        <table style="table-layout:fixed"><tbody><tr><td class="mono" style="width:36%">FEATURE_FLAG</td><td class="mono">on</td><td style="width:132px;text-align:right"><span class="btn sm ghost">Edit</span> <span class="btn sm ghost danger">Delete</span></td></tr></tbody></table>
+        <div style="margin-top:6px"><span class="btn sm ghost" style="border:0"><svg class="b s"><use href="#b-chev"/></svg> Inherited (3)</span></div>
+      </div>
+    </div>
+    <div class="cmdline">$ /add claude --model claude-opus-4 --project ~/devdone-labs/nanosandbox --use-env GITHUB_TOKEN <span style="float:right"><svg class="b s"><use href="#b-copy"/></svg> copy</span></div>
+    <footer><span class="btn ghost">Cancel</span><span class="btn primary" style="opacity:.45" title="vCPUs: Use a value from 1 to 10">Create &amp; open terminal ⌘↵</span></footer>
   </div></div>
 </div>
 </section>

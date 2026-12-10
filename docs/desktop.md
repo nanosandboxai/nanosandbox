@@ -413,7 +413,10 @@ Every choice is saved by the Rust core to `settings.json` (see
   `/add --permissions` takes) and the project (*Last used*: the toolbar's
   selection, else the focused pane's or the most recent project; *Ask*: none
   unless the toolbar has one selected). Blank resources use each agent's
-  built-in values. The sheet can override every value per sandbox, and doing
+  built-in values. vCPUs, memory and timeout follow the [field
+  validation](desktop-ui.md#field-validation) rules (vCPUs up to the host's
+  CPUs, memory up to its RAM in 0.5 GB steps): an invalid value shows its
+  reason under the field and is not saved. The sheet can override every value per sandbox, and doing
   so never changes the saved defaults. *Reset to built-in defaults* clears
   them. The app has no other create knobs (network policy, …) because `/add`
   has none.

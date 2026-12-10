@@ -112,6 +112,7 @@ inconsistency inside the sketch, or a rule of the UI kit
 
 | Where | Sketch | App | Why |
 |-------|--------|-----|-----|
+| New sandbox, invalid field (3b) | vCPUs `0` with "Use a value from 1 to 10" under it, Create dimmed | not captured | A state reached by typing, not a stub screen: `e2e/new-agent.spec.ts` (`resources_fields_block_letters_and_show_the_range`) checks the message, `aria-invalid` and the disabled Create instead. The default New sandbox pair is unchanged. |
 | Toolbar | `nanosandbox ⎇ main` | `nanosandbox ⎇ main` | The project pill works: its menu lists All projects, `recent.json` and Open folder; the pill is the selected project (saved in `workspace.json`) and its own checked-out branch (`project_current`, `git rev-parse --abbrev-ref HEAD`; omitted when the folder is not a git repo), or "All projects". The stub selects `~/devdone-labs/nanosandbox` on `main`. |
 | Toolbar menu | All projects 4 sandboxes; nanosandbox `⎇ main · 3`; cloud `⎇ dev · 1` | 6 sandboxes; `⎇ main · 4`; `⎇ dev` | The counts are the stub's six sandboxes (four in nanosandbox, none in cloud); the branches come from `project_pills`. |
 | Toolbar dots (hover) | colours only | colours with close / minimise / zoom marks (SVG) | The task asks for the glyphs on hover, like macOS. |

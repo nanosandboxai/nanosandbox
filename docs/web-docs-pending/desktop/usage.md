@@ -184,6 +184,10 @@ catalog), project and branch, CPUs/memory, timeout, permissions, environment
 (key names the app resolves — environment, login shell or Keychain — or an env file) and a custom
 image. It shows the equivalent `/add` command line, so you can copy it into the
 TUI. Missing provider credentials are reported before anything is created.
+Every field checks what you type: a number field takes only digits, a value
+out of range (vCPUs above this computer's CPUs, memory above its RAM or not
+in 0.5 GB steps) shows the reason under the field, and **Create** stays
+disabled until it is fixed; nothing is silently replaced by a default.
 
 With a project chosen, **Project as** says how the agent works on it:
 

@@ -148,6 +148,52 @@ try { await volumeRemove(name); } catch (err) { notifyError(`Could not remove ${
   an open dialog or sheet, progress, and page *states* (loading failed,
   empty, unsupported, read-only, the runtime banner).
 
+## Field validation
+
+Every field validates what is typed into it, the same way everywhere. The
+rules live in one table, `desktop/src/validation.ts` (`RULES`), and every
+form uses it; the backend checks the same values again in
+`desktop/src-tauri/src/validation.rs` with the same messages.
+
+- **Every input has a kind.** A kit text field or combobox gets its rule
+  through `${fieldRules(RULES.x)}`: the kit's `kind` (`integer`, `decimal`,
+  `name`, `env-name`, `git-ref`, `path`, `url`, `text`), bounds, length and a
+  field-specific check. Filters and searches are marked
+  `<!-- free text: <reason> -->`. `desktop/tests/ui-rules.test.ts` fails on a
+  field with neither.
+- **Wrong characters never get in.** The field blocks them while typing
+  (letters in vCPUs do nothing); pasted text is filtered and a short note says
+  characters were left out.
+- **The reason shows under the field**, once you leave it or press the
+  form's button: "Use a value from 1 to 10", "Use steps of 0.5", "Can't
+  contain ..".
+- **Nothing falls back silently.** An invalid value stays as typed with its
+  message; it is never swapped for a default or clamped (only the stepper and
+  ↑ / ↓ stop at the bounds).
+- **Submit stays disabled** while a field is invalid (Create, Save, Set,
+  Pull); Settings saves only valid values.
+
+| Field | Rule |
+|---|---|
+| vCPUs | integer 1 … the host's CPUs |
+| Memory (GB) | decimal, step 0.5, 0.5 … the host's RAM |
+| Timeout (s) | integer ≥ 1 (blank = none) |
+| Scrollback | integer 1,000 … 100,000 |
+| Sandbox / volume name | `name` kind, 1–63, not `.` / `..`, starts with a letter or digit |
+| Secret name | `env-name` kind, at most 63 |
+| Branch | `git-ref` kind + the `git check-ref-format` subset (no `..`, `//`, `@{`, leading `-`, a part starting with `.` or ending in `.lock`) |
+| Model | from the agent's list or `provider/model`, no spaces |
+| Env / provider key names | `env-name` kind + the reserved list |
+| Env / key / secret values | at most 32 KiB, no NUL |
+| Image reference | not empty, no spaces |
+| Project | a full path (`/` or `~`) to an existing folder |
+| Prompt | required in Headless, at most 32 KiB |
+| Filters / search | free text |
+
+Host limits come from `app_bootstrap`. Tests: one case per rule in
+`desktop/tests/validation-cases.json`, run by both Vitest and the Rust tests,
+and one e2e per form.
+
 ## Create and edit flows
 
 Creating or editing something opens a dialog (`nsb-dialog`, short) or a sheet

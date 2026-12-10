@@ -43,9 +43,9 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 
 - `nsb-button` any action; one `filled` per view; `danger solid` only to confirm a destructive act.
 - `nsb-icon-button` glyph-only action; always give it a `label`.
-- `nsb-text-field` free text, secrets, numbers with units, search, several lines (`multiline`).
+- `nsb-text-field` free text, secrets, numbers with units, search, several lines (`multiline`); `kind` + a rule from `validation.ts` (section 6b).
 - `nsb-select` one of a known list; never a native `<select>`.
-- `nsb-combobox` free text with suggestions (model, project, key name); never a native `<datalist>`.
+- `nsb-combobox` free text with suggestions (model, project, key name), validated like the text field; never a native `<datalist>`.
 - `nsb-switch` instant on/off (no Save button).
 - `nsb-checkbox` choices in lists, tables, dialogs; mixed for "some".
 - `nsb-segmented` 2-4 exclusive options side by side.
@@ -187,6 +187,47 @@ placeholders ("Filter projects…") and in-progress or status text
 - Title: one plain sentence, no trailing period ("Volume pgdata created",
   "Could not remove pgdata"). No `snake_case:` codes, no secret values (name
   the key, never its value).
+
+## 6b. Field validation
+
+Every input says what it holds, and a wrong value is never quietly replaced.
+
+- **Every input has a kind.** Each `nsb-text-field` / `nsb-combobox` gets its
+  rule from the one table, `desktop/src/validation.ts` (`RULES`), through
+  `${fieldRules(RULES.x)}`: the kit `kind` (`integer`, `decimal`, `name`,
+  `env-name`, `git-ref`, `path`, `url`, `text`), `min` / `max` / `step`,
+  `maxlength`, `required` and a `validate(value) => string` hook. A field with
+  no rule is a filter or search: mark it `<!-- free text: <reason> -->` right
+  above it. Guard: `desktop/tests/ui-rules.test.ts` fails on a field with
+  neither.
+- **Block wrong characters while typing.** The kit drops what the kind
+  can't hold (letters in vCPUs do nothing; pasted text is filtered with a
+  short note). Never re-implement this in a screen.
+- **Show the reason under the field**, in plain words, once the field was
+  left or the form was sent (`reportValidity()`); never a toast, never a
+  page-level alert for a field's own rule.
+- **Never fall back silently.** A typed value that breaks its rule stays as
+  typed with its message; it is not swapped for the agent default, clamped or
+  dropped (only the stepper and ↑ / ↓ clamp to `min` / `max`).
+- **Disable submit while invalid.** Create / Save / Set / Pull stay off while
+  any field fails its rule (check the state with `problem(value, rule)`, the
+  kit's own `fieldProblem`); Settings saves only a valid value.
+- **Mirror the rule in Rust** (`desktop/src-tauri/src/validation.rs`): the
+  backend never trusts the UI and answers `"<Field>: <same message>"`.
+- **The table** (`RULES`): vCPUs integer 1 … host CPUs; memory decimal, step
+  0.5, 0.5 … host RAM (GB); timeout integer ≥ 1, blank = none; scrollback
+  1,000 … 100,000; sandbox / volume names `name`, 1–63, not `.` / `..`,
+  starting with a letter or digit; secret names `env-name`, ≤ 63; branch
+  `git-ref` + the `git check-ref-format` subset; model from the agent's list
+  or `provider/model`, no spaces; env / key names `env-name` + the reserved
+  list; env / key / secret values ≤ 32 KiB, no NUL; image reference
+  (`referenceError`); project a full path to an existing folder; prompt
+  required in Headless, ≤ 32 KiB. Host limits come from `app_bootstrap`
+  (`setHostLimits`).
+- **Tests:** one case per rule in `desktop/tests/validation-cases.json` (run
+  by Vitest `tests/validation.test.ts` and the Rust `validation` tests, so
+  both answer the same message), and one e2e per form (letters do nothing,
+  out of range shows the message and disables submit).
 
 ## 7. Copy
 

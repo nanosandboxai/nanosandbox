@@ -826,7 +826,7 @@ button{font:inherit;color:inherit}
   </header>
 
   <div class="g-spec">
-    <header><h3>Text field</h3><code>text · password · number · prefix/suffix · error</code></header>
+    <header><h3>Text field</h3><code>text · password · number · prefix/suffix · error · kind</code></header>
     <div class="g-body" style="display:flex;flex-direction:column;gap:22px">
       <div class="g-matrix" style="--cols:5;grid-template-columns:repeat(5,minmax(0,1fr))">
         <span class="ch" style="text-align:left">Default</span><span class="ch" style="text-align:left">Hover</span><span class="ch" style="text-align:left">Focus</span><span class="ch" style="text-align:left">Disabled</span><span class="ch" style="text-align:left">Error</span>
@@ -850,6 +850,24 @@ button{font:inherit;color:inherit}
         <label class="field"><span class="field-label">Search</span>
           <div class="text-field" style="width:100%"><svg class="i lead sm"><use href="#i-search"/></svg><input placeholder="Find a setting"><span class="kbd">/</span></div>
           <span class="help">&nbsp;</span></label>
+      </div>
+      <hr class="divider">
+      <!-- Input kinds (ui/src/internal/field.ts): wrong characters never get in;
+           a value breaking the rule keeps its text, shows why once left, and
+           the form's submit stays off. -->
+      <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px">
+        <label class="field"><span class="field-label">kind="integer", out of range</span>
+          <div class="text-field is-error" style="width:100%"><input value="0" inputmode="numeric" aria-invalid="true" style="text-align:right"><span class="affix">vCPU</span><span class="stepper"><button type="button" aria-label="Less"><svg class="i sm"><use href="#i-minus"/></svg></button><button type="button" aria-label="More"><svg class="i sm"><use href="#i-plus"/></svg></button></span></div>
+          <span class="help err"><svg class="i"><use href="#i-err"/></svg>Use a value from 1 to 10</span></label>
+        <label class="field"><span class="field-label">kind="decimal", pasted text filtered</span>
+          <div class="text-field" style="width:100%"><input value="4" inputmode="decimal" style="text-align:right"><span class="affix">GB</span><span class="stepper"><button type="button" aria-label="Less"><svg class="i sm"><use href="#i-minus"/></svg></button><button type="button" aria-label="More"><svg class="i sm"><use href="#i-plus"/></svg></button></span></div>
+          <span class="help">Some characters were left out (digits and . only)</span></label>
+        <label class="field"><span class="field-label">kind="env-name"</span>
+          <div class="text-field is-error" style="width:100%"><input value="1PASSWORD" class="mono-input" aria-invalid="true"></div>
+          <span class="help err"><svg class="i"><use href="#i-err"/></svg>Start with a letter or _</span></label>
+        <label class="field"><span class="field-label">kind="git-ref" + validate</span>
+          <div class="text-field is-error" style="width:100%"><input value="feat/.hidden" aria-invalid="true"></div>
+          <span class="help err"><svg class="i"><use href="#i-err"/></svg>A part can't start with . or end with .lock</span></label>
       </div>
     </div>
   </div>
