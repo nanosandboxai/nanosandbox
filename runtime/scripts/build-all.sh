@@ -31,6 +31,9 @@ build_libkrunfw() {
     python3 "$ROOT_DIR/scripts/ci/enable-docker-netfilter.py" --all
     python3 "$ROOT_DIR/scripts/ci/check-docker-netfilter-config.py" --configs "$PWD"
     bash "$ROOT_DIR/scripts/ci/fetch-kernel-tarball.sh" "$PWD"
+    # A marker from an earlier build must not vouch for this one: it is
+    # rewritten below only when this build's kernel config passes the check.
+    rm -f "$BUILD_DIR/lib/libkrunfw.docker-netfilter"
     make
     if [ -f "linux-6.12.76/.config" ]; then
         python3 "$ROOT_DIR/scripts/ci/check-docker-netfilter-config.py" --built "linux-6.12.76/.config"
