@@ -955,7 +955,7 @@ fn now_ms() -> u64 {
 /// On unix this counts allocated blocks, not the apparent length: the sparse
 /// Docker data disk (`docker-data.img`, 20 GiB apparent by default) lives in
 /// the sandbox dir and must only count what the guest has actually written.
-fn dir_size(path: &std::path::Path) -> u64 {
+pub(crate) fn dir_size(path: &std::path::Path) -> u64 {
     let mut total = 0;
     if let Ok(entries) = std::fs::read_dir(path) {
         for entry in entries.flatten() {
@@ -973,13 +973,13 @@ fn dir_size(path: &std::path::Path) -> u64 {
 }
 
 #[cfg(unix)]
-fn allocated_size(meta: &std::fs::Metadata) -> u64 {
+pub(crate) fn allocated_size(meta: &std::fs::Metadata) -> u64 {
     use std::os::unix::fs::MetadataExt;
     meta.blocks().saturating_mul(512)
 }
 
 #[cfg(not(unix))]
-fn allocated_size(meta: &std::fs::Metadata) -> u64 {
+pub(crate) fn allocated_size(meta: &std::fs::Metadata) -> u64 {
     meta.len()
 }
 

@@ -3286,25 +3286,10 @@ fn handle_apply(app: &mut App, force: bool) {
     push_panel_message(app, content);
 }
 
-/// Sum the byte size of a directory tree (best-effort).
+/// On-disk size of a directory tree: allocated bytes, so the sparse Docker
+/// data disk counts only what the guest has written (same as the quota).
 fn dir_size(path: &std::path::Path) -> u64 {
-    let mut total = 0u64;
-    let mut stack = vec![path.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            if let Ok(meta) = e.metadata() {
-                if meta.is_dir() {
-                    stack.push(e.path());
-                } else {
-                    total += meta.len();
-                }
-            }
-        }
-    }
-    total
+    crate::supervisor::dir_size(path)
 }
 
 fn human_size(bytes: u64) -> String {
