@@ -38,6 +38,10 @@ pub struct ExecRequest {
     /// Initial PTY size when `tty` is set.
     #[serde(default)]
     pub rows: u16,
+    /// Run as the sandbox's workload user (`/.nanosb_user.json`) instead of
+    /// the agent's own identity. Only a root agent can drop; otherwise no-op.
+    #[serde(default)]
+    pub workload_user: bool,
 }
 
 /// Host -> guest: control an in-flight session (sent as a subsequent frame).

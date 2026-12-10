@@ -48,6 +48,10 @@ pub struct ExecOptions {
     pub cols: u16,
     /// Initial PTY rows when `tty` is set.
     pub rows: u16,
+    /// Run as the sandbox's workload user (the spec `user`) instead of the
+    /// agent's own identity. A root exec agent (resident, as with Docker)
+    /// drops to that uid/gid for this session; otherwise it is a no-op.
+    pub workload_user: bool,
 }
 
 impl ExecOptions {
@@ -89,6 +93,12 @@ impl ExecOptions {
     pub fn size(mut self, cols: u16, rows: u16) -> Self {
         self.cols = cols;
         self.rows = rows;
+        self
+    }
+
+    /// Run the command as the sandbox's workload user (see the field).
+    pub fn workload_user(mut self, workload_user: bool) -> Self {
+        self.workload_user = workload_user;
         self
     }
 }
@@ -243,6 +253,8 @@ struct ExecRequestWire<'a> {
     tty: bool,
     cols: u16,
     rows: u16,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    workload_user: bool,
 }
 
 #[derive(Deserialize)]
@@ -371,6 +383,7 @@ impl ExecClient {
             tty: options.tty,
             cols: options.cols,
             rows: options.rows,
+            workload_user: options.workload_user,
         };
         let wire = serde_json::to_vec(&req)
             .map_err(|e| ExecError::Protocol(format!("serialize request: {}", e)))?;

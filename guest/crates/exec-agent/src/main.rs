@@ -21,10 +21,16 @@ use nanosb_protocol::{FsEntry, FsRequest, FsResponse, FsStat};
 use proto::{ExecControl, ExecEvent, ExecRequest};
 
 fn main() {
-    let port: u32 = std::env::args()
-        .nth(1)
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(1024);
+    let first = std::env::args().nth(1);
+    // `idle`: the placeholder workload when the agent itself runs resident
+    // (as root, e.g. for Docker) and the spec has no command. It keeps the
+    // VM's PID-1 workload alive and does nothing else.
+    if first.as_deref() == Some("idle") {
+        loop {
+            unsafe { libc::pause() };
+        }
+    }
+    let port: u32 = first.and_then(|p| p.parse().ok()).unwrap_or(1024);
 
     if let Err(e) = run(port) {
         diag(&format!("exec-agent: {}", e));
@@ -555,6 +561,29 @@ fn copy_path(from: std::path::PathBuf, to: std::path::PathBuf) -> Result<(), Str
     }
 }
 
+/// Run `cmd` as the sandbox's workload user when this agent is root and the
+/// host recorded one. std's `uid`/`gid` also clear supplementary groups when
+/// dropping from root. HOME/USER/LOGNAME follow the workload's (the init sets
+/// them from `KRUN_HOME`/`USER` in this agent's environment); an explicit
+/// request env still wins because it is applied afterwards.
+fn apply_workload_user(cmd: &mut std::process::Command) {
+    use exec_agent::workload_user::{parse_workload_user, WORKLOAD_USER_FILE};
+    use std::os::unix::process::CommandExt;
+    if unsafe { libc::geteuid() } != 0 {
+        return; // Already the workload user (or unprivileged): nothing to drop.
+    }
+    let Some((uid, gid)) = std::fs::read_to_string(WORKLOAD_USER_FILE)
+        .ok()
+        .and_then(|body| parse_workload_user(&body))
+    else {
+        return; // No workload user configured: run as root, like the workload.
+    };
+    cmd.uid(uid).gid(gid);
+    if let Ok(home) = std::env::var("KRUN_HOME") {
+        cmd.env("HOME", home);
+    }
+}
+
 /// A running (or just-finished) command.
 struct Session {
     pid: u32,
@@ -626,6 +655,9 @@ impl Session {
                 .stderr(Stdio::piped());
         }
 
+        if req.workload_user {
+            apply_workload_user(&mut cmd);
+        }
         if let Some(cwd) = &req.cwd {
             cmd.current_dir(cwd);
         }

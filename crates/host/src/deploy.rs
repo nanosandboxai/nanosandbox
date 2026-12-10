@@ -54,6 +54,9 @@ pub fn stage_exec_agent(dest: &Path) -> anyhow::Result<String> {
 /// Guest-visible path of the staged exec agent (the `agent` share at `/agent`).
 pub const EXEC_AGENT_GUEST_PATH: &str = "/agent/exec-agent";
 
+/// Argument that turns the exec agent into an idle placeholder workload.
+pub const EXEC_AGENT_IDLE_ARG: &str = "idle";
+
 /// Install `src` at `target` (mode 0755) without disturbing a running guest:
 /// identical content is left alone, and new content is written to a temp file
 /// and renamed over `target`, so a process executing the old file over
@@ -302,6 +305,13 @@ pub fn prepare_supervisor_spawn(
 /// with a workload, the workload stays PID 1 (exit/stdio/signal contract) and
 /// the agent runs resident alongside it (`exec_agent`). Running the agent also
 /// moves the boot env into the guest env file instead of the kernel cmdline.
+///
+/// With Docker enabled the agent always runs resident: the guest init starts a
+/// resident agent before it drops to the spec `user`, and the agent needs root
+/// to bootstrap dockerd (mount the data disk, start the daemon). With no
+/// command, the workload is then the agent's `idle` placeholder (run as the
+/// spec user); exec sessions run as root unless they ask for the workload
+/// user (`ExecOptions::workload_user`).
 pub fn plan_exec_agent(
     config: &mut runtime_config::SandboxConfig,
     sandbox_dir: &Path,
@@ -310,7 +320,11 @@ pub fn plan_exec_agent(
     let exec_sock = sandbox_dir.join("exec.sock");
     config.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
     config.vsock_port = Some(EXEC_VSOCK_PORT);
-    if config.command.is_none() {
+    if config.command.is_none() && docker_enabled(config) {
+        config.exec_agent = Some(EXEC_AGENT_GUEST_PATH.to_string());
+        config.command = Some(EXEC_AGENT_GUEST_PATH.to_string());
+        config.command_args = vec![EXEC_AGENT_IDLE_ARG.to_string()];
+    } else if config.command.is_none() {
         config.command = Some(EXEC_AGENT_GUEST_PATH.to_string());
         config.command_args = vec![EXEC_VSOCK_PORT.to_string()];
     } else {
@@ -572,6 +586,28 @@ pub fn wait_for_exec_channel(name: &str, timeout_secs: u64) -> anyhow::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn docker_without_command_runs_the_agent_resident_as_root() {
+        let dir = Path::new("/tmp/nanosb-plan-exec-agent");
+        let mut cfg = runtime_config::SandboxConfig {
+            docker: Some(runtime_config::DockerConfig {
+                enabled: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        plan_exec_agent(&mut cfg, dir);
+        assert_eq!(cfg.exec_agent.as_deref(), Some(EXEC_AGENT_GUEST_PATH));
+        assert_eq!(cfg.command.as_deref(), Some(EXEC_AGENT_GUEST_PATH));
+        assert_eq!(cfg.command_args, vec![EXEC_AGENT_IDLE_ARG.to_string()]);
+
+        // Without Docker the agent itself is the workload, as before.
+        let mut cfg = runtime_config::SandboxConfig::default();
+        plan_exec_agent(&mut cfg, dir);
+        assert_eq!(cfg.exec_agent, None);
+        assert_eq!(cfg.command_args, vec![EXEC_VSOCK_PORT.to_string()]);
+    }
 
     /// `prepare_supervisor_spawn` reads process-global env vars, so the tests
     /// that exercise it must not run concurrently.

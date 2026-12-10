@@ -122,6 +122,13 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   of hitting a reset.
 - The host exec client retries a new exec while the socket exists and the agent is
   still binding, so a freshly booted sandbox is reliable.
+- A resident agent runs as root (the init starts it before the drop to the spec
+  `user`). An exec request may set `workload_user: true` to run that session as
+  the workload user instead (the uid/gid in `/.nanosb_user.json`); it is a no-op
+  when the agent is not root or no user is configured. SDK exec does not set it
+  (sessions keep the agent's identity); the TUI's agent PTY does. With Docker
+  enabled and no workload `command`, the agent runs resident with an `idle`
+  placeholder workload, because the Docker bootstrap needs root.
 
 **Workload stdin** (the main process, not `exec`) is fed to the guest console:
 write `attach_input` frames on the `attach` stream — the supervisor forwards them

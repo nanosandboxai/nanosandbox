@@ -320,8 +320,12 @@ pub async fn connect_exec_pty(
     }
 
     let client = ExecClient::new(exec_sock);
+    // The agent session runs as the sandbox's workload user (e.g. `developer`).
+    // A no-op when the exec agent already runs as that user; with Docker the
+    // agent runs as root and drops this session to it.
     let opts = ExecOptions::new()
         .tty(true)
+        .workload_user(true)
         .size(cols.max(1), rows.max(1))
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")

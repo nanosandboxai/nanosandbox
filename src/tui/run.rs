@@ -1573,8 +1573,17 @@ async fn spawn_supervisor_panel(
                 let _ = std::fs::remove_file(&exec_sock);
                 rc.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
                 rc.vsock_port = Some(deploy::EXEC_VSOCK_PORT);
-                rc.command = Some(guest_path);
-                rc.command_args = vec![deploy::EXEC_VSOCK_PORT.to_string()];
+                if rc.docker.as_ref().is_some_and(|d| d.enabled) {
+                    // Docker needs a root agent: run it resident (started by
+                    // init before the drop to the sandbox user) with an idle
+                    // workload; the panel's PTY session asks for the user.
+                    rc.exec_agent = Some(guest_path.clone());
+                    rc.command = Some(guest_path);
+                    rc.command_args = vec![deploy::EXEC_AGENT_IDLE_ARG.to_string()];
+                } else {
+                    rc.command = Some(guest_path);
+                    rc.command_args = vec![deploy::EXEC_VSOCK_PORT.to_string()];
+                }
                 exec_agent_mount = Some(runtime::config::ExtraMount {
                     tag: "agent".to_string(),
                     host_path: agent_dir.to_string_lossy().to_string(),

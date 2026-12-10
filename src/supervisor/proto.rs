@@ -340,6 +340,8 @@ fn handle(
                 tty: spec.tty,
                 cols: spec.cols,
                 rows: spec.rows,
+                // SDK exec runs as the exec agent's identity (unchanged).
+                workload_user: false,
             };
             let args: Vec<String> = spec.args.clone();
             let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();

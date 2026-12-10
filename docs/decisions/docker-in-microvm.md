@@ -174,9 +174,17 @@ Every front door wires Docker through one host helper, split into a pure
 half and a side-effect half in `nanosb_host::deploy`:
 
 - `plan_docker` (no I/O) adds the `/var/lib/docker` disk-image mount and, when
-  the exec channel is not wired yet, plans the guest exec-agent (resident next
-  to a workload `command`, or PID 1 without one) with the `agent` extra mount,
-  because the exec-agent is what bootstraps `dockerd`.
+  the exec channel is not wired yet, plans the guest exec-agent with the
+  `agent` extra mount, because the exec-agent is what bootstraps `dockerd`.
+  With Docker the agent always runs **resident** (`KRUN_EXEC_AGENT`), which
+  the guest init starts as root before it drops the workload to the spec
+  `user`: bootstrapping needs root (mount `/run` and the data disk, start
+  `dockerd`). With no workload `command`, the workload is the agent's `idle`
+  placeholder (run as the spec user). Exec sessions run as root unless the
+  request sets `workload_user`, which drops that session to the workload user
+  (`/.nanosb_user.json`); the TUI's agent PTY always asks for it, so the code
+  agent still runs as `developer`. Without this a `developer` workload made
+  the agent itself non-root, and Docker could not start at all.
 - `materialize_docker` creates/grows the sparse data disk and, when planned,
   stages the exec-agent binary. Staging writes a temp file and renames it over
   the old one (identical content is left alone), so a guest executing the old
@@ -299,8 +307,10 @@ the plain agent images, `docker-base` (and so every `<agent>-docker` image,
 including `claude-docker`) ships no user. When the workload user is
 `developer` (the default for `sandbox.yml` agents; a protocol `SandboxSpec`
 sets `user: "developer"`), the runtime creates that guest user and group at
-boot, so the socket is group-owned by `developer` and the non-root code agent
-can use the daemon. Otherwise the workload runs as root, and the socket and
+boot (with the host's uid/gid, so an image may show that gid under another
+name such as `dialout`, plus a locked `/etc/shadow` entry so `su`/`runuser`
+from root work), so the socket is group-owned by `developer`'s group and the
+non-root code agent can use the daemon. Otherwise the workload runs as root, and the socket and
 `DOCKER_CONFIG` stay root-only. Socket access is still guest-root-equivalent
 (§2): the agent is the intended privileged guest actor.
 

@@ -140,10 +140,15 @@ fn epic7_docker_live() {
 
     // The code agent runs as the non-root `developer` user; it must be able to
     // use the root-owned daemon through the socket group.
-    let socket_group = sandbox
-        .exec("stat", &["-c", "%G", "/var/run/docker.sock"])
+    // Compare gids, not names: the runtime creates `developer` with the host's
+    // gid, which an image may already name differently (e.g. `dialout`).
+    let socket_gid = sandbox
+        .exec("stat", &["-c", "%g", "/var/run/docker.sock"])
         .expect("stat socket");
-    assert_eq!(socket_group.stdout.trim(), "developer");
+    let developer_gid = sandbox
+        .exec("id", &["-g", "developer"])
+        .expect("id developer");
+    assert_eq!(socket_gid.stdout.trim(), developer_gid.stdout.trim());
 
     let agent_info = sandbox
         .exec("su", &["-s", "/bin/sh", "developer", "-c", "docker info"])

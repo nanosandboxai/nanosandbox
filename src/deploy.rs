@@ -9,7 +9,7 @@ pub use nanosb_host::deploy::{
     ensure_docker_data_disk, exec_agent_path, extract_boot_env, guest_bin_dir, materialize_docker,
     plan_docker, prepare_supervisor_spawn, stage_exec_agent, wait_for_exec_channel,
     wait_for_running, wire_docker, wire_exec_agent, DockerWiring, Origin, SupervisorSpawn,
-    EXEC_VSOCK_PORT, SUPERVISOR_START_TIMEOUT_SECS,
+    EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT, SUPERVISOR_START_TIMEOUT_SECS,
 };
 
 /// Spawn a detached supervisor process for `sandbox_name`.
