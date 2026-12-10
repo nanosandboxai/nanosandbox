@@ -367,7 +367,7 @@ fn handle_fs(
     w: &Writer,
 ) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     match req {
         FsRequest::FsRead {
