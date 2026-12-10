@@ -810,6 +810,32 @@ fn virtiofs_host_paths(mounts: &[(String, String)]) -> impl Iterator<Item = (Str
         .map(|(_tag, host_path)| (host_path.clone(), false))
 }
 
+/// `LD_LIBRARY_PATH` for the Linux VM-boot child: libkrun `dlopen`s
+/// `libkrunfw.so.5` by bare name, and the installers put it in
+/// `$NANOSB_HOME/libs` (default `~/.nanosandbox/libs`), outside ld.so's
+/// default path. Those dirs come first, then any existing value.
+#[cfg(any(target_os = "linux", test))]
+fn firmware_ld_library_path(
+    nanosb_home: Option<&str>,
+    home: Option<&str>,
+    existing: Option<&str>,
+) -> String {
+    let mut dirs: Vec<String> = Vec::new();
+    if let Some(base) = nanosb_home.filter(|b| !b.is_empty()) {
+        dirs.push(format!("{base}/libs"));
+    }
+    if let Some(home) = home.filter(|h| !h.is_empty()) {
+        let default = format!("{home}/.nanosandbox/libs");
+        if !dirs.contains(&default) {
+            dirs.push(default);
+        }
+    }
+    if let Some(existing) = existing.filter(|e| !e.is_empty()) {
+        dirs.push(existing.to_string());
+    }
+    dirs.join(":")
+}
+
 /// Shell-style exit code from a raw `waitpid` status: the exit code for a
 /// normal exit, `128 + signal` for a signal death.
 fn decode_wait_status(status: libc::c_int) -> i32 {
@@ -2138,16 +2164,14 @@ impl LibkrunRuntime {
             .stderr(std::process::Stdio::piped());
 
         #[cfg(target_os = "linux")]
-        if let Ok(home) = std::env::var("HOME") {
-            let nanosandbox_libs = format!("{}/.nanosandbox/libs", home);
-            let new_path = match std::env::var("LD_LIBRARY_PATH") {
-                Ok(existing) if !existing.is_empty() => {
-                    format!("{}:{}", nanosandbox_libs, existing)
-                }
-                _ => nanosandbox_libs,
-            };
-            cmd.env("LD_LIBRARY_PATH", new_path);
-        }
+        cmd.env(
+            "LD_LIBRARY_PATH",
+            firmware_ld_library_path(
+                std::env::var("NANOSB_HOME").ok().as_deref(),
+                std::env::var("HOME").ok().as_deref(),
+                std::env::var("LD_LIBRARY_PATH").ok().as_deref(),
+            ),
+        );
 
         unsafe {
             cmd.pre_exec(|| {
@@ -2325,16 +2349,14 @@ impl LibkrunRuntime {
         // search path. Inject LD_LIBRARY_PATH so the child's dlopen finds it.
         // (macOS uses the chdir trick in preload_libkrunfw() instead.)
         #[cfg(target_os = "linux")]
-        if let Ok(home) = std::env::var("HOME") {
-            let nanosandbox_libs = format!("{}/.nanosandbox/libs", home);
-            let new_path = match std::env::var("LD_LIBRARY_PATH") {
-                Ok(existing) if !existing.is_empty() => {
-                    format!("{}:{}", nanosandbox_libs, existing)
-                }
-                _ => nanosandbox_libs,
-            };
-            cmd.env("LD_LIBRARY_PATH", new_path);
-        }
+        cmd.env(
+            "LD_LIBRARY_PATH",
+            firmware_ld_library_path(
+                std::env::var("NANOSB_HOME").ok().as_deref(),
+                std::env::var("HOME").ok().as_deref(),
+                std::env::var("LD_LIBRARY_PATH").ok().as_deref(),
+            ),
+        );
 
         // Create a new process group so the VM can be killed as a group
         // and doesn't become an orphan if the parent crashes.
@@ -2745,6 +2767,24 @@ fn resolve_rootfs_path(config: &SandboxConfig, bundle_path: Option<&Path>) -> Re
 #[cfg(test)]
 mod wait_status_tests {
     use super::{decode_wait_status, virtiofs_host_paths};
+
+    #[test]
+    fn ld_library_path_honors_nanosb_home() {
+        use super::firmware_ld_library_path as ld;
+        assert_eq!(
+            ld(Some("/opt/nsb"), Some("/home/u"), None),
+            "/opt/nsb/libs:/home/u/.nanosandbox/libs"
+        );
+        assert_eq!(
+            ld(None, Some("/home/u"), Some("/x")),
+            "/home/u/.nanosandbox/libs:/x"
+        );
+        // NANOSB_HOME at the default location is not listed twice.
+        assert_eq!(
+            ld(Some("/home/u/.nanosandbox"), Some("/home/u"), Some("")),
+            "/home/u/.nanosandbox/libs"
+        );
+    }
 
     #[test]
     fn confinement_allows_the_share_host_path_not_its_tag() {
