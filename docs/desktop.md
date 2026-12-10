@@ -176,9 +176,9 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | Rust module | Role |
 |---|---|
 | `runtime_mgr` | Find / probe / spawn the `nanosb-runtime` helper (20 s to answer); protocol range `>=1.0.0, <2.0.0`; capabilities gate UI |
-| `runtime_sup`, `commands::runtime` | The runtime's lifecycle while the app is open: install/update at launch, start, replace an older idle helper, health check every 5 s and on focus, restart with backoff, `RuntimeState` (`app://runtime-state`), `runtime_state` / `runtime_restart` / `runtime_repair` |
+| `runtime_sup`, `commands::runtime` | The runtime's lifecycle while the app is open: install/update at launch, start, replace an older idle helper, health check every 5 s and on focus, restart with backoff, `RuntimeState` (`app://runtime-state`), `runtime_state` / `runtime_restart` / `runtime_repair`; the quit policy (`RuntimeMonitor::quit`, run on `RunEvent::Exit`) |
 | `preflight` | Checks before a start, each with a plain fix: hypervisor entitlement (ad-hoc re-sign of `$NANOSB_HOME/bin/nanosb-runtime`), `libkrunfw` present and loadable, `gvproxy` executable, free disk |
-| `helper_stop` | Stop the helper serving this app's socket (its peer pid: `SIGTERM`, then `SIGKILL` after 5 s) |
+| `helper_stop` | Stop the helper serving this app's socket (its peer pid: `SIGTERM`, then `SIGKILL` after 5 s; 1 s when the app quits) and count its other clients (`lsof`, macOS) for the quit policy |
 | `helper_diag` | Helper start-up diagnostics: the `sun_path` limit check, `$NANOSB_HOME/logs/helper.log` and its last line in start-up errors |
 | `backoff` | Exponential retry (1 s → 30 s) with one log line per state change, for the launch-time restore |
 | `bundled` | Install / update / repair of the bundled runtime in `$NANOSB_HOME` (version compare, atomic replace with `.prev`, never while a sandbox runs) |
@@ -301,6 +301,30 @@ helper found, a socket path that is too long, a full disk, an incompatible
 helper) needs attention at once. A helper that accepts connections but never
 answers `hello` is not restarted automatically (it may be another client's,
 busy): after 3 attempts it needs attention, and **Restart runtime** stops it.
+
+**Quit (decision R1).** When the app exits (⌘Q, closing the window, any
+exit that ends Tauri's event loop: `RunEvent::Exit`) supervision ends and the
+helper is stopped only if **all** of these hold; otherwise it keeps running
+for the CLI, TUI and SDKs:
+
+- this app started it — the socket's peer is still the pid the app started
+  (a helper another front end started, or one that replaced the app's own, is
+  never stopped);
+- no sandbox runs on this `$NANOSB_HOME` (the same disk scan as R2);
+- no other client is connected. The protocol has no client count, so the app
+  reads the sockets (`helper_stop::other_clients`): on macOS `lsof` lists the
+  helper's sockets bound to `helper.sock` (one per connection plus the
+  listening one) and the app's own client sockets, which name the helper end
+  they are connected to; whatever is left belongs to another process (the
+  CLI, TUI, an SDK, another app instance). On Linux, or when `lsof` shows
+  nothing, this is **unknown** and the helper is left running.
+
+The stop is the same peer-pid `SIGTERM` as Restart runtime with a 1 s grace
+(then `SIGKILL`). A check, restart or repair still in progress gets 2 s;
+after that the app quits and leaves the helper alone. The outcome is one
+line on stderr ("leaving the runtime helper running: 2 sandbox(es)
+running"). A process killed outright (`SIGKILL`, a crash) skips this, and
+the helper keeps running, as before.
 
 Commands made while the runtime starts or restarts **wait** for it (up to
 10 s; `app_bootstrap` up to 25 s) instead of failing at once; a call that
@@ -1315,9 +1339,11 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   to 5 minutes for its sandbox to run).
 - **Unsigned releases.** Without the Apple secrets the macOS build is ad-hoc
   signed and not notarized (see [Install](#install)).
-- **The helper outlives the app.** The app starts it detached from
-  `$NANOSB_HOME/bin` (where it installs the bundled runtime), so it keeps
-  serving the CLI, TUI and SDKs after the app quits; stopping it on quit is
-  not implemented yet. If the install could not run (e.g. a full disk), the
+- **The helper often outlives the app.** The app starts it detached from
+  `$NANOSB_HOME/bin` (where it installs the bundled runtime) and stops it on
+  quit only when the app started it, no sandbox runs and no other client is
+  connected ([Quit](#runtime)). On Linux other clients cannot be counted yet
+  (no client count in the protocol; `lsof` does not show Unix socket peers
+  there), so the helper is always left running there. If the install could not run (e.g. a full disk), the
   bundled helper is started from the app bundle itself — from an AppImage or
   the mounted `.dmg` that is a temporary mount.

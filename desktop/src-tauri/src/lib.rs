@@ -230,6 +230,11 @@ pub fn run() {
                     persister.flush();
                 }
             }
+            // Decision R1: stop the helper only if this app started it and
+            // nothing else uses it (runtime_sup::RuntimeMonitor::quit).
+            if matches!(event, tauri::RunEvent::Exit) {
+                commands::runtime::on_exit(app);
+            }
         });
 }
 

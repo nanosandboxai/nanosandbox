@@ -11,10 +11,14 @@
 //! (`RuntimeUpdate`, unchanged). Commands made while the runtime starts or
 //! restarts wait for it ([`RuntimeMonitor::wait_ready`], up to
 //! [`CALL_WAIT`]) instead of failing at once.
+//!
+//! On quit ([`RuntimeMonitor::quit`], decision R1) the helper is stopped only
+//! when this app started it, no sandbox runs and no other client is
+//! connected; otherwise it keeps running for the CLI, TUI and SDKs.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -38,6 +42,9 @@ pub const ATTENTION_AFTER: u32 = 3;
 pub const CALL_WAIT: Duration = Duration::from_secs(10);
 /// How long the first call (`app_bootstrap`) waits for the first start.
 pub const BOOT_WAIT: Duration = Duration::from_secs(25);
+/// How long quitting waits for a check, restart or repair in progress
+/// before it leaves the helper alone.
+pub const QUIT_WAIT: Duration = Duration::from_secs(2);
 
 /// The runtime's lifecycle as the app sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -64,6 +71,47 @@ impl RuntimeState {
     fn is_starting(&self) -> bool {
         matches!(self, Self::Starting | Self::Restarting { .. })
     }
+}
+
+/// What Settings → Runtime & storage shows about the runtime's lifecycle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct RuntimeInfo {
+    pub state: RuntimeState,
+    /// This app started the helper that serves the socket now (so quitting
+    /// may stop it, see [`RuntimeMonitor::quit`]).
+    pub started_by_app: bool,
+    /// Which executable the app started: `SpawnedBundled` / `SpawnedInstalled`
+    /// (`None` when another front end started it).
+    pub spawned: Option<RuntimeSource>,
+    /// When the runtime last came back after a restart (ms since the epoch).
+    #[ts(type = "number | null")]
+    pub last_restart_ms: Option<u64>,
+    /// `$NANOSB_HOME/logs/helper.log`.
+    pub helper_log: String,
+    /// This build carries a bundled runtime (Repair installation works).
+    pub can_repair: bool,
+    /// Sandboxes running on this `$NANOSB_HOME` (a restart keeps them; their
+    /// terminals and log views reconnect).
+    pub running_sandboxes: u32,
+}
+
+/// What quitting did with the helper ([`RuntimeMonitor::quit`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuitOutcome {
+    /// The app's own, idle helper was stopped.
+    Stopped,
+    /// The helper keeps running, for this reason.
+    Left(String),
+    /// Stopping it failed.
+    Failed(String),
+}
+
+/// The helper this app started: its pid (the socket's peer) and executable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Owned {
+    pid: i32,
+    source: RuntimeSource,
 }
 
 /// The delay before attempt `failed + 1` after `failed` failed attempts:
@@ -114,6 +162,12 @@ struct Sup {
     pending: Option<Installed>,
     /// Notices already shown (each once per launch).
     shown: HashSet<String>,
+    /// The helper this app started, if it still serves (pid checked on use).
+    owned: Option<Owned>,
+    /// When the runtime last came back after a restart (ms since the epoch).
+    last_restart_ms: Option<u64>,
+    /// The app is quitting: no more checks, restarts or repairs.
+    quitting: bool,
 }
 
 /// Remembers the last helper status (broadcast once per change), the
@@ -144,6 +198,9 @@ impl RuntimeMonitor {
                 install_due: true,
                 pending: None,
                 shown: HashSet::new(),
+                owned: None,
+                last_restart_ms: None,
+                quitting: false,
             }),
             changed: Condvar::new(),
             ops: Mutex::new(()),
@@ -317,9 +374,9 @@ impl RuntimeMonitor {
         }
     }
 
-    /// Supervise until `stop`: check, sleep, repeat.
+    /// Supervise until `stop` (or the app quits): check, sleep, repeat.
     pub fn run(&self, deps: &Deps<'_>, stop: &AtomicBool) {
-        while !stop.load(Ordering::Relaxed) {
+        while !stop.load(Ordering::Relaxed) && !self.sup().quitting {
             let next = self.check(deps);
             self.sleep(next);
         }
@@ -334,6 +391,9 @@ impl RuntimeMonitor {
     /// [`backoff_delay`] and `NeedsAttention` after [`ATTENTION_AFTER`].
     pub fn check(&self, deps: &Deps<'_>) -> Duration {
         let _op = self.ops.lock().unwrap_or_else(|p| p.into_inner());
+        if self.sup().quitting {
+            return HEALTH_INTERVAL;
+        }
         if self.sup().install_due {
             self.install(Mode::Update, deps.hooks);
         }
@@ -352,6 +412,9 @@ impl RuntimeMonitor {
     }
 
     fn restart_locked(&self, deps: &Deps<'_>) -> Result<RuntimeStatus, ApiError> {
+        if self.sup().quitting {
+            return Err(ApiError::runtime_unavailable("the app is quitting"));
+        }
         {
             let mut sup = self.sup();
             sup.failed = 0;
@@ -386,6 +449,84 @@ impl RuntimeMonitor {
             return Err(e);
         }
         self.restart_locked(deps)
+    }
+
+    /// The lifecycle facts for Settings → Runtime & storage.
+    pub fn info(&self, stopper: &dyn Stopper) -> RuntimeInfo {
+        let (state, owned, last_restart_ms) = {
+            let sup = self.sup();
+            (sup.state.clone(), sup.owned, sup.last_restart_ms)
+        };
+        let owned = owned.filter(|o| stopper.serving_pid(&self.cfg.helper_socket) == Some(o.pid));
+        RuntimeInfo {
+            state,
+            started_by_app: owned.is_some(),
+            spawned: owned.map(|o| o.source),
+            last_restart_ms,
+            helper_log: helper_diag::helper_log_path(&self.cfg.nanosb_home)
+                .display()
+                .to_string(),
+            can_repair: self.bundle.is_some(),
+            running_sandboxes: u32::try_from((self.cfg.running_sandboxes)(&self.cfg.nanosb_home))
+                .unwrap_or(u32::MAX),
+        }
+    }
+
+    /// The app is quitting (decision R1): stop the helper only if this app
+    /// started it (the socket's peer is still the pid it started), no
+    /// sandbox runs on this `$NANOSB_HOME` and no other client is connected
+    /// ([`Stopper::other_clients`]; when that cannot be told, the helper is
+    /// left running). Supervision ends either way. Waits at most
+    /// [`QUIT_WAIT`] for a check or restart in progress, then leaves the
+    /// helper alone.
+    pub fn quit(&self, stopper: &dyn Stopper) -> QuitOutcome {
+        {
+            let mut sup = self.sup();
+            if sup.quitting {
+                return QuitOutcome::Left("already quit".into());
+            }
+            sup.quitting = true;
+            sup.poke = true;
+        }
+        self.changed.notify_all();
+        let deadline = Instant::now() + QUIT_WAIT;
+        let _op = loop {
+            match self.ops.try_lock() {
+                Ok(g) => break g,
+                Err(TryLockError::Poisoned(p)) => break p.into_inner(),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return QuitOutcome::Left("a start or restart is in progress".into());
+                }
+            }
+        };
+        let socket = &self.cfg.helper_socket;
+        let Some(owned) = self.sup().owned else {
+            return QuitOutcome::Left("this app did not start it".into());
+        };
+        let Some(pid) = stopper.serving_pid(socket) else {
+            return QuitOutcome::Left("no helper answers on the socket".into());
+        };
+        if pid != owned.pid {
+            return QuitOutcome::Left(format!("another helper (pid {pid}) serves the socket now"));
+        }
+        let running = (self.cfg.running_sandboxes)(&self.cfg.nanosb_home);
+        if running > 0 {
+            return QuitOutcome::Left(format!("{running} sandbox(es) running"));
+        }
+        match stopper.other_clients(socket, pid) {
+            None => QuitOutcome::Left("cannot tell whether other clients use it".into()),
+            Some(n) if n > 0 => QuitOutcome::Left(format!("{n} other client(s) connected")),
+            Some(_) => match stopper.stop(socket) {
+                Ok(()) => {
+                    self.sup().owned = None;
+                    QuitOutcome::Stopped
+                }
+                Err(e) => QuitOutcome::Failed(e.message),
+            },
+        }
     }
 
     /// Install / update / repair from the bundle. Returns the error of a
@@ -518,6 +659,14 @@ impl RuntimeMonitor {
         self.record(&result.clone().map_err(|f| f.error), |u| hooks.update(u));
         match result {
             Ok(status) => {
+                if status.source != RuntimeSource::Running {
+                    // This app just started it: remember which process.
+                    let pid = deps.stopper.serving_pid(&self.cfg.helper_socket);
+                    self.sup().owned = pid.map(|pid| Owned {
+                        pid,
+                        source: status.source,
+                    });
+                }
                 let pending = self.sup().pending.take();
                 if let Some(done) = pending {
                     let theirs = done.version.as_deref();
@@ -539,6 +688,9 @@ impl RuntimeMonitor {
                         || matches!(sup.state, RuntimeState::Restarting { .. });
                     sup.failed = 0;
                     sup.had_running = true;
+                    if recovered {
+                        sup.last_restart_ms = Some(now_ms());
+                    }
                     recovered
                 };
                 self.set_state(RuntimeState::Running, hooks);
@@ -593,6 +745,13 @@ impl RuntimeMonitor {
             }
         }
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
 }
 
 /// Maps [`Progress`] to states and notices.

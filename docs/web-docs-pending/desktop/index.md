@@ -85,5 +85,8 @@ a helper that could not listen there.
   `~/.nanosandbox/sandboxes` has no readable `config.json`; remove the stray
   directory.
 - On Linux the ⌘ shortcuts use the Super key.
-- The runtime helper keeps running after the app quits (the app starts it
-  from `~/.nanosandbox/bin`, where it installs the bundled runtime).
+- When you quit, the app stops the runtime helper only if it started it, no
+  sandbox is running and no other client (the CLI, TUI or an SDK) is
+  connected; otherwise the helper keeps running. On Linux the app cannot yet
+  tell whether other clients are connected, so it always leaves the helper
+  running there.

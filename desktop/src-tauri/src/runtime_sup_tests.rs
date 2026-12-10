@@ -70,12 +70,18 @@ impl Spawner for FakeSpawner {
 }
 
 /// Stops by dropping the spawner's helpers, or an outside helper it holds.
+/// The helper on the socket has pid `pid` (4242 by default); `others` is
+/// what `other_clients` answers.
 #[derive(Default)]
 struct FakeStopper {
     calls: Mutex<usize>,
     running: Option<Arc<Mutex<Vec<FakeHelper>>>>,
     outside: Mutex<Option<FakeHelper>>,
+    pid: Mutex<Option<i32>>,
+    others: Option<usize>,
 }
+
+const FAKE_PID: i32 = 4242;
 
 impl Stopper for FakeStopper {
     fn stop(&self, _socket: &Path) -> Result<(), ApiError> {
@@ -85,6 +91,13 @@ impl Stopper for FakeStopper {
         }
         self.outside.lock().unwrap().take();
         Ok(())
+    }
+    fn serving_pid(&self, socket: &Path) -> Option<i32> {
+        runtime_mgr::is_listening(socket, Duration::from_millis(200))
+            .then(|| self.pid.lock().unwrap().unwrap_or(FAKE_PID))
+    }
+    fn other_clients(&self, _socket: &Path, _helper_pid: i32) -> Option<usize> {
+        self.others
     }
 }
 
@@ -633,4 +646,159 @@ while True:
     assert_eq!(unsafe { libc::kill(sup, 0) }, 0, "the supervisor survived");
     // Clean up the process this test started.
     unsafe { libc::kill(sup, libc::SIGKILL) };
+}
+
+// ---- Quit policy (decision R1) ----
+
+/// A monitor that started its own helper (a fake one), with `running` sandboxes.
+fn started(dir: &Path, running: fn(&Path) -> usize) -> (RuntimeMonitor, FakeSpawner) {
+    let mut c = cfg(dir);
+    c.running_sandboxes = running;
+    let mon = RuntimeMonitor::new(c);
+    let sp = FakeSpawner::default();
+    let st = FakeStopper::default();
+    let hooks = RecHooks::default();
+    mon.check(&deps(&sp, &st, &hooks));
+    assert_eq!(sp.spawns(), 1);
+    (mon, sp)
+}
+
+fn stopper_for(sp: &FakeSpawner, others: Option<usize>) -> FakeStopper {
+    FakeStopper {
+        running: Some(Arc::clone(&sp.running)),
+        others,
+        ..FakeStopper::default()
+    }
+}
+
+#[test]
+fn quit_stops_the_helper_the_app_started_when_nothing_uses_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mon, sp) = started(dir.path(), |_| 0);
+    let st = stopper_for(&sp, Some(0));
+    assert!(mon.info(&st).started_by_app);
+    assert_eq!(mon.quit(&st), QuitOutcome::Stopped);
+    assert_eq!(*st.calls.lock().unwrap(), 1);
+    assert!(sp.running.lock().unwrap().is_empty(), "the helper is gone");
+    // Quitting twice does nothing more, and supervision has ended: a
+    // check no longer starts a helper.
+    assert_eq!(mon.quit(&st), QuitOutcome::Left("already quit".into()));
+    let hooks = RecHooks::default();
+    mon.check(&deps(&sp, &st, &hooks));
+    assert_eq!(sp.spawns(), 1, "no restart after quit");
+    assert!(mon.restart(&deps(&sp, &st, &hooks)).is_err());
+    let stop = AtomicBool::new(false);
+    mon.run(&deps(&sp, &st, &hooks), &stop); // returns at once
+}
+
+#[test]
+fn quit_leaves_a_helper_the_app_did_not_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = cfg(dir.path());
+    let outside = FakeHelper::bind(c.helper_socket.clone(), PROTOCOL_VERSION, "0.4.0");
+    let mon = RuntimeMonitor::new(c);
+    let sp = FakeSpawner::default();
+    let st = FakeStopper {
+        others: Some(0),
+        outside: Mutex::new(Some(outside)),
+        ..FakeStopper::default()
+    };
+    let hooks = RecHooks::default();
+    mon.check(&deps(&sp, &st, &hooks));
+    assert_eq!(sp.spawns(), 0, "reused");
+    assert!(!mon.info(&st).started_by_app);
+    assert_eq!(
+        mon.quit(&st),
+        QuitOutcome::Left("this app did not start it".into())
+    );
+    assert_eq!(*st.calls.lock().unwrap(), 0);
+}
+
+#[test]
+fn quit_leaves_the_helper_while_a_sandbox_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mon, sp) = started(dir.path(), |_| 2);
+    let st = stopper_for(&sp, Some(0));
+    assert_eq!(
+        mon.quit(&st),
+        QuitOutcome::Left("2 sandbox(es) running".into())
+    );
+    assert_eq!(*st.calls.lock().unwrap(), 0);
+}
+
+#[test]
+fn quit_leaves_the_helper_when_another_client_is_connected_or_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mon, sp) = started(dir.path(), |_| 0);
+    let st = stopper_for(&sp, Some(1));
+    assert_eq!(
+        mon.quit(&st),
+        QuitOutcome::Left("1 other client(s) connected".into())
+    );
+    assert_eq!(*st.calls.lock().unwrap(), 0);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mon, sp) = started(dir.path(), |_| 0);
+    let st = stopper_for(&sp, None);
+    assert_eq!(
+        mon.quit(&st),
+        QuitOutcome::Left("cannot tell whether other clients use it".into())
+    );
+    assert_eq!(*st.calls.lock().unwrap(), 0);
+}
+
+#[test]
+fn quit_leaves_a_helper_that_replaced_the_apps_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mon, sp) = started(dir.path(), |_| 0);
+    let st = stopper_for(&sp, Some(0));
+    // Another front end's helper now serves the socket (a different pid).
+    *st.pid.lock().unwrap() = Some(777);
+    assert!(!mon.info(&st).started_by_app);
+    assert_eq!(
+        mon.quit(&st),
+        QuitOutcome::Left("another helper (pid 777) serves the socket now".into())
+    );
+    assert_eq!(*st.calls.lock().unwrap(), 0);
+}
+
+#[test]
+fn quit_does_not_wait_for_a_long_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mon, sp) = started(dir.path(), |_| 0);
+    let st = stopper_for(&sp, Some(0));
+    let _op = mon.ops.lock().unwrap(); // a restart in progress
+    let t = Instant::now();
+    assert_eq!(
+        mon.quit(&st),
+        QuitOutcome::Left("a start or restart is in progress".into())
+    );
+    assert!(t.elapsed() >= QUIT_WAIT && t.elapsed() < QUIT_WAIT * 2);
+    assert_eq!(*st.calls.lock().unwrap(), 0);
+}
+
+#[test]
+fn info_reports_the_last_restart_and_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mon, sp) = started(dir.path(), |_| 3);
+    let st = stopper_for(&sp, Some(0));
+    let info = mon.info(&st);
+    assert_eq!(info.state, RuntimeState::Running);
+    assert_eq!(info.last_restart_ms, None, "a first start is no restart");
+    assert_eq!(info.spawned, Some(RuntimeSource::SpawnedBundled));
+    assert_eq!(info.running_sandboxes, 3);
+    assert!(!info.can_repair, "no bundle in this config");
+    assert!(
+        info.helper_log.ends_with("helper.log"),
+        "{}",
+        info.helper_log
+    );
+    let hooks = RecHooks::default();
+    mon.restart(&deps(&sp, &st, &hooks)).unwrap();
+    let info = mon.info(&st);
+    assert!(info.last_restart_ms.is_some_and(|ms| ms > 0));
+    assert!(
+        info.started_by_app,
+        "the restarted helper is the app's own too"
+    );
 }

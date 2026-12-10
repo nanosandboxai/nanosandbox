@@ -7,14 +7,18 @@
 //!   processes, see `helper_stop`). Resolves with the new status.
 //! * `runtime_repair` — restore the bundled runtime files into
 //!   `$NANOSB_HOME`, then restart. Fails in a build without a bundle.
+//!
+//! [`on_exit`] applies the quit policy (decision R1) when the app exits.
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::dto::RuntimeUpdate;
 use crate::error::ApiError;
-use crate::helper_stop::SignalStopper;
+use crate::helper_stop::{QuitStopper, SignalStopper};
 use crate::runtime_mgr::{DetachedSpawner, RuntimeStatus};
-use crate::runtime_sup::{Deps, Hooks, RuntimeMonitor, RuntimeState, RUNTIME_STATE_EVENT};
+use crate::runtime_sup::{
+    Deps, Hooks, QuitOutcome, RuntimeMonitor, RuntimeState, RUNTIME_STATE_EVENT,
+};
 use crate::watchers::Watchers;
 
 /// The real hooks: events to the WebView, notices, watcher nudges.
@@ -77,4 +81,23 @@ pub async fn runtime_restart(app: AppHandle) -> Result<RuntimeStatus, ApiError> 
 #[tauri::command]
 pub async fn runtime_repair(app: AppHandle) -> Result<RuntimeStatus, ApiError> {
     super::sandboxes::blocking(move || with_deps(&app, |mon, deps| mon.repair(deps))).await
+}
+
+/// The app exits (⌘Q, the last window closed, any other exit path that ends
+/// Tauri's event loop): apply the quit policy and log what happened.
+pub fn on_exit(app: &AppHandle) {
+    let Some(monitor) = app.try_state::<RuntimeMonitor>() else {
+        return;
+    };
+    match monitor.quit(&QuitStopper) {
+        QuitOutcome::Stopped => {
+            eprintln!("nanosb-desktop: stopped the runtime helper this app started (idle)")
+        }
+        QuitOutcome::Left(why) => {
+            eprintln!("nanosb-desktop: leaving the runtime helper running: {why}")
+        }
+        QuitOutcome::Failed(e) => {
+            eprintln!("nanosb-desktop: could not stop the runtime helper: {e}")
+        }
+    }
 }
