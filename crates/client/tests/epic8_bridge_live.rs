@@ -154,6 +154,11 @@ fn epic8_bridge_live() {
     let image = std::env::var("NANOSB_TEST_DOCKER_IMAGE")
         .unwrap_or_else(|_| "ghcr.io/nanosandboxai/nanosandbox/claude-docker:latest".into());
     let name = format!("e8-{}", std::process::id());
+    // Stops and removes the sandbox even when an assertion below panics.
+    let _guard = SandboxGuard {
+        client: client.clone(),
+        name: name.clone(),
+    };
     let host_port = free_port();
 
     let mut spec = SandboxSpec::new(&image);
