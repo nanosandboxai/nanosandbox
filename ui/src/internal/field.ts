@@ -1,0 +1,173 @@
+import type { PropertyDeclarations } from "lit";
+import { VALID, emit, type Validation } from "./form";
+import { FormElement } from "./form-element";
+
+/**
+ * What a text field holds. Each kind blocks the characters it cannot
+ * contain while typing (pasted text is filtered) and checks its shape:
+ * `integer` digits; `decimal` digits and `.`; `name` `[A-Za-z0-9._-]`;
+ * `env-name` `[A-Za-z_][A-Za-z0-9_]*`; `git-ref` no whitespace or
+ * `~ ^ : ? * [ \`; `path` no control characters; `url` an http(s) URL with
+ * no spaces; `text` anything (the default).
+ */
+export type InputKind = "text" | "integer" | "decimal" | "name" | "env-name" | "git-ref" | "path" | "url";
+
+/** What a field's value is checked against (see {@link fieldProblem}). */
+export interface FieldRules {
+  kind?: InputKind;
+  required?: boolean;
+  maxlength?: number;
+  min?: number;
+  max?: number;
+  /** For `decimal`, the value must be a multiple of it (from `min`). */
+  step?: number;
+  /** Field-specific rule: the reason the value is wrong, "" when it is fine. */
+  validate?: (value: string) => string;
+}
+
+/** Allowed character and the short hint naming them, per kind. */
+const CHARS: Partial<Record<InputKind, [RegExp, string]>> = {
+  integer: [/[\d-]/, "digits only"],
+  decimal: [/[\d.-]/, "digits and . only"],
+  name: [/[\w.-]/, "letters, digits, . _ - only"],
+  "env-name": [/\w/, "letters, digits and _ only"],
+  "git-ref": [/[^\s~^:?*[\\\x00-\x1f\x7f]/, "no spaces or ~ ^ : ? * [ \\"],
+  path: [/[^\x00-\x1f\x7f]/, "no control characters"],
+  url: [/\S/, "no spaces"]
+};
+
+/** `text` with the characters `kind` cannot hold left out (`-` only when `negative`). */
+export function keepChars(kind: InputKind, text: string, negative = true): string {
+  const rule = CHARS[kind]?.[0];
+  if (!rule) return text;
+  return [...text].filter((c) => rule.test(c) && (negative || c !== "-")).join("");
+}
+
+/** Why `value` breaks `rules` ("" when it does not): required, shape, length, range, step, then `validate`. */
+export function fieldProblem(value: string, rules: FieldRules): string {
+  const { kind = "text", min, max, step } = rules;
+  if (value === "") return rules.required ? "Fill in this field." : (rules.validate?.(value) ?? "");
+  const hint = CHARS[kind]?.[1];
+  const n = Number(value);
+  let m = "";
+  if (kind === "integer" && !/^-?\d+$/.test(value)) m = "Enter a whole number";
+  else if (kind === "decimal" && !/^-?(\d+\.?\d*|\.\d+)$/.test(value)) m = "Enter a number";
+  else if (hint && keepChars(kind, value) !== value) m = hint[0].toUpperCase() + hint.slice(1);
+  else if (kind === "env-name" && /^\d/.test(value)) m = "Start with a letter or _";
+  else if (kind === "url" && !/^https?:\/\/[^/]/.test(value)) m = "Enter a full URL (https://…)";
+  else if (rules.maxlength !== undefined && value.length > rules.maxlength) m = `Use at most ${rules.maxlength} characters`;
+  else if (kind === "integer" || kind === "decimal") {
+    const f = (x: number) => x.toLocaleString("en-US", { maximumFractionDigits: 6 });
+    if (min !== undefined && max !== undefined && (n < min || n > max)) m = `Use a value from ${f(min)} to ${f(max)}`;
+    else if (min !== undefined && n < min) m = `Use at least ${f(min)}`;
+    else if (max !== undefined && n > max) m = `Use at most ${f(max)}`;
+    else if (kind === "decimal" && step && !Number.isInteger(Number(((n - (min ?? 0)) / step).toFixed(6)))) m = `Use steps of ${f(step)}`;
+  }
+  return m || (rules.validate?.(value) ?? "");
+}
+
+/**
+ * Base of the kit's text inputs (`nsb-text-field`, `nsb-combobox`): `value`,
+ * `error`, `kind`, `maxlength` and the `validate` hook. Disallowed characters
+ * are blocked while typing (`beforeinput`, never during IME composition);
+ * pasted or dropped text is filtered and a short note says what was left
+ * out. The rule message ({@link fieldProblem}) shows under the field once
+ * it was left (blur) or `reportValidity()` ran (which draws no browser
+ * bubble: the message is under the field); validity always follows it,
+ * so a form refuses to submit. `error` (set by the app) wins over it.
+ */
+export abstract class KindField extends FormElement {
+  static properties: PropertyDeclarations = {
+    value: {},
+    error: { reflect: true },
+    kind: { reflect: true },
+    maxlength: { type: Number },
+    validate: { attribute: false },
+    touched: { state: true },
+    note: { state: true }
+  };
+
+  value = "";
+  /** Error message; non-empty marks the field invalid. */
+  error = "";
+  kind: InputKind = "text";
+  maxlength: number | undefined = undefined;
+  /** Field-specific rule: the reason `value` is wrong, "" when it is fine. */
+  validate: ((value: string) => string) | undefined = undefined;
+  /** Left once (blur) or reported: the rule message shows. */
+  touched = false;
+  /** "Some characters were left out" after a filtered paste. */
+  note = "";
+
+  /** The kind that applies (a number field without one is `decimal`). */
+  protected effectiveKind(): InputKind {
+    return this.kind;
+  }
+
+  /** The rules the value is checked against. */
+  protected rules(): FieldRules {
+    return { kind: this.effectiveKind(), required: this.required, maxlength: this.maxlength, validate: this.validate };
+  }
+
+  /** May the value hold a `-`? */
+  protected negative(): boolean {
+    return true;
+  }
+
+  /** The current rule message ("" when the value is fine). */
+  get problem(): string {
+    return fieldProblem(this.value, this.rules());
+  }
+
+  /** The message under the field: `error`, else the rule message once touched. */
+  protected shownError(): string {
+    return this.error || (this.touched ? this.problem : "");
+  }
+
+  protected get inputEl(): HTMLInputElement | HTMLTextAreaElement | null {
+    return this.renderRoot?.querySelector("input,textarea") ?? null;
+  }
+
+  protected validation(): Validation {
+    const message = this.error || this.problem;
+    if (!message) return VALID;
+    const flags = !this.error && this.required && this.value === "" ? { valueMissing: true } : { customError: true };
+    return { flags, message, anchor: this.inputEl ?? undefined };
+  }
+
+  /** Show the message under the field (not the browser's bubble); false when invalid. */
+  reportValidity(): boolean {
+    this.touched = true;
+    return this.checkValidity();
+  }
+
+  /** Typing: refuse an insert the kind cannot hold. */
+  protected onBeforeInput(e: InputEvent): void {
+    const d = e.data;
+    if (e.isComposing || !d || e.inputType === "insertCompositionText") return;
+    const kept = keepChars(this.effectiveKind(), d, this.negative());
+    if (kept === d) return;
+    e.preventDefault();
+    const input = this.inputEl;
+    if (!kept || !input) return;
+    input.setRangeText(kept, input.selectionStart ?? input.value.length, input.selectionEnd ?? input.value.length, "end");
+    this.take(input);
+  }
+
+  /** Read the native input's text (filtered), store it and report `input`; false while composing. */
+  protected take(input: HTMLInputElement | HTMLTextAreaElement, composing = false): boolean {
+    if (composing) return false;
+    const v = input.value;
+    const kept = keepChars(this.effectiveKind(), v, this.negative());
+    this.note = "";
+    if (kept !== v) {
+      const at = Math.max(0, (input.selectionStart ?? v.length) - (v.length - kept.length));
+      input.value = kept;
+      input.setSelectionRange(at, at);
+      this.note = `Some characters were left out (${CHARS[this.effectiveKind()]?.[1]})`;
+    }
+    this.value = kept;
+    emit(this, "input", { value: kept });
+    return true;
+  }
+}

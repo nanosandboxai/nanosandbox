@@ -1,7 +1,8 @@
 import { css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
-import { VALID, emit, type Validation } from "./internal/form";
+import { emit } from "./internal/form";
 import { FormElement } from "./internal/form-element";
+import { KindField } from "./internal/field";
 import { icons } from "./internal/icons";
 import { uid } from "./internal/ids";
 import { LEAVE_MS, nextFrame, popoverMotion } from "./internal/motion";
@@ -40,15 +41,15 @@ export const substring: ComboboxFilter = (o, text) => {
  * `aria-controls` and `aria-activedescendant` into the same shadow root.
  * Slots `prefix` and `suffix` (before the chevron) hold affixes. Fires
  * `input` (each edit) and `change` (picked, Enter, blur) with `{ value }`. Form-associated: resets to its first value; `required`.
+ * `kind`, `maxlength` and `validate` work as on `nsb-text-field`: the typed
+ * text is filtered and checked (a picked option too).
  */
-export class NsbCombobox extends FormElement {
+export class NsbCombobox extends KindField {
   static properties = {
     options: { attribute: false },
-    value: {},
     label: {},
     placeholder: {},
     help: {},
-    error: { reflect: true },
     mono: { type: Boolean, reflect: true },
     filter: { attribute: false },
     forced: { attribute: "data-state" },
@@ -61,13 +62,10 @@ export class NsbCombobox extends FormElement {
   };
 
   options: ComboboxOption[] = [];
-  value = "";
   /** Accessible name (`nsb-row` fills it in). */
   label = "";
   placeholder = "";
   help = "";
-  /** Error message; non-empty marks the field invalid. */
-  error = "";
   mono = false;
   filter: ComboboxFilter = substring;
   /** `data-state`: "hover" / "focus" draw the field so; "open" draws the list in place (gallery). */
@@ -164,13 +162,6 @@ export class NsbCombobox extends FormElement {
     this.value = this.committed = this.defaultValue;
   }
 
-  protected validation(): Validation {
-    const anchor = this.input ?? undefined;
-    if (this.error) return { flags: { customError: true }, message: this.error, anchor };
-    if (this.required && this.value === "") return { flags: { valueMissing: true }, message: "Fill in this field.", anchor };
-    return VALID;
-  }
-
   formDisabledCallback(disabled: boolean): void {
     super.formDisabledCallback(disabled);
     if (disabled) this.hide();
@@ -233,10 +224,9 @@ export class NsbCombobox extends FormElement {
 
   private onInput(e: Event): void {
     e.stopPropagation();
-    this.value = (e.target as HTMLInputElement).value;
+    if (!this.take(e.target as HTMLInputElement, (e as InputEvent).isComposing)) return;
     this.typed = true;
     this.active = -1;
-    emit<ValueDetail>(this, "input", { value: this.value });
     if (this.expanded) void this.updateComplete.then(() => this.expanded && this.anchored.place());
     else void this.show();
   }
@@ -294,7 +284,8 @@ export class NsbCombobox extends FormElement {
   }
 
   render() {
-    const message = this.error || this.help;
+    const err = this.shownError();
+    const message = err || this.note || this.help;
     const listId = `${this.ids}-list`;
     const frozen = this.forced === "open";
     const open = this.expanded || frozen;
@@ -315,15 +306,18 @@ export class NsbCombobox extends FormElement {
           aria-controls=${this.rendered || frozen ? listId : nothing}
           aria-activedescendant=${open && this.active >= 0 ? this.optId(this.active) : nothing}
           aria-label=${this.label || nothing}
-          aria-invalid=${this.error ? "true" : nothing}
+          aria-invalid=${err ? "true" : nothing}
           aria-required=${this.required ? "true" : nothing}
           aria-describedby=${this.describedBy(message ? `${this.ids}-help` : undefined)}
           ?disabled=${this.isDisabled}
+          @beforeinput=${this.onBeforeInput}
           @input=${this.onInput}
+          @compositionend=${this.onInput}
           @click=${() => this.expanded || this.toggle()}
           @keydown=${this.onKey}
           @blur=${() => {
             this.hide();
+            this.touched = true;
             this.commit();
           }}
         />
@@ -367,8 +361,8 @@ export class NsbCombobox extends FormElement {
         : nothing}
       </div>
       ${message
-        ? html`<span id="${this.ids}-help" class="help ${this.error ? "err" : ""}" part="help"
-            >${this.error ? icons.err() : nothing}${message}</span
+        ? html`<span id="${this.ids}-help" class="help ${err ? "err" : ""}" part="help"
+            >${err ? icons.err() : nothing}${message}</span
           >`
         : nothing}`;
   }

@@ -117,7 +117,7 @@ describe("nsb-text-field", () => {
     expect(el.value).toBe("2");
   });
 
-  it("number clamps a typed value to min/max on change and on blur", async () => {
+  it("number keeps a typed value out of range and shows the range once left", async () => {
     const el = await mount("nsb-text-field", (f) => {
       f.type = "number";
       f.min = 1;
@@ -129,18 +129,16 @@ describe("nsb-text-field", () => {
     input.value = "64";
     input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     input.dispatchEvent(new Event("change"));
-    expect(el.value).toBe("32");
-    expect(changes).toEqual([{ value: "32" }]);
-    input.value = "0";
-    input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    input.dispatchEvent(new Event("blur"));
-    expect(el.value).toBe("1");
-    expect(changes).toEqual([{ value: "32" }, { value: "1" }]);
-    // In range: blur reports nothing.
-    input.dispatchEvent(new Event("blur"));
-    expect(changes.length).toBe(2);
+    expect(el.value).toBe("64");
+    expect(changes).toEqual([{ value: "64" }]);
     await settle(el);
-    expect(input.value).toBe("1");
+    // Not left yet: invalid, but no message.
+    expect(el.checkValidity()).toBe(false);
+    expect(el.shadowRoot?.querySelector(".help.err")).toBeNull();
+    input.dispatchEvent(new Event("blur"));
+    await settle(el);
+    expect(part(el, ".help.err").textContent?.trim()).toBe("Use a value from 1 to 32");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
   });
 
   it("multiline is a labelled 3-row textarea with the same events, value and validity", async () => {

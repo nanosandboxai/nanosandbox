@@ -120,6 +120,31 @@ states in the gallery; the doc comment at the top of its file is the API.
 - **Errors.** `error` on `nsb-text-field`, `nsb-select` and `nsb-combobox` is the message
   string (shown under the control, announced, `customError` validity);
   `error` on `nsb-checkbox` is a **boolean** (the red state only, no message).
+- **Input kinds and validation.** `kind` on `nsb-text-field` and
+  `nsb-combobox` says what the field holds (`src/internal/field.ts`):
+
+  | `kind` | Typing accepts | Value check |
+  |---|---|---|
+  | `text` (default) | anything | — |
+  | `integer` | digits (`-` only when `min` < 0 or unset) | a whole number |
+  | `decimal` (a `type="number"` field with no kind) | digits, `.` | a number; a multiple of `step` from `min` |
+  | `name` | `A-Z a-z 0-9 . _ -` | — |
+  | `env-name` | `A-Z a-z 0-9 _` | does not start with a digit |
+  | `git-ref` | no whitespace, `~ ^ : ? * [ \` | — |
+  | `path` | no control characters | — |
+  | `url` | no whitespace | `http(s)://…` |
+
+  Disallowed characters are blocked while typing (`beforeinput`; never
+  during IME composition). Pasted or dropped text is filtered and a short
+  note under the field says characters were left out. `required`,
+  `maxlength`, `min` / `max` (number kinds) and the `validate(value) => string`
+  hook (field-specific rules; "" when fine) are checked in that order by
+  `fieldProblem(value, rules)` (exported from `text-field`, so an app can
+  check its state with the same messages). The message shows under the field
+  once it was left (blur) or `reportValidity()` ran (no browser bubble), with `aria-invalid`;
+  validity (`setValidity`) follows the value at all times, so a form refuses
+  to submit. An app's `error` wins over it. A typed value is never changed:
+  only the stepper and ↑ / ↓ clamp to `min` / `max`.
 - **Events.** Controls fire `change` / `input` as `CustomEvent`s whose
   `detail` is typed (`{ value }` or `{ checked }`); they bubble and are
   composed. `nsb-dialog` / `nsb-sheet` fire `close` with `{ value }` (the
@@ -153,7 +178,8 @@ item hovered or focused. These exist for the gallery, not for app code.
 `npm run build` runs a minified library build of the whole kit (Lit external)
 and of `tokens.css` into `dist/`, as an app's production build ships them, and
 [`scripts/size.mjs`](scripts/size.mjs) gzips that output; the build fails
-above **28 KB gz**. The kit is at about **27.9 KB gz** of that budget, so the
+above **30 KB gz** (raised from 28 KB for input kinds and validation,
+decision K2). The kit is at about **29.0 KB gz** of that budget, so the
 next component must plan a budget change (raise the gate deliberately, with
 the reason, or shrink something first). CSS inside the components' `css` templates is not
 minified (an app build does not minify it either). `dist/` is only for the

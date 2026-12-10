@@ -376,7 +376,7 @@ function inputs(): TemplateResult {
       "nsb-shortcut-field"
     ])}
     <div class="g-spec">
-      <header><h3>Text field</h3><code>text · password · number · search · prefix/suffix · error</code></header>
+      <header><h3>Text field</h3><code>text · password · number · search · prefix/suffix · error · kind</code></header>
       <div class="g-body g-stack" style="gap:22px">
         <div class="g-grid" style="--cols:5;grid-template-columns:repeat(5,minmax(0,1fr))">
           ${FIELD_STATES.map((s) => html`<span class="g-ch">${s}</span>`)}
@@ -408,6 +408,33 @@ function inputs(): TemplateResult {
           <nsb-text-field style="width:100%" type="search" label="Find a setting" placeholder="Find a setting"
             ><span slot="suffix" class="g-kbd">/</span></nsb-text-field
           >
+        </div>
+        <div class="g-grid" style="--cols:4;grid-template-columns:repeat(4,minmax(0,1fr))">
+          <span class="g-ch">kind="integer", out of range</span><span class="g-ch">kind="decimal", pasted text filtered</span
+          ><span class="g-ch">kind="env-name"</span><span class="g-ch">kind="git-ref" + validate</span>
+          <nsb-text-field style="width:100%" type="number" kind="integer" label="vCPUs" min="1" max="10" value="0" .touched=${true}
+            ><span slot="suffix">vCPU</span></nsb-text-field
+          >
+          <nsb-text-field
+            style="width:100%"
+            type="number"
+            kind="decimal"
+            label="Memory"
+            min="0.5"
+            step="0.5"
+            value="4"
+            .note=${"Some characters were left out (digits and . only)"}
+            ><span slot="suffix">GB</span></nsb-text-field
+          >
+          <nsb-text-field style="width:100%" mono kind="env-name" label="Variable" value="1PASSWORD" .touched=${true}></nsb-text-field>
+          <nsb-text-field
+            style="width:100%"
+            kind="git-ref"
+            label="Branch"
+            value="feat/.hidden"
+            .validate=${(v: string) => (v.split("/").some((p) => p.startsWith(".")) ? "A part can't start with ." : "")}
+            .touched=${true}
+          ></nsb-text-field>
         </div>
         <div class="g-grid" style="--cols:1;grid-template-columns:minmax(0,1fr)">
           <span class="g-ch">Multiline</span>

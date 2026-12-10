@@ -1,11 +1,13 @@
 import { css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
-import { VALID, emit, type Validation } from "./internal/form";
+import { emit } from "./internal/form";
 import { FormElement } from "./internal/form-element";
+import { KindField, type FieldRules, type InputKind } from "./internal/field";
 import { icons } from "./internal/icons";
 import { uid } from "./internal/ids";
 import { fieldStyles, helpText, interaction, tokens } from "./internal/styles";
 
+export { fieldProblem, keepChars, type FieldRules, type InputKind } from "./internal/field";
 export type TextFieldType = "text" | "password" | "number" | "search";
 export interface ValueDetail {
   value: string;
@@ -19,18 +21,21 @@ export interface ValueDetail {
  * search (leading glyph); `multiline` makes a resizable 3-row textarea. Slots `prefix` and `suffix` hold affixes. `help` is drawn under
  * the field; `error` replaces it, sets aria-invalid and is announced through
  * aria-describedby. `label` is the accessible name (`nsb-row` fills it in).
- * Number values are clamped to `min`/`max` on blur and change. Fires
- * `input` and `change` with `{ value }`. Form-associated: resets to its
- * first value, `required` makes an empty field invalid (valueMissing).
+ * `kind` (internal/field.ts: integer, decimal, name, env-name, git-ref,
+ * path, url, text) blocks characters it cannot hold while typing and checks
+ * the value with `required`, `maxlength`, `min`/`max` (number kinds),
+ * `step` (decimal) and the `validate` hook; the message shows under the
+ * field once it was left, and the field is invalid meanwhile. A typed
+ * value is never changed: only the stepper and ↑/↓ clamp. A number field
+ * with no `kind` is `decimal`. Fires `input` and `change` with `{ value }`.
+ * Form-associated: resets to its first value.
  */
-export class NsbTextField extends FormElement {
+export class NsbTextField extends KindField {
   static properties = {
     type: { reflect: true },
-    value: {},
     label: {},
     placeholder: {},
     help: {},
-    error: { reflect: true },
     readonly: { type: Boolean, reflect: true },
     mono: { type: Boolean, reflect: true },
     min: { type: Number },
@@ -42,13 +47,10 @@ export class NsbTextField extends FormElement {
   };
 
   type: TextFieldType = "text";
-  value = "";
   /** Accessible name. */
   label = "";
   placeholder = "";
   help = "";
-  /** Error message; non-empty marks the field invalid. */
-  error = "";
   readonly = false;
   /** JetBrains Mono for ids, keys and paths. */
   mono = false;
@@ -167,39 +169,21 @@ export class NsbTextField extends FormElement {
     this.value = this.defaultValue;
   }
 
-  protected validation(): Validation {
-    const anchor = this.renderRoot.querySelector<HTMLElement>("input,textarea") ?? undefined;
-    if (this.error) return { flags: { customError: true }, message: this.error, anchor };
-    if (this.required && this.value === "") return { flags: { valueMissing: true }, message: "Fill in this field.", anchor };
-    return VALID;
+  protected effectiveKind(): InputKind {
+    return this.kind === "text" && this.type === "number" ? "decimal" : this.kind;
+  }
+
+  protected rules(): FieldRules {
+    return { ...super.rules(), min: this.min, max: this.max, step: this.step };
+  }
+
+  protected negative(): boolean {
+    return this.min === undefined || this.min < 0;
   }
 
   private onInput(e: Event): void {
     e.stopPropagation();
-    this.value = (e.target as HTMLInputElement | HTMLTextAreaElement).value;
-    emit<ValueDetail>(this, "input", { value: this.value });
-  }
-
-  private onChange(): void {
-    this.clamp();
-    emit<ValueDetail>(this, "change", { value: this.value });
-  }
-
-  private onBlur(): void {
-    if (this.clamp()) emit<ValueDetail>(this, "change", { value: this.value });
-  }
-
-  /** Number fields: pull a typed value back into [min, max]; true if it moved. */
-  private clamp(): boolean {
-    if (this.type !== "number" || this.value === "") return false;
-    const n = Number(this.value);
-    if (!Number.isFinite(n)) return false;
-    let next = n;
-    if (this.min !== undefined) next = Math.max(this.min, next);
-    if (this.max !== undefined) next = Math.min(this.max, next);
-    if (next === n) return false;
-    this.value = String(next);
-    return true;
+    this.take(e.target as HTMLInputElement, (e as InputEvent).isComposing);
   }
 
   /** Number fields: move by `dir` steps, clamped, and report it. */
@@ -229,8 +213,10 @@ export class NsbTextField extends FormElement {
   render() {
     const isNumber = this.type === "number";
     const inputType = this.type === "password" && this.revealed ? "text" : isNumber ? "text" : this.type;
-    const message = this.error || this.help;
+    const err = this.shownError();
+    const message = err || this.note || this.help;
     const disabled = this.isDisabled;
+    const kind = this.effectiveKind();
     return html`<div class="field" part="field" @click=${() => this.renderRoot.querySelector<HTMLElement>("input,textarea")?.focus()}>
         ${this.type === "search" ? icons.search("lead") : nothing}<slot name="prefix"></slot>
         ${this.multiline
@@ -241,14 +227,17 @@ export class NsbTextField extends FormElement {
               name=${this.name || nothing}
               placeholder=${this.placeholder || nothing}
               aria-label=${this.label || nothing}
-              aria-invalid=${this.error ? "true" : nothing}
+              aria-invalid=${err ? "true" : nothing}
               aria-describedby=${this.describedBy(message ? this.helpId : undefined)}
               aria-required=${this.required ? "true" : nothing}
               ?disabled=${disabled}
               ?readonly=${this.readonly}
               spellcheck="false"
+              @beforeinput=${this.onBeforeInput}
               @input=${this.onInput}
-              @change=${this.onChange}
+              @compositionend=${this.onInput}
+              @change=${() => emit<ValueDetail>(this, "change", { value: this.value })}
+              @blur=${() => (this.touched = true)}
             ></textarea>`
           : html`<input
               part="input"
@@ -257,21 +246,23 @@ export class NsbTextField extends FormElement {
               name=${this.name || nothing}
               placeholder=${this.placeholder || nothing}
               autocomplete=${this.autocomplete}
-              inputmode=${isNumber ? "decimal" : nothing}
+              inputmode=${kind === "integer" ? "numeric" : kind === "decimal" ? "decimal" : nothing}
               role=${isNumber ? "spinbutton" : nothing}
               aria-valuenow=${isNumber && this.value !== "" ? this.value : nothing}
               aria-valuemin=${isNumber && this.min !== undefined ? this.min : nothing}
               aria-valuemax=${isNumber && this.max !== undefined ? this.max : nothing}
               aria-label=${this.label || nothing}
-              aria-invalid=${this.error ? "true" : nothing}
+              aria-invalid=${err ? "true" : nothing}
               aria-describedby=${this.describedBy(message ? this.helpId : undefined)}
               aria-required=${this.required ? "true" : nothing}
               ?disabled=${disabled}
               ?readonly=${this.readonly}
               spellcheck="false"
+              @beforeinput=${this.onBeforeInput}
               @input=${this.onInput}
-              @change=${this.onChange}
-              @blur=${this.onBlur}
+              @compositionend=${this.onInput}
+              @change=${() => emit<ValueDetail>(this, "change", { value: this.value })}
+              @blur=${() => (this.touched = true)}
               @keydown=${this.onKey}
             />`}
         <slot name="suffix"></slot>
@@ -296,8 +287,8 @@ export class NsbTextField extends FormElement {
         ${this.descriptionNode()}
       </div>
       ${message
-        ? html`<span id=${this.helpId} class="help ${this.error ? "err" : ""}" part="help"
-            >${this.error ? icons.err() : nothing}${message}</span
+        ? html`<span id=${this.helpId} class="help ${err ? "err" : ""}" part="help"
+            >${err ? icons.err() : nothing}${message}</span
           >`
         : nothing}`;
   }

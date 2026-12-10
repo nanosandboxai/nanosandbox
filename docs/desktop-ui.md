@@ -27,7 +27,7 @@ allowlist). Do not hand-roll a
 control the kit already has. If a control is missing, add it to the kit: draw it
 in `ui-kit.html`, add `ui/src/<name>.ts`, export it (index, `KIT_TAGS`,
 `package.json` `exports`), show it in `gallery.ts`, add `ui/tests/<name>.test.ts`,
-and stay under the 28 KB gz size gate (`npm --prefix ui run build`).
+and stay under the 30 KB gz size gate (`npm --prefix ui run build`).
 
 Import per-component entries in the app (`@nanosandbox/ui/button`), never the
 index: the app still defines an `nsb-*` tag of its own (`nsb-split-button`)

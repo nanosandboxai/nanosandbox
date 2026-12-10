@@ -36,7 +36,7 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
   `ui-kit.html`, add `ui/src/<name>.ts`, export it from `ui/src/index.ts` and
   `KIT_TAGS`, add the `exports` entry in `ui/package.json`, a `gallery.ts`
   entry, `ui/tests/<name>.test.ts`, and keep `npm --prefix ui run build` under
-  the 28 KB gz size gate.
+  the 30 KB gz size gate.
 - Only Lit at runtime; Lit stays a peer dependency (one Lit in the app).
 
 ### Catalogue (one line each)
@@ -225,7 +225,7 @@ placeholders ("Filter projects…") and in-progress or status text
 ## 10. Verify
 
 ```bash
-npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build   # incl. 28 KB gz gate
+npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build   # incl. 30 KB gz gate
 npm --prefix desktop ci && npm --prefix desktop test
 npm --prefix desktop run build                                            # tsc + vite + no-mock gate
 npm --prefix desktop run test:e2e
