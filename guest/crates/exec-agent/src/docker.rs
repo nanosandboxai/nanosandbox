@@ -6,8 +6,8 @@
 use crate::diag;
 use exec_agent::docker_plan::{
     bridge_precheck, daemon_json, data_disk_tag, docker_auth_json, docker_config_dir_mode,
-    dockerd_args, ext4_fs_bytes, mount_fstype, needs_resize, ping_ok, plan_disk, select_data_disk,
-    status_is_stopped, DiskAction, RestartBudget,
+    dockerd_args, ext4_fs_bytes, find_in_path, mount_fstype, needs_resize, ping_ok, plan_disk,
+    select_data_disk, status_is_stopped, DiskAction, RestartBudget, DOCKERD_MISSING,
 };
 use nanosb_protocol::types::{DockerState, DockerStatus};
 use runtime_config::{DockerConfig, DockerNetwork};
@@ -469,7 +469,7 @@ fn spawn_dockerd(cfg: &DockerConfig) -> std::io::Result<Child> {
 
 fn spawn_error(e: &std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::NotFound {
-        "dockerd not found in image; use a *-docker agent image".to_string()
+        DOCKERD_MISSING.to_string()
     } else {
         format!("failed to spawn dockerd: {}", e)
     }
@@ -669,6 +669,15 @@ pub fn bootstrap(cfg: DockerConfig) {
     if let Some(reason) = bridge_precheck(cfg.network, bridge_nf) {
         diag(&format!("docker: {}; not starting dockerd", reason));
         report(DockerState::Failed, Some(reason.to_string()), 0);
+        return;
+    }
+    // Before touching the data disk: an image without dockerd must report
+    // that, not a disk-preparation error (plain agent images often lack
+    // e2fsprogs too).
+    let path = std::env::var("PATH").ok();
+    if find_in_path(path.as_deref(), "dockerd", |p| p.is_file()).is_none() {
+        diag(&format!("docker: {}; not starting dockerd", DOCKERD_MISSING));
+        report(DockerState::Failed, Some(DOCKERD_MISSING.to_string()), 0);
         return;
     }
     if let Err(reason) = mount_docker_data_disk() {

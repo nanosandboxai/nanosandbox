@@ -279,10 +279,50 @@ pub fn mount_fstype<'a>(mounts: &'a str, target: &str) -> Option<&'a str> {
     })
 }
 
+/// Failure reason when the image has no `dockerd`.
+pub const DOCKERD_MISSING: &str = "dockerd not found in image; use a *-docker agent image";
+
+/// `PATH` used when the guest environment has none (the usual default).
+pub const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// The first `PATH` entry (from `path_var`, or [`DEFAULT_PATH`] when unset)
+/// where `is_file(dir/name)` holds — the binary `Command::new(name)` spawns.
+pub fn find_in_path(
+    path_var: Option<&str>,
+    name: &str,
+    is_file: impl Fn(&std::path::Path) -> bool,
+) -> Option<std::path::PathBuf> {
+    path_var
+        .unwrap_or(DEFAULT_PATH)
+        .split(':')
+        .filter(|d| !d.is_empty())
+        .map(|d| std::path::Path::new(d).join(name))
+        .find(|p| is_file(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn find_in_path_uses_path_order_and_default() {
+        let present = |p: &std::path::Path| {
+            p == std::path::Path::new("/usr/bin/dockerd")
+                || p == std::path::Path::new("/opt/x/dockerd")
+        };
+        assert_eq!(
+            find_in_path(Some("/opt/x:/usr/bin"), "dockerd", present),
+            Some(std::path::PathBuf::from("/opt/x/dockerd"))
+        );
+        // Unset PATH falls back to the default search path.
+        assert_eq!(
+            find_in_path(None, "dockerd", present),
+            Some(std::path::PathBuf::from("/usr/bin/dockerd"))
+        );
+        assert_eq!(find_in_path(Some("::/nope"), "dockerd", present), None);
+        assert_eq!(find_in_path(None, "mkfs.ext4", present), None);
+    }
 
     #[test]
     fn host_mode_disables_bridge_and_iptables() {
