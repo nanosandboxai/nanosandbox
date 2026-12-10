@@ -122,6 +122,47 @@ fn write_spawn_files(sp: &SupervisorSpawn) -> anyhow::Result<std::fs::File> {
     Ok(supervisor_log)
 }
 
+/// Why a stopped sandbox's restart would fail on its saved mounts: the
+/// `deploy.json` extra mounts a restart re-uses point at host paths that are
+/// gone. A missing project clone (under `.nanosandbox/clones`) gets
+/// [`CLONE_REMOVED`]. `Ok` when every path exists, or there is no readable
+/// `deploy.json` (nothing to check; the runtime reports its own error).
+pub fn check_restart_mounts(sandbox_dir: &Path) -> Result<(), String> {
+    let Ok(raw) = std::fs::read_to_string(sandbox_dir.join("deploy.json")) else {
+        return Ok(());
+    };
+    let Some(mounts) = serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("extra_mounts_json")?.as_str().map(str::to_string))
+        .and_then(|m| serde_json::from_str::<Vec<runtime_config::ExtraMount>>(&m).ok())
+    else {
+        return Ok(());
+    };
+    for m in mounts {
+        let host = Path::new(&m.host_path);
+        if host.exists() {
+            continue;
+        }
+        let in_clones = host
+            .components()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|w| w[0].as_os_str() == ".nanosandbox" && w[1].as_os_str() == "clones");
+        return Err(if in_clones {
+            CLONE_REMOVED.to_string()
+        } else {
+            format!(
+                "This sandbox's mount {} no longer exists; recreate the sandbox.",
+                host.display()
+            )
+        });
+    }
+    Ok(())
+}
+
+/// [`check_restart_mounts`]'s answer for a removed project clone.
+pub const CLONE_REMOVED: &str = "This sandbox's project clone was removed; recreate the sandbox.";
+
 /// Extract `(memory_mb, cpus)` from a serialized sandbox config JSON.
 fn sandbox_resources(config_json: &str) -> (u64, u32) {
     let v: serde_json::Value = serde_json::from_str(config_json).unwrap_or_default();
@@ -242,6 +283,33 @@ mod admission_tests {
             admit_then_write(&spawn_in(&dir), || anyhow::bail!("VM cap reached")).unwrap_err();
         assert!(err.to_string().contains("VM cap"), "{err}");
         assert!(!dir.exists(), "nothing written on rejection");
+    }
+
+    #[test]
+    fn a_restart_with_a_removed_clone_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("sandboxes/sb");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(check_restart_mounts(&dir), Ok(()), "no deploy.json");
+        let clone = tmp.path().join(".nanosandbox/clones/abcd/1234");
+        std::fs::create_dir_all(&clone).unwrap();
+        let write = |host: &Path| {
+            let mounts = serde_json::json!([{
+                "tag": "ws", "host_path": host.display().to_string(),
+                "target": "/home/developer", "readonly": false
+            }]);
+            let deploy =
+                serde_json::json!({"config_json": "{}", "extra_mounts_json": mounts.to_string()});
+            std::fs::write(dir.join("deploy.json"), deploy.to_string()).unwrap();
+        };
+        write(&clone);
+        assert_eq!(check_restart_mounts(&dir), Ok(()));
+        std::fs::remove_dir_all(&clone).unwrap();
+        assert_eq!(check_restart_mounts(&dir), Err(CLONE_REMOVED.to_string()));
+        write(&tmp.path().join("gone"));
+        assert!(check_restart_mounts(&dir)
+            .unwrap_err()
+            .contains("no longer exists"));
     }
 
     #[test]

@@ -18,10 +18,13 @@ use std::path::PathBuf;
 pub(crate) use abort::{abort_spawned, ControlStopper};
 pub use env::resolve_goose_env;
 pub use plan::{deploy_plan_for, deploy_plan_with_clone, extra_mounts_from_plan, materialize_plan};
-pub use project::{create_project_mount, setup_project_mount, setup_project_mount_with};
+pub use project::{
+    create_project_mount, is_plain_folder, setup_project_mount, setup_project_mount_with,
+    works_in_folder,
+};
 pub use spawn::{
-    prepare_agent_spawn, spawn_supervisor_foreground, spawn_supervisor_with_pid,
-    supervisor_exe_default, AgentSpawn, ExecPty,
+    check_restart_mounts, prepare_agent_spawn, spawn_supervisor_foreground,
+    spawn_supervisor_with_pid, supervisor_exe_default, AgentSpawn, ExecPty, CLONE_REMOVED,
 };
 
 use crate::deploy::{
@@ -131,6 +134,15 @@ pub struct CreateAgent {
     pub resume_branch: bool,
 }
 
+/// Undo a create that failed after its supervisor (`pid`) was spawned: stop
+/// the supervisor, then tear the project clone down (kept if the supervisor
+/// could not be stopped). Blocks up to ~20 s. Returns what was done, for the
+/// error message. The same cleanup [`create_agent`] does; the TUI calls it
+/// from its own create path.
+pub fn abort_failed_create(name: &str, pid: u32, project: Option<sandbox::ProjectMount>) -> String {
+    abort::abort_spawned(&abort::ControlStopper::default(), name, pid, project)
+}
+
 /// The branch a project clone works on (`nanosb/<id>` unless named), if any.
 pub fn mount_branch(pm: &sandbox::ProjectMount) -> Option<String> {
     pm.created_branches
@@ -208,7 +220,11 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         }
     }
 
-    let shared = config.sandbox.workspace_mode == runtime_config::WorkspaceMode::Shared;
+    // Shared, or a plain folder (never copied: see `works_in_folder`).
+    let shared = project::works_in_folder(&config.sandbox);
+    if shared && config.sandbox.project.is_some() {
+        config.sandbox.workspace_mode = runtime_config::WorkspaceMode::Shared;
+    }
     if let Some(project) = config.sandbox.project.as_ref().filter(|_| !shared) {
         progress(CreateProgress {
             detail: Some(project.path.display().to_string()),

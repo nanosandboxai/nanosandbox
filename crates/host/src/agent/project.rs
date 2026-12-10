@@ -32,16 +32,38 @@ pub fn setup_project_mount_with(
     })
 }
 
-/// The project mount [`crate::agent::create_agent`] sets up: none for a
-/// shared workspace ([`runtime_config::WorkspaceMode::Shared`]: the agent
-/// works directly in the project folder, which the deploy plan mounts at
-/// the project's mount point; nothing is cloned, so nothing is torn down),
-/// else [`setup_project_mount_with`].
+/// Whether `path` is a folder with no git repository in it (or under it):
+/// such a project is worked on in place. An undetectable path is `false`
+/// (the clone setup reports its error).
+pub fn is_plain_folder(path: &std::path::Path) -> bool {
+    sandbox::ProjectMount::detect(path)
+        .map(|pm| pm.layout == sandbox::ProjectLayout::NoGit)
+        .unwrap_or(false)
+}
+
+/// Whether a create works directly in the project folder (no clone): a
+/// shared workspace ([`runtime_config::WorkspaceMode::Shared`]), or an
+/// isolated one whose project is not a git repository. A copy of a plain
+/// folder would be the only copy of the agent's work, and the teardown
+/// deletes it, so a plain folder is always shared.
+pub fn works_in_folder(config: &runtime_config::SandboxConfig) -> bool {
+    match &config.project {
+        None => false,
+        Some(_) if config.workspace_mode == runtime_config::WorkspaceMode::Shared => true,
+        Some(p) => is_plain_folder(&p.path),
+    }
+}
+
+/// The project mount a create sets up ([`crate::agent::create_agent`], the
+/// TUI's panel spawn): none when it [works in the folder](works_in_folder)
+/// (the deploy plan then mounts the project folder itself at the project's
+/// mount point; nothing is cloned, so nothing is torn down), else the
+/// clone ([`setup_project_mount_with`]).
 pub fn create_project_mount(
     config: &runtime_config::SandboxConfig,
     resume: bool,
 ) -> anyhow::Result<Option<sandbox::ProjectMount>> {
-    if config.workspace_mode == runtime_config::WorkspaceMode::Shared {
+    if works_in_folder(config) {
         return Ok(None);
     }
     setup_project_mount_with(config, resume)
@@ -122,6 +144,15 @@ mod tests {
     /// The workspace mount of an isolated project's plan (a clone set up
     /// under a temp clones dir, never `$NANOSB_HOME`).
     fn planned_workspace(src: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        planned_workspace_then(src, |_| {})
+    }
+
+    /// [`planned_workspace`], running `check` on the mounted host path
+    /// before the clone is torn down.
+    fn planned_workspace_then(
+        src: &std::path::Path,
+        check: impl FnOnce(&std::path::Path),
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
         let clones = tempfile::tempdir().unwrap();
         let mut pm = sandbox::ProjectMount::detect(src).unwrap();
         pm.setup_in(clones.path(), "plan0001", &sandbox::BranchStrategy::Auto)
@@ -134,6 +165,7 @@ mod tests {
         let ws = plan.mounts[0].clone();
         assert_eq!(ws.guest_path, sandbox::deploy::GUEST_HOME);
         assert!(!ws.readonly);
+        check(&ws.host_path);
         let _ = pm.teardown();
         // Keep the clones dir alive until the plan was read.
         drop(clones);
@@ -155,7 +187,16 @@ mod tests {
         repo(&src.path().join("api"));
         repo(&src.path().join("web"));
         std::fs::write(src.path().join("notes.md"), "n").unwrap();
-        let (host, base) = planned_workspace(src.path());
+        let (host, base) = planned_workspace_then(src.path(), |mounted| {
+            // The top-level loose file is readable through the mounted base:
+            // a real copy, not a symlink to the (guest-invisible) source.
+            let meta = std::fs::symlink_metadata(mounted.join("notes.md")).unwrap();
+            assert!(meta.is_file());
+            assert_eq!(
+                std::fs::read_to_string(mounted.join("notes.md")).unwrap(),
+                "n"
+            );
+        });
         assert_eq!(host, base);
         assert_ne!(host, src.path());
     }
@@ -180,6 +221,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(plan.mounts[0].host_path, src.path());
+    }
+
+    /// A project that is not a git repository is worked on in place even
+    /// when isolated: its copy would be the only copy of the work, deleted
+    /// at teardown. Nothing is copied and the plan mounts the folder.
+    #[test]
+    fn a_plain_folder_is_shared_even_when_isolated() {
+        let src = tempfile::tempdir().unwrap();
+        std::fs::write(src.path().join("notes.md"), "n").unwrap();
+        let config = agent_config(src.path());
+        assert_eq!(
+            config.sandbox.workspace_mode,
+            runtime_config::WorkspaceMode::Isolated
+        );
+        assert!(is_plain_folder(src.path()));
+        assert!(works_in_folder(&config.sandbox));
+        assert!(create_project_mount(&config.sandbox, false)
+            .unwrap()
+            .is_none());
+        let sandbox_dir = tempfile::tempdir().unwrap();
+        let (plan, _rc) =
+            crate::agent::deploy_plan_with_clone(&config, sandbox_dir.path(), None).unwrap();
+        assert_eq!(plan.mounts[0].host_path, src.path());
+        // A git repository still gets its clone.
+        let repo_dir = tempfile::tempdir().unwrap();
+        repo(repo_dir.path());
+        assert!(!works_in_folder(&agent_config(repo_dir.path()).sandbox));
     }
 
     #[test]

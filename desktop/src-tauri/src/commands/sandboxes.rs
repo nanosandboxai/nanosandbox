@@ -134,7 +134,14 @@ pub(crate) fn run_action(
         SandboxAction::Kill => sb.kill()?,
         SandboxAction::Pause => sb.pause()?,
         SandboxAction::Resume => sb.resume()?,
-        SandboxAction::Restart => sb.restart()?,
+        SandboxAction::Restart => {
+            // A restart re-uses the saved mounts: refuse up front when the
+            // project clone (or another mounted path) is gone.
+            let dir = nanosb_host::supervisor::sandboxes_root().join(name);
+            nanosb_host::agent::check_restart_mounts(&dir)
+                .map_err(|why| ApiError::new(ApiErrorCode::Conflict, why))?;
+            sb.restart()?
+        }
         SandboxAction::Remove => {
             sb.remove(false)?;
             super::env::forget_sandbox_env(app, name);

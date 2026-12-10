@@ -692,6 +692,18 @@ pub async fn handle_event(
             let Some(panel_idx) = app.panel_index_by_id(panel_id) else {
                 return EventOutcome::Continue;
             };
+            // Top-level files of a multi-repo project that were not copied
+            // into the clone base (symlinks, too large): the agent won't see them.
+            let skipped = project_mount
+                .as_ref()
+                .map(|pm| pm.skipped_loose_items())
+                .unwrap_or_default();
+            if !skipped.is_empty() {
+                app.set_system_message(ChatMessage {
+                    role: MessageRole::System,
+                    content: skipped_loose_note(&skipped),
+                });
+            }
             if let Some(panel) = app.panels.get_mut(panel_idx) {
                 panel.backend = None;
                 panel.set_supervisor(name.clone());
@@ -1512,7 +1524,7 @@ pub(crate) async fn spawn_supervisor_panel(
         message: "Planning deploy...".into(),
     });
 
-    let mut project_mount = match agent::setup_project_mount(&config.sandbox) {
+    let mut project_mount = match agent::create_project_mount(&config.sandbox, false) {
         Ok(pm) => pm,
         Err(e) => {
             let _ = tx.send(AppEvent::SandboxFailed {
@@ -1547,15 +1559,22 @@ pub(crate) async fn spawn_supervisor_panel(
         )),
     });
 
-    if let Err(e) = deploy::supervisor_exe_default()
+    let pid = match deploy::supervisor_exe_default()
         .and_then(|exe| agent::spawn_supervisor_with_pid(&exe, &prepared.spawn))
     {
-        let _ = tx.send(AppEvent::SandboxFailed {
-            panel_id,
-            error: format!("Failed to spawn supervisor: {}", e),
-        });
-        return;
-    }
+        Ok(pid) => pid,
+        Err(e) => {
+            // Nothing runs in the clone yet: tear it down (work fetched back).
+            if let Some(pm) = project_mount.as_mut() {
+                let _ = pm.teardown();
+            }
+            let _ = tx.send(AppEvent::SandboxFailed {
+                panel_id,
+                error: format!("Failed to spawn supervisor: {}", e),
+            });
+            return;
+        }
+    };
 
     let client = crate::supervisor::client::SupervisorClient::new(&name);
     let booted = deploy::wait_supervisor_running_progress(
@@ -1570,9 +1589,17 @@ pub(crate) async fn spawn_supervisor_panel(
     )
     .await;
     if let Err(e) = booted {
+        // Stop the supervisor first (it may use the clone), then tear the
+        // clone down, like the desktop's create path.
+        let stopped = name.clone();
+        let cleanup = tokio::task::spawn_blocking(move || {
+            agent::abort_failed_create(&stopped, pid, project_mount)
+        })
+        .await
+        .unwrap_or_else(|e| format!("cleanup failed: {e}"));
         let _ = tx.send(AppEvent::SandboxFailed {
             panel_id,
-            error: format!("Supervisor did not start: {}", e),
+            error: format!("Supervisor did not start: {} ({})", e, cleanup),
         });
         return;
     }
@@ -1647,6 +1674,14 @@ fn handle_lifecycle(app: &mut App, target: Option<&str>, op: LifecycleOp) {
         app.set_status_message(format!("'{display}' has no supervised sandbox."));
         return;
     };
+    if matches!(op, LifecycleOp::Restart) {
+        // A restart re-uses the saved mounts: refuse when the clone is gone.
+        let dir = nanosb_host::supervisor::sandboxes_root().join(&sname);
+        if let Err(why) = nanosb_host::agent::check_restart_mounts(&dir) {
+            app.set_status_message(why);
+            return;
+        }
+    }
     let result = nanosb_client::SandboxClient::for_sandbox(&sname).and_then(|client| {
         let sandbox = client.sandbox(&sname);
         match op {
@@ -5085,6 +5120,21 @@ fn add_agent(
     // Panel values win over any builder defaults.
     config.sandbox.env.extend(panel.env.clone());
 
+    // A project that is not a git repository is worked on in place (its copy
+    // would be the only copy of the work, deleted at /kill): say so.
+    if config
+        .sandbox
+        .project
+        .as_ref()
+        .is_some_and(|p| nanosb_host::agent::is_plain_folder(&p.path))
+    {
+        config.sandbox.workspace_mode = sandbox::WorkspaceMode::Shared;
+        app.set_system_message(ChatMessage {
+            role: MessageRole::System,
+            content: NOT_A_GIT_REPO.to_string(),
+        });
+    }
+
     // Store the config for session persistence. The panel title keeps the
     // user-supplied name when present, otherwise the agent name; the unique
     // sandbox name stays internal so two panels never collide on disk.
@@ -5109,6 +5159,20 @@ fn add_agent(
         spawn_supervisor_panel(config, panel_id, &tx).await;
     });
 }
+
+/// The note for a multi-repo project's top-level files left out of its
+/// clone (symlinks, or over `sandbox::project::LOOSE_ITEM_MAX_BYTES`).
+pub(crate) fn skipped_loose_note(skipped: &[std::path::PathBuf]) -> String {
+    let names: Vec<String> = skipped.iter().map(|p| p.display().to_string()).collect();
+    format!(
+        "Not copied into the sandbox (a symlink or larger than 50 MB): {}",
+        names.join(", ")
+    )
+}
+
+/// The `/add --project` note for a folder that is not a git repository.
+pub(crate) const NOT_A_GIT_REPO: &str =
+    "Not a git repository — the agent works in the folder directly.";
 
 /// Add an agent panel from a resolved AgentSandboxConfig (from sandbox.yml).
 // Visibility: pub(crate) so the #[cfg(test)] vm_test module can call it.

@@ -1269,6 +1269,11 @@ mod cli {
         if verbose {
             eprintln!("Restarting sandbox '{}'", sandbox_id);
         }
+        // A restart re-uses the saved mounts: refuse when the clone is gone.
+        nanosb_host::agent::check_restart_mounts(
+            &nanosb_host::supervisor::sandboxes_root().join(sandbox_id),
+        )
+        .map_err(|why| anyhow::anyhow!(why))?;
         let via_engine = nanosb_client::SandboxClient::local()
             .and_then(|client| client.sandbox(sandbox_id).restart());
         if let Err(e) = via_engine {

@@ -1055,6 +1055,87 @@ async fn add_agent_does_not_show_validation_popup() {
     assert_eq!(app.panels.len(), 1, "the panel should still be created");
 }
 
+/// `/add --project <folder that is not a git repository>`: the agent works
+/// in the folder directly (no copy that `/kill` would delete), and the TUI
+/// says so in one plain line.
+#[tokio::test]
+async fn add_with_a_plain_folder_works_in_the_folder_and_says_so() {
+    ensure_test_agent_env();
+    let folder = std::env::temp_dir().join(format!("nanosb-tui-plain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("notes.md"), "mine").unwrap();
+    let mut app = App::new();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    handle_command(
+        &mut app,
+        Command::AddAgent {
+            agent: "claude".into(),
+            image: None,
+            tag: None,
+            project: Some(folder.display().to_string()),
+            branch: None,
+            name: None,
+            auto_mode: false,
+            interactive: true,
+            prompt: None,
+            model: None,
+            use_env: vec![],
+            env_file: None,
+            run_as_root: false,
+            timeout: None,
+            permissions: None,
+        },
+        &tx,
+    )
+    .await;
+
+    assert_eq!(app.panels.len(), 1);
+    let texts: Vec<&str> = app
+        .system_messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        vec!["Not a git repository — the agent works in the folder directly."]
+    );
+    let config = app.panels[0].original_config.clone().unwrap();
+    assert_eq!(
+        config.sandbox.workspace_mode,
+        sandbox::WorkspaceMode::Shared
+    );
+    // No clone: the plan mounts the folder itself at the guest home.
+    assert!(
+        nanosb_host::agent::create_project_mount(&config.sandbox, false)
+            .unwrap()
+            .is_none()
+    );
+    let sandbox_dir = folder.with_extension("sandbox");
+    // Headless for the plan, so no exec agent is staged.
+    let mut headless = config.clone();
+    headless.interactive = false;
+    let spawn = crate::tui::run::prepare_panel_spawn(&headless, "tui-plain", &sandbox_dir, None)
+        .unwrap()
+        .spawn;
+    let mounts: Vec<runtime::ExtraMount> = serde_json::from_str(&spawn.extra_mounts_json).unwrap();
+    let ws = mounts
+        .iter()
+        .find(|m| m.target == sandbox::deploy::GUEST_HOME)
+        .unwrap();
+    assert_eq!(std::path::PathBuf::from(&ws.host_path), folder);
+    // The line shows on screen.
+    let screen = render_screen(&mut app, 120, 40);
+    assert!(screen.contains("Not a git repository"), "{screen}");
+    // The folder is untouched.
+    assert_eq!(
+        std::fs::read_to_string(folder.join("notes.md")).unwrap(),
+        "mine"
+    );
+    let _ = std::fs::remove_dir_all(&sandbox_dir);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 const ALL_AGENTS: &[&str] = &[
     "claude",
     "codex",
@@ -1545,6 +1626,57 @@ async fn handler_stop_no_supervisor_reports() {
         app.status_message.is_some(),
         "/stop should report with no supervisor"
     );
+}
+
+#[test]
+fn skipped_loose_files_are_named_in_one_line() {
+    let note = crate::tui::run::skipped_loose_note(&[
+        std::path::PathBuf::from("big.bin"),
+        std::path::PathBuf::from("link.txt"),
+    ]);
+    assert_eq!(
+        note,
+        "Not copied into the sandbox (a symlink or larger than 50 MB): big.bin, link.txt"
+    );
+}
+
+/// `/restart` re-uses the sandbox's saved mounts: when its project clone was
+/// removed it says so (recreate) instead of asking the runtime.
+#[tokio::test]
+async fn restart_with_a_removed_clone_says_to_recreate() {
+    ensure_fake_running_supervisor();
+    let root = nanosb_host::supervisor::sandboxes_root();
+    let name = "restart-gone-clone";
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let clone = root.join("../.nanosandbox/clones/ffff/restart1");
+    let mounts = serde_json::json!([{
+        "tag": "ws", "host_path": clone.display().to_string(),
+        "target": "/home/developer", "readonly": false
+    }]);
+    std::fs::write(
+        dir.join("deploy.json"),
+        serde_json::json!({"config_json": "{}", "extra_mounts_json": mounts.to_string()})
+            .to_string(),
+    )
+    .unwrap();
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    panel.set_supervisor(name.to_string());
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    handle_command(&mut app, Command::Restart { target: None }, &tx).await;
+    let shown = app
+        .status_message
+        .as_ref()
+        .map(|m| format!("{m:?}"))
+        .unwrap_or_default();
+    assert!(
+        shown.contains("This sandbox's project clone was removed; recreate the sandbox."),
+        "{shown}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

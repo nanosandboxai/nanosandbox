@@ -483,7 +483,13 @@ pub fn prepare(
     if let Some(t) = req.timeout_secs {
         b = b.timeout_secs(u32::try_from(t).unwrap_or(u32::MAX));
     }
-    let folder = req.works_in_folder();
+    // A folder that is not a git repository is always worked on in place
+    // (as the host's create path does): a copy would be the only copy of the
+    // work, deleted at teardown.
+    let folder = req.works_in_folder()
+        || project
+            .as_deref()
+            .is_some_and(nanosb_host::agent::is_plain_folder);
     // Folder: no clone and so no branch; the folder itself is mounted.
     let branch = if folder { None } else { req.branch.as_deref() };
     if let Some(p) = &project {
@@ -618,7 +624,11 @@ pub fn recreate_request(
     }
     req.env = Vec::new();
     req.env_file = env_file;
-    if req.project.is_some() && req.branch.is_none() && !req.works_in_folder() {
+    let plain = req
+        .project
+        .as_deref()
+        .is_some_and(|p| nanosb_host::agent::is_plain_folder(&expand_home(p)));
+    if req.project.is_some() && req.branch.is_none() && !req.works_in_folder() && !plain {
         return Err(conflict(
             "This sandbox has no recorded project branch, so its work can't be carried over",
         ));
@@ -639,7 +649,15 @@ pub fn check_recreate(
     clone: PaneClone,
 ) -> Result<NewAgentReq, ApiError> {
     let req = recreate_request(sandbox, stored, pane, env_file)?;
-    if req.works_in_folder() {
+    // A plain folder worked on in place: its pane holds no clone (a pane
+    // still holding an old copy of it is refused below: the teardown would
+    // delete the only copy of that work).
+    let plain = clone == PaneClone::Missing
+        && req
+            .project
+            .as_deref()
+            .is_some_and(|p| nanosb_host::agent::is_plain_folder(&expand_home(p)));
+    if req.works_in_folder() || plain {
         // No clone to save or carry over: the work is the folder itself,
         // which the kill never touches.
         return Ok(req);
@@ -1354,6 +1372,39 @@ mod tests {
         assert_eq!(first_step(&p), "Cloning project");
         assert!(!p.pane.folder);
         assert_eq!(p.pane.branch.as_deref(), Some("feature/x"));
+    }
+
+    /// A folder that is not a git repository is worked on in place even
+    /// when Git repo was asked for (`/add --project <plain folder>`): its
+    /// copy would be the only copy of the work, deleted at `/kill`.
+    #[test]
+    fn a_plain_folder_is_always_folder_mode() {
+        let host = |k: &str| (k == "ANTHROPIC_API_KEY").then(|| "sk".to_string());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.md"), "n").unwrap();
+        let r = NewAgentReq {
+            project: Some(dir.path().to_path_buf()),
+            project_mode: ProjectMode::Git,
+            ..req("claude")
+        };
+        let p = prepare(&r, &host, &[], true, &EnvLayers::default()).unwrap();
+        assert_eq!(
+            p.config.sandbox.workspace_mode,
+            sandbox::WorkspaceMode::Shared
+        );
+        assert!(p.pane.folder);
+        assert_eq!(first_step(&p), "Preparing sandbox");
+        // Its recreate needs no clone or branch either.
+        let ok = check_recreate("claude-1", Some(r.clone()), None, None, PaneClone::Missing);
+        assert!(ok.is_ok());
+        // But a pane still holding an old copy of it is refused (the
+        // teardown would delete the copy, the only copy of that work).
+        let old = NewAgentReq {
+            branch: Some("nanosb/abc".into()),
+            ..r
+        };
+        let err = check_recreate("claude-1", Some(old), None, None, PaneClone::Copied).unwrap_err();
+        assert_eq!(err.message, RECREATE_NOT_GIT);
     }
 
     /// A folder-mode create holds no clone: `/kill` stops the sandbox and
