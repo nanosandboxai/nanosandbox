@@ -147,6 +147,10 @@ fn wait_for_http(port: u16, timeout: Duration) -> String {
 fn epic8_bridge_live() {
     let daemon = start_daemon("base");
     let client = SandboxClient::connect(&daemon.socket).expect("connect");
+    if !client.supports(Capability::DockerBridge) {
+        eprintln!("skipping: helper does not advertise DockerBridge (netfilter firmware missing)");
+        return;
+    }
     let image = std::env::var("NANOSB_TEST_DOCKER_IMAGE")
         .unwrap_or_else(|_| "ghcr.io/nanosandboxai/nanosandbox/claude-docker:latest".into());
     let name = format!("e8-{}", std::process::id());
