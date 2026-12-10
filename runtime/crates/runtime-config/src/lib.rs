@@ -1079,11 +1079,12 @@ impl DockerConfig {
             return;
         }
         let auths = std::mem::take(&mut self.registry_auths);
-        if let Ok(json) = serde_json::to_string(&auths) {
-            env.insert(DOCKER_AUTH_ENV.to_string(), json);
-            env.entry("DOCKER_CONFIG".to_string())
-                .or_insert_with(|| DOCKER_CONFIG_DIR.to_string());
-        }
+        // Plain string fields: serialization cannot fail. Never drop the
+        // credentials silently.
+        let json = serde_json::to_string(&auths).expect("registry auths serialize");
+        env.insert(DOCKER_AUTH_ENV.to_string(), json);
+        env.entry("DOCKER_CONFIG".to_string())
+            .or_insert_with(|| DOCKER_CONFIG_DIR.to_string());
     }
 
     /// Validate this block against the Tier-1 Docker constraints. Returns a
