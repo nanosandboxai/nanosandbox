@@ -1350,13 +1350,17 @@ mod cli {
     }
 
     fn format_docker_status(docker: &nanosb_protocol::DockerStatus) -> String {
-        let state = serde_json::to_value(docker.state)
-            .ok()
-            .and_then(|v| v.as_str().map(String::from))
-            .unwrap_or_default();
+        use nanosb_protocol::DockerState;
+        let state = match docker.state {
+            DockerState::Starting => "starting",
+            DockerState::Ready => "ready",
+            DockerState::Restarting => "restarting",
+            DockerState::Failed => "failed",
+            DockerState::Stopped => "stopped",
+        };
         match &docker.error {
             Some(err) => format!("{state} ({err})"),
-            None => state,
+            None => state.to_string(),
         }
     }
 
