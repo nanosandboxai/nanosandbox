@@ -187,6 +187,8 @@ describe("nsb-env-editor", () => {
     const b = btnText(el, "Apply and recreate") as (HTMLElement & { disabled: boolean }) | undefined;
     expect(b?.disabled).toBe(true);
     expect(b?.getAttribute("title")).toBe(why);
+    // Shown as text too: a disabled button's tooltip may never appear.
+    expect(root(el).querySelector(".blocked")?.textContent?.trim()).toBe(why);
     b?.click();
     await el.updateComplete;
     expect(root(el).querySelector<NsbDialog>("nsb-dialog.recreate")?.open).toBe(false);
@@ -194,6 +196,7 @@ describe("nsb-env-editor", () => {
     await el.updateComplete;
     expect(b?.disabled).toBe(false);
     expect(b?.hasAttribute("title")).toBe(false);
+    expect(root(el).querySelector(".blocked")).toBeNull();
   });
 
   it("a_failed_recreate_is_a_plain_notification", async () => {

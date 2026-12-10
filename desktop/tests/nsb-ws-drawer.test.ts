@@ -347,6 +347,33 @@ describe("nsb-ws-drawer", () => {
     expect([...root(el).querySelectorAll<HTMLElement & { text: string }>(".bar nsb-tooltip")].at(-1)?.text).toBe(HEADLESS_SHELL);
   });
 
+  it("reads_the_env_again_when_the_pane_finishes_starting", async () => {
+    // While starting, the clone isn't open yet, so recreate is blocked; once
+    // the pane connects the reason must not linger.
+    let blocked: string | null = "This sandbox's project clone isn't open in a pane.";
+    let reads = 0;
+    const el = await mount(
+      { pane: { ...PANE, status: { kind: "Loading", step: "Booting microVM" } } },
+      {
+        sandbox_env_get: () => {
+          reads++;
+          return { ...ENV, pending: true, recreate_blocked: blocked };
+        }
+      }
+    );
+    await vi.waitFor(() => expect(el.env?.recreate_blocked).toBe(blocked));
+    const before = reads;
+    blocked = null;
+    el.pane = { ...PANE, status: { kind: "Connected" } };
+    await el.updateComplete;
+    await vi.waitFor(() => expect(reads).toBe(before + 1));
+    await vi.waitFor(() => expect(el.env?.recreate_blocked).toBeNull());
+    // The same status again reads nothing.
+    el.pane = { ...PANE, status: { kind: "Connected" } };
+    await el.updateComplete;
+    expect(reads).toBe(before + 1);
+  });
+
   it("helpers", () => {
     expect(deltaParts({ status: "D", path: "x", added: 0, removed: 9 })).toEqual({ add: null, del: "−9" });
     expect(deltaParts({ status: "M", path: "x", added: null, removed: null })).toEqual({ add: null, del: null });

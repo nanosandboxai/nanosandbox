@@ -187,6 +187,8 @@ export class NsbWsDrawer extends LitElement {
   upload: UploadProgress | null = null;
 
   private loadedFor: number | null = null;
+  /** The status of the pane when its env was last read (a change reads it again). */
+  private loadedStatus: Pane["status"]["kind"] | null = null;
   /** Bumped by every changed-files load: a preview answer from before it is dropped. */
   private filesGen = 0;
   private unlistenUpload: UnlistenFn | null = null;
@@ -279,11 +281,20 @@ export class NsbWsDrawer extends LitElement {
 
   /** A new pane: close its sheet and read what the panel shows (state set here costs no second update). */
   protected willUpdate(): void {
-    const id = this.pane?.id ?? null;
+    const pane = this.pane;
+    const id = pane?.id ?? null;
+    const status = pane?.status.kind ?? null;
     if (id !== this.loadedFor) {
       this.loadedFor = id;
+      this.loadedStatus = status;
       this.sheet = null;
       void this.load();
+    } else if (pane && status !== this.loadedStatus) {
+      // The same pane started, stopped or was recreated: what Apply and
+      // recreate may do depends on its clone, so read its env (and the
+      // reason recreate is blocked, if it is) again.
+      this.loadedStatus = status;
+      void this.loadEnv(pane);
     }
   }
 

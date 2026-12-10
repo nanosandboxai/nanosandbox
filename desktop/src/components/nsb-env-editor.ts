@@ -222,6 +222,12 @@ export class NsbEnvEditor extends LitElement {
         color: var(--text-subtle);
         background: rgba(var(--accent-rgb), 0.06);
       }
+      /* Why Apply and recreate is off: shown, since a disabled button's tooltip may never appear. */
+      .blocked {
+        margin: -4px 0 8px;
+        padding: 0 10px;
+        font-size: 11.5px;
+      }
       .pending span {
         flex: 1;
       }
@@ -633,7 +639,8 @@ export class NsbEnvEditor extends LitElement {
                   >Apply and recreate</nsb-button
                 >`
               : nothing}
-          </div>`
+          </div>
+          ${this.recreate && this.recreateBlocked !== "" ? html`<div class="blocked muted">${this.recreateBlocked}</div>` : nothing}`
         : nothing}
       ${this.renderOwn()}
       ${this.envFile
