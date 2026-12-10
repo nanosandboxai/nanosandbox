@@ -57,7 +57,8 @@ pub fn data_disk_tag(mounts_json: &str) -> Option<String> {
     mounts.iter().find_map(|m| {
         let field = |k: &str| m.get(k).and_then(|v| v.as_str());
         if field("kind") == Some("disk") && field("target") == Some("/var/lib/docker") {
-            field("tag").map(str::to_string)
+            // An empty tag could match a disk that has no serial at all.
+            field("tag").filter(|t| !t.is_empty()).map(str::to_string)
         } else {
             None
         }
@@ -68,6 +69,9 @@ pub fn data_disk_tag(mounts_json: &str) -> Option<String> {
 /// `(dev_path, serial)`. There is deliberately no prefix fallback: guessing a
 /// disk could format the wrong one.
 pub fn select_data_disk(tag: &str, devices: &[(String, String)]) -> Option<String> {
+    if tag.is_empty() {
+        return None;
+    }
     devices
         .iter()
         .find(|(_, serial)| serial == tag)
@@ -83,9 +87,12 @@ pub enum DiskAction {
 }
 
 /// ext4 magic (`0x53 0xEF`, little-endian) sits at offset 1080. A disk is
-/// formatted only when it is entirely zero; any other content is refused.
+/// formatted only when it is entirely zero; any other content is refused. A
+/// head too short to hold a superblock proves nothing, so it is refused too.
 pub fn plan_disk(head: &[u8]) -> DiskAction {
-    if head.get(1080..1082) == Some(&[0x53, 0xEF][..]) {
+    if head.len() < 1082 {
+        DiskAction::Refuse("data disk is too small or unreadable; refusing to format".to_string())
+    } else if head.get(1080..1082) == Some(&[0x53, 0xEF][..]) {
         DiskAction::Mount
     } else if head.iter().all(|b| *b == 0) {
         DiskAction::Format
@@ -304,6 +311,23 @@ pub fn find_in_path(
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn empty_tags_never_select_a_disk() {
+        let devs = vec![("/dev/vda".to_string(), String::new())];
+        assert_eq!(select_data_disk("", &devs), None);
+        let j = r#"[{"kind":"disk","target":"/var/lib/docker","tag":""}]"#;
+        assert_eq!(data_disk_tag(j), None);
+    }
+
+    #[test]
+    fn plan_disk_refuses_short_heads_and_scans_the_whole_head() {
+        assert!(matches!(plan_disk(&[]), DiskAction::Refuse(_)));
+        assert!(matches!(plan_disk(&[0u8; 1000]), DiskAction::Refuse(_)));
+        let mut late = vec![0u8; 1 << 20];
+        late[(1 << 20) - 1] = 1;
+        assert!(matches!(plan_disk(&late), DiskAction::Refuse(_)));
+    }
 
     #[test]
     fn find_in_path_uses_path_order_and_default() {

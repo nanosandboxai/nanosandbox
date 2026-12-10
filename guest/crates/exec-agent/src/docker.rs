@@ -252,7 +252,9 @@ fn ensure_cgroup2() {
 
 fn write_daemon_json(cfg: &DockerConfig) {
     let _ = std::fs::create_dir_all("/etc/docker");
-    let body = serde_json::to_string_pretty(&daemon_json(cfg)).unwrap_or_else(|_| "{}".to_string());
+    // Serializing a `serde_json::Value` cannot fail; never fall back to `{}`,
+    // which would silently drop the pinned data-root and storage driver.
+    let body = serde_json::to_string_pretty(&daemon_json(cfg)).expect("daemon.json serializes");
     if let Err(e) = std::fs::write("/etc/docker/daemon.json", body) {
         diag(&format!(
             "docker: failed to write /etc/docker/daemon.json: {}",
@@ -441,8 +443,12 @@ fn ping(socket: &str, timeout: Duration) -> bool {
 
 /// Last 2000 bytes of the dockerd log, for failure reports.
 fn dockerd_log_tail() -> String {
-    let bytes = std::fs::read(DOCKERD_LOG).unwrap_or_default();
-    String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(2000)..]).into_owned()
+    match std::fs::read(DOCKERD_LOG) {
+        Ok(bytes) => {
+            String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(2000)..]).into_owned()
+        }
+        Err(e) => format!("({} unreadable: {})", DOCKERD_LOG, e),
+    }
 }
 
 fn log_stdio(log: &std::io::Result<std::fs::File>) -> std::process::Stdio {
@@ -612,6 +618,15 @@ fn start_dockerd(cfg: &DockerConfig, auth_ready: bool) {
         report(DockerState::Failed, Some(reason), 0);
         return;
     }
+    if drain_requested() {
+        // A stop drained Docker while dockerd was still starting: reporting
+        // `ready` would overwrite `stopped`, and the supervisor would then
+        // restart the daemon the drain is shutting down.
+        diag("docker: stop requested during startup; not supervising dockerd");
+        let _ = child.kill();
+        let _ = child.wait();
+        return;
+    }
     diag(&format!("docker: daemon ready (socket={})", socket));
     report(DockerState::Ready, None, 0);
 
@@ -676,7 +691,10 @@ pub fn bootstrap(cfg: DockerConfig) {
     // e2fsprogs too).
     let path = std::env::var("PATH").ok();
     if find_in_path(path.as_deref(), "dockerd", |p| p.is_file()).is_none() {
-        diag(&format!("docker: {}; not starting dockerd", DOCKERD_MISSING));
+        diag(&format!(
+            "docker: {}; not starting dockerd",
+            DOCKERD_MISSING
+        ));
         report(DockerState::Failed, Some(DOCKERD_MISSING.to_string()), 0);
         return;
     }
