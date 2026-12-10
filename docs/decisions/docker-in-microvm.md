@@ -210,9 +210,11 @@ booting without a daemon. Tier 2 (bridge networking, netfilter, kernel rebuild)
 is Epic 8 (#143); the kernel support is implemented and verified with Docker's
 `check-config.sh` (all "Generally Necessary" options enabled).
 
-Tier 1 has no default bridge. Containers that need outbound networking must use
-`docker run --network host ...` (or `network_mode: host` in Compose); Docker's
-default bridge requires the Tier-2 kernel. With a helper that advertises the
+Tier 1 has no default bridge. Containers must use `docker run --network host
+...` (or `network_mode: host` in Compose, `--network none` for no network), and
+image builds `docker build --network host ...`: without it a `RUN` step fails
+with `network bridge not found`. Docker's default bridge requires the Tier-2
+kernel. With a helper that advertises the
 `docker_bridge` capability, set `docker.network: bridge` and Docker starts with
 its default `docker0` bridge, iptables/NAT, and IPv4 forwarding (the exec-agent
 enables the bridge sysctls at boot, and passes no networking flags to
