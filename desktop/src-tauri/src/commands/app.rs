@@ -6,13 +6,21 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::dto::{AppBootstrap, HostCapacityDto};
 use crate::error::ApiError;
-use crate::runtime_mgr::{RuntimeMonitor, RuntimeStatus};
+use crate::runtime_mgr::RuntimeStatus;
+use crate::runtime_sup::{RuntimeMonitor, BOOT_WAIT, CALL_WAIT};
 
-/// Ensure the helper (reuse, or spawn when none is listening) and emit
-/// `app://runtime` if its status changed. Blocking: call off the main thread.
+/// The helper's status, waiting (up to [`CALL_WAIT`]) while the supervisor
+/// starts or restarts it; never spawns itself (the supervisor thread does).
+/// Blocking: call off the main thread.
 pub fn refresh_runtime(app: &AppHandle) -> Result<RuntimeStatus, ApiError> {
+    wait_runtime(app, CALL_WAIT)
+}
+
+fn wait_runtime(app: &AppHandle, timeout: std::time::Duration) -> Result<RuntimeStatus, ApiError> {
     let monitor = app.state::<RuntimeMonitor>();
-    monitor.refresh(|update| crate::emit_runtime(app, update))
+    monitor
+        .wait_ready(timeout)
+        .ok_or_else(|| monitor.unavailable())
 }
 
 /// First call the shell makes: app version, helper status, host capacity.
@@ -20,7 +28,9 @@ pub fn refresh_runtime(app: &AppHandle) -> Result<RuntimeStatus, ApiError> {
 pub async fn app_bootstrap(app: AppHandle) -> Result<AppBootstrap, ApiError> {
     crate::timing::bootstrap();
     tauri::async_runtime::spawn_blocking(move || {
-        let runtime = refresh_runtime(&app)?;
+        // The window is already open: it shows the runtime starting until
+        // the first start settles (a cold start may take a while).
+        let runtime = wait_runtime(&app, BOOT_WAIT)?;
         Ok(AppBootstrap {
             version: env!("CARGO_PKG_VERSION").to_string(),
             runtime,

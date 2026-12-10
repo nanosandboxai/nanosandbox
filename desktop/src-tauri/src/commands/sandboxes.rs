@@ -84,8 +84,20 @@ pub(crate) fn connect(app: &AppHandle) -> Result<(SandboxClient, RuntimeStatus),
             "the runtime speaks an unsupported protocol version",
         ));
     }
-    let client = SandboxClient::connect(&status.helper_socket)?;
-    Ok((client, status))
+    match SandboxClient::connect(&status.helper_socket) {
+        Ok(client) => Ok((client, status)),
+        // The helper went away since the last health check: let the
+        // supervisor restart it and try once more (waits up to CALL_WAIT).
+        Err(nanosb_client::Error::Connect(_)) => {
+            let monitor = app.state::<RuntimeMonitor>();
+            let status = monitor
+                .recheck(crate::runtime_sup::CALL_WAIT)
+                .ok_or_else(|| monitor.unavailable())?;
+            let client = SandboxClient::connect(&status.helper_socket)?;
+            Ok((client, status))
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub(crate) async fn blocking<T: Send + 'static>(
@@ -179,8 +191,17 @@ pub fn metrics_subscribe(watchers: State<'_, Watchers>, names: Vec<String>) {
 /// The WebView reports which view is showing and whether the window has focus;
 /// the watcher polls fast only when Sandboxes is visible and focused.
 #[tauri::command]
-pub fn view_visibility(watchers: State<'_, Watchers>, view: String, focused: bool) {
+pub fn view_visibility(
+    watchers: State<'_, Watchers>,
+    monitor: State<'_, RuntimeMonitor>,
+    view: String,
+    focused: bool,
+) {
     watchers.set_visibility(view == "sandboxes", focused);
+    // A health ping on window focus.
+    if focused {
+        monitor.ping();
+    }
 }
 
 #[cfg(test)]

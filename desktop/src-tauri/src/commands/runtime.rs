@@ -1,0 +1,80 @@
+//! The runtime's lifecycle commands and the supervisor thread's hooks.
+//!
+//! * `runtime_state` — the current [`RuntimeState`] (also pushed as
+//!   `app://runtime-state`).
+//! * `runtime_restart` — stop the helper on this app's socket and start it
+//!   again; sandboxes keep running (their supervisors are separate
+//!   processes, see `helper_stop`). Resolves with the new status.
+//! * `runtime_repair` — restore the bundled runtime files into
+//!   `$NANOSB_HOME`, then restart. Fails in a build without a bundle.
+
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::dto::RuntimeUpdate;
+use crate::error::ApiError;
+use crate::helper_stop::SignalStopper;
+use crate::runtime_mgr::{DetachedSpawner, RuntimeStatus};
+use crate::runtime_sup::{Deps, Hooks, RuntimeMonitor, RuntimeState, RUNTIME_STATE_EVENT};
+use crate::watchers::Watchers;
+
+/// The real hooks: events to the WebView, notices, watcher nudges.
+pub struct AppHooks(pub AppHandle);
+
+impl Hooks for AppHooks {
+    fn update(&self, update: &RuntimeUpdate) {
+        crate::emit_runtime(&self.0, update);
+    }
+
+    fn state(&self, state: &RuntimeState) {
+        if let Err(e) = self.0.emit(RUNTIME_STATE_EVENT, state) {
+            eprintln!("nanosb-desktop: failed to emit {RUNTIME_STATE_EVENT}: {e}");
+        }
+    }
+
+    fn restarted(&self) {
+        eprintln!("nanosb-desktop: the runtime answers again");
+        self.0.state::<Watchers>().nudge();
+    }
+
+    fn notice(&self, text: String) {
+        super::app::notify(&self.0, text);
+    }
+}
+
+/// Run `f` with the real [`Deps`].
+pub fn with_deps<T>(app: &AppHandle, f: impl FnOnce(&RuntimeMonitor, &Deps<'_>) -> T) -> T {
+    let hooks = AppHooks(app.clone());
+    let deps = Deps {
+        spawner: &DetachedSpawner,
+        stopper: &SignalStopper,
+        hooks: &hooks,
+    };
+    f(&app.state::<RuntimeMonitor>(), &deps)
+}
+
+/// Start the supervisor thread (checks at once, then every few seconds).
+pub fn spawn_supervisor(app: &AppHandle) -> std::io::Result<()> {
+    let app = app.clone();
+    std::thread::Builder::new()
+        .name("runtime-supervisor".into())
+        .spawn(move || {
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            with_deps(&app, |mon, deps| mon.run(deps, &stop));
+        })
+        .map(|_| ())
+}
+
+#[tauri::command]
+pub fn runtime_state(monitor: State<'_, RuntimeMonitor>) -> RuntimeState {
+    monitor.state()
+}
+
+#[tauri::command]
+pub async fn runtime_restart(app: AppHandle) -> Result<RuntimeStatus, ApiError> {
+    super::sandboxes::blocking(move || with_deps(&app, |mon, deps| mon.restart(deps))).await
+}
+
+#[tauri::command]
+pub async fn runtime_repair(app: AppHandle) -> Result<RuntimeStatus, ApiError> {
+    super::sandboxes::blocking(move || with_deps(&app, |mon, deps| mon.repair(deps))).await
+}

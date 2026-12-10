@@ -1,0 +1,617 @@
+//! The desktop owns the runtime's lifecycle while it is open: it installs or
+//! updates the bundled runtime ([`bundled`]), starts the helper
+//! ([`runtime_mgr::ensure_progress`]), replaces an older helper while no
+//! sandbox runs, and supervises it — a health check every
+//! [`HEALTH_INTERVAL`] (and on window focus), a restart with backoff
+//! ([`backoff_delay`]) when it stops answering or exits, and
+//! [`RuntimeState::NeedsAttention`] after [`ATTENTION_AFTER`] failed attempts.
+//!
+//! The state goes to the WebView as `app://runtime-state`
+//! ([`RUNTIME_STATE_EVENT`]); the helper's status as `app://runtime`
+//! (`RuntimeUpdate`, unchanged). Commands made while the runtime starts or
+//! restarts wait for it ([`RuntimeMonitor::wait_ready`], up to
+//! [`CALL_WAIT`]) instead of failing at once.
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use ts_rs::TS;
+
+use crate::bundled::{self, Bundle, Installed, Mode, Outcome};
+use crate::dto::RuntimeUpdate;
+use crate::error::{ApiError, ApiErrorCode};
+use crate::helper_stop::Stopper;
+use crate::runtime_mgr::{self, Progress, RuntimeCfg, RuntimeSource, RuntimeStatus, Spawner};
+use crate::{helper_diag, preflight};
+
+/// Event name carrying a [`RuntimeState`] whenever it changes.
+pub const RUNTIME_STATE_EVENT: &str = "app://runtime-state";
+
+/// How often a running helper is pinged.
+pub const HEALTH_INTERVAL: Duration = Duration::from_secs(5);
+/// Failed attempts in a row before the state is `NeedsAttention`.
+pub const ATTENTION_AFTER: u32 = 3;
+/// How long a command waits for a starting / restarting runtime.
+pub const CALL_WAIT: Duration = Duration::from_secs(10);
+/// How long the first call (`app_bootstrap`) waits for the first start.
+pub const BOOT_WAIT: Duration = Duration::from_secs(25);
+
+/// The runtime's lifecycle as the app sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(tag = "kind")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum RuntimeState {
+    /// The app is starting the helper (first start of this launch).
+    Starting,
+    /// The helper answers.
+    Running,
+    /// The helper stopped answering; the app is starting it again
+    /// (`attempt` counts from 1).
+    Restarting { attempt: u32 },
+    /// The helper could not be started: `reason` is the one-line cause,
+    /// `log_line` the last line the helper wrote. The app keeps retrying in
+    /// the background; `runtime_restart` / `runtime_repair` act now.
+    NeedsAttention {
+        reason: String,
+        log_line: Option<String>,
+    },
+}
+
+impl RuntimeState {
+    fn is_starting(&self) -> bool {
+        matches!(self, Self::Starting | Self::Restarting { .. })
+    }
+}
+
+/// The delay before attempt `failed + 1` after `failed` failed attempts:
+/// 1 s, 2 s, 5 s, 10 s, then every 30 s.
+pub fn backoff_delay(failed: u32) -> Duration {
+    Duration::from_secs(match failed {
+        0 => 0,
+        1 => 1,
+        2 => 2,
+        3 => 5,
+        4 => 10,
+        _ => 30,
+    })
+}
+
+/// What the monitor tells the rest of the app (faked in tests).
+pub trait Hooks: Sync {
+    /// The helper's status changed (`app://runtime`).
+    fn update(&self, update: &RuntimeUpdate);
+    /// The state changed (`app://runtime-state`).
+    fn state(&self, state: &RuntimeState);
+    /// The helper answers again after a restart: re-run the watchers.
+    fn restarted(&self);
+    /// A line for the user (a notification).
+    fn notice(&self, text: String);
+}
+
+/// The process-level seams of a check.
+pub struct Deps<'a> {
+    pub spawner: &'a dyn Spawner,
+    pub stopper: &'a dyn Stopper,
+    pub hooks: &'a dyn Hooks,
+}
+
+struct Sup {
+    state: RuntimeState,
+    /// Failed attempts in a row.
+    failed: u32,
+    /// The helper answered at least once this launch.
+    had_running: bool,
+    /// Wake the loop now.
+    poke: bool,
+    /// Checks completed (a call waits for a fresh one).
+    checks: u64,
+    /// Install / update the bundled runtime at the next check.
+    install_due: bool,
+    /// Files replaced by an install, kept as `.prev` until the new helper answers.
+    pending: Option<Installed>,
+    /// Notices already shown (each once per launch).
+    shown: HashSet<String>,
+}
+
+/// Remembers the last helper status (broadcast once per change), the
+/// [`RuntimeState`], and serializes this process's starts and restarts.
+/// Spawns across processes are serialized by `helper.spawn.lock`.
+pub struct RuntimeMonitor {
+    cfg: RuntimeCfg,
+    bundle: Option<Bundle>,
+    last: Mutex<Option<RuntimeUpdate>>,
+    sup: Mutex<Sup>,
+    changed: Condvar,
+    /// Held for a whole check / restart / repair.
+    ops: Mutex<()>,
+}
+
+impl RuntimeMonitor {
+    pub fn new(cfg: RuntimeCfg) -> Self {
+        Self {
+            cfg,
+            bundle: None,
+            last: Mutex::new(None),
+            sup: Mutex::new(Sup {
+                state: RuntimeState::Starting,
+                failed: 0,
+                had_running: false,
+                poke: false,
+                checks: 0,
+                install_due: true,
+                pending: None,
+                shown: HashSet::new(),
+            }),
+            changed: Condvar::new(),
+            ops: Mutex::new(()),
+        }
+    }
+
+    /// The runtime bundled with the app (installed / updated at launch).
+    pub fn with_bundle(mut self, bundle: Option<Bundle>) -> Self {
+        self.bundle = bundle;
+        self
+    }
+
+    pub fn cfg(&self) -> &RuntimeCfg {
+        &self.cfg
+    }
+
+    fn sup(&self) -> MutexGuard<'_, Sup> {
+        // Plain data: recover from poisoning.
+        self.sup.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The last known status, if the helper was reachable and compatible at
+    /// the last check. `None` while it is unavailable (the watcher idles).
+    pub fn status(&self) -> Option<RuntimeStatus> {
+        let last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        last.as_ref()
+            .and_then(|u| u.status.clone())
+            .filter(|s| s.compatible)
+    }
+
+    /// The last check's error, if it failed.
+    pub fn last_error(&self) -> Option<ApiError> {
+        let last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        last.as_ref().and_then(|u| u.error.clone())
+    }
+
+    pub fn state(&self) -> RuntimeState {
+        self.sup().state.clone()
+    }
+
+    /// [`runtime_mgr::ensure`] and call `emit` iff the outcome differs from
+    /// the last one (no state machine; tests and one-off probes).
+    pub fn refresh_with(
+        &self,
+        spawner: &dyn Spawner,
+        emit: impl FnOnce(&RuntimeUpdate),
+    ) -> Result<RuntimeStatus, ApiError> {
+        let result = runtime_mgr::ensure_with(&self.cfg, spawner);
+        self.record(&result, emit);
+        result
+    }
+
+    /// [`RuntimeMonitor::refresh_with`] with the real spawner.
+    pub fn refresh(&self, emit: impl FnOnce(&RuntimeUpdate)) -> Result<RuntimeStatus, ApiError> {
+        self.refresh_with(&runtime_mgr::DetachedSpawner, emit)
+    }
+
+    fn record(&self, result: &Result<RuntimeStatus, ApiError>, emit: impl FnOnce(&RuntimeUpdate)) {
+        let update = RuntimeUpdate::from(result);
+        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        if last.as_ref() != Some(&update) {
+            emit(&update);
+            *last = Some(update);
+        }
+    }
+
+    fn set_state(&self, state: RuntimeState, hooks: &dyn Hooks) {
+        let mut sup = self.sup();
+        if sup.state == state {
+            return;
+        }
+        sup.state = state.clone();
+        drop(sup);
+        self.changed.notify_all();
+        hooks.state(&state);
+    }
+
+    fn notice_once(&self, text: String, hooks: &dyn Hooks) {
+        if self.sup().shown.insert(text.clone()) {
+            hooks.notice(text);
+        }
+    }
+
+    /// Wake the loop for a check now (a call found the helper gone).
+    pub fn poke(&self) {
+        self.sup().poke = true;
+        self.changed.notify_all();
+    }
+
+    /// A health ping now (window focus): only while it is running, so a
+    /// restart's backoff is not cut short.
+    pub fn ping(&self) {
+        if self.sup().state == RuntimeState::Running {
+            self.poke();
+        }
+    }
+
+    /// Sleep `d`, or until poked.
+    fn sleep(&self, d: Duration) {
+        let mut sup = self.sup();
+        if !sup.poke {
+            sup = self
+                .changed
+                .wait_timeout_while(sup, d, |s| !s.poke)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+        sup.poke = false;
+    }
+
+    /// Wait (up to `timeout`) while the runtime starts or restarts, then
+    /// return its status; `None` when it is not running (or not compatible).
+    pub fn wait_ready(&self, timeout: Duration) -> Option<RuntimeStatus> {
+        let deadline = Instant::now() + timeout;
+        let mut sup = self.sup();
+        while sup.state.is_starting() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            sup = self
+                .changed
+                .wait_timeout(sup, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+        drop(sup);
+        self.status()
+    }
+
+    /// Ask for a check now and wait (up to `timeout`) for it to finish and
+    /// for a start / restart it begins: the helper a call just failed to
+    /// reach may be gone.
+    pub fn recheck(&self, timeout: Duration) -> Option<RuntimeStatus> {
+        let deadline = Instant::now() + timeout;
+        let mut sup = self.sup();
+        let seen = sup.checks;
+        sup.poke = true;
+        self.changed.notify_all();
+        while sup.checks == seen || sup.state.is_starting() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            sup = self
+                .changed
+                .wait_timeout(sup, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+        drop(sup);
+        self.status()
+    }
+
+    /// The error a call gets when [`RuntimeMonitor::wait_ready`] gave up.
+    pub fn unavailable(&self) -> ApiError {
+        match self.state() {
+            RuntimeState::Starting => {
+                ApiError::runtime_unavailable("the runtime is starting — try again in a moment")
+            }
+            RuntimeState::Restarting { .. } => {
+                ApiError::runtime_unavailable("the runtime is restarting — try again in a moment")
+            }
+            RuntimeState::NeedsAttention { reason, .. } => ApiError::runtime_unavailable(reason),
+            RuntimeState::Running => self.last_error().unwrap_or_else(|| {
+                ApiError::new(
+                    ApiErrorCode::RuntimeIncompatible,
+                    "the runtime speaks an unsupported protocol version",
+                )
+            }),
+        }
+    }
+
+    /// Supervise until `stop`: check, sleep, repeat.
+    pub fn run(&self, deps: &Deps<'_>, stop: &AtomicBool) {
+        while !stop.load(Ordering::Relaxed) {
+            let next = self.check(deps);
+            self.sleep(next);
+        }
+    }
+
+    /// One health check; returns the delay before the next one.
+    ///
+    /// Installs a pending bundled update, makes sure a helper answers
+    /// (starting one if none listens), replaces an older helper with the
+    /// newer installed one while no sandbox runs (decision R2), and moves the
+    /// state: `Running`, or after a failure `Starting` / `Restarting` with
+    /// [`backoff_delay`] and `NeedsAttention` after [`ATTENTION_AFTER`].
+    pub fn check(&self, deps: &Deps<'_>) -> Duration {
+        let _op = self.ops.lock().unwrap_or_else(|p| p.into_inner());
+        if self.sup().install_due {
+            self.install(Mode::Update, deps.hooks);
+        }
+        let result = self.start(deps);
+        let next = self.settle(result, deps);
+        self.sup().checks += 1;
+        self.changed.notify_all();
+        next
+    }
+
+    /// Stop the helper on this app's socket and start it again (sandboxes
+    /// keep running). For "Restart runtime" and an outdated helper.
+    pub fn restart(&self, deps: &Deps<'_>) -> Result<RuntimeStatus, ApiError> {
+        let _op = self.ops.lock().unwrap_or_else(|p| p.into_inner());
+        self.restart_locked(deps)
+    }
+
+    fn restart_locked(&self, deps: &Deps<'_>) -> Result<RuntimeStatus, ApiError> {
+        {
+            let mut sup = self.sup();
+            sup.failed = 0;
+            sup.had_running = true;
+        }
+        self.set_state(RuntimeState::Restarting { attempt: 1 }, deps.hooks);
+        let result = match deps.stopper.stop(&self.cfg.helper_socket) {
+            Ok(()) => self.start(deps),
+            Err(error) => Err(runtime_mgr::StartFailure {
+                error,
+                retry: true,
+                log_line: None,
+            }),
+        };
+        let out = result.clone().map_err(|f| f.error.clone());
+        self.settle(result, deps);
+        self.sup().checks += 1;
+        self.changed.notify_all();
+        out
+    }
+
+    /// "Repair installation": restore every bundled file that differs, then
+    /// restart the helper.
+    pub fn repair(&self, deps: &Deps<'_>) -> Result<RuntimeStatus, ApiError> {
+        let _op = self.ops.lock().unwrap_or_else(|p| p.into_inner());
+        if self.bundle.is_none() {
+            return Err(ApiError::runtime_unavailable(
+                "this build has no bundled runtime to repair from; reinstall Nanosandbox",
+            ));
+        }
+        if let Some(e) = self.install(Mode::Repair, deps.hooks) {
+            return Err(e);
+        }
+        self.restart_locked(deps)
+    }
+
+    /// Install / update / repair from the bundle. Returns the error of a
+    /// failed copy (also shown as a notice).
+    fn install(&self, mode: Mode, hooks: &dyn Hooks) -> Option<ApiError> {
+        let bundle = self.bundle.as_ref()?;
+        let home = &self.cfg.nanosb_home;
+        let running = || (self.cfg.running_sandboxes)(home);
+        let env = bundled::InstallEnv {
+            version_of: self.cfg.version_of,
+            running_sandboxes: &running,
+            free_bytes: &preflight::free_bytes,
+        };
+        let outcome = bundled::install(bundle, home, mode, &env);
+        let mut sup = self.sup();
+        sup.install_due = false;
+        match outcome {
+            Ok(Outcome::UpToDate { staged }) => {
+                drop(sup);
+                if !staged.is_empty() {
+                    eprintln!(
+                        "nanosb-desktop: installed {} bundled runtime file(s) into {}",
+                        staged.len(),
+                        home.display()
+                    );
+                }
+                None
+            }
+            Ok(Outcome::Installed(done)) => {
+                eprintln!(
+                    "nanosb-desktop: installed the bundled runtime {} into {} ({} replaced, {} added)",
+                    done.version.as_deref().unwrap_or("(unversioned)"),
+                    home.display(),
+                    done.replaced.len(),
+                    done.added.len()
+                );
+                sup.pending = Some(done);
+                None
+            }
+            Ok(Outcome::Deferred {
+                version, running, ..
+            }) => {
+                // Try again at every check until no sandbox runs.
+                sup.install_due = true;
+                drop(sup);
+                let v = version.map(|v| format!(" {v}")).unwrap_or_default();
+                self.notice_once(
+                    format!(
+                        "Runtime{v} is ready to install. It installs by itself once no sandbox is running ({running} running now)."
+                    ),
+                    hooks,
+                );
+                None
+            }
+            Err(e) => {
+                drop(sup);
+                self.notice_once(
+                    format!("Could not install the bundled runtime: {e}."),
+                    hooks,
+                );
+                Some(ApiError::runtime_unavailable(format!(
+                    "could not install the bundled runtime: {e}"
+                )))
+            }
+        }
+    }
+
+    /// Ensure a helper answers; replace an older one while nothing runs.
+    fn start(&self, deps: &Deps<'_>) -> Result<RuntimeStatus, runtime_mgr::StartFailure> {
+        let progress = StartProgress {
+            mon: self,
+            hooks: deps.hooks,
+        };
+        let status = runtime_mgr::ensure_progress(&self.cfg, deps.spawner, &progress)?;
+        if status.source != RuntimeSource::Running || !status.compatible {
+            return Ok(status);
+        }
+        let Some((_, newer)) = runtime_mgr::newer_runtime(&self.cfg, &status.runtime_version)
+        else {
+            return Ok(status);
+        };
+        let running = (self.cfg.running_sandboxes)(&self.cfg.nanosb_home);
+        if running > 0 {
+            // R2: keep it; the UI offers Restart runtime (status.outdated).
+            return Ok(status);
+        }
+        eprintln!(
+            "nanosb-desktop: replacing runtime helper {} with {newer} (no sandbox running)",
+            status.runtime_version
+        );
+        if let Err(e) = deps.stopper.stop(&self.cfg.helper_socket) {
+            eprintln!("nanosb-desktop: cannot stop the older helper: {e}");
+            return Ok(status);
+        }
+        runtime_mgr::ensure_progress(&self.cfg, deps.spawner, &progress)
+    }
+
+    /// Record a start's outcome: status event, state, pending install.
+    fn settle(
+        &self,
+        result: Result<RuntimeStatus, runtime_mgr::StartFailure>,
+        deps: &Deps<'_>,
+    ) -> Duration {
+        let hooks = deps.hooks;
+        self.record(&result.clone().map_err(|f| f.error), |u| hooks.update(u));
+        match result {
+            Ok(status) => {
+                let pending = self.sup().pending.take();
+                if let Some(done) = pending {
+                    let theirs = done.version.as_deref();
+                    let same = theirs
+                        .is_none_or(|v| !runtime_mgr::is_outdated(&status.runtime_version, v));
+                    if same {
+                        if let Err(e) = done.commit() {
+                            eprintln!("nanosb-desktop: cannot remove the previous runtime: {e}");
+                        }
+                    } else {
+                        // The older helper still serves (sandboxes started
+                        // meanwhile): keep `.prev` until the new one answers.
+                        self.sup().pending = Some(done);
+                    }
+                }
+                let recovered = {
+                    let mut sup = self.sup();
+                    let recovered = sup.had_running && sup.failed > 0
+                        || matches!(sup.state, RuntimeState::Restarting { .. });
+                    sup.failed = 0;
+                    sup.had_running = true;
+                    recovered
+                };
+                self.set_state(RuntimeState::Running, hooks);
+                if recovered {
+                    hooks.restarted();
+                }
+                HEALTH_INTERVAL
+            }
+            Err(failure) => {
+                let pending = self.sup().pending.take();
+                if let Some(done) = pending {
+                    match done.rollback() {
+                        Ok(()) => self.notice_once(
+                            "The runtime update did not start; the previous runtime was put back."
+                                .into(),
+                            hooks,
+                        ),
+                        Err(e) => {
+                            eprintln!("nanosb-desktop: cannot restore the previous runtime: {e}")
+                        }
+                    }
+                    // Start the previous runtime right away.
+                    return Duration::ZERO;
+                }
+                let (failed, had) = {
+                    let mut sup = self.sup();
+                    sup.failed += 1;
+                    (sup.failed, sup.had_running)
+                };
+                let state = if !failure.retry || failed >= ATTENTION_AFTER {
+                    let log = helper_diag::helper_log_path(&self.cfg.nanosb_home);
+                    RuntimeState::NeedsAttention {
+                        reason: failure
+                            .error
+                            .message
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .to_string(),
+                        log_line: failure.log_line.or_else(|| helper_diag::log_tail(&log, 0)),
+                    }
+                } else if had {
+                    RuntimeState::Restarting {
+                        attempt: failed + 1,
+                    }
+                } else {
+                    RuntimeState::Starting
+                };
+                self.set_state(state, hooks);
+                backoff_delay(failed)
+            }
+        }
+    }
+}
+
+/// Maps [`Progress`] to states and notices.
+struct StartProgress<'a> {
+    mon: &'a RuntimeMonitor,
+    hooks: &'a dyn Hooks,
+}
+
+impl Progress for StartProgress<'_> {
+    fn spawning(&self) {
+        let (had, failed, attention) = {
+            let sup = self.mon.sup();
+            let attention = matches!(sup.state, RuntimeState::NeedsAttention { .. });
+            (sup.had_running, sup.failed, attention)
+        };
+        // A background retry keeps the banner up instead of flapping it.
+        if had && !attention {
+            self.mon.set_state(
+                RuntimeState::Restarting {
+                    attempt: failed + 1,
+                },
+                self.hooks,
+            );
+        }
+    }
+
+    fn slow(&self) {
+        let sup = self.mon.sup();
+        let quiet = sup.had_running || matches!(sup.state, RuntimeState::NeedsAttention { .. });
+        drop(sup);
+        if !quiet {
+            self.mon.set_state(RuntimeState::Starting, self.hooks);
+        }
+    }
+
+    fn preflight(&self, report: &preflight::Report) {
+        for line in &report.fixed {
+            eprintln!("nanosb-desktop: {line}");
+        }
+        for w in &report.warnings {
+            self.mon.notice_once(w.sentence(), self.hooks);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "runtime_sup_tests.rs"]
+mod tests;

@@ -36,6 +36,8 @@ fn cfg(dir: &Path, socket: &Path, bundled: Option<PathBuf>) -> RuntimeCfg {
         probe_timeout: Duration::from_millis(500),
         spawn_wait: Duration::from_secs(3),
         version_of: version_file,
+        preflight: |_, _| crate::preflight::Report::default(),
+        running_sandboxes: |_| 0,
     }
 }
 

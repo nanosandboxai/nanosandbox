@@ -522,6 +522,8 @@ mod tests {
             probe_timeout: Duration::from_millis(50),
             spawn_wait: Duration::from_millis(50),
             version_of: |_| None,
+            preflight: |_, _| crate::preflight::Report::default(),
+            running_sandboxes: |_| 0,
         });
         assert!(monitor.status().is_none(), "never refreshed");
         assert!(monitor.refresh(|_| {}).is_err());

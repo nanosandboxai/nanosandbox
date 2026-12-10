@@ -11,6 +11,7 @@ pub mod dto;
 pub mod env_vars;
 pub mod error;
 pub mod helper_diag;
+pub mod helper_stop;
 pub mod import;
 pub mod keys;
 pub mod new_agent;
@@ -20,6 +21,7 @@ pub mod pty_bridge;
 pub mod recent;
 pub mod reconcile;
 pub mod runtime_mgr;
+pub mod runtime_sup;
 pub mod settings_store;
 pub mod startup;
 pub mod store;
@@ -28,19 +30,13 @@ pub mod validation;
 pub mod watchers;
 pub mod window_menu;
 
-use std::time::Duration;
-
 use tauri::Emitter;
 
 use crate::dto::RUNTIME_EVENT;
 use crate::runtime_mgr::{RuntimeCfg, RuntimeMonitor};
 
-/// How often the background monitor re-probes the helper.
-const MONITOR_INTERVAL: Duration = Duration::from_secs(5);
-
 /// Build and run the app.
 pub fn run() {
-    let monitor = RuntimeMonitor::new(RuntimeCfg::from_env(runtime_mgr::bundled_runtime_path()));
     // Closing the app never kills sandboxes: rebuild the grid from the last
     // run's workspace.json (panes wait for the runtime, then reattach).
     let home = nanosb_host::supervisor::nanosb_home();
@@ -64,7 +60,6 @@ pub fn run() {
         .menu(macos_menu)
         .on_menu_event(|app, event| window_menu::on_menu_event(app, event.id().as_ref()));
     builder
-        .manage(monitor)
         .manage(watchers::Watchers::default())
         .manage(commands::pty::PtyPanes::default())
         .manage(workspace)
@@ -82,7 +77,13 @@ pub fn run() {
             if let Some(main) = tauri::Manager::get_webview_window(app, "main") {
                 window_menu::hide_native_buttons(&main.as_ref().window());
             }
-            stage_bundled_runtime(app.handle(), &home);
+            // The desktop owns the runtime's lifecycle: install / update the
+            // bundled runtime, start the helper, supervise it (runtime_sup).
+            let monitor =
+                RuntimeMonitor::new(RuntimeCfg::from_env(runtime_mgr::bundled_runtime_path()))
+                    .with_bundle(bundled_runtime(app.handle()));
+            tauri::Manager::manage(app, monitor);
+            commands::runtime::spawn_supervisor(app.handle())?;
             // settings.json values that fell back to built-ins.
             let notices = tauri::Manager::state::<settings_store::SettingsStore>(app)
                 .view()
@@ -99,13 +100,6 @@ pub fn run() {
             {
                 commands::keys::spawn_login_shell_import(app.handle());
             }
-            let handle = app.handle().clone();
-            std::thread::Builder::new()
-                .name("runtime-monitor".into())
-                .spawn(move || loop {
-                    std::thread::sleep(MONITOR_INTERVAL);
-                    commands::app::refresh_runtime(&handle).ok();
-                })?;
             watchers::Watchers::spawn(app.handle().clone())?;
             // `/sync`'s global default is the TUI's `[gitsync]` setting.
             tauri::Manager::state::<commands::workspace::Workspace>(app)
@@ -125,6 +119,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::app::app_bootstrap,
             commands::app::startup_notices,
+            commands::runtime::runtime_state,
+            commands::runtime::runtime_restart,
+            commands::runtime::runtime_repair,
             commands::sandboxes::sandboxes_list,
             commands::sandboxes::sandbox_action,
             commands::sandboxes::sandboxes_prune_stopped,
@@ -302,52 +299,22 @@ fn macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
     )
 }
 
-/// In a packaged app, install or update the bundled runtime in `$NANOSB_HOME`
-/// before the helper is first spawned; see [`bundled`]. A dev build has no
-/// bundled helper: nothing to do.
-fn stage_bundled_runtime(app: &tauri::AppHandle, home: &std::path::Path) {
+/// The runtime shipped inside a packaged app ([`bundled`]); `None` in a dev
+/// build (no bundled helper next to the executable).
+fn bundled_runtime(app: &tauri::AppHandle) -> Option<bundled::Bundle> {
     use tauri::Manager;
-    let Some(helper) = runtime_mgr::bundled_runtime_path() else {
-        return;
-    };
-    let (Some(sidecars), Ok(resources)) = (helper.parent(), app.path().resource_dir()) else {
-        return;
-    };
-    let bundle = bundled::Bundle {
-        sidecar_dir: sidecars.to_path_buf(),
-        helper: helper.clone(),
-        resources: resources.join(bundled::RESOURCE_SUBDIR),
-    };
-    let running = || runtime_mgr_running(home);
-    let env = bundled::InstallEnv {
-        version_of: runtime_mgr::helper_version_of,
-        running_sandboxes: &running,
-        free_bytes: &preflight::free_bytes,
-    };
-    match bundled::install(&bundle, home, bundled::Mode::Update, &env) {
-        Ok(bundled::Outcome::Installed(done)) => {
-            if let Err(e) = done.commit() {
-                eprintln!("nanosb-desktop: cannot remove the previous runtime: {e}");
-            }
-        }
-        Ok(bundled::Outcome::Deferred { running, .. }) => eprintln!(
-            "nanosb-desktop: the bundled runtime installs once no sandbox runs ({running} running)"
-        ),
-        Ok(bundled::Outcome::UpToDate { .. }) => {}
-        Err(e) => eprintln!("nanosb-desktop: cannot install the bundled runtime: {e}"),
-    }
-}
-
-/// Sandboxes with a live supervisor under `home/sandboxes`.
-fn runtime_mgr_running(home: &std::path::Path) -> usize {
-    std::fs::read_dir(home.join("sandboxes"))
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|e| nanosb_host::supervisor::client::SupervisorClient::at(e.path()).is_running())
-                .count()
-        })
-        .unwrap_or(0)
+    let helper = runtime_mgr::bundled_runtime_path()?;
+    let sidecar_dir = helper.parent()?.to_path_buf();
+    let resources = app
+        .path()
+        .resource_dir()
+        .ok()?
+        .join(bundled::RESOURCE_SUBDIR);
+    Some(bundled::Bundle {
+        helper,
+        sidecar_dir,
+        resources,
+    })
 }
 
 /// Broadcast a runtime update to the WebView.

@@ -3,8 +3,11 @@
 //! Spec §4.1 / §10: one helper per `$NANOSB_HOME`, shared by every front end.
 //! A helper that already answers `hello` is reused as-is — even when its
 //! protocol is out of range, in which case it is reported incompatible and
-//! **never** replaced or killed. Only when nothing is listening is a helper
-//! spawned, detached (`setsid`) so it outlives the app.
+//! never replaced here. Only when nothing is listening is a helper spawned,
+//! detached (`setsid`) so it outlives the app; it gets [`SPAWN_WAIT`] to
+//! answer. Replacing an older helper (only while no sandbox runs) and
+//! restarting a dead one is [`crate::runtime_sup`]'s job; [`SignalStopper`]
+//! stops the helper serving this app's socket.
 
 use std::ffi::OsString;
 use std::io;
@@ -15,9 +18,8 @@ use std::time::Duration;
 use serde::Serialize;
 use ts_rs::TS;
 
-use crate::dto::RuntimeUpdate;
 use crate::error::{ApiError, ApiErrorCode};
-use crate::helper_diag;
+use crate::{helper_diag, preflight};
 
 /// Where the helper the app is talking to came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -71,6 +73,54 @@ pub struct RuntimeCfg {
     /// Reads a helper executable's version (`<exe> --version`); a seam for
     /// tests. `None` when it cannot tell (0.3.0 helpers have no `--version`).
     pub version_of: fn(&Path) -> Option<String>,
+    /// Pre-flight checks before spawning `exe` ([`preflight`]); a seam for tests.
+    pub preflight: fn(&Path, &RuntimeCfg) -> preflight::Report,
+    /// Sandboxes running on this `$NANOSB_HOME` ([`running_sandboxes`]); a seam for tests.
+    pub running_sandboxes: fn(&Path) -> usize,
+}
+
+/// What [`ensure_progress`] reports while it works (the runtime state).
+pub trait Progress {
+    /// Nothing answers on the socket: a helper is about to be spawned.
+    fn spawning(&self) {}
+    /// The spawned helper has not answered within [`STARTING_AFTER`].
+    fn slow(&self) {}
+    /// The pre-flight checks found something (fixed, or to show once).
+    fn preflight(&self, _report: &preflight::Report) {}
+}
+
+/// A [`Progress`] that ignores everything.
+pub struct Quiet;
+impl Progress for Quiet {}
+
+/// Why [`ensure_progress`] failed.
+#[derive(Debug, Clone)]
+pub struct StartFailure {
+    pub error: ApiError,
+    /// Whether trying again may help (a helper that exited or did not answer
+    /// in time); `false` for what only the user can fix (no helper installed,
+    /// a socket path that is too long, a full disk, an incompatible helper).
+    pub retry: bool,
+    /// The last line the helper wrote to its log, if any.
+    pub log_line: Option<String>,
+}
+
+impl StartFailure {
+    fn fixed(error: ApiError) -> Self {
+        Self {
+            error,
+            retry: false,
+            log_line: None,
+        }
+    }
+
+    fn transient(error: ApiError) -> Self {
+        Self {
+            error,
+            retry: true,
+            log_line: None,
+        }
+    }
 }
 
 /// Starts a helper. Injected so tests can record spawns instead of running one.
@@ -107,7 +157,11 @@ pub const PROTOCOL_MIN: &str = "1.0.0";
 pub const PROTOCOL_MAX_EXCLUSIVE: &str = "2.0.0";
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
-const SPAWN_WAIT: Duration = Duration::from_secs(3);
+/// How long a spawned helper gets to answer `hello` (a cold start on a busy
+/// machine — Gatekeeper, a first `dyld` load — can take seconds).
+pub const SPAWN_WAIT: Duration = Duration::from_secs(20);
+/// After this, a start still waiting is reported (`Starting the runtime…`).
+pub const STARTING_AFTER: Duration = Duration::from_millis(500);
 const SPAWN_POLL: Duration = Duration::from_millis(50);
 /// Cross-process lock serializing helper spawns, relative to `$NANOSB_HOME`.
 pub const SPAWN_LOCK_FILE: &str = "helper.spawn.lock";
@@ -128,8 +182,29 @@ impl RuntimeCfg {
             probe_timeout: PROBE_TIMEOUT,
             spawn_wait: SPAWN_WAIT,
             version_of: helper_version_of,
+            preflight: real_preflight,
+            running_sandboxes,
         }
     }
+}
+
+/// [`preflight::run`] on the real host.
+fn real_preflight(exe: &Path, cfg: &RuntimeCfg) -> preflight::Report {
+    let search = preflight::Search::real(cfg.path_env.as_deref());
+    preflight::run(exe, &cfg.nanosb_home, &search, &preflight::RealHost)
+}
+
+/// Sandboxes whose supervisor is alive under `nanosb_home/sandboxes` (read
+/// from disk, so it works while no helper answers).
+pub fn running_sandboxes(nanosb_home: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(nanosb_home.join("sandboxes")) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter(|e| nanosb_host::supervisor::client::SupervisorClient::at(e.path()).is_running())
+        .count()
 }
 
 /// The bundled helper's location: Tauri places `externalBin` sidecars next to
@@ -155,25 +230,35 @@ pub fn ensure(cfg: &RuntimeCfg) -> Result<RuntimeStatus, ApiError> {
 }
 
 /// [`ensure`] with an injected [`Spawner`].
+pub fn ensure_with(cfg: &RuntimeCfg, spawner: &dyn Spawner) -> Result<RuntimeStatus, ApiError> {
+    ensure_progress(cfg, spawner, &Quiet).map_err(|f| f.error)
+}
+
+/// Make sure a helper answers on `cfg.helper_socket`.
 ///
 /// 1. A helper answering `hello` on `cfg.helper_socket` is reused (`Running`),
-///    compatible or not — it is never replaced.
+///    compatible or not.
 /// 2. A socket that accepts but does not answer is reported unavailable, not
 ///    replaced (spawning would unlink another client's socket).
 /// 3. Only when nothing is listening: take the cross-process
 ///    `$NANOSB_HOME/helper.spawn.lock`, re-probe (another app instance, the
 ///    TUI or an SDK may have started one meanwhile — then it is `Running`),
-///    and only then resolve `nanosb-runtime`, spawn it detached and wait up to
-///    `cfg.spawn_wait` for `hello`. The lock is held until `hello` answers, so
-///    at most one front end spawns per `$NANOSB_HOME`.
+///    and only then resolve `nanosb-runtime`, run the [`preflight`] checks,
+///    spawn it detached and wait up to `cfg.spawn_wait` for `hello`
+///    (`progress.slow()` after [`STARTING_AFTER`]). The lock is held until
+///    `hello` answers, so at most one front end spawns per `$NANOSB_HOME`.
 ///
 /// A socket path that does not fit `sun_path` is reported before anything
 /// else (nothing can listen there, and a helper would only fail to bind). A
 /// helper that exits or does not answer is reported with the last line it
 /// wrote to `$NANOSB_HOME/logs/helper.log`.
-pub fn ensure_with(cfg: &RuntimeCfg, spawner: &dyn Spawner) -> Result<RuntimeStatus, ApiError> {
+pub fn ensure_progress(
+    cfg: &RuntimeCfg,
+    spawner: &dyn Spawner,
+    progress: &dyn Progress,
+) -> Result<RuntimeStatus, StartFailure> {
     if let Some(e) = helper_diag::socket_path_error(&cfg.helper_socket, helper_diag::SUN_PATH_LEN) {
-        return Err(e);
+        return Err(StartFailure::fixed(e));
     }
     let resolved = resolve_runtime(cfg);
     let exe = resolved.as_ref().map(|(p, _)| p.clone());
@@ -182,37 +267,62 @@ pub fn ensure_with(cfg: &RuntimeCfg, spawner: &dyn Spawner) -> Result<RuntimeSta
     }
 
     let Some((exe, source)) = resolved else {
-        return Err(ApiError::runtime_unavailable(format!(
+        return Err(StartFailure::fixed(ApiError::runtime_unavailable(format!(
             "no helper is listening on {} and {RUNTIME_BIN_NAME} was not found \
              (checked NANOSB_RUNTIME_BIN, {}, PATH, and the app bundle)",
             cfg.helper_socket.display(),
             cfg.nanosb_home.join("bin").join(RUNTIME_BIN_NAME).display()
-        )));
+        ))));
     };
 
     let lock_path = cfg.nanosb_home.join(SPAWN_LOCK_FILE);
     let _spawn_lock = nanosb_host::lock::lock_exclusive(&lock_path).map_err(|e| {
-        ApiError::runtime_unavailable(format!("cannot lock {}: {e}", lock_path.display()))
+        StartFailure::transient(ApiError::runtime_unavailable(format!(
+            "cannot lock {}: {e}",
+            lock_path.display()
+        )))
     })?;
     if let Some(found) = existing_helper(cfg, Some(exe.clone())) {
         return found;
     }
 
+    let checks = (cfg.preflight)(&exe, cfg);
+    if checks != preflight::Report::default() {
+        progress.preflight(&checks);
+    }
+    if let Some(fatal) = checks.fatal {
+        return Err(StartFailure::fixed(ApiError::runtime_unavailable(format!(
+            "{}\nHelper: {}",
+            fatal.sentence(),
+            exe.display()
+        ))));
+    }
+
+    progress.spawning();
     let log = helper_diag::helper_log_path(&cfg.nanosb_home);
     let from = helper_diag::prepare_log(&log).map_err(|e| {
-        ApiError::runtime_unavailable(format!("cannot open {}: {e}", log.display()))
+        StartFailure::fixed(ApiError::runtime_unavailable(format!(
+            "cannot open {}: {e}",
+            log.display()
+        )))
     })?;
     let child = spawner.spawn(&exe, &cfg.helper_socket, &log).map_err(|e| {
-        ApiError::runtime_unavailable(format!("failed to start {}: {e}", exe.display()))
+        StartFailure::transient(ApiError::runtime_unavailable(format!(
+            "failed to start {}: {e}",
+            exe.display()
+        )))
     })?;
 
-    let deadline = std::time::Instant::now() + cfg.spawn_wait;
+    let started = std::time::Instant::now();
+    let deadline = started + cfg.spawn_wait;
+    let mut slow = false;
     loop {
         if let Probe::Hello(h) = probe(&cfg.helper_socket, cfg.probe_timeout) {
             return Ok(status(cfg, h, source, Some(exe)));
         }
         let exited = child.exited();
-        if exited.is_some() || std::time::Instant::now() >= deadline {
+        let now = std::time::Instant::now();
+        if exited.is_some() || now >= deadline {
             let tail = helper_diag::log_tail(&log, from);
             let paths = format!(
                 "Helper: {}\nSocket: {}\nLog: {}",
@@ -220,7 +330,7 @@ pub fn ensure_with(cfg: &RuntimeCfg, spawner: &dyn Spawner) -> Result<RuntimeSta
                 cfg.helper_socket.display(),
                 log.display()
             );
-            let summary = match (exited, tail) {
+            let summary = match (exited, tail.as_deref()) {
                 (Some(_), Some(line)) => format!("Runtime helper exited: {line}."),
                 (Some(how), None) => {
                     format!("Runtime helper exited ({how}) without an error message.")
@@ -234,7 +344,15 @@ pub fn ensure_with(cfg: &RuntimeCfg, spawner: &dyn Spawner) -> Result<RuntimeSta
                     cfg.spawn_wait.as_millis()
                 ),
             };
-            return Err(ApiError::runtime_unavailable(format!("{summary}\n{paths}")));
+            return Err(StartFailure {
+                error: ApiError::runtime_unavailable(format!("{summary}\n{paths}")),
+                retry: true,
+                log_line: tail,
+            });
+        }
+        if !slow && now.duration_since(started) >= STARTING_AFTER {
+            slow = true;
+            progress.slow();
         }
         std::thread::sleep(SPAWN_POLL);
     }
@@ -244,22 +362,38 @@ pub fn ensure_with(cfg: &RuntimeCfg, spawner: &dyn Spawner) -> Result<RuntimeSta
 fn existing_helper(
     cfg: &RuntimeCfg,
     exe: Option<PathBuf>,
-) -> Option<Result<RuntimeStatus, ApiError>> {
+) -> Option<Result<RuntimeStatus, StartFailure>> {
     match probe(&cfg.helper_socket, cfg.probe_timeout) {
         Probe::Absent => None,
         Probe::Hello(h) => Some(Ok(status(cfg, h, RuntimeSource::Running, exe))),
-        Probe::Refused(why) => Some(Err(ApiError::new(
+        Probe::Refused(why) => Some(Err(StartFailure::fixed(ApiError::new(
             ApiErrorCode::RuntimeIncompatible,
             format!(
                 "the helper on {} refused this app's protocol range: {why}",
                 cfg.helper_socket.display()
             ),
-        ))),
-        Probe::Listening(why) => Some(Err(ApiError::runtime_unavailable(format!(
-            "a helper is listening on {} but did not complete hello: {why}",
-            cfg.helper_socket.display()
+        )))),
+        Probe::Listening(why) => Some(Err(StartFailure::transient(ApiError::runtime_unavailable(
+            format!(
+                "a helper is listening on {} but did not complete hello: {why}",
+                cfg.helper_socket.display()
+            ),
         )))),
     }
+}
+
+/// Whether something accepts connections on `socket` (a helper, answering
+/// or not).
+pub fn is_listening(socket: &Path, timeout: Duration) -> bool {
+    !matches!(probe(socket, timeout), Probe::Absent)
+}
+
+/// The executable a new helper would be started from, when its version is
+/// known and newer than `running` (the version of the helper answering now).
+pub fn newer_runtime(cfg: &RuntimeCfg, running: &str) -> Option<(PathBuf, String)> {
+    let (exe, _) = resolve_runtime(cfg)?;
+    let v = (cfg.version_of)(&exe)?;
+    is_outdated(running, &v).then_some((exe, v))
 }
 
 /// The executable used to spawn sandbox supervisors
@@ -271,54 +405,7 @@ pub fn supervisor_exe(status: &RuntimeStatus) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(RUNTIME_BIN_NAME))
 }
 
-/// Remembers the last [`ensure`] result so status changes are broadcast once
-/// (`app://runtime`), and serializes this process's refreshes. Spawns across
-/// processes are serialized by the `helper.spawn.lock` flock in [`ensure_with`].
-pub struct RuntimeMonitor {
-    cfg: RuntimeCfg,
-    last: Mutex<Option<RuntimeUpdate>>,
-}
-
-impl RuntimeMonitor {
-    pub fn new(cfg: RuntimeCfg) -> Self {
-        Self {
-            cfg,
-            last: Mutex::new(None),
-        }
-    }
-
-    /// The last known status, if the helper was reachable and compatible at
-    /// the last refresh. `None` while it is unavailable (the watcher idles).
-    pub fn status(&self) -> Option<RuntimeStatus> {
-        let last = self.last.lock().unwrap_or_else(|p| p.into_inner());
-        last.as_ref()
-            .and_then(|u| u.status.clone())
-            .filter(|s| s.compatible)
-    }
-
-    /// [`ensure`] and call `emit` iff the outcome differs from the last one.
-    pub fn refresh(&self, emit: impl FnOnce(&RuntimeUpdate)) -> Result<RuntimeStatus, ApiError> {
-        self.refresh_with(&DetachedSpawner, emit)
-    }
-
-    /// [`RuntimeMonitor::refresh`] with an injected [`Spawner`].
-    pub fn refresh_with(
-        &self,
-        spawner: &dyn Spawner,
-        emit: impl FnOnce(&RuntimeUpdate),
-    ) -> Result<RuntimeStatus, ApiError> {
-        // A panic while holding the lock leaves only a cached value behind;
-        // the next refresh overwrites it, so recover from poisoning.
-        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
-        let result = ensure_with(&self.cfg, spawner);
-        let update = RuntimeUpdate::from(&result);
-        if last.as_ref() != Some(&update) {
-            emit(&update);
-            *last = Some(update);
-        }
-        result
-    }
-}
+pub use crate::runtime_sup::RuntimeMonitor;
 
 enum Probe {
     /// Nothing accepts connections on the socket.

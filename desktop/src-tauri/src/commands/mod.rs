@@ -15,6 +15,7 @@ pub mod prefs;
 pub mod project;
 pub mod projects_cmd;
 pub mod pty;
+pub mod runtime;
 pub mod sandboxes;
 pub mod secrets;
 pub mod settings;
