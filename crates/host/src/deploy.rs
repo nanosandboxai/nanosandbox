@@ -67,21 +67,26 @@ fn install_file_atomically(src: &Path, target: &Path) -> anyhow::Result<()> {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
         let tmp = target.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
-        std::fs::write(&tmp, &body)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
-        }
-        if let Err(e) = std::fs::rename(&tmp, target) {
+        let staged = (|| -> std::io::Result<()> {
+            std::fs::write(&tmp, &body)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+            }
+            std::fs::rename(&tmp, target)
+        })();
+        if let Err(e) = staged {
+            // Never leave a partial temp file behind next to the target.
             let _ = std::fs::remove_file(&tmp);
             return Err(e.into());
         }
     }
+    // Unchanged content may still have lost its exec bit; restore it.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o755));
+        std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o755))?;
     }
     Ok(())
 }
