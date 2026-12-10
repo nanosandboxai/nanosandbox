@@ -15,6 +15,7 @@ pub mod import;
 pub mod keys;
 pub mod new_agent;
 pub mod persist;
+pub mod preflight;
 pub mod pty_bridge;
 pub mod recent;
 pub mod reconcile;
@@ -301,9 +302,9 @@ fn macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::
     )
 }
 
-/// In a packaged app, copy the bundled runtime dependencies `$NANOSB_HOME`
-/// lacks (gvproxy, libkrunfw, exec-agent) before the bundled helper is first
-/// spawned; see [`bundled`]. A dev build has no bundled helper: nothing to do.
+/// In a packaged app, install or update the bundled runtime in `$NANOSB_HOME`
+/// before the helper is first spawned; see [`bundled`]. A dev build has no
+/// bundled helper: nothing to do.
 fn stage_bundled_runtime(app: &tauri::AppHandle, home: &std::path::Path) {
     use tauri::Manager;
     let Some(helper) = runtime_mgr::bundled_runtime_path() else {
@@ -312,17 +313,41 @@ fn stage_bundled_runtime(app: &tauri::AppHandle, home: &std::path::Path) {
     let (Some(sidecars), Ok(resources)) = (helper.parent(), app.path().resource_dir()) else {
         return;
     };
-    match bundled::stage(sidecars, &resources.join(bundled::RESOURCE_SUBDIR), home) {
-        Ok(staged) if !staged.is_empty() => {
-            eprintln!(
-                "nanosb-desktop: installed bundled runtime files into {}: {}",
-                home.display(),
-                staged.len()
-            );
+    let bundle = bundled::Bundle {
+        sidecar_dir: sidecars.to_path_buf(),
+        helper: helper.clone(),
+        resources: resources.join(bundled::RESOURCE_SUBDIR),
+    };
+    let running = || runtime_mgr_running(home);
+    let env = bundled::InstallEnv {
+        version_of: runtime_mgr::helper_version_of,
+        running_sandboxes: &running,
+        free_bytes: &preflight::free_bytes,
+    };
+    match bundled::install(&bundle, home, bundled::Mode::Update, &env) {
+        Ok(bundled::Outcome::Installed(done)) => {
+            if let Err(e) = done.commit() {
+                eprintln!("nanosb-desktop: cannot remove the previous runtime: {e}");
+            }
         }
-        Ok(_) => {}
-        Err(e) => eprintln!("nanosb-desktop: cannot stage the bundled runtime: {e}"),
+        Ok(bundled::Outcome::Deferred { running, .. }) => eprintln!(
+            "nanosb-desktop: the bundled runtime installs once no sandbox runs ({running} running)"
+        ),
+        Ok(bundled::Outcome::UpToDate { .. }) => {}
+        Err(e) => eprintln!("nanosb-desktop: cannot install the bundled runtime: {e}"),
     }
+}
+
+/// Sandboxes with a live supervisor under `home/sandboxes`.
+fn runtime_mgr_running(home: &std::path::Path) -> usize {
+    std::fs::read_dir(home.join("sandboxes"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| nanosb_host::supervisor::client::SupervisorClient::at(e.path()).is_running())
+                .count()
+        })
+        .unwrap_or(0)
 }
 
 /// Broadcast a runtime update to the WebView.

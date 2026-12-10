@@ -1,0 +1,274 @@
+//! Tests for `bundled` (install / update / repair of the bundled runtime).
+
+use super::*;
+use std::os::unix::fs::PermissionsExt;
+
+fn write(path: &Path, body: &str, mode: u32) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A bundle whose helper reports `version` (through [`version_file`]).
+fn bundle(root: &Path, version: Option<&str>) -> Bundle {
+    let sidecars = root.join("MacOS");
+    let res = root.join("Resources").join(RESOURCE_SUBDIR);
+    write(&sidecars.join("nanosb-runtime"), "helper-new", 0o755);
+    write(&sidecars.join("gvproxy"), "gvproxy-new", 0o755);
+    write(&res.join("libs/libkrunfw.5.dylib"), "fw-new", 0o644);
+    write(&res.join("guest-bin/exec-agent"), "agent-new", 0o755);
+    write(&res.join("entitlements.plist"), "plist", 0o644);
+    if let Some(v) = version {
+        std::fs::write(sidecars.join("nanosb-runtime.version"), v).unwrap();
+    }
+    Bundle {
+        helper: sidecars.join("nanosb-runtime"),
+        sidecar_dir: sidecars,
+        resources: res,
+    }
+}
+
+/// Test `version_of`: `<exe>.version`, if any.
+fn version_file(exe: &Path) -> Option<String> {
+    std::fs::read_to_string(exe.with_extension("version"))
+        .ok()
+        .map(|v| v.trim().to_string())
+}
+
+/// An installed runtime under `home` (old contents), its helper at `version`.
+fn installed(home: &Path, version: Option<&str>) {
+    write(&home.join("bin/nanosb-runtime"), "helper-old", 0o755);
+    write(&home.join("bin/gvproxy"), "gvproxy-old", 0o755);
+    write(&home.join("libs/libkrunfw.5.dylib"), "fw-old", 0o644);
+    write(&home.join("guest-bin/exec-agent"), "agent-old", 0o755);
+    write(&home.join("entitlements.plist"), "plist", 0o644);
+    if let Some(v) = version {
+        std::fs::write(home.join("bin/nanosb-runtime.version"), v).unwrap();
+    }
+}
+
+fn env<'a>(
+    running: &'a dyn Fn() -> usize,
+    free: &'a dyn Fn(&Path) -> Option<u64>,
+) -> InstallEnv<'a> {
+    InstallEnv {
+        version_of: version_file,
+        running_sandboxes: running,
+        free_bytes: free,
+    }
+}
+
+fn read(p: &Path) -> String {
+    std::fs::read_to_string(p).unwrap()
+}
+
+#[test]
+fn installs_the_whole_runtime_into_an_empty_home() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let home = tmp.path().join("home");
+    let out = install(&b, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap();
+    let Outcome::UpToDate { mut staged } = out else {
+        panic!("nothing to replace in an empty home: {out:?}")
+    };
+    staged.sort();
+    let mut want = vec![
+        home.join("bin/gvproxy"),
+        home.join("bin/nanosb-runtime"),
+        home.join("entitlements.plist"),
+        home.join("guest-bin/exec-agent"),
+        home.join("libs/libkrunfw.5.dylib"),
+    ];
+    want.sort();
+    assert_eq!(staged, want);
+    assert_eq!(read(&home.join("bin/nanosb-runtime")), "helper-new");
+    let mode = std::fs::metadata(home.join("guest-bin/exec-agent"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_ne!(mode & 0o111, 0, "exec-agent stays executable");
+    let leftovers: Vec<_> = std::fs::read_dir(home.join("bin"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains("staging"))
+        .collect();
+    assert!(leftovers.is_empty(), "no temp files left behind");
+}
+
+#[test]
+fn a_newer_bundle_updates_and_keeps_prev_until_commit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let home = tmp.path().join("home");
+    installed(&home, Some("0.3.1"));
+    let Outcome::Installed(done) =
+        install(&b, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap()
+    else {
+        panic!("a newer bundle replaces the older runtime")
+    };
+    assert_eq!(done.version.as_deref(), Some("0.4.0"));
+    // entitlements.plist is identical: not replaced.
+    assert_eq!(done.replaced.len(), 4, "{done:?}");
+    assert!(done.added.is_empty());
+    assert_eq!(read(&home.join("libs/libkrunfw.5.dylib")), "fw-new");
+    assert_eq!(
+        read(&prev_of(&home.join("libs/libkrunfw.5.dylib"))),
+        "fw-old"
+    );
+    assert!(!prev_of(&home.join("entitlements.plist")).exists());
+
+    done.commit().unwrap();
+    for f in &done.replaced {
+        assert!(!prev_of(f).exists(), "{} kept after commit", f.display());
+    }
+}
+
+#[test]
+fn rollback_puts_the_previous_runtime_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let home = tmp.path().join("home");
+    installed(&home, Some("0.3.1"));
+    let Outcome::Installed(done) =
+        install(&b, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap()
+    else {
+        panic!("installed")
+    };
+    done.rollback().unwrap();
+    assert_eq!(read(&home.join("bin/nanosb-runtime")), "helper-old");
+    assert_eq!(read(&home.join("bin/gvproxy")), "gvproxy-old");
+    assert!(!prev_of(&home.join("bin/gvproxy")).exists());
+}
+
+#[test]
+fn an_unversioned_installed_helper_counts_as_older() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let home = tmp.path().join("home");
+    installed(&home, None);
+    assert!(bundle_is_newer(&b, &home, version_file));
+    assert!(matches!(
+        install(&b, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap(),
+        Outcome::Installed(_)
+    ));
+}
+
+#[test]
+fn an_installed_runtime_as_new_or_newer_wins() {
+    for v in ["0.4.0", "0.5.0"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = bundle(tmp.path(), Some("0.4.0"));
+        let home = tmp.path().join("home");
+        installed(&home, Some(v));
+        std::fs::remove_file(home.join("guest-bin/exec-agent")).unwrap();
+        let out = install(&b, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap();
+        assert_eq!(
+            out,
+            Outcome::UpToDate {
+                staged: vec![home.join("guest-bin/exec-agent")]
+            },
+            "installed {v}: only the missing file is copied"
+        );
+        assert_eq!(read(&home.join("bin/nanosb-runtime")), "helper-old");
+        assert_eq!(read(&home.join("libs/libkrunfw.5.dylib")), "fw-old");
+    }
+}
+
+#[test]
+fn an_unversioned_bundle_never_replaces_anything() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), None);
+    let home = tmp.path().join("home");
+    installed(&home, None);
+    let out = install(&b, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap();
+    assert_eq!(out, Outcome::UpToDate { staged: vec![] });
+    assert_eq!(read(&home.join("bin/gvproxy")), "gvproxy-old");
+}
+
+#[test]
+fn an_update_waits_while_sandboxes_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let home = tmp.path().join("home");
+    installed(&home, Some("0.3.1"));
+    std::fs::remove_file(home.join("entitlements.plist")).unwrap();
+    let out = install(&b, &home, Mode::Update, &env(&|| 2, &|_| None)).unwrap();
+    assert_eq!(
+        out,
+        Outcome::Deferred {
+            version: Some("0.4.0".into()),
+            running: 2,
+            staged: vec![home.join("entitlements.plist")],
+        }
+    );
+    // Nothing in use was touched.
+    assert_eq!(read(&home.join("bin/nanosb-runtime")), "helper-old");
+    assert_eq!(read(&home.join("libs/libkrunfw.5.dylib")), "fw-old");
+    assert!(!prev_of(&home.join("bin/gvproxy")).exists());
+    // Once none runs, it installs.
+    assert!(matches!(
+        install(&b, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap(),
+        Outcome::Installed(_)
+    ));
+}
+
+#[test]
+fn repair_restores_differing_files_whatever_the_versions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let home = tmp.path().join("home");
+    installed(&home, Some("0.9.0"));
+    // An update leaves a newer install alone; a repair restores the bundle.
+    assert!(matches!(
+        install(&b, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap(),
+        Outcome::UpToDate { .. }
+    ));
+    let Outcome::Installed(done) =
+        install(&b, &home, Mode::Repair, &env(&|| 1, &|_| None)).unwrap()
+    else {
+        panic!("repair replaces")
+    };
+    assert_eq!(done.replaced.len(), 4);
+    assert_eq!(read(&home.join("libs/libkrunfw.5.dylib")), "fw-new");
+}
+
+#[test]
+fn an_install_needs_room_on_the_disk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let home = tmp.path().join("home");
+    installed(&home, Some("0.3.1"));
+    let err = install(&b, &home, Mode::Update, &env(&|| 0, &|_| Some(1024))).unwrap_err();
+    assert!(
+        err.to_string()
+            .starts_with("not enough disk space to install the runtime ("),
+        "{err}"
+    );
+    assert_eq!(read(&home.join("bin/nanosb-runtime")), "helper-old");
+}
+
+#[test]
+fn stage_copies_only_missing_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let home = tmp.path().join("home");
+    write(&home.join("bin/gvproxy"), "installed", 0o755);
+    let staged = stage(&b, &home).unwrap();
+    assert!(!staged.contains(&home.join("bin/gvproxy")));
+    assert_eq!(read(&home.join("bin/gvproxy")), "installed");
+    assert!(staged.contains(&home.join("guest-bin/exec-agent")));
+}
+
+#[test]
+fn a_dev_build_without_a_bundle_installs_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let none = Bundle {
+        helper: tmp.path().join("none/nanosb-runtime"),
+        sidecar_dir: tmp.path().join("none"),
+        resources: tmp.path().join("none"),
+    };
+    let out = install(&none, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap();
+    assert_eq!(out, Outcome::UpToDate { staged: vec![] });
+    assert!(!home.exists());
+}
