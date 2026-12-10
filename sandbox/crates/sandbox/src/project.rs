@@ -855,6 +855,60 @@ pub fn clones_dir(source_path: &Path) -> PathBuf {
         .join(hash)
 }
 
+/// Largest top-level loose file copied into a multi-repo clone base; a
+/// larger one is skipped (see [`ProjectMount::skipped_loose_items`]).
+pub const LOOSE_ITEM_MAX_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Copy a multi-repo project's top-level loose files into its clone base
+/// `base` as real files (a symlink to the absolute host path would be
+/// unreadable in the guest). A symlinked item, or one over
+/// [`LOOSE_ITEM_MAX_BYTES`], is skipped with a warning; so is one that
+/// cannot be copied. Changes to these copies are not carried back.
+fn copy_loose_items(source: &Path, base: &Path, items: &[PathBuf], sandbox_id: &str) {
+    for item in items {
+        let src = source.join(item);
+        let dst = base.join(item);
+        let meta = match std::fs::symlink_metadata(&src) {
+            Ok(m) => m,
+            Err(e) => {
+                warn!(
+                    "loose item {} skipped: {} (sandbox_id={})",
+                    item.display(),
+                    e,
+                    sandbox_id
+                );
+                continue;
+            }
+        };
+        if !meta.is_file() {
+            warn!(
+                "loose item {} skipped: not a regular file (sandbox_id={})",
+                item.display(),
+                sandbox_id
+            );
+            continue;
+        }
+        if meta.len() > LOOSE_ITEM_MAX_BYTES {
+            warn!(
+                "loose item {} skipped: {} bytes is over the {} byte limit (sandbox_id={})",
+                item.display(),
+                meta.len(),
+                LOOSE_ITEM_MAX_BYTES,
+                sandbox_id
+            );
+            continue;
+        }
+        if let Err(e) = std::fs::copy(&src, &dst) {
+            warn!(
+                "loose item {} not copied: {} (sandbox_id={})",
+                item.display(),
+                e,
+                sandbox_id
+            );
+        }
+    }
+}
+
 /// Resolve a unique branch name by appending `-2`, `-3`, etc. if the desired name already exists.
 fn resolve_branch_name(repo_path: &Path, desired: &str) -> String {
     let repo = match git2::Repository::open(repo_path) {
@@ -1481,32 +1535,9 @@ impl ProjectMount {
                         .push((repo.absolute_path.clone(), resolved));
                 }
 
-                // Copy loose files (detect() now only collects files, not directories)
-                for item in &loose_items {
-                    let src = self.source_path.join(item);
-                    let dst = base_dir.join(item);
-
-                    #[cfg(unix)]
-                    {
-                        // Prefer symlink; fall back to copy on failure.
-                        if std::os::unix::fs::symlink(&src, &dst).is_err() {
-                            std::fs::copy(&src, &dst).map_err(|e| {
-                                let msg = format!("Failed to copy {}: {}", item.display(), e);
-                                warn!("ProjectMount::setup: {} (sandbox_id={})", msg, sandbox_id);
-                                msg
-                            })?;
-                        }
-                    }
-
-                    #[cfg(not(unix))]
-                    {
-                        std::fs::copy(&src, &dst).map_err(|e| {
-                            let msg = format!("Failed to copy {}: {}", item.display(), e);
-                            warn!("ProjectMount::setup: {} (sandbox_id={})", msg, sandbox_id);
-                            msg
-                        })?;
-                    }
-                }
+                // Copy (never link) the top-level loose files into the base:
+                // a symlink to an absolute host path is unreadable in the guest.
+                copy_loose_items(&self.source_path, &base_dir, &loose_items, sandbox_id);
 
                 self.worktree_base = Some(base_dir.clone());
 
@@ -1632,36 +1663,7 @@ impl ProjectMount {
                     )?;
                 }
 
-                // Copy loose files (detect() now only collects files, not directories)
-                for item in &loose_items {
-                    let src = self.source_path.join(item);
-                    let dst = base_dir.join(item);
-                    #[cfg(unix)]
-                    {
-                        // Prefer symlink; fall back to copy on failure.
-                        if std::os::unix::fs::symlink(&src, &dst).is_err() {
-                            std::fs::copy(&src, &dst).map_err(|e| {
-                                let msg = format!("Failed to copy {}: {}", item.display(), e);
-                                warn!(
-                                    "ProjectMount::setup_deferred: {} (sandbox_id={})",
-                                    msg, sandbox_id
-                                );
-                                msg
-                            })?;
-                        }
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        std::fs::copy(&src, &dst).map_err(|e| {
-                            let msg = format!("Failed to copy {}: {}", item.display(), e);
-                            warn!(
-                                "ProjectMount::setup_deferred: {} (sandbox_id={})",
-                                msg, sandbox_id
-                            );
-                            msg
-                        })?;
-                    }
-                }
+                copy_loose_items(&self.source_path, &base_dir, &loose_items, sandbox_id);
 
                 // Store deferred info — first repo as representative
                 self.deferred_branch = Some((repos[0].absolute_path.clone(), branch_name));
@@ -1855,7 +1857,8 @@ impl ProjectMount {
                         }
                     }
                 }
-                // Remove the base directory (may contain symlinks to loose items)
+                // Remove the base directory (with the copied loose files: changes
+                // to files outside the repositories are not carried back)
                 let _ = std::fs::remove_dir_all(&clone_base);
             }
 
@@ -2005,6 +2008,20 @@ impl ProjectMount {
     /// Get a mount configuration for the clone, if one has been set up.
     ///
     /// Returns a VirtioFs mount pointing the clone to the given container path.
+    /// A multi-repo project's top-level loose files that are not in its
+    /// clone base (skipped at setup: a symlink, too large, or not copyable).
+    /// Empty for other layouts or before setup.
+    pub fn skipped_loose_items(&self) -> Vec<PathBuf> {
+        match (&self.layout, &self.worktree_base) {
+            (ProjectLayout::MultiRepo { loose_items, .. }, Some(base)) => loose_items
+                .iter()
+                .filter(|i| std::fs::symlink_metadata(base.join(i)).is_err())
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn mount_config(&self, container_path: &str) -> Option<runtime_config::Mount> {
         self.worktree_base
             .as_ref()
@@ -2500,9 +2517,51 @@ mod tests {
         assert!(base.join("repo-a").join(".git").is_dir());
         assert!(base.join("repo-b").join(".git").is_dir());
 
-        // Loose item should be symlinked (or copied)
-        assert!(base.join("config.toml").exists());
+        // The loose item is a real copy (readable in the guest), not a
+        // symlink to the host path.
+        let meta = std::fs::symlink_metadata(base.join("config.toml")).unwrap();
+        assert!(meta.is_file(), "a regular file, not a symlink");
+        assert_eq!(
+            std::fs::read_to_string(base.join("config.toml")).unwrap(),
+            "[project]"
+        );
+        assert!(pm.skipped_loose_items().is_empty());
 
+        pm.teardown().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn multi_repo_skips_symlinked_and_oversized_loose_files() {
+        let _home = TestHome::new();
+        let tmp = TempDir::new().unwrap();
+        for r in ["repo-a", "repo-b"] {
+            let d = tmp.path().join(r);
+            std::fs::create_dir_all(&d).unwrap();
+            git_init(&d);
+        }
+        std::fs::write(tmp.path().join("Makefile"), "all:").unwrap();
+        let outside = TempDir::new().unwrap();
+        std::fs::write(outside.path().join("secret"), "s").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret"), tmp.path().join("link.txt"))
+            .unwrap();
+        let big = std::fs::File::create(tmp.path().join("big.bin")).unwrap();
+        big.set_len(LOOSE_ITEM_MAX_BYTES + 1).unwrap();
+
+        let mut pm = ProjectMount::detect(tmp.path()).unwrap();
+        let base = pm.setup("loose123", &BranchStrategy::Auto).unwrap();
+        assert!(std::fs::symlink_metadata(base.join("Makefile"))
+            .unwrap()
+            .is_file());
+        assert!(
+            !base.join("link.txt").exists(),
+            "a symlinked item is not followed"
+        );
+        assert!(!base.join("big.bin").exists());
+        assert_eq!(
+            pm.skipped_loose_items(),
+            vec![PathBuf::from("big.bin"), PathBuf::from("link.txt")]
+        );
         pm.teardown().unwrap();
     }
 
