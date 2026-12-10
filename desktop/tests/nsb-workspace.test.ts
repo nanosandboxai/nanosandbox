@@ -110,7 +110,6 @@ vi.mock("../src/components/nsb-pane", () => {
 const { NsbWorkspace, projectView, shownPanes, workspaceKey } = await import("../src/components/nsb-workspace");
 const { DRAWER_WIDTH, clampDrawer, drawerBounds, gridDims } = await import("../src/workspace");
 const { shortcut } = await import("../src/keymap");
-const { runtimeChecks } = await import("../src/components/nsb-first-run");
 const { noticeStore } = await import("../src/notices");
 const { WORKSPACE_UPLOAD_DEST } = await import("../src/components/nsb-ws-drawer");
 
@@ -632,16 +631,11 @@ describe("nsb-workspace", () => {
     expect(sheets).toEqual([{}]);
     // No recent.json yet: the list is hidden.
     expect(root?.textContent).not.toContain("Recent projects");
-    const checks = [...(root?.querySelectorAll(".checks div") ?? [])].map((d) => d.textContent?.replace(/\s+/g, " ").trim());
-    expect(checks).toEqual([
-      "nanosb-runtime 0.3.0 (bundled) · helper.sock",
-      "protocol 1.0 · lifecycle exec_pty logs metrics fs volumes secrets snapshots",
-      "images — not advertised by this runtime"
-    ]);
-    // A check icon for each present capability, a hollow ring for a missing one.
-    expect([...(root?.querySelectorAll(".checks span") ?? [])].map((s) => s.className)).toEqual(["ok", "ok", "no"]);
-    // The hint for the palette (the Workspace has no command line).
-    expect(root?.querySelector(".hint")?.textContent).toBe("Press / for the command palette — every TUI /command.");
+    // No runtime details or palette hint (they live in Settings → Runtime & storage).
+    expect(root?.querySelector(".checks")).toBeNull();
+    expect(root?.querySelector(".hint")).toBeNull();
+    expect(root?.textContent).not.toContain("nanosb-runtime");
+    expect(root?.textContent).not.toContain("command palette");
 
     // Browse sandboxes (and ⌘2 while empty) navigate to Sandboxes.
     const views: string[] = [];
@@ -658,10 +652,6 @@ describe("nsb-workspace", () => {
     root?.querySelector<HTMLButtonElement>("button.it")?.click();
     expect(sheets).toEqual([{}, { project: "~/devdone-labs/nanosandbox" }]);
     el.remove();
-  });
-
-  it("checks_say_when_the_runtime_is_missing_or_incompatible", () => {
-    expect(runtimeChecks(null)).toEqual([{ ok: false, text: "nanosb-runtime — not connected" }]);
   });
 
   it("clamps_the_panel_width_to_its_range_and_half_the_workspace", () => {

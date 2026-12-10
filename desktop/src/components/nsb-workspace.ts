@@ -588,7 +588,7 @@ export class NsbWorkspace extends LitElement {
   render() {
     if (this.snapshot.panes.length === 0) {
       // Sketch screen 6: the empty state fills the view (no toolbar or drawer).
-      return html`<nsb-first-run .runtime=${this.runtime} .recent=${this.recentProjects}></nsb-first-run>
+      return html`<nsb-first-run .recent=${this.recentProjects}></nsb-first-run>
         ${this.renderOutput()} ${this.renderCmdConfirm()}`;
     }
     const drawerW = clampDrawer(this.drawerWidth, this.wsWidth);

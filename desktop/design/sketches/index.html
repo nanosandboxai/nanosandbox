@@ -706,7 +706,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 6 FIRST RUN -->
-<section class="screen" id="first" data-note="Cold start: the app finds or launches nanosb-runtime (bundled as a sidecar), shakes hands over helper.sock and checks capabilities. Empty workspace offers recent projects (from the old branch's launcher idea) and the two entry points.">
+<section class="screen" id="first" data-note="Cold start: the app finds or launches nanosb-runtime (bundled as a sidecar), shakes hands over helper.sock and checks capabilities. Empty workspace offers recent projects (from the old branch's launcher idea) and the two entry points; runtime details (version, socket, capabilities) live in Settings → Runtime &amp; storage, not here.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -722,8 +722,6 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           <div class="it" style="border-top:1px solid var(--border-subtle)"><code>cloud</code><span class="d">~/devdone-labs</span><span class="k d">yesterday</span></div>
           <div class="it" style="border-top:1px solid var(--border-subtle)"><code>nanosandbox-shim</code><span class="d">~/devdone-labs</span><span class="k d">3d ago</span></div>
         </div>
-        <div style="margin-top:16px;font:11.5px/1.8 var(--mono)"><span style="color:var(--ok)"><svg class="b"><use href="#b-check"/></svg></span> nanosb-runtime 0.3.0 (bundled) · helper.sock<br><span style="color:var(--ok)"><svg class="b"><use href="#b-check"/></svg></span> protocol 1.0 · lifecycle exec_pty logs metrics fs volumes secrets snapshots<br><span style="color:var(--warn)"><svg class="b"><use href="#b-ring"/></svg></span> images — not advertised by this runtime</div>
-        <div style="margin-top:14px;font-size:12px">Press <span class="kbd">/</span> for the command palette — every TUI /command.</div>
       </div>
     </div></div></div>
   </div>

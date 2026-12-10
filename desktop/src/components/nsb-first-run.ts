@@ -2,9 +2,6 @@ import { LitElement, css, html, nothing } from "lit";
 import { boxSizing } from "../styles/shared";
 import { shortcut } from "../keymap";
 import { KeyHints, keyHint } from "../key-hints";
-import type { RuntimeSource } from "../ipc/bindings/RuntimeSource";
-import type { RuntimeStatus } from "../ipc/bindings/RuntimeStatus";
-import { majorMinor } from "../format";
 import logoUrl from "../assets/logo.svg";
 import type { ViewKey } from "./nsb-rail";
 import { barIcon, barIconStyles } from "./icons";
@@ -19,37 +16,6 @@ export interface RecentProject {
   when?: string;
 }
 
-/** Capabilities the desktop has views for; a missing one gets a hollow-ring line. */
-export const DESKTOP_CAPABILITIES: readonly string[] = ["logs", "metrics", "fs", "volumes", "secrets", "snapshots", "images"];
-
-const SOURCE: Record<RuntimeSource, string> = {
-  Running: "running",
-  SpawnedBundled: "bundled",
-  SpawnedInstalled: "installed"
-};
-
-export interface CheckLine {
-  ok: boolean;
-  text: string;
-}
-
-/** The runtime/capability check lines under the empty Workspace (sketch screen 6). */
-export function runtimeChecks(rt: RuntimeStatus | null): CheckLine[] {
-  if (!rt) return [{ ok: false, text: "nanosb-runtime — not connected" }];
-  const socket = rt.helper_socket.split("/").pop() ?? rt.helper_socket;
-  const lines: CheckLine[] = [
-    { ok: true, text: `nanosb-runtime ${rt.runtime_version} (${SOURCE[rt.source]}) · ${socket}` },
-    {
-      ok: rt.compatible,
-      text: `protocol ${majorMinor(rt.protocol_version)} · ${rt.compatible ? rt.capabilities.join(" ") : "incompatible with this app"}`
-    }
-  ];
-  for (const cap of DESKTOP_CAPABILITIES) {
-    if (!rt.capabilities.includes(cap)) lines.push({ ok: false, text: `${cap} — not advertised by this runtime` });
-  }
-  return lines;
-}
-
 /** `~/code/app` → [`app`, `~/code`]. */
 function splitPath(path: string): [string, string] {
   const trimmed = path.replace(/\/+$/, "");
@@ -60,7 +26,7 @@ function splitPath(path: string): [string, string] {
 /**
  * The empty Workspace (sketch screen 6 `#first`): the Nanosandbox logo, "No agents
  * running", New sandbox / Browse sandboxes, recent projects (hidden when
- * none), and the runtime/capability check. Fires `nsb-navigate` (detail:
+ * none). Runtime facts live in Settings → Runtime & storage. Fires `nsb-navigate` (detail:
  * ViewKey) from Browse sandboxes, and `nsb-new-agent` (detail: the sheet's
  * prefill, `{ project }` for a recent project) from New sandbox / a project.
  */
@@ -69,11 +35,9 @@ export class NsbFirstRun extends LitElement {
   protected readonly hints = new KeyHints(this);
 
   static properties = {
-    runtime: { attribute: false },
     recent: { attribute: false }
   };
 
-  runtime: RuntimeStatus | null = null;
   recent: RecentProject[] = [];
 
   static styles = css`
@@ -177,33 +141,6 @@ export class NsbFirstRun extends LitElement {
     .it .k {
       margin-left: auto;
     }
-    .checks {
-      margin-top: 16px;
-      font: 11.5px/1.8 var(--mono);
-    }
-    .checks div {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .checks .ok {
-      display: inline-flex;
-      color: var(--ok);
-    }
-    .checks .no {
-      display: inline-flex;
-      color: var(--warn);
-    }
-    .hint {
-      margin-top: 14px;
-      font-size: 12px;
-    }
-    .hint .kbd {
-      font: 11px var(--mono);
-      padding: 0 5px;
-      border: 1px solid var(--border);
-      border-radius: 4px;
-    }
   `;
 
   private browse(): void {
@@ -245,12 +182,6 @@ export class NsbFirstRun extends LitElement {
       </div>
       <div class="more">
         ${this.renderRecent()}
-        <div class="checks">
-          ${runtimeChecks(this.runtime).map(
-            (l) => html`<div><span class=${l.ok ? "ok" : "no"}>${barIcon(l.ok ? "check" : "ring")}</span>${l.text}</div>`
-          )}
-        </div>
-        <div class="hint">Press <span class="kbd">/</span> for the command palette — every TUI /command.</div>
       </div>
     </div>`;
   }
