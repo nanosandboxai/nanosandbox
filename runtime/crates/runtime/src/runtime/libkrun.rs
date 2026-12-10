@@ -199,7 +199,8 @@ fn drop_docker_auth_without_env_file(
 
 /// Write the boot env file (it holds sandbox secrets and registry credentials)
 /// owner-only: any previous file is removed and the new one is created 0600, so
-/// it is never readable by others, not even briefly.
+/// it is never readable by others, not even briefly. The guest init unlinks it
+/// once loaded; `remove_boot_env_file` is the host-side fallback on stop.
 fn write_private_env_file(path: &std::path::Path, body: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt;
@@ -214,6 +215,38 @@ fn write_private_env_file(path: &std::path::Path, body: &[u8]) -> std::io::Resul
         .mode(0o600)
         .open(path)?;
     f.write_all(body)
+}
+
+/// Host path of the boot env file: `<agent extra mount host_path>/env`, or
+/// `None` when no `agent` extra mount carries one.
+fn boot_env_file_host_path(extra_mounts: &[ExtraMount]) -> Option<PathBuf> {
+    extra_mounts
+        .iter()
+        .find(|m| m.tag == "agent")
+        .map(|m| Path::new(&m.host_path).join("env"))
+}
+
+/// Remove the boot env file. The guest init unlinks it once loaded; this is
+/// the host-side fallback once the VM has exited, so its secrets never stay at
+/// rest after the sandbox stops.
+fn remove_boot_env_file(path: &Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) => debug!("Removed boot env file {}", path.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => warn!("Failed to remove boot env file {}: {}", path.display(), e),
+    }
+}
+
+/// Build the `KRUN_SCRUB_ENV` init hook: the env names the guest init unsets in
+/// the PID-1 workload before exec. The exec agent is spawned first and keeps
+/// them. Only internal channels are listed (`NANOSB_DOCKER_AUTH`); sandbox
+/// secrets are meant for the workload and stay in its env.
+fn workload_scrub_env(env: &HashMap<String, String>) -> Option<String> {
+    let names: Vec<&str> = [crate::config::DOCKER_AUTH_ENV]
+        .into_iter()
+        .filter(|name| env.contains_key(*name))
+        .collect();
+    (!names.is_empty()).then(|| format!("KRUN_SCRUB_ENV={}", names.join(",")))
 }
 
 /// Build the optional `DOCKER_HOST` guest env pair when Docker is enabled.
@@ -975,6 +1008,8 @@ struct SandboxState {
     boot: BootConfig,
     /// VM subprocess exit code (set when the VM exits).
     exit_code: Arc<Mutex<Option<i32>>>,
+    /// Host path of the next-mode boot env file, removed once the VM stops.
+    boot_env_file: Option<PathBuf>,
 }
 
 /// Direct libkrun FFI runtime for macOS and Linux
@@ -1274,7 +1309,8 @@ impl LibkrunRuntime {
         let env_file = extra_mounts
             .iter()
             .find(|m| m.tag == "agent")
-            .map(|agent_mount| {
+            .zip(boot_env_file_host_path(extra_mounts))
+            .map(|(agent_mount, host_path)| {
                 let mut file_env: std::collections::BTreeMap<String, String> =
                     env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
                 if !dns.is_empty() {
@@ -1292,7 +1328,6 @@ impl LibkrunRuntime {
                     .entry("TERM".to_string())
                     .or_insert_with(|| "xterm-256color".to_string());
 
-                let host_path = std::path::Path::new(&agent_mount.host_path).join("env");
                 let mut encoded = Vec::new();
                 for (key, value) in &file_env {
                     encoded.extend_from_slice(key.as_bytes());
@@ -1310,6 +1345,7 @@ impl LibkrunRuntime {
         let mut env_vars: Vec<String> = Vec::new();
         if let Some(ref path) = env_file {
             env_vars.push(format!("NANOSB_ENV_FILE={}", path));
+            env_vars.extend(workload_scrub_env(env));
         } else {
             env_vars.extend(env.iter().map(|(k, v)| format!("{}={}", k, v)));
             if !dns.is_empty() && !env.contains_key("NANOSANDBOX_DNS") {
@@ -1778,6 +1814,7 @@ impl LibkrunRuntime {
                 docker: config.docker.clone(),
             },
             exit_code: Arc::new(Mutex::new(None)),
+            boot_env_file: None,
         };
 
         info!(
@@ -2400,6 +2437,7 @@ impl LibkrunRuntime {
             )
         };
 
+        let boot_env_file = boot_env_file_host_path(&extra_mounts);
         let id_owned = id.to_string();
         let pid1_args_refs: Vec<String> = pid1_args;
         let vm_pid = tokio::task::spawn_blocking(move || {
@@ -2437,6 +2475,7 @@ impl LibkrunRuntime {
             let mut sandboxes = self.lock_sandboxes();
             if let Some(state) = sandboxes.get_mut(id) {
                 state.vm_pid = Some(vm_pid);
+                state.boot_env_file = boot_env_file;
             }
         }
 
@@ -2549,6 +2588,15 @@ impl LibkrunRuntime {
             }
 
             info!("VM stopped for sandbox '{}'", id);
+        }
+
+        // The VM is gone: drop its boot env file if the guest init left it.
+        let boot_env_file = self
+            .lock_sandboxes()
+            .get_mut(id)
+            .and_then(|state| state.boot_env_file.take());
+        if let Some(path) = boot_env_file {
+            remove_boot_env_file(&path);
         }
 
         Ok(())
@@ -3032,6 +3080,48 @@ mod tests {
         write_private_env_file(&path, b"").unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn workload_scrub_env_lists_only_docker_auth() {
+        let mut env = HashMap::from([
+            ("API_KEY".to_string(), "secret".to_string()),
+            ("PATH".to_string(), "/bin".to_string()),
+        ]);
+        // Sandbox secrets are meant for the workload: nothing to scrub.
+        assert_eq!(workload_scrub_env(&env), None);
+        env.insert(crate::config::DOCKER_AUTH_ENV.to_string(), "[]".to_string());
+        assert_eq!(
+            workload_scrub_env(&env).as_deref(),
+            Some("KRUN_SCRUB_ENV=NANOSB_DOCKER_AUTH")
+        );
+    }
+
+    #[test]
+    fn boot_env_file_path_comes_from_the_agent_mount() {
+        let mount = |tag: &str, host: &str| ExtraMount {
+            tag: tag.to_string(),
+            host_path: host.to_string(),
+            target: format!("/{tag}"),
+            readonly: false,
+        };
+        assert_eq!(boot_env_file_host_path(&[mount("data", "/d")]), None);
+        assert_eq!(
+            boot_env_file_host_path(&[mount("data", "/d"), mount("agent", "/sb/agent")]),
+            Some(PathBuf::from("/sb/agent/env"))
+        );
+    }
+
+    #[test]
+    fn remove_boot_env_file_tolerates_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("env");
+        write_private_env_file(&path, b"K=v\0").unwrap();
+        remove_boot_env_file(&path);
+        assert!(!path.exists());
+        // Already unlinked by the guest init: still a no-op, no panic.
+        remove_boot_env_file(&path);
+        assert!(!path.exists());
     }
 
     #[test]

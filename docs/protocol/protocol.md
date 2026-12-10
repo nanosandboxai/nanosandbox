@@ -302,21 +302,30 @@ depend on the runtime crate.
   When `docker.enabled` is true, every entry with both `username` and
   `password` also authenticates the in-VM Docker daemon: the credentials reach
   the guest through the boot env (the secrets channel, `NANOSB_DOCKER_AUTH`),
-  never `config.json` or `NANOSB_DOCKER`. Like sandbox secrets they rest in
+  never `config.json` or `NANOSB_DOCKER`. Like sandbox secrets they travel in
   plaintext in the boot env file (host `<sandbox_dir>/agent/env`, mode 0600;
-  guest `/agent/env`), and the guest writes them to
+  guest `/agent/env`), which the guest init unlinks as soon as it has loaded
+  it, and the guest writes them to
   `/run/nanosb/docker/config.json` on the `/run` tmpfs (mode 0640, group
   `developer`). The workload gets `DOCKER_CONFIG=/run/nanosb/docker`.
   `auths` is keyed by `host` verbatim, except Docker Hub: `docker.io`,
   `index.docker.io` and `registry-1.docker.io` are written under
   `https://index.docker.io/v1/`, the key the Docker CLI looks up for Hub.
   Exposure and limits:
-  - With a workload `command`, the workload process (PID 1, started by the
-    guest init from the env file) also inherits `NANOSB_DOCKER_AUTH` with the
-    plaintext passwords. The exec-agent unsets it only in its own env (so exec
-    sessions do not inherit it); scrubbing it from the workload needs the
-    libkrun fork's init. Without a `command` the exec-agent is PID 1 and no
-    workload inherits it.
+  - The boot env file exists only during boot: the guest init unlinks it
+    (truncating it if the unlink fails) right after loading it, before the
+    exec-agent or the workload starts, which removes the host copy through the
+    `agent` share; the runtime also removes any leftover file when the VM
+    stops. Between the host writing it and the init loading it, it sits on the
+    host (0600, in the 0700 sandbox dir).
+  - Neither the workload nor exec sessions inherit `NANOSB_DOCKER_AUTH`: the
+    runtime sets the init hook `KRUN_SCRUB_ENV=NANOSB_DOCKER_AUTH`, so the init
+    unsets it (and `NANOSB_ENV_FILE`) in a workload `command` just before
+    exec, and the exec-agent unsets it in its own env. Sandbox secrets are not
+    scrubbed: they are meant for the workload and exec sessions.
+  - Guest root can still read the credentials from the exec-agent's
+    `/proc/<pid>/environ` (its initial environment) and from
+    `/run/nanosb/docker/config.json`.
   - The credentials only travel in the boot env file. When there is none (the
     legacy runtime mode, or next mode without an `agent` extra mount) the
     runtime drops `NANOSB_DOCKER_AUTH` with a warning rather than put it on the

@@ -100,23 +100,32 @@ and how each is contained.
   `config.json`, `deploy.json`, the supervisor argv and `NANOSB_DOCKER` never
   carry them; the runtime strips any left on the config before building
   `NANOSB_DOCKER`. They are not on the kernel command line.
-  **At rest they are in plaintext in three places — the same exposure sandbox
-  secrets already have:**
+  **In plaintext they pass through the boot env file (shared with sandbox
+  secrets) and then rest in one place:**
   - host `<sandbox_dir>/agent/env`, the boot env file (written owner-only
-    0600, inside the 0700 sandbox dir; it is not removed after boot);
-  - guest `/agent/env`, the same file seen through the read-write `agent`
-    virtiofs share. The guest kernel enforces its 0600 mode against the host
-    owner's uid, so guest root can read it, and so can a guest user whose uid
-    equals the host owner's uid (for example uid 1000 on a Linux host);
+    0600, inside the 0700 sandbox dir), seen by the guest as `/agent/env`
+    through the read-write `agent` virtiofs share. It exists only during
+    boot: the guest init (libkrun fork `9fbc8426`) unlinks it right after
+    loading it, before the exec-agent or the workload starts, which removes
+    the host copy too; if the unlink fails it truncates the file. The runtime
+    also removes any leftover file when the VM stops (`LibkrunRuntime::stop`);
   - guest `/run/nanosb/docker/config.json` on the `/run` tmpfs, mode 0640,
-    group `developer` when that group exists.
+    group `developer` when that group exists. This copy stays for the VM's
+    lifetime because the Docker CLI reads it.
 
-  The workload's own environment also carries `NANOSB_DOCKER_AUTH` (init
-  loads the env file for it); the exec-agent unsets it, so exec sessions do
-  not inherit it. Scrubbing it from a workload `command` (PID 1, exec'd by the
-  init, not by the exec-agent, which runs as a sibling) needs a change to the
-  libkrun fork's init and is a follow-up; without a `command` the exec-agent is
-  PID 1 and there is no other workload. The runtime refuses to put
+  No workload environment carries `NANOSB_DOCKER_AUTH`: the runtime sets the
+  init hook `KRUN_SCRUB_ENV=NANOSB_DOCKER_AUTH`, and the init unsets the
+  listed names (plus `NANOSB_ENV_FILE`) in a workload `command` (PID 1, exec'd
+  by the init) just before exec. The exec-agent, spawned earlier as a sibling,
+  inherits the credentials, writes `config.json`, and unsets them in its own
+  env, so exec sessions do not inherit them. Sandbox secrets are deliberately
+  not scrubbed — they are meant for the workload and exec sessions. Guest root
+  can still read the exec-agent's initial environment
+  (`/proc/<pid>/environ`). Verified live on macOS/HVF (2026-12-09) by
+  `crates/client/tests/boot_env_live.rs`: the env file is gone in the guest
+  and on the host, the workload and exec sessions keep the sandbox secret
+  without `NANOSB_DOCKER_AUTH`, and `config.json` still carries the
+  registry. The runtime refuses to put
   `NANOSB_DOCKER_AUTH` on the kernel command line: with no boot env file
   (legacy mode, or next mode without an `agent` extra mount) it drops the
   credentials and logs why. `auths` keys are the registry host verbatim,
@@ -132,8 +141,7 @@ and how each is contained.
   credentials are not re-resolved on a cold restart: a spec-origin sandbox
   restarted through the helper (`start_or_restart` → `restart_sandbox`) boots
   without registry auths, exactly like its sandbox secrets, because the helper
-  records no source to re-resolve them from. Unlinking `agent/env` after boot is a follow-up for the
-  whole secrets channel.
+  records no source to re-resolve them from.
 
 ## 4. Current state (Tier 1 daemon + Tier 2 bridge networking)
 

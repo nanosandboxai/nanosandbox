@@ -206,8 +206,9 @@ validated and has no runtime effect.
 Registry credentials are not part of `DockerConfig`. When `enabled` is true,
 every [`RegistrySpec`](#registryspec) entry with both `username` and `password`
 also logs the in-VM daemon in to that registry. The credentials travel only in
-the boot env (`NANOSB_DOCKER_AUTH`), never in `config.json`; the workload gets
-`DOCKER_CONFIG=/run/nanosb/docker`.
+the boot env (`NANOSB_DOCKER_AUTH`), never in `config.json`; the guest init
+unlinks the boot env file once loaded and scrubs `NANOSB_DOCKER_AUTH` from the
+workload `command`'s env. The workload gets `DOCKER_CONFIG=/run/nanosb/docker`.
 
 Example:
 

@@ -266,9 +266,9 @@ fn write_daemon_json(cfg: &DockerConfig) {
 /// file, then rename), mode 0640, group `developer` when it exists. The
 /// directory is 2770 `root:developer` so the workload's `docker login` and
 /// buildx can write their state there (root 0750 without the group). Refuses
-/// unless `/run` is a tmpfs, so this copy stays off the guest disks; the same
-/// credentials also sit in the boot env file (`/agent/env`), like every
-/// sandbox secret. Returns whether the file is in place.
+/// unless `/run` is a tmpfs, so this copy stays off the guest disks; the boot
+/// env file (`/agent/env`) that carried them is unlinked by the guest init once
+/// loaded. Returns whether the file is in place.
 fn write_docker_auth_config(auths: &[runtime_config::DockerRegistryAuth]) -> bool {
     use std::io::Write as _;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
