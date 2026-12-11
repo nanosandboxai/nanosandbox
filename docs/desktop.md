@@ -911,18 +911,21 @@ launch clean-up say it too, once per event, as a
 resumes from its own branch.", "Removing <name>: <note>." and a "Work the
 agents had left on another branch was saved too:" section of the launch
 notice. A clone no pane holds (the remove's config-named clones, the launch
-clean-up's orphans) has no record of its branch, so it is saved as a leftover
-(`sandbox::project::save_leftover_clone`, as `nanosb cleanup` does): the
-sandbox's own `nanosb/<id>` to `refs/nanosb/<id>`, anything else under a new
-`refs/nanosb/<id>-moved-<n>`, never a ref named after the clone's HEAD; each
-sub-clone of a multi-repo clone on its own. A clone whose branch the agent
-deleted, or whose fetch failed, is kept (its path and the reason are in the
-error) and the mount keeps its state for a retry; the other sub-repos of a
-multi-repo project are still saved and removed. A single-repo deferred `/sync`
-fetches and records the clone's own deferred name, like a multi-repo one (it
-used to pick a `-2` name the clone lacked and fail); a clone moved off that
-name is not synced ("not synced: the clone is on main instead of
-nanosb/<id>").
+clean-up's orphans) has no pane record of its branch, so it is saved as a
+leftover (`sandbox::project::save_leftover_clone`, as `nanosb cleanup` and
+`nanosb gc` do): the branch its sandbox's config labels (`nanosb.branch`, read
+before the sandbox is removed), else `nanosb/<id>`, to `refs/nanosb/<branch>`
+(where a recreate resumes it) when that ref is new or moves forward, otherwise
+under a new `refs/nanosb/<branch>-moved-<n>` with a note; a moved HEAD under a
+new `-moved-<n>` ref; never a ref named after the clone's HEAD; each sub-clone
+of a multi-repo clone on its own. A remove's notes include those of the panes
+saved before one failed. A clone whose branch the agent deleted, or whose
+fetch failed, is kept (its path and the reason are in the error) and the mount
+keeps its state for a retry; the other sub-repos of a multi-repo project are
+still saved and removed. A single-repo deferred `/sync` fetches and records
+the clone's own deferred name, like a multi-repo one (it used to pick a `-2`
+name the clone lacked and fail); a clone moved off that name is not synced
+("not synced: the clone is on main instead of nanosb/<id>").
 
 A kill or teardown failure is returned (the clone is kept
 and nothing is recreated); an old supervisor still running after 15 s gives

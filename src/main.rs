@@ -2495,6 +2495,9 @@ mod cli {
 
         let layout = sandbox::ProjectMount::detect(&canonical_path)
             .map_err(|e| anyhow::anyhow!("cannot read {}: {}", project_path.display(), e))?;
+        let configs = nanosb_host::clone_ops::sandbox_config_texts(
+            &crate::supervisor::nanosb_home().join("sandboxes"),
+        );
         let mut cleaned = 0;
         let mut kept = 0;
         if let Ok(entries) = std::fs::read_dir(&clones) {
@@ -2523,7 +2526,13 @@ mod cli {
                     // `refs/nanosb/<id>-moved-<n>`, never one named after the
                     // clone's HEAD (that may be another sandbox's). A clone
                     // whose work could not all be saved is kept.
-                    match sandbox::project::save_leftover_clone(&layout, &clone_path) {
+                    // Its sandbox's `nanosb.branch` label, when a saved config names it.
+                    let branch = nanosb_host::clone_ops::leftover_branch(&configs, &clone_path);
+                    match sandbox::project::save_leftover_clone(
+                        &layout,
+                        &clone_path,
+                        branch.as_deref(),
+                    ) {
                         Ok(notes) => {
                             for note in notes {
                                 println!("  {}", note);

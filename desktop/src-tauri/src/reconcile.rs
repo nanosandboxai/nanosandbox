@@ -170,11 +170,16 @@ impl ReconcileReport {
     }
 }
 
-/// Save and remove the leftover clone `clone` of the project `source`, whose
-/// branch no record names: never a ref named after the clone's HEAD (the
-/// agent controls it), see [`sandbox::project::save_leftover_clone`].
-pub(crate) fn save_leftover(source: &Path, clone: &Path) -> Result<Vec<String>, String> {
-    sandbox::project::save_leftover_clone(&ProjectMount::detect(source)?, clone)
+/// Save and remove the leftover clone `clone` of the project `source`, no
+/// pane records: on its sandbox's `branch` (`nanosb.branch` label) when
+/// known, never a ref named after the clone's HEAD (the agent controls it),
+/// see [`sandbox::project::save_leftover_clone`].
+pub(crate) fn save_leftover(
+    source: &Path,
+    clone: &Path,
+    branch: Option<&str>,
+) -> Result<Vec<String>, String> {
+    sandbox::project::save_leftover_clone(&ProjectMount::detect(source)?, clone, branch)
 }
 
 /// `git rev-parse --abbrev-ref HEAD` in a clone.
@@ -421,7 +426,15 @@ pub fn reconcile_orphans(
                 report.unattributed.push(clone);
                 continue;
             }
-            match save_leftover(&source, &clone) {
+            // The owners' `nanosb.branch` label (read before they vanished)
+            // names the branch a recreate would resume.
+            let texts: Vec<String> = configs
+                .iter()
+                .filter(|(name, _)| owners.contains(name))
+                .map(|(_, text)| text.clone())
+                .collect();
+            let branch = nanosb_host::clone_ops::leftover_branch(&texts, &clone);
+            match save_leftover(&source, &clone, branch.as_deref()) {
                 Ok(notes) => {
                     report.torn_down.push(clone);
                     report.saved_elsewhere.extend(notes);
@@ -661,6 +674,50 @@ mod tests {
             )),
             "{notice}"
         );
+    }
+
+    /// An orphan on a hand-named branch whose sandbox's config labels it
+    /// (`nanosb.branch`): its work goes to `refs/nanosb/<branch>`, so a
+    /// recreate on that branch (`BranchStrategy::Resume`) starts from it.
+    #[test]
+    fn a_labelled_orphan_is_saved_where_a_recreate_resumes_it() {
+        let w = World::new();
+        let clone = w.clone("orphan03");
+        git(&clone, &["branch", "-m", "feature/q"]);
+        std::fs::write(clone.join("w.txt"), "saved work").unwrap();
+        let dir = w.sandboxes.join("nanosb-claude-q");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.json"),
+            format!(
+                r#"{{"labels":{{"nanosb.branch":"feature/q"}},"mounts":[{{"host_path":"{}"}}]}}"#,
+                clone.display()
+            ),
+        )
+        .unwrap();
+        let report = w.run(
+            &HashSet::new(),
+            Duration::ZERO,
+            &DestroyingProbe(w.sandboxes.clone()),
+        );
+        assert_eq!(report.torn_down, vec![clone.clone()], "{report:?}");
+        assert!(report.saved_elsewhere.is_empty(), "{report:?}");
+        git(&w.src, &["cat-file", "-e", "refs/nanosb/feature/q:w.txt"]);
+
+        // The recreate: the new clone resumes the branch from that ref.
+        let mut pm = ProjectMount::detect(&w.src).unwrap();
+        let resumed = pm
+            .setup_in(
+                &w.clones,
+                "orphan04",
+                &sandbox::BranchStrategy::Resume("feature/q".into()),
+            )
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(resumed.join("w.txt")).unwrap(),
+            "saved work"
+        );
+        pm.teardown().unwrap();
     }
 
     #[test]

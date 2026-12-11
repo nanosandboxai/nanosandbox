@@ -69,10 +69,10 @@ pub fn is_stopped(state: SandboxRowState) -> bool {
 
 /// Save the project work of panes `ids` (the `/kill` teardown: auto-commit,
 /// fetch back to the source repo, remove the clone). A failed teardown gives
-/// the pane its clone back and stops there. Returns the teardowns' notes
-/// (work saved under a `-moved-` ref).
-pub fn save_pane_work(ws: &Workspace, ids: &[u32]) -> Result<Vec<String>, String> {
-    let mut notes = Vec::new();
+/// the pane its clone back and stops there. The teardowns' notes (work
+/// saved under a `-moved-` ref) go to `notes`, those of the teardowns that
+/// succeeded before a failure included.
+pub fn save_pane_work(ws: &Workspace, ids: &[u32], notes: &mut Vec<String>) -> Result<(), String> {
     for &id in ids {
         if let Some(mut mount) = ws.take_project(id) {
             match mount.teardown_with_notes() {
@@ -84,7 +84,7 @@ pub fn save_pane_work(ws: &Workspace, ids: &[u32]) -> Result<Vec<String>, String
             }
         }
     }
-    Ok(notes)
+    Ok(())
 }
 
 /// Where [`save_config_clones`] looks.
@@ -104,9 +104,13 @@ pub struct CloneScan<'a> {
 /// `/kill`. A clone a TUI session still references, or an unreadable
 /// session list, refuses (fail closed). No record names their branch, so
 /// they are saved as leftovers ([`crate::reconcile::save_leftover`]).
-/// Returns the notes (work saved under a `-moved-` ref).
-pub fn save_config_clones(scan: &CloneScan<'_>, name: &str) -> Result<Vec<String>, String> {
-    let mut notes = Vec::new();
+/// Their notes (work saved under a `-moved-` ref) go to `notes`, those
+/// saved before a failure included.
+pub fn save_config_clones(
+    scan: &CloneScan<'_>,
+    name: &str,
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
     for (source, clone) in clones_of_sandbox(
         scan.sandboxes_root,
         name,
@@ -117,9 +121,11 @@ pub fn save_config_clones(scan: &CloneScan<'_>, name: &str) -> Result<Vec<String
         if (scan.sessions)(&source)?.contains(&clone) {
             return Err(format!("{} is open in a TUI session", clone.display()));
         }
-        notes.extend(save_leftover(&source, &clone)?);
+        let config = crate::reconcile::sandbox_config_text(&scan.sandboxes_root.join(name))?;
+        let branch = nanosb_host::clone_ops::leftover_branch(&[config], &clone);
+        notes.extend(save_leftover(&source, &clone, branch.as_deref())?);
     }
-    Ok(notes)
+    Ok(())
 }
 
 /// Stop `name` (unless it is stopped), wait for it, **confirm** with a fresh

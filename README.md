@@ -659,14 +659,24 @@ deleted, or whose work could not be fetched, is kept (the message names its
 path and why) while the other repositories of a multi-repo project are still
 saved and removed.
 
-`nanosb cleanup` saves each leftover clone the same way before removing it:
-uncommitted changes are auto-committed, the sandbox's own branch
-(`nanosb/<id>`) is fetched to `refs/nanosb/<id>`, and a HEAD the agent moved
-elsewhere (or a branch named by hand) is saved under a new
-`refs/nanosb/<id>-moved-<n>`. It never writes a ref named after the clone's
-HEAD (`refs/nanosb/main` may be another sandbox's work). Each sub-repo of a
-multi-repo clone is handled on its own, and a clone whose work could not all
-be saved is kept and listed ("Kept: …"), together with the folder holding it.
+`nanosb cleanup` and `nanosb gc` save each leftover clone the same way
+before removing it: uncommitted changes are auto-committed and the
+sandbox's own branch is fetched to `refs/nanosb/<branch>`, where a recreate
+resumes it. That branch is the one the sandbox's saved config labels
+(`nanosb.branch`), else the automatic `nanosb/<id>`. The ref is only created
+or moved forward: one holding other work is never written (the branch is
+saved under a new `refs/nanosb/<branch>-moved-<n>` instead, and a line says
+so). A HEAD the agent moved off that branch is saved under a new `-moved-<n>`
+ref too; a clone whose branch nothing names has its HEAD saved under
+`refs/nanosb/<id>-moved-<n>`. Neither command ever writes a ref named after
+the clone's HEAD (`refs/nanosb/main` may be another sandbox's work). Each
+sub-repo of a multi-repo clone is handled on its own, and a clone whose work
+could not all be saved is kept and listed ("Kept: …"), together with the
+folder holding it. `nanosb gc` also leaves alone every clone a saved session
+or a desktop pane (`$NANOSB_HOME/desktop/workspace.json`) holds (it skips
+clone collection when that file cannot be read), and finds each clone's
+project from its `origin` only when the clone sits in that project's own
+clones folder.
 
 Housekeeping: `/disk` shows state usage and `/gc` reclaims dead supervisor dirs,
 both under `$NANOSB_HOME` (default `~/.nanosandbox`); `/gc` checks each

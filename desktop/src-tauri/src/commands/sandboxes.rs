@@ -190,7 +190,7 @@ pub(crate) fn remove_sandbox(
     // notice per remove.
     let mut notes = Vec::new();
     let mut save = || -> Result<(), String> {
-        notes.extend(save_pane_work(&ws, &pane_ids)?);
+        save_pane_work(&ws, &pane_ids, &mut notes)?;
         let home = nanosb_host::supervisor::nanosb_home();
         let projects = scan_projects(&ws, label_project.as_deref());
         let scan = CloneScan {
@@ -200,8 +200,7 @@ pub(crate) fn remove_sandbox(
             clones_dir: &sandbox::project::clones_dir,
             sessions: &crate::reconcile::tui_session_clones,
         };
-        notes.extend(save_config_clones(&scan, name)?);
-        Ok(())
+        save_config_clones(&scan, name, &mut notes)
     };
     let removed = stop_and_remove(&ProtocolOps { client }, name, STOP_WAIT, &mut save);
     if let Some(notice) = removed_saved_notice(name, &notes) {

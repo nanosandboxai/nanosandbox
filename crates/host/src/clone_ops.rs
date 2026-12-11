@@ -152,6 +152,62 @@ pub fn fetch_review(source: &Path, clone: &Path, branch: &str) -> Result<String,
     }
 }
 
+/// The label a sandbox's config carries for its project clone's branch.
+pub const BRANCH_LABEL: &str = "nanosb.branch";
+
+/// The `nanosb.branch` label in a sandbox's saved config text
+/// (`config.json`, possibly followed by `deploy.json`), if any.
+pub fn branch_label(config_text: &str) -> Option<String> {
+    serde_json::Deserializer::from_str(config_text)
+        .into_iter::<serde_json::Value>()
+        .map_while(Result::ok)
+        .find_map(|v| {
+            v.get("labels")?
+                .get(BRANCH_LABEL)?
+                .as_str()
+                .map(str::to_string)
+        })
+}
+
+/// The branch of the leftover clone `clone`, from the saved configs of the
+/// sandboxes that name it (`configs`: each sandbox's config text): their
+/// `nanosb.branch` label, when exactly one branch is given. `None` when no
+/// config names it or they disagree (the clone is then saved without one:
+/// see [`sandbox::project::save_leftover_clone`]).
+pub fn leftover_branch(configs: &[String], clone: &Path) -> Option<String> {
+    let needle = clone.to_string_lossy();
+    let mut found: Vec<String> = configs
+        .iter()
+        .filter(|text| text.contains(needle.as_ref()))
+        .filter_map(|text| branch_label(text))
+        .collect();
+    found.sort();
+    found.dedup();
+    match found.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
+/// Every sandbox's saved config text (`config.json` then `deploy.json`)
+/// under `sandboxes_root`; an unreadable one is skipped (its clone is then
+/// saved without a branch hint, never lost).
+pub fn sandbox_config_texts(sandboxes_root: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(sandboxes_root) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|e| {
+            ["config.json", "deploy.json"]
+                .iter()
+                .filter_map(|f| std::fs::read_to_string(e.path().join(f)).ok())
+                .collect::<String>()
+        })
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
 /// What `/apply` merges: `(source repo, refs/nanosb/<id>)`.
 pub fn apply_target(pm: &ProjectMount) -> Option<(PathBuf, String)> {
     pm.created_branches
@@ -403,6 +459,23 @@ pub fn compute_project_commits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leftover_clone_s_branch_comes_from_the_configs_naming_it() {
+        let a = r#"{"labels":{"nanosb.branch":"feature/x"},"m":"/c/h/a1"}{"d":1}"#.to_string();
+        let b = r#"{"labels":{"nanosb.branch":"feature/y"},"m":"/c/h/b1"}"#.to_string();
+        let b2 = r#"{"labels":{"nanosb.branch":"feature/z"},"m":"/c/h/b1"}"#.to_string();
+        assert_eq!(branch_label(&a).as_deref(), Some("feature/x"));
+        assert_eq!(branch_label("{}"), None);
+        let configs = vec![a, b.clone()];
+        assert_eq!(
+            leftover_branch(&configs, Path::new("/c/h/a1")).as_deref(),
+            Some("feature/x")
+        );
+        assert_eq!(leftover_branch(&configs, Path::new("/c/h/none")), None);
+        // Two sandboxes disagree: no hint.
+        assert_eq!(leftover_branch(&[b, b2], Path::new("/c/h/b1")), None);
+    }
     use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) -> String {

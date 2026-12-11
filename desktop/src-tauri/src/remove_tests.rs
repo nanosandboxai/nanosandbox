@@ -240,7 +240,7 @@ fn removing_a_running_pane_sandbox_fetches_its_work_back_first() {
         calls
             .borrow_mut()
             .push(format!("save (clone there: {})", clone.exists()));
-        save_pane_work(&ws, &[id]).map(|_| ())
+        save_pane_work(&ws, &[id], &mut Vec::new())
     };
     stop_and_remove(&ops, "web", STOP_WAIT, &mut save).unwrap();
     assert_eq!(
@@ -306,7 +306,7 @@ fn removing_a_sandbox_saves_the_clone_its_config_names() {
     };
     let ops = FakeOps::new(SandboxRowState::Running);
     let err = stop_and_remove(&ops, "web", STOP_WAIT, &mut || {
-        save_config_clones(&busy, "web").map(|_| ())
+        save_config_clones(&busy, "web", &mut Vec::new())
     })
     .unwrap_err();
     assert!(
@@ -322,7 +322,7 @@ fn removing_a_sandbox_saves_the_clone_its_config_names() {
     };
     let ops = FakeOps::new(SandboxRowState::Running);
     stop_and_remove(&ops, "web", STOP_WAIT, &mut || {
-        save_config_clones(&scan, "web").map(|_| ())
+        save_config_clones(&scan, "web", &mut Vec::new())
     })
     .unwrap();
     assert_eq!(
@@ -350,7 +350,8 @@ fn removing_saves_moved_work_under_new_refs_and_says_so() {
         },
         Some(pm),
     );
-    let notes = save_pane_work(&ws, &[id]).unwrap();
+    let mut notes = Vec::new();
+    save_pane_work(&ws, &[id], &mut notes).unwrap();
     assert_eq!(
         notes,
         vec!["src: the clone was on a detached HEAD, not nanosb/mvd00001; its work was saved as refs/nanosb/mvd00001-moved-1".to_string()]
@@ -397,7 +398,8 @@ fn removing_saves_moved_work_under_new_refs_and_says_so() {
         clones_dir: &clones_dir,
         sessions: &no_sessions,
     };
-    let notes = save_config_clones(&scan, "web").unwrap();
+    let mut notes = Vec::new();
+    save_config_clones(&scan, "web", &mut notes).unwrap();
     assert_eq!(
         notes,
         vec!["src: the clone was on main, not nanosb/mvd00002; its work was saved as refs/nanosb/mvd00002-moved-1".to_string()]
@@ -413,4 +415,50 @@ fn removing_saves_moved_work_under_new_refs_and_says_so() {
         format!("Removing web: {}.", notes[0])
     );
     assert!(crate::commands::sandboxes::removed_saved_notice("web", &[]).is_none());
+}
+
+// One pane's teardown fails after another's succeeded: the first one's note
+// (its moved work) is still collected for the notice.
+#[test]
+fn notes_of_saved_panes_are_kept_when_a_later_save_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, pm, clone) = project_with_work(tmp.path(), "nts00001");
+    git(&clone, &["checkout", "-q", "--detach"]);
+    let mut broken = sandbox::ProjectMount::detect(&src).unwrap();
+    let other = broken
+        .setup_in(
+            &tmp.path().join("clones"),
+            "nts00002",
+            &sandbox::BranchStrategy::Auto,
+        )
+        .unwrap();
+    git(&other, &["checkout", "-q", "--detach"]);
+    git(&other, &["branch", "-D", "nanosb/nts00002"]);
+    let ws = Workspace::default();
+    let first = ws.add(
+        NewPane {
+            sandbox: "web".into(),
+            ..NewPane::default()
+        },
+        Some(pm),
+    );
+    let second = ws.add(
+        NewPane {
+            sandbox: "web".into(),
+            ..NewPane::default()
+        },
+        Some(broken),
+    );
+    let mut notes = Vec::new();
+    let err = save_pane_work(&ws, &[first, second], &mut notes).unwrap_err();
+    assert!(err.contains("nanosb/nts00002 was deleted"), "{err}");
+    assert_eq!(
+        notes,
+        vec!["src: the clone was on a detached HEAD, not nanosb/nts00001; its work was saved as refs/nanosb/nts00001-moved-1".to_string()]
+    );
+    assert!(other.exists(), "the failed one is kept");
+    assert!(
+        ws.take_project(second).is_some(),
+        "and given back to its pane"
+    );
 }

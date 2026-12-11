@@ -61,9 +61,12 @@ an existing ref), and the kill message says so. A clone whose branch the agent
 deleted, or whose work could not be fetched, is kept (the message names its
 path and why) while the other repositories of a multi-repo project are still
 saved and removed.
-`nanosb cleanup` saves leftover clones the same way: the sandbox's own
-`refs/nanosb/<id>`, or a new `refs/nanosb/<id>-moved-<n>`, never a ref named
-after the clone's HEAD; a clone it cannot fully save is kept and listed.
+`nanosb cleanup` and `nanosb gc` save leftover clones the same way: the
+sandbox's branch (its `nanosb.branch` label, else `nanosb/<id>`) to
+`refs/nanosb/<branch>` when that ref is new or moves forward, otherwise (and
+for a moved HEAD) a new `-moved-<n>` ref, never a ref named after the clone's
+HEAD; a clone they cannot fully save is kept and listed. `nanosb gc` skips
+clones the desktop app's panes hold.
 A deferred `/sync` (single or multi-repo) fetches the clone's own branch name;
 a clone the agent moved off it is not synced, and `/sync` says where it is.
 
