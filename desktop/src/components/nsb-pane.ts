@@ -11,6 +11,7 @@ import { paneBootLog } from "../ipc/client";
 import {
   canFollowLogs,
   canOpenTerminal,
+  createFailed,
   isAttaching,
   isWebUrl,
   loadingSteps,
@@ -443,8 +444,9 @@ export class NsbPane extends LitElement {
     this.terminal?.focusTerminal();
   }
 
-  /** `/reconnect`: reopen the terminal session. */
+  /** `/reconnect`: reopen the terminal session (none for a failed create: its sandbox does not exist). */
   reconnect(): Promise<void> {
+    if (this.pane && createFailed(this.pane)) return Promise.resolve();
     if (this.headless) return this.logView?.restart() ?? Promise.resolve();
     return this.terminal?.reconnect() ?? Promise.resolve();
   }
@@ -504,11 +506,14 @@ export class NsbPane extends LitElement {
 
   private renderMenu() {
     if (!this.menuOpen) return nothing;
+    const failed = this.pane !== null && createFailed(this.pane);
     return html`<div class="menu" role="menu">
-      <button role="menuitem" @click=${() => {
-        this.menuOpen = false;
-        void this.reconnect();
-      }}>Reconnect</button>
+      ${failed
+        ? nothing
+        : html`<button role="menuitem" @click=${() => {
+            this.menuOpen = false;
+            void this.reconnect();
+          }}>Reconnect</button>`}
       <button role="menuitem" @click=${() => void this.copyOutput()}>Copy output</button>
       <button role="menuitem" class="danger" @click=${() => this.act("kill")}>Kill</button>
     </div>`;
@@ -563,7 +568,7 @@ export class NsbPane extends LitElement {
     return html`<div class="loading" role="status">
       <div class="steps startup">
         <div class="list">${steps.map((s) => this.renderStartupStep(s))}</div>
-        ${pane.status.kind === "Error" ? html`<div class="msg">${pane.status.msg}</div>` : nothing}
+        ${pane.status.kind === "Error" ? html`<div class="msg" title=${pane.status.msg}>${plainFailure(pane.status.msg)}</div>` : nothing}
         <div class="foot">
           <nsb-button variant="ghost" size="sm" aria-expanded=${this.logOpen ? "true" : "false"} @click=${() => this.toggleLog()}
             >${this.logOpen ? "Hide log" : "Show log"}</nsb-button
@@ -619,11 +624,11 @@ export class NsbPane extends LitElement {
       </div>
       <div class="body">
         ${pane.mode === "Headless"
-          ? html`<nsb-log-view .sandbox=${pane.sandbox} .active=${canFollowLogs(pane.status) && !this.hidden}></nsb-log-view>`
+          ? html`<nsb-log-view .sandbox=${pane.sandbox} .active=${canFollowLogs(pane.status) && !createFailed(pane) && !this.hidden}></nsb-log-view>`
           : html`<nsb-terminal
           .sandbox=${pane.sandbox}
           .paneId=${pane.id}
-          .active=${canOpenTerminal(pane.status)}
+          .active=${canOpenTerminal(pane.status) && !createFailed(pane)}
           @focusin=${() => !this.focused && this.act("focus")}
           @nsb-auth-url=${(e: CustomEvent<string>) => this.onAuthUrl(e.detail)}
           @nsb-open-url=${(e: CustomEvent<string>) => void this.open(e.detail)}

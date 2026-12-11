@@ -297,6 +297,49 @@ describe("plain-language errors", () => {
     expect(`${h.title} ${h.detail}`).not.toMatch(/\b[a-z]+_[a-z_]+:/);
   });
 
+  it("a_create_that_misses_a_runtime_file_says_which_and_how_to_fix_it", async () => {
+    const { setCurrentCanRepair } = await import("../src/runtime-state");
+    const raw =
+      "Interactive mode needs the exec agent: exec agent not found at /Users/me/Library/Application Support/nsb/guest-bin/exec-agent; build it with:\n  cd guest/crates/exec-agent && cargo build\n  then copy it to /Users/me/Library/Application Support/nsb/guest-bin";
+    const err = { code: "Internal", message: raw };
+    setCurrentCanRepair(false);
+    let h = humanError(err, "Could not start claude-4ed436ca");
+    expect(h.title).toBe("Could not start claude-4ed436ca");
+    expect(h.detail).toBe("The runtime files are incomplete: exec-agent is missing from /Users/me/Library/Application Support/nsb/guest-bin.");
+    expect(h.action?.label).toBe("Open runtime settings");
+    // The raw text stays for the bell and Copy details.
+    expect(h.raw).toBe(`Internal: ${raw}`);
+    let opened: unknown = null;
+    const onOpen = (e: Event) => (opened = (e as CustomEvent).detail);
+    window.addEventListener(OPEN_SETTINGS_EVENT, onOpen);
+    h.action?.run();
+    window.removeEventListener(OPEN_SETTINGS_EVENT, onOpen);
+    expect(opened).toBe("storage");
+    // With a bundled runtime: Repair installation (the shell confirms it).
+    setCurrentCanRepair(true);
+    h = humanError(err, "Could not start claude-4ed436ca");
+    expect(h.action?.label).toBe("Repair installation");
+    let asked: unknown = null;
+    const onAction = (e: Event) => (asked = (e as CustomEvent).detail);
+    window.addEventListener("nsb-runtime-action", onAction);
+    h.action?.run();
+    window.removeEventListener("nsb-runtime-action", onAction);
+    expect(asked).toBe("repair");
+    setCurrentCanRepair(false);
+    // Inline (the failed start-up step): the same sentence, never "could not be reached".
+    expect(plainFailure(raw)).toBe("The runtime files are incomplete: exec-agent is missing from /Users/me/Library/Application Support/nsb/guest-bin.");
+    expect(plainFailure("Supervisor did not start: libkrunfw.5.dylib not found in ~/.nanosandbox/libs/")).toBe(
+      "The runtime files are incomplete: libkrunfw is missing."
+    );
+    expect(plainFailure("network: gvproxy binary not found")).toBe("The runtime files are incomplete: gvproxy is missing.");
+  });
+
+  it("a_sandbox_that_is_not_running_is_not_a_runtime_outage", () => {
+    const h = humanError({ code: "Conflict", message: "claude-4ed436ca is not running: its terminal opens only while it runs" }, "Could not open the terminal");
+    expect(h.detail).toBe("claude-4ed436ca is not running: its terminal opens only while it runs.");
+    expect(h.detail).not.toContain("could not be reached");
+  });
+
   it("formats MiB and strips stacked prefixes", () => {
     expect([mib(785), mib(1024), mib(2048), mib(1536)]).toEqual(["785 MB", "1 GB", "2 GB", "1.5 GB"]);
     expect(plainMessage("unexpected response: invalid_state: busy")).toBe("Busy.");

@@ -27,7 +27,7 @@ import type { AppBootstrap } from "../ipc/bindings/AppBootstrap";
 import type { RuntimeUpdate } from "../ipc/bindings/RuntimeUpdate";
 import type { RuntimeState } from "../ipc/bindings/RuntimeState";
 import type { RuntimeInfo } from "../ipc/bindings/RuntimeInfo";
-import { RUNTIME_RESTARTED_EVENT, isRecovery, isStarting, setCurrentRuntimeState } from "../runtime-state";
+import { RUNTIME_ACTION_EVENT, RUNTIME_RESTARTED_EVENT, isRecovery, isStarting, setCurrentRuntimeState } from "../runtime-state";
 import { ago, outdatedMessage } from "../format";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
@@ -155,6 +155,10 @@ export class NsbShell extends LitElement {
   private readonly onOpenSettings = (e: Event) => {
     if (e instanceof CustomEvent && e.detail === "storage") void this.openSettings(e.detail);
   };
+  /** A notification's "Repair installation" (`requestRepair` in errors.ts): the banner's flow, confirm included. */
+  private readonly onRuntimeAction = (e: Event) => {
+    if (e instanceof CustomEvent && e.detail === "repair") void this.askRuntime("repair");
+  };
   private readonly onFocusChange = () => {
     this.focused = document.hasFocus() && document.visibilityState !== "hidden";
     this.reportVisibility();
@@ -228,6 +232,7 @@ export class NsbShell extends LitElement {
     window.addEventListener("blur", this.onFocusChange);
     window.addEventListener("keydown", this.onKey);
     window.addEventListener(OPEN_SETTINGS_EVENT, this.onOpenSettings);
+    window.addEventListener(RUNTIME_ACTION_EVENT, this.onRuntimeAction);
     document.addEventListener("visibilitychange", this.onFocusChange);
     void this.subscribe();
     void this.load();
@@ -240,6 +245,7 @@ export class NsbShell extends LitElement {
     window.removeEventListener("blur", this.onFocusChange);
     window.removeEventListener("keydown", this.onKey);
     window.removeEventListener(OPEN_SETTINGS_EVENT, this.onOpenSettings);
+    window.removeEventListener(RUNTIME_ACTION_EVENT, this.onRuntimeAction);
     document.removeEventListener("visibilitychange", this.onFocusChange);
     for (const un of this.unlisten) un();
     this.unlisten = [];

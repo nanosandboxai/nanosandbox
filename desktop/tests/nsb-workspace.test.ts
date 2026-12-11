@@ -190,6 +190,39 @@ describe("nsb-workspace", () => {
   // ⌘ shortcuts by default; the Linux tests switch to Ctrl+Shift.
   beforeEach(() => setPlatform("mac"));
 
+  it("a_failed_create_is_notified_once_with_its_cause_and_has_no_metrics", async () => {
+    const raw = "Interactive mode needs the exec agent: exec agent not found at /h/.nanosandbox-dev/guest-bin/exec-agent; build it with: …";
+    const step = { id: "prepare", label: "Preparing sandbox", started_ms: 1, elapsed_ms: null, detail: null, bytes_done: null, bytes_total: null };
+    const creating = pane(1, { sandbox: "claude-4ed436ca", status: { kind: "Loading", step: "Preparing sandbox" }, startup: { steps: [{ ...step, state: "active" }] } });
+    const failed = pane(1, { sandbox: "claude-4ed436ca", status: { kind: "Error", msg: raw }, startup: { steps: [{ ...step, state: "failed", elapsed_ms: 5 }] } });
+    const el = await mount(snap(0));
+    el.drawer = true;
+    const panels: (string | null)[] = [];
+    el.addEventListener("nsb-panel-sandbox", (e) => panels.push((e as CustomEvent<string | null>).detail));
+    ipc.onWorkspace?.({ ...snap(0), panes: [creating], focused: 1 });
+    await el.updateComplete;
+    const before = noticeStore.items.length;
+    ipc.onWorkspace?.({ ...snap(0), panes: [failed], focused: 1 });
+    await el.updateComplete;
+    ipc.onWorkspace?.({ ...snap(0), panes: [failed], focused: 1 });
+    await el.updateComplete;
+    const added = noticeStore.items.slice(0, noticeStore.items.length - before);
+    expect(added).toHaveLength(1);
+    expect(added[0]).toMatchObject({
+      tone: "error",
+      title: "Could not start claude-4ed436ca",
+      detail: "The runtime files are incomplete: exec-agent is missing from /h/.nanosandbox-dev/guest-bin.",
+      raw: `Internal: ${raw}`
+    });
+    expect(added[0].action?.label).toBe("Open runtime settings");
+    expect(text(el)).not.toContain("could not be reached");
+    // The panel's meters asked for the creating sandbox, then for nothing.
+    expect(panels).toContain("claude-4ed436ca");
+    expect(panels.at(-1)).toBeNull();
+    el.drawer = false;
+    el.remove();
+  });
+
   it("renders_2x2_for_four_panes", async () => {
     const el = await mount(snap(4));
     const grid = el.shadowRoot?.querySelector<HTMLElement>(".grid");

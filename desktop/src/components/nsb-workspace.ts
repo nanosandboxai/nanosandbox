@@ -50,6 +50,7 @@ import type { PanelActionDetail, ShowDetail } from "./nsb-ws-drawer";
 import type { RecreatedDetail } from "./nsb-panel-env";
 import type { BarAction } from "./nsb-ws-bar";
 import type { TabAction, TabItem } from "./nsb-ws-tabs";
+import { createFailed, newCreateFailures } from "../panes";
 import "./nsb-pane";
 import "./nsb-ws-tabs";
 import "./nsb-first-run";
@@ -179,7 +180,7 @@ export class NsbWorkspace extends LitElement {
   }
 
   private async subscribe(): Promise<void> {
-    const unlisten = await onWorkspace((snap) => (this.snapshot = snap));
+    const unlisten = await onWorkspace((snap) => this.applySnapshot(snap));
     if (!this.isConnected) {
       unlisten();
       return;
@@ -192,6 +193,19 @@ export class NsbWorkspace extends LitElement {
     }
   }
 
+  /**
+   * A pushed snapshot. A create that failed since the last one is
+   * notified once, in plain words with its fix ("Could not start
+   * claude-4ed436ca"); the pane keeps the failed step and the cause.
+   */
+  applySnapshot(snap: WorkspaceSnapshot): void {
+    for (const pane of newCreateFailures(this.snapshot.panes, snap.panes)) {
+      if (pane.status.kind !== "Error") continue;
+      notifyError(`Could not start ${pane.sandbox}`, { code: "Internal", message: pane.status.msg }, { source: "workspace" });
+    }
+    this.snapshot = snap;
+  }
+
   protected updated(changed: Map<PropertyKey, unknown>): void {
     this.flushFocus();
     if (!changed.has("snapshot") && !changed.has("project") && !changed.has("drawer")) return;
@@ -201,7 +215,9 @@ export class NsbWorkspace extends LitElement {
       this.dispatchEvent(new CustomEvent<string | null>("nsb-focus-project", { detail: project, bubbles: true, composed: true }));
     }
     // The sandbox whose live metrics the panel's meters want (none while it is closed).
-    const panel = this.drawer ? (this.focusedPane()?.sandbox ?? null) : null;
+    // A failed create has no sandbox to measure.
+    const focused = this.focusedPane();
+    const panel = this.drawer && focused && !createFailed(focused) ? focused.sandbox : null;
     if (panel !== this.reportedPanel) {
       this.reportedPanel = panel;
       this.dispatchEvent(new CustomEvent<string | null>("nsb-panel-sandbox", { detail: panel, bubbles: true, composed: true }));

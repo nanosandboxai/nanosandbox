@@ -617,7 +617,10 @@ in time; permission denied; not found; the runtime's own reason for a
 conflict). Runtime admission refusals get their own title: disk full →
 *Not enough disk space to start a sandbox*, "785 MB free, 2 GB needed.", with
 **Open storage** (Settings → Runtime & storage); too many sandboxes running;
-not enough memory or CPUs. The raw `Code: message` stays in the bell entry;
+not enough memory or CPUs. A create that misses a runtime file says which
+file and where ("The runtime files are incomplete: exec-agent is missing
+from …"), with **Repair installation** (the banner's confirm) when the app
+has a bundled runtime, else **Open runtime settings**. The raw `Code: message` stays in the bell entry;
 no `snake_case:` code reaches a toast. A notification never carries a secret
 or provider key value.
 
@@ -1287,7 +1290,17 @@ sandbox's boot log, `<sandbox dir>/logs/supervisor.log` (`pane_boot_log`: the
 pane's sandbox and the path are resolved in Rust, colour codes removed;
 refreshed about once a second while the pane starts); **Hide log** collapses
 it. If the create fails, the failing step turns red with its time, the error
-shows under the list and the log opens.
+shows under the list in plain words (the raw text in its tooltip) and the log
+opens. One notification says so — "Could not start claude-4ed436ca" with the
+cause — and stays until dismissed. A missing runtime file is named with its
+folder ("The runtime files are incomplete: exec-agent is missing from
+<NANOSB_HOME>/guest-bin."; likewise a missing `libkrunfw` or `gvproxy`), with
+**Repair installation** when the app has a bundled runtime, else **Open
+runtime settings**. A failed create's sandbox was never created, so nothing
+dials it afterwards: the pane opens no terminal or log follow (its menu has
+no Reconnect; `pty_open` refuses it with "… was not created, so it has no
+terminal"), the panel's meters subscribe to nothing and the panel reads
+neither changed files nor snapshots. **Kill** closes the pane.
 
 ## Import sandbox.yml
 

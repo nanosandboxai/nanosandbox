@@ -242,3 +242,39 @@ describe("recreate in place", () => {
     expect(ipc.ptyOpens).toBe(before + 1);
   });
 });
+
+describe("a failed create", () => {
+  /** The create failed at its start: the host could not stage the exec agent. */
+  function failed(): Pane {
+    const steps = pulling().map((s, i) => (i === 0 ? { ...s, state: "failed" as const, elapsed_ms: 10 } : { ...s, state: "pending" as const, elapsed_ms: null, started_ms: null }));
+    return pane({
+      status: {
+        kind: "Error",
+        msg: "Interactive mode needs the exec agent: exec agent not found at /h/.nanosandbox-dev/guest-bin/exec-agent; build it with:\n  cd guest/crates/exec-agent && cargo build\n  then copy it to /h/.nanosandbox-dev/guest-bin"
+      },
+      startup: { steps }
+    });
+  }
+
+  it("never_opens_its_terminal", async () => {
+    ipc.ptyOpens = 0;
+    const el = await mount(pane());
+    el.pane = failed();
+    await el.updateComplete;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ipc.ptyOpens).toBe(0);
+    expect(el.shadowRoot?.querySelector("nsb-terminal")?.active).toBe(false);
+  });
+
+  it("shows_the_cause_in_plain_words_and_offers_no_reconnect", async () => {
+    const el = await mount(failed());
+    const msg = el.shadowRoot?.querySelector<HTMLElement>(".startup .msg");
+    expect(msg?.textContent).toBe("The runtime files are incomplete: exec-agent is missing from /h/.nanosandbox-dev/guest-bin.");
+    expect(msg?.title).toContain("exec agent not found at");
+    el.shadowRoot?.querySelector<HTMLElement>('button[aria-label="More"]')?.click();
+    await el.updateComplete;
+    const items = [...(el.shadowRoot?.querySelectorAll('[role="menuitem"]') ?? [])].map((b) => b.textContent?.trim());
+    expect(items).not.toContain("Reconnect");
+    expect(items).toContain("Kill");
+  });
+});

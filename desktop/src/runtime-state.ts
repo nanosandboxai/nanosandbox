@@ -28,3 +28,17 @@ export function isStarting(state: RuntimeState | null): boolean {
 export function isRecovery(prev: RuntimeState | null, next: RuntimeState): boolean {
   return next.kind === "Running" && (prev?.kind === "Restarting" || prev?.kind === "NeedsAttention");
 }
+
+/** Window event asking the shell to run a runtime action (`"repair"`), with its usual confirm. */
+export const RUNTIME_ACTION_EVENT = "nsb-runtime-action";
+
+let canRepair = false;
+
+/** Whether this build carries a bundled runtime (Repair installation works); false until known. */
+export function currentCanRepair(): boolean {
+  return canRepair;
+}
+
+export function setCurrentCanRepair(value: boolean): void {
+  canRepair = value;
+}

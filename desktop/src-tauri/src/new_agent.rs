@@ -2038,6 +2038,51 @@ mod tests {
         assert!(h.killed().is_empty(), "the host already cleaned up");
     }
 
+    /// Task 53: the dev app's create failed because `$NANOSB_HOME/guest-bin`
+    /// had no exec agent. The pane keeps that cause: opening its terminal
+    /// afterwards (what made the UI say "The runtime could not be reached")
+    /// is refused and changes nothing.
+    #[test]
+    fn a_create_without_the_exec_agent_keeps_its_cause_and_has_no_terminal() {
+        let h = Harness::new();
+        let p = prepared("claude-4ed436ca");
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        let cause = "Interactive mode needs the exec agent: exec agent not found at \
+                     /h/.nanosandbox-dev/guest-bin/exec-agent; build it with: …";
+        h.run(|env| {
+            run_create(env, id, p, PathBuf::from("x"), &|_| {
+                Err(anyhow::anyhow!(cause))
+            })
+            .unwrap_err();
+        });
+        assert!(h.ws.create_failed(id));
+        let err =
+            crate::commands::pty::refuse_failed_create(&h.ws, id, "claude-4ed436ca").unwrap_err();
+        assert_eq!(err.code, crate::error::ApiErrorCode::Conflict);
+        assert_eq!(
+            err.message,
+            "claude-4ed436ca was not created, so it has no terminal"
+        );
+        match h.status(id) {
+            Some(PaneStatus::Error { msg }) => assert_eq!(msg, cause),
+            other => panic!("expected Error, got {other:?}"),
+        }
+        assert!(
+            h.ws.snapshot().panes[0].startup.is_some(),
+            "the failed step stays"
+        );
+        // A pane whose session ended in an error (no start-up steps) is not a failed create.
+        h.ws.set_status(id, PaneStatus::Connected);
+        h.ws.set_status(
+            id,
+            PaneStatus::Error {
+                msg: "stream lost".into(),
+            },
+        );
+        assert!(!h.ws.create_failed(id));
+        assert!(crate::commands::pty::refuse_failed_create(&h.ws, id, "claude-4ed436ca").is_ok());
+    }
+
     #[test]
     fn a_failed_boot_marks_its_step_failed() {
         let h = Harness::new();

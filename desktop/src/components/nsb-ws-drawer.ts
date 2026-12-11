@@ -25,6 +25,7 @@ import {
 import { envVarsGet, sandboxEnvGet } from "../ipc/env";
 import { bytes, duration } from "../format";
 import { fileSize, percent, uploadBlocked } from "../drawer";
+import { createFailed } from "../panes";
 import type { MenuEntry } from "@nanosandbox/ui/menu";
 import type { StatusTone } from "@nanosandbox/ui/status-dot";
 import "@nanosandbox/ui/button";
@@ -313,6 +314,13 @@ export class NsbWsDrawer extends LitElement {
     if (!pane) {
       this.files = [];
       this.filesError = null;
+      return;
+    }
+    // A failed create has no sandbox and no clone: only its env (kept by the app) is read.
+    if (createFailed(pane)) {
+      this.files = [];
+      this.filesError = null;
+      await this.loadEnv(pane);
       return;
     }
     await Promise.all([this.loadFiles(), this.loadMcp(pane), this.loadEnv(pane), this.loadSnapshots(pane)]);

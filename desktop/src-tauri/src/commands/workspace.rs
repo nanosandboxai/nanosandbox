@@ -386,6 +386,16 @@ impl Workspace {
         }
     }
 
+    /// Whether pane `id`'s create failed: `Error` with its start-up steps
+    /// still shown ([`Workspace::fail_startup`]; a session that ends in an
+    /// error has none). Its sandbox was never created, so nothing dials it.
+    pub fn create_failed(&self, id: u32) -> bool {
+        self.lock()
+            .store
+            .get(id)
+            .is_some_and(|p| matches!(p.status, PaneStatus::Error { .. }) && p.startup.is_some())
+    }
+
     /// Switch pane `id` to `mode` (e.g. headless once its sandbox was
     /// recreated without an exec PTY); `false` when the pane is gone.
     pub fn set_mode(&self, id: u32, mode: crate::store::PaneMode) -> bool {

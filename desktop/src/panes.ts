@@ -149,3 +149,23 @@ export function showsStartup(pane: Pick<Pane, "status" | "startup" | "mode">): b
   if (pane.status.kind === "Error") return true;
   return pane.status.kind === "Loading" && !(pane.mode === "Headless" && isAttaching(pane.status));
 }
+
+/**
+ * Whether the pane's create failed: it is `Error` and still shows its
+ * start-up steps (a session that ends in an error has none). Its sandbox
+ * was never created, so nothing may dial it: no terminal, no log follow,
+ * no metrics, no panel reads of the sandbox.
+ */
+export function createFailed(pane: Pick<Pane, "status" | "startup">): boolean {
+  return pane.status.kind === "Error" && pane.startup !== null;
+}
+
+/**
+ * The panes of `next` whose create failed since `prev` (they were creating
+ * there): each gets one notification. A pane already failed in `prev`, or
+ * not in it (a WebView reload), gets none.
+ */
+export function newCreateFailures(prev: readonly Pane[], next: readonly Pane[]): Pane[] {
+  const before = new Map(prev.map((p) => [p.id, p]));
+  return next.filter((p) => createFailed(p) && before.get(p.id)?.status.kind === "Loading");
+}

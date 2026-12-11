@@ -333,6 +333,10 @@ fn open_blocking(
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<PtyHandle, ApiError> {
+    // A failed create keeps its failed step and its cause: its sandbox
+    // does not exist, so there is no terminal to open (and the open must
+    // not replace the cause with a connect failure).
+    refuse_failed_create(&app.state::<workspace::Workspace>(), pane_id, &sandbox)?;
     // Drop any existing session first, then go back to Loading: the old
     // session's reader thread (still running after a reconnect or reattach)
     // must find its generation gone, or its late exit would mark the new
@@ -355,6 +359,21 @@ fn open_blocking(
     };
     workspace::report_open_status(&app, pane_id, status);
     res
+}
+
+/// `Conflict` when pane `pane_id`'s create failed ([`workspace::Workspace::create_failed`]).
+pub(crate) fn refuse_failed_create(
+    ws: &workspace::Workspace,
+    pane_id: u32,
+    sandbox: &str,
+) -> Result<(), ApiError> {
+    if ws.create_failed(pane_id) {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("{sandbox} was not created, so it has no terminal"),
+        ));
+    }
+    Ok(())
 }
 
 /// Close `pane_id`'s current session (if any) **before** marking the pane

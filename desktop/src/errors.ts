@@ -9,7 +9,7 @@ import type { ApiError } from "./ipc/bindings/ApiError";
 import { toApiError } from "./ipc/client";
 import { notify, type Notice, type NoticeAction } from "./notices";
 import type { RuntimeState } from "./ipc/bindings/RuntimeState";
-import { currentRuntimeState } from "./runtime-state";
+import { RUNTIME_ACTION_EVENT, currentCanRepair, currentRuntimeState } from "./runtime-state";
 
 /** Ask the shell to show a Settings section (the "Open storage" action). */
 export const OPEN_SETTINGS_EVENT = "nsb-open-settings";
@@ -68,6 +68,29 @@ function admission(message: string): Omit<HumanError, "raw"> | null {
 }
 
 /**
+ * A create that failed because a runtime file is missing (the host's
+ * "exec agent not found at …", the runtime's "libkrunfw… not found",
+ * "gvproxy binary not found"), in plain words; null for anything else.
+ */
+export function runtimeFilesSentence(message: string): string | null {
+  const agent = message.match(/exec agent not found at (.+?)\/exec-agent(?=;|$)/m);
+  if (agent) return `The runtime files are incomplete: exec-agent is missing from ${agent[1]}.`;
+  if (/libkrunfw[\w.]* not found/i.test(message)) return "The runtime files are incomplete: libkrunfw is missing.";
+  if (/gvproxy binary not found/i.test(message)) return "The runtime files are incomplete: gvproxy is missing.";
+  return null;
+}
+
+/** Ask the shell to repair the installation (it confirms first). */
+export function requestRepair(): void {
+  window.dispatchEvent(new CustomEvent<"repair">(RUNTIME_ACTION_EVENT, { detail: "repair" }));
+}
+
+/** What fixes missing runtime files: Repair installation when the app has a bundle, else Settings → Runtime & storage. */
+export function runtimeFilesAction(): NoticeAction {
+  return currentCanRepair() ? { label: "Repair installation", run: requestRepair } : { label: "Open runtime settings", run: () => openSettings("storage") };
+}
+
+/**
  * Why the runtime could not be reached, by what it is doing (the app starts
  * and restarts it by itself): starting / restarting, the reason it needs
  * attention, else the core's own words. Never "restart the app".
@@ -89,6 +112,8 @@ export function unavailableSentence(state: RuntimeState | null, message = ""): s
 
 /** One sentence per class of failure, by the code and the message's own prefix. */
 function sentence(e: ApiError): string {
+  const files = runtimeFilesSentence(e.message);
+  if (files) return files;
   const m = e.message.toLowerCase();
   if (/permission denied|operation not permitted|^unauthorized:|eacces/.test(m)) {
     return "Permission denied. Check that Nanosandbox may use this file or folder.";
@@ -117,6 +142,8 @@ export function humanError(err: unknown, doing: string): HumanError {
   const raw = `${e.code}: ${e.message}`;
   const known = admission(e.message);
   if (known) return { ...known, raw };
+  const files = runtimeFilesSentence(e.message);
+  if (files) return { title: doing, detail: files, action: runtimeFilesAction(), raw };
   return { title: doing, detail: sentence(e), raw };
 }
 
