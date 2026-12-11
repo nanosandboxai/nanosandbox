@@ -226,4 +226,37 @@ test.describe("parity", () => {
       await page.screenshot({ path: `design/parity/${file}` });
     });
   }
+
+  // Runtime banners and confirms (sketch 7b / 7c).
+  test("parity_runtime_sketches", async ({ page }) => {
+    await sketch(page, "rt-attn", "runtime-attention-sketch.png");
+  });
+
+  test("parity_runtime_old_sketch", async ({ page }) => {
+    await sketch(page, "rt-old", "runtime-outdated-sketch.png");
+  });
+
+  test("parity_runtime_attention_app", async ({ page }) => {
+    await openScreen(page, "sb");
+    await page.evaluate(() => window.__NSB_RUNTIME__?.setInstalled("0.5.0"));
+    await page.evaluate(() => window.__NSB_RUNTIME__?.fail());
+    const banner = page.locator("nsb-shell .banner");
+    await banner.getByText("Details").click();
+    await banner.getByRole("button", { name: "Repair installation" }).click();
+    await page.locator("nsb-shell nsb-dialog.runtime-confirm").getByRole("dialog").waitFor();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/runtime-attention-app.png" });
+  });
+
+  test("parity_runtime_outdated_app", async ({ page }) => {
+    await openScreen(page, "sb");
+    await page.locator("nsb-statusbar nsb-button.rt").waitFor();
+    await page.evaluate(() => window.__NSB_RUNTIME__?.setRunning(3));
+    await page.evaluate(() => window.__NSB_RUNTIME__?.setClients(1));
+    await page.evaluate(() => window.__NSB_RUNTIME__?.outdated("0.2.9"));
+    await page.locator("nsb-shell .banner.warn").getByRole("button", { name: "Restart runtime" }).click();
+    await page.locator("nsb-shell nsb-dialog.runtime-confirm").getByRole("dialog").waitFor();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/runtime-outdated-app.png" });
+  });
 });

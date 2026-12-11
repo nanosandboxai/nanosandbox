@@ -218,8 +218,19 @@ version):
   ("The runtime update did not start; the previous runtime was put back.").
   Never while a sandbox runs (those files are in use): the update waits, says
   "Runtime x.y.z is ready to install. It installs by itself once no sandbox is
-  running.", and is retried at every health check. There must be room on the
-  disk for the files plus 64 MB.
+  running.", and is retried at every health check (sandboxes are counted
+  first, so a waiting update does not re-read the runtime files every 5 s).
+  An explicit **Restart runtime** installs it at once (renames never disturb
+  running processes) and then starts the helper from `$NANOSB_HOME/bin`.
+  There must be room on the disk for the files plus 64 MB.
+  The helper is replaced **last**, and before anything changes the app writes
+  `$NANOSB_HOME/desktop/runtime-install.json` (target version and files); a
+  commit removes it with the `.prev` copies and any `.<name>.staging-<pid>`
+  temp file a cut-short copy left. A leftover marker or `.prev` file at
+  launch means an install was interrupted (a crash, a forced quit): the app
+  finishes it (whatever the versions or running sandboxes — the set is mixed
+  already), or puts the `.prev` files back when it cannot (no room, a build
+  without a bundle).
 - same version, or an installed runtime **newer** than the bundle, or a
   bundle whose version cannot be read: only **missing** files are copied; the
   installed runtime wins.
@@ -266,8 +277,12 @@ gracefully and starts the new one. A create already in flight through the old
 helper between that last count and the signal can still slip through: its
 sandbox starts (its supervisor runs in its own session), only the create's
 reply is lost. With
-sandboxes running it keeps using it (the "older than this app" warning stays)
-and **Restart runtime** (`runtime_restart`) replaces it on request. The app
+sandboxes running it keeps using it: a banner (and Settings → Runtime &
+storage) says "An older runtime (vX) is running. Restart it to use vY —
+running sandboxes keep running." with **Restart runtime** (`runtime_restart`),
+which installs the bundled runtime first and starts the helper from
+`$NANOSB_HOME/bin` (the app bundle's helper only when the install cannot
+run). The app
 stops only the helper serving its own socket: the process is the socket's
 peer (`LOCAL_PEERPID` / `SO_PEERCRED`), sent `SIGTERM` (then `SIGKILL` after
 5 s), never a process found by name. An incompatible helper (protocol outside
@@ -345,9 +360,12 @@ this takes a moment." (or *starting*, or the reason it needs attention).
 
 The chip is a button: it opens Settings → Runtime & storage. Without a state
 yet it follows the connection (Unavailable in red, Incompatible in amber).
-**Restart runtime** asks first while sandboxes run (they keep running; their
-terminals and log views reconnect, open CLI or TUI sessions through the helper
-have to reconnect); **Repair installation** always asks; **Open helper log**
+**Restart runtime** asks first while sandboxes run or another program (CLI,
+TUI, SDK) is connected (the bounded `lsof` check of the quit policy, macOS
+only): they keep running; "Open terminal sessions through the runtime will
+disconnect." **Repair installation** always asks, and says "This replaces
+runtime vX with the app's vY." when it would replace a newer installed
+runtime; the banner's buttons are the kit's `nsb-button` (ghost, small); **Open helper log**
 opens `$NANOSB_HOME/logs/helper.log` in the system's viewer
 (`runtime_log_open`). The banner and Settings share these actions
 (`desktop/src/runtime-actions.ts`).
@@ -370,8 +388,8 @@ change, not one per attempt.
 
 When the helper in use is older than the app (a compatible protocol but an
 older `nanosb-runtime` version, e.g. a 0.3.0 install), a banner and the
-Settings → Runtime & storage say "Runtime x.y.z is older than this app (a.b.c) —
-some features are unavailable; update Nanosandbox". Upload (the Files tab and
+Settings → Runtime & storage say "An older runtime (vX) is running. Restart it
+to use vY — running sandboxes keep running." with **Restart runtime**. Upload (the Files tab and
 the Workspace drawer) needs the helper's `fs_write_relay` capability (a 0.3.0
 helper drops the upload's data frames, so every upload through it would hang):
 without it the Upload buttons are disabled with that reason as their tooltip,
@@ -620,7 +638,7 @@ Every choice is saved by the Rust core to `settings.json` (see
   helper the app started still serves; otherwise shared), **Last restart**
   (when the runtime last came back, this launch), its socket and
   capabilities, and **Controls**: Restart runtime (asks first while sandboxes
-  run), Repair installation (asks first; disabled in a build without a
+  run or another client is connected), Repair installation (asks first; disabled in a build without a
   bundle) and Open helper log (`runtime_info`, `runtime_restart`,
   `runtime_repair`, `runtime_log_open`). The card says what quitting does
   (decision R1). Then the outdated-runtime warning, and the data folders
