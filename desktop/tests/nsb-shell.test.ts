@@ -16,6 +16,8 @@ const boot = vi.hoisted(() => ({
   dialog: null as string | null,
   runtimeCalls: [] as string[],
   sandboxes: [] as unknown[],
+  /** `runtime_info` for the confirms; null: it fails (the shell falls back to its list). */
+  info: null as Record<string, unknown> | null,
   onRuntimeState: null as ((s: unknown) => void) | null
 }));
 
@@ -45,6 +47,10 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     },
     runtimeLogOpen: async () => {
       boot.runtimeCalls.push("log");
+    },
+    runtimeInfo: async () => {
+      if (!boot.info) throw { code: "RuntimeUnavailable", message: "no info" };
+      return boot.info;
     },
     sandboxesList: async () => {
       if (boot.listError) throw boot.listError;
@@ -142,13 +148,17 @@ describe("nsb-shell", () => {
   it("shows_outdated_banner_for_an_older_runtime", async () => {
     boot.next = bootstrapFixture({ runtime_version: "0.3.0", app_version: "0.3.1", outdated: true });
     const el = await mount();
-    expect(text(el)).toContain(
-      "Runtime 0.3.0 is older than this app (0.3.1) — some features are unavailable; update Nanosandbox."
-    );
+    expect(text(el)).toContain("An older runtime (v0.3.0) is running. Restart it to use v0.3.1 — running sandboxes keep running.");
+    // Decision R2: the banner offers Restart runtime (asks while sandboxes run).
+    boot.runtimeCalls = [];
+    const restart = el.shadowRoot?.querySelector<HTMLElement>(".banner.warn nsb-button");
+    expect(restart?.textContent?.trim()).toBe("Restart runtime");
+    restart?.click();
+    await vi.waitFor(() => expect(boot.runtimeCalls).toEqual(["restart"]));
     el.remove();
     boot.next = bootstrapFixture();
     const current = await mount();
-    expect(text(current)).not.toContain("older than this app");
+    expect(text(current)).not.toContain("An older runtime");
     current.remove();
   });
 
@@ -166,7 +176,7 @@ describe("nsb-shell", () => {
     boot.error = { code: "RuntimeUnavailable", message: "no helper on helper.sock" };
     const el = await mount();
     expect(text(el)).toContain("Runtime unavailable: no helper on helper.sock");
-    const buttons = [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>(".banner button") ?? [])];
+    const buttons = [...(el.shadowRoot?.querySelectorAll<HTMLElement>(".banner nsb-button") ?? [])];
     expect(buttons.map((b) => b.textContent?.trim())).toEqual(["Restart runtime", "Repair installation", "Open helper log"]);
     expect(text(el)).not.toContain("Retry");
     boot.next = bootstrapFixture();
@@ -195,7 +205,7 @@ describe("nsb-shell", () => {
     expect(details?.querySelector("pre")?.textContent).toBe(message);
     expect(banner?.querySelector(".msg")?.textContent).not.toContain("helper.sock");
     boot.next = bootstrapFixture();
-    banner?.querySelector<HTMLButtonElement>("button")?.click();
+    banner?.querySelector<HTMLElement>("nsb-button")?.click();
     await vi.waitFor(() => expect(el.error).toBeNull());
     el.remove();
     // One-line messages have no disclosure; long single lines are cut and keep the whole under Details.
@@ -233,18 +243,17 @@ describe("nsb-shell", () => {
     const banner = el.shadowRoot?.querySelector<HTMLElement>(".banner");
     expect(banner?.querySelector(".msg")?.textContent?.replace(/\s+/g, " ").trim()).toBe("Runtime needs attention: Runtime helper exited: bind failed.");
     expect(banner?.querySelector("pre")?.textContent).toContain("Helper log: Error: bind failed (EADDRINUSE)");
-    const buttons = [...(banner?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+    const buttons = [...(banner?.querySelectorAll<HTMLElement>("nsb-button") ?? [])];
     // Repair asks first; Cancel does nothing.
     buttons[1].click();
-    await el.updateComplete;
     const dialog = el.shadowRoot?.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.runtime-confirm");
-    expect(dialog?.open).toBe(true);
+    await vi.waitFor(() => expect(dialog?.open).toBe(true));
     expect(dialog?.getAttribute("heading")).toBe("Repair the installation?");
     dialog?.dispatchEvent(new CustomEvent("close", { detail: { value: "cancel" } }));
     await el.updateComplete;
     expect(boot.runtimeCalls).toEqual([]);
     buttons[1].click();
-    await el.updateComplete;
+    await vi.waitFor(() => expect(dialog?.open).toBe(true));
     dialog?.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(boot.runtimeCalls).toEqual(["repair"]));
     // Open helper log.
@@ -261,14 +270,37 @@ describe("nsb-shell", () => {
     await vi.waitFor(() => expect(el.sandboxes.length).toBe(1));
     el.applyRuntimeState({ kind: "NeedsAttention", reason: "Runtime helper exited.", log_line: null });
     await el.updateComplete;
-    el.shadowRoot?.querySelector<HTMLButtonElement>(".banner button")?.click();
-    await el.updateComplete;
+    el.shadowRoot?.querySelector<HTMLElement>(".banner nsb-button")?.click();
     const dialog = el.shadowRoot?.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.runtime-confirm");
-    expect(dialog?.open).toBe(true);
+    await vi.waitFor(() => expect(dialog?.open).toBe(true));
     expect(dialog?.textContent).toContain("1 sandbox is running. They keep running");
     dialog?.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(boot.runtimeCalls).toEqual(["restart"]));
     boot.sandboxes = [];
+    el.remove();
+  });
+
+  it("restart_asks_when_another_client_is_connected_and_repair_says_when_it_downgrades", async () => {
+    boot.next = bootstrapFixture();
+    boot.runtimeCalls = [];
+    boot.sandboxes = [];
+    boot.info = { running_sandboxes: 0, other_clients: 1, installed_version: "0.5.0", bundled_version: "0.3.1" };
+    const el = await mount();
+    el.applyRuntimeState({ kind: "NeedsAttention", reason: "Runtime helper exited.", log_line: null });
+    await el.updateComplete;
+    const [restart, repair] = [...(el.shadowRoot?.querySelectorAll<HTMLElement>(".banner nsb-button") ?? [])];
+    const dialog = () => el.shadowRoot?.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.runtime-confirm");
+    restart.click();
+    await vi.waitFor(() => expect(dialog()?.open).toBe(true));
+    expect(dialog()?.textContent).toContain("Another program (CLI, TUI or SDK) is connected to the runtime. Open terminal sessions through the runtime will disconnect.");
+    dialog()?.dispatchEvent(new CustomEvent("close", { detail: { value: "cancel" } }));
+    await vi.waitFor(() => expect(dialog()?.open).toBe(false));
+    repair.click();
+    await vi.waitFor(() => expect(dialog()?.open).toBe(true));
+    expect(dialog()?.textContent).toContain("This replaces runtime v0.5.0 with the app's v0.3.1.");
+    dialog()?.dispatchEvent(new CustomEvent("close", { detail: { value: "cancel" } }));
+    expect(boot.runtimeCalls).toEqual([]);
+    boot.info = null;
     el.remove();
   });
 
@@ -299,7 +331,7 @@ describe("nsb-shell", () => {
     el.applyRuntimeState({ kind: "NeedsAttention", reason: "Runtime helper exited.", log_line: null });
     await el.updateComplete;
     const before = restarted();
-    el.shadowRoot?.querySelector<HTMLButtonElement>(".banner button")?.click();
+    el.shadowRoot?.querySelector<HTMLElement>(".banner nsb-button")?.click();
     await vi.waitFor(() => expect(boot.runtimeCalls).toEqual(["restart"]));
     await vi.waitFor(() => expect(restarted()).toBe(before + 1));
     // The state event trails the reply: no second toast.
@@ -562,7 +594,7 @@ describe("nsb-shell", () => {
     await el.updateComplete;
     expect(text(el)).toContain("Could not load sandboxes: List exploded.");
     boot.listError = null;
-    el.shadowRoot?.querySelector<HTMLButtonElement>(".banner button")?.click();
+    el.shadowRoot?.querySelector<HTMLElement>(".banner nsb-button")?.click();
     await vi.waitFor(() => expect(el.sandboxesError).toBeNull());
     await el.updateComplete;
     expect(text(el)).not.toContain("Could not load sandboxes");

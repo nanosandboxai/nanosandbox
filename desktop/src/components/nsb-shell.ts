@@ -13,6 +13,7 @@ import {
   projectCurrent,
   projectSelect,
   recentProjects,
+  runtimeInfo,
   runtimeState,
   sandboxesList,
   toApiError,
@@ -25,6 +26,7 @@ import type { ApiError } from "../ipc/bindings/ApiError";
 import type { AppBootstrap } from "../ipc/bindings/AppBootstrap";
 import type { RuntimeUpdate } from "../ipc/bindings/RuntimeUpdate";
 import type { RuntimeState } from "../ipc/bindings/RuntimeState";
+import type { RuntimeInfo } from "../ipc/bindings/RuntimeInfo";
 import { RUNTIME_RESTARTED_EVENT, isRecovery, isStarting, setCurrentRuntimeState } from "../runtime-state";
 import { ago, outdatedMessage } from "../format";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
@@ -49,8 +51,8 @@ import { OPEN_SETTINGS_EVENT, errorText, notifyError, type SettingsTarget } from
 import type { NsbSettings } from "./nsb-settings";
 import "./nsb-app-toaster";
 import { pickManifest } from "./nsb-import-sheet";
-import { attentionMessage, bannerStyles, errorBanner, incompatibleMessage, type BannerAction } from "./shell-banner";
-import { openHelperLog, repairConfirm, restartConfirm, runRuntimeAction, takeManualRestart, type RuntimeAction, type RuntimeConfirm } from "../runtime-actions";
+import { attentionMessage, bannerStyles, errorBanner, warnBanner, incompatibleMessage, type BannerAction } from "./shell-banner";
+import { confirmFor, openHelperLog, runRuntimeAction, takeManualRestart, type RuntimeAction, type RuntimeConfirm } from "../runtime-actions";
 import { renderRuntimeConfirm } from "./runtime-confirm";
 import { settings } from "../settings";
 import { setHostLimits } from "../validation";
@@ -572,9 +574,16 @@ export class NsbShell extends LitElement {
    * Restart runtime / Repair installation (the banner's actions): Repair
    * always asks first, Restart only while sandboxes run.
    */
-  private askRuntime(what: RuntimeAction): void {
+  private async askRuntime(what: RuntimeAction): Promise<void> {
     if (this.runtimeBusy) return;
-    const ask = what === "repair" ? repairConfirm() : restartConfirm(runningCount(this.sandboxes));
+    // Fresh facts: sandboxes, other clients, installed / bundled versions.
+    let info: RuntimeInfo | null = null;
+    try {
+      info = await runtimeInfo();
+    } catch (err) {
+      console.info(`nanosb: no runtime info for the confirm: ${toApiError(err).message}`);
+    }
+    const ask = confirmFor(what, info, runningCount(this.sandboxes));
     if (!ask) {
       void this.runtimeAction(what);
       return;
@@ -595,8 +604,8 @@ export class NsbShell extends LitElement {
 
   private runtimeActions(): BannerAction[] {
     return [
-      { label: "Restart runtime", run: () => this.askRuntime("restart"), disabled: this.runtimeBusy },
-      { label: "Repair installation", run: () => this.askRuntime("repair"), disabled: this.runtimeBusy },
+      { label: "Restart runtime", run: () => void this.askRuntime("restart"), disabled: this.runtimeBusy },
+      { label: "Repair installation", run: () => void this.askRuntime("repair"), disabled: this.runtimeBusy },
       { label: "Open helper log", run: () => void openHelperLog() }
     ];
   }
@@ -621,7 +630,12 @@ export class NsbShell extends LitElement {
       return html`<div class="banner warn" role="alert">${incompatibleMessage(rt.runtime_version)}</div>`;
     }
     if (rt?.outdated) {
-      return html`<div class="banner warn" role="alert">${outdatedMessage(rt.runtime_version, rt.app_version)}</div>`;
+      // Decision R2: an older helper kept while sandboxes ran; Restart replaces it.
+      return warnBanner(outdatedMessage(rt.runtime_version, rt.app_version), {
+        label: "Restart runtime",
+        run: () => void this.askRuntime("restart"),
+        disabled: this.runtimeBusy
+      });
     }
     return nothing;
   }

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { errorText, unavailableSentence } from "../src/errors";
 import { isRecovery, isStarting, setCurrentRuntimeState } from "../src/runtime-state";
-import { repairConfirm, restartConfirm, runtimeChip, takeManualRestart } from "../src/runtime-actions";
+import { confirmFor, olderVersion, repairConfirm, restartConfirm, runtimeChip, takeManualRestart } from "../src/runtime-actions";
+import { outdatedMessage } from "../src/format";
 import { connectionState } from "../src/components/nsb-statusbar";
 import { attentionMessage } from "../src/components/shell-banner";
 
@@ -71,5 +72,26 @@ describe("runtime controls", () => {
     expect(one?.confirm).toBe("Restart runtime");
     expect(takeManualRestart(), "no manual action: automatic").toBe(false);
     expect(repairConfirm()).toMatchObject({ action: "repair", heading: "Repair the installation?", confirm: "Repair installation" });
+  });
+
+  it("restart_also_asks_while_another_client_is_connected", () => {
+    expect(restartConfirm(0, 0)).toBeNull();
+    expect(restartConfirm(0, null), "unknown clients: no prompt").toBeNull();
+    expect(restartConfirm(0, 1)?.body).toBe(
+      "Another program (CLI, TUI or SDK) is connected to the runtime. Open terminal sessions through the runtime will disconnect."
+    );
+    expect(restartConfirm(2, 3)?.body).toContain("3 other programs (CLI, TUI or SDK) are connected");
+    expect(confirmFor("restart", null, 1)?.body).toContain("1 sandbox is running.");
+  });
+
+  it("repair_says_when_it_replaces_a_newer_installed_runtime", () => {
+    expect(repairConfirm("0.5.0", "0.3.1").body.startsWith("This replaces runtime v0.5.0 with the app's v0.3.1. ")).toBe(true);
+    expect(repairConfirm("0.3.1", "0.3.1").body).not.toContain("This replaces");
+    expect(repairConfirm(null, "0.3.1").body).not.toContain("This replaces");
+    expect([olderVersion("0.3.1", "0.5.0"), olderVersion("0.5.0", "0.3.1"), olderVersion("0.3.1-test", "0.3.1")]).toEqual([true, false, false]);
+  });
+
+  it("the_outdated_warning_offers_the_restart", () => {
+    expect(outdatedMessage("0.3.0", "0.3.1")).toBe("An older runtime (v0.3.0) is running. Restart it to use v0.3.1 — running sandboxes keep running.");
   });
 });

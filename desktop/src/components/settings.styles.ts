@@ -67,6 +67,15 @@ export const settingsStyles = css`
     font-size: 12px;
     color: var(--warn);
   }
+  .warnbox.with-action {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .warnbox.with-action > span {
+    flex: 1;
+    min-width: 0;
+  }
   .actions {
     display: flex;
     gap: 8px;

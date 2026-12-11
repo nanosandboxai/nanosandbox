@@ -24,6 +24,7 @@ test("a_dying_helper_comes_back_with_a_toast", async ({ page }) => {
 
 test("repeated_failures_show_a_banner_with_restart_and_repair", async ({ page }) => {
   await openScreen(page, "sb");
+  await page.evaluate(() => window.__NSB_RUNTIME__?.setRunning(4));
   await page.evaluate(() => window.__NSB_RUNTIME__?.fail());
   const banner = page.locator("nsb-shell .banner");
   await expect(banner).toContainText("Runtime needs attention: Runtime helper exited: the hypervisor is busy.");
@@ -75,4 +76,30 @@ test("the_status_chip_opens_runtime_and_storage_with_the_controls", async ({ pag
   await expect(runtime.locator('nsb-row[data-setting="Last restart"]')).toContainText("just now");
   await runtime.getByRole("button", { name: "Open helper log" }).click();
   await expect.poll(() => page.evaluate(() => window.__NSB_RUNTIME_CALLS__)).toEqual(["runtime_restart", "runtime_log_open"]);
+});
+
+test("an_older_helper_offers_restart_runtime_r2", async ({ page }) => {
+  await openScreen(page, "sb");
+  await expect(chip(page)).toHaveText("Running");
+  await page.evaluate(() => window.__NSB_RUNTIME__?.setClients(1));
+  await page.evaluate(() => window.__NSB_RUNTIME__?.outdated("0.2.9"));
+  const banner = page.locator("nsb-shell .banner.warn");
+  await expect(banner).toContainText("An older runtime (v0.2.9) is running. Restart it to use v0.3.0 — running sandboxes keep running.");
+  await expect(banner).not.toContainText("update Nanosandbox");
+  await banner.getByRole("button", { name: "Restart runtime" }).click();
+  // Another client is connected: it asks first.
+  const dialog = page.locator("nsb-shell nsb-dialog.runtime-confirm");
+  await expect(dialog).toContainText("Open terminal sessions through the runtime will disconnect.");
+  await dialog.getByRole("button", { name: "Restart runtime" }).click();
+  await expect(page.locator("nsb-shell .banner")).toHaveCount(0);
+  expect(await page.evaluate(() => window.__NSB_RUNTIME_CALLS__)).toEqual(["runtime_restart"]);
+});
+
+test("repair_says_when_it_replaces_a_newer_installed_runtime", async ({ page }) => {
+  await openScreen(page, "sb");
+  await page.evaluate(() => window.__NSB_RUNTIME__?.setInstalled("0.5.0"));
+  await page.evaluate(() => window.__NSB_RUNTIME__?.fail());
+  await page.locator("nsb-shell .banner").getByRole("button", { name: "Repair installation" }).click();
+  const dialog = page.locator("nsb-shell nsb-dialog.runtime-confirm");
+  await expect(dialog).toContainText("This replaces runtime v0.5.0 with the app's v0.3.0.");
 });

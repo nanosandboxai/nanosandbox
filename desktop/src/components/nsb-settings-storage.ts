@@ -5,7 +5,7 @@ import { boxSizing } from "../styles/shared";
 import { commandConfirm, commandRun, imageList, runtimeInfo, settingsReveal, toApiError } from "../ipc/client";
 import type { RuntimeInfo } from "../ipc/bindings/RuntimeInfo";
 import type { RuntimeState } from "../ipc/bindings/RuntimeState";
-import { openHelperLog, repairConfirm, restartConfirm, runRuntimeAction, runtimeChip, type RuntimeAction, type RuntimeConfirm } from "../runtime-actions";
+import { confirmFor, openHelperLog, runRuntimeAction, runtimeChip, type RuntimeAction, type RuntimeConfirm } from "../runtime-actions";
 import { renderRuntimeConfirm } from "./runtime-confirm";
 import type { CommandOutcome } from "../ipc/bindings/CommandOutcome";
 import type { RuntimeSource } from "../ipc/bindings/RuntimeSource";
@@ -251,8 +251,8 @@ export class NsbSettingsStorage extends LitElement {
   /** Restart runtime / Repair installation: ask first when it says so (a fresh sandbox count). */
   private async askRuntime(what: RuntimeAction): Promise<void> {
     if (this.rtBusy) return;
-    if (what === "restart") await this.loadInfo();
-    const ask = what === "repair" ? repairConfirm() : restartConfirm(this.info?.running_sandboxes ?? 0);
+    await this.loadInfo();
+    const ask = confirmFor(what, this.info, 0);
     if (!ask) {
       void this.runtimeAction(what);
       return;
@@ -362,7 +362,12 @@ export class NsbSettingsStorage extends LitElement {
         <div class="notice" role="alert">No runtime: ${s.runtime_error?.message ?? "unknown"}</div>
         ${this.renderControls()}`;
     }
-    return html`${rt.outdated ? html`<div class="warnbox" role="alert">${outdatedMessage(rt.runtime_version, rt.app_version)}</div>` : nothing}
+    return html`${rt.outdated
+        ? html`<div class="warnbox with-action" role="alert">
+            <span>${outdatedMessage(rt.runtime_version, rt.app_version)}</span>
+            <nsb-button size="sm" variant="ghost" ?disabled=${this.rtBusy} @click=${() => void this.askRuntime("restart")}>Restart runtime</nsb-button>
+          </div>`
+        : nothing}
       ${this.renderState()}
       ${findRow("storage", "Version", q, html`<span>${rt.runtime_version} · protocol ${rt.protocol_version}</span>${rt.compatible ? nothing : html`<nsb-chip tone="error">incompatible</nsb-chip>`}`)}
       ${findRow("storage", "Source", q, html`<span>${sourceLabel(rt.source, this.info)}</span>`)}

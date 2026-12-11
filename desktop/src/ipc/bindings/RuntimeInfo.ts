@@ -32,4 +32,17 @@ can_repair: boolean,
  * Sandboxes running on this `$NANOSB_HOME` (a restart keeps them; their
  * terminals and log views reconnect).
  */
-running_sandboxes: number, };
+running_sandboxes: number, 
+/**
+ * Connections to the helper from other processes (CLI, TUI, SDKs);
+ * `None` when that cannot be told (Linux) or nothing serves.
+ */
+other_clients: number | null, 
+/**
+ * `$NANOSB_HOME/bin/nanosb-runtime --version`, if it reports one.
+ */
+installed_version: string | null, 
+/**
+ * The runtime bundled with the app, if this build has one and it reports a version.
+ */
+bundled_version: string | null, };

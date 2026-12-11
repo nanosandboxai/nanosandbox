@@ -321,7 +321,7 @@ describe("nsb-settings", () => {
         last_restart_ms: restarted,
         helper_log: "/Users/me/.nanosandbox/logs/helper.log",
         can_repair: true,
-        running_sandboxes: 2
+        running_sandboxes: 2, other_clients: null, installed_version: null, bundled_version: null
       }
     });
     const el = await mount("storage");
@@ -345,8 +345,7 @@ describe("nsb-settings", () => {
     await vi.waitFor(() => expect(b.runtimeCalls).toEqual(["restart"]));
     // Repair always asks; Cancel does nothing.
     buttons[1].click();
-    await storage.updateComplete;
-    expect(dialog?.getAttribute("heading")).toBe("Repair the installation?");
+    await vi.waitFor(() => expect(dialog?.getAttribute("heading")).toBe("Repair the installation?"));
     dialog?.dispatchEvent(new CustomEvent("close", { detail: { value: "cancel" } }));
     await storage.updateComplete;
     expect(b.runtimeCalls).toEqual(["restart"]);
@@ -364,7 +363,7 @@ describe("nsb-settings", () => {
         last_restart_ms: null,
         helper_log: "missing",
         can_repair: false,
-        running_sandboxes: 0
+        running_sandboxes: 0, other_clients: null, installed_version: null, bundled_version: null
       }
     });
     const el = await mount("storage");
@@ -388,7 +387,7 @@ describe("nsb-settings", () => {
 
   it("source_label_prefers_the_apps_own_start", () => {
     expect(sourceLabel("Running", null)).toBe(SOURCE_LABEL.Running);
-    const info = { state: { kind: "Running" }, started_by_app: true, spawned: "SpawnedBundled", last_restart_ms: null, helper_log: "", can_repair: true, running_sandboxes: 0 } satisfies RuntimeInfo;
+    const info = { state: { kind: "Running" }, started_by_app: true, spawned: "SpawnedBundled", last_restart_ms: null, helper_log: "", can_repair: true, running_sandboxes: 0, other_clients: null, installed_version: null, bundled_version: null } satisfies RuntimeInfo;
     expect(sourceLabel("Running", info)).toBe(SOURCE_LABEL.SpawnedBundled);
     expect(sourceLabel("SpawnedBundled", { ...info, started_by_app: false, spawned: null })).toBe(SOURCE_LABEL.Running);
   });
@@ -413,7 +412,10 @@ describe("nsb-settings", () => {
   it("warns_when_the_runtime_is_older_than_the_app", async () => {
     backend({ snap: { ...SNAP, runtime: { ...SNAP.runtime!, runtime_version: "0.3.0", app_version: "0.3.1", outdated: true } } });
     const el = await mount("storage");
-    expect(text(card(el, "Runtime"))).toContain("Runtime 0.3.0 is older than this app (0.3.1)");
+    expect(text(card(el, "Runtime"))).toContain("An older runtime (v0.3.0) is running. Restart it to use v0.3.1 — running sandboxes keep running.");
+    // Decision R2: Restart runtime right there.
+    const restart = card(el, "Runtime")?.querySelector<HTMLElement>(".warnbox nsb-button");
+    expect(text(restart)).toBe("Restart runtime");
   });
 
   it("shows_why_there_is_no_runtime", async () => {

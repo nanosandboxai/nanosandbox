@@ -46,7 +46,7 @@ export function ago(ms: number, now: number): string | null {
   return `${Math.floor(s / 86_400)}d ago`;
 }
 
-/** The warning for a compatible runtime helper older than this app. */
+/** The warning for a compatible runtime helper older than this app (decision R2: the app offers Restart runtime). */
 export function outdatedMessage(runtimeVersion: string, appVersion: string): string {
-  return `Runtime ${runtimeVersion} is older than this app (${appVersion}) — some features are unavailable; update Nanosandbox.`;
+  return `An older runtime (v${runtimeVersion}) is running. Restart it to use v${appVersion} — running sandboxes keep running.`;
 }

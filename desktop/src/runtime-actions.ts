@@ -25,25 +25,54 @@ function sandboxes(n: number): string {
   return n === 1 ? "1 sandbox is running" : `${n} sandboxes are running`;
 }
 
-/** What a restart with `running` sandboxes asks first; null: restart at once. */
-export function restartConfirm(running: number): RuntimeConfirm | null {
-  if (running <= 0) return null;
-  return {
-    action: "restart",
-    heading: "Restart the runtime?",
-    body: `${sandboxes(running)}. They keep running; their terminals and log views reconnect when the runtime is back. Open CLI or TUI sessions through it have to reconnect.`,
-    confirm: "Restart runtime"
-  };
+function clients(n: number): string {
+  return n === 1 ? "Another program (CLI, TUI or SDK) is connected" : `${n} other programs (CLI, TUI or SDK) are connected`;
 }
 
-/** What Repair installation asks first. */
-export function repairConfirm(): RuntimeConfirm {
+/**
+ * What a restart asks first while sandboxes run or another client is
+ * connected (`otherClients`: null when that cannot be told); null: restart
+ * at once.
+ */
+export function restartConfirm(running: number, otherClients: number | null = null): RuntimeConfirm | null {
+  const others = otherClients ?? 0;
+  if (running <= 0 && others <= 0) return null;
+  const parts: string[] = [];
+  if (running > 0) parts.push(`${sandboxes(running)}. They keep running; their terminals and log views reconnect when the runtime is back.`);
+  if (others > 0) parts.push(`${clients(others)} to the runtime.`);
+  parts.push("Open terminal sessions through the runtime will disconnect.");
+  return { action: "restart", heading: "Restart the runtime?", body: parts.join(" "), confirm: "Restart runtime" };
+}
+
+/** `a` < `b` by their numeric `x.y.z` cores (`0.3.0-test` ≡ `0.3.0`). */
+export function olderVersion(a: string, b: string): boolean {
+  const core = (v: string) => v.split(/[-+]/, 1)[0].split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const [x, y] = [core(a), core(b)];
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d !== 0) return d < 0;
+  }
+  return false;
+}
+
+/**
+ * What Repair installation asks first; it says so when it replaces a newer
+ * installed runtime (`installed`) with the app's (`bundled`).
+ */
+export function repairConfirm(installed: string | null = null, bundled: string | null = null): RuntimeConfirm {
+  const downgrade = installed !== null && bundled !== null && olderVersion(bundled, installed);
   return {
     action: "repair",
     heading: "Repair the installation?",
-    body: "Puts back the runtime files bundled with this app in NANOSB_HOME, then restarts the runtime. Sandboxes keep running; their terminals and log views reconnect.",
+    body: `${downgrade ? `This replaces runtime v${installed} with the app's v${bundled}. ` : ""}Puts back the runtime files bundled with this app in NANOSB_HOME, then restarts the runtime. Sandboxes keep running; their terminals and log views reconnect.`,
     confirm: "Repair installation"
   };
+}
+
+/** The confirm for `what` from fresh runtime facts (`runtime_info`). */
+export function confirmFor(what: RuntimeAction, info: { running_sandboxes: number; other_clients: number | null; installed_version: string | null; bundled_version: string | null } | null, fallbackRunning: number): RuntimeConfirm | null {
+  if (what === "repair") return repairConfirm(info?.installed_version ?? null, info?.bundled_version ?? null);
+  return restartConfirm(info?.running_sandboxes ?? fallbackRunning, info?.other_clients ?? null);
 }
 
 /** How long after a manual action its Restarting → Running still counts as manual (the state event may trail the reply). */

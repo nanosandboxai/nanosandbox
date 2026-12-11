@@ -1,5 +1,6 @@
 import { css, html, nothing, type TemplateResult } from "lit";
 import { majorMinor } from "../format";
+import "@nanosandbox/ui/button";
 
 /** The longest summary a banner shows on its one line. */
 export const SUMMARY_MAX = 160;
@@ -29,13 +30,22 @@ export interface BannerAction {
  * buttons (Retry; Restart runtime, Repair installation) at the right end.
  */
 export function errorBanner(prefix: string | null, message: string, actions: BannerAction | BannerAction[]): TemplateResult {
+  return banner("err", prefix, message, actions);
+}
+
+/** A warning banner (amber) with the same layout and actions. */
+export function warnBanner(message: string, actions: BannerAction | BannerAction[]): TemplateResult {
+  return banner("warn", null, message, actions);
+}
+
+function banner(tone: "err" | "warn", prefix: string | null, message: string, actions: BannerAction | BannerAction[]): TemplateResult {
   const { summary, details } = splitMessage(message);
   const list = Array.isArray(actions) ? actions : [actions];
-  return html`<div class="banner err" role="alert">
+  return html`<div class="banner ${tone}" role="alert">
     <span class="msg">${prefix ? `${prefix}: ` : ""}${summary}</span>
     ${details === null ? nothing : html`<details><summary>Details</summary><pre>${details}</pre></details>`}
     <span class="actions">
-      ${list.map((a) => html`<button class="btn ghost" ?disabled=${a.disabled ?? false} @click=${a.run}>${a.label}</button>`)}
+      ${list.map((a) => html`<nsb-button variant="ghost" size="sm" ?disabled=${a.disabled ?? false} @click=${a.run}>${a.label}</nsb-button>`)}
     </span>
   </div>`;
 }
