@@ -107,7 +107,7 @@ export class NsbNewAgent extends LitElement {
   appEnv: EnvRow[] = [];
   /** The env file's variable names (its values stay in the file). */
   fileEnv: EnvRow[] = [];
-  private envStore = "keychain";
+  private envStore = "encrypted secret store";
 
   /** Project as was picked by hand (or prefilled): the folder's kind no longer picks it. */
   private modeTouched = false;
@@ -494,11 +494,11 @@ export class NsbNewAgent extends LitElement {
     const configured = (this.option()?.providers ?? []).filter((p) => p.configured).map((p) => p.key);
     const picked = this.req.use_env.filter((k) => !configured.includes(k));
     return html`<div class="chips">
-      ${configured.map((k) => html`<span class="chip" title="Found by the app (environment, login shell or keychain — Settings → Provider keys)">${k}${barIcon("dot", "i sm")}</span>`)}
+      ${configured.map((k) => html`<span class="chip" title="Found by the app (environment, login shell or secret store — Settings → Provider keys)">${k}${barIcon("dot", "i sm")}</span>`)}
       ${picked.map(
         (k) => html`<button
           class="chip"
-          title=${this.envStatus[k] === false ? "Not found in the app's environment, login shell or keychain — click to remove" : "Passed with --use-env — click to remove"}
+          title=${this.envStatus[k] === false ? "Not found in the app's environment, login shell or secret store — click to remove" : "Passed with --use-env — click to remove"}
           @click=${() => this.set({ use_env: this.req.use_env.filter((x) => x !== k) })}
         >
           ${k}${barIcon(this.envStatus[k] === false ? "ring" : "dot", "i sm")}

@@ -6,6 +6,7 @@ import type { Settings } from "./bindings/Settings";
 import type { SavedSettings } from "./bindings/SavedSettings";
 import type { SettingsView } from "./bindings/SettingsView";
 import type { ProviderKeys } from "./bindings/ProviderKeys";
+import type { SecretStoreStatus } from "./bindings/SecretStoreStatus";
 import type { StorageSummary } from "./bindings/StorageSummary";
 
 /** A JSON merge patch: nested fields are optional; `null` resets a value to its default. */
@@ -39,17 +40,17 @@ export function providerKeys(): Promise<ProviderKeys> {
   return call<ProviderKeys>("provider_keys");
 }
 
-/** Store `value` for `key` in the OS keychain (sent once, never returned). */
+/** Store `value` for `key` in the encrypted secret store (sent once, never returned). */
 export function providerKeySet(key: string, value: string): Promise<ProviderKeys> {
   return call<ProviderKeys>("provider_key_set", { key, value });
 }
 
-/** Copy the value the app already sees (environment / login shell) into the keychain. */
+/** Copy the value the app already sees (environment / login shell) into the secret store. */
 export function providerKeySave(key: string): Promise<ProviderKeys> {
   return call<ProviderKeys>("provider_key_save", { key });
 }
 
-/** Remove `key` from the keychain. */
+/** Remove `key` from the secret store. */
 export function providerKeyRemove(key: string): Promise<ProviderKeys> {
   return call<ProviderKeys>("provider_key_remove", { key });
 }
@@ -57,15 +58,32 @@ export function providerKeyRemove(key: string): Promise<ProviderKeys> {
 /**
  * Add a provider key: its name and agents (empty = every agent; a catalog
  * key goes to the agents that accept it) are saved in settings.json, the
- * optional `value` only in the keychain (sent once, never returned).
+ * optional `value` only in the secret store (sent once, never returned).
  */
 export function keyAdd(name: string, agents: string[], value: string | null): Promise<ProviderKeys> {
   return call<ProviderKeys>("key_add", { name, agents, value });
 }
 
-/** Delete `name`'s keychain value and, for an added key, its row. */
+/** Delete `name`'s stored value and, for an added key, its row. */
 export function keyDelete(name: string): Promise<ProviderKeys> {
   return call<ProviderKeys>("key_delete", { name });
+}
+
+// ── secret store (paths, names and counts only) ──────────────────────────
+
+/** The encrypted secret store: where it is, whether it can be read, the last Keychain import. */
+export function secretStoreStatus(): Promise<SecretStoreStatus> {
+  return call<SecretStoreStatus>("secret_store_status");
+}
+
+/** Delete the vault and its key: every stored provider key and secret is gone. */
+export function secretStoreReset(): Promise<SecretStoreStatus> {
+  return call<SecretStoreStatus>("secret_store_reset");
+}
+
+/** Import what earlier versions kept in the OS keychain (the retry). */
+export function secretStoreImportKeychain(): Promise<SecretStoreStatus> {
+  return call<SecretStoreStatus>("secret_store_import_keychain");
 }
 
 // ── storage ──────────────────────────────────────────────────────────────

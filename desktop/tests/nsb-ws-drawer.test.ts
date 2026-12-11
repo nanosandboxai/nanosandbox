@@ -71,7 +71,7 @@ function handlers(over: IpcHandlers = {}): IpcHandlers {
     pane_changed_files: () => FILES,
     pane_mcp: () => [{ name: "github", enabled: true, command: "github-mcp" }],
     sandbox_env_get: () => ENV,
-    env_vars_get: () => ({ vars: [], store: "macOS Keychain", import_login_shell: false, login_shell: { ran: false, imported: [], error: null } }),
+    env_vars_get: () => ({ vars: [], store: "encrypted secret store", import_login_shell: false, login_shell: { ran: false, imported: [], error: null } }),
     snapshot_list: () => [
       { id: "a", sandbox: "claude-3cf31efa", image: "i", created_at_ms: 1, includes_memory: false },
       { id: "b", sandbox: "claude-3cf31efa", image: "i", created_at_ms: 2, includes_memory: false }
@@ -162,7 +162,7 @@ describe("nsb-ws-drawer", () => {
     await el.updateComplete;
     expect(open()).toEqual(["Environment"]);
     const env = r.querySelector<NsbPanelEnv>("nsb-panel-env");
-    expect([env?.sandbox, env?.env?.own.length, env?.store]).toEqual(["claude-3cf31efa", 1, "macOS Keychain"]);
+    expect([env?.sandbox, env?.env?.own.length, env?.store]).toEqual(["claude-3cf31efa", 1, "encrypted secret store"]);
     el.sheet = null;
     chips[1]?.click();
     await el.updateComplete;

@@ -3,7 +3,7 @@ import type { CustomKey } from "./CustomKey";
 
 /**
  * Provider keys: where agent creation may look besides the app's own
- * environment and the keychain.
+ * environment and the secret store.
  */
 export type KeySettings = { 
 /**
@@ -13,6 +13,6 @@ export type KeySettings = {
 import_login_shell: boolean, 
 /**
  * Provider keys the user added in Settings (names and agents only: a
- * value lives in the OS keychain).
+ * value lives in the encrypted secret store).
  */
 custom: Array<CustomKey>, };

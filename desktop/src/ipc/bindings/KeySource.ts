@@ -3,4 +3,4 @@
 /**
  * Where a key's value comes from (the first source that has it).
  */
-export type KeySource = "Environment" | "LoginShell" | "Keychain" | "Missing";
+export type KeySource = "Environment" | "LoginShell" | "Stored" | "Missing";

@@ -285,7 +285,7 @@ pub fn missing_credentials(
         "This agent has no browser sign-in."
     };
     Some(format!(
-        "Agent '{agent}' is missing credentials: set one of {} in Settings → Provider keys (saved in the OS keychain), in the environment the app was started from, or in an env file. {why}",
+        "Agent '{agent}' is missing credentials: set one of {} in Settings → Provider keys (saved in the encrypted secret store), in the environment the app was started from, or in an env file. {why}",
         keys.join(", ")
     ))
 }
@@ -306,7 +306,7 @@ pub struct EnvLayers {
 
 /// The agent's environment. Later layers win: the app-wide variables
 /// (`layers.app`), then the agent's credential keys `host` finds (the key
-/// resolver: app env → login shell → keychain) and the keys the user added
+/// resolver: app env → login shell → secret store) and the keys the user added
 /// (`custom`) that pass to this agent, then the sandbox's env file, then its
 /// own variables (`layers.sandbox`), then Goose's provider/model, then the
 /// explicitly picked `use_env` keys.
@@ -352,7 +352,7 @@ pub fn agent_env(
     }
     if !missing.is_empty() {
         return Err(conflict(format!(
-            "environment key(s) not found in the app's environment, login shell or keychain: {}",
+            "environment key(s) not found in the app's environment, login shell or secret store: {}",
             missing.join(", ")
         )));
     }

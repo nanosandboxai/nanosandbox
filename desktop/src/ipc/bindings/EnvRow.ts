@@ -7,6 +7,6 @@ import type { EnvSource } from "./EnvSource";
  */
 export type EnvRow = { name: string, value: string | null, secret: boolean, source: EnvSource, 
 /**
- * A secret whose value is not in the keychain (set it again).
+ * A secret whose value is not in the secret store (set it again).
  */
 missing: boolean, };

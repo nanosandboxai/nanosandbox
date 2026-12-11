@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderKeys } from "../src/ipc/bindings/ProviderKeys";
+import type { SecretStoreStatus } from "../src/ipc/bindings/SecretStoreStatus";
 import { clearIpc, savedSettings, stubIpc } from "./support/ipc";
 import "../src/components/nsb-settings-keys";
 import type { NsbSettingsKeys } from "../src/components/nsb-settings-keys";
@@ -19,10 +20,10 @@ const VALUE = "sk-ant-typed-in-the-field";
 function keysData(over: Partial<ProviderKeys> = {}): ProviderKeys {
   return {
     rows: [
-      { key: "ANTHROPIC_API_KEY", used_by: ["claude", "goose"], source: "Keychain", in_keychain: true, added: false },
-      { key: "GEMINI_API_KEY", used_by: ["gemini"], source: "Missing", in_keychain: false, added: false },
-      { key: "OPENAI_API_KEY", used_by: ["codex", "aider"], source: "Environment", in_keychain: false, added: false },
-      { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"], source: "LoginShell", in_keychain: false, added: false }
+      { key: "ANTHROPIC_API_KEY", used_by: ["claude", "goose"], source: "Stored", stored: true, added: false },
+      { key: "GEMINI_API_KEY", used_by: ["gemini"], source: "Missing", stored: false, added: false },
+      { key: "OPENAI_API_KEY", used_by: ["codex", "aider"], source: "Environment", stored: false, added: false },
+      { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"], source: "LoginShell", stored: false, added: false }
     ],
     catalog: [
       { key: "ANTHROPIC_API_KEY", used_by: ["claude", "goose"] },
@@ -32,20 +33,35 @@ function keysData(over: Partial<ProviderKeys> = {}): ProviderKeys {
       { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"] }
     ],
     agents: ["claude", "codex", "gemini", "goose"],
-    store: "macOS Keychain",
+    store: "encrypted secret store",
     import_login_shell: false,
     login_shell: { ran: false, imported: [], error: null },
     ...over
   };
 }
 
-/** An added key (Add key) in the keychain, and one without a value. */
+/** An added key (Add key) in the secret store, and one without a value. */
 const ADDED: ProviderKeys["rows"] = [
-  { key: "MY_PROXY_TOKEN", used_by: [], source: "Keychain", in_keychain: true, added: true },
-  { key: "TEAM_TOKEN", used_by: ["claude"], source: "Missing", in_keychain: false, added: true }
+  { key: "MY_PROXY_TOKEN", used_by: [], source: "Stored", stored: true, added: true },
+  { key: "TEAM_TOKEN", used_by: ["claude"], source: "Missing", stored: false, added: true }
 ];
 
+/** The secret store as `secret_store_status` reports it (paths, counts, names only). */
+function vaultData(over: Partial<SecretStoreStatus> = {}): SecretStoreStatus {
+  return {
+    label: "encrypted secret store",
+    vault: "/home/u/.nanosandbox/desktop/secrets.vault",
+    key_file: "/home/u/.nanosandbox/desktop/secrets.key",
+    count: 2,
+    problem: null,
+    keychain: { ran: true, at_ms: 1, imported: ["ANTHROPIC_API_KEY", "env:GH_TOKEN", "OPENAI_API_KEY"], failed: [], error: null },
+    importing: false,
+    ...over
+  };
+}
+
 interface Calls {
+  store: string[];
   set: unknown[];
   save: unknown[];
   remove: unknown[];
@@ -54,9 +70,19 @@ interface Calls {
   del: unknown[];
 }
 
-function backend(data = keysData()): Calls {
-  const calls: Calls = { set: [], save: [], remove: [], patches: [], add: [], del: [] };
+function backend(data = keysData(), vault = vaultData()): Calls {
+  const calls: Calls = { store: [], set: [], save: [], remove: [], patches: [], add: [], del: [] };
   stubIpc({
+    secret_store_status: () => vault,
+    secret_store_reset: () => {
+      calls.store.push("reset");
+      return vaultData({ count: 0 });
+    },
+    secret_store_import_keychain: () => {
+      calls.store.push("import");
+      if (vault.keychain.error) throw { code: "Conflict", message: "Could not import 1 secret from the Keychain (keychain read X: denied); imported 0." };
+      return vaultData();
+    },
     key_add: (a) => {
       calls.add.push(a);
       return data;
@@ -140,18 +166,18 @@ describe("provider keys section", () => {
       ];
     });
     expect(rows).toEqual([
-      ["ANTHROPIC_API_KEY", "claude, goose", "keychain", "Edit Remove"],
+      ["ANTHROPIC_API_KEY", "claude, goose", "stored", "Edit Remove"],
       ["GEMINI_API_KEY", "gemini", "missing", "Set key"],
-      ["OPENAI_API_KEY", "codex, aider", "environment", "Save to Keychain"],
-      ["OPENROUTER_API_KEY", "goose, opencode", "login-shell", "Save to Keychain"]
+      ["OPENAI_API_KEY", "codex, aider", "environment", "Save"],
+      ["OPENROUTER_API_KEY", "goose, opencode", "login-shell", "Save"]
     ]);
-    expect(SOURCE_CHIP).toEqual({ Keychain: "keychain", Environment: "environment", LoginShell: "login-shell", Missing: "missing" });
+    expect(SOURCE_CHIP).toEqual({ Stored: "stored", Environment: "environment", LoginShell: "login-shell", Missing: "missing" });
     // The kit's source chips carry the Variant A tones, marks and labels.
     const chip = row(el, "GEMINI_API_KEY")?.querySelector<NsbChip>("nsb-chip");
     await chip?.updateComplete;
     expect([chip?.tone, text(chip?.shadowRoot?.querySelector("span")), chip?.shadowRoot?.querySelector("slot")?.textContent]).toEqual(["error", "○", "Missing"]);
     expect(btn(el, "Remove ANTHROPIC_API_KEY")?.getAttribute("variant")).toBe("danger");
-    expect(el.shadowRoot?.querySelector("nsb-section")?.sub).toContain("Stored in your macOS Keychain");
+    expect(el.shadowRoot?.querySelector("nsb-section")?.sub).toContain("Stored encrypted by Nanosandbox");
     // The login-shell import and the resolution order moved to Settings → Environment.
     expect(env(el)).toBeNull();
   });
@@ -175,7 +201,7 @@ describe("provider keys section", () => {
     await vi.waitFor(() => expect(calls.set).toEqual([{ key: "GEMINI_API_KEY", value: VALUE }]));
     await vi.waitFor(() => expect(el.editing).toBe(false));
     expect(el.shadowRoot?.innerHTML).not.toContain(VALUE);
-    expect(noticeTitle()).toBe("GEMINI_API_KEY saved to the macOS Keychain");
+    expect(noticeTitle()).toBe("GEMINI_API_KEY saved to the encrypted secret store");
     expect(noticesText()).not.toContain(VALUE);
   });
 
@@ -197,9 +223,10 @@ describe("provider keys section", () => {
 
   it("a_failed_save_keeps_the_error_in_the_dialog", async () => {
     stubIpc({
+      secret_store_status: () => vaultData(),
       provider_keys: () => keysData(),
       provider_key_set: () => {
-        throw { code: "Conflict", message: "Keychain write GEMINI_API_KEY: denied." };
+        throw { code: "Conflict", message: "Secret store write GEMINI_API_KEY: denied." };
       }
     });
     const el = await mount();
@@ -209,7 +236,7 @@ describe("provider keys section", () => {
     if (!input) throw new Error("no value field");
     input.value = VALUE;
     saveBtn(el)?.click();
-    await vi.waitFor(() => expect(text(formDialog(el)?.querySelector('[role="alert"]'))).toBe("Keychain write GEMINI_API_KEY: denied."));
+    await vi.waitFor(() => expect(text(formDialog(el)?.querySelector('[role="alert"]'))).toBe("Secret store write GEMINI_API_KEY: denied."));
     expect(formDialog(el)?.open).toBe(true);
     expect(input.value).toBe("");
     expect(el.shadowRoot?.querySelector('nsb-section > [role="alert"]')).toBeNull();
@@ -217,8 +244,9 @@ describe("provider keys section", () => {
 
   it("a_failed_add_reloads_the_list", async () => {
     let loads = 0;
-    const half = keysData({ rows: [...keysData().rows, { key: "MY_PROXY_TOKEN", used_by: [], source: "Missing", in_keychain: false, added: true }] });
+    const half = keysData({ rows: [...keysData().rows, { key: "MY_PROXY_TOKEN", used_by: [], source: "Missing", stored: false, added: true }] });
     stubIpc({
+      secret_store_status: () => vaultData(),
       provider_keys: () => (++loads === 1 ? keysData() : half),
       key_add: () => {
         throw { code: "Conflict", message: "MY_PROXY_TOKEN was added, but its value was not saved: denied" };
@@ -241,6 +269,7 @@ describe("provider keys section", () => {
     const sets: unknown[] = [];
     const pending: { finish?: () => void } = {};
     stubIpc({
+      secret_store_status: () => vaultData(),
       provider_keys: () => keysData(),
       provider_key_set: (a) => {
         sets.push(a);
@@ -354,7 +383,7 @@ describe("provider keys section", () => {
     saveBtn(el)?.click();
     expect(value.value).toBe("");
     await vi.waitFor(() => expect(calls.add).toEqual([{ name: "MY_PROXY_TOKEN", agents: ["claude", "codex"], value: VALUE }]));
-    await vi.waitFor(() => expect(noticeTitle()).toBe("MY_PROXY_TOKEN added and its value saved to the macOS Keychain"));
+    await vi.waitFor(() => expect(noticeTitle()).toBe("MY_PROXY_TOKEN added and its value saved to the encrypted secret store"));
     expect(el.shadowRoot?.innerHTML).not.toContain(VALUE);
   });
 
@@ -364,7 +393,7 @@ describe("provider keys section", () => {
     const acts = (key: string) => [...(row(el, key)?.querySelectorAll("td.acts nsb-button") ?? [])].map((b) => text(b));
     expect(acts("MY_PROXY_TOKEN")).toEqual(["Edit", "Remove", "Delete"]);
     expect(acts("TEAM_TOKEN")).toEqual(["Set key", "Delete"]);
-    expect(acts("OPENAI_API_KEY")).toEqual(["Save to Keychain"]);
+    expect(acts("OPENAI_API_KEY")).toEqual(["Save"]);
     expect(acts("ANTHROPIC_API_KEY")).toEqual(["Edit", "Remove"]);
     expect(text(row(el, "MY_PROXY_TOKEN")?.querySelectorAll("td")[1])).toBe("All agents");
     expect(text(row(el, "TEAM_TOKEN")?.querySelectorAll("td")[1])).toBe("claude");
@@ -379,7 +408,7 @@ describe("provider keys section", () => {
     const d = dialog(el);
     if (!d) throw new Error("no dialog");
     expect([d.open, d.heading, d.tone]).toEqual([true, "Delete MY_PROXY_TOKEN?", "danger"]);
-    expect(text(d)).toContain("from the macOS Keychain and the key from this list");
+    expect(text(d)).toContain("from the encrypted secret store and the key from this list");
     d.querySelector<HTMLElement>('nsb-button[data-close="cancel"]')?.click();
     await vi.waitFor(() => expect(el.asking).toBe(false));
     expect(calls.del).toEqual([]);
@@ -426,11 +455,63 @@ describe("provider keys section", () => {
     confirm?.click();
     await vi.waitFor(() => expect(calls.remove).toEqual([{ key: "ANTHROPIC_API_KEY" }]));
 
-    btn(el, "Save OPENROUTER_API_KEY to Keychain")?.click();
+    btn(el, "Save OPENROUTER_API_KEY to the secret store")?.click();
     await el.updateComplete;
     expect([d.open, d.tone]).toEqual([true, "default"]);
     expect(text(d)).toContain("from the login shell");
     d.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(calls.save).toEqual([{ key: "OPENROUTER_API_KEY" }]));
+  });
+
+  it("secret_store_card_shows_where_and_the_last_import", async () => {
+    backend();
+    const el = await mount();
+    await vi.waitFor(() => expect(el.vault).not.toBeNull());
+    await el.updateComplete;
+    const card = el.shadowRoot?.querySelector('nsb-card[aria-label="Secret store"]');
+    expect(card?.getAttribute("hint")).toBe("Protects copies and backups of the store file; not other software running as you.");
+    expect(text(card)).toContain("secrets.vault · 2 values");
+    expect(card?.querySelector('nsb-row[label="Import from Keychain"]')?.getAttribute("help")).toBe("Imported 3 secrets");
+    expect(el.shadowRoot?.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("reset_asks_first_as_danger_then_reloads_the_keys", async () => {
+    const calls = backend();
+    const el = await mount();
+    await vi.waitFor(() => expect(el.vault).not.toBeNull());
+    await el.updateComplete;
+    [...(el.shadowRoot?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((b) => text(b) === "Reset secret store")?.click();
+    await el.updateComplete;
+    const d = dialog(el);
+    expect(d?.getAttribute("tone")).toBe("danger");
+    expect(text(d)).toContain("can't be undone");
+    expect(calls.store).toEqual([]);
+    d?.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
+    await vi.waitFor(() => expect(calls.store).toEqual(["reset"]));
+    await vi.waitFor(() => expect(noticeTitle()).toBe("Secret store reset"));
+    expect(el.vault?.count).toBe(0);
+  });
+
+  it("an_unreadable_store_is_a_page_notice_and_import_waits_for_reset", async () => {
+    backend(keysData(), vaultData({ count: null, problem: "secrets.vault could not be decrypted: it was changed, or secrets.key is not its key" }));
+    const el = await mount();
+    await vi.waitFor(() => expect(el.vault).not.toBeNull());
+    await el.updateComplete;
+    const alert = el.shadowRoot?.querySelector('[role="alert"]');
+    expect(text(alert)).toContain("The secret store can't be read: secrets.vault could not be decrypted");
+    const imp = [...(el.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>("nsb-button") ?? [])].find((b) => text(b) === "Import from Keychain");
+    expect(imp?.disabled).toBe(true);
+  });
+
+  it("a_failed_import_is_shown_and_retried_from_settings", async () => {
+    const calls = backend(keysData(), vaultData({ keychain: { ran: true, at_ms: 1, imported: [], failed: ["X"], error: "keychain read X: denied" } }));
+    const el = await mount();
+    await vi.waitFor(() => expect(el.vault).not.toBeNull());
+    await el.updateComplete;
+    const row = el.shadowRoot?.querySelector('nsb-row[label="Import from Keychain"]');
+    expect(row?.getAttribute("help")).toBe("1 could not be read (keychain read X: denied); imported 0");
+    row?.querySelector<HTMLElement>("nsb-button")?.click();
+    await vi.waitFor(() => expect(calls.store).toEqual(["import"]));
+    await vi.waitFor(() => expect(noticeTitle()).toBe("Could not import from the Keychain"));
   });
 });

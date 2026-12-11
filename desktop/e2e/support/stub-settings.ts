@@ -4,6 +4,7 @@
 import type { ApiError } from "../../src/ipc/bindings/ApiError";
 import type { ProviderKeyRow } from "../../src/ipc/bindings/ProviderKeyRow";
 import type { ProviderKeys } from "../../src/ipc/bindings/ProviderKeys";
+import type { SecretStoreStatus } from "../../src/ipc/bindings/SecretStoreStatus";
 import type { Settings } from "../../src/ipc/bindings/Settings";
 import type { SavedSettings } from "../../src/ipc/bindings/SavedSettings";
 import type { SettingsView } from "../../src/ipc/bindings/SettingsView";
@@ -62,12 +63,12 @@ function conflict(message: string): ApiError {
 /** Settings → Provider keys as sketched in settings-variants.html Variant A (names only). */
 function keyRows(): ProviderKeyRow[] {
   return [
-    { key: "ANTHROPIC_API_KEY", used_by: ["claude", "goose"], source: "Keychain", in_keychain: true, added: false },
-    { key: "OPENAI_API_KEY", used_by: ["codex", "aider"], source: "Environment", in_keychain: false, added: false },
-    { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"], source: "LoginShell", in_keychain: false, added: false },
-    { key: "GEMINI_API_KEY", used_by: ["gemini"], source: "Missing", in_keychain: false, added: false },
+    { key: "ANTHROPIC_API_KEY", used_by: ["claude", "goose"], source: "Stored", stored: true, added: false },
+    { key: "OPENAI_API_KEY", used_by: ["codex", "aider"], source: "Environment", stored: false, added: false },
+    { key: "OPENROUTER_API_KEY", used_by: ["goose", "opencode"], source: "LoginShell", stored: false, added: false },
+    { key: "GEMINI_API_KEY", used_by: ["gemini"], source: "Missing", stored: false, added: false },
     // Added in Settings (Add key), passed to every agent.
-    { key: "MY_PROXY_TOKEN", used_by: [], source: "Keychain", in_keychain: true, added: true }
+    { key: "MY_PROXY_TOKEN", used_by: [], source: "Stored", stored: true, added: true }
   ];
 }
 
@@ -119,6 +120,8 @@ export class SettingsStub {
   /** One more per save, as the core's `SettingsStore` counts them. */
   private revision = 0;
   private keys: ProviderKeyRow[] = keyRows();
+  /** Values in the stubbed secret store (paths are made up; no value is ever here). */
+  private vaultCount = 2;
   private env: EnvRow[] = envRows();
   /** Each sandbox's own variables (sandbox_env_*), and whether they changed since it was created. */
   private sandboxEnv = new Map<string, { own: EnvRow[]; pending: boolean }>([
@@ -149,13 +152,13 @@ export class SettingsStub {
   private appEnv(): AppEnv {
     return {
       vars: this.env,
-      store: "macOS Keychain",
+      store: "encrypted secret store",
       import_login_shell: this.value.keys.import_login_shell,
       login_shell: { ran: this.value.keys.import_login_shell, imported: this.value.keys.import_login_shell ? ["OPENROUTER_API_KEY"] : [], error: null }
     };
   }
 
-  /** env_var_set: add or replace (a secret's value is dropped, as the app keeps it in the keychain). */
+  /** env_var_set: add or replace (a secret's value is dropped, as the app keeps it in the secret store). */
   private setEnv(args: Record<string, unknown>): AppEnv {
     const name = String(args.name ?? "");
     const secret = args.secret === true;
@@ -175,12 +178,24 @@ export class SettingsStub {
     return this.appEnv();
   }
 
+  private secretStore(): SecretStoreStatus {
+    return {
+      label: "encrypted secret store",
+      vault: "/Users/me/.nanosandbox/desktop/secrets.vault",
+      key_file: "/Users/me/.nanosandbox/desktop/secrets.key",
+      count: this.vaultCount,
+      problem: null,
+      keychain: { ran: true, at_ms: 0, imported: ["ANTHROPIC_API_KEY", "MY_PROXY_TOKEN"], failed: [], error: null },
+      importing: false
+    };
+  }
+
   private providerKeys(): ProviderKeys {
     return {
       rows: this.keys,
       catalog: CATALOG,
       agents: ["claude", "codex", "gemini", "cursor", "goose", "opencode", "aider"],
-      store: "macOS Keychain",
+      store: "encrypted secret store",
       import_login_shell: this.value.keys.import_login_shell,
       login_shell: { ran: this.value.keys.import_login_shell, imported: this.value.keys.import_login_shell ? ["OPENROUTER_API_KEY"] : [], error: null }
     };
@@ -193,19 +208,19 @@ export class SettingsStub {
     const cat = CATALOG.find((c) => c.key === name);
     const agents = Array.isArray(args.agents) ? args.agents.map(String) : [];
     const valued = typeof args.value === "string" && args.value !== "";
-    const row: ProviderKeyRow = { key: name, used_by: cat ? cat.used_by : agents, source: valued ? "Keychain" : "Missing", in_keychain: valued, added: true };
+    const row: ProviderKeyRow = { key: name, used_by: cat ? cat.used_by : agents, source: valued ? "Stored" : "Missing", stored: valued, added: true };
     this.keys = [...this.keys, row].sort((a, b) => a.key.localeCompare(b.key));
     return this.providerKeys();
   }
 
-  /** key_delete: an added row goes; any other loses its keychain value. */
+  /** key_delete: an added row goes; any other loses its stored value. */
   private deleteKey(name: unknown): ProviderKeys {
     const row = this.keys.find((r) => r.key === name);
     if (row?.added) {
       this.keys = this.keys.filter((r) => r !== row);
       return this.providerKeys();
     }
-    return this.keyRow(name, (r) => ({ ...r, in_keychain: false, source: r.source === "Keychain" ? "Missing" : r.source }));
+    return this.keyRow(name, (r) => ({ ...r, stored: false, source: r.source === "Stored" ? "Missing" : r.source }));
   }
 
   private keyRow(key: unknown, f: (r: ProviderKeyRow) => ProviderKeyRow): ProviderKeys {
@@ -240,13 +255,22 @@ export class SettingsStub {
       }
       case "storage_summary":
         return storage();
+      case "secret_store_status":
+        return this.secretStore();
+      case "secret_store_reset":
+        // Every stored value is gone: those rows fall back to their next source.
+        this.vaultCount = 0;
+        this.keys = this.keys.map((r) => ({ ...r, stored: false, source: r.source === "Stored" ? "Missing" : r.source }));
+        return this.secretStore();
+      case "secret_store_import_keychain":
+        return this.secretStore();
       case "provider_keys":
         return this.providerKeys();
       case "provider_key_set":
       case "provider_key_save":
-        return this.keyRow(args.key, (r) => ({ ...r, in_keychain: true, source: r.source === "Missing" ? "Keychain" : r.source }));
+        return this.keyRow(args.key, (r) => ({ ...r, stored: true, source: r.source === "Missing" ? "Stored" : r.source }));
       case "provider_key_remove":
-        return this.keyRow(args.key, (r) => ({ ...r, in_keychain: false, source: r.source === "Keychain" ? "Missing" : r.source }));
+        return this.keyRow(args.key, (r) => ({ ...r, stored: false, source: r.source === "Stored" ? "Missing" : r.source }));
       case "key_add":
         return this.addKey(args);
       case "key_delete":

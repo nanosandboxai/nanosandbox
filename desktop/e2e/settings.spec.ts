@@ -77,7 +77,7 @@ test("provider_keys_never_show_a_value", async ({ page }) => {
   expect(cell && boxes[0].x >= cell.x).toBe(true);
   expect(cell && boxes[2].right <= cell.x + cell.width).toBe(true);
   await expect(keys.locator("tbody tr").first()).toContainText("ANTHROPIC_API_KEY");
-  await expect(keys.locator("tbody tr").first()).toContainText("Keychain");
+  await expect(keys.locator("tbody tr").first()).toContainText("Stored");
   await view.getByRole("button", { name: "Set key GEMINI_API_KEY" }).click();
   const form = page.getByRole("dialog", { name: "Set GEMINI_API_KEY" });
   await expect(form).toBeVisible();
@@ -86,7 +86,7 @@ test("provider_keys_never_show_a_value", async ({ page }) => {
   await field.fill("sk-typed-value");
   await field.press("Enter");
   await expect(form).toBeHidden();
-  await expect(page.locator("nsb-toaster nsb-toast")).toContainText("GEMINI_API_KEY saved to the macOS Keychain");
+  await expect(page.locator("nsb-toaster nsb-toast")).toContainText("GEMINI_API_KEY saved to the encrypted secret store");
   await expect(view).not.toContainText("sk-typed-value");
   // The login-shell import and the resolution order live in Settings → Environment.
   await expect(view.getByRole("region", { name: "Environment" })).toHaveCount(0);
@@ -97,6 +97,21 @@ test("provider_keys_never_show_a_value", async ({ page }) => {
   await expect(confirm).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(confirm).toBeHidden();
+});
+
+test("secret_store_reset_asks_first_and_empties_the_store", async ({ page }) => {
+  const view = await openSettings(page, "keys");
+  const card = view.getByRole("region", { name: "Secret store" });
+  await expect(card).toContainText("secrets.vault · 2 values");
+  await expect(card).toContainText("Imported 2 secrets");
+  await view.getByRole("button", { name: "Reset secret store" }).click();
+  const confirm = page.getByRole("alertdialog", { name: "Reset the secret store?" });
+  await expect(confirm).toBeVisible();
+  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Reset secret store" }).click();
+  await expect(page.locator("nsb-toaster nsb-toast")).toContainText("Secret store reset");
+  await expect(card).toContainText("secrets.vault · 0 values");
+  const keys = view.getByRole("region", { name: "Keys" });
+  await expect(keys.locator("tbody tr").filter({ hasText: "ANTHROPIC_API_KEY" })).toContainText("Missing");
 });
 
 test("provider_keys_add_a_custom_key_and_delete_it", async ({ page }) => {
@@ -118,7 +133,7 @@ test("provider_keys_add_a_custom_key_and_delete_it", async ({ page }) => {
   await expect(form).toBeHidden();
   const added = keys.locator("tbody tr").filter({ hasText: "TEAM_TOKEN" });
   await expect(added).toContainText("claude");
-  await expect(added).toContainText("Keychain");
+  await expect(added).toContainText("Stored");
   await expect(view).not.toContainText("sk-typed-custom");
 
   await view.getByRole("button", { name: "Delete TEAM_TOKEN" }).click();

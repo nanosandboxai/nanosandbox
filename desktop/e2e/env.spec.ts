@@ -17,7 +17,7 @@ test("add_an_app_wide_variable_and_never_see_a_secret", async ({ page }) => {
   // A secret shows a lock and a mask, never its value.
   await expect(vars.locator('table[aria-label="Variables"] > tbody > tr').first()).toContainText("GITHUB_TOKEN");
   await expect(vars.locator('table[aria-label="Variables"] > tbody > tr').first()).toContainText("••••••••");
-  await expect(view.getByRole("region", { name: "Where values come from" })).toContainText("app-wide → provider keys (app env → login shell → Keychain) → sandbox env file → sandbox variables → --use-env");
+  await expect(view.getByRole("region", { name: "Where values come from" })).toContainText("app-wide → provider keys (app env → login shell → secret store) → sandbox env file → sandbox variables → --use-env");
   await expect(view.getByRole("switch", { name: "Import from login shell" })).toHaveAttribute("aria-checked", "true");
 
   await vars.getByRole("button", { name: "Add variable" }).click();
@@ -32,7 +32,7 @@ test("add_an_app_wide_variable_and_never_see_a_secret", async ({ page }) => {
   await value.fill("tok-typed-secret");
   await form.locator("nsb-button", { hasText: "Add variable" }).click();
   await expect(form).toHaveJSProperty("open", false);
-  await expect(page.locator("nsb-toaster nsb-toast")).toContainText("API_TOKEN added; its value is in the macOS Keychain");
+  await expect(page.locator("nsb-toaster nsb-toast")).toContainText("API_TOKEN added; its value is in the encrypted secret store");
   await expect(vars.locator('table[aria-label="Variables"] > tbody > tr')).toHaveCount(4);
   await expect(view).not.toContainText("tok-typed-secret");
 });

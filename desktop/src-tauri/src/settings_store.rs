@@ -14,7 +14,7 @@
 //! notice the user sees.
 //!
 //! Secrets are never stored here: provider key values and secret
-//! environment variable values live in the OS keychain ([`crate::keys`],
+//! environment variable values live in the encrypted secret store ([`crate::keys`],
 //! [`crate::env_vars`]).
 
 use std::collections::BTreeMap;
@@ -87,7 +87,7 @@ pub struct SandboxDefaults {
 }
 
 /// Provider keys: where agent creation may look besides the app's own
-/// environment and the keychain.
+/// environment and the secret store.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
@@ -96,7 +96,7 @@ pub struct KeySettings {
     /// names from it (off by default).
     pub import_login_shell: bool,
     /// Provider keys the user added in Settings (names and agents only: a
-    /// value lives in the OS keychain).
+    /// value lives in the encrypted secret store).
     pub custom: Vec<CustomKey>,
     /// Fields this app does not know (a newer app wrote them): kept as they
     /// are and written back unchanged.
@@ -154,7 +154,7 @@ fn tolerant_keys(saved: Option<&Value>, notices: &mut Vec<String>) -> Option<Val
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct EnvSettings {
     /// The variables, in the order they were added. A secret's value lives
-    /// only in the OS keychain (account `env:<NAME>`), never here.
+    /// only in the encrypted secret store (account `env:<NAME>`), never here.
     pub vars: Vec<EnvEntry>,
     /// Fields this app does not know (a newer app wrote them): kept as they
     /// are and written back unchanged.
@@ -171,7 +171,7 @@ pub struct EnvSettings {
 pub struct EnvEntry {
     pub name: String,
     /// The value of a non-secret variable; always `None` for a secret (its
-    /// value is in the keychain).
+    /// value is in the secret store).
     pub value: Option<String>,
     pub secret: bool,
     /// Fields this app does not know (a newer app wrote them): kept as they
@@ -826,7 +826,7 @@ pub fn patched(current: &Settings, patch: &Value) -> Result<Settings, ApiError> 
 /// `patch` for `settings_set`: added provider keys (`keys.custom`) change
 /// only through `key_add` / `key_delete`, which keep the key resolver in
 /// step, and environment variables (`env.vars`) only through the env
-/// commands, which keep the keychain in step; a generic patch that would
+/// commands, which keep the secret store in step; a generic patch that would
 /// change either is a `Conflict`.
 pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiError> {
     let next = patched(current, patch)?;

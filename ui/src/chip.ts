@@ -2,11 +2,11 @@ import { LitElement, css, html, nothing } from "lit";
 import { interaction, tokens } from "./internal/styles";
 
 export type ChipTone = "ok" | "warn" | "error" | "info" | "neutral";
-export type ChipSource = "keychain" | "environment" | "login-shell" | "missing";
+export type ChipSource = "stored" | "environment" | "login-shell" | "missing";
 
 /** Settings credential sources: tone, label and the filled / hollow mark. */
 const SOURCES: Record<ChipSource, [ChipTone, string, string]> = {
-  keychain: ["ok", "Keychain", "●"],
+  stored: ["ok", "Stored", "●"],
   environment: ["info", "Environment", "●"],
   "login-shell": ["info", "Login shell", "●"],
   missing: ["error", "Missing", "○"]
@@ -15,7 +15,7 @@ const SOURCES: Record<ChipSource, [ChipTone, string, string]> = {
 /**
  * `<nsb-chip tone="ok">running</nsb-chip>`: a mono 10.5 px label. Tones ok /
  * warn / error / info / neutral (default); `variant="soft"` adds a tint.
- * `source="keychain|environment|login-shell|missing"` is the Settings
+ * `source="stored|environment|login-shell|missing"` is the Settings
  * credential-source chip (tone, mark and label preset; slotted text
  * overrides the label). Colour never carries the meaning alone: the text does.
  * `interactive` makes it a button (a count that opens a sheet): one tab

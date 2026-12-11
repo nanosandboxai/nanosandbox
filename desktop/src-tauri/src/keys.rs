@@ -3,8 +3,8 @@
 //!
 //! A key's value is looked up, in order, in the app's own environment, the
 //! environment imported from the login shell (opt-in, [`import_login_shell`])
-//! and the OS secure store (macOS Keychain / Linux Secret Service, service
-//! [`KEYCHAIN_SERVICE`], account = the key name). A sandbox's own env file and
+//! and the app's own encrypted secret store ([`crate::vault`], account = the
+//! key name). A sandbox's own env file and
 //! `--use-env` picks come before all of these (`new_agent::agent_env`).
 //!
 //! The Settings page lists [`COMMON_KEYS`], every other catalog key that
@@ -13,9 +13,10 @@
 //! is listed or not.
 //!
 //! Values stay in this process: no DTO carries one, nothing logs one, and
-//! the app never writes one to a file. The same store also holds the secret
-//! environment variables ([`crate::env_vars`]). The secure store sits behind
-//! [`SecretStore`]; tests use [`MemoryStore`], never the real keychain.
+//! the app writes one only into the encrypted store. The same store also
+//! holds the secret environment variables ([`crate::env_vars`]). It sits
+//! behind [`SecretStore`]; tests use [`MemoryStore`] or a vault in a temp
+//! dir, never the real one.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -30,79 +31,52 @@ use ts_rs::TS;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::settings_store::{CustomKey, SettingsStore};
 
-/// The keychain service name every provider key is saved under.
-pub const KEYCHAIN_SERVICE: &str = "ai.nanosandbox.desktop";
 /// How long the login shell may take to print its environment.
 pub const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(3);
 
 // ── Secure store ──────────────────────────────────────────────────────────
 
-/// The OS secure store, as the resolver needs it. Errors are messages that
-/// never contain a value.
+/// Where secret values live, as the resolver needs it: the app's own
+/// encrypted store ([`crate::vault::VaultStore`]) in the app, [`MemoryStore`]
+/// in tests. Errors are messages that never contain a value.
 pub trait SecretStore: Send + Sync {
     fn get(&self, key: &str) -> Result<Option<String>, String>;
     fn set(&self, key: &str, value: &str) -> Result<(), String>;
     /// `true` when there was an entry to remove.
     fn remove(&self, key: &str) -> Result<bool, String>;
-    /// What the Settings page calls it ("macOS Keychain").
+    /// What the Settings page calls it ("encrypted secret store").
     fn label(&self) -> &'static str;
-}
-
-/// The real store (`keyring`): macOS Keychain or Linux Secret Service.
-pub struct KeyringStore(());
-
-impl KeyringStore {
-    /// The app's store. Tests must use [`MemoryStore`]: constructing this in
-    /// a test build panics, so no test can reach the real keychain. (No
-    /// `Default`: building one must be this explicit call.)
-    #[allow(clippy::new_without_default)]
-    pub fn new() -> Self {
-        #[cfg(test)]
-        panic!("tests must not touch the real keychain: use keys::MemoryStore");
-        #[cfg(not(test))]
-        Self(())
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    fn entry(key: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new(KEYCHAIN_SERVICE, key).map_err(|e| format!("keychain entry {key}: {e}"))
+    /// Which of `keys` hold a non-empty value (one read for many).
+    fn present(&self, keys: &[String]) -> Result<HashSet<String>, String> {
+        let mut out = HashSet::new();
+        for key in keys {
+            if self.get(key)?.is_some_and(|v| !v.is_empty()) {
+                out.insert(key.clone());
+            }
+        }
+        Ok(out)
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-impl SecretStore for KeyringStore {
+impl<T: SecretStore + ?Sized> SecretStore for std::sync::Arc<T> {
     fn get(&self, key: &str) -> Result<Option<String>, String> {
-        match Self::entry(key)?.get_password() {
-            Ok(v) => Ok(Some(v)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(format!("keychain read {key}: {e}")),
-        }
+        (**self).get(key)
     }
-
     fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        Self::entry(key)?
-            .set_password(value)
-            .map_err(|e| format!("keychain write {key}: {e}"))
+        (**self).set(key, value)
     }
-
     fn remove(&self, key: &str) -> Result<bool, String> {
-        match Self::entry(key)?.delete_credential() {
-            Ok(()) => Ok(true),
-            Err(keyring::Error::NoEntry) => Ok(false),
-            Err(e) => Err(format!("keychain remove {key}: {e}")),
-        }
+        (**self).remove(key)
     }
-
     fn label(&self) -> &'static str {
-        if cfg!(target_os = "macos") {
-            "macOS Keychain"
-        } else {
-            "Secret Service"
-        }
+        (**self).label()
+    }
+    fn present(&self, keys: &[String]) -> Result<HashSet<String>, String> {
+        (**self).present(keys)
     }
 }
 
-/// An in-memory store: every test's keychain.
+/// An in-memory store: every test's secret store.
 #[derive(Default)]
 pub struct MemoryStore(Mutex<HashMap<String, String>>);
 
@@ -124,7 +98,7 @@ impl SecretStore for MemoryStore {
         Ok(self.map().remove(key).is_some())
     }
     fn label(&self) -> &'static str {
-        "test keychain"
+        "test store"
     }
 }
 
@@ -208,8 +182,8 @@ pub enum KeySource {
     Environment,
     /// Imported from the login shell at launch.
     LoginShell,
-    /// The OS secure store.
-    Keychain,
+    /// The app's encrypted secret store.
+    Stored,
     Missing,
 }
 
@@ -227,11 +201,11 @@ pub struct LoginShellStatus {
 
 type EnvLookup = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// One log line for keychain reads that failed in a request (names only).
+/// One log line for secret-store reads that failed in a request (names only).
 fn log_failures(failed: &[String]) {
     if !failed.is_empty() {
         eprintln!(
-            "nanosb-desktop: could not read from the keychain: {}",
+            "nanosb-desktop: could not read from the secret store: {}",
             failed.join(", ")
         );
     }
@@ -253,7 +227,7 @@ impl KeyLookup<'_> {
         let r = self.resolver;
         let v = (r.env)(key).or_else(|| r.shell(key)).or_else(|| {
             r.is_known(key)
-                .then(|| r.keychain(key, &mut self.failed.borrow_mut()))
+                .then(|| r.stored(key, &mut self.failed.borrow_mut()))
                 .flatten()
         });
         self.cache.borrow_mut().insert(key.to_string(), v.clone());
@@ -270,8 +244,8 @@ impl Drop for KeyLookup<'_> {
 /// [`KeyResolver::status`]: key sources for one request.
 pub struct KeyStatus<'a> {
     resolver: &'a KeyResolver,
-    /// Known and added key names the keychain holds (read once each).
-    keychain: HashSet<String>,
+    /// Known and added key names the secret store holds (one read).
+    stored: HashSet<String>,
 }
 
 impl KeyStatus<'_> {
@@ -281,8 +255,8 @@ impl KeyStatus<'_> {
             KeySource::Environment
         } else if self.resolver.shell(key).is_some() {
             KeySource::LoginShell
-        } else if self.keychain.contains(key) {
-            KeySource::Keychain
+        } else if self.stored.contains(key) {
+            KeySource::Stored
         } else {
             KeySource::Missing
         }
@@ -292,9 +266,9 @@ impl KeyStatus<'_> {
         self.source(key) != KeySource::Missing
     }
 
-    /// Whether the keychain holds `key` (whatever comes first).
-    pub fn in_keychain(&self, key: &str) -> bool {
-        self.keychain.contains(key)
+    /// Whether the secret store holds `key` (whatever comes first).
+    pub fn stored(&self, key: &str) -> bool {
+        self.stored.contains(key)
     }
 }
 
@@ -374,8 +348,8 @@ impl KeyResolver {
             .cloned()
     }
 
-    /// One keychain read; a failure is recorded (by name) for one log line.
-    fn keychain(&self, key: &str, failed: &mut Vec<String>) -> Option<String> {
+    /// One secret-store read; a failure is recorded (by name) for one log line.
+    fn stored(&self, key: &str, failed: &mut Vec<String>) -> Option<String> {
         match self.store.get(key) {
             Ok(v) => v.filter(|v| !v.is_empty()),
             Err(_) => {
@@ -386,7 +360,7 @@ impl KeyResolver {
     }
 
     /// Value lookups for one request (agent creation): app env → login
-    /// shell → keychain, each key read from the keychain at most once.
+    /// shell → secret store, each key read from the store at most once.
     pub fn lookup(&self) -> KeyLookup<'_> {
         KeyLookup {
             resolver: self,
@@ -395,20 +369,23 @@ impl KeyResolver {
         }
     }
 
-    /// Where every key comes from, for one request: the keychain is read
-    /// once per known or added key name, up front, and every status question
-    /// is answered from that snapshot.
+    /// Where every key comes from, for one request: the secret store is
+    /// read once, up front, for every known or added key name, and every
+    /// status question is answered from that snapshot. A store that cannot
+    /// be read counts as holding nothing here (logged; Settings shows the
+    /// problem and its Reset) — writes still fail, so nothing is lost.
     pub fn status(&self) -> KeyStatus<'_> {
-        let mut failed = Vec::new();
-        let keychain = self
-            .names()
-            .into_iter()
-            .filter(|key| self.keychain(key, &mut failed).is_some())
-            .collect();
-        log_failures(&failed);
+        let names: Vec<String> = self.names().into_iter().collect();
+        let stored = match self.store.present(&names) {
+            Ok(stored) => stored,
+            Err(e) => {
+                eprintln!("nanosb-desktop: could not read the secret store: {e}");
+                HashSet::new()
+            }
+        };
         KeyStatus {
             resolver: self,
-            keychain,
+            stored,
         }
     }
 
@@ -422,7 +399,7 @@ impl KeyResolver {
         self.store.as_ref()
     }
 
-    /// Save `value` for a known or added key name in the keychain.
+    /// Save `value` for a known or added key name in the secret store.
     pub fn set(&self, key: &str, value: &str) -> Result<(), String> {
         self.check_known(key)?;
         check_value(key, value)?;
@@ -430,8 +407,8 @@ impl KeyResolver {
     }
 
     /// Copy the value the app currently resolves from the environment or
-    /// the login shell into the keychain (the value never leaves Rust).
-    pub fn save_to_keychain(&self, key: &str) -> Result<(), String> {
+    /// the login shell into the secret store (the value never leaves Rust).
+    pub fn save_to_store(&self, key: &str) -> Result<(), String> {
         self.check_known(key)?;
         let value = (self.env)(key)
             .or_else(|| self.shell(key))
@@ -474,7 +451,7 @@ impl KeyResolver {
     }
 }
 
-/// A value the keychain may hold: not blank, one line. The message names
+/// A value the secret store may hold: not blank, one line. The message names
 /// the key, never the value.
 fn check_value(key: &str, value: &str) -> Result<(), String> {
     if value.trim().is_empty() {
@@ -493,7 +470,7 @@ fn conflict(msg: String) -> ApiError {
 
 /// Add a provider key (Settings → Add key): record its name and agents in
 /// `settings.json` and, when `value` is given, store the value in the
-/// keychain. A catalog key passes to the agents that accept it (`agents` is
+/// secret store. A catalog key passes to the agents that accept it (`agents` is
 /// ignored); another name passes to `agents` (empty = every agent). A name
 /// that is already listed (common, added, or a catalog key that has a value)
 /// is refused. The `keys.custom` change is one read-modify-write under the
@@ -562,8 +539,8 @@ pub fn add_key(
 
 /// Delete a provider key (Settings → Delete / Remove): for an added key its
 /// entry in `settings.json` goes first (a read-only file fails before the
-/// value is touched), then its keychain value; any other key loses its
-/// keychain value only (`NotFound` when there was none).
+/// value is touched), then its stored value; any other key loses its
+/// stored value only (`NotFound` when there was none).
 pub fn delete_key(
     resolver: &KeyResolver,
     settings: &SettingsStore,
@@ -574,7 +551,7 @@ pub fn delete_key(
         if !resolver.store.remove(name).map_err(conflict)? {
             return Err(ApiError::new(
                 ApiErrorCode::NotFound,
-                format!("{name} is not in the keychain"),
+                format!("{name} is not in the secret store"),
             ));
         }
         return Ok(());
@@ -592,7 +569,7 @@ pub fn delete_key(
     resolver.set_custom(next.keys.custom);
     resolver.store.remove(name).map_err(|e| {
         conflict(format!(
-            "{name} was removed from the list, but its keychain value was not: {e}"
+            "{name} was removed from the list, but its stored value was not: {e}"
         ))
     })?;
     Ok(())
@@ -609,8 +586,8 @@ pub struct ProviderKeyRow {
     /// is passed to (empty = every agent).
     pub used_by: Vec<String>,
     pub source: KeySource,
-    /// The keychain holds it (it may still come from an earlier source).
-    pub in_keychain: bool,
+    /// The secret store holds it (it may still come from an earlier source).
+    pub stored: bool,
     /// The user added it (Add key): it can be deleted from the list.
     pub added: bool,
 }
@@ -632,7 +609,7 @@ pub struct ProviderKeys {
     pub catalog: Vec<CatalogKey>,
     /// The agents an added key can be passed to (`/add` names).
     pub agents: Vec<String>,
-    /// "macOS Keychain" / "Secret Service".
+    /// What the store is called ("encrypted secret store").
     pub store: String,
     pub import_login_shell: bool,
     pub login_shell: LoginShellStatus,
@@ -649,7 +626,7 @@ pub fn overview(resolver: &KeyResolver, import_login_shell: bool) -> ProviderKey
         key: key.to_string(),
         used_by,
         source: status.source(key),
-        in_keychain: status.in_keychain(key),
+        stored: status.stored(key),
         added,
     };
     for (key, used_by) in &catalog {

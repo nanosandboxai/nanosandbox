@@ -11,7 +11,7 @@ export const RESERVED_NAMES = ["PATH", "HOME", "USER", "SHELL", "TERM", "LANG", 
 export const ENV_VALUE_MAX = 32 * 1024;
 
 /** How new sandboxes merge their environment, later wins (new_agent.rs `agent_env`). */
-export const RESOLUTION_ORDER = "app-wide → provider keys (app env → login shell → Keychain) → sandbox env file → sandbox variables → --use-env";
+export const RESOLUTION_ORDER = "app-wide → provider keys (app env → login shell → secret store) → sandbox env file → sandbox variables → --use-env";
 
 /** What a sandbox's editor says once a change is saved but not applied yet. */
 export const APPLIES_ON_RECREATE = "Saved. Applies when you recreate the sandbox.";

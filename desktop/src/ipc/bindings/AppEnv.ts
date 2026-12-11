@@ -7,6 +7,6 @@ import type { LoginShellStatus } from "./LoginShellStatus";
  */
 export type AppEnv = { vars: Array<EnvRow>, 
 /**
- * "macOS Keychain" / "Secret Service".
+ * What the store is called ("encrypted secret store").
  */
 store: string, import_login_shell: boolean, login_shell: LoginShellStatus, };

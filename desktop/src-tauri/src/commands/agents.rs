@@ -20,7 +20,7 @@ use crate::recent::{self, RecentProject};
 use crate::settings_store::SettingsStore;
 
 /// One credential key an agent accepts, and whether agent creation can find
-/// a value for it (app env, login shell or keychain). Never carries the value.
+/// a value for it (app env, login shell or secret store). Never carries the value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct ProviderStatus {
@@ -262,7 +262,7 @@ pub(crate) fn spawn_create(
 
 /// Whether agent creation can find a value for each key: an app-wide
 /// variable (Settings → Environment), or the key resolver (app env → login
-/// shell → keychain). Names only; values stay in Rust.
+/// shell → secret store). Names only; values stay in Rust.
 fn key_finder(app: &AppHandle) -> impl Fn(&str) -> bool + '_ {
     let keys = app.state::<super::keys::Keys>().inner();
     let app_wide = env_vars::app_names(&app.state::<SettingsStore>(), keys.secrets());
@@ -297,7 +297,7 @@ pub fn agent_add_command(req: NewAgentReq) -> Result<String, ApiError> {
 }
 
 /// Whether agent creation can find each key (Settings → Environment, app
-/// env → login shell → keychain; names only, never values).
+/// env → login shell → secret store; names only, never values).
 #[tauri::command]
 pub async fn env_keys(app: AppHandle, keys: Vec<String>) -> Result<Vec<ProviderStatus>, ApiError> {
     blocking(move || {
@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn store_only_key_is_not_configured() {
         // Creating an agent reads key values through the key resolver
-        // (app env → login shell → keychain), so a key that lives only in
+        // (app env → login shell → secret store), so a key that lives only in
         // some sandbox's runtime secret store must not show as configured.
         let env = |k: &str| k == "CODEX_API_KEY";
         let cat = catalog(&env);

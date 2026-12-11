@@ -16,6 +16,6 @@ catalog: Array<CatalogKey>,
  */
 agents: Array<string>, 
 /**
- * "macOS Keychain" / "Secret Service".
+ * What the store is called ("encrypted secret store").
  */
 store: string, import_login_shell: boolean, login_shell: LoginShellStatus, };

@@ -11,9 +11,9 @@ export type ProviderKeyRow = { key: string,
  */
 used_by: Array<string>, source: KeySource, 
 /**
- * The keychain holds it (it may still come from an earlier source).
+ * The secret store holds it (it may still come from an earlier source).
  */
-in_keychain: boolean, 
+stored: boolean, 
 /**
  * The user added it (Add key): it can be deleted from the list.
  */

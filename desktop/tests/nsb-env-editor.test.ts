@@ -64,7 +64,7 @@ describe("env rules", () => {
     expect(envValueError("x".repeat(32 * 1024))).toBe("");
     expect(envValueError("x".repeat(32 * 1024 + 1))).toContain("32 KiB");
     expect(envValueError(`${SECRET}\0`)).not.toContain(SECRET);
-    expect(RESOLUTION_ORDER).toBe("app-wide → provider keys (app env → login shell → Keychain) → sandbox env file → sandbox variables → --use-env");
+    expect(RESOLUTION_ORDER).toBe("app-wide → provider keys (app env → login shell → secret store) → sandbox env file → sandbox variables → --use-env");
     expect([...overridden([row("A", { source: "App" }), row("B", { source: "App" })], [row("A")])]).toEqual(["A"]);
   });
 });
@@ -89,7 +89,7 @@ describe("nsb-env-editor", () => {
     el.addEventListener("nsb-env-add", (e) => {
       const d = (e as CustomEvent<EnvChangeDetail>).detail;
       seen.push(d);
-      d.respondWith(fail ? Promise.reject({ code: "Conflict", message: "could not save NEW_VAR in the keychain: denied" }) : Promise.resolve());
+      d.respondWith(fail ? Promise.reject({ code: "Conflict", message: "could not save NEW_VAR in the secret store: denied" }) : Promise.resolve());
     });
     btnText(el, "Add variable")?.click();
     await el.updateComplete;
@@ -255,7 +255,7 @@ describe("nsb-env-editor", () => {
 });
 
 function appEnv(vars: EnvRow[] = [], over: Partial<AppEnv> = {}): AppEnv {
-  return { vars, store: "macOS Keychain", import_login_shell: false, login_shell: { ran: false, imported: [], error: null }, ...over };
+  return { vars, store: "encrypted secret store", import_login_shell: false, login_shell: { ran: false, imported: [], error: null }, ...over };
 }
 
 async function settingsEnv(): Promise<NsbSettingsEnv> {
@@ -288,7 +288,7 @@ describe("settings → environment", () => {
     ed.dispatchEvent(new CustomEvent("nsb-env-add", { bubbles: true, composed: true, detail: { name: "GH_TOKEN", value: SECRET, secret: true, respondWith: (p: Promise<unknown>) => void p } }));
     await vi.waitFor(() => expect(sets).toEqual([{ name: "GH_TOKEN", value: SECRET, secret: true }]));
     await vi.waitFor(() => expect(el.data?.vars.map((v) => v.name)).toEqual(["REGION", "GH_TOKEN"]));
-    expect(noticeStore.items[0]?.title).toBe("GH_TOKEN added; its value is in the macOS Keychain");
+    expect(noticeStore.items[0]?.title).toBe("GH_TOKEN added; its value is in the encrypted secret store");
     expect(JSON.stringify(noticeStore.items)).not.toContain(SECRET);
   });
 

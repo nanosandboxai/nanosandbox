@@ -106,7 +106,7 @@ function respondable<T extends object>(fields: T): { detail: T & Respond; work: 
  * - `recreateBlocked: string` — why Apply and recreate can't run (it is then
  *   disabled, with this as its tooltip); empty when it can.
  * - `fileLabel: string` — the file action's label ("Import .env file", "Load .env file"); empty hides it.
- * - `store: string` — where secret values go ("macOS Keychain").
+ * - `store: string` — where secret values go ("encrypted secret store").
  * - `confirmDeletes: boolean` — ask before Delete (default true).
  *
  * Events (bubbling, composed; each detail has `respondWith(promise)`, see {@link Respond}):
@@ -149,7 +149,7 @@ export class NsbEnvEditor extends LitElement {
   recreate = false;
   recreateBlocked = "";
   fileLabel = "";
-  store = "keychain";
+  store = "encrypted secret store";
   confirmDeletes = true;
 
   form: VarForm | null = null;

@@ -2,7 +2,7 @@
 //! sandbox's own variables, `.env` import, and recreating a sandbox so its
 //! changed variables apply. Names, non-secret values and the `secret` flag
 //! travel to the WebView; a secret's value only ever travels the other way
-//! and goes straight into the OS keychain. See [`crate::env_vars`].
+//! and goes straight into the encrypted secret store. See [`crate::env_vars`].
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -92,7 +92,7 @@ fn settings_changed(app: &AppHandle) {
     super::prefs::emit_settings(app);
 }
 
-/// Delete `sandbox`'s saved environment (file and keychain entries): the
+/// Delete `sandbox`'s saved environment (file and secret-store entries): the
 /// sandbox is gone. A failure is logged by name only.
 pub fn forget_sandbox_env(app: &AppHandle, sandbox: &str) {
     let keys = app.state::<Keys>();
@@ -110,7 +110,7 @@ pub fn forget_sandbox_env(app: &AppHandle, sandbox: &str) {
 // ── App-wide ──────────────────────────────────────────────────────────────
 
 /// Settings → Environment: the app-wide variables (names, non-secret values,
-/// `secret`), the keychain's name and the login-shell import.
+/// `secret`), the secret store's name and the login-shell import.
 #[tauri::command]
 pub async fn env_vars_get(app: AppHandle) -> Result<AppEnv, ApiError> {
     blocking(move || Ok(app_env(&app))).await
@@ -118,7 +118,7 @@ pub async fn env_vars_get(app: AppHandle) -> Result<AppEnv, ApiError> {
 
 /// Add or replace an app-wide variable. `value: null` keeps the stored
 /// value (an edit that only changes Secret). A secret's value goes into the
-/// keychain and is never returned.
+/// secret store and is never returned.
 #[tauri::command]
 pub async fn env_var_set(
     app: AppHandle,
@@ -141,7 +141,7 @@ pub async fn env_var_set(
     .await
 }
 
-/// Delete an app-wide variable (and its keychain value).
+/// Delete an app-wide variable (and its stored value).
 #[tauri::command]
 pub async fn env_var_delete(app: AppHandle, name: String) -> Result<AppEnv, ApiError> {
     blocking(move || {

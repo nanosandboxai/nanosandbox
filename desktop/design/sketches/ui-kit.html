@@ -843,7 +843,7 @@ button{font:inherit;color:inherit}
       <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px">
         <label class="field"><span class="field-label">Password, with reveal</span>
           <div class="text-field" style="width:100%"><svg class="i lead sm"><use href="#i-key"/></svg><input type="password" value="sk-ant-api03-demo" class="mono-input" id="pw"><button class="icon-button sl fr" type="button" id="pw-toggle" aria-label="Show key"><svg class="i"><use href="#i-eye"/></svg></button></div>
-          <span class="help">Stored in your Keychain.</span></label>
+          <span class="help">Stored encrypted by Nanosandbox.</span></label>
         <label class="field"><span class="field-label">Number, suffix + stepper</span>
           <div class="text-field" style="width:100%"><input value="4" inputmode="numeric" id="num" style="text-align:right"><span class="affix">GB</span><span class="stepper"><button type="button" aria-label="Less" data-step="-1"><svg class="i sm"><use href="#i-minus"/></svg></button><button type="button" aria-label="More" data-step="1"><svg class="i sm"><use href="#i-plus"/></svg></button></span></div>
           <span class="help">1 – 32 GB</span></label>
@@ -1089,7 +1089,7 @@ button{font:inherit;color:inherit}
       <div class="g-body" style="display:flex;flex-direction:column;gap:14px">
         <div class="g-flex"><span class="g-cap mono" style="width:64px">outline</span><span class="chip ok">ok</span><span class="chip warn">warn</span><span class="chip err">error</span><span class="chip info">info</span><span class="chip">neutral</span></div>
         <div class="g-flex"><span class="g-cap mono" style="width:64px">soft</span><span class="chip soft ok">running</span><span class="chip soft warn">starting</span><span class="chip soft err">failed</span><span class="chip soft info">nanosb/a3f9c1</span><span class="chip soft">opus-4</span></div>
-        <div class="g-flex"><span class="g-cap mono" style="width:64px">source</span><span class="chip ok">● Keychain</span><span class="chip info">● Environment</span><span class="chip info">● Login shell</span><span class="chip err">○ Missing</span></div>
+        <div class="g-flex"><span class="g-cap mono" style="width:64px">source</span><span class="chip ok">● Stored</span><span class="chip info">● Environment</span><span class="chip info">● Login shell</span><span class="chip err">○ Missing</span></div>
         <div class="g-flex"><span class="g-cap mono" style="width:64px">button</span><button class="chip button sl fr" aria-haspopup="dialog">Env 3</button><button class="chip button sl fr" aria-haspopup="dialog">MCP 2</button><button class="chip button sl fr" aria-haspopup="dialog">Snapshots 1</button><span class="g-cap">interactive: opens a sheet; focus ring, Enter / Space.</span></div>
         <div class="g-flex"><span class="g-cap mono" style="width:64px">status</span><span class="status"><span class="dot"></span>running</span><span class="status"><span class="dot warn pulse"></span>starting</span><span class="status"><span class="dot err"></span>error</span><span class="status"><span class="dot idle"></span>stopped</span></div>
         <div class="g-flex"><span class="g-cap mono" style="width:64px">badge</span><span class="badge">5</span><span class="badge">12</span><span class="badge dot"></span><span class="g-cap">count on rail items, dot for “new”.</span></div>
@@ -1625,12 +1625,12 @@ const DIALOG = id => `<header><span class="glyph">${icon("trash")}</span><div><h
   <div class="body"><label class="checkbox"><input type="checkbox">Also delete the branch</label></div>
   <footer><button class="button outline sl fr" data-close>Cancel</button><button class="button danger sl fr" data-close>${icon("trash")}Remove sandbox</button></footer>`;
 const SHEET = live => `<header><h3>Environment</h3><span class="chip soft">api-refactor</span><button class="icon-button sl fr" aria-label="Close" ${live ? "data-close" : ""}>${icon("x")}</button></header>
-  <div class="sub">Variables for this sandbox. Secrets come from your Keychain.</div>
+  <div class="sub">Variables for this sandbox. Secrets are stored encrypted by Nanosandbox.</div>
   <div class="content">
     <div class="row"><div class="lab"><label>Env file</label><span class="help">Loaded first.</span></div><div class="ctl"><button class="button outline sm sl fr">Choose file</button></div></div>
     <div class="row"><div class="lab"><label>Login shell</label><span class="help">Import known keys.</span></div><div class="ctl"><button class="switch fr" role="switch" aria-checked="true" aria-label="Login shell"></button></div></div>
     <div class="row"><div class="lab"><label>Permissions</label></div><div class="ctl"><span class="text-field select"><span class="val">default</span>${icon("chev-down", "i sm chev")}</span></div></div>
-    <div class="row"><div class="lab"><label>ANTHROPIC_API_KEY</label></div><div class="ctl"><span class="chip ok">● Keychain</span></div></div>
+    <div class="row"><div class="lab"><label>ANTHROPIC_API_KEY</label></div><div class="ctl"><span class="chip ok">● Stored</span></div></div>
   </div>
   <footer><button class="button ghost sl fr" ${live ? "data-close" : ""}>Cancel</button><button class="button filled sl fr" ${live ? "data-close" : ""}>Save</button></footer>`;
 $("#overlays .dialog").innerHTML = DIALOG("dlg-t");

@@ -178,7 +178,7 @@ export class NsbWsDrawer extends LitElement {
   mcp: McpServer[] = [];
   /** The sandbox's environment (null until read, or when it cannot be). */
   env: SandboxEnv | null = null;
-  store = "OS keychain";
+  store = "encrypted secret store";
   /** The sandbox's snapshot count (null until read, or without the capability). */
   snapshots: number | null = null;
   sheet: PanelSheet | null = null;

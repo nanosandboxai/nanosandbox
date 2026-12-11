@@ -23,12 +23,6 @@ impl ShellRunner for FakeShell {
 }
 
 #[test]
-#[should_panic(expected = "tests must not touch the real keychain")]
-fn the_real_keychain_cannot_be_built_in_tests() {
-    let _ = KeyringStore::new();
-}
-
-#[test]
 fn known_keys_come_from_the_catalog() {
     let known = known_keys();
     assert!(known["ANTHROPIC_API_KEY"].contains(&"claude".to_string()));
@@ -68,15 +62,15 @@ fn resolver_order_is_env_then_login_shell_then_keychain() {
         r.lookup().value("OPENROUTER_API_KEY").as_deref(),
         Some("from-keychain")
     );
-    assert_eq!(r.status().source("OPENROUTER_API_KEY"), KeySource::Keychain);
+    assert_eq!(r.status().source("OPENROUTER_API_KEY"), KeySource::Stored);
     assert_eq!(r.lookup().value("GEMINI_API_KEY"), None);
     assert_eq!(r.status().source("GEMINI_API_KEY"), KeySource::Missing);
     assert!(!r.status().has("GEMINI_API_KEY"));
-    assert!(r.status().in_keychain("ANTHROPIC_API_KEY"));
+    assert!(r.status().stored("ANTHROPIC_API_KEY"));
 
     // Turning the import off forgets the shell's values.
     r.set_login_shell(Ok(HashMap::new()), false);
-    assert_eq!(r.status().source("OPENAI_API_KEY"), KeySource::Keychain);
+    assert_eq!(r.status().source("OPENAI_API_KEY"), KeySource::Stored);
 }
 
 #[test]
@@ -89,19 +83,19 @@ fn keychain_writes_are_limited_to_known_single_line_keys() {
     assert!(r.set("GEMINI_API_KEY", "  ").is_err());
     assert!(r.set("GEMINI_API_KEY", "a\nb").is_err());
     r.set("GEMINI_API_KEY", SECRET).unwrap();
-    assert_eq!(r.status().source("GEMINI_API_KEY"), KeySource::Keychain);
+    assert_eq!(r.status().source("GEMINI_API_KEY"), KeySource::Stored);
     assert!(r.remove("GEMINI_API_KEY").unwrap());
     assert!(!r.remove("GEMINI_API_KEY").unwrap());
     assert_eq!(r.status().source("GEMINI_API_KEY"), KeySource::Missing);
 }
 
 #[test]
-fn save_to_keychain_copies_without_the_ui_seeing_the_value() {
+fn save_to_store_copies_without_the_ui_seeing_the_value() {
     let r = resolver(&[("OPENAI_API_KEY", SECRET)]);
-    r.save_to_keychain("OPENAI_API_KEY").unwrap();
-    assert!(r.status().in_keychain("OPENAI_API_KEY"));
+    r.save_to_store("OPENAI_API_KEY").unwrap();
+    assert!(r.status().stored("OPENAI_API_KEY"));
     assert!(r
-        .save_to_keychain("GEMINI_API_KEY")
+        .save_to_store("GEMINI_API_KEY")
         .unwrap_err()
         .contains("not in the app's environment"));
 }
@@ -119,13 +113,13 @@ fn overview_reports_status_per_source_and_never_a_value() {
     r.set("ANTHROPIC_API_KEY", SECRET).unwrap();
     let o = overview(&r, true);
     let row = |k: &str| o.rows.iter().find(|row| row.key == k).unwrap().clone();
-    assert_eq!(row("ANTHROPIC_API_KEY").source, KeySource::Keychain);
-    assert!(row("ANTHROPIC_API_KEY").in_keychain);
+    assert_eq!(row("ANTHROPIC_API_KEY").source, KeySource::Stored);
+    assert!(row("ANTHROPIC_API_KEY").stored);
     assert!(row("ANTHROPIC_API_KEY")
         .used_by
         .contains(&"claude".to_string()));
     assert_eq!(row("OPENAI_API_KEY").source, KeySource::Environment);
-    assert!(!row("OPENAI_API_KEY").in_keychain);
+    assert!(!row("OPENAI_API_KEY").stored);
     assert_eq!(row("OPENROUTER_API_KEY").source, KeySource::LoginShell);
     assert_eq!(row("GEMINI_API_KEY").source, KeySource::Missing);
     assert_eq!(
@@ -592,7 +586,7 @@ fn key_add_and_key_delete_use_settings_and_the_fake_keychain() {
         saved[0].agents,
         vec!["claude".to_string(), "codex".to_string()]
     );
-    assert_eq!(r.status().source("MY_PROXY_TOKEN"), KeySource::Keychain);
+    assert_eq!(r.status().source("MY_PROXY_TOKEN"), KeySource::Stored);
     let file = std::fs::read_to_string(crate::settings_store::settings_file(dir.path())).unwrap();
     assert!(file.contains("MY_PROXY_TOKEN"));
     assert!(
@@ -753,7 +747,7 @@ fn delete_keeps_the_value_when_settings_cannot_be_saved() {
     r.set_custom(settings.get().keys.custom);
     r.set("MY_PROXY_TOKEN", SECRET).unwrap();
     assert!(delete_key(&r, &settings, "MY_PROXY_TOKEN").is_err());
-    assert_eq!(r.status().source("MY_PROXY_TOKEN"), KeySource::Keychain);
+    assert_eq!(r.status().source("MY_PROXY_TOKEN"), KeySource::Stored);
     assert!(r.is_added("MY_PROXY_TOKEN"));
 }
 

@@ -108,7 +108,7 @@ function backend(over: Partial<Backend> = {}): Backend {
       return savedSettings(b.settings);
     },
     agents_catalog: () => CATALOG,
-    env_vars_get: () => ({ vars: [], store: "macOS Keychain", import_login_shell: false, login_shell: { ran: false, imported: [], error: null } }),
+    env_vars_get: () => ({ vars: [], store: "encrypted secret store", import_login_shell: false, login_shell: { ran: false, imported: [], error: null } }),
     "plugin:opener|open_url": (a) => {
       b.opened.push(String(a.url));
       return null;

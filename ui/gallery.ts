@@ -396,7 +396,7 @@ function inputs(): TemplateResult {
         <div class="g-grid" style="--cols:4;grid-template-columns:repeat(4,minmax(0,1fr))">
           <span class="g-ch">Password, with reveal</span><span class="g-ch">Number, suffix + stepper</span><span class="g-ch">Prefix + suffix</span
           ><span class="g-ch">Search</span>
-          <nsb-text-field style="width:100%" type="password" mono label="API key" value="sk-ant-api03-demo" help="Stored in your Keychain."
+          <nsb-text-field style="width:100%" type="password" mono label="API key" value="sk-ant-api03-demo" help="Stored encrypted by Nanosandbox."
             >${I.key("prefix")}</nsb-text-field
           >
           <nsb-text-field style="width:100%" type="number" label="Memory" value="4" min="1" max="32" help="1 – 32 GB"
@@ -768,7 +768,7 @@ function feedback(): TemplateResult {
             html`<nsb-chip variant="soft" tone="ok">running</nsb-chip><nsb-chip variant="soft" tone="warn">starting</nsb-chip><nsb-chip variant="soft" tone="error">failed</nsb-chip><nsb-chip variant="soft" tone="info">nanosb/a3f9c1</nsb-chip><nsb-chip variant="soft">opus-4</nsb-chip>`
           )}
           ${row("interactive", html`<nsb-chip interactive haspopup="dialog">Env 3</nsb-chip><nsb-chip interactive haspopup="dialog">MCP 2</nsb-chip><nsb-chip interactive haspopup="dialog">Snapshots 1</nsb-chip>`)}
-          ${row("source", html`<nsb-chip source="keychain"></nsb-chip><nsb-chip source="environment"></nsb-chip><nsb-chip source="login-shell"></nsb-chip><nsb-chip source="missing"></nsb-chip>`)}
+          ${row("source", html`<nsb-chip source="stored"></nsb-chip><nsb-chip source="environment"></nsb-chip><nsb-chip source="login-shell"></nsb-chip><nsb-chip source="missing"></nsb-chip>`)}
           ${row(
             "status",
             html`<nsb-status-dot>running</nsb-status-dot><nsb-status-dot tone="warn" pulse>starting</nsb-status-dot><nsb-status-dot tone="error">error</nsb-status-dot><nsb-status-dot tone="idle">stopped</nsb-status-dot>`
@@ -913,7 +913,7 @@ function sheetContent(): TemplateResult {
     <nsb-row label="Permissions"
       ><nsb-select size="sm" .options=${[{ value: "default", label: "default" }, { value: "strict", label: "strict" }]} value="default"></nsb-select
     ></nsb-row>
-    <nsb-row label="ANTHROPIC_API_KEY"><nsb-chip source="keychain"></nsb-chip></nsb-row>
+    <nsb-row label="ANTHROPIC_API_KEY"><nsb-chip source="stored"></nsb-chip></nsb-row>
     <nsb-button slot="footer" variant="ghost" data-close="cancel">Cancel</nsb-button>
     <nsb-button slot="footer" variant="filled" data-close="save">Save</nsb-button>`;
 }
@@ -970,7 +970,7 @@ function overlays(): TemplateResult {
       <div class="g-body flush">
         <div class="g-stage" style="height:340px">
           ${ghost([30, 85, 70, 78, 62])}
-          <nsb-sheet data-state="open" heading="Environment" sub="Variables for this sandbox. Secrets come from your Keychain.">${sheetContent()}</nsb-sheet>
+          <nsb-sheet data-state="open" heading="Environment" sub="Variables for this sandbox. Secrets are stored encrypted by Nanosandbox.">${sheetContent()}</nsb-sheet>
         </div>
       </div>
     </div>
@@ -1209,7 +1209,7 @@ function page(): TemplateResult {
     </div>
     <main>${foundations()} ${actions()} ${inputs()} ${layout()} ${feedback()} ${overlays()} ${navigation()} ${data()} ${motion()}</main>
     <nsb-dialog id="live-dialog" tone="danger" heading="Remove sandbox?">${dialogContent()}</nsb-dialog>
-    <nsb-sheet id="live-sheet" heading="Environment" sub="Variables for this sandbox. Secrets come from your Keychain.">${sheetContent()}</nsb-sheet>
+    <nsb-sheet id="live-sheet" heading="Environment" sub="Variables for this sandbox. Secrets are stored encrypted by Nanosandbox.">${sheetContent()}</nsb-sheet>
     <nsb-toaster></nsb-toaster>`;
 }
 

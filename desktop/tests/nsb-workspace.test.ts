@@ -22,7 +22,7 @@ const ipc = vi.hoisted(() => ({
 const dialog = vi.hoisted(() => ({ picked: null as string[] | null }));
 vi.mock("../src/ipc/env", () => ({
   sandboxEnvGet: async (name: string) => ({ sandbox: name, own: [], inherited: [], env_file: null, env_file_error: null, pending: false }),
-  envVarsGet: async () => ({ vars: [], store: "macOS Keychain", import_login_shell: false, login_shell: { ran: false, imported: [], error: null } })
+  envVarsGet: async () => ({ vars: [], store: "encrypted secret store", import_login_shell: false, login_shell: { ran: false, imported: [], error: null } })
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => dialog.picked }));
 

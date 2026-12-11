@@ -1,0 +1,290 @@
+//! Settings → Provider keys → Secret store over IPC: the store's state, its
+//! Reset, and the one-time Keychain import ([`crate::keychain_migrate`]).
+//! Names and paths only; no value ever crosses IPC.
+
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
+use ts_rs::TS;
+
+use super::keys::Keys;
+use super::sandboxes::blocking;
+use crate::env_vars::{app_account, SandboxEnvStore};
+use crate::error::{ApiError, ApiErrorCode};
+use crate::keychain_migrate::{self, KeychainImport, LegacyKeychain, OsKeychain};
+use crate::settings_store::SettingsStore;
+use crate::vault::{self, VaultStore};
+
+/// The store as managed state (the key resolver holds the same one).
+pub type Vault = Arc<VaultStore>;
+
+/// A Keychain import is running (launch or Settings): a second one waits
+/// its turn as an error instead of reading the keychain twice.
+#[derive(Default)]
+pub struct KeychainImporting(AtomicBool);
+
+/// Settings' view of the secret store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SecretStoreStatus {
+    /// "encrypted secret store".
+    pub label: String,
+    /// The vault file and its key file (paths only).
+    pub vault: String,
+    pub key_file: String,
+    /// How many values it holds (`None` when it can't be read).
+    pub count: Option<u32>,
+    /// Why it can't be read; Reset starts a new, empty store.
+    pub problem: Option<String>,
+    /// The last Keychain import (names only).
+    pub keychain: KeychainImport,
+    /// A Keychain import is running.
+    pub importing: bool,
+}
+
+fn conflict(msg: String) -> ApiError {
+    ApiError::new(ApiErrorCode::Conflict, msg)
+}
+
+/// Every account the app may have kept in the keychain: provider key names,
+/// app-wide secrets, each sandbox's secrets (names only).
+pub fn known_accounts(
+    keys: &Keys,
+    settings: &SettingsStore,
+    sandbox_env: &SandboxEnvStore,
+) -> Vec<String> {
+    let mut all: BTreeSet<String> = keys.names();
+    all.extend(
+        settings
+            .get()
+            .env
+            .vars
+            .iter()
+            .filter(|v| v.secret)
+            .map(|v| app_account(&v.name)),
+    );
+    all.extend(sandbox_env.secret_accounts());
+    all.into_iter().collect()
+}
+
+pub fn status(app: &AppHandle) -> SecretStoreStatus {
+    let store = app.state::<Vault>();
+    let (count, problem) = match store.count() {
+        Ok(n) => (Some(u32::try_from(n).unwrap_or(u32::MAX)), None),
+        Err(e) => (None, Some(e)),
+    };
+    let desktop = crate::persist::desktop_dir(&nanosb_host::supervisor::nanosb_home());
+    SecretStoreStatus {
+        label: vault::LABEL.to_string(),
+        vault: store.vault_path().display().to_string(),
+        key_file: store.key_path().display().to_string(),
+        count,
+        problem,
+        keychain: keychain_migrate::read_marker(&desktop).unwrap_or_default(),
+        importing: app.state::<KeychainImporting>().0.load(Ordering::SeqCst),
+    }
+}
+
+/// Run one import (refused while another runs).
+fn run_import(app: &AppHandle, keychain: &dyn LegacyKeychain) -> Result<KeychainImport, String> {
+    struct Running<'a>(&'a AtomicBool);
+    impl Drop for Running<'_> {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    let busy = &app.state::<KeychainImporting>().0;
+    if busy.swap(true, Ordering::SeqCst) {
+        return Err("an import from the Keychain is already running".into());
+    }
+    let _running = Running(busy);
+    let accounts = known_accounts(
+        &app.state::<Keys>(),
+        &app.state::<SettingsStore>(),
+        &app.state::<SandboxEnvStore>(),
+    );
+    let desktop = crate::persist::desktop_dir(&nanosb_host::supervisor::nanosb_home());
+    keychain_migrate::import(&app.state::<Vault>(), keychain, &accounts, &desktop)
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+/// What went wrong in an import that did not read every account.
+pub fn failure_text(outcome: &KeychainImport) -> String {
+    let why = outcome.error.as_deref().unwrap_or("unknown error");
+    let failed = outcome.failed.len();
+    format!(
+        "Could not import {failed} secret{} from the Keychain ({why}); imported {}. Retry in Settings → Provider keys",
+        plural(failed),
+        outcome.imported.len()
+    )
+}
+
+/// The notice for an import's outcome (names and counts only); `None` when
+/// there was nothing to import.
+pub fn outcome_notice(outcome: &KeychainImport) -> Option<String> {
+    if !outcome.ok() {
+        return Some(failure_text(outcome));
+    }
+    let n = outcome.imported.len();
+    (n > 0).then(|| {
+        format!(
+            "Imported {n} secret{} from the Keychain into the {}",
+            plural(n),
+            vault::LABEL
+        )
+    })
+}
+
+/// At launch: import from the Keychain once (in the background; macOS may
+/// ask one last time for each entry). Skipped when the marker exists. An
+/// unreadable store is reported instead (and the import waits for a Reset
+/// or a fixed key file).
+pub fn spawn_launch_import(app: &AppHandle) {
+    let desktop = crate::persist::desktop_dir(&nanosb_host::supervisor::nanosb_home());
+    if let Some(problem) = app.state::<Vault>().problem() {
+        super::app::notify(
+            app,
+            format!(
+                "The secret store can't be read: {problem}. Reset it in Settings → Provider keys"
+            ),
+        );
+        return;
+    }
+    if keychain_migrate::read_marker(&desktop).is_some() {
+        return;
+    }
+    let handle = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("keychain-import".into())
+        .spawn(move || match run_import(&handle, &OsKeychain::new()) {
+            Ok(outcome) => {
+                if let Some(text) = outcome_notice(&outcome) {
+                    super::app::notify(&handle, text);
+                }
+            }
+            Err(e) => super::app::notify(
+                &handle,
+                format!("Could not import secrets from the Keychain: {e}"),
+            ),
+        });
+    if let Err(e) = spawned {
+        super::app::notify(app, format!("Could not start the Keychain import: {e}"));
+    }
+}
+
+/// The secret store's state (paths, problem, last Keychain import).
+#[tauri::command]
+pub async fn secret_store_status(app: AppHandle) -> Result<SecretStoreStatus, ApiError> {
+    blocking(move || Ok(status(&app))).await
+}
+
+/// Delete the vault and its key: every stored provider key and secret is
+/// gone (they show as Missing). The UI asks first.
+#[tauri::command]
+pub async fn secret_store_reset(app: AppHandle) -> Result<SecretStoreStatus, ApiError> {
+    blocking(move || {
+        app.state::<Vault>().reset().map_err(conflict)?;
+        Ok(status(&app))
+    })
+    .await
+}
+
+/// Import from the Keychain again (Settings' retry). Accounts the store
+/// already holds are kept.
+#[tauri::command]
+pub async fn secret_store_import_keychain(app: AppHandle) -> Result<SecretStoreStatus, ApiError> {
+    blocking(move || {
+        let outcome = run_import(&app, &OsKeychain::new()).map_err(conflict)?;
+        if !outcome.ok() {
+            return Err(conflict(failure_text(&outcome)));
+        }
+        Ok(status(&app))
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env_vars::EnvInput;
+    use crate::keys::{process_env, KeyResolver, MemoryStore};
+
+    fn secret(name: &str) -> EnvInput {
+        EnvInput {
+            name: name.into(),
+            value: Some("v".into()),
+            secret: true,
+        }
+    }
+
+    #[test]
+    fn known_accounts_cover_keys_app_secrets_and_sandbox_secrets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mem = MemoryStore::default();
+        let settings = SettingsStore::open(crate::settings_store::settings_file(tmp.path()));
+        crate::env_vars::app_set(&settings, &mem, &secret("GH_TOKEN")).unwrap();
+        let plain = EnvInput {
+            name: "NODE_ENV".into(),
+            value: Some("dev".into()),
+            secret: false,
+        };
+        crate::env_vars::app_set(&settings, &mem, &plain).unwrap();
+        let env = SandboxEnvStore::new(tmp.path().join("sandbox-env"));
+        env.set_var(&mem, "claude-1", &secret("DB_PASS")).unwrap();
+        env.set_var(&mem, "claude-1", &plain).unwrap();
+        std::fs::write(tmp.path().join("sandbox-env/broken.json"), b"{").unwrap();
+
+        let keys = Keys::new(KeyResolver::new(Box::new(process_env), Box::new(mem)));
+        let all = known_accounts(&keys, &settings, &env);
+        for want in [
+            "ANTHROPIC_API_KEY",
+            "env:GH_TOKEN",
+            "sandbox:claude-1:DB_PASS",
+        ] {
+            assert!(all.iter().any(|a| a == want), "{want}");
+        }
+        assert!(
+            !all.iter().any(|a| a.contains("NODE_ENV")),
+            "plain values were never secret"
+        );
+    }
+
+    #[test]
+    fn notices_name_counts_never_values() {
+        let ok = KeychainImport {
+            ran: true,
+            imported: vec!["A".into(), "B".into()],
+            ..KeychainImport::default()
+        };
+        assert_eq!(
+            outcome_notice(&ok).as_deref(),
+            Some("Imported 2 secrets from the Keychain into the encrypted secret store")
+        );
+        let none = KeychainImport {
+            ran: true,
+            ..KeychainImport::default()
+        };
+        assert_eq!(outcome_notice(&none), None);
+        let failed = KeychainImport {
+            ran: true,
+            imported: vec!["A".into()],
+            failed: vec!["B".into()],
+            error: Some("keychain read B: denied".into()),
+            ..KeychainImport::default()
+        };
+        assert_eq!(
+            outcome_notice(&failed).as_deref(),
+            Some("Could not import 1 secret from the Keychain (keychain read B: denied); imported 1. Retry in Settings → Provider keys")
+        );
+    }
+}

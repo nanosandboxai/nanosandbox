@@ -23,7 +23,7 @@ import { settingsStyles } from "./settings.styles";
  * Edit, Delete; Add variable; Import .env file → a preview with keep /
  * replace per existing name), then where values come from: the login-shell
  * import (moved here from Provider keys) and the resolution order. Values
- * of secrets go to the OS keychain and never come back.
+ * of secrets go to the encrypted secret store and never come back.
  */
 export class NsbSettingsEnv extends LitElement {
   static properties = {
@@ -63,7 +63,7 @@ export class NsbSettingsEnv extends LitElement {
   }
 
   private store(): string {
-    return this.data?.store ?? "keychain";
+    return this.data?.store ?? "secret store";
   }
 
   /** Run `work` for an editor event; notify success; a failure stays in the editor's dialog. */
@@ -191,7 +191,7 @@ export class NsbSettingsEnv extends LitElement {
     const d = this.data;
     return html`<nsb-section
       heading="Environment"
-      sub="Variables every new sandbox starts with. Secret values are stored in your ${d?.store ?? "OS keychain"} — never shown again, never written to disk by the app."
+      sub="Variables every new sandbox starts with. Secret values are stored encrypted by Nanosandbox — never shown again, never written in plain text."
     >
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       ${d ? html`${this.renderVariables(d)} ${this.renderSources(d)}` : nothing}

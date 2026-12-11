@@ -21,7 +21,7 @@ describe("nsb-chip", () => {
 
   it("source chips preset the tone, the mark and the label", async () => {
     const cases = [
-      ["keychain", "ok", "●", "Keychain"],
+      ["stored", "ok", "●", "Stored"],
       ["environment", "info", "●", "Environment"],
       ["login-shell", "info", "●", "Login shell"],
       ["missing", "error", "○", "Missing"]

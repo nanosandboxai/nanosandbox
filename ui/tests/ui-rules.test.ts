@@ -6,7 +6,7 @@ const SOURCES = import.meta.glob<string>(["../src/**/*.ts", "../gallery.ts"], { 
 
 /**
  * The one allowed exception: the credential-source chip's filled / hollow
- * mark (`nsb-chip source=…`, "● Keychain", "○ Missing" in ui-kit.html) is
+ * mark (`nsb-chip source=…`, "● Stored", "○ Missing" in ui-kit.html) is
  * part of the chip's text, not an icon or an action.
  */
 function allowed(violation: string): boolean {

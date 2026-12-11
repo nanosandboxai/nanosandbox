@@ -13,6 +13,7 @@ pub mod error;
 pub mod helper_diag;
 pub mod helper_stop;
 pub mod import;
+pub mod keychain_migrate;
 pub mod keys;
 pub mod new_agent;
 pub mod persist;
@@ -28,6 +29,7 @@ pub mod startup;
 pub mod store;
 pub mod timing;
 pub mod validation;
+pub mod vault;
 pub mod watchers;
 pub mod window_menu;
 
@@ -49,9 +51,12 @@ pub fn run() {
         settings.get().appearance.default_layout,
     );
     let workspace = commands::workspace::Workspace::from_persisted(loaded.workspace);
+    // Secret values live in the app's own encrypted store
+    // ($NANOSB_HOME/desktop/secrets.vault + secrets.key).
+    let secret_store = commands::secret_store::Vault::new(vault::VaultStore::for_home(&home));
     let key_resolver = commands::keys::Keys::new(keys::KeyResolver::new(
         Box::new(keys::process_env),
-        Box::new(keys::KeyringStore::new()),
+        Box::new(secret_store.clone()),
     ));
     key_resolver.set_custom(settings.get().keys.custom);
     workspace.seed_created_on_load(&home.join("sandboxes"));
@@ -67,6 +72,8 @@ pub fn run() {
         .manage(workspace)
         .manage(settings)
         .manage(key_resolver)
+        .manage(secret_store)
+        .manage(commands::secret_store::KeychainImporting::default())
         .manage(env_vars::SandboxEnvStore::for_home(&home))
         .manage(commands::env::Recreating::default())
         .manage(commands::app::Notices::default())
@@ -102,6 +109,9 @@ pub fn run() {
             {
                 commands::keys::spawn_login_shell_import(app.handle());
             }
+            // Once: copy the secrets earlier versions kept in the OS
+            // keychain into the encrypted store.
+            commands::secret_store::spawn_launch_import(app.handle());
             watchers::Watchers::spawn(app.handle().clone())?;
             // `/sync`'s global default is the TUI's `[gitsync]` setting.
             tauri::Manager::state::<commands::workspace::Workspace>(app)
@@ -179,6 +189,9 @@ pub fn run() {
             commands::snapshots::snapshot_fork,
             commands::snapshots::snapshot_remove,
             commands::snapshots::sandbox_fork,
+            commands::secret_store::secret_store_status,
+            commands::secret_store::secret_store_reset,
+            commands::secret_store::secret_store_import_keychain,
             commands::secrets::secrets_overview,
             commands::secrets::secret_list,
             commands::secrets::secret_set,

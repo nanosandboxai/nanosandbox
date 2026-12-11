@@ -1,6 +1,6 @@
 //! Settings → Provider keys over IPC. Key NAMES and sources only travel to
 //! the WebView; a value only ever travels the other way (`provider_key_set`)
-//! and goes straight into the OS keychain. See [`crate::keys`].
+//! and goes straight into the encrypted secret store. See [`crate::keys`].
 
 use std::sync::Arc;
 
@@ -59,7 +59,7 @@ pub async fn provider_keys(app: AppHandle) -> Result<ProviderKeys, ApiError> {
     super::sandboxes::blocking(move || Ok(overview(&app))).await
 }
 
-/// Save `value` for `key` in the OS keychain. The value is never logged,
+/// Save `value` for `key` in the encrypted secret store. The value is never logged,
 /// returned or written anywhere else.
 #[tauri::command]
 pub async fn provider_key_set(
@@ -75,26 +75,24 @@ pub async fn provider_key_set(
 }
 
 /// Copy the value the app resolves from its environment or the login shell
-/// into the keychain (the value stays in Rust).
+/// into the secret store (the value stays in Rust).
 #[tauri::command]
 pub async fn provider_key_save(app: AppHandle, key: String) -> Result<ProviderKeys, ApiError> {
     super::sandboxes::blocking(move || {
-        app.state::<Keys>()
-            .save_to_keychain(&key)
-            .map_err(conflict)?;
+        app.state::<Keys>().save_to_store(&key).map_err(conflict)?;
         Ok(overview(&app))
     })
     .await
 }
 
-/// Remove `key` from the keychain (`NotFound` when it was not there).
+/// Remove `key` from the secret store (`NotFound` when it was not there).
 #[tauri::command]
 pub async fn provider_key_remove(app: AppHandle, key: String) -> Result<ProviderKeys, ApiError> {
     super::sandboxes::blocking(move || {
         if !app.state::<Keys>().remove(&key).map_err(conflict)? {
             return Err(ApiError::new(
                 ApiErrorCode::NotFound,
-                format!("{key} is not in the keychain"),
+                format!("{key} is not in the secret store"),
             ));
         }
         Ok(overview(&app))
@@ -103,7 +101,7 @@ pub async fn provider_key_remove(app: AppHandle, key: String) -> Result<Provider
 }
 
 /// Add a provider key (Settings → Add key): its name and agents go to
-/// `settings.json`, the optional `value` straight into the OS keychain (never
+/// `settings.json`, the optional `value` straight into the encrypted secret store (never
 /// logged, returned or written anywhere else). See [`keys::add_key`].
 #[tauri::command]
 pub async fn key_add(
@@ -128,7 +126,7 @@ pub async fn key_add(
     .await
 }
 
-/// Delete a provider key: its keychain value and, for an added key, its row.
+/// Delete a provider key: its stored value and, for an added key, its row.
 /// See [`keys::delete_key`].
 #[tauri::command]
 pub async fn key_delete(app: AppHandle, name: String) -> Result<ProviderKeys, ApiError> {

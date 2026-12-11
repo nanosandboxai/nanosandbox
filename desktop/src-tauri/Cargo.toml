@@ -42,12 +42,19 @@ ts-rs = "=12.0.1"
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 
+# The app's own secret store (`vault.rs`): XChaCha20-Poly1305 from RustCrypto
+# (shares `aead`/`chacha20` with the gateway's tree), random nonces and keys
+# from the OS RNG (`getrandom`), values wiped from memory (`zeroize`).
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "getrandom", "zeroize"] }
+zeroize = "=1.9.0"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Provider API keys live in the OS secure store (Settings → Provider keys):
-# the macOS Keychain, or the Secret Service on Linux. Only `keys::KeyringStore`
-# touches it; every test uses the in-memory fake.
+# Earlier versions kept provider keys and secrets in the OS keychain (macOS
+# Keychain / Linux Secret Service). `keyring` is used only by
+# `keychain_migrate` to import them once into the app's own encrypted store
+# (read-only; never written); every test uses a fake keychain.
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "=3.6.3", features = ["apple-native"] }
 # Hide AppKit's standard window buttons (our own controls replace them while

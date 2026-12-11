@@ -7,6 +7,6 @@
 export type EnvEntry = { name: string, 
 /**
  * The value of a non-secret variable; always `None` for a secret (its
- * value is in the keychain).
+ * value is in the secret store).
  */
 value: string | null, secret: boolean, };

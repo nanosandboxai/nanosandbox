@@ -2,6 +2,6 @@
 
 /**
  * One credential key an agent accepts, and whether agent creation can find
- * a value for it (app env, login shell or keychain). Never carries the value.
+ * a value for it (app env, login shell or secret store). Never carries the value.
  */
 export type ProviderStatus = { key: string, configured: boolean, };

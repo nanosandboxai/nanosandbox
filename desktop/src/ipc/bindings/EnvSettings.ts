@@ -8,6 +8,6 @@ import type { EnvEntry } from "./EnvEntry";
 export type EnvSettings = { 
 /**
  * The variables, in the order they were added. A secret's value lives
- * only in the OS keychain (account `env:<NAME>`), never here.
+ * only in the encrypted secret store (account `env:<NAME>`), never here.
  */
 vars: Array<EnvEntry>, };

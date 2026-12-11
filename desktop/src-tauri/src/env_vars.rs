@@ -10,11 +10,11 @@
 //! are `$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json` ([`SandboxEnvFile`]:
 //! the same rows, its env file path, the request it was created from and
 //! whether it changed since), written atomically, mode 0600. A secret's
-//! value lives only in the OS keychain ([`crate::keys::SecretStore`],
-//! service `ai.nanosandbox.desktop`): account `env:<NAME>` for an app-wide
-//! variable, `sandbox:<sandbox>:<NAME>` for a sandbox's own. No DTO carries
-//! a secret value, nothing logs one, and no file holds one. A sandbox's file
-//! and keychain entries are deleted with the sandbox (`/kill`, `/destroy`,
+//! value lives only in the app's encrypted secret store
+//! ([`crate::keys::SecretStore`], [`crate::vault`]): account `env:<NAME>` for
+//! an app-wide variable, `sandbox:<sandbox>:<NAME>` for a sandbox's own. No
+//! DTO carries a secret value, nothing logs one, and no plain file holds one. A sandbox's file
+//! and secret-store entries are deleted with the sandbox (`/kill`, `/destroy`,
 //! Remove, prune, `/gc`).
 //!
 //! **Changes to a running sandbox** are saved and applied by recreating it
@@ -109,12 +109,12 @@ pub fn looks_secret(name: &str) -> bool {
     .any(|w| n.contains(w))
 }
 
-/// The keychain account of an app-wide variable's value.
+/// The secret store account of an app-wide variable's value.
 pub fn app_account(name: &str) -> String {
     format!("env:{name}")
 }
 
-/// The keychain account of a sandbox's own variable's value.
+/// The secret store account of a sandbox's own variable's value.
 pub fn sandbox_account(sandbox: &str, name: &str) -> String {
     format!("sandbox:{sandbox}:{name}")
 }
@@ -207,7 +207,7 @@ pub struct EnvRow {
     pub value: Option<String>,
     pub secret: bool,
     pub source: EnvSource,
-    /// A secret whose value is not in the keychain (set it again).
+    /// A secret whose value is not in the secret store (set it again).
     pub missing: bool,
 }
 
@@ -216,7 +216,7 @@ pub struct EnvRow {
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct AppEnv {
     pub vars: Vec<EnvRow>,
-    /// "macOS Keychain" / "Secret Service".
+    /// What the store is called ("encrypted secret store").
     pub store: String,
     pub import_login_shell: bool,
     pub login_shell: crate::keys::LoginShellStatus,
@@ -545,7 +545,7 @@ fn picked_inputs(parsed: &ParsedEnv, picks: &[EnvImportPick]) -> Result<Vec<EnvI
 // ── Shared row logic ──────────────────────────────────────────────────────
 
 /// Rows for `entries`; a secret is `missing` when `has_value` says the
-/// keychain has none.
+/// secret store has none.
 fn rows(entries: &[EnvEntry], source: EnvSource, has_value: &dyn Fn(&str) -> bool) -> Vec<EnvRow> {
     entries
         .iter()
@@ -559,13 +559,13 @@ fn rows(entries: &[EnvEntry], source: EnvSource, has_value: &dyn Fn(&str) -> boo
         .collect()
 }
 
-/// Whether the keychain holds `account` (a read error counts as no).
-fn in_keychain(store: &dyn SecretStore, account: &str) -> bool {
+/// Whether the secret store holds `account` (a read error counts as no).
+fn in_store(store: &dyn SecretStore, account: &str) -> bool {
     matches!(store.get(account), Ok(Some(_)))
 }
 
 /// Check `input` against the entry it replaces (if any) and return the
-/// entry to store and the secret value to put in the keychain (if any).
+/// entry to store and the secret value to put in the secret store (if any).
 fn plan_set(
     input: &EnvInput,
     current: Option<&EnvEntry>,
@@ -576,8 +576,11 @@ fn plan_set(
     let value = match (&input.value, current) {
         (Some(v), _) => v.clone(),
         // An edit that keeps the value (e.g. only Secret changed).
-        (None, Some(cur)) if cur.secret => current_secret()?
-            .ok_or_else(|| conflict(format!("type a value for {name}: the keychain has none")))?,
+        (None, Some(cur)) if cur.secret => current_secret()?.ok_or_else(|| {
+            conflict(format!(
+                "type a value for {name}: the secret store has none"
+            ))
+        })?,
         (None, Some(cur)) => cur.value.clone().unwrap_or_default(),
         (None, None) => return Err(conflict(format!("type a value for {name}"))),
     };
@@ -594,8 +597,8 @@ fn plan_set(
     Ok((entry, input.secret.then_some(value)))
 }
 
-fn keychain_err(name: &str, e: String) -> ApiError {
-    conflict(format!("could not save {name} in the keychain: {e}"))
+fn store_err(name: &str, e: String) -> ApiError {
+    conflict(format!("could not save {name} in the secret store: {e}"))
 }
 
 // ── App-wide ──────────────────────────────────────────────────────────────
@@ -603,12 +606,12 @@ fn keychain_err(name: &str, e: String) -> ApiError {
 /// Settings → Environment's rows.
 pub fn app_rows(settings: &SettingsStore, store: &dyn SecretStore) -> Vec<EnvRow> {
     rows(&settings.get().env.vars, EnvSource::App, &|n| {
-        in_keychain(store, &app_account(n))
+        in_store(store, &app_account(n))
     })
 }
 
 /// The names of the app-wide variables a new sandbox gets (a secret only
-/// when the keychain has its value): names only, never values. The New
+/// when the secret store has its value): names only, never values. The New
 /// sandbox sheet counts them as a credential source.
 pub fn app_names(settings: &SettingsStore, store: &dyn SecretStore) -> BTreeSet<String> {
     app_rows(settings, store)
@@ -619,8 +622,8 @@ pub fn app_names(settings: &SettingsStore, store: &dyn SecretStore) -> BTreeSet<
 }
 
 /// Add or replace an app-wide variable. A secret's value goes into the
-/// keychain first, then its row into `settings.json`; a variable that stops
-/// being secret loses its keychain entry after the row is saved.
+/// secret store first, then its row into `settings.json`; a variable that stops
+/// being secret loses its secret-store entry after the row is saved.
 pub fn app_set(
     settings: &SettingsStore,
     store: &dyn SecretStore,
@@ -630,10 +633,10 @@ pub fn app_set(
     let current = settings.get().env.vars.into_iter().find(|v| v.name == name);
     let account = app_account(&name);
     let (entry, secret_value) = plan_set(input, current.as_ref(), &|| {
-        store.get(&account).map_err(|e| keychain_err(&name, e))
+        store.get(&account).map_err(|e| store_err(&name, e))
     })?;
     if let Some(v) = &secret_value {
-        store.set(&account, v).map_err(|e| keychain_err(&name, e))?;
+        store.set(&account, v).map_err(|e| store_err(&name, e))?;
     }
     let next = entry.clone();
     settings.update_with(|cur| {
@@ -647,14 +650,14 @@ pub fn app_set(
     if !entry.secret && current.is_some_and(|c| c.secret) {
         store.remove(&account).map_err(|e| {
             conflict(format!(
-                "{name} is saved, but its old keychain value was not removed: {e}"
+                "{name} is saved, but its old stored value was not removed: {e}"
             ))
         })?;
     }
     Ok(())
 }
 
-/// Delete an app-wide variable: its row first, then its keychain value.
+/// Delete an app-wide variable: its row first, then its stored value.
 pub fn app_delete(
     settings: &SettingsStore,
     store: &dyn SecretStore,
@@ -679,7 +682,7 @@ pub fn app_delete(
     if current.secret {
         store.remove(&app_account(name)).map_err(|e| {
             conflict(format!(
-                "{name} was deleted, but its keychain value was not: {e}"
+                "{name} was deleted, but its stored value was not: {e}"
             ))
         })?;
     }
@@ -714,7 +717,7 @@ fn import_each(
 }
 
 /// The app-wide variables' values for a new sandbox. A secret whose value
-/// is not in the keychain is an error naming it.
+/// is not in the secret store is an error naming it.
 pub fn app_layer(
     settings: &SettingsStore,
     store: &dyn SecretStore,
@@ -724,7 +727,7 @@ pub fn app_layer(
         |n| {
             store
                 .get(&app_account(n))
-                .map_err(|e| conflict(format!("could not read {n} from the keychain: {e}")))
+                .map_err(|e| conflict(format!("could not read {n} from the secret store: {e}")))
         },
         "Settings → Environment",
     )
@@ -741,7 +744,7 @@ fn entries_layer(
             let value = if e.secret {
                 secret(&e.name)?.ok_or_else(|| {
                     conflict(format!(
-                        "{} has no value in the keychain; set it again in {where_}",
+                        "{} has no value in the secret store; set it again in {where_}",
                         e.name
                     ))
                 })?
@@ -760,7 +763,7 @@ fn entries_layer(
 #[serde(default)]
 pub struct SandboxEnvFile {
     pub version: u32,
-    /// The sandbox's own variables (a secret's value is in the keychain).
+    /// The sandbox's own variables (a secret's value is in the secret store).
     pub vars: Vec<EnvEntry>,
     /// The sandbox's env file (read when it is created).
     pub env_file: Option<PathBuf>,
@@ -860,6 +863,39 @@ impl SandboxEnvStore {
         Ok(self.dir.join(format!("{sandbox}.json")))
     }
 
+    /// The secret-store accounts of every sandbox's secrets
+    /// (`sandbox:<sandbox>:<NAME>`), names only: what the one-time Keychain
+    /// import looks for. An unreadable file is skipped.
+    pub fn secret_accounts(&self) -> Vec<String> {
+        let _g = self.guard();
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(sandbox) = path
+                .extension()
+                .filter(|e| *e == "json")
+                .and(path.file_stem())
+                .and_then(|s| s.to_str())
+            else {
+                continue;
+            };
+            let Ok(file) = self.load(sandbox) else {
+                continue;
+            };
+            out.extend(
+                file.vars
+                    .iter()
+                    .filter(|v| v.secret)
+                    .map(|v| sandbox_account(sandbox, &v.name)),
+            );
+        }
+        out.sort();
+        out
+    }
+
     /// The sandbox's file (the defaults when it has none).
     pub fn load(&self, sandbox: &str) -> Result<SandboxEnvFile, ApiError> {
         let path = self.path(sandbox)?;
@@ -913,10 +949,10 @@ impl SandboxEnvStore {
         let account = sandbox_account(sandbox, &name);
         let current = file.vars.iter().find(|v| v.name == name).cloned();
         let (entry, secret_value) = plan_set(input, current.as_ref(), &|| {
-            store.get(&account).map_err(|e| keychain_err(&name, e))
+            store.get(&account).map_err(|e| store_err(&name, e))
         })?;
         if let Some(v) = &secret_value {
-            store.set(&account, v).map_err(|e| keychain_err(&name, e))?;
+            store.set(&account, v).map_err(|e| store_err(&name, e))?;
         }
         match file.vars.iter_mut().find(|v| v.name == name) {
             Some(v) => *v = entry.clone(),
@@ -928,7 +964,7 @@ impl SandboxEnvStore {
         if !entry.secret && current.is_some_and(|c| c.secret) {
             store.remove(&account).map_err(|e| {
                 conflict(format!(
-                    "{name} is saved, but its old keychain value was not removed: {e}"
+                    "{name} is saved, but its old stored value was not removed: {e}"
                 ))
             })?;
         }
@@ -957,7 +993,7 @@ impl SandboxEnvStore {
         if gone.secret {
             store.remove(&sandbox_account(sandbox, name)).map_err(|e| {
                 conflict(format!(
-                    "{name} was deleted, but its keychain value was not: {e}"
+                    "{name} was deleted, but its stored value was not: {e}"
                 ))
             })?;
         }
@@ -994,12 +1030,12 @@ impl SandboxEnvStore {
     }
 
     /// A sandbox whose create started at `started_ms` (epoch ms) was
-    /// created from `req`: its variables (secrets into the keychain), env
+    /// created from `req`: its variables (secrets into the secret store), env
     /// file and request become its file, in one locked step. Changes saved
     /// in its panel after `started_ms` (while it was starting) are kept on
     /// top and stay pending: the sandbox did not get them. Anything else in
     /// the file was left by an earlier sandbox of the same name and is
-    /// replaced (its secrets' keychain entries removed).
+    /// replaced (its secrets' secret-store entries removed).
     pub fn record_created(
         &self,
         store: &dyn SecretStore,
@@ -1025,7 +1061,7 @@ impl SandboxEnvStore {
         let keep = old.pending && old.changed_ms >= started_ms;
         let kept: Vec<EnvEntry> = if keep { old.vars.clone() } else { Vec::new() };
         let is_kept = |name: &str| kept.iter().any(|k| k.name == name);
-        // A leftover secret's keychain entry goes first (a new value under
+        // A leftover secret's secret-store entry goes first (a new value under
         // the same name is set right after).
         let mut failed = Vec::new();
         for v in old.vars.iter().filter(|v| v.secret && !is_kept(&v.name)) {
@@ -1035,7 +1071,7 @@ impl SandboxEnvStore {
         }
         if !failed.is_empty() {
             return Err(conflict(format!(
-                "could not remove {} from the keychain",
+                "could not remove {} from the secret store",
                 failed.join(", ")
             )));
         }
@@ -1047,7 +1083,7 @@ impl SandboxEnvStore {
             if input.secret {
                 store
                     .set(&sandbox_account(sandbox, &input.name), &value)
-                    .map_err(|e| keychain_err(&input.name, e))?;
+                    .map_err(|e| store_err(&input.name, e))?;
             }
             vars.push(EnvEntry {
                 name: input.name.clone(),
@@ -1089,7 +1125,7 @@ impl SandboxEnvStore {
         self.save(sandbox, &file)
     }
 
-    /// Delete `sandbox`'s file and the keychain entries of its secrets (the
+    /// Delete `sandbox`'s file and the secret-store entries of its secrets (the
     /// sandbox is gone). Nothing to delete is fine.
     pub fn forget(&self, store: &dyn SecretStore, sandbox: &str) -> Result<(), ApiError> {
         let _g = self.guard();
@@ -1118,7 +1154,7 @@ impl SandboxEnvStore {
         }
         if !failed.is_empty() {
             return Err(conflict(format!(
-                "could not remove {} from the keychain",
+                "could not remove {} from the secret store",
                 failed.join(", ")
             )));
         }
@@ -1137,7 +1173,7 @@ impl SandboxEnvStore {
             |n| {
                 store
                     .get(&sandbox_account(sandbox, n))
-                    .map_err(|e| conflict(format!("could not read {n} from the keychain: {e}")))
+                    .map_err(|e| conflict(format!("could not read {n} from the secret store: {e}")))
             },
             "the sandbox's environment",
         )
@@ -1153,7 +1189,7 @@ impl SandboxEnvStore {
     ) -> Result<SandboxEnv, ApiError> {
         let file = self.load(sandbox)?;
         let own = rows(&file.vars, EnvSource::Sandbox, &|n| {
-            in_keychain(store, &sandbox_account(sandbox, n))
+            in_store(store, &sandbox_account(sandbox, n))
         });
         let mut inherited = app_rows(settings, store);
         let mut env_file_error = None;

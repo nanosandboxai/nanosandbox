@@ -36,8 +36,8 @@ export class NsbPanelEnv extends LitElement {
 
   sandbox = "";
   env: SandboxEnv | null = null;
-  /** Where secret values go ("macOS Keychain"). */
-  store = "OS keychain";
+  /** Where secret values go ("encrypted secret store"). */
+  store = "encrypted secret store";
 
   static styles = [
     boxSizing,
