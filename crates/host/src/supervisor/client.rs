@@ -5,8 +5,8 @@
 use crate::supervisor::{
     sandboxes_root, AttachFrame, ControlRequest, ControlResponse, SupervisorState,
 };
-use std::io::{BufRead, BufReader, Write};
 use nanosb_platform::local::LocalStream;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -249,7 +249,7 @@ impl SupervisorClient {
     /// Read console log file directly (works even when supervisor is stopped).
     pub fn read_log_file(&self) -> ClientResult<String> {
         let log_path = self.console_log_path();
-        std::fs::read_to_string(&log_path).map_err(|e| ClientError::IoError(e))
+        std::fs::read_to_string(&log_path).map_err(ClientError::IoError)
     }
 
     /// Read the last N bytes from the console log file.
@@ -257,7 +257,7 @@ impl SupervisorClient {
         let log_path = self.console_log_path();
         let content = std::fs::read(&log_path).map_err(ClientError::IoError)?;
         let len = content.len();
-        let start = if len > n { len - n } else { 0 };
+        let start = len.saturating_sub(n);
         Ok(String::from_utf8_lossy(&content[start..]).to_string())
     }
 }
@@ -341,9 +341,15 @@ mod tests {
     use nanosb_platform::local::LocalListener;
 
     fn reaped_pid() -> i32 {
-        let mut child = std::process::Command::new("true")
-            .spawn()
-            .expect("spawn child");
+        #[cfg(unix)]
+        let mut cmd = std::process::Command::new("true");
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "exit", "0"]);
+            c
+        };
+        let mut child = cmd.spawn().expect("spawn child");
         let pid = child.id() as i32;
         let _ = child.wait();
         pid

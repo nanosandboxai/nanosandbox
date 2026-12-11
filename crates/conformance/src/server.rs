@@ -1,7 +1,7 @@
 //! The conformance server: a standalone superset of the in-process FakeHelper.
 
-use std::io::{BufRead, BufReader, Write};
 use nanosb_platform::local::{LocalListener, LocalStream};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};

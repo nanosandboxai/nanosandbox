@@ -365,7 +365,7 @@ impl ExecRequest {
 }
 
 /// Execute the sandbox's configured default workload, with optional overrides.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExecDefaultRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -382,20 +382,6 @@ pub struct ExecDefaultRequest {
     pub timeout_secs: Option<u64>,
     #[serde(default)]
     pub rlimits: Vec<Rlimit>,
-}
-
-impl Default for ExecDefaultRequest {
-    fn default() -> Self {
-        Self {
-            name: None,
-            args: Vec::new(),
-            cwd: None,
-            env: std::collections::HashMap::new(),
-            user: None,
-            timeout_secs: None,
-            rlimits: Vec::new(),
-        }
-    }
 }
 
 /// A shell-script execution request.
