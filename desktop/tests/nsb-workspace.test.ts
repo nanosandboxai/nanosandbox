@@ -614,7 +614,7 @@ describe("nsb-workspace", () => {
     const first = sub<HTMLElement & { updateComplete: Promise<boolean>; recent: unknown[] }>(el, "nsb-first-run");
     await first.updateComplete;
     const root = first.shadowRoot;
-    expect(root?.querySelector("h3")?.textContent).toBe("No agents running");
+    expect(root?.querySelector("h3")?.textContent).toBe("No sandbox running");
     // The Nanosandbox logo replaces the sketch's ◇ mark.
     const logo = root?.querySelector<HTMLImageElement>("img.logo");
     expect(logo?.getAttribute("src")).toMatch(/logo\.svg$|^data:image\/svg\+xml/);

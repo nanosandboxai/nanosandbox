@@ -174,7 +174,7 @@ export class NsbFirstRun extends LitElement {
   render() {
     return html`<div>
       <img class="logo" src=${logoUrl} alt="Nanosandbox" width="56" height="56" />
-      <h3>No agents running</h3>
+      <h3>No sandbox running</h3>
       <div>Start an agent in a microVM, or open an existing sandbox.</div>
       <div class="cta">
         <button class="btn primary" @click=${() => this.newAgent()}>${barIcon("plus")}New sandbox ${keyHint("new-sandbox", shortcut("N"))}</button>
