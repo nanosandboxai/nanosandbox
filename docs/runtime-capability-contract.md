@@ -8,9 +8,13 @@ Epic 10 (#168).
 
 The wire protocol is versioned and implemented by the `nanosb-protocol` crate:
 
-- **Current version:** `1.0.0` (`nanosb_protocol::PROTOCOL_VERSION`).
+- **Current version:** `1.0.0` (`nanosb_protocol::PROTOCOL_VERSION`), plus the
+  additive revision `1.1.0` (`nanosb_protocol::PROTOCOL_VERSION_MAX`) that lets
+  the capability list carry `docker` / `docker_bridge`.
 - Every connection begins with a **`hello`** handshake. The helper replies with
-  its agreed protocol version and the capability list it implements.
+  the negotiated protocol version (the newest it implements inside the
+  client's `protocol_min`..`protocol_max`) and the capability list it
+  implements for that version.
 - Version compatibility helpers: `nanosb_protocol::{cmp_version, version_in_range}`.
 
 Clients **must** negotiate before issuing any optional verb.
@@ -44,10 +48,12 @@ must check that a capability is present before calling the verbs it gates
 
 Clients MUST tolerate capability strings they do not know (a newer helper) and
 treat them as unsupported; the Rust client maps them to `Capability::Unknown`,
-which is never advertised and never satisfies `supports`. Rust clients older
-than this release parse capabilities strictly and fail the handshake against a
-helper that advertises `docker`/`docker_bridge`, so upgrade clients (shim, node
-agent, SDKs) before helpers.
+which is never advertised and never satisfies `supports`. Rust clients built
+against `nanosb-protocol` 1.0.0 (an older shim or node agent) parse
+capabilities strictly, so a helper advertises `docker`/`docker_bridge` only when
+the hello negotiates `1.1.0` (`protocol_max` >= `1.1.0`, as
+`HelloRequest::current` sends). A 1.0.0-only peer gets protocol `1.0.0` without
+them; clients and helpers can be upgraded in any order.
 
 `ExecPty`, `Wait` and `Lifecycle`/`Pause`/`Restart` are the shim-facing surface
 used by containerd/CRI integration on Linux/KVM. `Signal` is deliberately not

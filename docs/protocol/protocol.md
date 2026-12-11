@@ -1,6 +1,7 @@
 # Nanosandbox Control Protocol
 
-Version `1.0.0`. This is the wire contract between the `nanosb-runtime` helper
+Version `1.0.0`, with the additive revision `1.1.0` (negotiated in `hello`; it
+only lets the capability list carry `docker` / `docker_bridge`). This is the wire contract between the `nanosb-runtime` helper
 and every language SDK. It is the frozen reference for Epic 1 (Multi-language
 Sandbox SDK). The authoritative implementation lives in
 `crates/protocol/src/`; this document mirrors it and must stay in sync.
@@ -44,24 +45,27 @@ check capabilities before calling an optional verb.
 ```json
 {
   "type": "hello",
-  "client": "nanosb-sdk-python",
-  "sdk_version": "0.1.0",
+  "client": "nanosb-client",
+  "sdk_version": "0.3.0",
   "protocol_min": "1.0.0",
-  "protocol_max": "1.0.0"
+  "protocol_max": "1.1.0"
 }
 ```
 
 - `client` — client identity (informational).
 - `sdk_version` — client version (informational).
 - `protocol_min` / `protocol_max` — inclusive range of protocol versions the
-  client understands. The helper negotiates a version in the intersection.
+  client understands. The helper negotiates the newest version it implements
+  (`1.1.0`, then `1.0.0`) that lies in the range, and answers it in `protocol`;
+  a disjoint range gets an `incompatible_version` error. The Rust client
+  (`HelloRequest::current`) sends `1.0.0`..`1.1.0` and accepts either answer.
 
 ### `hello_ok` response
 
 ```json
 {
   "type": "hello_ok",
-  "protocol": "1.0.0",
+  "protocol": "1.1.0",
   "helper_version": "0.3.0",
   "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty", "docker", "docker_bridge"]
 }
@@ -97,10 +101,15 @@ client. Clients MUST tolerate unknown capability strings in `hello_ok` and
 treat them as unsupported (never fail the handshake). The Rust client maps them
 to `Capability::Unknown` (`#[serde(other)]`), which is never advertised, is not
 in `Capability::all()`, never satisfies `supports`/`require`, and is filtered
-out of `SandboxClient::capabilities()`. Rust clients built against a
-`nanosb-protocol` older than this release parse `Capability` strictly and fail
-the handshake against a helper advertising `docker`/`docker_bridge`: upgrade
-clients before helpers.
+out of `SandboxClient::capabilities()`.
+
+**`docker` / `docker_bridge` need protocol `1.1.0`.** Rust consumers built
+against `nanosb-protocol` 1.0.0 (for example an older cloud node agent or
+containerd shim) parse `Capability` strictly. A helper therefore advertises
+`docker` and `docker_bridge` only when the hello negotiates `1.1.0`
+(`protocol_max` >= `1.1.0`); a `1.0.0`-only peer gets `protocol: "1.0.0"` and
+the capability list without them (`nanosb_protocol::capabilities_for`). Old and
+new clients and helpers can be upgraded in any order.
 
 Version comparison is numeric segment-by-segment (`cmp_version`); a client's
 range intersects a server version via `version_in_range`.

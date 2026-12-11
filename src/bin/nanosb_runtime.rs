@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use nanosb_protocol::{
     read_message, write_message, Capability, ErrorCode, HelloResponse, ProtocolError, Request,
-    Response, SandboxInfo, SandboxList, PROTOCOL_VERSION,
+    Response, SandboxInfo, SandboxList,
 };
 
 const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -114,6 +114,25 @@ fn capabilities() -> Vec<Capability> {
     caps
 }
 
+/// Answer a `hello`: negotiate the protocol and advertise the capabilities it
+/// allows (no `docker`/`docker_bridge` for a 1.0.0-only peer).
+fn hello_response(hello: &nanosb_protocol::HelloRequest) -> Response {
+    match hello.negotiate() {
+        Some(protocol) => Response::HelloOk(HelloResponse {
+            protocol: protocol.to_string(),
+            helper_version: HELPER_VERSION.to_string(),
+            capabilities: nanosb_protocol::capabilities_for(protocol, capabilities()),
+        }),
+        None => Response::Error(ProtocolError::new(
+            ErrorCode::IncompatibleVersion,
+            format!(
+                "client range {}..{} incompatible",
+                hello.protocol_min, hello.protocol_max
+            ),
+        )),
+    }
+}
+
 fn serve(socket: &Path) -> anyhow::Result<()> {
     if let Some(parent) = socket.parent() {
         std::fs::create_dir_all(parent)?;
@@ -157,25 +176,12 @@ fn handle(stream: UnixStream) -> anyhow::Result<()> {
         };
 
         if let Request::Hello(hello) = req {
-            if !hello.accepts(PROTOCOL_VERSION) {
-                write_message(
-                    &mut writer,
-                    &Response::Error(ProtocolError::new(
-                        ErrorCode::IncompatibleVersion,
-                        format!(
-                            "client range {}..{} incompatible",
-                            hello.protocol_min, hello.protocol_max
-                        ),
-                    )),
-                )?;
+            let resp = hello_response(&hello);
+            let refused = matches!(resp, Response::Error(_));
+            write_message(&mut writer, &resp)?;
+            if refused {
                 return Ok(());
             }
-            let ok = Response::HelloOk(HelloResponse {
-                protocol: PROTOCOL_VERSION.to_string(),
-                helper_version: HELPER_VERSION.to_string(),
-                capabilities: capabilities(),
-            });
-            write_message(&mut writer, &ok)?;
             continue;
         }
 
@@ -651,10 +657,7 @@ fn proxy(writer: &mut UnixStream, name: String, req: Request) -> anyhow::Result<
     let mut scratch = String::new();
     write_message(
         &mut upstream_writer,
-        &Request::Hello(nanosb_protocol::HelloRequest::new(
-            "nanosb-runtime",
-            PROTOCOL_VERSION,
-        )),
+        &Request::Hello(nanosb_protocol::HelloRequest::current("nanosb-runtime")),
     )?;
     let _hello_ok = read_message::<_, Response>(&mut upstream_reader, &mut scratch)?;
     write_message(&mut upstream_writer, &req)?;
@@ -855,8 +858,65 @@ fn stop_sandbox(name: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{capabilities, security_rejection};
-    use nanosb_protocol::{Capability, ErrorCode, SandboxSpec, SecurityContext};
+    use super::{capabilities, hello_response, security_rejection};
+    use nanosb_protocol::{
+        Capability, ErrorCode, HelloRequest, Response, SandboxSpec, SecurityContext,
+    };
+
+    /// `Capability` as `nanosb-protocol` 1.0.0 shipped it: strict, no
+    /// `#[serde(other)]` (cloud node agent / shim built before Docker).
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[allow(dead_code)]
+    enum V1Capability {
+        Lifecycle,
+        Exec,
+        Fs,
+        Logs,
+        Metrics,
+        Volumes,
+        Secrets,
+        Snapshots,
+        Pause,
+        Restart,
+        Networking,
+        Handles,
+        Ephemeral,
+        Signal,
+        Wait,
+        ExecPty,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    struct V1HelloOk {
+        protocol: String,
+        #[allow(dead_code)]
+        capabilities: Vec<V1Capability>,
+    }
+
+    #[test]
+    fn helper_hello_from_v1_peer_parses_with_the_v1_capability_enum() {
+        let resp = hello_response(&HelloRequest::new("old-node-agent", "1.0.0"));
+        let line = serde_json::to_string(&resp).unwrap();
+        let ok: V1HelloOk = serde_json::from_str(&line)
+            .unwrap_or_else(|e| panic!("a 1.0.0 consumer must parse {line}: {e}"));
+        assert_eq!(ok.protocol, "1.0.0");
+    }
+
+    #[test]
+    fn helper_hello_from_current_peer_advertises_docker() {
+        let Response::HelloOk(ok) = hello_response(&HelloRequest::current("new")) else {
+            panic!("expected hello_ok");
+        };
+        assert_eq!(ok.protocol, nanosb_protocol::PROTOCOL_VERSION_MAX);
+        assert!(ok.supports(Capability::Docker));
+    }
+
+    #[test]
+    fn helper_hello_refuses_a_disjoint_range() {
+        let resp = hello_response(&HelloRequest::new("future", "2.0.0"));
+        assert!(matches!(resp, Response::Error(e) if e.code == ErrorCode::IncompatibleVersion));
+    }
 
     #[test]
     fn helper_capabilities_advertise_docker_and_never_unknown() {

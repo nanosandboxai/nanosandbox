@@ -120,21 +120,24 @@ pub fn serve(
 ) {
     let _ = stream.set_nonblocking(false);
 
-    if !hello.accepts(PROTOCOL_VERSION) {
+    let Some(protocol) = hello.negotiate() else {
         let err = Response::Error(nanosb_protocol::ProtocolError::new(
             nanosb_protocol::ErrorCode::IncompatibleVersion,
             format!(
-                "helper speaks {} but client range is {}..{}",
-                PROTOCOL_VERSION, hello.protocol_min, hello.protocol_max
+                "helper speaks {}..{} but client range is {}..{}",
+                PROTOCOL_VERSION,
+                nanosb_protocol::PROTOCOL_VERSION_MAX,
+                hello.protocol_min,
+                hello.protocol_max
             ),
         ));
         let _ = send(&mut stream, &err);
         return;
-    }
+    };
     let hello_ok = Response::HelloOk(HelloResponse {
-        protocol: PROTOCOL_VERSION.to_string(),
+        protocol: protocol.to_string(),
         helper_version: HELPER_VERSION.to_string(),
-        capabilities: capabilities(ctx),
+        capabilities: nanosb_protocol::capabilities_for(protocol, capabilities(ctx)),
     });
     if send(&mut stream, &hello_ok).is_err() {
         return;
@@ -308,11 +311,14 @@ fn handle(
 ) -> std::io::Result<()> {
     use nanosb_protocol::ErrorCode;
     match req {
-        Request::Hello(_) => {
+        Request::Hello(hello) => {
+            // A repeated hello renegotiates; out of range, keep the baseline
+            // (no 1.1.0-only capability values).
+            let protocol = hello.negotiate().unwrap_or(PROTOCOL_VERSION);
             let resp = Response::HelloOk(HelloResponse {
-                protocol: PROTOCOL_VERSION.to_string(),
+                protocol: protocol.to_string(),
                 helper_version: HELPER_VERSION.to_string(),
-                capabilities: capabilities(ctx),
+                capabilities: nanosb_protocol::capabilities_for(protocol, capabilities(ctx)),
             });
             send(stream, &resp)
         }
@@ -1948,6 +1954,73 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert!(paused.is_none(), "paused VM must not be probed");
+    }
+
+    /// `Capability` exactly as `nanosb-protocol` 1.0.0 shipped it (before the
+    /// Docker capabilities): strict, no `#[serde(other)]`. Consumers built
+    /// against it (cloud node agent, containerd shim) fail on any newer value.
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[allow(dead_code)]
+    pub(crate) enum V1Capability {
+        Lifecycle,
+        Exec,
+        Fs,
+        Logs,
+        Metrics,
+        Volumes,
+        Secrets,
+        Snapshots,
+        Pause,
+        Restart,
+        Networking,
+        Handles,
+        Ephemeral,
+        Signal,
+        Wait,
+        ExecPty,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    pub(crate) struct V1HelloOk {
+        pub protocol: String,
+        pub capabilities: Vec<V1Capability>,
+    }
+
+    /// Run `serve` with `hello` and return the raw `hello_ok` line.
+    fn serve_hello_line(hello: HelloRequest) -> String {
+        let h = TestHarness::new();
+        let ctx = h.ctx();
+        let (server, client) = pair();
+        let reader = BufReader::new(server.try_clone().unwrap());
+        let mut line = String::new();
+        std::thread::scope(|scope| {
+            scope.spawn(|| serve(server, reader, &ctx, hello));
+            BufReader::new(client.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            drop(client);
+        });
+        line
+    }
+
+    #[test]
+    fn hello_from_v1_peer_parses_with_the_v1_capability_enum() {
+        let line = serve_hello_line(HelloRequest::new("old-shim", "1.0.0"));
+        let ok: V1HelloOk = serde_json::from_str(line.trim())
+            .unwrap_or_else(|e| panic!("a 1.0.0 consumer must parse {line}: {e}"));
+        assert_eq!(ok.protocol, "1.0.0");
+    }
+
+    #[test]
+    fn hello_from_current_peer_advertises_docker() {
+        let line = serve_hello_line(HelloRequest::current(nanosb_protocol::CLIENT_NAME));
+        let Response::HelloOk(ok) = serde_json::from_str(line.trim()).unwrap() else {
+            panic!("expected hello_ok: {line}");
+        };
+        assert_eq!(ok.protocol, nanosb_protocol::PROTOCOL_VERSION_MAX);
+        assert!(ok.supports(Capability::Docker));
     }
 
     #[test]

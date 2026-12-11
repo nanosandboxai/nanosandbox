@@ -47,7 +47,7 @@ impl Connection {
 
     /// Send the opening frame and validate the negotiated protocol version.
     pub fn handshake(&mut self, client: &str) -> Result<&HelloResponse> {
-        let hello = HelloRequest::new(client, PROTOCOL_VERSION);
+        let hello = HelloRequest::current(client);
         write_message(&mut self.stream, &Request::Hello(hello))?;
         let resp = self.recv_response()?;
         match resp {
@@ -55,11 +55,13 @@ impl Connection {
                 if !nanosb_protocol::version_in_range(
                     &h.protocol,
                     PROTOCOL_VERSION,
-                    PROTOCOL_VERSION,
+                    nanosb_protocol::PROTOCOL_VERSION_MAX,
                 ) {
                     return Err(Error::Unsupported(format!(
-                        "helper speaks protocol {} but this client requires {}",
-                        h.protocol, PROTOCOL_VERSION
+                        "helper speaks protocol {} but this client requires {}..{}",
+                        h.protocol,
+                        PROTOCOL_VERSION,
+                        nanosb_protocol::PROTOCOL_VERSION_MAX
                     )));
                 }
                 self.capabilities = h;
