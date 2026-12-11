@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bulkNotice, count, keepShown, listNames, nothingNotice, removable, runBulk, selectAllState, skippedLine, toggleId } from "../src/bulk";
+import { bulkNotice, count, keepShown, listNames, nothingNotice, removable, runBulk, selectAllState, shortList, skippedLine, toggleId } from "../src/bulk";
 
 const SANDBOX = ["sandbox", "sandboxes"] as const;
 
@@ -67,5 +67,25 @@ describe("bulk delete helpers", () => {
       detail: "Skipped: pg-data (mounted in running pg-test).",
       source: "volumes"
     });
+  });
+
+  it("a_confirm_names_five_and_the_result_names_all", async () => {
+    const names = ["a", "b", "c", "d", "e", "f", "g"];
+    expect(shortList(names)).toBe("a, b, c, d, e and 2 more");
+    expect(shortList(names.slice(0, 5))).toBe("a, b, c, d and e");
+    const skipped = names.map((label) => ({ label, reason: "r" }));
+    expect(skippedLine(skipped, true)).toBe("Skipped: a (r), b (r), c (r), d (r), e (r) and 2 more.");
+    expect(bulkNotice({ removed: names, failed: [], skipped: [] }, SANDBOX, "sandboxes").detail).toBe("Removed: a, b, c, d, e, f, g.");
+    const seen: string[] = [];
+    await runBulk(
+      [
+        { label: "a", item: 1, skip: null },
+        { label: "x", item: 2, skip: "in use" },
+        { label: "b", item: 3, skip: null }
+      ],
+      async () => {},
+      (t) => seen.push(t)
+    );
+    expect(seen).toEqual(["Removing a (1 of 2)…", "Removing b (2 of 2)…"]);
   });
 });

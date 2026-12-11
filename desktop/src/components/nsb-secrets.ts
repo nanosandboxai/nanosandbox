@@ -14,7 +14,7 @@ import type { SecretsOverview } from "../ipc/bindings/SecretsOverview";
 import { drawerStyles } from "./drawer.styles";
 import { barIcon } from "./icons";
 import { failedTitle, renderConfirmDialog, type Confirm } from "./confirm-dialog";
-import { bulkNotice, count, keepShown, listNames, runBulk, type Noun } from "../bulk";
+import { bulkNotice, count, keepShown, runBulk, shortList, type Noun } from "../bulk";
 import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
 
 const SECRET: Noun = ["secret", "secrets"];
@@ -240,7 +240,7 @@ export class NsbSecrets extends LitElement {
     if (rows.length === 0) return;
     this.confirm = {
       title: `Delete ${count(rows.length, SECRET)}?`,
-      body: `Removes ${listNames(rows.map(secretLabel))} from the sandboxes' stores. Processes that already read them keep their copy.`,
+      body: `Removes ${shortList(rows.map(secretLabel))} from the sandboxes' stores. Processes that already read them keep their copy.`,
       label: "Delete",
       run: async () => {
         this.picked = [];

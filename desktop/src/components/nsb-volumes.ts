@@ -22,7 +22,7 @@ import type { SegmentedOption } from "@nanosandbox/ui/segmented";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { isStopped } from "../sandboxes";
-import { bulkNotice, count, keepShown, listNames, nothingNotice, removable, runBulk, skippedLine, type BulkTarget, type Noun } from "../bulk";
+import { bulkNotice, count, keepShown, listNames, nothingNotice, shortList, removable, runBulk, skippedLine, type BulkTarget, type Noun } from "../bulk";
 import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
 import { failedTitle, renderConfirmDialog, type Confirm } from "./confirm-dialog";
 
@@ -403,10 +403,10 @@ export class NsbVolumes extends LitElement {
       if (targets.length > 0) notify(nothingNotice(skipped, VOLUME, "volumes"));
       return;
     }
-    const skip = skippedLine(skipped);
+    const skip = skippedLine(skipped, true);
     this.confirm = {
       title: `Delete ${count(go.length, VOLUME)}?`,
-      body: `Removes ${listNames(go.map((t) => t.label))} and the data ${go.length === 1 ? "it owns" : "they own"}; an existing folder that backs one is left in place.${skip ? ` ${skip}` : ""} This cannot be undone.`,
+      body: `Removes ${shortList(go.map((t) => t.label))} and the data ${go.length === 1 ? "it owns" : "they own"}; an existing folder that backs one is left in place.${skip ? ` ${skip}` : ""} This cannot be undone.`,
       label: "Delete",
       run: async () => {
         this.picked = [];

@@ -84,7 +84,7 @@ test("volumes_bulk_delete_skips_volumes_running_sandboxes_mount", async ({ page 
   await view.getByRole("group", { name: "Selection" }).getByRole("button", { name: "Delete" }).click();
   const host = view.locator("nsb-dialog.confirm");
   await expect(page.getByRole("alertdialog", { name: "Delete 1 volume?" })).toBeVisible();
-  await expect(host).toContainText("Skipped: pg-data (mounted in running pg-test), npm-cache (mounted in running web-preview).");
+  await expect(host).toContainText("Skipped: pg-data (mounted in running pg-test) and npm-cache (mounted in running web-preview).");
   await host.getByRole("button", { name: "Delete" }).click();
   await expect(toasts(page).first()).toContainText("1 volume removed, 2 skipped");
   await expect(view.getByRole("row", { name: /scratch/ })).toHaveCount(0);

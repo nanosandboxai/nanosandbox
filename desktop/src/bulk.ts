@@ -19,6 +19,15 @@ export function listNames(names: readonly string[]): string {
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
+/** How many names a confirm lists before "and N more". */
+export const SHOWN = 5;
+
+/** The first {@link SHOWN} names, then "and N more" (the result notification lists them all). */
+export function shortList(names: readonly string[]): string {
+  if (names.length <= SHOWN) return listNames(names);
+  return `${names.slice(0, SHOWN).join(", ")} and ${names.length - SHOWN} more`;
+}
+
 /** The header checkbox: no row, some rows or every row of `ids` selected. */
 export type SelectAll = "none" | "some" | "all";
 
@@ -66,13 +75,21 @@ export function removable<T>(targets: readonly BulkTarget<T>[]): BulkTarget<T>[]
  * Remove every target that is not skipped, one after another: a failure is
  * recorded and the next one still goes (never stops at the first).
  */
-export async function runBulk<T>(targets: readonly BulkTarget<T>[], remove: (item: T) => Promise<void>): Promise<BulkReport> {
+export async function runBulk<T>(
+  targets: readonly BulkTarget<T>[],
+  remove: (item: T) => Promise<void>,
+  progress?: (text: string) => void
+): Promise<BulkReport> {
   const report: BulkReport = { removed: [], failed: [], skipped: [] };
+  const total = removable(targets).length;
+  let n = 0;
   for (const t of targets) {
     if (t.skip !== null) {
       report.skipped.push({ label: t.label, reason: t.skip });
       continue;
     }
+    n++;
+    progress?.(`Removing ${t.label} (${n} of ${total})…`);
     try {
       await remove(t.item);
       report.removed.push(t.label);
@@ -83,10 +100,14 @@ export async function runBulk<T>(targets: readonly BulkTarget<T>[], remove: (ite
   return report;
 }
 
-/** "Skipped: a (used by web), b (mounted in pg-test)." ("" when nothing was skipped). */
-export function skippedLine(skipped: BulkReport["skipped"]): string {
+/**
+ * "Skipped: a (used by web), b (mounted in pg-test)." ("" when nothing was
+ * skipped); `short` lists the first {@link SHOWN} (for a confirm).
+ */
+export function skippedLine(skipped: BulkReport["skipped"], short = false): string {
   if (skipped.length === 0) return "";
-  return `Skipped: ${skipped.map((s) => `${s.label} (${s.reason})`).join(", ")}.`;
+  const items = skipped.map((s) => `${s.label} (${s.reason})`);
+  return `Skipped: ${short ? shortList(items) : items.join(", ")}.`;
 }
 
 /**
@@ -98,6 +119,8 @@ export function skippedLine(skipped: BulkReport["skipped"]): string {
 export function bulkNotice(report: BulkReport, noun: Noun, source: string): NotifyOptions {
   const { removed, failed, skipped } = report;
   const parts: string[] = [];
+  // The confirm named only the first few: the result names them all.
+  if (removed.length > SHOWN) parts.push(`Removed: ${removed.join(", ")}.`);
   if (failed.length > 0) parts.push(`${failed.map((f) => `${f.label}: ${errorText(f.error)}`).join(" ")}`);
   const skip = skippedLine(skipped);
   if (skip !== "") parts.push(skip);

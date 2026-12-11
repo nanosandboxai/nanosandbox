@@ -487,7 +487,7 @@ describe("bulk delete", () => {
     await settle(el);
     const d = confirmDialog(el);
     expect([d?.open, d?.heading, d?.tone]).toEqual([true, "Delete 1 image?", "danger"]);
-    expect(d?.textContent).toContain("Removes ubuntu:24.04 and the layers no other image shares. Skipped: ghcr.io/nanosandboxai/claude:latest (used by claude-a), node:22-alpine (used by web, web-2).");
+    expect(d?.textContent).toContain("Removes ubuntu:24.04 and the layers no other image shares. Skipped: ghcr.io/nanosandboxai/claude:latest (used by claude-a) and node:22-alpine (used by web, web-2).");
     kitButton(d, "Delete").click();
     await vi.waitFor(() => expect(noticeStore.items[0]?.title).toBe("1 image removed, 2 skipped"));
     expect(ipc.calls.filter((c) => c[0] === "imageRemove")).toEqual([["imageRemove", "docker.io/library/ubuntu:24.04", false]]);

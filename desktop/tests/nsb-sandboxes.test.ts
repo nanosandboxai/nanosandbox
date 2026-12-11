@@ -277,8 +277,14 @@ describe("nsb-sandboxes", () => {
     );
     expect([...(c?.querySelectorAll("nsb-button") ?? [])].map((b) => b.textContent?.trim())).toEqual(["Cancel", "Stop and delete"]);
     expect(ipc.actions).toEqual([]);
-    c?.querySelector<HTMLElement>('[data-close="confirm"]')?.click();
+    // The dialog stays open and busy (its progress) until every row was tried.
+    const go = [...(c?.querySelectorAll<HTMLElement & { loading: boolean }>("nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Stop and delete");
+    go?.click();
+    await el.updateComplete;
+    expect([c?.open, go?.loading]).toEqual([true, true]);
+    expect(c?.querySelector('[role="status"]')?.textContent).toMatch(/^Removing web \(1 of 3\)…$/);
     await vi.waitFor(() => expect(noticeStore.items).toHaveLength(1));
+    await vi.waitFor(() => expect(c?.open).toBe(false));
     // Every row through the core's safe path (stop, wait, save, remove).
     expect(ipc.actions).toEqual([
       ["web", "stop-and-remove"],

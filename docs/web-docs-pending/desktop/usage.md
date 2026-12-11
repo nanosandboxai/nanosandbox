@@ -334,7 +334,7 @@ and one in the header to select every row. While rows are selected the page
 head shows **N selected · Delete · Clear**. Space ticks the focused row and
 ⌘A (Ctrl+A on Linux) selects every row in the table.
 
-**Delete** asks once and lists what will be removed. Running sandboxes in the
+**Delete** asks once and names what will be removed (the first five, then how many more). Running sandboxes in the
 selection are stopped first (the dialog says so and its button reads *Stop and
 delete*). Rows still in use are left alone and named with the reason: an image
 a sandbox uses, or a volume a running sandbox mounts. The rows are removed one

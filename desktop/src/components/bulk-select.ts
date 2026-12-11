@@ -42,6 +42,10 @@ export const bulkStyles = css`
     font-size: 12px;
     color: var(--text-subtle);
   }
+  .confirm-status {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
   .selbar .n {
     margin-right: 4px;
     white-space: nowrap;

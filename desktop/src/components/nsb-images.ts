@@ -27,7 +27,7 @@ import {
 import { drawerStyles } from "./drawer.styles";
 import { barIcon } from "./icons";
 import type { Confirm } from "./confirm-dialog";
-import { bulkNotice, count, keepShown, listNames, nothingNotice, removable, runBulk, skippedLine, type BulkTarget, type Noun } from "../bulk";
+import { bulkNotice, count, keepShown, nothingNotice, shortList, removable, runBulk, skippedLine, type BulkTarget, type Noun } from "../bulk";
 import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/dialog";
@@ -421,10 +421,10 @@ export class NsbImages extends LitElement {
       if (targets.length > 0) notify(nothingNotice(skipped, IMAGE, "images"));
       return;
     }
-    const skip = skippedLine(skipped);
+    const skip = skippedLine(skipped, true);
     this.ask({
       title: `Delete ${count(go.length, IMAGE)}?`,
-      body: `Removes ${listNames(go.map((t) => t.label))} and the layers no other image shares.${skip ? ` ${skip}` : ""} This cannot be undone.`,
+      body: `Removes ${shortList(go.map((t) => t.label))} and the layers no other image shares.${skip ? ` ${skip}` : ""} This cannot be undone.`,
       label: "Delete",
       run: async () => {
         this.picked = [];

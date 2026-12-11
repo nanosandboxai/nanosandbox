@@ -32,9 +32,9 @@ import {
 import "./nsb-sandbox-drawer";
 import { onManifestDrop } from "./nsb-import-sheet";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { failedTitle, renderConfirmDialog, type Confirm } from "./confirm-dialog";
+import { CONFIRM_IDLE, failedTitle, renderConfirmDialog, runStaying, type Confirm, type ConfirmRun } from "./confirm-dialog";
 import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
-import { bulkNotice, count, keepShown, listNames, runBulk, type Noun } from "../bulk";
+import { bulkNotice, count, keepShown, runBulk, shortList, type Noun } from "../bulk";
 import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
 
 const SANDBOX: Noun = ["sandbox", "sandboxes"];
@@ -86,6 +86,7 @@ export class NsbSandboxes extends LitElement {
     now: { type: Number },
     confirm: { state: true },
     picked: { state: true },
+    confirmRun: { state: true },
     cpuHistory: { state: true },
     importPath: { state: true }
   };
@@ -100,6 +101,8 @@ export class NsbSandboxes extends LitElement {
   confirm: Confirm | null = null;
   /** Names ticked for bulk delete (shown rows only). */
   picked: string[] = [];
+  /** A staying confirm's progress or error (bulk delete). */
+  confirmRun: ConfirmRun = CONFIRM_IDLE;
   /** The last SPARK_SAMPLES CPU readings per sandbox (from `metrics` updates). */
   cpuHistory: Record<string, number[]> = {};
   /** The manifest the Import sheet shows, or null when it is closed. */
@@ -453,20 +456,23 @@ export class NsbSandboxes extends LitElement {
     const stops =
       running.length === 0
         ? ""
-        : ` ${listNames(running)} ${running.length === 1 ? "is running: it is" : "are running: they are"} stopped first.`;
+        : ` ${shortList(running)} ${running.length === 1 ? "is running: it is" : "are running: they are"} stopped first.`;
     // The project clone's work is committed and fetched back before removal.
     const saves = rows.some((r) => r.project !== null) ? " Project work is saved to its branch first." : "";
     this.confirm = {
       title: `Delete ${count(rows.length, SANDBOX)}?`,
-      body: `${listNames(names)} ${one ? "is" : "are"} removed with ${one ? "its" : "their"} state.${stops}${saves} This cannot be undone.`,
+      body: `${shortList(names)} ${one ? "is" : "are"} removed with ${one ? "its" : "their"} state.${stops}${saves} This cannot be undone.`,
       label: running.length > 0 ? "Stop and delete" : "Delete",
-      run: async () => {
+      // Busy with its progress until every row was tried.
+      stay: true,
+      run: async (progress) => {
         this.picked = [];
         // The core stops and waits for a running one, saves its project
         // work, and only then removes it (never a bare remove).
         const report = await runBulk(
           rows.map((r) => ({ label: r.name, item: r, skip: null })),
-          (r) => sandboxStopAndRemove(r.name)
+          (r) => sandboxStopAndRemove(r.name),
+          progress
         );
         notify(bulkNotice(report, SANDBOX, "sandboxes"));
       }
@@ -484,8 +490,14 @@ export class NsbSandboxes extends LitElement {
 
   private async confirmed(): Promise<void> {
     const c = this.confirm;
+    if (!c) return;
+    if (c.stay) {
+      if (this.confirmRun.busy !== null) return;
+      if (await runStaying(c, (s) => (this.confirmRun = s))) this.confirm = null;
+      return;
+    }
     this.confirm = null;
-    if (c) await this.run(failedTitle(c), c.run);
+    await this.run(failedTitle(c), c.run);
   }
 
   private rowAction(row: SandboxRow, a: ActionButton): void {
@@ -546,7 +558,18 @@ export class NsbSandboxes extends LitElement {
   }
 
   private renderConfirm() {
-    return renderConfirmDialog(this, this.confirm, (ok) => (ok ? void this.confirmed() : (this.confirm = null)));
+    return renderConfirmDialog(
+      this,
+      this.confirm,
+      (ok) => {
+        if (ok) void this.confirmed();
+        else {
+          this.confirm = null;
+          this.confirmRun = CONFIRM_IDLE;
+        }
+      },
+      this.confirmRun
+    );
   }
 
   /** `/logs n`: select `name` and show its drawer's Logs tab with the last `tail` lines. */

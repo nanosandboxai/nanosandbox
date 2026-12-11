@@ -499,7 +499,9 @@ for the controls):
   nothing is deleted unseen.
 - While anything is selected the page head shows **N selected · Delete ·
   Clear**. Delete asks once in the kit's danger dialog (focus on Cancel),
-  naming every row that goes. Running sandboxes in the selection are stopped
+  naming the first five rows that go ("… and 3 more"; the result
+  notification lists every one). On Sandboxes the dialog stays open and busy
+  ("Removing web (2 of 5)…") until every row was tried. Running sandboxes in the selection are stopped
   first and the dialog says so (its button reads **Stop and delete**).
 - Rows in use are left alone and named with the reason: an image any sandbox
   (running or stopped) uses, a volume a running sandbox mounts. When every
