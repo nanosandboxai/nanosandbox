@@ -158,6 +158,95 @@ mod tests {
         assert!(LocalStream::connect(&path).is_err());
     }
 
+    const LISTENER_ENV: &str = "NANOSB_PLATFORM_TEST_LISTENER";
+
+    /// Re-entry point: binds the endpoint named by `LISTENER_ENV`, prints
+    /// "ready", accepts one client, then exits without cleanup (a crash).
+    #[test]
+    fn helper_listener() {
+        let Some(path) = std::env::var_os(LISTENER_ENV) else {
+            return;
+        };
+        let l = LocalListener::bind(std::path::Path::new(&path)).unwrap();
+        println!("ready");
+        let _s = l.accept().unwrap();
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn rebind_after_owner_exits_while_client_still_connected() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sock");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "local::tests::helper_listener",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(LISTENER_ENV, &path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        let ready = BufReader::new(out)
+            .lines()
+            .any(|l| l.unwrap().trim().ends_with("ready"));
+        assert!(ready, "listener child exited before ready");
+        // Process A (the child) accepts this client, then exits.
+        let stale = LocalStream::connect(&path).unwrap();
+        assert!(child.wait().unwrap().success());
+
+        // Process B (this test) rebinds while the stale client is still open.
+        let l = LocalListener::bind(&path).unwrap();
+        let t = std::thread::spawn(move || {
+            let mut s = l.accept().unwrap();
+            s.write_all(b"pong").unwrap();
+        });
+        let mut c = LocalStream::connect(&path).unwrap();
+        let mut buf = [0u8; 4];
+        c.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"pong");
+        t.join().unwrap();
+        drop(stale);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn second_bind_while_live_is_addr_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sock");
+        let _l = LocalListener::bind(&path).unwrap();
+        let err = LocalListener::bind(&path).err().unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn server_identity_check_rejects_other_user() {
+        use crate::local_windows::{ensure_same_user, TokenUser};
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+        use windows_sys::Win32::Security::PSID;
+
+        let me = TokenUser::current().unwrap();
+        assert!(ensure_same_user(me.sid(), me.sid(), "p").is_ok());
+
+        // LocalService (S-1-5-19) is never the test's token user.
+        let text: Vec<u16> = "S-1-5-19".encode_utf16().chain([0]).collect();
+        let mut other: PSID = std::ptr::null_mut();
+        assert_ne!(
+            unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut other) },
+            0
+        );
+        let err = ensure_same_user(me.sid(), other, "p").unwrap_err();
+        unsafe { LocalFree(other as _) };
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
     #[test]
     fn read_timeout_fires() {
         let dir = tempfile::tempdir().unwrap();

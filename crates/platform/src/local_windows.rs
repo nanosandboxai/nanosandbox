@@ -21,6 +21,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED,
     GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
+use windows_sys::Win32::Security::EqualSid;
 use windows_sys::Win32::Security::{
     AddAccessAllowedAce, GetLengthSid, GetTokenInformation, InitializeAcl,
     InitializeSecurityDescriptor, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
@@ -33,17 +34,23 @@ use windows_sys::Win32::Storage::FileSystem::{
     SECURITY_SQOS_PRESENT,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId,
+    WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject, INFINITE,
+    CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject, INFINITE,
+    PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 const PIPE_PREFIX: &str = r"\\.\pipe\nanosb-";
 const PIPE_BUFFER: u32 = 64 * 1024;
 const CONNECT_BUSY_WAIT: Duration = Duration::from_secs(5);
+/// How long `bind` keeps retrying a name whose holder cannot be identified
+/// (e.g. a stale pipe kept alive by clients of a dead listener).
+const BIND_RETRY: Duration = Duration::from_secs(3);
+const BIND_RETRY_STEP: Duration = Duration::from_millis(100);
 const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
 
 /// Windows pipe name for a filesystem endpoint path.
@@ -100,9 +107,14 @@ pub(crate) struct TokenUser {
 
 impl TokenUser {
     pub(crate) fn current() -> io::Result<Self> {
+        Self::of_process(unsafe { GetCurrentProcess() })
+    }
+
+    /// The token user of `process` (needs `PROCESS_QUERY_LIMITED_INFORMATION`).
+    fn of_process(process: HANDLE) -> io::Result<Self> {
         unsafe {
             let mut token: HANDLE = null_mut();
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
                 return Err(io::Error::last_os_error());
             }
             let token = own(token)?;
@@ -129,6 +141,55 @@ impl TokenUser {
     pub(crate) fn sid(&self) -> PSID {
         unsafe { (*(self.buf.as_ptr() as *const TOKEN_USER)).User.Sid }
     }
+}
+
+/// `Ok` if `actual` is the same SID as `expected`; otherwise `PermissionDenied`
+/// naming `pipe`.
+pub(crate) fn ensure_same_user(expected: PSID, actual: PSID, pipe: &str) -> io::Result<()> {
+    if unsafe { EqualSid(expected, actual) } != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("named pipe {pipe} is served by another user"),
+        ))
+    }
+}
+
+/// Verifies that the server end of the connected client pipe `h` runs as the
+/// current token user: server PID → process token → `TokenUser`. Anything
+/// that cannot be determined is treated as foreign (`PermissionDenied`).
+fn verify_server_user(h: HANDLE, pipe: &str) -> io::Result<()> {
+    let denied = |why: io::Error| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("cannot verify the server of named pipe {pipe}: {why}"),
+        )
+    };
+    let mut pid = 0u32;
+    if unsafe { GetNamedPipeServerProcessId(h, &mut pid) } == 0 {
+        return Err(denied(io::Error::last_os_error()));
+    }
+    let process =
+        own(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }).map_err(denied)?;
+    let server = TokenUser::of_process(handle_of(&process)).map_err(denied)?;
+    let me = TokenUser::current()?;
+    ensure_same_user(me.sid(), server.sid(), pipe)
+}
+
+/// Opens the client end of pipe `name` (no busy-wait, no identity check).
+fn open_client(name: &[u16]) -> io::Result<OwnedHandle> {
+    own(unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+            null_mut(),
+        )
+    })
 }
 
 /// A security descriptor whose DACL holds exactly one allow ACE
@@ -218,6 +279,10 @@ fn overlapped(
         if GetOverlappedResult(h, &ov, &mut n, 1) == 0 {
             let err = last_error();
             if timed_out && err == ERROR_OPERATION_ABORTED {
+                // A cancelled write may already have moved some bytes.
+                if n > 0 {
+                    return Ok(n);
+                }
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "named pipe operation timed out",
@@ -239,21 +304,44 @@ pub struct LocalListener {
 }
 
 impl LocalListener {
-    /// Creates the pipe (failing if another live listener owns the name),
-    /// restricted to the current user, and writes the marker file at `path`.
+    /// Creates the pipe, restricted to the current user, and writes the
+    /// marker file at `path`.
+    ///
+    /// If the pipe name already exists, the holder is probed with a client
+    /// connection: a live listener of the current user gives `AddrInUse`, a
+    /// listener of another user gives `PermissionDenied`. A holder that
+    /// cannot be identified (typically a stale pipe kept alive by clients of
+    /// a dead listener) is retried for up to 3 seconds, then reported as
+    /// `AddrInUse`.
     pub fn bind(path: &Path) -> io::Result<Self> {
-        let name = wide(OsStr::new(&endpoint_name(path)));
+        let pipe = endpoint_name(path);
+        let name = wide(OsStr::new(&pipe));
         let security = UserOnlySecurity::new()?;
-        let first = create_instance(&name, &security, true).map_err(|e| {
-            if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
-                io::Error::new(
-                    io::ErrorKind::AddrInUse,
-                    format!("endpoint {} is already in use", path.display()),
-                )
-            } else {
-                e
+        let deadline = Instant::now() + BIND_RETRY;
+        let first = loop {
+            match create_instance(&name, &security, true) {
+                Ok(h) => break h,
+                Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {}
+                Err(e) => return Err(e),
             }
-        })?;
+            if let Ok(client) = open_client(&name) {
+                verify_server_user(handle_of(&client), &pipe)?;
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!("endpoint {} is already served ({pipe})", path.display()),
+                ));
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!(
+                        "endpoint {} is in use ({pipe}); it may be held by another process or user",
+                        path.display()
+                    ),
+                ));
+            }
+            std::thread::sleep(BIND_RETRY_STEP);
+        };
         std::fs::write(path, b"")?;
         Ok(Self {
             path: path.to_path_buf(),
@@ -369,23 +457,20 @@ impl LocalStream {
 
     /// Opens the pipe for `path`; if every instance is busy, waits up to
     /// 5 seconds for one to become free.
+    ///
+    /// The server must run as the current user; otherwise (or if that cannot
+    /// be established) the connection is dropped with `PermissionDenied`, so
+    /// a pipe squatted by another user is never talked to.
     pub fn connect(path: &Path) -> io::Result<Self> {
-        let name = wide(OsStr::new(&endpoint_name(path)));
+        let pipe = endpoint_name(path);
+        let name = wide(OsStr::new(&pipe));
         let deadline = Instant::now() + CONNECT_BUSY_WAIT;
         loop {
-            let h = unsafe {
-                CreateFileW(
-                    name.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
-                    0,
-                    null(),
-                    OPEN_EXISTING,
-                    FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-                    null_mut(),
-                )
-            };
-            match own(h) {
-                Ok(handle) => return Ok(Self::new(handle, false)),
+            match open_client(&name) {
+                Ok(handle) => {
+                    verify_server_user(handle_of(&handle), &pipe)?;
+                    return Ok(Self::new(handle, false));
+                }
                 Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
                     let left = deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() {
