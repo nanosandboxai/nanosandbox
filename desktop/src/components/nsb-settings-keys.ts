@@ -26,7 +26,7 @@ import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import type { ChipSource } from "@nanosandbox/ui/chip";
 import type { ComboboxOption } from "@nanosandbox/ui/combobox";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
-import type { Confirm } from "./confirm";
+import type { Confirm } from "./confirm-dialog";
 import { cardHeading, cardHit } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 

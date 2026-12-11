@@ -64,7 +64,7 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 - `nsb-banner` a problem with the app itself, under the title bar.
 - `nsb-progress` work under way; determinate when known.
 - `nsb-skeleton` first loads over 300 ms, shaped like the content.
-- `nsb-dialog` short modal decision, above all a destructive confirm (`tone="danger"`).
+- `nsb-dialog` short modal decision, above all a destructive confirm (`tone="danger"`); a view's destructive confirm uses `renderConfirmDialog` (`desktop/src/components/confirm-dialog.ts`), never a hand-rolled scrim.
 - `nsb-menu` row actions and overflow lists anchored to a button.
 - `nsb-sheet` forms and detail needing more room than a dialog (side or bottom).
 - `nsb-tabs` views of one thing (Overview / Logs / Files).

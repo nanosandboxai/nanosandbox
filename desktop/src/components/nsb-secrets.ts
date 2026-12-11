@@ -13,7 +13,7 @@ import type { SecretRow } from "../ipc/bindings/SecretRow";
 import type { SecretsOverview } from "../ipc/bindings/SecretsOverview";
 import { drawerStyles } from "./drawer.styles";
 import { barIcon } from "./icons";
-import { confirmStyles, failedTitle, renderConfirm, type Confirm } from "./confirm";
+import { failedTitle, renderConfirmDialog, type Confirm } from "./confirm-dialog";
 
 /** The model, said plainly (page info line). */
 export const SECRETS_MODEL =
@@ -72,7 +72,6 @@ export class NsbSecrets extends LitElement {
   static styles = css`
     ${boxSizing}
     ${drawerStyles}
-    ${confirmStyles}
     :host {
       display: flex;
       flex-direction: column;
@@ -298,7 +297,7 @@ export class NsbSecrets extends LitElement {
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       ${this.data.failed.map((f) => html`<div class="notice" role="alert">Could not list ${f.sandbox}'s secrets: ${errorText(f.error)}</div>`)}
       <div class="tablewrap">${this.renderTable()}</div>
-      ${renderConfirm(this.confirm, () => (this.confirm = null), () => void this.confirmed())}
+      ${renderConfirmDialog(this.confirm, (ok) => (ok ? void this.confirmed() : (this.confirm = null)))}
     `;
   }
 }

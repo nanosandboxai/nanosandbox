@@ -10,7 +10,9 @@ test("an_action_failure_is_one_toast_bottom_right_and_a_bell_entry", async ({ pa
   await openScreen(page, "sb");
   const view = page.locator("nsb-sandboxes");
   await view.getByRole("button", { name: "Kill web-preview" }).click();
-  await page.getByRole("alertdialog", { name: "Kill web-preview?" }).getByRole("button", { name: "Kill" }).click();
+  await expect(page.getByRole("alertdialog", { name: "Kill web-preview?" })).toBeVisible();
+  // Slotted content is not inside the kit's <dialog>: its buttons are read from the host.
+  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Kill" }).click();
 
   await expect(toasts(page)).toHaveCount(1);
   const toast = toasts(page).first();
@@ -48,7 +50,7 @@ test("an_error_toast_copies_its_raw_details", async ({ page, context }) => {
   await openScreen(page, "sb");
   const view = page.locator("nsb-sandboxes");
   await view.getByRole("button", { name: "Kill web-preview" }).click();
-  await page.getByRole("alertdialog", { name: "Kill web-preview?" }).getByRole("button", { name: "Kill" }).click();
+  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Kill" }).click();
   const toast = toasts(page).first();
   await toast.getByRole("button", { name: "Copy details" }).click();
   await expect(toast.getByRole("button", { name: "Copied" })).toBeVisible();

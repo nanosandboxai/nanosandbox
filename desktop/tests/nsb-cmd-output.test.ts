@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const { NsbCmdOutput, NsbCmdConfirm } = await import("../src/components/nsb-cmd-output");
 
@@ -47,6 +47,12 @@ describe("nsb-cmd-output", () => {
   });
 });
 
+
+/** The kit dialog inside an `nsb-cmd-confirm`. */
+function kitDialog(el: Element): (HTMLElement & { open: boolean; heading: string; tone: string }) | null {
+  return el.shadowRoot?.querySelector("nsb-dialog") ?? null;
+}
+
 describe("nsb-cmd-confirm", () => {
   it("lists_what_it_touches_and_answers_yes_or_no", async () => {
     const el = await mount<InstanceType<typeof NsbCmdConfirm>>("nsb-cmd-confirm", (e) => {
@@ -58,17 +64,30 @@ describe("nsb-cmd-confirm", () => {
         confirm: "Destroy"
       };
     });
-    const dialog = el.shadowRoot?.querySelector('[role="alertdialog"]');
-    expect(dialog?.querySelector("h3")?.textContent).toBe("Destroy 2 agents?");
+    // The kit's danger dialog: title, body, the affected list, Cancel and the solid confirm.
+    const dialog = kitDialog(el);
+    expect([dialog?.open, dialog?.heading, dialog?.tone]).toEqual([true, "Destroy 2 agents?", "danger"]);
     expect(texts(el, "li")).toEqual(["claude · sandbox a", "codex · sandbox b"]);
+    expect([...(dialog?.querySelectorAll("nsb-button") ?? [])].map((b) => b.textContent?.trim())).toEqual(["Cancel", "Destroy"]);
     const events: string[] = [];
     el.addEventListener("nsb-confirm", () => events.push("yes"));
     el.addEventListener("nsb-cancel", () => events.push("no"));
-    el.shadowRoot?.querySelector<HTMLButtonElement>(".btn.danger")?.click();
-    el.shadowRoot?.querySelector<HTMLButtonElement>(".btn:not(.danger)")?.click();
-    el.shadowRoot?.querySelector<HTMLElement>(".scrim")?.click();
-    expect(events).toEqual(["yes", "no", "no"]);
-    expect(el.shadowRoot?.querySelector<HTMLButtonElement>(".btn.danger")?.textContent).toBe("Destroy");
+    const reopen = async () => {
+      el.confirm = el.confirm ? { ...el.confirm } : null;
+      await el.updateComplete;
+      expect(kitDialog(el)?.open).toBe(true);
+    };
+    dialog?.querySelector<HTMLElement>('[data-close="confirm"]')?.click();
+    await reopen();
+    dialog?.querySelector<HTMLElement>('[data-close="cancel"]')?.click();
+    await reopen();
+    // Esc cancels, like the scrim.
+    dialog?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true, cancelable: true }));
+    await vi.waitFor(() => expect(events).toEqual(["yes", "no", "no"]));
+    // Without a confirm it stays closed.
+    el.confirm = null;
+    await el.updateComplete;
+    expect(kitDialog(el)?.open).toBe(false);
     el.remove();
   });
 });
@@ -102,17 +121,19 @@ describe("gc", () => {
     const el = await mount<InstanceType<typeof NsbCmdConfirm>>("nsb-cmd-confirm", (e) => {
       e.confirm = { action: out.action, title: out.title, body: out.body, items: out.items, confirm: out.confirm };
     });
-    const dialog = el.shadowRoot?.querySelector('[role="alertdialog"]');
-    expect(dialog?.querySelector("h3")?.textContent).toBe("Remove 1 stopped sandbox?");
+    const dialog = kitDialog(el);
+    expect(dialog?.heading).toBe("Remove 1 stopped sandbox?");
     expect(dialog?.textContent ?? "").toMatch(OTHERS);
     expect(texts(el, "li")).toEqual(["opencode-91aa4e · ~/.nanosandbox/sandboxes/opencode-91aa4e · 212.0 MiB"]);
     const events: string[] = [];
     el.addEventListener("nsb-confirm", () => events.push("yes"));
     el.addEventListener("nsb-cancel", () => events.push("no"));
-    el.shadowRoot?.querySelector<HTMLButtonElement>(".btn:not(.danger)")?.click();
-    el.shadowRoot?.querySelector<HTMLButtonElement>(".btn.danger")?.click();
-    expect(events).toEqual(["no", "yes"]);
-    expect(el.shadowRoot?.querySelector<HTMLButtonElement>(".btn.danger")?.textContent).toBe("Remove");
+    expect(dialog?.querySelector('[data-close="confirm"]')?.textContent?.trim()).toBe("Remove");
+    dialog?.querySelector<HTMLElement>('[data-close="cancel"]')?.click();
+    el.confirm = el.confirm ? { ...el.confirm } : null;
+    await el.updateComplete;
+    dialog?.querySelector<HTMLElement>('[data-close="confirm"]')?.click();
+    await vi.waitFor(() => expect(events).toEqual(["no", "yes"]));
     el.remove();
 
     // The confirmed run reports one row per sandbox, plus the same line.

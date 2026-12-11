@@ -8,7 +8,7 @@ import type { SnapshotRow } from "../ipc/bindings/SnapshotRow";
 import { ago } from "../format";
 import { drawerStyles } from "./drawer.styles";
 import { barIcon } from "./icons";
-import { requestConfirm } from "./confirm";
+import { requestConfirm } from "./confirm-dialog";
 
 /** Short form of a snapshot id for the table. */
 export function shortId(id: string): string {

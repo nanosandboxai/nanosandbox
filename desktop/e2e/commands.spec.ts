@@ -51,14 +51,20 @@ test("slash_logs_opens_the_sandbox_logs_tab", async ({ page }) => {
 test("slash_discard_asks_before_discarding", async ({ page }) => {
   await openWorkspace(page);
   await run(page, "/discard");
-  const dialog = page.getByRole("alertdialog", { name: "Discard claude's changes?" });
-  await expect(dialog).toBeVisible();
+  await expect(page.getByRole("alertdialog", { name: "Discard claude's changes?" })).toBeVisible();
+  // The kit's danger dialog; slotted content is read from the host.
+  const dialog = page.locator("nsb-cmd-confirm nsb-dialog");
   await expect(dialog.getByRole("list", { name: "Affected" })).toContainText("reset --hard 4e1c2a9");
   await dialog.getByRole("button", { name: "Cancel" }).click();
-  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("alertdialog", { name: "Discard claude's changes?" })).toBeHidden();
+  // Esc cancels too.
+  await run(page, "/discard");
+  await expect(page.getByRole("alertdialog", { name: "Discard claude's changes?" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("alertdialog", { name: "Discard claude's changes?" })).toBeHidden();
 
   await run(page, "/discard");
-  await page.getByRole("alertdialog", { name: "Discard claude's changes?" }).getByRole("button", { name: "Discard" }).click();
+  await dialog.getByRole("button", { name: "Discard" }).click();
   await expect(page.locator("nsb-workspace .out")).toContainText("Discarded agent changes (in-guest reset to 4e1c2a9).");
 });
 
@@ -70,10 +76,11 @@ test("slash_gc_asks_before_removing_only_the_apps_sandboxes", async ({ page }) =
   await expect(out).toContainText("2 other stopped sandboxes not created by this app are left alone (use `nanosb gc`).");
 
   await run(page, "/gc");
-  const dialog = page.getByRole("alertdialog", { name: "Remove 1 stopped sandbox?" });
+  await expect(page.getByRole("alertdialog", { name: "Remove 1 stopped sandbox?" })).toBeVisible();
+  const dialog = page.locator("nsb-cmd-confirm nsb-dialog");
   await expect(dialog.getByRole("list", { name: "Affected" })).toContainText("~/.nanosandbox/sandboxes/opencode-91aa4e");
   await dialog.getByRole("button", { name: "Remove" }).click();
-  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("alertdialog", { name: "Remove 1 stopped sandbox?" })).toBeHidden();
   await expect(out.getByRole("row", { name: /opencode-91aa4e/ })).toContainText("Removed.");
 });
 

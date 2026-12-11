@@ -141,10 +141,10 @@ describe("nsb-secrets", () => {
     const el = await mount();
     button(el, "Remove GITHUB_TOKEN from claude-a3f9c1").click();
     await el.updateComplete;
-    const dialog = el.shadowRoot?.querySelector('[role="alertdialog"]');
-    expect(dialog?.getAttribute("aria-label")).toBe("Remove GITHUB_TOKEN from claude-a3f9c1?");
+    const dialog = el.shadowRoot?.querySelector<HTMLElement & { open: boolean; heading: string; tone: string }>("nsb-dialog.confirm");
+    expect([dialog?.open, dialog?.heading, dialog?.tone]).toEqual([true, "Remove GITHUB_TOKEN from claude-a3f9c1?", "danger"]);
     expect(ipc.calls.some((c) => c[0] === "secretRemove")).toBe(false);
-    dialog?.querySelector<HTMLButtonElement>(".btn.danger")?.click();
+    dialog?.querySelector<HTMLElement>('[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(ipc.calls).toContainEqual(["secretRemove", "claude-a3f9c1", "GITHUB_TOKEN"]));
     el.remove();
   });

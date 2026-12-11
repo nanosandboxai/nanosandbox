@@ -59,6 +59,7 @@ import "./nsb-cmd-output";
 import "@nanosandbox/ui/splitter";
 import type { NumberDetail } from "@nanosandbox/ui/slider";
 import type { CmdConfirm, CmdResult } from "./nsb-cmd-output";
+import { renderConfirmDialog, type Confirm } from "./confirm-dialog";
 
 export { EMPTY_SNAPSHOT, projectView, shownPanes, workspaceKey, type WorkspaceKey } from "../workspace";
 
@@ -554,20 +555,15 @@ export class NsbWorkspace extends LitElement {
 
   private renderConfirm() {
     const c = this.confirmKill;
-    if (!c) return nothing;
-    return html`<div class="scrim" @click=${(e: Event) => e.target === e.currentTarget && (this.confirmKill = null)}>
-      <div class="dialog" role="alertdialog" aria-labelledby="kill-title">
-        <h3 id="kill-title">Kill ${c.label}?</h3>
-        <p>
-          The sandbox is stopped and its pane removed. Work in its project clone is committed and fetched back to the
-          project before the clone is deleted.
-        </p>
-        <div class="row">
-          <button class="btn" @click=${() => (this.confirmKill = null)}>Cancel</button>
-          <button class="btn danger" @click=${() => void this.kill(c.id)}>Kill</button>
-        </div>
-      </div>
-    </div>`;
+    const ask: Confirm | null = c
+      ? {
+          title: `Kill ${c.label}?`,
+          body: "The sandbox is stopped and its pane removed. Work in its project clone is committed and fetched back to the project before the clone is deleted.",
+          label: "Kill",
+          run: () => this.kill(c.id)
+        }
+      : null;
+    return renderConfirmDialog(ask, (ok) => (ok && ask ? void ask.run() : (this.confirmKill = null)));
   }
 
   private renderOutput() {
@@ -577,11 +573,10 @@ export class NsbWorkspace extends LitElement {
 
   private renderCmdConfirm() {
     const c = this.confirmCmd;
-    if (!c) return nothing;
     return html`<nsb-cmd-confirm
       .confirm=${c}
       @nsb-cancel=${() => (this.confirmCmd = null)}
-      @nsb-confirm=${() => void this.confirmed(c)}
+      @nsb-confirm=${() => c && void this.confirmed(c)}
     ></nsb-cmd-confirm>`;
   }
 

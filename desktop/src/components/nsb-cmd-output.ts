@@ -1,7 +1,10 @@
 import { LitElement, css, html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
 import { boxSizing } from "../styles/shared";
 import type { ConfirmAction } from "../ipc/bindings/ConfirmAction";
 import type { Field } from "../ipc/bindings/Field";
+import "@nanosandbox/ui/button";
+import "@nanosandbox/ui/dialog";
 import { drawerStyles } from "./drawer.styles";
 import { barIcon } from "./icons";
 
@@ -129,8 +132,9 @@ export class NsbCmdOutput extends LitElement {
 }
 
 /**
- * A destructive command's confirm dialog: what it does and exactly what it
- * touches. Fires `nsb-confirm` (yes) or `nsb-cancel`.
+ * A destructive command's confirm: the kit's `nsb-dialog` (`tone="danger"`)
+ * with what it does and exactly what it touches, open while `confirm` is
+ * set. Fires `nsb-confirm` (yes) or `nsb-cancel` (Cancel, Esc, the scrim).
  */
 export class NsbCmdConfirm extends LitElement {
   static properties = { confirm: { attribute: false } };
@@ -140,33 +144,11 @@ export class NsbCmdConfirm extends LitElement {
   static styles = css`
     ${boxSizing}
     ${drawerStyles}
-    .scrim {
-      position: fixed;
-      inset: 0;
-      z-index: 20;
-      display: grid;
-      place-items: center;
-      background: var(--scrim);
-    }
-    .dialog {
-      width: min(480px, 90vw);
-      padding: 16px;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      background: var(--bg-elevated);
-      color: var(--text);
-    }
-    h3 {
-      margin: 0 0 8px;
-      font-size: 14px;
-    }
-    p {
-      margin: 0 0 10px;
-      font-size: 12.5px;
-      color: var(--text-subtle);
+    nsb-dialog {
+      --dialog-width: 480px;
     }
     ul {
-      margin: 0 0 14px;
+      margin: 0;
       padding: 8px 10px 8px 26px;
       max-height: 180px;
       overflow: auto;
@@ -177,11 +159,6 @@ export class NsbCmdConfirm extends LitElement {
       color: var(--text-subtle);
       overflow-wrap: anywhere;
     }
-    .row {
-      display: flex;
-      justify-content: flex-end;
-      gap: 8px;
-    }
   `;
 
   private fire(name: "nsb-confirm" | "nsb-cancel"): void {
@@ -190,18 +167,17 @@ export class NsbCmdConfirm extends LitElement {
 
   render() {
     const c = this.confirm;
-    if (!c) return nothing;
-    return html`<div class="scrim" @click=${(e: Event) => e.target === e.currentTarget && this.fire("nsb-cancel")}>
-      <div class="dialog" role="alertdialog" aria-labelledby="t">
-        <h3 id="t">${c.title}</h3>
-        <p>${c.body}</p>
-        ${c.items.length > 0 ? html`<ul aria-label="Affected">${c.items.map((i) => html`<li>${i}</li>`)}</ul>` : nothing}
-        <div class="row">
-          <button class="btn" @click=${() => this.fire("nsb-cancel")}>Cancel</button>
-          <button class="btn danger" @click=${() => this.fire("nsb-confirm")}>${c.confirm}</button>
-        </div>
-      </div>
-    </div>`;
+    return html`<nsb-dialog
+      tone="danger"
+      heading=${c?.title ?? ""}
+      .open=${live(c !== null)}
+      @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && this.fire(e.detail.value === "confirm" ? "nsb-confirm" : "nsb-cancel")}
+    >
+      ${c?.body ?? ""}
+      ${c && c.items.length > 0 ? html`<ul slot="body" aria-label="Affected">${c.items.map((i) => html`<li>${i}</li>`)}</ul>` : nothing}
+      <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
+      <nsb-button slot="actions" variant="danger" solid data-close="confirm">${c?.confirm ?? ""}</nsb-button>
+    </nsb-dialog>`;
   }
 }
 

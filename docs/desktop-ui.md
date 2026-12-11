@@ -58,7 +58,7 @@ and defining a tag twice throws.
 | `nsb-banner` | A problem with the app itself, under the title bar. |
 | `nsb-progress` | Work under way; determinate when known. |
 | `nsb-skeleton` | First loads over 300 ms, shaped like the content. |
-| `nsb-dialog` | A short modal decision, above all a destructive confirm. |
+| `nsb-dialog` | A short modal decision, above all a destructive confirm (`tone="danger"`; a view's confirm goes through `renderConfirmDialog` in `desktop/src/components/confirm-dialog.ts`, never a hand-rolled scrim). |
 | `nsb-menu` | Row actions and overflow lists anchored to a button. |
 | `nsb-sheet` | Forms and detail needing more room than a dialog. |
 | `nsb-tabs` | Views of one thing (Overview / Logs / Files). |

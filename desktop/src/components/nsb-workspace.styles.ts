@@ -1,7 +1,7 @@
 import { css } from "lit";
 import { boxSizing } from "../styles/shared";
 
-/** Styles of `nsb-workspace` (sketch screens 1 / 1b: tabs or grid, kill dialog). */
+/** Styles of `nsb-workspace` (sketch screens 1 / 1b: tabs or grid; the kill confirm is the kit dialog). */
 export const workspaceStyles = css`
   ${boxSizing}
   :host {
@@ -10,28 +10,6 @@ export const workspaceStyles = css`
     min-height: 0;
     min-width: 0;
     flex: 1;
-  }
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-    color: var(--text);
-    border-radius: 6px;
-    padding: 5px 10px;
-    font: 500 12px var(--sans);
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .btn:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  .btn.danger {
-    background: var(--err);
-    border-color: var(--err);
-    color: #fff;
   }
   .ws {
     flex: 1;
@@ -63,35 +41,5 @@ export const workspaceStyles = css`
   }
   .grid > nsb-pane[hidden] {
     display: none;
-  }
-  .scrim {
-    position: fixed;
-    inset: 0;
-    z-index: 20;
-    display: grid;
-    place-items: center;
-    background: var(--scrim);
-  }
-  .dialog {
-    width: min(420px, 90vw);
-    padding: 16px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--bg-elevated);
-    color: var(--text);
-  }
-  .dialog h3 {
-    margin: 0 0 8px;
-    font-size: 14px;
-  }
-  .dialog p {
-    margin: 0 0 14px;
-    font-size: 12.5px;
-    color: var(--text-subtle);
-  }
-  .dialog .row {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
   }
 `;

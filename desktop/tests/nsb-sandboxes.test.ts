@@ -68,6 +68,12 @@ function click(el: HTMLElement, selector: string, text?: string): void {
   node.click();
 }
 
+
+/** The view's confirm (the kit's danger dialog). */
+function confirmDialog(el: Element): (HTMLElement & { open: boolean; heading: string; tone: string }) | null {
+  return el.shadowRoot?.querySelector("nsb-dialog.confirm") ?? null;
+}
+
 describe("nsb-sandboxes", () => {
   it("slash_logs_selects_the_sandbox_and_opens_its_logs_tab", async () => {
     ipc.follows = [];
@@ -160,9 +166,12 @@ describe("nsb-sandboxes", () => {
 
     click(el, '.rowact button[aria-label="Kill a"]');
     await el.updateComplete;
-    expect(el.shadowRoot?.textContent).toContain("Kill a?");
+    // The kit's danger dialog: the old wording, Cancel and the solid Kill.
+    const kill = confirmDialog(el);
+    expect([kill?.open, kill?.heading, kill?.tone]).toEqual([true, "Kill a?", "danger"]);
+    expect([...(kill?.querySelectorAll("nsb-button") ?? [])].map((b) => b.textContent?.trim())).toEqual(["Cancel", "Kill"]);
     expect(ipc.actions).toEqual([]);
-    click(el, ".dialog .btn.danger");
+    kill?.querySelector<HTMLElement>('[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(ipc.actions).toEqual([["a", "kill"]]));
 
     // Open terminal opens the terminal (the shell attaches a pane).
@@ -218,9 +227,16 @@ describe("nsb-sandboxes", () => {
     const el = await mount([row("a", "running"), row("old", "stopped")]);
     click(el, ".pagehead .btn", "Prune stopped");
     await el.updateComplete;
-    expect(el.shadowRoot?.textContent).toContain("1 stopped sandbox is removed");
+    expect(confirmDialog(el)?.textContent).toContain("1 stopped sandbox is removed");
     expect(ipc.pruned).toBe(0);
-    click(el, ".dialog .btn.danger");
+    // Cancel closes it without pruning; asking again and confirming prunes.
+    confirmDialog(el)?.querySelector<HTMLElement>('[data-close="cancel"]')?.click();
+    await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(false));
+    expect(ipc.pruned).toBe(0);
+    click(el, ".pagehead .btn", "Prune stopped");
+    await el.updateComplete;
+    expect(confirmDialog(el)?.open).toBe(true);
+    confirmDialog(el)?.querySelector<HTMLElement>('[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(ipc.pruned).toBe(1));
     el.remove();
   });

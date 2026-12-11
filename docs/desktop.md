@@ -1151,7 +1151,12 @@ panes — text, a table or key/value details; a failure, a refused or
 unsupported command and short confirmations (`/copy`, `/theme`, a kill's
 teardown report) are [notifications](#notifications) instead. Destructive
 commands open a confirm that lists exactly what they touch and run only on
-*yes*.
+*yes*. Every destructive confirm in the app (these commands, the Workspace's
+kill, Sandboxes' kill / remove / prune, Secrets' remove, Images, Volumes,
+Settings, the panel) is the kit's `nsb-dialog` with `tone="danger"`: an
+alertdialog, focus on **Cancel**, Esc or the scrim cancels, the solid danger
+button confirms (`desktop/src/components/confirm-dialog.ts`
+`renderConfirmDialog` for the views that share one).
 
 | Command | Desktop |
 |---|---|

@@ -177,6 +177,14 @@ function key(init: KeyboardEventInit): void {
   window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
 }
 
+
+type KitDialog = HTMLElement & { open: boolean; heading: string; tone: string };
+
+/** The Workspace's kill confirm (the kit's danger dialog). */
+function killDialog(el: Element): KitDialog | null {
+  return el.shadowRoot?.querySelector<KitDialog>("nsb-dialog.confirm") ?? null;
+}
+
 describe("nsb-workspace", () => {
   // ⌘ shortcuts by default; the Linux tests switch to Ctrl+Shift.
   beforeEach(() => setPlatform("mac"));
@@ -232,7 +240,7 @@ describe("nsb-workspace", () => {
     // Nothing consumed: the keys go on to the focused terminal.
     expect(events.map((e) => e.defaultPrevented)).toEqual([false, false, false, false]);
     expect(ipc.calls).toEqual([]);
-    expect(el.shadowRoot?.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(killDialog(el)?.open).toBe(false);
     el.remove();
   });
 
@@ -242,9 +250,9 @@ describe("nsb-workspace", () => {
     const el = await mount(snap(2));
     key({ key: "K", ctrlKey: true, shiftKey: true });
     await el.updateComplete;
-    expect(el.shadowRoot?.querySelector('[role="alertdialog"]')?.textContent).toContain("Kill claude?");
+    expect([killDialog(el)?.open, killDialog(el)?.heading]).toEqual([true, "Kill claude?"]);
     // …and Ctrl+Shift+2 / Ctrl+Shift+W drive focus and hide.
-    el.shadowRoot?.querySelector<HTMLButtonElement>(".dialog .btn:not(.danger)")?.click();
+    killDialog(el)?.querySelector<HTMLElement>('[data-close="cancel"]')?.click();
     key({ key: "@", code: "Digit2", ctrlKey: true, shiftKey: true });
     key({ key: "W", ctrlKey: true, shiftKey: true });
     await vi.waitFor(() => expect(ipc.calls).toEqual(["paneFocus(2)", "paneHide(1)"]));
@@ -271,13 +279,16 @@ describe("nsb-workspace", () => {
     const el = await mount(snap(2));
     key({ key: "K", metaKey: true, shiftKey: true });
     await el.updateComplete;
-    const dialog = el.shadowRoot?.querySelector('[role="alertdialog"]');
-    expect(dialog?.textContent).toContain("Kill claude?");
+    // The kit's danger dialog with the old wording.
+    const dialog = killDialog(el);
+    expect([dialog?.open, dialog?.heading, dialog?.tone]).toEqual([true, "Kill claude?", "danger"]);
+    expect(dialog?.textContent).toContain("Work in its project clone is committed and fetched back");
+    expect([...(dialog?.querySelectorAll("nsb-button") ?? [])].map((b) => b.textContent?.trim())).toEqual(["Cancel", "Kill"]);
     expect(ipc.calls).toEqual([]);
-    el.shadowRoot?.querySelector<HTMLButtonElement>(".btn.danger")?.click();
+    dialog?.querySelector<HTMLElement>('[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(ipc.calls).toEqual(["paneKill(1)"]));
     await el.updateComplete;
-    expect(el.shadowRoot?.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(killDialog(el)?.open).toBe(false);
     expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "Killed pane 1" });
     el.remove();
   });
@@ -299,7 +310,7 @@ describe("nsb-workspace", () => {
     await run("/exec ls", { kind: "Unsupported", reason: "type the command in the pane's terminal instead" });
     expect(noticeStore.items[0]).toMatchObject({ tone: "warning", title: "Not available in the desktop app", detail: "type the command in the pane's terminal instead" });
     await run("/kill", { kind: "ConfirmKill", pane_id: 2, label: "codex" });
-    expect(el.shadowRoot?.querySelector('[role="alertdialog"]')?.textContent).toContain("Kill codex?");
+    expect([killDialog(el)?.open, killDialog(el)?.heading]).toEqual([true, "Kill codex?"]);
     await run("hello", { kind: "Input", pane_id: 2, text: "hello" });
     expect(fake.sent).toEqual(["hello"]);
     await run("/theme light", { kind: "Theme", theme: "light" });
@@ -362,12 +373,13 @@ describe("nsb-workspace", () => {
     await el.updateComplete;
     const dlg = sub<HTMLElement>(el, "nsb-cmd-confirm");
     await (dlg as unknown as { updateComplete: Promise<unknown> }).updateComplete;
-    expect(dlg.shadowRoot?.querySelector('[role="alertdialog"] h3')?.textContent).toBe("Discard claude's changes?");
+    const kit = () => dlg.shadowRoot?.querySelector<KitDialog>("nsb-dialog") ?? null;
+    expect([kit()?.open, kit()?.heading, kit()?.tone]).toEqual([true, "Discard claude's changes?", "danger"]);
     expect([...(dlg.shadowRoot?.querySelectorAll("li") ?? [])].map((l) => l.textContent)).toEqual(["clone /c/a3f9c1", "reset --hard 4e1c2a9"]);
     // Cancel runs nothing.
-    dlg.shadowRoot?.querySelector<HTMLButtonElement>(".btn:not(.danger)")?.click();
+    kit()?.querySelector<HTMLElement>('[data-close="cancel"]')?.click();
     await el.updateComplete;
-    expect(el.shadowRoot?.querySelector("nsb-cmd-confirm")).toBeNull();
+    expect(el.confirmCmd).toBeNull();
     expect(ipc.calls.some((c) => c.startsWith("commandConfirm"))).toBe(false);
 
     await el.run("/discard");
@@ -375,10 +387,10 @@ describe("nsb-workspace", () => {
     ipc.confirmed = { kind: "Message", text: "Discarded agent changes; clone reset to 4e1c2a9." };
     const again = sub<HTMLElement>(el, "nsb-cmd-confirm");
     await (again as unknown as { updateComplete: Promise<unknown> }).updateComplete;
-    again.shadowRoot?.querySelector<HTMLButtonElement>(".btn.danger")?.click();
+    again.shadowRoot?.querySelector<HTMLElement>('nsb-dialog [data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(ipc.calls).toContain('commandConfirm({"kind":"Discard","pane_id":1})'));
     await vi.waitFor(() => expect(text(el)).toContain("Discarded agent changes; clone reset to 4e1c2a9."));
-    expect(el.shadowRoot?.querySelector("nsb-cmd-confirm")).toBeNull();
+    expect(el.confirmCmd).toBeNull();
     el.remove();
   });
 

@@ -26,7 +26,7 @@ import {
 } from "../images";
 import { drawerStyles } from "./drawer.styles";
 import { barIcon } from "./icons";
-import type { Confirm } from "./confirm";
+import type { Confirm } from "./confirm-dialog";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/icon-button";

@@ -32,7 +32,7 @@ import {
 import "./nsb-sandbox-drawer";
 import { onManifestDrop, pickManifest } from "./nsb-import-sheet";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { confirmStyles, failedTitle, renderConfirm, type Confirm } from "./confirm";
+import { failedTitle, renderConfirmDialog, type Confirm } from "./confirm-dialog";
 import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
 
 /** Tooltip of Import sandbox.yml. */
@@ -107,7 +107,6 @@ export class NsbSandboxes extends LitElement {
 
   static styles = css`
     ${boxSizing}
-    ${confirmStyles}
     :host {
       display: flex;
       flex-direction: column;
@@ -505,11 +504,7 @@ export class NsbSandboxes extends LitElement {
   }
 
   private renderConfirm() {
-    return renderConfirm(
-      this.confirm,
-      () => (this.confirm = null),
-      () => void this.confirmed()
-    );
+    return renderConfirmDialog(this.confirm, (ok) => (ok ? void this.confirmed() : (this.confirm = null)));
   }
 
   /** `/logs n`: select `name` and show its drawer's Logs tab with the last `tail` lines. */

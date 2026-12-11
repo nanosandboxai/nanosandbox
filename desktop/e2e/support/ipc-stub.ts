@@ -23,6 +23,7 @@ import type { FileDiff } from "../../src/ipc/bindings/FileDiff";
 import type { McpServer } from "../../src/ipc/bindings/McpServer";
 import type { MetricsEvent } from "../../src/ipc/bindings/MetricsEvent";
 import type { Pane } from "../../src/ipc/bindings/Pane";
+import type { PaneKilled } from "../../src/ipc/bindings/PaneKilled";
 import type { SandboxRow } from "../../src/ipc/bindings/SandboxRow";
 import type { WorkspaceSnapshot } from "../../src/ipc/bindings/WorkspaceSnapshot";
 import type { AgentOption } from "../../src/ipc/bindings/AgentOption";
@@ -574,6 +575,15 @@ class StubBackend {
         return stubDrawerWidth();
       case "drawer_width_set":
         return stubDrawerWidth(typeof args.width === "number" ? args.width : undefined);
+      case "pane_kill":
+        // The Workspace's kill confirm (e2e/confirms.spec.ts): the pane goes away.
+        void this.update((s) => ({
+          ...s,
+          panes: s.panes.filter((p) => p.id !== id),
+          hidden: s.hidden.filter((h) => h !== id),
+          focused: s.focused === id ? nextVisible(s, id) : s.focused
+        }));
+        return { teardown: { kind: "NoClone" }, message: `Killed pane ${id}.` } satisfies PaneKilled;
       case "pane_show":
         return this.update((s) => ({ ...s, hidden: s.hidden.filter((h) => h !== id) }));
       case "sandboxes_prune_stopped":

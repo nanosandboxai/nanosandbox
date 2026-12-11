@@ -1,0 +1,78 @@
+// Every destructive confirm is the kit's danger dialog (nsb-dialog
+// tone="danger", an alertdialog): the same wording as before, Cancel first
+// (focused when it opens), Esc and Cancel close without acting, the solid
+// confirm acts. Slotted content (the body, the buttons) is not inside the
+// kit's <dialog>, so it is read from the host.
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { openScreen } from "./support/app";
+
+/** The alertdialog `name`, and its kit host under `scope`. */
+function confirm(page: Page, scope: Locator, name: string) {
+  return { dialog: page.getByRole("alertdialog", { name }), host: scope.locator(`nsb-dialog.confirm[heading="${name}"]`) };
+}
+
+/** Esc closes it, Cancel closes it, Cancel has the focus when it opens. */
+async function cancels(page: Page, open: () => Promise<void>, c: ReturnType<typeof confirm>): Promise<void> {
+  await open();
+  await expect(c.dialog).toBeVisible();
+  await expect(c.host.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(c.dialog).toBeHidden();
+  await open();
+  await c.host.getByRole("button", { name: "Cancel" }).click();
+  await expect(c.dialog).toBeHidden();
+}
+
+test("sandboxes_kill_and_prune_confirm_in_the_kit_dialog", async ({ page }) => {
+  await openScreen(page, "sb");
+  const view = page.locator("nsb-sandboxes");
+  const kill = confirm(page, view, "Kill claude-a3f9c1?");
+  const askKill = () => view.getByRole("button", { name: "Kill claude-a3f9c1" }).click();
+  await cancels(page, askKill, kill);
+  await askKill();
+  await expect(kill.host).toContainText("The sandbox is stopped immediately without a graceful shutdown.");
+  await expect(kill.host).toHaveAttribute("tone", "danger");
+  // Keyboard: Tab from Cancel to Kill, Enter confirms.
+  await page.keyboard.press("Tab");
+  await expect(kill.host.getByRole("button", { name: "Kill" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(kill.dialog).toBeHidden();
+
+  const prune = confirm(page, view, "Prune stopped sandboxes?");
+  const askPrune = () => view.getByRole("button", { name: "Prune stopped" }).click();
+  await cancels(page, askPrune, prune);
+  await askPrune();
+  await expect(prune.host).toContainText("This cannot be undone.");
+  await prune.host.getByRole("button", { name: "Prune" }).click();
+  await expect(prune.dialog).toBeHidden();
+});
+
+test("secrets_remove_confirms_in_the_kit_dialog", async ({ page }) => {
+  await openScreen(page, "secrets");
+  const view = page.locator("nsb-secrets");
+  const row = view.getByRole("button", { name: /^Remove \w+ from / }).first();
+  const label = (await row.getAttribute("aria-label")) ?? "";
+  const c = confirm(page, view, `${label}?`);
+  await cancels(page, () => row.click(), c);
+  await row.click();
+  await expect(c.host).toHaveAttribute("tone", "danger");
+  await c.host.getByRole("button", { name: "Remove" }).click();
+  await expect(c.dialog).toBeHidden();
+});
+
+test("workspace_kill_confirms_in_the_kit_dialog", async ({ page }) => {
+  await openScreen(page, "ws");
+  const ws = page.locator("nsb-workspace");
+  const drawer = ws.locator("nsb-ws-drawer");
+  const ask = async () => {
+    await drawer.getByRole("button", { name: /^More actions for / }).click();
+    await page.getByRole("menuitem", { name: "Kill" }).click();
+  };
+  const c = confirm(page, ws, "Kill claude?");
+  await cancels(page, ask, c);
+  await ask();
+  await expect(c.host).toContainText("Work in its project clone is committed and fetched back to the project");
+  await c.host.getByRole("button", { name: "Kill" }).click();
+  await expect(c.dialog).toBeHidden();
+  await expect(page.locator("nsb-toaster nsb-toast")).toContainText("Killed pane 1");
+});

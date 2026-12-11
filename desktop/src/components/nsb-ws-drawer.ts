@@ -36,7 +36,7 @@ import "@nanosandbox/ui/progress";
 import "@nanosandbox/ui/sheet";
 import "@nanosandbox/ui/status-dot";
 import "@nanosandbox/ui/tooltip";
-import { failedTitle, type Confirm } from "./confirm";
+import { failedTitle, type Confirm } from "./confirm-dialog";
 import { barIcon, kitIcon, type BarIconName } from "./icons";
 import "./nsb-drawer-snapshots";
 import "./nsb-panel-env";

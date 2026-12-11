@@ -11,7 +11,7 @@ import type { SecretName } from "../ipc/bindings/SecretName";
 import { validSecretKey } from "../drawer";
 import { drawerStyles } from "./drawer.styles";
 import { barIcon } from "./icons";
-import { requestConfirm } from "./confirm";
+import { requestConfirm } from "./confirm-dialog";
 
 /** How a stored value is shown: never the value itself. */
 export const MASK = "••••••••";

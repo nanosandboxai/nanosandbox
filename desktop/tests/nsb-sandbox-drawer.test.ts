@@ -3,7 +3,7 @@ import type { LogEvent } from "../src/ipc/bindings/LogEvent";
 import type { LogLineDto } from "../src/ipc/bindings/LogLineDto";
 import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 import type { VolumeRow } from "../src/ipc/bindings/VolumeRow";
-import type { Confirm } from "../src/components/confirm";
+import type { Confirm } from "../src/components/confirm-dialog";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
 
 const NOW = new Date(2026, 11, 7, 12, 30, 0).getTime();
