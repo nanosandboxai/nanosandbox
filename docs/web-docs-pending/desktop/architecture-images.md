@@ -52,7 +52,9 @@ A pull progress event is `{ layer, current, total, done }` per layer.
   supervise`) verifies registry certificates against the OS trust store
   (macOS keychains, the Linux CA bundle or `SSL_CERT_FILE` / `SSL_CERT_DIR`),
   so corporate CAs work; when that set is empty or unreadable, the bundled
-  Mozilla roots are used.
+  Mozilla roots are used. On macOS, pulls no longer go through the system's
+  platform verifier, so certificate revocation is not checked through the
+  OS; a registry configured with `skip_tls_verify` still skips verification.
 
 The full wire definition is in the repository's
 `docs/protocol/protocol.md` (§ images).
