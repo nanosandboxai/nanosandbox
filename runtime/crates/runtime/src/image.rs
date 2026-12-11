@@ -28,17 +28,20 @@ use tracing::{debug, error, info, warn};
 ///
 /// The `tar` crate does not unlink an existing destination before creating a
 /// hard link, so OCI layers that replace a file with a hard link fail with
-/// `EEXIST` (seen with Debian's `perl5.36.0`). Remove the destination first;
-/// `unpack_in` still enforces path safety.
+/// `EEXIST` (seen with Debian's `perl5.36.0`). Remove the destination first,
+/// but only when [`hardlink_unlink_target`] proves it lies inside `dest`: the
+/// entry path is attacker-controlled and the unlink runs before `unpack_in`'s
+/// own path checks.
 fn unpack_archive<R: Read>(archive: &mut Archive<R>, dest: &Path) -> std::io::Result<()> {
     for entry in archive.entries()? {
         let mut entry = entry?;
         if entry.header().entry_type().is_hard_link() {
             if let Ok(path) = entry.path() {
-                let existing = dest.join(path.as_ref());
-                if let Err(e) = std::fs::remove_file(&existing) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        return Err(e);
+                if let Some(existing) = hardlink_unlink_target(dest, &path) {
+                    if let Err(e) = std::fs::remove_file(&existing) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            return Err(e);
+                        }
                     }
                 }
             }
@@ -46,6 +49,49 @@ fn unpack_archive<R: Read>(archive: &mut Archive<R>, dest: &Path) -> std::io::Re
         entry.unpack_in(dest)?;
     }
     Ok(())
+}
+
+/// Resolve the existing file a hard-link entry at `entry_path` would replace,
+/// or `None` when it must not be touched.
+///
+/// Mirrors how `tar` maps entry paths: root and prefix components are dropped
+/// and `.` is ignored. Any `..` refuses the unlink, as does a path with no
+/// normal component. Every parent under `dest` is checked with
+/// `symlink_metadata`, so a symlink planted by an earlier entry or layer can
+/// never redirect the unlink outside `dest`. Only a regular file or a symlink
+/// (never a directory) is returned.
+fn hardlink_unlink_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+
+    let mut rel = PathBuf::new();
+    for component in entry_path.components() {
+        match component {
+            Component::Normal(part) => rel.push(part),
+            Component::RootDir | Component::Prefix(_) | Component::CurDir => {}
+            Component::ParentDir => return None,
+        }
+    }
+    let file_name = rel.file_name()?.to_os_string();
+
+    let mut target = dest.to_path_buf();
+    if let Some(parent) = rel.parent() {
+        for part in parent.components() {
+            target.push(part);
+            match std::fs::symlink_metadata(&target) {
+                Ok(meta) if meta.is_dir() => {}
+                // A symlinked, missing or non-directory parent: nothing in
+                // `dest` to replace, and following it could escape `dest`.
+                _ => return None,
+            }
+        }
+    }
+    target.push(file_name);
+
+    let meta = std::fs::symlink_metadata(&target).ok()?;
+    if meta.is_dir() {
+        return None;
+    }
+    Some(target)
 }
 
 /// Set ownership xattrs on all files from a tar archive.
@@ -1695,6 +1741,131 @@ mod tests {
             let b = std::fs::metadata(dir.path().join("b")).unwrap();
             assert_eq!(a.ino(), b.ino(), "expected a hard link");
         }
+    }
+
+    /// Build a tar holding regular file `a`, then `extra` entries, where each
+    /// extra is `(entry type, raw path bytes, link target)`. Raw header bytes
+    /// are written directly so hostile paths (absolute, `..`) the builder would
+    /// refuse can be crafted.
+    fn hostile_tar(extra: &[(tar::EntryType, &[u8], &str)]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(5);
+        header.set_mode(0o644);
+        header.set_entry_type(tar::EntryType::Regular);
+        builder
+            .append_data(&mut header, "a", &b"hello"[..])
+            .unwrap();
+        for (kind, path, target) in extra {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(0);
+            h.set_mode(0o777);
+            h.set_entry_type(*kind);
+            h.set_link_name(target).unwrap();
+            let name = &mut h.as_old_mut().name;
+            assert!(path.len() < name.len());
+            name.fill(0);
+            name[..path.len()].copy_from_slice(path);
+            h.set_cksum();
+            builder.append(&h, std::io::empty()).unwrap();
+        }
+        builder.into_inner().unwrap()
+    }
+
+    fn unpack_hostile(bytes: Vec<u8>, dest: &Path) {
+        let mut archive = Archive::new(std::io::Cursor::new(bytes));
+        archive.set_overwrite(true);
+        // The result does not matter: what matters is that nothing outside
+        // `dest` was touched.
+        let _ = unpack_archive(&mut archive, dest);
+    }
+
+    #[test]
+    fn unpack_archive_hardlink_absolute_path_does_not_delete_host_file() {
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = tempfile::tempdir().unwrap();
+
+        let abs = sentinel.to_str().unwrap().as_bytes().to_vec();
+        unpack_hostile(
+            hostile_tar(&[(tar::EntryType::Link, &abs, "a")]),
+            dest.path(),
+        );
+
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn unpack_archive_hardlink_parent_dir_path_does_not_delete_host_file() {
+        let root = tempfile::tempdir().unwrap();
+        let sentinel = root.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = root.path().join("dest");
+        std::fs::create_dir(&dest).unwrap();
+
+        unpack_hostile(
+            hostile_tar(&[(tar::EntryType::Link, b"../sentinel", "a")]),
+            &dest,
+        );
+
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn unpack_archive_hardlink_through_symlinked_parent_does_not_delete_host_file() {
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = tempfile::tempdir().unwrap();
+
+        unpack_hostile(
+            hostile_tar(&[
+                (
+                    tar::EntryType::Symlink,
+                    b"evil",
+                    outside.path().to_str().unwrap(),
+                ),
+                (tar::EntryType::Link, b"evil/sentinel", "a"),
+            ]),
+            dest.path(),
+        );
+
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn unpack_archive_hardlink_replaces_nested_file_inside_dest() {
+        let dest = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dest.path().join("usr/bin")).unwrap();
+        std::fs::write(dest.path().join("usr/bin/perl"), b"stale").unwrap();
+
+        unpack_hostile(
+            hostile_tar(&[(tar::EntryType::Link, b"./usr/bin/perl", "a")]),
+            dest.path(),
+        );
+
+        assert_eq!(
+            std::fs::read(dest.path().join("usr/bin/perl")).unwrap(),
+            b"hello"
+        );
+    }
+
+    #[test]
+    fn unpack_archive_hardlink_does_not_remove_existing_directory() {
+        let dest = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dest.path().join("d")).unwrap();
+        std::fs::write(dest.path().join("d").join("inner"), b"keep").unwrap();
+
+        unpack_hostile(
+            hostile_tar(&[(tar::EntryType::Link, b"d", "a")]),
+            dest.path(),
+        );
+
+        assert_eq!(
+            std::fs::read(dest.path().join("d").join("inner")).unwrap(),
+            b"keep"
+        );
     }
 
     #[test]
