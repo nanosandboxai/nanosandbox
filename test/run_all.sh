@@ -18,6 +18,8 @@
 #   pull           - Image pulling (network required)
 #   ps             - Sandbox listing
 #   lifecycle      - Full sandbox lifecycle (run/exec/stop/rm)
+#   apply_docker_live - `nanosb apply` of a Docker sandbox.yml (boots a real
+#                    microVM; included only when NANOSB_LIVE=1)
 
 set -euo pipefail
 
@@ -44,6 +46,11 @@ ALL_SUITES=(
   ps
   lifecycle
 )
+
+# Live suites boot real microVMs: opt-in only.
+if [[ "${NANOSB_LIVE:-0}" == "1" ]]; then
+  ALL_SUITES+=(apply_docker_live)
+fi
 
 # ── Parse arguments ─────────────────────────────────────────────────
 if [[ $# -gt 0 ]]; then

@@ -258,3 +258,64 @@ The same run also passed `boot_env_live`, `epic5_live`, `helper_e2e` and the
 TUI `tui::vm_test` (3 tests). A graceful stop of a Docker sandbox took about
 3 s (drain about 2 s), and the next boot mounted the data disk with no ext4
 journal recovery. Linux/KVM was not part of this run.
+
+## Docker lifecycle, registry auth, TUI and apply live tests (2026-12-11)
+
+**Host:** macOS 26.6.2 (Darwin 25.6), arm64, next mode. **libkrun:** fork pin
+`9fbc8426`. **Firmware:** `libkrunfw.5.dylib` (sha256 `52814e9d…3359d`) with the
+Docker netfilter overlay, kernel 6.12.76 (marker
+`libkrunfw.docker-netfilter`). **Image:**
+`localhost:5050/nanosandbox/claude-docker:dev`, manifest digest
+`sha256:70da65f23f2ecad9b22552b8866de0d20172f44186d0ac1a76fe46c513d61b76`
+(cached 2026-12-10; the `localhost:5050` registry was not running, so every
+boot used the cached-image fallback).
+
+```bash
+export NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
+  NANOSB_RUNTIME_BIN="$PWD/target/debug/nanosb-runtime" \
+  NANOSB_TEST_DOCKER_IMAGE=localhost:5050/nanosandbox/claude-docker:dev
+cargo test -p nanosb-client --test docker_lifecycle_live --test registry_auth_live \
+  -- --ignored --nocapture --test-threads=1
+cargo test -p nanosb-cli --lib tui::vm_test::docker_interactive_session_runs_as_developer \
+  -- --ignored --nocapture
+NANOSB_LIVE=1 NANOSB="$PWD/target/debug/nanosb" bash test/test_apply_docker_live.sh
+```
+
+| Test | Result |
+|------|--------|
+| `paused_stop_drains_live` (pause, graceful stop in 4.5–6.0 s, next boot has no ext4 journal recovery on `/dev/vda`) | pass |
+| `in_place_restart_keeps_images_live` (`hello-world` survives `restart`; one `internal-boot-vm` child of the same supervisor) | pass (after the fix below; failed before it) |
+| `vmm_crash_reports_exit_code_live` (`kill -ABRT <state.pid>` → `stopped`, `exit_code` 134, no VM process left, `died from signal 6` logged) | pass |
+| `offline_cached_image_live` (registry unreachable, `pull_policy: never` → starts; `Registry unavailable … using the cached image` logged) | pass |
+| `docker_build_needs_host_network_live` (`--network host` builds; without it `network bridge not found`) | pass |
+| `user_share_is_confined_and_usable_live` (RW `/work` share, 5 boots, host reads each file, no `BadActivate`; stops 5.7–6.9 s) | pass |
+| `authenticated_pull_from_private_registry` (credentialed pull as root and `developer`; anonymous pull refused; password absent from `config.json`, `deploy.json`, `/proc/cmdline`, workload env; `/agent/env` gone) | pass |
+| `tui::vm_test::docker_interactive_session_runs_as_developer` (PTY session `id -un` → `developer`; `docker info` succeeds) | pass |
+| `test/test_apply_docker_live.sh` (apply → `docker: ready`; `--dry-run` and re-apply `unchanged`; `exec -- docker info`; stop in 4–6 s; `rm`) | pass (6/6) |
+
+**Bug found and fixed in this run:** an in-place `restart` of a Docker sandbox
+failed to mount `/var/lib/docker` (ext4 "bad geometry", `EINVAL`). libkrun's
+raw block backend (imago) applies a guest discard that reaches the end of the
+disk as a host `truncate`, and the first boot's `mkfs.ext4` discards the whole
+device, leaving `docker-data.img` 64 KiB short. A fresh supervisor regrew it
+(`create_docker_data_image`), the in-place restart did not; it now does
+(`restore_docker_data_disk` in `src/supervisor/mod.rs`).
+
+**Notes:**
+- From a guest, the host-published registry port is reached through the
+  gvproxy host alias `192.168.127.254`; `192.168.127.1` (the gateway) and
+  `host.containers.internal` did not answer.
+- Inside the guest, dockerd does not resolve `localhost` (it asks the guest
+  DNS), and `docker login` to `127.0.0.1:<port>` needs that address in
+  `insecure-registries`.
+- `SandboxClient::create` reads its ack with the default 30 s request timeout
+  while the helper keeps booting for up to 300 s; on a loaded host one Docker
+  create exceeded 30 s. The tests then wait (bounded) for `running`.
+- Without credentials `docker pull` from the htpasswd registry fails with
+  `no basic auth credentials` (dockerd's wording for a credential-less 401).
+- `offline_cached_image_live` does not touch the user's registry: it clones the
+  cached manifest record under `127.0.0.1:9` (nothing listens there) and
+  removes the clone afterwards.
+
+**Linux/KVM:** pending — no Linux/KVM host was available; these tests have
+not run there.

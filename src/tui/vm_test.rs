@@ -423,3 +423,96 @@ async fn test_interactive_launches_agent_command() {
         "the real agent command produced no PTY output (agent did not launch)"
     );
 }
+
+/// Docker-enabled `sandbox.yml` agent, opened the TUI way (interactive PTY
+/// over the resident exec agent). The PTY session must run as the workload
+/// user `developer` (not the resident agent's root) and reach `dockerd`
+/// through the socket group.
+///
+///   NANOSB_TEST_DOCKER_IMAGE=localhost:5050/nanosandbox/claude-docker:dev \
+///   NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
+///   cargo test -p nanosb-cli tui::vm_test::docker_interactive_session_runs_as_developer -- --ignored --nocapture
+#[tokio::test]
+#[ignore]
+async fn docker_interactive_session_runs_as_developer() {
+    let image = std::env::var("NANOSB_TEST_DOCKER_IMAGE")
+        .unwrap_or_else(|_| "ghcr.io/nanosandboxai/nanosandbox/claude-docker:latest".to_string());
+    let name = format!("tui-docker-dev-{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("nsb-tui-docker-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = dir.join("sandbox.yml");
+    std::fs::write(
+        &manifest,
+        format!(
+            "sandboxes:\n  dockeragent:\n    name: {name}\n    image: {image}\n    cpus: 2\n    \
+             memory: 3072\n    timeout: 600\n    interactive: true\n    docker:\n      \
+             enabled: true\n      data_size_bytes: 4294967296\n"
+        ),
+    )
+    .unwrap();
+    let mut configs = sandbox::load_sandbox_file(&manifest).expect("sandbox.yml parses");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(configs.len(), 1);
+    let (_, mut config) = configs.remove(0);
+    assert!(config.interactive, "sandbox.yml sets interactive");
+    assert!(
+        config.sandbox.docker.as_ref().is_some_and(|d| d.enabled),
+        "sandbox.yml enables docker"
+    );
+    // Probe the session instead of launching the agent CLI. dockerd bootstraps
+    // in the background, so wait (bounded) for it before the final check.
+    config.sandbox.command = Some("/bin/sh".to_string());
+    config.sandbox.command_args = vec![
+        "-c".to_string(),
+        "echo \"SESSION_USER:$(id -un)\"; \
+         i=0; while [ $i -lt 90 ] && ! docker info >/dev/null 2>&1; do i=$((i+1)); sleep 1; done; \
+         if docker info >/dev/null 2>&1; then echo DOCKER_INFO:ok; else echo DOCKER_INFO:fail; fi; \
+         sleep 300"
+            .to_string(),
+    ];
+
+    let mut app = App::new();
+    let (tx, mut rx) = mpsc::unbounded_channel::<AppEvent>();
+    add_agent_from_config(&mut app, &name, config, &tx);
+    assert_eq!(app.panels.len(), 1, "expected one panel");
+    assert!(app.panels[0].interactive, "panel should be interactive");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(240);
+    let mut screen = String::new();
+    loop {
+        match tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
+            Ok(Some(ev)) => {
+                let _ = handle_event(&mut app, ev, &tx).await;
+            }
+            Ok(None) => break,
+            Err(_) => {}
+        }
+        if let Some(term) = app.panels.first().and_then(|p| p.terminal.as_ref()) {
+            screen = term.screen().contents();
+        }
+        if screen.contains("DOCKER_INFO:") || tokio::time::Instant::now() > deadline {
+            break;
+        }
+    }
+
+    let client = crate::supervisor::client::SupervisorClient::new(&name);
+    let _ = client.stop(true);
+    let gone = tokio::time::Instant::now() + Duration::from_secs(30);
+    while client.is_running() && tokio::time::Instant::now() < gone {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let sandbox_dir = client.sandbox_dir().to_path_buf();
+    if sandbox_dir.exists() {
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+    }
+
+    eprintln!("PTY screen:\n{screen}");
+    assert!(
+        screen.contains("SESSION_USER:developer"),
+        "PTY session did not run as developer:\n{screen}"
+    );
+    assert!(
+        screen.contains("DOCKER_INFO:ok"),
+        "docker info failed in the developer PTY session:\n{screen}"
+    );
+}
