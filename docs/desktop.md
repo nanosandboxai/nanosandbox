@@ -992,7 +992,10 @@ plain file. The app never asks for a password or shows a system prompt for it.
   (macOS may ask one last time for each entry). The keychain is read with no
   store lock held, so the app keeps reading and saving secrets while a prompt
   waits; one short write then adds only the accounts still absent (a value
-  saved meanwhile wins). No keychain at all (Linux without a Secret Service
+  saved meanwhile wins). While it runs, Settings → Provider keys and the New
+  sandbox sheet say "Importing your saved keys…" and refresh when it ends,
+  and a sandbox create waits for it (up to 10 s) so keys still being
+  imported count as found. No keychain at all (Linux without a Secret Service
   or D-Bus) is a quiet "nothing to import", not a failure. The outcome (names
   only) goes to `secrets.migrated`, so it is not retried on every launch; the
   app never reads the keychain again unless you press **Import from
@@ -1548,6 +1551,18 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
 
 ## Known limitations
 
+- **`/gc` saves leftover clones without their branch name.** The desktop's
+  `/gc` removes sandbox state folders; their project clones are then saved by
+  the next launch's reconcile, which no longer knows the sandbox's
+  `nanosb.branch` label. The work is kept, under a fresh
+  `refs/nanosb/<id>-moved-<n>`, and a notification says where — but a later
+  recreate on that branch does not resume it. Remove, Prune and bulk delete
+  save the clone (with its branch) before removing the sandbox.
+- **`/kill` (and TUI exit) tear the clone down before the VM has fully
+  stopped.** The protocol kill returns once the stop is requested; the
+  clone's work is committed and fetched back right away, so a write the
+  agent makes in its last moment can be missed. Remove, Prune and bulk delete
+  wait for the stop first; making `/kill` wait the same way is a follow-up.
 - **Window flows not driven live.** See [Live verification](#live-verification-2026-12-08):
   the core, the terminals and the runtime were exercised against real
   microVMs, the WebView only against the Playwright IPC stub; the packaged `.app` was not
