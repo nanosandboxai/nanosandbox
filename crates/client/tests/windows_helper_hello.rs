@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use nanosb_client::connection::Connection;
 use nanosb_protocol::{
-    Capability, CreateRequest, ErrorCode, Request, Response, SandboxSpec, PROTOCOL_VERSION,
+    Capability, CreateRequest, ErrorCode, ExecRequest, Request, Response, SandboxSpec,
+    VolumeCreateSpec, VolumeRef, VolumeSpec, PROTOCOL_VERSION,
 };
 
 struct Helper {
@@ -54,8 +55,8 @@ fn helper_bin() -> PathBuf {
 
 /// Start `nanosb-runtime serve --socket <temp>\helper.sock` with a private
 /// NANOSB_HOME and dial it once the pipe accepts connections.
-fn start_helper() -> (Helper, Connection) {
-    let dir = std::env::temp_dir().join(format!("nsb-win-hello-{}", std::process::id()));
+fn start_helper(tag: &str) -> (Helper, Connection) {
+    let dir = std::env::temp_dir().join(format!("nsb-win-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let socket = dir.join("helper.sock");
@@ -66,7 +67,7 @@ fn start_helper() -> (Helper, Connection) {
         .env("NANOSB_HOME", dir.join("home"))
         .spawn()
         .expect("spawn nanosb-runtime");
-    let helper = Helper { child, dir };
+    let mut helper = Helper { child, dir };
 
     // A named pipe has no file to wait for, so retry the dial instead.
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -74,6 +75,9 @@ fn start_helper() -> (Helper, Connection) {
         match Connection::dial(&socket) {
             Ok(conn) => return (helper, conn),
             Err(e) => {
+                if let Ok(Some(status)) = helper.child.try_wait() {
+                    panic!("helper exited before answering ({status}): {e}");
+                }
                 assert!(Instant::now() < deadline, "helper never answered: {e}");
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -81,9 +85,27 @@ fn start_helper() -> (Helper, Connection) {
     }
 }
 
+/// `call` turns a `Response::Error` into `Err(Error::Protocol)`; return its code.
+fn error_code(result: nanosb_client::Result<Response>) -> (ErrorCode, String) {
+    match result {
+        Err(nanosb_client::Error::Protocol(e)) => (e.code, e.message),
+        other => panic!("expected a protocol error, got {other:?}"),
+    }
+}
+
+fn list_volumes(conn: &mut Connection) -> Vec<String> {
+    match conn
+        .call(&Request::VolumeList { name: None })
+        .expect("volume list")
+    {
+        Response::Volumes { volumes } => volumes.into_iter().map(|v| v.name).collect(),
+        other => panic!("unexpected volume list response: {other:?}"),
+    }
+}
+
 #[test]
 fn helper_answers_hello_on_a_named_pipe() {
-    let (_helper, mut conn) = start_helper();
+    let (_helper, mut conn) = start_helper("hello");
 
     let hello = conn.capabilities();
     assert_eq!(hello.protocol, PROTOCOL_VERSION);
@@ -115,15 +137,97 @@ fn helper_answers_hello_on_a_named_pipe() {
     // Booting a VM does: the helper answers the typed `unsupported` error.
     let mut spec = SandboxSpec::new("alpine");
     spec.name = Some("win-hello".into());
-    match conn.call(&Request::Create(Box::new(CreateRequest { spec }))) {
-        Err(nanosb_client::Error::Protocol(e)) => {
-            assert_eq!(e.code, ErrorCode::Unsupported, "{e:?}");
+    let (code, message) = error_code(conn.call(&Request::Create(Box::new(CreateRequest { spec }))));
+    assert_eq!(code, ErrorCode::Unsupported, "{message}");
+    assert!(
+        message.contains("no VM driver for Windows yet"),
+        "{message}"
+    );
+
+    // So does a proxied verb that acts on a running guest.
+    let mut exec = ExecRequest::new("true");
+    exec.name = Some("win-hello".into());
+    let (code, message) = error_code(conn.call(&Request::Exec(Box::new(exec))));
+    assert_eq!(code, ErrorCode::Unsupported, "{message}");
+    assert!(
+        message.contains("no VM driver for Windows yet"),
+        "{message}"
+    );
+}
+
+#[test]
+fn helper_serves_volumes_without_a_driver() {
+    let (helper, mut conn) = start_helper("volumes");
+    assert!(list_volumes(&mut conn).is_empty());
+
+    // An owned volume: created under the private NANOSB_HOME.
+    let owned = VolumeSpec {
+        name: "win-vol".into(),
+        dir: None,
+        disk_image: None,
+        fstype: None,
+        quota_bytes: None,
+    };
+    match conn
+        .call(&Request::VolumeCreate(VolumeCreateSpec {
+            name: None,
+            volume: owned,
+        }))
+        .expect("volume create")
+    {
+        Response::Volume(v) => {
+            assert_eq!(v.name, "win-vol");
+            let dir = PathBuf::from(v.dir.expect("dir-backed"));
             assert!(
-                e.message.contains("no VM driver for Windows yet"),
+                dir.starts_with(helper.dir.join("home")),
                 "{}",
-                e.message
+                dir.display()
             );
+            assert!(dir.is_dir(), "{}", dir.display());
         }
-        other => panic!("create should be unsupported, got {other:?}"),
+        other => panic!("unexpected volume create response: {other:?}"),
     }
+
+    // A volume pinned to an external dir: remove must leave that dir alone.
+    let external = helper.dir.join("external");
+    let pinned = VolumeSpec {
+        name: "win-pinned".into(),
+        dir: Some(external.to_string_lossy().into_owned()),
+        disk_image: None,
+        fstype: None,
+        quota_bytes: None,
+    };
+    conn.call(&Request::VolumeCreate(VolumeCreateSpec {
+        name: None,
+        volume: pinned,
+    }))
+    .expect("pinned volume create");
+    assert_eq!(list_volumes(&mut conn), ["win-pinned", "win-vol"]);
+
+    match conn
+        .call(&Request::VolumeGet(VolumeRef {
+            name: None,
+            volume: "win-vol".into(),
+        }))
+        .expect("volume get")
+    {
+        Response::Volume(v) => assert_eq!(v.name, "win-vol"),
+        other => panic!("unexpected volume get response: {other:?}"),
+    }
+
+    for name in ["win-vol", "win-pinned"] {
+        conn.call(&Request::VolumeRemove(VolumeRef {
+            name: None,
+            volume: name.into(),
+        }))
+        .expect("volume remove");
+    }
+    assert!(list_volumes(&mut conn).is_empty());
+    assert!(external.is_dir(), "pinned dir was deleted");
+
+    let (code, message) = error_code(conn.call(&Request::VolumeGet(VolumeRef {
+        name: None,
+        volume: "win-vol".into(),
+    })));
+    assert_eq!(code, ErrorCode::NotFound, "{message}");
 }

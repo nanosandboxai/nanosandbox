@@ -256,6 +256,12 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             return send(writer, &Response::Error(err));
         }
     }
+    // Without a VM driver no supervisor can run to proxy to, and the volume
+    // registry is global anyway, so the helper serves volumes itself.
+    #[cfg(not(unix))]
+    if let Some(result) = serve_volume(writer, &req) {
+        return result;
+    }
     match req {
         Request::Hello(_) => Ok(()),
         Request::Ping => send(
@@ -531,9 +537,11 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
     }
 }
 
-/// Verbs the helper serves by booting or snapshotting a VM itself, which
-/// needs a VM driver on this host. Sandbox-scoped verbs are proxied to that
-/// sandbox's supervisor and fail there on their own if it is not running.
+/// Verbs that can only succeed with a VM: ones the helper serves by booting or
+/// snapshotting a VM itself, and proxied ones that act on a running guest
+/// (exec, attach, pause/resume, guest fs, metrics, hot mounts). Proxied verbs
+/// that are meaningful without a VM (stop, kill, status, wait, logs, secrets,
+/// volumes, …) are not listed.
 fn needs_driver(req: &Request) -> bool {
     matches!(
         req,
@@ -543,7 +551,61 @@ fn needs_driver(req: &Request) -> bool {
             | Request::SnapshotCreate(_)
             | Request::SnapshotRestore(_)
             | Request::SnapshotFork(_)
+            | Request::Exec(_)
+            | Request::ExecStream(_)
+            | Request::ExecDefault(_)
+            | Request::Shell(_)
+            | Request::Attach { .. }
+            | Request::AttachDefault { .. }
+            | Request::Pause { .. }
+            | Request::Resume { .. }
+            | Request::FsRead(_)
+            | Request::FsReadToString(_)
+            | Request::FsWrite(_)
+            | Request::FsWriteStream(_)
+            | Request::FsList(_)
+            | Request::FsStat(_)
+            | Request::FsExists(_)
+            | Request::FsMkdir(_)
+            | Request::FsRemove(_)
+            | Request::FsRemoveDir(_)
+            | Request::FsCopy(_)
+            | Request::FsRename(_)
+            | Request::FsCopyFromHost(_)
+            | Request::FsCopyToHost(_)
+            | Request::Metrics { .. }
+            | Request::MetricsStream { .. }
+            | Request::MountAdd(_)
     )
+}
+
+/// Serve a volume verb from the global registry, as the supervisor does on
+/// Unix. `None` when `req` is not a volume verb.
+#[cfg(not(unix))]
+fn serve_volume(writer: &mut LocalStream, req: &Request) -> Option<anyhow::Result<()>> {
+    use nanosb_cli::supervisor::volumes::VolumeRegistry;
+    let volumes = VolumeRegistry::new();
+    let resp = match req {
+        Request::VolumeCreate(s) => match volumes.create(&s.volume) {
+            Ok(v) => Response::Volume(v),
+            Err(e) => Response::Error(e.to_protocol()),
+        },
+        Request::VolumeList { .. } => Response::Volumes {
+            volumes: volumes.list(),
+        },
+        Request::VolumeGet(r) => match volumes.get(&r.volume) {
+            Ok(v) => Response::Volume(v),
+            Err(e) => Response::Error(e.to_protocol()),
+        },
+        Request::VolumeRemove(r) => match volumes.remove(&r.volume) {
+            Ok(()) => Response::Ok {
+                version: HELPER_VERSION.to_string(),
+            },
+            Err(e) => Response::Error(e.to_protocol()),
+        },
+        _ => return None,
+    };
+    Some(send(writer, &resp))
 }
 
 /// Fail-closed OCI security-context check (Epic 9 C6 / #162): name the first
