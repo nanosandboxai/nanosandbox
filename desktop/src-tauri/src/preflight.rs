@@ -175,10 +175,7 @@ pub fn runtime_files(nanosb_home: &Path, search: &Search, can_repair: bool) -> R
         )
     };
 
-    let guest_bin = search
-        .guest_bin
-        .clone()
-        .unwrap_or_else(|| nanosb_home.join("guest-bin"));
+    let guest_bin = guest_bin_dir(nanosb_home, search);
     let agent = guest_bin.join("exec-agent");
     let agent_problem = if !agent.is_file() {
         Some(incomplete("exec-agent", &guest_bin))
@@ -290,26 +287,62 @@ fn gvproxy_problem(nanosb_home: &Path, search: &Search) -> Option<RuntimeFilePro
     }
 }
 
-/// The folder the runtime loads [`LIBKRUNFW`] from (and the only one its
-/// macOS Seatbelt profile lets the VM read): `$NANOSB_HOME/libs` when
-/// `NANOSB_HOME` is an absolute path to an existing folder, else
-/// `$HOME/.nanosandbox/libs`; canonical when it exists.
+/// `NANOSB_HOME` as the install root: a non-empty absolute path to an
+/// existing folder, else `None` (the default `~/.nanosandbox` applies).
+///
+/// Mirrors `runtime_config::install_root` (see [`firmware_dir_for`]).
+pub fn install_root(nanosb_home: Option<&OsStr>) -> Option<PathBuf> {
+    nanosb_home
+        .filter(|h| !h.is_empty())
+        .map(Path::new)
+        .filter(|h| h.is_absolute() && h.is_dir())
+        .map(Path::to_path_buf)
+}
+
+/// The one folder the runtime loads [`LIBKRUNFW`] from (and the only one
+/// its macOS Seatbelt profile lets the VM read): with no install root
+/// ([`install_root`]) `$HOME/.nanosandbox/libs`; else `$NANOSB_HOME/libs` if
+/// it holds the library, else `$HOME/.nanosandbox/libs` if that does, else
+/// `$NANOSB_HOME/libs` (where a missing library is expected). Canonical when
+/// it exists.
 ///
 /// Mirrors `runtime_config::firmware_dir_for` (the desktop does not link the
 /// runtime's crates); both run the cases in
 /// `runtime/crates/runtime-config/tests/firmware-dir-cases.json`.
 pub fn firmware_dir_for(nanosb_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
-    let base = match nanosb_home
+    let home_libs = home
         .filter(|h| !h.is_empty())
-        .map(Path::new)
-        .filter(|h| h.is_absolute() && h.is_dir())
-    {
-        Some(nanosb_home) => nanosb_home.to_path_buf(),
-        None => Path::new(home.filter(|h| !h.is_empty())?).join(".nanosandbox"),
+        .map(|h| Path::new(h).join(".nanosandbox/libs"));
+    let libs = match install_root(nanosb_home) {
+        None => home_libs?,
+        Some(root) => {
+            let ours = root.join("libs");
+            if ours.join(LIBKRUNFW).is_file() {
+                ours
+            } else {
+                match home_libs.filter(|h| h.join(LIBKRUNFW).is_file()) {
+                    Some(home_libs) => home_libs,
+                    None => ours,
+                }
+            }
+        }
     };
-    let libs = base.join("libs");
     // A missing folder has no canonical form: keep the literal path.
     Some(libs.canonicalize().unwrap_or(libs))
+}
+
+/// The exec agent's folder: `NANOSB_GUEST_BIN_DIR`, else
+/// `$NANOSB_HOME/guest-bin` for an install root, else
+/// `~/.nanosandbox/guest-bin` (mirrors `nanosb_host::deploy::guest_bin_dir`).
+fn guest_bin_dir(nanosb_home: &Path, search: &Search) -> PathBuf {
+    if let Some(dir) = &search.guest_bin {
+        return dir.clone();
+    }
+    match (install_root(Some(nanosb_home.as_os_str())), &search.home) {
+        (Some(root), _) => root.join("guest-bin"),
+        (None, Some(home)) => home.join(".nanosandbox/guest-bin"),
+        (None, None) => PathBuf::from("/tmp/.nanosandbox/guest-bin"),
+    }
 }
 
 /// The first [`LIBKRUNFW`] the runtime would load: the firmware folder

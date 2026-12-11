@@ -386,6 +386,13 @@ fn the_firmware_folder_matches_the_runtime() {
         for dir in case["dirs"].as_array().unwrap() {
             std::fs::create_dir_all(root.join(dir.as_str().unwrap())).unwrap();
         }
+        for who in case["libs"].as_array().unwrap() {
+            let libs = match who.as_str().unwrap() {
+                "nsb" => nsb.join("libs"),
+                _ => home.join(".nanosandbox/libs"),
+            };
+            write(&libs.join(LIBKRUNFW), b"lib", 0o644);
+        }
         let nanosb_home: Option<std::ffi::OsString> = match case["nanosb_home"].as_str() {
             None => None,
             Some("relative") => Some("nsb".into()),
@@ -404,26 +411,23 @@ fn the_firmware_folder_matches_the_runtime() {
             want,
             "{name}"
         );
+        let want_root = case["install_root"].as_bool().unwrap().then(|| nsb.clone());
+        assert_eq!(install_root(nanosb_home.as_deref()), want_root, "{name}");
     }
 }
 
 #[test]
-fn a_library_the_runtime_would_not_load_does_not_count() {
+fn the_library_and_exec_agent_come_from_where_the_runtime_takes_them() {
     let tmp = tempfile::tempdir().unwrap();
     let nanosb_home = tmp.path().join("nsb");
     healthy(&nanosb_home);
     std::fs::remove_dir_all(nanosb_home.join("libs")).unwrap();
-    // Only in ~/.nanosandbox/libs: the runtime loads from $NANOSB_HOME/libs.
     let home = tmp.path().join("home");
-    write(
-        &home.join(".nanosandbox/libs").join(LIBKRUNFW),
-        &[0xcf, 0xfa, 0xed, 0xfe, 0, 0],
-        0o644,
-    );
     let search = Search {
-        home: Some(home),
+        home: Some(home.clone()),
         ..none()
     };
+    // Nowhere: reported missing from $NANOSB_HOME/libs.
     let files = runtime_files(&nanosb_home, &search, true);
     assert_eq!(files.problems.len(), 1, "{:?}", files.problems);
     assert_eq!(files.problems[0].file, "libkrunfw");
@@ -434,6 +438,27 @@ fn a_library_the_runtime_would_not_load_does_not_count() {
             .contains(&libs.display().to_string()),
         "{}",
         files.problems[0].reason
+    );
+    // In ~/.nanosandbox/libs while NANOSB_HOME is set: the runtime loads it.
+    write(
+        &home.join(".nanosandbox/libs").join(LIBKRUNFW),
+        &[0xcf, 0xfa, 0xed, 0xfe, 0, 0],
+        0o644,
+    );
+    assert_eq!(runtime_files(&nanosb_home, &search, true).problems, vec![]);
+    // A NANOSB_HOME that is no install root: ~/.nanosandbox/guest-bin.
+    let gone = tmp.path().join("gone");
+    let reasons: Vec<_> = runtime_files(&gone, &search, true)
+        .problems
+        .into_iter()
+        .filter(|p| p.file == "exec-agent")
+        .map(|p| p.reason)
+        .collect();
+    assert_eq!(reasons.len(), 1);
+    assert!(
+        reasons[0].contains(&home.join(".nanosandbox/guest-bin").display().to_string()),
+        "{}",
+        reasons[0]
     );
 }
 
