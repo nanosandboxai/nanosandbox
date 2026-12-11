@@ -33,7 +33,8 @@ pub mod window_menu;
 use tauri::Emitter;
 
 use crate::dto::RUNTIME_EVENT;
-use crate::runtime_mgr::{RuntimeCfg, RuntimeMonitor};
+use crate::runtime_mgr::RuntimeCfg;
+use crate::runtime_sup::RuntimeMonitor;
 
 /// Build and run the app.
 pub fn run() {

@@ -830,3 +830,71 @@ fn a_helper_without_a_known_child_pid_is_not_owned() {
         QuitOutcome::Left("this app did not start it".into())
     );
 }
+
+/// `version_of` reading `v=<version>` from the script itself, so a copied
+/// helper reports the version it was copied with.
+fn version_in_body(exe: &Path) -> Option<String> {
+    std::fs::read_to_string(exe)
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("v=").map(str::to_string))
+}
+
+#[test]
+fn restart_during_a_deferred_update_installs_and_starts_from_nanosb_home() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cfg(dir.path());
+    c.version_of = version_in_body;
+    c.running_sandboxes = |_| 1;
+    let home = c.nanosb_home.clone();
+    let helper_body = |v: &str| format!("#!/bin/sh\nv={v}\n");
+    let put = |p: &Path, body: &str| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let bundle = Bundle {
+        helper: dir.path().join("app/nanosb-runtime"),
+        sidecar_dir: dir.path().join("app"),
+        resources: dir.path().join("res"),
+    };
+    put(&bundle.helper, &helper_body("0.4.0"));
+    put(
+        &dir.path().join("res/libs/libkrunfw.5.dylib"),
+        "fw-new-bigger",
+    );
+    put(&home.join("bin/nanosb-runtime"), &helper_body("0.3.1"));
+    put(&home.join("libs/libkrunfw.5.dylib"), "fw-old");
+    let old = FakeHelper::bind(c.helper_socket.clone(), PROTOCOL_VERSION, "0.3.1");
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
+    let sp = FakeSpawner::default();
+    let st = FakeStopper {
+        outside: Mutex::new(Some(old)),
+        ..FakeStopper::default()
+    };
+    let hooks = RecHooks::default();
+    let d = deps(&sp, &st, &hooks);
+    mon.check(&d);
+    assert_eq!(
+        std::fs::read_to_string(home.join("libs/libkrunfw.5.dylib")).unwrap(),
+        "fw-old",
+        "deferred"
+    );
+    assert_eq!(sp.spawns(), 0);
+
+    let status = mon.restart(&d).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(home.join("libs/libkrunfw.5.dylib")).unwrap(),
+        "fw-new-bigger"
+    );
+    assert_eq!(
+        sp.spawned.lock().unwrap().as_slice(),
+        &[home.join("bin/nanosb-runtime")],
+        "started from NANOSB_HOME, not the app bundle"
+    );
+    assert_eq!(status.source, RuntimeSource::SpawnedInstalled);
+    // Committed once it answered: no `.prev`, no marker.
+    assert!(!bundled::prev_of(&home.join("libs/libkrunfw.5.dylib")).exists());
+    assert!(!home.join(bundled::INSTALL_MARKER).exists());
+}

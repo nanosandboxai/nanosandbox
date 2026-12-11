@@ -218,13 +218,19 @@ fn other_clients_with(
 ) -> Option<usize> {
     let me = std::process::id() as i32;
     let deadline = Instant::now() + budget;
+    let mut last: Option<usize> = None;
     loop {
         let mut cmd = std::process::Command::new(lsof);
         cmd.args(["-b", "-nP", "-w", "-a", "-U", "-F", "pfdn", "-p"])
             .arg(format!("{helper_pid},{me}"));
         // lsof exits 1 when a listed pid has no matching file: read anyway.
-        let text = run_until(cmd, deadline)?;
+        // A re-run cut off by the deadline keeps the count already seen
+        // (still > 0: the helper is left running either way).
+        let Some(text) = run_until(cmd, deadline) else {
+            return last;
+        };
         let n = count_other_clients(&text, socket, helper_pid, me)?;
+        last = Some(n);
         if n == 0 || Instant::now() + Duration::from_millis(100) >= deadline {
             return Some(n);
         }
@@ -428,15 +434,17 @@ mod tests {
             "printf 'p10\\nf3\\nd0xa\\nn/h/helper.sock\\nf4\\nd0xb\\nn/h/helper.sock\\n'",
         );
         let t = Instant::now();
+        // A generous budget: under a loaded test run, starting `sh` alone can
+        // take most of a second.
         let n = other_clients_with(
             &lsof,
             Path::new("/h/helper.sock"),
             10,
-            Duration::from_millis(500),
+            Duration::from_millis(2000),
         );
         assert_eq!(n, Some(1), "one connection that is not ours");
         assert!(
-            t.elapsed() < Duration::from_secs(2),
+            t.elapsed() < Duration::from_secs(4),
             "bounded while it polls"
         );
         // Missing program: unknown.

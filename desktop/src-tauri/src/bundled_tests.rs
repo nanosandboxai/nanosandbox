@@ -377,3 +377,128 @@ fn a_dev_build_without_a_bundle_installs_nothing() {
     assert_eq!(out, Outcome::UpToDate { staged: vec![] });
     assert!(!home.exists());
 }
+
+/// The state a crash leaves mid-update: the marker written, libkrunfw
+/// already replaced (its original kept as `.prev`), the rest still old.
+fn crashed_mid_update(home: &Path) {
+    installed(home, Some("0.3.1"));
+    let lib = home.join("libs/libkrunfw.5.dylib");
+    std::fs::rename(&lib, prev_of(&lib)).unwrap();
+    std::fs::write(&lib, "fw-new").unwrap();
+    std::fs::create_dir_all(home.join("desktop")).unwrap();
+    std::fs::write(
+        home.join(INSTALL_MARKER),
+        r#"{"version":"0.4.0","files":["libs/libkrunfw.5.dylib"]}"#,
+    )
+    .unwrap();
+    // A temp file the cut-short copy left behind (a pid that is gone).
+    std::fs::write(home.join("bin/.gvproxy.staging-999999"), "partial").unwrap();
+}
+
+#[test]
+fn the_helper_is_installed_last() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let files = b.files(&tmp.path().join("home"));
+    assert_eq!(files.last().unwrap().0, b.helper);
+}
+
+#[test]
+fn an_interrupted_update_is_finished_at_the_next_launch_even_with_sandboxes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let home = tmp.path().join("home");
+    crashed_mid_update(&home);
+    let lib = home.join("libs/libkrunfw.5.dylib");
+    let Outcome::Installed(done) =
+        install(&b, &home, Mode::Update, &env(&|| 2, &|_| None)).unwrap()
+    else {
+        panic!("finished")
+    };
+    assert_eq!(read(&home.join("bin/nanosb-runtime")), "helper-new");
+    assert_eq!(read(&lib), "fw-new");
+    // The original survives as `.prev` (not the half-updated file).
+    assert_eq!(read(&prev_of(&lib)), "fw-old");
+    assert!(done.replaced.contains(&lib));
+    assert!(
+        home.join(INSTALL_MARKER).exists(),
+        "kept until the helper answers"
+    );
+    done.commit().unwrap();
+    assert!(!prev_of(&lib).exists());
+    assert!(!home.join(INSTALL_MARKER).exists());
+    assert!(
+        !home.join("bin/.gvproxy.staging-999999").exists(),
+        "leftover temp file cleaned"
+    );
+}
+
+#[test]
+fn an_interrupted_update_that_cannot_finish_is_rolled_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let home = tmp.path().join("home");
+    crashed_mid_update(&home);
+    let err = install(&b, &home, Mode::Update, &env(&|| 0, &|_| Some(1024))).unwrap_err();
+    assert!(err.to_string().contains("not enough disk space"), "{err}");
+    assert_eq!(read(&home.join("libs/libkrunfw.5.dylib")), "fw-old");
+    assert!(!prev_of(&home.join("libs/libkrunfw.5.dylib")).exists());
+    assert!(!home.join(INSTALL_MARKER).exists());
+}
+
+#[test]
+fn a_crash_between_the_two_renames_is_healed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let home = tmp.path().join("home");
+    installed(&home, Some("0.3.1"));
+    let gv = home.join("bin/gvproxy");
+    std::fs::rename(&gv, prev_of(&gv)).unwrap();
+    let Outcome::Installed(done) =
+        install(&b, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap()
+    else {
+        panic!("finished")
+    };
+    assert_eq!(read(&gv), "gvproxy-new");
+    done.rollback().unwrap();
+    assert_eq!(read(&gv), "gvproxy-old");
+}
+
+#[test]
+fn without_a_bundle_an_interrupted_update_is_undone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    assert!(!roll_back_interrupted(&home).unwrap());
+    crashed_mid_update(&home);
+    assert!(roll_back_interrupted(&home).unwrap());
+    assert_eq!(read(&home.join("libs/libkrunfw.5.dylib")), "fw-old");
+    assert!(!home.join(INSTALL_MARKER).exists());
+}
+
+#[test]
+fn a_deferred_update_does_not_read_the_installed_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let home = tmp.path().join("home");
+    installed(&home, Some("0.3.1"));
+    // A different size, and unreadable: comparing contents would fail.
+    let lib = home.join("libs/libkrunfw.5.dylib");
+    std::fs::write(&lib, "fw-older").unwrap();
+    std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let out = install(&b, &home, Mode::Update, &env(&|| 1, &|_| None));
+    std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(out.unwrap(), Outcome::Deferred { running: 1, .. }));
+}
+
+#[test]
+fn an_explicit_restart_installs_while_sandboxes_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let home = tmp.path().join("home");
+    installed(&home, Some("0.3.1"));
+    assert!(matches!(
+        install(&b, &home, Mode::Restart, &env(&|| 3, &|_| None)).unwrap(),
+        Outcome::Installed(_)
+    ));
+    assert_eq!(read(&home.join("libs/libkrunfw.5.dylib")), "fw-new");
+}

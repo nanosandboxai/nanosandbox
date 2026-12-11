@@ -94,6 +94,13 @@ pub struct RuntimeInfo {
     /// Sandboxes running on this `$NANOSB_HOME` (a restart keeps them; their
     /// terminals and log views reconnect).
     pub running_sandboxes: u32,
+    /// Connections to the helper from other processes (CLI, TUI, SDKs);
+    /// `None` when that cannot be told (Linux) or nothing serves.
+    pub other_clients: Option<u32>,
+    /// `$NANOSB_HOME/bin/nanosb-runtime --version`, if it reports one.
+    pub installed_version: Option<String>,
+    /// The runtime bundled with the app, if this build has one and it reports a version.
+    pub bundled_version: Option<String>,
 }
 
 /// What quitting did with the helper ([`RuntimeMonitor::quit`]).
@@ -424,6 +431,13 @@ impl RuntimeMonitor {
             sup.had_running = true;
         }
         self.set_state(RuntimeState::Restarting { attempt: 1 }, deps.hooks);
+        // Finish a waiting (or interrupted) update first, so the new helper
+        // starts from $NANOSB_HOME/bin beside matching files instead of from
+        // the app bundle beside older ones. Renames never disturb running
+        // sandboxes. When it cannot run, the restart still goes ahead.
+        if self.bundle.is_some() {
+            self.install(Mode::Restart, deps.hooks);
+        }
         let result = match deps.stopper.stop(&self.cfg.helper_socket) {
             Ok(()) => self.start(deps),
             Err(error) => Err(runtime_mgr::StartFailure {
@@ -472,6 +486,22 @@ impl RuntimeMonitor {
             can_repair: self.bundle.is_some(),
             running_sandboxes: u32::try_from((self.cfg.running_sandboxes)(&self.cfg.nanosb_home))
                 .unwrap_or(u32::MAX),
+            other_clients: stopper
+                .serving_pid(&self.cfg.helper_socket)
+                .and_then(|pid| stopper.other_clients(&self.cfg.helper_socket, pid))
+                .map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+            installed_version: {
+                let exe = self
+                    .cfg
+                    .nanosb_home
+                    .join("bin")
+                    .join(runtime_mgr::RUNTIME_BIN_NAME);
+                exe.is_file().then(|| (self.cfg.version_of)(&exe)).flatten()
+            },
+            bundled_version: self
+                .bundle
+                .as_ref()
+                .and_then(|b| (self.cfg.version_of)(&b.helper)),
         }
     }
 
@@ -535,7 +565,20 @@ impl RuntimeMonitor {
     /// Install / update / repair from the bundle. Returns the error of a
     /// failed copy (also shown as a notice).
     fn install(&self, mode: Mode, hooks: &dyn Hooks) -> Option<ApiError> {
-        let bundle = self.bundle.as_ref()?;
+        let Some(bundle) = self.bundle.as_ref() else {
+            // No bundle to finish an interrupted install with: undo it.
+            self.sup().install_due = false;
+            match bundled::roll_back_interrupted(&self.cfg.nanosb_home) {
+                Ok(true) => self.notice_once(
+                    "An interrupted runtime update was undone; the previous runtime was put back."
+                        .into(),
+                    hooks,
+                ),
+                Ok(false) => {}
+                Err(e) => eprintln!("nanosb-desktop: cannot undo an interrupted update: {e}"),
+            }
+            return None;
+        };
         let home = &self.cfg.nanosb_home;
         let running = || (self.cfg.running_sandboxes)(home);
         let env = bundled::InstallEnv {
