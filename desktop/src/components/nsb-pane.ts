@@ -7,20 +7,26 @@ import type { ApiError } from "../ipc/bindings/ApiError";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
 import type { StartupStep } from "../ipc/bindings/StartupStep";
-import { paneBootLog } from "../ipc/client";
+import { paneBootLog, paneStart } from "../ipc/client";
+import { sandboxEnvGet, sandboxRecreate } from "../ipc/env";
 import {
   canFollowLogs,
   canOpenTerminal,
   createFailed,
   isAttaching,
+  isStopped,
   isWebUrl,
   loadingSteps,
+  paneStatusDetail,
   paneStatusText,
   pullPercent,
   shortId,
   showsStartup,
+  showsStateView,
+  stateHeadline,
   statusDot,
   stepTime,
+  visibleSteps,
   WAITING_STEP as WAITING
 } from "../panes";
 import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
@@ -30,6 +36,7 @@ import "./nsb-terminal";
 import "./nsb-log-view";
 import { notify } from "../notices";
 import { errorText, notifyError, plainFailure } from "../errors";
+import { renderConfirmDialog, type Confirm } from "./confirm-dialog";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/progress";
 
@@ -72,7 +79,10 @@ export class NsbPane extends LitElement {
     steps: { state: true },
     logOpen: { state: true },
     bootLog: { state: true },
-    now: { state: true }
+    now: { state: true },
+    recreateBlocked: { state: true },
+    confirm: { state: true },
+    busy: { state: true }
   };
 
   pane: Pane | null = null;
@@ -96,6 +106,17 @@ export class NsbPane extends LitElement {
   private ticker: ReturnType<typeof setInterval> | null = null;
   /** The latest boot-log read; an older read that finishes later is dropped. */
   private bootLogSeq = 0;
+  /**
+   * The state view's Recreate (Retry for a failed create): null when it is
+   * allowed, the reason when it is refused, undefined while unknown (hidden).
+   */
+  recreateBlocked: string | null | undefined = undefined;
+  /** The Recreate confirm while it is open. */
+  confirm: Confirm | null = null;
+  /** Start / Recreate was clicked and its answer is not back yet. */
+  busy = false;
+  /** The sandbox whose Recreate rule was asked for (asked once per state view). */
+  private recreateAsked: string | null = null;
 
   static styles = css`
     ${boxSizing}
@@ -172,6 +193,11 @@ export class NsbPane extends LitElement {
     .chip.e {
       color: var(--err);
     }
+    /* The state chip's short words never shrink; the branch and model chips do. */
+    .chip.state {
+      flex: none;
+      max-width: none;
+    }
     .act {
       margin-left: auto;
       display: flex;
@@ -247,6 +273,30 @@ export class NsbPane extends LitElement {
       color: var(--text-muted);
       font-family: var(--sans);
     }
+    /*
+     * The start-up and state view: the steps sit in the middle row, the
+     * same height above and below them, so they stay centred whether the
+     * log (in the bottom row, scrolling) is shown or not.
+     */
+    .loading.centred {
+      grid-template-rows: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
+      /* One column the pane's width: a long log line scrolls, never widens it. */
+      grid-template-columns: minmax(0, 1fr);
+      place-items: initial;
+      justify-items: center;
+    }
+    .centred > .startup {
+      grid-row: 2;
+    }
+    .logrow {
+      grid-row: 3;
+      align-self: start;
+      width: min(520px, 100%);
+      max-height: 100%;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+    }
     .steps {
       font-size: 12px;
       line-height: 2;
@@ -315,6 +365,19 @@ export class NsbPane extends LitElement {
       margin: 3px 0 4px;
       color: var(--accent);
     }
+    .startup .head {
+      display: grid;
+      grid-template-columns: 16px minmax(0, 1fr);
+      column-gap: 8px;
+      align-items: center;
+      margin-bottom: 4px;
+      color: var(--text);
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .startup .head.fail {
+      color: var(--err);
+    }
     .startup .msg {
       margin: 6px 0 0 24px;
       color: var(--err);
@@ -323,14 +386,20 @@ export class NsbPane extends LitElement {
       white-space: pre-wrap;
       overflow-wrap: anywhere;
     }
+    .startup .msg.plain {
+      color: var(--text-muted);
+    }
     .startup .foot {
-      margin: 6px 0 0 16px;
+      margin: 8px 0 0 16px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
     }
     .bootlog {
       flex: 0 1 auto;
       min-height: 48px;
       margin: 6px 0 0;
-      max-height: 120px;
+      max-height: 100%;
       overflow: auto;
       padding: 6px 8px;
       border: 1px solid var(--border-subtle);
@@ -355,13 +424,21 @@ export class NsbPane extends LitElement {
     // A running pane back at a start-up step (not a runtime wait or reattach): its sandbox is created again.
     if (prev && prev.status.kind !== "Loading" && pane?.status.kind === "Loading" && !canOpenTerminal(pane.status) && pane.status.step !== WAITING) this.recreating = true;
     const starting = pane !== null && showsStartup(pane);
-    if (!starting) {
+    const stateView = pane !== null && showsStateView(pane);
+    if (!starting && !stateView) {
       this.logOpen = false;
       this.bootLog = null;
-    } else if (pane?.status.kind === "Error" && prev?.status.kind !== "Error") {
-      // A failed create: the log stays open next to the failing step.
+    } else if (pane !== null && starting && pane.status.kind !== "Loading" && prev?.status.kind === "Loading") {
+      // A failed create or Start: the log opens next to the failing step.
       this.logOpen = true;
       void this.readBootLog();
+    }
+    if (!stateView) {
+      this.recreateAsked = null;
+      this.recreateBlocked = undefined;
+    } else if (pane !== null && this.recreateAsked !== pane.sandbox) {
+      this.recreateAsked = pane.sandbox;
+      void this.askRecreate(pane.sandbox);
     }
     this.syncTicker(starting && pane?.status.kind === "Loading");
   }
@@ -408,6 +485,63 @@ export class NsbPane extends LitElement {
     }
   }
 
+  /** Whether Recreate (Retry) is allowed for `sandbox` (the Apply and recreate rules). */
+  private async askRecreate(sandbox: string): Promise<void> {
+    this.recreateBlocked = undefined;
+    try {
+      const env = await sandboxEnvGet(sandbox);
+      if (this.recreateAsked === sandbox) this.recreateBlocked = env.recreate_blocked;
+    } catch (err) {
+      // Recreate stays hidden; the pane's other actions still work.
+      if (this.recreateAsked === sandbox) this.recreateBlocked = errorText(err);
+    }
+  }
+
+  /** Start: start the stopped sandbox again; the pane shows its steps and the outcome. */
+  async start(): Promise<void> {
+    const pane = this.pane;
+    if (!pane || !isStopped(pane) || this.busy) return;
+    this.menuOpen = false;
+    this.busy = true;
+    try {
+      await paneStart(pane.id);
+    } catch (err) {
+      notifyError(`Could not start ${pane.sandbox}`, err, { source: "pane" });
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** Recreate (Retry for a failed create): create the sandbox again in this pane. */
+  private async recreate(): Promise<void> {
+    const pane = this.pane;
+    if (!pane || this.busy) return;
+    this.busy = true;
+    try {
+      await sandboxRecreate(pane.sandbox);
+    } catch (err) {
+      notifyError(`Could not recreate ${pane.sandbox}`, err, { source: "pane" });
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private askRecreateConfirm(): void {
+    const name = this.pane?.display_name ?? this.pane?.sandbox ?? "";
+    this.confirm = {
+      title: `Recreate ${name}?`,
+      body: "The sandbox is created again from its saved settings, in this pane. Its project branch and committed work are kept; anything else inside the old sandbox is gone.",
+      label: "Recreate",
+      run: () => this.recreate()
+    };
+  }
+
+  private confirmClosed(ok: boolean): void {
+    const c = this.confirm;
+    this.confirm = null;
+    if (ok && c) void c.run();
+  }
+
   private toggleLog(): void {
     this.logOpen = !this.logOpen;
     if (this.logOpen) void this.readBootLog();
@@ -444,9 +578,23 @@ export class NsbPane extends LitElement {
     this.terminal?.focusTerminal();
   }
 
-  /** `/reconnect`: reopen the terminal session (none for a failed create: its sandbox does not exist). */
+  /**
+   * `/reconnect`: reopen the terminal session. None for a failed create (its
+   * sandbox does not exist) or a stopped sandbox (it offers Start instead).
+   */
   reconnect(): Promise<void> {
     if (this.pane && createFailed(this.pane)) return Promise.resolve();
+    if (this.pane && isStopped(this.pane)) {
+      const pane = this.pane;
+      notify({
+        tone: "info",
+        title: `${pane.sandbox} is not running`,
+        detail: "Start it to open its terminal again.",
+        action: { label: "Start", run: () => void this.start() },
+        source: "pane"
+      });
+      return Promise.resolve();
+    }
     if (this.headless) return this.logView?.restart() ?? Promise.resolve();
     return this.terminal?.reconnect() ?? Promise.resolve();
   }
@@ -506,14 +654,19 @@ export class NsbPane extends LitElement {
 
   private renderMenu() {
     if (!this.menuOpen) return nothing;
-    const failed = this.pane !== null && createFailed(this.pane);
+    const pane = this.pane;
+    const failed = pane !== null && createFailed(pane);
+    const stopped = pane !== null && isStopped(pane);
+    // Reconnect only while the sandbox runs (its terminal dropped); a stopped one offers Start.
     return html`<div class="menu" role="menu">
-      ${failed
-        ? nothing
-        : html`<button role="menuitem" @click=${() => {
-            this.menuOpen = false;
-            void this.reconnect();
-          }}>Reconnect</button>`}
+      ${stopped
+        ? html`<button role="menuitem" @click=${() => void this.start()}>Start</button>`
+        : failed
+          ? nothing
+          : html`<button role="menuitem" @click=${() => {
+              this.menuOpen = false;
+              void this.reconnect();
+            }}>Reconnect</button>`}
       <button role="menuitem" @click=${() => void this.copyOutput()}>Copy output</button>
       <button role="menuitem" class="danger" @click=${() => this.act("kill")}>Kill</button>
     </div>`;
@@ -521,13 +674,14 @@ export class NsbPane extends LitElement {
 
   private renderChips(pane: Pane) {
     const headless = pane.mode === "Headless";
-    if (pane.status.kind === "Loading" && !(headless && isAttaching(pane.status))) return html`<span class="chip">starting</span>`;
+    // Short state words only; the detail is in the body and the chip's tooltip.
+    if (pane.status.kind === "Loading" && !(headless && isAttaching(pane.status)))
+      return html`<span class="chip state" title=${paneStatusDetail(pane.status)}>${paneStatusText(pane.status)}</span>`;
     // A headless pane shows its exit in the output; an interactive one in the header.
+    const failed = pane.status.kind === "Error" || (pane.status.kind === "Stopped" && pane.status.failed);
     const status =
-      pane.status.kind === "Error" || (pane.status.kind === "Exited" && !headless)
-        ? html`<span class="chip ${pane.status.kind === "Error" ? "e" : ""}" title=${paneStatusText(pane.status)}
-            >${paneStatusText(pane.status)}</span
-          >`
+      pane.status.kind === "Error" || pane.status.kind === "Stopped" || (pane.status.kind === "Exited" && !headless)
+        ? html`<span class="chip state ${failed ? "e" : ""}" title=${paneStatusDetail(pane.status)}>${paneStatusText(pane.status)}</span>`
         : nothing;
     return html`
       ${pane.branch ? html`<span class="chip br">${pane.branch}</span>` : nothing}
@@ -562,18 +716,57 @@ export class NsbPane extends LitElement {
     return html`<span class="det" title=${detail}>${shown}</span>`;
   }
 
+  /** What a stopped pane says under its headline: the reason in plain words, else how it stopped. */
+  private renderStoppedMsg(pane: Pane) {
+    if (pane.status.kind !== "Stopped") return nothing;
+    const { reason, code } = pane.status;
+    if (reason) return html`<div class="msg" title=${reason}>${plainFailure(reason)}</div>`;
+    const how = code !== null && code !== 0 ? `The sandbox stopped (exit code ${code}).` : "The sandbox is not running.";
+    return html`<div class="msg plain">${how}</div>`;
+  }
+
+  /** The state view's actions: Start (or Retry), Recreate when allowed, Show log, Close pane. */
+  private renderActions(pane: Pane) {
+    const stateView = showsStateView(pane);
+    const failedCreate = createFailed(pane);
+    const recreate = stateView && this.recreateBlocked === null;
+    return html`<div class="foot">
+      ${stateView && isStopped(pane)
+        ? html`<nsb-button variant="filled" size="sm" ?loading=${this.busy} ?disabled=${this.busy} @click=${() => void this.start()}>Start</nsb-button>`
+        : nothing}
+      ${recreate && failedCreate
+        ? html`<nsb-button variant="filled" size="sm" ?disabled=${this.busy} @click=${() => void this.recreate()}>Retry</nsb-button>`
+        : nothing}
+      ${recreate && !failedCreate
+        ? html`<nsb-button variant="outline" size="sm" ?disabled=${this.busy} @click=${() => this.askRecreateConfirm()}>Recreate</nsb-button>`
+        : nothing}
+      <nsb-button class="log" variant="ghost" size="sm" aria-expanded=${this.logOpen ? "true" : "false"} @click=${() => this.toggleLog()}
+        >${this.logOpen ? "Hide log" : "Show log"}</nsb-button
+      >
+      ${stateView ? html`<nsb-button variant="ghost" size="sm" @click=${() => this.act("kill")}>Close pane</nsb-button>` : nothing}
+    </div>`;
+  }
+
+  /**
+   * The start-up steps (done ones, the running one; steps still to come are
+   * not listed) and, for a failed create or a stopped sandbox, what
+   * happened with its actions. Centred; the log opens below without moving it.
+   */
   private renderStartup(pane: Pane) {
-    const steps = pane.startup?.steps ?? [];
+    const steps = visibleSteps(pane.startup?.steps ?? []);
     const log = this.bootLog;
-    return html`<div class="loading" role="status">
+    const stateView = showsStateView(pane);
+    const failed = createFailed(pane) || (pane.status.kind === "Stopped" && pane.status.failed);
+    return html`<div class="loading centred" role="status">
       <div class="steps startup">
-        <div class="list">${steps.map((s) => this.renderStartupStep(s))}</div>
-        ${pane.status.kind === "Error" ? html`<div class="msg" title=${pane.status.msg}>${plainFailure(pane.status.msg)}</div>` : nothing}
-        <div class="foot">
-          <nsb-button variant="ghost" size="sm" aria-expanded=${this.logOpen ? "true" : "false"} @click=${() => this.toggleLog()}
-            >${this.logOpen ? "Hide log" : "Show log"}</nsb-button
-          >
-        </div>
+        ${stateView
+          ? html`<div class="head ${failed ? "fail" : ""}">${barIcon(failed ? "x" : "stop")}<span>${stateHeadline(pane)}</span></div>`
+          : nothing}
+        ${steps.length > 0 ? html`<div class="list">${steps.map((s) => this.renderStartupStep(s))}</div>` : nothing}
+        ${pane.status.kind === "Error" ? html`<div class="msg" title=${pane.status.msg}>${plainFailure(pane.status.msg)}</div>` : this.renderStoppedMsg(pane)}
+        ${this.renderActions(pane)}
+      </div>
+      <div class="logrow">
         ${this.logOpen
           ? html`<div class="bootlog" role="log" aria-label="Boot log">${log === null
               ? "Reading the boot log…"
@@ -588,7 +781,7 @@ export class NsbPane extends LitElement {
   }
 
   private renderSteps(pane: Pane) {
-    if (showsStartup(pane)) return this.renderStartup(pane);
+    if (showsStartup(pane) || showsStateView(pane)) return this.renderStartup(pane);
     if (pane.status.kind !== "Loading") return nothing;
     // The log view is already showing: nothing to wait for.
     if (pane.mode === "Headless" && isAttaching(pane.status)) return nothing;
@@ -637,6 +830,7 @@ export class NsbPane extends LitElement {
         ></nsb-terminal>`}
         ${this.renderSteps(pane)}
       </div>
+      ${renderConfirmDialog(this, this.confirm, (ok) => this.confirmClosed(ok))}
     `;
   }
 }

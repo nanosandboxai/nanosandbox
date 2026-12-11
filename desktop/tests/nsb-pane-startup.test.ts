@@ -7,8 +7,24 @@ const ipc = vi.hoisted(() => ({
   lines: ["INFO Pulling image", "INFO gvproxy networking active"] as string[],
   /** When set, each read waits for its own resolver (to finish reads out of order). */
   pending: null as ((lines: string[]) => void)[] | null,
-  ptyOpens: 0
+  ptyOpens: 0,
+  starts: [] as number[],
+  recreates: [] as string[],
+  /** `sandbox_env_get`'s `recreate_blocked` (null: allowed). */
+  recreateBlocked: null as string | null
 }));
+
+vi.mock("../src/ipc/env", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../src/ipc/env")>();
+  return {
+    ...real,
+    sandboxEnvGet: async () => ({ recreate_blocked: ipc.recreateBlocked }),
+    sandboxRecreate: async (name: string) => {
+      ipc.recreates.push(name);
+      return 7;
+    }
+  };
+});
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
   const real = await importOriginal<typeof import("../src/ipc/client")>();
@@ -24,12 +40,16 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       ipc.ptyOpens += 1;
       return { pane_id: 0 };
     },
+    paneStart: async (id: number) => {
+      ipc.starts.push(id);
+    },
     onPtyExit: async () => () => {}
   };
 });
 
 const { NsbPane } = await import("../src/components/nsb-pane");
-const { formatElapsed, pullPercent, showsStartup, stepTime } = await import("../src/panes");
+const { formatElapsed, pullPercent, showsStartup, stepTime, visibleSteps } = await import("../src/panes");
+const { noticeStore } = await import("../src/notices");
 
 const NOW = 1_000_000;
 
@@ -89,13 +109,21 @@ async function mount(p: Pane) {
 
 const rows = (el: HTMLElement) => [...(el.shadowRoot?.querySelectorAll(".startup .st") ?? [])];
 const row = (el: HTMLElement, id: string) => el.shadowRoot?.querySelector<HTMLElement>(`.st[data-step="${id}"]`) ?? null;
-const logButton = (el: HTMLElement) => el.shadowRoot?.querySelector<HTMLElement>(".startup .foot nsb-button") ?? null;
+const logButton = (el: HTMLElement) => el.shadowRoot?.querySelector<HTMLElement>(".startup .foot nsb-button.log") ?? null;
+const buttons = (el: HTMLElement) => [...(el.shadowRoot?.querySelectorAll<HTMLElement>(".startup .foot nsb-button") ?? [])];
+const button = (el: HTMLElement, text: string) => buttons(el).find((b) => b.textContent?.trim() === text) ?? null;
 
 afterEach(() => {
   document.body.innerHTML = "";
 });
 
 describe("start-up helpers", () => {
+  it("lists_only_the_steps_done_and_running", () => {
+    expect(visibleSteps(pulling()).map((s) => s.id)).toEqual(["clone", "prepare", "admission", "image"]);
+    const failed = pulling().map((s, i) => (i === 3 ? { ...s, state: "failed" as const } : s));
+    expect(visibleSteps(failed).map((s) => s.id)).toEqual(["clone", "prepare", "admission", "image"]);
+  });
+
   it("format_times_and_pull_progress", () => {
     expect(formatElapsed(1_234)).toBe("1.2 s");
     expect(formatElapsed(0)).toBe("0.0 s");
@@ -121,18 +149,8 @@ describe("start-up helpers", () => {
 describe("pane start-up steps", () => {
   it("renders_each_step_with_its_state_time_and_detail", async () => {
     const el = await mount(pane());
-    expect(rows(el).map((r) => r.querySelector("span")?.textContent)).toEqual([
-      "Cloning project",
-      "Preparing sandbox",
-      "Checking resources",
-      "Image",
-      "Root filesystem",
-      "Network",
-      "Starting microVM",
-      "Guest boot",
-      "Starting agent",
-      "Attaching terminal"
-    ]);
+    // Step by step: the steps done and the one running; those to come are not listed.
+    expect(rows(el).map((r) => r.querySelector("span")?.textContent)).toEqual(["Cloning project", "Preparing sandbox", "Checking resources", "Image"]);
     // Done: a check and its time; running: the kit spinner, ticking time,
     // the detail and a determinate bar; pending: a ring, no time.
     const clone = row(el, "clone");
@@ -146,9 +164,7 @@ describe("pane start-up steps", () => {
     expect(image?.querySelector(".det")?.textContent).toBe("pulling ghcr.io/nanosandboxai/goose:1.12 45/120 MB");
     const bar = image?.querySelector<HTMLElement & { value?: number }>("nsb-progress.bar");
     expect(bar?.value).toBe(37.5);
-    const pending = row(el, "network");
-    expect(pending?.classList.length).toBe(1);
-    expect(pending?.querySelector(".t")?.textContent).toBe("");
+    expect(row(el, "network")).toBeNull();
     // The running step's time ticks.
     el.now = NOW + 1_000;
     await el.updateComplete;
@@ -276,5 +292,122 @@ describe("a failed create", () => {
     const items = [...(el.shadowRoot?.querySelectorAll('[role="menuitem"]') ?? [])].map((b) => b.textContent?.trim());
     expect(items).not.toContain("Reconnect");
     expect(items).toContain("Kill");
+  });
+
+  it("offers_retry_show_log_and_close_pane", async () => {
+    ipc.recreates = [];
+    ipc.recreateBlocked = null;
+    const el = await mount(failed());
+    expect(el.shadowRoot?.querySelector(".startup .head")?.textContent?.trim()).toBe("Could not start");
+    await vi.waitFor(() => expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Retry", "Show log", "Close pane"]));
+    button(el, "Retry")?.click();
+    await vi.waitFor(() => expect(ipc.recreates).toEqual(["goose-c41d08"]));
+  });
+});
+
+describe("the centred start-up view", () => {
+  it("keeps_the_steps_in_the_middle_row_and_the_log_below_them", async () => {
+    const el = await mount(pane());
+    const view = el.shadowRoot?.querySelector<HTMLElement>(".loading.centred");
+    expect(view).not.toBeNull();
+    const steps = view?.querySelector(".startup");
+    const logRow = view?.querySelector(".logrow");
+    // Three rows: the steps in the middle, the log in the last; the same
+    // structure whether the log is shown or not (no jump on toggle).
+    expect([...(view?.children ?? [])].map((c) => c.className)).toEqual(["steps startup", "logrow"]);
+    logButton(el)?.click();
+    await vi.waitFor(() => expect(logRow?.querySelector(".bootlog")).not.toBeNull());
+    expect(steps?.querySelector(".bootlog")).toBeNull();
+    expect(el.shadowRoot?.querySelector(".loading.centred .startup")).toBe(steps);
+    const css = (NsbPane as unknown as { styles: { cssText: string } }).styles.cssText;
+    expect(css).toMatch(/\.loading\.centred\s*\{[^}]*grid-template-rows:\s*minmax\(0, 1fr\) minmax\(0, auto\) minmax\(0, 1fr\)/);
+  });
+});
+
+describe("a stopped sandbox", () => {
+  const LIB = "the VM exited (code 1): Couldn't find or load libkrunfw.5.dylib; internal-boot-vm: configure_and_start_vm failed: krun_start_enter failed with code -2";
+
+  function stopped(over: Partial<Pane> = {}): Pane {
+    return pane({ status: { kind: "Stopped", code: 1, failed: true, reason: LIB }, startup: null, ...over });
+  }
+
+  it("shows_what_happened_with_start_and_never_a_terminal", async () => {
+    ipc.ptyOpens = 0;
+    ipc.recreateBlocked = null;
+    const el = await mount(stopped());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ipc.ptyOpens).toBe(0);
+    expect(el.shadowRoot?.querySelector("nsb-terminal")?.active).toBe(false);
+    expect(el.shadowRoot?.querySelector(".startup .head")?.textContent?.trim()).toBe("Failed");
+    const msg = el.shadowRoot?.querySelector<HTMLElement>(".startup .msg");
+    expect(msg?.textContent).toBe("The VM could not start: libkrunfw.5.dylib could not be loaded.");
+    expect(msg?.title).toBe(LIB);
+    await vi.waitFor(() => expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Start", "Recreate", "Show log", "Close pane"]));
+    // The chip: short words, the detail in its tooltip.
+    const chip = el.shadowRoot?.querySelector<HTMLElement>(".ph .chip.e");
+    expect(chip?.textContent).toBe("Failed");
+    expect(chip?.title).toBe(LIB);
+    // The menu offers Start, not Reconnect.
+    el.shadowRoot?.querySelector<HTMLElement>('button[aria-label="More"]')?.click();
+    await el.updateComplete;
+    const items = [...(el.shadowRoot?.querySelectorAll('[role="menuitem"]') ?? [])].map((b) => b.textContent?.trim());
+    expect(items).toContain("Start");
+    expect(items).not.toContain("Reconnect");
+  });
+
+  it("a_plain_stop_says_so_and_recreate_follows_its_rule", async () => {
+    ipc.recreateBlocked = "No saved request";
+    const el = await mount(stopped({ status: { kind: "Stopped", code: 0, failed: false, reason: null } }));
+    expect(el.shadowRoot?.querySelector(".startup .head")?.textContent?.trim()).toBe("Stopped");
+    expect(el.shadowRoot?.querySelector(".startup .msg")?.textContent).toBe("The sandbox is not running.");
+    expect(el.shadowRoot?.querySelector(".ph .chip")?.textContent).toBe("Stopped");
+    await new Promise((r) => setTimeout(r, 10));
+    await el.updateComplete;
+    expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Start", "Show log", "Close pane"]);
+    ipc.recreateBlocked = null;
+  });
+
+  it("start_runs_the_start_and_the_steps_appear_as_they_run", async () => {
+    ipc.starts = [];
+    const el = await mount(stopped());
+    button(el, "Start")?.click();
+    await vi.waitFor(() => expect(ipc.starts).toEqual([7]));
+    // The core answers with the start's steps: only the first one is listed.
+    const steps = [
+      step("admission", "Checking resources", { state: "active", started_ms: NOW }),
+      step("image", "Image"),
+      step("guest", "Guest boot"),
+      step("attach", "Attaching terminal")
+    ];
+    el.pane = pane({ status: { kind: "Loading", step: "Checking resources" }, startup: { steps } });
+    await el.updateComplete;
+    expect(rows(el).map((r) => r.getAttribute("data-step"))).toEqual(["admission"]);
+    expect(el.shadowRoot?.querySelector(".startup .head")).toBeNull();
+    steps[0] = { ...steps[0], state: "done", elapsed_ms: 100 };
+    steps[1] = { ...steps[1], state: "active", started_ms: NOW };
+    el.pane = pane({ status: { kind: "Loading", step: "Image" }, startup: { steps: [...steps] } });
+    await el.updateComplete;
+    expect(rows(el).map((r) => r.getAttribute("data-step"))).toEqual(["admission", "image"]);
+  });
+
+  it("reconnect_on_a_stopped_sandbox_offers_start_instead", async () => {
+    ipc.ptyOpens = 0;
+    const el = await mount(stopped());
+    noticeStore.reset();
+    await el.reconnect();
+    expect(ipc.ptyOpens).toBe(0);
+    expect(noticeStore.items.length).toBe(1);
+    expect(noticeStore.items[0].action?.label).toBe("Start");
+  });
+
+  it("recreate_asks_first", async () => {
+    ipc.recreates = [];
+    ipc.recreateBlocked = null;
+    const el = await mount(stopped());
+    await vi.waitFor(() => expect(button(el, "Recreate")).not.toBeNull());
+    button(el, "Recreate")?.click();
+    await el.updateComplete;
+    expect((el as unknown as { confirm: { label: string } | null }).confirm?.label).toBe("Recreate");
+    expect(ipc.recreates).toEqual([]);
   });
 });

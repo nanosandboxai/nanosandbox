@@ -112,6 +112,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
 });
 
 const { NsbPane, canOpenTerminal, loadingSteps, paneStatusText, shortId } = await import("../src/components/nsb-pane");
+const { paneStatusDetail } = await import("../src/panes");
 const { AckBatcher, AuthUrlScanner } = await import("../src/components/nsb-terminal");
 const { noticeStore } = await import("../src/notices");
 
@@ -219,7 +220,7 @@ describe("restored panes", () => {
     await tick();
     await tick();
     expect(ipc.opened).toEqual([]);
-    expect(paneText(el)).toContain("exited 1");
+    expect(paneText(el)).toContain("Exited 1");
     await el.reconnect();
     expect(ipc.opened).toHaveLength(1);
     el.remove();
@@ -514,7 +515,7 @@ describe("nsb-terminal", () => {
       ["pending", "icon", "Attaching terminal"]
     ]);
     expect(root?.querySelector(".ph .dot")?.className).toBe("dot w");
-    expect([...(root?.querySelectorAll(".ph .chip") ?? [])].map((c) => c.textContent)).toEqual(["starting"]);
+    expect([...(root?.querySelectorAll(".ph .chip") ?? [])].map((c) => c.textContent)).toEqual(["Starting"]);
     expect([...(root?.querySelectorAll(".act button") ?? [])].map((b) => b.getAttribute("aria-label"))).toEqual(["More"]);
     // Connected: the step list goes away and the terminal shows.
     el.pane = { ...base, status: { kind: "Connected" } };
@@ -586,11 +587,19 @@ describe("AuthUrlScanner", () => {
 
 describe("pane header helpers", () => {
   it("describes_each_status", () => {
-    expect(paneStatusText({ kind: "Connected" })).toBe("live");
-    expect(paneStatusText({ kind: "Exited", code: 0 })).toBe("exited 0");
-    expect(paneStatusText({ kind: "Exited", code: null })).toBe("disconnected");
-    expect(paneStatusText({ kind: "Error", msg: "no sandbox" })).toBe("failed: no sandbox");
-    expect(paneStatusText({ kind: "Loading", step: "Booting microVM" })).toBe("Booting microVM");
+    // Short state words only: never a (cut-off) message.
+    expect(paneStatusText({ kind: "Connected" })).toBe("Live");
+    expect(paneStatusText({ kind: "Exited", code: 0 })).toBe("Exited 0");
+    expect(paneStatusText({ kind: "Exited", code: null })).toBe("Disconnected");
+    expect(paneStatusText({ kind: "Error", msg: "no sandbox" })).toBe("Failed");
+    expect(paneStatusText({ kind: "Loading", step: "Booting microVM" })).toBe("Starting");
+    expect(paneStatusText({ kind: "Stopped", code: 0, failed: false, reason: null })).toBe("Stopped");
+    expect(paneStatusText({ kind: "Stopped", code: 1, failed: true, reason: "x" })).toBe("Failed");
+    // The detail is the tooltip's.
+    expect(paneStatusDetail({ kind: "Error", msg: "no sandbox" })).toBe("no sandbox");
+    expect(paneStatusDetail({ kind: "Loading", step: "Booting microVM" })).toBe("Booting microVM");
+    expect(paneStatusDetail({ kind: "Stopped", code: 1, failed: true, reason: "the VM exited (code 1)" })).toBe("the VM exited (code 1)");
+    expect(paneStatusDetail({ kind: "Stopped", code: 0, failed: false, reason: null })).toBe("The sandbox stopped (exit code 0)");
   });
 
   it("derives_the_short_id_from_the_branch", () => {

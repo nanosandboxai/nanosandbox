@@ -130,6 +130,38 @@ test.describe("parity", () => {
     await page.locator("nsb-pane").filter({ hasText: "goose" }).screenshot({ path: "design/parity/pane-loading-app.png" });
   });
 
+  // The start-up states (sketch 1c): starting, starting with the log open,
+  // a failed create, a stopped sandbox; the app draws each pane alone.
+  test("parity_pane_states_sketch", async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => window.localStorage.setItem("nsb-sketch", "ws-start"));
+    await page.goto("/design/sketches/index.html");
+    await page.addStyleTag({ content: ".sk-nav,.sk-note{display:none!important}.sk-stage{padding:0!important}" });
+    await page.waitForTimeout(600);
+    await page.locator(".screen.on .grid").screenshot({ path: "design/parity/pane-states-sketch.png" });
+  });
+
+  test("parity_pane_log_app", async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await openScreen(page, "ws-grid");
+    const pane = page.locator("nsb-pane").filter({ hasText: "goose" });
+    await pane.getByRole("button", { name: "Show log" }).click();
+    await page.waitForTimeout(800);
+    await pane.screenshot({ path: "design/parity/pane-log-app.png" });
+  });
+
+  test("parity_pane_stopped_app", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__NSB_STOPPED_PANE__ = true;
+    });
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await openScreen(page, "ws-grid");
+    const pane = page.locator("nsb-pane").filter({ hasText: "codex" });
+    await pane.getByRole("button", { name: "Recreate" }).waitFor();
+    await page.waitForTimeout(600);
+    await pane.screenshot({ path: "design/parity/pane-stopped-app.png" });
+  });
+
   test("parity_settings_sketch", async ({ page }) => {
     await sketch(page, "set", "settings-sketch.png");
   });

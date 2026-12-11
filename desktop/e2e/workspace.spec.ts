@@ -213,3 +213,47 @@ test("panel_actions_bar_is_icons_only_when_narrow", async ({ page }) => {
     expect(await b.evaluate((n) => n.scrollWidth <= n.clientWidth + 1)).toBe(true);
   }
 });
+
+// A pane restored on a sandbox whose VM could not start: what happened in
+// plain words with Start (never a terminal error line or a reconnect loop);
+// Start shows the start's steps one by one, centred, then the terminal.
+test("a_stopped_sandbox_offers_start_and_start_shows_its_steps", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__NSB_STOPPED_PANE__ = true;
+  });
+  await page.setViewportSize({ width: 1180, height: 720 });
+  await openScreen(page, "ws-grid");
+  const pane = page.locator("nsb-pane").filter({ hasText: "codex" });
+  const view = pane.locator(".loading.centred");
+  await expect(view.locator(".head")).toHaveText("Failed");
+  await expect(view.locator(".msg")).toHaveText("The VM could not start: libkrunfw.5.dylib could not be loaded.");
+  // The chip: short state words, the detail in its tooltip.
+  const chip = pane.locator(".ph .chip.e");
+  await expect(chip).toHaveText("Failed");
+  await expect(chip).toHaveAttribute("title", /Couldn't find or load libkrunfw\.5\.dylib/);
+  await expect(view.locator(".foot nsb-button")).toHaveText(["Start", "Recreate", "Show log", "Close pane"]);
+  // Its terminal never opens (no "is not running" line, no reconnect loop).
+  expect(await pane.locator("nsb-terminal").evaluate((el) => (el as HTMLElement & { active: boolean }).active)).toBe(false);
+  // The menu offers Start, not Reconnect.
+  await pane.getByRole("button", { name: "More" }).click();
+  await expect(pane.getByRole("menuitem")).toHaveText(["Start", "Copy output", "Kill"]);
+  await pane.getByRole("button", { name: "More" }).click();
+
+  // The steps stay where they are when the log opens below them.
+  const steps = view.locator(".startup");
+  const before = await steps.boundingBox();
+  await view.getByRole("button", { name: "Show log" }).click();
+  await expect(view.locator(".logrow .bootlog")).toBeVisible();
+  const after = await steps.boundingBox();
+  expect(after?.y).toBe(before?.y);
+
+  // Start: the steps appear one at a time, then the terminal connects.
+  await view.getByRole("button", { name: "Start" }).click();
+  await expect(view.locator(".st")).toHaveCount(1);
+  await expect(view.locator(".st").first()).toContainText("Checking resources");
+  await expect(view.locator(".st")).toHaveCount(2);
+  await expect(view.locator(".st.now")).toHaveCount(1);
+  await expect(pane.locator(".ph .chip").first()).toHaveText("Starting");
+  await expect(pane.locator(".loading")).toHaveCount(0, { timeout: 10_000 });
+  await expect(pane.locator(".ph .chip.e")).toHaveCount(0);
+});

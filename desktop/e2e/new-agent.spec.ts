@@ -14,8 +14,9 @@ test("submit_shows_loading_pane", async ({ page }) => {
 
   await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
   await expect(sheet).toBeHidden();
-  // The new pane lists its start-up steps and walks them in order (the
-  // supervisor's boot phases in between), then its terminal attaches.
+  // The new pane lists its start-up steps as they run (the supervisor's boot
+  // phases in between): only the steps done and the running one, in order;
+  // then its terminal attaches.
   const pane = page.locator("nsb-pane").filter({ hasText: "codex" });
   await expect(pane).toHaveCount(1);
   const order = [
@@ -30,12 +31,17 @@ test("submit_shows_loading_pane", async ({ page }) => {
     "Starting agent",
     "Attaching terminal"
   ];
-  await expect(pane.locator(".startup .st > span:first-of-type")).toHaveText(order);
+  const listed = pane.locator(".startup .st > span:first-of-type");
   const active = pane.locator(".startup .st.now > span:first-of-type");
   const seen: string[] = [];
   await expect(async () => {
     const label = (await active.textContent({ timeout: 200 }).catch(() => null)) ?? null;
-    if (label && seen.at(-1) !== label) seen.push(label);
+    if (label && seen.at(-1) !== label) {
+      seen.push(label);
+      // Never a step still to come: the list ends at the running step.
+      const shown = await listed.allTextContents();
+      expect(shown).toEqual(order.slice(0, order.indexOf(label) + 1));
+    }
     expect(seen.at(-1)).toBe("Attaching terminal");
   }).toPass({ intervals: [50], timeout: 10_000 });
   const at = seen.map((l) => order.indexOf(l));
