@@ -9,6 +9,10 @@ use crate::keys::SecretStore;
 struct FakeKeychain {
     values: HashMap<String, String>,
     failing: Vec<String>,
+    /// Every read answers "no keychain" (Linux without a Secret Service).
+    unavailable: bool,
+    /// Each read takes this long (a macOS prompt waiting for the user).
+    delay: Option<std::time::Duration>,
     reads: Mutex<Vec<String>>,
 }
 
@@ -25,10 +29,20 @@ impl FakeKeychain {
 }
 
 impl LegacyKeychain for FakeKeychain {
-    fn get(&self, account: &str) -> Result<Option<String>, String> {
+    fn get(&self, account: &str) -> Result<Option<String>, KeychainError> {
         self.reads.lock().unwrap().push(account.to_string());
+        if let Some(d) = self.delay {
+            std::thread::sleep(d);
+        }
+        if self.unavailable {
+            return Err(KeychainError::Unavailable(format!(
+                "keychain entry {account}: Couldn't access platform secure storage"
+            )));
+        }
         if self.failing.iter().any(|a| a == account) {
-            return Err(format!("keychain read {account}: user canceled"));
+            return Err(KeychainError::Failed(format!(
+                "keychain read {account}: user canceled"
+            )));
         }
         Ok(self.values.get(account).cloned())
     }
@@ -189,4 +203,103 @@ fn a_damaged_marker_counts_as_never_ran() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(marker_path(&dir), b"not json").unwrap();
     assert!(read_marker(&dir).is_none());
+}
+
+#[test]
+fn no_keychain_is_a_quiet_nothing_to_import() {
+    let (_t, dir, store) = setup();
+    let kc = FakeKeychain {
+        unavailable: true,
+        ..FakeKeychain::default()
+    };
+    let known = accounts(&["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "env:GH_TOKEN"]);
+    let out = import(&store, &kc, &known, &dir).unwrap();
+    assert!(out.ok(), "not a failure");
+    assert!(out.failed.is_empty() && out.imported.is_empty());
+    assert!(out
+        .unavailable
+        .as_deref()
+        .unwrap()
+        .contains("platform secure storage"));
+    assert_eq!(
+        kc.reads.lock().unwrap().len(),
+        1,
+        "stops at the first answer"
+    );
+    assert_eq!(read_marker(&dir).unwrap(), out);
+    assert!(
+        crate::commands::secret_store::outcome_notice(&out).is_none(),
+        "no notice"
+    );
+    assert!(!store.vault_path().exists());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn keyring_errors_map_to_unavailable_or_failed() {
+    let boxed = || -> Box<dyn std::error::Error + Send + Sync> { "no D-Bus session".into() };
+    assert!(matches!(
+        classify("keychain entry A".into(), keyring::Error::NoStorageAccess(boxed())),
+        KeychainError::Unavailable(m) if m.starts_with("keychain entry A")
+    ));
+    let platform = classify(
+        "keychain read A".into(),
+        keyring::Error::PlatformFailure(boxed()),
+    );
+    if cfg!(target_os = "linux") {
+        assert!(matches!(platform, KeychainError::Unavailable(_)));
+    } else {
+        assert!(
+            matches!(platform, KeychainError::Failed(_)),
+            "a denied prompt on macOS"
+        );
+    }
+    assert!(matches!(
+        classify(
+            "keychain read A".into(),
+            keyring::Error::BadEncoding(vec![0xff])
+        ),
+        KeychainError::Failed(_)
+    ));
+}
+
+#[test]
+fn secret_reads_and_writes_are_not_blocked_while_the_keychain_is_slow() {
+    let (_t, dir, store) = setup();
+    store.set("OTHER", "x").unwrap();
+    let store = std::sync::Arc::new(store);
+    let kc = FakeKeychain {
+        values: [("ANTHROPIC_API_KEY".to_string(), "a".to_string())].into(),
+        delay: Some(std::time::Duration::from_millis(600)),
+        ..FakeKeychain::default()
+    };
+    let bg = {
+        let store = store.clone();
+        let dir = dir.clone();
+        std::thread::spawn(move || {
+            import(
+                &store,
+                &kc,
+                &accounts(&["ANTHROPIC_API_KEY", "OPENAI_API_KEY"]),
+                &dir,
+            )
+            .unwrap()
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let started = std::time::Instant::now();
+    assert_eq!(store.get("OTHER").unwrap().as_deref(), Some("x"));
+    // A value saved meanwhile wins over the keychain's.
+    store.set("ANTHROPIC_API_KEY", "typed-meanwhile").unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(300),
+        "the store was blocked by the import: {:?}",
+        started.elapsed()
+    );
+    let out = bg.join().unwrap();
+    assert!(out.imported.is_empty(), "the store's newer value is kept");
+    assert_eq!(
+        store.get("ANTHROPIC_API_KEY").unwrap().as_deref(),
+        Some("typed-meanwhile")
+    );
 }

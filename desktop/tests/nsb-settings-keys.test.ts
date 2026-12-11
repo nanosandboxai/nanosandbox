@@ -54,7 +54,7 @@ function vaultData(over: Partial<SecretStoreStatus> = {}): SecretStoreStatus {
     key_file: "/home/u/.nanosandbox/desktop/secrets.key",
     count: 2,
     problem: null,
-    keychain: { ran: true, at_ms: 1, imported: ["ANTHROPIC_API_KEY", "env:GH_TOKEN", "OPENAI_API_KEY"], failed: [], error: null },
+    keychain: { ran: true, at_ms: 1, imported: ["ANTHROPIC_API_KEY", "env:GH_TOKEN", "OPENAI_API_KEY"], failed: [], error: null, unavailable: null },
     importing: false,
     ...over
   };
@@ -504,7 +504,7 @@ describe("provider keys section", () => {
   });
 
   it("a_failed_import_is_shown_and_retried_from_settings", async () => {
-    const calls = backend(keysData(), vaultData({ keychain: { ran: true, at_ms: 1, imported: [], failed: ["X"], error: "keychain read X: denied" } }));
+    const calls = backend(keysData(), vaultData({ keychain: { ran: true, at_ms: 1, imported: [], failed: ["X"], error: "keychain read X: denied", unavailable: null } }));
     const el = await mount();
     await vi.waitFor(() => expect(el.vault).not.toBeNull());
     await el.updateComplete;
@@ -513,5 +513,13 @@ describe("provider keys section", () => {
     row?.querySelector<HTMLElement>("nsb-button")?.click();
     await vi.waitFor(() => expect(calls.store).toEqual(["import"]));
     await vi.waitFor(() => expect(noticeTitle()).toBe("Could not import from the Keychain"));
+  });
+
+  it("no_keychain_is_nothing_to_import_not_a_failure", async () => {
+    backend(keysData(), vaultData({ keychain: { ran: true, at_ms: 1, imported: [], failed: [], error: null, unavailable: "no D-Bus session" } }));
+    const el = await mount();
+    await vi.waitFor(() => expect(el.vault).not.toBeNull());
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('nsb-row[label="Import from Keychain"]')?.getAttribute("help")).toBe("No keychain on this computer: nothing to import");
   });
 });

@@ -185,7 +185,7 @@ export class SettingsStub {
       key_file: "/Users/me/.nanosandbox/desktop/secrets.key",
       count: this.vaultCount,
       problem: null,
-      keychain: { ran: true, at_ms: 0, imported: ["ANTHROPIC_API_KEY", "MY_PROXY_TOKEN"], failed: [], error: null },
+      keychain: { ran: true, at_ms: 0, imported: ["ANTHROPIC_API_KEY", "MY_PROXY_TOKEN"], failed: [], error: null, unavailable: null },
       importing: false
     };
   }

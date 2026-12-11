@@ -155,7 +155,9 @@ impl SecretMap {
             let k = std::str::from_utf8(take(klen)?).map_err(|_| BAD.to_string())?;
             let vlen = u32_at(take(4)?)?;
             let v = std::str::from_utf8(take(vlen)?).map_err(|_| BAD.to_string())?;
-            map.0.insert(k.to_string(), v.to_string());
+            // A duplicate account (never written by this app) replaces the
+            // earlier value, which is wiped.
+            map.insert(k, v);
         }
         if at != bytes.len() {
             return Err(BAD.into());
@@ -293,7 +295,12 @@ impl VaultStore {
         let path = self.vault_path();
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(SecretMap::default()),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                // No vault: empty, but a damaged key file is reported now
+                // (with Reset) rather than failing the first write.
+                self.read_key()?;
+                return Ok(SecretMap::default());
+            }
             Err(e) => return Err(io_err("read", &path, e)),
         };
         tighten(&path, 0o600)?;
@@ -385,15 +392,20 @@ impl VaultStore {
             .ok_or_else(|| format!("{} is not a file path", file.display()))?;
         let tmp = self.dir.join(format!(".{name}.{}.tmp", std::process::id()));
         let result = (|| -> Result<(), String> {
+            // A stale tmp (a crash, a reused pid) goes first; then a new
+            // file only (O_EXCL), never through a symlink (O_NOFOLLOW).
+            match std::fs::remove_file(&tmp) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(io_err("remove the stale", &tmp, e)),
+            }
             let mut f = OpenOptions::new()
                 .write(true)
-                .create(true)
-                .truncate(true)
+                .create_new(true)
                 .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW)
                 .open(&tmp)
                 .map_err(|e| io_err("create", &tmp, e))?;
-            // An earlier tmp file of this process may have had another mode.
-            tighten(&tmp, 0o600)?;
             f.write_all(bytes).map_err(|e| io_err("write", &tmp, e))?;
             f.sync_all().map_err(|e| io_err("sync", &tmp, e))?;
             #[cfg(test)]

@@ -34,9 +34,19 @@ pub const KEYCHAIN_SERVICE: &str = "ai.nanosandbox.desktop";
 /// The marker's file name under `$NANOSB_HOME/desktop/`.
 pub const MARKER_FILE: &str = "secrets.migrated";
 
-/// The legacy keychain, read-only. Errors never contain a value.
+/// Why the legacy keychain gave no answer. Messages never contain a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeychainError {
+    /// There is no keychain to read (Linux without a Secret Service, no
+    /// D-Bus, a locked-out store): nothing to import, not a failure.
+    Unavailable(String),
+    /// This account could not be read (denied, damaged entry, …).
+    Failed(String),
+}
+
+/// The legacy keychain, read-only.
 pub trait LegacyKeychain {
-    fn get(&self, account: &str) -> Result<Option<String>, String>;
+    fn get(&self, account: &str) -> Result<Option<String>, KeychainError>;
 }
 
 /// The real keychain (`keyring`). Tests use a fake: constructing this in a
@@ -53,23 +63,38 @@ impl OsKeychain {
     }
 }
 
+/// `NoStorageAccess` (no store to talk to) is always "no keychain"; a
+/// `PlatformFailure` is too on Linux (no D-Bus / Secret Service), while on
+/// macOS it is a real per-entry failure (e.g. access denied at the prompt).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn classify(what: String, e: keyring::Error) -> KeychainError {
+    match e {
+        keyring::Error::NoStorageAccess(_) => KeychainError::Unavailable(format!("{what}: {e}")),
+        #[cfg(target_os = "linux")]
+        keyring::Error::PlatformFailure(_) => KeychainError::Unavailable(format!("{what}: {e}")),
+        other => KeychainError::Failed(format!("{what}: {other}")),
+    }
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl LegacyKeychain for OsKeychain {
-    fn get(&self, account: &str) -> Result<Option<String>, String> {
+    fn get(&self, account: &str) -> Result<Option<String>, KeychainError> {
         let entry = keyring::Entry::new(KEYCHAIN_SERVICE, account)
-            .map_err(|e| format!("keychain entry {account}: {e}"))?;
+            .map_err(|e| classify(format!("keychain entry {account}"), e))?;
         match entry.get_password() {
             Ok(v) => Ok(Some(v)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(format!("keychain read {account}: {e}")),
+            Err(e) => Err(classify(format!("keychain read {account}"), e)),
         }
     }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 impl LegacyKeychain for OsKeychain {
-    fn get(&self, _account: &str) -> Result<Option<String>, String> {
-        Ok(None)
+    fn get(&self, _account: &str) -> Result<Option<String>, KeychainError> {
+        Err(KeychainError::Unavailable(
+            "no OS keychain on this platform".into(),
+        ))
     }
 }
 
@@ -89,6 +114,8 @@ pub struct KeychainImport {
     pub failed: Vec<String>,
     /// Why it failed as a whole, or the first per-account error.
     pub error: Option<String>,
+    /// There was no keychain to read (why): nothing to import, not a failure.
+    pub unavailable: Option<String>,
 }
 
 impl KeychainImport {
@@ -140,8 +167,15 @@ fn epoch_ms() -> u64 {
 }
 
 /// Copy every `accounts` entry the keychain has (and the store has not)
-/// into `store` in one write, then record the outcome in the marker. An
-/// unreadable store is an error and nothing is written (no marker either).
+/// into `store`, then record the outcome in the marker.
+///
+/// The keychain is read with **no store lock held** (on macOS each read may
+/// wait for a prompt): a quick read lists the accounts the store already
+/// has, the keychain is read into wiped-on-drop buffers, then one short
+/// write inserts only the accounts still absent (a value saved meanwhile
+/// wins). An unreadable store is an error before any keychain read, and
+/// nothing is written (no marker either). No keychain at all (the first
+/// read says so) is a quiet, successful "nothing to import".
 pub fn import(
     store: &VaultStore,
     keychain: &dyn LegacyKeychain,
@@ -152,29 +186,49 @@ pub fn import(
         ran: true,
         ..KeychainImport::default()
     };
-    store.update(|map| {
-        for account in accounts {
-            if map.contains(account) {
-                continue;
+    let held = store.with_map(|map| {
+        accounts
+            .iter()
+            .filter(|a| map.contains(a))
+            .cloned()
+            .collect::<std::collections::HashSet<String>>()
+    })?;
+    let mut found: Vec<(String, zeroize::Zeroizing<String>)> = Vec::new();
+    for account in accounts.iter().filter(|a| !held.contains(*a)) {
+        match keychain.get(account) {
+            Ok(Some(value)) => {
+                let value = zeroize::Zeroizing::new(value);
+                if !value.is_empty() {
+                    found.push((account.clone(), value));
+                }
             }
-            match keychain.get(account) {
-                Ok(Some(value)) => {
-                    // Wiped when dropped, once copied into the map.
-                    let value = zeroize::Zeroizing::new(value);
-                    if !value.is_empty() {
-                        map.insert(account, &value);
-                        outcome.imported.push(account.clone());
-                    }
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    outcome.error.get_or_insert(e);
-                    outcome.failed.push(account.clone());
-                }
+            Ok(None) => {}
+            Err(KeychainError::Unavailable(why)) => {
+                // No keychain to read: the rest is nothing to import (quiet;
+                // what was read already is kept).
+                outcome.unavailable = Some(why);
+                break;
+            }
+            Err(KeychainError::Failed(e)) => {
+                outcome.error.get_or_insert(e);
+                outcome.failed.push(account.clone());
             }
         }
-        ((), !outcome.imported.is_empty())
-    })?;
+    }
+    if !found.is_empty() {
+        let imported = store.update(|map| {
+            let mut imported = Vec::new();
+            for (account, value) in &found {
+                if !map.contains(account) {
+                    map.insert(account, value);
+                    imported.push(account.clone());
+                }
+            }
+            let changed = !imported.is_empty();
+            (imported, changed)
+        })?;
+        outcome.imported = imported;
+    }
     outcome.at_ms = epoch_ms();
     write_marker(desktop_dir, &outcome)?;
     Ok(outcome)

@@ -931,7 +931,9 @@ plain file. The app never asks for a password or shows a system prompt for it.
   file 0600, fsync, rename, fsync of the directory) and runs under a process
   mutex plus an `flock` on `secrets.lock`, so two app processes never lose an
   update. Looser modes found on the files (a restore from a backup) are
-  narrowed to 0600 / 0700 on the next use. Decrypted buffers and the map's
+  narrowed to 0600 / 0700 on the next use. Tmp files are created
+  `O_EXCL | O_NOFOLLOW` (a stale one is removed first). A damaged key file is
+  reported (with Reset) even before the first vault exists. Decrypted buffers and the map's
   strings are wiped (`zeroize`) when dropped.
 - **Failures are never an empty store.** A truncated or changed vault, a vault
   written by a newer app, or a missing or wrong key file makes every read and
@@ -953,8 +955,12 @@ plain file. The app never asks for a password or shows a system prompt for it.
   launch with the new store the app reads, in the background, every account
   it knows about — the catalog's and the added provider key names, every
   secret app-wide variable in `settings.json`, every secret in
-  `sandbox-env/*.json` — and copies the ones the store does not hold yet in
-  one write (macOS may ask one last time for each entry). The outcome (names
+  `sandbox-env/*.json` — and copies the ones the store does not hold yet
+  (macOS may ask one last time for each entry). The keychain is read with no
+  store lock held, so the app keeps reading and saving secrets while a prompt
+  waits; one short write then adds only the accounts still absent (a value
+  saved meanwhile wins). No keychain at all (Linux without a Secret Service
+  or D-Bus) is a quiet "nothing to import", not a failure. The outcome (names
   only) goes to `secrets.migrated`, so it is not retried on every launch; the
   app never reads the keychain again unless you press **Import from
   Keychain** in Settings (the retry after a failure, which is also reported

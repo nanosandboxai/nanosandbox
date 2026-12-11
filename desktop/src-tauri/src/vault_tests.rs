@@ -289,3 +289,45 @@ fn the_plaintext_encoding_round_trips_and_rejects_garbage() {
     assert!(SecretMap::decode(&[0xff, 0xff, 0xff, 0xff]).is_err());
     assert_eq!(SecretMap::decode(&[0, 0, 0, 0]).unwrap().len(), 0);
 }
+
+#[test]
+fn a_damaged_key_file_without_a_vault_is_reported_before_any_write() {
+    let (_t, s) = store();
+    std::fs::create_dir_all(&s.dir).unwrap();
+    std::fs::write(s.key_path(), b"short").unwrap();
+    assert!(s.problem().is_some_and(|p| p.contains("damaged")));
+    assert!(s.get("A").is_err());
+    assert!(s.set("A", "1").is_err());
+    assert!(!s.vault_path().exists());
+    s.reset().unwrap();
+    s.set("A", "1").unwrap();
+    assert_eq!(s.get("A").unwrap().as_deref(), Some("1"));
+}
+
+#[test]
+fn a_symlinked_tmp_path_is_replaced_not_followed() {
+    let (_t, s) = store();
+    std::fs::create_dir_all(&s.dir).unwrap();
+    let target = s.dir.parent().unwrap().join("elsewhere");
+    std::fs::write(&target, b"untouched").unwrap();
+    let tmp = s
+        .dir
+        .join(format!(".{VAULT_FILE}.{}.tmp", std::process::id()));
+    std::os::unix::fs::symlink(&target, &tmp).unwrap();
+    s.set("A", "1").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"untouched");
+    assert_eq!(s.get("A").unwrap().as_deref(), Some("1"));
+}
+
+#[test]
+fn a_duplicate_account_in_the_plaintext_keeps_the_last_value() {
+    let mut bytes = 2u32.to_le_bytes().to_vec();
+    for v in ["old", "new"] {
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(b"a");
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(v.as_bytes());
+    }
+    let m = SecretMap::decode(&bytes).unwrap();
+    assert_eq!((m.len(), m.get("a")), (1, Some("new")));
+}

@@ -23,4 +23,8 @@ failed: Array<string>,
 /**
  * Why it failed as a whole, or the first per-account error.
  */
-error: string | null, };
+error: string | null, 
+/**
+ * There was no keychain to read (why): nothing to import, not a failure.
+ */
+unavailable: string | null, };

@@ -389,8 +389,10 @@ matching setting and highlights it. Everything you change is saved at once in
   If the store can't be read (a changed file, a missing key), Settings says
   why and nothing is saved over it until you reset it. Keys and secrets
   earlier versions kept in your macOS Keychain (Secret Service on Linux) are
-  imported once on the first launch (macOS may ask one last time); if that
-  fails you're told, and **Import from Keychain** tries again.
+  imported once on the first launch (macOS may ask one last time; the app
+  keeps working meanwhile); if that fails you're told, and **Import from
+  Keychain** tries again. Without a keychain (Linux with no Secret Service)
+  there is simply nothing to import.
 - **Environment** — variables every new sandbox starts with. *Add variable*
   takes a name (letters, digits and `_`; names such as `PATH`, `HOME` or
   `NANOSB_*` are refused), a value (up to 32 KiB) and *Secret* (the value

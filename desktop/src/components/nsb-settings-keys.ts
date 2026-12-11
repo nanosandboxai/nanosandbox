@@ -432,6 +432,7 @@ export class NsbSettingsKeys extends LitElement {
     const k = v.keychain;
     if (v.importing) return "Importing from the Keychain…";
     if (!k.ran) return "Copies what earlier versions kept in the Keychain, once";
+    if (k.unavailable !== null && k.imported.length === 0 && k.failed.length === 0) return "No keychain on this computer: nothing to import";
     const n = k.imported.length;
     const done = n === 0 ? "Nothing to import" : `Imported ${n} secret${n === 1 ? "" : "s"}`;
     if (k.failed.length === 0 && !k.error) return done;
