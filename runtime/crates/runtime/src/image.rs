@@ -54,13 +54,28 @@ fn unpack_archive<R: Read>(archive: &mut Archive<R>, dest: &Path) -> std::io::Re
 /// Resolve the existing file a hard-link entry at `entry_path` would replace,
 /// or `None` when it must not be touched.
 ///
-/// Mirrors how `tar` maps entry paths: root and prefix components are dropped
-/// and `.` is ignored. Any `..` refuses the unlink, as does a path with no
-/// normal component. Every parent under `dest` is checked with
-/// `symlink_metadata`, so a symlink planted by an earlier entry or layer can
-/// never redirect the unlink outside `dest`. Only a regular file or a symlink
+/// Confined by [`confined_entry_target`]; only a regular file or a symlink
 /// (never a directory) is returned.
 fn hardlink_unlink_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
+    let target = confined_entry_target(dest, entry_path)?;
+    let meta = std::fs::symlink_metadata(&target).ok()?;
+    if meta.is_dir() {
+        return None;
+    }
+    Some(target)
+}
+
+/// Resolve the existing path under `dest` that a tar entry at `entry_path`
+/// maps to, or `None` when it lies outside `dest` or does not exist.
+///
+/// Mirrors how `tar` maps entry paths: root and prefix components are dropped
+/// and `.` is ignored. Any `..` refuses the path. A path with no normal
+/// component maps to `dest` itself. Every parent under `dest` is checked with
+/// `symlink_metadata`, so a symlink planted by an earlier entry or layer can
+/// never redirect the caller outside `dest`. The leaf itself is not followed:
+/// it is returned as is (it may be a symlink), and callers that act on it must
+/// not dereference it.
+fn confined_entry_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
     use std::path::Component;
 
     let mut rel = PathBuf::new();
@@ -71,7 +86,9 @@ fn hardlink_unlink_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
             Component::ParentDir => return None,
         }
     }
-    let file_name = rel.file_name()?.to_os_string();
+    let Some(file_name) = rel.file_name().map(|n| n.to_os_string()) else {
+        return Some(dest.to_path_buf());
+    };
 
     let mut target = dest.to_path_buf();
     if let Some(parent) = rel.parent() {
@@ -80,17 +97,14 @@ fn hardlink_unlink_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
             match std::fs::symlink_metadata(&target) {
                 Ok(meta) if meta.is_dir() => {}
                 // A symlinked, missing or non-directory parent: nothing in
-                // `dest` to replace, and following it could escape `dest`.
+                // `dest` to act on, and following it could escape `dest`.
                 _ => return None,
             }
         }
     }
     target.push(file_name);
 
-    let meta = std::fs::symlink_metadata(&target).ok()?;
-    if meta.is_dir() {
-        return None;
-    }
+    std::fs::symlink_metadata(&target).ok()?;
     Some(target)
 }
 
@@ -101,7 +115,11 @@ fn hardlink_unlink_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
 /// to override file ownership in stat_common(). This function writes that xattr
 /// for every file in the tar, preserving the original UID/GID from the OCI image.
 ///
-/// Called as a second pass after unpack_archive() extracts the files.
+/// Called as a second pass after unpack_archive() extracts the files. Entry
+/// paths are attacker-controlled, so each one is confined to `dest` by
+/// [`confined_entry_target`] and the xattr is set without following a symlink
+/// leaf (`xattr::set` uses `lsetxattr` / `XATTR_NOFOLLOW`): an in-image symlink
+/// gets its own ownership metadata, never its target's.
 #[cfg(target_os = "macos")]
 fn set_ownership_xattrs<R: Read>(archive: &mut Archive<R>, dest: &Path) {
     const XATTR_KEY: &str = "user.containers.override_stat";
@@ -121,13 +139,12 @@ fn set_ownership_xattrs<R: Read>(archive: &mut Archive<R>, dest: &Path) {
         };
 
         let path = match entry.path() {
-            Ok(p) => dest.join(p),
+            Ok(p) => match confined_entry_target(dest, &p) {
+                Some(path) => path,
+                None => continue,
+            },
             Err(_) => continue,
         };
-
-        if !path.exists() {
-            continue;
-        }
 
         let header = entry.header();
         let uid = header.uid().unwrap_or(0);
@@ -1865,6 +1882,140 @@ mod tests {
         assert_eq!(
             std::fs::read(dest.path().join("d").join("inner")).unwrap(),
             b"keep"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    const OVERRIDE_STAT: &str = "user.containers.override_stat";
+
+    /// Unpack `bytes` into `dest` (errors ignored), then run the macOS
+    /// ownership-xattr pass over the same archive, as `extract_layer` does.
+    #[cfg(target_os = "macos")]
+    fn unpack_and_xattr_hostile(bytes: Vec<u8>, dest: &Path) {
+        unpack_hostile(bytes.clone(), dest);
+        let mut archive = Archive::new(std::io::Cursor::new(bytes));
+        set_ownership_xattrs(&mut archive, dest);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn has_override_stat(path: &Path) -> bool {
+        xattr::get(path, OVERRIDE_STAT).unwrap().is_some()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_absolute_path_does_not_touch_host_file() {
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = tempfile::tempdir().unwrap();
+
+        let abs = sentinel.to_str().unwrap().as_bytes().to_vec();
+        unpack_and_xattr_hostile(
+            hostile_tar(&[(tar::EntryType::Regular, &abs, "a")]),
+            dest.path(),
+        );
+
+        assert!(!has_override_stat(&sentinel));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_parent_dir_path_does_not_touch_host_file() {
+        let root = tempfile::tempdir().unwrap();
+        let sentinel = root.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = root.path().join("dest");
+        std::fs::create_dir(&dest).unwrap();
+
+        unpack_and_xattr_hostile(
+            hostile_tar(&[(tar::EntryType::Regular, b"../sentinel", "a")]),
+            &dest,
+        );
+
+        assert!(!has_override_stat(&sentinel));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_through_symlinked_parent_does_not_touch_host_file() {
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = tempfile::tempdir().unwrap();
+
+        unpack_and_xattr_hostile(
+            hostile_tar(&[
+                (
+                    tar::EntryType::Symlink,
+                    b"evil",
+                    outside.path().to_str().unwrap(),
+                ),
+                (tar::EntryType::Regular, b"evil/sentinel", "a"),
+            ]),
+            dest.path(),
+        );
+
+        assert!(!has_override_stat(&sentinel));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_symlink_leaf_marks_link_not_target() {
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = tempfile::tempdir().unwrap();
+
+        unpack_and_xattr_hostile(
+            hostile_tar(&[(tar::EntryType::Symlink, b"link", sentinel.to_str().unwrap())]),
+            dest.path(),
+        );
+
+        assert!(!has_override_stat(&sentinel));
+        // The in-image symlink carries its own ownership metadata.
+        let link = dest.path().join("link");
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(has_override_stat(&link));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_marks_entries_inside_dest() {
+        let dest = tempfile::tempdir().unwrap();
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut dir = tar::Header::new_gnu();
+        dir.set_entry_type(tar::EntryType::Directory);
+        dir.set_size(0);
+        dir.set_mode(0o755);
+        dir.set_uid(0);
+        dir.set_gid(0);
+        builder
+            .append_data(&mut dir, "./usr/", std::io::empty())
+            .unwrap();
+        let mut file = tar::Header::new_gnu();
+        file.set_size(5);
+        file.set_mode(0o4755);
+        file.set_uid(1000);
+        file.set_gid(50);
+        builder
+            .append_data(&mut file, "./usr/tool", &b"hello"[..])
+            .unwrap();
+        let bytes = builder.into_inner().unwrap();
+
+        unpack_and_xattr_hostile(bytes, dest.path());
+
+        assert_eq!(
+            xattr::get(dest.path().join("usr/tool"), OVERRIDE_STAT)
+                .unwrap()
+                .unwrap(),
+            b"1000:50:4755"
+        );
+        assert_eq!(
+            xattr::get(dest.path().join("usr"), OVERRIDE_STAT)
+                .unwrap()
+                .unwrap(),
+            b"0:0:755"
         );
     }
 
