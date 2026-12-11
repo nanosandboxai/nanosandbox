@@ -24,20 +24,6 @@ export function isStarting(state: RuntimeState | null): boolean {
   return state?.kind === "Starting" || state?.kind === "Restarting";
 }
 
-/** The status bar's words for a runtime that is not simply running (null when it is). */
-export function runtimeStateLabel(state: RuntimeState | null): string | null {
-  switch (state?.kind) {
-    case "Starting":
-      return "Starting the runtime…";
-    case "Restarting":
-      return "Restarting the runtime…";
-    case "NeedsAttention":
-      return "Runtime needs attention";
-    default:
-      return null;
-  }
-}
-
 /** A restart that ended well: from Restarting / NeedsAttention back to Running ("Runtime restarted"). */
 export function isRecovery(prev: RuntimeState | null, next: RuntimeState): boolean {
   return next.kind === "Running" && (prev?.kind === "Restarting" || prev?.kind === "NeedsAttention");

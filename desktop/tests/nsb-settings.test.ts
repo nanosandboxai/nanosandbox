@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentOption } from "../src/ipc/bindings/AgentOption";
 import type { Settings } from "../src/ipc/bindings/Settings";
 import type { SettingsSnapshot } from "../src/ipc/bindings/SettingsSnapshot";
+import type { RuntimeInfo } from "../src/ipc/bindings/RuntimeInfo";
 import { bootstrapFixture } from "./fixtures";
 import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 import "../src/components/nsb-settings";
 import type { NsbSettings } from "../src/components/nsb-settings";
-import { SOURCE_LABEL, pathRows } from "../src/components/nsb-settings-storage";
+import { SOURCE_LABEL, lastRestartText, pathRows, sourceLabel } from "../src/components/nsb-settings-storage";
 import { defaultSettings, loadSettings, resetSettingsForTests, settings } from "../src/settings";
 import { SECTIONS, findSettings, visibleSections, type SettingsSection } from "../src/settings-search";
 import { ICONS } from "../src/components/icons";
@@ -50,6 +51,8 @@ const CATALOG = [agentOpt("claude", "Claude Code", ["claude-opus-4", "claude-son
 
 interface Backend {
   snap: SettingsSnapshot | null;
+  info: RuntimeInfo | null;
+  runtimeCalls: string[];
   settings: Settings;
   patches: unknown[];
   revealed: string[];
@@ -59,7 +62,7 @@ interface Backend {
 }
 
 function backend(over: Partial<Backend> = {}): Backend {
-  const b: Backend = { snap: SNAP, settings: defaultSettings(), patches: [], revealed: [], opened: [], revealError: null, setError: null, ...over };
+  const b: Backend = { snap: SNAP, info: null, runtimeCalls: [], settings: defaultSettings(), patches: [], revealed: [], opened: [], revealError: null, setError: null, ...over };
   stubIpc({
     settings_snapshot: () => {
       if (!b.snap) throw { code: "RuntimeUnavailable", message: "no helper" };
@@ -71,6 +74,23 @@ function backend(over: Partial<Backend> = {}): Backend {
       return null;
     },
     settings_get: () => ({ settings: b.settings, notices: [] }),
+    runtime_info: () => {
+      if (!b.info) throw { code: "Unsupported", message: "runtime_info is not stubbed" };
+      return b.info;
+    },
+    runtime_restart: () => {
+      b.runtimeCalls.push("restart");
+      return SNAP.runtime;
+    },
+    runtime_repair: () => {
+      b.runtimeCalls.push("repair");
+      return SNAP.runtime;
+    },
+    runtime_log_open: () => {
+      b.runtimeCalls.push("log");
+      if (b.info?.helper_log === "missing") throw { code: "NotFound", message: "the runtime has not written a log yet" };
+      return null;
+    },
     settings_set: (a) => {
       b.patches.push(a.patch);
       if (b.setError) throw b.setError;
@@ -282,14 +302,95 @@ describe("nsb-settings", () => {
     expect(rt).toContain(`Source ${SOURCE_LABEL.SpawnedBundled}`);
     expect(rt).toContain("/home/u/.nanosandbox/helper.sock");
     expect([...(card(el, "Runtime")?.querySelectorAll("nsb-chip") ?? [])].map((c) => text(c))).toEqual(["lifecycle", "secrets"]);
-    expect(card(el, "Runtime")?.hint).toContain("never restarts or stops it");
-    expect(card(el, "Runtime")?.querySelector("nsb-button, button")).toBeNull();
+    expect(card(el, "Runtime")?.hint).toContain("On quit the app stops it only if it started it, no sandbox runs and nothing else is connected.");
     expect(pathRows(SNAP).map((r) => [r.label, r.reveal])).toEqual([
       ["NANOSB_HOME", "NanosbHome"],
       ["Desktop data", "DesktopData"],
       ["Sandbox logs", "Logs"]
     ]);
     expect(card(el, "Data location")?.querySelector<NsbRow>('nsb-row[data-setting="Desktop data"]')?.help).toBe("workspace.json, recent.json, settings.json");
+  });
+
+  it("runtime_card_shows_state_last_restart_and_controls", async () => {
+    const restarted = new Date(2026, 11, 10, 14, 2).getTime();
+    const b = backend({
+      info: {
+        state: { kind: "Running" },
+        started_by_app: true,
+        spawned: "SpawnedInstalled",
+        last_restart_ms: restarted,
+        helper_log: "/Users/me/.nanosandbox/logs/helper.log",
+        can_repair: true,
+        running_sandboxes: 2
+      }
+    });
+    const el = await mount("storage");
+    const storage = page(el) as HTMLElement & { info: RuntimeInfo | null; updateComplete: Promise<boolean> };
+    await vi.waitFor(() => expect(storage.info).not.toBeNull());
+    await storage.updateComplete;
+    const rt = rows(card(el, "Runtime"));
+    expect(rt).toContain("State Running");
+    expect(rt).toContain(`Source ${SOURCE_LABEL.SpawnedInstalled}`);
+    expect(rt.find((r) => r.startsWith("Last restart"))).toBe(`Last restart ${lastRestartText(restarted)}`);
+    const controls = card(el, "Runtime")?.querySelector<NsbRow>('nsb-row[data-setting="Controls"]');
+    expect(controls?.help).toBe("Sandboxes keep running; their terminals reconnect.");
+    const buttons = [...(controls?.querySelectorAll<HTMLElement & { disabled: boolean }>("nsb-button") ?? [])];
+    expect(buttons.map((x) => text(x))).toEqual(["Restart runtime", "Repair installation", "Open helper log"]);
+    const dialog = page(el).shadowRoot?.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.runtime-confirm");
+    // Two sandboxes run: Restart asks first.
+    buttons[0].click();
+    await vi.waitFor(() => expect(dialog?.open).toBe(true));
+    expect(text(dialog)).toContain("2 sandboxes are running. They keep running");
+    dialog?.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
+    await vi.waitFor(() => expect(b.runtimeCalls).toEqual(["restart"]));
+    // Repair always asks; Cancel does nothing.
+    buttons[1].click();
+    await storage.updateComplete;
+    expect(dialog?.getAttribute("heading")).toBe("Repair the installation?");
+    dialog?.dispatchEvent(new CustomEvent("close", { detail: { value: "cancel" } }));
+    await storage.updateComplete;
+    expect(b.runtimeCalls).toEqual(["restart"]);
+    buttons[2].click();
+    await vi.waitFor(() => expect(b.runtimeCalls).toEqual(["restart", "log"]));
+    el.remove();
+  });
+
+  it("runtime_card_without_a_bundle_or_log", async () => {
+    const b = backend({
+      info: {
+        state: { kind: "NeedsAttention", reason: "Runtime helper exited: bind failed.", log_line: null },
+        started_by_app: false,
+        spawned: null,
+        last_restart_ms: null,
+        helper_log: "missing",
+        can_repair: false,
+        running_sandboxes: 0
+      }
+    });
+    const el = await mount("storage");
+    const storage = page(el) as HTMLElement & { info: RuntimeInfo | null; updateComplete: Promise<boolean> };
+    await vi.waitFor(() => expect(storage.info).not.toBeNull());
+    await storage.updateComplete;
+    const rt = rows(card(el, "Runtime"));
+    expect(rt).toContain("State Needs attention");
+    expect(card(el, "Runtime")?.querySelector<NsbRow>('nsb-row[data-setting="State"]')?.help).toBe("Runtime helper exited: bind failed.");
+    expect(rt).toContain(`Source ${SOURCE_LABEL.Running}`);
+    expect(rt).toContain("Last restart Not since the app started");
+    const buttons = [...(card(el, "Runtime")?.querySelectorAll<HTMLElement & { disabled: boolean }>('nsb-row[data-setting="Controls"] nsb-button') ?? [])];
+    expect(buttons[1].disabled).toBe(true);
+    // Nothing runs: Restart runs at once.
+    buttons[0].click();
+    await vi.waitFor(() => expect(b.runtimeCalls).toEqual(["restart"]));
+    buttons[2].click();
+    await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not open the runtime log" }));
+    el.remove();
+  });
+
+  it("source_label_prefers_the_apps_own_start", () => {
+    expect(sourceLabel("Running", null)).toBe(SOURCE_LABEL.Running);
+    const info = { state: { kind: "Running" }, started_by_app: true, spawned: "SpawnedBundled", last_restart_ms: null, helper_log: "", can_repair: true, running_sandboxes: 0 } satisfies RuntimeInfo;
+    expect(sourceLabel("Running", info)).toBe(SOURCE_LABEL.SpawnedBundled);
+    expect(sourceLabel("SpawnedBundled", { ...info, started_by_app: false, spawned: null })).toBe(SOURCE_LABEL.Running);
   });
 
   it("reveals_and_copies_paths", async () => {

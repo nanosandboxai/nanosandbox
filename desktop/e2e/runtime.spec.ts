@@ -7,12 +7,13 @@ import { openScreen } from "./support/app";
 
 const statusbar = (page: Page) => page.locator("nsb-statusbar");
 const toasts = (page: Page) => page.locator("nsb-toaster nsb-toast");
+const chip = (page: Page) => statusbar(page).locator("button.rt");
 
 test("a_dying_helper_comes_back_with_a_toast", async ({ page }) => {
   await openScreen(page, "sb");
   await expect(statusbar(page)).toContainText("runtime 0.3.0");
   await page.evaluate(() => window.__NSB_RUNTIME__?.die());
-  await expect(statusbar(page)).toContainText("Restarting the runtime…");
+  await expect(chip(page)).toHaveText("Restarting");
   // Restarting is no error: no banner.
   await expect(page.locator("nsb-shell .banner")).toHaveCount(0);
   await page.evaluate(() => window.__NSB_RUNTIME__?.recover());
@@ -27,11 +28,15 @@ test("repeated_failures_show_a_banner_with_restart_and_repair", async ({ page })
   const banner = page.locator("nsb-shell .banner");
   await expect(banner).toContainText("Runtime needs attention: Runtime helper exited: the hypervisor is busy.");
   await expect(banner).not.toContainText(/restart the app/i);
-  await expect(statusbar(page)).toContainText("Runtime needs attention");
+  await expect(chip(page)).toHaveText("Needs attention");
   await banner.getByText("Details").click();
   await expect(banner.locator("pre")).toContainText("Helper log: Error: hv_vm_create failed (Hypervisor.framework busy)");
   await expect(banner.getByRole("button", { name: "Repair installation" })).toBeVisible();
   await banner.getByRole("button", { name: "Restart runtime" }).click();
+  // Sandboxes run on this screen: Restart asks first (they keep running).
+  const dialog = page.locator("nsb-shell nsb-dialog.runtime-confirm");
+  await expect(dialog).toContainText("They keep running; their terminals and log views reconnect");
+  await dialog.getByRole("button", { name: "Restart runtime" }).click();
   await expect(page.locator("nsb-shell .banner")).toHaveCount(0);
   await expect(toasts(page).first()).toContainText("Runtime restarted");
   expect(await page.evaluate(() => window.__NSB_RUNTIME_CALLS__)).toEqual(["runtime_restart"]);
@@ -42,6 +47,32 @@ test("repair_installation_restores_and_restarts", async ({ page }) => {
   await page.evaluate(() => window.__NSB_RUNTIME__?.fail());
   const banner = page.locator("nsb-shell .banner");
   await banner.getByRole("button", { name: "Repair installation" }).click();
+  // Repair asks first.
+  const dialog = page.locator("nsb-shell nsb-dialog.runtime-confirm");
+  await expect(dialog.getByRole("dialog")).toBeVisible();
+  await expect(dialog).toContainText("Puts back the runtime files bundled with this app");
+  await dialog.getByRole("button", { name: "Repair installation" }).click();
   await expect(page.locator("nsb-shell .banner")).toHaveCount(0);
   expect(await page.evaluate(() => window.__NSB_RUNTIME_CALLS__)).toEqual(["runtime_repair"]);
+});
+
+test("the_status_chip_opens_runtime_and_storage_with_the_controls", async ({ page }) => {
+  await openScreen(page, "sb");
+  await expect(chip(page)).toHaveText("Running");
+  await chip(page).click();
+  const storage = page.locator("nsb-settings-storage");
+  const runtime = storage.getByRole("region", { name: "Runtime" });
+  await expect(runtime.locator('nsb-row[data-setting="State"]')).toContainText("Running");
+  await expect(runtime.locator('nsb-row[data-setting="Source"]')).toContainText("Started by the app (bundled)");
+  await expect(runtime.locator('nsb-row[data-setting="Last restart"]')).toContainText("Not since the app started");
+  // With sandboxes running, Restart runtime asks first; then the toast.
+  await page.evaluate(() => window.__NSB_RUNTIME__?.setRunning(2));
+  await runtime.getByRole("button", { name: "Restart runtime" }).click();
+  const dialog = storage.locator("nsb-dialog.runtime-confirm");
+  await expect(dialog).toContainText("2 sandboxes are running. They keep running");
+  await dialog.getByRole("button", { name: "Restart runtime" }).click();
+  await expect(toasts(page).first()).toContainText("Runtime restarted");
+  await expect(runtime.locator('nsb-row[data-setting="Last restart"]')).toContainText("just now");
+  await runtime.getByRole("button", { name: "Open helper log" }).click();
+  await expect.poll(() => page.evaluate(() => window.__NSB_RUNTIME_CALLS__)).toEqual(["runtime_restart", "runtime_log_open"]);
 });

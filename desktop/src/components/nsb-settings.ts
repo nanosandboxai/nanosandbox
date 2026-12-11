@@ -3,6 +3,7 @@ import { errorText } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { settingsSnapshot } from "../ipc/client";
 import type { Settings } from "../ipc/bindings/Settings";
+import type { RuntimeState } from "../ipc/bindings/RuntimeState";
 import type { SettingsSnapshot } from "../ipc/bindings/SettingsSnapshot";
 import { SECTIONS, findSettings, isSection, visibleSections, type SettingsSection } from "../settings-search";
 import { onSettings, settings, settingsReadOnly } from "../settings";
@@ -52,10 +53,13 @@ export class NsbSettings extends LitElement {
     query: { state: true },
     snap: { state: true },
     current: { state: true },
-    error: { state: true }
+    error: { state: true },
+    runtimeState: { attribute: false }
   };
 
   section: SettingsSection = storedSection();
+  /** The runtime's lifecycle (from the shell), for Runtime & storage. */
+  runtimeState: RuntimeState | null = null;
   query = "";
   snap: SettingsSnapshot | null = null;
   current: Settings = settings();
@@ -195,7 +199,7 @@ export class NsbSettings extends LitElement {
       case "env":
         return html`<nsb-settings-env .query=${q} .settings=${this.current}></nsb-settings-env>`;
       case "storage":
-        return html`<nsb-settings-storage .query=${q} .snap=${this.snap}></nsb-settings-storage>`;
+        return html`<nsb-settings-storage .query=${q} .snap=${this.snap} .runtimeState=${this.runtimeState}></nsb-settings-storage>`;
       case "terminal":
         return html`<nsb-settings-terminal .query=${q} .settings=${this.current}></nsb-settings-terminal>`;
       case "shortcuts":

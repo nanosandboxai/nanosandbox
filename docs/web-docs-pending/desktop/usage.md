@@ -3,8 +3,13 @@
 
 ## Runtime status
 
-The status bar shows the runtime and protocol version with a connection dot,
-running/starting counts and host CPU/RAM. On launch the app reuses a runtime
+The status bar starts with the runtime's state — a dot and *Starting*,
+*Running*, *Restarting* or *Needs attention* — then the runtime and protocol
+version, running/starting counts and host CPU/RAM. Click the state to open
+**Settings → Runtime & storage**: it shows the state, version, where the
+runtime came from and when it last restarted, with **Restart runtime** (asks
+first while sandboxes are running — they keep running and your terminals
+reconnect), **Repair installation** (asks first) and **Open helper log**. On launch the app reuses a runtime
 helper that is already running (started by the TUI, an SDK or an earlier app
 run); if none is running, it starts one in the background ("Starting the
 runtime…"). An older helper is replaced by the app's runtime when no sandbox
@@ -360,10 +365,12 @@ matching setting and highlights it. Everything you change is saved at once in
   *Import from login shell* is here too. When a name is set in several
   places, the later one wins: app-wide variables, provider keys, the
   sandbox's env file, the sandbox's own variables, `--use-env`.
-- **Runtime & storage** — the runtime the app is connected to (version,
-  protocol, whether the app started it or it was already running, socket,
-  capabilities; the runtime is shared with the CLI, TUI and SDKs, and the
-  app restarts it only when it stops or you ask from the runtime banner) and the folders it uses (`~/.nanosandbox`,
+- **Runtime & storage** — the runtime the app is connected to (state,
+  version, protocol, whether the app started it or it was already running,
+  last restart, socket, capabilities; the runtime is shared with the CLI, TUI
+  and SDKs, and the app restarts it only when it stops or you ask with
+  **Restart runtime** / **Repair installation**; **Open helper log** shows its
+  log) and the folders it uses (`~/.nanosandbox`,
   `~/.nanosandbox/desktop` with `workspace.json`, `recent.json` and
   `settings.json`, and `~/.nanosandbox/sandboxes` with each sandbox's logs),
   each with *Reveal* and *Copy*; how much disk Nanosandbox uses, by folder,

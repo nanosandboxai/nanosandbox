@@ -176,7 +176,7 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | Rust module | Role |
 |---|---|
 | `runtime_mgr` | Find / probe / spawn the `nanosb-runtime` helper (20 s to answer); protocol range `>=1.0.0, <2.0.0`; capabilities gate UI |
-| `runtime_sup`, `commands::runtime` | The runtime's lifecycle while the app is open: install/update at launch, start, replace an older idle helper, health check every 5 s and on focus, restart with backoff, `RuntimeState` (`app://runtime-state`), `runtime_state` / `runtime_restart` / `runtime_repair`; the quit policy (`RuntimeMonitor::quit`, run on `RunEvent::Exit`) |
+| `runtime_sup`, `commands::runtime` | The runtime's lifecycle while the app is open: install/update at launch, start, replace an older idle helper, health check every 5 s and on focus, restart with backoff, `RuntimeState` (`app://runtime-state`), `runtime_state` / `runtime_restart` / `runtime_repair` / `runtime_info` / `runtime_log_open`; the quit policy (`RuntimeMonitor::quit`, run on `RunEvent::Exit`) |
 | `preflight` | Checks before a start, each with a plain fix: hypervisor entitlement (ad-hoc re-sign of `$NANOSB_HOME/bin/nanosb-runtime`), `libkrunfw` present and loadable, `gvproxy` executable, free disk |
 | `helper_stop` | Stop the helper serving this app's socket (its peer pid: `SIGTERM`, then `SIGKILL` after 5 s; 1 s when the app quits) and count its other clients (`lsof`, macOS) for the quit policy |
 | `helper_diag` | Helper start-up diagnostics: the `sun_path` limit check, `$NANOSB_HOME/logs/helper.log` and its last line in start-up errors |
@@ -332,12 +332,21 @@ finds the helper gone asks for a check and waits the same way. Only when the
 wait runs out does it fail, worded by the state: "The runtime is restarting —
 this takes a moment." (or *starting*, or the reason it needs attention).
 
-| `RuntimeState` (`app://runtime-state`, `runtime_state`) | Status bar | Banner |
+| `RuntimeState` (`app://runtime-state`, `runtime_state`) | Status bar chip | Banner |
 |---|---|---|
-| `Starting` | Starting the runtime… | — |
-| `Running` | runtime x.y.z · protocol 1.0 | outdated / incompatible warnings only |
-| `Restarting { attempt }` | Restarting the runtime… | — |
-| `NeedsAttention { reason, log_line }` | Runtime needs attention | reason, *Details* (log line), Restart runtime, Repair installation |
+| `Starting` | grey dot · Starting | — |
+| `Running` | green dot · Running (then runtime x.y.z · protocol 1.0) | outdated / incompatible warnings only |
+| `Restarting { attempt }` | amber dot · Restarting | — |
+| `NeedsAttention { reason, log_line }` | red dot · Needs attention | reason, *Details* (log line), Restart runtime, Repair installation, Open helper log |
+
+The chip is a button: it opens Settings → Runtime & storage. Without a state
+yet it follows the connection (Unavailable in red, Incompatible in amber).
+**Restart runtime** asks first while sandboxes run (they keep running; their
+terminals and log views reconnect, open CLI or TUI sessions through the helper
+have to reconnect); **Repair installation** always asks; **Open helper log**
+opens `$NANOSB_HOME/logs/helper.log` in the system's viewer
+(`runtime_log_open`). The banner and Settings share these actions
+(`desktop/src/runtime-actions.ts`).
 
 **Start-up errors.** Before probing or spawning, the app checks that
 `$NANOSB_HOME/helper.sock` fits a Unix socket address (`sun_path`: 104 bytes on
@@ -601,9 +610,16 @@ Every choice is saved by the Rust core to `settings.json` (see
   Provider keys) and the resolution order, later wins:
   `app-wide → provider keys (app env → login shell → Keychain) → sandbox env
   file → sandbox variables → --use-env`.
-- **Runtime & storage** — runtime and protocol version, where the helper came
-  from, its socket and capabilities (read-only here; Restart runtime and
-  Repair installation are on the runtime banner), the outdated-runtime warning, and the data folders
+- **Runtime & storage** — the runtime's **State** (dot + Starting / Running /
+  Restarting / Needs attention, with the reason), runtime and protocol
+  version, **Source** (started by the app, bundled or installed, while the
+  helper the app started still serves; otherwise shared), **Last restart**
+  (when the runtime last came back, this launch), its socket and
+  capabilities, and **Controls**: Restart runtime (asks first while sandboxes
+  run), Repair installation (asks first; disabled in a build without a
+  bundle) and Open helper log (`runtime_info`, `runtime_restart`,
+  `runtime_repair`, `runtime_log_open`). The card says what quitting does
+  (decision R1). Then the outdated-runtime warning, and the data folders
   (`$NANOSB_HOME`, `$NANOSB_HOME/desktop` with `workspace.json`, `recent.json`
   and `settings.json`, `$NANOSB_HOME/sandboxes`) with *Reveal* / *Copy*;
   **Disk usage** under `$NANOSB_HOME` as a bar by directory (`/disk`'s

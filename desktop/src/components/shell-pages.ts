@@ -1,5 +1,6 @@
 import { html, nothing } from "lit";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
+import type { RuntimeState } from "../ipc/bindings/RuntimeState";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { ViewKey } from "./nsb-rail";
 import type { OpenTerminalDetail } from "./nsb-sandbox-drawer";
@@ -18,6 +19,8 @@ export interface PageContext {
   onVisibleNames: (names: string[]) => void;
   /** A sandbox's "Open terminal". */
   onOpenTerminal: (name: string) => void;
+  /** The runtime's lifecycle (Settings → Runtime & storage). */
+  runtimeState: RuntimeState | null;
 }
 
 /**
@@ -43,6 +46,6 @@ export function renderPage(view: ViewKey, ctx: PageContext) {
     case "secrets":
       return html`<nsb-secrets .capabilities=${ctx.capabilities} .sandboxes=${ctx.sandboxes}></nsb-secrets>`;
     case "settings":
-      return html`<nsb-settings></nsb-settings>`;
+      return html`<nsb-settings .runtimeState=${ctx.runtimeState}></nsb-settings>`;
   }
 }

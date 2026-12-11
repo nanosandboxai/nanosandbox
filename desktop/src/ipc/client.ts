@@ -7,6 +7,7 @@ import type { ApiError } from "./bindings/ApiError";
 import type { ApiErrorCode } from "./bindings/ApiErrorCode";
 import type { AppBootstrap } from "./bindings/AppBootstrap";
 import type { RuntimeUpdate } from "./bindings/RuntimeUpdate";
+import type { RuntimeInfo } from "./bindings/RuntimeInfo";
 import type { RuntimeState } from "./bindings/RuntimeState";
 import type { RuntimeStatus } from "./bindings/RuntimeStatus";
 import type { MetricsEvent } from "./bindings/MetricsEvent";
@@ -123,6 +124,16 @@ export function runtimeRestart(): Promise<RuntimeStatus> {
 /** Restore the bundled runtime files, then restart the helper. */
 export function runtimeRepair(): Promise<RuntimeStatus> {
   return call<RuntimeStatus>("runtime_repair");
+}
+
+/** Settings → Runtime & storage's lifecycle facts (state, started by the app, last restart, helper log). */
+export function runtimeInfo(): Promise<RuntimeInfo> {
+  return call<RuntimeInfo>("runtime_info");
+}
+
+/** Open the helper's log (`$NANOSB_HOME/logs/helper.log`) in the system's viewer. */
+export function runtimeLogOpen(): Promise<void> {
+  return call<void>("runtime_log_open");
 }
 
 /** `invoke` with errors normalized to `ApiError` (outside Tauri: `RuntimeUnavailable`). */

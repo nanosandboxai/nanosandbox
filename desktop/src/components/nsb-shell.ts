@@ -13,8 +13,6 @@ import {
   projectCurrent,
   projectSelect,
   recentProjects,
-  runtimeRepair,
-  runtimeRestart,
   runtimeState,
   sandboxesList,
   toApiError,
@@ -52,6 +50,8 @@ import type { NsbSettings } from "./nsb-settings";
 import "./nsb-app-toaster";
 import { pickManifest } from "./nsb-import-sheet";
 import { attentionMessage, bannerStyles, errorBanner, incompatibleMessage, type BannerAction } from "./shell-banner";
+import { openHelperLog, repairConfirm, restartConfirm, runRuntimeAction, type RuntimeAction, type RuntimeConfirm } from "../runtime-actions";
+import { renderRuntimeConfirm } from "./runtime-confirm";
 import { settings } from "../settings";
 import { setHostLimits } from "../validation";
 import type { RecentProject } from "./nsb-first-run";
@@ -97,6 +97,8 @@ export class NsbShell extends LitElement {
     error: { attribute: false },
     runtimeState: { attribute: false },
     runtimeBusy: { state: true },
+    runtimeAsk: { state: true },
+    runtimeAsking: { state: true },
     view: {},
     recentProjects: { attribute: false },
     recentEntries: { attribute: false },
@@ -116,6 +118,10 @@ export class NsbShell extends LitElement {
   runtimeState: RuntimeState | null = null;
   /** A Restart runtime / Repair installation is in flight. */
   runtimeBusy = false;
+  /** The banner's runtime confirm (kept while its dialog fades out). */
+  runtimeAsk: RuntimeConfirm | null = null;
+  /** The runtime confirm dialog is open. */
+  runtimeAsking = false;
   view: ViewKey = "workspace";
   /** Recent projects for the empty Workspace. */
   recentProjects: RecentProject[] = [];
@@ -561,15 +567,26 @@ export class NsbShell extends LitElement {
     else if (prev !== null && prev.kind !== "Running") void this.loadSandboxes();
   }
 
-  /** Restart runtime / Repair installation (the banner's actions). */
-  private async runtimeAction(what: "restart" | "repair"): Promise<void> {
+  /**
+   * Restart runtime / Repair installation (the banner's actions): Repair
+   * always asks first, Restart only while sandboxes run.
+   */
+  private askRuntime(what: RuntimeAction): void {
+    if (this.runtimeBusy) return;
+    const ask = what === "repair" ? repairConfirm() : restartConfirm(runningCount(this.sandboxes));
+    if (!ask) {
+      void this.runtimeAction(what);
+      return;
+    }
+    this.runtimeAsk = ask;
+    this.runtimeAsking = true;
+  }
+
+  private async runtimeAction(what: RuntimeAction): Promise<void> {
     if (this.runtimeBusy) return;
     this.runtimeBusy = true;
     try {
-      await (what === "restart" ? runtimeRestart() : runtimeRepair());
-      if (!this.bootstrap || this.error) await this.load();
-    } catch (err) {
-      notifyError(what === "restart" ? "Could not restart the runtime" : "Could not repair the installation", err, { source: "runtime" });
+      if ((await runRuntimeAction(what)) && (!this.bootstrap || this.error)) await this.load();
     } finally {
       this.runtimeBusy = false;
     }
@@ -577,8 +594,9 @@ export class NsbShell extends LitElement {
 
   private runtimeActions(): BannerAction[] {
     return [
-      { label: "Restart runtime", run: () => void this.runtimeAction("restart"), disabled: this.runtimeBusy },
-      { label: "Repair installation", run: () => void this.runtimeAction("repair"), disabled: this.runtimeBusy }
+      { label: "Restart runtime", run: () => this.askRuntime("restart"), disabled: this.runtimeBusy },
+      { label: "Repair installation", run: () => this.askRuntime("repair"), disabled: this.runtimeBusy },
+      { label: "Open helper log", run: () => void openHelperLog() }
     ];
   }
 
@@ -671,7 +689,8 @@ export class NsbShell extends LitElement {
             sandboxes: this.sandboxes,
             metrics: this.metrics,
             onVisibleNames: (names) => this.subscribeMetrics(names),
-            onOpenTerminal: (name) => void this.openTerminal(name)
+            onOpenTerminal: (name) => void this.openTerminal(name),
+            runtimeState: this.runtimeState
           })}
         </main>
       </div>
@@ -683,6 +702,10 @@ export class NsbShell extends LitElement {
         .starting=${startingCount(this.sandboxes)}
       ></nsb-statusbar>
       ${this.renderOverlay()}
+      ${renderRuntimeConfirm(this.runtimeAsk, this.runtimeAsking, (action) => {
+        this.runtimeAsking = false;
+        if (action) void this.runtimeAction(action);
+      })}
       <nsb-app-toaster></nsb-app-toaster>
     `;
   }

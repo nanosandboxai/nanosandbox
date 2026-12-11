@@ -122,6 +122,8 @@ pub fn run() {
             commands::runtime::runtime_state,
             commands::runtime::runtime_restart,
             commands::runtime::runtime_repair,
+            commands::runtime::runtime_info,
+            commands::runtime::runtime_log_open,
             commands::sandboxes::sandboxes_list,
             commands::sandboxes::sandbox_action,
             commands::sandboxes::sandboxes_prune_stopped,

@@ -1,8 +1,11 @@
 // The runtime's lifecycle in the IPC stub (runtime_sup.rs in the core): it
 // runs; a test can make the helper die and come back, or keep failing until
 // it needs attention, through `window.__NSB_RUNTIME__`. `runtime_restart`
-// and `runtime_repair` bring it back (recorded in `__NSB_RUNTIME_CALLS__`).
+// and `runtime_repair` bring it back (recorded in `__NSB_RUNTIME_CALLS__`,
+// with `runtime_log_open`); `runtime_info` reports the state, the last
+// restart and `running` sandboxes (`__NSB_RUNTIME__.setRunning(n)`).
 import { emit } from "@tauri-apps/api/event";
+import type { RuntimeInfo } from "../../src/ipc/bindings/RuntimeInfo";
 import type { RuntimeState } from "../../src/ipc/bindings/RuntimeState";
 import type { RuntimeStatus } from "../../src/ipc/bindings/RuntimeStatus";
 import { RUNTIME_STATE_EVENT } from "../../src/ipc/client";
@@ -10,8 +13,8 @@ import { RUNTIME_STATE_EVENT } from "../../src/ipc/client";
 declare global {
   interface Window {
     /** Drive the stub runtime from a test. */
-    __NSB_RUNTIME__?: { die(): Promise<void>; recover(): Promise<void>; fail(): Promise<void> };
-    /** `runtime_restart` / `runtime_repair` calls, in order. */
+    __NSB_RUNTIME__?: { die(): Promise<void>; recover(): Promise<void>; fail(): Promise<void>; setRunning(n: number): void };
+    /** `runtime_restart` / `runtime_repair` / `runtime_log_open` calls, in order. */
     __NSB_RUNTIME_CALLS__?: string[];
   }
 }
@@ -23,11 +26,16 @@ const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export class RuntimeStub {
   private state: RuntimeState = { kind: "Running" };
+  private running = 0;
+  private lastRestart: number | null = null;
 
   constructor(private readonly status: RuntimeStatus) {
     window.__NSB_RUNTIME__ = {
       die: () => this.set({ kind: "Restarting", attempt: 1 }),
       recover: () => this.set({ kind: "Running" }),
+      setRunning: (n) => {
+        this.running = n;
+      },
       fail: async () => {
         for (let attempt = 1; attempt <= 3; attempt++) {
           await this.set({ kind: "Restarting", attempt });
@@ -39,6 +47,7 @@ export class RuntimeStub {
   }
 
   private set(state: RuntimeState): Promise<void> {
+    if (state.kind === "Running" && this.state.kind !== "Running") this.lastRestart = Date.now();
     this.state = state;
     return emit(RUNTIME_STATE_EVENT, state);
   }
@@ -48,6 +57,19 @@ export class RuntimeStub {
     switch (cmd) {
       case "runtime_state":
         return this.state;
+      case "runtime_info":
+        return {
+          state: this.state,
+          started_by_app: true,
+          spawned: "SpawnedBundled",
+          last_restart_ms: this.lastRestart,
+          helper_log: "/Users/me/.nanosandbox/logs/helper.log",
+          can_repair: true,
+          running_sandboxes: this.running
+        } satisfies RuntimeInfo;
+      case "runtime_log_open":
+        (window.__NSB_RUNTIME_CALLS__ ??= []).push(cmd);
+        return null;
       case "runtime_restart":
       case "runtime_repair":
         (window.__NSB_RUNTIME_CALLS__ ??= []).push(cmd);

@@ -64,8 +64,8 @@ Both live under `$NANOSB_HOME/desktop/` when `NANOSB_HOME` is set.
 While the runtime starts or restarts, the status bar says so and the app
 waits for it. If it cannot be started after three attempts, a banner under the
 toolbar says why in one line (*Details* shows the helper's last log line and
-paths) with **Restart runtime** and **Repair installation** (puts the bundled
-runtime files back, then restarts). The
+paths) with **Restart runtime**, **Repair installation** (puts the bundled
+runtime files back, then restarts; asks first) and **Open helper log**. The
 helper's own messages go to `~/.nanosandbox/logs/helper.log`. Keep
 `NANOSB_HOME` short: the runtime's socket, `$NANOSB_HOME/helper.sock`, must fit
 in 104 bytes on macOS (108 on Linux), and the app says so instead of starting

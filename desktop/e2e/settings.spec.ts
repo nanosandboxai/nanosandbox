@@ -18,7 +18,9 @@ test("settings_navigates_and_finds_a_setting", async ({ page }) => {
   const runtime = view.getByRole("region", { name: "Runtime" });
   await expect(runtime).toContainText("Started by the app (bundled)");
   await expect(runtime).toContainText("/Users/me/.nanosandbox/helper.sock");
-  await expect(runtime.getByRole("button")).toHaveCount(0);
+  for (const name of ["Restart runtime", "Repair installation", "Open helper log"]) {
+    await expect(runtime.getByRole("button", { name })).toBeVisible();
+  }
   await expect(view.getByRole("region", { name: "Data location" })).toContainText("/Users/me/.nanosandbox/desktop");
 
   const find = view.getByRole("searchbox", { name: "Find a setting" });
@@ -140,8 +142,8 @@ test("runtime_storage_shows_usage_and_previews_cleanup", async ({ page }) => {
   const confirm = page.getByRole("alertdialog");
   await expect(confirm).toBeVisible();
   // The actions are slotted into the kit dialog (light DOM of nsb-dialog).
-  await expect(view.locator("nsb-dialog")).toContainText("opencode-91aa4e");
-  await view.locator("nsb-dialog").getByRole("button", { name: "Cancel" }).click();
+  await expect(view.locator('nsb-dialog[tone="danger"]')).toContainText("opencode-91aa4e");
+  await view.locator('nsb-dialog[tone="danger"]').getByRole("button", { name: "Cancel" }).click();
   await expect(confirm).toBeHidden();
 });
 

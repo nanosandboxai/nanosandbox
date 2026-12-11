@@ -1,9 +1,9 @@
 //! Settings page: what the app runs on (runtime helper, protocol,
 //! capabilities), where it keeps its files, and the About facts.
 //!
-//! Read-only: nothing here changes the runtime. In particular there is no
-//! "restart helper" — the helper is shared by every front end on this
-//! `$NANOSB_HOME` and is never killed by the app.
+//! Read-only: nothing here changes the runtime. Restart runtime, Repair
+//! installation and Open helper log are `commands::runtime`'s
+//! (`runtime_restart`, `runtime_repair`, `runtime_log_open`).
 
 use std::path::{Path, PathBuf};
 

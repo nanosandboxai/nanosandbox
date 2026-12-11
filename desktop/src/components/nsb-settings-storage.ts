@@ -2,19 +2,24 @@ import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
-import { commandConfirm, commandRun, imageList, settingsReveal } from "../ipc/client";
+import { commandConfirm, commandRun, imageList, runtimeInfo, settingsReveal, toApiError } from "../ipc/client";
+import type { RuntimeInfo } from "../ipc/bindings/RuntimeInfo";
+import type { RuntimeState } from "../ipc/bindings/RuntimeState";
+import { openHelperLog, repairConfirm, restartConfirm, runRuntimeAction, runtimeChip, type RuntimeAction, type RuntimeConfirm } from "../runtime-actions";
+import { renderRuntimeConfirm } from "./runtime-confirm";
 import type { CommandOutcome } from "../ipc/bindings/CommandOutcome";
 import type { RuntimeSource } from "../ipc/bindings/RuntimeSource";
 import type { SettingsPath } from "../ipc/bindings/SettingsPath";
 import type { SettingsSnapshot } from "../ipc/bindings/SettingsSnapshot";
 import type { StorageSummary } from "../ipc/bindings/StorageSummary";
 import { storageSummary } from "../ipc/settings";
-import { bytes, outdatedMessage } from "../format";
+import { ago, bytes, outdatedMessage } from "../format";
 import "./nsb-cmd-output";
 import type { CmdConfirm, CmdResult } from "./nsb-cmd-output";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/dialog";
+import "@nanosandbox/ui/status-dot";
 import { cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 
@@ -31,6 +36,23 @@ interface PathRow {
   reveal: SettingsPath;
   detail?: string;
 }
+
+/** Where the helper came from: the app's own start (bundled / installed) when it still serves, else shared. */
+export function sourceLabel(status: RuntimeSource, info: RuntimeInfo | null): string {
+  if (!info) return SOURCE_LABEL[status];
+  return info.started_by_app && info.spawned ? SOURCE_LABEL[info.spawned] : SOURCE_LABEL.Running;
+}
+
+/** "Not this session" or `14:02 · 2h ago`. */
+export function lastRestartText(ms: number | null, now: number = Date.now()): string {
+  if (ms === null) return "Not since the app started";
+  const time = new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const when = ago(ms, now);
+  return when ? `${time} · ${when}` : time;
+}
+
+/** The status dot's tone for a chip tone. */
+const DOT_TONE = { ok: "ok", idle: "idle", warn: "warn", err: "error" } as const;
 
 /** The data-location rows. */
 export function pathRows(s: SettingsSnapshot): PathRow[] {
@@ -76,8 +98,9 @@ export function gcOutcome(o: CommandOutcome): { result: CmdResult | null; confir
 }
 
 /**
- * Settings → Runtime & storage: the shared helper (read-only: it serves every
- * front end on this NANOSB_HOME, so the app never restarts or stops it) and
+ * Settings → Runtime & storage: the shared helper — its state, version,
+ * source and last restart, with Restart runtime (asks first while sandboxes
+ * run), Repair installation (always asks) and Open helper log — and
  * where Nanosandbox keeps its files (Reveal · Copy), disk usage by
  * directory (`/disk`), the image cache (with the `images` capability), and
  * cleanup: Preview = `/gc --dry-run`, Clean up = `/gc` with its confirm
@@ -93,7 +116,12 @@ export class NsbSettingsStorage extends LitElement {
     gcResult: { state: true },
     gcConfirm: { state: true },
     asking: { state: true },
-    busy: { state: true }
+    busy: { state: true },
+    runtimeState: { attribute: false },
+    info: { state: true },
+    rtBusy: { state: true },
+    rtAsk: { state: true },
+    rtAsking: { state: true }
   };
 
   query = "";
@@ -109,6 +137,15 @@ export class NsbSettingsStorage extends LitElement {
   /** The cleanup dialog is open. */
   asking = false;
   busy = false;
+  /** The runtime's lifecycle (from the shell): a change reloads `info`. */
+  runtimeState: RuntimeState | null = null;
+  /** `runtime_info`, when it answered. */
+  info: RuntimeInfo | null = null;
+  /** A restart or repair from this page is in flight. */
+  rtBusy = false;
+  /** The runtime confirm (kept while its dialog fades out). */
+  rtAsk: RuntimeConfirm | null = null;
+  rtAsking = false;
   private imagesFor: SettingsSnapshot | null = null;
 
   static styles = [
@@ -171,9 +208,11 @@ export class NsbSettingsStorage extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     void this.loadUsage();
+    void this.loadInfo();
   }
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has("runtimeState") && changed.get("runtimeState") !== undefined) void this.loadInfo();
     if (changed.has("snap") && this.snap && this.imagesFor !== this.snap) {
       this.imagesFor = this.snap;
       void this.loadImages();
@@ -197,6 +236,38 @@ export class NsbSettingsStorage extends LitElement {
       this.imageBytes = (await imageList()).reduce((sum, i) => sum + i.size_bytes, 0);
     } catch (err) {
       this.note = `Could not list the image cache: ${errorText(err)}`;
+    }
+  }
+
+  async loadInfo(): Promise<void> {
+    try {
+      this.info = await runtimeInfo();
+    } catch (err) {
+      // The rows fall back to the snapshot (an older core, or no answer yet).
+      console.info(`nanosb: no runtime info: ${toApiError(err).message}`);
+    }
+  }
+
+  /** Restart runtime / Repair installation: ask first when it says so (a fresh sandbox count). */
+  private async askRuntime(what: RuntimeAction): Promise<void> {
+    if (this.rtBusy) return;
+    if (what === "restart") await this.loadInfo();
+    const ask = what === "repair" ? repairConfirm() : restartConfirm(this.info?.running_sandboxes ?? 0);
+    if (!ask) {
+      void this.runtimeAction(what);
+      return;
+    }
+    this.rtAsk = ask;
+    this.rtAsking = true;
+  }
+
+  private async runtimeAction(what: RuntimeAction): Promise<void> {
+    this.rtBusy = true;
+    try {
+      await runRuntimeAction(what);
+      await this.loadInfo();
+    } finally {
+      this.rtBusy = false;
     }
   }
 
@@ -248,15 +319,57 @@ export class NsbSettingsStorage extends LitElement {
     }
   }
 
+  private renderState() {
+    const state = this.info?.state ?? this.runtimeState;
+    const chip = runtimeChip(state, this.snap?.runtime ? (this.snap.runtime.compatible ? "connected" : "incompatible") : "unavailable");
+    const moving = state?.kind === "Starting" || state?.kind === "Restarting";
+    return findRow(
+      "storage",
+      "State",
+      this.query,
+      html`<nsb-status-dot tone=${DOT_TONE[chip.tone]} ?pulse=${moving}>${chip.label}</nsb-status-dot>`,
+      state?.kind === "NeedsAttention" ? state.reason : undefined
+    );
+  }
+
+  private renderControls() {
+    const info = this.info;
+    const busy = this.rtBusy;
+    return findRow(
+      "storage",
+      "Controls",
+      this.query,
+      html`<nsb-button size="sm" variant="outline" label="Restart runtime" ?disabled=${busy} @click=${() => void this.askRuntime("restart")}>Restart runtime</nsb-button>
+        <nsb-button
+          size="sm"
+          variant="outline"
+          label="Repair installation"
+          ?disabled=${busy || info?.can_repair === false}
+          title=${info?.can_repair === false ? "This build has no bundled runtime to repair from" : ""}
+          @click=${() => void this.askRuntime("repair")}
+          >Repair installation</nsb-button
+        >
+        <nsb-button size="sm" variant="outline" label="Open helper log" @click=${() => void openHelperLog()}>Open helper log</nsb-button>`,
+      "Sandboxes keep running; their terminals reconnect."
+    );
+  }
+
   private renderRuntime(s: SettingsSnapshot) {
     const q = this.query;
     const rt = s.runtime;
-    if (!rt) return html`<div class="notice" role="alert">No runtime: ${s.runtime_error?.message ?? "unknown"}</div>`;
+    if (!rt) {
+      return html`${this.renderState()}
+        <div class="notice" role="alert">No runtime: ${s.runtime_error?.message ?? "unknown"}</div>
+        ${this.renderControls()}`;
+    }
     return html`${rt.outdated ? html`<div class="warnbox" role="alert">${outdatedMessage(rt.runtime_version, rt.app_version)}</div>` : nothing}
+      ${this.renderState()}
       ${findRow("storage", "Version", q, html`<span>${rt.runtime_version} · protocol ${rt.protocol_version}</span>${rt.compatible ? nothing : html`<nsb-chip tone="error">incompatible</nsb-chip>`}`)}
-      ${findRow("storage", "Source", q, html`<span>${SOURCE_LABEL[rt.source]}</span>`)}
+      ${findRow("storage", "Source", q, html`<span>${sourceLabel(rt.source, this.info)}</span>`)}
+      ${findRow("storage", "Last restart", q, html`<span>${lastRestartText(this.info?.last_restart_ms ?? null)}</span>`)}
       ${findRow("storage", "Helper socket", q, html`<span class="mono">${rt.helper_socket}</span>`)}
-      ${findRow("storage", "Capabilities", q, html`${rt.capabilities.map((c) => html`<nsb-chip>${c}</nsb-chip>`)}`)}`;
+      ${findRow("storage", "Capabilities", q, html`${rt.capabilities.map((c) => html`<nsb-chip>${c}</nsb-chip>`)}`)}
+      ${this.renderControls()}`;
   }
 
   private renderPaths(s: SettingsSnapshot) {
@@ -330,7 +443,7 @@ export class NsbSettingsStorage extends LitElement {
         role="region"
         aria-label="Runtime"
         heading="Runtime"
-        hint="One helper serves every Nanosandbox front end on this NANOSB_HOME (CLI, TUI, SDKs, this app), so the app never restarts or stops it."
+        hint="One helper serves every Nanosandbox front end on this NANOSB_HOME (CLI, TUI, SDKs, this app). On quit the app stops it only if it started it, no sandbox runs and nothing else is connected."
         class=${cardHit("storage", "Runtime", q)}
         data-setting="Runtime"
       >
@@ -340,6 +453,10 @@ export class NsbSettingsStorage extends LitElement {
         ${s ? this.renderPaths(s) : nothing}
       </nsb-card>
       ${this.renderUsage()} ${this.renderCleanup()}
+      ${renderRuntimeConfirm(this.rtAsk, this.rtAsking, (action) => {
+        this.rtAsking = false;
+        if (action) void this.runtimeAction(action);
+      })}
     </nsb-section>`;
   }
 }

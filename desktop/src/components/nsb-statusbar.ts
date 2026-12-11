@@ -4,7 +4,9 @@ import type { ApiError } from "../ipc/bindings/ApiError";
 import type { AppBootstrap } from "../ipc/bindings/AppBootstrap";
 import type { HostCapacityDto } from "../ipc/bindings/HostCapacityDto";
 import type { RuntimeState } from "../ipc/bindings/RuntimeState";
-import { isStarting, runtimeStateLabel } from "../runtime-state";
+import { isStarting } from "../runtime-state";
+import { runtimeChip } from "../runtime-actions";
+import { openSettings } from "../errors";
 import { gibShort, majorMinor } from "../format";
 
 export type ConnectionState = "connecting" | "connected" | "incompatible" | "unavailable";
@@ -17,21 +19,18 @@ export function connectionState(bootstrap: AppBootstrap | null, error: ApiError 
   return bootstrap.runtime.compatible ? "connected" : "incompatible";
 }
 
-const DOT: Record<ConnectionState, string> = {
-  connecting: "i",
-  connected: "",
-  incompatible: "w",
-  unavailable: "e"
-};
+/** The chip tone's dot class. */
+const DOT = { ok: "", idle: "i", warn: "w", err: "e" } as const;
 
 /** Tooltips for status-bar values the runtime does not report yet. */
 export const CPU_UNKNOWN = "Host CPU usage is not reported by the runtime yet";
 export const ADMITS_UNKNOWN = "Admission headroom is not reported by the runtime yet";
 
 /**
- * 24 px status bar (sketch `.status`): runtime/protocol with a connection
- * dot, running/starting counts; right: CPU and RAM with mini meters and the
- * admission headroom.
+ * 24 px status bar (sketch `.status`): the runtime chip (a dot and Starting /
+ * Running / Restarting / Needs attention; a click opens Settings → Runtime &
+ * storage), runtime/protocol, running/starting counts; right: CPU and RAM
+ * with mini meters and the admission headroom.
  */
 export class NsbStatusbar extends LitElement {
   static properties = {
@@ -66,12 +65,43 @@ export class NsbStatusbar extends LitElement {
       white-space: nowrap;
       overflow: hidden;
     }
+    .runtime {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+    }
     .r {
       margin-left: auto;
       display: flex;
       gap: 16px;
     }
+    .rt {
+      all: unset;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 24px;
+      margin: 0 -6px;
+      padding: 0 6px;
+      border-radius: 4px;
+      /* The bar's own colour: it stays dark in both themes. */
+      color: inherit;
+      cursor: pointer;
+      transition: background var(--motion-fast, 120ms) var(--ease-standard, ease);
+    }
+    .rt:hover {
+      background: var(--bg-elevated);
+      color: var(--text);
+    }
+    .rt:focus-visible {
+      outline: 2px solid var(--border-focus);
+      outline-offset: -2px;
+    }
+    .rt.e {
+      color: var(--err);
+    }
     .dot {
+      flex: none;
       width: 7px;
       height: 7px;
       border-radius: 50%;
@@ -104,14 +134,11 @@ export class NsbStatusbar extends LitElement {
     }
   `;
 
-  private renderRuntime() {
+  /** runtime x.y.z · protocol a.b, when known. */
+  private renderVersion() {
     const rt = this.bootstrap?.runtime;
-    const label = runtimeStateLabel(this.runtimeState);
-    if (label) return html`${label}`;
-    if (this.error) return html`runtime ${this.error.code === "RuntimeIncompatible" ? "incompatible" : "unavailable"}`;
-    if (!rt) return html`runtime …`;
-    const version = `runtime ${rt.runtime_version} · protocol ${majorMinor(rt.protocol_version)}`;
-    return rt.compatible ? html`${version}` : html`${version} · incompatible`;
+    if (!rt) return nothing;
+    return html`<span>runtime ${rt.runtime_version} · protocol ${majorMinor(rt.protocol_version)}</span>`;
   }
 
   private renderMemory(host: HostCapacityDto) {
@@ -128,9 +155,21 @@ export class NsbStatusbar extends LitElement {
 
   render() {
     const state = connectionState(this.bootstrap, this.error, this.runtimeState);
+    const chip = runtimeChip(this.runtimeState, state);
     const host = this.bootstrap?.host;
     return html`
-      <span title=${state}><span class="dot ${DOT[state]}"></span> ${this.renderRuntime()}</span>
+      <span class="runtime">
+        <button
+          class="rt ${DOT[chip.tone]}"
+          data-state=${state}
+          title="Open Runtime & storage"
+          aria-label=${`Runtime: ${chip.label}. Open Runtime & storage`}
+          @click=${() => openSettings("storage")}
+        >
+          <span class="dot ${DOT[chip.tone]}"></span>${chip.label}
+        </button>
+        ${this.renderVersion()}
+      </span>
       ${this.running === null
         ? nothing
         : html`<span>${this.running} running${this.starting > 0 ? ` · ${this.starting} starting` : ""}</span>`}

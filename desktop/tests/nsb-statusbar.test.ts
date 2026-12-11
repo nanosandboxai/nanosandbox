@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import "../src/components/nsb-statusbar";
 import { ADMITS_UNKNOWN, CPU_UNKNOWN, type NsbStatusbar } from "../src/components/nsb-statusbar";
 import { bootstrapFixture } from "./fixtures";
+import { OPEN_SETTINGS_EVENT } from "../src/errors";
+import type { RuntimeState } from "../src/ipc/bindings/RuntimeState";
 
 async function mount(): Promise<NsbStatusbar> {
   const el = document.createElement("nsb-statusbar") as NsbStatusbar;
@@ -25,7 +27,10 @@ describe("nsb-statusbar", () => {
     expect(t).not.toContain("protocol 1.0.0");
     expect(t).toContain("RAM 8/16 GB");
     expect(el.shadowRoot?.querySelector(".dot")?.className).toBe("dot ");
-    expect(el.shadowRoot?.querySelector("span[title]")?.getAttribute("title")).toBe("connected");
+    const chip = el.shadowRoot?.querySelector<HTMLButtonElement>("button.rt");
+    expect(chip?.dataset.state).toBe("connected");
+    expect(chip?.textContent?.trim()).toBe("Running");
+    expect(chip?.getAttribute("aria-label")).toBe("Runtime: Running. Open Runtime & storage");
     const meters = [...(el.shadowRoot?.querySelectorAll(".meter i") ?? [])].map((i) => i.getAttribute("style"));
     expect(meters).toEqual(["width:0%", "width:50%"]);
     el.remove();
@@ -49,7 +54,8 @@ describe("nsb-statusbar", () => {
     const el = await mount();
     el.error = { code: "RuntimeUnavailable", message: "no helper" };
     await el.updateComplete;
-    expect(text(el)).toContain("runtime unavailable");
+    expect(el.shadowRoot?.querySelector("button.rt")?.textContent?.trim()).toBe("Unavailable");
+    expect(el.shadowRoot?.querySelector(".rt .dot")?.className).toBe("dot e");
     el.remove();
   });
 
@@ -57,7 +63,35 @@ describe("nsb-statusbar", () => {
     const el = await mount();
     el.bootstrap = bootstrapFixture({ protocol_version: "2.1.0", compatible: false });
     await el.updateComplete;
-    expect(text(el)).toContain("incompatible");
+    expect(el.shadowRoot?.querySelector("button.rt")?.textContent?.trim()).toBe("Incompatible");
+    expect(el.shadowRoot?.querySelector(".rt .dot")?.className).toBe("dot w");
+    el.remove();
+  });
+
+  it("the_chip_follows_the_runtime_state_and_opens_runtime_and_storage", async () => {
+    const el = await mount();
+    el.bootstrap = bootstrapFixture();
+    const chip = () => el.shadowRoot?.querySelector<HTMLButtonElement>("button.rt");
+    const cases: [RuntimeState, string, string][] = [
+      [{ kind: "Starting" }, "Starting", "dot i"],
+      [{ kind: "Running" }, "Running", "dot "],
+      [{ kind: "Restarting", attempt: 2 }, "Restarting", "dot w"],
+      [{ kind: "NeedsAttention", reason: "x", log_line: null }, "Needs attention", "dot e"]
+    ];
+    for (const [state, label, dot] of cases) {
+      el.runtimeState = state;
+      await el.updateComplete;
+      expect(chip()?.textContent?.trim()).toBe(label);
+      expect(chip()?.querySelector(".dot")?.className).toBe(dot);
+    }
+    // The last known version stays next to the chip while it restarts.
+    expect(text(el)).toContain("runtime 0.3.0 · protocol 1.0");
+    const opened: unknown[] = [];
+    const on = (e: Event) => opened.push((e as CustomEvent).detail);
+    window.addEventListener(OPEN_SETTINGS_EVENT, on);
+    chip()?.click();
+    window.removeEventListener(OPEN_SETTINGS_EVENT, on);
+    expect(opened).toEqual(["storage"]);
     el.remove();
   });
 });

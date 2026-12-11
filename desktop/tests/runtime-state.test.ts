@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { errorText, unavailableSentence } from "../src/errors";
-import { isRecovery, isStarting, runtimeStateLabel, setCurrentRuntimeState } from "../src/runtime-state";
+import { isRecovery, isStarting, setCurrentRuntimeState } from "../src/runtime-state";
+import { repairConfirm, restartConfirm, runtimeChip } from "../src/runtime-actions";
 import { connectionState } from "../src/components/nsb-statusbar";
 import { attentionMessage } from "../src/components/shell-banner";
 
@@ -33,10 +34,13 @@ describe("runtime state texts", () => {
   });
 
   it("status_bar_labels_and_dot", () => {
-    expect(runtimeStateLabel({ kind: "Starting" })).toBe("Starting the runtime…");
-    expect(runtimeStateLabel({ kind: "Restarting", attempt: 3 })).toBe("Restarting the runtime…");
-    expect(runtimeStateLabel({ kind: "NeedsAttention", reason: "x", log_line: null })).toBe("Runtime needs attention");
-    expect(runtimeStateLabel({ kind: "Running" })).toBeNull();
+    expect(runtimeChip({ kind: "Starting" }, "connecting")).toEqual({ label: "Starting", tone: "idle" });
+    expect(runtimeChip({ kind: "Restarting", attempt: 3 }, "connected")).toEqual({ label: "Restarting", tone: "warn" });
+    expect(runtimeChip({ kind: "NeedsAttention", reason: "x", log_line: null }, "unavailable")).toEqual({ label: "Needs attention", tone: "err" });
+    expect(runtimeChip({ kind: "Running" }, "connected")).toEqual({ label: "Running", tone: "ok" });
+    expect(runtimeChip({ kind: "Running" }, "incompatible")).toEqual({ label: "Incompatible", tone: "warn" });
+    expect(runtimeChip(null, "unavailable")).toEqual({ label: "Unavailable", tone: "err" });
+    expect(runtimeChip(null, "connecting")).toEqual({ label: "Starting", tone: "idle" });
     expect(connectionState(null, unavailable, { kind: "Restarting", attempt: 1 })).toBe("connecting");
     expect(connectionState(null, null, { kind: "NeedsAttention", reason: "x", log_line: null })).toBe("unavailable");
     expect(isStarting({ kind: "Starting" })).toBe(true);
@@ -54,5 +58,17 @@ describe("runtime state texts", () => {
     expect(attentionMessage("Runtime helper exited: x.", "Error: y")).toBe("Runtime helper exited: x.\nHelper log: Error: y");
     expect(attentionMessage("Runtime helper exited: Error: y.", "Error: y")).toBe("Runtime helper exited: Error: y.");
     expect(attentionMessage("Stopped.", null)).toBe("Stopped.");
+  });
+});
+
+describe("runtime controls", () => {
+  it("restart_asks_only_while_sandboxes_run_and_repair_always_asks", () => {
+    expect(restartConfirm(0)).toBeNull();
+    const one = restartConfirm(1);
+    expect(one?.heading).toBe("Restart the runtime?");
+    expect(one?.body).toContain("1 sandbox is running. They keep running; their terminals and log views reconnect");
+    expect(restartConfirm(3)?.body).toContain("3 sandboxes are running.");
+    expect(one?.confirm).toBe("Restart runtime");
+    expect(repairConfirm()).toMatchObject({ action: "repair", heading: "Repair the installation?", confirm: "Repair installation" });
   });
 });

@@ -7,17 +7,22 @@
 //!   processes, see `helper_stop`). Resolves with the new status.
 //! * `runtime_repair` — restore the bundled runtime files into
 //!   `$NANOSB_HOME`, then restart. Fails in a build without a bundle.
+//! * `runtime_info` — Settings → Runtime & storage's lifecycle facts
+//!   ([`RuntimeInfo`]: state, started by the app, last restart, helper log).
+//! * `runtime_log_open` — open `$NANOSB_HOME/logs/helper.log` in the
+//!   system's viewer.
 //!
 //! [`on_exit`] applies the quit policy (decision R1) when the app exits.
 
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 
 use crate::dto::RuntimeUpdate;
-use crate::error::ApiError;
+use crate::error::{ApiError, ApiErrorCode};
 use crate::helper_stop::{QuitStopper, SignalStopper};
 use crate::runtime_mgr::{DetachedSpawner, RuntimeStatus};
 use crate::runtime_sup::{
-    Deps, Hooks, QuitOutcome, RuntimeMonitor, RuntimeState, RUNTIME_STATE_EVENT,
+    Deps, Hooks, QuitOutcome, RuntimeInfo, RuntimeMonitor, RuntimeState, RUNTIME_STATE_EVENT,
 };
 use crate::watchers::Watchers;
 
@@ -81,6 +86,30 @@ pub async fn runtime_restart(app: AppHandle) -> Result<RuntimeStatus, ApiError> 
 #[tauri::command]
 pub async fn runtime_repair(app: AppHandle) -> Result<RuntimeStatus, ApiError> {
     super::sandboxes::blocking(move || with_deps(&app, |mon, deps| mon.repair(deps))).await
+}
+
+#[tauri::command]
+pub async fn runtime_info(app: AppHandle) -> Result<RuntimeInfo, ApiError> {
+    super::sandboxes::blocking(move || Ok(app.state::<RuntimeMonitor>().info(&SignalStopper))).await
+}
+
+/// Open the helper's log (`$NANOSB_HOME/logs/helper.log`).
+#[tauri::command]
+pub async fn runtime_log_open(app: AppHandle) -> Result<(), ApiError> {
+    super::sandboxes::blocking(move || {
+        let monitor = app.state::<RuntimeMonitor>();
+        let log = crate::helper_diag::helper_log_path(&monitor.cfg().nanosb_home);
+        if !log.is_file() {
+            return Err(ApiError::new(
+                ApiErrorCode::NotFound,
+                format!("the runtime has not written a log yet ({})", log.display()),
+            ));
+        }
+        app.opener()
+            .open_path(log.display().to_string(), None::<&str>)
+            .map_err(|e| ApiError::internal(format!("open {}: {e}", log.display())))
+    })
+    .await
 }
 
 /// The app exits (⌘Q, the last window closed, any other exit path that ends

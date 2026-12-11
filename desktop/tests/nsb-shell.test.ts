@@ -14,6 +14,7 @@ const boot = vi.hoisted(() => ({
   selected: [] as (string | null)[],
   dialog: null as string | null,
   runtimeCalls: [] as string[],
+  sandboxes: [] as unknown[],
   onRuntimeState: null as ((s: unknown) => void) | null
 }));
 
@@ -41,9 +42,12 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       boot.runtimeCalls.push("repair");
       return bootstrapFixture().runtime;
     },
+    runtimeLogOpen: async () => {
+      boot.runtimeCalls.push("log");
+    },
     sandboxesList: async () => {
       if (boot.listError) throw boot.listError;
-      return [];
+      return boot.sandboxes;
     },
     viewVisibility: async () => {
       if (boot.visibilityError) throw boot.visibilityError;
@@ -158,7 +162,7 @@ describe("nsb-shell", () => {
     const el = await mount();
     expect(text(el)).toContain("Runtime unavailable: no helper on helper.sock");
     const buttons = [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>(".banner button") ?? [])];
-    expect(buttons.map((b) => b.textContent?.trim())).toEqual(["Restart runtime", "Repair installation"]);
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(["Restart runtime", "Repair installation", "Open helper log"]);
     expect(text(el)).not.toContain("Retry");
     boot.next = bootstrapFixture();
     buttons[0].click();
@@ -205,7 +209,8 @@ describe("nsb-shell", () => {
     expect(el.shadowRoot?.querySelector(".banner")).toBeNull();
     const bar = el.shadowRoot?.querySelector<Lit>("nsb-statusbar");
     await bar?.updateComplete;
-    expect(text(bar as HTMLElement)).toContain("Starting the runtime…");
+    expect(text(bar as HTMLElement)).toContain("Starting");
+    expect(bar?.shadowRoot?.querySelector(".rt .dot")?.className).toBe("dot i");
     // Running: the app loads by itself.
     boot.next = bootstrapFixture();
     el.applyRuntimeState({ kind: "Running" });
@@ -224,8 +229,41 @@ describe("nsb-shell", () => {
     expect(banner?.querySelector(".msg")?.textContent?.replace(/\s+/g, " ").trim()).toBe("Runtime needs attention: Runtime helper exited: bind failed.");
     expect(banner?.querySelector("pre")?.textContent).toContain("Helper log: Error: bind failed (EADDRINUSE)");
     const buttons = [...(banner?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+    // Repair asks first; Cancel does nothing.
     buttons[1].click();
+    await el.updateComplete;
+    const dialog = el.shadowRoot?.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.runtime-confirm");
+    expect(dialog?.open).toBe(true);
+    expect(dialog?.getAttribute("heading")).toBe("Repair the installation?");
+    dialog?.dispatchEvent(new CustomEvent("close", { detail: { value: "cancel" } }));
+    await el.updateComplete;
+    expect(boot.runtimeCalls).toEqual([]);
+    buttons[1].click();
+    await el.updateComplete;
+    dialog?.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(boot.runtimeCalls).toEqual(["repair"]));
+    // Open helper log.
+    buttons[2].click();
+    await vi.waitFor(() => expect(boot.runtimeCalls).toEqual(["repair", "log"]));
+    el.remove();
+  });
+
+  it("restart_asks_first_only_while_sandboxes_run", async () => {
+    boot.next = bootstrapFixture();
+    boot.runtimeCalls = [];
+    boot.sandboxes = [{ name: "web", state: "running" }];
+    const el = await mount();
+    await vi.waitFor(() => expect(el.sandboxes.length).toBe(1));
+    el.applyRuntimeState({ kind: "NeedsAttention", reason: "Runtime helper exited.", log_line: null });
+    await el.updateComplete;
+    el.shadowRoot?.querySelector<HTMLButtonElement>(".banner button")?.click();
+    await el.updateComplete;
+    const dialog = el.shadowRoot?.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.runtime-confirm");
+    expect(dialog?.open).toBe(true);
+    expect(dialog?.textContent).toContain("1 sandbox is running. They keep running");
+    dialog?.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
+    await vi.waitFor(() => expect(boot.runtimeCalls).toEqual(["restart"]));
+    boot.sandboxes = [];
     el.remove();
   });
 

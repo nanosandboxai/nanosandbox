@@ -60,6 +60,8 @@ body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-fon
 .main{min-width:0;min-height:0;display:flex;flex-direction:column}
 .status{display:flex;align-items:center;gap:16px;padding:0 12px;border-top:1px solid var(--border-subtle);background:#0d0c11;color:var(--text-muted);font:11px var(--mono)}
 .status .r{margin-left:auto;display:flex;gap:16px}
+.status .rt{display:inline-flex;align-items:center;gap:6px;height:24px;margin:0 -6px;padding:0 6px;border-radius:4px;color:inherit}.status .rt:hover{background:var(--bg-elevated);color:var(--text)}
+.status .rt.attn{color:var(--err)}
 .dot{width:7px;height:7px;border-radius:50%;display:inline-block;background:var(--ok)}
 .dot.w{background:var(--warn)}.dot.e{background:var(--err)}.dot.i{background:var(--idle)}
 .meter{display:inline-block;width:46px;height:4px;border-radius:2px;background:var(--border);vertical-align:middle;margin-left:4px;overflow:hidden}
@@ -351,7 +353,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </template>
 <template id="tpl-status">
   <footer class="status">
-    <span><span class="dot"></span> runtime 0.3.0 · protocol 1.0</span>
+    <span><span class="rt" title="Runtime &amp; storage"><span class="dot"></span>Running</span> runtime 0.3.0 · protocol 1.0</span>
     <span>5 running · 1 starting</span>
     <span class="r">
       <span>CPU 38%<span class="meter"><i style="width:38%"></i></span></span>
@@ -768,7 +770,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 7 SETTINGS (Variant A, the decision record is settings-variants.html) -->
-<section class="screen" id="set" data-note="Settings = Variant A “Sidebar sections” (settings-variants.html): a 220 px sub-navigation with a “Find a setting” filter (filters the list, jumps to the first matching setting and highlights it), grouped headers and the rail's monochrome stroke icons (muted; accent tint + indicator when active); one section at a time on the right as cards of rows — label and help on the left, the control at the right end; text, number, select, slider and segmented controls share one width (--nsb-control-width, 280 px), so a card's controls share one left edge. Everything is saved to $NANOSB_HOME/desktop/settings.json by the app's Rust core; provider key values and secret environment variables live only in the OS keychain. Environment (Sandboxes): the app-wide variables every new sandbox gets (Name / Value — a secret shows a lock and a mask — Edit, Delete; Add variable opens a dialog with Name, Value and a Secret switch; Import .env file opens a file picker, then a preview dialog listing each variable with Secret and Add, a name that exists already with Keep | Replace, and the skipped lines with their reasons), then the login-shell import and the resolution order (moved from Provider keys). Keyboard shortcuts (System): each action is a row with an nsb-shortcut-field (key caps; click, press the keys; Esc cancels, Backspace clears), a Reset icon button when it differs from the default (an empty slot otherwise, so the fields keep one edge), Reset all in the card head (asks first); a combination another action uses shows “Already used by <action>.” under the label with Use here / Cancel; locked keys (Quit, the macOS menu’s ⌘M and ⌃⌘F, /) are disabled with a lock that says why. Click a section to switch.">
+<section class="screen" id="set" data-note="Settings = Variant A “Sidebar sections” (settings-variants.html): a 220 px sub-navigation with a “Find a setting” filter (filters the list, jumps to the first matching setting and highlights it), grouped headers and the rail's monochrome stroke icons (muted; accent tint + indicator when active); one section at a time on the right as cards of rows — label and help on the left, the control at the right end; text, number, select, slider and segmented controls share one width (--nsb-control-width, 280 px), so a card's controls share one left edge. Everything is saved to $NANOSB_HOME/desktop/settings.json by the app's Rust core; provider key values and secret environment variables live only in the OS keychain. Environment (Sandboxes): the app-wide variables every new sandbox gets (Name / Value — a secret shows a lock and a mask — Edit, Delete; Add variable opens a dialog with Name, Value and a Secret switch; Import .env file opens a file picker, then a preview dialog listing each variable with Secret and Add, a name that exists already with Keep | Replace, and the skipped lines with their reasons), then the login-shell import and the resolution order (moved from Provider keys). Keyboard shortcuts (System): each action is a row with an nsb-shortcut-field (key caps; click, press the keys; Esc cancels, Backspace clears), a Reset icon button when it differs from the default (an empty slot otherwise, so the fields keep one edge), Reset all in the card head (asks first); a combination another action uses shows “Already used by <action>.” under the label with Use here / Cancel; locked keys (Quit, the macOS menu’s ⌘M and ⌃⌘F, /) are disabled with a lock that says why. Runtime &amp; storage → Runtime: State (dot + Starting / Running / Restarting / Needs attention), Version, Source, Last restart, socket, capabilities, and the controls Restart runtime (asks first while sandboxes run), Repair installation (always asks) and Open helper log; the status bar's runtime chip (dot + state) opens this section. Click a section to switch.">
 <div class="win" data-rail="set">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -851,10 +853,13 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
       <div class="content" data-sec="storage">
         <div><h2 class="h2">Runtime &amp; storage</h2><div class="sub">The shared runtime helper and what Nanosandbox keeps on disk.</div></div>
         <div class="card">
-          <h4>Runtime</h4><p class="hint">One helper serves every front end on this NANOSB_HOME; the app never restarts it.</p>
+          <h4>Runtime</h4><p class="hint">One helper serves every front end on this NANOSB_HOME (CLI, TUI, SDKs, this app). On quit the app stops it only if it started it, no sandbox runs and nothing else is connected.</p>
+          <div class="row"><label>State</label><span><span class="dot"></span> Running</span></div>
           <div class="row"><label>Version</label><span>0.3.0 · protocol 1.0.0</span></div>
           <div class="row"><label>Source</label><span>Started by the app (bundled)</span></div>
+          <div class="row"><label>Last restart</label><span>14:02 · 2h ago</span></div>
           <div class="row"><label>Helper socket</label><span class="mono">~/.nanosandbox/helper.sock</span></div>
+          <div class="row"><div class="lab"><label>Controls</label><span class="help">Sandboxes keep running; their terminals reconnect.</span></div><span><span class="btn sm">Restart runtime</span><span class="btn sm">Repair installation</span><span class="btn sm">Open helper log</span></span></div>
           <div class="row"><label>NANOSB_HOME</label><span><span class="mono">~/.nanosandbox</span> <span class="btn sm ghost">Reveal</span></span></div>
         </div>
         <div class="card">
