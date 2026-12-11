@@ -1,7 +1,7 @@
 //! The conformance server: a standalone superset of the in-process FakeHelper.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use nanosb_platform::local::{LocalListener, LocalStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -33,9 +33,7 @@ impl ConformanceServer {
             Some(p) => p,
             None => default_socket_path(&scenario.id),
         };
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path)?;
-        listener.set_nonblocking(true)?;
+        let listener = LocalListener::bind(&path)?;
 
         let caps = caps.unwrap_or_else(|| parse_caps(&scenario.capabilities));
         let steps = Arc::new(scenario.steps);
@@ -66,15 +64,18 @@ impl ConformanceServer {
 impl Drop for ConformanceServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _ = std::fs::remove_file(&self.path);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        // Wake the blocking accept so the serve thread observes `stop`; it then
+        // drops the listener, which removes the socket file.
+        if LocalStream::connect(&self.path).is_ok() {
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
         }
     }
 }
 
 fn serve(
-    listener: UnixListener,
+    listener: LocalListener,
     caps: Vec<Capability>,
     steps: Arc<Vec<Step>>,
     cursor: Arc<Mutex<usize>>,
@@ -82,28 +83,28 @@ fn serve(
 ) {
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok(stream) => {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 let caps = caps.clone();
                 let steps = Arc::clone(&steps);
                 let cursor = Arc::clone(&cursor);
                 let stop = Arc::clone(&stop);
                 std::thread::spawn(move || handle_conn(stream, caps, steps, cursor, stop));
             }
-            Err(_) => std::thread::sleep(Duration::from_millis(2)),
+            Err(_) => break,
         }
     }
 }
 
 fn handle_conn(
-    stream: UnixStream,
+    stream: LocalStream,
     caps: Vec<Capability>,
     steps: Arc<Vec<Step>>,
     cursor: Arc<Mutex<usize>>,
     stop: Arc<AtomicBool>,
 ) {
-    // BSD/macOS accept() inherits O_NONBLOCK from the non-blocking listener; the
-    // reader thread below needs a blocking socket.
-    let _ = stream.set_nonblocking(false);
     let mut writer = stream.try_clone().expect("clone stream");
     let read_socket = match stream.try_clone() {
         Ok(s) => s,
@@ -193,7 +194,7 @@ fn next_request(
     rx: &mpsc::Receiver<String>,
     steps: &[Step],
     cursor: &Mutex<usize>,
-    writer: &mut UnixStream,
+    writer: &mut LocalStream,
 ) -> Option<Value> {
     const POLL: Duration = Duration::from_millis(50);
     let mut wait_cursor: Option<usize> = None;
@@ -260,7 +261,7 @@ fn find_step(steps: &[Step], from: usize, req: &Value) -> Option<usize> {
 
 /// Write a step's response frames. A list is flushed back-to-back, stopping
 /// early at a terminal frame (the streaming contract).
-fn send_respond(writer: &mut UnixStream, frames: &[Value]) -> bool {
+fn send_respond(writer: &mut LocalStream, frames: &[Value]) -> bool {
     for frame in frames {
         if write_frame(writer, frame).is_err() {
             return false;
@@ -272,7 +273,7 @@ fn send_respond(writer: &mut UnixStream, frames: &[Value]) -> bool {
     true
 }
 
-fn write_frame(writer: &mut UnixStream, frame: &Value) -> std::io::Result<()> {
+fn write_frame(writer: &mut LocalStream, frame: &Value) -> std::io::Result<()> {
     let line = serde_json::to_string(frame)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
     writer.write_all(line.as_bytes())?;
@@ -334,13 +335,13 @@ mod tests {
         }
     }
 
-    fn connect(path: &Path) -> (UnixStream, BufReader<UnixStream>) {
-        let stream = UnixStream::connect(path).unwrap();
+    fn connect(path: &Path) -> (LocalStream, BufReader<LocalStream>) {
+        let stream = LocalStream::connect(path).unwrap();
         let reader = BufReader::new(stream.try_clone().unwrap());
         (stream, reader)
     }
 
-    fn hello(stream: &mut UnixStream, reader: &mut BufReader<UnixStream>) -> Response {
+    fn hello(stream: &mut LocalStream, reader: &mut BufReader<LocalStream>) -> Response {
         let req = Request::Hello(HelloRequest::new("test", PROTOCOL_VERSION));
         write_message(stream, &req).unwrap();
         let mut scratch = String::new();
@@ -349,14 +350,14 @@ mod tests {
             .unwrap()
     }
 
-    fn send_req(stream: &mut UnixStream, req: &Value) {
+    fn send_req(stream: &mut LocalStream, req: &Value) {
         let line = serde_json::to_string(req).unwrap();
         stream.write_all(line.as_bytes()).unwrap();
         stream.write_all(b"\n").unwrap();
         stream.flush().unwrap();
     }
 
-    fn read_resp(reader: &mut BufReader<UnixStream>) -> Value {
+    fn read_resp(reader: &mut BufReader<LocalStream>) -> Value {
         let mut scratch = String::new();
         read_message::<_, Value>(reader, &mut scratch)
             .unwrap()

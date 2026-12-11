@@ -10,11 +10,7 @@ pub const SANDBOXES_DIR: &str = ".nanosandbox/sandboxes";
 
 /// The nanosandbox state root: `$NANOSB_HOME` when set, else `~/.nanosandbox`.
 pub fn nanosb_home() -> PathBuf {
-    if let Ok(dir) = std::env::var("NANOSB_HOME") {
-        return PathBuf::from(dir);
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".nanosandbox")
+    nanosb_platform::sys::nanosb_home()
 }
 
 /// Base directory for sandbox state: `<NANOSB_HOME>/sandboxes`.

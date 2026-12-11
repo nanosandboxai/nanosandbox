@@ -2196,6 +2196,7 @@ dependencies = [
 name = "nanosb-client"
 version = "0.3.0"
 dependencies = [
+ "nanosb-platform",
  "nanosb-protocol",
  "serde_json",
  "tempfile",
@@ -2206,6 +2207,7 @@ name = "nanosb-conformance"
 version = "0.3.0"
 dependencies = [
  "nanosb-client",
+ "nanosb-platform",
  "nanosb-protocol",
  "serde",
  "serde_json",
@@ -2216,7 +2218,7 @@ name = "nanosb-host"
 version = "0.3.0"
 dependencies = [
  "anyhow",
- "libc",
+ "nanosb-platform",
  "nanosb-protocol",
  "runtime-config",
  "serde",

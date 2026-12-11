@@ -7,12 +7,12 @@
 
 use std::collections::VecDeque;
 use std::io::{BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use nanosb_platform::local::{LocalListener, LocalStream};
 use nanosb_protocol::{
     read_message, write_message, Capability, HelloResponse, Request, Response, PROTOCOL_VERSION,
 };
@@ -39,9 +39,7 @@ impl FakeHelper {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let path =
             std::env::temp_dir().join(format!("nanosb-fake-{}-{}.sock", std::process::id(), n));
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).expect("bind fake helper socket");
-        listener.set_nonblocking(true).expect("set nonblocking");
+        let listener = LocalListener::bind(&path).expect("bind fake helper socket");
 
         let queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
         let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -95,9 +93,12 @@ impl FakeHelper {
 impl Drop for FakeHelper {
     fn drop(&mut self) {
         *self.stop.lock().unwrap() = true;
-        let _ = std::fs::remove_file(&self.path);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
+        // Wake the blocking accept so the serve thread observes `stop`; it then
+        // drops the listener, which removes the socket file.
+        if LocalStream::connect(&self.path).is_ok() {
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
         }
     }
 }
@@ -111,7 +112,7 @@ fn hello_response(version: &str) -> Response {
 }
 
 fn serve(
-    listener: UnixListener,
+    listener: LocalListener,
     queue: Arc<Mutex<VecDeque<String>>>,
     requests: Arc<Mutex<Vec<String>>>,
     version: String,
@@ -119,9 +120,11 @@ fn serve(
 ) {
     while !*stop.lock().unwrap() {
         match listener.accept() {
-            Ok((stream, _)) => handle_conn(stream, &queue, &requests, &version, &stop),
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(std::time::Duration::from_millis(2));
+            Ok(stream) => {
+                if *stop.lock().unwrap() {
+                    break;
+                }
+                handle_conn(stream, &queue, &requests, &version, &stop)
             }
             Err(_) => break,
         }
@@ -129,15 +132,12 @@ fn serve(
 }
 
 fn handle_conn(
-    stream: UnixStream,
+    stream: LocalStream,
     queue: &Arc<Mutex<VecDeque<String>>>,
     requests: &Arc<Mutex<Vec<String>>>,
     version: &str,
     stop: &Arc<Mutex<bool>>,
 ) {
-    stream
-        .set_nonblocking(false)
-        .expect("accepted socket is blocking");
     let mut writer = stream.try_clone().expect("clone stream");
     let mut reader = BufReader::new(stream);
     let mut scratch = String::new();
@@ -170,7 +170,7 @@ fn handle_conn(
     }
 }
 
-fn send_next(queue: &Arc<Mutex<VecDeque<String>>>, writer: &mut UnixStream) -> bool {
+fn send_next(queue: &Arc<Mutex<VecDeque<String>>>, writer: &mut LocalStream) -> bool {
     match queue.lock().unwrap().pop_front() {
         Some(line) => {
             writer.write_all(line.as_bytes()).is_ok()
@@ -186,7 +186,7 @@ fn send_next(queue: &Arc<Mutex<VecDeque<String>>>, writer: &mut UnixStream) -> b
     }
 }
 
-fn send_stream_frames(queue: &Arc<Mutex<VecDeque<String>>>, writer: &mut UnixStream) -> bool {
+fn send_stream_frames(queue: &Arc<Mutex<VecDeque<String>>>, writer: &mut LocalStream) -> bool {
     loop {
         let line = queue.lock().unwrap().pop_front();
         match line {

@@ -461,6 +461,7 @@ mod tests {
         teardown_env(&tmp);
     }
 
+    #[cfg(unix)]
     #[test]
     fn reject_symlink_parents_rejects_symlinked_target() {
         let dir =
