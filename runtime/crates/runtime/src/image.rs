@@ -364,6 +364,18 @@ pub struct ImageInfo {
     pub config_digest: String,
 }
 
+/// Message for a pull task that did not finish. A panic is logged with its
+/// message and reported in plain words, never as the raw panic string.
+pub fn pull_task_error(e: &tokio::task::JoinError) -> String {
+    if e.is_panic() {
+        error!("Image pull task crashed: {e}");
+        "the download stopped on an internal error in the runtime (details in the runtime log)"
+            .to_string()
+    } else {
+        "the download was cancelled".to_string()
+    }
+}
+
 /// Builds an OCI client that verifies registries against the explicit trust
 /// store of [`crate::tls_roots`] (`tls_certs_only`), so `reqwest` never builds
 /// its platform verifier. A config that cannot be built is an error, never
@@ -902,7 +914,7 @@ impl ImageManager {
                             "Blob verification task join failed for {}: {}",
                             digest_short, e
                         );
-                        Error::ImagePullFailed(format!("Verification task: {}", e))
+                        Error::ImagePullFailed(pull_task_error(&e))
                     })??;
                     report(&on_progress, digest, received.max(total), total, true);
 
@@ -918,7 +930,7 @@ impl ImageManager {
                         image_ref.full_ref(),
                         e
                     );
-                    Error::ImagePullFailed(format!("Task join error: {}", e))
+                    Error::ImagePullFailed(pull_task_error(&e))
                 })??;
             }
 
@@ -1787,6 +1799,21 @@ pub struct PulledImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_crashed_pull_task_is_a_plain_error() {
+        let crashed = tokio::spawn(async { panic!("Attempted to create a NULL object.") })
+            .await
+            .unwrap_err();
+        let msg = pull_task_error(&crashed);
+        assert!(!msg.contains("panicked") && !msg.contains("NULL"), "{msg}");
+        assert!(msg.contains("internal error"), "{msg}");
+
+        let aborted = tokio::spawn(std::future::pending::<()>());
+        aborted.abort();
+        let msg = pull_task_error(&aborted.await.unwrap_err());
+        assert_eq!(msg, "the download was cancelled");
+    }
 
     #[test]
     fn pull_clients_trust_only_the_explicit_roots() {

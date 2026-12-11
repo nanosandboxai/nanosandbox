@@ -381,7 +381,7 @@ where
                         }
                         Ok(Ok(())) => PullOutcome::Completed,
                         Ok(Err(e)) => PullOutcome::Failed(e.to_string()),
-                        Err(e) => PullOutcome::Failed(format!("pull task: {e}")),
+                        Err(e) => PullOutcome::Failed(runtime::image::pull_task_error(&e)),
                     };
                 }
                 _ = tokio::time::sleep(poll) => {
@@ -874,6 +874,23 @@ mod tests {
             Duration::from_millis(10),
         );
         assert!(matches!(outcome, PullOutcome::Failed(m) if m.contains("manifest unknown")));
+    }
+
+    /// A panic inside the pull (e.g. the macOS TLS verifier's "Attempted to
+    /// create a NULL object.") is a plain pull error, not a raw panic string.
+    #[test]
+    fn a_crashed_pull_is_a_plain_pull_error() {
+        let outcome = run_cancellable_pull(
+            |_| Box::pin(async { panic!("Attempted to create a NULL object.") }),
+            |_| true,
+            || false,
+            Duration::from_millis(10),
+        );
+        let PullOutcome::Failed(msg) = outcome else {
+            panic!("expected a failed pull, got {outcome:?}");
+        };
+        assert!(!msg.contains("panicked") && !msg.contains("NULL"), "{msg}");
+        assert!(msg.contains("internal error"), "{msg}");
     }
 
     /// Ruling 3: a client hang-up aborts the pull promptly and drops its
