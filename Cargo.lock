@@ -2227,6 +2227,7 @@ dependencies = [
 name = "nanosb-platform"
 version = "0.3.0"
 dependencies = [
+ "libc",
  "tempfile",
 ]
 
