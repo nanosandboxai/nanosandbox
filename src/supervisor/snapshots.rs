@@ -225,10 +225,13 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Recursively copy `src` into `dst`, skipping unix sockets (e.g. `exec.sock`)
-/// and the per-boot staged `agent/` mount.
+/// Local IPC endpoints a sandbox dir may hold; never part of a snapshot.
+const ENDPOINT_FILES: [&str; 2] = ["control.sock", "exec.sock"];
+
+/// Recursively copy `src` into `dst`, skipping IPC endpoints (`control.sock`,
+/// `exec.sock`), symlinks and the per-boot staged `agent/` mount. Only regular
+/// files and directories are copied, so any other special file is skipped too.
 fn copy_tree(src: &Path, dst: &Path) -> Result<(), SnapshotError> {
-    use std::os::unix::fs::FileTypeExt;
     if !src.exists() {
         return Ok(());
     }
@@ -239,7 +242,7 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), SnapshotError> {
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if name == "agent" {
+        if name == "agent" || ENDPOINT_FILES.iter().any(|e| name == *e) {
             continue;
         }
         let path = entry.path();
@@ -247,7 +250,7 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), SnapshotError> {
             Ok(ft) => ft,
             Err(_) => continue,
         };
-        if ft.is_socket() || ft.is_symlink() {
+        if ft.is_symlink() {
             continue;
         }
         let target = dst.join(&name);
@@ -307,7 +310,7 @@ mod tests {
         std::fs::create_dir_all(sb.join("data")).unwrap();
         std::fs::write(sb.join("config.json"), r#"{"name":"t","image":"alpine"}"#).unwrap();
         std::fs::write(sb.join("data").join("file.txt"), b"hello").unwrap();
-        std::fs::write(sb.join("exec.sock"), b"").unwrap(); // not a real socket; still copied
+        std::fs::write(sb.join("exec.sock"), b"").unwrap(); // endpoint name: skipped even as a plain file
         (tmp, sb)
     }
 
@@ -340,6 +343,7 @@ mod tests {
         assert!(dir.join("manifest.json").is_file());
         assert!(dir.join("state").join("config.json").is_file());
         assert!(dir.join("state").join("data").join("file.txt").is_file());
+        assert!(!dir.join("state").join("exec.sock").exists());
     }
 
     #[test]

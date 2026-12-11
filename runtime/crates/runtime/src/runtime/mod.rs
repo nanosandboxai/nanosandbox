@@ -242,25 +242,44 @@ impl Runtime {
         self.backend.stop(id).await
     }
 
-    /// Send a signal to the VM process. Synchronous: callers may hold a
-    /// `std::sync::MutexGuard` (the supervisor teardown does).
-    pub fn signal(&self, id: &str, sig: i32) -> Result<()> {
-        let pid = self.backend.vm_pid(id).ok_or_else(|| {
-            crate::error::Error::InvalidState(format!("sandbox {id} has no running VM"))
-        })?;
-        if unsafe { libc::kill(pid, sig) } != 0 {
-            return Err(crate::error::Error::InvalidState(format!(
-                "failed to signal VM {pid}: {}",
-                std::io::Error::last_os_error()
-            )));
-        }
-        Ok(())
+    /// Freeze the VM process (SIGSTOP on Unix). Synchronous: callers may hold
+    /// a `std::sync::MutexGuard` (the supervisor teardown does).
+    pub fn pause(&self, id: &str) -> Result<()> {
+        let pid = self.running_vm_pid(id)?;
+        nanosb_platform::process::suspend(pid).map_err(|e| vm_control_error(pid, e))
+    }
+
+    /// Thaw a paused VM process (SIGCONT on Unix). Synchronous.
+    pub fn resume(&self, id: &str) -> Result<()> {
+        let pid = self.running_vm_pid(id)?;
+        nanosb_platform::process::resume(pid).map_err(|e| vm_control_error(pid, e))
+    }
+
+    /// Stop the VM process immediately (`Force`, SIGKILL on Unix) or ask it to
+    /// stop (`Graceful`, SIGTERM on Unix). Synchronous; does not wait for exit.
+    pub fn stop_vm(&self, id: &str, kind: nanosb_platform::process::StopKind) -> Result<()> {
+        let pid = self.running_vm_pid(id)?;
+        nanosb_platform::process::terminate(pid, kind).map_err(|e| vm_control_error(pid, e))
+    }
+
+    /// The VM pid, or `InvalidState` when the sandbox has no (valid) VM process.
+    fn running_vm_pid(&self, id: &str) -> Result<i32> {
+        self.backend
+            .vm_pid(id)
+            .filter(|&pid| pid > 0)
+            .ok_or_else(|| {
+                crate::error::Error::InvalidState(format!("sandbox {id} has no running VM"))
+            })
     }
 
     /// Delete a VM and clean up resources.
     pub async fn delete(&self, id: &str) -> Result<()> {
         self.backend.destroy(id).await
     }
+}
+
+fn vm_control_error(pid: i32, e: std::io::Error) -> crate::error::Error {
+    crate::error::Error::InvalidState(format!("failed to signal VM {pid}: {e}"))
 }
 
 #[cfg(test)]
@@ -277,6 +296,36 @@ mod tests {
             Err(e) => {
                 println!("Runtime not available: {}", e);
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn pause_unknown_sandbox_is_invalid_state() {
+        if let Ok(rt) = Runtime::new().await {
+            assert!(matches!(
+                rt.pause("no-such-sandbox"),
+                Err(crate::error::Error::InvalidState(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn resume_unknown_sandbox_is_invalid_state() {
+        if let Ok(rt) = Runtime::new().await {
+            assert!(matches!(
+                rt.resume("no-such-sandbox"),
+                Err(crate::error::Error::InvalidState(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_vm_unknown_sandbox_is_invalid_state() {
+        if let Ok(rt) = Runtime::new().await {
+            assert!(matches!(
+                rt.stop_vm("no-such-sandbox", nanosb_platform::process::StopKind::Force),
+                Err(crate::error::Error::InvalidState(_))
+            ));
         }
     }
 }

@@ -84,6 +84,14 @@ impl LocalStream {
     }
 }
 
+/// Unix-only escape hatch for socket options the seam does not wrap
+/// (e.g. the supervisor's Linux `SO_PEERCRED` check).
+impl std::os::fd::AsRawFd for LocalStream {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.inner.as_raw_fd()
+    }
+}
+
 impl Read for LocalStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.inner.read(buf)

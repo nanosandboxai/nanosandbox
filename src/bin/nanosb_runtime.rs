@@ -8,8 +8,10 @@
 //! daemon proxies verbatim.
 
 use std::io::BufReader;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+
+use nanosb_platform::local::{LocalListener, LocalStream};
+use nanosb_platform::sys;
 
 use nanosb_protocol::{
     read_message, write_message, Capability, ErrorCode, HelloResponse, ProtocolError, Request,
@@ -18,7 +20,7 @@ use nanosb_protocol::{
 
 const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn send(writer: &mut UnixStream, resp: &Response) -> anyhow::Result<()> {
+fn send(writer: &mut LocalStream, resp: &Response) -> anyhow::Result<()> {
     write_message(writer, resp)?;
     Ok(())
 }
@@ -75,20 +77,12 @@ fn named_arg(args: &[String], name: &str) -> Option<String> {
         .and_then(|i| args.get(i + 1).cloned())
 }
 
-fn nanosb_home() -> PathBuf {
-    if let Ok(dir) = std::env::var("NANOSB_HOME") {
-        return PathBuf::from(dir);
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".nanosandbox")
-}
-
 fn helper_socket() -> PathBuf {
-    nanosb_home().join(nanosb_protocol::HELPER_SOCKET_FILE)
+    sys::nanosb_home().join(nanosb_protocol::HELPER_SOCKET_FILE)
 }
 
 fn sandboxes_dir() -> PathBuf {
-    nanosb_home().join("sandboxes")
+    sys::nanosb_home().join("sandboxes")
 }
 
 fn capabilities() -> Vec<Capability> {
@@ -114,12 +108,8 @@ fn serve(socket: &Path) -> anyhow::Result<()> {
     if let Some(parent) = socket.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let _ = std::fs::remove_file(socket);
-    let listener = UnixListener::bind(socket)?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600));
-    }
+    // `bind` replaces a stale endpoint and restricts it to the current user.
+    let listener = LocalListener::bind(socket)?;
     eprintln!("nanosb-runtime: listening on {}", socket.display());
     for conn in listener.incoming() {
         match conn {
@@ -136,8 +126,7 @@ fn serve(socket: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn handle(stream: UnixStream) -> anyhow::Result<()> {
-    let _ = stream.set_nonblocking(false);
+fn handle(stream: LocalStream) -> anyhow::Result<()> {
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
     let mut scratch = String::new();
@@ -195,7 +184,7 @@ fn map_host_state(s: nanosb_cli::supervisor::SandboxState) -> nanosb_protocol::S
     }
 }
 
-fn start_or_restart(writer: &mut UnixStream, name: String, restart: bool) -> anyhow::Result<()> {
+fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> anyhow::Result<()> {
     use nanosb_cli::supervisor::client::SupervisorClient;
     let client = SupervisorClient::new(&name);
     if client.is_running() {
@@ -222,7 +211,7 @@ fn start_or_restart(writer: &mut UnixStream, name: String, restart: bool) -> any
     }
 }
 
-fn dispatch(writer: &mut UnixStream, req: Request) -> anyhow::Result<()> {
+fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
     use nanosb_cli::supervisor::client::SupervisorClient;
     match req {
         Request::Hello(_) => Ok(()),
@@ -512,7 +501,7 @@ fn security_rejection(spec: &nanosb_protocol::SandboxSpec) -> Option<ProtocolErr
         })
 }
 
-fn create(writer: &mut UnixStream, spec: nanosb_protocol::SandboxSpec) -> anyhow::Result<()> {
+fn create(writer: &mut LocalStream, spec: nanosb_protocol::SandboxSpec) -> anyhow::Result<()> {
     // This handler is the single central entry point where a protocol
     // `SandboxSpec` becomes a boot; the CLI/supervisor create path
     // (`cmd_run_next`/`cmd_apply`, `deploy_plan_for`) builds a
@@ -560,7 +549,7 @@ fn not_found(name: &str) -> ProtocolError {
 }
 
 fn snapshot_create(
-    writer: &mut UnixStream,
+    writer: &mut LocalStream,
     spec: nanosb_protocol::SnapshotCreateSpec,
 ) -> anyhow::Result<()> {
     let store = nanosb_cli::supervisor::snapshots::SnapshotStore::new();
@@ -579,7 +568,7 @@ fn snapshot_create(
     }
 }
 
-fn snapshot_list(writer: &mut UnixStream) -> anyhow::Result<()> {
+fn snapshot_list(writer: &mut LocalStream) -> anyhow::Result<()> {
     let store = nanosb_cli::supervisor::snapshots::SnapshotStore::new();
     send(
         writer,
@@ -589,7 +578,7 @@ fn snapshot_list(writer: &mut UnixStream) -> anyhow::Result<()> {
     )
 }
 
-fn snapshot_remove(writer: &mut UnixStream, id: &str) -> anyhow::Result<()> {
+fn snapshot_remove(writer: &mut LocalStream, id: &str) -> anyhow::Result<()> {
     let store = nanosb_cli::supervisor::snapshots::SnapshotStore::new();
     match store.remove(id) {
         Ok(()) => send(
@@ -603,7 +592,7 @@ fn snapshot_remove(writer: &mut UnixStream, id: &str) -> anyhow::Result<()> {
 }
 
 fn snapshot_materialize(
-    writer: &mut UnixStream,
+    writer: &mut LocalStream,
     spec: nanosb_protocol::SnapshotRestoreSpec,
 ) -> anyhow::Result<()> {
     let store = nanosb_cli::supervisor::snapshots::SnapshotStore::new();
@@ -627,9 +616,9 @@ fn sandbox_facing_socket(name: &str) -> PathBuf {
 
 /// Forward a sandbox-scoped request to the target sandbox's control socket and
 /// relay every response frame back verbatim.
-fn proxy(writer: &mut UnixStream, name: String, req: Request) -> anyhow::Result<()> {
+fn proxy(writer: &mut LocalStream, name: String, req: Request) -> anyhow::Result<()> {
     let socket = sandbox_facing_socket(&name);
-    let stream = match UnixStream::connect(&socket) {
+    let stream = match LocalStream::connect(&socket) {
         Ok(s) => s,
         Err(e) => {
             return send(
@@ -802,7 +791,7 @@ fn sandbox_info(name: &str) -> Option<SandboxInfo> {
     })
 }
 
-fn remove_sandbox(writer: &mut UnixStream, name: &str, force: bool) -> anyhow::Result<()> {
+fn remove_sandbox(writer: &mut LocalStream, name: &str, force: bool) -> anyhow::Result<()> {
     if force {
         stop_sandbox(name);
     }
@@ -822,7 +811,7 @@ fn remove_sandbox(writer: &mut UnixStream, name: &str, force: bool) -> anyhow::R
 
 fn stop_sandbox(name: &str) {
     let socket = sandbox_facing_socket(name);
-    let Ok(stream) = UnixStream::connect(&socket) else {
+    let Ok(stream) = LocalStream::connect(&socket) else {
         return;
     };
     let mut writer = match stream.try_clone() {

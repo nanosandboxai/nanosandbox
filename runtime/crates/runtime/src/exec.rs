@@ -7,12 +7,12 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use nanosb_platform::local::LocalStream;
 use nanosb_protocol::{FsEntry, FsRequest, FsResponse, FsStat};
 
 /// Which output stream a chunk came from.
@@ -174,7 +174,7 @@ const EXEC_READY_READ_TIMEOUT: Duration = Duration::from_millis(500);
 /// Feed control with [`ExecHandle::write_stdin`] / [`ExecHandle::signal`] /
 /// [`ExecHandle::kill`]; drain output events with [`ExecHandle::next_chunk`].
 pub struct ExecHandle {
-    stream: UnixStream,
+    stream: LocalStream,
     applied_timeout: Option<Duration>,
     /// Event read during the readiness probe in [`ExecClient::start`], replayed
     /// to the caller before any further reads.
@@ -185,7 +185,7 @@ pub struct ExecHandle {
 /// with the original handle, so it can be moved to another thread to feed
 /// stdin/resize/signal while the owner drains output events.
 pub struct ExecWriter {
-    stream: UnixStream,
+    stream: LocalStream,
 }
 
 impl ExecWriter {
@@ -420,14 +420,14 @@ impl ExecClient {
     }
 
     /// Connect to the host exec socket, retrying while the VM finishes booting.
-    fn connect(&self) -> ExecResultT<UnixStream> {
+    fn connect(&self) -> ExecResultT<LocalStream> {
         if !self.socket.exists() {
             return Err(ExecError::NotAvailable(format!(
                 "no exec socket at {}",
                 self.socket.display()
             )));
         }
-        let stream = UnixStream::connect(&self.socket).map_err(|e| {
+        let stream = LocalStream::connect(&self.socket).map_err(|e| {
             ExecError::NotAvailable(format!("connect {}: {}", self.socket.display(), e))
         })?;
         Ok(stream)
@@ -525,7 +525,7 @@ impl ExecHandle {
 }
 
 /// Write one length-prefixed JSON frame to an exec socket.
-fn write_frame_to(stream: &mut UnixStream, body: &[u8]) -> ExecResultT<()> {
+fn write_frame_to(stream: &mut LocalStream, body: &[u8]) -> ExecResultT<()> {
     let len = (body.len() as u32).to_le_bytes();
     stream.write_all(&len)?;
     stream.write_all(body)?;
@@ -534,7 +534,7 @@ fn write_frame_to(stream: &mut UnixStream, body: &[u8]) -> ExecResultT<()> {
 }
 
 /// Read a 4-byte little-endian length prefix; `None` on clean EOF.
-fn read_len(stream: &mut UnixStream) -> ExecResultT<Option<usize>> {
+fn read_len(stream: &mut LocalStream) -> ExecResultT<Option<usize>> {
     let mut len_buf = [0u8; 4];
     match stream.read_exact(&mut len_buf) {
         Ok(()) => {}
@@ -545,7 +545,7 @@ fn read_len(stream: &mut UnixStream) -> ExecResultT<Option<usize>> {
 }
 
 /// Send one fs request on an already-open connection and read its response.
-fn fs_call_on(stream: &mut UnixStream, request: &FsRequest) -> ExecResultT<FsResponse> {
+fn fs_call_on(stream: &mut LocalStream, request: &FsRequest) -> ExecResultT<FsResponse> {
     let body = serde_json::to_vec(request)
         .map_err(|e| ExecError::Protocol(format!("serialize fs request: {}", e)))?;
     let len = (body.len() as u32).to_le_bytes();
@@ -734,7 +734,7 @@ impl ExecClient {
 /// A live streamed fs write to the guest, opened by
 /// [`ExecClient::fs_write_stream_open`].
 pub struct FsWriteStream {
-    stream: UnixStream,
+    stream: LocalStream,
 }
 
 impl FsWriteStream {
@@ -757,12 +757,12 @@ impl FsWriteStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nanosb_platform::local::LocalListener;
     use std::io::Write;
-    use std::os::unix::net::UnixListener;
     /// Spawn a fake agent on a temp socket; returns (path, join-handle).
     fn fake_agent<F>(handler: F) -> (PathBuf, std::thread::JoinHandle<()>)
     where
-        F: FnOnce(&mut UnixStream) + Send + 'static,
+        F: FnOnce(&mut LocalStream) + Send + 'static,
     {
         // Unix socket paths are length-limited on macOS, so keep this short and
         // unique per test (an atomic counter avoids nanosecond collisions).
@@ -771,24 +771,24 @@ mod tests {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("nsb-x{}-{}.sock", std::process::id(), n));
         let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = LocalListener::bind(&path).unwrap();
         let path_c = path.clone();
         let h = std::thread::spawn(move || {
-            if let Ok((mut s, _)) = listener.accept() {
+            if let Ok(mut s) = listener.accept() {
                 handler(&mut s);
             }
         });
         (path_c, h)
     }
 
-    fn write_frame(s: &mut UnixStream, v: &serde_json::Value) {
+    fn write_frame(s: &mut LocalStream, v: &serde_json::Value) {
         let body = serde_json::to_vec(v).unwrap();
         s.write_all(&(body.len() as u32).to_le_bytes()).unwrap();
         s.write_all(&body).unwrap();
         s.flush().unwrap();
     }
 
-    fn read_frame(s: &mut UnixStream) -> serde_json::Value {
+    fn read_frame(s: &mut LocalStream) -> serde_json::Value {
         let mut len = [0u8; 4];
         s.read_exact(&mut len).unwrap();
         let mut buf = vec![0u8; u32::from_le_bytes(len) as usize];

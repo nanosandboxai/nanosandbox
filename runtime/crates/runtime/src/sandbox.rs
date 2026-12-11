@@ -467,18 +467,19 @@ impl Sandbox {
 
     /// Freeze the VM (SIGSTOP). `exec` and console I/O stall until [`resume`].
     pub fn pause(&mut self) -> Result<()> {
-        self.signal(libc::SIGSTOP)
+        self.runtime_or_err()?.pause(&self.id)
     }
 
     /// Thaw the VM (SIGCONT).
     pub fn resume(&mut self) -> Result<()> {
-        self.signal(libc::SIGCONT)
+        self.runtime_or_err()?.resume(&self.id)
     }
 
     /// Force-stop the VM immediately (SIGKILL), without the graceful SIGTERM
     /// prelude used by [`stop`].
     pub fn kill(&mut self) -> Result<()> {
-        self.signal(libc::SIGKILL)?;
+        self.runtime_or_err()?
+            .stop_vm(&self.id, nanosb_platform::process::StopKind::Force)?;
         self.status = SandboxStatus::Stopped;
         Ok(())
     }
@@ -501,12 +502,10 @@ impl Sandbox {
         }
     }
 
-    fn signal(&self, sig: i32) -> Result<()> {
-        let runtime = self
-            .runtime
+    fn runtime_or_err(&self) -> Result<&Runtime> {
+        self.runtime
             .as_ref()
-            .ok_or_else(|| Error::InvalidState("no runtime".to_string()))?;
-        runtime.signal(&self.id, sig)
+            .ok_or_else(|| Error::InvalidState("no runtime".to_string()))
     }
 
     /// Destroy the sandbox and clean up all resources

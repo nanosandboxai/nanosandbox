@@ -69,6 +69,7 @@ runtime = { path = "runtime/crates/runtime" }
 nanosb-protocol = { path = "crates/protocol" }
 nanosb-client = { path = "crates/client" }
 nanosb-host = { path = "crates/host" }
+nanosb-platform = { path = "crates/platform" }
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }

@@ -2132,7 +2132,8 @@ mod cli {
         }
 
         // Foreground: own + reap the supervisor in the caller's process tree.
-        let mut child = nanosb_cli::deploy::spawn_supervisor_foreground(&sp)?;
+        // `_owned` must outlive the child: it is held until process exit.
+        let (mut child, _owned) = nanosb_cli::deploy::spawn_supervisor_foreground(&sp)?;
         let pid = child.id();
         // Readiness handshake: report only once the sandbox is Running.
         if let Err(e) = nanosb_cli::deploy::wait_for_running(
@@ -2780,9 +2781,10 @@ mod cli {
                 if dry_run {
                     println!("Would kill orphaned gvproxy (pid {})", pid);
                 } else {
-                    unsafe {
-                        libc::kill(pid, libc::SIGTERM);
-                    }
+                    let _ = nanosb_platform::process::terminate(
+                        pid,
+                        nanosb_platform::process::StopKind::Graceful,
+                    );
                     println!("Killed orphaned gvproxy (pid {})", pid);
                 }
             }

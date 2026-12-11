@@ -47,14 +47,15 @@ pub use nanosb_host::supervisor::{
     SandboxState, SupervisorState, SANDBOXES_DIR,
 };
 
+use nanosb_platform::local::{LocalListener, LocalStream};
+use nanosb_platform::process::{self, StopKind};
+use nanosb_platform::sys;
 use runtime::config::{ConsoleSpec, ExtraMount};
 use runtime::exec::ExecHandle;
 use runtime::Sandbox as RuntimeSandbox;
 use runtime::SandboxConfig;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -85,7 +86,7 @@ const PROTOCOL_VERSION: &str = "0.1.0";
 // ---------------------------------------------------------------------------
 
 /// Attached console clients: (subscriber id, stream).
-pub type Subscribers = Arc<Mutex<Vec<(u64, Arc<Mutex<UnixStream>>)>>>;
+pub type Subscribers = Arc<Mutex<Vec<(u64, Arc<Mutex<LocalStream>>)>>>;
 
 // ---------------------------------------------------------------------------
 // Ring buffer for scrollback
@@ -200,10 +201,6 @@ pub struct SuperviseArgs {
 // cleanup path as a graceful stop instead of orphaning the gvproxy sidecar.
 static STOP_SIGNAL: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn handle_stop_signal(_sig: libc::c_int) {
-    STOP_SIGNAL.store(true, Ordering::SeqCst);
-}
-
 /// Compute the supervisor deadline for a timeout in seconds. `0` means
 /// "no timeout" (unlimited) and yields `None`.
 fn deadline_for(timeout_secs: u64) -> Option<Instant> {
@@ -219,11 +216,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
 
     // Install signal handlers early so a `kill` (SIGTERM/SIGINT) drains the
     // loop and runs the same cleanup as a graceful stop.
-    unsafe {
-        let handler = handle_stop_signal as extern "C" fn(libc::c_int);
-        libc::signal(libc::SIGTERM, handler as libc::sighandler_t);
-        libc::signal(libc::SIGINT, handler as libc::sighandler_t);
-    }
+    process::install_stop_handler(&STOP_SIGNAL);
 
     // Reject an empty sandbox name before touching the filesystem: `join("")`
     // resolves to the sandboxes root, so the sandbox would share its config,
@@ -237,9 +230,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // Detach from the parent process group unless the caller owns us
     // (`nanosb supervise --foreground` keeps us in the caller's tree).
     if !args.foreground {
-        unsafe {
-            libc::setsid();
-        }
+        process::detach_current_process();
     }
 
     let sandbox_dir = sandboxes_root().join(&args.sandbox_name);
@@ -252,7 +243,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     });
 
     // Set 0700 on sandbox dir
-    let _ = std::fs::set_permissions(&sandbox_dir, std::fs::Permissions::from_mode(0o700));
+    let _ = sys::restrict_to_user(&sandbox_dir, true);
 
     // Parse config
     let config: SandboxConfig = match serde_json::from_str(&args.config_json) {
@@ -380,7 +371,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             error!("Failed to open console log: {}", e);
             std::process::exit(1);
         });
-    let _ = std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o600));
+    let _ = sys::restrict_to_user(&log_path, false);
 
     // Shared state between threads
     let scrollback = Arc::new(Mutex::new(ScrollbackRing::new(SCROLLBACK_CAPACITY)));
@@ -405,15 +396,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
 
     // Start control socket listener
     let control_sock_path = sandbox_dir.join("control.sock");
-    let _ = std::fs::remove_file(&control_sock_path);
-    let listener = match UnixListener::bind(&control_sock_path) {
-        Ok(l) => {
-            let _ = std::fs::set_permissions(
-                &control_sock_path,
-                std::fs::Permissions::from_mode(0o600),
-            );
-            Some(l)
-        }
+    // `bind` replaces a stale endpoint and restricts it to the current user.
+    let listener = match LocalListener::bind(&control_sock_path) {
+        Ok(l) => Some(l),
         Err(e) => {
             error!(
                 "Failed to bind control socket: {} — continuing without control socket",
@@ -446,7 +431,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         ),
     ];
 
-    let _accept_thread = listener.map(|listener| {
+    let accept_thread = listener.map(|listener| {
         let running = running.clone();
         let stop_requested = stop_requested.clone();
         let force_stop = force_stop.clone();
@@ -511,7 +496,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                     if let Some(runtime) = sb.runtime_ref() {
                         // A SIGSTOPped VMM defers SIGTERM; SIGCONT first so the
                         // graceful stop is not stalled for the full kill timeout.
-                        let _ = runtime.signal(sb.id(), libc::SIGCONT);
+                        let _ = runtime.resume(sb.id());
                     }
                     let _ = rt.block_on(sb.stop());
                 }
@@ -613,6 +598,12 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
 
     // Cleanup
     running.store(false, Ordering::SeqCst);
+    // Wake the blocking `accept` so the accept thread sees `running == false`,
+    // exits and drops the listener (closing the control endpoint promptly, as
+    // the old non-blocking poll did) instead of serving a late connection.
+    if accept_thread.is_some() {
+        let _ = LocalStream::connect(&control_sock_path);
+    }
     if let Some(tx) = restart_reply.lock().unwrap().take() {
         let _ = tx.send(Err("sandbox is stopping".to_string()));
     }
@@ -622,7 +613,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         if let Some(sb) = guard.as_mut() {
             if force {
                 if let Some(runtime) = sb.runtime_ref() {
-                    if let Err(e) = runtime.signal(sb.id(), libc::SIGKILL) {
+                    if let Err(e) = runtime.stop_vm(sb.id(), StopKind::Force) {
                         tracing::warn!("force kill failed for '{}': {e}", args.sandbox_name);
                     }
                 }
@@ -692,7 +683,7 @@ fn wait_for_guest_exec(sandbox_dir: &Path, config: &runtime::config::SandboxConf
     let deadline = Instant::now() + Duration::from_secs(30);
     // A stale socket file from the previous VM may still exist, so probe with a
     // real connect instead of an existence check.
-    while std::os::unix::net::UnixStream::connect(&exec_sock).is_err() {
+    while LocalStream::connect(&exec_sock).is_err() {
         if Instant::now() > deadline {
             break;
         }
@@ -797,7 +788,7 @@ fn write_state(sandbox_dir: &Path, state: &SupervisorState) {
         // rather than a truncated file.
         let tmp_path = sandbox_dir.join("state.json.tmp");
         if std::fs::write(&tmp_path, &json).is_ok() {
-            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+            let _ = sys::restrict_to_user(&tmp_path, false);
             let _ = std::fs::rename(&tmp_path, &state_path);
         }
     }
@@ -845,11 +836,7 @@ fn dir_size(path: &std::path::Path) -> u64 {
 }
 
 fn pid_alive(pid: i32) -> bool {
-    let rc = unsafe { libc::kill(pid, 0) };
-    if rc == 0 {
-        return true;
-    }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    process::is_alive(pid)
 }
 
 /// Decode a `waitpid` status into a deterministic exit code: `128 + signal`
@@ -1050,7 +1037,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
 }
 
 fn accept_connections(
-    listener: &UnixListener,
+    listener: &LocalListener,
     running: Arc<AtomicBool>,
     stop_requested: Arc<AtomicBool>,
     force_stop: Arc<AtomicBool>,
@@ -1070,8 +1057,9 @@ fn accept_connections(
     restart_reply: RestartReply,
     sandbox: Arc<Mutex<Option<RuntimeSandbox>>>,
 ) {
-    listener.set_nonblocking(true).ok();
-
+    // `accept` blocks; shutdown wakes it with a throwaway connection (see
+    // `run_supervisor`). Anything accepted once `running` is false is closed
+    // unanswered and the loop exits, dropping the listener.
     let started_at = started_at.to_string();
     let config_hash = config_hash.to_string();
     let sandbox_name = sandbox_name.to_string();
@@ -1083,8 +1071,11 @@ fn accept_connections(
         }
 
         match listener.accept() {
-            Ok((stream, addr)) => {
-                debug!("Control connection from {:?}", addr);
+            Ok(stream) => {
+                if !running.load(Ordering::SeqCst) {
+                    break;
+                }
+                debug!("Control connection accepted");
                 let scrollback = scrollback.clone();
                 let running = running.clone();
                 let stop_requested = stop_requested.clone();
@@ -1142,7 +1133,7 @@ fn accept_connections(
 }
 
 fn handle_connection(
-    mut stream: UnixStream,
+    mut stream: LocalStream,
     _running: &AtomicBool,
     stop_requested: &AtomicBool,
     force_stop: &AtomicBool,
@@ -1162,8 +1153,6 @@ fn handle_connection(
     restart_reply: RestartReply,
     sandbox: Arc<Mutex<Option<RuntimeSandbox>>>,
 ) {
-    let _ = stream.set_nonblocking(false);
-
     // Check peer credentials (same UID only)
     #[cfg(target_os = "macos")]
     {
@@ -1663,6 +1652,7 @@ mod tests {
         assert_eq!(reconciled, state);
     }
 
+    #[cfg(unix)]
     #[test]
     fn reconcile_marks_dead_running_pid_as_stopped() {
         let mut child = std::process::Command::new("sh")
@@ -1679,6 +1669,7 @@ mod tests {
         assert!(reconciled.exited_at_ms.is_some());
     }
 
+    #[cfg(unix)]
     #[test]
     fn reconcile_uses_128_plus_signal_for_killed_zombie() {
         // A zombie killed by SIGKILL must reconcile to 137 (128 + SIGKILL).

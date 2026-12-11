@@ -61,32 +61,38 @@ pub fn spawn_supervisor_with_pid(
 
 /// Spawn the supervisor as a live child of the caller (no `setsid`, no `drop`),
 /// so an external parent (the shim) owns and reaps it. Used by
-/// `nanosb supervise --foreground`.
-pub fn spawn_supervisor_foreground(sp: &SupervisorSpawn) -> anyhow::Result<std::process::Child> {
-    spawn_supervisor_child(sp, true)
+/// `nanosb supervise --foreground`. Keep the returned guard for as long as the
+/// child lives: it ties the child's lifetime to the caller where the OS needs it.
+pub fn spawn_supervisor_foreground(
+    sp: &SupervisorSpawn,
+) -> anyhow::Result<(
+    std::process::Child,
+    nanosb_platform::process::OwnedChildGuard,
+)> {
+    let mut child = spawn_supervisor_child(sp, true)?;
+    match nanosb_platform::process::own_child(&child) {
+        Ok(guard) => Ok((child, guard)),
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            nanosb_host::capacity::release_reservation(&sp.name);
+            Err(anyhow::anyhow!(
+                "failed to take ownership of supervisor: {e}"
+            ))
+        }
+    }
 }
 
 /// Map a `wait()` status to the task exit code: the exit code, or `128 + signal`
 /// when the process was killed by a signal (the #164 contract).
 pub fn exit_code_from_status(status: std::process::ExitStatus) -> i32 {
-    if let Some(code) = status.code() {
-        return code;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(sig) = status.signal() {
-            return 128 + sig;
-        }
-    }
-    -1
+    nanosb_platform::process::contract_exit_code(status)
 }
 
 fn spawn_supervisor_child(
     sp: &SupervisorSpawn,
     foreground: bool,
 ) -> anyhow::Result<std::process::Child> {
-    use std::os::unix::fs::PermissionsExt;
     // Tests run under the cargo test harness binary, which does not know the
     // `__supervise` subcommand. Honor NANOSB_BINARY_PATH (as the runtime does)
     // so tests can spawn the real nanosb binary.
@@ -107,13 +113,17 @@ fn spawn_supervisor_child(
     std::fs::write(&origin_path, &sp.origin_json)?;
     let supervisor_log_path = sp.sandbox_dir.join("logs").join("supervisor.log");
     let supervisor_log = std::fs::File::create(&supervisor_log_path)?;
-    for path in [
-        &config_path,
-        &deploy_path,
-        &origin_path,
-        &supervisor_log_path,
-    ] {
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for path in [
+            &config_path,
+            &deploy_path,
+            &origin_path,
+            &supervisor_log_path,
+        ] {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+        }
     }
     let supervisor_log_err = supervisor_log.try_clone()?;
 
@@ -135,6 +145,8 @@ fn spawn_supervisor_child(
         .stderr(std::process::Stdio::from(supervisor_log_err));
     if foreground {
         cmd.arg("--foreground");
+    } else {
+        nanosb_platform::process::configure_detached(&mut cmd);
     }
     match cmd.spawn() {
         Ok(child) => Ok(child),
@@ -221,9 +233,7 @@ pub fn materialize_plan(
     // Agent state dirs hold session state and tokens, so keep them private
     // (0700). OmO's device service refuses a state dir that other users can
     // read (`insecure_state_dir`), which otherwise breaks its sign-in.
-    #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let state = sandbox_dir.join("state");
         let mut state_dirs: Vec<&std::path::Path> = Vec::new();
         state_dirs.push(&state);
@@ -241,7 +251,7 @@ pub fn materialize_plan(
         }
         for dir in state_dirs {
             if dir.exists() {
-                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+                nanosb_platform::sys::restrict_to_user(dir, true)?;
             }
         }
     }
@@ -478,6 +488,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&sandbox_dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn materialize_writes_agent_config_byte_identical_with_0644() {
         use std::os::unix::fs::PermissionsExt;
@@ -514,6 +525,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&sandbox_dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn materialize_keeps_state_dirs_private_0700() {
         use std::os::unix::fs::PermissionsExt;
@@ -551,6 +563,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&sandbox_dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn materialize_keeps_all_oh_my_state_dirs_private() {
         use std::os::unix::fs::PermissionsExt;
@@ -598,6 +611,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn foreground_spawn_is_reapable_and_maps_exit_code() {
         use std::os::unix::fs::PermissionsExt;
@@ -618,7 +632,7 @@ mod tests {
             origin_json: "{}".to_string(),
             timeout_secs: 1,
         };
-        let mut child = spawn_supervisor_foreground(&sp).unwrap();
+        let (mut child, _owned) = spawn_supervisor_foreground(&sp).unwrap();
         let status = child.wait().unwrap();
         assert_eq!(exit_code_from_status(status), 7);
         assert!(sp.sandbox_dir.join("logs/supervisor.log").exists());
