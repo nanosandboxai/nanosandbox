@@ -144,9 +144,15 @@ states in the gallery; the doc comment at the top of its file is the API.
   filtered paste, drop or fill the value lands one task later: tests wait
   for it (`expect.poll`, Playwright's `toHaveValue`). Without execCommand,
   when it refuses, or when the field lost the focus meanwhile (focus is
-  never taken back), the text is set directly, with no undo step. Covered in Chromium by `desktop/e2e/kit-undo.spec.ts`; WebKit (the
-  macOS WebView) supports the same `execCommand("insertText")` on inputs
-  but is not run by the suite. `required`,
+  never taken back), the text is set directly, with no undo step. Covered
+  in Chromium and WebKit (the macOS WebView) by `desktop/e2e/kit-undo.spec.ts`
+  (Playwright's `webkit` project), with a drop at the drop point and a
+  decimal's pasted `,`; overlay focus trapping by `overlay-focus.spec.ts`.
+  Engine limitation: Playwright's WebKit keeps a whole test's edits in one
+  undo group (its synthetic keys never close one, so even typing split by an
+  arrow key undoes at once); there the suite checks that the kit's insert is
+  on the undo stack (⌘Z takes it out, ⌘⇧Z puts it back), not where a step
+  ends. `required`,
   `maxlength`, `min` / `max` (number kinds) and the `validate(value) => string`
   hook (field-specific rules; "" when fine) are checked in that order by
   `fieldProblem(value, rules)` (exported from `text-field`, so an app can

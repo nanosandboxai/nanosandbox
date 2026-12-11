@@ -13,4 +13,5 @@ if (agent) {
   ];
 }
 for (const field of document.querySelectorAll("nsb-text-field")) field.label = field.id;
+document.querySelector<HTMLElement>("#drag")?.addEventListener("dragstart", (e) => e.dataTransfer?.setData("text/plain", "5x6"));
 document.body.dataset.ready = "true";

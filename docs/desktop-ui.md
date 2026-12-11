@@ -268,7 +268,11 @@ Playwright stub (`desktop/e2e/support/`). Tests never touch the real HOME,
   host; the host's `label` carries the name.
 - Overlay `close` does not bubble: listen on the dialog or sheet itself.
 - Native form behaviour (submit, reset, fieldset) is only verified in browsers
-  (`desktop/e2e/kit-form.spec.ts`, Chromium).
+  (`desktop/e2e/kit-form.spec.ts`, Chromium and WebKit).
+- Playwright's `webkit` project (the macOS WebView's engine) runs the field
+  behaviour, overlay focus, toast-over-dialog and combobox specs; its undo
+  keeps a whole test in one group, so there only "the insert is undoable" is
+  checked (`ui/README.md`).
 - Enter in a kit text field does not submit its `<form>` (the input is in the
   field's shadow root): handle Enter on the field and call `form.requestSubmit()`.
 - In Playwright, content slotted into a kit host is not inside the host's inner

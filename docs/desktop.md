@@ -68,7 +68,7 @@ npm --prefix desktop run tauri dev        # app + vite dev server (hot reload)
 # Tests
 cargo test -p nanosb-desktop              # Rust core (no VM)
 npm --prefix desktop test                 # Vitest (components)
-npm --prefix desktop run test:e2e         # Playwright, vite + test-only IPC stub (no Tauri, no VM)
+npm --prefix desktop run test:e2e         # Playwright, vite + test-only IPC stub (no Tauri, no VM); Chromium + WebKit (field/overlay specs)
 npm --prefix desktop run build            # type-check + production frontend build
 ```
 

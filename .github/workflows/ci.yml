@@ -193,9 +193,11 @@ jobs:
         run: npm --prefix desktop run build
 
       # Screen flows against vite + the dev-only mock IPC (no Tauri, no VM).
-      - name: Install Playwright browser
+      # Chromium runs every spec; WebKit (the macOS WebView's engine) the
+      # field and overlay specs (playwright.config.ts `webkit` project).
+      - name: Install Playwright browsers
         working-directory: desktop
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps chromium webkit
 
       - name: Browser tests (Playwright)
         run: npm --prefix desktop run test:e2e

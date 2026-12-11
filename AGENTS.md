@@ -69,7 +69,8 @@ npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build
 # Desktop app: browser tests (Playwright, against its own `vite` on port 1431,
 # never the `tauri dev` server on 1420, + a test-only IPC stub
 # injected by desktop/e2e/support — the app itself has no mock;
-# needs Playwright's Chromium: `npx --prefix desktop playwright install chromium`)
+# needs Playwright's Chromium and WebKit: `npx --prefix desktop playwright install chromium webkit`;
+# the `webkit` project runs the field/overlay specs: `--project=webkit`)
 npm --prefix desktop run test:e2e
 
 # Format and lint

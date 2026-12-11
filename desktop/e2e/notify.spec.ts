@@ -45,8 +45,9 @@ test("an_action_failure_is_one_toast_bottom_right_and_a_bell_entry", async ({ pa
   await expect(toasts(page)).toHaveCount(0);
 });
 
-test("an_error_toast_copies_its_raw_details", async ({ page, context }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+test("an_error_toast_copies_its_raw_details", async ({ page, context, browserName }) => {
+  // WebKit has no clipboard-write permission (writing needs none there).
+  await context.grantPermissions(browserName === "webkit" ? ["clipboard-read"] : ["clipboard-read", "clipboard-write"]);
   await openScreen(page, "sb");
   const view = page.locator("nsb-sandboxes");
   await view.getByRole("button", { name: "Kill web-preview" }).click();

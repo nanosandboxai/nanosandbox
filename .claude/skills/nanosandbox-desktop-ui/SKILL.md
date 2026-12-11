@@ -256,7 +256,11 @@ Every input says what it holds, and a wrong value is never quietly replaced.
   host (`nsb-icon-button`, `nsb-button`); give the host a `label`.
 - Overlay `close` does not bubble: listen on the dialog or sheet itself.
 - Native form behaviour (submit, reset, fieldset) is verified in browsers only,
-  not in happy-dom (`desktop/e2e/kit-form.spec.ts` covers it in Chromium).
+  not in happy-dom (`desktop/e2e/kit-form.spec.ts` covers it in Chromium and
+  WebKit).
+- WebKit (the macOS WebView): field, overlay, toast and combobox specs also
+  run in Playwright's `webkit` project (`--project=webkit`); a new spec of
+  that kind goes into its `testMatch` in `desktop/playwright.config.ts`.
 - Enter in a kit text field does not submit its `<form>` (the input is in the
   field's shadow root): handle Enter on the field and call `form.requestSubmit()`.
 - Playwright: content slotted into a kit host is not inside the host's inner

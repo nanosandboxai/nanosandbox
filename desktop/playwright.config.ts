@@ -8,6 +8,8 @@ import { defineConfig } from "@playwright/test";
 // server on this port.
 const PORT = 1431;
 
+
+
 export default defineConfig({
   testDir: "e2e",
   globalSetup: "./e2e/support/global-setup.ts",
@@ -18,6 +20,18 @@ export default defineConfig({
     baseURL: `http://localhost:${PORT}`,
     viewport: { width: 1180, height: 720 }
   },
+  projects: [
+    // The default: every spec, parity captures included.
+    { name: "chromium", use: { browserName: "chromium" } },
+    // The macOS app runs in WKWebView: the field behaviour (filtering, undo,
+    // drop, validation kinds), overlay focus, toasts over dialogs and the
+    // combobox popover also run in WebKit. `npx playwright test --project=webkit`.
+    {
+      name: "webkit",
+      use: { browserName: "webkit" },
+      testMatch: ["kit-undo.spec.ts", "kit-form.spec.ts", "overlay-focus.spec.ts", "confirms.spec.ts", "notify.spec.ts", "new-agent.spec.ts"]
+    }
+  ],
   webServer: {
     command: `npx vite --port ${PORT} --strictPort`,
     url: `http://localhost:${PORT}`,
