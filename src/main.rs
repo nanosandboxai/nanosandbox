@@ -2493,7 +2493,10 @@ mod cli {
                 .filter_map(|p| p.clone_path.clone())
                 .collect();
 
+        let layout = sandbox::ProjectMount::detect(&canonical_path)
+            .map_err(|e| anyhow::anyhow!("cannot read {}: {}", project_path.display(), e))?;
         let mut cleaned = 0;
+        let mut kept = 0;
         if let Ok(entries) = std::fs::read_dir(&clones) {
             for entry in entries {
                 let entry = entry?;
@@ -2510,69 +2513,28 @@ mod cli {
                         println!("Would clean clone: {}", entry.file_name().to_string_lossy());
                         continue;
                     }
-                    if !nanosb_cli::gitcmd::has_real_git_dir(&clone_path) {
-                        println!(
-                            "Skipping clone with non-real .git (symlink/corrupt): {}",
-                            entry.file_name().to_string_lossy()
-                        );
-                        continue;
-                    }
                     println!(
                         "Cleaning up stale clone: {}",
                         entry.file_name().to_string_lossy()
                     );
-
-                    // Detect the branch name from the clone
-                    let branch_output = nanosb_cli::gitcmd::host_git()
-                        .args(["rev-parse", "--abbrev-ref", "HEAD"])
-                        .current_dir(&clone_path)
-                        .output();
-                    let branch_name = branch_output
-                        .ok()
-                        .filter(|o| o.status.success())
-                        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-
-                    // Auto-commit any uncommitted changes
-                    let status_output = nanosb_cli::gitcmd::host_git()
-                        .args(["status", "--porcelain"])
-                        .current_dir(&clone_path)
-                        .output();
-                    if let Ok(status_out) = status_output {
-                        let status_text = String::from_utf8_lossy(&status_out.stdout);
-                        if !status_text.trim().is_empty() {
-                            println!("  Auto-committing uncommitted changes...");
-                            let _ = nanosb_cli::gitcmd::host_git()
-                                .args(["add", "-A"])
-                                .current_dir(&clone_path)
-                                .output();
-                            let _ = nanosb_cli::gitcmd::host_git()
-                                .args(["commit", "-m", "nanosb: auto-save on cleanup"])
-                                .current_dir(&clone_path)
-                                .env("GIT_AUTHOR_NAME", "nanosandbox")
-                                .env("GIT_AUTHOR_EMAIL", "nanosandbox@localhost")
-                                .env("GIT_COMMITTER_NAME", "nanosandbox")
-                                .env("GIT_COMMITTER_EMAIL", "nanosandbox@localhost")
-                                .output();
+                    // Auto-commit, fetch back and remove, as a teardown does:
+                    // each sub-clone of a multi-repo project on its own; the
+                    // ref is the sandbox's own `refs/nanosb/<id>` or a new
+                    // `refs/nanosb/<id>-moved-<n>`, never one named after the
+                    // clone's HEAD (that may be another sandbox's). A clone
+                    // whose work could not all be saved is kept.
+                    match sandbox::project::save_leftover_clone(&layout, &clone_path) {
+                        Ok(notes) => {
+                            for note in notes {
+                                println!("  {}", note);
+                            }
+                            cleaned += 1;
+                        }
+                        Err(why) => {
+                            println!("  Kept: {}", why);
+                            kept += 1;
                         }
                     }
-
-                    // Fetch the clone branch back to the source under a namespaced
-                    // ref (never refs/heads/*, so user branches are not clobbered).
-                    if let Some(ref branch) = branch_name {
-                        let short_id = branch
-                            .trim_start_matches("refs/heads/")
-                            .trim_start_matches("nanosb/");
-                        let nanosb_ref = format!("refs/nanosb/{}", short_id);
-                        let refspec = format!("+refs/heads/{}:{}", branch, nanosb_ref);
-                        let _ = nanosb_cli::gitcmd::host_git()
-                            .args(["fetch", &clone_path.to_string_lossy(), &refspec])
-                            .current_dir(&project_path)
-                            .output();
-                    }
-
-                    // Remove the clone directory
-                    std::fs::remove_dir_all(&clone_path).ok();
-                    cleaned += 1;
                 }
             }
         }
@@ -2603,6 +2565,12 @@ mod cli {
         }
 
         println!("\nCleaned up {} clone(s).", cleaned);
+        if kept > 0 {
+            println!(
+                "Kept {} clone(s) whose work could not all be saved (see above).",
+                kept
+            );
+        }
         Ok(())
     }
 

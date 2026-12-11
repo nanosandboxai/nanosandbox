@@ -659,6 +659,15 @@ deleted, or whose work could not be fetched, is kept (the message names its
 path and why) while the other repositories of a multi-repo project are still
 saved and removed.
 
+`nanosb cleanup` saves each leftover clone the same way before removing it:
+uncommitted changes are auto-committed, the sandbox's own branch
+(`nanosb/<id>`) is fetched to `refs/nanosb/<id>`, and a HEAD the agent moved
+elsewhere (or a branch named by hand) is saved under a new
+`refs/nanosb/<id>-moved-<n>`. It never writes a ref named after the clone's
+HEAD (`refs/nanosb/main` may be another sandbox's work). Each sub-repo of a
+multi-repo clone is handled on its own, and a clone whose work could not all
+be saved is kept and listed ("Kept: …"), together with the folder holding it.
+
 Housekeeping: `/disk` shows state usage and `/gc` reclaims dead supervisor dirs,
 both under `$NANOSB_HOME` (default `~/.nanosandbox`); `/gc` checks each
 sandbox's liveness in the same directory it would remove, and `nanosb gc` /
