@@ -76,6 +76,18 @@ in `crates/runtime/src/lib.rs`.
 - **Linux x86_64**: Live-verified on KVM. Requires `/dev/kvm` accessible to the user.
 - **Windows**: archived (see the `archive/windows-track` branch).
 
+### Registry TLS trust
+
+Image pulls verify registry certificates against an explicit root store: the
+OS trust store (macOS keychains with their trust settings; on Linux the
+system CA bundle, or `SSL_CERT_FILE` / `SSL_CERT_DIR`), so corporate or
+locally added CAs work. When the OS set is empty or cannot be loaded, the
+bundled Mozilla roots are used. The same code serves every front door
+(`nanosb pull`/`run`, `nanosb supervise`, the `nanosb-runtime` helper and the
+desktop app). Pulls no longer use the macOS platform verifier, so revocation
+is not checked through the OS; a registry configured with `skip_tls_verify`
+still skips verification. See `crates/runtime/src/tls_roots.rs`.
+
 ## Build Instructions
 
 ### Prerequisites

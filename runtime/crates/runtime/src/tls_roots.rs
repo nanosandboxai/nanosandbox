@@ -1,0 +1,127 @@
+//! The TLS trust store image pulls verify registries against.
+//!
+//! Every OCI client gets an explicit root store (`tls_certs_only`), so
+//! `reqwest` verifies with rustls' WebPKI verifier and never builds the
+//! platform verifier. On macOS that verifier calls `SecPolicyCreateSSL` per
+//! handshake, and `security-framework` panics ("Attempted to create a NULL
+//! object.") when it returns NULL, which crashed every pull in the
+//! desktop-started helper.
+//!
+//! Roots: the OS trust store (`rustls-native-certs`: the macOS keychains with
+//! their trust settings, or the Linux CA bundle / `SSL_CERT_FILE` /
+//! `SSL_CERT_DIR`), so locally added and corporate CAs keep working. When the
+//! OS set is empty or cannot be loaded, the Mozilla root set
+//! (`webpki-root-certs`) is used instead. Load errors are logged, never fatal.
+
+use oci_client::client::{Certificate, CertificateEncoding};
+use rustls_pki_types::CertificateDer;
+use std::sync::OnceLock;
+use tracing::{debug, warn};
+
+/// Where the trusted roots came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RootSource {
+    /// The OS trust store.
+    Os,
+    /// The bundled Mozilla root set (the OS set was empty or unloadable).
+    Bundled,
+}
+
+static ROOTS: OnceLock<Vec<Certificate>> = OnceLock::new();
+
+/// The roots every image-pull client trusts (DER), loaded on first use.
+/// Never empty.
+pub fn registry_roots() -> Vec<Certificate> {
+    ROOTS
+        .get_or_init(|| {
+            let os = std::panic::catch_unwind(load_os_roots).unwrap_or_else(|_| {
+                warn!("Loading the OS trust store panicked; using the bundled roots");
+                Vec::new()
+            });
+            let (source, certs) = choose_roots(os);
+            debug!(
+                "Image pulls trust {} root certificates ({:?})",
+                certs.len(),
+                source
+            );
+            certs
+        })
+        .clone()
+}
+
+/// The OS roots that rustls accepts as trust anchors; load errors are logged.
+fn load_os_roots() -> Vec<CertificateDer<'static>> {
+    let result = rustls_native_certs::load_native_certs();
+    for e in &result.errors {
+        warn!("Could not load an OS root certificate: {e}");
+    }
+    result.certs
+}
+
+/// Keeps the OS roots rustls can use; falls back to the bundled set when none
+/// are left.
+fn choose_roots(os: Vec<CertificateDer<'static>>) -> (RootSource, Vec<Certificate>) {
+    let usable: Vec<Certificate> = os.into_iter().filter_map(usable_root).collect();
+    if !usable.is_empty() {
+        return (RootSource::Os, usable);
+    }
+    warn!("No usable OS root certificates; using the bundled Mozilla roots");
+    let bundled = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .cloned()
+        .filter_map(usable_root)
+        .collect();
+    (RootSource::Bundled, bundled)
+}
+
+/// `Some` when rustls accepts `der` as a trust anchor. One bad OS certificate
+/// must not fail the client build: `reqwest` rejects the whole list then, and
+/// `oci-client` would fall back to a default client (platform verifier).
+fn usable_root(der: CertificateDer<'static>) -> Option<Certificate> {
+    let mut probe = rustls::RootCertStore::empty();
+    match probe.add(der.clone()) {
+        Ok(()) => Some(Certificate {
+            encoding: CertificateEncoding::Der,
+            data: der.as_ref().to_vec(),
+        }),
+        Err(e) => {
+            debug!("Skipping an OS root certificate rustls cannot use: {e}");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roots_are_never_empty() {
+        assert!(!registry_roots().is_empty());
+    }
+
+    #[test]
+    fn an_empty_os_store_falls_back_to_the_bundled_roots() {
+        let (source, certs) = choose_roots(Vec::new());
+        assert_eq!(source, RootSource::Bundled);
+        assert_eq!(certs.len(), webpki_root_certs::TLS_SERVER_ROOT_CERTS.len());
+    }
+
+    #[test]
+    fn unusable_os_certificates_are_skipped_not_fatal() {
+        let garbage = CertificateDer::from(vec![0x30, 0x03, 0x02, 0x01, 0x00]);
+        let good = webpki_root_certs::TLS_SERVER_ROOT_CERTS[0].clone();
+        let (source, certs) = choose_roots(vec![garbage, good.clone()]);
+        assert_eq!(source, RootSource::Os);
+        assert_eq!(certs.len(), 1);
+        assert_eq!(certs[0].data, good.as_ref());
+    }
+
+    #[test]
+    fn only_garbage_from_the_os_falls_back_to_the_bundled_roots() {
+        let garbage = CertificateDer::from(vec![0x01, 0x02]);
+        let (source, certs) = choose_roots(vec![garbage]);
+        assert_eq!(source, RootSource::Bundled);
+        assert!(!certs.is_empty());
+    }
+}

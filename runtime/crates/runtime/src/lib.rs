@@ -49,6 +49,7 @@ pub mod oci;
 pub mod registry;
 pub mod runtime;
 pub mod sandbox;
+mod tls_roots;
 
 // Re-exports
 pub use auth::CredentialStore;

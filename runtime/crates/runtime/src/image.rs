@@ -364,6 +364,23 @@ pub struct ImageInfo {
     pub config_digest: String,
 }
 
+/// Builds an OCI client that verifies registries against the explicit trust
+/// store of [`crate::tls_roots`] (`tls_certs_only`), so `reqwest` never builds
+/// its platform verifier. A config that cannot be built is an error, never
+/// `oci-client`'s silent fallback to a default client.
+fn build_client(config: ClientConfig) -> Result<Client> {
+    Client::try_from(with_explicit_roots(config))
+        .map_err(|e| Error::OciRegistry(format!("Could not set up the registry client: {e}")))
+}
+
+/// `config` trusting only the explicit roots. A non-empty `tls_certs_only` is
+/// what makes `reqwest` (0.13, rustls) use the WebPKI verifier instead of the
+/// platform one.
+fn with_explicit_roots(mut config: ClientConfig) -> ClientConfig {
+    config.tls_certs_only = crate::tls_roots::registry_roots();
+    config
+}
+
 /// Manages OCI images
 #[allow(dead_code)]
 pub struct ImageManager {
@@ -409,7 +426,7 @@ impl ImageManager {
             platform_resolver: Some(create_platform_resolver()),
             ..Default::default()
         };
-        let default_client = Client::new(config);
+        let default_client = build_client(config)?;
 
         // Create per-registry clients for special configurations
         let mut registry_clients = HashMap::new();
@@ -426,20 +443,20 @@ impl ImageManager {
                 accept_invalid_certificates: reg_config.skip_tls_verify,
                 ..Default::default()
             };
-            registry_clients.insert(reg_config.host.clone(), Client::new(client_config));
+            registry_clients.insert(reg_config.host.clone(), build_client(client_config)?);
         }
 
         // Auto-configure HTTP for localhost registries (common dev pattern)
         for port in &["5000", "5050", "5001"] {
             let host = format!("localhost:{}", port);
-            registry_clients.entry(host).or_insert_with(|| {
+            if let std::collections::hash_map::Entry::Vacant(slot) = registry_clients.entry(host) {
                 let localhost_config = ClientConfig {
                     protocol: ClientProtocol::Http,
                     platform_resolver: Some(create_platform_resolver()),
                     ..Default::default()
                 };
-                Client::new(localhost_config)
-            });
+                slot.insert(build_client(localhost_config)?);
+            }
         }
 
         // Load credentials or use provided
@@ -1770,6 +1787,52 @@ pub struct PulledImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pull_clients_trust_only_the_explicit_roots() {
+        for config in [
+            ClientConfig::default(),
+            ClientConfig {
+                protocol: ClientProtocol::Http,
+                ..Default::default()
+            },
+            ClientConfig {
+                accept_invalid_certificates: true,
+                ..Default::default()
+            },
+        ] {
+            let config = with_explicit_roots(config);
+            // Non-empty `tls_certs_only` keeps reqwest off its platform verifier.
+            assert!(!config.tls_certs_only.is_empty());
+            assert!(config.extra_root_certificates.is_empty());
+            build_client(config).expect("pull client builds");
+        }
+    }
+
+    #[test]
+    fn image_manager_builds_every_registry_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let registries = vec![
+            RegistryConfig {
+                host: "registry.example:5443".into(),
+                insecure: false,
+                skip_tls_verify: true,
+            },
+            RegistryConfig {
+                host: "plain.example".into(),
+                insecure: true,
+                skip_tls_verify: false,
+            },
+        ];
+        let mgr = ImageManager::with_options(
+            dir.path().to_path_buf(),
+            Some(CredentialStore::empty()),
+            registries,
+        )
+        .expect("image manager builds");
+        assert!(mgr.registry_clients.contains_key("registry.example:5443"));
+        assert!(mgr.registry_clients.contains_key("localhost:5000"));
+    }
 
     #[test]
     fn test_image_ref_parse() {

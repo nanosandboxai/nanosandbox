@@ -48,6 +48,11 @@ A pull progress event is `{ layer, current, total, done }` per layer.
   removal takes it exclusively (waiting up to 10 s for running pulls, then
   answering "the image cache is busy"), so a pull can never count a blob as
   cached that a removal then deletes.
+- **Registry TLS trust.** Every pull (helper, `nanosb pull`/`run`, `nanosb
+  supervise`) verifies registry certificates against the OS trust store
+  (macOS keychains, the Linux CA bundle or `SSL_CERT_FILE` / `SSL_CERT_DIR`),
+  so corporate CAs work; when that set is empty or unreadable, the bundled
+  Mozilla roots are used.
 
 The full wire definition is in the repository's
 `docs/protocol/protocol.md` (§ images).
