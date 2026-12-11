@@ -88,6 +88,32 @@ desktop app). Pulls no longer use the macOS platform verifier, so revocation
 is not checked through the OS; a registry configured with `skip_tls_verify`
 still skips verification. See `crates/runtime/src/tls_roots.rs`.
 
+### Root filesystem cache
+
+Every sandbox gets its own rootfs (`bundles/<id>/rootfs` under the image
+cache, `~/.nanosandbox`), built from the image layers in order. OCI
+whiteouts are applied while extracting (`.wh.<name>` deletes `<name>` from
+lower layers, `.wh..wh..opq` empties the directory of lower-layer content)
+and are never written, and a whiteout never acts through a symlink. Each
+entry's image uid/gid/mode is stored in the `user.containers.override_stat`
+xattr on macOS, which libkrun's virtiofs reports to the guest; on the host
+every file stays readable (and every directory writable) by its owner, so a
+`0000` file in the image reads as `0400` on Linux.
+
+The first create of an image extracts it once into the rootfs cache,
+`extracted/<image config digest>/rootfs` plus a `format` stamp. The tree is
+built in a temp dir beside it and renamed into place, so the cache is always
+a pristine extraction (never a sandbox's modified rootfs) and a failed build
+leaves nothing behind; an entry without the current stamp (older versions,
+which kept whiteout files in the tree) is rebuilt. Every create then clones
+the cached tree: APFS `clonefile` on macOS (copy-on-write, about 0.1–0.3 s
+for the 1.2 GB Claude image), a file copy on Linux (`copy_file_range`, which
+reflinks on btrfs/XFS). Extraction streams each layer straight from its blob
+in one pass; it no longer writes decompressed
+`<layer>.tar` files (ones left by older versions are still used, and
+`nanosb cache prune` removes them). Removing the image (`image_remove`) or
+`nanosb cache prune --all` removes the cache entry. See `crates/runtime/src/image.rs` (`create_rootfs`).
+
 ## Build Instructions
 
 ### Prerequisites

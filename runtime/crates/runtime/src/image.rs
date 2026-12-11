@@ -13,7 +13,7 @@ use oci_client::secrets::RegistryAuth;
 use oci_client::{Client, Reference};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -24,54 +24,297 @@ use tar::Archive;
 use tokio::io::AsyncWriteExt;
 use tracing::{debug, error, info, warn};
 
-/// Unpack a tar archive to `dest`.
-fn unpack_archive<R: Read>(archive: &mut Archive<R>, dest: &Path) -> std::io::Result<()> {
-    archive.unpack(dest)
+/// OCI opaque-directory whiteout: hides everything lower layers put in the
+/// directory that holds it.
+const WHITEOUT_OPAQUE: &str = ".wh..wh..opq";
+/// OCI file whiteout prefix: `.wh.<name>` deletes `<name>` from lower layers.
+const WHITEOUT_PREFIX: &str = ".wh.";
+
+/// Format stamp of a rootfs cache entry (`extracted/<digest>/format`). An
+/// entry without this exact stamp (older layouts, which kept whiteout files
+/// in the tree, or a half-written entry) is rebuilt, never cloned.
+const ROOTFS_CACHE_FORMAT: &str = "nanosb-rootfs-cache 2\n";
+
+/// A layer path as plain relative components: `./usr/bin` -> `usr/bin`.
+/// `None` for paths that leave the root (`..`) or carry a prefix; those
+/// entries are skipped, as `tar` itself skips them.
+fn layer_rel_path(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut rel = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Normal(part) => rel.push(part),
+            Component::CurDir | Component::RootDir => {}
+            Component::ParentDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(rel)
 }
 
-/// Set ownership xattrs on all files from a tar archive.
-///
-/// On macOS, virtiofs passthrough cannot use chown/fchownat (Linux-only).
-/// Instead, libkrun's passthrough reads `user.containers.override_stat` xattrs
-/// to override file ownership in stat_common(). This function writes that xattr
-/// for every file in the tar, preserving the original UID/GID from the OCI image.
-///
-/// Called as a second pass after unpack_archive() extracts the files.
-#[cfg(target_os = "macos")]
-fn set_ownership_xattrs<R: Read>(archive: &mut Archive<R>, dest: &Path) {
-    const XATTR_KEY: &str = "user.containers.override_stat";
-
-    let entries = match archive.entries() {
-        Ok(e) => e,
-        Err(e) => {
-            warn!("Failed to read tar entries for xattr pass: {}", e);
-            return;
+/// True when `rel` (relative, normalized) names a path under `root` that is
+/// reached without going through a symlink, so deleting it can never touch
+/// anything outside the rootfs.
+fn reachable_without_symlinks(root: &Path, rel: &Path) -> bool {
+    let mut cur = root.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.file_type().is_symlink() => return false,
+            Ok(_) => {}
+            // Missing: nothing below it to delete, nothing to escape through.
+            Err(_) => return true,
         }
+    }
+    true
+}
+
+/// Delete `root/rel` as a lower-layer path, keeping whatever the current
+/// layer already put there (`touched`: every path the layer extracted so far,
+/// plus all their ancestors). An untouched path is removed whole; a touched
+/// directory keeps its touched children and loses the rest.
+fn remove_lower(root: &Path, rel: &Path, touched: &HashSet<PathBuf>) -> std::io::Result<()> {
+    let path = root.join(rel);
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
     };
-
-    for entry_result in entries {
-        let entry = match entry_result {
-            Ok(e) => e,
-            Err(_) => continue,
+    if !touched.contains(rel) {
+        return if meta.is_dir() {
+            remove_tree(&path)
+        } else {
+            fs::remove_file(&path)
         };
+    }
+    if meta.is_dir() {
+        clear_lower_children(root, rel, touched)?;
+    }
+    Ok(())
+}
 
-        let path = match entry.path() {
-            Ok(p) => dest.join(p),
-            Err(_) => continue,
+/// Opaque whiteout: drop every child of `root/rel` the current layer did not
+/// put there (recursively through directories it did).
+fn clear_lower_children(
+    root: &Path,
+    rel: &Path,
+    touched: &HashSet<PathBuf>,
+) -> std::io::Result<()> {
+    let dir = root.join(rel);
+    let entries = match fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        remove_lower(root, &rel.join(entry.file_name()), touched)?;
+    }
+    Ok(())
+}
+
+/// After an entry is unpacked: keep the host owner able to read it (and to
+/// enter and write a directory), so the tree can be cloned, copied and deleted
+/// as the host user, and record its image ownership/mode for the guest (macOS).
+///
+/// On macOS, libkrun's virtiofs passthrough reports the mode/uid/gid stored in
+/// the `user.containers.override_stat` xattr, so the guest still sees the
+/// image's exact mode; files also get owner write there, which setting the
+/// xattr needs. On Linux a `0000` file becomes `0400` and a `0555` directory
+/// `0755` (the host user owns the tree there anyway).
+fn finish_entry(path: &Path, header: &tar::Header) {
+    let kind = header.entry_type();
+    let mode = header.mode().unwrap_or(0o644);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file_need = if cfg!(target_os = "macos") {
+            0o600
+        } else {
+            0o400
         };
+        let need = if kind.is_dir() {
+            0o700
+        } else if kind.is_file() || kind == tar::EntryType::Continuous {
+            file_need
+        } else {
+            0
+        };
+        if mode & need != need {
+            let perms = fs::Permissions::from_mode((mode & 0o7777) | need);
+            if let Err(e) = fs::set_permissions(path, perms) {
+                warn!("Failed to make {} owner-accessible: {}", path.display(), e);
+            }
+        }
+    }
 
-        if !path.exists() {
+    #[cfg(target_os = "macos")]
+    {
+        const XATTR_KEY: &str = "user.containers.override_stat";
+        let uid = header.uid().unwrap_or(0);
+        let gid = header.gid().unwrap_or(0);
+        let value = format!("{}:{}:{:o}", uid, gid, mode);
+        // `xattr::set` does not follow symlinks.
+        if let Err(e) = xattr::set(path, XATTR_KEY, value.as_bytes()) {
+            tracing::trace!("Failed to set xattr on {}: {}", path.display(), e);
+        }
+    }
+}
+
+/// Apply one image layer (an uncompressed tar stream) onto `dest`, which must
+/// be canonical. One pass over the stream: entries are unpacked (directories
+/// last, so a read-only directory never blocks its children), OCI whiteouts
+/// are applied and never written, and per-entry ownership is recorded.
+fn apply_layer<R: Read>(reader: R, dest: &Path) -> std::io::Result<()> {
+    let mut archive = Archive::new(reader);
+    archive.set_preserve_permissions(cfg!(unix));
+    archive.set_preserve_ownerships(false);
+    archive.set_overwrite(true);
+
+    let mut touched: HashSet<PathBuf> = HashSet::new();
+    let mut directories = Vec::new();
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let Some(rel) = layer_rel_path(&entry.path()?) else {
+            continue;
+        };
+        let name = rel.file_name().map(|n| n.to_string_lossy().into_owned());
+        if let Some(name) = name.as_deref().filter(|n| n.starts_with(WHITEOUT_PREFIX)) {
+            let parent = rel.parent().unwrap_or(Path::new(""));
+            let target = if name == WHITEOUT_OPAQUE {
+                parent.to_path_buf()
+            } else {
+                parent.join(&name[WHITEOUT_PREFIX.len()..])
+            };
+            if !reachable_without_symlinks(dest, &target) {
+                warn!("Skipping whiteout through a symlink: {}", rel.display());
+                continue;
+            }
+            if name == WHITEOUT_OPAQUE {
+                clear_lower_children(dest, &target, &touched)?;
+            } else {
+                remove_lower(dest, &target, &touched)?;
+            }
             continue;
         }
 
-        let header = entry.header();
-        let uid = header.uid().unwrap_or(0);
-        let gid = header.gid().unwrap_or(0);
-        let mode = header.mode().unwrap_or(0o644);
+        for ancestor in rel.ancestors() {
+            if ancestor.as_os_str().is_empty() || !touched.insert(ancestor.to_path_buf()) {
+                break;
+            }
+        }
+        if entry.header().entry_type().is_dir() {
+            directories.push((rel, entry));
+        } else if entry.unpack_in(dest)? {
+            finish_entry(&dest.join(&rel), entry.header());
+        }
+    }
 
-        let xattr_value = format!("{}:{}:{:o}", uid, gid, mode);
-        if let Err(e) = xattr::set(&path, XATTR_KEY, xattr_value.as_bytes()) {
-            tracing::trace!("Failed to set xattr on {}: {}", path.display(), e);
+    // Deepest first, as `tar::Archive::unpack` does: a parent's restrictive
+    // mode is applied only after its children exist.
+    directories.sort_by(|a, b| b.0.cmp(&a.0));
+    for (rel, mut dir) in directories {
+        if dir.unpack_in(dest)? {
+            finish_entry(&dest.join(&rel), dir.header());
+        }
+    }
+    Ok(())
+}
+
+/// Open a layer's uncompressed tar stream: a decompressed `<digest>.tar` left
+/// by older versions, else the blob itself (gzip-decoded when gzipped).
+fn open_layer(blobs_dir: &Path, digest: &str) -> Result<Box<dyn Read + Send>> {
+    let digest_short = digest.strip_prefix("sha256:").unwrap_or(digest);
+    let tar_path = blobs_dir.join(format!("{}.tar", digest_short));
+    if let Ok(file) = File::open(&tar_path) {
+        return Ok(Box::new(file));
+    }
+    let blob_path = blobs_dir.join(digest_short);
+    let mut file = File::open(&blob_path).map_err(|e| {
+        error!("Layer blob not found during rootfs creation: {}", digest);
+        Error::LayerExtractionFailed(format!("Open layer blob {}: {}", blob_path.display(), e))
+    })?;
+    let mut magic = [0u8; 2];
+    let gzipped = file.read_exact(&mut magic).is_ok() && magic == [0x1f, 0x8b];
+    drop(file);
+    let file = File::open(&blob_path).map_err(|e| {
+        Error::LayerExtractionFailed(format!("Open layer blob {}: {}", blob_path.display(), e))
+    })?;
+    let file = std::io::BufReader::new(file);
+    Ok(if gzipped {
+        Box::new(GzDecoder::new(file))
+    } else {
+        Box::new(file)
+    })
+}
+
+/// Extract `layers` (in order) into the empty directory `dest`, creating it.
+fn extract_layers(blobs_dir: &Path, layers: &[String], dest: &Path) -> Result<()> {
+    fs::create_dir_all(dest).map_err(|e| {
+        error!("Failed to create rootfs dir {}: {}", dest.display(), e);
+        Error::LayerExtractionFailed(format!("Create rootfs dir {}: {}", dest.display(), e))
+    })?;
+    let dest = dest.canonicalize().map_err(|e| {
+        Error::LayerExtractionFailed(format!("Resolve rootfs dir {}: {}", dest.display(), e))
+    })?;
+    let sources = layers
+        .iter()
+        .map(|digest| open_layer(blobs_dir, digest))
+        .collect::<Result<Vec<_>>>()?;
+    let num_layers = layers.len();
+    for (i, (source, digest)) in sources.into_iter().zip(layers).enumerate() {
+        let layer_start = Instant::now();
+        apply_layer(source, &dest).map_err(|e| {
+            error!(
+                "Failed to unpack layer {}/{} {}: {}",
+                i + 1,
+                num_layers,
+                digest,
+                e
+            );
+            Error::LayerExtractionFailed(format!("Failed to unpack layer {}: {}", digest, e))
+        })?;
+        debug!(
+            "Extracted layer {}/{} in {:?}",
+            i + 1,
+            num_layers,
+            layer_start.elapsed()
+        );
+    }
+    Ok(())
+}
+
+/// Remove a directory tree, first giving the owner access to any directory
+/// that blocks the removal (images ship `0555` directories).
+fn remove_tree(path: &Path) -> std::io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(first) => {
+            #[cfg(not(unix))]
+            return Err(first);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                debug!("Retrying removal of {} ({})", path.display(), first);
+                let mut stack = vec![path.to_path_buf()];
+                while let Some(dir) = stack.pop() {
+                    let Ok(meta) = fs::symlink_metadata(&dir) else {
+                        continue;
+                    };
+                    if !meta.is_dir() {
+                        continue;
+                    }
+                    let mode = meta.permissions().mode();
+                    if mode & 0o700 != 0o700 {
+                        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(mode | 0o700));
+                    }
+                    if let Ok(entries) = fs::read_dir(&dir) {
+                        stack.extend(entries.flatten().map(|e| e.path()));
+                    }
+                }
+                fs::remove_dir_all(path)
+            }
         }
     }
 }
@@ -1060,85 +1303,41 @@ impl ImageManager {
         self.blobs_dir().join(digest_short).exists()
     }
 
-    /// Extract a layer to a destination directory
+    /// Extract a layer to a destination directory (applying its whiteouts).
     pub fn extract_layer(&self, digest: &str, dest: &Path) -> Result<()> {
         let digest_short = digest.strip_prefix("sha256:").unwrap_or(digest);
-        let blob_path = self.blobs_dir().join(digest_short);
-
-        if !blob_path.exists() {
-            error!("Layer blob not found in cache: {}", digest);
-            return Err(Error::LayerExtractionFailed(format!(
-                "Layer blob not found: {}",
-                digest
-            )));
-        }
-
         debug!("Extracting layer {} to {:?}", digest_short, dest);
-
-        // Check if it's gzipped by reading magic bytes
-        let mut header = [0u8; 2];
-        {
-            let mut peek_file = File::open(&blob_path)?;
-            let _ = peek_file.read_exact(&mut header);
-        }
-
-        let is_gzipped = header[0] == 0x1f && header[1] == 0x8b;
-
-        if is_gzipped {
-            // Decompress gzip and extract tar
-            let file = File::open(&blob_path)?;
-            let decoder = GzDecoder::new(file);
-            let mut archive = Archive::new(decoder);
-            archive.set_preserve_permissions(cfg!(unix));
-            archive.set_preserve_ownerships(false);
-            archive.set_overwrite(true);
-            unpack_archive(&mut archive, dest).map_err(|e| {
-                error!("Failed to unpack gzip layer {}: {}", digest_short, e);
-                Error::LayerExtractionFailed(format!("Failed to unpack gzip: {}", e))
-            })?;
-
-            // macOS: second pass to set ownership xattrs from tar headers
-            #[cfg(target_os = "macos")]
-            {
-                let file2 = File::open(&blob_path)?;
-                let decoder2 = GzDecoder::new(file2);
-                let mut archive2 = Archive::new(decoder2);
-                set_ownership_xattrs(&mut archive2, dest);
-            }
-        } else {
-            // Try as plain tar
-            let file = File::open(&blob_path)?;
-            let mut archive = Archive::new(file);
-            archive.set_preserve_permissions(cfg!(unix));
-            archive.set_preserve_ownerships(false);
-            archive.set_overwrite(true);
-            unpack_archive(&mut archive, dest).map_err(|e| {
-                error!("Failed to unpack tar layer {}: {}", digest_short, e);
-                Error::LayerExtractionFailed(format!("Failed to unpack tar: {}", e))
-            })?;
-
-            // macOS: second pass to set ownership xattrs from tar headers
-            #[cfg(target_os = "macos")]
-            {
-                let file2 = File::open(&blob_path)?;
-                let mut archive2 = Archive::new(file2);
-                set_ownership_xattrs(&mut archive2, dest);
-            }
-        }
-
-        Ok(())
+        let source = open_layer(&self.blobs_dir(), digest)?;
+        fs::create_dir_all(dest)?;
+        let dest = dest.canonicalize()?;
+        apply_layer(source, &dest).map_err(|e| {
+            error!("Failed to unpack layer {}: {}", digest_short, e);
+            Error::LayerExtractionFailed(format!("Failed to unpack layer {}: {}", digest, e))
+        })
     }
 
-    /// Create a rootfs by extracting all layers in order with parallel decompression.
+    /// The rootfs cache entry for an image config digest:
+    /// `extracted/<digest>/{rootfs/, format}`.
+    fn rootfs_cache_entry(&self, digest: &str) -> PathBuf {
+        let digest_short = digest.strip_prefix("sha256:").unwrap_or(digest);
+        self.extracted_dir().join(digest_short)
+    }
+
+    /// Create a rootfs at `dest` from `layers` (applied in order, whiteouts
+    /// included).
     ///
-    /// This optimized implementation:
-    /// 1. Checks for a cached "golden rootfs" keyed by manifest digest
-    /// 2. On cache hit: clones the golden rootfs via APFS clonefile (CoW, near-instant)
-    /// 3. On cache miss: decompresses layers in parallel, extracts sequentially,
-    ///    then caches the result as a golden rootfs for future reuse
+    /// With a `manifest_digest` (the image config digest) the result comes
+    /// from the rootfs cache, `extracted/<digest>/rootfs`:
+    /// 1. Cache hit: the cached tree is cloned to `dest` — APFS `clonefile`
+    ///    on macOS (copy-on-write, well under a second), a file copy on Linux
+    ///    (`copy_file_range`, which reflinks on btrfs/XFS).
+    /// 2. Miss: the layers are extracted into a temp dir next to the cache,
+    ///    which is stamped and renamed into place (atomic: a failed build
+    ///    leaves nothing behind), then cloned as on a hit. The cache is thus
+    ///    always a pristine extraction, never a sandbox's modified rootfs.
+    ///    If the cache cannot be saved, the fresh tree is moved to `dest`.
     ///
-    /// The `manifest_digest` (if provided) is used as the cache key for the
-    /// golden rootfs stored in `~/.nanosandbox/extracted/{digest}/`.
+    /// Without a digest the layers are extracted straight into `dest`.
     pub fn create_rootfs(
         &self,
         layers: &[String],
@@ -1147,308 +1346,131 @@ impl ImageManager {
     ) -> Result<()> {
         let start = Instant::now();
         info!("Creating rootfs at {:?} from {} layers", dest, layers.len());
+        let blobs_dir = self.blobs_dir();
 
-        // Fast path: use cached golden rootfs if available.
-        if let Some(digest) = manifest_digest {
-            let digest_short = digest.strip_prefix("sha256:").unwrap_or(digest);
-            let golden = self.extracted_dir().join(digest_short);
+        let Some(digest) = manifest_digest else {
+            extract_layers(&blobs_dir, layers, dest)?;
+            info!("Rootfs extracted in {:?}", start.elapsed());
+            return Ok(());
+        };
+        let digest_short = digest.strip_prefix("sha256:").unwrap_or(digest);
+        let label = &digest_short[..12.min(digest_short.len())];
+        let entry = self.rootfs_cache_entry(digest);
 
-            if golden.exists() {
-                info!(
-                    "Using cached rootfs for {} ({} layers)",
-                    &digest_short[..12.min(digest_short.len())],
-                    layers.len()
-                );
+        if !rootfs_cache_valid(&entry) {
+            let temp =
+                self.extracted_dir()
+                    .join(format!("{}.tmp.{}", digest_short, uuid::Uuid::new_v4()));
+            let temp_rootfs = temp.join("rootfs");
+            if let Err(e) = extract_layers(&blobs_dir, layers, &temp_rootfs) {
+                if let Err(rm) = remove_tree(&temp) {
+                    warn!("Failed to remove {}: {}", temp.display(), rm);
+                }
+                return Err(e);
+            }
+            info!("Rootfs extracted in {:?}", start.elapsed());
 
-                clone_golden_to_sandbox(&golden, dest)?;
-                info!("Rootfs cloned from cache in {:?}", start.elapsed());
+            if let Err(e) = publish_rootfs_cache(&temp, &entry, &self.extracted_dir()) {
+                warn!("Rootfs cache for {} not saved: {}", label, e);
+                // The extraction is complete and pristine: hand it over.
+                let moved = remove_tree(dest)
+                    .and_then(|()| fs::rename(&temp_rootfs, dest))
+                    .map_err(|e| {
+                        Error::LayerExtractionFailed(format!(
+                            "Move rootfs to {}: {}",
+                            dest.display(),
+                            e
+                        ))
+                    });
+                if let Err(rm) = remove_tree(&temp) {
+                    warn!("Failed to remove {}: {}", temp.display(), rm);
+                }
+                moved?;
+                info!("Rootfs ready in {:?}", start.elapsed());
                 return Ok(());
             }
-        }
-
-        fs::create_dir_all(dest).map_err(|e| {
-            error!("Failed to create rootfs dir {}: {}", dest.display(), e);
-            Error::LayerExtractionFailed(format!("Create rootfs dir {}: {}", dest.display(), e))
-        })?;
-
-        let blobs_dir = self.blobs_dir();
-        let num_layers = layers.len();
-
-        // Phase 1: Decompress all gzipped layers in parallel
-        // Decompressed tars are cached as {digest}.tar for future reuse
-        let decompress_start = Instant::now();
-        let tar_paths: Vec<PathBuf> = std::thread::scope(|scope| {
-            let handles: Vec<_> = layers
-                .iter()
-                .enumerate()
-                .map(|(i, digest)| {
-                    let blobs_dir = &blobs_dir;
-                    scope.spawn(move || -> Result<PathBuf> {
-                        let digest_short = digest.strip_prefix("sha256:").unwrap_or(digest);
-                        let blob_path = blobs_dir.join(digest_short);
-
-                        if !blob_path.exists() {
-                            error!("Layer blob not found during rootfs creation: {}", digest);
-                            return Err(Error::LayerExtractionFailed(format!(
-                                "Layer blob not found: {}",
-                                digest
-                            )));
-                        }
-
-                        // Check if layer is gzipped by reading magic bytes
-                        let mut header = [0u8; 2];
-                        {
-                            let mut peek = File::open(&blob_path).map_err(|e| {
-                                error!("Failed to open blob for peek {:?}: {}", blob_path, e);
-                                Error::LayerExtractionFailed(format!(
-                                    "Open blob {}: {}",
-                                    blob_path.display(),
-                                    e
-                                ))
-                            })?;
-                            let _ = peek.read_exact(&mut header);
-                        }
-                        let is_gzipped = header[0] == 0x1f && header[1] == 0x8b;
-
-                        if is_gzipped {
-                            let tar_path = blobs_dir.join(format!("{}.tar", digest_short));
-
-                            // Use cached decompressed tar if available
-                            if !tar_path.exists() {
-                                debug!(
-                                    "Decompressing layer {}/{}: {}",
-                                    i + 1,
-                                    num_layers,
-                                    digest_short
-                                );
-                                let in_file = File::open(&blob_path).map_err(|e| {
-                                    error!(
-                                        "Failed to open blob for decompression {:?}: {}",
-                                        blob_path, e
-                                    );
-                                    Error::LayerExtractionFailed(format!(
-                                        "Open blob for decompress {}: {}",
-                                        blob_path.display(),
-                                        e
-                                    ))
-                                })?;
-                                let mut decoder = GzDecoder::new(in_file);
-                                // Write to temp file for atomic rename
-                                let temp_path = blobs_dir.join(format!(
-                                    "{}.tar.tmp.{}",
-                                    digest_short,
-                                    uuid::Uuid::new_v4()
-                                ));
-                                let mut out_file = File::create(&temp_path).map_err(|e| {
-                                    error!("Failed to create temp tar file {:?}: {}", temp_path, e);
-                                    Error::LayerExtractionFailed(format!(
-                                        "Create temp tar {}: {}",
-                                        temp_path.display(),
-                                        e
-                                    ))
-                                })?;
-                                std::io::copy(&mut decoder, &mut out_file).map_err(|e| {
-                                    error!("Failed to decompress layer {}: {}", digest_short, e);
-                                    Error::LayerExtractionFailed(format!(
-                                        "Decompress layer {}: {}",
-                                        digest_short, e
-                                    ))
-                                })?;
-                                drop(out_file); // Close file before rename
-
-                                // Check if tar already exists (concurrent decompress may have completed)
-                                if !tar_path.exists() {
-                                    // Atomic rename to final path
-                                    fs::rename(&temp_path, &tar_path).map_err(|e| {
-                                        error!(
-                                            "Failed to rename decompressed tar {:?} -> {:?}: {}",
-                                            temp_path, tar_path, e
-                                        );
-                                        Error::LayerExtractionFailed(format!(
-                                            "Rename decompressed tar {} -> {}: {}",
-                                            temp_path.display(),
-                                            tar_path.display(),
-                                            e
-                                        ))
-                                    })?;
-                                } else {
-                                    // Another concurrent decompress completed first, clean up temp file
-                                    let _ = fs::remove_file(&temp_path);
-                                    debug!(
-                                        "Layer {} tar already exists (concurrent decompress)",
-                                        digest_short
-                                    );
-                                }
-                            } else {
-                                debug!(
-                                    "Layer {}/{} already decompressed: {}",
-                                    i + 1,
-                                    num_layers,
-                                    digest_short
-                                );
-                            }
-
-                            Ok(tar_path)
-                        } else {
-                            // Plain tar, use the blob directly
-                            debug!(
-                                "Layer {}/{} is plain tar: {}",
-                                i + 1,
-                                num_layers,
-                                digest_short
-                            );
-                            Ok(blob_path)
-                        }
-                    })
-                })
-                .collect();
-
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join().unwrap_or_else(|_| {
-                        error!("A decompression thread panicked during rootfs creation");
-                        Err(Error::LayerExtractionFailed(
-                            "Thread panicked during decompression".to_string(),
-                        ))
-                    })
-                })
-                .collect::<Result<Vec<_>>>()
-        })?;
-
-        debug!(
-            "Parallel decompression completed in {:?}",
-            decompress_start.elapsed()
-        );
-
-        // Phase 2: Extract uncompressed tars sequentially (preserves layer ordering)
-        let extract_start = Instant::now();
-        for (i, tar_path) in tar_paths.iter().enumerate() {
-            debug!(
-                "Extracting layer {}/{}: {:?}",
-                i + 1,
-                num_layers,
-                tar_path.file_name().unwrap_or_default()
+            info!("Cached rootfs for {}", label);
+        } else {
+            info!(
+                "Using cached rootfs for {} ({} layers)",
+                label,
+                layers.len()
             );
-            let file = File::open(tar_path).map_err(|e| {
-                error!(
-                    "Failed to open tar layer {}/{} {:?}: {}",
-                    i + 1,
-                    num_layers,
-                    tar_path.file_name().unwrap_or_default(),
-                    e
-                );
-                Error::LayerExtractionFailed(format!("Open tar {}: {}", tar_path.display(), e))
-            })?;
-            let mut archive = Archive::new(file);
-            archive.set_preserve_permissions(cfg!(unix));
-            archive.set_preserve_ownerships(false);
-            archive.set_overwrite(true);
-            unpack_archive(&mut archive, dest).map_err(|e| {
-                error!(
-                    "Failed to unpack tar layer {}/{} {:?}: {}",
-                    i + 1,
-                    num_layers,
-                    tar_path.file_name().unwrap_or_default(),
-                    e
-                );
-                Error::LayerExtractionFailed(format!("Failed to unpack tar: {}", e))
-            })?;
+        }
 
-            // macOS: second pass to set ownership xattrs from tar headers
-            #[cfg(target_os = "macos")]
-            {
-                let file2 = File::open(tar_path).map_err(|e| {
-                    Error::LayerExtractionFailed(format!("Reopen tar for xattr: {}", e))
+        match clone_tree(&entry.join("rootfs"), dest) {
+            Ok(()) => {
+                info!("Rootfs ready in {:?}", start.elapsed());
+                Ok(())
+            }
+            Err(e) => {
+                warn!(
+                    "Rootfs clone from cache {} failed ({}); extracting",
+                    label, e
+                );
+                remove_tree(dest).map_err(|e| {
+                    Error::LayerExtractionFailed(format!("Clear {}: {}", dest.display(), e))
                 })?;
-                let mut archive2 = Archive::new(file2);
-                set_ownership_xattrs(&mut archive2, dest);
+                extract_layers(&blobs_dir, layers, dest)?;
+                info!("Rootfs ready in {:?}", start.elapsed());
+                Ok(())
             }
         }
-
-        debug!(
-            "Sequential extraction completed in {:?}",
-            extract_start.elapsed()
-        );
-        info!("Rootfs extracted in {:?}", start.elapsed());
-
-        // Cache this rootfs as golden image for future reuse
-        if let Some(digest) = manifest_digest {
-            let digest_short = digest.strip_prefix("sha256:").unwrap_or(digest);
-            let golden = self.extracted_dir().join(digest_short);
-            if !golden.exists() {
-                let temp = self.extracted_dir().join(format!(
-                    "{}.tmp.{}",
-                    digest_short,
-                    uuid::Uuid::new_v4()
-                ));
-                match clone_dir(dest, &temp) {
-                    Ok(()) => {
-                        if golden.exists() {
-                            // Another process completed first — discard our copy
-                            let _ = fs::remove_dir_all(&temp);
-                        } else if let Err(e) = fs::rename(&temp, &golden) {
-                            warn!("Failed to cache golden rootfs: {}", e);
-                            let _ = fs::remove_dir_all(&temp);
-                        } else {
-                            info!(
-                                "Cached golden rootfs: {}",
-                                &digest_short[..12.min(digest_short.len())]
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        warn!("Failed to create golden rootfs cache: {}", e);
-                        let _ = fs::remove_dir_all(&temp);
-                    }
-                }
-            }
-        }
-
-        info!("Rootfs ready in {:?}", start.elapsed());
-        Ok(())
     }
 }
 
-/// Clone a golden rootfs to a per-sandbox rootfs directory.
-///
-/// On macOS: uses APFS clonefile (instant CoW), falls back to recursive copy.
-///
-/// On Linux: recursive copy.
-fn clone_golden_to_sandbox(src: &Path, dest: &Path) -> Result<()> {
-    if dest.exists() {
-        fs::remove_dir_all(dest).map_err(|e| {
-            Error::LayerExtractionFailed(format!(
-                "Failed to remove dest before clone {}: {}",
-                dest.display(),
-                e
-            ))
-        })?;
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        if try_clonefile(src, dest) {
-            return Ok(());
-        }
-    }
-
-    copy_dir_recursive(src, dest)
+/// A cache entry is usable only with the current format stamp (written last,
+/// before the atomic rename) and a rootfs directory.
+fn rootfs_cache_valid(entry: &Path) -> bool {
+    fs::read_to_string(entry.join("format")).is_ok_and(|f| f == ROOTFS_CACHE_FORMAT)
+        && entry.join("rootfs").is_dir()
 }
 
-/// Clone a directory using platform-optimal copy (always creates a real copy).
-///
-/// Used for cache creation where we need a real directory, not a junction.
-fn clone_dir(src: &Path, dest: &Path) -> Result<()> {
-    if dest.exists() {
-        fs::remove_dir_all(dest).map_err(|e| {
-            Error::LayerExtractionFailed(format!(
-                "Failed to remove dest before clone {}: {}",
-                dest.display(),
+/// Stamp the finished build in `temp` and rename it to `entry`. A stale entry
+/// (older format) is moved aside and deleted first; if another create won the
+/// race with a valid entry, ours is discarded.
+fn publish_rootfs_cache(temp: &Path, entry: &Path, extracted_dir: &Path) -> std::io::Result<()> {
+    fs::write(temp.join("format"), ROOTFS_CACHE_FORMAT)?;
+    if fs::symlink_metadata(entry).is_ok() {
+        if rootfs_cache_valid(entry) {
+            return remove_tree(temp);
+        }
+        let name = entry.file_name().unwrap_or(entry.as_os_str());
+        let stale = extracted_dir.join(format!(
+            "{}.tmp.stale-{}",
+            name.to_string_lossy(),
+            uuid::Uuid::new_v4()
+        ));
+        info!("Replacing stale rootfs cache {}", entry.display());
+        fs::rename(entry, &stale)?;
+        if let Err(e) = remove_tree(&stale) {
+            warn!(
+                "Failed to remove stale rootfs cache {}: {}",
+                stale.display(),
                 e
-            ))
-        })?;
+            );
+        }
     }
+    match fs::rename(temp, entry) {
+        Ok(()) => Ok(()),
+        Err(_) if rootfs_cache_valid(entry) => remove_tree(temp),
+        Err(e) => Err(e),
+    }
+}
+
+/// Clone a cached rootfs to a per-sandbox rootfs directory (replacing it).
+///
+/// On macOS: APFS clonefile (instant CoW), falling back to a recursive copy.
+/// On Linux: recursive copy (`fs::copy` uses `copy_file_range`, which
+/// reflinks on filesystems that support it).
+fn clone_tree(src: &Path, dest: &Path) -> Result<()> {
+    remove_tree(dest).map_err(|e| {
+        Error::LayerExtractionFailed(format!(
+            "Failed to remove dest before clone {}: {}",
+            dest.display(),
+            e
+        ))
+    })?;
 
     #[cfg(target_os = "macos")]
     {
@@ -1494,21 +1516,20 @@ fn try_clonefile(src: &Path, dest: &Path) -> bool {
         true
     } else {
         let err = std::io::Error::last_os_error();
-        debug!("clonefile failed ({}), falling back to recursive copy", err);
+        warn!("clonefile failed ({}), falling back to recursive copy", err);
+        // A failed clonefile can leave a partial tree behind.
+        let _ = remove_tree(dest);
         false
     }
 }
 
-/// Recursive directory copy preserving permissions and symlinks.
+/// Recursive directory copy preserving permissions and symlinks. A
+/// directory's mode is applied after its children are copied, so a
+/// read-only directory does not block them.
 fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
     fs::create_dir_all(dest).map_err(|e| {
         Error::LayerExtractionFailed(format!("Create dir {}: {}", dest.display(), e))
     })?;
-
-    // Copy source directory permissions
-    if let Ok(meta) = fs::metadata(src) {
-        let _ = fs::set_permissions(dest, meta.permissions());
-    }
 
     for entry in fs::read_dir(src)
         .map_err(|e| Error::LayerExtractionFailed(format!("Read dir {}: {}", src.display(), e)))?
@@ -1548,6 +1569,12 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
             })?;
         }
     }
+
+    let meta = fs::metadata(src)
+        .map_err(|e| Error::LayerExtractionFailed(format!("Stat {}: {}", src.display(), e)))?;
+    fs::set_permissions(dest, meta.permissions()).map_err(|e| {
+        Error::LayerExtractionFailed(format!("Set mode on {}: {}", dest.display(), e))
+    })?;
     Ok(())
 }
 
@@ -2001,6 +2028,279 @@ mod tests {
         assert!(result.is_err());
         let err_msg = format!("{}", result.unwrap_err());
         assert!(err_msg.contains("integrity check failed"));
+    }
+
+    /// One tar entry of a test layer.
+    enum T<'a> {
+        Dir(&'a str, u32),
+        File(&'a str, &'a str, u32),
+        Link(&'a str, &'a str),
+    }
+
+    /// Store a gzipped test layer as a blob; returns its digest.
+    fn put_layer(manager: &ImageManager, name: &str, entries: &[T]) -> String {
+        let mut builder = tar::Builder::new(Vec::new());
+        for e in entries {
+            let mut h = tar::Header::new_gnu();
+            match e {
+                T::Dir(path, mode) => {
+                    h.set_entry_type(tar::EntryType::Directory);
+                    h.set_mode(*mode);
+                    h.set_size(0);
+                    builder.append_data(&mut h, path, std::io::empty()).unwrap();
+                }
+                T::File(path, body, mode) => {
+                    h.set_entry_type(tar::EntryType::Regular);
+                    h.set_mode(*mode);
+                    h.set_size(body.len() as u64);
+                    builder.append_data(&mut h, path, body.as_bytes()).unwrap();
+                }
+                T::Link(path, target) => {
+                    h.set_entry_type(tar::EntryType::Symlink);
+                    h.set_size(0);
+                    builder.append_link(&mut h, path, target).unwrap();
+                }
+            }
+        }
+        let tar = builder.into_inner().unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut gz, &tar).unwrap();
+        fs::write(manager.blobs_dir().join(name), gz.finish().unwrap()).unwrap();
+        format!("sha256:{name}")
+    }
+
+    /// Every path under `root` whose name starts with `.wh.`.
+    fn whiteout_files(root: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for e in fs::read_dir(&dir).unwrap().flatten() {
+                if e.file_name().to_string_lossy().starts_with(".wh.") {
+                    found.push(e.path());
+                }
+                if e.file_type().unwrap().is_dir() {
+                    stack.push(e.path());
+                }
+            }
+        }
+        found
+    }
+
+    fn lower_and_upper(manager: &ImageManager) -> Vec<String> {
+        vec![
+            put_layer(
+                manager,
+                "lower",
+                &[
+                    T::Dir("a", 0o755),
+                    T::File("a/keep", "k", 0o644),
+                    T::File("a/gone", "g", 0o644),
+                    T::Dir("b", 0o755),
+                    T::File("b/x", "x", 0o644),
+                    T::Dir("var/lib/apt/lists/auxfiles", 0o755),
+                    T::File("ro/inside", "i", 0o644),
+                    T::Dir("ro", 0o555),
+                ],
+            ),
+            put_layer(
+                manager,
+                "upper",
+                &[
+                    // Whiteouts as Docker writes them: mode 0, unreadable.
+                    T::File("a/.wh.gone", "", 0o000),
+                    T::File(".wh.b", "", 0o000),
+                    T::File("var/lib/apt/lists/.wh.auxfiles", "", 0o000),
+                    T::File("ro/added", "a", 0o644),
+                    T::File("secret", "s", 0o000),
+                ],
+            ),
+        ]
+    }
+
+    #[test]
+    fn file_whiteouts_delete_lower_paths_and_are_never_written() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(tmp.path().join("cache")).unwrap();
+        let layers = lower_and_upper(&manager);
+        let dest = tmp.path().join("rootfs");
+        manager.create_rootfs(&layers, &dest, None).unwrap();
+
+        assert_eq!(fs::read_to_string(dest.join("a/keep")).unwrap(), "k");
+        assert!(!dest.join("a/gone").exists(), "file whiteout");
+        assert!(!dest.join("b").exists(), "directory whiteout");
+        assert!(!dest.join("var/lib/apt/lists/auxfiles").exists());
+        assert!(dest.join("var/lib/apt/lists").is_dir());
+        assert_eq!(whiteout_files(&dest), Vec::<PathBuf>::new());
+        // A later layer writes into a read-only directory of a lower one.
+        assert_eq!(fs::read_to_string(dest.join("ro/added")).unwrap(), "a");
+        // A mode-0 file stays readable by the host owner.
+        assert_eq!(fs::read_to_string(dest.join("secret")).unwrap(), "s");
+    }
+
+    #[test]
+    fn opaque_whiteout_hides_lower_children_but_keeps_its_own_layer() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(tmp.path().join("cache")).unwrap();
+        let layers = vec![
+            put_layer(
+                &manager,
+                "lower",
+                &[
+                    T::Dir("d", 0o755),
+                    T::File("d/old", "o", 0o644),
+                    T::Dir("d/sub", 0o755),
+                    T::File("d/sub/old2", "o", 0o644),
+                    T::File("other", "x", 0o644),
+                ],
+            ),
+            put_layer(
+                &manager,
+                "upper",
+                &[
+                    T::File("d/sub/new", "n", 0o644),
+                    T::File("d/.wh..wh..opq", "", 0o000),
+                    T::File("d/later", "l", 0o644),
+                ],
+            ),
+        ];
+        let dest = tmp.path().join("rootfs");
+        manager.create_rootfs(&layers, &dest, None).unwrap();
+
+        assert!(!dest.join("d/old").exists());
+        assert!(!dest.join("d/sub/old2").exists());
+        assert_eq!(fs::read_to_string(dest.join("d/sub/new")).unwrap(), "n");
+        assert_eq!(fs::read_to_string(dest.join("d/later")).unwrap(), "l");
+        assert!(dest.join("other").exists());
+        assert_eq!(whiteout_files(&dest), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn whiteouts_never_reach_through_a_symlink() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("victim"), "v").unwrap();
+        let manager = ImageManager::new(tmp.path().join("cache")).unwrap();
+        let layers = vec![
+            put_layer(
+                &manager,
+                "lower",
+                &[T::Link("esc", outside.to_str().unwrap())],
+            ),
+            put_layer(
+                &manager,
+                "upper",
+                &[
+                    T::File("esc/.wh.victim", "", 0o000),
+                    T::File("esc/.wh..wh..opq", "", 0o000),
+                ],
+            ),
+        ];
+        let dest = tmp.path().join("rootfs");
+        manager.create_rootfs(&layers, &dest, None).unwrap();
+        assert_eq!(fs::read_to_string(outside.join("victim")).unwrap(), "v");
+    }
+
+    #[test]
+    fn rootfs_cache_is_built_once_then_cloned() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(tmp.path().join("cache")).unwrap();
+        let layers = lower_and_upper(&manager);
+        let digest = "sha256:cfgdigest";
+
+        let first = tmp.path().join("one");
+        manager
+            .create_rootfs(&layers, &first, Some(digest))
+            .unwrap();
+        let entry = manager.extracted_dir().join("cfgdigest");
+        assert!(rootfs_cache_valid(&entry));
+        assert_eq!(whiteout_files(&entry.join("rootfs")), Vec::<PathBuf>::new());
+        // Only the entry: no temp dir left over.
+        let names: Vec<_> = fs::read_dir(manager.extracted_dir())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("cfgdigest")]);
+
+        // The sandbox changes its rootfs: the cache stays pristine.
+        fs::write(first.join("a/keep"), "changed").unwrap();
+        fs::write(first.join("new-file"), "n").unwrap();
+
+        // With the layer blobs gone, only the clone path can succeed.
+        for layer in &layers {
+            fs::remove_file(
+                manager
+                    .blobs_dir()
+                    .join(layer.trim_start_matches("sha256:")),
+            )
+            .unwrap();
+        }
+        let second = tmp.path().join("two");
+        fs::create_dir_all(&second).unwrap();
+        manager
+            .create_rootfs(&layers, &second, Some(digest))
+            .unwrap();
+        assert_eq!(fs::read_to_string(second.join("a/keep")).unwrap(), "k");
+        assert!(!second.join("new-file").exists());
+        assert!(!second.join("a/gone").exists());
+        assert_eq!(fs::read_to_string(second.join("secret")).unwrap(), "s");
+
+        #[cfg(target_os = "macos")]
+        {
+            let stat = xattr::get(second.join("secret"), "user.containers.override_stat")
+                .unwrap()
+                .unwrap();
+            assert_eq!(stat, b"0:0:0", "the guest still sees mode 0");
+        }
+    }
+
+    #[test]
+    fn a_stale_rootfs_cache_entry_is_rebuilt() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(tmp.path().join("cache")).unwrap();
+        let layers = lower_and_upper(&manager);
+        // The old layout: the tree itself at extracted/<digest>, whiteouts kept.
+        let entry = manager.extracted_dir().join("cfgdigest");
+        fs::create_dir_all(entry.join("a")).unwrap();
+        fs::write(entry.join("a/.wh.gone"), "").unwrap();
+
+        let dest = tmp.path().join("rootfs");
+        manager
+            .create_rootfs(&layers, &dest, Some("sha256:cfgdigest"))
+            .unwrap();
+        assert!(rootfs_cache_valid(&entry));
+        assert!(!entry.join("a").exists(), "old layout replaced");
+        assert_eq!(fs::read_to_string(dest.join("a/keep")).unwrap(), "k");
+        assert_eq!(whiteout_files(&dest), Vec::<PathBuf>::new());
+        assert_eq!(fs::read_dir(manager.extracted_dir()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_failed_rootfs_cache_build_leaves_nothing_behind() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(tmp.path().join("cache")).unwrap();
+        let mut layers = lower_and_upper(&manager);
+        // A corrupt layer after the good ones: extraction fails mid-way.
+        let mut corrupt = vec![0x1f, 0x8b];
+        corrupt.extend_from_slice(&[0xff; 64]);
+        fs::write(manager.blobs_dir().join("corrupt"), corrupt).unwrap();
+        layers.push("sha256:corrupt".to_string());
+
+        let dest = tmp.path().join("rootfs");
+        let err = manager
+            .create_rootfs(&layers, &dest, Some("sha256:cfgdigest"))
+            .unwrap_err();
+        assert!(err.to_string().contains("corrupt"), "{err}");
+        assert_eq!(fs::read_dir(manager.extracted_dir()).unwrap().count(), 0);
+
+        // A missing blob fails before anything is written.
+        layers.pop();
+        layers.push("sha256:missing".to_string());
+        assert!(manager
+            .create_rootfs(&layers, &dest, Some("sha256:cfgdigest"))
+            .is_err());
+        assert_eq!(fs::read_dir(manager.extracted_dir()).unwrap().count(), 0);
     }
 
     #[test]
