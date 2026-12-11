@@ -218,6 +218,18 @@ pub fn session_idle_limit_secs() -> u64 {
 /// Open the panel's agent process: re-attach to `resume` when given, else
 /// adopt a detached session left by an earlier TUI, else open a new
 /// persistent session; on a guest that predates sessions, start it plainly.
+/// Exec options for the panel's PTY session: a tty at `cols`x`rows` (min 1),
+/// run as the sandbox workload user (a no-op unless a root agent is resident).
+pub(crate) fn pty_exec_options(cols: u16, rows: u16) -> runtime::exec::ExecOptions {
+    runtime::exec::ExecOptions::new()
+        .tty(true)
+        .workload_user(true)
+        .size(cols.max(1), rows.max(1))
+        .env("TERM", "xterm-256color")
+        .env("COLORTERM", "truecolor")
+        .env("COLORFGBG", "15;0")
+}
+
 fn open_exec_terminal(
     client: &runtime::exec::ExecClient,
     program: &str,
@@ -430,7 +442,7 @@ pub async fn connect_exec_pty_resume(
     tx: mpsc::UnboundedSender<AppEvent>,
     resume: Option<std::sync::Arc<ExecSessionTrack>>,
 ) -> Result<TerminalHandle, String> {
-    use runtime::exec::{ExecClient, ExecOptions, RawExecEvent};
+    use runtime::exec::{ExecClient, RawExecEvent};
 
     if !exec_sock.exists() {
         return Err(format!(
@@ -443,13 +455,7 @@ pub async fn connect_exec_pty_resume(
     // The agent session runs as the sandbox's workload user (e.g. `developer`).
     // A no-op when the exec agent already runs as that user; with Docker the
     // agent runs as root and drops this session to it.
-    let opts = ExecOptions::new()
-        .tty(true)
-        .workload_user(true)
-        .size(cols.max(1), rows.max(1))
-        .env("TERM", "xterm-256color")
-        .env("COLORTERM", "truecolor")
-        .env("COLORFGBG", "15;0");
+    let opts = pty_exec_options(cols, rows);
     // Opening may retry while the guest agent comes up: keep it off the
     // async workers.
     let (handle, exec_session) = tokio::task::spawn_blocking(move || {

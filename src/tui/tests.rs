@@ -2636,3 +2636,64 @@ fn terminal_status_bar_and_help_do_not_mention_ssh() {
     assert_eq!(reconnect.description, "Reconnect the panel's terminal");
     assert!(!commands::format_help().contains("SSH"));
 }
+
+mod interactive_exec_wiring {
+    use super::super::run::wire_interactive_exec;
+    use super::super::terminal::pty_exec_options;
+    use std::path::Path;
+
+    #[test]
+    fn interactive_docker_runs_agent_resident_with_idle_workload() {
+        let mut rc = runtime::config::SandboxConfig::default();
+        rc.docker = Some(runtime::config::DockerConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        wire_interactive_exec(
+            &mut rc,
+            "/agent/exec-agent".into(),
+            Path::new("/s/exec.sock"),
+        );
+        assert_eq!(rc.vsock_socket.as_deref(), Some("/s/exec.sock"));
+        assert_eq!(rc.vsock_port, Some(crate::deploy::EXEC_VSOCK_PORT));
+        assert_eq!(rc.exec_agent.as_deref(), Some("/agent/exec-agent"));
+        assert_eq!(rc.command.as_deref(), Some("/agent/exec-agent"));
+        assert_eq!(rc.command_args, vec!["idle".to_string()]);
+    }
+
+    #[test]
+    fn interactive_without_docker_keeps_agent_as_pid1() {
+        let mut rc = runtime::config::SandboxConfig::default();
+        wire_interactive_exec(
+            &mut rc,
+            "/agent/exec-agent".into(),
+            Path::new("/s/exec.sock"),
+        );
+        assert_eq!(rc.vsock_socket.as_deref(), Some("/s/exec.sock"));
+        assert_eq!(rc.exec_agent, None);
+        assert_eq!(rc.command.as_deref(), Some("/agent/exec-agent"));
+        assert_eq!(
+            rc.command_args,
+            vec![crate::deploy::EXEC_VSOCK_PORT.to_string()]
+        );
+    }
+
+    #[test]
+    fn pty_session_requests_workload_user() {
+        let o = pty_exec_options(120, 40);
+        assert!(o.tty);
+        assert!(o.workload_user);
+        assert_eq!((o.cols, o.rows), (120, 40));
+        assert_eq!(
+            o.env.get("TERM").map(String::as_str),
+            Some("xterm-256color")
+        );
+        assert_eq!(
+            o.env.get("COLORTERM").map(String::as_str),
+            Some("truecolor")
+        );
+        assert_eq!(o.env.get("COLORFGBG").map(String::as_str), Some("15;0"));
+        let z = pty_exec_options(0, 0);
+        assert_eq!((z.cols, z.rows), (1, 1));
+    }
+}

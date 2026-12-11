@@ -1662,19 +1662,7 @@ async fn spawn_supervisor_panel(
             Ok(guest_path) => {
                 let exec_sock = sandbox_dir.join("exec.sock");
                 let _ = std::fs::remove_file(&exec_sock);
-                rc.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
-                rc.vsock_port = Some(deploy::EXEC_VSOCK_PORT);
-                if rc.docker.as_ref().is_some_and(|d| d.enabled) {
-                    // Docker needs a root agent: run it resident (started by
-                    // init before the drop to the sandbox user) with an idle
-                    // workload; the panel's PTY session asks for the user.
-                    rc.exec_agent = Some(guest_path.clone());
-                    rc.command = Some(guest_path);
-                    rc.command_args = vec![deploy::EXEC_AGENT_IDLE_ARG.to_string()];
-                } else {
-                    rc.command = Some(guest_path);
-                    rc.command_args = vec![deploy::EXEC_VSOCK_PORT.to_string()];
-                }
+                wire_interactive_exec(&mut rc, guest_path, &exec_sock);
                 exec_agent_mount = Some(runtime::config::ExtraMount {
                     tag: "agent".to_string(),
                     host_path: agent_dir.to_string_lossy().to_string(),
@@ -1795,6 +1783,27 @@ async fn spawn_supervisor_panel(
         project_mount,
         exec_pty,
     });
+}
+
+/// Wire the runtime config for interactive mode: bridge the exec vsock socket
+/// and launch the exec agent. With Docker the agent runs resident (root, started
+/// by init before the drop to the sandbox user) with an idle workload; otherwise
+/// it is PID 1 serving on the vsock port.
+pub(crate) fn wire_interactive_exec(
+    rc: &mut runtime::config::SandboxConfig,
+    guest_path: String,
+    exec_sock: &std::path::Path,
+) {
+    rc.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
+    rc.vsock_port = Some(crate::deploy::EXEC_VSOCK_PORT);
+    if rc.docker.as_ref().is_some_and(|d| d.enabled) {
+        rc.exec_agent = Some(guest_path.clone());
+        rc.command = Some(guest_path);
+        rc.command_args = vec![crate::deploy::EXEC_AGENT_IDLE_ARG.to_string()];
+    } else {
+        rc.command = Some(guest_path);
+        rc.command_args = vec![crate::deploy::EXEC_VSOCK_PORT.to_string()];
+    }
 }
 
 fn spawn_sandbox_destroy(sandbox_arc: Arc<Mutex<Sandbox>>) {
