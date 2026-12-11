@@ -5122,16 +5122,10 @@ fn add_agent(
 
     // A project that is not a git repository is worked on in place (its copy
     // would be the only copy of the work, deleted at /kill): say so.
-    if config
-        .sandbox
-        .project
-        .as_ref()
-        .is_some_and(|p| nanosb_host::agent::is_plain_folder(&p.path))
-    {
-        config.sandbox.workspace_mode = sandbox::WorkspaceMode::Shared;
+    if let Some(note) = works_in_folder_note(&mut config.sandbox) {
         app.set_system_message(ChatMessage {
             role: MessageRole::System,
-            content: NOT_A_GIT_REPO.to_string(),
+            content: note.to_string(),
         });
     }
 
@@ -5163,6 +5157,24 @@ fn add_agent(
 /// The `/add --project` note for a folder that is not a git repository.
 pub(crate) const NOT_A_GIT_REPO: &str =
     "Not a git repository — the agent works in the folder directly.";
+
+/// The note for a `sandbox.yml` project with `workspace.mode: shared` (a git
+/// repository mounted as is, no clone).
+pub(crate) const SHARED_WORKSPACE: &str =
+    "Shared workspace — the agent works in the folder directly.";
+
+/// The note for a panel whose project is worked on in place, or `None` when
+/// it gets a clone. A plain folder (no git repository) is made `Shared`, as
+/// the create path treats it ([`nanosb_host::agent::works_in_folder`]), so
+/// the saved session says so too.
+fn works_in_folder_note(cfg: &mut runtime::config::SandboxConfig) -> Option<&'static str> {
+    let project = cfg.project.as_ref()?;
+    if nanosb_host::agent::is_plain_folder(&project.path) {
+        cfg.workspace_mode = sandbox::WorkspaceMode::Shared;
+        return Some(NOT_A_GIT_REPO);
+    }
+    (cfg.workspace_mode == sandbox::WorkspaceMode::Shared).then_some(SHARED_WORKSPACE)
+}
 
 /// Add an agent panel from a resolved AgentSandboxConfig (from sandbox.yml).
 // Visibility: pub(crate) so the #[cfg(test)] vm_test module can call it.
@@ -5235,6 +5247,7 @@ pub(crate) fn add_agent_from_config(
     // Reject the panel before creating a sandbox if the agent has no credentials.
     // Agents that support browser sign-in are advisory: the hint is shown but
     // the panel is allowed to start and sign in through the auto-opened URL.
+    let mut advisory_shown = false;
     match super::validation::validate_agent(&agent_type, &panel.env) {
         super::validation::ValidationResult::Ok => {}
         super::validation::ValidationResult::Advisory(msg) => {
@@ -5242,6 +5255,7 @@ pub(crate) fn add_agent_from_config(
                 role: MessageRole::System,
                 content: msg,
             });
+            advisory_shown = true;
         }
         super::validation::ValidationResult::Blocking(msg) => {
             app.set_system_message(ChatMessage {
@@ -5267,6 +5281,20 @@ pub(crate) fn add_agent_from_config(
         // Config has a project — just set auto_sync from settings.
         if let Some(ref mut proj) = config.sandbox.project {
             proj.auto_sync = app.settings.gitsync.auto_sync;
+        }
+    }
+
+    // A project worked on in place (a plain folder, or `workspace.mode:
+    // shared`) gets the same note as `/add`, next to any credential hint.
+    if let Some(note) = works_in_folder_note(&mut config.sandbox) {
+        let msg = ChatMessage {
+            role: MessageRole::System,
+            content: note.to_string(),
+        };
+        if advisory_shown {
+            app.system_messages.push(msg);
+        } else {
+            app.set_system_message(msg);
         }
     }
 

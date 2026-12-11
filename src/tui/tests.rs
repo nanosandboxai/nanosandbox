@@ -1136,6 +1136,89 @@ async fn add_with_a_plain_folder_works_in_the_folder_and_says_so() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A `sandbox.yml` panel worked on in place gets the same note as `/add`:
+/// "Not a git repository" for a plain folder (made Shared), a shared-workspace
+/// note for `workspace.mode: shared`, and nothing for a cloned git repo.
+#[tokio::test]
+async fn sandbox_yml_panels_in_the_folder_say_so() {
+    ensure_test_agent_env();
+    let root = std::env::temp_dir().join(format!("nanosb-tui-yml-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let plain = root.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(plain.join("notes.md"), "mine").unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "i",
+        ][..],
+    ] {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    let config_for = |path: &std::path::Path, mode: sandbox::WorkspaceMode| {
+        let mut c = sandbox::AgentSandboxConfig::default();
+        c.sandbox.name = "yml-folder".into();
+        c.sandbox.image = "nanosandbox/claude:latest".into();
+        c.sandbox.project = Some(runtime::config::ProjectConfig {
+            path: path.to_path_buf(),
+            branch: None,
+            mount_point: sandbox::deploy::GUEST_HOME.to_string(),
+            auto_sync: false,
+        });
+        c.sandbox.workspace_mode = mode;
+        c
+    };
+    let notes = |config| {
+        let mut app = App::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        crate::tui::run::add_agent_from_config(&mut app, "claude", config, &tx);
+        assert_eq!(app.panels.len(), 1);
+        let texts: Vec<String> = app
+            .system_messages
+            .iter()
+            .map(|m| m.content.clone())
+            .collect();
+        let saved = app.panels[0].original_config.clone().unwrap();
+        (texts, saved.sandbox.workspace_mode, app)
+    };
+
+    let (texts, mode, mut app) = notes(config_for(&plain, sandbox::WorkspaceMode::Isolated));
+    assert_eq!(texts, vec![crate::tui::run::NOT_A_GIT_REPO.to_string()]);
+    assert_eq!(mode, sandbox::WorkspaceMode::Shared);
+    let screen = render_screen(&mut app, 120, 40);
+    assert!(screen.contains("Not a git repository"), "{screen}");
+
+    let (texts, mode, _) = notes(config_for(&repo, sandbox::WorkspaceMode::Shared));
+    assert_eq!(texts, vec![crate::tui::run::SHARED_WORKSPACE.to_string()]);
+    assert_eq!(mode, sandbox::WorkspaceMode::Shared);
+
+    let (texts, mode, _) = notes(config_for(&repo, sandbox::WorkspaceMode::Isolated));
+    assert!(texts.is_empty(), "{texts:?}");
+    assert_eq!(mode, sandbox::WorkspaceMode::Isolated);
+
+    assert_eq!(
+        std::fs::read_to_string(plain.join("notes.md")).unwrap(),
+        "mine"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 const ALL_AGENTS: &[&str] = &[
     "claude",
     "codex",

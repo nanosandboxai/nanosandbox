@@ -40,6 +40,9 @@ the agent's commits to `refs/nanosb/<id>`) or `/apply`. `/diff`, `/status`
 and `/discard` work on the clone. A folder that is not a git repository is
 mounted directly instead (`/add` says "Not a git repository — the agent works
 in the folder directly."), so nothing the agent does there is lost at `/kill`.
+A panel from `sandbox.yml` whose `project:` is such a folder says the same; one
+with `workspace.mode: shared` says "Shared workspace — the agent works in the
+folder directly.".
 For a folder holding several repositories, the top-level files are copied into
 the clone: changes to them are not carried back. A symlink, a file over 50 MB,
 one that is not a regular file, or one past 200 MB of top-level files in all is
