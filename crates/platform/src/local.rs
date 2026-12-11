@@ -247,6 +247,80 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn pipe_owner_is_token_user() {
+        use crate::local_windows::{PipeOwner, TokenUser};
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Security::EqualSid;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sock");
+        let _l = LocalListener::bind(&path).unwrap();
+        let c = LocalStream::connect(&path).unwrap();
+        let owner = PipeOwner::of(c.as_raw_handle() as _).unwrap();
+        let me = TokenUser::current().unwrap();
+        assert_ne!(unsafe { EqualSid(owner.sid, me.sid()) }, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn judge_server_accepts_only_the_current_user() {
+        use crate::local_windows::{judge_server, TokenUser};
+        use std::io::{Error, ErrorKind};
+        use windows_sys::Win32::Foundation::{
+            LocalFree, ERROR_ACCESS_DENIED, ERROR_INVALID_HANDLE,
+        };
+        use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+        use windows_sys::Win32::Security::PSID;
+
+        let me = TokenUser::current().unwrap();
+        let text: Vec<u16> = "S-1-5-19".encode_utf16().chain([0]).collect();
+        let mut local_service: PSID = std::ptr::null_mut();
+        assert_ne!(
+            unsafe { ConvertStringSidToSidW(text.as_ptr(), &mut local_service) },
+            0
+        );
+        let denied = || Err(Error::from_raw_os_error(ERROR_ACCESS_DENIED as i32));
+        let no_owner = || -> std::io::Result<PSID> { panic!("owner must not be consulted") };
+        let kind = |r: std::io::Result<()>| r.map_err(|e| e.kind());
+
+        // Token readable: its user decides; the owner is never consulted.
+        assert_eq!(
+            kind(judge_server(me.sid(), Ok(me.sid()), no_owner, "p")),
+            Ok(())
+        );
+        assert_eq!(
+            kind(judge_server(me.sid(), Ok(local_service), no_owner, "p")),
+            Err(ErrorKind::PermissionDenied)
+        );
+        // Token refused: the pipe owner decides.
+        assert_eq!(
+            kind(judge_server(me.sid(), denied(), || Ok(me.sid()), "p")),
+            Ok(())
+        );
+        assert_eq!(
+            kind(judge_server(me.sid(), denied(), || Ok(local_service), "p")),
+            Err(ErrorKind::PermissionDenied)
+        );
+        assert_eq!(
+            kind(judge_server(
+                me.sid(),
+                denied(),
+                || Err(Error::other("x")),
+                "p"
+            )),
+            Err(ErrorKind::PermissionDenied)
+        );
+        // Any other token failure: rejected without looking at the owner.
+        let other = Err(Error::from_raw_os_error(ERROR_INVALID_HANDLE as i32));
+        assert_eq!(
+            kind(judge_server(me.sid(), other, no_owner, "p")),
+            Err(ErrorKind::PermissionDenied)
+        );
+        unsafe { LocalFree(local_service as _) };
+    }
+
     #[test]
     fn read_timeout_fires() {
         let dir = tempfile::tempdir().unwrap();

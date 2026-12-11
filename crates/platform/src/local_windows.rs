@@ -16,17 +16,21 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
+use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
     ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED,
     GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::Security::EqualSid;
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
 use windows_sys::Win32::Security::{
     AddAccessAllowedAce, GetLengthSid, GetTokenInformation, InitializeAcl,
     InitializeSecurityDescriptor, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
     TokenUser as TokenUserClass, ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, PSID, SECURITY_ATTRIBUTES,
     SECURITY_DESCRIPTOR, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
+};
+use windows_sys::Win32::Security::{
+    EqualSid, SetSecurityDescriptorOwner, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE,
@@ -159,22 +163,111 @@ pub(crate) fn ensure_same_user(expected: PSID, actual: PSID, pipe: &str) -> io::
 /// Verifies that the server end of the connected client pipe `h` runs as the
 /// current token user: server PID → process token → `TokenUser`. Anything
 /// that cannot be determined is treated as foreign (`PermissionDenied`).
+///
+/// If the server's token cannot be read because access is denied (a
+/// same-user elevated server seen from a medium-IL client), the pipe's
+/// owner SID decides instead: our listeners set it to the token user, and
+/// another user cannot set it to our SID without take-ownership/restore
+/// privilege.
 fn verify_server_user(h: HANDLE, pipe: &str) -> io::Result<()> {
+    let me = TokenUser::current()?;
+    let server = server_token_user(h);
+    let mut owner: Option<PipeOwner> = None;
+    judge_server(
+        me.sid(),
+        server.as_ref().map(TokenUser::sid).map_err(clone_error),
+        || {
+            let o = PipeOwner::of(h)?;
+            let sid = o.sid;
+            owner = Some(o);
+            Ok(sid)
+        },
+        pipe,
+    )
+}
+
+fn clone_error(e: &io::Error) -> io::Error {
+    match e.raw_os_error() {
+        Some(code) => io::Error::from_raw_os_error(code),
+        None => io::Error::new(e.kind(), e.to_string()),
+    }
+}
+
+/// Token user of the process serving the connected client pipe `h`.
+fn server_token_user(h: HANDLE) -> io::Result<TokenUser> {
+    let mut pid = 0u32;
+    if unsafe { GetNamedPipeServerProcessId(h, &mut pid) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let process = own(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })?;
+    TokenUser::of_process(handle_of(&process))
+}
+
+/// The decision behind [`verify_server_user`], free of OS lookups:
+/// - token lookup succeeded: accept only if its user is `me`;
+/// - token lookup was refused (`ERROR_ACCESS_DENIED`): accept only if the
+///   pipe owner from `owner()` is `me`;
+/// - anything else, or a failing `owner()`: `PermissionDenied`.
+pub(crate) fn judge_server(
+    me: PSID,
+    token_user: io::Result<PSID>,
+    owner: impl FnOnce() -> io::Result<PSID>,
+    pipe: &str,
+) -> io::Result<()> {
     let denied = |why: io::Error| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("cannot verify the server of named pipe {pipe}: {why}"),
         )
     };
-    let mut pid = 0u32;
-    if unsafe { GetNamedPipeServerProcessId(h, &mut pid) } == 0 {
-        return Err(denied(io::Error::last_os_error()));
+    match token_user {
+        Ok(sid) => ensure_same_user(me, sid, pipe),
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+            let owner = owner().map_err(denied)?;
+            ensure_same_user(me, owner, pipe)
+        }
+        Err(e) => Err(denied(e)),
     }
-    let process =
-        own(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }).map_err(denied)?;
-    let server = TokenUser::of_process(handle_of(&process)).map_err(denied)?;
-    let me = TokenUser::current()?;
-    ensure_same_user(me.sid(), server.sid(), pipe)
+}
+
+/// Owner SID of a kernel object, read with `GetSecurityInfo`; owns the
+/// returned security descriptor.
+pub(crate) struct PipeOwner {
+    sd: PSECURITY_DESCRIPTOR,
+    pub(crate) sid: PSID,
+}
+
+impl PipeOwner {
+    pub(crate) fn of(h: HANDLE) -> io::Result<Self> {
+        let mut sid: PSID = null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+        let rc = unsafe {
+            GetSecurityInfo(
+                h,
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut sid,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut sd,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc as i32));
+        }
+        if sid.is_null() {
+            unsafe { LocalFree(sd as _) };
+            return Err(io::Error::other("object has no owner"));
+        }
+        Ok(Self { sd, sid })
+    }
+}
+
+impl Drop for PipeOwner {
+    fn drop(&mut self) {
+        unsafe { LocalFree(self.sd as _) };
+    }
 }
 
 /// Opens the client end of pipe `name` (no busy-wait, no identity check).
@@ -192,11 +285,13 @@ fn open_client(name: &[u16]) -> io::Result<OwnedHandle> {
     })
 }
 
-/// A security descriptor whose DACL holds exactly one allow ACE
-/// (`GENERIC_READ | GENERIC_WRITE`) for the current token user.
+/// A security descriptor owned by the current token user whose DACL holds
+/// exactly one allow ACE (`GENERIC_READ | GENERIC_WRITE`) for that user.
 struct UserOnlySecurity {
     sd: Box<SECURITY_DESCRIPTOR>,
     _acl: Vec<u64>,
+    /// Holds the owner SID the descriptor points to.
+    _user: TokenUser,
 }
 
 // The descriptor only points into its own heap buffers, which never move.
@@ -222,12 +317,17 @@ impl UserOnlySecurity {
             let mut sd: Box<SECURITY_DESCRIPTOR> = Box::new(std::mem::zeroed());
             let psd = &mut *sd as *mut SECURITY_DESCRIPTOR as *mut core::ffi::c_void;
             if InitializeSecurityDescriptor(psd, SECURITY_DESCRIPTOR_REVISION) == 0
+                || SetSecurityDescriptorOwner(psd, user.sid(), 0) == 0
                 || SetSecurityDescriptorDacl(psd, 1, pacl, 0) == 0
                 || SetSecurityDescriptorControl(psd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) == 0
             {
                 return Err(io::Error::last_os_error());
             }
-            Ok(Self { sd, _acl: acl })
+            Ok(Self {
+                sd,
+                _acl: acl,
+                _user: user,
+            })
         }
     }
 
