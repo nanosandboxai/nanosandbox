@@ -1025,7 +1025,12 @@ pane). Every outcome is a [notification](#notifications).
 
 ### Project as: Git repo or Folder
 
-The sheet has no step labels: the agent cards, then the form.
+The sheet has no step labels: the agent cards, then the form. **Project** is
+an `nsb-combobox` (recent projects as suggestions) with **Choose folder** next
+to it: the system folder picker (`@tauri-apps/plugin-dialog`
+`open({ directory: true })`, starting at the current project); the chosen path
+fills the field and gets the same `project_status` check as a typed one, so
+Project as follows it as below. A cancelled pick changes nothing.
 
 Once the New sandbox sheet has a project, **Project as** (`nsb-segmented`)
 picks how the sandbox works on it (`NewAgentReq.project_mode`, `"git"` |

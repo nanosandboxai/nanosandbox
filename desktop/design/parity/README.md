@@ -92,8 +92,9 @@ filter fields in the Sandboxes page and the project menu) re-captured
 (Task 47: no rail logo, no Import sandbox.yml button on the Sandboxes page, no
 Secrets info line, no step labels in the New sandbox sheet) changed the rail
 on every screen, so every pair was re-captured (`parity.spec.ts`, plus
-`settings.spec.ts` and `env.spec.ts` with `-g parity`); the `new-*` captures
-land with the folder picker.
+`settings.spec.ts` and `env.spec.ts` with `-g parity`); the folder picker
+(*Choose folder* next to the sheet's Project field) re-captured `new-sketch.png`,
+`new-app.png`, `new-model-open-app.png` and `new-env-app.png`.
 
 The sketch is served by `npm --prefix desktop run dev` at
 http://localhost:1420/design/sketches/index.html (keys 1–9 switch screens, in

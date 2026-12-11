@@ -173,6 +173,7 @@ td .muted{color:var(--text-muted)}
 .form{display:grid;grid-template-columns:120px 1fr;gap:10px 14px;padding:16px 18px;align-items:center;font-size:12.5px}
 .form label{color:var(--text-muted)}
 .form .field{min-width:0}
+.form .pick{display:flex;gap:6px;min-width:0}.form .pick .field{flex:1}.form .pick .btn.sm{padding:0 10px;height:28px;font-size:11.5px}
 /* New sandbox: the kit's 28 px fields (nsb-combobox, nsb-text-field, nsb-select, nsb-segmented) fill the field column */
 .form .kf{display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;color:var(--text);overflow:hidden}
 .form .kf .v{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.form .kf .v.mono{font:11.5px var(--mono)}.form .kf .pl{color:var(--text-muted)}
@@ -546,7 +547,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 3 NEW AGENT -->
-<section class="screen" id="new" data-note="“New sandbox” = /add with a form. Project as (shown once a project is set): Git repo = an isolated clone on a nanosb/&lt;id&gt; branch (Branch shown); Folder = the agent works in the folder itself (no clone, no branch; Branch hidden, help under it: “The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.”). Git repo is disabled with the tooltip “Not a git repository” for a folder that is not one, and the default follows the folder (Git repo for a repository, Folder otherwise). Folder has no /add line (/add always clones): the command line shows that note instead. No step labels: the agent cards come first, then the form. Agent → model (from the provider catalog) → project/branch → resources. Every control is the kit’s: Model and Project are nsb-combobox (free text + a themed list at least the field’s width, whole names), Resources are number fields with units and steppers, Permissions an nsb-select, Mode an nsb-segmented. The exact /add command line is shown so CLI and GUI stay teachable from each other. Env/secret keys come from the runtime secret store, never typed in plain text. Environment: the sandbox's own variables (nsb-env-editor: Name / Value / Edit · Delete; a secret shows a lock and a mask, never its value), Add variable (a dialog: Name, Value, Secret switch), Load .env file (kept as the sandbox's env file, read when it starts; its names join the inherited list) and the app-wide variables it inherits, collapsed to a count.">
+<section class="screen" id="new" data-note="“New sandbox” = /add with a form. Project as (shown once a project is set): Git repo = an isolated clone on a nanosb/&lt;id&gt; branch (Branch shown); Folder = the agent works in the folder itself (no clone, no branch; Branch hidden, help under it: “The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.”). Git repo is disabled with the tooltip “Not a git repository” for a folder that is not one, and the default follows the folder (Git repo for a repository, Folder otherwise). Folder has no /add line (/add always clones): the command line shows that note instead. No step labels: the agent cards come first, then the form. Agent → model (from the provider catalog) → project/branch → resources. Project: a Choose folder button next to the field opens the system folder picker; the chosen path fills the field and gets the same checks as a typed one (git repo → Git repo, otherwise Folder); recent projects stay as the field’s suggestions. Every control is the kit’s: Model and Project are nsb-combobox (free text + a themed list at least the field’s width, whole names), Resources are number fields with units and steppers, Permissions an nsb-select, Mode an nsb-segmented. The exact /add command line is shown so CLI and GUI stay teachable from each other. Env/secret keys come from the runtime secret store, never typed in plain text. Environment: the sandbox's own variables (nsb-env-editor: Name / Value / Edit · Delete; a secret shows a lock and a mask, never its value), Add variable (a dialog: Name, Value, Secret switch), Load .env file (kept as the sandbox's env file, read when it starts; its names join the inherited list) and the app-wide variables it inherits, collapsed to a count.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div><div class="main"><div class="empty"></div></div></div>
@@ -561,7 +562,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
     </div>
     <div class="form">
       <label>Model</label><div class="field kf" title="nsb-combobox: type to filter, the list shows whole names"><span class="v mono">claude-opus-4</span><svg class="b s"><use href="#b-chev"/></svg></div>
-      <label>Project</label><div class="field kf" title="nsb-combobox: recent projects"><span class="v mono">~/devdone-labs/nanosandbox</span><span class="af">(git, clean)</span><svg class="b s"><use href="#b-chev"/></svg></div>
+      <label>Project</label><div class="pick"><div class="field kf" title="nsb-combobox: recent projects"><span class="v mono">~/devdone-labs/nanosandbox</span><span class="af">(git, clean)</span><svg class="b s"><use href="#b-chev"/></svg></div><span class="btn sm" title="Opens the system folder picker">Choose folder</span></div>
       <label>Project as</label><div class="kseg"><span class="on">Git repo</span><span>Folder</span></div>
       <label>Branch</label><div class="field kf"><span class="v pl">nanosb/&lt;auto&gt;</span></div>
       <label>Mode</label><div class="kseg"><span class="on">Interactive</span><span>Headless (-p)</span></div>
@@ -595,7 +596,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
     </div>
     <div class="form">
       <label>Model</label><div class="field kf" title="nsb-combobox: type to filter, the list shows whole names"><span class="v mono">claude-opus-4</span><svg class="b s"><use href="#b-chev"/></svg></div>
-      <label>Project</label><div class="field kf" title="nsb-combobox: recent projects"><span class="v mono">~/devdone-labs/nanosandbox</span><span class="af">(git, clean)</span><svg class="b s"><use href="#b-chev"/></svg></div>
+      <label>Project</label><div class="pick"><div class="field kf" title="nsb-combobox: recent projects"><span class="v mono">~/devdone-labs/nanosandbox</span><span class="af">(git, clean)</span><svg class="b s"><use href="#b-chev"/></svg></div><span class="btn sm" title="Opens the system folder picker">Choose folder</span></div>
       <label>Project as</label><div class="kseg"><span class="on">Git repo</span><span>Folder</span></div>
       <label>Branch</label><div class="field kf"><span class="v pl">nanosb/&lt;auto&gt;</span></div>
       <label>Mode</label><div class="kseg"><span class="on">Interactive</span><span>Headless (-p)</span></div>

@@ -32,12 +32,21 @@ function defaults(over: Partial<SandboxDefaults> = {}): SandboxDefaults {
   return { ...defaultSettings().defaults, ...over };
 }
 
+/** What the faked system folder picker answers (null = cancelled). */
+let picked: string | null = null;
+/** The options the folder picker was opened with. */
+let pickerOptions: Record<string, unknown> | null = null;
+
 async function mount(d: SandboxDefaults | null, initial = {}, status: (project: string) => string = () => "git, clean"): Promise<El> {
   stubIpc({
     agents_catalog: () => CATALOG,
     agent_add_command: () => "/add",
     project_status: (args) => status(String(args.project)),
-    env_keys: () => []
+    env_keys: () => [],
+    "plugin:dialog|open": (args) => {
+      pickerOptions = (args.options ?? null) as Record<string, unknown> | null;
+      return picked;
+    }
   });
   const el = document.createElement("nsb-new-agent") as El;
   el.defaults = d;
@@ -230,6 +239,35 @@ describe("project as git repo or folder", () => {
     expect(el.req.project_mode).toBe("folder");
     project?.dispatchEvent(new CustomEvent("change", { detail: { value: "/code/other" } }));
     await vi.waitFor(() => expect(el.req.project_mode).toBe("git"));
+    expect(el.req.project).toBe("/code/other");
+  });
+
+  it("choose_folder_fills_project_and_runs_the_same_checks", async () => {
+    const el = await mount(defaults(), { project: "/code/app" }, STATUS);
+    await vi.waitFor(() => expect(el.req.project_mode).toBe("git"));
+    await el.updateComplete;
+    const button = el.shadowRoot?.querySelector<HTMLElement>(".pick nsb-button");
+    expect(button?.textContent?.trim()).toBe("Choose folder");
+    // A folder with no git repository: Folder, Git repo off, no branch.
+    picked = "/home/me/notes";
+    button?.click();
+    await vi.waitFor(() => expect(el.req.project).toBe("/home/me/notes"));
+    expect(pickerOptions).toMatchObject({ directory: true, multiple: false, defaultPath: "/code/app" });
+    await vi.waitFor(() => expect(el.req.project_mode).toBe("folder"));
+    await el.updateComplete;
+    expect(el.projectInfo).toBe("no git");
+    expect(el.shadowRoot?.querySelector<NsbCombobox>("#project")?.value).toBe("/home/me/notes");
+    expect(seg(el)?.options.map((o) => o.disabled ?? false)).toEqual([true, false]);
+    expect(branch(el)).toBeNull();
+    // A git repository: Git repo again.
+    picked = "/code/other";
+    button?.click();
+    await vi.waitFor(() => expect(el.req.project_mode).toBe("git"));
+    expect(el.req.project).toBe("/code/other");
+    // Cancelled: nothing changes.
+    picked = null;
+    button?.click();
+    await new Promise((r) => setTimeout(r, 0));
     expect(el.req.project).toBe("/code/other");
   });
 

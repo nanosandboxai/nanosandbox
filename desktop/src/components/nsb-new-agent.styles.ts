@@ -110,6 +110,20 @@ export const newAgentStyles = css`
   .form > nsb-tooltip > nsb-segmented {
     width: 100%;
   }
+  /* Project: the field takes the column, Choose folder sits at its right end. */
+  .form > .pick {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    min-width: 0;
+  }
+  .pick nsb-combobox {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .pick nsb-button {
+    flex: none;
+  }
   .form > nsb-tooltip {
     display: flex;
     width: 100%;

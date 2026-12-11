@@ -1,6 +1,8 @@
 import { LitElement, html, nothing } from "lit";
 import { errorText } from "../errors";
 import { live } from "lit/directives/live.js";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/combobox";
 import "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/select";
@@ -151,6 +153,19 @@ export class NsbNewAgent extends LitElement {
 
   private deleteVar(e: CustomEvent<EnvDeleteDetail>): void {
     this.set({ env: this.req.env.filter((v) => v.name !== e.detail.name) });
+  }
+
+  /**
+   * Choose folder: the system folder picker; the chosen path fills Project
+   * and gets the same checks as a typed one (git repo → Git repo, else Folder).
+   */
+  async chooseFolder(): Promise<void> {
+    try {
+      const picked = await openDialog({ directory: true, multiple: false, title: "Choose the project folder", defaultPath: this.req.project ?? undefined });
+      if (typeof picked === "string") this.set({ project: picked });
+    } catch (err) {
+      this.error = `Could not open the folder picker: ${errorText(err)}`;
+    }
   }
 
   /** Load .env file: kept as the sandbox's env file (read when it starts); its names are listed. */
@@ -534,18 +549,21 @@ export class NsbNewAgent extends LitElement {
         .value=${live(r.model ?? "")}
         @change=${(e: Event) => this.set({ model: optional(value(e)) })}></nsb-combobox>
       ${this.lab("Project", "project")}
-      <nsb-combobox
-        id="project"
-        mono
-        label="Project"
-        placeholder="no project"
-        ${fieldRules(RULES.project)}
-        .error=${this.projectMissing()}
-        .options=${this.recent.map((p) => ({ value: p.path }))}
-        .value=${live(r.project ?? "")}
-        @change=${(e: Event) => this.set({ project: optional(value(e)) })}
-        >${this.projectInfo ? html`<span slot="suffix" class="info">(${this.projectInfo})</span>` : nothing}</nsb-combobox
-      >
+      <div class="pick">
+        <nsb-combobox
+          id="project"
+          mono
+          label="Project"
+          placeholder="no project"
+          ${fieldRules(RULES.project)}
+          .error=${this.projectMissing()}
+          .options=${this.recent.map((p) => ({ value: p.path }))}
+          .value=${live(r.project ?? "")}
+          @change=${(e: Event) => this.set({ project: optional(value(e)) })}
+          >${this.projectInfo ? html`<span slot="suffix" class="info">(${this.projectInfo})</span>` : nothing}</nsb-combobox
+        >
+        <nsb-button title="Choose the project folder with the system folder picker" @click=${() => void this.chooseFolder()}>Choose folder</nsb-button>
+      </div>
       ${r.project ? this.renderProjectMode() : nothing}
       ${folder
         ? nothing

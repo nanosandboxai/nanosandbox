@@ -94,12 +94,12 @@ test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page })
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet).toBeVisible();
   const boxes = await page.locator("nsb-new-agent").evaluate((el) =>
-    [...(el.shadowRoot?.querySelectorAll(".form > nsb-combobox, .form > nsb-text-field, .form > nsb-segmented, .form > .res, .form > nsb-select") ?? [])].map((c) => {
+    [...(el.shadowRoot?.querySelectorAll(".form > nsb-combobox, .form > .pick, .form > nsb-text-field, .form > nsb-segmented, .form > .res, .form > nsb-select") ?? [])].map((c) => {
       const r = c.getBoundingClientRect();
       return [r.left, r.right];
     })
   );
-  // Model, Project, Project as, Branch, Mode, Resources, Permissions.
+  // Model, Project (field + Choose folder), Project as, Branch, Mode, Resources, Permissions.
   expect(boxes).toHaveLength(7);
   for (const [left, right] of boxes) {
     expect(Math.abs(left - boxes[0][0])).toBeLessThanOrEqual(1);
@@ -178,6 +178,24 @@ test("the_sheet_has_no_step_labels", async ({ page }) => {
   await expect(sheet).toBeVisible();
   await expect(sheet).not.toContainText("Configure");
   await expect(sheet).not.toContainText("Review");
+});
+
+test("choose_folder_fills_the_project_and_checks_it", async ({ page }) => {
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const project = sheet.getByRole("combobox", { name: "Project", exact: true });
+  const as = sheet.getByRole("radiogroup", { name: "Project as" });
+  // Start from a folder with no git repository (Folder).
+  await project.fill("/Users/me/notes");
+  await project.press("Tab");
+  await expect(as.getByRole("radio", { name: "Folder" })).toHaveAttribute("aria-checked", "true");
+  // The (stubbed) system folder picker answers a git repository.
+  await sheet.getByRole("button", { name: "Choose folder" }).click();
+  await expect(project).toHaveValue("/Users/me/code/new-project");
+  await expect(as.getByRole("radio", { name: "Git repo" })).toHaveAttribute("aria-checked", "true");
+  await expect(sheet.getByLabel("Branch")).toBeVisible();
+  await expect(sheet.locator(".cmdline")).toContainText("--project /Users/me/code/new-project");
 });
 
 test("resources_fields_block_letters_and_show_the_range", async ({ page }) => {
