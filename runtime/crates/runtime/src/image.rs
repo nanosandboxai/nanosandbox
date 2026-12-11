@@ -56,6 +56,18 @@ fn layer_rel_path(path: &Path) -> Option<PathBuf> {
     Some(rel)
 }
 
+/// The name a `.wh.<name>` whiteout deletes: exactly one plain path
+/// component. Empty, `.`, `..` or anything with a separator is malformed
+/// (it would act on the wrong directory, or outside the rootfs) -> `None`.
+fn whiteout_name(suffix: &str) -> Option<&str> {
+    use std::path::Component;
+    let mut comps = Path::new(suffix).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(n)), None) if n == suffix => Some(suffix),
+        _ => None,
+    }
+}
+
 /// True when `rel` (relative, normalized) names a path under `root` that is
 /// reached without going through a symlink, so deleting it can never touch
 /// anything outside the rootfs.
@@ -189,7 +201,13 @@ fn apply_layer<R: Read>(reader: R, dest: &Path) -> std::io::Result<()> {
             let target = if name == WHITEOUT_OPAQUE {
                 parent.to_path_buf()
             } else {
-                parent.join(&name[WHITEOUT_PREFIX.len()..])
+                match whiteout_name(&name[WHITEOUT_PREFIX.len()..]) {
+                    Some(target) => parent.join(target),
+                    None => {
+                        warn!("Ignoring malformed whiteout: {}", rel.display());
+                        continue;
+                    }
+                }
             };
             if !reachable_without_symlinks(dest, &target) {
                 warn!("Skipping whiteout through a symlink: {}", rel.display());
@@ -2248,6 +2266,60 @@ mod tests {
         assert_eq!(fs::read_to_string(dest.join("d/later")).unwrap(), "l");
         assert!(dest.join("other").exists());
         assert_eq!(whiteout_files(&dest), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn malformed_whiteouts_never_delete_outside_their_directory() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let bundle = tmp.path().join("bundle");
+        fs::create_dir_all(&bundle).unwrap();
+        fs::write(bundle.join("sentinel"), "s").unwrap();
+        fs::write(tmp.path().join("sentinel"), "s").unwrap();
+        let manager = ImageManager::new(tmp.path().join("cache")).unwrap();
+        let layers = vec![
+            put_layer(
+                &manager,
+                "lower",
+                &[
+                    T::File("top", "t", 0o644),
+                    T::Dir("d", 0o755),
+                    T::File("d/keep", "k", 0o644),
+                ],
+            ),
+            put_layer(
+                &manager,
+                "upper",
+                &[
+                    T::File(".wh...", "", 0o000),
+                    T::File(".wh..", "", 0o000),
+                    T::File(".wh.", "", 0o000),
+                    T::File("d/.wh...", "", 0o000),
+                    T::File("d/.wh..", "", 0o000),
+                    T::File("d/.wh.", "", 0o000),
+                    T::File(".wh.a/b", "", 0o000),
+                ],
+            ),
+        ];
+        let dest = bundle.join("rootfs");
+        manager.create_rootfs(&layers, &dest, None).unwrap();
+
+        assert_eq!(fs::read_to_string(bundle.join("sentinel")).unwrap(), "s");
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("sentinel")).unwrap(),
+            "s"
+        );
+        assert_eq!(fs::read_to_string(dest.join("top")).unwrap(), "t");
+        assert_eq!(fs::read_to_string(dest.join("d/keep")).unwrap(), "k");
+        assert!(!dest.join(".wh..").exists() && !dest.join("d/.wh.").exists());
+    }
+
+    #[test]
+    fn whiteout_names_are_one_plain_component() {
+        assert_eq!(whiteout_name("gone"), Some("gone"));
+        assert_eq!(whiteout_name(".hidden"), Some(".hidden"));
+        for bad in ["", ".", "..", "a/b", "a/", "/a", "../a"] {
+            assert_eq!(whiteout_name(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
