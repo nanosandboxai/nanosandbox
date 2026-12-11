@@ -68,13 +68,20 @@ function admission(message: string): Omit<HumanError, "raw"> | null {
 }
 
 /**
- * A create that failed because a runtime file is missing (the host's
- * "exec agent not found at …", the runtime's "libkrunfw… not found",
- * "gvproxy binary not found"), in plain words; null for anything else.
+ * A create or start that failed because a runtime file is missing or can't
+ * be loaded (the host's "exec agent not found at …", the runtime's
+ * "libkrunfw… not found", "gvproxy binary not found", and libkrun's own boot
+ * failure: "Couldn't find or load libkrunfw…", "krun_start_enter failed
+ * with code -2"), in plain words; null for anything else. Its notification
+ * offers Repair installation / Open runtime settings.
  */
 export function runtimeFilesSentence(message: string): string | null {
   const agent = message.match(/exec agent not found at (.+?)\/exec-agent(?=;|$)/m);
   if (agent) return `The runtime files are incomplete: exec-agent is missing from ${agent[1]}.`;
+  const load = message.match(/Couldn't find or load (libkrunfw[\w.+-]*)/);
+  if (load) return `The VM could not start: ${load[1].replace(/\.$/, "")} could not be loaded.`;
+  // libkrun's ENOENT with no line naming the file: a file it loads is missing.
+  if (/krun_start_enter failed with code -2\b/.test(message)) return "The VM could not start: a runtime file it loads is missing.";
   if (/libkrunfw[\w.]* not found/i.test(message)) return "The runtime files are incomplete: libkrunfw is missing.";
   if (/gvproxy binary not found/i.test(message)) return "The runtime files are incomplete: gvproxy is missing.";
   return null;
@@ -127,10 +134,10 @@ export function unavailableSentence(state: RuntimeState | null, message = ""): s
 
 /** One sentence per class of failure, by the code and the message's own prefix. */
 function sentence(e: ApiError): string {
-  const vm = vmFailureSentence(e.message);
-  if (vm) return vm;
   const files = runtimeFilesSentence(e.message);
   if (files) return files;
+  const vm = vmFailureSentence(e.message);
+  if (vm) return vm;
   const m = e.message.toLowerCase();
   if (/permission denied|operation not permitted|^unauthorized:|eacces/.test(m)) {
     return "Permission denied. Check that Nanosandbox may use this file or folder.";

@@ -670,11 +670,12 @@ export class NsbShell extends LitElement {
     }
     const files = filesBanner(this.runtimeFiles);
     if (files) {
-      // The helper runs; only sandboxes can't start (New sandbox refuses too).
+      // The helper runs; only sandboxes can't start (New sandbox refuses too),
+      // or, for a missing gvproxy, they start with simpler networking.
       const fix = this.runtimeFiles?.can_repair
         ? { label: "Repair installation", run: () => void this.askRuntime("repair"), disabled: this.runtimeBusy }
         : { label: "Open runtime settings", run: () => void this.openSettings("storage") };
-      return errorBanner("Sandboxes cannot start", files, fix);
+      return files.blocking ? errorBanner("Sandboxes cannot start", files.text, fix) : warnBanner(files.text, fix);
     }
     if (this.sandboxesError) {
       return errorBanner("Could not load sandboxes", errorText(this.sandboxesError), { label: "Retry", run: () => void this.loadSandboxes() });

@@ -189,7 +189,7 @@ describe("missing runtime files", () => {
   const create = (el: El) => el.shadowRoot?.querySelector<HTMLButtonElement>("footer .btn.primary") ?? null;
 
   it("create_waits_for_a_missing_exec_agent_only_in_interactive_mode", async () => {
-    files = { problems: [{ file: "exec-agent", reason: agent, interactive_only: true }], fix, can_repair: false };
+    files = { problems: [{ file: "exec-agent", reason: agent, interactive_only: true, warning: false }], fix, can_repair: false };
     try {
       const el = await mount(defaults());
       await vi.waitFor(() => expect(el.files).not.toBeNull());
@@ -209,9 +209,23 @@ describe("missing runtime files", () => {
     }
   });
 
+  it("a_missing_gvproxy_leaves_create_enabled", async () => {
+    const gv = "gvproxy is missing from /h/bin — sandboxes use simpler networking and may clash on ports.";
+    files = { problems: [{ file: "gvproxy", reason: gv, interactive_only: false, warning: true }], fix, can_repair: false };
+    try {
+      const el = await mount(defaults());
+      await vi.waitFor(() => expect(el.files).not.toBeNull());
+      await el.updateComplete;
+      expect(el.shadowRoot?.querySelector(".error.files")).toBeNull();
+      expect(create(el)?.disabled).toBe(false);
+    } finally {
+      files = { problems: [], fix: "", can_repair: false };
+    }
+  });
+
   it("a_missing_libkrunfw_blocks_every_mode", async () => {
     const lib = "The runtime files are incomplete: libkrunfw (libkrunfw.5.dylib) is missing from /h/libs.";
-    files = { problems: [{ file: "libkrunfw", reason: lib, interactive_only: false }], fix, can_repair: false };
+    files = { problems: [{ file: "libkrunfw", reason: lib, interactive_only: false, warning: false }], fix, can_repair: false };
     try {
       const el = await mount(defaults());
       await vi.waitFor(() => expect(el.files).not.toBeNull());

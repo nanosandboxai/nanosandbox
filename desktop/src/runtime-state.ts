@@ -50,12 +50,19 @@ export function setCurrentCanRepair(value: boolean): void {
  * has a terminal (the exec agent is needed only then).
  */
 export function filesBlock(files: RuntimeFiles | null, interactive: boolean): string | null {
-  const p = files?.problems.find((x) => interactive || !x.interactive_only);
+  // A warning (a missing gvproxy: simpler networking) never stops a create.
+  const p = files?.problems.find((x) => !x.warning && (interactive || !x.interactive_only));
   return p && files ? `${p.reason} ${files.fix}` : null;
 }
 
-/** The banner's text for missing runtime files: every problem on the first line, the fix on the next; null when none. */
-export function filesBanner(files: RuntimeFiles | null): string | null {
+/**
+ * The banner for the runtime files: every problem on the first line (those
+ * that stop sandboxes first), the fix on the next; `blocking` when one stops
+ * sandboxes from starting (an error banner), else only warnings (a missing
+ * gvproxy: a warning banner). Null when nothing is missing.
+ */
+export function filesBanner(files: RuntimeFiles | null): { text: string; blocking: boolean } | null {
   if (!files || files.problems.length === 0) return null;
-  return `${files.problems.map((p) => p.reason).join(" ")}\n${files.fix}`;
+  const ordered = [...files.problems.filter((p) => !p.warning), ...files.problems.filter((p) => p.warning)];
+  return { text: `${ordered.map((p) => p.reason).join(" ")}\n${files.fix}`, blocking: ordered.some((p) => !p.warning) };
 }

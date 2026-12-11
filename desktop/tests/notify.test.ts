@@ -348,6 +348,20 @@ describe("plain-language errors", () => {
     expect(plainFailure("network: gvproxy binary not found")).toBe("The runtime files are incomplete: gvproxy is missing.");
   });
 
+  it("a_vm_that_cannot_load_libkrunfw_says_so_and_offers_the_fix", async () => {
+    const { setCurrentCanRepair } = await import("../src/runtime-state");
+    setCurrentCanRepair(true);
+    const raw = "Supervisor did not start: the VM exited (code 1): Couldn't find or load libkrunfw.5.dylib; internal-boot-vm: configure_and_start_vm failed: krun_start_enter failed with code -2";
+    const h = humanError({ code: "Internal", message: raw }, "Could not start claude-1");
+    expect(h.detail).toBe("The VM could not start: libkrunfw.5.dylib could not be loaded.");
+    expect(h.action?.label).toBe("Repair installation");
+    // libkrun's ENOENT alone, with no line naming the file.
+    expect(plainFailure("internal-boot-vm: configure_and_start_vm failed: krun_start_enter failed with code -2")).toBe(
+      "The VM could not start: a runtime file it loads is missing."
+    );
+    setCurrentCanRepair(false);
+  });
+
   it("a_sandbox_that_is_not_running_is_not_a_runtime_outage", () => {
     const h = humanError({ code: "Conflict", message: "claude-4ed436ca is not running: its terminal opens only while it runs" }, "Could not open the terminal");
     expect(h.detail).toBe("claude-4ed436ca is not running: its terminal opens only while it runs.");

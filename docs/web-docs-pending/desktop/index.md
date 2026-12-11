@@ -69,8 +69,9 @@ runtime files back, then restarts; asks first) and **Open helper log**. The
 helper's own messages go to `~/.nanosandbox/logs/helper.log`.
 
 If a file sandboxes need is missing — the guest exec agent
-(`~/.nanosandbox/guest-bin/exec-agent`), `libkrunfw` or `gvproxy` — the
-runtime still runs but no sandbox can start: a banner says which file is
+(`~/.nanosandbox/guest-bin/exec-agent`) or `libkrunfw` — the
+runtime still runs but no sandbox can start (a missing `gvproxy` is only a
+warning: sandboxes start with simpler networking and may clash on ports): a banner says which file is
 missing and where ("Sandboxes cannot start: The runtime files are
 incomplete: exec-agent is missing from …"), with **Repair installation**,
 and New sandbox keeps Create disabled with the same reason. A create that

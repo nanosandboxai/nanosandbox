@@ -93,7 +93,12 @@ pub struct Search {
     /// System directories that may hold [`LIBKRUNFW`] (after the firmware
     /// folder).
     pub lib_dirs: Vec<PathBuf>,
-    /// Directories that may hold `gvproxy` (after `$NANOSB_HOME/bin`).
+    /// `PATH`'s directories: the runtime takes an executable `gvproxy`
+    /// there first (`which gvproxy`), before `$NANOSB_HOME/bin`.
+    pub path_dirs: Vec<PathBuf>,
+    /// Directories that may hold `gvproxy` after `$NANOSB_HOME/bin`
+    /// (`~/.nanosandbox/bin`, `~/.local/bin`, the system folders): the
+    /// runtime takes the first that exists.
     pub bin_dirs: Vec<PathBuf>,
     /// `NANOSB_GUEST_BIN_DIR`: the exec agent's folder instead of
     /// `$NANOSB_HOME/guest-bin` (`nanosb_host::deploy::guest_bin_dir`).
@@ -122,6 +127,10 @@ pub struct RuntimeFileProblem {
     /// Only interactive sandboxes need it (the exec agent); a headless one
     /// starts without it.
     pub interactive_only: bool,
+    /// Sandboxes still start without it (a missing `gvproxy`: the runtime
+    /// falls back to simpler networking): shown as a warning, never blocks
+    /// a create.
+    pub warning: bool,
 }
 
 /// What [`runtime_files`] found, with the fix for this build.
@@ -143,7 +152,7 @@ impl RuntimeFiles {
     pub fn blocks(&self, interactive: bool) -> Option<String> {
         self.problems
             .iter()
-            .find(|p| interactive || !p.interactive_only)
+            .find(|p| !p.warning && (interactive || !p.interactive_only))
             .map(|p| format!("{} {}", p.reason, self.fix))
     }
 }
@@ -186,6 +195,7 @@ pub fn runtime_files(nanosb_home: &Path, search: &Search, can_repair: bool) -> R
             file: "exec-agent".into(),
             reason,
             interactive_only: true,
+            warning: false,
         });
     }
 
@@ -207,32 +217,12 @@ pub fn runtime_files(nanosb_home: &Path, search: &Search, can_repair: bool) -> R
             file: "libkrunfw".into(),
             reason,
             interactive_only: false,
+            warning: false,
         });
     }
 
-    let ours = nanosb_home.join("bin/gvproxy");
-    let gv_problem = if ours.is_file() {
-        (!is_executable(&ours)).then(|| {
-            format!(
-                "The runtime files are damaged: {} is not executable.",
-                ours.display()
-            )
-        })
-    } else if search
-        .bin_dirs
-        .iter()
-        .any(|d| is_executable(&d.join("gvproxy")))
-    {
-        None
-    } else {
-        Some(incomplete("gvproxy", &nanosb_home.join("bin")))
-    };
-    if let Some(reason) = gv_problem {
-        problems.push(RuntimeFileProblem {
-            file: "gvproxy".into(),
-            reason,
-            interactive_only: false,
-        });
+    if let Some(p) = gvproxy_problem(nanosb_home, search) {
+        problems.push(p);
     }
 
     RuntimeFiles {
@@ -244,6 +234,46 @@ pub fn runtime_files(nanosb_home: &Path, search: &Search, can_repair: bool) -> R
         }
         .to_string(),
         can_repair,
+    }
+}
+
+/// `gvproxy` as the runtime resolves it (`GvproxyManager::find_binary`): an
+/// executable one on `PATH`, else the first that exists in
+/// `$NANOSB_HOME/bin`, then `search.bin_dirs`. Missing: a warning (the
+/// runtime starts sandboxes with simpler networking). Found but not
+/// executable: the runtime would use it and fail every start, so it blocks.
+fn gvproxy_problem(nanosb_home: &Path, search: &Search) -> Option<RuntimeFileProblem> {
+    if search
+        .path_dirs
+        .iter()
+        .any(|d| is_executable(&d.join("gvproxy")))
+    {
+        return None;
+    }
+    let found = std::iter::once(nanosb_home.join("bin"))
+        .chain(search.bin_dirs.iter().cloned())
+        .map(|d| d.join("gvproxy"))
+        .find(|p| p.exists());
+    match found {
+        Some(gv) if is_executable(&gv) => None,
+        Some(gv) => Some(RuntimeFileProblem {
+            file: "gvproxy".into(),
+            reason: format!(
+                "The runtime files are damaged: {} is not executable.",
+                gv.display()
+            ),
+            interactive_only: false,
+            warning: false,
+        }),
+        None => Some(RuntimeFileProblem {
+            file: "gvproxy".into(),
+            reason: format!(
+                "gvproxy is missing from {} — sandboxes use simpler networking and may clash on ports.",
+                nanosb_home.join("bin").display()
+            ),
+            interactive_only: false,
+            warning: true,
+        }),
     }
 }
 
@@ -307,11 +337,12 @@ impl Search {
         ]
         .map(PathBuf::from)
         .to_vec();
-        let mut bin_dirs: Vec<PathBuf> = path_env
+        let path_dirs: Vec<PathBuf> = path_env
             .into_iter()
             .flat_map(std::env::split_paths)
             .filter(|d| !d.as_os_str().is_empty())
             .collect();
+        let mut bin_dirs: Vec<PathBuf> = Vec::new();
         bin_dirs.extend(home.iter().map(|h| h.join(".nanosandbox/bin")));
         bin_dirs.extend(home.iter().map(|h| h.join(".local/bin")));
         bin_dirs.extend(
@@ -327,6 +358,7 @@ impl Search {
         Self {
             home,
             lib_dirs,
+            path_dirs,
             bin_dirs,
             guest_bin,
         }

@@ -197,10 +197,15 @@ fn a_home_with_only_the_helper_names_each_missing_file() {
                 home.join("libs").display()
             ),
             format!(
-                "The runtime files are incomplete: gvproxy is missing from {}.",
+                "gvproxy is missing from {} — sandboxes use simpler networking and may clash on ports.",
                 home.join("bin").display()
             ),
         ]
+    );
+    // A missing gvproxy is a warning: the runtime falls back to simpler networking.
+    assert_eq!(
+        files.problems.iter().map(|p| p.warning).collect::<Vec<_>>(),
+        [false, false, true]
     );
     assert_eq!(
         files
@@ -307,7 +312,7 @@ fn runtime_files_found_where_the_runtime_also_looks_count() {
         lib_dirs: vec![sys.clone()],
         ..Search::real(Some(path.as_os_str()))
     };
-    assert_eq!(search.bin_dirs[0], path);
+    assert_eq!(search.path_dirs, vec![path.clone()]);
     let files = runtime_files(tmp.path(), &search, true);
     assert_eq!(
         files
@@ -430,4 +435,48 @@ fn a_library_the_runtime_would_not_load_does_not_count() {
         "{}",
         files.problems[0].reason
     );
+}
+
+#[test]
+fn a_missing_gvproxy_warns_but_never_blocks_a_create() {
+    let tmp = tempfile::tempdir().unwrap();
+    healthy(tmp.path());
+    std::fs::remove_file(tmp.path().join("bin/gvproxy")).unwrap();
+    let files = runtime_files(tmp.path(), &none(), true);
+    assert_eq!(files.problems.len(), 1);
+    assert!(files.problems[0].warning);
+    assert_eq!(files.blocks(true), None);
+    assert_eq!(files.blocks(false), None);
+}
+
+/// The runtime's order (`GvproxyManager::find_binary`): `PATH` first, then
+/// `$NANOSB_HOME/bin`, then the other folders (the first that exists).
+#[test]
+fn gvproxy_is_resolved_in_the_runtimes_order() {
+    let tmp = tempfile::tempdir().unwrap();
+    healthy(tmp.path());
+    let ours = tmp.path().join("bin/gvproxy");
+    std::fs::set_permissions(&ours, std::fs::Permissions::from_mode(0o644)).unwrap();
+    // The damaged copy in $NANOSB_HOME/bin is the one the runtime would use: it blocks.
+    let files = runtime_files(tmp.path(), &none(), true);
+    assert_eq!(files.problems.len(), 1);
+    assert!(!files.problems[0].warning);
+    assert!(files.blocks(false).is_some());
+    // A good one on PATH comes first: the damaged copy is never used.
+    let path = tmp.path().join("path");
+    write(&path.join("gvproxy"), b"#!/bin/sh\n", 0o755);
+    let search = Search {
+        path_dirs: vec![path],
+        ..none()
+    };
+    assert_eq!(runtime_files(tmp.path(), &search, true).problems, vec![]);
+    // Not on PATH, none in $NANOSB_HOME/bin: the first existing one after it.
+    std::fs::remove_file(&ours).unwrap();
+    let late = tmp.path().join("late");
+    write(&late.join("gvproxy"), b"#!/bin/sh\n", 0o755);
+    let search = Search {
+        bin_dirs: vec![late],
+        ..none()
+    };
+    assert_eq!(runtime_files(tmp.path(), &search, true).problems, vec![]);
 }

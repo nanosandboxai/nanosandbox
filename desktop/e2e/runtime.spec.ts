@@ -129,7 +129,7 @@ test("missing_runtime_files_show_a_banner_and_new_sandbox_waits", async ({ page 
   const fix = "Copy it from an installed runtime (~/.nanosandbox) or run scripts/install.sh.";
   await page.addInitScript(
     ([r, f]) => {
-      window.__NSB_RUNTIME_FILES__ = { problems: [{ file: "exec-agent", reason: r, interactive_only: true }], fix: f, can_repair: false };
+      window.__NSB_RUNTIME_FILES__ = { problems: [{ file: "exec-agent", reason: r, interactive_only: true, warning: false }], fix: f, can_repair: false };
     },
     [reason, fix]
   );

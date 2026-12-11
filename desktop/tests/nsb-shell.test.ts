@@ -244,7 +244,7 @@ describe("nsb-shell", () => {
   it("missing_runtime_files_show_a_banner_with_the_fix_while_the_runtime_runs", async () => {
     const reason = "The runtime files are incomplete: exec-agent is missing from /h/.nanosandbox-dev/guest-bin.";
     const copy = "Copy it from an installed runtime (~/.nanosandbox) or run scripts/install.sh.";
-    boot.files = { problems: [{ file: "exec-agent", reason, interactive_only: true }], fix: copy, can_repair: false };
+    boot.files = { problems: [{ file: "exec-agent", reason, interactive_only: true, warning: false }], fix: copy, can_repair: false };
     boot.next = bootstrapFixture();
     boot.runtimeCalls = [];
     try {
@@ -273,6 +273,23 @@ describe("nsb-shell", () => {
       dialog?.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
       await vi.waitFor(() => expect(boot.runtimeCalls).toEqual(["repair"]));
       await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".banner")).toBeNull());
+      el.remove();
+    } finally {
+      boot.files = { problems: [], fix: "", can_repair: false };
+    }
+  });
+
+  it("a_missing_gvproxy_is_a_warning_banner_not_a_block", async () => {
+    const reason = "gvproxy is missing from /h/bin — sandboxes use simpler networking and may clash on ports.";
+    boot.files = { problems: [{ file: "gvproxy", reason, interactive_only: false, warning: true }], fix: "Repair the installation (Settings → Runtime & storage).", can_repair: true };
+    boot.next = bootstrapFixture();
+    try {
+      const el = await mount();
+      await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".banner")).not.toBeNull());
+      const banner = el.shadowRoot?.querySelector<HTMLElement>(".banner");
+      expect(banner?.classList.contains("warn")).toBe(true);
+      expect(banner?.querySelector(".msg")?.textContent?.trim()).toBe(reason);
+      expect(text(el)).not.toContain("Sandboxes cannot start");
       el.remove();
     } finally {
       boot.files = { problems: [], fix: "", can_repair: false };

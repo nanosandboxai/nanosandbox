@@ -291,10 +291,14 @@ host look for it:
 |------|-------|-----------|
 | exec agent | `$NANOSB_HOME/guest-bin/exec-agent` (or `NANOSB_GUEST_BIN_DIR`); must be an ELF executable | interactive sandboxes only |
 | `libkrunfw` | `libkrunfw.5.dylib` on macOS, `libkrunfw.so.5` on Linux, in the runtime's firmware folder — `$NANOSB_HOME/libs` (`~/.nanosandbox/libs` only when `NANOSB_HOME` is not an existing absolute folder), the one folder the VM's macOS Seatbelt profile may read — then the system library folders; must start like a Mach-O/ELF library | every sandbox |
-| `gvproxy` | `$NANOSB_HOME/bin/gvproxy` (must be executable), else `PATH`, `~/.nanosandbox/bin`, `~/.local/bin` and the system folders | every sandbox |
+| `gvproxy` | in the runtime's order: an executable one on `PATH`, else the first that exists in `$NANOSB_HOME/bin`, `~/.nanosandbox/bin`, `~/.local/bin` and the system folders; the one found must be executable | optional: without it sandboxes start with simpler (TSI) networking and may clash on ports — a **warning** |
 
 A missing or unusable one does not stop the helper — it serves without
-them; only sandboxes can't start. The shell shows a red banner, "Sandboxes
+them; only sandboxes can't start. A missing `gvproxy` is only a warning
+(an amber banner, "gvproxy is missing from <NANOSB_HOME>/bin — sandboxes
+use simpler networking and may clash on ports."; Create stays enabled), but
+a `gvproxy` the runtime would use that is not executable blocks, since
+every start would fail. The shell shows a red banner, "Sandboxes
 cannot start: The runtime files are incomplete: exec-agent is missing from
 <NANOSB_HOME>/guest-bin.", with the fix under *Details* and **Repair
 installation** when the app has a bundled runtime, else **Open runtime
@@ -1342,10 +1346,14 @@ shows under the list in plain words (the raw text in its tooltip) and the log
 opens. One notification says so — "Could not start claude-4ed436ca" with the
 cause — and stays until dismissed. A missing runtime file is named with its
 folder ("The runtime files are incomplete: exec-agent is missing from
-<NANOSB_HOME>/guest-bin."; likewise a missing `libkrunfw` or `gvproxy`), with
-**Repair installation** when the app has a bundled runtime, else **Open
-runtime settings**. A failed create's sandbox was never created, so nothing
-dials it afterwards: the pane opens no terminal or log follow (its menu has
+<NANOSB_HOME>/guest-bin."; likewise a missing `libkrunfw` or `gvproxy`, and
+libkrun's own "Couldn't find or load libkrunfw…" / "krun_start_enter failed
+with code -2"), with **Repair installation** when the app has a bundled
+runtime, else **Open runtime settings**. A create that failed **after** its
+supervisor came up (the host stopped it and tore its clone down, but its
+`state.json` stays) is a failed sandbox, not a failed create: the pane is
+`Stopped {failed}` with **Start** and Recreate, like any stopped sandbox.
+A failed create's sandbox was never created, so nothing dials it afterwards: the pane opens no terminal or log follow (its menu has
 no Reconnect; `pty_open` refuses it with "… was not created, so it has no
 terminal"), the panel's meters subscribe to nothing and the panel reads
 neither changed files nor snapshots. The pane's state view heads it

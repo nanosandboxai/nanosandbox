@@ -885,6 +885,9 @@ pub fn run_create(
         (env.notify)();
     }
     let (tx, rx) = std::sync::mpsc::channel::<CreateProgress>();
+    let name = prepared.name.clone();
+    // A boot phase was reported: the supervisor was spawned.
+    let spawned = std::sync::atomic::AtomicBool::new(false);
     let req = CreateAgent {
         config: prepared.config,
         name: prepared.name,
@@ -899,8 +902,12 @@ pub fn run_create(
         resume_repo_branches: prepared.resume_repo_branches,
     };
     let result = std::thread::scope(|s| {
+        let spawned = &spawned;
         let progress = s.spawn(move || {
             for p in rx.iter() {
+                if p.step == CreateStep::Booting && p.phase.is_some() {
+                    spawned.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
                 let now = (env.clock)();
                 if env.ws.update_startup(pane_id, |sp| sp.apply(&p, now)) {
                     (env.notify)();
@@ -916,7 +923,22 @@ pub fn run_create(
         Ok(created) => finish_create(env, pane_id, created),
         Err(e) => {
             let msg = format!("{e:#}");
-            if env.ws.fail_startup(pane_id, msg.clone(), (env.clock)()) {
+            // Failed after its supervisor came up: the host stopped it and
+            // tore its clone down, but the sandbox (its state.json) is
+            // there, so the pane is a failed sandbox (Start / Recreate).
+            // Before that, nothing exists: the pane is a failed create.
+            let exists = spawned.load(std::sync::atomic::Ordering::SeqCst)
+                && nanosb_host::supervisor::client::SupervisorClient::at(
+                    env.sandboxes_root.join(&name),
+                )
+                .read_state()
+                .is_some();
+            let changed = if exists {
+                env.ws.fail_start(pane_id, msg.clone(), (env.clock)())
+            } else {
+                env.ws.fail_startup(pane_id, msg.clone(), (env.clock)())
+            };
+            if changed {
                 (env.notify)();
             }
             Err(ApiError::internal(msg))
@@ -2081,6 +2103,62 @@ mod tests {
         );
         assert!(!h.ws.create_failed(id));
         assert!(crate::commands::pty::refuse_failed_create(&h.ws, id, "claude-4ed436ca").is_ok());
+    }
+
+    /// Failed after its supervisor came up (the host stopped it; its
+    /// state.json stays): the pane is a failed sandbox with Start, not a
+    /// failed create. The host already cleaned up: nothing is killed here.
+    #[test]
+    fn a_create_that_fails_after_the_spawn_leaves_a_failed_sandbox_pane() {
+        let h = Harness::new();
+        let p = prepared("claude-afterspawn");
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        let dir = h.root.path().join("sandboxes/claude-afterspawn");
+        h.run(|env| {
+            run_create(env, id, p, PathBuf::from("x"), &|r| {
+                if let Some(cb) = &r.on_progress {
+                    cb(&CreateProgress::step(CreateStep::Planning));
+                    cb(&CreateProgress::booting("admission", None, None));
+                }
+                // The supervisor recorded the failure, then the host stopped it.
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(
+                    dir.join("state.json"),
+                    r#"{"sandbox_name":"claude-afterspawn","state":"error","pid":null,"exit_code":1,"started_at":"0","config_hash":"","supervisor_pid":null}"#,
+                )
+                .unwrap();
+                Err(anyhow::anyhow!(
+                    "Supervisor did not start: the VM exited (code 1): Couldn't find or load libkrunfw.5.dylib"
+                ))
+            })
+            .unwrap_err();
+        });
+        assert!(!h.ws.create_failed(id), "the sandbox exists");
+        match h.status(id) {
+            Some(PaneStatus::Stopped { failed, reason, .. }) => {
+                assert!(failed);
+                assert!(reason.is_some_and(|r| r.contains("libkrunfw")));
+            }
+            other => panic!("expected Stopped, got {other:?}"),
+        }
+        assert!(
+            h.ws.snapshot().panes[0].startup.is_some(),
+            "the failed step stays"
+        );
+        assert!(h.killed().is_empty(), "the host already stopped it");
+        // A failure before the spawn (no boot phase) stays a failed create,
+        // even if a folder of that name exists.
+        let p = prepared("claude-afterspawn");
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        h.run(|env| {
+            run_create(env, id, p, PathBuf::from("x"), &|_| {
+                Err(anyhow::anyhow!(
+                    "exec agent not found at /h/guest-bin/exec-agent"
+                ))
+            })
+            .unwrap_err();
+        });
+        assert!(h.ws.create_failed(id));
     }
 
     #[test]

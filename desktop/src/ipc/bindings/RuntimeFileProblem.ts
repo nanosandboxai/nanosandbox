@@ -18,4 +18,10 @@ reason: string,
  * Only interactive sandboxes need it (the exec agent); a headless one
  * starts without it.
  */
-interactive_only: boolean, };
+interactive_only: boolean, 
+/**
+ * Sandboxes still start without it (a missing `gvproxy`: the runtime
+ * falls back to simpler networking): shown as a warning, never blocks
+ * a create.
+ */
+warning: boolean, };
