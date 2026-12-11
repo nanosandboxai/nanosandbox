@@ -17,7 +17,7 @@ test("submit_shows_loading_pane", async ({ page }) => {
   // The new pane lists its start-up steps as they run (the supervisor's boot
   // phases in between): only the steps done and the running one, in order;
   // then its terminal attaches.
-  const pane = page.locator("nsb-pane").filter({ hasText: "codex" });
+  const pane = page.locator('nsb-pane[aria-label^="codex"]');
   await expect(pane).toHaveCount(1);
   const order = [
     "Cloning project",
@@ -56,7 +56,7 @@ test("submit_shows_loading_pane", async ({ page }) => {
 
 test("show_log_expands_the_boot_log_of_a_starting_pane", async ({ page }) => {
   await openScreen(page, "ws-grid");
-  const pane = page.locator("nsb-pane").filter({ hasText: "goose" });
+  const pane = page.locator('nsb-pane[aria-label^="goose"]');
   await expect(pane.locator(".startup .st.now")).toContainText("Image");
   await expect(pane.locator(".startup .st.now .det")).toHaveText("pulling ghcr.io/nanosandboxai/goose:1.12 45/120 MB");
   await pane.getByRole("button", { name: "Show log" }).click();
@@ -170,7 +170,7 @@ test("a_folder_that_is_not_a_git_repository_is_used_as_a_folder", async ({ page 
 
   await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
   await expect(sheet).toBeHidden();
-  const pane = page.locator("nsb-pane").filter({ hasText: "claude" });
+  const pane = page.locator('nsb-pane[aria-label^="claude"]');
   await expect(pane).toHaveCount(1);
   // Nothing is cloned: no Cloning project step.
   await expect(pane.locator(".startup .st > span:first-of-type").first()).toHaveText("Preparing sandbox");
@@ -263,7 +263,7 @@ test("a_failed_create_is_retried_in_its_pane", async ({ page }) => {
   await sheet.getByRole("combobox", { name: "Model" }).press("Tab");
   await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
   await expect(sheet).toBeHidden();
-  const pane = page.locator("nsb-pane").filter({ hasText: "claude" });
+  const pane = page.locator('nsb-pane[aria-label^="claude"]');
   const view = pane.locator(".loading.centred");
   await expect(view.locator(".head")).toHaveText("Could not start", { timeout: 10_000 });
   await expect(view.locator(".foot nsb-button")).toHaveText(["Retry", "Hide log", "Close pane"]);

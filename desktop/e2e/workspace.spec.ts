@@ -32,7 +32,9 @@ test("tabs_default_and_switch_to_grid", async ({ page }) => {
   // Clicking a tab shows its pane (and the drawer follows it).
   await strip.getByRole("tab", { name: /codex/ }).click();
   await expect(strip.getByRole("tab", { selected: true })).toContainText("codex");
-  await expect(ws.locator("nsb-pane:visible")).toContainText("codex");
+  // The shown pane is codex's; in Tabs its header leaves the name to the tab.
+  await expect(ws.locator("nsb-pane:visible")).toContainText("nanosb/7be210");
+  await expect(ws.locator("nsb-pane:visible").locator(".ph .n")).toHaveCount(0);
   await expect(ws.locator("nsb-ws-drawer .summary")).toContainText("codex");
   await expect(ws.locator("nsb-ws-drawer .summary")).toContainText("7be210");
 
@@ -223,7 +225,7 @@ test("a_stopped_sandbox_offers_start_and_start_shows_its_steps", async ({ page }
   });
   await page.setViewportSize({ width: 1180, height: 720 });
   await openScreen(page, "ws-grid");
-  const pane = page.locator("nsb-pane").filter({ hasText: "codex" });
+  const pane = page.locator('nsb-pane[aria-label^="codex"]');
   const view = pane.locator(".loading.centred");
   await expect(view.locator(".head")).toHaveText("Failed");
   await expect(view.locator(".msg")).toHaveText("The VM could not start: libkrunfw.5.dylib could not be loaded.");
@@ -266,7 +268,7 @@ test("the_state_view_is_one_column_with_its_log", async ({ page }) => {
   });
   await page.setViewportSize({ width: 1400, height: 900 });
   await openScreen(page, "ws-grid");
-  const pane = page.locator("nsb-pane").filter({ hasText: "codex" });
+  const pane = page.locator('nsb-pane[aria-label^="codex"]');
   const view = pane.locator(".loading.centred");
   await expect(view.locator(".head")).toHaveText("Failed");
   // A heading, not a step: no step icon.

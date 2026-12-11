@@ -127,7 +127,7 @@ test.describe("parity", () => {
     await page.setViewportSize({ width: 1180, height: 720 });
     await openScreen(page, "ws-grid");
     await page.waitForTimeout(1200);
-    await page.locator("nsb-pane").filter({ hasText: "goose" }).screenshot({ path: "design/parity/pane-loading-app.png" });
+    await page.locator('nsb-pane[aria-label^="goose"]').screenshot({ path: "design/parity/pane-loading-app.png" });
   });
 
   // The start-up states (sketch 1c): starting, starting with the log open,
@@ -144,7 +144,7 @@ test.describe("parity", () => {
   test("parity_pane_log_app", async ({ page }) => {
     await page.setViewportSize({ width: 1180, height: 720 });
     await openScreen(page, "ws-grid");
-    const pane = page.locator("nsb-pane").filter({ hasText: "goose" });
+    const pane = page.locator('nsb-pane[aria-label^="goose"]');
     await pane.getByRole("button", { name: "Show log" }).click();
     await page.waitForTimeout(800);
     await pane.screenshot({ path: "design/parity/pane-log-app.png" });
@@ -156,7 +156,7 @@ test.describe("parity", () => {
     });
     await page.setViewportSize({ width: 1180, height: 720 });
     await openScreen(page, "ws-grid");
-    const pane = page.locator("nsb-pane").filter({ hasText: "codex" });
+    const pane = page.locator('nsb-pane[aria-label^="codex"]');
     await pane.getByRole("button", { name: "Recreate" }).waitFor();
     await page.waitForTimeout(600);
     await pane.screenshot({ path: "design/parity/pane-stopped-app.png" });

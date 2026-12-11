@@ -455,3 +455,21 @@ describe("a stopped sandbox", () => {
     expect(ipc.recreates).toEqual([]);
   });
 });
+
+describe("the pane header", () => {
+  it("names the pane in Grid, and leaves the name to the tab in Tabs", async () => {
+    const el = await mount(pane({ status: { kind: "Connected" }, startup: null }));
+    const head = () => el.shadowRoot?.querySelector(".ph");
+    expect(head()?.querySelector(".n")).not.toBeNull();
+    expect(head()?.querySelector(".m")).not.toBeNull();
+    el.tabbed = true;
+    await el.updateComplete;
+    expect(head()?.querySelector(".n")).toBeNull();
+    expect(head()?.querySelector(".m")).toBeNull();
+    expect(head()?.querySelector(".dot")).toBeNull();
+    // Its actions stay, and the pane is still named for assistive tech.
+    expect(head()?.querySelector(".act")).not.toBeNull();
+    expect(el.getAttribute("role")).toBe("region");
+    expect(el.getAttribute("aria-label")).toMatch(/\S+ \S+/);
+  });
+});

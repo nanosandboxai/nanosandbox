@@ -45,10 +45,10 @@ test("import_sheet_previews_and_applies", async ({ page }) => {
   await expect(sheet).toBeHidden();
   // The created sandboxes have Workspace panes; the failed one has none.
   await page.getByRole("button", { name: /Workspace/ }).first().click();
-  // The pane header shows the id after the agent prefix (`claude-fullstack` → `fullstack`).
-  await expect(page.locator("nsb-pane").filter({ hasText: "fullstack" })).toHaveCount(1);
-  await expect(page.locator("nsb-pane").filter({ hasText: "net-mounts" })).toHaveCount(1);
-  await expect(page.locator("nsb-pane").filter({ hasText: "pg-test" })).toHaveCount(0);
+  // The pane is labelled with the id after the agent prefix (`claude-fullstack` → `fullstack`).
+  await expect(page.locator('nsb-pane[aria-label*="fullstack"]')).toHaveCount(1);
+  await expect(page.locator('nsb-pane[aria-label*="net-mounts"]')).toHaveCount(1);
+  await expect(page.locator('nsb-pane[aria-label*="pg-test"]')).toHaveCount(0);
 });
 
 test("palette_opens_the_import_sheet", async ({ page }) => {

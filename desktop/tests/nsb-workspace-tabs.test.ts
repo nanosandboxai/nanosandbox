@@ -239,6 +239,15 @@ describe("nsb-workspace tabs", () => {
     el.remove();
   });
 
+  it("panes_leave_their_name_to_the_tab_only_in_tabs", async () => {
+    const s = tabsSnap([pane(1), pane(2)]);
+    const el = await mount(s);
+    const tabbed = () => [...(el.shadowRoot?.querySelectorAll<HTMLElement & { tabbed: boolean }>("nsb-pane") ?? [])].map((p) => p.tabbed);
+    expect(tabbed()).toEqual([true, true]);
+    await push(el, { ...s, layout: "grid", rows: 1, cols: 2 });
+    expect(tabbed()).toEqual([false, false]);
+  });
+
   it("switching_tabs_keeps_terminal_sessions", async () => {
     const s = tabsSnap([pane(1), pane(2), pane(3)]);
     const el = await mount(s);

@@ -74,6 +74,8 @@ export class NsbPane extends LitElement {
     pane: { attribute: false },
     focused: { type: Boolean, reflect: true },
     zoomed: { type: Boolean, reflect: true },
+    // In the Tabs layout the tab names the pane, so its header doesn't repeat it.
+    tabbed: { type: Boolean, reflect: true },
     // Reactive so a hidden headless pane stops following its logs.
     hidden: { type: Boolean, reflect: true },
     menuOpen: { state: true },
@@ -89,6 +91,8 @@ export class NsbPane extends LitElement {
   pane: Pane | null = null;
   focused = false;
   zoomed = false;
+  /** Shown under a tab (Tabs layout): the header leaves the name to the tab. */
+  tabbed = false;
   menuOpen = false;
   /** `Loading` steps seen so far, oldest first (the step list's done items). */
   steps: string[] = [];
@@ -453,6 +457,13 @@ export class NsbPane extends LitElement {
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
     const pane = this.pane;
+    if (changed.has("pane")) {
+      // The pane is a named region: in the Tabs layout its header doesn't
+      // show the name (the tab does), so assistive tech still gets it here.
+      this.setAttribute("role", "region");
+      if (pane) this.setAttribute("aria-label", `${pane.display_name ?? pane.agent ?? pane.sandbox} ${shortId(pane)}`);
+      else this.removeAttribute("aria-label");
+    }
     if (changed.has("pane") && this.recreating && pane && canOpenTerminal(pane.status)) {
       this.recreating = false;
       void this.reconnect();
@@ -830,9 +841,11 @@ export class NsbPane extends LitElement {
     const loading = pane.status.kind === "Loading";
     return html`
       <div class="ph" @mousedown=${() => !this.focused && this.act("focus")}>
-        <span class="dot ${pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status)}"></span>
-        <span class="n">${pane.display_name ?? pane.agent ?? pane.sandbox}</span>
-        <span class="m">${shortId(pane)}</span>
+        ${this.tabbed
+          ? nothing
+          : html`<span class="dot ${pane.mode === "Headless" && isAttaching(pane.status) ? "" : statusDot(pane.status)}"></span>
+              <span class="n">${pane.display_name ?? pane.agent ?? pane.sandbox}</span>
+              <span class="m">${shortId(pane)}</span>`}
         ${this.renderChips(pane)}
         <span class="act">
           ${loading

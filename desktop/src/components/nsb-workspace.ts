@@ -598,6 +598,7 @@ export class NsbWorkspace extends LitElement {
             .pane=${p}
             ?focused=${p.id === current}
             ?zoomed=${p.id === view.zoomed}
+            ?tabbed=${view.layout === "tabs"}
             ?hidden=${!cell}
             style=${style}
           ></nsb-pane>`;
