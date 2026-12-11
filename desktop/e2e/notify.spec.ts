@@ -43,6 +43,21 @@ test("an_action_failure_is_one_toast_bottom_right_and_a_bell_entry", async ({ pa
   await expect(toasts(page)).toHaveCount(0);
 });
 
+test("an_error_toast_copies_its_raw_details", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await openScreen(page, "sb");
+  const view = page.locator("nsb-sandboxes");
+  await view.getByRole("button", { name: "Kill web-preview" }).click();
+  await page.getByRole("alertdialog", { name: "Kill web-preview?" }).getByRole("button", { name: "Kill" }).click();
+  const toast = toasts(page).first();
+  await toast.getByRole("button", { name: "Copy details" }).click();
+  await expect(toast.getByRole("button", { name: "Copied" })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Conflict: invalid_state: sandbox 'web-preview' is busy");
+  // It stays; the label comes back.
+  await expect(toast.getByRole("button", { name: "Copy details" })).toBeVisible();
+  await expect(toasts(page)).toHaveCount(1);
+});
+
 test("a_full_disk_says_so_plainly_and_opens_storage", async ({ page }) => {
   await openScreen(page, "sb");
   await page.locator("nsb-sandboxes").getByRole("row", { name: /codex-7be210/ }).click();

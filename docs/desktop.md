@@ -547,6 +547,9 @@ while hovered or focused); warnings, errors and any toast with an action
 also kept in the bell, including the core's background notices (`app://notice`
 and the ones raised before the page loaded: leftover-clone cleanup, reconcile
 results, settings fallbacks, commit-poller messages), which arrive as info.
+Every error toast also has **Copy details**: it copies the raw error the bell
+keeps (`code: message`, else the title and detail) with
+`navigator.clipboard` and says "Copied" for a moment; the toast stays.
 
 Errors are worded plainly (`desktop/src/errors.ts`): the title says what
 failed ("Could not remove pgdata"), the detail one sentence for the class of

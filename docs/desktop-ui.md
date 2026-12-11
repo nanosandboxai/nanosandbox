@@ -132,7 +132,9 @@ try { await volumeRemove(name); } catch (err) { notifyError(`Could not remove ${
   found, conflict), runtime refusals get their own title and action (disk full
   → *Not enough disk space to start a sandbox*, "785 MB free, 2 GB needed.",
   **Open storage**). The raw `Code: message` stays in the bell entry; no
-  `snake_case:` prefix reaches the UI.
+  `snake_case:` prefix reaches the UI. Every error toast has **Copy
+  details**, which copies that raw text (for a bug report) and says
+  "Copied" for a moment.
 - Never put a secret or provider key value in a notification: name the key.
 - The shell's one toaster (`nsb-app-toaster`) draws them bottom right, above
   the status bar, newest at the bottom, at most 3 ("+N more" opens the bell);

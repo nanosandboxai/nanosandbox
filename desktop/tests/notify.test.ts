@@ -20,7 +20,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => ({
 }));
 
 const { NOTIFY_MS, OPEN_BELL_EVENT, noticeStore, notify } = await import("../src/notices");
-const { MAX_TOASTS, NsbAppToaster } = await import("../src/components/nsb-app-toaster");
+const { COPIED_MS, MAX_TOASTS, NsbAppToaster, errorDetails } = await import("../src/components/nsb-app-toaster");
 const { OPEN_SETTINGS_EVENT, errorText, humanError, mib, notifyError, plainFailure, plainMessage } = await import("../src/errors");
 
 const DISK = "invalid_state: host disk too full (785 MiB free, need at least 2048 MiB); free disk space";
@@ -116,6 +116,45 @@ describe("the toaster", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     await settle(el);
     expect(shown(el)).toHaveLength(2);
+  });
+
+  it("an error toast copies its raw details and says Copied for a moment", async () => {
+    const writes: string[] = [];
+    const clipboard = { writeText: vi.fn(async (t: string) => void writes.push(t)) };
+    Object.defineProperty(navigator, "clipboard", { value: clipboard, configurable: true });
+    const el = await mountToaster();
+    notifyError("Could not remove pgdata", { code: "Conflict", message: "invalid_state: volume 'pgdata' is in use" });
+    notify({ tone: "success", title: "Volume made" });
+    notify({ tone: "warning", title: "Drag-and-drop unavailable" });
+    await settle(el);
+    const copy = (t: NsbToast) => t.querySelector<HTMLElement>("nsb-button.copy");
+    // Only errors have it.
+    expect(toasts(el).map((t) => copy(t) !== null)).toEqual([true, false, false]);
+    const button = copy(toasts(el)[0]);
+    expect(button?.textContent?.trim()).toBe("Copy details");
+    button?.click();
+    await vi.advanceTimersByTimeAsync(0);
+    await settle(el);
+    expect(writes).toEqual(["Conflict: invalid_state: volume 'pgdata' is in use"]);
+    expect(copy(toasts(el)[0])?.textContent?.trim()).toBe("Copied");
+    // The toast stays (an error stays until dismissed); the label comes back.
+    await vi.advanceTimersByTimeAsync(COPIED_MS);
+    await settle(el);
+    expect(shown(el)[0]).toBe("Could not remove pgdata");
+    expect(copy(toasts(el)[0])?.textContent?.trim()).toBe("Copy details");
+    // A refused clipboard says so on the button.
+    clipboard.writeText.mockRejectedValueOnce(new Error("denied"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    copy(toasts(el)[0])?.click();
+    await vi.advanceTimersByTimeAsync(0);
+    await settle(el);
+    expect(copy(toasts(el)[0])?.textContent?.trim()).toBe("Could not copy");
+    warn.mockRestore();
+  });
+
+  it("error details are the raw error, else the words shown", () => {
+    expect(errorDetails({ id: 1, at: 0, tone: "error", title: "Could not x", detail: "Busy.", raw: "Conflict: busy" })).toBe("Conflict: busy");
+    expect(errorDetails({ id: 2, at: 0, tone: "error", title: "Could not x", detail: "Busy." })).toBe("Could not x\nBusy.");
   });
 
   it("stops a toast's close at the stack (a modal holding it never sees it)", async () => {

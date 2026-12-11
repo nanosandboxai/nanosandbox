@@ -166,7 +166,8 @@ placeholders ("Filter projects…") and in-progress or status text
 
 - Something finished or failed → `notify({ tone, title, detail?, action?, source? })`
   from `desktop/src/notices.ts`; a caught error → `notifyError(doing, err)`
-  from `desktop/src/errors.ts` (plain words, raw code only in the bell).
+  from `desktop/src/errors.ts` (plain words, raw code only in the bell;
+  every error toast has **Copy details**, which copies that raw text).
   `tone`: success / info hide after 4 s; warning / error, and any toast with
   an `action: { label, run }`, stay until dismissed.
 - The shell's `nsb-app-toaster` is the only place that draws `nsb-toast`

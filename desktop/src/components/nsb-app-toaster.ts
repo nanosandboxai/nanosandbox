@@ -8,6 +8,14 @@ import { NOTIFY_MS, OPEN_BELL_EVENT, noticeStore, sticky, type Notice, type Noti
 /** How many toasts show at once; older ones collapse into "+N more". */
 export const MAX_TOASTS = 3;
 
+/** How long "Copied" stays on an error toast's Copy details button. */
+export const COPIED_MS = 1500;
+
+/** What an error toast's Copy details puts on the clipboard: the raw error the bell keeps, else the words shown. */
+export function errorDetails(n: Notice): string {
+  return n.raw ?? [n.title, n.detail].filter(Boolean).join("\n");
+}
+
 /** What can open a modal: the toaster looks again after each. */
 const INTERACTIONS = ["click", "keyup", "focusin"] as const;
 
@@ -38,6 +46,8 @@ export function openModals(root: ParentNode): Modal[] {
  * focused); warnings, errors and toasts with an action stay until dismissed.
  * The toasts are the kit's `nsb-toast` (role=status, role=alert for errors;
  * reduced motion fades only). This is the only place that draws `nsb-toast`.
+ * An error toast also has **Copy details**: it copies the raw error the
+ * bell keeps (`Notice.raw`) and says "Copied" for a moment.
  *
  * Above modals: the stack (`nsb-toaster`) is a manual popover, so it is in
  * the top layer, shown again on every new toast and after a click, key or
@@ -62,6 +72,8 @@ export class NsbAppToaster extends LitElement {
 
   /** The stack, rendered here by hand so it can move into an open modal. */
   private readonly stack: NsbToaster = document.createElement("nsb-toaster");
+  /** Error toasts whose Copy details just ran: what its button says now. */
+  private readonly copied = new Map<number, string>();
   /** The modal the stack is in, or null when it is home. */
   private host: Modal | null = null;
   private unsubscribe: (() => void) | null = null;
@@ -112,6 +124,7 @@ export class NsbAppToaster extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.copied.clear();
     this.unsubscribe?.();
     this.unsubscribe = null;
     for (const type of INTERACTIONS) window.removeEventListener(type, this.onInteraction, true);
@@ -129,6 +142,22 @@ export class NsbAppToaster extends LitElement {
 
   private drop(id: number): void {
     this.active = this.active.filter((t) => t.id !== id);
+  }
+
+  /** Copy `n`'s details; the button says "Copied" (or why not) for {@link COPIED_MS}. */
+  private async copy(n: Notice): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(errorDetails(n));
+      this.copied.set(n.id, "Copied");
+    } catch (err) {
+      console.warn(`nanosb: could not copy the error details: ${err instanceof Error ? err.message : String(err)}`);
+      this.copied.set(n.id, "Could not copy");
+    }
+    this.requestUpdate();
+    setTimeout(() => {
+      this.copied.delete(n.id);
+      this.requestUpdate();
+    }, COPIED_MS);
   }
 
   private run(n: Notice, e: Event): void {
@@ -188,6 +217,10 @@ export class NsbAppToaster extends LitElement {
           @close=${() => this.drop(n.id)}
           >${n.action
             ? html`<nsb-button slot="action" size="sm" variant="outline" @click=${(e: Event) => this.run(n, e)}>${n.action.label}</nsb-button>`
+            : nothing}${n.tone === "error"
+            ? html`<nsb-button class="copy" slot="action" size="sm" variant=${n.action ? "ghost" : "outline"} aria-live="polite" @click=${() => void this.copy(n)}
+                >${this.copied.get(n.id) ?? "Copy details"}</nsb-button
+              >`
             : nothing}</nsb-toast
         >`
       )}`,
