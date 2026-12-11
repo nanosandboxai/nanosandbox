@@ -14,6 +14,8 @@ members = [
     "crates/conformance",
     # Thin host layer (supervisor client/state; no TUI, no FFI).
     "crates/host",
+    # OS-specific code behind one seam (local IPC, ...).
+    "crates/platform",
     # Language SDKs.
     "sdk/rust",
 ]

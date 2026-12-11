@@ -1,0 +1,6 @@
+//! Platform seam for nanosandbox: OS-specific code behind a neutral API.
+
+pub mod local;
+
+#[cfg(unix)]
+mod local_unix;

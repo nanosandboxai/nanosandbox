@@ -2224,6 +2224,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanosb-platform"
+version = "0.3.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "nanosb-protocol"
 version = "0.3.0"
 dependencies = [
