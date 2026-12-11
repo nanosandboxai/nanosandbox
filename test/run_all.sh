@@ -18,6 +18,8 @@
 #   pull           - Image pulling (network required)
 #   ps             - Sandbox listing
 #   lifecycle      - Full sandbox lifecycle (run/exec/stop/rm)
+#   install_replace   - installers replace files with a new inode (no VM/network)
+#   netfilter_overlay - libkrunfw Docker-netfilter overlay scripts (no VM/network)
 #   apply_docker_live - `nanosb apply` of a Docker sandbox.yml (boots a real
 #                    microVM; included only when NANOSB_LIVE=1)
 
@@ -45,6 +47,8 @@ ALL_SUITES=(
   pull
   ps
   lifecycle
+  install_replace
+  netfilter_overlay
 )
 
 # Live suites boot real microVMs: opt-in only.
