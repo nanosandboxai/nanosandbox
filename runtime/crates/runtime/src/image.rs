@@ -65,17 +65,14 @@ fn hardlink_unlink_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
     Some(target)
 }
 
-/// Resolve the existing path under `dest` that a tar entry at `entry_path`
-/// maps to, or `None` when it lies outside `dest` or does not exist.
-///
-/// Mirrors how `tar` maps entry paths: root and prefix components are dropped
-/// and `.` is ignored. Any `..` refuses the path. A path with no normal
-/// component maps to `dest` itself. Every parent under `dest` is checked with
-/// `symlink_metadata`, so a symlink planted by an earlier entry or layer can
-/// never redirect the caller outside `dest`. The leaf itself is not followed:
-/// it is returned as is (it may be a symlink), and callers that act on it must
-/// not dereference it.
-fn confined_entry_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
+/// Upper bound on symlinks followed while resolving one entry's parents, as
+/// Linux's `MAXSYMLINKS`; a cycle is refused once it is exceeded.
+const MAX_SYMLINK_HOPS: usize = 40;
+
+/// Map a tar entry path to a path relative to the unpack root the way `tar`
+/// does: root and prefix components are dropped and `.` is ignored. Any `..`
+/// refuses the path. The result may be empty (the entry is the root itself).
+fn tar_relative_path(entry_path: &Path) -> Option<PathBuf> {
     use std::path::Component;
 
     let mut rel = PathBuf::new();
@@ -86,26 +83,102 @@ fn confined_entry_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
             Component::ParentDir => return None,
         }
     }
-    let Some(file_name) = rel.file_name().map(|n| n.to_os_string()) else {
-        return Some(dest.to_path_buf());
-    };
+    Some(rel)
+}
 
-    let mut target = dest.to_path_buf();
-    if let Some(parent) = rel.parent() {
-        for part in parent.components() {
-            target.push(part);
-            match std::fs::symlink_metadata(&target) {
-                Ok(meta) if meta.is_dir() => {}
-                // A symlinked, missing or non-directory parent: nothing in
-                // `dest` to act on, and following it could escape `dest`.
-                _ => return None,
-            }
-        }
-    }
+/// Resolve the existing path under `dest` that a tar entry at `entry_path`
+/// maps to, or `None` when it lies outside `dest`, does not exist, or is
+/// `dest` itself (a root entry such as `./`).
+///
+/// The entry path is mapped by [`tar_relative_path`]. Its parents are then
+/// resolved inside the image, so an entry written through an in-image
+/// symlinked directory (merged-usr `bin -> usr/bin`) maps to the real file,
+/// as `tar` wrote it. Each component is checked with `symlink_metadata`: a
+/// directory is entered; a symlink is read with `read_link` and its target
+/// resolved in its own directory, an absolute target rooted at `dest` (chroot
+/// semantics, as the guest sees it). A `..` that would climb above `dest`, a
+/// missing or non-directory parent, or more than [`MAX_SYMLINK_HOPS`] links
+/// refuses the path. The resolved parent is built only from real directories
+/// under `dest`, so a symlink planted by an earlier entry or layer can never
+/// redirect the caller outside `dest`. The leaf itself is not followed: it is
+/// returned as is (it may be a symlink), and callers that act on it must not
+/// dereference it.
+fn confined_entry_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
+    let rel = tar_relative_path(entry_path)?;
+    let file_name = rel.file_name()?.to_os_string();
+    let mut target = resolve_confined_dir(dest, rel.parent().unwrap_or(Path::new("")))?;
     target.push(file_name);
 
     std::fs::symlink_metadata(&target).ok()?;
+    if target == dest || !target.starts_with(dest) {
+        return None;
+    }
     Some(target)
+}
+
+/// Resolve the directory `rel_dir` (relative to `dest`) inside the image,
+/// following in-image symlinks while staying confined to `dest`. See
+/// [`confined_entry_target`] for the rules.
+fn resolve_confined_dir(dest: &Path, rel_dir: &Path) -> Option<PathBuf> {
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::path::Component;
+
+    enum Step {
+        Down(OsString),
+        Up,
+    }
+
+    let mut pending: VecDeque<Step> = rel_dir
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(part) => Some(Step::Down(part.to_os_string())),
+            _ => None,
+        })
+        .collect();
+    let mut resolved = dest.to_path_buf();
+    let mut depth = 0usize;
+    let mut hops = 0usize;
+
+    while let Some(step) = pending.pop_front() {
+        let part = match step {
+            Step::Up => {
+                // Every resolved component is a real directory, so a lexical
+                // pop is the physical parent. Refuse climbing above `dest`.
+                depth = depth.checked_sub(1)?;
+                resolved.pop();
+                continue;
+            }
+            Step::Down(part) => part,
+        };
+        let candidate = resolved.join(&part);
+        let meta = std::fs::symlink_metadata(&candidate).ok()?;
+        if meta.is_dir() {
+            resolved = candidate;
+            depth += 1;
+        } else if meta.file_type().is_symlink() {
+            hops += 1;
+            if hops > MAX_SYMLINK_HOPS {
+                return None;
+            }
+            let link = std::fs::read_link(&candidate).ok()?;
+            if link.has_root() {
+                resolved = dest.to_path_buf();
+                depth = 0;
+            }
+            for component in link.components().rev() {
+                match component {
+                    Component::Normal(p) => pending.push_front(Step::Down(p.to_os_string())),
+                    Component::ParentDir => pending.push_front(Step::Up),
+                    Component::RootDir | Component::Prefix(_) | Component::CurDir => {}
+                }
+            }
+        } else {
+            // A missing or non-directory parent: nothing in `dest` to act on.
+            return None;
+        }
+    }
+    Some(resolved)
 }
 
 /// Set ownership xattrs on all files from a tar archive.
@@ -117,9 +190,11 @@ fn confined_entry_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
 ///
 /// Called as a second pass after unpack_archive() extracts the files. Entry
 /// paths are attacker-controlled, so each one is confined to `dest` by
-/// [`confined_entry_target`] and the xattr is set without following a symlink
+/// [`confined_entry_target`] (which follows in-image symlinked parents, as
+/// `tar` does when writing) and the xattr is set without following a symlink
 /// leaf (`xattr::set` uses `lsetxattr` / `XATTR_NOFOLLOW`): an in-image symlink
-/// gets its own ownership metadata, never its target's.
+/// gets its own ownership metadata, never its target's. A root entry (`./`)
+/// marks `dest` itself only when `dest` is a real directory.
 #[cfg(target_os = "macos")]
 fn set_ownership_xattrs<R: Read>(archive: &mut Archive<R>, dest: &Path) {
     const XATTR_KEY: &str = "user.containers.override_stat";
@@ -141,6 +216,14 @@ fn set_ownership_xattrs<R: Read>(archive: &mut Archive<R>, dest: &Path) {
         let path = match entry.path() {
             Ok(p) => match confined_entry_target(dest, &p) {
                 Some(path) => path,
+                // A root entry (`./`) carries the image root's ownership:
+                // mark `dest` only when it is a real directory, never a
+                // symlink standing in for it.
+                None if tar_relative_path(&p).is_some_and(|r| r.as_os_str().is_empty())
+                    && std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_dir()) =>
+                {
+                    dest.to_path_buf()
+                }
                 None => continue,
             },
             Err(_) => continue,
@@ -2017,6 +2100,244 @@ mod tests {
                 .unwrap(),
             b"0:0:755"
         );
+    }
+
+    #[cfg(unix)]
+    fn symlink(target: &str, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_entry_target_follows_relative_in_image_symlinked_parent() {
+        let dest = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dest.path().join("usr/bin")).unwrap();
+        std::fs::write(dest.path().join("usr/bin/foo"), b"x").unwrap();
+        symlink("usr/bin", &dest.path().join("bin"));
+
+        assert_eq!(
+            confined_entry_target(dest.path(), Path::new("./bin/foo")),
+            Some(dest.path().join("usr/bin/foo"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_entry_target_roots_absolute_in_image_symlink_at_dest() {
+        let dest = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dest.path().join("usr/lib")).unwrap();
+        std::fs::write(dest.path().join("usr/lib/libfoo.so"), b"x").unwrap();
+        symlink("/usr/lib", &dest.path().join("lib"));
+
+        assert_eq!(
+            confined_entry_target(dest.path(), Path::new("lib/libfoo.so")),
+            Some(dest.path().join("usr/lib/libfoo.so"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_entry_target_follows_symlink_chain_inside_dest() {
+        let dest = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dest.path().join("usr/lib/x")).unwrap();
+        std::fs::write(dest.path().join("usr/lib/x/f"), b"x").unwrap();
+        // lib -> usr/../usr/lib2, usr/lib2 -> lib: a chain with an in-image `..`.
+        symlink("usr/../usr/lib2", &dest.path().join("lib"));
+        symlink("lib", &dest.path().join("usr/lib2"));
+
+        assert_eq!(
+            confined_entry_target(dest.path(), Path::new("lib/x/f")),
+            Some(dest.path().join("usr/lib/x/f"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_entry_target_refuses_symlink_chain_escaping_via_parent_dir() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("sentinel"), b"keep").unwrap();
+        let dest = root.path().join("dest");
+        std::fs::create_dir_all(dest.join("sub")).unwrap();
+        // up -> sub/hop, sub/hop -> ../.. : resolves one level above `dest`.
+        symlink("sub/hop", &dest.join("up"));
+        symlink("../..", &dest.join("sub/hop"));
+
+        assert_eq!(confined_entry_target(&dest, Path::new("up/sentinel")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_entry_target_refuses_symlink_cycle() {
+        let dest = tempfile::tempdir().unwrap();
+        symlink("self", &dest.path().join("self"));
+        symlink("b", &dest.path().join("a"));
+        symlink("a", &dest.path().join("b"));
+
+        assert_eq!(
+            confined_entry_target(dest.path(), Path::new("self/x")),
+            None
+        );
+        assert_eq!(confined_entry_target(dest.path(), Path::new("a/x")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_entry_target_never_returns_dest_itself() {
+        let dest = tempfile::tempdir().unwrap();
+        for p in ["./", "/", ".", ""] {
+            assert_eq!(confined_entry_target(dest.path(), Path::new(p)), None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpack_archive_hardlink_root_entry_does_not_unlink_symlinked_dest() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let dest = root.path().join("dest");
+        symlink(real.to_str().unwrap(), &dest);
+
+        unpack_hostile(hostile_tar(&[(tar::EntryType::Link, b"./", "a")]), &dest);
+
+        assert!(std::fs::symlink_metadata(&dest)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpack_archive_hardlink_through_merged_usr_symlink_replaces_file() {
+        let dest = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dest.path().join("usr/bin")).unwrap();
+        std::fs::write(dest.path().join("usr/bin/perl"), b"stale").unwrap();
+        symlink("usr/bin", &dest.path().join("bin"));
+
+        let mut archive = Archive::new(std::io::Cursor::new(hostile_tar(&[(
+            tar::EntryType::Link,
+            b"bin/perl",
+            "a",
+        )])));
+        archive.set_overwrite(true);
+        unpack_archive(&mut archive, dest.path()).unwrap();
+
+        assert_eq!(
+            std::fs::read(dest.path().join("usr/bin/perl")).unwrap(),
+            b"hello"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_marks_file_written_through_merged_usr_symlink() {
+        let dest = tempfile::tempdir().unwrap();
+        let mut builder = tar::Builder::new(Vec::new());
+        for dir_path in ["./usr/", "./usr/bin/"] {
+            let mut dir = tar::Header::new_gnu();
+            dir.set_entry_type(tar::EntryType::Directory);
+            dir.set_size(0);
+            dir.set_mode(0o755);
+            builder
+                .append_data(&mut dir, dir_path, std::io::empty())
+                .unwrap();
+        }
+        let mut link = tar::Header::new_gnu();
+        link.set_entry_type(tar::EntryType::Symlink);
+        link.set_size(0);
+        link.set_mode(0o777);
+        builder.append_link(&mut link, "./bin", "usr/bin").unwrap();
+        let mut file = tar::Header::new_gnu();
+        file.set_size(5);
+        file.set_mode(0o4755);
+        file.set_uid(1000);
+        file.set_gid(50);
+        builder
+            .append_data(&mut file, "./bin/foo", &b"hello"[..])
+            .unwrap();
+        let bytes = builder.into_inner().unwrap();
+
+        unpack_and_xattr_hostile(bytes, dest.path());
+
+        assert_eq!(
+            std::fs::read(dest.path().join("usr/bin/foo")).unwrap(),
+            b"hello"
+        );
+        assert_eq!(
+            xattr::get(dest.path().join("usr/bin/foo"), OVERRIDE_STAT)
+                .unwrap()
+                .unwrap(),
+            b"1000:50:4755"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_symlink_chain_escape_does_not_touch_host_file() {
+        let root = tempfile::tempdir().unwrap();
+        let sentinel = root.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = root.path().join("dest");
+        std::fs::create_dir_all(dest.join("sub")).unwrap();
+        symlink("sub/hop", &dest.join("up"));
+        symlink("../..", &dest.join("sub/hop"));
+
+        unpack_and_xattr_hostile(
+            hostile_tar(&[(tar::EntryType::Regular, b"up/sentinel", "a")]),
+            &dest,
+        );
+
+        assert!(!has_override_stat(&sentinel));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_marks_root_entry_on_real_dest_dir() {
+        let dest = tempfile::tempdir().unwrap();
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut dir = tar::Header::new_gnu();
+        dir.set_entry_type(tar::EntryType::Directory);
+        dir.set_size(0);
+        dir.set_mode(0o755);
+        builder
+            .append_data(&mut dir, "./", std::io::empty())
+            .unwrap();
+        let bytes = builder.into_inner().unwrap();
+
+        unpack_and_xattr_hostile(bytes, dest.path());
+
+        assert_eq!(
+            xattr::get(dest.path(), OVERRIDE_STAT).unwrap().unwrap(),
+            b"0:0:755"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_root_entry_skips_symlinked_dest() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let dest = root.path().join("dest");
+        symlink(real.to_str().unwrap(), &dest);
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut dir = tar::Header::new_gnu();
+        dir.set_entry_type(tar::EntryType::Directory);
+        dir.set_size(0);
+        dir.set_mode(0o755);
+        builder
+            .append_data(&mut dir, "./", std::io::empty())
+            .unwrap();
+        let bytes = builder.into_inner().unwrap();
+
+        unpack_and_xattr_hostile(bytes, &dest);
+
+        assert!(std::fs::symlink_metadata(&dest)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!has_override_stat(&dest));
+        assert!(!has_override_stat(&real));
     }
 
     #[test]
