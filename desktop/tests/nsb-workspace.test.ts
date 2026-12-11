@@ -108,7 +108,7 @@ vi.mock("../src/components/nsb-pane", () => {
   return { NsbPane: FakePane };
 });
 
-const { NsbWorkspace, projectView, shownPanes, workspaceKey } = await import("../src/components/nsb-workspace");
+const { DRAWER_WAIT_MS, NsbWorkspace, projectView, shownPanes, workspaceKey } = await import("../src/components/nsb-workspace");
 const { DRAWER_WIDTH, clampDrawer, drawerBounds, gridDims } = await import("../src/workspace");
 const { shortcut } = await import("../src/keymap");
 const { noticeStore } = await import("../src/notices");
@@ -693,6 +693,25 @@ describe("nsb-workspace", () => {
     await vi.waitFor(() => expect(el.drawerReady).toBe(true));
     await el.updateComplete;
     expect(sub<HTMLElement>(el, ".ws").style.getPropertyValue("--drawer-w")).toBe("480px");
+    ipc.drawerWidthGet = null;
+    el.remove();
+  });
+
+  it("lays_out_at_the_default_when_the_saved_width_is_slow_then_applies_it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let release: (w: number) => void = () => {};
+    ipc.drawerWidthGet = () => new Promise<number>((r) => (release = r));
+    const el = await mount(snap(2));
+    expect(el.shadowRoot?.querySelector(".ws")).toBeNull();
+    await vi.advanceTimersByTimeAsync(DRAWER_WAIT_MS);
+    await el.updateComplete;
+    // Never blank for long: the default width after the wait.
+    expect(sub<HTMLElement>(el, ".ws").style.getPropertyValue("--drawer-w")).toBe("340px");
+    release(480);
+    await vi.waitFor(() => expect(el.drawerWidth).toBe(480));
+    await el.updateComplete;
+    expect(sub<HTMLElement>(el, ".ws").style.getPropertyValue("--drawer-w")).toBe("480px");
+    vi.useRealTimers();
     ipc.drawerWidthGet = null;
     el.remove();
   });

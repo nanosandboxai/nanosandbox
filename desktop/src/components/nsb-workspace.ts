@@ -61,6 +61,9 @@ import type { NumberDetail } from "@nanosandbox/ui/slider";
 import type { CmdConfirm, CmdResult } from "./nsb-cmd-output";
 import { renderConfirmDialog, type Confirm } from "./confirm-dialog";
 
+/** How long the panes wait for the saved panel width before laying out at the default (ms). */
+export const DRAWER_WAIT_MS = 300;
+
 export { EMPTY_SNAPSHOT, projectView, shownPanes, workspaceKey, type WorkspaceKey } from "../workspace";
 
 /** Detail of `nsb-open-logs`: show `sandbox`'s Logs tab, starting with its last `tail` lines. */
@@ -129,6 +132,8 @@ export class NsbWorkspace extends LitElement {
    * instead of jumping from the default.
    */
   drawerReady = false;
+  /** The splitter was moved: a late saved width no longer applies. */
+  private drawerMoved = false;
   /** This element's width (px), for the half-the-Workspace limit; 0 until measured. */
   wsWidth = 0;
   output: CmdResult | null = null;
@@ -467,19 +472,28 @@ export class NsbWorkspace extends LitElement {
 
   // ── drawer ──────────────────────────────────────────────────────────────
 
-  /** The saved panel width (workspace.json); the default stays if it cannot be read. */
+  /**
+   * The saved panel width (workspace.json); the default stays if it cannot
+   * be read. A read slower than {@link DRAWER_WAIT_MS} lays the panes out at
+   * the default first and applies the saved width when it arrives (unless
+   * the splitter was moved meanwhile).
+   */
   private async loadDrawerWidth(): Promise<void> {
+    const timer = setTimeout(() => (this.drawerReady = true), DRAWER_WAIT_MS);
     try {
-      this.drawerWidth = await drawerWidthGet();
+      const width = await drawerWidthGet();
+      if (!this.drawerMoved) this.drawerWidth = width;
     } catch (err) {
       console.warn(`nanosb: could not read the panel width: ${toApiError(err).message}`);
     } finally {
+      clearTimeout(timer);
       this.drawerReady = true;
     }
   }
 
   /** Keep the panel at `width` and save it (the core clamps and writes workspace.json debounced). */
   private saveDrawerWidth(width: number): void {
+    this.drawerMoved = true;
     this.dragWidth = null;
     this.drawerWidth = width;
     drawerWidthSet(width).catch((err: unknown) => this.report("Could not save the panel width", err));

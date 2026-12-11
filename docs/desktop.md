@@ -783,7 +783,23 @@ a `-2` suffix included, as saved with the pane's clone in `workspace.json`, or
 the one deferred name every sub-repo uses), and the new clone resumes each
 from its own `refs/nanosb/<name>` (`sandbox::BranchStrategy::ResumeEach`,
 `CreateAgent.resume_repo_branches`), so it never starts from, or writes back
-to, another sandbox's ref. Only one recreate of a sandbox runs at a time (a
+to, another sandbox's ref. The record is used only when every sub-clone under
+the clone base is checked out on its recorded name (a deferred `/sync` records
+each sub-clone's real branch, never a `-2` name made up in the source);
+otherwise the recreate is refused, before anything stops. Once the old
+sandbox has stopped (its work fetched back), the project is checked again
+(`commands::env::recheck_after_stop`): if its repositories changed meanwhile,
+nothing is created and the pane says so ("… The old sandbox was stopped and
+its work saved; nothing was created."). A change in the short window after
+that check only fails the create: the host setup itself refuses a sub-repo
+with no recorded branch or a project that is no longer multi-repo, so no
+branch is ever guessed.
+
+Two sandboxes given the same branch name by hand (New sandbox's Branch,
+`/add --branch`) share `refs/nanosb/<name>` in the source, for single and
+multi-repo projects alike: the later fetch-back moves that ref, and a
+recreate of either resumes from it. Automatic names (`nanosb/<id>`) are
+unique per sandbox. This predates recreate. Only one recreate of a sandbox runs at a time (a
 second is refused). A headless sandbox is created again with its saved
 prompt, so the agent runs that prompt again on the resumed branch. Refused up
 front, before anything is stopped:
@@ -917,7 +933,9 @@ preference). While dragging the layout follows once per frame; the width is
 saved on drag end or a key (`drawer_width_set` → `workspace.json`
 `drawer_width`, debounced with the rest of the file) and read back at start
 (`drawer_width_get`) before the panes are first laid out, so the first paint
-already has it (no jump from 340). The terminals
+already has it (no jump from 340). If that read takes longer than 300 ms
+(`DRAWER_WAIT_MS`) the panes are laid out at 340 and the saved width is
+applied when it arrives (unless the splitter was moved meanwhile). The terminals
 refit through their own `ResizeObserver` (debounced 50 ms, so at most once
 per frame during a drag and once after it). Hiding the drawer (*Layout* →
 Side drawer, `/mcp`) hides the splitter too.
@@ -1046,6 +1064,10 @@ copy, and the files past 200 MB of top-level files in all
 (`LOOSE_ITEMS_TOTAL_MAX_BYTES`) are left out; once per create the app shows a
 notice naming each with its reason ("<sandbox>: Not copied into the sandbox:
 big.bin (over 50 MB), link.txt (a symlink)"), and the TUI shows the same line.
+Background notices are shown once per text per session (`NoticeStore`
+de-duplicates the live event against the startup list), so recreating the
+same sandbox with the same skipped files shows the notice only the first
+time; it stays in the bell.
 Changes to files outside the repositories (top-level files) are not carried
 back.
 

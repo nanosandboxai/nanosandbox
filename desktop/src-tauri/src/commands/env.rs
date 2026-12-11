@@ -20,7 +20,10 @@ use crate::env_vars::{
     self, AppEnv, EnvImportPick, EnvImportPreview, EnvInput, SandboxEnv, SandboxEnvStore,
 };
 use crate::error::{ApiError, ApiErrorCode};
-use crate::new_agent::{check_recreate, first_step, prepare, recorded_repo_branches, PaneClone};
+use crate::new_agent::{
+    check_recreate, check_resume_branch, clones_project, first_step, prepare,
+    recorded_repo_branches, NewAgentReq, PaneClone, Prepared,
+};
 use crate::settings_store::SettingsStore;
 
 fn app_env(app: &AppHandle) -> AppEnv {
@@ -356,6 +359,24 @@ pub fn start_recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     result
 }
 
+/// What a recreate refused after the old sandbox was stopped adds.
+pub const AFTER_STOP_NOTE: &str =
+    "The old sandbox was stopped and its work saved; nothing was created.";
+
+/// [`check_resume_branch`] again for a recreate that clones its project,
+/// once the old sandbox has stopped (its clone's record was read before).
+pub fn recheck_after_stop(req: &NewAgentReq, prepared: &Prepared) -> Result<(), ApiError> {
+    if !clones_project(&prepared.config) {
+        return Ok(());
+    }
+    let (Some(project), Some(branch)) = (&req.project, &req.branch) else {
+        return Ok(());
+    };
+    let repos = (!prepared.resume_repo_branches.is_empty())
+        .then_some(prepared.resume_repo_branches.as_slice());
+    check_resume_branch(project, branch, repos)
+}
+
 fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     // The saved variables are read now; one saved after this stays pending.
     let started_ms = super::agents::now_ms();
@@ -438,6 +459,19 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             emit(app);
         }
         return Err(ApiError::new(ApiErrorCode::Conflict, STILL_STOPPING));
+    }
+    // The project's repositories may have changed while the old sandbox
+    // stopped: check again before anything is created (the old work is
+    // already saved). The host setup refuses too, so in the short window
+    // left after this check a change only fails the create, never resumes
+    // a guessed branch.
+    if let Err(e) = recheck_after_stop(&req, &prepared) {
+        let msg = format!("{} {AFTER_STOP_NOTE}", e.message);
+        if let Some(p) = &pane {
+            ws.set_status(p.id, crate::store::PaneStatus::Error { msg: msg.clone() });
+            emit(app);
+        }
+        return Err(ApiError::new(e.code, msg));
     }
     let id = match pane {
         Some(p) => {

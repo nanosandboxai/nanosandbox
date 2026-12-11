@@ -1297,3 +1297,42 @@ fn a_record_that_is_not_the_clones_own_branch_refuses_the_recreate() {
     // Left as it was (no teardown here: the recreate stopped nothing).
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+/// After the old sandbox stopped, the project is checked again before
+/// anything is created: a sub-repo added meanwhile stops the recreate.
+#[test]
+fn a_project_changed_while_stopping_is_caught_before_the_create() {
+    use crate::commands::env::recheck_after_stop;
+    use crate::new_agent::{Prepared, RECREATE_MULTI_REPO};
+    let (dir, _other) = suffixed_multi_repo();
+    let canon = dir.path().canonicalize().unwrap();
+    let path = dir.path().display().to_string();
+    let req = NewAgentReq {
+        branch: Some("feature/x".into()),
+        ..stored(Some(&path)).unwrap()
+    };
+    let prepared = Prepared {
+        config: sandbox::AgentSandboxConfig::builder()
+            .image("claude")
+            .name("claude-1")
+            .project(dir.path(), Some("feature/x"))
+            .build(),
+        name: "claude-1".into(),
+        pane: crate::store::NewPane::default(),
+        resume_branch: true,
+        resume_repo_branches: vec![
+            (canon.join("api"), "feature/x".to_string()),
+            (canon.join("web"), "feature/x-2".to_string()),
+        ],
+    };
+    assert!(recheck_after_stop(&req, &prepared).is_ok());
+    // A third repository appeared while the old sandbox stopped.
+    let late = dir.path().join("late");
+    std::fs::create_dir(&late).unwrap();
+    git_in(&late, &["init", "-q", "-b", "main"]);
+    std::fs::write(late.join("f"), "x").unwrap();
+    git_in(&late, &["add", "f"]);
+    git_in(&late, &["commit", "-qm", "init"]);
+    let err = recheck_after_stop(&req, &prepared).unwrap_err();
+    assert_eq!(err.message, RECREATE_MULTI_REPO);
+}
