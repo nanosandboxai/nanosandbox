@@ -22,7 +22,12 @@ impl LocalListener {
             Err(e) => return Err(e),
         }
         let inner = UnixListener::bind(path)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+            // Do not leave a socket behind with the umask's (wider) mode.
+            drop(inner);
+            let _ = std::fs::remove_file(path);
+            return Err(e);
+        }
         Ok(Self {
             inner,
             path: path.to_path_buf(),
@@ -71,6 +76,9 @@ impl LocalStream {
         self.inner.try_clone().map(|inner| Self { inner })
     }
 
+    /// Sets the read timeout (`None` blocks indefinitely). An expired
+    /// timeout fails the read with `ErrorKind::WouldBlock` on Unix and
+    /// `ErrorKind::TimedOut` on Windows; callers must accept both.
     pub fn set_read_timeout(&self, t: Option<Duration>) -> io::Result<()> {
         self.inner.set_read_timeout(t)
     }
@@ -119,5 +127,19 @@ impl Write for &LocalStream {
     }
     fn flush(&mut self) -> io::Result<()> {
         (&self.inner).flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bound_socket_is_user_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sock");
+        let _l = LocalListener::bind(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 }
