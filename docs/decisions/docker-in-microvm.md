@@ -3,6 +3,7 @@
 Status: accepted — Tier 1 implemented (2026-10-19); Tier 2 kernel support implemented (2026-10-24)
 Related: Epic 7 (#132), Epic 8 (#143), `docs/decisions/volume-backings.md`,
 `docs/decisions/security-context-contract.md`, `docs/protocol/protocol.md`.
+Tests: [`docs/docker-in-microvm-test-matrix.md`](../docker-in-microvm-test-matrix.md) (behavior → test → level).
 
 ## 1. Context
 

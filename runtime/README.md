@@ -159,6 +159,7 @@ executed in an `alpine` container on macOS).
 - [Language SDKs](../sdk) — Eight protocol clients + conformance harness
 - [Registries](../registries) — Open-source MCP registry sources, agent VM images
 - [CLI](../src) — `nanosb` CLI + TUI
+- [Docker-in-microVM test matrix](../docs/docker-in-microvm-test-matrix.md) — every Docker behavior mapped to its unit/live test, with the open gaps
 
 ## Comparison with Alternatives
 

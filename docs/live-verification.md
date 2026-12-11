@@ -172,6 +172,9 @@ packaged-install check with `scripts/test-packaged-boot.sh`.
 
 ## Epic 7 — Docker-in-VM (Tier 1)
 
+> Which test proves which Docker behavior (unit vs live, and the open gaps):
+> [docker-in-microvm-test-matrix.md](docker-in-microvm-test-matrix.md).
+
 Verified on macOS arm64 (next mode) on 2026-10-19 with a Docker-enabled agent
 image (`claude-docker`) cached from a local registry.
 
@@ -323,3 +326,57 @@ device, leaving `docker-data.img` 64 KiB short. A fresh supervisor regrew it
 
 **Linux/KVM:** pending — no Linux/KVM host was available; these tests have
 not run there.
+
+## Docker-in-microVM full verification (2026-12-11, finishing pass)
+
+Every Docker live suite re-run in one pass, one VM at a time, after the local
+gates. Behavior → test mapping:
+[docker-in-microvm-test-matrix.md](docker-in-microvm-test-matrix.md).
+
+**Host:** macOS 26.6.2 (Darwin 25.6, build 25G83), arm64, next mode.
+**libkrun:** fork pin `9fbc8426`. **Firmware:** `libkrunfw.5.dylib` sha256
+`52814e9d60a1caa48eecc94c6cfbfb0132e9183042b01627a0389d708fe3359d`, Docker
+netfilter overlay, kernel 6.12.76 (marker `libkrunfw.docker-netfilter` =
+`6.12.76`), reproduced today by `scripts/dev/build-netfilter-firmware-macos.sh`.
+**Image:** `localhost:5050/nanosandbox/claude-docker:dev`, manifest digest
+`sha256:2f4a0fdcb5a7e4a56748659a82e902ba705559c5c5ccc42c5a817180206514d9`,
+rebuilt for this run by `scripts/dev/build-docker-test-image.sh` (11 layers,
+432.7 MB) because `test/run_all.sh` had pruned the cache (see note below).
+**Binaries:** debug `target/debug/nanosb` and `target/debug/nanosb-runtime`,
+ad-hoc signed with the hypervisor entitlement.
+
+```bash
+export NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
+  NANOSB_RUNTIME_BIN="$PWD/target/debug/nanosb-runtime" \
+  NANOSB_TEST_DOCKER_IMAGE=localhost:5050/nanosandbox/claude-docker:dev
+for t in epic7_docker_live epic8_bridge_live docker_lifecycle_live registry_auth_live \
+         boot_env_live epic5_live helper_e2e; do
+  cargo test -p nanosb-client --test "$t" -- --ignored --nocapture --test-threads=1
+done
+cargo test -p nanosb-cli --lib tui::vm_test -- --ignored --nocapture --test-threads=1
+NANOSB_LIVE=1 NANOSB="$PWD/target/debug/nanosb" bash test/test_apply_docker_live.sh
+```
+
+| Suite | Result | Wall time |
+|-------|--------|-----------|
+| `epic7_docker_live` | 5 passed | 69 s |
+| `epic8_bridge_live` | 2 passed | 32 s |
+| `docker_lifecycle_live` | 6 passed (paused graceful stop 2.8 s; user-share stops 2.0–3.3 s over 5 boots) | 102 s |
+| `registry_auth_live` | 1 passed | 38 s |
+| `boot_env_live` | 1 passed | 5 s |
+| `epic5_live` | 1 passed | 11 s |
+| `helper_e2e` | 1 passed | 8 s |
+| `tui::vm_test` | 4 passed, including `docker_interactive_session_runs_as_developer`; `test_interactive_launches_agent_command` returns early without `NANOSB_TEST_AGENT_IMAGE` | 23 s |
+| `test/test_apply_docker_live.sh` | 6/6 passed | 11 s |
+
+**Note — `test/run_all.sh` prunes the real image cache.** Its `cache` suite
+runs `nanosb cache prune --all` against the user's `$NANOSB_HOME`, so running
+the full shell suite before the live suites removes the cached Docker test
+image (the first live attempt in this pass failed with `image … is not cached
+and pull_policy is 'never'`). Run the live suites before `run_all.sh`, or
+rebuild the image afterwards with `scripts/dev/build-docker-test-image.sh`.
+
+**Linux/KVM:** pending — no Linux/KVM host (x86_64 or aarch64 with `/dev/kvm`)
+was available. Running the same table there needs libkrun built by
+`runtime/scripts/build-libkrun.sh` and the netfilter libkrunfw from CI. Not
+run; not evidence.
