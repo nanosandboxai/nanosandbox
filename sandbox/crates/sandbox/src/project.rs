@@ -1663,6 +1663,49 @@ pub fn save_leftover_clone(
     }
 }
 
+/// The source repository of `clone_dir`, a leftover clone (or multi-repo
+/// base) in a project's clones directory (`<clones>/<project hash>/<id>`),
+/// for `nanosb gc`, which has no project path: a path the clone's `origin`
+/// names (a sub-clone's, or one of its parents, for a multi-repo base) is
+/// taken only when its [`clones_dir`] hash is that directory's, so an
+/// agent-edited `origin` never picks another repository.
+pub fn leftover_clone_project(clone_dir: &Path) -> Option<PathBuf> {
+    let hash = clone_dir
+        .parent()?
+        .file_name()?
+        .to_string_lossy()
+        .into_owned();
+    let matches = |p: &Path| {
+        clones_dir(p)
+            .file_name()
+            .is_some_and(|h| h.to_string_lossy() == hash)
+    };
+    let mut gits = vec![clone_dir.to_path_buf()];
+    if let Ok(entries) = std::fs::read_dir(clone_dir) {
+        gits.extend(entries.flatten().map(|e| e.path()));
+    }
+    for dir in gits {
+        if !has_real_git_dir(&dir) {
+            continue;
+        }
+        let Ok(repo) = git2::Repository::open(&dir) else {
+            continue;
+        };
+        let Some(url) = repo
+            .find_remote("origin")
+            .ok()
+            .and_then(|r| r.url().ok().map(str::to_string))
+        else {
+            continue;
+        };
+        let url = url.trim_start_matches("file://");
+        if let Some(found) = Path::new(url).ancestors().find(|p| matches(p)) {
+            return Some(found.to_path_buf());
+        }
+    }
+    None
+}
+
 // ── ProjectMount implementation ──────────────────────────────────────
 
 impl ProjectMount {

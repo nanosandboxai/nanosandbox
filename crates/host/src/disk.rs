@@ -279,6 +279,91 @@ fn socket_file(res: std::io::Result<std::fs::Metadata>) -> Result<Option<std::fs
     }
 }
 
+/// The project clones the desktop app's `workspace.json` panes hold (every
+/// `worktree_base`), under the state root `home`. A missing file holds
+/// none; an unreadable or corrupt one is an error, and `nanosb gc` then
+/// leaves every clone alone (fail closed).
+pub fn desktop_clones(home: &Path) -> Result<std::collections::HashSet<PathBuf>, String> {
+    let file = home.join("desktop").join("workspace.json");
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
+    };
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("cannot parse {}: {e}", file.display()))?;
+    let mut out = std::collections::HashSet::new();
+    fn walk(v: &serde_json::Value, out: &mut std::collections::HashSet<PathBuf>) {
+        match v {
+            serde_json::Value::Object(map) => {
+                for (k, v) in map {
+                    match (k.as_str(), v.as_str()) {
+                        ("worktree_base", Some(p)) => {
+                            out.insert(PathBuf::from(p));
+                        }
+                        _ => walk(v, out),
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    walk(&value, &mut out);
+    Ok(out)
+}
+
+/// The clones `nanosb gc` may collect under `clones_root`
+/// (`<clones_root>/<project hash>/<id>`): every clone dir no `referenced`
+/// path (a saved session's or a desktop pane's clone) is inside or above.
+pub fn gc_clone_candidates(
+    clones_root: &Path,
+    referenced: &std::collections::HashSet<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(projects) = std::fs::read_dir(clones_root) else {
+        return out;
+    };
+    for project in projects.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        let Ok(clones) = std::fs::read_dir(&project) else {
+            continue;
+        };
+        for clone in clones.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+            if !referenced
+                .iter()
+                .any(|r| r.starts_with(&clone) || clone.starts_with(r))
+            {
+                out.push(clone);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Save and remove one clone `nanosb gc` collects, as a teardown does
+/// ([`sandbox::project::save_leftover_clone`]: its project from the
+/// clone's verified `origin`, its branch from the sandbox configs naming
+/// it, `configs`). `Err` (the clone kept) when its project cannot be
+/// found or anything in it could not be saved. Its project-hash directory
+/// is removed once empty.
+pub fn gc_save_clone(clone: &Path, configs: &[String]) -> Result<Vec<String>, String> {
+    let source = sandbox::project::leftover_clone_project(clone).ok_or_else(|| {
+        format!(
+            "{} was kept: its project repository could not be found",
+            clone.display()
+        )
+    })?;
+    let project = sandbox::ProjectMount::detect(&source)?;
+    let branch = crate::clone_ops::leftover_branch(configs, clone);
+    let notes = sandbox::project::save_leftover_clone(&project, clone, branch.as_deref())?;
+    if let Some(parent) = clone.parent() {
+        // Only an empty directory is removed.
+        let _ = std::fs::remove_dir(parent);
+    }
+    Ok(notes)
+}
+
 /// Remove each dir `gc_scan` found, reporting every result: a dir that
 /// could not be removed is never counted as removed.
 pub fn gc_remove(dirs: &[PathBuf]) -> Vec<(PathBuf, std::io::Result<()>)> {
@@ -338,6 +423,107 @@ pub fn gc_message(dead_dirs: usize, clone_trees: usize, dry_run: bool) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn desktop_clones_reads_every_pane_clone_and_fails_closed() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(desktop_clones(home.path()).unwrap().is_empty());
+        let dir = home.path().join("desktop");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("workspace.json"),
+            r#"{"version":1,"panes":[{"id":1,"clone":{"worktree_base":"/c/a"}},{"id":2,"clone":null}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            desktop_clones(home.path()).unwrap(),
+            [PathBuf::from("/c/a")].into()
+        );
+        std::fs::write(dir.join("workspace.json"), "{not json").unwrap();
+        assert!(desktop_clones(home.path()).is_err());
+    }
+
+    /// `nanosb gc`'s clone step: a referenced clone (a desktop pane's) is
+    /// not a candidate; an unreferenced one is saved where its sandbox's
+    /// `nanosb.branch` label says (`refs/nanosb/<branch>`, which a recreate
+    /// resumes) before it is removed; one whose `origin` was pointed at
+    /// another repository is kept (never fetched into that repository).
+    #[test]
+    fn gc_saves_each_unreferenced_clone_before_removing_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("app");
+        std::fs::create_dir(&src).unwrap();
+        git(&src, &["init", "-q", "-b", "main"]);
+        std::fs::write(src.join("README"), "hi").unwrap();
+        git(&src, &["add", "."]);
+        git(&src, &["commit", "-qm", "init"]);
+        let src = src.canonicalize().unwrap();
+        let hash = sandbox::project::clones_dir(&src)
+            .file_name()
+            .unwrap()
+            .to_owned();
+        let clones_root = tmp.path().join("clones");
+        let project_dir = clones_root.join(&hash);
+        let clone_of = |id: &str, branch: &str| {
+            let mut pm = sandbox::ProjectMount::detect(&src).unwrap();
+            pm.setup_in(
+                &project_dir,
+                id,
+                &sandbox::BranchStrategy::Named(branch.into()),
+            )
+            .unwrap()
+        };
+        let left = clone_of("gcid0001", "feature/q");
+        std::fs::write(left.join("w.txt"), "w").unwrap();
+        let held = clone_of("gcid0002", "feature/r");
+        let tampered = clone_of("gcid0003", "feature/s");
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        git(&elsewhere, &["init", "-q", "-b", "main"]);
+        git(
+            &tampered,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                &elsewhere.display().to_string(),
+            ],
+        );
+        let configs = vec![format!(
+            r#"{{"labels":{{"nanosb.branch":"feature/q"}},"mounts":["{}:/w"]}}{{"deploy":1}}"#,
+            left.display()
+        )];
+
+        let referenced = [held.clone()].into();
+        let candidates = gc_clone_candidates(&clones_root, &referenced);
+        assert_eq!(candidates, vec![left.clone(), tampered.clone()]);
+
+        assert_eq!(
+            gc_save_clone(&left, &configs).unwrap(),
+            Vec::<String>::new()
+        );
+        git(&src, &["cat-file", "-e", "refs/nanosb/feature/q:w.txt"]);
+        assert!(!left.exists());
+
+        let why = gc_save_clone(&tampered, &configs).unwrap_err();
+        assert!(
+            why.contains("its project repository could not be found"),
+            "{why}"
+        );
+        assert!(tampered.exists() && held.exists());
+        assert!(project_dir.exists(), "not empty: kept");
+    }
 
     #[test]
     fn usage_reports_existing_state_dirs_only() {

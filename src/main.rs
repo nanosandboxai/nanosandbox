@@ -2618,6 +2618,10 @@ mod cli {
             }
         }
 
+        // The sandboxes' saved configs, read before step 1 removes dead
+        // ones: they name each clone's branch (`nanosb.branch`).
+        let configs = nanosb_host::clone_ops::sandbox_config_texts(&root.join("sandboxes"));
+
         // 1. Dead supervisor dirs: only those proven dead (stopped, crashed
         // or never started, never with an answering control socket; see
         // `nanosb_host::disk::gc_may_be_live`), the same scan as the TUI's
@@ -2663,21 +2667,40 @@ mod cli {
             .iter()
             .any(|d| nanosb_host::disk::gc_may_be_live(d, now));
         let mut removed_clones = 0usize;
+        let mut kept_clones = 0usize;
+        // Clones the desktop app's panes hold are referenced too; an
+        // unreadable workspace.json leaves every clone alone (fail closed).
+        let desktop = nanosb_host::disk::desktop_clones(&root);
         if any_running {
             println!("Skipping clone GC: a supervised sandbox may be running.");
-        } else if let Ok(entries) = std::fs::read_dir(&clones) {
-            for e in entries.flatten() {
-                let dir = e.path();
-                let referenced_any = referenced.iter().any(|r| r.starts_with(&dir));
-                if referenced_any {
+        } else if let Err(why) = &desktop {
+            println!("Skipping clone GC: {}", why);
+        } else if let Ok(desktop) = desktop {
+            referenced.extend(desktop);
+            // Each clone is saved first (auto-commit, fetch back to the
+            // project's `refs/nanosb/*`, as a teardown does) and removed only
+            // when everything in it was saved.
+            for dir in nanosb_host::disk::gc_clone_candidates(&clones, &referenced) {
+                if dry_run {
+                    removed_clones += 1;
+                    println!(
+                        "Would save and remove unreferenced clone: {}",
+                        dir.display()
+                    );
                     continue;
                 }
-                removed_clones += 1;
-                if dry_run {
-                    println!("Would remove unreferenced clone tree: {}", dir.display());
-                } else {
-                    let _ = std::fs::remove_dir_all(&dir);
-                    println!("Removed unreferenced clone tree: {}", dir.display());
+                match nanosb_host::disk::gc_save_clone(&dir, &configs) {
+                    Ok(notes) => {
+                        removed_clones += 1;
+                        println!("Saved and removed unreferenced clone: {}", dir.display());
+                        for note in notes {
+                            println!("  {}", note);
+                        }
+                    }
+                    Err(why) => {
+                        kept_clones += 1;
+                        println!("Kept clone {}: {}", dir.display(), why);
+                    }
                 }
             }
         }
@@ -2720,6 +2743,12 @@ mod cli {
             removed_clones,
             killed_gvproxy
         );
+        if kept_clones > 0 {
+            println!(
+                "Kept {} clone(s) whose work could not all be saved (see above).",
+                kept_clones
+            );
+        }
         if failed_dirs > 0 {
             anyhow::bail!(
                 "{} dead supervisor dir(s) could not be removed (see above)",
