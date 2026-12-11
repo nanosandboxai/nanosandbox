@@ -632,28 +632,39 @@ pub const RECREATE_LAYOUT_CHANGED: &str = "This project's git repositories chang
 /// branch)`, exactly as its teardown fetches them back (each to its own
 /// `refs/nanosb/<branch>`): the per-repo names recorded when it was created
 /// (a `-2` suffix included), or the one deferred name every sub-repo uses.
-/// `None` for another layout, or when the record does not name every
-/// sub-repo (nothing is guessed).
+/// `None` for another layout, when the record does not name every
+/// sub-repo, or when a sub-clone under the clone base is not on its
+/// recorded branch (a record that is not the clone's own could point at
+/// another sandbox's ref): nothing is guessed.
 pub fn recorded_repo_branches(mount: &sandbox::ProjectMount) -> Option<Vec<(PathBuf, String)>> {
     let sandbox::ProjectLayout::MultiRepo { repos, .. } = &mount.layout else {
         return None;
     };
-    if !mount.created_branches.is_empty() {
+    let base = mount.worktree_base.as_ref()?;
+    let recorded = if !mount.created_branches.is_empty() {
         // The teardown pairs them with the sub-repos by position.
         let matches = mount.created_branches.len() == repos.len()
             && repos
                 .iter()
                 .zip(&mount.created_branches)
                 .all(|(r, (path, branch))| r.absolute_path == *path && !branch.is_empty());
-        return matches.then(|| mount.created_branches.clone());
-    }
-    let (_, name) = mount.deferred_branch.as_ref()?;
-    Some(
+        if !matches {
+            return None;
+        }
+        mount.created_branches.clone()
+    } else {
+        let (_, name) = mount.deferred_branch.as_ref()?;
         repos
             .iter()
             .map(|r| (r.absolute_path.clone(), name.clone()))
-            .collect(),
-    )
+            .collect()
+    };
+    // Each sub-clone must be on the name it would be resumed from.
+    let on_record = repos.iter().zip(&recorded).all(|(r, (_, branch))| {
+        sandbox::project::clone_branch(&base.join(&r.relative_path)).as_deref()
+            == Some(branch.as_str())
+    });
+    on_record.then_some(recorded)
 }
 
 /// The project clone the pane of a sandbox being recreated holds.

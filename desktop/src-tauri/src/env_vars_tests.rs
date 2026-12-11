@@ -1121,9 +1121,21 @@ fn a_multi_repo_clone_records_each_sub_repos_branch() {
     partial.created_branches = vec![recorded[0].clone()];
     partial.worktree_base = pm.worktree_base.clone();
     assert_eq!(recorded_repo_branches(&partial), None);
-    // Deferred: every sub-repo on the one name.
+    // Deferred: every sub-repo on the one name (sub-clones on that branch).
+    let def_base = tempfile::tempdir().unwrap();
+    for repo in ["api", "web"] {
+        git_in(
+            def_base.path(),
+            &["clone", "-q", &canon.join(repo).display().to_string(), repo],
+        );
+        git_in(
+            &def_base.path().join(repo),
+            &["checkout", "-q", "-b", "nanosb/def00001"],
+        );
+    }
     let mut deferred = sandbox::ProjectMount::detect(dir.path()).unwrap();
     deferred.deferred_branch = Some((canon.join("api"), "nanosb/def00001".into()));
+    deferred.worktree_base = Some(def_base.path().to_path_buf());
     assert_eq!(
         recorded_repo_branches(&deferred).unwrap(),
         vec![
@@ -1131,6 +1143,9 @@ fn a_multi_repo_clone_records_each_sub_repos_branch() {
             (canon.join("web"), "nanosb/def00001".to_string()),
         ]
     );
+    // No clone base: nothing to check the record against.
+    deferred.worktree_base = None;
+    assert_eq!(recorded_repo_branches(&deferred), None);
     // Not multi-repo: nothing.
     let single = sandbox::ProjectMount::detect(&canon.join("api")).unwrap();
     assert_eq!(recorded_repo_branches(&single), None);
@@ -1227,4 +1242,58 @@ fn a_multi_repo_recreate_resumes_each_sub_repo_and_keeps_other_refs() {
         "another sandbox's saved work is kept"
     );
     assert_ne!(rev_of(&web, "refs/nanosb/feature/x-2").unwrap(), saved_web);
+}
+
+/// A record that is not the clone's own (a deferred `/sync` used to record a
+/// `-2` name the sub-clone never had) is not used: the recreate is refused
+/// before anything stops, so another sandbox's `refs/nanosb/<name>-2` is
+/// never resumed or overwritten.
+#[test]
+fn a_record_that_is_not_the_clones_own_branch_refuses_the_recreate() {
+    use crate::new_agent::{
+        check_recreate, recorded_repo_branches, PaneClone, RECREATE_MULTI_REPO,
+    };
+    let (dir, _other) = suffixed_multi_repo();
+    let web = dir.path().join("web");
+    // Another sandbox's saved work under the `-2` name.
+    git_in(&web, &["update-ref", "refs/nanosb/feature/x-2", "main"]);
+    let kept = rev_of(&web, "refs/nanosb/feature/x-2").unwrap();
+    let clones = tempfile::tempdir().unwrap();
+    // Both sub-clones are on feature/x (as a deferred setup makes them) ...
+    let mut pm = sandbox::ProjectMount::detect(dir.path()).unwrap();
+    let base = pm
+        .setup_in(
+            clones.path(),
+            "clash001",
+            &sandbox::BranchStrategy::Resume("feature/x".into()),
+        )
+        .unwrap();
+    assert_eq!(
+        sandbox::project::clone_branch(&base.join("web")).as_deref(),
+        Some("feature/x")
+    );
+    // ... but the record says web is on feature/x-2.
+    let canon = dir.path().canonicalize().unwrap();
+    pm.created_branches = vec![
+        (canon.join("api"), "feature/x".to_string()),
+        (canon.join("web"), "feature/x-2".to_string()),
+    ];
+    assert_eq!(recorded_repo_branches(&pm), None);
+    let path = dir.path().display().to_string();
+    let mut p = pane(crate::store::PaneMode::Interactive);
+    p.project = Some(path.clone());
+    p.branch = Some("feature/x".into());
+    let err = check_recreate(
+        "claude-1",
+        stored(Some(&path)),
+        Some(&p),
+        None,
+        PaneClone::Git,
+        recorded_repo_branches(&pm).as_deref(),
+    )
+    .unwrap_err();
+    assert_eq!(err.message, RECREATE_MULTI_REPO);
+    assert_eq!(rev_of(&web, "refs/nanosb/feature/x-2").unwrap(), kept);
+    // Left as it was (no teardown here: the recreate stopped nothing).
+    std::fs::remove_dir_all(&base).unwrap();
 }
