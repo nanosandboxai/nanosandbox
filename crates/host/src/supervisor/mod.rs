@@ -55,6 +55,11 @@ pub struct SupervisorState {
     /// avoid finalizing a sandbox whose owner is still shutting it down.
     #[serde(default)]
     pub supervisor_pid: Option<i32>,
+    /// True once the in-guest exec agent answered a handshake on the exec
+    /// socket (not merely once the socket exists). Additive: older state
+    /// files read as `false` (epic #288, TTY-4 #292).
+    #[serde(default)]
+    pub exec_ready: bool,
 }
 
 /// Request from a client to the supervisor.

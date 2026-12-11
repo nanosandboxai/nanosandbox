@@ -13,7 +13,7 @@ use sandbox::Sandbox;
 use ratatui::layout::Rect;
 
 use super::commands::{self, Command, ParseResult};
-use super::terminal::{SshTerminal, SshTerminalHandle};
+use super::terminal::{PanelTerminal, TerminalHandle};
 use super::text_input::TextInput;
 
 /// Default duration for status-bar messages and system popups: 12 ticks × 250ms ≈ 3s.
@@ -150,9 +150,9 @@ impl MouseSelection {
 /// Operating mode for a panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelMode {
-    /// Loading animation — sandbox is booting or SSH is connecting.
+    /// Loading animation — sandbox is booting or the terminal is attaching.
     Loading,
-    /// Embedded SSH terminal — keystrokes forwarded to remote PTY.
+    /// Embedded terminal — keystrokes forwarded to remote PTY.
     Terminal,
     /// Headless mode — agent runs non-interactively, NDJSON output parsed into structured view.
     Headless,
@@ -177,7 +177,7 @@ pub struct HeadlessState {
     pub agent_text: String,
     /// Tool call log entries.
     pub tool_calls: Vec<HeadlessToolCall>,
-    /// Partial line buffer for incomplete NDJSON lines spanning SSH chunks.
+    /// Partial line buffer for incomplete NDJSON lines spanning terminal chunks.
     pub line_buffer: String,
     /// Scroll offset for the output area.
     pub scroll_offset: u16,
@@ -331,10 +331,10 @@ pub struct AgentPanel {
     pub mode: PanelMode,
     /// Last rendered input width (set by renderer, used by key handler for cursor movement).
     pub last_input_width: u16,
-    /// Embedded SSH terminal state (vt100 parser + screen buffer).
-    pub terminal: Option<SshTerminal>,
-    /// Handle for sending keystrokes and resize events to the SSH session.
-    pub terminal_handle: Option<SshTerminalHandle>,
+    /// Embedded terminal state (vt100 parser + screen buffer).
+    pub terminal: Option<PanelTerminal>,
+    /// Handle for sending keystrokes and resize events to the agent session.
+    pub terminal_handle: Option<TerminalHandle>,
     /// Last rendered terminal area (cols, rows) for resize detection.
     pub last_terminal_size: (u16, u16),
     /// URL dedup keys already opened in the host browser.
@@ -343,6 +343,9 @@ pub struct AgentPanel {
     /// Pending URLs waiting to be opened after a short debounce delay.
     /// Key: dedup key, Value: (full URL, timestamp of last growth).
     pub pending_urls: HashMap<String, (String, std::time::Instant)>,
+    /// Terminal output arrived since the screen was last scanned for auth
+    /// URLs. The scan runs once per frame (and on Tick), not once per chunk.
+    pub url_scan_dirty: bool,
     /// OAuth callback ports already forwarded to the guest for this panel, so
     /// the same port is not re-exposed on every tick.
     pub forwarded_ports: HashSet<u16>,
@@ -359,7 +362,7 @@ pub struct AgentPanel {
     pub loading_tick: u16,
     /// Human-readable progress message shown below the logo during loading.
     pub loading_message: Option<String>,
-    /// Error message shown below the logo when sandbox creation or SSH fails.
+    /// Error message shown below the logo when sandbox creation or attach fails.
     pub loading_error: Option<String>,
     /// Whether a reconnect is in progress (suppresses auto-kill on disconnect).
     pub reconnecting: bool,
@@ -376,6 +379,9 @@ pub struct AgentPanel {
     /// Interactive exec session: (host exec socket, agent program, args).
     /// Some => the panel attaches via the in-guest exec-agent PTY.
     pub exec_pty: Option<(std::path::PathBuf, String, Vec<String>)>,
+    /// Persistent guest session running the agent (exec channel v2). A
+    /// reconnect re-attaches to it instead of starting a second agent.
+    pub exec_session: Option<std::sync::Arc<super::terminal::ExecSessionTrack>>,
     /// Agent permission level.
     pub permissions: sandbox::Permissions,
     /// Agent type (source of truth for CLI command + config format).
@@ -423,6 +429,7 @@ impl AgentPanel {
             last_terminal_size: (80, 24),
             opened_urls: HashSet::new(),
             pending_urls: HashMap::new(),
+            url_scan_dirty: false,
             forwarded_ports: HashSet::new(),
             project_mount: None,
             last_known_head: None,
@@ -437,6 +444,7 @@ impl AgentPanel {
             auto_mode: false,
             interactive: false,
             exec_pty: None,
+            exec_session: None,
             permissions: sandbox::Permissions::Default,
             agent_type: None,
             model: None,

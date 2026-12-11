@@ -380,6 +380,10 @@ that dies without a clean exit is reconciled to a deterministic terminal code
 (`128 + signal`, e.g. `137` for `SIGKILL`; `255` when unknowable) — a sandbox is
 never left stuck in `running`.
 
+`state.json` also carries `exec_ready` (boolean, default `false`). It becomes
+`true` once the in-guest exec agent answered a handshake on `exec.sock`. This
+field is additive, and readers that don't know it must ignore it.
+
 `fs_write_stream` is the inverse: the client sends the opening request, reads
 the ack, then sends one `fs_data` frame per chunk (each answered with an `ok`
 ack), the last with `eof: true`.
@@ -448,7 +452,9 @@ on.
 Defined in `crates/protocol/src/guest_fs.rs`. These ride the same
 length-prefixed JSON transport as exec, so `fs` works even with networking
 disabled. Both the in-guest exec-agent and the host (`runtime::exec`) use this
-single definition.
+single definition. The host ↔ guest exec channel itself (v1 framing, the
+negotiated v2 binary framing and persistent sessions) is specified in
+[`exec-channel.md`](exec-channel.md).
 
 ### `FsRequest` (tagged by `type`)
 

@@ -131,6 +131,18 @@ libkrun fork's init backgrounds the agent, keeping the workload as PID 1. So
 only for the no-command case. See
 [`../docs/runtime-capability-contract.md`](../docs/runtime-capability-contract.md) §3.3.
 
+`runtime::exec::ExecClient` negotiates the exec channel version with the
+agent. v2 brings binary framing, exact bytes (`next_raw_event`,
+`write_stdin_bytes`) and persistent sessions (`session_open`,
+`session_attach`, `session_list`, `session_close`). The client falls back to
+v1 for older agents. See
+[`../docs/protocol/exec-channel.md`](../docs/protocol/exec-channel.md) and the
+threat model in
+[`../docs/architecture/terminal-transport-security.md`](../docs/architecture/terminal-transport-security.md).
+The guest agent's tests (the `exec_agent` lib's unit tests and the bin's
+connection tests) run with `scripts/guest-test.sh` (aarch64 musl build,
+executed in an `alpine` container on macOS).
+
 ## This Crate Does NOT Contain
 
 | Concern | Where to find it |

@@ -404,24 +404,11 @@ impl GvproxyManager {
             control_uri
         );
 
-        // Each gvproxy instance binds an SSH forwarding listener on 127.0.0.1.
-        // We bind to port 0 first and keep the listener open to reserve the port,
-        // then pass the assigned port to gvproxy. This prevents race conditions
-        // where multiple gvproxy instances try to use the same port.
-        let port_listener = std::net::TcpListener::bind("127.0.0.1:0")
-            .map_err(|e| format!("Failed to reserve SSH port: {}", e))?;
-        let ssh_port = port_listener
-            .local_addr()
-            .map_err(|e| format!("Failed to get reserved port: {}", e))?
-            .port();
-
+        // gvproxy forwards host 127.0.0.1:<ssh-port> to guest :22 by default.
+        // Nothing uses it (the terminal runs over the vsock exec channel), and
+        // it is one more way into the guest, so it is disabled (TTY-9 #297).
         let mut cmd = Command::new(&binary);
-        cmd.arg("--listen-vfkit")
-            .arg(&socket_uri)
-            .arg("-listen")
-            .arg(&control_uri)
-            .arg("-ssh-port")
-            .arg(ssh_port.to_string())
+        cmd.args(gvproxy_args(&socket_uri, &control_uri))
             .arg("--notification")
             .arg(&notification_uri)
             .stdout(std::process::Stdio::null())
@@ -439,10 +426,6 @@ impl GvproxyManager {
         let child = cmd
             .spawn()
             .map_err(|e| format!("Failed to spawn gvproxy: {}", e))?;
-
-        // Close the port listener now that gvproxy has started.
-        // There's still a tiny race window, but gvproxy should bind quickly.
-        drop(port_listener);
 
         info!("gvproxy started (pid: {})", child.id());
 
@@ -503,8 +486,41 @@ impl GvproxyManager {
     }
 }
 
+/// gvproxy command-line arguments (before `--notification`). `-ssh-port -1`
+/// disables gvproxy's default host 127.0.0.1 -> guest :22 forward.
+fn gvproxy_args(socket_uri: &str, control_uri: &str) -> Vec<String> {
+    vec![
+        "--listen-vfkit".into(),
+        socket_uri.into(),
+        "-listen".into(),
+        control_uri.into(),
+        "-ssh-port".into(),
+        "-1".into(),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gvproxy_command_disables_ssh_forward() {
+        let args = super::gvproxy_args("unixgram:///n.sock", "unix:///c.sock");
+        let pos = args
+            .iter()
+            .position(|a| a == "-ssh-port")
+            .expect("-ssh-port");
+        assert_eq!(args[pos + 1], "-1");
+        assert_eq!(args.iter().filter(|a| *a == "-ssh-port").count(), 1);
+        assert_eq!(
+            &args[..4],
+            [
+                "--listen-vfkit",
+                "unixgram:///n.sock",
+                "-listen",
+                "unix:///c.sock"
+            ]
+        );
+    }
+
     use super::*;
 
     #[test]

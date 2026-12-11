@@ -39,6 +39,7 @@
 pub mod proto;
 pub mod secrets;
 pub mod snapshots;
+pub mod transport;
 pub mod volumes;
 
 pub use nanosb_host::supervisor::client;
@@ -51,7 +52,7 @@ use runtime::config::{ConsoleSpec, ExtraMount};
 use runtime::exec::{ExecClient, ExecHandle, ExecOptions};
 use runtime::Sandbox as RuntimeSandbox;
 use runtime::SandboxConfig;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -314,6 +315,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         config_hash: config_hash.clone(),
         exited_at_ms: None,
         supervisor_pid,
+        exec_ready: false,
     };
     write_state(&sandbox_dir, &state);
 
@@ -347,7 +349,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
     };
     let vm_pid = booted.vm_pid;
-    wait_for_guest_exec(&sandbox_dir, &config);
+    let exec_ready = wait_for_guest_exec(&sandbox_dir, &config);
 
     // Update state with PID
     let state = SupervisorState {
@@ -359,6 +361,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         config_hash: config_hash.clone(),
         exited_at_ms: None,
         supervisor_pid,
+        exec_ready,
     };
     write_state(&sandbox_dir, &state);
 
@@ -544,6 +547,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             nanosb_protocol::LogSource::Stderr,
                         ),
                     ];
+                    let exec_ready = wait_for_guest_exec(&sandbox_dir, &config);
                     write_state(
                         &sandbox_dir,
                         &SupervisorState {
@@ -555,9 +559,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             config_hash: config_hash.clone(),
                             exited_at_ms: None,
                             supervisor_pid,
+                            exec_ready,
                         },
                     );
-                    wait_for_guest_exec(&sandbox_dir, &config);
                     deadline = deadline_for(args.timeout_secs);
                     restart_failed = false;
                     Ok(())
@@ -613,6 +617,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
 
     // Cleanup
     running.store(false, Ordering::SeqCst);
+    if let Some(w) = transport::accept_wake() {
+        w.wake();
+    }
     if let Some(tx) = restart_reply.lock().unwrap().take() {
         let _ = tx.send(Err("sandbox is stopping".to_string()));
     }
@@ -680,6 +687,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             exited_at_ms: Some(now_ms()),
             // The owner is exiting: drop it so a later PID reuse can't read as running.
             supervisor_pid: None,
+            exec_ready: false,
         };
         write_state(&sandbox_dir, &final_state);
     }
@@ -809,19 +817,42 @@ fn drain_docker(sandbox_dir: &Path) {
     }
 }
 
-fn wait_for_guest_exec(sandbox_dir: &Path, config: &runtime::config::SandboxConfig) {
+/// Wait until the in-guest exec agent answers on the exec socket, locking the
+/// socket down to 0600 as soon as it appears. Returns whether the agent
+/// answered (recorded as `exec_ready` in `state.json`).
+///
+/// The socket can exist (and even accept) before the guest agent listens, and
+/// a stale file from a previous VM may linger, so readiness is a real
+/// handshake (`ExecClient::probe`), retried with exponential back-off
+/// (10 ms doubling to 500 ms) instead of a fixed 100 ms poll (TTY-4 #292).
+fn wait_for_guest_exec(sandbox_dir: &Path, config: &runtime::config::SandboxConfig) -> bool {
     if config.vsock_socket.is_none() {
-        return;
+        return false;
     }
     let exec_sock = sandbox_dir.join("exec.sock");
     let deadline = Instant::now() + Duration::from_secs(30);
-    // A stale socket file from the previous VM may still exist, so probe with a
-    // real connect instead of an existence check.
-    while std::os::unix::net::UnixStream::connect(&exec_sock).is_err() {
-        if Instant::now() > deadline {
-            break;
+    let mut secured = false;
+    let mut attempt = 0u32;
+    loop {
+        if !secured && exec_sock.exists() {
+            match runtime::exec::secure_exec_socket(&exec_sock) {
+                Ok(()) => secured = true,
+                Err(e) => warn!("could not restrict {}: {}", exec_sock.display(), e),
+            }
         }
-        std::thread::sleep(Duration::from_millis(100));
+        match runtime::exec::ExecClient::new(&exec_sock).probe() {
+            Ok(version) => {
+                info!("guest exec agent ready (exec channel v{})", version);
+                return true;
+            }
+            Err(e) if Instant::now() > deadline => {
+                warn!("guest exec agent not ready after 30s: {}", e);
+                return false;
+            }
+            Err(_) => {}
+        }
+        attempt += 1;
+        std::thread::sleep(runtime::exec::retry_backoff(attempt));
     }
 }
 
@@ -938,6 +969,7 @@ fn write_error_state(sandbox_dir: &Path, name: &str, started_at: &str, config_ha
         config_hash: config_hash.to_string(),
         exited_at_ms: Some(now_ms()),
         supervisor_pid: Some(std::process::id() as i32),
+        exec_ready: false,
     };
     write_state(sandbox_dir, &state);
 }
@@ -1042,9 +1074,15 @@ fn reconcile(state: SupervisorState) -> SupervisorState {
     s
 }
 
-fn broadcast_output(subscribers: &Subscribers, data: &[u8]) {
+/// Send console output to attach subscribers. `text` is already decoded
+/// with a per-stream `Utf8Carry`, so a character split across reads arrives
+/// whole (TTY-6 #294).
+fn broadcast_output(subscribers: &Subscribers, text: &str) {
+    if text.is_empty() {
+        return;
+    }
     if let Ok(frame) = serde_json::to_string(&AttachFrame::Output {
-        data: String::from_utf8_lossy(data).to_string(),
+        data: text.to_string(),
     }) {
         broadcast_line(subscribers, &frame);
     }
@@ -1112,6 +1150,8 @@ fn spawn_output_reader<R: Read + Send + 'static>(
             .ok();
         let mut line_cursor: u64 = 0;
         let mut pending = String::new();
+        // One decoder per stream: chunk boundaries never split characters.
+        let mut carry = nanosb_protocol::Utf8Carry::new();
         let mut buf = [0u8; 4096];
         loop {
             if !running.load(Ordering::SeqCst) {
@@ -1133,7 +1173,8 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                         let _ = f.flush();
                     }
 
-                    pending.push_str(&String::from_utf8_lossy(data));
+                    let text = carry.decode(data);
+                    pending.push_str(&text);
                     while let Some(idx) = pending.find('\n') {
                         let line: String = pending.drain(..=idx).collect();
                         let line = line.trim_end_matches(['\n', '\r']);
@@ -1180,7 +1221,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                         }
                     }
 
-                    broadcast_output(&subscribers, data);
+                    broadcast_output(&subscribers, &text);
                 }
                 Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
@@ -1211,7 +1252,13 @@ fn accept_connections(
     restart_reply: RestartReply,
     sandbox: Arc<Mutex<Option<RuntimeSandbox>>>,
 ) {
-    listener.set_nonblocking(true).ok();
+    // Event-driven accept: block in poll(2) on the listener and the wake
+    // pipe instead of a non-blocking accept + 50 ms sleep loop (TTY-4 #292).
+    let wake = transport::accept_wake();
+    if wake.is_none() {
+        warn!("accept wake pipe unavailable; falling back to polling accept");
+        listener.set_nonblocking(true).ok();
+    }
 
     let started_at = started_at.to_string();
     let config_hash = config_hash.to_string();
@@ -1221,6 +1268,17 @@ fn accept_connections(
     loop {
         if !running.load(Ordering::SeqCst) {
             break;
+        }
+        if let Some(w) = wake {
+            match transport::wait_accept(listener.as_raw_fd(), w.fd()) {
+                Ok(transport::AcceptWake::Ready) => {}
+                Ok(transport::AcceptWake::Woken) => continue,
+                Err(e) => {
+                    debug!("accept wait error: {}", e);
+                    std::thread::sleep(Duration::from_millis(50));
+                    continue;
+                }
+            }
         }
 
         match listener.accept() {
@@ -1306,44 +1364,24 @@ fn handle_connection(
 ) {
     let _ = stream.set_nonblocking(false);
 
-    // Check peer credentials (same UID only)
-    #[cfg(target_os = "macos")]
-    {
-        // macOS: peer_cred is not available on UnixStream directly
-        // We rely on socket permissions (0600) for access control
-    }
-    #[cfg(target_os = "linux")]
-    {
-        // Stable replacement for the unstable `SocketExt::peer_cred`:
-        // getsockopt(SO_PEERCRED) yields the peer's pid/uid/gid.
-        let mut cred = libc::ucred {
-            pid: 0,
-            uid: 0,
-            gid: 0,
-        };
-        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        let rc = unsafe {
-            libc::getsockopt(
-                stream.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                &mut cred as *mut libc::ucred as *mut libc::c_void,
-                &mut len,
-            )
-        };
-        if rc == 0 {
-            let our_uid = unsafe { libc::getuid() };
-            if cred.uid != our_uid {
-                let _ = stream.write_all(
-                    serde_json::to_string(&ControlResponse::Error {
-                        message: "Permission denied: peer UID mismatch".to_string(),
-                    })
-                    .unwrap_or_default()
-                    .as_bytes(),
-                );
-                let _ = stream.write_all(b"\n");
-                return;
-            }
+    // Only our own user may drive the supervisor. The socket is 0600 as well;
+    // this also covers a socket whose mode was loosened (TTY-9 #297).
+    match transport::peer_is_same_user(&stream) {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = stream.write_all(
+                serde_json::to_string(&ControlResponse::Error {
+                    message: "Permission denied: peer UID mismatch".to_string(),
+                })
+                .unwrap_or_default()
+                .as_bytes(),
+            );
+            let _ = stream.write_all(b"\n");
+            return;
+        }
+        Err(e) => {
+            warn!("control connection: cannot read peer credentials: {}", e);
+            return;
         }
     }
 
@@ -1360,7 +1398,7 @@ fn handle_connection(
 
     loop {
         line.clear();
-        match reader.read_line(&mut line) {
+        match transport::read_line_bounded(&mut reader, &mut line, transport::MAX_CONTROL_LINE) {
             Ok(0) => break, // EOF
             Ok(_) => {
                 let trimmed = line.trim();
@@ -1475,7 +1513,11 @@ fn handle_connection(
                         let mut input_line = String::new();
                         loop {
                             input_line.clear();
-                            match reader.read_line(&mut input_line) {
+                            match transport::read_line_bounded(
+                                &mut reader,
+                                &mut input_line,
+                                transport::MAX_CONTROL_LINE,
+                            ) {
                                 Ok(0) => break,
                                 Ok(_) => {
                                     if let Ok(AttachInput::Input { data }) =
@@ -1582,6 +1624,7 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
             config_hash: String::new(),
             exited_at_ms: None,
             supervisor_pid: None,
+            exec_ready: false,
         });
     reconcile(state)
 }
@@ -1855,6 +1898,7 @@ mod tests {
             config_hash: "h".into(),
             exited_at_ms: None,
             supervisor_pid: None,
+            exec_ready: false,
         }
     }
 
@@ -1877,6 +1921,7 @@ mod tests {
             config_hash: "h".into(),
             exited_at_ms: Some(42),
             supervisor_pid: None,
+            exec_ready: false,
         };
         let reconciled = reconcile(state.clone());
         assert_eq!(reconciled, state);
@@ -1956,6 +2001,7 @@ mod tests {
             config_hash: "h".into(),
             exited_at_ms: Some(99),
             supervisor_pid: None,
+            exec_ready: false,
         };
         write_state(&tmp, &state);
         assert!(!tmp.join("state.json.tmp").exists());

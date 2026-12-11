@@ -12,7 +12,7 @@ use super::event::AppEvent;
 ///
 /// Holds the virtual terminal screen buffer that is rendered by
 /// `tui_term::widget::PseudoTerminal` in the renderer.
-pub struct SshTerminal {
+pub struct PanelTerminal {
     /// vt100 parser maintaining the terminal screen state.
     parser: vt100::Parser,
     /// Current terminal dimensions (cols, rows).
@@ -23,7 +23,7 @@ pub struct SshTerminal {
     auto_scroll: bool,
 }
 
-impl SshTerminal {
+impl PanelTerminal {
     /// Create a new terminal with the given dimensions.
     pub fn new(cols: u16, rows: u16) -> Self {
         Self {
@@ -39,7 +39,7 @@ impl SshTerminal {
         self.parser.screen()
     }
 
-    /// Feed raw bytes from the SSH channel into the terminal parser.
+    /// Feed raw bytes from the exec channel into the terminal parser.
     pub fn process_bytes(&mut self, data: &[u8]) {
         self.parser.process(data);
         // Keep the view pinned to the live screen when auto-scroll is on.
@@ -170,15 +170,116 @@ pub fn query_responses(screen: &vt100::Screen, data: &[u8]) -> Vec<Vec<u8>> {
     out
 }
 
-/// Handle for interacting with an active SSH terminal session.
+/// Handle for interacting with an active panel terminal session.
 ///
 /// Stored in `AgentPanel` — used to send keystrokes and resize events
-/// to the background SSH task.
-pub struct SshTerminalHandle {
-    /// Send raw bytes (keystrokes) to the SSH channel.
+/// to the background exec reader/writer tasks.
+pub struct TerminalHandle {
+    /// Send raw bytes (keystrokes) to the exec channel.
     pub write_tx: mpsc::UnboundedSender<Vec<u8>>,
-    /// Send resize notifications (cols, rows) to the SSH channel.
+    /// Send resize notifications (cols, rows) to the exec channel.
     pub resize_tx: mpsc::UnboundedSender<(u16, u16)>,
+    /// The persistent guest session behind this terminal, when the guest
+    /// agent supports sessions (exec channel v2). Reconnects re-attach to it.
+    pub exec_session: Option<std::sync::Arc<ExecSessionTrack>>,
+}
+
+/// A persistent exec session backing a panel (epic #288, TTY-8 #296): the
+/// guest session id plus how many output bytes this panel has already shown,
+/// so a re-attach replays exactly what was missed.
+#[derive(Debug)]
+pub struct ExecSessionTrack {
+    pub id: String,
+    pub offset: std::sync::atomic::AtomicU64,
+}
+
+impl ExecSessionTrack {
+    pub fn new(id: impl Into<String>, offset: u64) -> Self {
+        Self {
+            id: id.into(),
+            offset: std::sync::atomic::AtomicU64::new(offset),
+        }
+    }
+
+    pub fn offset(&self) -> u64 {
+        self.offset.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+/// How long a detached agent session keeps running in the guest before it is
+/// killed (`NANOSB_SESSION_IDLE_SECS`, default 1 hour; 0 = never).
+pub fn session_idle_limit_secs() -> u64 {
+    std::env::var("NANOSB_SESSION_IDLE_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(3600)
+}
+
+/// Open the panel's agent process: re-attach to `resume` when given, else
+/// adopt a detached session left by an earlier TUI, else open a new
+/// persistent session; on a guest that predates sessions, start it plainly.
+fn open_exec_terminal(
+    client: &runtime::exec::ExecClient,
+    program: &str,
+    args: &[&str],
+    opts: runtime::exec::ExecOptions,
+    resume: Option<std::sync::Arc<ExecSessionTrack>>,
+) -> Result<
+    (
+        runtime::exec::ExecHandle,
+        Option<std::sync::Arc<ExecSessionTrack>>,
+    ),
+    String,
+> {
+    use runtime::exec::{DetachPolicy, ExecError};
+    use std::sync::Arc;
+
+    if let Some(track) = resume {
+        match client.session_attach(&track.id, track.offset()) {
+            Ok((h, info)) => {
+                if info.ring_start > track.offset() {
+                    tracing::warn!(
+                        session = %track.id,
+                        lost = info.ring_start - track.offset(),
+                        "exec session output older than the replay ring was lost"
+                    );
+                    track
+                        .offset
+                        .store(info.ring_start, std::sync::atomic::Ordering::Release);
+                }
+                return Ok((h, Some(track)));
+            }
+            // The session is gone (agent exited and was reaped, VM restarted)
+            // or the guest cannot do sessions: start a fresh agent below.
+            Err(ExecError::Agent(_)) | Err(ExecError::Unsupported(_)) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    } else if let Ok(sessions) = client.session_list() {
+        // A TUI that was killed leaves its agent running detached; pick the
+        // newest live one up instead of starting a second agent.
+        if let Some(info) = sessions
+            .into_iter()
+            .filter(|i| !i.attached && i.exited.is_none())
+            .max_by_key(|i| i.id.trim_start_matches('s').parse::<u64>().unwrap_or(0))
+        {
+            if let Ok((h, info)) = client.session_attach(&info.id, info.ring_start) {
+                let track = Arc::new(ExecSessionTrack::new(info.id.clone(), info.ring_start));
+                return Ok((h, Some(track)));
+            }
+        }
+    }
+
+    let policy = DetachPolicy::KeepRunning {
+        idle_limit_secs: session_idle_limit_secs(),
+    };
+    match client.session_open(program, args, opts.clone(), policy) {
+        Ok((h, info)) => Ok((h, Some(Arc::new(ExecSessionTrack::new(info.id, 0))))),
+        Err(ExecError::Unsupported(_)) => client
+            .start(program, args, opts)
+            .map(|h| (h, None))
+            .map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// Attach to a supervisor-managed sandbox console.
@@ -191,7 +292,7 @@ pub async fn connect_console(
     rows: u16,
     panel_id: u64,
     tx: mpsc::UnboundedSender<AppEvent>,
-) -> Result<SshTerminalHandle, String> {
+) -> Result<TerminalHandle, String> {
     use crate::supervisor::client::{AttachConnection, SupervisorClient};
     use crate::supervisor::AttachFrame;
     use std::io::Write;
@@ -262,11 +363,11 @@ pub async fn connect_console(
                 } else {
                     None
                 };
-                let _ = tx_read.send(AppEvent::SshDisconnected { panel_id, error });
+                let _ = tx_read.send(AppEvent::TerminalDisconnected { panel_id, error });
                 break;
             }
             Ok(None) => {
-                let _ = tx_read.send(AppEvent::SshDisconnected {
+                let _ = tx_read.send(AppEvent::TerminalDisconnected {
                     panel_id,
                     error: None,
                 });
@@ -287,9 +388,10 @@ pub async fn connect_console(
         }
     });
 
-    Ok(SshTerminalHandle {
+    Ok(TerminalHandle {
         write_tx,
         resize_tx,
+        exec_session: None,
     })
 }
 
@@ -309,8 +411,26 @@ pub async fn connect_exec_pty(
     rows: u16,
     panel_id: u64,
     tx: mpsc::UnboundedSender<AppEvent>,
-) -> Result<SshTerminalHandle, String> {
-    use runtime::exec::{ExecClient, ExecEvent, ExecOptions};
+) -> Result<TerminalHandle, String> {
+    connect_exec_pty_resume(exec_sock, program, args, cols, rows, panel_id, tx, None).await
+}
+
+/// [`connect_exec_pty`], re-attaching to the persistent session `resume`
+/// (from a previous handle's `exec_session`) when it is still alive, so a
+/// reconnect returns to the same agent process and replays only the output
+/// the panel missed.
+#[allow(clippy::too_many_arguments)]
+pub async fn connect_exec_pty_resume(
+    exec_sock: std::path::PathBuf,
+    program: String,
+    args: Vec<String>,
+    cols: u16,
+    rows: u16,
+    panel_id: u64,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    resume: Option<std::sync::Arc<ExecSessionTrack>>,
+) -> Result<TerminalHandle, String> {
+    use runtime::exec::{ExecClient, ExecOptions, RawExecEvent};
 
     if !exec_sock.exists() {
         return Err(format!(
@@ -330,73 +450,142 @@ pub async fn connect_exec_pty(
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
         .env("COLORFGBG", "15;0");
-    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let handle = client
-        .start(&program, &arg_refs, opts)
-        .map_err(|e| e.to_string())?;
+    // Opening may retry while the guest agent comes up: keep it off the
+    // async workers.
+    let (handle, exec_session) = tokio::task::spawn_blocking(move || {
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        open_exec_terminal(&client, &program, &arg_refs, opts, resume)
+    })
+    .await
+    .map_err(|e| format!("exec open task failed: {e}"))??;
 
     let (write_tx, mut write_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (resize_tx, mut resize_rx) = mpsc::unbounded_channel::<(u16, u16)>();
+    let writer = handle.try_clone_writer().map_err(|e| e.to_string())?;
 
-    // A single blocking task owns the ExecHandle (it is not Send-shareable) and
-    // multiplexes: drain pending input/resize, then read one guest event with a
-    // short timeout so input stays responsive.
+    // Writer and reader run independently so a keystroke is written the
+    // moment it is sent (no read timeout or sleep in its way) and a slow or
+    // split guest frame can never delay input.
+    //
+    // Both public channels are funnelled into one ordered queue for the
+    // writer thread. When the panel drops its handle the forwarder queues
+    // `Shutdown`; when the reader ends it does the same. On `Shutdown` the
+    // writer shuts the socket down, which unblocks a reader still waiting.
+    let (input_tx, input_rx) = mpsc::unbounded_channel::<PtyInput>();
+    {
+        let input_tx = input_tx.clone();
+        tokio::spawn(async move {
+            loop {
+                let item = tokio::select! {
+                    biased;
+                    Some(bytes) = write_rx.recv() => PtyInput::Bytes(bytes),
+                    Some((c, r)) = resize_rx.recv() => PtyInput::Resize(c, r),
+                    else => break,
+                };
+                if input_tx.send(item).is_err() {
+                    return;
+                }
+            }
+            let _ = input_tx.send(PtyInput::Shutdown);
+        });
+    }
+    tokio::task::spawn_blocking(move || run_pty_writer(writer, input_rx));
+
     let tx_read = tx.clone();
+    let track = exec_session.clone();
     tokio::task::spawn_blocking(move || {
         let mut handle = handle;
         loop {
-            while let Ok(bytes) = write_rx.try_recv() {
-                let s = String::from_utf8_lossy(&bytes).to_string();
-                if handle.write_stdin(&s).is_err() {
-                    return;
+            // Raw bytes straight to the terminal emulator: no UTF-8 decoding
+            // on the way, so split characters and binary escapes stay intact.
+            let event = handle.next_raw_event(None);
+            let disconnect = match event {
+                Ok(Some(RawExecEvent::Stdout(data))) | Ok(Some(RawExecEvent::Stderr(data))) => {
+                    if let Some(t) = track.as_ref() {
+                        t.offset
+                            .fetch_add(data.len() as u64, std::sync::atomic::Ordering::AcqRel);
+                    }
+                    let _ = tx_read.send(AppEvent::TerminalData { panel_id, data });
+                    continue;
                 }
-            }
-            while let Ok((c, r)) = resize_rx.try_recv() {
-                let _ = handle.resize(c, r);
-            }
-
-            match handle.next_event(Some(std::time::Duration::from_millis(50))) {
-                Ok(Some(ExecEvent::Output(chunk))) => {
-                    let _ = tx_read.send(AppEvent::TerminalData {
-                        panel_id,
-                        data: chunk.data.into_bytes(),
-                    });
+                Ok(Some(RawExecEvent::Started { .. }))
+                | Ok(Some(RawExecEvent::SessionInfo(_)))
+                | Ok(Some(RawExecEvent::SessionList(_))) => continue,
+                Ok(Some(RawExecEvent::Exit { code })) => {
+                    (code != 0).then(|| format!("agent exited with code {}", code))
                 }
-                Ok(Some(ExecEvent::Exit { code })) => {
-                    let error = if code != 0 {
-                        Some(format!("agent exited with code {}", code))
-                    } else {
-                        None
-                    };
-                    let _ = tx_read.send(AppEvent::SshDisconnected { panel_id, error });
-                    return;
-                }
-                Ok(Some(ExecEvent::Error { message })) => {
-                    let _ = tx_read.send(AppEvent::SshDisconnected {
-                        panel_id,
-                        error: Some(message),
-                    });
-                    return;
-                }
-                Ok(Some(ExecEvent::Started { .. })) => {}
-                Ok(None) => {
-                    let _ = tx_read.send(AppEvent::SshDisconnected {
-                        panel_id,
-                        error: None,
-                    });
-                    return;
-                }
-                Err(_) => {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-            }
+                Ok(Some(RawExecEvent::Error { message })) => Some(message),
+                Ok(None) => None,
+                Err(e) => Some(e.to_string()),
+            };
+            let _ = tx_read.send(AppEvent::TerminalDisconnected {
+                panel_id,
+                error: disconnect,
+            });
+            let _ = input_tx.send(PtyInput::Shutdown);
+            return;
         }
     });
 
-    Ok(SshTerminalHandle {
+    Ok(TerminalHandle {
         write_tx,
         resize_tx,
+        exec_session,
     })
+}
+
+/// One item for the exec PTY writer thread, in the order it was sent.
+enum PtyInput {
+    Bytes(Vec<u8>),
+    Resize(u16, u16),
+    Shutdown,
+}
+
+/// Largest stdin payload coalesced into one frame.
+const MAX_STDIN_COALESCE: usize = 1024 * 1024;
+
+/// Writer half of an exec PTY session: blocks on the input queue and writes
+/// each wake-up's queued keystrokes as one `stdin` frame (paste coalescing),
+/// keeping resizes in order relative to input.
+fn run_pty_writer(
+    mut writer: runtime::exec::ExecWriter,
+    mut input_rx: mpsc::UnboundedReceiver<PtyInput>,
+) {
+    let mut pending: Vec<u8> = Vec::new();
+    let flush = |w: &mut runtime::exec::ExecWriter, buf: &mut Vec<u8>| -> bool {
+        if buf.is_empty() {
+            return true;
+        }
+        // Exact bytes: a non-UTF-8 key sequence (e.g. Meta-sent 8-bit input)
+        // reaches the agent unchanged.
+        let ok = w.write_stdin_bytes(buf).is_ok();
+        buf.clear();
+        ok
+    };
+    'outer: while let Some(first) = input_rx.blocking_recv() {
+        let mut next = Some(first);
+        while let Some(item) = next.take() {
+            match item {
+                PtyInput::Bytes(b) => {
+                    pending.extend_from_slice(&b);
+                    if pending.len() >= MAX_STDIN_COALESCE && !flush(&mut writer, &mut pending) {
+                        break 'outer;
+                    }
+                }
+                PtyInput::Resize(c, r) => {
+                    if !flush(&mut writer, &mut pending) || writer.resize(c, r).is_err() {
+                        break 'outer;
+                    }
+                }
+                PtyInput::Shutdown => break 'outer,
+            }
+            next = input_rx.try_recv().ok();
+        }
+        if !flush(&mut writer, &mut pending) {
+            break;
+        }
+    }
+    let _ = writer.shutdown();
 }
 
 /// Convert a crossterm `KeyEvent` into the byte sequence expected by a remote PTY.
@@ -474,7 +663,7 @@ const URL_BUFFER_SIZE: usize = 2048;
 /// URLs that end at data boundaries (end of chunk or `\r\n` at chunk end) are
 /// NOT emitted — they are deferred in the buffer so the next chunk can complete
 /// them. This prevents opening truncated URLs when PTY wraps split a URL across
-/// SSH data chunks.
+/// terminal data chunks.
 pub fn extract_urls(data: &[u8], prev_buffer: &[u8]) -> (Vec<String>, Vec<u8>) {
     // Combine previous buffer with new data for cross-chunk detection.
     let mut combined = Vec::with_capacity(prev_buffer.len() + data.len());
@@ -612,7 +801,7 @@ pub fn extract_urls(data: &[u8], prev_buffer: &[u8]) -> (Vec<String>, Vec<u8>) {
 
 /// Extract URLs from the parsed vt100 terminal screen.
 ///
-/// Unlike `extract_urls` (which operates on raw SSH bytes), this function reads
+/// Unlike `extract_urls` (which operates on raw terminal bytes), this function reads
 /// the vt100 screen contents — clean text with ANSI escape sequences already
 /// stripped. This correctly handles URLs rendered by TUI applications (ink,
 /// ratatui) where escape sequences for cursor positioning appear between
@@ -936,7 +1125,7 @@ mod tests {
 
     #[test]
     fn test_terminal_new_and_resize() {
-        let mut term = SshTerminal::new(80, 24);
+        let mut term = PanelTerminal::new(80, 24);
         assert_eq!(term.size, (80, 24));
         term.resize(120, 40);
         assert_eq!(term.size, (120, 40));
@@ -944,7 +1133,7 @@ mod tests {
 
     #[test]
     fn test_terminal_process_bytes() {
-        let mut term = SshTerminal::new(80, 24);
+        let mut term = PanelTerminal::new(80, 24);
         term.process_bytes(b"hello world");
         let screen = term.screen();
         let contents = screen.contents();
@@ -1059,7 +1248,7 @@ mod tests {
 
     #[test]
     fn test_extract_urls_multi_chunk_no_duplicate_nested() {
-        // Simulate the real scenario: long OAuth URL arrives in multiple SSH chunks.
+        // Simulate the real scenario: long OAuth URL arrives in multiple terminal chunks.
         // The URL contains redirect_uri=https://platform.claude.com/...
         // The split happens right before "https://platform.claude.com" starts a new chunk.
         // The scanner should NOT open "https://platform.claude.com/..." as a separate URL.
@@ -1128,7 +1317,7 @@ mod tests {
 
     #[test]
     fn test_extract_urls_large_chunk_nested_redirect() {
-        // Real scenario: the OAuth URL is >256 bytes and spans two SSH chunks.
+        // Real scenario: the OAuth URL is >256 bytes and spans two terminal chunks.
         // The chunk boundary falls right at "redirect_uri=" so chunk2 starts with
         // "https://platform.claude.com/..." which looks like a standalone URL.
         // The 256-byte buffer from chunk1 only captures the URL tail, not the beginning.
@@ -1163,7 +1352,7 @@ mod tests {
     #[test]
     fn test_extract_urls_from_screen_tui_rendered() {
         // Simulate a TUI app (e.g. Claude Code / ink) rendering a long OAuth URL
-        // using cursor positioning. The raw SSH data contains ANSI escapes between
+        // using cursor positioning. The raw terminal data contains ANSI escapes between
         // URL line fragments which previously caused truncation.
         let mut parser = vt100::Parser::new(24, 80, 0);
 

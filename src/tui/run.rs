@@ -31,6 +31,7 @@ use super::app::{
 };
 use super::commands::{self, Command};
 use super::event::{spawn_terminal_event_reader, AppEvent};
+use super::frame_pacer::{Draw, FramePacer};
 use super::renderer;
 
 /// Maximum consecutive automatic reconnect attempts after transient console
@@ -38,6 +39,9 @@ use super::renderer;
 pub(crate) const MAX_RECONNECT_ATTEMPTS: u8 = 3;
 /// Delay between automatic reconnect attempts (simple fixed backoff).
 const RECONNECT_BACKOFF_MS: u64 = 300;
+
+/// How long the initial attach keeps retrying (previously 90 attempts at 1 s).
+const ATTACH_BUDGET: Duration = Duration::from_secs(90);
 
 /// Cross-platform stderr redirection helpers.
 ///
@@ -404,12 +408,12 @@ pub async fn run_tui(
     // Initial render.
     terminal.draw(|frame| renderer::render(frame, &mut app))?;
 
-    // Main event loop.
-    //
-    while let Some(event) = rx.recv().await {
-        match handle_event(&mut app, event, &tx).await {
-            EventOutcome::Quit => break,
-            EventOutcome::RunTuiTool { binary, path } => {
+    // Main event loop: event-driven, paced redraws (see `drive`).
+    let mut pacer = FramePacer::default();
+    loop {
+        match drive(&mut terminal, &mut app, &mut rx, &tx, &mut pacer).await? {
+            DriveExit::Quit | DriveExit::ChannelClosed => break,
+            DriveExit::RunTuiTool { binary, path } => {
                 // Suspend TUI: leave alternate screen, disable raw mode
                 let _ = disable_raw_mode();
                 let _ = execute!(
@@ -455,18 +459,8 @@ pub async fn run_tui(
                     SetCursorStyle::SteadyBar
                 );
                 terminal.clear()?;
+                app.needs_render = true;
             }
-            EventOutcome::Continue => {}
-        }
-        if app.should_quit {
-            break;
-        }
-
-        // Render only when something changed (Tick or an explicit dirty flag),
-        // never after every single event.
-        if app.needs_render {
-            terminal.draw(|frame| renderer::render(frame, &mut app))?;
-            app.needs_render = false;
         }
     }
 
@@ -600,6 +594,152 @@ pub async fn run_tui(
     std::process::exit(0);
 }
 
+/// Why [`drive`] returned control to its caller.
+#[derive(Debug)]
+pub enum DriveExit {
+    /// The user quit.
+    Quit,
+    /// A TUI tool must run with the terminal suspended; the caller suspends,
+    /// runs it, resumes, and calls [`drive`] again.
+    RunTuiTool {
+        binary: String,
+        path: std::path::PathBuf,
+    },
+    /// Every event sender was dropped.
+    ChannelClosed,
+}
+
+/// Most events handled before a frame is drawn, so a long burst of terminal
+/// output cannot starve drawing (or key handling) indefinitely.
+pub const MAX_EVENTS_PER_FRAME: usize = 512;
+
+/// The TUI main loop: handle events and draw paced frames (TTY-2 #290).
+///
+/// After each event it drains everything already queued (up to
+/// [`MAX_EVENTS_PER_FRAME`]) and then draws at most once per
+/// [`FramePacer`] interval. A change that lands inside the interval is drawn
+/// when the interval ends, even if no further event arrives, so the last
+/// chunk of an output burst is never left undrawn.
+///
+/// Generic over the backend so tests run the real loop on `TestBackend`.
+pub async fn drive<B: ratatui::backend::Backend>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+    tx: &mpsc::UnboundedSender<AppEvent>,
+    pacer: &mut FramePacer,
+) -> io::Result<DriveExit> {
+    loop {
+        let event = match pacer.decide(tokio::time::Instant::now(), app.needs_render) {
+            Draw::Now => {
+                draw_frame(terminal, app, pacer)?;
+                continue;
+            }
+            Draw::At(due) => {
+                tokio::select! {
+                    ev = rx.recv() => ev,
+                    _ = tokio::time::sleep_until(due) => {
+                        draw_frame(terminal, app, pacer)?;
+                        continue;
+                    }
+                }
+            }
+            Draw::Idle => rx.recv().await,
+        };
+        let Some(event) = event else {
+            return Ok(DriveExit::ChannelClosed);
+        };
+        let mut outcome = handle_event(app, event, tx).await;
+        let mut handled = 1;
+        while matches!(outcome, EventOutcome::Continue)
+            && !app.should_quit
+            && handled < MAX_EVENTS_PER_FRAME
+        {
+            let Ok(event) = rx.try_recv() else { break };
+            outcome = handle_event(app, event, tx).await;
+            handled += 1;
+        }
+        match outcome {
+            EventOutcome::Quit => return Ok(DriveExit::Quit),
+            EventOutcome::RunTuiTool { binary, path } => {
+                return Ok(DriveExit::RunTuiTool { binary, path })
+            }
+            EventOutcome::Continue => {}
+        }
+        if app.should_quit {
+            return Ok(DriveExit::Quit);
+        }
+        if pacer.decide(tokio::time::Instant::now(), app.needs_render) == Draw::Now {
+            draw_frame(terminal, app, pacer)?;
+        }
+    }
+}
+
+/// Scan dirty panels for auth URLs, draw one frame, and record it.
+fn draw_frame<B: ratatui::backend::Backend>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    pacer: &mut FramePacer,
+) -> io::Result<()> {
+    scan_dirty_panel_urls(app, std::time::Instant::now());
+    terminal
+        .draw(|frame| renderer::render(frame, app))
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    app.needs_render = false;
+    pacer.drew(tokio::time::Instant::now());
+    Ok(())
+}
+
+/// Queue auth URLs visible on the screen of every panel that received output
+/// since its last scan. Runs once per frame (and on Tick) instead of once per
+/// output chunk, so an output burst costs one full-screen scan, not hundreds.
+pub fn scan_dirty_panel_urls(app: &mut App, now: std::time::Instant) {
+    for panel in app.panels.iter_mut() {
+        if !std::mem::take(&mut panel.url_scan_dirty) {
+            continue;
+        }
+        let Some(ref term) = panel.terminal else {
+            continue;
+        };
+        // Extract URLs from the parsed vt100 screen, then validate the
+        // hostname. TUI apps (ink.js) re-render the screen, sometimes
+        // garbling text — host validation rejects those broken URLs. The
+        // first clean read is buffered for 2s (keeping the longest per
+        // host+path), then opened once on Tick.
+        let urls = super::terminal::extract_urls_from_screen(term.screen());
+        for url in urls {
+            if !super::terminal::is_auth_url(&url) {
+                continue;
+            }
+            // OAuth authorize URLs always have query parameters
+            // (?client_id=...). Truncated URLs from partial screen renders
+            // won't have reached the '?' yet — skip them. Device-code URLs are
+            // only complete when their code query param has arrived (see
+            // device_code_url_is_complete).
+            if !url.contains('?') && !super::terminal::device_code_url_is_complete(&url) {
+                continue;
+            }
+            let key = super::terminal::url_dedup_key(&url);
+            if panel.opened_urls.contains(&key) {
+                continue;
+            }
+            // Keep the longest valid URL seen for each dedup key. Reset the
+            // debounce timer when the URL grows so we wait for the screen to
+            // stabilise after a re-render.
+            panel
+                .pending_urls
+                .entry(key)
+                .and_modify(|(existing_url, ts)| {
+                    if url.len() > existing_url.len() {
+                        *existing_url = url.clone();
+                        *ts = now;
+                    }
+                })
+                .or_insert((url, now));
+        }
+    }
+}
+
 /// Process a single [`AppEvent`], mutating `app` and possibly spawning work
 /// via `tx`. This is the headless event core: it performs NO terminal I/O.
 /// The one terminal-coupled event ([`AppEvent::OpenTuiTool`]) is returned to
@@ -609,12 +749,11 @@ pub async fn handle_event(
     event: AppEvent,
     tx: &mpsc::UnboundedSender<AppEvent>,
 ) -> EventOutcome {
-    // Mark the UI dirty for every event except high-frequency terminal data,
-    // which is throttled to the Tick cadence so a burst of chunks doesn't
-    // trigger a full redraw per chunk.
-    if !matches!(&event, AppEvent::TerminalData { .. }) {
-        app.needs_render = true;
-    }
+    // Every event marks the UI dirty, terminal output included, so an echoed
+    // keystroke is drawn on the next frame instead of waiting for a Tick. A
+    // burst of output still costs one frame: the main loop (`drive`) drains
+    // all queued events before drawing and paces frames with `FramePacer`.
+    app.needs_render = true;
     match event {
         AppEvent::Terminal(crossterm_event) => {
             match crossterm_event {
@@ -669,7 +808,7 @@ pub async fn handle_event(
                 CrosstermEvent::Resize(_cols, _rows) => {
                     // ratatui picks up new size on next draw();
                     // render_panel() detects the delta and propagates
-                    // to vt100 parser + SSH PTY.
+                    // to vt100 parser + agent PTY.
                 }
                 CrosstermEvent::FocusGained => {}
                 CrosstermEvent::FocusLost => {}
@@ -712,11 +851,18 @@ pub async fn handle_event(
 
             let tx = tx.clone();
             tokio::spawn(async move {
-                let max_attempts = 90;
+                // The supervisor reports ready only after the guest exec agent
+                // answered a handshake, so try at once and back off
+                // exponentially (10 ms doubling to 500 ms) instead of a fixed
+                // 300 ms + 1 s cadence (TTY-4 #292).
+                let attach_deadline = tokio::time::Instant::now() + ATTACH_BUDGET;
+                let mut attempts = 0u32;
                 let mut last_err = String::new();
-                for attempt in 1..=max_attempts {
-                    let delay = if attempt == 1 { 300 } else { 1000 };
-                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                while tokio::time::Instant::now() < attach_deadline {
+                    if attempts > 0 {
+                        tokio::time::sleep(runtime::exec::retry_backoff(attempts)).await;
+                    }
+                    attempts += 1;
                     let result = match exec_pty.clone() {
                         Some((sock, program, args)) => {
                             super::terminal::connect_exec_pty(
@@ -743,7 +889,7 @@ pub async fn handle_event(
                     };
                     match result {
                         Ok(handle) => {
-                            let _ = tx.send(AppEvent::SshConnected { panel_id, handle });
+                            let _ = tx.send(AppEvent::TerminalConnected { panel_id, handle });
                             return;
                         }
                         Err(e) => {
@@ -751,11 +897,11 @@ pub async fn handle_event(
                         }
                     }
                 }
-                let _ = tx.send(AppEvent::SshDisconnected {
+                let _ = tx.send(AppEvent::TerminalDisconnected {
                     panel_id,
                     error: Some(format!(
                         "Console attach failed after {} attempts: {}",
-                        max_attempts, last_err
+                        attempts, last_err
                     )),
                 });
             });
@@ -767,19 +913,22 @@ pub async fn handle_event(
                 }
             }
         }
-        AppEvent::SshConnected { panel_id, handle } => {
+        AppEvent::TerminalConnected { panel_id, handle } => {
             if let Some(panel_idx) = app.panel_index_by_id(panel_id) {
                 if let Some(panel) = app.panels.get_mut(panel_idx) {
+                    if handle.exec_session.is_some() {
+                        panel.exec_session = handle.exec_session.clone();
+                    }
                     let was_reconnecting = panel.reconnecting;
                     if was_reconnecting && panel.terminal.is_some() {
                         // Reconnect: keep the existing terminal screen intact
                         // so the user doesn't see any flicker. Only attach
-                        // the new SSH handle.
+                        // the new terminal handle.
                         panel.terminal_handle = Some(handle);
                     } else {
                         // Fresh connection: create new terminal.
                         let (cols, rows) = panel.last_terminal_size;
-                        panel.terminal = Some(super::terminal::SshTerminal::new(cols, rows));
+                        panel.terminal = Some(super::terminal::PanelTerminal::new(cols, rows));
                         panel.terminal_handle = Some(handle);
                     }
                     panel.mode = if panel.auto_mode {
@@ -810,7 +959,7 @@ pub async fn handle_event(
             }
             if let Some(panel) = app.panels.get_mut(panel_idx) {
                 if panel.mode == PanelMode::Headless {
-                    // Headless: parse NDJSON lines from raw SSH bytes.
+                    // Headless: parse NDJSON lines from raw terminal bytes.
                     if let Some(ref mut hs) = panel.headless_state {
                         parse_headless_data(hs, &data);
                     }
@@ -823,32 +972,7 @@ pub async fn handle_event(
                             }
                         }
 
-                        let urls = super::terminal::extract_urls_from_screen(term.screen());
-                        let now = std::time::Instant::now();
-                        for url in urls {
-                            if !super::terminal::is_auth_url(&url) {
-                                continue;
-                            }
-                            if !url.contains('?')
-                                && !super::terminal::device_code_url_is_complete(&url)
-                            {
-                                continue;
-                            }
-                            let key = super::terminal::url_dedup_key(&url);
-                            if panel.opened_urls.contains(&key) {
-                                continue;
-                            }
-                            panel
-                                .pending_urls
-                                .entry(key)
-                                .and_modify(|(existing_url, ts)| {
-                                    if url.len() > existing_url.len() {
-                                        *existing_url = url.clone();
-                                        *ts = now;
-                                    }
-                                })
-                                .or_insert((url, now));
-                        }
+                        panel.url_scan_dirty = true;
                     }
                 } else if let Some(ref mut term) = panel.terminal {
                     term.process_bytes(&data);
@@ -858,49 +982,11 @@ pub async fn handle_event(
                         }
                     }
 
-                    // Extract URLs from the parsed vt100 screen, then
-                    // validate the hostname.  TUI apps (ink.js) re-render
-                    // the screen, sometimes garbling text — host validation
-                    // rejects those broken URLs.  The first clean read is
-                    // buffered for 2s (keeping the longest per host+path),
-                    // then opened once.
-                    let urls = super::terminal::extract_urls_from_screen(term.screen());
-                    let now = std::time::Instant::now();
-                    for url in urls {
-                        if !super::terminal::is_auth_url(&url) {
-                            continue;
-                        }
-                        // OAuth authorize URLs always have query parameters
-                        // (?client_id=...). Truncated URLs from partial screen
-                        // renders won't have reached the '?' yet — skip them.
-                        // Device-code URLs are only complete when their code
-                        // query param has arrived (see device_code_url_is_complete).
-                        if !url.contains('?') && !super::terminal::device_code_url_is_complete(&url)
-                        {
-                            continue;
-                        }
-                        let key = super::terminal::url_dedup_key(&url);
-                        if panel.opened_urls.contains(&key) {
-                            continue;
-                        }
-                        // Keep the longest valid URL seen for each dedup key.
-                        // Reset the debounce timer when the URL grows so we
-                        // wait for the screen to stabilise after a re-render.
-                        panel
-                            .pending_urls
-                            .entry(key)
-                            .and_modify(|(existing_url, ts)| {
-                                if url.len() > existing_url.len() {
-                                    *existing_url = url.clone();
-                                    *ts = now;
-                                }
-                            })
-                            .or_insert((url, now));
-                    }
+                    panel.url_scan_dirty = true;
                 }
             }
         }
-        AppEvent::SshDisconnected { panel_id, error } => {
+        AppEvent::TerminalDisconnected { panel_id, error } => {
             let Some(panel_idx) = app.panel_index_by_id(panel_id) else {
                 return EventOutcome::Continue;
             };
@@ -923,10 +1009,10 @@ pub async fn handle_event(
                 }
             } else if is_headless {
                 // Headless panel: keep panel visible so user can read output.
-                // Mark the headless state as completed/error and clean up SSH resources.
+                // Mark the headless state as completed/error and clean up terminal resources.
                 if let Some(panel) = app.panels.get_mut(panel_idx) {
                     // Only update status if not already marked completed/error
-                    // (ExitStatus + Eof/Close both fire SshDisconnected).
+                    // (ExitStatus + Eof/Close both fire TerminalDisconnected).
                     if let Some(ref mut hs) = panel.headless_state {
                         if hs.status != "completed" && hs.status != "error" {
                             if let Some(ref err) = error {
@@ -937,7 +1023,7 @@ pub async fn handle_event(
                             }
                         }
                     }
-                    // Drop SSH handle but keep the panel.
+                    // Drop the terminal handle but keep the panel.
                     panel.terminal_handle = None;
 
                     let name = panel.agent_name.clone();
@@ -1090,12 +1176,14 @@ pub async fn handle_event(
                         .supervisor_name()
                         .map(|s| s.to_string());
                     let exec_pty = app.panels[panel_idx].exec_pty.clone();
+                    let exec_session = app.panels[panel_idx].exec_session.clone();
                     if let Some(name) = console_name {
                         spawn_panel_reconnect(
                             tx.clone(),
                             panel_id,
                             name,
                             exec_pty,
+                            exec_session,
                             pty_cols,
                             pty_rows,
                             Duration::from_millis(RECONNECT_BACKOFF_MS),
@@ -1153,8 +1241,11 @@ pub async fn handle_event(
                 }
             }
 
-            // Flush pending URLs whose 2s debounce window has elapsed.
+            // Pick up auth URLs from panels whose output was not yet scanned
+            // (e.g. no frame was drawn since), then flush pending URLs whose
+            // 2s debounce window has elapsed.
             let now = std::time::Instant::now();
+            scan_dirty_panel_urls(app, now);
             let debounce = std::time::Duration::from_secs(2);
             for panel in app.panels.iter_mut() {
                 let ready: Vec<String> = panel
@@ -1795,14 +1886,16 @@ pub(crate) fn plan_reconnect(panel: &AgentPanel) -> ReconnectPlan {
 
 /// Spawn a background task that re-attaches to `panel_id`'s supervised
 /// sandbox after `delay` via the same console/exec path as the initial attach.
-/// On success it sends `AppEvent::SshConnected` (the handler resets the retry
+/// On success it sends `AppEvent::TerminalConnected` (the handler resets the retry
 /// counter); on failure it sends `AppEvent::ConsoleReadError` so the handler
 /// can retry within the bounded budget or give up.
+#[allow(clippy::too_many_arguments)]
 fn spawn_panel_reconnect(
     tx: mpsc::UnboundedSender<AppEvent>,
     panel_id: u64,
     console_name: String,
     exec_pty: Option<(std::path::PathBuf, String, Vec<String>)>,
+    exec_session: Option<std::sync::Arc<super::terminal::ExecSessionTrack>>,
     cols: u16,
     rows: u16,
     delay: Duration,
@@ -1813,7 +1906,9 @@ fn spawn_panel_reconnect(
         }
         let result = match exec_pty {
             Some((sock, program, args)) => {
-                super::terminal::connect_exec_pty(
+                // The terminal screen is kept, so resume right after the
+                // last byte it shows.
+                super::terminal::connect_exec_pty_resume(
                     sock,
                     program,
                     args,
@@ -1821,6 +1916,7 @@ fn spawn_panel_reconnect(
                     rows,
                     panel_id,
                     tx.clone(),
+                    exec_session,
                 )
                 .await
             }
@@ -1831,7 +1927,7 @@ fn spawn_panel_reconnect(
         };
         match result {
             Ok(handle) => {
-                let _ = tx.send(AppEvent::SshConnected { panel_id, handle });
+                let _ = tx.send(AppEvent::TerminalConnected { panel_id, handle });
             }
             Err(e) => {
                 let _ = tx.send(AppEvent::ConsoleReadError {
@@ -1986,7 +2082,7 @@ pub(crate) async fn handle_key_event(
         }
     }
 
-    // Terminal mode: forward keystrokes to SSH, intercept only navigation keys.
+    // Terminal mode: forward keystrokes to the agent, intercept only navigation keys.
     if app.input_focus == InputFocus::Panel {
         if let Some(panel) = app.panels.get(app.focused_panel) {
             if panel.mode == PanelMode::Terminal && panel.terminal_handle.is_some() {
@@ -2082,7 +2178,7 @@ pub(crate) async fn handle_key_event(
                         );
 
                         // Clone the write channel so the async task can still
-                        // paste text even if SSH metadata is not ready yet.
+                        // paste text even if terminal metadata is not ready yet.
                         let write_tx = app.panels.get(app.focused_panel)
                             .and_then(|p| p.terminal_handle.as_ref())
                             .map(|h| h.write_tx.clone());
@@ -2220,7 +2316,7 @@ pub(crate) async fn handle_key_event(
                                 }
                             }
                         }
-                        // Forward everything else to SSH terminal.
+                        // Forward everything else to agent terminal.
                         let bytes = super::terminal::crossterm_key_to_bytes(key);
                         if !bytes.is_empty() {
                             if let Some(panel) = app.panels.get_mut(app.focused_panel) {
@@ -2672,6 +2768,11 @@ pub(crate) async fn handle_command(
 
                 let console_name = panel.supervisor_name().map(|s| s.to_string());
                 let exec_pty = panel.exec_pty.clone();
+                // The screen was cleared, so replay the session from the
+                // oldest byte the guest still holds.
+                let exec_session = panel.exec_session.as_ref().map(|t| {
+                    std::sync::Arc::new(super::terminal::ExecSessionTrack::new(t.id.clone(), 0))
+                });
 
                 match plan_reconnect(panel) {
                     ReconnectPlan::NoSandbox => {
@@ -2692,7 +2793,7 @@ pub(crate) async fn handle_command(
                         tokio::spawn(async move {
                             let result = match exec_pty {
                                 Some((sock, program, args)) => {
-                                    super::terminal::connect_exec_pty(
+                                    super::terminal::connect_exec_pty_resume(
                                         sock,
                                         program,
                                         args,
@@ -2700,6 +2801,7 @@ pub(crate) async fn handle_command(
                                         pty_rows,
                                         panel_id,
                                         tx.clone(),
+                                        exec_session,
                                     )
                                     .await
                                 }
@@ -2716,10 +2818,11 @@ pub(crate) async fn handle_command(
                             };
                             match result {
                                 Ok(handle) => {
-                                    let _ = tx.send(AppEvent::SshConnected { panel_id, handle });
+                                    let _ =
+                                        tx.send(AppEvent::TerminalConnected { panel_id, handle });
                                 }
                                 Err(e) => {
-                                    let _ = tx.send(AppEvent::SshDisconnected {
+                                    let _ = tx.send(AppEvent::TerminalDisconnected {
                                         panel_id,
                                         error: Some(format!("Console reconnect failed: {}", e)),
                                     });
@@ -3757,7 +3860,7 @@ fn copy_to_clipboard(text: &str) -> std::result::Result<(), String> {
         .map_err(|e| format!("clipboard set: {}", e))
 }
 
-/// Get the SSH port and key path from the focused panel, if available.
+/// Get the focused panel's id, project mount root and exec socket, if available.
 fn panel_mount_root(
     app: &App,
 ) -> Option<(u64, Option<std::path::PathBuf>, Option<std::path::PathBuf>)> {
@@ -4020,7 +4123,7 @@ const KNOWN_AGENTS: &[&str] = &[
 /// - `ghcr.io/nanosandboxai/nanosandbox/codex:v1` → `"codex"`
 /// - `nanosb-goose:latest` → `"goose"`
 ///
-/// Parse raw SSH bytes as NDJSON and update the headless state.
+/// Parse raw terminal bytes as NDJSON and update the headless state.
 ///
 /// Each agent emits NDJSON events in a slightly different schema, but the
 /// general pattern is the same: text deltas, tool calls, tool results, and
@@ -5300,7 +5403,7 @@ fn add_agent(
     panel.model = model.map(String::from);
 
     // Credentials are not validated up front: the agent's own error output is
-    // surfaced in the panel (see the SshDisconnected handler), which is a more
+    // surfaced in the panel (see the TerminalDisconnected handler), which is a more
     // accurate reason than a pre-flight hint, and avoids a blocking popup.
 
     // Build sandbox config.

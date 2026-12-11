@@ -1,5 +1,8 @@
 # Live-VM verification — Epic 1 Multi-language Sandbox SDK
 
+> Newer measured reports (terminal latency, egress, terminal transport
+> verification) live in [`reports/`](reports/README.md).
+
 **Date:** 2026-10-12
 **Branch:** `feat/epic-1-sdk`
 **Test:** `crates/client/tests/live_conformance.rs` (Rust reference, `#[ignore]`-gated) + the per-SDK live E2E below + `scripts/test-packaged-boot.sh`

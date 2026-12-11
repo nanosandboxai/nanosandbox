@@ -48,8 +48,14 @@ pub struct ExecRequest {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExecControl {
-    /// Write bytes to the process stdin.
-    Stdin { data: String },
+    /// Write bytes to the process stdin. `data_b64`, when present, carries the
+    /// exact bytes (input that is not valid UTF-8); `data` is then a lossy
+    /// copy for agents that predate the field (TTY-6 #294).
+    Stdin {
+        data: String,
+        #[serde(default)]
+        data_b64: Option<String>,
+    },
     /// Close the process stdin (signal EOF to the child).
     StdinClose,
     /// Send a POSIX signal number to the process.
