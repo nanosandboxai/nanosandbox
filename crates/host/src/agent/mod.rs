@@ -313,6 +313,7 @@ mod tests {
                 .map(|b| (PathBuf::from("/src"), b.to_string()))
                 .collect(),
             deferred_branch: deferred.map(|b| (PathBuf::from("/src"), b.to_string())),
+            skipped_loose: Vec::new(),
         }
     }
 

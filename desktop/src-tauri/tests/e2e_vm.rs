@@ -131,6 +131,7 @@ fn desktop_vm_end_to_end() {
         recent_file: state.path().join("recent.json"),
         killer: &killer,
         notify: &record,
+        notice: &|text| eprintln!("notice: {text}"),
         now_ms: 0,
         clock: &clock,
     };

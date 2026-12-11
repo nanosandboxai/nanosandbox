@@ -41,7 +41,10 @@ and `/discard` work on the clone. A folder that is not a git repository is
 mounted directly instead (`/add` says "Not a git repository — the agent works
 in the folder directly."), so nothing the agent does there is lost at `/kill`.
 For a folder holding several repositories, the top-level files are copied into
-the clone: changes to them are not carried back. `/restart` of a sandbox whose
+the clone: changes to them are not carried back. A symlink, a file over 50 MB,
+one that is not a regular file, or one past 200 MB of top-level files in all is
+left out; a line names each with the reason ("Not copied into the sandbox:
+big.bin (over 50 MB), link.txt (a symlink)"). `/restart` of a sandbox whose
 clone was removed says "This sandbox's project clone was removed; recreate the
 sandbox." 
 

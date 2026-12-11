@@ -1021,9 +1021,14 @@ a copy would be the only copy of the agent's work, deleted at teardown.
 
 A multi-repo project (a folder holding several git repositories) is cloned
 repo by repo into a clone base; its top-level files are **copied** into the
-base (real files, readable in the guest; a symlink, or a file over 50 MB, is
-left out with a warning). Changes to files outside the repositories
-(top-level files) are not carried back.
+base (real files, readable in the guest). A symlink, a file over 50 MB
+(`LOOSE_ITEM_MAX_BYTES`), one that is not a regular file, one that fails to
+copy, and the files past 200 MB of top-level files in all
+(`LOOSE_ITEMS_TOTAL_MAX_BYTES`) are left out; once per create the app shows a
+notice naming each with its reason ("<sandbox>: Not copied into the sandbox:
+big.bin (over 50 MB), link.txt (a symlink)"), and the TUI shows the same line.
+Changes to files outside the repositories (top-level files) are not carried
+back.
 
 Restarting a stopped sandbox re-uses its saved mounts (`deploy.json`): when
 its project clone is gone, Restart is refused with "This sandbox's project

@@ -1628,16 +1628,87 @@ async fn handler_stop_no_supervisor_reports() {
     );
 }
 
-#[test]
-fn skipped_loose_files_are_named_in_one_line() {
-    let note = crate::tui::run::skipped_loose_note(&[
-        std::path::PathBuf::from("big.bin"),
-        std::path::PathBuf::from("link.txt"),
-    ]);
+/// When a multi-repo sandbox is ready, one line names each top-level file
+/// left out of its clone with the real reason.
+#[tokio::test]
+async fn skipped_loose_files_are_named_with_their_reason() {
+    use sandbox::{LooseSkipReason, SkippedLooseItem};
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    panel.mode = PanelMode::Loading;
+    let panel_id = panel.panel_id;
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    app.show_welcome = false;
+    let skipped = |path: &str, reason| SkippedLooseItem {
+        path: std::path::PathBuf::from(path),
+        reason,
+    };
+    let pm = sandbox::ProjectMount {
+        source_path: std::path::PathBuf::from("/src"),
+        layout: sandbox::ProjectLayout::MultiRepo {
+            repos: Vec::new(),
+            loose_items: Vec::new(),
+        },
+        worktree_base: Some(std::path::PathBuf::from("/clones/x")),
+        created_branches: Vec::new(),
+        deferred_branch: None,
+        skipped_loose: vec![
+            skipped("big.bin", LooseSkipReason::TooLarge),
+            skipped("link.txt", LooseSkipReason::Symlink),
+            skipped("pipe", LooseSkipReason::NotRegular),
+            skipped("late.iso", LooseSkipReason::OverTotal),
+            skipped(
+                "locked",
+                LooseSkipReason::CopyFailed("Permission denied".into()),
+            ),
+        ],
+    };
+    handle_event(
+        &mut app,
+        AppEvent::SupervisorReady {
+            panel_id,
+            name: "loose-note".into(),
+            short_id: "loose1".into(),
+            project_mount: Some(pm),
+            exec_pty: None,
+        },
+        &tx,
+    )
+    .await;
+    let note = app.system_messages.first().map(|m| m.content.clone());
     assert_eq!(
-        note,
-        "Not copied into the sandbox (a symlink or larger than 50 MB): big.bin, link.txt"
+        note.as_deref(),
+        Some(
+            "Not copied into the sandbox: big.bin (over 50 MB), link.txt (a symlink), \
+             pipe (not a regular file), late.iso (over the 200 MB total for top-level files), \
+             locked (copy failed: Permission denied)"
+        )
     );
+}
+
+#[tokio::test]
+async fn nothing_skipped_says_nothing() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    panel.mode = PanelMode::Loading;
+    let panel_id = panel.panel_id;
+    app.panels.push(panel);
+    handle_event(
+        &mut app,
+        AppEvent::SupervisorReady {
+            panel_id,
+            name: "loose-none".into(),
+            short_id: "loose2".into(),
+            project_mount: None,
+            exec_pty: None,
+        },
+        &tx,
+    )
+    .await;
+    assert!(app.system_messages.is_empty());
 }
 
 /// `/restart` re-uses the sandbox's saved mounts: when its project clone was
@@ -1856,6 +1927,7 @@ fn panel_with_review(
         worktree_base: Some(clone.to_path_buf()),
         created_branches: vec![(src.to_path_buf(), format!("nanosb/{id}"))],
         deferred_branch: None,
+        skipped_loose: Vec::new(),
     });
     panel
 }

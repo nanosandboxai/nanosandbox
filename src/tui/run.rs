@@ -693,15 +693,15 @@ pub async fn handle_event(
                 return EventOutcome::Continue;
             };
             // Top-level files of a multi-repo project that were not copied
-            // into the clone base (symlinks, too large): the agent won't see them.
-            let skipped = project_mount
+            // into the clone base (symlink, too large, …): the agent won't
+            // see them. Each is named with its reason.
+            if let Some(pm) = project_mount
                 .as_ref()
-                .map(|pm| pm.skipped_loose_items())
-                .unwrap_or_default();
-            if !skipped.is_empty() {
+                .filter(|pm| !pm.skipped_loose_items().is_empty())
+            {
                 app.set_system_message(ChatMessage {
                     role: MessageRole::System,
-                    content: skipped_loose_note(&skipped),
+                    content: sandbox::project::skipped_loose_note(pm.skipped_loose_items()),
                 });
             }
             if let Some(panel) = app.panels.get_mut(panel_idx) {
@@ -5158,16 +5158,6 @@ fn add_agent(
         }
         spawn_supervisor_panel(config, panel_id, &tx).await;
     });
-}
-
-/// The note for a multi-repo project's top-level files left out of its
-/// clone (symlinks, or over `sandbox::project::LOOSE_ITEM_MAX_BYTES`).
-pub(crate) fn skipped_loose_note(skipped: &[std::path::PathBuf]) -> String {
-    let names: Vec<String> = skipped.iter().map(|p| p.display().to_string()).collect();
-    format!(
-        "Not copied into the sandbox (a symlink or larger than 50 MB): {}",
-        names.join(", ")
-    )
 }
 
 /// The `/add --project` note for a folder that is not a git repository.

@@ -621,7 +621,9 @@ through `/sync` / `/apply` (or your own `git fetch`). A folder that is not a git
 repository is mounted directly (the agent works in the folder; nothing is
 copied). For a folder holding several repositories, each is cloned and the
 top-level files are copied in: changes to files outside the repositories
-(top-level files) are not carried back. Restarting a stopped sandbox whose
+(top-level files) are not carried back. A symlink, a file over 50 MB, one that
+is not a regular file, or one past 200 MB of top-level files in all is left out,
+and the TUI and the desktop name each one with the reason. Restarting a stopped sandbox whose
 clone was removed is refused: recreate it. Sandboxes created before this was
 fixed mounted the source folder itself; recreate them to get a clone. (`nanosb
 apply` with a `sandbox.yml` `project:` mounts the project folder directly; it

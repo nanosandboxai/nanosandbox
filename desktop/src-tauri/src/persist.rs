@@ -303,6 +303,8 @@ impl PersistedClone {
             worktree_base: self.worktree_base.clone(),
             created_branches: self.created_branches.clone(),
             deferred_branch: self.deferred_branch.clone(),
+            // Only known at setup (and noted then); not saved.
+            skipped_loose: Vec::new(),
         }
     }
 }

@@ -63,7 +63,9 @@ pub mod validation {
 // The inner vm-level sandbox is accessible via AgentSandbox::inner().
 #[cfg(feature = "vm")]
 pub use crate::agent_sandbox::AgentSandbox as Sandbox;
-pub use crate::project::{BranchStrategy, GitRepo, ProjectLayout, ProjectMount};
+pub use crate::project::{
+    BranchStrategy, GitRepo, LooseSkipReason, ProjectLayout, ProjectMount, SkippedLooseItem,
+};
 
 // Re-exports from this crate
 pub use agents_registry::AgentsRegistryClient;

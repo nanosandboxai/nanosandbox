@@ -217,7 +217,9 @@ a folder that is not a git repository is always used as a folder (also from
 `/add`), so nothing the agent does there is lost. For a folder holding several
 git repositories, each repository is cloned and the top-level files are
 copied: changes to files outside the repositories (top-level files) are not
-carried back. If a stopped sandbox's clone was removed, *Restart* says "This
+carried back. A symlink, a file over 50 MB, one that is not a regular file, or
+one past 200 MB of top-level files in all is left out, and a notification
+names each with the reason. If a stopped sandbox's clone was removed, *Restart* says "This
 sandbox's project clone was removed; recreate the sandbox." 
 
 Its **Environment** section sets variables for this sandbox only: *Add

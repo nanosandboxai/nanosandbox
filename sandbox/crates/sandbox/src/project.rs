@@ -276,6 +276,10 @@ pub struct ProjectMount {
     /// Deferred branch info: (repo_path, branch_name) — set when setup_deferred() is used.
     /// Consumed by create_source_branch_and_fetch().
     pub deferred_branch: Option<(PathBuf, String)>,
+    /// A multi-repo project's top-level files not copied into the clone
+    /// base at setup, with the reason. Empty for other layouts, before
+    /// setup, and for a mount restored from disk.
+    pub skipped_loose: Vec<SkippedLooseItem>,
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -856,57 +860,130 @@ pub fn clones_dir(source_path: &Path) -> PathBuf {
 }
 
 /// Largest top-level loose file copied into a multi-repo clone base; a
-/// larger one is skipped (see [`ProjectMount::skipped_loose_items`]).
+/// larger one is skipped (see [`ProjectMount::skipped_loose`]).
 pub const LOOSE_ITEM_MAX_BYTES: u64 = 50 * 1024 * 1024;
+
+/// Most bytes of top-level loose files copied into one multi-repo clone
+/// base, all files together (in name order); a file that would pass it is
+/// skipped (see [`ProjectMount::skipped_loose`]).
+pub const LOOSE_ITEMS_TOTAL_MAX_BYTES: u64 = 200 * 1024 * 1024;
+
+/// Why a multi-repo project's top-level file was not copied into the clone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LooseSkipReason {
+    /// The item is a symlink (never followed: it could point outside the project).
+    Symlink,
+    /// Larger than [`LOOSE_ITEM_MAX_BYTES`].
+    TooLarge,
+    /// Copying it would pass [`LOOSE_ITEMS_TOTAL_MAX_BYTES`] for all top-level files.
+    OverTotal,
+    /// Not a regular file (a socket, a FIFO, a device, …).
+    NotRegular,
+    /// Reading or copying it failed (the OS error).
+    CopyFailed(String),
+}
+
+impl std::fmt::Display for LooseSkipReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LooseSkipReason::Symlink => f.write_str("a symlink"),
+            LooseSkipReason::TooLarge => {
+                write!(f, "over {} MB", LOOSE_ITEM_MAX_BYTES / (1024 * 1024))
+            }
+            LooseSkipReason::OverTotal => write!(
+                f,
+                "over the {} MB total for top-level files",
+                LOOSE_ITEMS_TOTAL_MAX_BYTES / (1024 * 1024)
+            ),
+            LooseSkipReason::NotRegular => f.write_str("not a regular file"),
+            LooseSkipReason::CopyFailed(e) => write!(f, "copy failed: {e}"),
+        }
+    }
+}
+
+/// A multi-repo project's top-level file left out of the clone base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedLooseItem {
+    /// Path relative to the project directory.
+    pub path: PathBuf,
+    pub reason: LooseSkipReason,
+}
+
+/// One line naming the skipped top-level files and why each was skipped:
+/// "Not copied into the sandbox: link.txt (a symlink), big.bin (over 50 MB)".
+pub fn skipped_loose_note(skipped: &[SkippedLooseItem]) -> String {
+    let items: Vec<String> = skipped
+        .iter()
+        .map(|s| format!("{} ({})", s.path.display(), s.reason))
+        .collect();
+    format!("Not copied into the sandbox: {}", items.join(", "))
+}
 
 /// Copy a multi-repo project's top-level loose files into its clone base
 /// `base` as real files (a symlink to the absolute host path would be
-/// unreadable in the guest). A symlinked item, or one over
-/// [`LOOSE_ITEM_MAX_BYTES`], is skipped with a warning; so is one that
-/// cannot be copied. Changes to these copies are not carried back.
-fn copy_loose_items(source: &Path, base: &Path, items: &[PathBuf], sandbox_id: &str) {
+/// unreadable in the guest). A symlinked item, one that is not a regular
+/// file, one over [`LOOSE_ITEM_MAX_BYTES`], one that would pass
+/// [`LOOSE_ITEMS_TOTAL_MAX_BYTES`] and one that cannot be copied are
+/// skipped with a warning and returned with the reason. Changes to these
+/// copies are not carried back.
+fn copy_loose_items(
+    source: &Path,
+    base: &Path,
+    items: &[PathBuf],
+    sandbox_id: &str,
+) -> Vec<SkippedLooseItem> {
+    copy_loose_items_capped(
+        source,
+        base,
+        items,
+        sandbox_id,
+        LOOSE_ITEM_MAX_BYTES,
+        LOOSE_ITEMS_TOTAL_MAX_BYTES,
+    )
+}
+
+/// [`copy_loose_items`] with the per-file and total limits as arguments.
+fn copy_loose_items_capped(
+    source: &Path,
+    base: &Path,
+    items: &[PathBuf],
+    sandbox_id: &str,
+    max_each: u64,
+    max_total: u64,
+) -> Vec<SkippedLooseItem> {
+    let mut skipped = Vec::new();
+    let mut copied: u64 = 0;
     for item in items {
         let src = source.join(item);
         let dst = base.join(item);
-        let meta = match std::fs::symlink_metadata(&src) {
-            Ok(m) => m,
-            Err(e) => {
-                warn!(
-                    "loose item {} skipped: {} (sandbox_id={})",
-                    item.display(),
-                    e,
-                    sandbox_id
-                );
-                continue;
-            }
+        let reason = match std::fs::symlink_metadata(&src) {
+            Err(e) => Some(LooseSkipReason::CopyFailed(e.to_string())),
+            Ok(m) if m.file_type().is_symlink() => Some(LooseSkipReason::Symlink),
+            Ok(m) if !m.is_file() => Some(LooseSkipReason::NotRegular),
+            Ok(m) if m.len() > max_each => Some(LooseSkipReason::TooLarge),
+            Ok(m) if copied.saturating_add(m.len()) > max_total => Some(LooseSkipReason::OverTotal),
+            Ok(_) => match std::fs::copy(&src, &dst) {
+                Ok(n) => {
+                    copied = copied.saturating_add(n);
+                    None
+                }
+                Err(e) => Some(LooseSkipReason::CopyFailed(e.to_string())),
+            },
         };
-        if !meta.is_file() {
-            warn!(
-                "loose item {} skipped: not a regular file (sandbox_id={})",
-                item.display(),
-                sandbox_id
-            );
-            continue;
-        }
-        if meta.len() > LOOSE_ITEM_MAX_BYTES {
-            warn!(
-                "loose item {} skipped: {} bytes is over the {} byte limit (sandbox_id={})",
-                item.display(),
-                meta.len(),
-                LOOSE_ITEM_MAX_BYTES,
-                sandbox_id
-            );
-            continue;
-        }
-        if let Err(e) = std::fs::copy(&src, &dst) {
+        if let Some(reason) = reason {
             warn!(
                 "loose item {} not copied: {} (sandbox_id={})",
                 item.display(),
-                e,
+                reason,
                 sandbox_id
             );
+            skipped.push(SkippedLooseItem {
+                path: item.clone(),
+                reason,
+            });
         }
     }
+    skipped
 }
 
 /// Resolve a unique branch name by appending `-2`, `-3`, etc. if the desired name already exists.
@@ -1239,6 +1316,7 @@ impl ProjectMount {
                     worktree_base: None,
                     created_branches: Vec::new(),
                     deferred_branch: None,
+                    skipped_loose: Vec::new(),
                 });
             }
             // A repo with no commits yet cannot be cloned, so snapshot the
@@ -1253,6 +1331,7 @@ impl ProjectMount {
                 worktree_base: None,
                 created_branches: Vec::new(),
                 deferred_branch: None,
+                skipped_loose: Vec::new(),
             });
         }
 
@@ -1317,6 +1396,7 @@ impl ProjectMount {
             worktree_base: None,
             created_branches: Vec::new(),
             deferred_branch: None,
+            skipped_loose: Vec::new(),
         })
     }
 
@@ -1537,7 +1617,8 @@ impl ProjectMount {
 
                 // Copy (never link) the top-level loose files into the base:
                 // a symlink to an absolute host path is unreadable in the guest.
-                copy_loose_items(&self.source_path, &base_dir, &loose_items, sandbox_id);
+                self.skipped_loose =
+                    copy_loose_items(&self.source_path, &base_dir, &loose_items, sandbox_id);
 
                 self.worktree_base = Some(base_dir.clone());
 
@@ -1663,7 +1744,8 @@ impl ProjectMount {
                     )?;
                 }
 
-                copy_loose_items(&self.source_path, &base_dir, &loose_items, sandbox_id);
+                self.skipped_loose =
+                    copy_loose_items(&self.source_path, &base_dir, &loose_items, sandbox_id);
 
                 // Store deferred info — first repo as representative
                 self.deferred_branch = Some((repos[0].absolute_path.clone(), branch_name));
@@ -2005,23 +2087,15 @@ impl ProjectMount {
         Ok(())
     }
 
+    /// A multi-repo project's top-level loose files left out of its clone
+    /// base at setup, with the reason (see [`ProjectMount::skipped_loose`]).
+    pub fn skipped_loose_items(&self) -> &[SkippedLooseItem] {
+        &self.skipped_loose
+    }
+
     /// Get a mount configuration for the clone, if one has been set up.
     ///
     /// Returns a VirtioFs mount pointing the clone to the given container path.
-    /// A multi-repo project's top-level loose files that are not in its
-    /// clone base (skipped at setup: a symlink, too large, or not copyable).
-    /// Empty for other layouts or before setup.
-    pub fn skipped_loose_items(&self) -> Vec<PathBuf> {
-        match (&self.layout, &self.worktree_base) {
-            (ProjectLayout::MultiRepo { loose_items, .. }, Some(base)) => loose_items
-                .iter()
-                .filter(|i| std::fs::symlink_metadata(base.join(i)).is_err())
-                .cloned()
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
     pub fn mount_config(&self, container_path: &str) -> Option<runtime_config::Mount> {
         self.worktree_base
             .as_ref()
@@ -2313,6 +2387,7 @@ mod tests {
             worktree_base: None,
             created_branches: Vec::new(),
             deferred_branch: None,
+            skipped_loose: Vec::new(),
         };
         assert_eq!(pm.source_path, PathBuf::from("/tmp/project"));
         assert!(pm.worktree_base.is_none());
@@ -2560,9 +2635,68 @@ mod tests {
         assert!(!base.join("big.bin").exists());
         assert_eq!(
             pm.skipped_loose_items(),
-            vec![PathBuf::from("big.bin"), PathBuf::from("link.txt")]
+            &[
+                SkippedLooseItem {
+                    path: PathBuf::from("big.bin"),
+                    reason: LooseSkipReason::TooLarge,
+                },
+                SkippedLooseItem {
+                    path: PathBuf::from("link.txt"),
+                    reason: LooseSkipReason::Symlink,
+                },
+            ]
+        );
+        assert_eq!(
+            skipped_loose_note(pm.skipped_loose_items()),
+            "Not copied into the sandbox: big.bin (over 50 MB), link.txt (a symlink)"
         );
         pm.teardown().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loose_items_give_the_reason_for_each_skip() {
+        let src = TempDir::new().unwrap();
+        let base = TempDir::new().unwrap();
+        std::fs::write(src.path().join("a.txt"), "aaaa").unwrap();
+        std::fs::write(src.path().join("b.txt"), "bbbb").unwrap();
+        std::fs::write(src.path().join("c.txt"), "cc").unwrap();
+        std::fs::write(src.path().join("d.txt"), "dddddddddd").unwrap();
+        std::os::unix::net::UnixListener::bind(src.path().join("e.sock")).unwrap();
+        std::fs::create_dir(base.path().join("f.txt")).unwrap(); // the copy fails
+                                                                 // Empty, so it still fits once the total is full and the copy is tried.
+        std::fs::write(src.path().join("f.txt"), "").unwrap();
+        std::os::unix::fs::symlink(src.path().join("a.txt"), src.path().join("g.txt")).unwrap();
+        let items: Vec<PathBuf> = [
+            "a.txt", "b.txt", "c.txt", "d.txt", "e.sock", "f.txt", "g.txt", "missing",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+
+        // 8 bytes each at most, 8 bytes in all.
+        let skipped = copy_loose_items_capped(src.path(), base.path(), &items, "t", 8, 8);
+        let reasons: Vec<(String, LooseSkipReason)> = skipped
+            .iter()
+            .map(|s| (s.path.display().to_string(), s.reason.clone()))
+            .collect();
+        assert_eq!(reasons[0], ("c.txt".into(), LooseSkipReason::OverTotal));
+        assert_eq!(reasons[1], ("d.txt".into(), LooseSkipReason::TooLarge));
+        assert_eq!(reasons[2], ("e.sock".into(), LooseSkipReason::NotRegular));
+        assert_eq!(reasons[3].0, "f.txt");
+        assert!(matches!(reasons[3].1, LooseSkipReason::CopyFailed(_)));
+        assert_eq!(reasons[4], ("g.txt".into(), LooseSkipReason::Symlink));
+        assert_eq!(reasons[5].0, "missing");
+        assert!(matches!(reasons[5].1, LooseSkipReason::CopyFailed(_)));
+        assert_eq!(reasons.len(), 6);
+        // a and b (4 + 4 bytes) fill the total; nothing after them is copied.
+        assert_eq!(std::fs::read(base.path().join("a.txt")).unwrap(), b"aaaa");
+        assert_eq!(std::fs::read(base.path().join("b.txt")).unwrap(), b"bbbb");
+        assert!(!base.path().join("c.txt").exists());
+
+        let note = skipped_loose_note(&skipped);
+        assert!(note.starts_with("Not copied into the sandbox: c.txt (over the 200 MB total for top-level files), d.txt (over 50 MB), e.sock (not a regular file), f.txt (copy failed: "), "{note}");
+        assert!(note.contains("g.txt (a symlink)"), "{note}");
     }
 
     #[test]

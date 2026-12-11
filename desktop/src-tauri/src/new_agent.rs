@@ -779,6 +779,8 @@ pub struct CreateEnv<'a> {
     pub killer: &'a (dyn SandboxKiller + Sync),
     /// Broadcast the workspace after a change.
     pub notify: &'a (dyn Fn() + Sync),
+    /// Tell the user something about the create (a background notice).
+    pub notice: &'a (dyn Fn(String) + Sync),
     pub now_ms: u64,
     /// Epoch ms now (the start-up steps' times).
     pub clock: &'a (dyn Fn() -> u64 + Sync),
@@ -893,6 +895,13 @@ pub fn finish_create(
         .as_ref()
         .map(|p| p.source_path.display().to_string())
         .or_else(|| crate::commands::workflow::folder_of(env.ws, pane_id));
+    // A multi-repo project's top-level files left out of the clone: one
+    // notice per create, naming each file and why.
+    let skipped = project
+        .as_ref()
+        .map(|p| p.skipped_loose_items())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("{name}: {}", sandbox::project::skipped_loose_note(s)));
     if let Err(project) = env.ws.set_project(pane_id, project) {
         return Err(undo(
             project.map(|p| *p),
@@ -903,6 +912,9 @@ pub fn finish_create(
     // kill it. A failed create never marks it (the name may be someone
     // else's running sandbox).
     env.ws.mark_created(pane_id, &env.sandboxes_root);
+    if let Some(note) = skipped {
+        (env.notice)(note);
+    }
     if let Some(source) = source {
         if let Err(e) = crate::recent::record(&env.recent_file, &source, env.now_ms) {
             eprintln!("nanosb-desktop: cannot update recent projects: {e}");
@@ -1374,6 +1386,7 @@ mod tests {
         root: tempfile::TempDir,
         killer: FakeKiller,
         notified: AtomicUsize,
+        notices: Mutex<Vec<String>>,
         clock: std::sync::atomic::AtomicU64,
     }
 
@@ -1384,6 +1397,7 @@ mod tests {
                 root: tempfile::tempdir().unwrap(),
                 killer: FakeKiller(Mutex::new(Vec::new())),
                 notified: AtomicUsize::new(0),
+                notices: Mutex::new(Vec::new()),
                 clock: std::sync::atomic::AtomicU64::new(1_000),
             }
         }
@@ -1398,6 +1412,12 @@ mod tests {
                 recent_file: self.root.path().join("desktop/recent.json"),
                 killer: &self.killer,
                 notify: &notify,
+                notice: &|text| {
+                    self.notices
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push(text)
+                },
                 now_ms: 42,
                 clock: &|| self.clock.fetch_add(100, Ordering::SeqCst),
             };
@@ -1457,6 +1477,7 @@ mod tests {
             worktree_base: None,
             created_branches: vec![(PathBuf::from(source), "nanosb/a3f9c1d2".into())],
             deferred_branch: None,
+            skipped_loose: Vec::new(),
         }
     }
 
@@ -1799,6 +1820,47 @@ mod tests {
                 .contains_key(&h.ws.sandbox_of(id).unwrap()),
             "and its sandbox is one the desktop's /gc may collect"
         );
+    }
+
+    #[test]
+    fn skipped_top_level_files_are_noticed_once_per_create() {
+        use sandbox::{LooseSkipReason, SkippedLooseItem};
+        let h = Harness::new();
+        let p = prepared("claude-loose001");
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        h.run(|env| {
+            run_create(env, id, p, PathBuf::from("/bin/nanosb-runtime"), &|r| {
+                let mut pm = fake_mount("/code/multi");
+                pm.skipped_loose = vec![
+                    SkippedLooseItem {
+                        path: PathBuf::from("big.bin"),
+                        reason: LooseSkipReason::TooLarge,
+                    },
+                    SkippedLooseItem {
+                        path: PathBuf::from("link.txt"),
+                        reason: LooseSkipReason::Symlink,
+                    },
+                ];
+                Ok(created(&r.name, Some(pm)))
+            })
+            .unwrap();
+        });
+        assert_eq!(
+            *h.notices.lock().unwrap(),
+            vec!["claude-loose001: Not copied into the sandbox: big.bin (over 50 MB), link.txt (a symlink)".to_string()]
+        );
+
+        // Nothing skipped: no notice.
+        let h = Harness::new();
+        let p = prepared("claude-loose002");
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        h.run(|env| {
+            run_create(env, id, p, PathBuf::from("/bin/nanosb-runtime"), &|r| {
+                Ok(created(&r.name, Some(fake_mount("/code/app"))))
+            })
+            .unwrap();
+        });
+        assert!(h.notices.lock().unwrap().is_empty());
     }
 
     #[test]

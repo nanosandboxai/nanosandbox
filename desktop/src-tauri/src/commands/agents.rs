@@ -227,12 +227,14 @@ pub(crate) fn spawn_create(
                 helper_socket: status.helper_socket,
             };
             let notify = || emit(&app);
+            let notice = |text: String| crate::commands::app::notify(&app, text);
             let env = CreateEnv {
                 ws: &ws,
                 sandboxes_root: nanosb_host::supervisor::sandboxes_root(),
                 recent_file: recent_file(),
                 killer: &killer,
                 notify: &notify,
+                notice: &notice,
                 now_ms: now_ms(),
                 clock: &now_ms,
             };
