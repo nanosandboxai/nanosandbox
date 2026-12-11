@@ -447,6 +447,53 @@ fn an_interrupted_update_that_cannot_finish_is_rolled_back() {
 }
 
 #[test]
+fn an_older_app_rolls_back_a_newer_apps_interrupted_update() {
+    // A 0.4.0 app crashed mid-update (marker for 0.4.0); a 0.3.1 app
+    // launches next, sandboxes running: it does not finish 0.4.0's install
+    // with its own files, it puts the originals back.
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.3.1"));
+    let home = tmp.path().join("home");
+    crashed_mid_update(&home);
+    let lib = home.join("libs/libkrunfw.5.dylib");
+    let out = install(&b, &home, Mode::Update, &env(&|| 2, &|_| None)).unwrap();
+    assert_eq!(out, Outcome::UpToDate { staged: vec![] });
+    assert_eq!(read(&lib), "fw-old");
+    assert!(!prev_of(&lib).exists());
+    assert!(!home.join(INSTALL_MARKER).exists());
+    assert_eq!(read(&home.join("bin/nanosb-runtime")), "helper-old");
+    assert!(
+        !home.join("bin/.gvproxy.staging-999999").exists(),
+        "leftover temp file cleaned"
+    );
+}
+
+#[test]
+fn a_newer_app_rolls_back_an_older_apps_interrupted_update_then_installs() {
+    // The marker names 0.3.5; this app bundles 0.4.0: undo, then update.
+    let tmp = tempfile::tempdir().unwrap();
+    let b = bundle(tmp.path(), Some("0.4.0"));
+    let home = tmp.path().join("home");
+    crashed_mid_update(&home);
+    std::fs::write(
+        home.join(INSTALL_MARKER),
+        r#"{"version":"0.3.5","files":["libs/libkrunfw.5.dylib"]}"#,
+    )
+    .unwrap();
+    let lib = home.join("libs/libkrunfw.5.dylib");
+    let Outcome::Installed(done) =
+        install(&b, &home, Mode::Update, &env(&|| 0, &|_| None)).unwrap()
+    else {
+        panic!("updated")
+    };
+    assert_eq!(read(&lib), "fw-new");
+    // `.prev` is the true original, from before either install.
+    assert_eq!(read(&prev_of(&lib)), "fw-old");
+    done.rollback().unwrap();
+    assert_eq!(read(&lib), "fw-old");
+}
+
+#[test]
 fn a_crash_between_the_two_renames_is_healed() {
     let tmp = tempfile::tempdir().unwrap();
     let b = bundle(tmp.path(), Some("0.4.0"));

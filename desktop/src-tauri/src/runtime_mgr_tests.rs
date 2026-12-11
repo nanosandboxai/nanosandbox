@@ -38,6 +38,7 @@ fn cfg(dir: &Path, socket: &Path, bundled: Option<PathBuf>) -> RuntimeCfg {
         version_of: version_file,
         preflight: |_, _| crate::preflight::Report::default(),
         running_sandboxes: |_| 0,
+        free_bytes: |_| None,
     }
 }
 

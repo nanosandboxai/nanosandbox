@@ -222,7 +222,13 @@ version):
   first, so a waiting update does not re-read the runtime files every 5 s).
   An explicit **Restart runtime** installs it at once (renames never disturb
   running processes) and then starts the helper from `$NANOSB_HOME/bin`.
-  There must be room on the disk for the files plus 64 MB.
+  There must be room on the disk for the files plus 64 MB. When an install
+  fails (a full disk, a copy error) nothing is left changed, and the app
+  starts the helper already installed in `$NANOSB_HOME/bin` — it matches the
+  files beside it — rather than the newer bundled one, which would run beside
+  the older files; a notification says the install failed and that the
+  update is pending (tried again at the next Restart runtime or launch). Only
+  when nothing is installed yet does it fall back to the bundled helper.
   The helper is replaced **last**, and before anything changes the app writes
   `$NANOSB_HOME/desktop/runtime-install.json` (target version and files); a
   commit removes it with the `.prev` copies and any `.<name>.staging-<pid>`
@@ -230,7 +236,10 @@ version):
   launch means an install was interrupted (a crash, a forced quit): the app
   finishes it (whatever the versions or running sandboxes — the set is mixed
   already), or puts the `.prev` files back when it cannot (no room, a build
-  without a bundle).
+  without a bundle). It finishes only an install of its own bundled version:
+  a marker naming another version (an older app launched after a newer one
+  crashed mid-update, or the reverse) is undone first — the `.prev` files go
+  back — and then the usual version comparison decides.
 - same version, or an installed runtime **newer** than the bundle, or a
   bundle whose version cannot be read: only **missing** files are copied; the
   installed runtime wins.
@@ -1382,6 +1391,7 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
   quit only when the app started it, no sandbox runs and no other client is
   connected ([Quit](#runtime)). On Linux other clients cannot be counted yet
   (no client count in the protocol; `lsof` does not show Unix socket peers
-  there), so the helper is always left running there. If the install could not run (e.g. a full disk), the
+  there), so the helper is always left running there. If the first install
+  could not run (e.g. a full disk) and no runtime is installed yet, the
   bundled helper is started from the app bundle itself — from an AppImage or
   the mounted `.dmg` that is a temporary mount.

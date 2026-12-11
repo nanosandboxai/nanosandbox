@@ -167,6 +167,10 @@ struct Sup {
     install_due: bool,
     /// Files replaced by an install, kept as `.prev` until the new helper answers.
     pending: Option<Installed>,
+    /// The last install from the bundle failed (a full disk, a copy error)
+    /// and left `$NANOSB_HOME` as it was: start the helper installed there,
+    /// which matches the files beside it, not the newer bundled one.
+    install_failed: bool,
     /// Notices already shown (each once per launch).
     shown: HashSet<String>,
     /// The helper this app started, if it still serves (pid checked on use).
@@ -206,6 +210,7 @@ impl RuntimeMonitor {
                 checks: 0,
                 install_due: true,
                 pending: None,
+                install_failed: false,
                 shown: HashSet::new(),
                 owned: None,
                 spawned_pid: None,
@@ -434,7 +439,9 @@ impl RuntimeMonitor {
         // Finish a waiting (or interrupted) update first, so the new helper
         // starts from $NANOSB_HOME/bin beside matching files instead of from
         // the app bundle beside older ones. Renames never disturb running
-        // sandboxes. When it cannot run, the restart still goes ahead.
+        // sandboxes. When it fails (a full disk), the restart still goes
+        // ahead, from the helper installed beside the files it left
+        // ([`RuntimeMonitor::start_cfg`]); the update stays pending.
         if self.bundle.is_some() {
             self.install(Mode::Restart, deps.hooks);
         }
@@ -584,11 +591,12 @@ impl RuntimeMonitor {
         let env = bundled::InstallEnv {
             version_of: self.cfg.version_of,
             running_sandboxes: &running,
-            free_bytes: &preflight::free_bytes,
+            free_bytes: &self.cfg.free_bytes,
         };
         let outcome = bundled::install(bundle, home, mode, &env);
         let mut sup = self.sup();
         sup.install_due = false;
+        sup.install_failed = outcome.is_err();
         match outcome {
             Ok(Outcome::UpToDate { staged }) => {
                 drop(sup);
@@ -634,8 +642,13 @@ impl RuntimeMonitor {
             }
             Err(e) => {
                 drop(sup);
+                let v = (self.cfg.version_of)(&bundle.helper)
+                    .map(|v| format!(" {v}"))
+                    .unwrap_or_default();
                 self.notice_once(
-                    format!("Could not install the bundled runtime: {e}."),
+                    format!(
+                        "Could not install the bundled runtime{v}: {e}. The runtime already installed is used meanwhile; the update is pending and is tried again at the next Restart runtime or launch."
+                    ),
                     hooks,
                 );
                 Some(ApiError::runtime_unavailable(format!(
@@ -645,18 +658,37 @@ impl RuntimeMonitor {
         }
     }
 
+    /// The configuration a start resolves the helper with: after a failed
+    /// install, without the bundled helper while one is installed in
+    /// `$NANOSB_HOME/bin` (the bundled one would run beside the older files
+    /// there, which the install could not replace).
+    fn start_cfg(&self) -> std::borrow::Cow<'_, RuntimeCfg> {
+        let installed = self
+            .cfg
+            .nanosb_home
+            .join("bin")
+            .join(runtime_mgr::RUNTIME_BIN_NAME);
+        if self.cfg.bundled.is_some() && self.sup().install_failed && installed.is_file() {
+            let mut cfg = self.cfg.clone();
+            cfg.bundled = None;
+            std::borrow::Cow::Owned(cfg)
+        } else {
+            std::borrow::Cow::Borrowed(&self.cfg)
+        }
+    }
+
     /// Ensure a helper answers; replace an older one while nothing runs.
     fn start(&self, deps: &Deps<'_>) -> Result<RuntimeStatus, runtime_mgr::StartFailure> {
         let progress = StartProgress {
             mon: self,
             hooks: deps.hooks,
         };
-        let status = runtime_mgr::ensure_progress(&self.cfg, deps.spawner, &progress)?;
+        let cfg = self.start_cfg();
+        let status = runtime_mgr::ensure_progress(&cfg, deps.spawner, &progress)?;
         if status.source != RuntimeSource::Running || !status.compatible {
             return Ok(status);
         }
-        let Some((_, newer)) = runtime_mgr::newer_runtime(&self.cfg, &status.runtime_version)
-        else {
+        let Some((_, newer)) = runtime_mgr::newer_runtime(&cfg, &status.runtime_version) else {
             return Ok(status);
         };
         let home = &self.cfg.nanosb_home;
@@ -692,7 +724,7 @@ impl RuntimeMonitor {
                 return Ok(status);
             }
         }
-        runtime_mgr::ensure_progress(&self.cfg, deps.spawner, &progress)
+        runtime_mgr::ensure_progress(&cfg, deps.spawner, &progress)
     }
 
     /// Record a start's outcome: status event, state, pending install.

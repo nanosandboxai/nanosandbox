@@ -454,6 +454,21 @@ pub fn install(
     env: &InstallEnv<'_>,
 ) -> io::Result<Outcome> {
     let files = bundle.files(nanosb_home);
+    let version = (env.version_of)(&bundle.helper);
+    // An install cut short for another version (an older app launched after
+    // a newer one crashed mid-update, or the reverse) is not this bundle's
+    // to finish: put its `.prev` files back first, then plan as usual.
+    if let Some(marker) = read_marker(nanosb_home) {
+        if marker.version != version {
+            eprintln!(
+                "nanosb-desktop: undoing an interrupted install of runtime {} (this app bundles {})",
+                marker.version.as_deref().unwrap_or("(unknown)"),
+                version.as_deref().unwrap_or("(unversioned)")
+            );
+            roll_back_interrupted(nanosb_home)?;
+            clean_staging(nanosb_home)?;
+        }
+    }
     // A marker or `.prev` files: the last install was cut short. Finish it
     // whatever the versions or running sandboxes (the set is mixed already).
     let leftovers: Vec<PathBuf> = files
@@ -467,7 +482,6 @@ pub fn install(
     } else {
         plan(bundle, nanosb_home, mode, env.version_of)
     };
-    let version = (env.version_of)(&bundle.helper);
     let missing: Vec<_> = files
         .iter()
         .filter(|(_, d)| d.symlink_metadata().is_err())

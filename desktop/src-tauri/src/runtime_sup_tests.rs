@@ -164,6 +164,7 @@ fn cfg(dir: &Path) -> RuntimeCfg {
         version_of: version_file,
         preflight: |_, _| crate::preflight::Report::default(),
         running_sandboxes: |_| 0,
+        free_bytes: |_| None,
     }
 }
 
@@ -897,4 +898,96 @@ fn restart_during_a_deferred_update_installs_and_starts_from_nanosb_home() {
     // Committed once it answered: no `.prev`, no marker.
     assert!(!bundled::prev_of(&home.join("libs/libkrunfw.5.dylib")).exists());
     assert!(!home.join(bundled::INSTALL_MARKER).exists());
+}
+
+/// The deferred-update fixture: bundle 0.4.0 in `dir/app`, 0.3.1 installed
+/// in `home` with an older libkrunfw, versions read from the scripts.
+fn deferred_fixture(dir: &Path, c: &mut RuntimeCfg) -> Bundle {
+    use std::os::unix::fs::PermissionsExt;
+    c.version_of = version_in_body;
+    let home = c.nanosb_home.clone();
+    let put = |p: &Path, body: &str| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, body).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let bundle = Bundle {
+        helper: dir.join("app/nanosb-runtime"),
+        sidecar_dir: dir.join("app"),
+        resources: dir.join("res"),
+    };
+    put(&bundle.helper, "#!/bin/sh\nv=0.4.0\n");
+    put(&dir.join("res/libs/libkrunfw.5.dylib"), "fw-new-bigger");
+    put(&home.join("bin/nanosb-runtime"), "#!/bin/sh\nv=0.3.1\n");
+    put(&home.join("libs/libkrunfw.5.dylib"), "fw-old");
+    bundle
+}
+
+#[test]
+fn a_restart_whose_install_fails_starts_the_installed_helper() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cfg(dir.path());
+    let bundle = deferred_fixture(dir.path(), &mut c);
+    c.running_sandboxes = |_| 1;
+    c.free_bytes = |_| Some(1024); // the disk is full
+    let home = c.nanosb_home.clone();
+    let old = FakeHelper::bind(c.helper_socket.clone(), PROTOCOL_VERSION, "0.3.1");
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
+    let sp = FakeSpawner::default();
+    sp.then(Next::Start("0.3.1"));
+    let st = FakeStopper {
+        outside: Mutex::new(Some(old)),
+        ..FakeStopper::default()
+    };
+    let hooks = RecHooks::default();
+    let d = deps(&sp, &st, &hooks);
+    mon.check(&d); // deferred: sandboxes run
+    let status = mon.restart(&d).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(home.join("libs/libkrunfw.5.dylib")).unwrap(),
+        "fw-old",
+        "nothing installed"
+    );
+    assert_eq!(
+        sp.spawned.lock().unwrap().as_slice(),
+        &[home.join("bin/nanosb-runtime")],
+        "the installed helper, beside the files it matches, not the bundled one"
+    );
+    assert_eq!(status.source, RuntimeSource::SpawnedInstalled);
+    assert_eq!(status.runtime_version, "0.3.1");
+    let notices = hooks.notices.lock().unwrap().clone();
+    assert!(
+        notices.iter().any(|n| n
+            .starts_with("Could not install the bundled runtime 0.4.0: not enough disk space")
+            && n.contains("the update is pending")),
+        "{notices:?}"
+    );
+    assert!(!home.join(bundled::INSTALL_MARKER).exists());
+}
+
+#[test]
+fn a_launch_whose_install_fails_starts_the_installed_helper() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cfg(dir.path());
+    let bundle = deferred_fixture(dir.path(), &mut c);
+    c.free_bytes = |_| Some(1024);
+    let home = c.nanosb_home.clone();
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
+    let (sp, st, hooks) = (
+        FakeSpawner::default(),
+        FakeStopper::default(),
+        RecHooks::default(),
+    );
+    sp.then(Next::Start("0.3.1"));
+    mon.check(&deps(&sp, &st, &hooks));
+    assert_eq!(
+        sp.spawned.lock().unwrap().as_slice(),
+        &[home.join("bin/nanosb-runtime")]
+    );
+    assert_eq!(mon.state(), RuntimeState::Running);
+    // The bundled helper is newer, but an R2 replacement would start it
+    // beside the old files too: nothing is replaced.
+    mon.check(&deps(&sp, &st, &hooks));
+    assert_eq!(*st.calls.lock().unwrap(), 0);
+    assert_eq!(sp.spawns(), 1);
 }

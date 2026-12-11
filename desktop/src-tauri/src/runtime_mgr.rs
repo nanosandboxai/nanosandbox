@@ -77,6 +77,9 @@ pub struct RuntimeCfg {
     pub preflight: fn(&Path, &RuntimeCfg) -> preflight::Report,
     /// Sandboxes running on this `$NANOSB_HOME` ([`running_sandboxes`]); a seam for tests.
     pub running_sandboxes: fn(&Path) -> usize,
+    /// Free bytes on the filesystem holding a path ([`preflight::free_bytes`];
+    /// `None`: unknown), checked before installing the bundled runtime; a seam for tests.
+    pub free_bytes: fn(&Path) -> Option<u64>,
 }
 
 /// What [`ensure_progress`] reports while it works (the runtime state).
@@ -201,6 +204,7 @@ impl RuntimeCfg {
             version_of: helper_version_of,
             preflight: real_preflight,
             running_sandboxes,
+            free_bytes: preflight::free_bytes,
         }
     }
 }
