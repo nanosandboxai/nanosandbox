@@ -294,6 +294,23 @@ describe("a failed create", () => {
     expect(items).toContain("Kill");
   });
 
+  it("heads_with_the_state_word_not_a_step_and_says_when_there_is_no_boot_log", async () => {
+    const lines = ipc.lines;
+    ipc.lines = [];
+    try {
+      const el = await mount(failed());
+      const head = el.shadowRoot?.querySelector<HTMLElement>(".startup .head");
+      expect(head?.textContent?.trim()).toBe("Could not start");
+      // A heading, not a step: no step icon.
+      expect(head?.querySelector("svg")).toBeNull();
+      expect(head?.getAttribute("role")).toBe("heading");
+      el.shadowRoot?.querySelector<HTMLElement>(".startup .foot nsb-button.log")?.click();
+      await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".bootlog")?.textContent).toBe("The sandbox didn't start, so there is no boot log."));
+    } finally {
+      ipc.lines = lines;
+    }
+  });
+
   it("offers_retry_show_log_and_close_pane", async () => {
     ipc.recreates = [];
     ipc.recreateBlocked = null;

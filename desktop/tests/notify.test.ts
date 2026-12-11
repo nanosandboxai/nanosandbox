@@ -362,6 +362,19 @@ describe("plain-language errors", () => {
     setCurrentCanRepair(false);
   });
 
+  it("a_missing_runtime_program_says_so_with_its_path", () => {
+    const raw =
+      "The runtime program is missing (/repo/target/release/nanosb-runtime). Repair the installation or restart the app.\nFailed to spawn supervisor: No such file or directory (os error 2)";
+    const h = humanError({ code: "Internal", message: raw }, "Could not start claude-1");
+    expect(h.detail).toBe("The runtime program is missing (/repo/target/release/nanosb-runtime). Repair the installation or restart the app.");
+    expect(h.action?.label).toBe("Open runtime settings");
+    expect(h.raw).toContain("os error 2");
+    // The host's bare text (no path).
+    expect(plainFailure("Failed to spawn supervisor: No such file or directory (os error 2)")).toBe(
+      "The runtime program is missing. Repair the installation or restart the app."
+    );
+  });
+
   it("a_sandbox_that_is_not_running_is_not_a_runtime_outage", () => {
     const h = humanError({ code: "Conflict", message: "claude-4ed436ca is not running: its terminal opens only while it runs" }, "Could not open the terminal");
     expect(h.detail).toBe("claude-4ed436ca is not running: its terminal opens only while it runs.");

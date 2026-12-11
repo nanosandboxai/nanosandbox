@@ -257,3 +257,40 @@ test("a_stopped_sandbox_offers_start_and_start_shows_its_steps", async ({ page }
   await expect(pane.locator(".loading")).toHaveCount(0, { timeout: 10_000 });
   await expect(pane.locator(".ph .chip.e")).toHaveCount(0);
 });
+
+// The state view is one centred column: the heading, the steps, the reason,
+// the actions and the log share one left edge and one width (≤ 560 px).
+test("the_state_view_is_one_column_with_its_log", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__NSB_STOPPED_PANE__ = true;
+  });
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await openScreen(page, "ws-grid");
+  const pane = page.locator("nsb-pane").filter({ hasText: "codex" });
+  const view = pane.locator(".loading.centred");
+  await expect(view.locator(".head")).toHaveText("Failed");
+  // A heading, not a step: no step icon.
+  await expect(view.locator(".head svg")).toHaveCount(0);
+  await view.getByRole("button", { name: "Show log" }).click();
+  await expect(view.locator(".logrow .bootlog")).toBeVisible();
+  const box = async (sel: string) => {
+    const b = await view.locator(sel).first().boundingBox();
+    if (!b) throw new Error(`no ${sel}`);
+    return b;
+  };
+  const column = await box(".startup");
+  expect(column.width).toBeLessThanOrEqual(560);
+  for (const sel of [".head", ".msg", ".foot", ".logrow", ".bootlog"]) {
+    const b = await box(sel);
+    expect(Math.abs(b.x - column.x), `${sel} left edge`).toBeLessThanOrEqual(1);
+    expect(Math.abs(b.width - column.width), `${sel} width`).toBeLessThanOrEqual(1);
+  }
+  // Centred in the pane.
+  const outer = await view.boundingBox();
+  if (!outer) throw new Error("no state view");
+  const left = column.x - outer.x;
+  const right = outer.x + outer.width - (column.x + column.width);
+  expect(Math.abs(left - right)).toBeLessThanOrEqual(2);
+  // The log scrolls inside its box, never wider than the column.
+  expect(await view.locator(".bootlog").evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});

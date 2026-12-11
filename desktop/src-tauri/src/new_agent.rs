@@ -891,7 +891,7 @@ pub fn run_create(
     let req = CreateAgent {
         config: prepared.config,
         name: prepared.name,
-        exe,
+        exe: exe.clone(),
         on_progress: Some(Box::new(move |p| {
             // The receiver outlives the create; a closed channel only means
             // the pane stopped listening.
@@ -922,7 +922,7 @@ pub fn run_create(
     match result {
         Ok(created) => finish_create(env, pane_id, created),
         Err(e) => {
-            let msg = format!("{e:#}");
+            let msg = spawn_failure(format!("{e:#}"), &exe);
             // Failed after its supervisor came up: the host stopped it and
             // tore its clone down, but the sandbox (its state.json) is
             // there, so the pane is a failed sandbox (Start / Recreate).
@@ -944,6 +944,21 @@ pub fn run_create(
             Err(ApiError::internal(msg))
         }
     }
+}
+
+/// A supervisor that could not be spawned because the runtime program
+/// (`exe`) is gone: its plain cause, with the path, on the first line
+/// (the host's own text stays on the next, for the details).
+pub fn spawn_failure(msg: String, exe: &Path) -> String {
+    if msg.contains("Failed to spawn supervisor")
+        && crate::preflight::runtime_program_problem(exe).is_some()
+    {
+        return format!(
+            "The runtime program is missing ({}). Repair the installation or restart the app.\n{msg}",
+            exe.display()
+        );
+    }
+    msg
 }
 
 /// Wire a created agent into pane `pane_id`: write its interactive command
@@ -2103,6 +2118,38 @@ mod tests {
         );
         assert!(!h.ws.create_failed(id));
         assert!(crate::commands::pty::refuse_failed_create(&h.ws, id, "claude-4ed436ca").is_ok());
+    }
+
+    /// The runtime program was deleted under the helper (a dev build's
+    /// `target/` cleaned): the spawn failure says so with the path.
+    #[test]
+    fn a_missing_runtime_program_is_named_on_a_spawn_failure() {
+        let h = Harness::new();
+        let p = prepared("claude-noexe");
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        let exe = h.root.path().join("target/release/nanosb-runtime");
+        h.run(|env| {
+            run_create(env, id, p, exe.clone(), &|_| {
+                Err(anyhow::anyhow!(
+                    "Failed to spawn supervisor: No such file or directory (os error 2)"
+                ))
+            })
+            .unwrap_err();
+        });
+        let want = format!(
+            "The runtime program is missing ({}). Repair the installation or restart the app.\nFailed to spawn supervisor: No such file or directory (os error 2)",
+            exe.display()
+        );
+        assert_eq!(h.status(id), Some(PaneStatus::Error { msg: want }));
+        assert!(h.ws.create_failed(id));
+        // A program that is there: the host's text is kept as it is.
+        let ok = h.root.path().join("nanosb-runtime");
+        std::fs::write(&ok, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&ok, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(
+            spawn_failure("Failed to spawn supervisor: busy".into(), &ok),
+            "Failed to spawn supervisor: busy"
+        );
     }
 
     /// Failed after its supervisor came up (the host stopped it; its

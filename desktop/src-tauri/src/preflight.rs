@@ -118,7 +118,7 @@ pub const LIBKRUNFW: &str = "libkrunfw.so.5";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct RuntimeFileProblem {
-    /// `exec-agent`, `libkrunfw` or `gvproxy`.
+    /// `exec-agent`, `libkrunfw`, `gvproxy` or `nanosb-runtime`.
     pub file: String,
     /// One plain sentence naming the file and where it should be ("The
     /// runtime files are incomplete: exec-agent is missing from
@@ -235,6 +235,19 @@ pub fn runtime_files(nanosb_home: &Path, search: &Search, can_repair: bool) -> R
         .to_string(),
         can_repair,
     }
+}
+
+/// The runtime program (`nanosb-runtime`, which the host also runs as each
+/// sandbox's supervisor) at `exe`: missing or not executable (e.g. a dev
+/// build's `target/` was cleaned under a running helper), no sandbox can
+/// be created or started. A bare name (found on `PATH`) is not checked.
+pub fn runtime_program_problem(exe: &Path) -> Option<RuntimeFileProblem> {
+    (exe.is_absolute() && !is_executable(exe)).then(|| RuntimeFileProblem {
+        file: "nanosb-runtime".into(),
+        reason: format!("The runtime program is missing ({}).", exe.display()),
+        interactive_only: false,
+        warning: false,
+    })
 }
 
 /// `gvproxy` as the runtime resolves it (`GvproxyManager::find_binary`): an

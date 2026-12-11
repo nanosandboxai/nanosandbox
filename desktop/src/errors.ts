@@ -76,6 +76,11 @@ function admission(message: string): Omit<HumanError, "raw"> | null {
  * offers Repair installation / Open runtime settings.
  */
 export function runtimeFilesSentence(message: string): string | null {
+  // The runtime program itself (the supervisor's executable) is gone: the
+  // core names its path; the host's bare spawn error does not.
+  const program = message.match(/The runtime program is missing \((.+?)\)/);
+  if (program) return `The runtime program is missing (${program[1]}). Repair the installation or restart the app.`;
+  if (/Failed to spawn supervisor: No such file or directory/.test(message)) return "The runtime program is missing. Repair the installation or restart the app.";
   const agent = message.match(/exec agent not found at (.+?)\/exec-agent(?=;|$)/m);
   if (agent) return `The runtime files are incomplete: exec-agent is missing from ${agent[1]}.`;
   const load = message.match(/Couldn't find or load (libkrunfw[\w.+-]*)/);

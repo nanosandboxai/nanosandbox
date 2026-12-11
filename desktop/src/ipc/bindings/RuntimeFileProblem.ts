@@ -5,7 +5,7 @@
  */
 export type RuntimeFileProblem = { 
 /**
- * `exec-agent`, `libkrunfw` or `gvproxy`.
+ * `exec-agent`, `libkrunfw`, `gvproxy` or `nanosb-runtime`.
  */
 file: string, 
 /**

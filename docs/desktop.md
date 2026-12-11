@@ -290,6 +290,7 @@ host look for it:
 | File | Where | Needed by |
 |------|-------|-----------|
 | exec agent | `$NANOSB_HOME/guest-bin/exec-agent` (or `NANOSB_GUEST_BIN_DIR`); must be an ELF executable | interactive sandboxes only |
+| runtime program | the `nanosb-runtime` the helper runs from (the host also runs it as each sandbox's supervisor; a bare name on `PATH` is not checked); must be an executable file — a dev build whose `target/` was cleaned under a running helper loses it | every sandbox: "The runtime program is missing (<path>)." |
 | `libkrunfw` | `libkrunfw.5.dylib` on macOS, `libkrunfw.so.5` on Linux, in the runtime's firmware folder — `$NANOSB_HOME/libs` (`~/.nanosandbox/libs` only when `NANOSB_HOME` is not an existing absolute folder), the one folder the VM's macOS Seatbelt profile may read — then the system library folders; must start like a Mach-O/ELF library | every sandbox |
 | `gvproxy` | in the runtime's order: an executable one on `PATH`, else the first that exists in `$NANOSB_HOME/bin`, `~/.nanosandbox/bin`, `~/.local/bin` and the system folders; the one found must be executable | optional: without it sandboxes start with simpler (TSI) networking and may clash on ports — a **warning** |
 
@@ -1349,7 +1350,10 @@ folder ("The runtime files are incomplete: exec-agent is missing from
 <NANOSB_HOME>/guest-bin."; likewise a missing `libkrunfw` or `gvproxy`, and
 libkrun's own "Couldn't find or load libkrunfw…" / "krun_start_enter failed
 with code -2"), with **Repair installation** when the app has a bundled
-runtime, else **Open runtime settings**. A create that failed **after** its
+runtime, else **Open runtime settings**. A supervisor that could not be spawned because the runtime program is gone
+reads "The runtime program is missing (<path>). Repair the installation or
+restart the app." (the host's "Failed to spawn supervisor: No such file or
+directory" stays in the details). A create that failed **after** its
 supervisor came up (the host stopped it and tore its clone down, but its
 `state.json` stays) is a failed sandbox, not a failed create: the pane is
 `Stopped {failed}` with **Start** and Recreate, like any stopped sandbox.
@@ -1359,7 +1363,13 @@ terminal"), the panel's meters subscribe to nothing and the panel reads
 neither changed files nor snapshots. The pane's state view heads it
 **Could not start** and offers **Retry** (the sandbox is created again in
 the pane, when the *Apply and recreate* rules allow it: `sandbox_env_get`
-`recreate_blocked`), **Show log** and **Close pane** (the Kill confirm). A VM
+`recreate_blocked`), **Show log** and **Close pane** (the Kill confirm); its
+log, empty, says "The sandbox didn't start, so there is no boot log.". The
+state view is one centred column at most 560 px wide: the heading (the state
+word — *Could not start*, *Failed* in the error colour, or *Stopped* — not a
+step, so no step icon), the steps with their icons, the reason, the actions
+and the log share one left edge and one width; text wraps inside it and the
+log scrolls in its box below, without moving the rest. A VM
 failure reads "The VM could not start: libkrunfw.5.dylib could not be
 loaded." (or "The VM stopped before the sandbox was ready.").
 

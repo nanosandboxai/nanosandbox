@@ -560,7 +560,17 @@ impl RuntimeMonitor {
     /// app started the helper or reuses one. Never stops the helper.
     pub fn files(&self) -> preflight::RuntimeFiles {
         let search = preflight::Search::real(self.cfg.path_env.as_deref());
-        preflight::runtime_files(&self.cfg.nanosb_home, &search, self.bundle.is_some())
+        let mut files =
+            preflight::runtime_files(&self.cfg.nanosb_home, &search, self.bundle.is_some());
+        // The program the host runs as each sandbox's supervisor.
+        if let Some(p) = self
+            .status()
+            .map(|s| runtime_mgr::supervisor_exe(&s))
+            .and_then(|exe| preflight::runtime_program_problem(&exe))
+        {
+            files.problems.insert(0, p);
+        }
+        files
     }
 
     /// The app is quitting (decision R1): stop the helper only if this app

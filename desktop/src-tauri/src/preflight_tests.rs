@@ -480,3 +480,21 @@ fn gvproxy_is_resolved_in_the_runtimes_order() {
     };
     assert_eq!(runtime_files(tmp.path(), &search, true).problems, vec![]);
 }
+
+#[test]
+fn a_missing_runtime_program_blocks_creates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let exe = tmp.path().join("target/release/nanosb-runtime");
+    let p = runtime_program_problem(&exe).expect("missing");
+    assert_eq!(
+        p.reason,
+        format!("The runtime program is missing ({}).", exe.display())
+    );
+    assert!(!p.warning);
+    write(&exe, b"#!/bin/sh\n", 0o644);
+    assert!(runtime_program_problem(&exe).is_some(), "not executable");
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(runtime_program_problem(&exe), None);
+    // A bare name is found on PATH by the OS: not checked.
+    assert_eq!(runtime_program_problem(Path::new("nanosb-runtime")), None);
+}

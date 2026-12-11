@@ -288,10 +288,11 @@ export class NsbPane extends LitElement {
     .centred > .startup {
       grid-row: 2;
     }
+    /* One centred column for the heading, steps, reason, actions and log: same left edge, same width. */
     .logrow {
       grid-row: 3;
       align-self: start;
-      width: min(520px, 100%);
+      width: min(560px, 100%);
       max-height: 100%;
       min-height: 0;
       display: flex;
@@ -323,7 +324,7 @@ export class NsbPane extends LitElement {
     /* Start-up steps: icon · label · time, the running step's detail and pull bar under it. */
     /* The list scrolls when the pane is short; the error, Show log and the log stay in view. */
     .startup {
-      width: min(340px, 100%);
+      width: min(560px, 100%);
       max-height: 100%;
       min-height: 0;
       display: flex;
@@ -365,11 +366,9 @@ export class NsbPane extends LitElement {
       margin: 3px 0 4px;
       color: var(--accent);
     }
+    /* The state word, a heading (not a step): no step icon. */
     .startup .head {
-      display: grid;
-      grid-template-columns: 16px minmax(0, 1fr);
-      column-gap: 8px;
-      align-items: center;
+      display: block;
       margin-bottom: 4px;
       color: var(--text);
       font-weight: 600;
@@ -379,7 +378,7 @@ export class NsbPane extends LitElement {
       color: var(--err);
     }
     .startup .msg {
-      margin: 6px 0 0 24px;
+      margin: 6px 0 0;
       color: var(--err);
       font-size: 12px;
       line-height: 16px;
@@ -390,7 +389,7 @@ export class NsbPane extends LitElement {
       color: var(--text-muted);
     }
     .startup .foot {
-      margin: 8px 0 0 16px;
+      margin: 8px 0 0;
       display: flex;
       flex-wrap: wrap;
       gap: 6px;
@@ -407,7 +406,9 @@ export class NsbPane extends LitElement {
       background: var(--bg-header);
       font: 11px/1.45 var(--mono);
       color: var(--text-muted);
-      white-space: pre;
+      /* Wraps inside the column; long logs scroll in the box. */
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
     }
   `;
 
@@ -429,7 +430,8 @@ export class NsbPane extends LitElement {
       this.logOpen = false;
       this.bootLog = null;
     } else if (pane !== null && starting && pane.status.kind !== "Loading" && prev?.status.kind === "Loading") {
-      // A failed create or Start: the log opens next to the failing step.
+      // A failed create or Start: the log opens next to the failing step
+      // (a create that failed before its sandbox existed says it has none).
       this.logOpen = true;
       void this.readBootLog();
     }
@@ -760,7 +762,7 @@ export class NsbPane extends LitElement {
     return html`<div class="loading centred" role="status">
       <div class="steps startup">
         ${stateView
-          ? html`<div class="head ${failed ? "fail" : ""}">${barIcon(failed ? "x" : "stop")}<span>${stateHeadline(pane)}</span></div>`
+          ? html`<div class="head ${failed ? "fail" : ""}" role="heading" aria-level="3">${stateHeadline(pane)}</div>`
           : nothing}
         ${steps.length > 0 ? html`<div class="list">${steps.map((s) => this.renderStartupStep(s))}</div>` : nothing}
         ${pane.status.kind === "Error" ? html`<div class="msg" title=${pane.status.msg}>${plainFailure(pane.status.msg)}</div>` : this.renderStoppedMsg(pane)}
@@ -773,7 +775,9 @@ export class NsbPane extends LitElement {
               : typeof log === "string"
                 ? log
                 : log.length === 0
-                  ? "No boot log yet."
+                  ? createFailed(pane)
+                    ? "The sandbox didn't start, so there is no boot log."
+                    : "No boot log yet."
                   : log.join("\n")}</div>`
           : nothing}
       </div>
