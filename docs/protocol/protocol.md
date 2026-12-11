@@ -394,7 +394,9 @@ ack), the last with `eof: true`.
 directory). Two paths, chosen by the caller:
 
 - **Running sandbox** — the supervisor answers it in process: it writes
-  `starting`, stops the VM (sending `SIGCONT` first if it was paused), re-boots
+  `starting`, stops the VM (sending `SIGCONT` first if it was paused), grows a
+  Docker data disk back to `docker.data_size_bytes` if a guest discard
+  truncated it, re-boots
   from the same config, swaps the console pipes in place, resets the exec
   session, and writes `running` with a new pid. The supervisor process and the
   control socket stay alive, so an attached client keeps its connection.

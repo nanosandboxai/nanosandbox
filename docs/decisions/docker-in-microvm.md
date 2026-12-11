@@ -260,7 +260,15 @@ storage. Growth is applied on the next boot: when the host enlarges
 `docker-data.img` (it grows, never shrinks), the guest runs `resize2fs` after
 mounting an existing filesystem if the device exceeds the size recorded in
 its ext4 superblock by more than 1 MiB (never after a fresh `mkfs`; a resize
-failure is only a warning). The sparse image is not reserved up front, so the
+failure is only a warning). The host also re-applies the size before every
+boot, including an in-place `restart`: libkrun's raw block backend (imago)
+serves a guest discard that reaches the end of the disk by truncating the
+host file, and `mkfs.ext4` discards the whole device, so after the first boot
+`docker-data.img` can be shorter than the ext4 inside it (64 KiB short on a
+4 GiB disk, observed live on macOS arm64). Without the regrow
+the next boot sees a smaller device and the mount fails with ext4 "bad
+geometry" (`EINVAL`); the regrown tail reads as zeroes, as the discard
+promised. The sparse image is not reserved up front, so the
 host logs a warning when free space on the sandbox directory's filesystem is
 below `data_size_bytes`; it does not fail, since oversubscription is intended.
 

@@ -522,6 +522,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 let _ = t.join();
             }
             *exec_session.lock().unwrap() = None;
+            restore_docker_data_disk(&config, &sandbox_dir);
             let outcome = match boot_existing(&rt, &sandbox, extra_mounts.clone()) {
                 Ok(booted) => {
                     *stdin_writer.lock().unwrap() = booted.stdin_writer;
@@ -790,6 +791,20 @@ pub const GRACEFUL_STOP_WAIT: Duration =
 /// graceful (not `--force`/kill), and the guest exec agent is reachable.
 fn should_drain_docker(config: &SandboxConfig, force: bool, exec_available: bool) -> bool {
     config.docker.as_ref().is_some_and(|d| d.enabled) && !force && exec_available
+}
+
+/// Grow the Docker data disk back to `docker.data_size_bytes` before an
+/// in-place re-boot. A guest discard that reaches the end of the raw image is
+/// applied by libkrun's block backend (imago) as a host `truncate` — and
+/// `mkfs.ext4` discards the whole device on first boot — so the image can come
+/// back shorter than the ext4 inside it, which then fails to mount with "bad
+/// geometry". A fresh spawn regrows it in `create_docker_data_image`; the
+/// in-place restart must do the same. The regrown tail reads as zeroes, which
+/// is what the discard promised. No-op without Docker.
+fn restore_docker_data_disk(config: &SandboxConfig, sandbox_dir: &Path) {
+    if let Err(e) = nanosb_host::deploy::create_docker_data_image(config, sandbox_dir) {
+        warn!("failed to restore the Docker data disk size: {}", e);
+    }
 }
 
 /// Resume a possibly paused (SIGSTOPped) VMM before stopping it. A stopped VMM
@@ -1701,6 +1716,33 @@ mod tests {
                 "docker={docker_cfg:?} force={force} exec={exec}"
             );
         }
+    }
+
+    #[test]
+    fn restart_regrows_a_tail_discarded_docker_data_disk() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut cfg: SandboxConfig =
+            serde_json::from_str(r#"{"name":"t","image":"x"}"#).expect("minimal config parses");
+        let size = 4 * 1024 * 1024;
+        cfg.docker = Some(runtime::config::DockerConfig {
+            enabled: true,
+            data_size_bytes: size,
+            ..serde_json::from_str("{}").expect("default docker config parses")
+        });
+        // What a tail discard leaves behind: the image 64 KiB short.
+        let img = dir.path().join("docker-data.img");
+        std::fs::File::create(&img)
+            .unwrap()
+            .set_len(size - 64 * 1024)
+            .unwrap();
+        restore_docker_data_disk(&cfg, dir.path());
+        assert_eq!(std::fs::metadata(&img).unwrap().len(), size);
+
+        // Without Docker nothing is created.
+        let plain = tempfile::TempDir::new().unwrap();
+        cfg.docker = None;
+        restore_docker_data_disk(&cfg, plain.path());
+        assert!(!plain.path().join("docker-data.img").exists());
     }
 
     #[test]
