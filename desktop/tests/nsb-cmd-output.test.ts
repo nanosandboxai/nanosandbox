@@ -84,10 +84,12 @@ describe("nsb-cmd-confirm", () => {
     // Esc cancels, like the scrim.
     dialog?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true, cancelable: true }));
     await vi.waitFor(() => expect(events).toEqual(["yes", "no", "no"]));
-    // Without a confirm it stays closed.
+    // Without a confirm it stays closed, still showing the last one while it fades.
     el.confirm = null;
     await el.updateComplete;
     expect(kitDialog(el)?.open).toBe(false);
+    expect(kitDialog(el)?.heading).toBe("Destroy 2 agents?");
+    expect(texts(el, "li")).toEqual(["claude · sandbox a", "codex · sandbox b"]);
     el.remove();
   });
 });

@@ -173,6 +173,10 @@ describe("nsb-sandboxes", () => {
     expect(ipc.actions).toEqual([]);
     kill?.querySelector<HTMLElement>('[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(ipc.actions).toEqual([["a", "kill"]]));
+    // Closed, it keeps the last confirm's words for its leave fade (no blank flash).
+    await el.updateComplete;
+    expect([kill?.open, kill?.heading]).toEqual([false, "Kill a?"]);
+    expect([...(kill?.querySelectorAll("nsb-button") ?? [])].map((b) => b.textContent?.trim())).toEqual(["Cancel", "Kill"]);
 
     // Open terminal opens the terminal (the shell attaches a pane).
     const opened: string[] = [];

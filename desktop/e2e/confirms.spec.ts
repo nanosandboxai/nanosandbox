@@ -47,6 +47,23 @@ test("sandboxes_kill_and_prune_confirm_in_the_kit_dialog", async ({ page }) => {
   await expect(prune.dialog).toBeHidden();
 });
 
+test("sandboxes_remove_confirms_in_the_kit_dialog", async ({ page }) => {
+  await openScreen(page, "sb");
+  const view = page.locator("nsb-sandboxes");
+  const c = confirm(page, view, "Remove opencode-91aa4e?");
+  const ask = () => view.getByRole("button", { name: "Remove opencode-91aa4e" }).click();
+  await cancels(page, ask, c);
+  await expect(view.getByRole("row", { name: /opencode-91aa4e/ })).toHaveCount(1);
+  await ask();
+  await expect(c.host).toContainText("The sandbox and its state are deleted. This cannot be undone.");
+  await expect(c.host).toHaveAttribute("tone", "danger");
+  await c.host.getByRole("button", { name: "Remove" }).click();
+  await expect(c.dialog).toBeHidden();
+  // The stub dropped the row on `sandbox_action remove`: a reload shows it gone.
+  await page.evaluate(() => document.querySelector("nsb-shell")?.loadSandboxes());
+  await expect(view.getByRole("row", { name: /opencode-91aa4e/ })).toHaveCount(0);
+});
+
 test("secrets_remove_confirms_in_the_kit_dialog", async ({ page }) => {
   await openScreen(page, "secrets");
   const view = page.locator("nsb-secrets");

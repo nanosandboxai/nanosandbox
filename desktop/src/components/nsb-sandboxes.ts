@@ -504,7 +504,7 @@ export class NsbSandboxes extends LitElement {
   }
 
   private renderConfirm() {
-    return renderConfirmDialog(this.confirm, (ok) => (ok ? void this.confirmed() : (this.confirm = null)));
+    return renderConfirmDialog(this, this.confirm, (ok) => (ok ? void this.confirmed() : (this.confirm = null)));
   }
 
   /** `/logs n`: select `name` and show its drawer's Logs tab with the last `tail` lines. */

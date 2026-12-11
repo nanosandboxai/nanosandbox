@@ -140,6 +140,8 @@ export class NsbCmdConfirm extends LitElement {
   static properties = { confirm: { attribute: false } };
 
   confirm: CmdConfirm | null = null;
+  /** The last confirm shown: drawn while the dialog fades out after `confirm` was cleared. */
+  private last: CmdConfirm | null = null;
 
   static styles = css`
     ${boxSizing}
@@ -167,16 +169,18 @@ export class NsbCmdConfirm extends LitElement {
 
   render() {
     const c = this.confirm;
+    if (c) this.last = c;
+    const last = this.last;
     return html`<nsb-dialog
       tone="danger"
-      heading=${c?.title ?? ""}
+      heading=${last?.title ?? ""}
       .open=${live(c !== null)}
       @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && this.fire(e.detail.value === "confirm" ? "nsb-confirm" : "nsb-cancel")}
     >
-      ${c?.body ?? ""}
-      ${c && c.items.length > 0 ? html`<ul slot="body" aria-label="Affected">${c.items.map((i) => html`<li>${i}</li>`)}</ul>` : nothing}
+      ${last?.body ?? ""}
+      ${last && last.items.length > 0 ? html`<ul slot="body" aria-label="Affected">${last.items.map((i) => html`<li>${i}</li>`)}</ul>` : nothing}
       <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
-      <nsb-button slot="actions" variant="danger" solid data-close="confirm">${c?.confirm ?? ""}</nsb-button>
+      <nsb-button slot="actions" variant="danger" solid data-close="confirm">${last?.confirm ?? ""}</nsb-button>
     </nsb-dialog>`;
   }
 }

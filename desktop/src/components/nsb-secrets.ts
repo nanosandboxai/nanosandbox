@@ -297,7 +297,7 @@ export class NsbSecrets extends LitElement {
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       ${this.data.failed.map((f) => html`<div class="notice" role="alert">Could not list ${f.sandbox}'s secrets: ${errorText(f.error)}</div>`)}
       <div class="tablewrap">${this.renderTable()}</div>
-      ${renderConfirmDialog(this.confirm, (ok) => (ok ? void this.confirmed() : (this.confirm = null)))}
+      ${renderConfirmDialog(this, this.confirm, (ok) => (ok ? void this.confirmed() : (this.confirm = null)))}
     `;
   }
 }

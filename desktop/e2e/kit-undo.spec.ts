@@ -36,6 +36,18 @@ test("undo_after_a_filtered_paste", async ({ page, context }) => {
   await expect(input).toHaveValue("7");
 });
 
+test("a_filtered_insert_never_takes_the_focus_back", async ({ page }) => {
+  const input = await field(page);
+  // The filtered rest goes in one task later; the field lost the focus meanwhile.
+  await page.evaluate(() => {
+    document.execCommand("insertText", false, "3a4");
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+  });
+  await expect(input).toHaveValue("34");
+  await expect(input).not.toBeFocused();
+});
+
 test("undo_still_works_after_a_refused_key", async ({ page }) => {
   const input = await field(page);
   await page.keyboard.type("42");

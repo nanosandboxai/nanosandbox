@@ -140,9 +140,11 @@ states in the gallery; the doc comment at the top of its file is the API.
   left of an insert (a decimal's `,` as `.`) goes in through
   `execCommand("insertText")`, so native undo (⌘Z) steps back over it: a
   typed key at once, a longer insert (paste, drop, fill) right after the
-  event, since Chromium drops a nested execCommand inside it. Only without
-  execCommand (or when it refuses) is the text set directly, with no undo
-  step. Covered in Chromium by `desktop/e2e/kit-undo.spec.ts`; WebKit (the
+  event, since Chromium drops a nested execCommand inside it. So after a
+  filtered paste, drop or fill the value lands one task later: tests wait
+  for it (`expect.poll`, Playwright's `toHaveValue`). Without execCommand,
+  when it refuses, or when the field lost the focus meanwhile (focus is
+  never taken back), the text is set directly, with no undo step. Covered in Chromium by `desktop/e2e/kit-undo.spec.ts`; WebKit (the
   macOS WebView) supports the same `execCommand("insertText")` on inputs
   but is not run by the suite. `required`,
   `maxlength`, `min` / `max` (number kinds) and the `validate(value) => string`

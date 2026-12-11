@@ -26,24 +26,31 @@ export function requestConfirm(from: HTMLElement, c: Confirm): void {
   from.dispatchEvent(new CustomEvent<Confirm>(CONFIRM_EVENT, { detail: c, bubbles: true, composed: true }));
 }
 
+/** The last confirm each owner showed (drawn during the leave fade). */
+const shown = new WeakMap<object, Confirm>();
+
 /**
  * A destructive confirm as the kit's `nsb-dialog` (`tone="danger"`, an
  * alertdialog): the title, the body, **Cancel** and the solid danger
  * `c.label`. Open while `c` is set; Esc, the scrim and Cancel close it with
  * `closed(false)`, the confirm button with `closed(true)`. Focus is trapped
- * and starts on Cancel. Render it once per view and keep it in the tree
- * (`live`: the dialog may have closed itself since the last render).
+ * and starts on Cancel. Render it once per view (`owner`, usually the view
+ * itself) and keep it in the tree (`live`: the dialog may have closed itself
+ * since the last render). While it fades out after `c` was cleared it keeps
+ * showing the owner's last confirm, so the text never blanks mid-fade.
  */
-export function renderConfirmDialog(c: Confirm | null, closed: (confirmed: boolean) => void) {
+export function renderConfirmDialog(owner: object, c: Confirm | null, closed: (confirmed: boolean) => void) {
+  if (c) shown.set(owner, c);
+  const last = c ?? shown.get(owner) ?? null;
   return html`<nsb-dialog
     class="confirm"
     tone="danger"
-    heading=${c?.title ?? ""}
+    heading=${last?.title ?? ""}
     .open=${live(c !== null)}
     @close=${(e: CustomEvent<{ value: string }>) => e.target === e.currentTarget && closed(e.detail.value === "confirm")}
   >
-    ${c?.body ?? ""}
+    ${last?.body ?? ""}
     <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
-    <nsb-button slot="actions" variant="danger" solid data-close="confirm">${c?.label ?? ""}</nsb-button>
+    <nsb-button slot="actions" variant="danger" solid data-close="confirm">${last?.label ?? ""}</nsb-button>
   </nsb-dialog>`;
 }

@@ -414,7 +414,7 @@ function stubDrawerWidth(set?: number): number {
 
 class StubBackend {
   private snap: WorkspaceSnapshot;
-  private readonly rows: SandboxRow[];
+  private rows: SandboxRow[];
   private nextId = 6;
   private readonly pages: PagesStub;
   private readonly runtime = new RuntimeStub(BOOTSTRAP.runtime);
@@ -545,6 +545,8 @@ class StubBackend {
         if (args.name === "web-preview" && args.action === "kill") {
           throw { code: "Conflict", message: "invalid_state: sandbox 'web-preview' is busy" } satisfies ApiError;
         }
+        // Remove takes the row away (e2e/confirms.spec.ts).
+        if (args.action === "remove") this.rows = this.rows.filter((r) => r.name !== args.name);
         return null;
       case "pty_open":
         return this.ptyOpen(typeof args.paneId === "number" ? args.paneId : -1, args.onData);

@@ -563,7 +563,7 @@ export class NsbWorkspace extends LitElement {
           run: () => this.kill(c.id)
         }
       : null;
-    return renderConfirmDialog(ask, (ok) => (ok && ask ? void ask.run() : (this.confirmKill = null)));
+    return renderConfirmDialog(this, ask, (ok) => (ok && ask ? void ask.run() : (this.confirmKill = null)));
   }
 
   private renderOutput() {

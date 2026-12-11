@@ -160,9 +160,11 @@ export abstract class KindField extends FormElement {
    * insert what is left of it (a decimal's `,` as `.`) through
    * `execCommand("insertText")`, so native undo (⌘Z) keeps working: a typed
    * key at once, a longer insert (paste, drop, fill) right after the event
-   * (Chromium drops a nested execCommand's edit inside it). Without
-   * execCommand (or when it refuses) the text is set directly, with no undo
-   * step. A dropped separator or a multi-character insert gets the note.
+   * (Chromium drops a nested execCommand's edit inside it), so after a
+   * filtered paste, drop or fill the value lands one task later (tests wait:
+   * `expect.poll` / `toHaveValue`). Without execCommand, when it refuses, or
+   * when the field lost the focus meanwhile, the text is set directly, with
+   * no undo step. A dropped separator or a multi-character insert gets the note.
    */
   protected onBeforeInput(e: InputEvent): void {
     const d = e.data ?? e.dataTransfer?.getData("text/plain") ?? null;
@@ -185,13 +187,15 @@ export abstract class KindField extends FormElement {
     } else this.insert(input, kept, s, end, note, false);
   }
 
-  /** Put `text` over `start`–`end`: as an undoable edit when `undoable`, else directly. */
+  /**
+   * Put `text` over `start`–`end`: as an undoable edit when `undoable` and
+   * the input still has the focus (focus is never taken back), else directly.
+   */
   private insert(input: HTMLInputElement | HTMLTextAreaElement, text: string, start: number, end: number, note: boolean, undoable = true): void {
     if (!input.isConnected) return;
-    if (undoable) {
-      input.focus();
-      input.setSelectionRange(start, end);
-    }
+    const root = input.getRootNode();
+    undoable &&= (root instanceof ShadowRoot || root instanceof Document) && root.activeElement === input;
+    if (undoable) input.setSelectionRange(start, end);
     if (!(undoable && document.execCommand("insertText", false, text))) {
       input.setRangeText(text, start, end, "end");
       this.take(input);
