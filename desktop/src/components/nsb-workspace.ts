@@ -77,7 +77,9 @@ export interface OpenLogsDetail {
  * tab) behind an `nsb-splitter`: drag (or ←/→, Home/End) to resize it
  * within 260–560 px and at most half the Workspace, double-click for the
  * default 340; the width is saved in workspace.json (`drawer_width`) on
- * drag end or key, and the terminals refit through their own
+ * drag end or key (the half limit only clamps what shows: reaching it keeps
+ * a wider saved width), read before the panes are first laid out, and the
+ * terminals refit through their own
  * ResizeObserver (debounced, so at most once per frame while dragging). With no panes it shows the empty state (sketch screen 6,
  * `nsb-first-run`). Fires `nsb-navigate` (detail: ViewKey),
  * `nsb-focus-project` (detail: the focused pane's project path or null),
@@ -105,6 +107,8 @@ export class NsbWorkspace extends LitElement {
     project: { attribute: false },
     drawer: { state: true },
     drawerWidth: { state: true },
+    dragWidth: { state: true },
+    drawerReady: { state: true },
     wsWidth: { state: true },
     output: { state: true },
     confirmKill: { state: true },
@@ -115,8 +119,16 @@ export class NsbWorkspace extends LitElement {
   /** Whether the Workspace view is the one showing (keyboard shortcuts). */
   active = true;
   drawer = true;
-  /** The panel width the user chose (px); shown clamped to the Workspace's current width. */
+  /** The panel width the user chose (px, saved); shown clamped to the Workspace's current width. */
   drawerWidth: number = DRAWER_WIDTH.default;
+  /** The width under a drag in progress (px), before it is saved; null when not dragging. */
+  dragWidth: number | null = null;
+  /**
+   * Whether the saved width has been read (or failed to be): the panes are
+   * laid out only then, so the first paint already has the saved width
+   * instead of jumping from the default.
+   */
+  drawerReady = false;
   /** This element's width (px), for the half-the-Workspace limit; 0 until measured. */
   wsWidth = 0;
   output: CmdResult | null = null;
@@ -461,13 +473,28 @@ export class NsbWorkspace extends LitElement {
       this.drawerWidth = await drawerWidthGet();
     } catch (err) {
       console.warn(`nanosb: could not read the panel width: ${toApiError(err).message}`);
+    } finally {
+      this.drawerReady = true;
     }
   }
 
   /** Keep the panel at `width` and save it (the core clamps and writes workspace.json debounced). */
   private saveDrawerWidth(width: number): void {
+    this.dragWidth = null;
     this.drawerWidth = width;
     drawerWidthSet(width).catch((err: unknown) => this.report("Could not save the panel width", err));
+  }
+
+  /**
+   * A drag or key moved the splitter to `value`. At the half-the-Workspace
+   * limit of a narrow window (End, or a drag to the end) the user asked for
+   * the widest panel, so a wider saved width is kept: the limit is a display
+   * clamp, never the preference.
+   */
+  private onSplitterChange(value: number): void {
+    const { max } = drawerBounds(this.wsWidth);
+    const atHalfLimit = max < DRAWER_WIDTH.max && value >= max;
+    this.saveDrawerWidth(atHalfLimit ? Math.max(this.drawerWidth, value) : value);
   }
 
   /** The splitter between the panes and the panel; moving it left widens the panel. */
@@ -480,8 +507,8 @@ export class NsbWorkspace extends LitElement {
       .value=${width}
       .min=${min}
       .max=${max}
-      @input=${(e: CustomEvent<NumberDetail>) => (this.drawerWidth = e.detail.value)}
-      @change=${(e: CustomEvent<NumberDetail>) => this.saveDrawerWidth(e.detail.value)}
+      @input=${(e: CustomEvent<NumberDetail>) => (this.dragWidth = e.detail.value)}
+      @change=${(e: CustomEvent<NumberDetail>) => this.onSplitterChange(e.detail.value)}
       @reset=${() => this.saveDrawerWidth(DRAWER_WIDTH.default)}
     ></nsb-splitter>`;
   }
@@ -586,7 +613,10 @@ export class NsbWorkspace extends LitElement {
       return html`<nsb-first-run .recent=${this.recentProjects}></nsb-first-run>
         ${this.renderOutput()} ${this.renderCmdConfirm()}`;
     }
-    const drawerW = clampDrawer(this.drawerWidth, this.wsWidth);
+    // Until the saved width is known nothing is laid out (one IPC round trip),
+    // so the panel never paints at the default and then jumps.
+    if (!this.drawerReady) return nothing;
+    const drawerW = clampDrawer(this.dragWidth ?? this.drawerWidth, this.wsWidth);
     return html`
       <nsb-ws-bar
         .snapshot=${this.view()}

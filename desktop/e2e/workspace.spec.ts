@@ -134,6 +134,34 @@ test("panel_splitter_resizes_the_drawer_and_keeps_the_width", async ({ page }) =
   await expect(drawer).toHaveCount(0);
 });
 
+// A narrow window caps the panel at half the Workspace: End reaches the cap
+// but the saved width stays the wider one, so widening the window brings it
+// back.
+test("panel_splitter_keeps_the_saved_width_on_a_narrow_window", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 860 });
+  await openScreen(page, "ws");
+  const ws = page.locator("nsb-workspace");
+  const split = ws.getByRole("separator", { name: "Resize the sandbox panel" });
+  await split.focus();
+  await page.keyboard.press("End");
+  await expect(split).toHaveAttribute("aria-valuenow", "560");
+
+  await page.setViewportSize({ width: 900, height: 860 });
+  await expect.poll(async () => Number(await split.getAttribute("aria-valuemax"))).toBeLessThan(560);
+  const max = Number(await split.getAttribute("aria-valuemax"));
+  await split.focus();
+  await page.keyboard.press("End");
+  await expect(split).toHaveAttribute("aria-valuenow", String(max));
+  expect(await page.evaluate(() => window.sessionStorage.getItem("nsb-stub.drawer_width"))).toBe("560");
+
+  await page.setViewportSize({ width: 1400, height: 860 });
+  await expect(split).toHaveAttribute("aria-valuenow", "560");
+
+  // ... and after a reload.
+  await page.reload();
+  await expect(split).toHaveAttribute("aria-valuenow", "560");
+});
+
 // The sandbox panel (panel-variants.html C): the changed files with +/−
 // counts; a click shows the file's diff inline, a second click hides it.
 test("panel_shows_a_files_diff_preview_inline", async ({ page }) => {

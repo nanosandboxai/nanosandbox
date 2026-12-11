@@ -895,10 +895,13 @@ Zoom: drag it (cursor `col-resize`; left widens the drawer), or focus it and
 press ←/→ (16 px a step; ← widens) or Home/End (narrowest / widest).
 Double-click resets to 340 px. The drawer stays within 260–560 px and never
 takes more than half the Workspace (a saved width wider than that shows
-clamped and comes back when the window grows). While dragging the layout
-follows once per frame; the width is saved on drag end or a key
-(`drawer_width_set` → `workspace.json` `drawer_width`, debounced with the
-rest of the file) and read back at start (`drawer_width_get`). The terminals
+clamped and comes back when the window grows; reaching that half limit with
+End or a drag keeps the wider saved width, so the limit is never saved as the
+preference). While dragging the layout follows once per frame; the width is
+saved on drag end or a key (`drawer_width_set` → `workspace.json`
+`drawer_width`, debounced with the rest of the file) and read back at start
+(`drawer_width_get`) before the panes are first laid out, so the first paint
+already has it (no jump from 340). The terminals
 refit through their own `ResizeObserver` (debounced 50 ms, so at most once
 per frame during a drag and once after it). Hiding the drawer (*Layout* →
 Side drawer, `/mcp`) hides the splitter too.

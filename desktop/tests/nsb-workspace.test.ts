@@ -15,7 +15,8 @@ const ipc = vi.hoisted(() => ({
   uploads: [] as unknown[][],
   onUpload: null as ((p: unknown) => void) | null,
   uploadError: null as unknown,
-  drawerWidth: 340
+  drawerWidth: 340,
+  drawerWidthGet: null as (() => Promise<number>) | null
 }));
 
 const dialog = vi.hoisted(() => ({ picked: null as string[] | null }));
@@ -42,7 +43,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     },
     startupNotices: async () => ipc.startup,
     workspaceSnapshot: async () => ({ panes: [], focused: null, zoomed: null, hidden: [], rows: 0, cols: 0, layout: "tabs" }),
-    drawerWidthGet: async () => ipc.drawerWidth,
+    drawerWidthGet: async () => (ipc.drawerWidthGet ? ipc.drawerWidthGet() : ipc.drawerWidth),
     drawerWidthSet: async (width: number) => {
       ipc.calls.push(`drawerWidthSet(${width})`);
       return width;
@@ -680,6 +681,35 @@ describe("nsb-workspace", () => {
     expect(clampDrawer(333.6, 1400)).toBe(334);
   });
 
+  it("lays_out_the_panes_only_once_the_saved_width_is_read", async () => {
+    let release: (w: number) => void = () => {};
+    const pending = new Promise<number>((r) => (release = r));
+    ipc.drawerWidthGet = () => pending;
+    const el = await mount(snap(2));
+    await el.updateComplete;
+    // No first paint at the default 340: nothing is laid out yet.
+    expect(el.shadowRoot?.querySelector(".ws")).toBeNull();
+    release(480);
+    await vi.waitFor(() => expect(el.drawerReady).toBe(true));
+    await el.updateComplete;
+    expect(sub<HTMLElement>(el, ".ws").style.getPropertyValue("--drawer-w")).toBe("480px");
+    ipc.drawerWidthGet = null;
+    el.remove();
+  });
+
+  it("lays_out_the_panes_at_the_default_when_the_width_cannot_be_read", async () => {
+    ipc.drawerWidthGet = () => Promise.reject({ code: "internal", message: "gone" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const el = await mount(snap(2));
+    await vi.waitFor(() => expect(el.drawerReady).toBe(true));
+    await el.updateComplete;
+    expect(sub<HTMLElement>(el, ".ws").style.getPropertyValue("--drawer-w")).toBe("340px");
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+    ipc.drawerWidthGet = null;
+    el.remove();
+  });
+
   it("resizes_the_panel_with_the_splitter_and_saves_on_change_only", async () => {
     ipc.drawerWidth = 420;
     ipc.calls.length = 0;
@@ -721,6 +751,33 @@ describe("nsb-workspace", () => {
     expect(split.max).toBe(400);
     expect(ws.style.getPropertyValue("--drawer-w")).toBe("400px");
     expect(el.drawerWidth).toBe(560);
+
+    // On that narrow Workspace, End (or a drag to the end) reaches the half
+    // limit: the wider saved width is kept, only the display is clamped.
+    ipc.calls.length = 0;
+    split.dispatchEvent(new CustomEvent("change", { detail: { value: 400 } }));
+    await el.updateComplete;
+    expect(el.drawerWidth).toBe(560);
+    expect(ws.style.getPropertyValue("--drawer-w")).toBe("400px");
+    expect(ipc.calls.filter((c) => c.startsWith("drawerWidthSet"))).toEqual(["drawerWidthSet(560)"]);
+    // Below the limit the new width is saved as is.
+    split.dispatchEvent(new CustomEvent("change", { detail: { value: 300 } }));
+    await el.updateComplete;
+    expect(el.drawerWidth).toBe(300);
+    // Reaching the limit from a narrower saved width saves the limit.
+    split.dispatchEvent(new CustomEvent("change", { detail: { value: 400 } }));
+    await el.updateComplete;
+    expect(el.drawerWidth).toBe(400);
+    expect(ipc.calls.filter((c) => c.startsWith("drawerWidthSet"))).toEqual([
+      "drawerWidthSet(560)",
+      "drawerWidthSet(300)",
+      "drawerWidthSet(400)"
+    ]);
+    // Widening the window shows the saved width again.
+    el.drawerWidth = 480;
+    el.wsWidth = 1400;
+    await el.updateComplete;
+    expect(ws.style.getPropertyValue("--drawer-w")).toBe("480px");
 
     // Hiding the drawer removes the splitter too.
     el.drawer = false;
