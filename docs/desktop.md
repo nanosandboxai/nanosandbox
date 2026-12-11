@@ -487,11 +487,12 @@ and the empty Workspace show it); Settings sits at its bottom.
 | Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running; errors stay in the dialog. Pulls trust the OS certificate store (corporate CAs added to the macOS keychain or the Linux CA bundle work), falling back to the bundled Mozilla roots (`runtime/README.md`, "Registry TLS trust"). A running pull shows in its image's row (matched by the normalised reference, `alpine:3.19` ≡ `docker.io/library/alpine:3.19`): Pulled and the row actions give way to a short status (Resolving, Pulling 45 / 120 MB, Extracting), a progress bar and a Cancel pull icon button; a reference not yet listed gets a temporary row at the top that becomes the real row on success and goes away on failure or cancel (a notification says which). Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal; [bulk delete](#bulk-delete) skips images a sandbox uses. Needs the `images` capability |
 | Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
 | Secrets | Secret **names** across every running sandbox (Name / Sandbox / Remove (x icon), with a confirm), Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new sandboxes read provider keys through [Settings → Provider keys](#settings) (app environment, login shell, secret store). With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name. [Bulk delete](#bulk-delete) removes several names at once |
-| Settings (gear) | [Settings](#settings): Sandboxes, Provider keys, Environment, Runtime & storage, Terminal & appearance, Keyboard shortcuts, About — a sub-navigation with *Find a setting* and one section at a time |
+| Environment | The app-wide [environment variables](#environment-variables) every new sandbox starts with: Name / Value (a secret shows a lock and `••••••••`, never its value) / Type (Secret / Plain), *Edit* and *Delete* icon buttons, **Import .env file**, **Add variable** and [bulk delete](#bulk-delete). The head says "N variables · M secret"; with none the page says so and offers the two actions |
+| Settings (gear) | [Settings](#settings): Sandboxes, Provider keys, Runtime & storage, Terminal & appearance, Keyboard shortcuts, About — a sub-navigation with *Find a setting* and one section at a time |
 
 ### Bulk delete
 
-Sandboxes, Images, Volumes and Secrets share one pattern (sketch `#sb-bulk`;
+Sandboxes, Images, Volumes, Secrets and Environment share one pattern (sketch `#sb-bulk`;
 `desktop/src/bulk.ts` for the rules, `desktop/src/components/bulk-select.ts`
 for the controls):
 
@@ -511,7 +512,7 @@ for the controls):
   selected row is in use nothing is asked; an info notification says why.
 - The rows go one after another through single-item commands
   (`sandbox_stop_and_remove`, `image_remove` without force, `volume_remove`,
-  `secret_remove`): no protocol verb of its own, and a failure never stops
+  `secret_remove`, `env_var_delete`): no protocol verb of its own, and a failure never stops
   the rest.
 - A sandbox is never removed while its VM may still run: the runtime's
   `stop` only asks for a shutdown and its `remove` deletes the sandbox
@@ -695,33 +696,17 @@ Every choice is saved by the Rust core to `settings.json` (see
   login-shell import, then the secret store (a sandbox's `--use-env` keys resolve
   the same way). The New sandbox sheet's key status
   (`agents_catalog`, `env_keys`) uses the same resolver plus the app-wide
-  variables (Settings → Environment; a secret only when the secret store has
+  variables (the [Environment](#environment-variables) page; a secret only when the secret store has
   its value), which every new sandbox gets, so it shows what creation will
   actually find. Names only cross IPC, never values. Below the keys, the
   **Secret store** card: where the store is and how many values it holds,
   **Reset secret store** (danger confirm; deletes the vault and its key file,
   so every stored key and secret then shows *Missing*) and **Import from
   Keychain** (the one-time import's result and its retry). A store that
-  cannot be read shows a notice with the reason above the keys.
-- **Environment** — the app-wide variables every new sandbox starts with, in
-  the shared `nsb-env-editor`: Name / Value (a secret shows a lock and
-  `••••••••`, never its value; a secret whose stored value is gone says
-  *Value missing*) / *Edit* · *Delete* (asks first). *Add variable* opens a
-  dialog: Name (`^[A-Za-z_][A-Za-z0-9_]{0,127}$`, not PATH, HOME, USER,
-  SHELL, TERM, LANG, PWD, TMPDIR, LD_*, DYLD_*, NANOSB_* or KRUN_*), Value
-  (≤ 32 KiB, no NUL; a password field once *Secret* is on) and a *Secret*
-  switch. *Import .env file* opens a file picker, then a preview dialog:
-  every variable found (`KEY=VALUE`, `export KEY=…`, `#` comments, blank
-  lines, single quotes (literal) and double quotes with `\n`, `\r`, `\t`,
-  `\"`, `\\` escapes, no interpolation; files over 256 KiB are refused) with
-  *Secret* (on by default for names containing KEY, TOKEN, SECRET, PASS, PWD,
-  CREDENTIAL, AUTH or PRIVATE — their values stay in Rust, the file is read
-  again on save) and *Add*, a name that exists already with *Keep* |
-  *Replace*, and the lines it skips with the reason. Below, **Where values
-  come from**: *Import from login shell* (off by default; moved here from
-  Provider keys) and the resolution order, later wins:
-  `app-wide → provider keys (app env → login shell → secret store) → sandbox env
-  file → sandbox variables → --use-env`.
+  cannot be read shows a notice with the reason above the keys. The last
+  card, **From your login shell**, holds *Import from login shell* (off by
+  default; see [Provider keys: security](#provider-keys-security) for what it runs) with its last
+  result under the label ("Imported at launch: …", or why it failed).
 - **Runtime & storage** — the runtime's **State** (dot + Starting / Running /
   Restarting / Needs attention, with the reason), runtime and protocol
   version, **Source** (started by the app, bundled or installed, while the
@@ -760,7 +745,7 @@ Every choice is saved by the Rust core to `settings.json` (see
 Where a new sandbox's environment comes from, later wins
 (`new_agent::agent_env`):
 
-1. **App-wide variables** (Settings → Environment).
+1. **App-wide variables** (the Environment page).
 2. **Provider keys** the agent accepts, and the keys you added for it (the
    resolver: app environment → login-shell import → secret store).
 3. **The sandbox's env file** (`--env-file`, *Load .env file* in the sheet;
@@ -768,6 +753,29 @@ Where a new sandbox's environment comes from, later wins
 4. **The sandbox's own variables** (the sheet's *Environment* section,
    `NewAgentReq.env`; later the [sandbox panel](#sandbox-panel)'s Env sheet).
 5. **`--use-env` picks** (explicit, highest).
+
+The **Environment** page (rail, after Secrets) lists the app-wide variables:
+a checkbox, Name, Value (a secret shows a lock and `••••••••`, never its
+value; a secret whose stored value is gone says *Value missing*), Type
+(*Secret* / *Plain*) and the *Edit* and *Delete* icon buttons; the head says
+"N variables · M secret" and holds **Import .env file** and **Add
+variable** (and the [bulk delete](#bulk-delete) bar while rows are ticked).
+*Add variable* and *Edit* open a dialog: Name
+(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`, not PATH, HOME, USER, SHELL, TERM, LANG,
+PWD, TMPDIR, LD_*, DYLD_*, NANOSB_* or KRUN_*), Value (≤ 32 KiB, no NUL; a
+password field once *Secret* is on; on *Edit* of a secret, blank keeps its
+value) and a *Secret* switch. *Import .env file* opens a file picker, then a
+preview dialog: every variable found (see *Env file format* below; files over
+256 KiB are refused) with *Secret* (on by default for names containing KEY,
+TOKEN, SECRET, PASS, PWD, CREDENTIAL, AUTH or PRIVATE — their values stay in
+Rust, the file is read again on save) and *Add*, a name that exists already
+with *Keep* | *Replace*, and the lines it skips with the reason. *Delete* and
+bulk delete ask first in the kit's danger dialog; every result is a
+[notification](#notifications). The dialogs are `nsb-env-editor`'s
+(`dialogs-only`), so the page, the sheet and the sandbox panel check names and
+values the same way. With no variables the page says "No variables yet. Every
+new sandbox starts with the variables you add here." and offers the two
+actions.
 
 The New sandbox sheet's **Environment** section shows the sandbox's own
 variables (*Add variable*, *Edit*, *Delete*; a secret is masked), *Load .env

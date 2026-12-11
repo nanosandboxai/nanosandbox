@@ -67,6 +67,7 @@ export type StubScreen =
   | "new"
   | "pal"
   | "secrets"
+  | "env"
   | "settings"
   | "import";
 
@@ -86,6 +87,7 @@ const SCREENS: readonly StubScreen[] = [
   "new",
   "pal",
   "secrets",
+  "env",
   "settings",
   "import"
 ];
@@ -681,6 +683,7 @@ export async function showScreen(shell: NsbShell, screen: StubScreen, tab: Drawe
   if (screen === "vol" || screen === "vol-idle" || screen === "vol-empty" || screen === "vol-new" || screen === "vol-old") shell.view = "volumes";
   if (screen === "img" || screen === "img-pull" || screen === "img-nocap") shell.view = "images";
   if (screen === "secrets") shell.view = "secrets";
+  if (screen === "env") shell.view = "environment";
   if (screen === "settings") shell.view = "settings";
   await shell.updateComplete;
   if (screen === "sb") {

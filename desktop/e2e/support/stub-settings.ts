@@ -84,7 +84,7 @@ const CATALOG: ProviderKeys["catalog"] = [
 /** The `.env` file the stub's file picker returns for Import / Load .env file. */
 export const STUB_ENV_FILE = "/Users/me/devdone-labs/nanosandbox/.env";
 
-/** Settings → Environment as sketched (names, non-secret values; a secret is masked). */
+/** The Environment page as sketched (names, non-secret values; a secret is masked). */
 function envRows(): EnvRow[] {
   return [
     { name: "GITHUB_TOKEN", value: null, secret: true, source: "App", missing: false },

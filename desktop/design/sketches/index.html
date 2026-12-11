@@ -303,6 +303,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="vol-new">5b · Create volume</button>
   <button data-s="img-pull">5c · Pull image</button>
   <button data-s="notify">5d · Notifications</button>
+  <button data-s="env">5e · Environment</button>
   <button data-s="first">6 · First run</button>
   <button data-s="set">7 · Settings</button>
   <button data-s="rt-attn">7b · Runtime needs attention</button>
@@ -336,6 +337,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <symbol id="b-folder" viewBox="0 0 16 16"><path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3A1 1 0 0 0 2 4.5z"/></symbol>
   <symbol id="b-spin" viewBox="0 0 16 16"><path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5"/></symbol>
   <symbol id="b-lock" viewBox="0 0 16 16"><rect x="3.5" y="7" width="9" height="6.5" rx="1.3"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></symbol>
+  <symbol id="b-edit" viewBox="0 0 16 16"><path d="M10.5 3.2 12.8 5.5 6 12.3H3.7V10z"/><path d="m9.2 4.5 2.3 2.3"/></symbol>
   <symbol id="b-reset" viewBox="0 0 16 16"><path d="M2.7 8a5.3 5.3 0 1 0 1.5-3.8L2.7 5.7"/><path d="M2.7 2.7v3h3"/></symbol>
   <symbol id="b-diff" viewBox="0 0 16 16"><path d="M5 3v6M2 6h6M3 13h6M11 3v10"/></symbol>
   <symbol id="b-upload" viewBox="0 0 16 16"><path d="M8 11V3M5 6l3-3 3 3M3 13h10"/></symbol>
@@ -359,6 +361,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
     <a data-k="img" title="Images"><svg><use href="#i-layers"/></svg></a>
     <a data-k="vol" title="Volumes"><svg><use href="#i-disk"/></svg></a>
     <a data-k="sec" title="Secrets"><svg><use href="#i-key"/></svg></a>
+    <a data-k="env" title="Environment"><svg><use href="#i-braces"/></svg></a>
     <span class="sp"></span>
     <a data-k="set" title="Settings"><svg><use href="#i-gear"/></svg></a>
   </nav>
@@ -558,7 +561,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 2b BULK DELETE -->
-<section class="screen" id="sb-bulk" data-note="Bulk delete on Sandboxes, Images, Volumes and Secrets (one pattern, kit nsb-checkbox): a checkbox in a narrow first column, per row and in the header (checked when every shown row is, mixed for some; a filter drops the rows it hides from the selection). While anything is selected the page head shows the selection bar “N selected · Delete · Clear” (Delete in the kit's danger style). Space toggles the focused row; ⌘A / Ctrl+A in the table selects every shown row. Delete asks once in the kit's danger dialog (focus on Cancel) listing what goes: running sandboxes are stopped first and the dialog says so (its button then reads “Stop and delete”); rows in use are left alone and named with the reason (an image used by a sandbox, a volume a running sandbox mounts); when every selected row is in use nothing is asked and a notification says why. The rows go one after another through the single-item remove the row's x uses; one notification reports the result (“2 sandboxes removed, 1 failed” with each failure's plain reason and each skipped row; warning when some failed, error when none went).">
+<section class="screen" id="sb-bulk" data-note="Bulk delete on Sandboxes, Images, Volumes, Secrets and Environment (one pattern, kit nsb-checkbox): a checkbox in a narrow first column, per row and in the header (checked when every shown row is, mixed for some; a filter drops the rows it hides from the selection). While anything is selected the page head shows the selection bar “N selected · Delete · Clear” (Delete in the kit's danger style). Space toggles the focused row; ⌘A / Ctrl+A in the table selects every shown row. Delete asks once in the kit's danger dialog (focus on Cancel) listing what goes: running sandboxes are stopped first and the dialog says so (its button then reads “Stop and delete”); rows in use are left alone and named with the reason (an image used by a sandbox, a volume a running sandbox mounts); when every selected row is in use nothing is asked and a notification says why. The rows go one after another through the single-item remove the row's x uses; one notification reports the result (“2 sandboxes removed, 1 failed” with each failure's plain reason and each skipped row; warning when some failed, error when none went).">
 <div class="win" data-rail="sb">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -794,6 +797,26 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </div>
 </section>
 
+<!-- 5e ENVIRONMENT -->
+<section class="screen" id="env" data-note="Environment (rail, after Secrets; braces icon): the app-wide variables every new sandbox starts with, laid out like the other pages. The head says how many (“3 variables · 1 secret”) and has Import .env file and Add variable; while rows are ticked the selection bar “N selected · Delete · Clear” comes first (the bulk-delete pattern of 2b). The table: a checkbox column, Name (mono), Value (a secret shows a lock and a mask, never its value; a secret whose value left the secret store says “Value missing — set it again”), Type (Secret / Plain) and the row actions Edit and Delete as icon buttons with tooltips. Add variable and Edit open a dialog (Name, Value — a password field once Secret is on, blank on Edit keeps a secret's value — and a Secret switch); Import .env file opens a file picker, then a preview dialog (each variable with Secret and Add, a name that exists already with Keep | Replace, the skipped lines with their reasons). Delete and bulk delete ask first in the kit's danger dialog; every result is a notification. Secret values go to the app's encrypted secret store and never come back. With nothing yet the page says “No variables yet. Every new sandbox starts with the variables you add here.” with the same two actions. A sandbox's own variables stay in its panel's Env sheet and the New sandbox sheet; the login-shell import of provider keys is in Settings → Provider keys.">
+<div class="win" data-rail="env">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>Environment</h2><span class="sub">3 variables · 1 secret</span><div class="r"><span class="btn">Import .env file</span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Add variable</span></div></div>
+      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:30%"><col style="width:45.5%"><col style="width:12%"><col style="width:10%"></colgroup>
+        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Value</th><th>Type</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">GITHUB_TOKEN</td><td><span class="muted" style="display:inline-flex;align-items:center;gap:4px"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td><td>Secret</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">NODE_ENV</td><td class="mono">development</td><td class="muted">Plain</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">HTTP_PROXY</td><td class="mono">http://proxy.internal:3128</td><td class="muted">Plain</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
+
 <!-- 6 FIRST RUN -->
 <section class="screen" id="first" data-note="Cold start: the app finds or launches nanosb-runtime (bundled as a sidecar), shakes hands over helper.sock and checks capabilities. Empty workspace offers recent projects (from the old branch's launcher idea) and the two entry points; runtime details (version, socket, capabilities) live in Settings → Runtime &amp; storage, not here.">
 <div class="win" data-rail="ws">
@@ -819,7 +842,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 7 SETTINGS (Variant A, the decision record is settings-variants.html) -->
-<section class="screen" id="set" data-note="Settings = Variant A “Sidebar sections” (settings-variants.html): a 220 px sub-navigation with a “Find a setting” filter (filters the list, jumps to the first matching setting and highlights it), grouped headers and the rail's monochrome stroke icons (muted; accent tint + indicator when active); one section at a time on the right as cards of rows — label and help on the left, the control at the right end; text, number, select, slider and segmented controls share one width (--nsb-control-width, 280 px), so a card's controls share one left edge. Everything is saved to $NANOSB_HOME/desktop/settings.json by the app's Rust core; provider key values and secret environment variables live only in the app's encrypted secret store ($NANOSB_HOME/desktop/secrets.vault, XChaCha20-Poly1305, key in secrets.key; never the OS keychain). Provider keys → Secret store: a note on what it protects, Reset secret store (danger confirm; deletes vault and key, every stored key then shows Missing) and Import from Keychain (the one-time import of what earlier versions kept in the Keychain; its result, and the retry when it failed). A store that cannot be read (changed file, missing or wrong key) shows a page notice with the reason and Reset — never an empty list that a save could overwrite. Environment (Sandboxes): the app-wide variables every new sandbox gets (Name / Value — a secret shows a lock and a mask — Edit, Delete; Add variable opens a dialog with Name, Value and a Secret switch; Import .env file opens a file picker, then a preview dialog listing each variable with Secret and Add, a name that exists already with Keep | Replace, and the skipped lines with their reasons), then the login-shell import and the resolution order (moved from Provider keys). Keyboard shortcuts (System): each action is a row with an nsb-shortcut-field (key caps; click, press the keys; Esc cancels, Backspace clears), a Reset icon button when it differs from the default (an empty slot otherwise, so the fields keep one edge), Reset all in the card head (asks first); a combination another action uses shows “Already used by <action>.” under the label with Use here / Cancel; locked keys (Quit, the macOS menu’s ⌘M and ⌃⌘F, /) are disabled with a lock that says why. Runtime &amp; storage → Runtime: State (dot + Starting / Running / Restarting / Needs attention), Version, Source, Last restart, socket, capabilities, and the controls Restart runtime (asks first while sandboxes run), Repair installation (always asks) and Open helper log; the status bar's runtime chip (dot + state) opens this section. Click a section to switch.">
+<section class="screen" id="set" data-note="Settings = Variant A “Sidebar sections” (settings-variants.html): a 220 px sub-navigation with a “Find a setting” filter (filters the list, jumps to the first matching setting and highlights it), grouped headers and the rail's monochrome stroke icons (muted; accent tint + indicator when active); one section at a time on the right as cards of rows — label and help on the left, the control at the right end; text, number, select, slider and segmented controls share one width (--nsb-control-width, 280 px), so a card's controls share one left edge. Everything is saved to $NANOSB_HOME/desktop/settings.json by the app's Rust core; provider key values and secret environment variables live only in the app's encrypted secret store ($NANOSB_HOME/desktop/secrets.vault, XChaCha20-Poly1305, key in secrets.key; never the OS keychain). Provider keys → Secret store: a note on what it protects, Reset secret store (danger confirm; deletes vault and key, every stored key then shows Missing) and Import from Keychain (the one-time import of what earlier versions kept in the Keychain; its result, and the retry when it failed). A store that cannot be read (changed file, missing or wrong key) shows a page notice with the reason and Reset — never an empty list that a save could overwrite. Provider keys → From your login shell: the Import from login shell switch (apps opened from the Dock don't see the shell's variables; it imports known provider key names once at launch, and its result shows under the label). The app-wide environment variables have their own page (5e), not a Settings section. Keyboard shortcuts (System): each action is a row with an nsb-shortcut-field (key caps; click, press the keys; Esc cancels, Backspace clears), a Reset icon button when it differs from the default (an empty slot otherwise, so the fields keep one edge), Reset all in the card head (asks first); a combination another action uses shows “Already used by <action>.” under the label with Use here / Cancel; locked keys (Quit, the macOS menu’s ⌘M and ⌃⌘F, /) are disabled with a lock that says why. Runtime &amp; storage → Runtime: State (dot + Starting / Running / Restarting / Needs attention), Version, Source, Last restart, socket, capabilities, and the controls Restart runtime (asks first while sandboxes run), Repair installation (always asks) and Open helper log; the status bar's runtime chip (dot + state) opens this section. Click a section to switch.">
 <div class="win" data-rail="set">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
@@ -829,7 +852,6 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
         <div class="sgrp">Sandboxes</div>
         <a data-sec="defaults"><svg><use href="#i-box"/></svg>Sandboxes</a>
         <a data-sec="keys" class="on"><svg><use href="#i-key"/></svg>Provider keys</a>
-        <a data-sec="env"><svg><use href="#i-braces"/></svg>Environment</a>
         <div class="sgrp">System</div>
         <a data-sec="storage"><svg><use href="#i-disk"/></svg>Runtime &amp; storage</a>
         <a data-sec="terminal"><svg><use href="#i-terminal"/></svg>Terminal &amp; appearance</a>
@@ -881,26 +903,9 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
           <div class="row"><div class="lab"><label>Encrypted store</label><span class="help mono">~/.nanosandbox/desktop/secrets.vault · 4 values</span></div><span><span class="btn sm ghost danger">Reset secret store</span></span></div>
           <div class="row"><div class="lab"><label>Import from Keychain</label><span class="help">Imported 3 secrets from earlier versions</span></div><span><span class="btn sm ghost">Import from Keychain</span></span></div>
         </div>
-      </div>
-
-      <div class="content" data-sec="env">
-        <div><h2 class="h2">Environment</h2><div class="sub">Variables every new sandbox starts with. Secret values are stored encrypted by Nanosandbox — never shown again, never written in plain text.</div></div>
         <div class="card">
-          <h4>Variables</h4><p class="hint">Passed to every new sandbox. A sandbox's env file and its own variables override them.</p>
-          <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px"><span style="flex:1;font-size:12px;color:var(--text-muted)">3 variables</span><span class="btn sm ghost">Import .env file</span><span class="btn sm ghost">Add variable</span></div>
-          <table style="table-layout:fixed">
-            <thead><tr><th style="width:36%">Name</th><th>Value</th><th style="width:132px"></th></tr></thead>
-            <tbody>
-              <tr><td class="mono">GITHUB_TOKEN</td><td><span class="muted" style="display:inline-flex;align-items:center;gap:4px"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td><td style="text-align:right"><span class="btn sm ghost">Edit</span> <span class="btn sm ghost danger">Delete</span></td></tr>
-              <tr><td class="mono">NODE_ENV</td><td class="mono">development</td><td style="text-align:right"><span class="btn sm ghost">Edit</span> <span class="btn sm ghost danger">Delete</span></td></tr>
-              <tr><td class="mono">HTTP_PROXY</td><td class="mono">http://proxy.internal:3128</td><td style="text-align:right"><span class="btn sm ghost">Edit</span> <span class="btn sm ghost danger">Delete</span></td></tr>
-            </tbody>
-          </table>
-        </div>
-        <div class="card">
-          <h4>Where values come from</h4><p class="hint">Apps opened from the Dock don't see your shell's variables.</p>
-          <div class="row"><div class="lab"><label>Import from login shell</label><span class="help">Runs <span class="mono">$SHELL -l</span> once at launch · known key names only</span></div><span><span class="tog on"></span></span></div>
-          <div class="row"><div class="lab"><label>Resolution order</label><span class="help">Later wins</span></div><span class="mono">app-wide → provider keys (app env → login shell → secret store) → sandbox env file → sandbox variables → --use-env</span></div>
+          <h4>From your login shell</h4><p class="hint">Apps opened from the Dock don't see your shell's variables.</p>
+          <div class="row"><div class="lab"><label>Import from login shell</label><span class="help">Runs <span class="mono">$SHELL -l</span> once at launch · known key names only<br>Imported at launch: OPENROUTER_API_KEY</span></div><span><span class="tog on"></span></span></div>
         </div>
       </div>
 

@@ -235,7 +235,7 @@ Its **Environment** section sets variables for this sandbox only: *Add
 variable* (name, value and a *Secret* switch — a secret is kept in the
 app's encrypted secret store and never shown again) and *Load .env file* (the file stays where it
 is and is read when the sandbox starts). It also lists, collapsed, the
-app-wide variables from Settings → Environment the sandbox inherits. Your
+app-wide variables from the Environment page the sandbox inherits. Your
 own variables are not part of the `/add` line.
 
 Changing a running sandbox's variables (its panel, or `/env KEY=VALUE` in the
@@ -332,9 +332,27 @@ provider keys from Settings → Provider keys instead (the app's secret store, i
 environment or your login shell). With no sandbox running
 there is nothing to list and *Set secret* is disabled.
 
+## Environment
+
+The **Environment** page (the braces icon in the rail, after Secrets) holds the
+variables every new sandbox starts with. Its table shows each variable's name,
+its value (a secret shows a lock and `••••••••`, never its value) and whether
+it is *Secret* or *Plain*, with *Edit* and *Delete* buttons on each row.
+*Add variable* takes a name (letters, digits and `_`; names such as `PATH`,
+`HOME` or `NANOSB_*` are refused), a value (up to 32 KiB) and *Secret* (the
+value goes to the encrypted secret store and is shown as `••••••••` from then
+on; when you edit a secret, leaving the value blank keeps it). *Import .env
+file* reads a `.env` file (`KEY=VALUE`, `export KEY=…`, comments, quotes; up
+to 256 KiB) and shows what it found first: you choose which variables to add,
+which are secret, and for a name you already have, *Keep* or *Replace*; lines
+it cannot read are listed with the reason. *Delete* asks first; tick several
+rows to delete them at once (see *Bulk delete*). When a name is set in several
+places, the later one wins: app-wide variables, provider keys, the sandbox's
+env file, the sandbox's own variables, `--use-env`.
+
 ## Bulk delete
 
-Sandboxes, Images, Volumes and Secrets have a checkbox in the first column of
+Sandboxes, Images, Volumes, Secrets and Environment have a checkbox in the first column of
 each row, and one in the header to select every row. While rows are selected the page
 head shows **N selected · Delete · Clear**. Space ticks the focused row and
 ⌘A (Ctrl+A on Linux) selects every row in the table.
@@ -382,8 +400,8 @@ matching setting and highlights it. Everything you change is saved at once in
   key, unset it in your shell). *Import from
   login shell* (off by default) runs your login shell once at launch
   (`$SHELL -l -c 'env -0'`, 3 s timeout) and takes only the provider key names
-  the app knows from it, nothing else (the switch is in Settings →
-  Environment). New sandboxes look for a key in the app's environment, then
+  the app knows from it, nothing else (the switch is the last card, *From
+  your login shell*; its last result shows under it). New sandboxes look for a key in the app's environment, then
   the login shell, then the secret store. The **Secret store** card below
   the keys shows where the store is (`~/.nanosandbox/desktop/secrets.vault`,
   its key in `secrets.key`). It protects against accidental exposure — the
@@ -398,17 +416,6 @@ matching setting and highlights it. Everything you change is saved at once in
   keeps working meanwhile); if that fails you're told, and **Import from
   Keychain** tries again. Without a keychain (Linux with no Secret Service)
   there is simply nothing to import.
-- **Environment** — variables every new sandbox starts with. *Add variable*
-  takes a name (letters, digits and `_`; names such as `PATH`, `HOME` or
-  `NANOSB_*` are refused), a value (up to 32 KiB) and *Secret* (the value
-  goes to the encrypted secret store and is shown as `••••••••` from then on). *Import
-  .env file* reads a `.env` file (`KEY=VALUE`, `export KEY=…`, comments,
-  quotes; up to 256 KiB) and shows what it found first: you choose which
-  variables to add, which are secret, and for a name you already have,
-  *Keep* or *Replace*; lines it cannot read are listed with the reason.
-  *Import from login shell* is here too. When a name is set in several
-  places, the later one wins: app-wide variables, provider keys, the
-  sandbox's env file, the sandbox's own variables, `--use-env`.
 - **Runtime & storage** — the runtime the app is connected to (state,
   version, protocol, whether the app started it or it was already running,
   last restart, socket, capabilities; the runtime is shared with the CLI, TUI

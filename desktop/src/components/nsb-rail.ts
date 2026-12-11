@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing, type SVGTemplateResult } from "lit";
 import { boxSizing } from "../styles/shared";
 import { ICONS } from "./icons";
 
-export type ViewKey = "workspace" | "sandboxes" | "images" | "volumes" | "secrets" | "settings";
+export type ViewKey = "workspace" | "sandboxes" | "images" | "volumes" | "secrets" | "environment" | "settings";
 
 interface RailItem {
   key: ViewKey;
@@ -15,7 +15,8 @@ export const RAIL_ITEMS: readonly RailItem[] = [
   { key: "sandboxes", title: "Sandboxes", icon: ICONS.box },
   { key: "images", title: "Images", icon: ICONS.layers },
   { key: "volumes", title: "Volumes", icon: ICONS.disk },
-  { key: "secrets", title: "Secrets", icon: ICONS.key }
+  { key: "secrets", title: "Secrets", icon: ICONS.key },
+  { key: "environment", title: "Environment", icon: ICONS.braces }
 ];
 
 export const SETTINGS_ITEM: RailItem = { key: "settings", title: "Settings", icon: ICONS.gear };

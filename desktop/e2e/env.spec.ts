@@ -1,26 +1,28 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openScreen } from "./support/app";
 
-/** Open Settings → Environment. */
+/** Open the Environment page from the rail. */
 async function openEnv(page: Page): Promise<ReturnType<Page["locator"]>> {
-  await page.addInitScript(() => window.localStorage.setItem("nsb.settings.section", "env"));
-  await openScreen(page, "settings");
-  const view = page.locator("nsb-settings");
+  await openScreen(page, "sb");
+  await page.locator("nsb-rail").getByRole("button", { name: "Environment" }).click();
+  const view = page.locator("nsb-environment");
   await expect(view.getByRole("heading", { name: "Environment" })).toBeVisible();
   return view;
 }
 
-test("add_an_app_wide_variable_and_never_see_a_secret", async ({ page }) => {
-  const view = await openEnv(page);
-  const vars = view.getByRole("region", { name: "Variables" });
-  await expect(vars.locator('table[aria-label="Variables"] tbody tr')).toHaveCount(3);
-  // A secret shows a lock and a mask, never its value.
-  await expect(vars.locator('table[aria-label="Variables"] > tbody > tr').first()).toContainText("GITHUB_TOKEN");
-  await expect(vars.locator('table[aria-label="Variables"] > tbody > tr').first()).toContainText("••••••••");
-  await expect(view.getByRole("region", { name: "Where values come from" })).toContainText("app-wide → provider keys (app env → login shell → secret store) → sandbox env file → sandbox variables → --use-env");
-  await expect(view.getByRole("switch", { name: "Import from login shell" })).toHaveAttribute("aria-checked", "true");
+const rows = (view: ReturnType<Page["locator"]>) => view.locator('table[aria-label="Variables"] > tbody > tr');
 
-  await vars.getByRole("button", { name: "Add variable" }).click();
+test("environment_page_adds_edits_and_deletes_and_never_shows_a_secret", async ({ page }) => {
+  const view = await openEnv(page);
+  await expect(rows(view)).toHaveCount(3);
+  await expect(view.locator(".sub")).toHaveText("3 variables · 1 secret");
+  // A secret shows a lock and a mask, never its value.
+  await expect(rows(view).first()).toContainText("GITHUB_TOKEN");
+  await expect(rows(view).first()).toContainText("••••••••");
+  await expect(rows(view).first()).toContainText("Secret");
+
+  // Add (a secret).
+  await view.getByRole("button", { name: "Add variable" }).click();
   const form = page.locator("nsb-dialog.var-form");
   await expect(form).toHaveJSProperty("open", true);
   await form.locator("nsb-text-field.name input").fill("PATH");
@@ -33,14 +35,35 @@ test("add_an_app_wide_variable_and_never_see_a_secret", async ({ page }) => {
   await form.locator("nsb-button", { hasText: "Add variable" }).click();
   await expect(form).toHaveJSProperty("open", false);
   await expect(page.locator("nsb-toaster nsb-toast")).toContainText("API_TOKEN added; its value is in the encrypted secret store");
-  await expect(vars.locator('table[aria-label="Variables"] > tbody > tr')).toHaveCount(4);
+  await expect(rows(view)).toHaveCount(4);
+  await expect(view.locator(".sub")).toHaveText("4 variables · 2 secret");
   await expect(view).not.toContainText("tok-typed-secret");
+
+  // Edit a plain value.
+  await view.getByRole("button", { name: "Edit NODE_ENV" }).click();
+  await expect(form).toHaveJSProperty("open", true);
+  await expect(form).toHaveJSProperty("heading", "Edit NODE_ENV");
+  const plain = form.getByRole("textbox", { name: "Value for NODE_ENV" });
+  await expect(plain).toHaveValue("development");
+  await plain.fill("production");
+  await form.locator("nsb-button", { hasText: "Save" }).click();
+  await expect(form).toHaveJSProperty("open", false);
+  await expect(rows(view).filter({ hasText: "NODE_ENV" })).toContainText("production");
+
+  // Delete asks first, in the kit's danger dialog.
+  await view.getByRole("button", { name: "Delete HTTP_PROXY" }).click();
+  const confirm = page.getByRole("alertdialog", { name: "Delete HTTP_PROXY?" });
+  await expect(confirm).toBeVisible();
+  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Delete" }).click();
+  await expect(confirm).toBeHidden();
+  await expect(page.locator("nsb-toaster nsb-toast").filter({ hasText: "HTTP_PROXY deleted" })).toBeVisible();
+  await expect(rows(view)).toHaveCount(3);
+  await expect(rows(view).filter({ hasText: "HTTP_PROXY" })).toHaveCount(0);
 });
 
-test("import_a_dotenv_file_with_a_preview", async ({ page }) => {
+test("environment_page_imports_a_dotenv_file_with_a_preview", async ({ page }) => {
   const view = await openEnv(page);
-  const vars = view.getByRole("region", { name: "Variables" });
-  await vars.getByRole("button", { name: "Import .env file" }).click();
+  await view.getByRole("button", { name: "Import .env file" }).click();
   const preview = page.locator("nsb-dialog.import");
   await expect(preview).toHaveJSProperty("open", true);
   await expect(preview).toContainText("/Users/me/devdone-labs/nanosandbox/.env");
@@ -52,9 +75,24 @@ test("import_a_dotenv_file_with_a_preview", async ({ page }) => {
   await preview.locator("nsb-button", { hasText: "Save 3 variables" }).click();
   await expect(preview).toHaveJSProperty("open", false);
   await expect(page.locator("nsb-toaster nsb-toast")).toContainText("Imported 3 variables");
-  await expect(vars.locator('table[aria-label="Variables"] > tbody > tr')).toHaveCount(5);
-  await expect(vars.locator('table[aria-label="Variables"] > tbody > tr').filter({ hasText: "NODE_ENV" })).toContainText("production");
-  await expect(vars.locator('table[aria-label="Variables"] > tbody > tr').filter({ hasText: "OPENAI_API_KEY" })).toContainText("••••••••");
+  await expect(rows(view)).toHaveCount(5);
+  await expect(rows(view).filter({ hasText: "NODE_ENV" })).toContainText("production");
+  await expect(rows(view).filter({ hasText: "OPENAI_API_KEY" })).toContainText("••••••••");
+});
+
+test("environment_page_bulk_deletes_after_one_confirm", async ({ page }) => {
+  const view = await openEnv(page);
+  await view.getByRole("checkbox", { name: "Select NODE_ENV" }).click();
+  await view.getByRole("checkbox", { name: "Select HTTP_PROXY" }).click();
+  const bar = view.getByRole("group", { name: "Selection" });
+  await expect(bar).toContainText("2 selected");
+  await bar.getByRole("button", { name: "Delete" }).click();
+  const confirm = page.getByRole("alertdialog", { name: "Delete 2 variables?" });
+  await expect(confirm).toBeVisible();
+  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Delete" }).click();
+  await expect(page.locator("nsb-toaster nsb-toast")).toContainText("2 variables removed");
+  await expect(rows(view)).toHaveCount(1);
+  await expect(bar).toHaveCount(0);
 });
 
 test("create_a_sandbox_with_its_own_variable_and_see_it_listed", async ({ page }) => {
@@ -108,6 +146,15 @@ test("panel_env_sheet_adds_a_sandbox_variable", async ({ page }) => {
   await expect(env.getByRole("button", { name: "Apply and recreate" })).toBeVisible();
   await expect(page.locator("nsb-toaster nsb-toast")).toContainText("API_URL added");
   await expect(drawer.locator(".counts")).toContainText("Env 5");
+});
+
+// Parity capture of the Environment page (NSB_PARITY=1; sketch screen 5e).
+test("parity_env_app", async ({ page }) => {
+  test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
+  await openScreen(page, "env");
+  await expect(rows(page.locator("nsb-environment"))).toHaveCount(3);
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: "design/parity/env-app.png" });
 });
 
 // Parity capture of the sheet's Environment section (NSB_PARITY=1).

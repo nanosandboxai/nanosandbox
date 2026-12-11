@@ -8,7 +8,7 @@ import type { EnvImportPreview } from "./bindings/EnvImportPreview";
 import type { EnvInput } from "./bindings/EnvInput";
 import type { SandboxEnv } from "./bindings/SandboxEnv";
 
-// ── app-wide (Settings → Environment) ───────────────────────────────────
+// ── app-wide (the Environment page) ────────────────────────────────────
 
 export function envVarsGet(): Promise<AppEnv> {
   return call<AppEnv>("env_vars_get");

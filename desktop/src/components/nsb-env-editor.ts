@@ -72,6 +72,18 @@ interface Choice {
   secret: boolean;
 }
 
+/**
+ * How a variable's value shows in a table: a secret a lock and the mask
+ * (never its value), a secret whose value left the store says so, a name
+ * read from an env file says where it is, a plain value in mono.
+ */
+export function renderEnvValue(r: EnvRow, store: string) {
+  if (r.missing) return html`<span class="secret missing">${barIcon("lock", "i sm")}Value missing — set it again</span>`;
+  if (r.secret) return html`<span class="secret" title="Secret: stored in the ${store}">${barIcon("lock", "i sm")}${SECRET_MASK}</span>`;
+  if (r.source === "File") return html`<span class="tag">from the file</span>`;
+  return html`<span class="mono" title=${r.value ?? ""}>${r.value ?? ""}</span>`;
+}
+
 /** A respondable event's detail and the work the host handed back. */
 function respondable<T extends object>(fields: T): { detail: T & Respond; work: () => Promise<unknown> | null } {
   let work: Promise<unknown> | null = null;
@@ -108,6 +120,9 @@ function respondable<T extends object>(fields: T): { detail: T & Respond; work: 
  * - `fileLabel: string` — the file action's label ("Import .env file", "Load .env file"); empty hides it.
  * - `store: string` — where secret values go ("encrypted secret store").
  * - `confirmDeletes: boolean` — ask before Delete (default true).
+ * - `dialogsOnly: boolean` — draw only the Add / Edit and import dialogs (the
+ *   Environment page draws its own table and calls {@link NsbEnvEditor.openAdd},
+ *   {@link NsbEnvEditor.openEdit} and {@link NsbEnvEditor.showImport}).
  *
  * Events (bubbling, composed; each detail has `respondWith(promise)`, see {@link Respond}):
  * - `nsb-env-add`, `nsb-env-edit` — {@link EnvChangeDetail}.
@@ -129,6 +144,7 @@ export class NsbEnvEditor extends LitElement {
     fileLabel: { attribute: "file-label" },
     store: {},
     confirmDeletes: { type: Boolean, attribute: "confirm-deletes" },
+    dialogsOnly: { type: Boolean, attribute: "dialogs-only" },
     form: { state: true },
     editing: { state: true },
     deleting: { state: true },
@@ -151,6 +167,7 @@ export class NsbEnvEditor extends LitElement {
   fileLabel = "";
   store = "encrypted secret store";
   confirmDeletes = true;
+  dialogsOnly = false;
 
   form: VarForm | null = null;
   editing = false;
@@ -457,10 +474,7 @@ export class NsbEnvEditor extends LitElement {
   // ── Render ──────────────────────────────────────────────────────────
 
   private renderValue(r: EnvRow) {
-    if (r.missing) return html`<span class="secret missing">${barIcon("lock")}Value missing — set it again</span>`;
-    if (r.secret) return html`<span class="secret" title="Secret: stored in the ${this.store}">${barIcon("lock")}${SECRET_MASK}</span>`;
-    if (r.source === "File") return html`<span class="tag">from the file</span>`;
-    return html`<span class="mono" title=${r.value ?? ""}>${r.value ?? ""}</span>`;
+    return renderEnvValue(r, this.store);
   }
 
   private renderOwn() {
@@ -623,6 +637,7 @@ export class NsbEnvEditor extends LitElement {
   }
 
   render() {
+    if (this.dialogsOnly) return html`${this.renderForm()} ${this.renderImport()}`;
     const n = this.own.length;
     return html`<div class="bar">
         <span class="count muted">${n === 0 ? "" : n === 1 ? "1 variable" : `${n} variables`}</span>

@@ -105,7 +105,7 @@ export class NsbNewAgent extends LitElement {
   busy = false;
   allAgents = false;
   adding = false;
-  /** Settings → Environment's variables (every new sandbox gets them). */
+  /** The Environment page's variables (every new sandbox gets them). */
   appEnv: EnvRow[] = [];
   /** The env file's variable names (its values stay in the file). */
   fileEnv: EnvRow[] = [];

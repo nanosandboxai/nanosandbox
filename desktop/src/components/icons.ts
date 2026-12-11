@@ -63,6 +63,7 @@ export const BAR_ICONS = {
   chevRight: svg`<path d="m6.5 4.5 3.5 3.5-3.5 3.5"/>`,
   chevLeft: svg`<path d="m9.5 4.5-3.5 3.5 3.5 3.5"/>`,
   lock: svg`<rect x="3.5" y="7" width="9" height="6.5" rx="1.3"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>`,
+  edit: svg`<path d="M10.5 3.2 12.8 5.5 6 12.3H3.7V10z"/><path d="m9.2 4.5 2.3 2.3"/>`,
   reset: svg`<path d="M2.7 8a5.3 5.3 0 1 0 1.5-3.8L2.7 5.7"/><path d="M2.7 2.7v3h3"/>`,
   // panel-variants.html (variant C's actions bar).
   diff: svg`<path d="M5 3v6M2 6h6M3 13h6M11 3v10"/>`,
