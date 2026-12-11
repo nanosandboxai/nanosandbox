@@ -516,7 +516,10 @@ for the controls):
 - A sandbox is never removed while its VM may still run: the runtime's
   `stop` only asks for a shutdown and its `remove` deletes the sandbox
   folder (socket, state) at once. `sandbox_stop_and_remove` (and the row's
-  Remove, `sandbox_action remove`, which takes the same path;
+  Remove, `sandbox_action remove`, and **Prune stopped**,
+  `sandboxes_prune_stopped`, which take the same path, so a pruned
+  sandbox's clones are saved under its `nanosb.branch` label before its
+  config goes;
   `desktop/src-tauri/src/remove.rs`) stops a sandbox that is not stopped
   (running, starting, paused), waits until the runtime reports it stopped
   (at most 30 s; past that it removes nothing and says "… is still stopping,

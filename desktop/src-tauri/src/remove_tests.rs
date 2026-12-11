@@ -462,3 +462,94 @@ fn notes_of_saved_panes_are_kept_when_a_later_save_fails() {
         "and given back to its pane"
     );
 }
+
+// Prune stopped: each candidate goes through the safe remove (no stop for a
+// stopped one), its config-named clone is saved under its `nanosb.branch`
+// label (never a `-moved-` ref the next launch would make), and a failed
+// save keeps that sandbox and goes on with the next.
+#[test]
+fn prune_saves_each_stopped_sandbox_under_its_label_and_goes_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    std::fs::write(src.join("README"), "hi").unwrap();
+    git(&src, &["add", "README"]);
+    git(&src, &["commit", "-q", "-m", "init"]);
+    let src = src.canonicalize().unwrap();
+    let clones_root = tmp.path().join("clones");
+    let clone_for = |id: &str, branch: &str| {
+        let mut pm = sandbox::ProjectMount::detect(&src).unwrap();
+        let c = pm
+            .setup_in(
+                &clones_root,
+                id,
+                &sandbox::BranchStrategy::Named(branch.into()),
+            )
+            .unwrap();
+        std::fs::write(c.join("agent-work.txt"), id).unwrap();
+        c
+    };
+    let hand = clone_for("prn00001", "feature/x");
+    let busy = clone_for("prn00002", "feature/y");
+    let root = tmp.path().join("sandboxes");
+    for (name, clone, branch) in [("hand", &hand, "feature/x"), ("busy", &busy, "feature/y")] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        std::fs::write(
+            root.join(name).join("config.json"),
+            format!(
+                "{{\"mounts\":[\"{}:/workspace\"],\"labels\":{{\"nanosb.branch\":\"{branch}\"}}}}",
+                clone.display()
+            ),
+        )
+        .unwrap();
+    }
+    let dir = clones_root.clone();
+    let clones_dir = move |_: &Path| dir.clone();
+    let referenced = HashSet::new();
+    let projects = [src.clone()];
+    // A TUI session still has `busy`'s clone open.
+    let busy_clone = busy.clone();
+    let sessions = move |_: &Path| -> Result<Vec<PathBuf>, String> { Ok(vec![busy_clone.clone()]) };
+    let scan = CloneScan {
+        sandboxes_root: &root,
+        projects: &projects,
+        referenced: &referenced,
+        clones_dir: &clones_dir,
+        sessions: &sessions,
+    };
+    let calls = RefCell::new(Vec::new());
+    let report = crate::commands::sandboxes::prune_with(vec!["busy".into(), "hand".into()], |n| {
+        let ops = FakeOps::new(SandboxRowState::Stopped);
+        let r = stop_and_remove(&ops, n, STOP_WAIT, &mut || {
+            save_config_clones(&scan, n, &mut Vec::new())
+        });
+        calls
+            .borrow_mut()
+            .push((n.to_string(), ops.calls.borrow().clone()));
+        r.map(|_| ())
+    });
+    assert_eq!(report.removed, vec!["hand"]);
+    assert_eq!(report.failed.len(), 1);
+    assert_eq!(report.failed[0].name, "busy");
+    assert_eq!(
+        *calls.borrow(),
+        vec![
+            ("busy".to_string(), vec!["state".to_string()]),
+            (
+                "hand".to_string(),
+                vec!["state".to_string(), "remove".to_string()]
+            ),
+        ]
+    );
+    // The work is where Resume reads it, not under `-moved-`.
+    git(
+        &src,
+        &["cat-file", "-e", "refs/nanosb/feature/x:agent-work.txt"],
+    );
+    assert!(git(&src, &["for-each-ref", "refs/nanosb/"])
+        .lines()
+        .all(|l| !l.contains("-moved-")));
+    assert!(!hand.exists());
+    assert!(busy.exists(), "a failed save keeps the clone");
+}

@@ -298,18 +298,16 @@ pub async fn sandbox_stop_and_remove(app: AppHandle, name: String) -> Result<(),
 }
 
 /// Remove every stopped/error sandbox, one after another, reporting each
-/// failure rather than stopping at the first.
+/// failure rather than stopping at the first. Each goes through
+/// [`remove_sandbox`] (never a bare remove): its pane clone and the clones
+/// its saved config names are saved first, with its `nanosb.branch` label,
+/// before the config goes; its panes close and its env is forgotten.
 #[tauri::command]
 pub async fn sandboxes_prune_stopped(app: AppHandle) -> Result<PruneReport, ApiError> {
     blocking(move || {
         let (client, _) = connect(&app)?;
         let names = prune_candidates(&rows_from_infos(&client.list(true)?));
-        let report = prune_with(names, |n| {
-            client.sandbox(n).remove(false).map_err(ApiError::from)
-        });
-        for name in &report.removed {
-            super::env::forget_sandbox_env(&app, name);
-        }
+        let report = prune_with(names, |n| remove_sandbox(&app, &client, n));
         app.state::<Watchers>().nudge();
         Ok(report)
     })
