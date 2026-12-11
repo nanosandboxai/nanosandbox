@@ -1034,6 +1034,17 @@ fn copy_loose_items_capped(
     skipped
 }
 
+/// The branch checked out in the clone at `clone_path`, if it can be read
+/// (a detached or unreadable HEAD is `None`).
+pub fn clone_branch(clone_path: &Path) -> Option<String> {
+    let repo = git2::Repository::open(clone_path).ok()?;
+    let head = repo.head().ok()?;
+    if !head.is_branch() {
+        return None;
+    }
+    head.shorthand().ok().map(str::to_string)
+}
+
 /// Resolve a unique branch name by appending `-2`, `-3`, etc. if the desired name already exists.
 fn resolve_branch_name(repo_path: &Path, desired: &str) -> String {
     let repo = match git2::Repository::open(repo_path) {
@@ -1899,30 +1910,64 @@ impl ProjectMount {
                 })?;
                 let base_branch = base_branch.clone();
 
+                // Each sub-clone's real checked-out branch (what its teardown
+                // fetches), read before anything changes: a name made unique
+                // in the source (`-2`) would not exist in the clone, and a
+                // recreate would resume from, and later write to, that other
+                // name's ref.
+                let mut names = Vec::new();
                 for repo in repos {
-                    let branch_name = resolve_branch_name(&repo.absolute_path, &base_branch);
                     let clone_path = clone_base.join(&repo.relative_path);
-                    let source = git2::Repository::open(&repo.absolute_path).map_err(|e| {
-                        let msg = format!("git2 open failed: {}", e);
+                    let name = clone_branch(&clone_path).ok_or_else(|| {
+                        let msg = format!(
+                            "cannot read the branch of the clone of {}",
+                            repo.relative_path.display()
+                        );
                         warn!(
-                            "create_source_branch_and_fetch: {} (repo={})",
+                            "create_source_branch_and_fetch: {} (clone={}, base={})",
                             msg,
-                            repo.absolute_path.display()
+                            clone_path.display(),
+                            base_branch
                         );
                         msg
                     })?;
-
-                    let nanosb_ref = branch_to_nanosb_ref(&branch_name);
-                    let clone_url = clone_path.to_string_lossy();
-                    if let Ok(mut remote) = source.remote_anonymous(&clone_url) {
-                        let refspec = format!("+refs/heads/{}:{}", branch_name, nanosb_ref);
-                        let _ = remote.fetch(&[&refspec], None, None);
-                    }
-
-                    self.created_branches
-                        .push((repo.absolute_path.clone(), branch_name));
+                    names.push(name);
                 }
+
+                let mut failed = Vec::new();
+                for (repo, branch_name) in repos.iter().zip(&names) {
+                    let clone_path = clone_base.join(&repo.relative_path);
+                    let nanosb_ref = branch_to_nanosb_ref(branch_name);
+                    let refspec = format!("+refs/heads/{}:{}", branch_name, nanosb_ref);
+                    let fetched = git2::Repository::open(&repo.absolute_path)
+                        .and_then(|source| {
+                            source
+                                .remote_anonymous(&clone_path.to_string_lossy())?
+                                .fetch(&[&refspec], None, None)
+                        })
+                        .map_err(|e| e.to_string());
+                    if let Err(e) = fetched {
+                        warn!(
+                            "create_source_branch_and_fetch: fetch failed: {} (repo={}, branch={}, ref={})",
+                            e,
+                            repo.absolute_path.display(),
+                            branch_name,
+                            nanosb_ref
+                        );
+                        failed.push(format!("{}: {}", repo.relative_path.display(), e));
+                    }
+                }
+                // The names are the clones' own, so they are recorded even
+                // when a fetch failed (the teardown fetches them again).
+                self.created_branches = repos
+                    .iter()
+                    .map(|r| r.absolute_path.clone())
+                    .zip(names)
+                    .collect();
                 self.deferred_branch = None;
+                if !failed.is_empty() {
+                    return Err(format!("git fetch failed for {}", failed.join("; ")));
+                }
             }
 
             ProjectLayout::NoGit => {}
@@ -3201,6 +3246,44 @@ mod tests {
             Some("nanosb/same0001")
         );
         pm.teardown().unwrap();
+    }
+
+    /// A deferred `/sync` records each sub-clone's real branch: where the
+    /// source has a local `feature/x`, it used to record `feature/x-2` (a
+    /// name the clone never had) and a recreate would then resume from that
+    /// other name's ref. Another sandbox's `refs/nanosb/feature/x-2` is
+    /// never touched.
+    #[test]
+    fn deferred_sync_records_the_clones_real_branch_names() {
+        let _home = TestHome::new();
+        let (multi, a, b, _other) = suffixed_multi_repo();
+        git_in(&b, &["update-ref", "refs/nanosb/feature/x-2", "main"]);
+        let kept = rev(&b, "refs/nanosb/feature/x-2").unwrap();
+        let mut pm = ProjectMount::detect(multi.path()).unwrap();
+        let base = pm
+            .setup_deferred("sync0001", &BranchStrategy::Named("feature/x".into()))
+            .unwrap();
+        std::fs::write(base.join("repo-a/a.txt"), "a").unwrap();
+        git_in(&base.join("repo-a"), &["add", "a.txt"]);
+        git_in(&base.join("repo-a"), &["commit", "-q", "-m", "a"]);
+        pm.create_source_branch_and_fetch().unwrap();
+        let canon = |p: &Path| p.canonicalize().unwrap();
+        assert_eq!(
+            pm.created_branches,
+            vec![
+                (canon(&a), "feature/x".to_string()),
+                (canon(&b), "feature/x".to_string()),
+            ]
+        );
+        assert!(pm.deferred_branch.is_none());
+        assert_eq!(
+            rev(&a, "refs/nanosb/feature/x"),
+            rev(&base.join("repo-a"), "HEAD"),
+            "the sync really fetched"
+        );
+        assert_eq!(rev(&b, "refs/nanosb/feature/x-2").unwrap(), kept);
+        pm.teardown().unwrap();
+        assert_eq!(rev(&b, "refs/nanosb/feature/x-2").unwrap(), kept);
     }
 
     #[test]
