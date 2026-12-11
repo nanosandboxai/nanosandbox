@@ -14,11 +14,7 @@ use sha2::{Digest, Sha256};
 /// Root directory for snapshots: `$NANOSB_HOME/snapshots` (default
 /// `~/.nanosandbox/snapshots`).
 pub fn snapshots_root() -> PathBuf {
-    if let Ok(dir) = std::env::var("NANOSB_HOME") {
-        return PathBuf::from(dir).join("snapshots");
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".nanosandbox").join("snapshots")
+    nanosb_platform::sys::nanosb_home().join("snapshots")
 }
 
 /// Typed snapshot error, mapped to a protocol code at the verb boundary.

@@ -12,17 +12,13 @@ pub const SUPERVISOR_START_TIMEOUT_SECS: u64 = 300;
 
 /// Host directory holding the cross-compiled guest binaries (exec agent).
 ///
-/// Resolution order: `NANOSB_GUEST_BIN_DIR`, then `$NANOSB_HOME/guest-bin`,
-/// then `~/.nanosandbox/guest-bin`.
+/// Resolution order: `NANOSB_GUEST_BIN_DIR`, then `<nanosb home>/guest-bin`
+/// (see [`nanosb_platform::sys::nanosb_home`]).
 pub fn guest_bin_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("NANOSB_GUEST_BIN_DIR") {
         return PathBuf::from(dir);
     }
-    if let Ok(dir) = std::env::var("NANOSB_HOME") {
-        return PathBuf::from(dir).join("guest-bin");
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".nanosandbox").join("guest-bin")
+    nanosb_platform::sys::nanosb_home().join("guest-bin")
 }
 
 /// Path to the guest exec-agent binary for the host architecture, if staged.
