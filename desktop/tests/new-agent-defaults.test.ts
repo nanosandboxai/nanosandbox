@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentOption } from "../src/ipc/bindings/AgentOption";
 import type { SandboxDefaults } from "../src/ipc/bindings/SandboxDefaults";
+import type { RuntimeFiles } from "../src/ipc/bindings/RuntimeFiles";
 import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 import "../src/components/nsb-new-agent";
 import type { NsbNewAgent } from "../src/components/nsb-new-agent";
@@ -37,8 +38,12 @@ let picked: string | null = null;
 /** The options the folder picker was opened with. */
 let pickerOptions: Record<string, unknown> | null = null;
 
+/** What `runtime_files` answers (no problem by default). */
+let files: RuntimeFiles = { problems: [], fix: "", can_repair: false };
+
 async function mount(d: SandboxDefaults | null, initial = {}, status: (project: string) => string = () => "git, clean"): Promise<El> {
   stubIpc({
+    runtime_files: () => files,
     agents_catalog: () => CATALOG,
     agent_add_command: () => "/add",
     project_status: (args) => status(String(args.project)),
@@ -175,6 +180,48 @@ describe("new sandbox defaults", () => {
     await el.updateComplete;
     expect(el.req.use_env).toContain("MY_TOKEN");
     expect(root?.querySelector("nsb-text-field.addkey")).toBeNull();
+  });
+});
+
+describe("missing runtime files", () => {
+  const agent = "The runtime files are incomplete: exec-agent is missing from /h/guest-bin.";
+  const fix = "Copy it from an installed runtime (~/.nanosandbox) or run scripts/install.sh.";
+  const create = (el: El) => el.shadowRoot?.querySelector<HTMLButtonElement>("footer .btn.primary") ?? null;
+
+  it("create_waits_for_a_missing_exec_agent_only_in_interactive_mode", async () => {
+    files = { problems: [{ file: "exec-agent", reason: agent, interactive_only: true }], fix, can_repair: false };
+    try {
+      const el = await mount(defaults());
+      await vi.waitFor(() => expect(el.files).not.toBeNull());
+      await el.updateComplete;
+      expect(create(el)?.disabled).toBe(true);
+      expect(create(el)?.title).toBe(`${agent} ${fix}`);
+      expect(el.shadowRoot?.querySelector(".error.files")?.textContent).toBe(`${agent} ${fix}`);
+      await el.submit();
+      expect(ipcCalls).not.toContain("agent_create");
+      // A headless sandbox has no terminal: it does not need the exec agent.
+      el.shadowRoot?.querySelector<NsbSegmented>("nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
+      await el.updateComplete;
+      expect(el.shadowRoot?.querySelector(".error.files")).toBeNull();
+      expect(create(el)?.title).not.toContain("exec-agent");
+    } finally {
+      files = { problems: [], fix: "", can_repair: false };
+    }
+  });
+
+  it("a_missing_libkrunfw_blocks_every_mode", async () => {
+    const lib = "The runtime files are incomplete: libkrunfw (libkrunfw.5.dylib) is missing from /h/libs.";
+    files = { problems: [{ file: "libkrunfw", reason: lib, interactive_only: false }], fix, can_repair: false };
+    try {
+      const el = await mount(defaults());
+      await vi.waitFor(() => expect(el.files).not.toBeNull());
+      el.shadowRoot?.querySelector<NsbSegmented>("nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
+      await el.updateComplete;
+      expect(create(el)?.disabled).toBe(true);
+      expect(el.shadowRoot?.querySelector(".error.files")?.textContent).toBe(`${lib} ${fix}`);
+    } finally {
+      files = { problems: [], fix: "", can_repair: false };
+    }
   });
 });
 

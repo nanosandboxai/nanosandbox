@@ -20,7 +20,9 @@ const boot = vi.hoisted(() => ({
   info: null as Record<string, unknown> | null,
   /** `runtime_info`'s `fresh` argument, per call. */
   infoFresh: [] as boolean[],
-  onRuntimeState: null as ((s: unknown) => void) | null
+  onRuntimeState: null as ((s: unknown) => void) | null,
+  /** `runtime_files`: the missing runtime files (none by default). */
+  files: { problems: [], fix: "", can_repair: false } as Record<string, unknown>
 }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => boot.dialog }));
@@ -50,6 +52,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     runtimeLogOpen: async () => {
       boot.runtimeCalls.push("log");
     },
+    runtimeFiles: async () => boot.files,
     runtimeInfo: async (fresh?: boolean) => {
       boot.infoFresh.push(fresh ?? false);
       if (!boot.info) throw { code: "RuntimeUnavailable", message: "no info" };
@@ -235,6 +238,57 @@ describe("nsb-shell", () => {
     boot.next = bootstrapFixture();
     el.applyRuntimeState({ kind: "Running" });
     await vi.waitFor(() => expect(el.bootstrap).not.toBeNull());
+    el.remove();
+  });
+
+  it("missing_runtime_files_show_a_banner_with_the_fix_while_the_runtime_runs", async () => {
+    const reason = "The runtime files are incomplete: exec-agent is missing from /h/.nanosandbox-dev/guest-bin.";
+    const copy = "Copy it from an installed runtime (~/.nanosandbox) or run scripts/install.sh.";
+    boot.files = { problems: [{ file: "exec-agent", reason, interactive_only: true }], fix: copy, can_repair: false };
+    boot.next = bootstrapFixture();
+    boot.runtimeCalls = [];
+    try {
+      const el = await mount();
+      el.applyRuntimeState({ kind: "Running" });
+      await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".banner")).not.toBeNull());
+      const banner = el.shadowRoot?.querySelector<HTMLElement>(".banner");
+      expect(banner?.querySelector(".msg")?.textContent?.replace(/\s+/g, " ").trim()).toBe(`Sandboxes cannot start: ${reason}`);
+      expect(banner?.querySelector("pre")?.textContent).toContain(copy);
+      // A dev build (no bundle): the action opens Settings → Runtime & storage.
+      const buttons = [...(banner?.querySelectorAll<HTMLElement>("nsb-button") ?? [])];
+      expect(buttons.map((b) => b.textContent?.trim())).toEqual(["Open runtime settings"]);
+      // The runtime itself is fine: no "Runtime needs attention" or "Runtime unavailable".
+      expect(text(el)).not.toMatch(/needs attention|unavailable|could not be reached/);
+      // With a bundle: Repair installation, through the confirm.
+      boot.files = { ...boot.files, fix: "Repair the installation (Settings → Runtime & storage).", can_repair: true };
+      await el.loadRuntimeFiles();
+      await el.updateComplete;
+      const repair = el.shadowRoot?.querySelector<HTMLElement>(".banner nsb-button");
+      expect(repair?.textContent?.trim()).toBe("Repair installation");
+      repair?.click();
+      const dialog = el.shadowRoot?.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.runtime-confirm");
+      await vi.waitFor(() => expect(dialog?.open).toBe(true));
+      // Fixed: a repair checks again and the banner goes.
+      boot.files = { problems: [], fix: "", can_repair: true };
+      dialog?.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
+      await vi.waitFor(() => expect(boot.runtimeCalls).toEqual(["repair"]));
+      await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".banner")).toBeNull());
+      el.remove();
+    } finally {
+      boot.files = { problems: [], fix: "", can_repair: false };
+    }
+  });
+
+  it("a_notifications_repair_installation_runs_the_banners_confirm", async () => {
+    boot.next = bootstrapFixture();
+    boot.runtimeCalls = [];
+    const el = await mount();
+    const { requestRepair } = await import("../src/errors");
+    requestRepair();
+    const dialog = el.shadowRoot?.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.runtime-confirm");
+    await vi.waitFor(() => expect(dialog?.open).toBe(true));
+    expect(dialog?.getAttribute("heading")).toBe("Repair the installation?");
+    dialog?.dispatchEvent(new CustomEvent("close", { detail: { value: "cancel" } }));
     el.remove();
   });
 

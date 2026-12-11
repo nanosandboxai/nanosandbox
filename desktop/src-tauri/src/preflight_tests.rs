@@ -59,10 +59,11 @@ fn healthy(home: &Path) -> PathBuf {
     write(&exe, b"#!/bin/sh\n", 0o755);
     write(&home.join("bin/gvproxy"), b"#!/bin/sh\n", 0o755);
     write(
-        &home.join("libs/libkrunfw.5.dylib"),
+        &home.join("libs").join(LIBKRUNFW),
         &[0xcf, 0xfa, 0xed, 0xfe, 0, 0],
         0o644,
     );
+    write(&home.join("guest-bin/exec-agent"), b"\x7fELF....", 0o755);
     write(&home.join("entitlements.plist"), b"<plist/>", 0o644);
     exe
 }
@@ -76,7 +77,7 @@ fn a_healthy_home_passes() {
     let tmp = tempfile::tempdir().unwrap();
     let exe = healthy(tmp.path());
     assert_eq!(
-        run(&exe, tmp.path(), &none(), &FakeHost::default()),
+        run(&exe, tmp.path(), &FakeHost::default()),
         Report::default()
     );
 }
@@ -89,7 +90,7 @@ fn an_unsigned_installed_helper_is_resigned_with_the_entitlements() {
         signed: Cell::new(Some(false)),
         ..FakeHost::default()
     };
-    let r = run(&exe, tmp.path(), &none(), &host);
+    let r = run(&exe, tmp.path(), &host);
     assert!(r.warnings.is_empty(), "{r:?}");
     assert_eq!(
         host.resigned.borrow().as_slice(),
@@ -109,7 +110,7 @@ fn a_helper_outside_nanosb_home_is_reported_never_resigned() {
         signed: Cell::new(Some(false)),
         ..FakeHost::default()
     };
-    let r = run(&other, tmp.path(), &none(), &host);
+    let r = run(&other, tmp.path(), &host);
     assert!(host.resigned.borrow().is_empty());
     assert_eq!(r.warnings.len(), 1);
     assert!(r.warnings[0].problem.contains("hypervisor entitlement"));
@@ -127,9 +128,9 @@ fn a_failed_resign_is_a_warning_with_repair() {
         resign_works: false,
         ..FakeHost::default()
     };
-    let r = run(&exe, tmp.path(), &none(), &host);
+    let r = run(&exe, tmp.path(), &host);
     assert_eq!(r.warnings.len(), 1, "{r:?}");
-    assert_eq!(r.warnings[0].fix, REPAIR);
+    assert_eq!(r.warnings[0].fix, FILES_FIX_REPAIR);
 }
 
 #[test]
@@ -141,72 +142,177 @@ fn linux_skips_the_entitlement_check() {
         signed: Cell::new(Some(false)),
         ..FakeHost::default()
     };
-    assert_eq!(run(&exe, tmp.path(), &none(), &host), Report::default());
+    assert_eq!(run(&exe, tmp.path(), &host), Report::default());
 }
 
 #[test]
-fn missing_or_damaged_libkrunfw_is_reported() {
-    let tmp = tempfile::tempdir().unwrap();
-    let exe = healthy(tmp.path());
-    let lib = tmp.path().join("libs/libkrunfw.5.dylib");
-    std::fs::write(&lib, b"oops").unwrap();
-    let r = run(&exe, tmp.path(), &none(), &FakeHost::default());
-    assert_eq!(r.warnings.len(), 1);
-    assert!(r.warnings[0].problem.contains("is damaged"), "{r:?}");
-
-    std::fs::remove_file(&lib).unwrap();
-    let r = run(&exe, tmp.path(), &none(), &FakeHost::default());
-    assert_eq!(
-        r.warnings,
-        vec![Problem::new(
-            "libkrunfw is missing, so sandboxes cannot start.",
-            REPAIR
-        )]
-    );
-    // Found in another place the runtime searches: fine.
-    let sys = tmp.path().join("sys");
-    write(&sys.join("libkrunfw.so.5"), b"\x7fELF....", 0o644);
-    let search = Search {
-        lib_dirs: vec![sys],
-        bin_dirs: vec![],
-    };
-    assert!(run(&exe, tmp.path(), &search, &FakeHost::default())
-        .warnings
-        .is_empty());
-}
-
-#[test]
-fn gvproxy_gets_its_exec_bits_back_or_is_reported_missing() {
+fn gvproxy_gets_its_exec_bits_back() {
     let tmp = tempfile::tempdir().unwrap();
     let exe = healthy(tmp.path());
     let gv = tmp.path().join("bin/gvproxy");
     std::fs::set_permissions(&gv, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let r = run(&exe, tmp.path(), &none(), &FakeHost::default());
+    let r = run(&exe, tmp.path(), &FakeHost::default());
     assert!(r.warnings.is_empty());
     assert_eq!(r.fixed, vec![format!("Made {} executable.", gv.display())]);
     assert_ne!(
         std::fs::metadata(&gv).unwrap().permissions().mode() & 0o111,
         0
     );
+}
 
-    std::fs::remove_file(&gv).unwrap();
-    let r = run(&exe, tmp.path(), &none(), &FakeHost::default());
-    assert_eq!(r.warnings.len(), 1);
-    assert!(r.warnings[0].problem.starts_with("gvproxy is missing"));
+#[test]
+fn a_complete_home_has_every_runtime_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    healthy(tmp.path());
+    let files = runtime_files(tmp.path(), &none(), true);
+    assert_eq!(files.problems, vec![]);
+    assert_eq!(files.blocks(true), None);
+    // The helper starts without them: they are never a start-up warning.
+    std::fs::remove_dir_all(tmp.path().join("guest-bin")).unwrap();
+    std::fs::remove_dir_all(tmp.path().join("libs")).unwrap();
+    let exe = tmp.path().join("bin/nanosb-runtime");
+    assert_eq!(
+        run(&exe, tmp.path(), &FakeHost::default()),
+        Report::default()
+    );
+}
+
+/// Task 53: the dev app's `$NANOSB_HOME` held only `bin/nanosb-runtime`.
+#[test]
+fn a_home_with_only_the_helper_names_each_missing_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    write(&home.join("bin/nanosb-runtime"), b"#!/bin/sh\n", 0o755);
+    let files = runtime_files(home, &none(), false);
+    let reasons: Vec<_> = files.problems.iter().map(|p| p.reason.clone()).collect();
+    assert_eq!(
+        reasons,
+        vec![
+            format!(
+                "The runtime files are incomplete: exec-agent is missing from {}.",
+                home.join("guest-bin").display()
+            ),
+            format!(
+                "The runtime files are incomplete: libkrunfw ({LIBKRUNFW}) is missing from {}.",
+                home.join("libs").display()
+            ),
+            format!(
+                "The runtime files are incomplete: gvproxy is missing from {}.",
+                home.join("bin").display()
+            ),
+        ]
+    );
+    assert_eq!(
+        files
+            .problems
+            .iter()
+            .map(|p| p.interactive_only)
+            .collect::<Vec<_>>(),
+        [true, false, false]
+    );
+    // A dev build has no bundle to repair from.
+    assert_eq!(files.fix, FILES_FIX_COPY);
+    assert!(!files.can_repair);
+    assert_eq!(
+        files.blocks(true).as_deref(),
+        Some(format!("{} {FILES_FIX_COPY}", reasons[0]).as_str())
+    );
+    // A headless sandbox does not need the exec agent, but still libkrunfw.
+    assert_eq!(
+        files.blocks(false).as_deref(),
+        Some(format!("{} {FILES_FIX_COPY}", reasons[1]).as_str())
+    );
+    // With a bundle: Repair installation.
+    let files = runtime_files(home, &none(), true);
+    assert_eq!(files.fix, FILES_FIX_REPAIR);
+    assert!(files.can_repair);
+}
+
+#[test]
+fn only_the_exec_agent_missing_blocks_interactive_creates_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    healthy(tmp.path());
+    std::fs::remove_file(tmp.path().join("guest-bin/exec-agent")).unwrap();
+    let files = runtime_files(tmp.path(), &none(), true);
+    assert_eq!(files.problems.len(), 1);
+    assert!(files.blocks(true).is_some());
+    assert_eq!(files.blocks(false), None);
+    // NANOSB_GUEST_BIN_DIR points the host elsewhere: looked for there.
+    let other = tmp.path().join("other");
+    write(&other.join("exec-agent"), b"\x7fELF....", 0o755);
+    let search = Search {
+        guest_bin: Some(other),
+        ..none()
+    };
+    assert_eq!(runtime_files(tmp.path(), &search, true).problems, vec![]);
+}
+
+#[test]
+fn damaged_runtime_files_are_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    healthy(tmp.path());
+    let lib = tmp.path().join("libs").join(LIBKRUNFW);
+    let agent = tmp.path().join("guest-bin/exec-agent");
+    let gv = tmp.path().join("bin/gvproxy");
+    std::fs::write(&lib, b"oops").unwrap();
+    std::fs::write(&agent, b"#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&gv, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let reasons: Vec<_> = runtime_files(tmp.path(), &none(), true)
+        .problems
+        .into_iter()
+        .map(|p| p.reason)
+        .collect();
+    assert_eq!(
+        reasons,
+        vec![
+            format!(
+                "The runtime files are damaged: {} is not a Linux executable.",
+                agent.display()
+            ),
+            format!(
+                "The runtime files are damaged: {} is not a loadable library.",
+                lib.display()
+            ),
+            format!(
+                "The runtime files are damaged: {} is not executable.",
+                gv.display()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn runtime_files_found_where_the_runtime_also_looks_count() {
+    let tmp = tempfile::tempdir().unwrap();
+    healthy(tmp.path());
+    std::fs::remove_dir_all(tmp.path().join("libs")).unwrap();
+    std::fs::remove_file(tmp.path().join("bin/gvproxy")).unwrap();
+    assert_eq!(runtime_files(tmp.path(), &none(), true).problems.len(), 2);
+    // Only the exact name the runtime loads counts.
+    let sys = tmp.path().join("sys");
+    write(
+        &sys.join("libkrunfw.dylib"),
+        &[0xcf, 0xfa, 0xed, 0xfe],
+        0o644,
+    );
     let path = tmp.path().join("path");
     write(&path.join("gvproxy"), b"#!/bin/sh\n", 0o755);
-    let search = Search::real(Some(path.as_os_str()));
-    assert!(search.bin_dirs[0] == path);
-    let r = run(
-        &exe,
-        tmp.path(),
-        &Search {
-            lib_dirs: vec![],
-            bin_dirs: vec![path],
-        },
-        &FakeHost::default(),
+    let search = Search {
+        lib_dirs: vec![sys.clone()],
+        ..Search::real(Some(path.as_os_str()))
+    };
+    assert_eq!(search.bin_dirs[0], path);
+    let files = runtime_files(tmp.path(), &search, true);
+    assert_eq!(
+        files
+            .problems
+            .iter()
+            .map(|p| p.file.as_str())
+            .collect::<Vec<_>>(),
+        ["libkrunfw"]
     );
-    assert!(r.warnings.is_empty());
+    write(&sys.join(LIBKRUNFW), b"\x7fELF....", 0o644);
+    assert_eq!(runtime_files(tmp.path(), &search, true).problems, vec![]);
 }
 
 #[test]
@@ -217,7 +323,7 @@ fn a_full_disk_stops_the_start_a_low_one_warns() {
         free: Some(10 * 1024 * 1024),
         ..FakeHost::default()
     };
-    let r = run(&exe, tmp.path(), &none(), &host);
+    let r = run(&exe, tmp.path(), &host);
     let fatal = r.fatal.expect("fatal");
     assert!(fatal.problem.contains("is full (10 MB free)"), "{fatal:?}");
     assert_eq!(fatal.fix, "Free up disk space, then restart the runtime.");
@@ -226,7 +332,7 @@ fn a_full_disk_stops_the_start_a_low_one_warns() {
         free: Some(500 * 1024 * 1024),
         ..FakeHost::default()
     };
-    let r = run(&exe, tmp.path(), &none(), &host);
+    let r = run(&exe, tmp.path(), &host);
     assert!(r.fatal.is_none());
     assert!(r.warnings[0].problem.starts_with("Only 500 MB free"));
 }

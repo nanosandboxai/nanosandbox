@@ -7,6 +7,7 @@ import type { ApiError } from "./bindings/ApiError";
 import type { ApiErrorCode } from "./bindings/ApiErrorCode";
 import type { AppBootstrap } from "./bindings/AppBootstrap";
 import type { RuntimeUpdate } from "./bindings/RuntimeUpdate";
+import type { RuntimeFiles } from "./bindings/RuntimeFiles";
 import type { RuntimeInfo } from "./bindings/RuntimeInfo";
 import type { RuntimeState } from "./bindings/RuntimeState";
 import type { RuntimeStatus } from "./bindings/RuntimeStatus";
@@ -134,6 +135,11 @@ export function runtimeRepair(): Promise<RuntimeStatus> {
  */
 export function runtimeInfo(fresh = false): Promise<RuntimeInfo> {
   return call<RuntimeInfo>("runtime_info", { fresh });
+}
+
+/** The runtime files sandboxes need (exec agent, libkrunfw, gvproxy) that are missing or unusable, with the fix. */
+export function runtimeFiles(): Promise<RuntimeFiles> {
+  return call<RuntimeFiles>("runtime_files");
 }
 
 /** Open the helper's log (`$NANOSB_HOME/logs/helper.log`) in the system's viewer. */

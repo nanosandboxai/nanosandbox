@@ -11,6 +11,10 @@
 //!   facts ([`RuntimeInfo`]: state, started by the app, last restart, helper
 //!   log, sandboxes, other clients). The other-clients count (`lsof`) is
 //!   reused for a few seconds unless `fresh` (the restart confirm).
+//! * `runtime_files` — the runtime files sandboxes need (exec agent,
+//!   `libkrunfw`, `gvproxy`) that are missing or unusable, with the fix
+//!   ([`crate::preflight::RuntimeFiles`]); the shell's banner and New sandbox
+//!   use it, and `agent_create` refuses while one is missing.
 //! * `runtime_log_open` — open `$NANOSB_HOME/logs/helper.log` in the
 //!   system's viewer.
 //!
@@ -99,6 +103,13 @@ pub async fn runtime_info(app: AppHandle, fresh: Option<bool>) -> Result<Runtime
         Ok(app.state::<RuntimeMonitor>().info(&SignalStopper, fresh))
     })
     .await
+}
+
+/// The runtime files sandboxes need that are missing or unusable (none
+/// when everything is in place).
+#[tauri::command]
+pub async fn runtime_files(app: AppHandle) -> Result<crate::preflight::RuntimeFiles, ApiError> {
+    super::sandboxes::blocking(move || Ok(app.state::<RuntimeMonitor>().files())).await
 }
 
 /// Open the helper's log (`$NANOSB_HOME/logs/helper.log`).

@@ -13,6 +13,7 @@ import {
   projectCurrent,
   projectSelect,
   recentProjects,
+  runtimeFiles,
   runtimeInfo,
   runtimeState,
   sandboxesList,
@@ -27,7 +28,16 @@ import type { AppBootstrap } from "../ipc/bindings/AppBootstrap";
 import type { RuntimeUpdate } from "../ipc/bindings/RuntimeUpdate";
 import type { RuntimeState } from "../ipc/bindings/RuntimeState";
 import type { RuntimeInfo } from "../ipc/bindings/RuntimeInfo";
-import { RUNTIME_ACTION_EVENT, RUNTIME_RESTARTED_EVENT, isRecovery, isStarting, setCurrentRuntimeState } from "../runtime-state";
+import type { RuntimeFiles } from "../ipc/bindings/RuntimeFiles";
+import {
+  RUNTIME_ACTION_EVENT,
+  RUNTIME_RESTARTED_EVENT,
+  filesBanner,
+  isRecovery,
+  isStarting,
+  setCurrentCanRepair,
+  setCurrentRuntimeState
+} from "../runtime-state";
 import { ago, outdatedMessage } from "../format";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
@@ -98,6 +108,7 @@ export class NsbShell extends LitElement {
     bootstrap: { attribute: false },
     error: { attribute: false },
     runtimeState: { attribute: false },
+    runtimeFiles: { attribute: false },
     runtimeBusy: { state: true },
     runtimeAsk: { state: true },
     runtimeAsking: { state: true },
@@ -118,6 +129,8 @@ export class NsbShell extends LitElement {
   error: ApiError | null = null;
   /** The runtime's lifecycle (`app://runtime-state`), null before the first. */
   runtimeState: RuntimeState | null = null;
+  /** The runtime files sandboxes need that are missing (`runtime_files`), null before the first check. */
+  runtimeFiles: RuntimeFiles | null = null;
   /** A Restart runtime / Repair installation is in flight. */
   runtimeBusy = false;
   /** The banner's runtime confirm (kept while its dialog fades out). */
@@ -160,7 +173,10 @@ export class NsbShell extends LitElement {
     if (e instanceof CustomEvent && e.detail === "repair") void this.askRuntime("repair");
   };
   private readonly onFocusChange = () => {
+    const was = this.focused;
     this.focused = document.hasFocus() && document.visibilityState !== "hidden";
+    // Files copied in by hand while the app was in the background.
+    if (this.focused && !was && this.bootstrap) void this.loadRuntimeFiles();
     this.reportVisibility();
   };
 
@@ -314,11 +330,22 @@ export class NsbShell extends LitElement {
       // vCPUs / memory fields check against the host's CPUs and RAM.
       setHostLimits(this.bootstrap.host);
       this.error = null;
+      void this.loadRuntimeFiles();
       void this.loadSandboxes();
       void this.loadRecent();
       void this.loadProject();
     } catch (err) {
       this.error = toApiError(err);
+    }
+  }
+
+  /** (Re)check the runtime files sandboxes need (the banner; Repair or Open runtime settings in errors). */
+  async loadRuntimeFiles(): Promise<void> {
+    try {
+      this.runtimeFiles = await runtimeFiles();
+      setCurrentCanRepair(this.runtimeFiles.can_repair);
+    } catch (err) {
+      console.info(`nanosb: runtime files not checked: ${toApiError(err).message}`);
     }
   }
 
@@ -577,7 +604,10 @@ export class NsbShell extends LitElement {
       window.dispatchEvent(new Event(RUNTIME_RESTARTED_EVENT));
     }
     if (!this.bootstrap) void this.load();
-    else if (prev !== null && prev.kind !== "Running") void this.loadSandboxes();
+    else if (prev !== null && prev.kind !== "Running") {
+      void this.loadSandboxes();
+      void this.loadRuntimeFiles();
+    }
   }
 
   /**
@@ -614,6 +644,8 @@ export class NsbShell extends LitElement {
     } finally {
       this.runtimeBusy = false;
     }
+    // A repair may have put the files back.
+    void this.loadRuntimeFiles();
   }
 
   private runtimeActions(): BannerAction[] {
@@ -635,6 +667,14 @@ export class NsbShell extends LitElement {
     // Starting / restarting: the status bar says so; pages show loading.
     if (this.error && !isStarting(st)) {
       return errorBanner("Runtime unavailable", this.error.message, this.runtimeActions());
+    }
+    const files = filesBanner(this.runtimeFiles);
+    if (files) {
+      // The helper runs; only sandboxes can't start (New sandbox refuses too).
+      const fix = this.runtimeFiles?.can_repair
+        ? { label: "Repair installation", run: () => void this.askRuntime("repair"), disabled: this.runtimeBusy }
+        : { label: "Open runtime settings", run: () => void this.openSettings("storage") };
+      return errorBanner("Sandboxes cannot start", files, fix);
     }
     if (this.sandboxesError) {
       return errorBanner("Could not load sandboxes", errorText(this.sandboxesError), { label: "Retry", run: () => void this.loadSandboxes() });

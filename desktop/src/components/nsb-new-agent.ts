@@ -19,7 +19,9 @@ import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
 import type { SandboxDefaults } from "../ipc/bindings/SandboxDefaults";
 import { IMPORTING_TEXT, watchKeychainImport } from "../keychain-import";
-import { agentAddCommand, agentCreate, agentsCatalog, envKeys, projectStatus, toApiError } from "../ipc/client";
+import { agentAddCommand, agentCreate, agentsCatalog, envKeys, projectStatus, runtimeFiles, toApiError } from "../ipc/client";
+import type { RuntimeFiles } from "../ipc/bindings/RuntimeFiles";
+import { filesBlock } from "../runtime-state";
 import type { EnvRow } from "../ipc/bindings/EnvRow";
 import { envImportPreview, envVarsGet } from "../ipc/env";
 import { pickEnvFile, type EnvChangeDetail, type EnvDeleteDetail } from "./nsb-env-editor";
@@ -69,8 +71,12 @@ export class NsbNewAgent extends LitElement {
     allAgents: { state: true },
     adding: { state: true },
     appEnv: { state: true },
-    fileEnv: { state: true }
+    fileEnv: { state: true },
+    files: { state: true }
   };
+
+  /** The runtime files sandboxes need that are missing (`runtime_files`): Create waits for them. */
+  files: RuntimeFiles | null = null;
 
   /** Agents to offer; loaded on connect when not given. */
   catalog: AgentOption[] = [];
@@ -129,6 +135,7 @@ export class NsbNewAgent extends LitElement {
     this.reset();
     if (this.catalog.length === 0) void this.loadCatalog();
     void this.loadAppEnv();
+    void this.loadFiles();
     this.stopWatch = watchKeychainImport((importing) => {
       this.importing = importing;
       // The import ended: provider status changed, read it again.
@@ -216,6 +223,15 @@ export class NsbNewAgent extends LitElement {
     window.removeEventListener("keydown", this.onKey, true);
     this.stopWatch?.();
     this.stopWatch = null;
+  }
+
+  private async loadFiles(): Promise<void> {
+    try {
+      this.files = await runtimeFiles();
+    } catch (err) {
+      // Create still checks them in the core.
+      console.info(`nanosb: runtime files not checked: ${toApiError(err).message}`);
+    }
   }
 
   private async loadCatalog(): Promise<void> {
@@ -440,7 +456,7 @@ export class NsbNewAgent extends LitElement {
 
   /** Create the agent; on success the sheet's owner closes it. */
   async submit(): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || filesBlock(this.files, this.req.headless_prompt === null) !== null) return;
     if (this.fieldErrors().length > 0) {
       // Show each field's reason (also the ones not left yet).
       this.renderRoot.querySelectorAll<NsbTextField | NsbCombobox>("nsb-text-field, nsb-combobox").forEach((f) => f.reportValidity());
@@ -655,6 +671,8 @@ export class NsbNewAgent extends LitElement {
   render() {
     const chosen = this.option() !== undefined;
     const invalid = this.fieldErrors();
+    // A missing runtime file: the sandbox could not start, so Create waits (the reason above the buttons).
+    const blocked = filesBlock(this.files, this.req.headless_prompt === null);
     return html`<div role="dialog" aria-modal="true" aria-labelledby="new-title">
       <header>
         <h3 id="new-title">New sandbox</h3>
@@ -668,9 +686,10 @@ export class NsbNewAgent extends LitElement {
         ? html`<div class="cmdline"><code>$ ${this.command.split(" ").map((t) => html`<span class="tok">${t}</span> `)}</code><button @click=${() => void this.copyCommand()}>${barIcon("copy", "i sm")}copy</button></div>`
         : html`<div class="cmdline note" role="note">${this.commandNote} <button disabled title="Nothing to copy">${barIcon("copy", "i sm")}copy</button></div>`}
       ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
+      ${blocked && !this.error ? html`<div class="error files" role="alert">${blocked}</div>` : nothing}
       <footer>
         <button class="btn ghost" @click=${() => this.close()}>Cancel</button>
-        <button class="btn primary" ?disabled=${this.busy || !chosen || invalid.length > 0} title=${invalid[0] ?? nothing} @click=${() => void this.submit()}>
+        <button class="btn primary" ?disabled=${this.busy || !chosen || invalid.length > 0 || blocked !== null} title=${invalid[0] ?? blocked ?? nothing} @click=${() => void this.submit()}>
           ${this.busy ? "Creating…" : `Create & open terminal ${shortcut("↵")}`}
         </button>
       </footer>

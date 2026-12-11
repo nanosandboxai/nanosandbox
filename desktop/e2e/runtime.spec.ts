@@ -123,3 +123,36 @@ test("restart_with_an_unknown_client_count_asks_first_and_a_double_click_restart
   await expect(toasts(page).first()).toContainText("Runtime restarted");
   expect(await page.evaluate(() => window.__NSB_RUNTIME_CALLS__)).toEqual(["runtime_restart"]);
 });
+
+test("missing_runtime_files_show_a_banner_and_new_sandbox_waits", async ({ page }) => {
+  const reason = "The runtime files are incomplete: exec-agent is missing from /Users/me/.nanosandbox-dev/guest-bin.";
+  const fix = "Copy it from an installed runtime (~/.nanosandbox) or run scripts/install.sh.";
+  await page.addInitScript(
+    ([r, f]) => {
+      window.__NSB_RUNTIME_FILES__ = { problems: [{ file: "exec-agent", reason: r, interactive_only: true }], fix: f, can_repair: false };
+    },
+    [reason, fix]
+  );
+  await openScreen(page, "first");
+  // The helper runs (no runtime error); sandboxes can't start.
+  const banner = page.locator("nsb-shell .banner");
+  await expect(banner).toContainText(`Sandboxes cannot start: ${reason}`);
+  await expect(banner).not.toContainText(/could not be reached|needs attention/i);
+  await banner.getByText("Details").click();
+  await expect(banner.locator("pre")).toContainText(fix);
+  await expect(banner.getByRole("button", { name: "Open runtime settings" })).toBeVisible();
+
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  await expect(sheet).toBeVisible();
+  const create = sheet.getByRole("button", { name: /Create & open terminal/ });
+  await expect(create).toBeDisabled();
+  await expect(sheet.locator(".error.files")).toHaveText(`${reason} ${fix}`);
+  await expect(page.locator("nsb-pane")).toHaveCount(0);
+
+  // Open runtime settings: Settings → Runtime & storage.
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  await banner.getByRole("button", { name: "Open runtime settings" }).click();
+  await expect(page.locator("nsb-settings")).toContainText("Runtime");
+});

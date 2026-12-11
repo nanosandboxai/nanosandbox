@@ -135,6 +135,7 @@ pub fn run() {
             commands::runtime::runtime_restart,
             commands::runtime::runtime_repair,
             commands::runtime::runtime_info,
+            commands::runtime::runtime_files,
             commands::runtime::runtime_log_open,
             commands::sandboxes::sandboxes_list,
             commands::sandboxes::sandbox_action,

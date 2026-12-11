@@ -3,6 +3,7 @@
 // {attempt}, NeedsAttention {reason, log_line}. The shell keeps the current
 // one here so plain-language errors (errors.ts) can say what the runtime is
 // doing instead of "not running", and panes can reattach after a restart.
+import type { RuntimeFiles } from "./ipc/bindings/RuntimeFiles";
 import type { RuntimeState } from "./ipc/bindings/RuntimeState";
 
 /** Window event fired when the runtime answers again after a restart (panes reattach). */
@@ -41,4 +42,20 @@ export function currentCanRepair(): boolean {
 
 export function setCurrentCanRepair(value: boolean): void {
   canRepair = value;
+}
+
+/**
+ * Why a sandbox can't be created now because of the runtime files (the
+ * problem that applies, then the fix), or null. `interactive`: the sandbox
+ * has a terminal (the exec agent is needed only then).
+ */
+export function filesBlock(files: RuntimeFiles | null, interactive: boolean): string | null {
+  const p = files?.problems.find((x) => interactive || !x.interactive_only);
+  return p && files ? `${p.reason} ${files.fix}` : null;
+}
+
+/** The banner's text for missing runtime files: every problem on the first line, the fix on the next; null when none. */
+export function filesBanner(files: RuntimeFiles | null): string | null {
+  if (!files || files.problems.length === 0) return null;
+  return `${files.problems.map((p) => p.reason).join(" ")}\n${files.fix}`;
 }

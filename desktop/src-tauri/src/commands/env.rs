@@ -428,6 +428,8 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             "the runtime is incompatible with this app",
         ));
     }
+    // Before anything is stopped: the new sandbox could not start.
+    super::agents::refuse_missing_files(app, &prepared)?;
     let killer = ProtocolKiller {
         helper_socket: status.helper_socket.clone(),
     };

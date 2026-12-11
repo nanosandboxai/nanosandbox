@@ -105,3 +105,20 @@ describe("runtime controls", () => {
     expect(outdatedMessage("0.3.0", "0.3.1")).toBe("An older runtime (v0.3.0) is running. Restart it to use v0.3.1 — running sandboxes keep running.");
   });
 });
+
+describe("runtime files", () => {
+  const agent = { file: "exec-agent", reason: "The runtime files are incomplete: exec-agent is missing from /h/guest-bin.", interactive_only: true };
+  const gv = { file: "gvproxy", reason: "The runtime files are incomplete: gvproxy is missing from /h/bin.", interactive_only: false };
+  const fix = "Repair the installation (Settings → Runtime & storage).";
+
+  it("blocks_a_create_only_with_a_problem_that_applies_to_it", async () => {
+    const { filesBanner, filesBlock } = await import("../src/runtime-state");
+    expect(filesBlock(null, true)).toBeNull();
+    expect(filesBlock({ problems: [], fix, can_repair: true }, true)).toBeNull();
+    expect(filesBlock({ problems: [agent], fix, can_repair: true }, true)).toBe(`${agent.reason} ${fix}`);
+    expect(filesBlock({ problems: [agent], fix, can_repair: true }, false)).toBeNull();
+    expect(filesBlock({ problems: [agent, gv], fix, can_repair: true }, false)).toBe(`${gv.reason} ${fix}`);
+    expect(filesBanner({ problems: [], fix, can_repair: true })).toBeNull();
+    expect(filesBanner({ problems: [agent, gv], fix, can_repair: true })).toBe(`${agent.reason} ${gv.reason}\n${fix}`);
+  });
+});

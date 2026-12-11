@@ -74,7 +74,13 @@ npm --prefix desktop run build            # type-check + production frontend bui
 
 A dev build has no bundled runtime: it uses an installed one
 (`NANOSB_RUNTIME_BIN`, `$NANOSB_HOME/bin`, `PATH`) or, with none, shows
-"Runtime needs attention" with the reason.
+"Runtime needs attention" with the reason. It installs no runtime files
+either: a scratch `NANOSB_HOME` (e.g. `~/.nanosandbox-dev`) needs them
+beside the helper — `guest-bin/exec-agent`, `libs/libkrunfw.5.dylib`
+(`libkrunfw.so.5` on Linux) and `bin/gvproxy`, copied from an installed
+runtime (`~/.nanosandbox`) or put there by `scripts/install.sh` — or the app
+shows "Sandboxes cannot start: The runtime files are incomplete: …" and New
+sandbox refuses to create.
 
 ### UI kit
 
@@ -177,7 +183,7 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 |---|---|
 | `runtime_mgr` | Find / probe / spawn the `nanosb-runtime` helper (20 s to answer); protocol range `>=1.0.0, <2.0.0`; capabilities gate UI |
 | `runtime_sup`, `commands::runtime` | The runtime's lifecycle while the app is open: install/update at launch, start, replace an older idle helper, health check every 5 s and on focus, restart with backoff, `RuntimeState` (`app://runtime-state`), `runtime_state` / `runtime_restart` / `runtime_repair` / `runtime_info` / `runtime_log_open`; the quit policy (`RuntimeMonitor::quit`, run on `RunEvent::Exit`) |
-| `preflight` | Checks before a start, each with a plain fix: hypervisor entitlement (ad-hoc re-sign of `$NANOSB_HOME/bin/nanosb-runtime`), `libkrunfw` present and loadable, `gvproxy` executable, free disk |
+| `preflight` | Checks before a start, each with a plain fix: hypervisor entitlement (ad-hoc re-sign of `$NANOSB_HOME/bin/nanosb-runtime`), `gvproxy` gets its `x` bits back, free disk; and the runtime files sandboxes need (`runtime_files`: exec agent, `libkrunfw`, `gvproxy`, present and usable where the runtime looks) |
 | `helper_stop` | Stop the helper serving this app's socket (its peer pid: `SIGTERM`, then `SIGKILL` after 5 s; 1 s when the app quits) and count its other clients (`lsof`, macOS) for the quit policy |
 | `helper_diag` | Helper start-up diagnostics: the `sun_path` limit check, `$NANOSB_HOME/logs/helper.log` and its last line in start-up errors |
 | `backoff` | Exponential retry (1 s → 30 s) with one log line per state change, for the launch-time restore |
@@ -270,12 +276,33 @@ A dev build has no bundle and installs nothing.
 on macOS the helper must carry the hypervisor entitlement — one under
 `$NANOSB_HOME/bin` is re-signed ad hoc with `$NANOSB_HOME/entitlements.plist`
 (like the SDK provisioner), any other one is reported with the `codesign`
-command; `libkrunfw` must be present where the runtime looks
-(`$NANOSB_HOME/libs` first) and start like a Mach-O/ELF library; `gvproxy`
-must be executable (one under `$NANOSB_HOME/bin` gets its `x` bits back); and
-the disk needs free space (under 1 GB: a warning; under 50 MB: the start
+command; a `$NANOSB_HOME/bin/gvproxy` without its `x` bits gets them back;
+and the disk needs free space (under 1 GB: a warning; under 50 MB: the start
 stops with "Free up disk space, then restart the runtime."). Warnings are
 shown once as notifications; the helper still starts.
+
+**Runtime files.** The files a sandbox needs are checked whether the app
+started the helper or reuses one (`runtime_files`, `preflight::runtime_files`):
+at launch, whenever the runtime answers again, after Restart / Repair and
+when the window gets focus. Each is looked for where the runtime and the
+host look for it:
+
+| File | Where | Needed by |
+|------|-------|-----------|
+| exec agent | `$NANOSB_HOME/guest-bin/exec-agent` (or `NANOSB_GUEST_BIN_DIR`); must be an ELF executable | interactive sandboxes only |
+| `libkrunfw` | `libkrunfw.5.dylib` on macOS, `libkrunfw.so.5` on Linux, in `$NANOSB_HOME/libs`, then `~/.nanosandbox/libs` and the system library folders; must start like a Mach-O/ELF library | every sandbox |
+| `gvproxy` | `$NANOSB_HOME/bin/gvproxy` (must be executable), else `PATH`, `~/.nanosandbox/bin`, `~/.local/bin` and the system folders | every sandbox |
+
+A missing or unusable one does not stop the helper — it serves without
+them; only sandboxes can't start. The shell shows a red banner, "Sandboxes
+cannot start: The runtime files are incomplete: exec-agent is missing from
+<NANOSB_HOME>/guest-bin.", with the fix under *Details* and **Repair
+installation** when the app has a bundled runtime, else **Open runtime
+settings** (a dev build: "Copy it from an installed runtime (~/.nanosandbox)
+or run scripts/install.sh."). New sandbox disables Create with the same
+reason above its buttons (the exec agent only for Interactive), and
+`agent_create` and Apply and recreate refuse with it (`Conflict`) before
+anything starts.
 
 **Start.** Resolution follows the SDK `ManagedRuntime`: `NANOSB_RUNTIME_BIN` →
 `$NANOSB_HOME/bin/nanosb-runtime` → `PATH` → the bundled sidecar (preferred

@@ -178,6 +178,7 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
             "the runtime is incompatible with this app",
         ));
     }
+    refuse_missing_files(app, &prepared)?;
     let id = app
         .state::<Workspace>()
         .add_creating(prepared.pane.clone(), first_step(&prepared));
@@ -203,6 +204,21 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
         }
     })?;
     Ok(id)
+}
+
+/// A missing runtime file would only fail the create later, in its pane:
+/// refuse it now with the file and the fix (`Conflict`). The exec agent is
+/// needed only by an interactive sandbox.
+pub(crate) fn refuse_missing_files(app: &AppHandle, prepared: &Prepared) -> Result<(), ApiError> {
+    let interactive = prepared.pane.mode == crate::store::PaneMode::Interactive;
+    match app
+        .state::<crate::runtime_sup::RuntimeMonitor>()
+        .files()
+        .blocks(interactive)
+    {
+        Some(why) => Err(ApiError::new(ApiErrorCode::Conflict, why)),
+        None => Ok(()),
+    }
 }
 
 /// Run the create of `prepared` for pane `id` (already `Loading`) on its own

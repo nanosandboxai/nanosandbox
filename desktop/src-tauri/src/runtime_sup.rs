@@ -555,6 +555,14 @@ impl RuntimeMonitor {
         }
     }
 
+    /// The runtime files sandboxes need, where this app's runtime looks for
+    /// them ([`preflight::runtime_files`]): checked at any time, whether the
+    /// app started the helper or reuses one. Never stops the helper.
+    pub fn files(&self) -> preflight::RuntimeFiles {
+        let search = preflight::Search::real(self.cfg.path_env.as_deref());
+        preflight::runtime_files(&self.cfg.nanosb_home, &search, self.bundle.is_some())
+    }
+
     /// The app is quitting (decision R1): stop the helper only if this app
     /// started it (the socket's peer is still the pid it started), no
     /// sandbox runs on this `$NANOSB_HOME` and no other client is connected

@@ -66,7 +66,15 @@ waits for it. If it cannot be started after three attempts, a banner under the
 toolbar says why in one line (*Details* shows the helper's last log line and
 paths) with **Restart runtime**, **Repair installation** (puts the bundled
 runtime files back, then restarts; asks first) and **Open helper log**. The
-helper's own messages go to `~/.nanosandbox/logs/helper.log`. Keep
+helper's own messages go to `~/.nanosandbox/logs/helper.log`.
+
+If a file sandboxes need is missing — the guest exec agent
+(`~/.nanosandbox/guest-bin/exec-agent`), `libkrunfw` or `gvproxy` — the
+runtime still runs but no sandbox can start: a banner says which file is
+missing and where ("Sandboxes cannot start: The runtime files are
+incomplete: exec-agent is missing from …"), with **Repair installation**,
+and New sandbox keeps Create disabled with the same reason. A create that
+fails anyway says why on its pane and in one notification. Keep
 `NANOSB_HOME` short: the runtime's socket, `$NANOSB_HOME/helper.sock`, must fit
 in 104 bytes on macOS (108 on Linux), and the app says so instead of starting
 a helper that could not listen there.

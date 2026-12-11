@@ -6,7 +6,10 @@
 // restart, `running` sandboxes (`__NSB_RUNTIME__.setRunning(n)`), other
 // clients (`setClients(n)`, null: cannot be counted, as on Linux) and the installed / bundled versions
 // (`setInstalled(v)`); `outdated(v)` makes the helper an older one (R2).
+// `runtime_files` answers `window.__NSB_RUNTIME_FILES__` (set it with an init
+// script before the page loads), else no missing file.
 import { emit } from "@tauri-apps/api/event";
+import type { RuntimeFiles } from "../../src/ipc/bindings/RuntimeFiles";
 import type { RuntimeInfo } from "../../src/ipc/bindings/RuntimeInfo";
 import type { RuntimeState } from "../../src/ipc/bindings/RuntimeState";
 import type { RuntimeStatus } from "../../src/ipc/bindings/RuntimeStatus";
@@ -25,6 +28,8 @@ declare global {
       setInstalled(version: string): void;
       outdated(version: string): Promise<void>;
     };
+    /** What `runtime_files` answers (none missing when unset). */
+    __NSB_RUNTIME_FILES__?: RuntimeFiles;
     /** `runtime_restart` / `runtime_repair` / `runtime_log_open` calls, in order. */
     __NSB_RUNTIME_CALLS__?: string[];
   }
@@ -91,6 +96,8 @@ export class RuntimeStub {
           installed_version: this.installed ?? this.status.runtime_version,
           bundled_version: this.status.app_version
         } satisfies RuntimeInfo;
+      case "runtime_files":
+        return window.__NSB_RUNTIME_FILES__ ?? ({ problems: [], fix: "", can_repair: true } satisfies RuntimeFiles);
       case "runtime_log_open":
         (window.__NSB_RUNTIME_CALLS__ ??= []).push(cmd);
         return null;

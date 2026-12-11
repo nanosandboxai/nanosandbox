@@ -1,30 +1,40 @@
-//! Pre-flight checks before the app starts a `nanosb-runtime` helper, each
-//! with a plain fix (and applied when it is safe to apply it here).
+//! Pre-flight checks: before the app starts a `nanosb-runtime` helper, and
+//! of the runtime files sandboxes need, each with a plain fix.
+//!
+//! Before a start ([`run`], fixed here when it is safe):
 //!
 //! * macOS: the helper must be signed with the hypervisor entitlement
 //!   (`com.apple.security.hypervisor`), or every sandbox fails to boot. A
 //!   helper under `$NANOSB_HOME/bin` (installed by the app, `install.sh` or an
 //!   SDK) is re-signed ad hoc with `$NANOSB_HOME/entitlements.plist`, exactly
 //!   like `scripts/sdk/ensure-runtime.sh`; any other helper is only reported.
-//! * `libkrunfw` is present (where the runtime looks for it) and looks like a
-//!   loadable library (a Mach-O / ELF header).
-//! * `gvproxy` is executable (one under `$NANOSB_HOME/bin` gets its `x` bits
-//!   back).
+//! * `gvproxy` under `$NANOSB_HOME/bin` gets its `x` bits back.
 //! * There is free disk space on the disk holding `$NANOSB_HOME`.
 //!
 //! (The Unix-socket path length is checked first, by `runtime_mgr`.)
 //!
 //! Only a nearly full disk stops the start ([`Report::fatal`]): the helper
-//! itself serves without the rest, and the CLI may use files from elsewhere,
-//! so they are warnings the app shows once.
+//! itself serves without the rest, so the others are warnings the app shows
+//! once.
+//!
+//! The runtime files ([`runtime_files`], checked at any time, whether the
+//! app started the helper or reuses one): the files a sandbox needs where
+//! the runtime and the host look for them — the guest exec agent
+//! (`$NANOSB_HOME/guest-bin/exec-agent`, or `NANOSB_GUEST_BIN_DIR`; only an
+//! interactive sandbox needs it), `libkrunfw` ([`LIBKRUNFW`]) and `gvproxy`.
+//! A missing or unusable one does not stop the helper (it serves without
+//! them); the app shows it as a banner and New sandbox refuses to create
+//! until it is fixed.
 
+use serde::Serialize;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use ts_rs::TS;
 
 /// One problem and how to fix it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
-    /// What is wrong and what it breaks ("libkrunfw is missing, so sandboxes cannot start.").
+    /// What is wrong and what it breaks ("The disk that holds … is full …").
     pub problem: String,
     /// What to do ("Repair the installation (Settings → Runtime & storage).").
     pub fix: String,
@@ -60,7 +70,6 @@ pub const DISK_FATAL_BYTES: u64 = 50 * 1024 * 1024;
 /// Below this, a warning: images and sandbox disks need room.
 pub const DISK_LOW_BYTES: u64 = 1024 * 1024 * 1024;
 
-const REPAIR: &str = "Repair the installation (Settings → Runtime & storage).";
 const HYPERVISOR_ENTITLEMENT: &str = "com.apple.security.hypervisor";
 
 /// What the checks ask of the host (faked in tests).
@@ -78,10 +87,174 @@ pub trait Host {
 /// Where else (besides `$NANOSB_HOME`) the runtime finds its files.
 #[derive(Debug, Clone, Default)]
 pub struct Search {
-    /// Directories that may hold `libkrunfw*` (after `$NANOSB_HOME/libs`).
+    /// Directories that may hold [`LIBKRUNFW`] (after `$NANOSB_HOME/libs`).
     pub lib_dirs: Vec<PathBuf>,
     /// Directories that may hold `gvproxy` (after `$NANOSB_HOME/bin`).
     pub bin_dirs: Vec<PathBuf>,
+    /// `NANOSB_GUEST_BIN_DIR`: the exec agent's folder instead of
+    /// `$NANOSB_HOME/guest-bin` (`nanosb_host::deploy::guest_bin_dir`).
+    pub guest_bin: Option<PathBuf>,
+}
+
+/// The firmware library the runtime loads by this exact name (runtime
+/// `preload_libkrunfw` on macOS; `dlopen` of the soname on Linux).
+#[cfg(target_os = "macos")]
+pub const LIBKRUNFW: &str = "libkrunfw.5.dylib";
+/// The firmware library the runtime loads by this exact name (runtime
+/// `preload_libkrunfw` on macOS; `dlopen` of the soname on Linux).
+#[cfg(not(target_os = "macos"))]
+pub const LIBKRUNFW: &str = "libkrunfw.so.5";
+
+/// A runtime file sandboxes need that is missing or unusable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct RuntimeFileProblem {
+    /// `exec-agent`, `libkrunfw` or `gvproxy`.
+    pub file: String,
+    /// One plain sentence naming the file and where it should be ("The
+    /// runtime files are incomplete: exec-agent is missing from
+    /// /Users/me/.nanosandbox/guest-bin.").
+    pub reason: String,
+    /// Only interactive sandboxes need it (the exec agent); a headless one
+    /// starts without it.
+    pub interactive_only: bool,
+}
+
+/// What [`runtime_files`] found, with the fix for this build.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct RuntimeFiles {
+    /// Empty when every file is in place.
+    pub problems: Vec<RuntimeFileProblem>,
+    /// What to do: Repair installation when the app has a bundled runtime,
+    /// else copy the files from an installed runtime or run `scripts/install.sh`.
+    pub fix: String,
+    /// This build carries a bundled runtime (Repair installation works).
+    pub can_repair: bool,
+}
+
+impl RuntimeFiles {
+    /// The problem that stops a create (`interactive`: the sandbox has an
+    /// exec PTY), as one line with its fix; `None` when it can start.
+    pub fn blocks(&self, interactive: bool) -> Option<String> {
+        self.problems
+            .iter()
+            .find(|p| interactive || !p.interactive_only)
+            .map(|p| format!("{} {}", p.reason, self.fix))
+    }
+}
+
+/// The fix for a missing runtime file in a build with a bundle.
+pub const FILES_FIX_REPAIR: &str = "Repair the installation (Settings → Runtime & storage).";
+/// The fix for a missing runtime file in a build without one (a dev build).
+pub const FILES_FIX_COPY: &str =
+    "Copy it from an installed runtime (~/.nanosandbox) or run scripts/install.sh.";
+
+/// Check the runtime files sandboxes need, for `nanosb_home` and the places
+/// the runtime also looks (`search`); `can_repair`: the app has a bundled
+/// runtime to restore them from.
+pub fn runtime_files(nanosb_home: &Path, search: &Search, can_repair: bool) -> RuntimeFiles {
+    let mut problems = Vec::new();
+    let incomplete = |file: &str, dir: &Path| {
+        format!(
+            "The runtime files are incomplete: {file} is missing from {}.",
+            dir.display()
+        )
+    };
+
+    let guest_bin = search
+        .guest_bin
+        .clone()
+        .unwrap_or_else(|| nanosb_home.join("guest-bin"));
+    let agent = guest_bin.join("exec-agent");
+    let agent_problem = if !agent.is_file() {
+        Some(incomplete("exec-agent", &guest_bin))
+    } else if !is_elf(&agent) {
+        Some(format!(
+            "The runtime files are damaged: {} is not a Linux executable.",
+            agent.display()
+        ))
+    } else {
+        None
+    };
+    if let Some(reason) = agent_problem {
+        problems.push(RuntimeFileProblem {
+            file: "exec-agent".into(),
+            reason,
+            interactive_only: true,
+        });
+    }
+
+    let libs = nanosb_home.join("libs");
+    let lib_problem = match find_libkrunfw(nanosb_home, search) {
+        None => Some(incomplete(&format!("libkrunfw ({LIBKRUNFW})"), &libs)),
+        Some(lib) if !looks_loadable(&lib) => Some(format!(
+            "The runtime files are damaged: {} is not a loadable library.",
+            lib.display()
+        )),
+        Some(_) => None,
+    };
+    if let Some(reason) = lib_problem {
+        problems.push(RuntimeFileProblem {
+            file: "libkrunfw".into(),
+            reason,
+            interactive_only: false,
+        });
+    }
+
+    let ours = nanosb_home.join("bin/gvproxy");
+    let gv_problem = if ours.is_file() {
+        (!is_executable(&ours)).then(|| {
+            format!(
+                "The runtime files are damaged: {} is not executable.",
+                ours.display()
+            )
+        })
+    } else if search
+        .bin_dirs
+        .iter()
+        .any(|d| is_executable(&d.join("gvproxy")))
+    {
+        None
+    } else {
+        Some(incomplete("gvproxy", &nanosb_home.join("bin")))
+    };
+    if let Some(reason) = gv_problem {
+        problems.push(RuntimeFileProblem {
+            file: "gvproxy".into(),
+            reason,
+            interactive_only: false,
+        });
+    }
+
+    RuntimeFiles {
+        problems,
+        fix: if can_repair {
+            FILES_FIX_REPAIR
+        } else {
+            FILES_FIX_COPY
+        }
+        .to_string(),
+        can_repair,
+    }
+}
+
+/// The first [`LIBKRUNFW`] the runtime would load: `$NANOSB_HOME/libs`, then `search.lib_dirs`.
+fn find_libkrunfw(nanosb_home: &Path, search: &Search) -> Option<PathBuf> {
+    std::iter::once(nanosb_home.join("libs"))
+        .chain(search.lib_dirs.iter().cloned())
+        .map(|dir| dir.join(LIBKRUNFW))
+        .find(|p| p.is_file())
+}
+
+/// Whether `path` starts like an ELF executable (the guest is Linux).
+fn is_elf(path: &Path) -> bool {
+    use std::io::Read;
+    let mut magic = [0u8; 4];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .is_ok()
+        && magic == [0x7f, b'E', b'L', b'F']
 }
 
 impl Search {
@@ -111,6 +284,7 @@ impl Search {
             .filter(|d| !d.as_os_str().is_empty())
             .collect();
         bin_dirs.extend(home.iter().map(|h| h.join(".nanosandbox/bin")));
+        bin_dirs.extend(home.iter().map(|h| h.join(".local/bin")));
         bin_dirs.extend(
             [
                 "/usr/local/bin",
@@ -120,12 +294,17 @@ impl Search {
             ]
             .map(PathBuf::from),
         );
-        Self { lib_dirs, bin_dirs }
+        let guest_bin = std::env::var_os("NANOSB_GUEST_BIN_DIR").map(PathBuf::from);
+        Self {
+            lib_dirs,
+            bin_dirs,
+            guest_bin,
+        }
     }
 }
 
 /// Run every check for starting `exe` on `nanosb_home`.
-pub fn run(exe: &Path, nanosb_home: &Path, search: &Search, host: &dyn Host) -> Report {
+pub fn run(exe: &Path, nanosb_home: &Path, host: &dyn Host) -> Report {
     let mut report = Report::default();
     if let Some(free) = host.free_bytes(nanosb_home) {
         if free < DISK_FATAL_BYTES {
@@ -153,8 +332,7 @@ pub fn run(exe: &Path, nanosb_home: &Path, search: &Search, host: &dyn Host) -> 
     if host.needs_entitlement() {
         check_entitlement(exe, nanosb_home, host, &mut report);
     }
-    check_libkrunfw(nanosb_home, search, &mut report);
-    check_gvproxy(nanosb_home, search, &mut report);
+    fix_gvproxy_bits(nanosb_home, &mut report);
     report
 }
 
@@ -183,7 +361,7 @@ fn check_entitlement(exe: &Path, nanosb_home: &Path, host: &dyn Host, report: &m
             exe.display()
         ),
         if ours {
-            REPAIR.to_string()
+            FILES_FIX_REPAIR.to_string()
         } else {
             format!(
                 "Re-sign it: codesign --force --sign - --entitlements {} {}",
@@ -192,34 +370,6 @@ fn check_entitlement(exe: &Path, nanosb_home: &Path, host: &dyn Host, report: &m
             )
         },
     ));
-}
-
-fn check_libkrunfw(nanosb_home: &Path, search: &Search, report: &mut Report) {
-    let dirs = std::iter::once(nanosb_home.join("libs")).chain(search.lib_dirs.iter().cloned());
-    let found = dirs.into_iter().find_map(|dir| {
-        let mut libs: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .ok()?
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("libkrunfw"))
-            .map(|e| e.path())
-            .collect();
-        libs.sort();
-        libs.into_iter().find(|p| p.is_file())
-    });
-    match found {
-        None => report.warnings.push(Problem::new(
-            "libkrunfw is missing, so sandboxes cannot start.",
-            REPAIR,
-        )),
-        Some(lib) if !looks_loadable(&lib) => report.warnings.push(Problem::new(
-            format!(
-                "libkrunfw at {} is damaged, so sandboxes cannot start.",
-                lib.display()
-            ),
-            REPAIR,
-        )),
-        Some(_) => {}
-    }
 }
 
 /// Whether `path` starts like a shared library (Mach-O, fat Mach-O or ELF).
@@ -238,35 +388,21 @@ pub fn looks_loadable(path: &Path) -> bool {
         )
 }
 
-fn check_gvproxy(nanosb_home: &Path, search: &Search, report: &mut Report) {
+/// `$NANOSB_HOME/bin/gvproxy` without its `x` bits gets them back (a
+/// missing or still unusable one is a [`runtime_files`] problem).
+fn fix_gvproxy_bits(nanosb_home: &Path, report: &mut Report) {
     let ours = nanosb_home.join("bin/gvproxy");
-    if ours.is_file() {
-        if is_executable(&ours) {
-            return;
-        }
-        match make_executable(&ours) {
-            Ok(()) => report
-                .fixed
-                .push(format!("Made {} executable.", ours.display())),
-            Err(e) => report.warnings.push(Problem::new(
-                format!(
-                    "gvproxy at {} is not executable ({e}), so sandboxes have no network.",
-                    ours.display()
-                ),
-                REPAIR,
-            )),
-        }
+    if !ours.is_file() || is_executable(&ours) {
         return;
     }
-    if !search
-        .bin_dirs
-        .iter()
-        .any(|d| is_executable(&d.join("gvproxy")))
-    {
-        report.warnings.push(Problem::new(
-            "gvproxy is missing, so sandboxes have no network.",
-            REPAIR,
-        ));
+    match make_executable(&ours) {
+        Ok(()) => report
+            .fixed
+            .push(format!("Made {} executable.", ours.display())),
+        Err(e) => eprintln!(
+            "nanosb-desktop: cannot make {} executable: {e}",
+            ours.display()
+        ),
     }
 }
 

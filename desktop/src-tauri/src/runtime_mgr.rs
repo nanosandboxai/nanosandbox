@@ -211,8 +211,7 @@ impl RuntimeCfg {
 
 /// [`preflight::run`] on the real host.
 fn real_preflight(exe: &Path, cfg: &RuntimeCfg) -> preflight::Report {
-    let search = preflight::Search::real(cfg.path_env.as_deref());
-    preflight::run(exe, &cfg.nanosb_home, &search, &preflight::RealHost)
+    preflight::run(exe, &cfg.nanosb_home, &preflight::RealHost)
 }
 
 /// Sandboxes whose supervisor is alive under `nanosb_home/sandboxes` (read
