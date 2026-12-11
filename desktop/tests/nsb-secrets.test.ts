@@ -93,7 +93,7 @@ describe("nsb-secrets", () => {
     ipc.data = RUNNING;
     const el = await mount();
     const rows = [...(el.shadowRoot?.querySelectorAll("tbody tr") ?? [])].map((r) =>
-      [...r.querySelectorAll("td")].slice(0, 2).map((c) => c.textContent?.trim())
+      [...r.querySelectorAll("td")].slice(1, 3).map((c) => c.textContent?.trim())
     );
     expect(rows).toEqual([
       ["GITHUB_TOKEN", "claude-a3f9c1"],

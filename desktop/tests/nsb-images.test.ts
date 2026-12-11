@@ -119,10 +119,11 @@ describe("nsb-images with the images capability", () => {
   it("renders_the_sketch_table_without_the_banner", async () => {
     const el = await mount();
     const head = [...(el.shadowRoot?.querySelectorAll("th") ?? [])].map((t) => t.textContent);
-    expect(head).toEqual(["Image", "Tag", "Size", "Used by", "Pulled", ""]);
+    // The first column is the bulk-delete checkbox.
+    expect(head).toEqual(["", "Image", "Tag", "Size", "Used by", "Pulled", ""]);
     expect(el.shadowRoot?.querySelector(".sub")?.textContent).toBe("3 cached · 1.4 GB");
     const rows = [...(el.shadowRoot?.querySelectorAll("tbody tr") ?? [])].map((r) =>
-      [...r.querySelectorAll("td")].slice(0, 5).map((td) => td.textContent?.trim())
+      [...r.querySelectorAll("td")].slice(1, 6).map((td) => td.textContent?.trim())
     );
     expect(rows).toEqual([
       ["ghcr.io/nanosandboxai/claude", "latest", "1.2 GB", "1 sandbox", "2d ago"],
@@ -231,7 +232,7 @@ describe("nsb-images with the images capability", () => {
     await settle(el);
     // node:22 is not in the table: a temporary row at the top shows the pull.
     const temp = el.shadowRoot?.querySelector("tbody tr.pulling-row");
-    expect([...(temp?.querySelectorAll("td") ?? [])].slice(0, 4).map((td) => td.textContent?.trim())).toEqual(["node", "22", "—", "—"]);
+    expect([...(temp?.querySelectorAll("td") ?? [])].slice(0, 5).map((td) => td.textContent?.trim())).toEqual(["", "node", "22", "—", "—"]);
     expect(temp?.querySelector(".rowpull .status")?.textContent).toBe("Pulling 1 / 4 MB");
     expect(temp?.querySelector<HTMLElement & { value: number }>("nsb-progress")?.value).toBe(25);
     // No page-level progress line any more.

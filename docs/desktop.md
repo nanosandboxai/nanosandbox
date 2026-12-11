@@ -492,7 +492,7 @@ Sandboxes, Images, Volumes and Secrets share one pattern (sketch `#sb-bulk`;
 `desktop/src/bulk.ts` for the rules, `desktop/src/components/bulk-select.ts`
 for the controls):
 
-- A kit `nsb-checkbox` before each row's name and in the first header cell
+- A kit `nsb-checkbox` in a narrow first column, per row and in the header
   (checked when every shown row is, mixed for some). Space on a focused row
   toggles it; ⌘A / Ctrl+A in the table selects every shown row. A row that
   goes away, or that the Sandboxes filter hides, leaves the selection, so

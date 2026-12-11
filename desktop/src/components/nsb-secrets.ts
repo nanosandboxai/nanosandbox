@@ -292,8 +292,8 @@ export class NsbSecrets extends LitElement {
     if (this.data.rows.length === 0) return html`<div class="empty">No secrets set in the running sandboxes.</div>`;
     const ids = this.data.rows.map(secretId);
     return html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
-      <colgroup><col style="width:45%" /><col style="width:45%" /><col style="width:10%" /></colgroup>
-      <thead><tr><th>${renderHeadBox(ids, this.picked, this.setPicked, "secrets")}Name</th><th>Sandbox</th><th></th></tr></thead>
+      <colgroup><col style="width:2.5%" /><col style="width:44%" /><col style="width:43.5%" /><col style="width:10%" /></colgroup>
+      <thead><tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "secrets")}</th><th>Name</th><th>Sandbox</th><th></th></tr></thead>
       <tbody>
         ${this.data.rows.map(
           (r) => html`<tr
@@ -301,7 +301,8 @@ export class NsbSecrets extends LitElement {
             tabindex="0"
             @keydown=${(e: KeyboardEvent) => rowKeydown(e, secretId(r), this.picked, this.setPicked)}
           >
-            <td class="key">${renderRowBox(secretId(r), secretLabel(r), this.picked, this.setPicked)}${r.key}</td>
+            <td class="pk">${renderRowBox(secretId(r), secretLabel(r), this.picked, this.setPicked)}</td>
+            <td class="key">${r.key}</td>
             <td>${r.sandbox}</td>
             <td>
               <span class="rowact">

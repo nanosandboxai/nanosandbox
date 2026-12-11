@@ -41,14 +41,21 @@ const SANDBOX: Noun = ["sandbox", "sandboxes"];
 
 /**
  * Column widths (%) measured from the sketch's Sandboxes table (screen 2:
- * 133.7 / 155.1 / 84.2 / 69.2 / 67.9 / 86.1 / 63.4 px), so every column
- * starts where the sketch's does, then 100 px for the row actions (three
- * 28 px icon buttons, 2 px apart, 4 + 8 px padding) — of 759.6 px.
+ * the 28 px bulk-delete checkbox column, then 133.7 / 155.1 / 84.2 / 69.2 /
+ * 67.9 / 86.1 / 63.4 px), so every column starts where the sketch's does,
+ * then 100 px for the row actions (three 28 px icon buttons, 2 px apart,
+ * 4 + 8 px padding) — of 787.6 px.
  */
-export const COLUMN_WIDTHS = [17.6, 20.42, 11.08, 9.11, 8.94, 11.33, 8.35, 13.17] as const;
+export const COLUMN_WIDTHS = [3.55, 16.97, 19.68, 10.69, 8.78, 8.62, 10.93, 8.05, 12.73] as const;
+
+/**
+ * {@link COLUMN_WIDTHS} with the drawer open (700 px table): Name takes
+ * 1.7 % from Agent / image, so names like `opencode-91aa4e` stay whole.
+ */
+export const COLUMN_WIDTHS_DRAWER = [3.55, 18.7, 17.95, 10.69, 8.78, 8.62, 10.93, 8.05, 12.73] as const;
 
 /** The table's natural width (px); narrower windows scroll it. */
-export const TABLE_MIN_WIDTH = 760;
+export const TABLE_MIN_WIDTH = 788;
 
 /**
  * The table's width (px) with the drawer open: the 700 px beside the 420 px
@@ -223,7 +230,8 @@ export class NsbSandboxes extends LitElement {
       gap: 2px;
     }
     /* Fixed columns: a long name or image is cut, not spread over its neighbours. */
-    td:nth-child(-n + 2) {
+    td:nth-child(2),
+    td:nth-child(3) {
       overflow: hidden;
       text-overflow: ellipsis;
     }
@@ -532,7 +540,8 @@ export class NsbSandboxes extends LitElement {
       @click=${() => (this.selected = row.name)}
       @keydown=${(e: KeyboardEvent) => rowKeydown(e, row.name, this.picked, this.setPicked)}
     >
-      <td>${renderRowBox(row.name, row.name, this.picked, this.setPicked)}<b>${row.name}</b></td>
+      <td class="pk">${renderRowBox(row.name, row.name, this.picked, this.setPicked)}</td>
+      <td><b>${row.name}</b></td>
       <td><span class="mono">${agent}</span></td>
       <td><span class="st"><span class="dot ${dotClass(row.state)}"></span>${status}</span></td>
       ${this.renderCpu(row, m)}
@@ -617,8 +626,8 @@ export class NsbSandboxes extends LitElement {
           ${rows.length === 0
             ? html`<div class="empty">${this.rows.length === 0 ? "No sandboxes yet." : "No sandboxes match this filter."}</div>`
             : html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
-                <colgroup>${COLUMN_WIDTHS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
-                <thead><tr><th>${renderHeadBox(ids, this.picked, this.setPicked, "sandboxes")}Name</th><th>Agent / image</th><th>State</th><th>CPU</th><th>Mem</th><th>Ports</th><th>Uptime</th><th></th></tr></thead>
+                <colgroup>${(selected ? COLUMN_WIDTHS_DRAWER : COLUMN_WIDTHS).map((w) => html`<col style="width:${w}%" />`)}</colgroup>
+                <thead><tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "sandboxes")}</th><th>Name</th><th>Agent / image</th><th>State</th><th>CPU</th><th>Mem</th><th>Ports</th><th>Uptime</th><th></th></tr></thead>
                 <tbody>${rows.map((r) => this.renderRow(r))}</tbody>
               </table>`}
         </div>

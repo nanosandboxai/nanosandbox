@@ -151,7 +151,7 @@ describe("nsb-volumes page states", () => {
   it("renders_the_table_with_icon_actions_and_the_count_after_a_read", async () => {
     const el = await mount();
     const head = [...(el.shadowRoot?.querySelectorAll("th") ?? [])].map((t) => t.textContent);
-    expect(head).toEqual(["Name", "Backing", "Size / quota", "Mounted in", ""]);
+    expect(head).toEqual(["", "Name", "Backing", "Size / quota", "Mounted in", ""]);
     expect(q(el, ".sub")?.textContent).toBe("2 volumes · 1.8 GB");
     const actions = [...(el.shadowRoot?.querySelectorAll("tbody nsb-icon-button") ?? [])].map((b) => b.getAttribute("label"));
     expect(actions).toEqual(["Browse pg-data", "Remove pg-data", "Browse scratch", "Remove scratch"]);
@@ -425,6 +425,6 @@ describe("bulk delete", () => {
     expect(ipc.calls.filter((c) => c[0] === "volumeRemove")).toEqual([["volumeRemove", "scratch"]]);
     await settle(el);
     expect(el.picked).toEqual([]);
-    expect([...(el.shadowRoot?.querySelectorAll("tbody td:first-child b") ?? [])].map((b) => b.textContent)).toEqual(["pg-data"]);
+    expect([...(el.shadowRoot?.querySelectorAll("tbody td:nth-child(2) b") ?? [])].map((b) => b.textContent)).toEqual(["pg-data"]);
   });
 });

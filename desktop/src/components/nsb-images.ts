@@ -36,8 +36,12 @@ import "@nanosandbox/ui/progress";
 import "@nanosandbox/ui/row";
 import "@nanosandbox/ui/text-field";
 
-/** Column widths (%) measured from the sketch's Images table (screen 5, 1118 px wide). */
-export const IMAGE_COLUMNS = [37.49, 14.48, 12.7, 14.94, 12.18, 8.21] as const;
+/**
+ * Column widths (%) measured from the sketch's Images table (screen 5, 1118
+ * px wide): the 28 px (2.5 %) bulk-delete checkbox column, then the columns'
+ * earlier shares of the rest.
+ */
+export const IMAGE_COLUMNS = [2.5, 36.55, 14.12, 12.38, 14.57, 11.88, 8.0] as const;
 
 const IMAGE: Noun = ["image", "images"];
 
@@ -164,7 +168,7 @@ export class NsbImages extends LitElement {
     table {
       table-layout: fixed;
     }
-    td:nth-child(-n + 5) {
+    td:nth-child(n + 2):nth-child(-n + 6) {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -471,6 +475,7 @@ export class NsbImages extends LitElement {
   private renderPullRow(p: PullState) {
     const { name, tag } = splitReference(p.reference);
     return html`<tr class="pulling-row">
+      <td class="pk"></td>
       <td title=${p.reference}><b>${name}</b></td>
       <td class="mono">${tag}</td>
       <td class="muted">—</td>
@@ -489,7 +494,7 @@ export class NsbImages extends LitElement {
     const ids = this.rows.map((r) => r.reference);
     return html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
       <colgroup>${IMAGE_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
-      <thead><tr><th>${renderHeadBox(ids, this.picked, this.setPicked, "images")}Image</th><th>Tag</th><th>Size</th><th>Used by</th><th>Pulled</th><th></th></tr></thead>
+      <thead><tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "images")}</th><th>Image</th><th>Tag</th><th>Size</th><th>Used by</th><th>Pulled</th><th></th></tr></thead>
       <tbody>
         ${p && !inTable ? this.renderPullRow(p) : nothing}
         ${this.rows.map((r) => {
@@ -501,7 +506,8 @@ export class NsbImages extends LitElement {
             tabindex="0"
             @keydown=${(e: KeyboardEvent) => rowKeydown(e, r.reference, this.picked, this.setPicked)}
           >
-            <td title=${r.reference}>${renderRowBox(r.reference, `${r.name}:${r.tag}`, this.picked, this.setPicked)}<b>${r.name}</b></td>
+            <td class="pk">${renderRowBox(r.reference, `${r.name}:${r.tag}`, this.picked, this.setPicked)}</td>
+            <td title=${r.reference}><b>${r.name}</b></td>
             <td class="mono" title=${r.digest}>${r.tag}</td>
             <td>${size(r.size_bytes)}</td>
             ${used

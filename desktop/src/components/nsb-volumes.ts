@@ -34,8 +34,8 @@ export function runningMounts(v: VolumeRow, sandboxes: readonly SandboxRow[]): s
   return [...new Set(v.mounted_in.map((m) => m.split(":")[0]))].filter((n) => running.has(n));
 }
 
-/** Column widths (%) measured from the sketch's Volumes table (screen 5, 1120 px wide). */
-export const VOLUME_COLUMNS = [15.95, 21.5, 18.21, 30.48, 13.85] as const;
+/** Column widths (%) measured from the sketch's Volumes table (screen 5, 1118 px wide; the first is the bulk-delete checkbox). */
+export const VOLUME_COLUMNS = [2.5, 15.53, 20.93, 17.73, 29.67, 13.64] as const;
 
 /** A volume name the runtime accepts (no path separators, not `.`/`..`). */
 export function validVolumeName(name: string): boolean {
@@ -188,7 +188,7 @@ export class NsbVolumes extends LitElement {
     table {
       table-layout: fixed;
     }
-    td:nth-child(-n + 4) {
+    td:nth-child(n + 2):nth-child(-n + 5) {
       overflow: hidden;
       text-overflow: ellipsis;
     }
@@ -460,7 +460,7 @@ export class NsbVolumes extends LitElement {
     const ids = this.rows.map((v) => v.name);
     return html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
       <colgroup>${VOLUME_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
-      <thead><tr><th>${renderHeadBox(ids, this.picked, this.setPicked, "volumes")}Name</th><th>Backing</th><th>Size / quota</th><th>Mounted in</th><th></th></tr></thead>
+      <thead><tr><th class="pk">${renderHeadBox(ids, this.picked, this.setPicked, "volumes")}</th><th>Name</th><th>Backing</th><th>Size / quota</th><th>Mounted in</th><th></th></tr></thead>
       <tbody>
         ${this.rows.map(
           (v) => html`<tr
@@ -468,7 +468,8 @@ export class NsbVolumes extends LitElement {
             tabindex="0"
             @keydown=${(e: KeyboardEvent) => rowKeydown(e, v.name, this.picked, this.setPicked)}
           >
-            <td>${renderRowBox(v.name, v.name, this.picked, this.setPicked)}<b>${v.name}</b></td>
+            <td class="pk">${renderRowBox(v.name, v.name, this.picked, this.setPicked)}</td>
+            <td><b>${v.name}</b></td>
             <td class="mono" title=${v.host_path ?? ""}>${v.backing}</td>
             <td>${sizeQuota(v)}</td>
             ${v.mounted_in.length > 0 ? html`<td title=${v.mounted_in.join(", ")}>${v.mounted_in.join(", ")}</td>` : html`<td class="muted">—</td>`}

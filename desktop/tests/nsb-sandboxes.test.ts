@@ -65,7 +65,7 @@ async function mount(rows: SandboxRow[], capabilities: string[] = ["lifecycle"])
 }
 
 function names(el: HTMLElement): string[] {
-  return [...(el.shadowRoot?.querySelectorAll("tbody tr td:first-child b") ?? [])].map((b) => b.textContent ?? "");
+  return [...(el.shadowRoot?.querySelectorAll("tbody tr td:nth-child(2) b") ?? [])].map((b) => b.textContent ?? "");
 }
 
 function click(el: HTMLElement, selector: string, text?: string): void {
@@ -209,7 +209,7 @@ describe("nsb-sandboxes", () => {
     const el = await mount([row("claude-a3f9c1", "running", { agent: "claude", model: "opus-4" }), row("old", "stopped")]);
     const root = el.shadowRoot;
     const heads = [...(root?.querySelectorAll("thead th") ?? [])].map((th) => th.textContent);
-    expect(heads).toEqual(["Name", "Agent / image", "State", "CPU", "Mem", "Ports", "Uptime", ""]);
+    expect(heads).toEqual(["", "Name", "Agent / image", "State", "CPU", "Mem", "Ports", "Uptime", ""]);
     const head = [...(root?.querySelectorAll(".pagehead .btn") ?? [])] as HTMLButtonElement[];
     // Import sandbox.yml is in the toolbar's New sandbox menu and the palette, not here.
     expect(head.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([["Prune stopped", false]]);

@@ -329,8 +329,8 @@ there is nothing to list and *Set secret* is disabled.
 
 ## Bulk delete
 
-Sandboxes, Images, Volumes and Secrets have a checkbox before each row's name
-and one in the header to select every row. While rows are selected the page
+Sandboxes, Images, Volumes and Secrets have a checkbox in the first column of
+each row, and one in the header to select every row. While rows are selected the page
 head shows **N selected · Delete · Clear**. Space ticks the focused row and
 ⌘A (Ctrl+A on Linux) selects every row in the table.
 

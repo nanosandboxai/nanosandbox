@@ -7,18 +7,23 @@ import { selectAllState, toggleId } from "../bulk";
 
 /**
  * Bulk selection on the Sandboxes, Images, Volumes and Secrets tables (sketch
- * `#sb-bulk`): a kit checkbox before each row's name and in the first header
- * cell (select all / mixed for some), the selection bar "N selected · Delete
+ * `#sb-bulk`): a kit checkbox in a narrow first column (`th.pk` / `td.pk`),
+ * per row and in the header (select all / mixed for some), the selection bar "N selected · Delete
  * · Clear" in the page head while anything is selected, Space on a focused
  * row toggles it and ⌘A / Ctrl+A in the table selects every shown row. The
  * page keeps the selected ids; `set` replaces them.
  */
 export type SetSelection = (next: string[]) => void;
 
-/** Rows are focusable (Space toggles), the checkbox sits before the name. */
+/** Rows are focusable (Space toggles); the checkbox has its own narrow first column. */
 export const bulkStyles = css`
+  th.pk,
+  td.pk {
+    padding-right: 0;
+    overflow: visible;
+  }
   nsb-checkbox.pick {
-    margin: -2px 8px 0 0;
+    margin-top: -2px;
   }
   tbody tr.pickable:focus {
     outline: none;
