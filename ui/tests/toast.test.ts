@@ -20,6 +20,21 @@ describe("nsb-toast", () => {
     expect(part(el, ".toast").getAttribute("role")).toBe("alert");
   });
 
+  it("wraps long words in a column that can shrink, with the full title as a tooltip", async () => {
+    const ref = "Could not pull ghcr.io/nanosandboxai/nanosandbox/claude:latest";
+    const el = await mount("nsb-toast", (t) => {
+      t.tone = "error";
+      t.heading = ref;
+      t.message = "x".repeat(400);
+    });
+    const text = part(el, ".text");
+    // Without these the grid column grows to the longest word and runs past the edge.
+    const css = [...(el.shadowRoot?.adoptedStyleSheets ?? [])].map((s) => [...s.cssRules].map((r) => r.cssText).join("\n")).join("\n");
+    expect(css).toMatch(/\.text\s*\{[^}]*min-width:\s*0/);
+    expect(css).toMatch(/\.text\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    expect(text.querySelector("b")?.getAttribute("title")).toBe(ref);
+  });
+
   it("toast() stacks toasts in one labelled toaster that is not a live region itself", async () => {
     const a = toast({ tone: "success", heading: "One" });
     const b = toast({ heading: "Two" });

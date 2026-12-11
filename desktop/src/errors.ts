@@ -94,6 +94,9 @@ function sentence(e: ApiError): string {
     return "Permission denied. Check that Nanosandbox may use this file or folder.";
   }
   if (/^timed out:|^timeout:|timed out/.test(m)) return "The runtime did not answer in time. Try again.";
+  // An internal crash in the runtime ("task 8 panicked with message …"): the
+  // raw text stays in the notification history, not in the sentence.
+  if (/panicked (with message|at)/.test(m)) return "The runtime hit an internal error. The details are in the notification history.";
   if (e.code === "RuntimeUnavailable" || /^connect failed:|^transport:/.test(m)) {
     return unavailableSentence(currentRuntimeState(), e.message);
   }

@@ -95,12 +95,24 @@ export class NsbToast extends LitElement {
         margin-top: 1px;
         color: var(--_bar);
       }
+      /* The text column may shrink: long image names and paths wrap instead of running past the edge. */
+      .text {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
       b {
-        display: block;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
         font-weight: 600;
         font-size: 12.5px;
       }
       .body {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 4;
+        overflow: hidden;
         margin-top: 2px;
         color: var(--_text-muted);
       }
@@ -179,8 +191,8 @@ export class NsbToast extends LitElement {
     const glyph = this.tone === "success" ? icons.ok("glyph") : this.tone === "error" ? icons.err("glyph") : icons.info("glyph");
     return html`<div class="toast ${this.visible ? "open" : ""}" part="toast" role=${this.tone === "error" ? "alert" : "status"}>
       ${glyph}
-      <div>
-        <b>${this.heading}</b>
+      <div class="text">
+        <b title=${this.heading}>${this.heading}</b>
         <div class="body"><slot>${this.message || nothing}</slot></div>
         <div class="acts" ?hidden=${!this.hasAction}><slot name="action" @slotchange=${this.onSlot}></slot></div>
       </div>

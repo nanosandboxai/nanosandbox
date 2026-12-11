@@ -237,7 +237,15 @@ describe("plain-language errors", () => {
       { code: "Internal", message: "io error: Permission denied (os error 13)" },
       { title: "Could not stop web", detail: "Permission denied. Check that Nanosandbox may use this file or folder." }
     ],
-    ["plain text", { code: "Internal", message: "something broke" }, { title: "Could not stop web", detail: "Something broke." }]
+    ["plain text", { code: "Internal", message: "something broke" }, { title: "Could not stop web", detail: "Something broke." }],
+    [
+      "runtime crash",
+      {
+        code: "Internal",
+        message: "Pull 'ghcr.io/nanosandboxai/nanosandbox/claude:latest' failed: pull task: task 8 panicked with message \"Attempted to create a NULL object.\""
+      },
+      { title: "Could not stop web", detail: "The runtime hit an internal error. The details are in the notification history." }
+    ]
   ];
 
   it.each(cases)("maps %s", (_name, err, want) => {
