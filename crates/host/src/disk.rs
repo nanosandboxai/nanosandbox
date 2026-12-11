@@ -400,9 +400,19 @@ pub fn gc_scan_with(root: &Path, is_running: impl Fn(&Path) -> bool) -> GcScan {
         }
     }
     dead_dirs.sort();
-    let clone_trees = std::fs::read_dir(root.join("clones"))
+    // `<root>/clones`, and the older `~/.nanosandbox/clones` when it differs.
+    let first = root.join("clones");
+    let mut roots: Vec<PathBuf> = sandbox::project::clones_roots()
+        .into_iter()
+        .skip(1)
+        .filter(|r| *r != first)
+        .collect();
+    roots.insert(0, first);
+    let clone_trees = roots
+        .iter()
+        .filter_map(|r| std::fs::read_dir(r).ok())
         .map(|entries| entries.flatten().filter(|e| e.path().is_dir()).count())
-        .unwrap_or(0);
+        .sum();
     GcScan {
         dead_dirs,
         clone_trees,

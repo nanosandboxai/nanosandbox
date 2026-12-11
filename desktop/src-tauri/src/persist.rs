@@ -770,18 +770,22 @@ fn run_startup(app: &tauri::AppHandle, home: &Path) {
     );
     // Anything it could not remove must not be retried (or listed) below.
     referenced.extend(report.failed.iter().map(|(c, _)| c.clone()));
-    // Evidence 2: clones whose owning sandboxes are all proven gone.
-    report.merge(reconcile_orphans(
-        &ReconcileCtx {
-            projects: &projects,
-            referenced: &referenced,
-            sandboxes_root: &sandboxes_root,
-            min_age: RECONCILE_MIN_AGE,
-            sessions: &tui_session_clones,
-        },
-        &probe,
-        &sandbox::project::clones_dir,
-    ));
+    // Evidence 2: clones whose owning sandboxes are all proven gone, under
+    // every clones root (`$NANOSB_HOME/clones`, and `~/.nanosandbox/clones`
+    // where clones made before they followed NANOSB_HOME stay).
+    for i in 0..sandbox::project::clones_roots().len() {
+        report.merge(reconcile_orphans(
+            &ReconcileCtx {
+                projects: &projects,
+                referenced: &referenced,
+                sandboxes_root: &sandboxes_root,
+                min_age: RECONCILE_MIN_AGE,
+                sessions: &tui_session_clones,
+            },
+            &probe,
+            &|source: &Path| sandbox::project::clones_dirs(source)[i].clone(),
+        ));
+    }
     if let Some(notice) = report.notice() {
         crate::commands::app::notify(app, notice);
     }

@@ -193,14 +193,22 @@ pub(crate) fn remove_sandbox(
         save_pane_work(&ws, &pane_ids, &mut notes)?;
         let home = nanosb_host::supervisor::nanosb_home();
         let projects = scan_projects(&ws, label_project.as_deref());
-        let scan = CloneScan {
-            sandboxes_root: &home.join("sandboxes"),
-            projects: &projects,
-            referenced: &ws.referenced_clones(),
-            clones_dir: &sandbox::project::clones_dir,
-            sessions: &crate::reconcile::tui_session_clones,
-        };
-        save_config_clones(&scan, name, &mut notes)
+        let referenced = ws.referenced_clones();
+        // Under every clones root (`$NANOSB_HOME/clones`, and the older
+        // `~/.nanosandbox/clones`).
+        for i in 0..sandbox::project::clones_roots().len() {
+            let clones_dir =
+                |source: &std::path::Path| sandbox::project::clones_dirs(source)[i].clone();
+            let scan = CloneScan {
+                sandboxes_root: &home.join("sandboxes"),
+                projects: &projects,
+                referenced: &referenced,
+                clones_dir: &clones_dir,
+                sessions: &crate::reconcile::tui_session_clones,
+            };
+            save_config_clones(&scan, name, &mut notes)?;
+        }
+        Ok(())
     };
     let removed = stop_and_remove(&ProtocolOps { client }, name, STOP_WAIT, &mut save);
     if let Some(notice) = removed_saved_notice(name, &notes) {
@@ -270,14 +278,18 @@ pub async fn sandboxes_project_work(
                         .and_then(|r| r.project.clone());
                     let projects = scan_projects(&ws, label.as_deref());
                     // An unreadable config counts as having work: say it is saved.
-                    crate::remove::clones_of_sandbox(
-                        &root,
-                        name,
-                        &projects,
-                        &referenced,
-                        &sandbox::project::clones_dir,
-                    )
-                    .map_or(true, |c| !c.is_empty())
+                    (0..sandbox::project::clones_roots().len()).any(|i| {
+                        crate::remove::clones_of_sandbox(
+                            &root,
+                            name,
+                            &projects,
+                            &referenced,
+                            &|source: &std::path::Path| {
+                                sandbox::project::clones_dirs(source)[i].clone()
+                            },
+                        )
+                        .map_or(true, |c| !c.is_empty())
+                    })
                 }
             })
             .collect())

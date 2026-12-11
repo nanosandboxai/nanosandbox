@@ -678,6 +678,13 @@ clone collection when that file cannot be read), and finds each clone's
 project from its `origin` only when the clone sits in that project's own
 clones folder.
 
+Project clones live in `$NANOSB_HOME/clones/<hash>/<id>` (default
+`~/.nanosandbox/clones`), the folder `nanosb gc` and `/disk` read. Clones
+made before they followed `NANOSB_HOME` stay in `~/.nanosandbox/clones`;
+with a custom `NANOSB_HOME`, `nanosb cleanup`, `nanosb gc` and the desktop's
+remove and launch reconcile look in both places, and new clones go to
+`$NANOSB_HOME/clones`.
+
 Housekeeping: `/disk` shows state usage and `/gc` reclaims dead supervisor dirs,
 both under `$NANOSB_HOME` (default `~/.nanosandbox`); `/gc` checks each
 sandbox's liveness in the same directory it would remove, and `nanosb gc` /

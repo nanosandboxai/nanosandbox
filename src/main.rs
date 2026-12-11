@@ -2478,8 +2478,12 @@ mod cli {
         let canonical_path = project_path
             .canonicalize()
             .unwrap_or_else(|_| project_path.clone());
-        let clones = sandbox::project::clones_dir(&canonical_path);
-        if !clones.exists() {
+        // `$NANOSB_HOME/clones/<hash>`, and the older `~/.nanosandbox/clones/<hash>`.
+        let clone_dirs: Vec<std::path::PathBuf> = sandbox::project::clones_dirs(&canonical_path)
+            .into_iter()
+            .filter(|d| d.exists())
+            .collect();
+        if clone_dirs.is_empty() {
             println!("No nanosb clones found for {}", project_path.display());
             return Ok(());
         }
@@ -2500,7 +2504,7 @@ mod cli {
         );
         let mut cleaned = 0;
         let mut kept = 0;
-        if let Ok(entries) = std::fs::read_dir(&clones) {
+        for entries in clone_dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()) {
             for entry in entries {
                 let entry = entry?;
                 if entry.path().is_dir() {
@@ -2548,12 +2552,14 @@ mod cli {
             }
         }
 
-        // Remove empty clones dir
-        if std::fs::read_dir(&clones)
-            .map(|mut d| d.next().is_none())
-            .unwrap_or(true)
-        {
-            std::fs::remove_dir_all(&clones).ok();
+        // Remove empty clones dirs
+        for clones in &clone_dirs {
+            if std::fs::read_dir(clones)
+                .map(|mut d| d.next().is_none())
+                .unwrap_or(true)
+            {
+                std::fs::remove_dir_all(clones).ok();
+            }
         }
 
         // List nanosb branches
@@ -2586,7 +2592,6 @@ mod cli {
     /// Reclaim disk: dead supervisor dirs, unreferenced clones, expired sessions.
     async fn cmd_gc(dry_run: bool) -> anyhow::Result<()> {
         let root = crate::supervisor::nanosb_home();
-        let clones = root.join("clones");
 
         // Collect all clone paths referenced by any saved session.
         let mut referenced: std::collections::HashSet<std::path::PathBuf> =
@@ -2680,7 +2685,12 @@ mod cli {
             // Each clone is saved first (auto-commit, fetch back to the
             // project's `refs/nanosb/*`, as a teardown does) and removed only
             // when everything in it was saved.
-            for dir in nanosb_host::disk::gc_clone_candidates(&clones, &referenced) {
+            // `$NANOSB_HOME/clones`, and the older `~/.nanosandbox/clones`.
+            let candidates: Vec<std::path::PathBuf> = sandbox::project::clones_roots()
+                .iter()
+                .flat_map(|clones| nanosb_host::disk::gc_clone_candidates(clones, &referenced))
+                .collect();
+            for dir in candidates {
                 if dry_run {
                     removed_clones += 1;
                     println!(

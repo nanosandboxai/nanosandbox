@@ -890,21 +890,62 @@ fn git_init_project(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Compute the global clones directory for a given project source path.
-///
-/// Returns `~/.nanosandbox/clones/<path-hash>/` where `<path-hash>` is a
-/// 16-character hex hash of the canonical source path. This keeps clones
-/// out of the project directory entirely.
-pub fn clones_dir(source_path: &Path) -> PathBuf {
+/// The state root: `$NANOSB_HOME` when set and non-empty, else
+/// `$HOME/.nanosandbox` (the same rule as `nanosb_host::supervisor::nanosb_home`,
+/// which this crate cannot depend on).
+fn state_home() -> PathBuf {
+    match std::env::var("NANOSB_HOME") {
+        Ok(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => legacy_state_home(),
+    }
+}
+
+/// `$HOME/.nanosandbox`, where clones lived before they followed
+/// `NANOSB_HOME`.
+fn legacy_state_home() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string())).join(".nanosandbox")
+}
+
+/// Where every project's clones live: `<state root>/clones` (what
+/// `nanosb gc` scans).
+pub fn clones_root() -> PathBuf {
+    state_home().join("clones")
+}
+
+/// Every directory clones may be under: [`clones_root`], then
+/// `~/.nanosandbox/clones` when `NANOSB_HOME` points elsewhere (clones made
+/// before they followed `NANOSB_HOME` stay there; cleanup, gc and the
+/// desktop's remove and reconcile look in both).
+pub fn clones_roots() -> Vec<PathBuf> {
+    let mut roots = vec![clones_root()];
+    let legacy = legacy_state_home().join("clones");
+    if !roots.contains(&legacy) {
+        roots.push(legacy);
+    }
+    roots
+}
+
+/// The `<path-hash>` directory name of `source_path`'s clones: a
+/// 16-character hex hash of the canonical source path.
+fn clones_hash(source_path: &Path) -> String {
     let mut hasher = DefaultHasher::new();
     source_path.to_string_lossy().as_ref().hash(&mut hasher);
-    let hash = format!("{:016x}", hasher.finish());
+    format!("{:016x}", hasher.finish())
+}
 
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join(".nanosandbox")
-        .join("clones")
-        .join(hash)
+/// Compute the clones directory for a given project source path:
+/// `<clones_root>/<path-hash>/` (`$NANOSB_HOME/clones/…`, or
+/// `~/.nanosandbox/clones/…` without it). This keeps clones out of the
+/// project directory entirely. New clones go here.
+pub fn clones_dir(source_path: &Path) -> PathBuf {
+    clones_root().join(clones_hash(source_path))
+}
+
+/// `source_path`'s clone directories under every [`clones_roots`] entry
+/// (where existing clones are looked up).
+pub fn clones_dirs(source_path: &Path) -> Vec<PathBuf> {
+    let hash = clones_hash(source_path);
+    clones_roots().into_iter().map(|r| r.join(&hash)).collect()
 }
 
 /// Largest top-level loose file copied into a multi-repo clone base; a
@@ -1892,7 +1933,7 @@ impl ProjectMount {
     }
 
     /// [`ProjectMount::setup`] with an explicit per-project clones directory
-    /// instead of [`clones_dir`] (`~/.nanosandbox/clones/<hash>`), so callers
+    /// instead of [`clones_dir`] (`$NANOSB_HOME/clones/<hash>`), so callers
     /// such as tests can keep clones out of the real home.
     pub fn setup_in(
         &mut self,
@@ -3373,6 +3414,35 @@ mod tests {
         assert!(clone_dir.join(".git").is_dir());
 
         pm.teardown().unwrap();
+    }
+
+    #[test]
+    fn clones_follow_nanosb_home_and_the_old_place_is_still_looked_in() {
+        let home = TestHome::new();
+        let src = home.dir.path().join("proj");
+        // NANOSB_HOME is HOME/.nanosandbox here: one place.
+        assert_eq!(
+            clones_roots(),
+            vec![home.dir.path().join(".nanosandbox/clones")]
+        );
+        let custom = home.dir.path().join("custom-home");
+        std::env::set_var("NANOSB_HOME", &custom);
+        assert_eq!(clones_root(), custom.join("clones"));
+        assert!(clones_dir(&src).starts_with(custom.join("clones")));
+        assert_eq!(
+            clones_roots(),
+            vec![
+                custom.join("clones"),
+                home.dir.path().join(".nanosandbox/clones")
+            ]
+        );
+        let dirs = clones_dirs(&src);
+        assert_eq!(dirs[0], clones_dir(&src));
+        assert_eq!(dirs[1].file_name(), clones_dir(&src).file_name());
+        assert!(dirs[1].starts_with(home.dir.path().join(".nanosandbox/clones")));
+        // An empty NANOSB_HOME counts as unset.
+        std::env::set_var("NANOSB_HOME", "");
+        assert_eq!(clones_root(), home.dir.path().join(".nanosandbox/clones"));
     }
 
     #[test]

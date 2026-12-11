@@ -67,6 +67,9 @@ sandbox's branch (its `nanosb.branch` label, else `nanosb/<id>`) to
 for a moved HEAD) a new `-moved-<n>` ref, never a ref named after the clone's
 HEAD; a clone they cannot fully save is kept and listed. `nanosb gc` skips
 clones the desktop app's panes hold.
+Clones live in `$NANOSB_HOME/clones` (default `~/.nanosandbox/clones`);
+with a custom `NANOSB_HOME`, clones made before this release stay in
+`~/.nanosandbox/clones`, and `nanosb cleanup` / `nanosb gc` look in both.
 A deferred `/sync` (single or multi-repo) fetches the clone's own branch name;
 a clone the agent moved off it is not synced, and `/sync` says where it is.
 

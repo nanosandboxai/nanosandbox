@@ -143,11 +143,14 @@ pub fn check_restart_mounts(sandbox_dir: &Path) -> Result<(), String> {
         if host.exists() {
             continue;
         }
-        let in_clones = host
-            .components()
-            .collect::<Vec<_>>()
-            .windows(2)
-            .any(|w| w[0].as_os_str() == ".nanosandbox" && w[1].as_os_str() == "clones");
+        let in_clones = sandbox::project::clones_roots()
+            .iter()
+            .any(|r| host.starts_with(r))
+            || host
+                .components()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|w| w[0].as_os_str() == ".nanosandbox" && w[1].as_os_str() == "clones");
         return Err(if in_clones {
             CLONE_REMOVED.to_string()
         } else {
