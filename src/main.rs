@@ -2044,7 +2044,6 @@ mod cli {
 
     /// Spawn a supervisor for a sandbox spec (host-side / shim entrypoint).
     async fn cmd_supervise(name: &str, spec_path: &str, foreground: bool) -> anyhow::Result<()> {
-        runtime::image::warm_registry_roots();
         let raw = if spec_path == "-" {
             use std::io::Read;
             let mut s = String::new();
@@ -3055,6 +3054,9 @@ fn main() -> anyhow::Result<()> {
             foreground,
         }) = parsed.command
         {
+            // The supervisor pulls the sandbox's image: load the registry
+            // trust roots in the background meanwhile.
+            runtime::image::warm_registry_roots();
             crate::supervisor::run_supervisor(crate::supervisor::SuperviseArgs {
                 sandbox_name,
                 config_json,
