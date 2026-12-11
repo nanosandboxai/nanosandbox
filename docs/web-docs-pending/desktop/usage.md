@@ -283,8 +283,9 @@ changed; a running sandbox is stopped first), *start* (stopped, unchanged) or
 and replaces an existing sandbox, so tick it yourself. *Recreate unchanged
 sandboxes too* is `nanosb apply --force`. The sheet shows the exact
 `nanosb apply` command line for the selection (or says when there is none).
-A `project:` folder in the file is mounted directly (no clone), so those
-agents edit the folder itself.
+A `project:` folder in the file is mounted directly, unlike *New sandbox*'s
+Git repo mode and `/add --project`: there is no clone and no branch, so those
+agents edit the folder itself (as with `nanosb apply`).
 Environment changes alone do not count as a config change — use *Recreate
 unchanged sandboxes too*. Relative paths resolve against the file's directory.
 Apply shows a result row per sandbox (failures with the reason) and opens a

@@ -416,7 +416,7 @@ sandboxes:
       - host: ./data
         container: /data
         readonly: true
-    project:
+    project:              # nanosb apply mounts this folder directly (no clone)
       path: .
       branch: main
       mount_point: /home/developer
@@ -625,9 +625,15 @@ top-level files are copied in: changes to files outside the repositories
 is not a regular file, or one past 200 MB of top-level files in all is left out,
 and the TUI and the desktop name each one with the reason. Restarting a stopped sandbox whose
 clone was removed is refused: recreate it. Sandboxes created before this was
-fixed mounted the source folder itself; recreate them to get a clone. (`nanosb
-apply` with a `sandbox.yml` `project:` mounts the project folder directly; it
-sets up no clone.)
+fixed mounted the source folder itself; recreate them to get a clone.
+
+**`nanosb apply` works in the folder itself.** Unlike `/add --project`, a
+`sandbox.yml` `project:` deployed with `nanosb apply` (or the desktop's
+*Import sandbox.yml*) is mounted directly at the project's `mount_point`: no
+clone and no `nanosb/<id>` branch are set up, whatever `workspace.mode` says,
+so the agent edits your folder and there is nothing to `/sync` or `/apply`.
+(The TUI's own panels from a `sandbox.yml` follow `workspace.mode`:
+`isolated` clones like `/add --project`, `shared` mounts the folder.)
 
 Agent changes stay in the sandbox clone until you review them. From the TUI:
 

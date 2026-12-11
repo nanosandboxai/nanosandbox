@@ -1104,9 +1104,11 @@ shows under the list and the log opens.
 *Import sandbox.yml* on the Sandboxes page or in the toolbar's New sandbox chevron menu (or a `.yml`/`.yaml` file dropped
 on the page while no sandbox drawer is open — the drawer's Files tab takes
 drops) deploys a manifest exactly like `nanosb apply -f <file>`. An
-entry's `project:` folder is mounted directly (like Folder mode: `nanosb
-apply` sets up no clone, whatever `workspace.mode` says), so its agent edits
-that folder:
+entry's `project:` folder is **mounted directly**, unlike *New sandbox*'s Git
+repo mode and `/add --project` (like Folder mode: `nanosb apply` sets up no
+clone and no branch, whatever `workspace.mode` says; decision L3 keeps it so),
+so its agent edits that folder and `/sync`, `/apply` and `/discard` don't
+apply:
 
 - **Preview first.** The sheet lists every entry (sorted by name): agent and
   model or image, interactive / auto mode, project, vCPUs and memory, MCP and
