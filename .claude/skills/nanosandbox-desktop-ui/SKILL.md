@@ -36,7 +36,7 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
   `ui-kit.html`, add `ui/src/<name>.ts`, export it from `ui/src/index.ts` and
   `KIT_TAGS`, add the `exports` entry in `ui/package.json`, a `gallery.ts`
   entry, `ui/tests/<name>.test.ts`, and keep `npm --prefix ui run build` under
-  the 30 KB gz size gate.
+  the 32 KB gz size gate.
 - Only Lit at runtime; Lit stays a peer dependency (one Lit in the app).
 
 ### Catalogue (one line each)
@@ -51,12 +51,12 @@ Human-readable version with the catalogue table: `docs/desktop-ui.md`. Kit API:
 - `nsb-segmented` 2-4 exclusive options side by side.
 - `nsb-slider` bounded number where the range matters.
 - `nsb-shortcut-field` a keyboard shortcut as key caps; click records, Esc cancels, Backspace clears.
-- `nsb-card` group of rows or a stat tile; `empty` for empty states.
+- `nsb-card` group of rows or a stat tile; `empty` for empty states; `heading` / `hint` slots for markup.
 - `nsb-section` screen or Settings section heading with actions.
 - `nsb-divider` hairline between rows, groups, toolbar items.
 - `nsb-splitter` drag handle that resizes the region next to it; the host lays out both sides.
 - `nsb-row` every form or Settings line (see the row rule).
-- `nsb-chip` short status or id labels; `source` for credential sources.
+- `nsb-chip` short status or id labels; `source` for credential sources; `interactive` when it opens something (never a chip inside a `<button>`).
 - `nsb-badge` count or "new" dot on a rail item or tab.
 - `nsb-status-dot` sandbox state next to its name.
 - `nsb-tooltip` names an icon button (label + shortcut); never interactive content.
@@ -254,15 +254,10 @@ Every input says what it holds, and a wrong value is never quietly replaced.
 - `nsb-tooltip` `aria-describedby` does not reach the inner focusable of a kit
   host (`nsb-icon-button`, `nsb-button`); give the host a `label`.
 - Overlay `close` does not bubble: listen on the dialog or sheet itself.
-- `nsb-chip` is not interactive: a chip that opens something (the sandbox
-  panel's Env / MCP / Snapshots counts) is the kit chip inside a bare
-  `<button>`. Follow-up for the kit (frozen at its size gate): a button chip.
 - Native form behaviour (submit, reset, fieldset) is verified in browsers only,
   not in happy-dom (`desktop/e2e/kit-form.spec.ts` covers it in Chromium).
 - Enter in a kit text field does not submit its `<form>` (the input is in the
   field's shadow root): handle Enter on the field and call `form.requestSubmit()`.
-- `nsb-card` `heading` / `hint` are strings: put a hint with markup in the
-  default slot as `<p class="hint">`; style the heading through `::part(heading)`.
 - Playwright: content slotted into a kit host is not inside the host's inner
   `<nav>` / `<dialog>`, so `getByRole("navigation").getByRole("button")` finds
   nothing; locate slotted items from the host (`locator("nsb-dialog")`).
@@ -270,7 +265,7 @@ Every input says what it holds, and a wrong value is never quietly replaced.
 ## 10. Verify
 
 ```bash
-npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build   # incl. 30 KB gz gate
+npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build   # incl. 32 KB gz gate
 npm --prefix desktop ci && npm --prefix desktop test
 npm --prefix desktop run build                                            # tsc + vite + no-mock gate
 npm --prefix desktop run test:e2e

@@ -14,7 +14,7 @@ import "@nanosandbox/ui/switch";
 import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import "./nsb-env-editor";
 import { pickEnvFile, type EnvChangeDetail, type EnvDeleteDetail, type EnvImportDetail, type NsbEnvEditor } from "./nsb-env-editor";
-import { cardHit, findRow } from "./settings-row";
+import { cardHeading, cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 
 /**
@@ -141,6 +141,7 @@ export class NsbSettingsEnv extends LitElement {
 
   private renderVariables(d: AppEnv) {
     return html`<nsb-card role="region" aria-label="Variables" heading="Variables" hint="Passed to every new sandbox. A sandbox's env file and its own variables override them." class=${cardHit("env", "Variables", this.query)} data-setting="Variables">
+      ${cardHeading("env", "Variables", this.query)}
       <nsb-env-editor
         .own=${d.vars}
         .store=${d.store}
@@ -173,6 +174,7 @@ export class NsbSettingsEnv extends LitElement {
       class=${cardHit("env", "Where values come from", q)}
       data-setting="Where values come from"
     >
+      ${cardHeading("env", "Where values come from", q)}
       ${findRow(
         "env",
         "Import from login shell",

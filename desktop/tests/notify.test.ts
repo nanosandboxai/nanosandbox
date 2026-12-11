@@ -105,6 +105,9 @@ describe("the toaster", () => {
     notify({ tone: "error", title: "Could not remove cache" });
     await settle(el);
     expect(toasts(el)[1].classList.contains("warning")).toBe(true);
+    // The kit's own warning tone (amber bar, triangle), not info restyled.
+    expect(toasts(el)[1].tone).toBe("warning");
+    expect(toasts(el)[1].getAttribute("style") ?? "").toBe("");
     await vi.advanceTimersByTimeAsync(NOTIFY_MS - 10);
     expect(shown(el)).toHaveLength(3);
     await vi.advanceTimersByTimeAsync(500);

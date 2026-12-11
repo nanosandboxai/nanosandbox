@@ -113,23 +113,6 @@ export const wsDrawerStyles = css`
     gap: 6px;
     flex-wrap: wrap;
   }
-  /* A count chip that opens a sheet: the kit chip inside a bare button. */
-  button.count {
-    margin: 0;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    border-radius: 999px;
-    cursor: pointer;
-    font: inherit;
-  }
-  button.count:hover {
-    background: rgba(var(--accent-rgb), 0.08);
-  }
-  button.count:focus-visible {
-    outline: 1px solid var(--border-focus);
-    outline-offset: 2px;
-  }
 
   /* ── changed files ── */
   .body {

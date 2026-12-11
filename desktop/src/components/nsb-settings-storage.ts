@@ -20,7 +20,7 @@ import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/status-dot";
-import { cardHit, findRow } from "./settings-row";
+import { cardHeading, cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 
 /** How the Settings page names where the helper came from. */
@@ -407,6 +407,7 @@ export class NsbSettingsStorage extends LitElement {
     const u = this.usage;
     const total = u?.total_bytes ?? 0;
     return html`<nsb-card role="region" aria-label="Disk usage" heading="Disk usage" class=${cardHit("storage", "Disk usage", q)} data-setting="Disk usage">
+      ${cardHeading("storage", "Disk usage", q)}
       <p class="hint">
         Everything under <span class="mono">${u?.home ?? this.snap?.nanosb_home ?? "NANOSB_HOME"}</span>${u?.disk_free_bytes != null ? ` · ${bytes(u.disk_free_bytes)} free on this disk` : ""}.
       </p>
@@ -430,6 +431,7 @@ export class NsbSettingsStorage extends LitElement {
     const q = this.query;
     const c = this.gcConfirm;
     return html`<nsb-card role="region" aria-label="Cleanup" heading="Cleanup" class=${cardHit("storage", "Cleanup", q)} data-setting="Cleanup">
+      ${cardHeading("storage", "Cleanup", q)}
       <p class="hint">Removes only stopped sandboxes this app created (<span class="mono">/gc</span>); asks first.</p>
       <div class="actions">
         <nsb-button ?disabled=${this.busy} @click=${() => void this.gc(true)}>Preview cleanup</nsb-button>
@@ -463,9 +465,11 @@ export class NsbSettingsStorage extends LitElement {
         class=${cardHit("storage", "Runtime", q)}
         data-setting="Runtime"
       >
+        ${cardHeading("storage", "Runtime", q)}
         ${s ? this.renderRuntime(s) : nothing}
       </nsb-card>
       <nsb-card role="region" aria-label="Data location" heading="Data location" hint="Where Nanosandbox and this app keep their files." class=${cardHit("storage", "Data location", q)} data-setting="Data location">
+        ${cardHeading("storage", "Data location", q)}
         ${s ? this.renderPaths(s) : nothing}
       </nsb-card>
       ${this.renderUsage()} ${this.renderCleanup()}

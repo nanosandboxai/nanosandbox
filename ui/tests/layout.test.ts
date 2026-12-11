@@ -101,7 +101,40 @@ describe("nsb-card", () => {
 
   it("omits the header without heading or hint", async () => {
     const card = await mount("nsb-card", (c) => (c.variant = "stat"));
-    expect(card.shadowRoot?.querySelector("header")).toBeNull();
+    expect(card.shadowRoot?.querySelector("header")?.hidden).toBe(true);
+  });
+
+  it("takes markup in the heading and hint slots in place of the strings", async () => {
+    const card = await mount("nsb-card", (c) => {
+      c.heading = "Keyboard shortcuts";
+      const h = document.createElement("span");
+      h.slot = "heading";
+      h.innerHTML = "Keyboard <mark>short</mark>cuts";
+      const p = document.createElement("span");
+      p.slot = "hint";
+      p.textContent = "Rich hint";
+      c.append(h, p);
+    });
+    await settle(card);
+    const slot = part(card, 'slot[name="heading"]') as HTMLSlotElement;
+    expect(slot.assignedElements()[0]?.querySelector("mark")?.textContent).toBe("short");
+    expect(part(card, "header").hidden).toBe(false);
+    expect(part(card, ".hint").hidden).toBe(false);
+    expect((part(card, 'slot[name="hint"]') as HTMLSlotElement).assignedElements()[0]?.textContent).toBe("Rich hint");
+  });
+
+  it("shows the header for a slotted heading alone", async () => {
+    const card = await mount("nsb-card", (c) => {
+      const h = document.createElement("span");
+      h.slot = "heading";
+      h.textContent = "Only slotted";
+      c.append(h);
+    });
+    await settle(card);
+    await settle(card);
+    expect(part(card, "header").hidden).toBe(false);
+    expect(part(card, "h4").hidden).toBe(false);
+    expect(part(card, ".hint").hidden).toBe(true);
   });
 });
 

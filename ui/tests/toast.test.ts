@@ -20,6 +20,21 @@ describe("nsb-toast", () => {
     expect(part(el, ".toast").getAttribute("role")).toBe("alert");
   });
 
+  it("warning has its own triangle glyph and the amber bar", async () => {
+    const el = await mount("nsb-toast", (t) => {
+      t.tone = "warning";
+      t.heading = "Drag-and-drop unavailable";
+    });
+    expect(el.getAttribute("tone")).toBe("warning");
+    expect(part(el, ".toast").getAttribute("role")).toBe("status");
+    expect(part(el, "svg.glyph path")?.getAttribute("d")).toBe("M12 3.5 2.5 20h19z");
+    const css = [...(el.shadowRoot?.adoptedStyleSheets ?? [])].map((s) => [...s.cssRules].map((r) => r.cssText).join("\n")).join("\n");
+    expect(css).toMatch(/:host\(\[tone="warning"\]\)\s*\{[^}]*--_bar:\s*var\(--_warn\)/);
+    el.tone = "info";
+    await settle(el);
+    expect(part(el, "svg.glyph path")?.getAttribute("d")).not.toBe("M12 3.5 2.5 20h19z");
+  });
+
   it("wraps long words in a column that can shrink, with the full title as a tooltip", async () => {
     const ref = "Could not pull ghcr.io/nanosandboxai/nanosandbox/claude:latest";
     const el = await mount("nsb-toast", (t) => {

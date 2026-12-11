@@ -75,7 +75,7 @@ test.describe("parity", () => {
     await page.setViewportSize({ width: 1180, height: 640 });
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
-    await drawer.locator("button.count", { hasText: "Env" }).click();
+    await drawer.locator(".counts").getByRole("button", { name: /^Env/ }).click();
     await drawer.locator("nsb-env-editor").getByRole("button", { name: /Inherited/ }).click();
     await page.waitForTimeout(800);
     await page.screenshot({ path: "design/parity/panel-env-app.png" });

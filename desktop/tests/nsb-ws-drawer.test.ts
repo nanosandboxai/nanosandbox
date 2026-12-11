@@ -148,7 +148,14 @@ describe("nsb-ws-drawer", () => {
   it("opens_a_sheet_from_each_count_chip", async () => {
     const el = await mount();
     const r = root(el);
-    const chips = [...r.querySelectorAll<HTMLButtonElement>("button.count")];
+    const chips = [...r.querySelectorAll<HTMLElementTagNameMap["nsb-chip"]>("nsb-chip.count")];
+    // The kit's interactive chip, not a hand-rolled button around it.
+    expect(r.querySelector("button.count")).toBeNull();
+    expect(chips.map((c) => [c.interactive, c.haspopup])).toEqual([
+      [true, "dialog"],
+      [true, "dialog"],
+      [true, "dialog"]
+    ]);
     const open = () => [...r.querySelectorAll<NsbSheet>("nsb-sheet")].filter((s) => s.open).map((s) => s.heading);
     expect(open()).toEqual([]);
     chips[0]?.click();

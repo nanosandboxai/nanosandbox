@@ -23,21 +23,17 @@ export const settingsStyles = css`
     font-size: 12px;
     margin: 0 0 12px;
   }
-  /* Find a setting: the matched row gets a tint, the matched text a mark;
-     a matched card heading is marked whole (its heading is a kit string). */
+  /* Find a setting: the matched row gets a tint, the matched text a mark
+     (a card's heading too, through the kit card's heading slot). */
   nsb-row.hit::part(row) {
     background: rgba(var(--accent-rgb), 0.05);
     border-radius: 6px;
   }
-  mark,
-  nsb-card.hit::part(heading) {
+  mark {
     background: rgba(var(--accent-rgb), 0.25);
     color: var(--text);
     border-radius: 2px;
     padding: 0 1px;
-  }
-  nsb-card.hit::part(heading) {
-    display: inline-block;
   }
   .mono {
     font: 11.5px var(--mono);

@@ -180,9 +180,8 @@ export class NsbAppToaster extends LitElement {
         (n) => n.id,
         (n) => html`<nsb-toast
           class=${n.tone}
-          style=${n.tone === "warning" ? "--_bar: var(--warn)" : ""}
           data-id=${n.id}
-          .tone=${n.tone === "warning" ? "info" : n.tone}
+          .tone=${n.tone}
           .heading=${n.title}
           .message=${n.detail ?? ""}
           .duration=${autoHides(n) ? NOTIFY_MS : 0}

@@ -91,7 +91,7 @@ test("panel_env_sheet_adds_a_sandbox_variable", async ({ page }) => {
   await openScreen(page, "ws");
   const drawer = page.locator("nsb-ws-drawer");
   await expect(drawer.locator(".counts")).toContainText("Env 4");
-  await drawer.locator("button.count", { hasText: "Env" }).click();
+  await drawer.locator(".counts").getByRole("button", { name: /^Env/ }).click();
   const sheet = page.getByRole("dialog", { name: "Environment" });
   await expect(sheet).toBeVisible();
   const env = drawer.locator("nsb-env-editor");

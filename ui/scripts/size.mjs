@@ -5,7 +5,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
-const BUDGET = 30 * 1024;
+const BUDGET = 32 * 1024;
 const root = new URL("..", import.meta.url).pathname;
 const files = readdirSync(join(root, "dist"))
   .filter((f) => /\.(m?js|css)$/.test(f))

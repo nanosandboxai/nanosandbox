@@ -521,9 +521,7 @@ export class NsbWsDrawer extends LitElement {
   }
 
   private renderCount(sheet: PanelSheet, label: string, n: number | null) {
-    return html`<button class="count" aria-haspopup="dialog" @click=${() => (this.sheet = sheet)}>
-      <nsb-chip>${n === null ? label : `${label} ${n}`}</nsb-chip>
-    </button>`;
+    return html`<nsb-chip class="count" interactive haspopup="dialog" @click=${() => (this.sheet = sheet)}>${n === null ? label : `${label} ${n}`}</nsb-chip>`;
   }
 
   private renderSummary(pane: Pane) {

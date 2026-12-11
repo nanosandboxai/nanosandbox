@@ -6,14 +6,15 @@ import { icons } from "./internal/icons";
 import { LEAVE_MS, nextFrame } from "./internal/motion";
 import { tokens } from "./internal/styles";
 
-export type ToastTone = "success" | "error" | "info";
+export type ToastTone = "success" | "warning" | "error" | "info";
 
 /** How long a toast without actions stays up. */
 export const TOAST_MS = 5000;
 
 /**
  * `<nsb-toast tone="success" heading="Snapshot saved">body</nsb-toast>`:
- * success / error / info (the left bar and glyph). Body text in the default
+ * success / warning / error / info (the left bar and glyph; warning is
+ * the amber bar with the triangle). Body text in the default
  * slot (or `message`), buttons in the `action` slot. It dismisses itself
  * after `duration` ms (default 5 s, or never when it has actions; 0 =
  * never), pausing while hovered or focused. role=status, role=alert for
@@ -60,6 +61,9 @@ export class NsbToast extends LitElement {
       }
       :host([tone="success"]) {
         --_bar: var(--_ok);
+      }
+      :host([tone="warning"]) {
+        --_bar: var(--_warn);
       }
       :host([tone="error"]) {
         --_bar: var(--_err);
@@ -188,7 +192,7 @@ export class NsbToast extends LitElement {
   }
 
   render() {
-    const glyph = this.tone === "success" ? icons.ok("glyph") : this.tone === "error" ? icons.err("glyph") : icons.info("glyph");
+    const glyph = ({ success: icons.ok, warning: icons.alert, error: icons.err, info: icons.info }[this.tone] ?? icons.info)("glyph");
     return html`<div class="toast ${this.visible ? "open" : ""}" part="toast" role=${this.tone === "error" ? "alert" : "status"}>
       ${glyph}
       <div class="text">

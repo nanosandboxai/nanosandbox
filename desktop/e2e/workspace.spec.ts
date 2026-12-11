@@ -155,7 +155,7 @@ test("panel_shows_a_files_diff_preview_inline", async ({ page }) => {
   await expect(summary.locator(".meters")).toContainText("RAM 812 MB / 4.0 GB");
   await expect(summary.locator(".counts")).toHaveText(/Env 4\s*MCP 2\s*Snapshots 2/);
   // The MCP chip opens its sheet.
-  await summary.locator("button.count", { hasText: "MCP" }).click();
+  await summary.locator(".counts").getByRole("button", { name: /^MCP/ }).click();
   await expect(page.getByRole("dialog", { name: "MCP servers" })).toBeVisible();
   await expect(drawer.locator("nsb-sheet.mcp-sheet .mcp")).toContainText("context7");
 });

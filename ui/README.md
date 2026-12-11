@@ -48,16 +48,16 @@ states in the gallery; the doc comment at the top of its file is the API.
 | `nsb-segmented` | 2–4 exclusive options shown side by side (layout, theme). |
 | `nsb-slider` | A bounded number where the range matters (memory, vCPUs). |
 | `nsb-shortcut-field` | A keyboard shortcut as key caps (`mac`: ⌃⌥⇧⌘); click or Enter records the next combination, Esc cancels, Backspace clears; `check(combo)` refuses one with a reason; `digits` picks modifiers for 1–9. Value: canonical `"Meta+Shift+KeyK"` (`KeyboardEvent.code` names; a letter is the one the layout types, other keys are physical). `shortcutParts` / `shortcutText` format a binding. |
-| `nsb-card` | A group of rows or a stat tile; `empty` for an empty state. |
+| `nsb-card` | A group of rows or a stat tile; `empty` for an empty state. `heading` / `hint` are strings, or the `heading` / `hint` slots for markup (a search `<mark>`). |
 | `nsb-section` | A screen or Settings section heading with actions. |
 | `nsb-divider` | Hairlines between rows, groups and toolbar items. |
 | `nsb-splitter` | A vertical drag handle between two regions (`role="separator"`): drag, ←/→ 16 px, Home/End, double-click `reset`; `value` is the size the host gives the region. |
 | `nsb-row` | Every form or Settings line: label + help left, control at the right end. |
-| `nsb-chip` | Short status or id labels (`running`, a branch); `source` for credential sources. |
+| `nsb-chip` | Short status or id labels (`running`, a branch); `source` for credential sources. `interactive` makes it one button (focus ring, Enter / Space; `haspopup` → `aria-haspopup`) for a count that opens a sheet. |
 | `nsb-badge` | A count on a rail item or tab, or a "new" dot. |
 | `nsb-status-dot` | A sandbox's state next to its name (running, starting, error, stopped). |
 | `nsb-tooltip` | Naming an icon button (label + shortcut); never interactive content. |
-| `nsb-toast` / `toast()` | Telling the user something finished or failed, out of the way (bottom right). |
+| `nsb-toast` / `toast()` | Telling the user something finished or failed, out of the way (bottom right); tones success / info / warning (amber bar, triangle) / error. |
 | `nsb-banner` | A problem with the app itself (runtime down, old runtime), under the title bar. |
 | `nsb-progress` | Work under way: linear or circular, determinate when we know. |
 | `nsb-skeleton` | First loads over 300 ms, shaped like the content. |
@@ -181,9 +181,10 @@ item hovered or focused. These exist for the gallery, not for app code.
 `npm run build` runs a minified library build of the whole kit (Lit external)
 and of `tokens.css` into `dist/`, as an app's production build ships them, and
 [`scripts/size.mjs`](scripts/size.mjs) gzips that output; the build fails
-above **30 KB gz** (raised from 28 KB for input kinds and validation,
-decision K2). The kit is at about **29.0 KB gz** of that budget, so the
-next component must plan a budget change (raise the gate deliberately, with
-the reason, or shrink something first). CSS inside the components' `css` templates is not
+above **32 KB gz** (raised from 28 KB for input kinds and validation,
+decision K2, then to 32 KB for card slots, the interactive chip, the warning
+toast and undo-safe filtering, decision L2). The kit is at about **29.8 KB
+gz** of that budget; a change that would cross it plans a budget change
+(raise the gate deliberately, with the reason, or shrink something first). CSS inside the components' `css` templates is not
 minified (an app build does not minify it either). `dist/` is only for the
 gate: apps consume the sources.

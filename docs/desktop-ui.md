@@ -27,7 +27,7 @@ allowlist). Do not hand-roll a
 control the kit already has. If a control is missing, add it to the kit: draw it
 in `ui-kit.html`, add `ui/src/<name>.ts`, export it (index, `KIT_TAGS`,
 `package.json` `exports`), show it in `gallery.ts`, add `ui/tests/<name>.test.ts`,
-and stay under the 30 KB gz size gate (`npm --prefix ui run build`).
+and stay under the 32 KB gz size gate (`npm --prefix ui run build`).
 
 Import per-component entries in the app (`@nanosandbox/ui/button`), never the
 index: the app still defines an `nsb-*` tag of its own (`nsb-split-button`)
@@ -45,12 +45,12 @@ and defining a tag twice throws.
 | `nsb-segmented` | 2-4 exclusive options side by side. |
 | `nsb-slider` | A bounded number where the range matters. |
 | `nsb-shortcut-field` | A keyboard shortcut (key caps); click records the next combination, refusals say why. |
-| `nsb-card` | A group of rows or a stat tile; `empty` for empty states. |
+| `nsb-card` | A group of rows or a stat tile; `empty` for empty states. `heading` / `hint` slots take markup (the Settings search mark). |
 | `nsb-section` | A screen or Settings section heading with actions. |
 | `nsb-divider` | Hairlines between rows, groups, toolbar items. |
 | `nsb-splitter` | A drag handle that resizes the region next to it (keyboard too). |
 | `nsb-row` | Every form or Settings line (the row rule below). |
-| `nsb-chip` | Short status or id labels; `source` for credential sources. |
+| `nsb-chip` | Short status or id labels; `source` for credential sources; `interactive` (+ `haspopup`) for a count that opens a sheet (the panel's Env / MCP / Snapshots). |
 | `nsb-badge` | A count or "new" dot on a rail item or tab. |
 | `nsb-status-dot` | A sandbox's state next to its name. |
 | `nsb-tooltip` | Naming an icon button (label + shortcut); never interactive content. |
@@ -265,15 +265,10 @@ Playwright stub (`desktop/e2e/support/`). Tests never touch the real HOME,
 - `nsb-tooltip` `aria-describedby` does not reach the inner focusable of a kit
   host; the host's `label` carries the name.
 - Overlay `close` does not bubble: listen on the dialog or sheet itself.
-- `nsb-chip` is not interactive: a chip that opens something (the sandbox
-  panel's Env / MCP / Snapshots counts) is the kit chip inside a bare
-  `<button>`. Follow-up for the kit (frozen at its size gate): a button chip.
 - Native form behaviour (submit, reset, fieldset) is only verified in browsers
   (`desktop/e2e/kit-form.spec.ts`, Chromium).
 - Enter in a kit text field does not submit its `<form>` (the input is in the
   field's shadow root): handle Enter on the field and call `form.requestSubmit()`.
-- `nsb-card`'s `heading` and `hint` are strings: a hint with markup goes in the
-  default slot as `<p class="hint">`; the heading is styled through `::part(heading)`.
 - In Playwright, content slotted into a kit host is not inside the host's inner
   `<nav>` or `<dialog>`: locate slotted items from the host
   (`locator("nsb-dialog").getByRole("button", …)`).

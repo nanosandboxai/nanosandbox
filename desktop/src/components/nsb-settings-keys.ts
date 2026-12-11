@@ -27,7 +27,7 @@ import type { ChipSource } from "@nanosandbox/ui/chip";
 import type { ComboboxOption } from "@nanosandbox/ui/combobox";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { Confirm } from "./confirm";
-import { cardHit } from "./settings-row";
+import { cardHeading, cardHit } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 
 /** The kit's credential-source chip per source (Variant A's colours, mark and label). */
@@ -359,6 +359,7 @@ export class NsbSettingsKeys extends LitElement {
       class=${cardHit("keys", "Keys", q)}
       data-setting="Keys"
     >
+      ${cardHeading("keys", "Keys", q)}
       <nsb-button slot="actions" size="sm" variant="outline" @click=${() => this.openForm({ mode: "add" })}>Add key</nsb-button>
       <table>
         <thead>

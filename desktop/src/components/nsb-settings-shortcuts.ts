@@ -24,7 +24,7 @@ import "@nanosandbox/ui/shortcut-field";
 import { shortcutText } from "@nanosandbox/ui/shortcut-field";
 import type { ValueDetail } from "@nanosandbox/ui/text-field";
 import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
-import { cardHit, findRow } from "./settings-row";
+import { cardHeading, cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 
 type Shortcuts = Settings["shortcuts"];
@@ -249,6 +249,7 @@ export class NsbSettingsShortcuts extends LitElement {
     const custom = Object.keys(this.map).some((id) => ACTIONS.some((a) => a.id === id));
     return html`<nsb-section heading="Keyboard shortcuts" sub="Click a shortcut and press the keys you want. Esc cancels, Backspace clears. Changes apply right away.">
         <nsb-card role="region" aria-label="Keyboard shortcuts" heading="Keyboard shortcuts" class=${cardHit("shortcuts", "Keyboard shortcuts", q)} data-setting="Keyboard shortcuts">
+      ${cardHeading("shortcuts", "Keyboard shortcuts", q)}
           <nsb-button slot="actions" size="sm" variant="outline" ?disabled=${!custom || this.saving} @click=${() => (this.asking = true)}>Reset all</nsb-button>
           ${rows.map((r) => this.renderRow(r, mac))} ${this.renderLocked(mac)}
         </nsb-card>

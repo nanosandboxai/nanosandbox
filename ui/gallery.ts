@@ -669,6 +669,9 @@ function layout(): TemplateResult {
             <nsb-card variant="stat" heading="vCPUs"><div style="font:var(--type-title);font-size:17px">2</div></nsb-card>
             <nsb-card variant="stat" heading="Memory"><div style="font:var(--type-title);font-size:17px">4 GB</div></nsb-card>
             <nsb-card variant="empty" style="grid-column:1/-1">${I.folder()}Empty card: dashed border, muted icon and one line.</nsb-card>
+            <nsb-card style="grid-column:1/-1"
+              ><span slot="heading">Keyboard <mark>short</mark>cuts</span><span slot="hint">Heading and hint slots take markup (a search hit).</span></nsb-card
+            >
           </div>
         </div>
         <div class="g-spec">
@@ -764,6 +767,7 @@ function feedback(): TemplateResult {
             "soft",
             html`<nsb-chip variant="soft" tone="ok">running</nsb-chip><nsb-chip variant="soft" tone="warn">starting</nsb-chip><nsb-chip variant="soft" tone="error">failed</nsb-chip><nsb-chip variant="soft" tone="info">nanosb/a3f9c1</nsb-chip><nsb-chip variant="soft">opus-4</nsb-chip>`
           )}
+          ${row("interactive", html`<nsb-chip interactive haspopup="dialog">Env 3</nsb-chip><nsb-chip interactive haspopup="dialog">MCP 2</nsb-chip><nsb-chip interactive haspopup="dialog">Snapshots 1</nsb-chip>`)}
           ${row("source", html`<nsb-chip source="keychain"></nsb-chip><nsb-chip source="environment"></nsb-chip><nsb-chip source="login-shell"></nsb-chip><nsb-chip source="missing"></nsb-chip>`)}
           ${row(
             "status",
@@ -801,6 +805,7 @@ function feedback(): TemplateResult {
         <nsb-toast style="flex:1 1 0;min-width:0" duration="0" tone="error" heading="Couldn't start codex" message="The image pull timed out after 60 s."
           ><nsb-button slot="action" size="sm">Retry</nsb-button><nsb-button slot="action" size="sm" variant="ghost">View logs</nsb-button></nsb-toast
         >
+        <nsb-toast style="flex:1 1 0;min-width:0" duration="0" tone="warning" heading="Drag-and-drop unavailable" message="Use Open folder instead."></nsb-toast>
         <nsb-toast style="flex:1 1 0;min-width:0" duration="0" heading="Update available" message="Runtime 0.4.0 is ready to install."></nsb-toast>
       </div>
     </div>

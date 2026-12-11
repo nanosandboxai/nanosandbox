@@ -136,3 +136,21 @@ test("row_actions_stay_visible_with_the_drawer_open", async ({ page }) => {
   expect(fit.buttons).toBeGreaterThan(6);
   expect(fit.hidden).toEqual([]);
 });
+
+// The panel's counts are the kit's interactive chip: one tab stop each, and
+// Enter or Space opens its sheet (no hand-rolled button around the chip).
+test("panel_count_chips_open_their_sheets_from_the_keyboard", async ({ page }) => {
+  await openScreen(page, "ws");
+  const counts = page.locator("nsb-ws-drawer .counts");
+  await expect(counts.locator("nsb-chip[interactive]")).toHaveCount(3);
+  const mcp = counts.getByRole("button", { name: /^MCP/ });
+  await expect(mcp).toHaveAttribute("aria-haspopup", "dialog");
+  await mcp.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "MCP servers" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "MCP servers" })).toBeHidden();
+  await counts.getByRole("button", { name: /^Env/ }).focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("dialog", { name: "Environment" })).toBeVisible();
+});

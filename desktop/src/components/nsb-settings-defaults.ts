@@ -18,7 +18,7 @@ import "@nanosandbox/ui/text-field";
 import type { SegmentedOption } from "@nanosandbox/ui/segmented";
 import type { SelectOption } from "@nanosandbox/ui/select";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
-import { cardHit, findRow } from "./settings-row";
+import { cardHeading, cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
 
 const PROJECT_LABEL: Record<ProjectDefault, string> = { last_used: "Last used", ask: "Ask" };
@@ -87,6 +87,7 @@ export class NsbSettingsDefaults extends LitElement {
     ];
     const projects: SegmentedOption[] = (["last_used", "ask"] as const).map((p) => ({ value: p, label: PROJECT_LABEL[p] }));
     return html`<nsb-card role="region" aria-label="New sandbox" heading="New sandbox" hint="Pre-filled in the New sandbox sheet." class=${cardHit("defaults", "New sandbox", q)} data-setting="New sandbox">
+      ${cardHeading("defaults", "New sandbox", q)}
       ${findRow(
         "defaults",
         "Default agent",
@@ -120,6 +121,7 @@ export class NsbSettingsDefaults extends LitElement {
       class=${cardHit("defaults", "Default model", q)}
       data-setting="Default model"
     >
+      ${cardHeading("defaults", "Default model", q)}
       ${this.catalog.map((a) => {
         const value = d.models[a.name] ?? "";
         const models = value !== "" && !a.models.includes(value) ? [value, ...a.models] : a.models;
@@ -176,6 +178,7 @@ export class NsbSettingsDefaults extends LitElement {
       class=${cardHit("defaults", "Resources & policy", q)}
       data-setting="Resources & policy"
     >
+      ${cardHeading("defaults", "Resources & policy", q)}
       ${this.numberRow("vCPUs", "cpus", d.cpus === null ? "" : String(d.cpus), "Agent default", "vCPU", RULES.cpus(), (t, restore) =>
         void this.save({ defaults: { cpus: numberOrNull(t) } }, "vCPUs", restore)
       )}

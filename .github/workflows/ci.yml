@@ -179,7 +179,7 @@ jobs:
       - name: UI kit tests
         run: npm --prefix ui test
 
-      # tsc, library build and the size gate (whole kit <= 30 KB gz, Lit excluded).
+      # tsc, library build and the size gate (whole kit <= 32 KB gz, Lit excluded).
       - name: UI kit type-check, build and size gate
         run: npm --prefix ui run build
 

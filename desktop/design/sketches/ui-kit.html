@@ -313,6 +313,9 @@ button{font:inherit;color:inherit}
 .toast .icon-button{margin:-4px -4px 0 0}
 .toast.ok{border-left-color:var(--ok)}.toast.ok > .i{color:var(--ok)}
 .toast.err{border-left-color:var(--err)}.toast.err > .i{color:var(--err)}
+.toast.warn{border-left-color:var(--warn)}.toast.warn > .i{color:var(--warn)}
+.chip.button{cursor:pointer;background:none;font:10.5px/16px var(--mono)}
+.card mark{background:rgba(var(--accent-rgb),.25);color:var(--text);border-radius:2px;padding:0 1px}
 .toast-row .toast{width:auto;flex:1 1 0;min-width:0}
 .toast-region{position:fixed;right:20px;bottom:20px;z-index:80;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
 .toast.anim{opacity:0;transform:translateY(var(--move-toast-y));transition:opacity var(--motion-fast) var(--ease-accelerate),transform var(--motion-fast) var(--ease-accelerate)}
@@ -681,7 +684,7 @@ button{font:inherit;color:inherit}
     </div>
     <aside class="g-budget">
       <span class="g-sub" style="margin:0">Size target</span>
-      <div class="big">≤ 30 KB<small>gzip</small></div>
+      <div class="big">≤ 32 KB<small>gzip</small></div>
       <div class="g-cap" style="font-size:12px">The whole kit, every component and the tokens, <b style="color:var(--text-subtle);font-weight:500">excluding Lit</b>. Checked in CI against the package's library build.</div>
       <hr class="divider">
       <dl>
@@ -1048,6 +1051,7 @@ button{font:inherit;color:inherit}
           <div class="card" style="background:var(--bg-elevated);padding:10px 12px"><div class="g-cap">vCPUs</div><div style="font-size:17px;font-weight:600;margin-top:2px">2</div></div>
           <div class="card" style="background:var(--bg-elevated);padding:10px 12px"><div class="g-cap">Memory</div><div style="font-size:17px;font-weight:600;margin-top:2px">4 GB</div></div>
           <div class="card" style="grid-column:1/-1;border-style:dashed;display:flex;align-items:center;gap:10px;color:var(--text-muted);font-size:12px"><svg class="i lg"><use href="#i-folder"/></svg>Empty card: dashed border, muted icon and one line.</div>
+          <div class="card" style="grid-column:1/-1"><h4>Keyboard <mark>short</mark>cuts</h4><p class="hint" style="margin:0">Heading and hint slots take markup: "Find a setting" marks only the matched text.</p></div>
         </div>
       </div>
       <div class="g-spec">
@@ -1086,6 +1090,7 @@ button{font:inherit;color:inherit}
         <div class="g-flex"><span class="g-cap mono" style="width:64px">outline</span><span class="chip ok">ok</span><span class="chip warn">warn</span><span class="chip err">error</span><span class="chip info">info</span><span class="chip">neutral</span></div>
         <div class="g-flex"><span class="g-cap mono" style="width:64px">soft</span><span class="chip soft ok">running</span><span class="chip soft warn">starting</span><span class="chip soft err">failed</span><span class="chip soft info">nanosb/a3f9c1</span><span class="chip soft">opus-4</span></div>
         <div class="g-flex"><span class="g-cap mono" style="width:64px">source</span><span class="chip ok">● Keychain</span><span class="chip info">● Environment</span><span class="chip info">● Login shell</span><span class="chip err">○ Missing</span></div>
+        <div class="g-flex"><span class="g-cap mono" style="width:64px">button</span><button class="chip button sl fr" aria-haspopup="dialog">Env 3</button><button class="chip button sl fr" aria-haspopup="dialog">MCP 2</button><button class="chip button sl fr" aria-haspopup="dialog">Snapshots 1</button><span class="g-cap">interactive: opens a sheet; focus ring, Enter / Space.</span></div>
         <div class="g-flex"><span class="g-cap mono" style="width:64px">status</span><span class="status"><span class="dot"></span>running</span><span class="status"><span class="dot warn pulse"></span>starting</span><span class="status"><span class="dot err"></span>error</span><span class="status"><span class="dot idle"></span>stopped</span></div>
         <div class="g-flex"><span class="g-cap mono" style="width:64px">badge</span><span class="badge">5</span><span class="badge">12</span><span class="badge dot"></span><span class="g-cap">count on rail items, dot for “new”.</span></div>
       </div>
@@ -1109,6 +1114,7 @@ button{font:inherit;color:inherit}
     <div class="g-body g-flex toast-row" style="gap:14px;align-items:flex-start;flex-wrap:nowrap">
       <div class="toast ok" role="status"><svg class="i"><use href="#i-ok"/></svg><div><b>Snapshot saved</b><div class="body">api-refactor · snap-0412 · 184 MB</div></div><button class="icon-button sm sl fr" aria-label="Dismiss"><svg class="i"><use href="#i-x"/></svg></button></div>
       <div class="toast err" role="alert"><svg class="i"><use href="#i-err"/></svg><div><b>Couldn't start codex</b><div class="body">The image pull timed out after 60 s.</div><div class="acts"><button class="button outline sm sl fr">Retry</button><button class="button ghost sm sl fr">View logs</button></div></div><button class="icon-button sm sl fr" aria-label="Dismiss"><svg class="i"><use href="#i-x"/></svg></button></div>
+      <div class="toast warn" role="status"><svg class="i"><use href="#i-alert"/></svg><div><b>Drag-and-drop unavailable</b><div class="body">Use Open folder instead.</div></div><button class="icon-button sm sl fr" aria-label="Dismiss"><svg class="i"><use href="#i-x"/></svg></button></div>
       <div class="toast" role="status"><svg class="i" style="color:var(--accent-2)"><use href="#i-info"/></svg><div><b>Update available</b><div class="body">Runtime 0.4.0 is ready to install.</div></div><button class="icon-button sm sl fr" aria-label="Dismiss"><svg class="i"><use href="#i-x"/></svg></button></div>
     </div>
   </div>

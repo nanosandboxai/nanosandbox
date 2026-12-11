@@ -283,11 +283,15 @@ describe("nsb-settings", () => {
     // A change of the filter field never reads as picking a section.
     change(input, { value: "socket" });
     expect(el.section).toBe("storage");
-    // A matched card heading is marked whole (the kit heading is a string).
-    type("cleanup");
+    // A matched card heading marks only the matched text, in the kit card's heading slot.
+    type("clean");
     await settle(el);
     await settle(page(el));
-    expect(page(el).shadowRoot?.querySelector('nsb-card.hit[data-setting="Cleanup"]')).not.toBeNull();
+    const card = page(el).shadowRoot?.querySelector('nsb-card.hit[data-setting="Cleanup"]');
+    expect(card).not.toBeNull();
+    const heading = card?.querySelector('[slot="heading"]');
+    expect(text(heading)).toBe("Cleanup");
+    expect(text(heading?.querySelector("mark"))).toBe("Clean");
     type("nothing-matches");
     await settle(el);
     expect(text(el.shadowRoot?.querySelector('nsb-nav-list [role="status"]'))).toContain("No setting matches");

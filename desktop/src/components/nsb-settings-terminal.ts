@@ -16,7 +16,7 @@ import type { SegmentedOption } from "@nanosandbox/ui/segmented";
 import type { NumberDetail } from "@nanosandbox/ui/slider";
 import type { CheckedDetail } from "@nanosandbox/ui/switch";
 import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
-import { cardHit, findRow } from "./settings-row";
+import { cardHeading, cardHit, findRow } from "./settings-row";
 import { RULES, SCROLLBACK, fieldRules, problem } from "../validation";
 import { settingsStyles } from "./settings.styles";
 
@@ -72,6 +72,7 @@ export class NsbSettingsTerminal extends LitElement {
     const q = this.query;
     const a = this.settings.appearance;
     return html`<nsb-card role="region" aria-label="Appearance" heading="Appearance" class=${cardHit("terminal", "Appearance", q)} data-setting="Appearance">
+      ${cardHeading("terminal", "Appearance", q)}
       <p class="hint">Also <span class="mono">/theme dark|light|system</span> in the Workspace.</p>
       ${findRow("terminal", "Theme", q, this.seg("Theme", THEMES, THEME_LABEL, a.theme, (t) => themeSet(t)))}
       ${findRow(
@@ -88,6 +89,7 @@ export class NsbSettingsTerminal extends LitElement {
     const q = this.query;
     const t = this.settings.terminal;
     return html`<nsb-card role="region" aria-label="Terminal" heading="Terminal" hint="Applies to every open terminal and to new ones." class=${cardHit("terminal", "Terminal", q)} data-setting="Terminal">
+      ${cardHeading("terminal", "Terminal", q)}
       ${findRow(
         "terminal",
         "Font size",

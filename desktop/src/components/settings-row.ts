@@ -27,3 +27,11 @@ export function findRow(
 export function cardHit(section: SettingsSection, heading: string, query: string): string {
   return isHit(section, heading, query) ? "hit" : "";
 }
+
+/**
+ * A hit card's heading for the kit card's `heading` slot, with only the
+ * matched text in a `<mark>` (the `heading` attribute stays for the rest).
+ */
+export function cardHeading(section: SettingsSection, heading: string, query: string): TemplateResult | typeof nothing {
+  return isHit(section, heading, query) ? html`<span slot="heading">${highlight(heading, query)}</span>` : nothing;
+}

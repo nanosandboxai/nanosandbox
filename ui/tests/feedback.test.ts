@@ -33,6 +33,28 @@ describe("nsb-chip", () => {
       expect(part(el, "slot").textContent).toBe(label);
     }
   });
+
+  it("is a plain label by default and one button when interactive", async () => {
+    const plain = await mount("nsb-chip", (c) => (c.textContent = "Env 3"));
+    expect(plain.shadowRoot?.querySelector("button")).toBeNull();
+    let clicks = 0;
+    const el = await mount("nsb-chip", (c) => {
+      c.interactive = true;
+      c.haspopup = "dialog";
+      c.textContent = "Env 3";
+      c.addEventListener("click", () => clicks++);
+    });
+    expect(el.hasAttribute("interactive")).toBe(true);
+    const b = part<HTMLButtonElement>(el, "button");
+    expect(b.type).toBe("button");
+    expect(b.getAttribute("aria-haspopup")).toBe("dialog");
+    // The focus ring and state layer of the kit.
+    expect(b.classList.contains("fr")).toBe(true);
+    expect(b.classList.contains("sl")).toBe(true);
+    expect(b.querySelector("slot")).not.toBeNull();
+    b.click();
+    expect(clicks).toBe(1);
+  });
 });
 
 describe("nsb-badge", () => {
