@@ -7,7 +7,7 @@ protocol helper (`nanosb-runtime`) need three runtime artifacts:
 |---|---|---|
 | `nanosb-runtime` | the slim helper daemon (boots/controls VMs, serves the protocol) | on `PATH`, or `$NANOSB_HOME/bin/` |
 | `gvproxy` | user-mode networking sidecar | `$NANOSB_HOME/bin/gvproxy`, `PATH`, or `/usr/local/bin` |
-| `libkrunfw.5.dylib` | kernel firmware `dlopen`ed at boot | `$NANOSB_HOME/libs/` or system lib dirs |
+| `libkrunfw.5.dylib` | kernel firmware `dlopen`ed at boot | `$NANOSB_HOME/libs/` (or `~/.nanosandbox/libs/` when only that holds it), then system lib dirs |
 
 `$NANOSB_HOME` defaults to `~/.nanosandbox` and overrides every lookup above.
 

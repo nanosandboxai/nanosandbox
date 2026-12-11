@@ -91,17 +91,33 @@ still skips verification. See `crates/runtime/src/tls_roots.rs`.
 ### Firmware library (`libkrunfw`)
 
 The VM boot child loads `libkrunfw` (`libkrunfw.5.dylib` / `libkrunfw.so.5`)
-from one folder, `runtime_config::firmware_dir()`: `$NANOSB_HOME/libs` when
-`NANOSB_HOME` is an absolute path to an existing folder (the install root,
-authoritative even if `libs` is missing), else `~/.nanosandbox/libs`. On
-macOS that folder is the only one besides system paths that the boot
+from one folder, `runtime_config::firmware_dir()`:
+
+- `NANOSB_HOME` unset, empty, relative or not an existing folder:
+  `~/.nanosandbox/libs`;
+- otherwise `$NANOSB_HOME/libs` if the library is there, else
+  `~/.nanosandbox/libs` if it is there, else `$NANOSB_HOME/libs` (so a
+  missing library is reported where it is expected).
+
+On macOS that folder is the only one besides system paths that the boot
 child's deny-default Seatbelt profile may read, and `preload_libkrunfw`
 loads from it (then `/opt/homebrew/lib`, `/usr/local/lib`); on Linux it
 leads the boot child's `LD_LIBRARY_PATH`. The doctor checks
 (`runtime/validation.rs`) and the desktop pre-flight look in the same
-folder. `gvproxy` (`$NANOSB_HOME/bin`, after `PATH`) and the exec agent
-(`NANOSB_GUEST_BIN_DIR`, else `$NANOSB_HOME/guest-bin`) already follow
-`NANOSB_HOME`.
+folder. The exec agent follows the same `NANOSB_HOME` rule
+(`NANOSB_GUEST_BIN_DIR`, else `$NANOSB_HOME/guest-bin` for an existing
+absolute `NANOSB_HOME`, else `~/.nanosandbox/guest-bin`); `gvproxy` is
+taken from `PATH`, then `$NANOSB_HOME/bin`, then `~/.nanosandbox/bin`.
+
+Behaviour note (local and cloud): installs that set `NANOSB_HOME` load the
+library from `$NANOSB_HOME/libs` on macOS too (before, only the folder under
+`HOME` was readable to the VM there, so such installs failed to boot);
+setups that set `NANOSB_HOME` but keep the library in `~/.nanosandbox/libs`
+keep working on both OSes. The cloud node agent and the containerd shim run
+`nanosb supervise`, which inherits their environment; nothing in this repo
+sets `NANOSB_HOME` for them (`crates/host/src/agent/spawn.rs` passes only
+`NANOSB_BOOT_ENV`), so without it they keep loading from
+`~/.nanosandbox/libs` (Linux: plus the system library folders) as before.
 
 ### Root filesystem cache
 

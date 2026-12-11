@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub mod firmware;
-pub use firmware::{firmware_dir, firmware_dir_for};
+pub use firmware::{firmware_dir, firmware_dir_for, install_root, LIBKRUNFW};
 
 /// Runtime mode selection.
 ///

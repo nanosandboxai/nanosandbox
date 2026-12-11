@@ -3,10 +3,18 @@
 //! One answer for every reader: the macOS boot child's Seatbelt read
 //! allowance, its `preload_libkrunfw` chdir, and the Linux boot child's
 //! `LD_LIBRARY_PATH` all name this directory (the desktop pre-flight mirrors
-//! it, pinned by `tests/firmware-dir-cases.json`).
+//! it, pinned by `tests/firmware-dir-cases.json`). [`install_root`] is the
+//! same `NANOSB_HOME` rule for the other runtime files (`guest-bin`).
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+
+/// The firmware library file the runtime loads, by this exact name.
+#[cfg(target_os = "macos")]
+pub const LIBKRUNFW: &str = "libkrunfw.5.dylib";
+/// The firmware library file the runtime loads, by this exact name.
+#[cfg(not(target_os = "macos"))]
+pub const LIBKRUNFW: &str = "libkrunfw.so.5";
 
 /// The directory the runtime loads `libkrunfw` from, from this process's
 /// `NANOSB_HOME` and `HOME`. See [`firmware_dir_for`].
@@ -17,20 +25,45 @@ pub fn firmware_dir() -> Option<PathBuf> {
     )
 }
 
-/// `$NANOSB_HOME/libs` when `NANOSB_HOME` is an absolute path to an existing
-/// directory (it is the install root, authoritative even without a `libs`
-/// folder), else `$HOME/.nanosandbox/libs`; `None` with neither. The result
-/// is canonical when it exists, because Seatbelt matches resolved paths.
-pub fn firmware_dir_for(nanosb_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
-    let base = match nanosb_home
+/// `NANOSB_HOME` as the install root: a non-empty absolute path to an
+/// existing folder, else `None` (the default `~/.nanosandbox` applies).
+pub fn install_root(nanosb_home: Option<&OsStr>) -> Option<PathBuf> {
+    nanosb_home
         .filter(|h| !h.is_empty())
         .map(Path::new)
         .filter(|h| h.is_absolute() && h.is_dir())
-    {
-        Some(nanosb_home) => nanosb_home.to_path_buf(),
-        None => Path::new(home.filter(|h| !h.is_empty())?).join(".nanosandbox"),
+        .map(Path::to_path_buf)
+}
+
+/// The one folder `libkrunfw` ([`LIBKRUNFW`]) is loaded from:
+/// - `NANOSB_HOME` not an install root ([`install_root`]):
+///   `$HOME/.nanosandbox/libs`;
+/// - else `$NANOSB_HOME/libs` if it holds the library, else
+///   `$HOME/.nanosandbox/libs` if that holds it (installs that put the
+///   library in the default place while `NANOSB_HOME` points elsewhere),
+///   else `$NANOSB_HOME/libs`, so a missing library is reported where it is
+///   expected.
+///
+/// `None` with neither variable. Canonical when it exists, because Seatbelt
+/// matches resolved paths.
+pub fn firmware_dir_for(nanosb_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    let home_libs = home
+        .filter(|h| !h.is_empty())
+        .map(|h| Path::new(h).join(".nanosandbox/libs"));
+    let libs = match install_root(nanosb_home) {
+        None => home_libs?,
+        Some(root) => {
+            let ours = root.join("libs");
+            if ours.join(LIBKRUNFW).is_file() {
+                ours
+            } else {
+                match home_libs.filter(|h| h.join(LIBKRUNFW).is_file()) {
+                    Some(home_libs) => home_libs,
+                    None => ours,
+                }
+            }
+        }
     };
-    let libs = base.join("libs");
     // A missing folder has no canonical form: keep the literal path.
     Some(libs.canonicalize().unwrap_or(libs))
 }
@@ -65,6 +98,14 @@ mod tests {
             for dir in case["dirs"].as_array().unwrap() {
                 std::fs::create_dir_all(root.join(dir.as_str().unwrap())).unwrap();
             }
+            for who in case["libs"].as_array().unwrap() {
+                let libs = match who.as_str().unwrap() {
+                    "nsb" => nsb.join("libs"),
+                    _ => home.join(".nanosandbox/libs"),
+                };
+                std::fs::create_dir_all(&libs).unwrap();
+                std::fs::write(libs.join(LIBKRUNFW), b"lib").unwrap();
+            }
             let nanosb_home = match case["nanosb_home"].as_str() {
                 None => None,
                 Some("relative") => Some("nsb".into()),
@@ -80,6 +121,9 @@ mod tests {
                 Some(other) => panic!("{name}: unknown expect {other}"),
             };
             assert_eq!(got, want, "{name}");
+            let got_root = install_root(nanosb_home.as_deref().map(OsStr::new));
+            let want_root = case["install_root"].as_bool().unwrap().then(|| nsb.clone());
+            assert_eq!(got_root, want_root, "{name}: install root");
             std::fs::remove_dir_all(&root).unwrap();
         }
     }

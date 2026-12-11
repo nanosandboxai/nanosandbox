@@ -12,17 +12,35 @@ pub const SUPERVISOR_START_TIMEOUT_SECS: u64 = 300;
 
 /// Host directory holding the cross-compiled guest binaries (exec agent).
 ///
-/// Resolution order: `NANOSB_GUEST_BIN_DIR`, then `$NANOSB_HOME/guest-bin`,
-/// then `~/.nanosandbox/guest-bin`.
+/// Resolution order: `NANOSB_GUEST_BIN_DIR`, then `$NANOSB_HOME/guest-bin`
+/// when `NANOSB_HOME` is an install root (absolute, existing:
+/// `runtime_config::install_root`, the rule `libkrunfw` follows too), then
+/// `~/.nanosandbox/guest-bin`.
 pub fn guest_bin_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("NANOSB_GUEST_BIN_DIR") {
+    guest_bin_dir_for(
+        std::env::var_os("NANOSB_GUEST_BIN_DIR").as_deref(),
+        std::env::var_os("NANOSB_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+/// [`guest_bin_dir`] for explicit `NANOSB_GUEST_BIN_DIR`, `NANOSB_HOME` and
+/// `HOME` values.
+pub fn guest_bin_dir_for(
+    guest_bin: Option<&std::ffi::OsStr>,
+    nanosb_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    if let Some(dir) = guest_bin {
         return PathBuf::from(dir);
     }
-    if let Some(dir) = std::env::var("NANOSB_HOME").ok().filter(|d| !d.is_empty()) {
-        return PathBuf::from(dir).join("guest-bin");
+    if let Some(root) = runtime_config::install_root(nanosb_home) {
+        return root.join("guest-bin");
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".nanosandbox").join("guest-bin")
+    let home = home
+        .filter(|h| !h.is_empty())
+        .unwrap_or(std::ffi::OsStr::new("/tmp"));
+    Path::new(home).join(".nanosandbox").join("guest-bin")
 }
 
 /// Path to the guest exec-agent binary for the host architecture, if staged.
@@ -484,6 +502,57 @@ mod tests {
 
     /// `prepare_supervisor_spawn` reads process-global env vars, so the tests
     /// that exercise it must not run concurrently.
+    /// The exec agent comes from the same root as `libkrunfw`: the shared
+    /// `runtime_config` cases, `install_root` column.
+    #[test]
+    fn guest_bin_follows_the_install_root_rule() {
+        use std::ffi::OsStr;
+        let cases: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../runtime/crates/runtime-config/tests/firmware-dir-cases.json"
+        ))
+        .unwrap();
+        for case in cases.as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            for dir in case["dirs"].as_array().unwrap() {
+                std::fs::create_dir_all(root.join(dir.as_str().unwrap())).unwrap();
+            }
+            for who in case["libs"].as_array().unwrap() {
+                let dir = match who.as_str().unwrap() {
+                    "nsb" => root.join("nsb/libs"),
+                    _ => root.join("home/.nanosandbox/libs"),
+                };
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            let nanosb_home: Option<std::ffi::OsString> = match case["nanosb_home"].as_str() {
+                None => None,
+                Some("relative") => Some("nsb".into()),
+                Some("empty") => Some("".into()),
+                Some(rel) => Some(root.join(rel).into_os_string()),
+            };
+            let home = case["home"]
+                .as_str()
+                .map(|_| root.join("home").into_os_string());
+            let want = if case["install_root"].as_bool().unwrap() {
+                root.join("nsb/guest-bin")
+            } else if let Some(home) = &home {
+                Path::new(home).join(".nanosandbox/guest-bin")
+            } else {
+                PathBuf::from("/tmp/.nanosandbox/guest-bin")
+            };
+            let got = guest_bin_dir_for(None, nanosb_home.as_deref(), home.as_deref());
+            assert_eq!(got, want, "{name}");
+            // NANOSB_GUEST_BIN_DIR always wins.
+            let explicit = guest_bin_dir_for(
+                Some(OsStr::new("/x")),
+                nanosb_home.as_deref(),
+                home.as_deref(),
+            );
+            assert_eq!(explicit, PathBuf::from("/x"), "{name}");
+        }
+    }
+
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
