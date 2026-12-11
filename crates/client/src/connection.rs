@@ -136,13 +136,14 @@ impl Connection {
     }
 }
 
-/// Resolve the default helper daemon socket path (`$HOME/.nanosandbox/helper.sock`).
+/// Resolve the default helper daemon socket path (`<nanosb home>/helper.sock`;
+/// a per-user named pipe derived from that path on Windows).
 pub fn default_helper_socket() -> PathBuf {
     nanosb_home().join(nanosb_protocol::HELPER_SOCKET_FILE)
 }
 
 /// Resolve a sandbox's control socket path
-/// (`$HOME/.nanosandbox/sandboxes/<name>/control.sock`).
+/// (`<nanosb home>/sandboxes/<name>/control.sock`).
 pub fn sandbox_control_socket(name: &str) -> PathBuf {
     sandbox_dir(name).join(nanosb_protocol::CONTROL_SOCKET_FILE)
 }
@@ -152,7 +153,9 @@ pub fn sandbox_dir(name: &str) -> PathBuf {
     nanosb_home().join("sandboxes").join(name)
 }
 
-/// `$HOME/.nanosandbox` (overridable with `NANOSB_HOME`).
+/// The nanosandbox state home: `NANOSB_HOME` if set and non-empty, else
+/// `.nanosandbox` under the user's home (`$HOME` on Unix, `%USERPROFILE%` on
+/// Windows). See [`nanosb_platform::sys::nanosb_home`].
 pub fn nanosb_home() -> PathBuf {
     nanosb_platform::sys::nanosb_home()
 }

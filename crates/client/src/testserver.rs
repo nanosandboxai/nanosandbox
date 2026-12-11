@@ -99,6 +99,10 @@ impl Drop for FakeHelper {
             if let Some(h) = self.handle.take() {
                 let _ = h.join();
             }
+        } else {
+            // The serve thread cannot be woken, so joining could block
+            // forever: leave it detached and remove the endpoint ourselves.
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }

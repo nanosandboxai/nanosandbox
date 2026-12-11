@@ -2777,15 +2777,22 @@ mod cli {
                 if ppid != 1 || !rest.contains("gvproxy") {
                     continue;
                 }
-                killed_gvproxy += 1;
                 if dry_run {
+                    killed_gvproxy += 1;
                     println!("Would kill orphaned gvproxy (pid {})", pid);
                 } else {
-                    let _ = nanosb_platform::process::terminate(
+                    match nanosb_platform::process::terminate(
                         pid,
                         nanosb_platform::process::StopKind::Graceful,
-                    );
-                    println!("Killed orphaned gvproxy (pid {})", pid);
+                    ) {
+                        Ok(()) => {
+                            killed_gvproxy += 1;
+                            println!("Killed orphaned gvproxy (pid {})", pid);
+                        }
+                        Err(e) => {
+                            eprintln!("Failed to kill orphaned gvproxy (pid {}): {}", pid, e)
+                        }
+                    }
                 }
             }
         }
