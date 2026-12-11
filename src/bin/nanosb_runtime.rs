@@ -855,8 +855,19 @@ fn stop_sandbox(name: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::security_rejection;
-    use nanosb_protocol::{ErrorCode, SandboxSpec, SecurityContext};
+    use super::{capabilities, security_rejection};
+    use nanosb_protocol::{Capability, ErrorCode, SandboxSpec, SecurityContext};
+
+    #[test]
+    fn helper_capabilities_advertise_docker_and_never_unknown() {
+        let caps = capabilities();
+        assert!(caps.contains(&Capability::Docker));
+        assert!(!caps.contains(&Capability::Unknown));
+        assert_eq!(
+            caps.contains(&Capability::DockerBridge),
+            runtime::firmware::docker_netfilter_supported()
+        );
+    }
 
     #[test]
     fn security_rejection_names_the_unenforced_field() {

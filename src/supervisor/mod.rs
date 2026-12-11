@@ -1794,26 +1794,44 @@ exit 0
     #[test]
     fn drain_script_terminates_a_live_pid() {
         let dir = tempfile::tempdir().unwrap();
-        let mut child = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
+        // Orphan the target (reparented to init) so it is reaped on death and
+        // `kill -0` cannot keep succeeding on a zombie child of this process.
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("sleep 30 >/dev/null 2>&1 & echo $!")
+            .output()
             .unwrap();
+        let pid = String::from_utf8(out.stdout).unwrap().trim().to_string();
+        assert!(!pid.is_empty());
+        let alive = |pid: &str| {
+            std::process::Command::new("kill")
+                .args(["-0", pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(alive(&pid), "target must be alive before the drain");
         let pidfile = dir.path().join("docker.pid");
-        std::fs::write(&pidfile, child.id().to_string()).unwrap();
+        std::fs::write(&pidfile, &pid).unwrap();
         let status = dir.path().join("status.json");
+        let started = std::time::Instant::now();
         let code = run_drain(&status, &pidfile, dir.path());
+        let elapsed = started.elapsed();
         assert!(code.success());
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "drain took {elapsed:?}; the 15s wait loop ran to completion"
+        );
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        let mut gone = false;
-        while std::time::Instant::now() < deadline {
-            if child.try_wait().unwrap().is_some() {
-                gone = true;
-                break;
-            }
+        while alive(&pid) && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
         }
+        let gone = !alive(&pid);
         if !gone {
-            let _ = child.kill();
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid])
+                .status();
         }
         assert!(gone, "sleep process survived the drain");
     }
