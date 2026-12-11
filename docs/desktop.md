@@ -290,7 +290,7 @@ host look for it:
 | File | Where | Needed by |
 |------|-------|-----------|
 | exec agent | `$NANOSB_HOME/guest-bin/exec-agent` (or `NANOSB_GUEST_BIN_DIR`); must be an ELF executable | interactive sandboxes only |
-| `libkrunfw` | `libkrunfw.5.dylib` on macOS, `libkrunfw.so.5` on Linux, in `$NANOSB_HOME/libs`, then `~/.nanosandbox/libs` and the system library folders; must start like a Mach-O/ELF library | every sandbox |
+| `libkrunfw` | `libkrunfw.5.dylib` on macOS, `libkrunfw.so.5` on Linux, in the runtime's firmware folder — `$NANOSB_HOME/libs` (`~/.nanosandbox/libs` only when `NANOSB_HOME` is not an existing absolute folder), the one folder the VM's macOS Seatbelt profile may read — then the system library folders; must start like a Mach-O/ELF library | every sandbox |
 | `gvproxy` | `$NANOSB_HOME/bin/gvproxy` (must be executable), else `PATH`, `~/.nanosandbox/bin`, `~/.local/bin` and the system folders | every sandbox |
 
 A missing or unusable one does not stop the helper — it serves without

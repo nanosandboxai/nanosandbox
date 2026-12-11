@@ -271,7 +271,13 @@ fn damaged_runtime_files_are_reported() {
             ),
             format!(
                 "The runtime files are damaged: {} is not a loadable library.",
-                lib.display()
+                // The runtime's firmware folder is canonical.
+                tmp.path()
+                    .canonicalize()
+                    .unwrap()
+                    .join("libs")
+                    .join(LIBKRUNFW)
+                    .display()
             ),
             format!(
                 "The runtime files are damaged: {} is not executable.",
@@ -357,4 +363,71 @@ fn loadable_magic() {
         std::fs::write(&p, bytes).unwrap();
         assert_eq!(looks_loadable(&p), ok, "{bytes:?}");
     }
+}
+
+/// The runtime's firmware-folder cases (`runtime_config::firmware_dir_for`),
+/// run against this mirror so the two can never drift.
+#[test]
+fn the_firmware_folder_matches_the_runtime() {
+    let cases: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../runtime/crates/runtime-config/tests/firmware-dir-cases.json"
+    ))
+    .unwrap();
+    for case in cases.as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (nsb, home) = (root.join("nsb"), root.join("home"));
+        for dir in case["dirs"].as_array().unwrap() {
+            std::fs::create_dir_all(root.join(dir.as_str().unwrap())).unwrap();
+        }
+        let nanosb_home: Option<std::ffi::OsString> = match case["nanosb_home"].as_str() {
+            None => None,
+            Some("relative") => Some("nsb".into()),
+            Some("empty") => Some("".into()),
+            Some(rel) => Some(root.join(rel).into_os_string()),
+        };
+        let home_env = case["home"].as_str().map(|_| home.clone().into_os_string());
+        let want = match case["expect"].as_str() {
+            None => None,
+            Some("nanosb_home") => Some(nsb.join("libs")),
+            Some("home") => Some(home.join(".nanosandbox/libs")),
+            Some(other) => panic!("{name}: unknown expect {other}"),
+        };
+        assert_eq!(
+            firmware_dir_for(nanosb_home.as_deref(), home_env.as_deref()),
+            want,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_library_the_runtime_would_not_load_does_not_count() {
+    let tmp = tempfile::tempdir().unwrap();
+    let nanosb_home = tmp.path().join("nsb");
+    healthy(&nanosb_home);
+    std::fs::remove_dir_all(nanosb_home.join("libs")).unwrap();
+    // Only in ~/.nanosandbox/libs: the runtime loads from $NANOSB_HOME/libs.
+    let home = tmp.path().join("home");
+    write(
+        &home.join(".nanosandbox/libs").join(LIBKRUNFW),
+        &[0xcf, 0xfa, 0xed, 0xfe, 0, 0],
+        0o644,
+    );
+    let search = Search {
+        home: Some(home),
+        ..none()
+    };
+    let files = runtime_files(&nanosb_home, &search, true);
+    assert_eq!(files.problems.len(), 1, "{:?}", files.problems);
+    assert_eq!(files.problems[0].file, "libkrunfw");
+    let libs = nanosb_home.join("libs");
+    assert!(
+        files.problems[0]
+            .reason
+            .contains(&libs.display().to_string()),
+        "{}",
+        files.problems[0].reason
+    );
 }

@@ -87,7 +87,11 @@ pub trait Host {
 /// Where else (besides `$NANOSB_HOME`) the runtime finds its files.
 #[derive(Debug, Clone, Default)]
 pub struct Search {
-    /// Directories that may hold [`LIBKRUNFW`] (after `$NANOSB_HOME/libs`).
+    /// `HOME`: the runtime's firmware folder is `~/.nanosandbox/libs` when
+    /// `$NANOSB_HOME` is not an existing absolute folder ([`firmware_dir_for`]).
+    pub home: Option<PathBuf>,
+    /// System directories that may hold [`LIBKRUNFW`] (after the firmware
+    /// folder).
     pub lib_dirs: Vec<PathBuf>,
     /// Directories that may hold `gvproxy` (after `$NANOSB_HOME/bin`).
     pub bin_dirs: Vec<PathBuf>,
@@ -185,8 +189,12 @@ pub fn runtime_files(nanosb_home: &Path, search: &Search, can_repair: bool) -> R
         });
     }
 
-    let libs = nanosb_home.join("libs");
-    let lib_problem = match find_libkrunfw(nanosb_home, search) {
+    let libs = firmware_dir_for(
+        Some(nanosb_home.as_os_str()),
+        search.home.as_deref().map(Path::as_os_str),
+    )
+    .unwrap_or_else(|| nanosb_home.join("libs"));
+    let lib_problem = match find_libkrunfw(&libs, search) {
         None => Some(incomplete(&format!("libkrunfw ({LIBKRUNFW})"), &libs)),
         Some(lib) if !looks_loadable(&lib) => Some(format!(
             "The runtime files are damaged: {} is not a loadable library.",
@@ -239,9 +247,32 @@ pub fn runtime_files(nanosb_home: &Path, search: &Search, can_repair: bool) -> R
     }
 }
 
-/// The first [`LIBKRUNFW`] the runtime would load: `$NANOSB_HOME/libs`, then `search.lib_dirs`.
-fn find_libkrunfw(nanosb_home: &Path, search: &Search) -> Option<PathBuf> {
-    std::iter::once(nanosb_home.join("libs"))
+/// The folder the runtime loads [`LIBKRUNFW`] from (and the only one its
+/// macOS Seatbelt profile lets the VM read): `$NANOSB_HOME/libs` when
+/// `NANOSB_HOME` is an absolute path to an existing folder, else
+/// `$HOME/.nanosandbox/libs`; canonical when it exists.
+///
+/// Mirrors `runtime_config::firmware_dir_for` (the desktop does not link the
+/// runtime's crates); both run the cases in
+/// `runtime/crates/runtime-config/tests/firmware-dir-cases.json`.
+pub fn firmware_dir_for(nanosb_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    let base = match nanosb_home
+        .filter(|h| !h.is_empty())
+        .map(Path::new)
+        .filter(|h| h.is_absolute() && h.is_dir())
+    {
+        Some(nanosb_home) => nanosb_home.to_path_buf(),
+        None => Path::new(home.filter(|h| !h.is_empty())?).join(".nanosandbox"),
+    };
+    let libs = base.join("libs");
+    // A missing folder has no canonical form: keep the literal path.
+    Some(libs.canonicalize().unwrap_or(libs))
+}
+
+/// The first [`LIBKRUNFW`] the runtime would load: the firmware folder
+/// `libs` ([`firmware_dir_for`]), then the system `search.lib_dirs`.
+fn find_libkrunfw(libs: &Path, search: &Search) -> Option<PathBuf> {
+    std::iter::once(libs.to_path_buf())
         .chain(search.lib_dirs.iter().cloned())
         .map(|dir| dir.join(LIBKRUNFW))
         .find(|p| p.is_file())
@@ -258,26 +289,24 @@ fn is_elf(path: &Path) -> bool {
 }
 
 impl Search {
-    /// The runtime's own search order: `~/.nanosandbox`, `PATH`, the
+    /// The runtime's own search order: `~/.nanosandbox` (`HOME`), `PATH`, the
     /// well-known system locations (runtime `preload_libkrunfw`,
     /// `GvproxyManager::find_binary`).
     pub fn real(path_env: Option<&OsStr>) -> Self {
         let home = std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
             .map(PathBuf::from);
-        let mut lib_dirs: Vec<PathBuf> = home.iter().map(|h| h.join(".nanosandbox/libs")).collect();
-        lib_dirs.extend(
-            [
-                "/opt/homebrew/lib",
-                "/usr/local/lib",
-                "/usr/local/lib64",
-                "/usr/lib",
-                "/usr/lib64",
-                "/usr/lib/x86_64-linux-gnu",
-                "/usr/lib/aarch64-linux-gnu",
-            ]
-            .map(PathBuf::from),
-        );
+        let lib_dirs = [
+            "/opt/homebrew/lib",
+            "/usr/local/lib",
+            "/usr/local/lib64",
+            "/usr/lib",
+            "/usr/lib64",
+            "/usr/lib/x86_64-linux-gnu",
+            "/usr/lib/aarch64-linux-gnu",
+        ]
+        .map(PathBuf::from)
+        .to_vec();
         let mut bin_dirs: Vec<PathBuf> = path_env
             .into_iter()
             .flat_map(std::env::split_paths)
@@ -296,6 +325,7 @@ impl Search {
         );
         let guest_bin = std::env::var_os("NANOSB_GUEST_BIN_DIR").map(PathBuf::from);
         Self {
+            home,
             lib_dirs,
             bin_dirs,
             guest_bin,
