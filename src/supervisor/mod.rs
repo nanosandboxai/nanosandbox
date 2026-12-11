@@ -425,6 +425,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
     };
     let vm_pid = booted.vm_pid;
+    let guest_cap = guest_wait();
     let guest = if stop_asked() {
         GuestWait::Stopped
     } else {
@@ -432,7 +433,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         wait_for_guest_exec(
             &config,
             &sandbox_dir,
-            GUEST_WAIT,
+            guest_cap,
             &|| vm_has_exited(&sandbox),
             &stop_asked,
         )
@@ -471,7 +472,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     if guest == GuestWait::TimedOut {
         // A VM that runs but whose agent never answers would be `running`
         // with nothing to talk to: fail the start with a plain reason.
-        let reason = vm_log::timeout_reason(&vm_log::tail(), GUEST_WAIT);
+        let reason = vm_log::timeout_reason(&vm_log::tail(), guest_cap);
         error!(
             "Sandbox '{}' failed to start: {}",
             args.sandbox_name, reason
@@ -715,7 +716,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                     let _ = wait_for_guest_exec(
                         &config,
                         &sandbox_dir,
-                        GUEST_WAIT,
+                        guest_wait(),
                         &|| vm_has_exited(&sandbox),
                         &|| {
                             stop_requested.load(Ordering::SeqCst)
@@ -864,7 +865,34 @@ fn recorded_config_hash(
 }
 
 /// How long a supervisor waits for the guest exec agent of a VM that runs.
-const GUEST_WAIT: Duration = Duration::from_secs(30);
+/// The default; `NANOSB_GUEST_WAIT_SECS` overrides it ([`guest_wait`]).
+const GUEST_WAIT: Duration = Duration::from_secs(90);
+
+/// The env var that overrides [`GUEST_WAIT`] (whole seconds, > 0).
+const GUEST_WAIT_ENV: &str = "NANOSB_GUEST_WAIT_SECS";
+
+/// How long to wait for the guest agent: `NANOSB_GUEST_WAIT_SECS` when it
+/// is a positive whole number of seconds, else [`GUEST_WAIT`] (an invalid
+/// value is logged and ignored).
+fn guest_wait() -> Duration {
+    guest_wait_from(std::env::var(GUEST_WAIT_ENV).ok().as_deref())
+}
+
+fn guest_wait_from(value: Option<&str>) -> Duration {
+    match value.map(str::trim) {
+        None | Some("") => GUEST_WAIT,
+        Some(v) => match v.parse::<u64>() {
+            Ok(secs) if secs > 0 => Duration::from_secs(secs),
+            _ => {
+                warn!(
+                    "{GUEST_WAIT_ENV}={v:?} is not a positive number of seconds; using {} s",
+                    GUEST_WAIT.as_secs()
+                );
+                GUEST_WAIT
+            }
+        },
+    }
+}
 
 /// How [`wait_for_guest_exec`] ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -926,8 +954,13 @@ fn wait_for_guest_exec(
     let deadline = Instant::now() + cap;
     // A stale socket file from the previous VM may still exist, and the
     // VM's own end accepts before the agent runs: probe with a round trip.
+    let started = Instant::now();
     loop {
         if guest_agent_answers(&exec_sock) {
+            info!(
+                "the guest agent answered after {} ms",
+                started.elapsed().as_millis()
+            );
             return GuestWait::Ready;
         }
         if vm_exited() {
@@ -2081,7 +2114,7 @@ mod tests {
     }
 
     /// A VM that exits during boot (a fake child here) ends the guest wait
-    /// at once, not after the 30 s cap.
+    /// at once, not after the cap.
     #[test]
     fn a_vm_that_exits_during_boot_ends_the_guest_wait_at_once() {
         let dir = guest_dir("exit");
@@ -2235,6 +2268,16 @@ mod tests {
         ctl.booting.store(false, Ordering::SeqCst);
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_guest_wait_defaults_to_90_s_and_the_env_var_overrides_it() {
+        assert_eq!(guest_wait_from(None), Duration::from_secs(90));
+        assert_eq!(guest_wait_from(Some("")), Duration::from_secs(90));
+        assert_eq!(guest_wait_from(Some(" 15 ")), Duration::from_secs(15));
+        assert_eq!(guest_wait_from(Some("0")), Duration::from_secs(90));
+        assert_eq!(guest_wait_from(Some("-3")), Duration::from_secs(90));
+        assert_eq!(guest_wait_from(Some("soon")), Duration::from_secs(90));
     }
 
     /// The failed start lands in `state.json` as `error` with the phase

@@ -357,6 +357,7 @@ config and recreates it once.
 | `NANOSB_DISK_BUDGET_MB` | Admission budget: minimum free disk (MiB) required to start (default: 2048) |
 | `NANOSB_SANDBOX_DISK_MB` | Default per-sandbox disk cap (MiB) when `disk` is unset |
 | `NANOSB_ADMISSION` | Set to `off` to disable admission control |
+| `NANOSB_GUEST_WAIT_SECS` | How long a start waits for the guest agent to answer before it fails (seconds; default: 90) |
 
 ## Resource management & admission control
 

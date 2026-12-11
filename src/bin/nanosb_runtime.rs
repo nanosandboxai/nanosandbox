@@ -250,7 +250,11 @@ fn start_or_restart(writer: &mut UnixStream, name: String, restart: bool) -> any
         };
         return proxy(writer, name, req);
     }
-    match nanosb_cli::deploy::restart_sandbox(&name, false, 60) {
+    match nanosb_cli::deploy::restart_sandbox(
+        &name,
+        false,
+        nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
+    ) {
         Ok(()) => send(
             writer,
             &Response::Ok {

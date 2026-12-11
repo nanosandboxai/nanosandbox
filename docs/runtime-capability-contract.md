@@ -124,7 +124,7 @@ a terminal `error` state with an optional `failure` object:
 `{ "phase", "reason" }` — the boot phase id that failed and why, in the
 runtime's words. A boot error before the VM runs records the phase it was in
 and the runtime's error. While the supervisor waits for the guest exec agent
-(`guest`, capped at 30 s for a VM that runs), it watches the VM subprocess:
+(`guest`, capped for a VM that runs: see below), it watches the VM subprocess:
 if the VM exits first, the wait ends at once and the failure is `guest` with
 `the VM exited (code N) before its guest agent answered: <the VM's last log
 lines>`. Those lines are quoted from the stderr of the VM boot subprocess
@@ -132,8 +132,8 @@ lines>`. Those lines are quoted from the stderr of the VM boot subprocess
 libkrunfw.5.dylib", and the boot child's), not from the guest console; they
 are kept in memory from the forwarded stderr, so the reason does not depend
 on where the supervisor log goes. `nanosb supervise` then exits 1
-right away (before, it went on to `running` and only stopped after the 30 s
-wait, ending as `stopped`). Every host front end (`nanosb_host::deploy`
+right away (before, it went on to `running` and only stopped after the
+guest wait, ending as `stopped`). Every host front end (`nanosb_host::deploy`
 `wait_for_running*`, `wait_for_exec_channel*`, `apply::wait_running`, the
 TUI and the helper's restart) ends its wait as soon as the state is terminal
 or a `starting` state's supervisor process is gone, and quotes the reason
@@ -146,10 +146,19 @@ may read `failure` to report why.
 exec agent answers one request (an `fs_exists /` round trip on
 `exec.sock`): libkrun's end of that socket accepts as soon as the VM runs,
 whether or not the agent listens in the guest, so a connect proves nothing.
-A VM that runs but whose agent does not answer within the 30 s cap now
+A VM that runs but whose agent does not answer within the cap now
 fails the start: `error`, exit code 1, failure `guest` with `the guest agent
-did not answer within 30 s; the VM's last lines: <…>`, and the supervisor
-exits 1 (before, it wrote `running` with no agent to talk to). A sandbox
+did not answer within N s; the VM's last lines: <…>`, and the supervisor
+exits 1 (before, it wrote `running` with no agent to talk to). The cap is
+**90 s** by default (it was 30 s, after which the sandbox went `running`
+anyway); `NANOSB_GUEST_WAIT_SECS` (whole seconds, > 0; an invalid value is
+logged and ignored) in the supervisor's environment overrides it. The
+supervisor logs how long the agent took to answer ("the guest agent
+answered after N ms"). The host restart waits (`nanosb restart`, the
+helper's `start` / `restart` of a stopped sandbox) now wait up to the
+create's 300 s, not 60 s, so they outlast the cap. Cloud / shim impact: a
+guest that needs longer than 90 s fails the start unless the node agent /
+shim sets `NANOSB_GUEST_WAIT_SECS` for `nanosb supervise`. A sandbox
 with no exec channel (no `vsock_socket`) has nothing to wait for.
 
 **The control socket while the sandbox starts.** The supervisor binds

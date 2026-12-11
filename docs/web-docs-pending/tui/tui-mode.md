@@ -23,9 +23,10 @@ loading line, as soon as it happens: when the VM exits during boot (for
 example because it cannot load `libkrunfw`), the supervisor stops waiting for
 the guest at once and records why in `state.json` (`failure`: the phase and
 the VM's last log lines), and the panel shows that reason instead of waiting
-out the guest's 30-second limit. A VM that runs but whose guest agent never
-answers fails after that limit with "the guest agent did not answer within
-30 s" and the VM's last lines, instead of showing as running. While a sandbox
+out the guest's limit (90 seconds; set `NANOSB_GUEST_WAIT_SECS` to change
+it). A VM that runs but whose guest agent never answers fails after that
+limit with "the guest agent did not answer within 90 s" and the VM's last
+lines, instead of showing as running. While a sandbox
 starts, `nanosb stop` already works: the start ends at once (or as
 soon as the image pull or boot step under way returns) and the sandbox is
 stopped. Phases that finish instantly may not appear; a sandbox started

@@ -1281,7 +1281,11 @@ mod cli {
                 "note: restarting '{}' via supervisor respawn (state reset): {e}",
                 sandbox_id
             );
-            nanosb_cli::deploy::restart_sandbox(sandbox_id, allow_no_env, 60)?;
+            nanosb_cli::deploy::restart_sandbox(
+                sandbox_id,
+                allow_no_env,
+                nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS,
+            )?;
         }
         println!("{} Restarted {}", "✓".green(), sandbox_id.bold());
         Ok(())
