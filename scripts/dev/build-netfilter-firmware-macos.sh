@@ -44,6 +44,9 @@ Environment:
   BUILDER_MEMORY    builder memory in MB (default: 8192)
   DATA_SIZE_BYTES   builder Docker data disk size (default: 17179869184 = 16 GiB, sparse)
   BUILD_TIMEOUT     max seconds for the kernel build (default: 5400)
+  POLL_INTERVAL     seconds between build status checks (default: 30)
+  MAX_INSPECT_FAILURES  consecutive failed status checks before giving up
+                    (default: 3); a stopped builder fails at once
 EOF
 }
 
@@ -68,6 +71,8 @@ BUILDER_CPUS="${BUILDER_CPUS:-$DEFAULT_CPUS}"
 BUILDER_MEMORY="${BUILDER_MEMORY:-8192}"
 DATA_SIZE_BYTES="${DATA_SIZE_BYTES:-17179869184}"
 BUILD_TIMEOUT="${BUILD_TIMEOUT:-5400}"
+POLL_INTERVAL="${POLL_INTERVAL:-30}"
+MAX_INSPECT_FAILURES="${MAX_INSPECT_FAILURES:-3}"
 NANOSB_HOME_DIR="${NANOSB_HOME:-$HOME/.nanosandbox}"
 INSTALL_DIR="${INSTALL_DIR:-$NANOSB_HOME_DIR/libs}"
 FIRMWARE="libkrunfw.5.dylib"
@@ -221,21 +226,54 @@ bexec "docker run -d --name $CONTAINER --network host \
     -v /libkrunfw:/src:ro -v /work:/work debian:bookworm-slim \
     bash /work/build-kernel.sh >/dev/null" >&2
 
-start="$(date +%s)"
-while :; do
-    state="$(bexec "docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' $CONTAINER")" || state="unknown"
-    case "$state" in
-        exited\ *) break ;;
-    esac
-    elapsed=$(( $(date +%s) - start ))
-    if [ "$elapsed" -gt "$BUILD_TIMEOUT" ]; then
-        bexec "docker logs --tail 40 $CONTAINER" >&2 || true
-        die "kernel build exceeded BUILD_TIMEOUT=${BUILD_TIMEOUT}s"
+# Dump what is known about a dead or unreachable builder, then fail. The EXIT
+# trap stops and removes the builder afterwards.
+builder_gone() {
+    echo "ERROR: $*" >&2
+    if [ -f "$SANDBOX_DIR/logs/supervisor.log" ]; then
+        echo "--- last lines of $SANDBOX_DIR/logs/supervisor.log:" >&2
+        tail -n 20 "$SANDBOX_DIR/logs/supervisor.log" >&2 || true
     fi
-    last="$(bexec "docker logs --tail 1 $CONTAINER 2>&1" | tail -n 1 | cut -c1-120)" || last=""
-    log "[${elapsed}s] $last"
-    sleep 30
-done
+    bexec "docker logs --tail 20 $CONTAINER 2>&1" >&2 2>/dev/null || true
+    exit 1
+}
+
+# Poll the detached build container until it exits. Fail fast when the
+# builder sandbox stops or `docker inspect` keeps failing, instead of
+# waiting out BUILD_TIMEOUT. Sets `state` to "exited <code>".
+wait_for_build() {
+    local start elapsed failures=0 last status
+    start="$(date +%s)"
+    while :; do
+        status="$("$NANOSB" describe "$BUILDER_NAME" 2>/dev/null || true)"
+        if ! grep -qE '^State:[[:space:]]+Running' <<<"$status"; then
+            builder_gone "builder $BUILDER_NAME is no longer running ($(grep -m1 '^State:' <<<"$status" || echo 'no state'))"
+        fi
+        if state="$(bexec "docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' $CONTAINER")"; then
+            failures=0
+        else
+            failures=$((failures + 1))
+            state="unknown"
+            if [ "$failures" -ge "$MAX_INSPECT_FAILURES" ]; then
+                builder_gone "docker inspect $CONTAINER failed $failures times in a row"
+            fi
+        fi
+        case "$state" in
+            exited\ *) return 0 ;;
+        esac
+        elapsed=$(( $(date +%s) - start ))
+        if [ "$elapsed" -gt "$BUILD_TIMEOUT" ]; then
+            bexec "docker logs --tail 40 $CONTAINER" >&2 || true
+            die "kernel build exceeded BUILD_TIMEOUT=${BUILD_TIMEOUT}s"
+        fi
+        last="$(bexec "docker logs --tail 1 $CONTAINER 2>&1" | tail -n 1 | cut -c1-120)" || last=""
+        log "[${elapsed}s] $last"
+        sleep "$POLL_INTERVAL"
+    done
+}
+
+start="$(date +%s)"
+wait_for_build
 code="${state#exited }"
 if [ "$code" != 0 ]; then
     bexec "docker logs --tail 60 $CONTAINER 2>&1" >&2 || true
