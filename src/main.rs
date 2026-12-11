@@ -2044,6 +2044,7 @@ mod cli {
 
     /// Spawn a supervisor for a sandbox spec (host-side / shim entrypoint).
     async fn cmd_supervise(name: &str, spec_path: &str, foreground: bool) -> anyhow::Result<()> {
+        runtime::image::warm_registry_roots();
         let raw = if spec_path == "-" {
             use std::io::Read;
             let mut s = String::new();

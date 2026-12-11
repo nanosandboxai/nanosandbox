@@ -34,9 +34,11 @@ static ROOTS: OnceLock<Vec<Certificate>> = OnceLock::new();
 pub fn registry_roots() -> Vec<Certificate> {
     ROOTS
         .get_or_init(|| {
-            let os = std::panic::catch_unwind(load_os_roots).unwrap_or_else(|_| {
-                warn!("Loading the OS trust store panicked; using the bundled roots");
-                Vec::new()
+            let os = load_off_the_worker(|| {
+                std::panic::catch_unwind(load_os_roots).unwrap_or_else(|_| {
+                    warn!("Loading the OS trust store panicked; using the bundled roots");
+                    Vec::new()
+                })
             });
             let (source, certs) = choose_roots(os);
             debug!(
@@ -47,6 +49,31 @@ pub fn registry_roots() -> Vec<Certificate> {
             certs
         })
         .clone()
+}
+
+/// Loads the roots in the background so the first pull finds them ready.
+/// Call at process start (helper `serve`, `nanosb supervise`); harmless to
+/// call again.
+pub fn warm_registry_roots() {
+    if ROOTS.get().is_none() {
+        std::thread::spawn(|| {
+            let _ = registry_roots();
+        });
+    }
+}
+
+/// Runs the (blocking, keychain / disk) load without stalling an async
+/// worker: on a multi-thread tokio runtime the worker hands its other tasks
+/// off (`block_in_place`); elsewhere (no runtime, or a current-thread one,
+/// where `block_in_place` would panic) it runs inline.
+fn load_off_the_worker<T>(load: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(load)
+        }
+        _ => load(),
+    }
 }
 
 /// The OS roots that rustls accepts as trust anchors; load errors are logged.
@@ -94,6 +121,16 @@ fn usable_root(der: CertificateDer<'static>) -> Option<Certificate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn roots_load_inside_a_multi_thread_runtime() {
+        assert!(!registry_roots().is_empty());
+    }
+
+    #[tokio::test]
+    async fn roots_load_inside_a_current_thread_runtime() {
+        assert!(!registry_roots().is_empty());
+    }
 
     #[test]
     fn roots_are_never_empty() {

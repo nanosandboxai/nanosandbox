@@ -146,6 +146,7 @@ fn serve(socket: &Path) -> anyhow::Result<()> {
         let _ = std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600));
     }
     eprintln!("nanosb-runtime: listening on {}", socket.display());
+    runtime::image::warm_registry_roots();
     for conn in listener.incoming() {
         match conn {
             Ok(stream) => {

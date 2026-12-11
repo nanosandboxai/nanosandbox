@@ -364,16 +364,24 @@ pub struct ImageInfo {
     pub config_digest: String,
 }
 
-/// Message for a pull task that did not finish. A panic is logged with its
-/// message and reported in plain words, never as the raw panic string.
+/// Message for a pull task that did not finish. This is the one place the
+/// failure is logged (callers do not log it again); a panic is reported in
+/// plain words, never as the raw panic string.
 pub fn pull_task_error(e: &tokio::task::JoinError) -> String {
     if e.is_panic() {
         error!("Image pull task crashed: {e}");
         "the download stopped on an internal error in the runtime (details in the runtime log)"
             .to_string()
     } else {
+        warn!("Image pull task was cancelled: {e}");
         "the download was cancelled".to_string()
     }
+}
+
+/// Starts loading the registry TLS roots in the background (see
+/// `tls_roots`), so the first pull does not wait on the OS trust store.
+pub fn warm_registry_roots() {
+    crate::tls_roots::warm_registry_roots();
 }
 
 /// Builds an OCI client that verifies registries against the explicit trust
@@ -388,6 +396,14 @@ fn build_client(config: ClientConfig) -> Result<Client> {
 /// `config` trusting only the explicit roots. A non-empty `tls_certs_only` is
 /// what makes `reqwest` (0.13, rustls) use the WebPKI verifier instead of the
 /// platform one.
+///
+/// Depends on (re-check when bumping either crate):
+/// - oci-client 0.18 `impl TryFrom<ClientConfig> for Client` (client.rs):
+///   calls `ClientBuilder::tls_certs_only` only when `tls_certs_only` is
+///   non-empty; `Client::new` falls back to a default client on error.
+/// - reqwest 0.13.5 `ClientBuilder::build` (async_impl/client.rs, rustls
+///   branch): `!config.tls_certs_only` → `rustls_platform_verifier::Verifier`;
+///   otherwise `with_root_certificates(rustls_store(root_certs))` (WebPKI).
 fn with_explicit_roots(mut config: ClientConfig) -> ClientConfig {
     config.tls_certs_only = crate::tls_roots::registry_roots();
     config
@@ -909,13 +925,7 @@ impl ImageManager {
                         ImageManager::verify_blob_sha256(&verify_path, &verify_digest)
                     })
                     .await
-                    .map_err(|e| {
-                        error!(
-                            "Blob verification task join failed for {}: {}",
-                            digest_short, e
-                        );
-                        Error::ImagePullFailed(pull_task_error(&e))
-                    })??;
+                    .map_err(|e| Error::ImagePullFailed(pull_task_error(&e)))??;
                     report(&on_progress, digest, received.max(total), total, true);
 
                     Ok::<_, Error>(())
@@ -924,14 +934,9 @@ impl ImageManager {
 
             // Await all parallel downloads
             for handle in handles {
-                handle.await.map_err(|e| {
-                    error!(
-                        "Layer download task join error for {}: {}",
-                        image_ref.full_ref(),
-                        e
-                    );
-                    Error::ImagePullFailed(pull_task_error(&e))
-                })??;
+                handle
+                    .await
+                    .map_err(|e| Error::ImagePullFailed(pull_task_error(&e)))??;
             }
 
             info!("All layers downloaded in {:?}", download_start.elapsed());
@@ -1008,14 +1013,7 @@ impl ImageManager {
                 Self::verify_blob_sha256(&verify_path, &verify_digest)
             })
             .await
-            .map_err(|e| {
-                error!(
-                    "Config blob verification task failed for {}: {}",
-                    image_ref.full_ref(),
-                    e
-                );
-                Error::ImagePullFailed(format!("Verification task: {}", e))
-            })??;
+            .map_err(|e| Error::ImagePullFailed(pull_task_error(&e)))??;
         }
 
         let total_size: u64 = manifest.layers.iter().map(|l| l.size as u64).sum();
