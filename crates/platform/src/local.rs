@@ -2,6 +2,10 @@
 //!
 //! The implementation is selected per OS: Unix domain sockets on Unix,
 //! named pipes on Windows (see [`endpoint_name`] for the path mapping).
+//!
+//! Read timeouts: after [`LocalStream::set_read_timeout`] expires, a read
+//! fails with `ErrorKind::WouldBlock` on Unix and `ErrorKind::TimedOut` on
+//! Windows. Treat both kinds as "timed out".
 
 #[cfg(unix)]
 pub use crate::local_unix::{Incoming, LocalListener, LocalStream};

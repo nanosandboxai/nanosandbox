@@ -596,6 +596,9 @@ impl LocalStream {
         })
     }
 
+    /// Sets the read timeout (`None` blocks indefinitely). An expired
+    /// timeout fails the read with `ErrorKind::WouldBlock` on Unix and
+    /// `ErrorKind::TimedOut` on Windows; callers must accept both.
     pub fn set_read_timeout(&self, t: Option<Duration>) -> io::Result<()> {
         self.shared.read_ms.store(timeout_ms(t)?, Ordering::SeqCst);
         Ok(())

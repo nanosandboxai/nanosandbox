@@ -238,7 +238,16 @@ impl SupervisorClient {
                         }
                     }
                 }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                // A read timeout surfaces as `WouldBlock` on Unix and
+                // `TimedOut` on Windows named pipes.
+                Err(ref e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break
+                }
                 Err(e) => return Err(ClientError::RequestFailed(format!("read: {}", e))),
             }
         }
