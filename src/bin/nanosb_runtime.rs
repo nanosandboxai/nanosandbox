@@ -103,19 +103,22 @@ fn capabilities() -> Vec<Capability> {
         Capability::Restart,
         Capability::Wait,
     ];
-    // Without a VM driver (Windows, for now) nothing can exec, pause, restart
-    // or snapshot, so those capabilities are not advertised.
+    // Without a VM driver (Windows, for now) no sandbox can be created or
+    // run, so only capabilities whose verbs the helper serves locally are
+    // advertised: lifecycle (list/get/ping; create/start answer
+    // `unsupported`), handles (labelled, paginated list/get), volumes (served
+    // by the helper itself) and wait (answered from the on-disk state).
     if cfg!(unix) {
         all
     } else {
         all.into_iter()
             .filter(|c| {
-                !matches!(
+                matches!(
                     c,
-                    Capability::Exec
-                        | Capability::Pause
-                        | Capability::Restart
-                        | Capability::Snapshots
+                    Capability::Lifecycle
+                        | Capability::Handles
+                        | Capability::Volumes
+                        | Capability::Wait
                 )
             })
             .collect()
@@ -158,7 +161,11 @@ fn serve(socket: &Path) -> anyhow::Result<()> {
                     }
                 });
             }
-            Err(e) => eprintln!("nanosb-runtime: accept error: {e}"),
+            Err(e) => {
+                eprintln!("nanosb-runtime: accept error: {e}");
+                // Back off so a persistent accept failure cannot spin a core.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
         }
     }
     Ok(())

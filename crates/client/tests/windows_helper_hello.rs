@@ -110,9 +110,22 @@ fn helper_answers_hello_on_a_named_pipe() {
     let hello = conn.capabilities();
     assert_eq!(hello.protocol, PROTOCOL_VERSION);
     assert_eq!(hello.protocol, "1.0.0");
-    assert!(hello.supports(Capability::Lifecycle), "{hello:?}");
+    for present in [
+        Capability::Lifecycle,
+        Capability::Handles,
+        Capability::Volumes,
+        Capability::Wait,
+    ] {
+        assert!(hello.supports(present), "{present:?} missing: {hello:?}");
+    }
     for absent in [
         Capability::Exec,
+        Capability::Fs,
+        Capability::Logs,
+        Capability::Metrics,
+        Capability::Networking,
+        Capability::Ephemeral,
+        Capability::Secrets,
         Capability::Pause,
         Capability::Restart,
         Capability::Snapshots,
