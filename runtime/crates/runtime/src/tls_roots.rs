@@ -32,28 +32,42 @@ static ROOTS: OnceLock<Vec<Certificate>> = OnceLock::new();
 /// The roots every image-pull client trusts (DER), loaded on first use.
 /// Never empty.
 pub fn registry_roots() -> Vec<Certificate> {
-    ROOTS
-        .get_or_init(|| {
-            let os = load_off_the_worker(|| {
-                std::panic::catch_unwind(load_os_roots).unwrap_or_else(|_| {
-                    warn!("Loading the OS trust store panicked; using the bundled roots");
-                    Vec::new()
-                })
-            });
-            let (source, certs) = choose_roots(os);
-            debug!(
-                "Image pulls trust {} root certificates ({:?})",
-                certs.len(),
-                source
-            );
-            certs
-        })
-        .clone()
+    roots_in(&ROOTS, load_roots)
+}
+
+/// The roots in `cell`, loading them with `load` on first use. Until the
+/// cell is set, the whole access runs off the async worker
+/// ([`load_off_the_worker`]): also a caller that only waits for a load
+/// another thread (the warm-up) has under way, since `get_or_init` blocks
+/// it until that load ends.
+fn roots_in(
+    cell: &OnceLock<Vec<Certificate>>,
+    load: impl FnOnce() -> Vec<Certificate>,
+) -> Vec<Certificate> {
+    if let Some(roots) = cell.get() {
+        return roots.clone();
+    }
+    load_off_the_worker(|| cell.get_or_init(load).clone())
+}
+
+/// Load the OS roots (bundled ones as the fallback).
+fn load_roots() -> Vec<Certificate> {
+    let os = std::panic::catch_unwind(load_os_roots).unwrap_or_else(|_| {
+        warn!("Loading the OS trust store panicked; using the bundled roots");
+        Vec::new()
+    });
+    let (source, certs) = choose_roots(os);
+    debug!(
+        "Image pulls trust {} root certificates ({:?})",
+        certs.len(),
+        source
+    );
+    certs
 }
 
 /// Loads the roots in the background so the first pull finds them ready.
-/// Call at process start (helper `serve`, `nanosb supervise`); harmless to
-/// call again.
+/// Call at process start (helper `serve`, the `__supervise` supervisor
+/// process that pulls the image); harmless to call again.
 pub fn warm_registry_roots() {
     if ROOTS.get().is_none() {
         std::thread::spawn(|| {
@@ -125,6 +139,48 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn roots_load_inside_a_multi_thread_runtime() {
         assert!(!registry_roots().is_empty());
+    }
+
+    /// A task that finds the load under way (the warm-up's thread) waits
+    /// off the worker: with one worker, a second task still runs meanwhile
+    /// (here it is what lets the load finish).
+    #[test]
+    fn waiting_for_a_load_under_way_does_not_block_the_worker() {
+        static CELL: OnceLock<Vec<Certificate>> = OnceLock::new();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (started, has_started) = std::sync::mpsc::channel::<()>();
+        // The "warm-up": holds the cell's init until released.
+        std::thread::spawn(move || {
+            roots_in(&CELL, || {
+                started.send(()).ok();
+                released.recv().ok();
+                Vec::new()
+            })
+        });
+        has_started.recv().unwrap();
+        let (done, is_done) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let waiter = tokio::spawn(async { roots_in(&CELL, Vec::new).len() });
+                tokio::task::yield_now().await;
+                // Runs only if the waiter does not hold the one worker.
+                tokio::spawn(async move { release.send(()).ok() })
+                    .await
+                    .unwrap();
+                waiter.await.unwrap();
+            });
+            done.send(()).ok();
+        });
+        assert!(
+            is_done
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_ok(),
+            "a task waiting for the roots blocked the worker"
+        );
     }
 
     #[tokio::test]
