@@ -370,6 +370,10 @@ pub struct Prepared {
     /// new clone has the earlier sandbox's work; see
     /// `nanosb_host::agent::CreateAgent::resume_branch`.
     pub resume_branch: bool,
+    /// A multi-repo project's recorded branch per sub-repo (a recreate,
+    /// [`recorded_repo_branches`]): each sub-repo resumes its own; see
+    /// `nanosb_host::agent::CreateAgent::resume_repo_branches`.
+    pub resume_repo_branches: Vec<(PathBuf, String)>,
 }
 
 /// A fresh sandbox name for `agent`: `<agent>-<8 hex>` (like the TUI).
@@ -596,6 +600,7 @@ pub fn prepare(
         name,
         pane,
         resume_branch: false,
+        resume_repo_branches: Vec::new(),
     })
 }
 
@@ -612,10 +617,44 @@ pub const RECREATE_NOT_GIT: &str = "This sandbox's project folder isn't a git re
 /// recreated: its clone is only torn down (work saved) through that pane.
 pub const RECREATE_NO_PANE: &str = "This sandbox's project clone isn't open in a pane, so its work can't be saved before it is recreated.";
 
-/// Why a sandbox on a multi-repo project can't be recreated (yet): a
-/// sub-repo whose branch got a `-2` suffix would resume, and later write
+/// Why a sandbox on a multi-repo project can't be recreated when its clone
+/// has no recorded branch for every sub-repo ([`recorded_repo_branches`]):
+/// a sub-repo whose branch got a `-2` suffix would resume, and later write
 /// back to, the base name's saved ref, which may be another sandbox's.
 pub const RECREATE_MULTI_REPO: &str = "This project holds several git repositories; recreating it could overwrite saved work in one of them, so it isn't offered yet.";
+
+/// Why a sandbox can't be recreated when its project went from several git
+/// repositories to one (or back) since it was created: its saved branches
+/// don't match the project any more.
+pub const RECREATE_LAYOUT_CHANGED: &str = "This project's git repositories changed since the sandbox was created, so its saved work can't be matched to them.";
+
+/// A multi-repo clone's branch in each sub-repo, `(absolute repo path,
+/// branch)`, exactly as its teardown fetches them back (each to its own
+/// `refs/nanosb/<branch>`): the per-repo names recorded when it was created
+/// (a `-2` suffix included), or the one deferred name every sub-repo uses.
+/// `None` for another layout, or when the record does not name every
+/// sub-repo (nothing is guessed).
+pub fn recorded_repo_branches(mount: &sandbox::ProjectMount) -> Option<Vec<(PathBuf, String)>> {
+    let sandbox::ProjectLayout::MultiRepo { repos, .. } = &mount.layout else {
+        return None;
+    };
+    if !mount.created_branches.is_empty() {
+        // The teardown pairs them with the sub-repos by position.
+        let matches = mount.created_branches.len() == repos.len()
+            && repos
+                .iter()
+                .zip(&mount.created_branches)
+                .all(|(r, (path, branch))| r.absolute_path == *path && !branch.is_empty());
+        return matches.then(|| mount.created_branches.clone());
+    }
+    let (_, name) = mount.deferred_branch.as_ref()?;
+    Some(
+        repos
+            .iter()
+            .map(|r| (r.absolute_path.clone(), name.clone()))
+            .collect(),
+    )
+}
 
 /// The project clone the pane of a sandbox being recreated holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -683,14 +722,16 @@ pub fn recreate_request(
 /// Everything that must hold before a recreate stops anything: the request
 /// ([`recreate_request`]), a pane holding the project clone to tear down
 /// (`clone`; a copied non-git folder is refused) and a project whose work
-/// can be carried over ([`check_resume_branch`]). Returns the request to
-/// create again.
+/// can be carried over ([`check_resume_branch`], with the clone's recorded
+/// branch per sub-repo `repos` for a multi-repo project). Returns the
+/// request to create again.
 pub fn check_recreate(
     sandbox: &str,
     stored: Option<NewAgentReq>,
     pane: Option<&crate::store::Pane>,
     env_file: Option<PathBuf>,
     clone: PaneClone,
+    repos: Option<&[(PathBuf, String)]>,
 ) -> Result<NewAgentReq, ApiError> {
     let req = recreate_request(sandbox, stored, pane, env_file)?;
     // A plain folder worked on in place: its pane holds no clone (a pane
@@ -713,32 +754,58 @@ pub fn check_recreate(
             (Some(_), PaneClone::Git) => {}
         }
         if let Some(branch) = &req.branch {
-            check_resume_branch(project, branch)?;
+            check_resume_branch(project, branch, repos)?;
         }
     }
     Ok(req)
 }
 
-/// Whether `branch` can be resumed in `project`'s clone: the project is a
-/// single git repository (a plain folder is copied into its clone, which
-/// the teardown deletes with the work in it; a multi-repo project is not
-/// offered, [`RECREATE_MULTI_REPO`]) and `branch` is not the project's
-/// checked-out branch, which the clone already has under that name.
+/// Whether the sandbox's work can be resumed in `project`'s new clone (a
+/// plain folder is copied into its clone, which the teardown deletes with
+/// the work in it: refused). A single git repository resumes `branch`,
+/// which must not be the project's checked-out branch (the clone already
+/// has that name). A multi-repo project resumes each sub-repo on its own
+/// recorded branch (`repos`, [`recorded_repo_branches`]): one must be on
+/// record for every sub-repo the project holds now ([`RECREATE_MULTI_REPO`]
+/// otherwise), and none may be that sub-repo's checked-out branch.
 /// Checked before a recreate kills anything.
-pub fn check_resume_branch(project: &Path, branch: &str) -> Result<(), ApiError> {
+pub fn check_resume_branch(
+    project: &Path,
+    branch: &str,
+    repos: Option<&[(PathBuf, String)]>,
+) -> Result<(), ApiError> {
     let pm = sandbox::ProjectMount::detect(&expand_home(project))
         .map_err(|e| ApiError::new(ApiErrorCode::NotFound, e))?;
-    let checked_out = match &pm.layout {
-        sandbox::ProjectLayout::SingleRepo { current_branch, .. } => current_branch,
-        sandbox::ProjectLayout::MultiRepo { .. } => return Err(conflict(RECREATE_MULTI_REPO)),
-        sandbox::ProjectLayout::NoGit => return Err(conflict(RECREATE_NOT_GIT)),
-    };
-    if checked_out == branch {
-        return Err(conflict(format!(
+    let checked_out = |branch: &str| {
+        conflict(format!(
             "The sandbox's branch {branch} is the project's checked-out branch, so the sandbox can't be recreated on it"
-        )));
+        ))
+    };
+    match (&pm.layout, repos) {
+        (sandbox::ProjectLayout::SingleRepo { .. }, Some(_)) => {
+            Err(conflict(RECREATE_LAYOUT_CHANGED))
+        }
+        (sandbox::ProjectLayout::SingleRepo { current_branch, .. }, None) => {
+            if current_branch == branch {
+                return Err(checked_out(branch));
+            }
+            Ok(())
+        }
+        (sandbox::ProjectLayout::MultiRepo { .. }, None) => Err(conflict(RECREATE_MULTI_REPO)),
+        (sandbox::ProjectLayout::MultiRepo { repos: now, .. }, Some(recorded)) => {
+            for repo in now {
+                let Some((_, name)) = recorded.iter().find(|(p, _)| *p == repo.absolute_path)
+                else {
+                    return Err(conflict(RECREATE_MULTI_REPO));
+                };
+                if *name == repo.current_branch {
+                    return Err(checked_out(name));
+                }
+            }
+            Ok(())
+        }
+        (sandbox::ProjectLayout::NoGit, _) => Err(conflict(RECREATE_NOT_GIT)),
     }
-    Ok(())
 }
 
 // ── Create ────────────────────────────────────────────────────────────────
@@ -818,6 +885,7 @@ pub fn run_create(
         })),
         branch_label: Some(label_keys::BRANCH.to_string()),
         resume_branch: prepared.resume_branch,
+        resume_repo_branches: prepared.resume_repo_branches,
     };
     let result = std::thread::scope(|s| {
         let progress = s.spawn(move || {
@@ -1454,6 +1522,7 @@ mod tests {
                 ..NewPane::default()
             },
             resume_branch: false,
+            resume_repo_branches: Vec::new(),
         }
     }
 
@@ -1595,7 +1664,14 @@ mod tests {
         assert!(p.pane.folder);
         assert_eq!(first_step(&p), "Preparing sandbox");
         // Its recreate needs no clone or branch either.
-        let ok = check_recreate("claude-1", Some(r.clone()), None, None, PaneClone::Missing);
+        let ok = check_recreate(
+            "claude-1",
+            Some(r.clone()),
+            None,
+            None,
+            PaneClone::Missing,
+            None,
+        );
         assert!(ok.is_ok());
         // But a pane still holding an old copy of it is refused (the
         // teardown would delete the copy, the only copy of that work).
@@ -1603,7 +1679,8 @@ mod tests {
             branch: Some("nanosb/abc".into()),
             ..r
         };
-        let err = check_recreate("claude-1", Some(old), None, None, PaneClone::Copied).unwrap_err();
+        let err =
+            check_recreate("claude-1", Some(old), None, None, PaneClone::Copied, None).unwrap_err();
         assert_eq!(err.message, RECREATE_NOT_GIT);
     }
 
@@ -1674,6 +1751,7 @@ mod tests {
             None,
             None,
             PaneClone::Missing,
+            None,
         )
         .unwrap();
         assert_eq!(ok.project_mode, ProjectMode::Folder);
@@ -1684,8 +1762,8 @@ mod tests {
             branch: Some("nanosb/abc".into()),
             ..stored
         };
-        let err =
-            check_recreate("claude-1", Some(git), None, None, PaneClone::Missing).unwrap_err();
+        let err = check_recreate("claude-1", Some(git), None, None, PaneClone::Missing, None)
+            .unwrap_err();
         assert_eq!(err.message, RECREATE_NO_PANE);
     }
 
@@ -1706,6 +1784,29 @@ mod tests {
             });
             assert_eq!(*seen.lock().unwrap(), Some(resume));
         }
+    }
+
+    #[test]
+    fn a_multi_repo_recreate_passes_each_recorded_branch_to_the_host() {
+        let h = Harness::new();
+        let recorded = vec![
+            (PathBuf::from("/code/multi/api"), "feature/x".to_string()),
+            (PathBuf::from("/code/multi/web"), "feature/x-2".to_string()),
+        ];
+        let mut p = prepared("claude-multi001");
+        p.resume_branch = true;
+        p.resume_repo_branches = recorded.clone();
+        let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        let seen = Mutex::new(None);
+        h.run(|env| {
+            let result = run_create(env, id, p, PathBuf::from("/x"), &|r| {
+                *seen.lock().unwrap_or_else(|p| p.into_inner()) =
+                    Some(r.resume_repo_branches.clone());
+                Err(anyhow::anyhow!("stopped by the test"))
+            });
+            assert!(result.is_err());
+        });
+        assert_eq!(*seen.lock().unwrap(), Some(recorded));
     }
 
     #[test]

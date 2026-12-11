@@ -776,7 +776,14 @@ name**, agent, model, resources, project and branch in the **same pane** (a
 new pane when none shows it). The new clone's branch **resumes** at that saved
 ref (`sandbox::BranchStrategy::Resume`, `CreateAgent.resume_branch`; HEAD when
 there is none), so the earlier commits are in it and its next fetch-back only
-moves the ref forward. Only one recreate of a sandbox runs at a time (a
+moves the ref forward. A multi-repo project resumes **each sub-repo on its own
+branch**: before the teardown the recreate reads the clone's branch per
+sub-repo (`new_agent::recorded_repo_branches`: the names it was created with,
+a `-2` suffix included, as saved with the pane's clone in `workspace.json`, or
+the one deferred name every sub-repo uses), and the new clone resumes each
+from its own `refs/nanosb/<name>` (`sandbox::BranchStrategy::ResumeEach`,
+`CreateAgent.resume_repo_branches`), so it never starts from, or writes back
+to, another sandbox's ref. Only one recreate of a sandbox runs at a time (a
 second is refused). A headless sandbox is created again with its saved
 prompt, so the agent runs that prompt again on the resumed branch. Refused up
 front, before anything is stopped:
@@ -797,13 +804,17 @@ front, before anything is stopped:
   still starting or only attached ("This sandbox's project clone isn't open
   in a pane, so its work can't be saved before it is recreated."): its clone
   is torn down, and its work saved, only through that pane;
-- a multi-repo project (a folder holding several git repositories): "This
-  project holds several git repositories; recreating it could overwrite
-  saved work in one of them, so it isn't offered yet." — a sub-repo whose
-  branch got a `-2` suffix at creation would resume, and later write back
-  to, the base name's `refs/nanosb/<name>`, which may be another sandbox's
-  saved work. Recreate is offered for single-repository projects only (and
-  for sandboxes without a project);
+- a multi-repo project (a folder holding several git repositories) whose
+  clone has no recorded branch for every sub-repo it holds now (a sub-repo
+  added since, or an incomplete record): "This project holds several git
+  repositories; recreating it could overwrite saved work in one of them, so
+  it isn't offered yet." — guessing would resume, and later write back to,
+  the base name's `refs/nanosb/<name>`, which may be another sandbox's saved
+  work; a recorded branch that is its sub-repo's checked-out branch is
+  refused too;
+- a project whose repositories changed from several to one since the
+  sandbox was created: "This project's git repositories changed since the
+  sandbox was created, so its saved work can't be matched to them.";
 - a project but no recorded branch ("This sandbox has no recorded project
   branch, so its work can't be carried over.") and a branch that is the
   project's checked-out branch.

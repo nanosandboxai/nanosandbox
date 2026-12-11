@@ -250,15 +250,63 @@ pub enum BranchStrategy {
     /// [`BranchStrategy::Named`]. Opt-in (the desktop's recreate); the
     /// name is used as is (no `-2` suffix).
     Resume(String),
+    /// Resume a multi-repo project's branches, each sub-repo on its own
+    /// recorded name (`(absolute repo path, branch)`, as
+    /// [`ProjectMount::created_branches`] holds them): a sub-repo whose
+    /// branch got a `-2` suffix resumes, and later writes back to, its own
+    /// `refs/nanosb/<name>`, never the base name's (another sandbox's). A
+    /// sub-repo with no recorded name, or a project that is not multi-repo,
+    /// is an error. Opt-in (the desktop's recreate).
+    ResumeEach(Vec<(PathBuf, String)>),
 }
 
 impl BranchStrategy {
-    /// The branch name for `short_id`, and whether to resume it.
+    /// The branch name for `short_id`, and whether to resume it. For
+    /// [`BranchStrategy::ResumeEach`], the first recorded name (each
+    /// sub-repo's own comes from [`BranchStrategy::repo_branch`]).
     fn branch(&self, short_id: &str) -> (String, bool) {
         match self {
             BranchStrategy::Auto => (format!("nanosb/{}", short_id), false),
             BranchStrategy::Named(name) => (name.clone(), false),
             BranchStrategy::Resume(name) => (name.clone(), true),
+            BranchStrategy::ResumeEach(repos) => (
+                repos.first().map(|(_, b)| b.clone()).unwrap_or_default(),
+                true,
+            ),
+        }
+    }
+
+    /// The branch `repo` of a multi-repo project works on: its recorded
+    /// name for [`BranchStrategy::ResumeEach`] (an error without one), the
+    /// base name when resuming, else the base name made unique in that
+    /// repo (`-2`, `-3`, …) when `unique`.
+    fn repo_branch(&self, repo: &GitRepo, base: &str, unique: bool) -> Result<String, String> {
+        match self {
+            BranchStrategy::ResumeEach(repos) => repos
+                .iter()
+                .find(|(path, _)| path == &repo.absolute_path)
+                .map(|(_, b)| b.clone())
+                .ok_or_else(|| {
+                    format!(
+                        "no recorded branch for the repository {}",
+                        repo.relative_path.display()
+                    )
+                }),
+            BranchStrategy::Resume(_) => Ok(base.to_string()),
+            _ if unique => Ok(resolve_branch_name(&repo.absolute_path, base)),
+            _ => Ok(base.to_string()),
+        }
+    }
+
+    /// [`BranchStrategy::ResumeEach`] only applies to a multi-repo project.
+    fn check_layout(&self, layout: &ProjectLayout) -> Result<(), String> {
+        match (self, layout) {
+            (BranchStrategy::ResumeEach(_), ProjectLayout::MultiRepo { .. }) => Ok(()),
+            (BranchStrategy::ResumeEach(_), _) => Err(
+                "per-repository branches only apply to a project with several repositories"
+                    .to_string(),
+            ),
+            _ => Ok(()),
         }
     }
 }
@@ -1427,6 +1475,7 @@ impl ProjectMount {
             sandbox_id
         };
 
+        strategy.check_layout(&self.layout)?;
         let (branch_name, resume) = strategy.branch(short_id);
 
         match &self.layout {
@@ -1571,6 +1620,11 @@ impl ProjectMount {
             ProjectLayout::MultiRepo { repos, loose_items } => {
                 let repos = repos.clone();
                 let loose_items = loose_items.clone();
+                // Every sub-repo's branch, before anything is created.
+                let names = repos
+                    .iter()
+                    .map(|r| strategy.repo_branch(r, &branch_name, true))
+                    .collect::<Result<Vec<_>, _>>()?;
 
                 let clones = clones.to_path_buf();
                 std::fs::create_dir_all(&clones).map_err(|e| {
@@ -1603,13 +1657,8 @@ impl ProjectMount {
                 })?;
 
                 // Create local clone for each sub-repo
-                for repo in &repos {
+                for (repo, resolved) in repos.iter().zip(names) {
                     let clone_path = base_dir.join(&repo.relative_path);
-                    let resolved = if resume {
-                        branch_name.clone()
-                    } else {
-                        resolve_branch_name(&repo.absolute_path, &branch_name)
-                    };
                     git_clone_local(&repo.absolute_path, &clone_path, &resolved, resume)?;
                     self.created_branches
                         .push((repo.absolute_path.clone(), resolved));
@@ -1642,6 +1691,7 @@ impl ProjectMount {
             sandbox_id
         };
 
+        strategy.check_layout(&self.layout)?;
         let (branch_name, resume) = strategy.branch(short_id);
 
         match &self.layout {
@@ -1706,6 +1756,11 @@ impl ProjectMount {
             ProjectLayout::MultiRepo { repos, loose_items } => {
                 let repos = repos.clone();
                 let loose_items = loose_items.clone();
+                // Every sub-repo's branch, before anything is created.
+                let names = repos
+                    .iter()
+                    .map(|r| strategy.repo_branch(r, &branch_name, false))
+                    .collect::<Result<Vec<_>, _>>()?;
                 let clones = clones_dir(&self.source_path);
                 std::fs::create_dir_all(&clones).map_err(|e| {
                     let msg = format!("Failed to create clones dir: {}", e);
@@ -1734,21 +1789,25 @@ impl ProjectMount {
                     msg
                 })?;
 
-                for repo in &repos {
+                let mut branches = Vec::new();
+                for (repo, name) in repos.iter().zip(names) {
                     let clone_path = base_dir.join(&repo.relative_path);
-                    git_clone_local_from_head(
-                        &repo.absolute_path,
-                        &clone_path,
-                        &branch_name,
-                        resume,
-                    )?;
+                    git_clone_local_from_head(&repo.absolute_path, &clone_path, &name, resume)?;
+                    branches.push((repo.absolute_path.clone(), name));
                 }
 
                 self.skipped_loose =
                     copy_loose_items(&self.source_path, &base_dir, &loose_items, sandbox_id);
 
-                // Store deferred info — first repo as representative
-                self.deferred_branch = Some((repos[0].absolute_path.clone(), branch_name));
+                if branches.iter().all(|(_, b)| *b == branch_name) {
+                    // Store deferred info — first repo as representative
+                    self.deferred_branch = Some((repos[0].absolute_path.clone(), branch_name));
+                } else {
+                    // Resumed sub-repos on different names: each is fetched
+                    // back to its own ref at teardown, so record them all
+                    // (the deferred branch has one name for every repo).
+                    self.created_branches = branches;
+                }
 
                 self.worktree_base = Some(base_dir.clone());
                 Ok(base_dir)
@@ -2126,6 +2185,34 @@ pub fn setup_project_mount_with(
     on_progress: Option<&ProgressFn>,
     resume: bool,
 ) -> crate::error::Result<Option<ProjectMount>> {
+    setup_project_mount_strategy(config, on_progress, |branch| match branch {
+        Some(name) if resume => BranchStrategy::Resume(name.clone()),
+        Some(name) => BranchStrategy::Named(name.clone()),
+        None => BranchStrategy::Auto,
+    })
+}
+
+/// [`setup_project_mount`] for a multi-repo project whose sub-repos resume
+/// their own recorded branches (`(absolute repo path, branch)`, see
+/// [`BranchStrategy::ResumeEach`]); any other layout, or a sub-repo with no
+/// recorded branch, is an error.
+pub fn setup_project_mount_resuming_each(
+    config: &mut runtime_config::SandboxConfig,
+    on_progress: Option<&ProgressFn>,
+    repos: &[(PathBuf, String)],
+) -> crate::error::Result<Option<ProjectMount>> {
+    setup_project_mount_strategy(config, on_progress, |_| {
+        BranchStrategy::ResumeEach(repos.to_vec())
+    })
+}
+
+/// The project mount setup, with the branch strategy for the project's
+/// configured branch name.
+fn setup_project_mount_strategy(
+    config: &mut runtime_config::SandboxConfig,
+    on_progress: Option<&ProgressFn>,
+    strategy_for: impl FnOnce(Option<&String>) -> BranchStrategy,
+) -> crate::error::Result<Option<ProjectMount>> {
     let Some(proj_config) = config.project.clone() else {
         return Ok(None);
     };
@@ -2143,11 +2230,7 @@ pub fn setup_project_mount_with(
         crate::error::Error::ProjectMount(format!("Project detection failed: {}", e))
     })?;
 
-    let strategy = match &proj_config.branch {
-        Some(name) if resume => BranchStrategy::Resume(name.clone()),
-        Some(name) => BranchStrategy::Named(name.clone()),
-        None => BranchStrategy::Auto,
-    };
+    let strategy = strategy_for(proj_config.branch.as_ref());
 
     let wt_path = if proj_config.auto_sync {
         pm.setup(&id, &strategy).map_err(|e| {
@@ -2981,6 +3064,179 @@ mod tests {
         );
         second.teardown().unwrap();
         assert!(is_ancestor(&a, &saved_a, "refs/nanosb/multres1"));
+    }
+
+    /// `git` in `dir` (test commits get a fixed identity).
+    fn git_in(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@test.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@test.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    }
+
+    /// A project holding `repo-a` and `repo-b`, where repo-b already has a
+    /// local `feature/x` (so a sandbox on `feature/x` gets `feature/x-2`
+    /// there) and another sandbox's saved work at `refs/nanosb/feature/x`.
+    /// Returns the project, its repos and that other sandbox's commit.
+    fn suffixed_multi_repo() -> (TempDir, PathBuf, PathBuf, String) {
+        let multi = TempDir::new().unwrap();
+        let (a, b) = (multi.path().join("repo-a"), multi.path().join("repo-b"));
+        for r in [&a, &b] {
+            std::fs::create_dir_all(r).unwrap();
+            git_init(r);
+        }
+        git_in(&b, &["branch", "feature/x"]);
+        git_in(&b, &["checkout", "-q", "-b", "other"]);
+        std::fs::write(b.join("other.txt"), "another sandbox's work").unwrap();
+        git_in(&b, &["add", "other.txt"]);
+        git_in(&b, &["commit", "-q", "-m", "other"]);
+        git_in(&b, &["update-ref", "refs/nanosb/feature/x", "HEAD"]);
+        git_in(&b, &["checkout", "-q", "main"]);
+        let other = rev(&b, "refs/nanosb/feature/x").unwrap();
+        (multi, a, b, other)
+    }
+
+    #[test]
+    fn resume_each_keeps_every_sub_repo_on_its_own_saved_ref() {
+        let _home = TestHome::new();
+        let (multi, a, b, other) = suffixed_multi_repo();
+        let clones = TempDir::new().unwrap();
+
+        // Created on feature/x: repo-b gets feature/x-2.
+        let mut first = ProjectMount::detect(multi.path()).unwrap();
+        let base = first
+            .setup_in(
+                clones.path(),
+                "each0001",
+                &BranchStrategy::Named("feature/x".into()),
+            )
+            .unwrap();
+        let recorded = first.created_branches.clone();
+        assert_eq!(
+            recorded.iter().map(|(_, b)| b.as_str()).collect::<Vec<_>>(),
+            vec!["feature/x", "feature/x-2"]
+        );
+        std::fs::write(base.join("repo-a/a.txt"), "a").unwrap();
+        std::fs::write(base.join("repo-b/b.txt"), "b").unwrap();
+        first.teardown().unwrap();
+        let saved_a = rev(&a, "refs/nanosb/feature/x").unwrap();
+        let saved_b = rev(&b, "refs/nanosb/feature/x-2").unwrap();
+        assert_eq!(
+            rev(&b, "refs/nanosb/feature/x").unwrap(),
+            other,
+            "untouched"
+        );
+
+        // Recreated: each sub-repo resumes its own ref, under its own name.
+        let mut second = ProjectMount::detect(multi.path()).unwrap();
+        let base = second
+            .setup_in(
+                clones.path(),
+                "each0002",
+                &BranchStrategy::ResumeEach(recorded.clone()),
+            )
+            .unwrap();
+        assert_eq!(second.created_branches, recorded);
+        assert_eq!(rev(&base.join("repo-a"), "HEAD").unwrap(), saved_a);
+        assert_eq!(rev(&base.join("repo-b"), "HEAD").unwrap(), saved_b);
+        assert!(base.join("repo-b/b.txt").exists());
+        assert!(
+            !base.join("repo-b/other.txt").exists(),
+            "never another sandbox's work"
+        );
+        std::fs::write(base.join("repo-b/b2.txt"), "more").unwrap();
+        second.teardown().unwrap();
+
+        // The other sandbox's ref is kept; this sandbox's moved forward.
+        assert_eq!(rev(&b, "refs/nanosb/feature/x").unwrap(), other);
+        let now_b = rev(&b, "refs/nanosb/feature/x-2").unwrap();
+        assert_ne!(now_b, saved_b);
+        assert!(is_ancestor(&b, &saved_b, &now_b), "nothing lost");
+        assert_eq!(rev(&a, "refs/nanosb/feature/x").unwrap(), saved_a);
+    }
+
+    #[test]
+    fn resume_each_deferred_records_each_name_for_teardown() {
+        let _home = TestHome::new();
+        let (multi, a, b, other) = suffixed_multi_repo();
+        let a_canon = a.canonicalize().unwrap();
+        let b_canon = b.canonicalize().unwrap();
+        let recorded = vec![
+            (a_canon.clone(), "feature/x".to_string()),
+            (b_canon.clone(), "feature/x-2".to_string()),
+        ];
+        // Auto-sync off: one deferred name can't hold two; both are recorded.
+        let mut pm = ProjectMount::detect(multi.path()).unwrap();
+        let base = pm
+            .setup_deferred("each0003", &BranchStrategy::ResumeEach(recorded.clone()))
+            .unwrap();
+        assert_eq!(pm.created_branches, recorded);
+        assert!(pm.deferred_branch.is_none());
+        std::fs::write(base.join("repo-b/b.txt"), "b").unwrap();
+        pm.teardown().unwrap();
+        assert!(rev(&b, "refs/nanosb/feature/x-2").is_some());
+        assert_eq!(
+            rev(&b, "refs/nanosb/feature/x").unwrap(),
+            other,
+            "untouched"
+        );
+
+        // The same name everywhere stays a plain deferred setup.
+        let same = vec![
+            (a_canon, "nanosb/same0001".to_string()),
+            (b_canon, "nanosb/same0001".to_string()),
+        ];
+        let mut pm = ProjectMount::detect(multi.path()).unwrap();
+        pm.setup_deferred("each0004", &BranchStrategy::ResumeEach(same))
+            .unwrap();
+        assert!(pm.created_branches.is_empty());
+        assert_eq!(
+            pm.deferred_branch.as_ref().map(|(_, b)| b.as_str()),
+            Some("nanosb/same0001")
+        );
+        pm.teardown().unwrap();
+    }
+
+    #[test]
+    fn resume_each_refuses_an_unrecorded_sub_repo_or_another_layout() {
+        let _home = TestHome::new();
+        let (multi, a, _b, _other) = suffixed_multi_repo();
+        let clones = TempDir::new().unwrap();
+        let only_a = vec![(a.canonicalize().unwrap(), "feature/x".to_string())];
+        let mut pm = ProjectMount::detect(multi.path()).unwrap();
+        let err = pm
+            .setup_in(
+                clones.path(),
+                "each0005",
+                &BranchStrategy::ResumeEach(only_a.clone()),
+            )
+            .unwrap_err();
+        assert!(
+            err.contains("no recorded branch for the repository repo-b"),
+            "{err}"
+        );
+        assert!(
+            !clones.path().join("each0005").exists(),
+            "refused before anything is created"
+        );
+
+        let single = TempDir::new().unwrap();
+        git_init(single.path());
+        let mut pm = ProjectMount::detect(single.path()).unwrap();
+        let err = pm
+            .setup_in(
+                clones.path(),
+                "each0006",
+                &BranchStrategy::ResumeEach(only_a),
+            )
+            .unwrap_err();
+        assert!(err.contains("several repositories"), "{err}");
     }
 
     #[test]

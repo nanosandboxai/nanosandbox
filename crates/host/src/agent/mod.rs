@@ -19,8 +19,8 @@ pub(crate) use abort::{abort_spawned, ControlStopper};
 pub use env::resolve_goose_env;
 pub use plan::{deploy_plan_for, deploy_plan_with_clone, extra_mounts_from_plan, materialize_plan};
 pub use project::{
-    create_project_mount, is_plain_folder, setup_project_mount, setup_project_mount_with,
-    works_in_folder,
+    create_project_mount, create_project_mount_resuming_each, is_plain_folder, setup_project_mount,
+    setup_project_mount_with, works_in_folder,
 };
 pub use spawn::{
     check_restart_mounts, prepare_agent_spawn, spawn_supervisor_foreground,
@@ -132,6 +132,12 @@ pub struct CreateAgent {
     /// the new clone starts at that commit (`sandbox::BranchStrategy::Resume`).
     /// `false` everywhere but a desktop recreate.
     pub resume_branch: bool,
+    /// A multi-repo project's recorded branch per sub-repo (`(absolute repo
+    /// path, branch)`, from the earlier sandbox's clone): when set, each
+    /// sub-repo resumes its own branch from its own saved ref instead of the
+    /// project's one name (`sandbox::BranchStrategy::ResumeEach`). Empty
+    /// everywhere but a desktop recreate of a multi-repo project.
+    pub resume_repo_branches: Vec<(PathBuf, String)>,
 }
 
 /// Undo a create that failed after its supervisor (`pid`) was spawned: stop
@@ -192,6 +198,7 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
         on_progress,
         branch_label,
         resume_branch,
+        resume_repo_branches,
     } = req;
     let progress = |p: CreateProgress| {
         if let Some(cb) = &on_progress {
@@ -233,8 +240,12 @@ pub fn create_agent(req: CreateAgent) -> anyhow::Result<CreatedAgent> {
     }
     // A shared workspace (the agent works in the folder itself) clones
     // nothing; the deploy plan mounts the project path directly.
-    let mut project = project::create_project_mount(&config.sandbox, resume_branch)
-        .map_err(|e| anyhow::anyhow!("Failed to set up project mount: {}", e))?;
+    let mut project = if resume_repo_branches.is_empty() {
+        project::create_project_mount(&config.sandbox, resume_branch)
+    } else {
+        project::create_project_mount_resuming_each(&config.sandbox, &resume_repo_branches)
+    }
+    .map_err(|e| anyhow::anyhow!("Failed to set up project mount: {}", e))?;
     label_branch(
         &mut config.sandbox.labels,
         branch_label.as_deref(),

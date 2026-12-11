@@ -240,9 +240,13 @@ prompt again on that branch. If the old sandbox takes long to stop, the app
 says so: try again in a moment. *Apply and recreate* is unavailable (its
 tooltip says why) when a Git repo sandbox's project folder isn't a git
 repository (the sandbox's work would be discarded; a Folder sandbox can always
-be recreated: its work is the folder itself), when it holds several git repositories
-(not offered yet: saved work in one of them could be overwritten), when the app has no record of how the
-sandbox was created, or when no pane holds the sandbox's project clone.
+be recreated: its work is the folder itself), when the app has no record of how the
+sandbox was created, or when no pane holds the sandbox's project clone. For a
+folder holding several git repositories, each repository continues on its own
+branch (also one that got a `-2` suffix because the name was taken), so no
+other sandbox's saved work is touched; a repository added to the folder since
+the sandbox was created has no saved branch, so *Apply and recreate* is
+unavailable then.
 
 While the sandbox starts, its new pane lists what happens: Cloning project
 (Git repo only), Preparing sandbox, Checking resources, Image (`cached`, or the pull's progress

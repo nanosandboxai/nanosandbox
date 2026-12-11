@@ -816,13 +816,28 @@ fn recreate_refuses_a_project_whose_clone_no_pane_holds() {
         (None, PaneClone::Git),
         (Some(pane(PaneMode::Interactive)), PaneClone::Missing),
     ] {
-        let err =
-            check_recreate("claude-1", Some(req.clone()), pane.as_ref(), None, clone).unwrap_err();
+        let err = check_recreate(
+            "claude-1",
+            Some(req.clone()),
+            pane.as_ref(),
+            None,
+            clone,
+            None,
+        )
+        .unwrap_err();
         assert_eq!(err.code, ApiErrorCode::Conflict);
         assert_eq!(err.message, RECREATE_NO_PANE);
     }
     // No project: no clone, so no pane is needed.
-    assert!(check_recreate("claude-1", stored(None), None, None, PaneClone::Missing).is_ok());
+    assert!(check_recreate(
+        "claude-1",
+        stored(None),
+        None,
+        None,
+        PaneClone::Missing,
+        None
+    )
+    .is_ok());
 }
 
 #[test]
@@ -835,7 +850,7 @@ fn recreate_refuses_a_project_that_is_not_a_git_repository() {
     let project = dir.path().join("plain");
     std::fs::create_dir(&project).unwrap();
     std::fs::write(project.join("notes.txt"), "work").unwrap();
-    let err = crate::new_agent::check_resume_branch(&project, "nanosb/abc12345").unwrap_err();
+    let err = crate::new_agent::check_resume_branch(&project, "nanosb/abc12345", None).unwrap_err();
     assert_eq!(err.code, ApiErrorCode::Conflict);
     assert_eq!(
         err.message,
@@ -861,6 +876,7 @@ fn recreate_refuses_a_project_that_is_not_a_git_repository() {
         Some(&p),
         None,
         PaneClone::Copied,
+        None,
     )
     .unwrap_err();
     assert_eq!(err.message, RECREATE_NOT_GIT);
@@ -871,6 +887,7 @@ fn recreate_refuses_a_project_that_is_not_a_git_repository() {
         Some(&p),
         None,
         PaneClone::Git,
+        None,
     )
     .unwrap_err();
     assert_eq!(err.message, RECREATE_NOT_GIT);
@@ -956,7 +973,8 @@ fn recreate_is_not_offered_for_a_multi_repo_project() {
         sandbox::ProjectMount::detect(dir.path()).unwrap().layout,
         sandbox::ProjectLayout::MultiRepo { .. }
     ));
-    let err = crate::new_agent::check_resume_branch(dir.path(), "nanosb/abc12345").unwrap_err();
+    let err =
+        crate::new_agent::check_resume_branch(dir.path(), "nanosb/abc12345", None).unwrap_err();
     assert_eq!(err.code, ApiErrorCode::Conflict);
     assert_eq!(
         err.message,
@@ -972,6 +990,7 @@ fn recreate_is_not_offered_for_a_multi_repo_project() {
         Some(&p),
         None,
         PaneClone::Git,
+        None,
     )
     .unwrap_err();
     assert_eq!(err.message, RECREATE_MULTI_REPO);
@@ -997,13 +1016,13 @@ fn recreate_refuses_the_projects_checked_out_branch() {
     std::fs::write(dir.path().join("f"), "x").unwrap();
     git(&["add", "f"]);
     git(&["commit", "-qm", "init"]);
-    let err = crate::new_agent::check_resume_branch(dir.path(), "main").unwrap_err();
+    let err = crate::new_agent::check_resume_branch(dir.path(), "main", None).unwrap_err();
     assert!(
         err.message.contains("checked-out branch"),
         "{}",
         err.message
     );
-    assert!(crate::new_agent::check_resume_branch(dir.path(), "nanosb/abc12345").is_ok());
+    assert!(crate::new_agent::check_resume_branch(dir.path(), "nanosb/abc12345", None).is_ok());
     // A git project whose clone its pane holds can be recreated.
     let path = dir.path().display().to_string();
     let mut p = pane(crate::store::PaneMode::Interactive);
@@ -1014,7 +1033,198 @@ fn recreate_refuses_the_projects_checked_out_branch() {
         Some(&p),
         None,
         crate::new_agent::PaneClone::Git,
+        None,
     )
     .unwrap();
     assert_eq!(req.branch.as_deref(), Some("nanosb/abc12345"));
+}
+
+/// `git` in `dir` with a fixed identity.
+fn git_in(dir: &std::path::Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+/// The output of `git rev-parse <rev>` in `dir`, if it resolves.
+fn rev_of(dir: &std::path::Path, rev: &str) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "--verify", "-q", rev])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// A project holding `api` and `web`; `web` already has a local
+/// `feature/x` (so a sandbox on `feature/x` gets `feature/x-2` there) and
+/// another sandbox's saved work at `refs/nanosb/feature/x`. Returns the
+/// project dir and that other sandbox's commit.
+fn suffixed_multi_repo() -> (tempfile::TempDir, String) {
+    let dir = tempfile::tempdir().unwrap();
+    for repo in ["api", "web"] {
+        let path = dir.path().join(repo);
+        std::fs::create_dir(&path).unwrap();
+        git_in(&path, &["init", "-q", "-b", "main"]);
+        std::fs::write(path.join("f"), "x").unwrap();
+        git_in(&path, &["add", "f"]);
+        git_in(&path, &["commit", "-qm", "init"]);
+    }
+    let web = dir.path().join("web");
+    git_in(&web, &["branch", "feature/x"]);
+    git_in(&web, &["checkout", "-q", "-b", "other"]);
+    std::fs::write(web.join("other.txt"), "another sandbox's work").unwrap();
+    git_in(&web, &["add", "other.txt"]);
+    git_in(&web, &["commit", "-qm", "other"]);
+    git_in(&web, &["update-ref", "refs/nanosb/feature/x", "HEAD"]);
+    git_in(&web, &["checkout", "-q", "main"]);
+    let other = rev_of(&web, "refs/nanosb/feature/x").unwrap();
+    (dir, other)
+}
+
+/// The recorded branch per sub-repo is read from the clone: the per-repo
+/// names it was created with (a `-2` suffix included), or the one deferred
+/// name; nothing for another layout or an incomplete record.
+#[test]
+fn a_multi_repo_clone_records_each_sub_repos_branch() {
+    use crate::new_agent::recorded_repo_branches;
+    let (dir, _other) = suffixed_multi_repo();
+    let clones = tempfile::tempdir().unwrap();
+    let mut pm = sandbox::ProjectMount::detect(dir.path()).unwrap();
+    pm.setup_in(
+        clones.path(),
+        "rec00001",
+        &sandbox::BranchStrategy::Named("feature/x".into()),
+    )
+    .unwrap();
+    let recorded = recorded_repo_branches(&pm).unwrap();
+    let canon = dir.path().canonicalize().unwrap();
+    assert_eq!(
+        recorded,
+        vec![
+            (canon.join("api"), "feature/x".to_string()),
+            (canon.join("web"), "feature/x-2".to_string()),
+        ]
+    );
+    // An incomplete record (a sub-repo missing) is not used.
+    let mut partial = sandbox::ProjectMount::detect(dir.path()).unwrap();
+    partial.created_branches = vec![recorded[0].clone()];
+    partial.worktree_base = pm.worktree_base.clone();
+    assert_eq!(recorded_repo_branches(&partial), None);
+    // Deferred: every sub-repo on the one name.
+    let mut deferred = sandbox::ProjectMount::detect(dir.path()).unwrap();
+    deferred.deferred_branch = Some((canon.join("api"), "nanosb/def00001".into()));
+    assert_eq!(
+        recorded_repo_branches(&deferred).unwrap(),
+        vec![
+            (canon.join("api"), "nanosb/def00001".to_string()),
+            (canon.join("web"), "nanosb/def00001".to_string()),
+        ]
+    );
+    // Not multi-repo: nothing.
+    let single = sandbox::ProjectMount::detect(&canon.join("api")).unwrap();
+    assert_eq!(recorded_repo_branches(&single), None);
+    pm.teardown().unwrap();
+}
+
+/// A multi-repo sandbox whose clone recorded every sub-repo's branch can be
+/// recreated; without a full record, on a sub-repo's checked-out branch, or
+/// after the project's repositories changed, it is refused before anything
+/// stops.
+#[test]
+fn recreate_checks_each_recorded_sub_repo_branch() {
+    use crate::new_agent::{
+        check_recreate, check_resume_branch, PaneClone, RECREATE_LAYOUT_CHANGED,
+        RECREATE_MULTI_REPO,
+    };
+    let (dir, _other) = suffixed_multi_repo();
+    let canon = dir.path().canonicalize().unwrap();
+    let recorded = vec![
+        (canon.join("api"), "feature/x".to_string()),
+        (canon.join("web"), "feature/x-2".to_string()),
+    ];
+    assert!(check_resume_branch(dir.path(), "feature/x", Some(&recorded)).is_ok());
+    let path = dir.path().display().to_string();
+    let mut p = pane(crate::store::PaneMode::Interactive);
+    p.project = Some(path.clone());
+    p.branch = Some("feature/x".into());
+    let req = check_recreate(
+        "claude-1",
+        stored(Some(&path)),
+        Some(&p),
+        None,
+        PaneClone::Git,
+        Some(&recorded),
+    )
+    .unwrap();
+    assert_eq!(req.branch.as_deref(), Some("feature/x"));
+
+    // A sub-repo with no recorded branch (added since): refused.
+    let err = check_resume_branch(dir.path(), "feature/x", Some(&recorded[..1])).unwrap_err();
+    assert_eq!(err.message, RECREATE_MULTI_REPO);
+    // A recorded branch that is that sub-repo's checked-out branch: refused.
+    let on_main = vec![recorded[0].clone(), (canon.join("web"), "main".to_string())];
+    let err = check_resume_branch(dir.path(), "feature/x", Some(&on_main)).unwrap_err();
+    assert!(
+        err.message.contains("checked-out branch"),
+        "{}",
+        err.message
+    );
+    // Per-repo branches for what is now a single repository: refused.
+    let err = check_resume_branch(&canon.join("api"), "feature/x", Some(&recorded)).unwrap_err();
+    assert_eq!(err.message, RECREATE_LAYOUT_CHANGED);
+}
+
+/// The whole recreate path on a real multi-repo project with a `-2`
+/// sub-repo: the record is read before the teardown, the new clone resumes
+/// each sub-repo from its own saved ref, and another sandbox's ref is never
+/// read or overwritten.
+#[test]
+fn a_multi_repo_recreate_resumes_each_sub_repo_and_keeps_other_refs() {
+    let (dir, other) = suffixed_multi_repo();
+    let web = dir.path().join("web");
+    let clones = tempfile::tempdir().unwrap();
+    let mut first = sandbox::ProjectMount::detect(dir.path()).unwrap();
+    let base = first
+        .setup_in(
+            clones.path(),
+            "multi001",
+            &sandbox::BranchStrategy::Named("feature/x".into()),
+        )
+        .unwrap();
+    std::fs::write(base.join("web/w.txt"), "work").unwrap();
+    let recorded = crate::new_agent::recorded_repo_branches(&first).unwrap();
+    first.teardown().unwrap();
+    let saved_web = rev_of(&web, "refs/nanosb/feature/x-2").unwrap();
+    assert_eq!(rev_of(&web, "refs/nanosb/feature/x").unwrap(), other);
+
+    let mut second = sandbox::ProjectMount::detect(dir.path()).unwrap();
+    let base = second
+        .setup_in(
+            clones.path(),
+            "multi002",
+            &sandbox::BranchStrategy::ResumeEach(recorded),
+        )
+        .unwrap();
+    assert_eq!(rev_of(&base.join("web"), "HEAD").unwrap(), saved_web);
+    assert!(base.join("web/w.txt").exists());
+    assert!(!base.join("web/other.txt").exists());
+    std::fs::write(base.join("web/w2.txt"), "more").unwrap();
+    second.teardown().unwrap();
+    assert_eq!(
+        rev_of(&web, "refs/nanosb/feature/x").unwrap(),
+        other,
+        "another sandbox's saved work is kept"
+    );
+    assert_ne!(rev_of(&web, "refs/nanosb/feature/x-2").unwrap(), saved_web);
 }

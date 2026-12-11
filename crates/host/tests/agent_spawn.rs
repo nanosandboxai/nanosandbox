@@ -204,6 +204,7 @@ fn create_agent_plans_spawns_and_waits_for_exec_channel() {
         on_progress: Some(Box::new(move |p| seen.lock().unwrap().push(p.clone()))),
         branch_label: None,
         resume_branch: false,
+        resume_repo_branches: Vec::new(),
     })
     .unwrap();
 
@@ -291,6 +292,7 @@ fn create_agent_ignores_stale_stopped_state() {
         on_progress: None,
         branch_label: None,
         resume_branch: false,
+        resume_repo_branches: Vec::new(),
     });
     let created = created.expect("stale stopped state must not fail create_agent");
     assert_eq!(created.name, "stale-state-test");
@@ -374,6 +376,7 @@ fn create_agent_cleans_up_when_the_sandbox_fails_after_spawn() {
         on_progress: None,
         branch_label: Some("nanosb.branch".to_string()),
         resume_branch: false,
+        resume_repo_branches: Vec::new(),
     }) {
         Ok(_) => panic!("a sandbox in `error` must fail the create"),
         Err(e) => e.to_string(),
@@ -478,6 +481,7 @@ fn create_agent_mounts_the_project_clone_not_the_source() {
         on_progress: None,
         branch_label: None,
         resume_branch: false,
+        resume_repo_branches: Vec::new(),
     })
     .unwrap();
     let clone = created

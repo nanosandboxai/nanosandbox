@@ -20,7 +20,7 @@ use crate::env_vars::{
     self, AppEnv, EnvImportPick, EnvImportPreview, EnvInput, SandboxEnv, SandboxEnvStore,
 };
 use crate::error::{ApiError, ApiErrorCode};
-use crate::new_agent::{check_recreate, first_step, prepare, PaneClone};
+use crate::new_agent::{check_recreate, first_step, prepare, recorded_repo_branches, PaneClone};
 use crate::settings_store::SettingsStore;
 
 fn app_env(app: &AppHandle) -> AppEnv {
@@ -47,10 +47,17 @@ fn sandbox_env(app: &AppHandle, name: &str) -> Result<SandboxEnv, ApiError> {
     let ws = app.state::<Workspace>();
     let pane = ws.pane_of(name);
     let clone = pane_clone(&ws, pane.as_ref());
-    env.recreate_blocked =
-        check_recreate(name, saved.request, pane.as_ref(), saved.env_file, clone)
-            .err()
-            .map(|e| e.message);
+    let repos = pane_repo_branches(&ws, pane.as_ref());
+    env.recreate_blocked = check_recreate(
+        name,
+        saved.request,
+        pane.as_ref(),
+        saved.env_file,
+        clone,
+        repos.as_deref(),
+    )
+    .err()
+    .map(|e| e.message);
     Ok(env)
 }
 
@@ -61,6 +68,20 @@ fn pane_clone(ws: &Workspace, pane: Option<&crate::store::Pane>) -> PaneClone {
     };
     ws.with_project(p.id, |project| PaneClone::of(project.map(|p| &p.mount)))
         .unwrap_or(PaneClone::Missing)
+}
+
+/// The recorded branch per sub-repo of the multi-repo clone `pane` holds
+/// (see [`recorded_repo_branches`]); read before a recreate tears it down.
+fn pane_repo_branches(
+    ws: &Workspace,
+    pane: Option<&crate::store::Pane>,
+) -> Option<Vec<(std::path::PathBuf, String)>> {
+    let p = pane?;
+    ws.with_project(p.id, |project| {
+        project.and_then(|p| recorded_repo_branches(&p.mount))
+    })
+    .ok()
+    .flatten()
 }
 
 /// Broadcast `settings.json` after an app-wide change (even a half-done one).
@@ -347,12 +368,16 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     // whose clone no pane holds (it could not be torn down), a project that is
     // not a git repository (its clone is the only copy of the work), or a
     // branch that can't be resumed.
+    // A multi-repo clone's branch per sub-repo, read now: the teardown
+    // below clears them.
+    let repos = pane_repo_branches(&ws, pane.as_ref());
     let req = check_recreate(
         sandbox,
         saved.request.clone(),
         pane.as_ref(),
         saved.env_file.clone(),
         pane_clone(&ws, pane.as_ref()),
+        repos.as_deref(),
     )?;
     let layers = env_layers(app, store.layer(keys.secrets(), sandbox)?)?;
     let auto_sync = match &pane {
@@ -369,8 +394,12 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             &layers,
         )?
     };
-    // The new clone starts where the old one's work was saved.
+    // The new clone starts where the old one's work was saved: each
+    // sub-repo of a multi-repo project on its own recorded branch.
     prepared.resume_branch = true;
+    if let Some(repos) = repos {
+        prepared.resume_repo_branches = repos;
+    }
     let status = super::sandboxes::current_status(app)?;
     if !status.compatible {
         return Err(ApiError::new(

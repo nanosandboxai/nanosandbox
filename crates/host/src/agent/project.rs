@@ -69,6 +69,30 @@ pub fn create_project_mount(
     setup_project_mount_with(config, resume)
 }
 
+/// [`create_project_mount`] for a multi-repo project whose sub-repos resume
+/// their own recorded branches (`(absolute repo path, branch)`,
+/// `sandbox::BranchStrategy::ResumeEach`): a desktop recreate. A sub-repo
+/// with no recorded branch, or a project that is not multi-repo, fails the
+/// setup (nothing is guessed).
+pub fn create_project_mount_resuming_each(
+    config: &runtime_config::SandboxConfig,
+    repos: &[(std::path::PathBuf, String)],
+) -> anyhow::Result<Option<sandbox::ProjectMount>> {
+    if works_in_folder(config) || config.project.is_none() {
+        return Ok(None);
+    }
+    let mut rc_for_mount = config.clone();
+    sandbox::project::setup_project_mount_resuming_each(&mut rc_for_mount, None, repos).map_err(
+        |e| {
+            let msg = match e {
+                sandbox::Error::ProjectMount(msg) => msg,
+                other => other.to_string(),
+            };
+            anyhow::anyhow!("Failed to create sandbox: {}", msg)
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +223,29 @@ mod tests {
         });
         assert_eq!(host, base);
         assert_ne!(host, src.path());
+    }
+
+    /// Per-repo resuming is only for a multi-repo project: a single repo is
+    /// refused before anything is cloned, a folder worked on in place has
+    /// no clone.
+    #[test]
+    fn resuming_each_sub_repo_needs_a_multi_repo_project() {
+        let src = tempfile::tempdir().unwrap();
+        repo(src.path());
+        let recorded = vec![(src.path().to_path_buf(), "nanosb/x".to_string())];
+        let Err(err) =
+            create_project_mount_resuming_each(&agent_config(src.path()).sandbox, &recorded)
+        else {
+            panic!("a single repository is refused");
+        };
+        assert!(err.to_string().contains("several repositories"), "{err}");
+        let plain = tempfile::tempdir().unwrap();
+        std::fs::write(plain.path().join("notes.md"), "n").unwrap();
+        assert!(
+            create_project_mount_resuming_each(&agent_config(plain.path()).sandbox, &recorded)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
