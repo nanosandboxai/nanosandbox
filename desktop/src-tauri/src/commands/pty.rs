@@ -405,11 +405,16 @@ fn open_session(
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<PtyHandle, ApiError> {
     let cmd = pane_command(&nanosb_client::sandbox_dir(&sandbox))?;
-    let client = SandboxClient::for_sandbox(&sandbox)?;
+    // Straight to the sandbox's control socket: a failure there means the
+    // sandbox is not running, not that the runtime is unreachable.
+    let on_sandbox =
+        |e| ApiError::from_sandbox(&sandbox, "its terminal opens only while it runs", e);
+    let client = SandboxClient::for_sandbox(&sandbox).map_err(on_sandbox)?;
     let session = client
         .sandbox(sandbox.clone())
-        .exec_pty(pane_request(cmd, cols, rows))?;
-    let (mut reader, writer) = session.split()?;
+        .exec_pty(pane_request(cmd, cols, rows))
+        .map_err(on_sandbox)?;
+    let (mut reader, writer) = session.split().map_err(on_sandbox)?;
 
     let panes = app.state::<PtyPanes>();
     let generation = panes.generation();

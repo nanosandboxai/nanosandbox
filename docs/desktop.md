@@ -319,6 +319,14 @@ while their sandboxes keep running; reconnect them.
 (`runtime_sup_tests::supervisors_survive_a_helper_restart` checks the
 survival with a fake helper whose "supervisor" is in its own session.)
 
+Only a failure on the **helper's** socket means the runtime is unavailable
+(`RuntimeUnavailable`, "The runtime could not be reached…"). Terminals and
+log follows dial the **sandbox's own** control socket, which exists only
+while the sandbox runs: a connect or transport failure there is a
+`Conflict` — "claude-4ed436ca is not running: its terminal opens only while
+it runs." (`ApiError::from_sandbox`) — and a runtime restart does not
+reopen it.
+
 **Supervise.** A health check pings the helper every 5 s and when the window
 gets focus. If it stops answering or exits, the app starts it again with
 backoff — 1 s, 2 s, 5 s, 10 s, then every 30 s — and the state goes

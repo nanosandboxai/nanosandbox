@@ -42,6 +42,29 @@ impl ApiError {
     pub fn internal(message: impl Into<String>) -> Self {
         Self::new(ApiErrorCode::Internal, message)
     }
+
+    /// `e` from a call on **`sandbox`'s own control socket** (not the
+    /// helper's). That socket exists only while the sandbox runs, so a
+    /// connect or transport failure there means the sandbox is not running —
+    /// a `Conflict` ("`<sandbox>` is not running: `<why>`"), never
+    /// `RuntimeUnavailable`, which stays for the helper socket (the
+    /// `From<nanosb_client::Error>` mapping). Anything else maps as usual.
+    pub fn from_sandbox(sandbox: &str, why: &str, e: nanosb_client::Error) -> Self {
+        use nanosb_client::Error;
+        let not_running = match &e {
+            Error::Connect(_) | Error::Io(_) => true,
+            Error::Protocol(p) => p.code == nanosb_protocol::ErrorCode::Transport,
+            _ => false,
+        };
+        if not_running {
+            eprintln!("nanosb-desktop: {sandbox}'s socket: {e}");
+            return Self::new(
+                ApiErrorCode::Conflict,
+                format!("{sandbox} is not running: {why}"),
+            );
+        }
+        e.into()
+    }
 }
 
 impl std::fmt::Display for ApiError {
@@ -72,5 +95,33 @@ impl From<nanosb_client::Error> for ApiError {
             Error::Unexpected(_) => ApiErrorCode::Internal,
         };
         Self::new(code, e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sandbox_socket_that_does_not_answer_is_not_a_runtime_outage() {
+        let why = "its terminal opens only while it runs";
+        for e in [
+            nanosb_client::Error::Connect("/h/sandboxes/web/control.sock: No such file".into()),
+            nanosb_client::Error::Io(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+        ] {
+            let api = ApiError::from_sandbox("web", why, e);
+            assert_eq!(api.code, ApiErrorCode::Conflict);
+            assert_eq!(
+                api.message,
+                "web is not running: its terminal opens only while it runs"
+            );
+        }
+        // The helper's socket keeps its meaning.
+        let helper: ApiError = nanosb_client::Error::Connect("helper.sock".into()).into();
+        assert_eq!(helper.code, ApiErrorCode::RuntimeUnavailable);
+        // Other failures on the sandbox socket map as usual.
+        let other =
+            ApiError::from_sandbox("web", why, nanosb_client::Error::Unexpected("frame".into()));
+        assert_eq!(other.code, ApiErrorCode::Internal);
     }
 }

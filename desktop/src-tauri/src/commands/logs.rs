@@ -303,12 +303,8 @@ pub async fn logs_follow(
         require_cap(&status.capabilities, "logs")?;
         // Straight to the sandbox's control socket (spec §4.2), like
         // terminals; it exists only while the sandbox runs.
-        let client = SandboxClient::for_sandbox(&sandbox).map_err(|e| match e {
-            nanosb_client::Error::Connect(_) => ApiError::new(
-                ApiErrorCode::Conflict,
-                format!("{sandbox} is not running: its logs stream only while it runs"),
-            ),
-            other => other.into(),
+        let client = SandboxClient::for_sandbox(&sandbox).map_err(|e| {
+            ApiError::from_sandbox(&sandbox, "its logs stream only while it runs", e)
         })?;
         let follow = start_follow_tail(
             &client,

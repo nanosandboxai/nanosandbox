@@ -76,7 +76,9 @@ const ipc = vi.hoisted(() => ({
   acks: [] as number[],
   closed: [] as number[],
   /** When set, ptyOpen waits for this promise (an open in flight). */
-  gate: null as Promise<void> | null
+  gate: null as Promise<void> | null,
+  /** When set, ptyOpen rejects with it. */
+  openError: null as { code: string; message: string } | null
 }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
@@ -87,6 +89,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       ipc.opened.push({ paneId, sandbox, cols, rows });
       ipc.onData = onData;
       if (ipc.gate) await ipc.gate;
+      if (ipc.openError) throw ipc.openError;
       return { pane_id: paneId };
     },
     ptyInput: async (_paneId: number, data: Uint8Array) => {
@@ -411,6 +414,32 @@ describe("nsb-terminal", () => {
     await tick();
     expect(opens()).toBe(2);
     el.remove();
+  });
+
+  it("a_sandbox_that_is_not_running_is_said_so_and_not_reopened_by_a_runtime_restart", async () => {
+    ipc.openError = { code: "Conflict", message: "claude-b is not running: its terminal opens only while it runs" };
+    try {
+      const el = await mountPane("claude-b");
+      const paneId = ipc.opened.at(-1)?.paneId ?? -1;
+      const opens = () => ipc.opened.filter((o) => o.paneId === paneId).length;
+      await vi.waitFor(() => expect(writtenText()).toContain("claude-b is not running: its terminal opens only while it runs."));
+      expect(writtenText()).not.toContain("could not be reached");
+      window.dispatchEvent(new Event("nsb-runtime-restarted"));
+      await tick();
+      expect(opens()).toBe(1);
+      el.remove();
+      // The helper's own socket failing is a lost session: a restart reopens it.
+      ipc.openError = { code: "RuntimeUnavailable", message: "connect failed: helper.sock" };
+      const again = await mountPane("claude-c");
+      const id = ipc.opened.at(-1)?.paneId ?? -1;
+      await tick();
+      ipc.openError = null;
+      window.dispatchEvent(new Event("nsb-runtime-restarted"));
+      await vi.waitFor(() => expect(ipc.opened.filter((o) => o.paneId === id).length).toBe(2));
+      again.remove();
+    } finally {
+      ipc.openError = null;
+    }
   });
 
   it("acks_the_cumulative_rendered_total", async () => {
