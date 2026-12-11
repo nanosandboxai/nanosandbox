@@ -441,6 +441,34 @@ describe("nsb-settings", () => {
     el.remove();
   });
 
+  it("restart_decides_from_fresh_facts_not_the_cards_stale_ones", async () => {
+    const b = backend({
+      info: {
+        state: { kind: "Running" },
+        started_by_app: true,
+        spawned: "SpawnedBundled",
+        last_restart_ms: null,
+        helper_log: "",
+        can_repair: true,
+        running_sandboxes: 0, other_clients: 0, installed_version: null, bundled_version: null
+      }
+    });
+    const el = await mount("storage");
+    const storage = page(el) as HTMLElement & { info: RuntimeInfo | null; updateComplete: Promise<boolean> };
+    await vi.waitFor(() => expect(storage.info).not.toBeNull());
+    await storage.updateComplete;
+    // The card's facts said "nothing to ask"; the fresh read fails.
+    b.info = null;
+    card(el, "Runtime")?.querySelector<HTMLElement>('nsb-row[data-setting="Controls"] nsb-button')?.click();
+    const dialog = page(el).shadowRoot?.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.runtime-confirm");
+    await vi.waitFor(() => expect(dialog?.open).toBe(true));
+    expect(text(dialog)).toContain("Other tools connected to the runtime may be disconnected.");
+    dialog?.dispatchEvent(new CustomEvent("close", { detail: { value: "cancel" } }));
+    await storage.updateComplete;
+    expect(b.runtimeCalls).toEqual([]);
+    el.remove();
+  });
+
   it("source_label_prefers_the_apps_own_start", () => {
     expect(sourceLabel("Running", null)).toBe(SOURCE_LABEL.Running);
     const info = { state: { kind: "Running" }, started_by_app: true, spawned: "SpawnedBundled", last_restart_ms: null, helper_log: "", can_repair: true, running_sandboxes: 0, other_clients: null, installed_version: null, bundled_version: null } satisfies RuntimeInfo;

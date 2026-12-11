@@ -137,6 +137,8 @@ describe("nsb-shell", () => {
     setPlatform("mac");
     // Forget an earlier test's manual Restart / Repair (its toast window).
     takeManualRestart(Number.NEGATIVE_INFINITY);
+    // A runtime that answers: no sandbox, no other client.
+    boot.info = { running_sandboxes: 0, other_clients: 0, installed_version: null, bundled_version: null };
   });
 
   it("shows_incompatible_banner", async () => {
@@ -269,6 +271,9 @@ describe("nsb-shell", () => {
     boot.next = bootstrapFixture();
     boot.runtimeCalls = [];
     boot.sandboxes = [{ name: "web", state: "running" }];
+    // runtime_info fails: the shell's own list counts the sandboxes, and
+    // the other clients are unknown.
+    boot.info = null;
     const el = await mount();
     await vi.waitFor(() => expect(el.sandboxes.length).toBe(1));
     el.applyRuntimeState({ kind: "NeedsAttention", reason: "Runtime helper exited.", log_line: null });
@@ -277,6 +282,7 @@ describe("nsb-shell", () => {
     const dialog = el.shadowRoot?.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.runtime-confirm");
     await vi.waitFor(() => expect(dialog?.open).toBe(true));
     expect(dialog?.textContent).toContain("1 sandbox is running. They keep running");
+    expect(dialog?.textContent).toContain("Other tools connected to the runtime may be disconnected.");
     dialog?.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(boot.runtimeCalls).toEqual(["restart"]));
     boot.sandboxes = [];

@@ -181,10 +181,11 @@ struct Sup {
     install_due: bool,
     /// Files replaced by an install, kept as `.prev` until the new helper answers.
     pending: Option<Installed>,
-    /// The last install from the bundle failed (a full disk, a copy error)
-    /// and left `$NANOSB_HOME` as it was: start the helper installed there,
-    /// which matches the files beside it, not the newer bundled one.
-    install_failed: bool,
+    /// The last install left `$NANOSB_HOME` without the bundled runtime: it
+    /// failed (a full disk, a copy error), waits for sandboxes (deferred)
+    /// or keeps the installed one (kept). Start the helper installed there,
+    /// which matches the files beside it, not the bundled one.
+    bundle_not_installed: bool,
     /// Notices already shown (each once per launch).
     shown: HashSet<String>,
     /// The helper this app started, if it still serves (pid checked on use).
@@ -226,7 +227,7 @@ impl RuntimeMonitor {
                 checks: 0,
                 install_due: true,
                 pending: None,
-                install_failed: false,
+                bundle_not_installed: false,
                 shown: HashSet::new(),
                 owned: None,
                 spawned_pid: None,
@@ -638,7 +639,10 @@ impl RuntimeMonitor {
         let outcome = bundled::install(bundle, home, mode, &env);
         let mut sup = self.sup();
         sup.install_due = false;
-        sup.install_failed = outcome.is_err();
+        sup.bundle_not_installed = matches!(
+            outcome,
+            Err(_) | Ok(Outcome::Deferred { .. } | Outcome::Kept { .. })
+        );
         match outcome {
             Ok(Outcome::UpToDate { staged }) => {
                 drop(sup);
@@ -700,17 +704,19 @@ impl RuntimeMonitor {
         }
     }
 
-    /// The configuration a start resolves the helper with: after a failed
-    /// install, without the bundled helper while one is installed in
-    /// `$NANOSB_HOME/bin` (the bundled one would run beside the older files
-    /// there, which the install could not replace).
+    /// The configuration a start resolves the helper with: while the
+    /// bundled runtime is not installed (the install failed, waits for
+    /// sandboxes, or keeps the installed one), without the bundled helper
+    /// when one is installed in `$NANOSB_HOME/bin` — the bundled one would
+    /// run beside the older files there. Launch, automatic restarts and
+    /// Restart runtime alike: never a mixed runtime.
     fn start_cfg(&self) -> std::borrow::Cow<'_, RuntimeCfg> {
         let installed = self
             .cfg
             .nanosb_home
             .join("bin")
             .join(runtime_mgr::RUNTIME_BIN_NAME);
-        if self.cfg.bundled.is_some() && self.sup().install_failed && installed.is_file() {
+        if self.cfg.bundled.is_some() && self.sup().bundle_not_installed && installed.is_file() {
             let mut cfg = self.cfg.clone();
             cfg.bundled = None;
             std::borrow::Cow::Owned(cfg)

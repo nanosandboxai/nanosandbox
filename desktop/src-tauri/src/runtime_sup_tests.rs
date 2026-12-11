@@ -996,6 +996,43 @@ fn a_launch_whose_install_fails_starts_the_installed_helper() {
 }
 
 #[test]
+fn a_helper_that_dies_while_an_update_waits_restarts_from_nanosb_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cfg(dir.path());
+    let bundle = deferred_fixture(dir.path(), &mut c);
+    c.running_sandboxes = |_| 1;
+    let home = c.nanosb_home.clone();
+    let mon = RuntimeMonitor::new(c).with_bundle(Some(bundle));
+    let (sp, st, hooks) = (
+        FakeSpawner::default(),
+        FakeStopper::default(),
+        RecHooks::default(),
+    );
+    sp.then(Next::Start("0.3.1")).then(Next::Start("0.3.1"));
+    let d = deps(&sp, &st, &hooks);
+    // Launch: the update waits for the sandboxes; the helper starts from
+    // NANOSB_HOME, beside the files it matches.
+    mon.check(&d);
+    assert_eq!(
+        std::fs::read_to_string(home.join("libs/libkrunfw.5.dylib")).unwrap(),
+        "fw-old",
+        "deferred"
+    );
+    // It dies; the automatic restart starts the installed one again.
+    sp.kill_all();
+    mon.check(&d);
+    assert_eq!(
+        sp.spawned.lock().unwrap().as_slice(),
+        &[
+            home.join("bin/nanosb-runtime"),
+            home.join("bin/nanosb-runtime")
+        ],
+        "never the bundled helper beside the older files"
+    );
+    assert_eq!(mon.state(), RuntimeState::Running);
+}
+
+#[test]
 fn info_reuses_the_client_count_unless_asked_fresh() {
     let dir = tempfile::tempdir().unwrap();
     let (mon, sp) = started(dir.path(), |_| 0);

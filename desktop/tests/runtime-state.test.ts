@@ -81,7 +81,7 @@ describe("runtime controls", () => {
     );
     expect(restartConfirm(2, 3)?.body).toContain("3 other programs (CLI, TUI or SDK) are connected");
     expect(confirmFor("restart", null, 1)?.body).toContain("1 sandbox is running.");
-    expect(confirmFor("restart", null, 0), "no runtime_info: no client prompt").toBeNull();
+    expect(confirmFor("restart", null, 0)?.body, "no runtime_info: clients unknown, it asks").toContain(UNKNOWN_CLIENTS);
   });
 
   it("restart_asks_when_the_other_clients_cannot_be_counted_linux", () => {

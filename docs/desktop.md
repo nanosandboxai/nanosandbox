@@ -220,6 +220,9 @@ version):
   "Runtime x.y.z is ready to install. It installs by itself once no sandbox is
   running.", and is retried at every health check (sandboxes are counted
   first, so a waiting update does not re-read the runtime files every 5 s).
+  Meanwhile a helper the app starts (at launch, or after one died) is the
+  one installed in `$NANOSB_HOME/bin`, never the newer bundled one beside the
+  older files.
   An explicit **Restart runtime** installs it at once (renames never disturb
   running processes) and then starts the helper from `$NANOSB_HOME/bin`.
   There must be room on the disk for the files plus 64 MB. When an install
@@ -227,8 +230,9 @@ version):
   starts the helper already installed in `$NANOSB_HOME/bin` — it matches the
   files beside it — rather than the newer bundled one, which would run beside
   the older files; a notification says the install failed and that the
-  update is pending (tried again at the next Restart runtime or launch). Only
-  when nothing is installed yet does it fall back to the bundled helper.
+  update is pending (tried again at the next Restart runtime or launch). The
+  same holds while an installed runtime is kept (see below). Only when
+  nothing is installed yet does it fall back to the bundled helper.
   The helper is replaced **last**, and before anything changes the app writes
   `$NANOSB_HOME/desktop/runtime-install.json` (target version and files); a
   commit removes it with the `.prev` copies and any `.<name>.staging-<pid>`
@@ -239,7 +243,11 @@ version):
   without a bundle). It finishes only an install of its own bundled version:
   a marker naming another version (an older app launched after a newer one
   crashed mid-update, or the reverse) is undone first — the `.prev` files go
-  back — and then the usual version comparison decides.
+  back — and then the usual version comparison decides. One narrow case
+  stays mixed: a crash midway through the commit that follows a successful
+  start (some `.prev` copies already deleted, the marker still there) of
+  another app version. Undoing it puts back only the `.prev` copies that
+  remain; **Repair installation** makes the set whole again.
 - same version, or an installed runtime **newer** than the bundle, or a
   bundle whose version cannot be read: only **missing** files are copied; the
   installed runtime wins.

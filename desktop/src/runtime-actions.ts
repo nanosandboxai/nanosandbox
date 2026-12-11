@@ -75,11 +75,12 @@ export function repairConfirm(installed: string | null = null, bundled: string |
 
 /**
  * The confirm for `what` from fresh runtime facts (`runtime_info`; null when
- * it did not answer: then only `fallbackRunning` counts).
+ * it did not answer: then the sandboxes are `fallbackRunning` and the other
+ * clients unknown, so Restart asks).
  */
 export function confirmFor(what: RuntimeAction, info: { running_sandboxes: number; other_clients: number | null; installed_version: string | null; bundled_version: string | null } | null, fallbackRunning: number): RuntimeConfirm | null {
   if (what === "repair") return repairConfirm(info?.installed_version ?? null, info?.bundled_version ?? null);
-  if (!info) return restartConfirm(fallbackRunning, 0);
+  if (!info) return restartConfirm(fallbackRunning, null);
   return restartConfirm(info.running_sandboxes, info.other_clients);
 }
 

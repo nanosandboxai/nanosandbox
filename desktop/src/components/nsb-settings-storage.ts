@@ -239,13 +239,18 @@ export class NsbSettingsStorage extends LitElement {
     }
   }
 
-  /** `fresh`: count the other clients now (for a confirm). */
-  async loadInfo(fresh = false): Promise<void> {
+  /**
+   * `fresh`: count the other clients now (for a confirm). Returns what it
+   * read, or null when `runtime_info` failed (`this.info` keeps the last).
+   */
+  async loadInfo(fresh = false): Promise<RuntimeInfo | null> {
     try {
       this.info = await runtimeInfo(fresh);
+      return this.info;
     } catch (err) {
       // The rows fall back to the snapshot (an older core, or no answer yet).
       console.info(`nanosb: no runtime info: ${toApiError(err).message}`);
+      return null;
     }
   }
 
@@ -255,8 +260,9 @@ export class NsbSettingsStorage extends LitElement {
     // Busy from the click on: a second click while runtime_info loads
     // neither opens the confirm twice nor restarts twice.
     this.rtBusy = true;
-    await this.loadInfo(true);
-    const ask = confirmFor(what, this.info, 0);
+    // Decide from the fresh facts only: when they fail, what the card
+    // showed earlier may be stale, so the confirm treats them as unknown.
+    const ask = confirmFor(what, await this.loadInfo(true), 0);
     this.rtBusy = false;
     if (!ask) {
       void this.runtimeAction(what);
