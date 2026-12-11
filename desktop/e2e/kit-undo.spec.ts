@@ -56,3 +56,22 @@ test("undo_still_works_after_a_refused_key", async ({ page }) => {
   await page.keyboard.press("ControlOrMeta+z");
   await expect(input).not.toHaveValue("42");
 });
+
+// A drop goes in at the drop point, not the old caret: Chromium moves the
+// selection there before `beforeinput` (insertFromDrop; a text control has
+// no target ranges), so the filtered rest lands where the text was dropped.
+test("a_filtered_drop_lands_at_the_drop_point", async ({ page }) => {
+  const input = await field(page);
+  await page.keyboard.type("1111111111");
+  const box = await input.boundingBox();
+  if (!box) throw new Error("no field box");
+  // A trusted drop of "5x6" just after the first digit (the caret is at the end).
+  const cdp = await page.context().newCDPSession(page);
+  const data = { items: [{ mimeType: "text/plain", data: "5x6" }], dragOperationsMask: 1 };
+  const at = { x: box.x + 3, y: box.y + box.height / 2 };
+  for (const type of ["dragEnter", "dragOver", "drop"] as const) {
+    await cdp.send("Input.dispatchDragEvent", { type, ...at, data });
+  }
+  await expect(input).toHaveValue("156111111111");
+  await expect(page.locator("#cpus")).toContainText("Some characters were left out");
+});
