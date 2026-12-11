@@ -134,6 +134,11 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Script tests (installer inode replacement, netfilter overlay)
+        run: |
+          bash test/test_install_replace.sh
+          bash test/test_netfilter_overlay.sh
+
       - name: Install build dependencies
         run: bash runtime/scripts/ci/install-deps-apt.sh
 

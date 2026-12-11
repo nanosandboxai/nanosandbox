@@ -31,8 +31,13 @@ SANDBOX="$(mktemp -d)"
 cleanup() { [ -n "${SANDBOX:-}" ] && [ -d "$SANDBOX" ] && rm -rf "$SANDBOX"; }
 trap cleanup EXIT
 
-# inode of a path (macOS: stat -f, Linux: stat -c)
-inode() { stat -f %i "$1" 2>/dev/null || stat -c %i "$1"; }
+# inode of a path, as a bare integer. GNU stat: -c %i ("-f" there means
+# filesystem status and prints junk); BSD/macOS stat: -f %i. Pick by platform,
+# captured before the uname mock goes on PATH.
+case "$(uname -s)" in
+  Darwin) inode() { stat -f %i "$1"; } ;;
+  *)      inode() { stat -c %i "$1"; } ;;
+esac
 
 printf '\n%b━━━ Installer file replacement (new inode) ━━━%b\n' "$BOLD" "$RESET"
 
