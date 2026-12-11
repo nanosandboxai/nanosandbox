@@ -24,7 +24,7 @@ import { errorText, notifyError } from "../errors";
 import { isStopped } from "../sandboxes";
 import { bulkNotice, count, keepShown, listNames, nothingNotice, shortList, removable, runBulk, skippedLine, type BulkTarget, type Noun } from "../bulk";
 import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
-import { failedTitle, renderConfirmDialog, type Confirm } from "./confirm-dialog";
+import { CONFIRM_IDLE, renderConfirmDialog, runStaying, type Confirm, type ConfirmRun } from "./confirm-dialog";
 
 const VOLUME: Noun = ["volume", "volumes"];
 
@@ -81,12 +81,6 @@ interface CreateForm {
   error: string;
 }
 
-/** The Remove dialog's state. */
-interface RemoveForm {
-  row: VolumeRow;
-  error: string;
-}
-
 /** `name:state` of every sandbox: a change can change "Mounted in". */
 function sandboxKey(rows: readonly SandboxRow[]): string {
   return rows
@@ -114,12 +108,10 @@ export class NsbVolumes extends LitElement {
     loadError: { state: true },
     form: { state: true },
     creating: { state: true },
-    removing: { state: true },
-    asking: { state: true },
     createBusy: { state: true },
-    removeBusy: { state: true },
     picked: { state: true },
-    confirm: { state: true }
+    confirm: { state: true },
+    confirmRun: { state: true }
   };
 
   capabilities: string[] = [];
@@ -137,18 +129,14 @@ export class NsbVolumes extends LitElement {
   form: CreateForm | null = null;
   /** The Create volume dialog is open. */
   creating = false;
-  /** The last remove asked (kept while its dialog fades out). */
-  removing: RemoveForm | null = null;
-  /** The Remove dialog is open. */
-  asking = false;
   /** A create is running. */
   createBusy = false;
-  /** A remove is running. */
-  removeBusy = false;
   /** Names ticked for bulk delete. */
   picked: string[] = [];
-  /** The bulk delete waiting for its confirm. */
+  /** The Remove or bulk delete waiting for its confirm (one dialog for both). */
   confirm: Confirm | null = null;
+  /** The confirm's progress, or its error (a refusal stays in the dialog). */
+  confirmRun: ConfirmRun = CONFIRM_IDLE;
 
   private seenSandboxes: string | null = null;
   private slowTimer: ReturnType<typeof setTimeout> | undefined;
@@ -363,26 +351,25 @@ export class NsbVolumes extends LitElement {
     }
   }
 
+  /** Ask before removing `v`; a refusal (mounted by a running sandbox) stays in the dialog. */
   requestRemove(v: VolumeRow): void {
-    this.removing = { row: v, error: "" };
-    this.asking = true;
+    const mounted = v.mounted_in.length > 0 ? ` It is mounted in ${v.mounted_in.join(", ")}.` : "";
+    this.ask({
+      title: `Remove volume ${v.name}?`,
+      body: `The volume and the data it owns are deleted; an existing folder that backs it is left in place.${mounted} This cannot be undone.`,
+      label: "Remove",
+      stay: true,
+      run: async () => {
+        await volumeRemove(v.name);
+        notify({ tone: "success", title: `Volume ${v.name} removed`, source: "volumes" });
+        await this.load();
+      }
+    });
   }
 
-  /** Remove the asked volume; a refusal (mounted by a running sandbox) stays in the dialog. */
-  async confirmRemove(): Promise<void> {
-    const r = this.removing;
-    if (!r || this.removeBusy) return;
-    this.removeBusy = true;
-    try {
-      await volumeRemove(r.row.name);
-      this.asking = false;
-      notify({ tone: "success", title: `Volume ${r.row.name} removed`, source: "volumes" });
-      await this.load();
-    } catch (err) {
-      this.removing = { ...r, error: errorText(err) };
-    } finally {
-      this.removeBusy = false;
-    }
+  private ask(c: Confirm): void {
+    this.confirmRun = CONFIRM_IDLE;
+    this.confirm = c;
   }
 
   private readonly setPicked = (next: string[]): void => {
@@ -404,28 +391,25 @@ export class NsbVolumes extends LitElement {
       return;
     }
     const skip = skippedLine(skipped, true);
-    this.confirm = {
+    this.ask({
       title: `Delete ${count(go.length, VOLUME)}?`,
       body: `Removes ${shortList(go.map((t) => t.label))} and the data ${go.length === 1 ? "it owns" : "they own"}; an existing folder that backs one is left in place.${skip ? ` ${skip}` : ""} This cannot be undone.`,
       label: "Delete",
-      run: async () => {
+      stay: true,
+      run: async (progress) => {
         this.picked = [];
-        const report = await runBulk(targets, (v) => volumeRemove(v.name));
+        const report = await runBulk(targets, (v) => volumeRemove(v.name), progress);
         notify(bulkNotice(report, VOLUME, "volumes"));
         await this.load();
       }
-    };
+    });
   }
 
-  private async confirmed(): Promise<void> {
+  /** Run the confirmed Remove or bulk delete; the dialog stays busy until it ends. */
+  async confirmed(): Promise<void> {
     const c = this.confirm;
-    this.confirm = null;
-    if (!c) return;
-    try {
-      await c.run();
-    } catch (err) {
-      notifyError(failedTitle(c), err, { source: "volumes" });
-    }
+    if (!c || this.confirmRun.busy !== null) return;
+    if (await runStaying(c, (r) => (this.confirmRun = r))) this.confirm = null;
   }
 
   private async browse(v: VolumeRow): Promise<void> {
@@ -554,25 +538,6 @@ export class NsbVolumes extends LitElement {
     </nsb-dialog>`;
   }
 
-  private renderRemove() {
-    const r = this.removing;
-    const v = r?.row;
-    const mounted = v && v.mounted_in.length > 0 ? ` It is mounted in ${v.mounted_in.join(", ")}.` : "";
-    return html`<nsb-dialog
-      class="remove"
-      tone="danger"
-      heading=${v ? `Remove volume ${v.name}?` : ""}
-      ?persistent=${this.removeBusy}
-      .open=${this.asking}
-      @close=${() => (this.asking = false)}
-    >
-      The volume and the data it owns are deleted; an existing folder that backs it is left in place.${mounted} This cannot be undone.
-      <div slot="body">${r?.error ? html`<div class="notice" role="alert">${r.error}</div>` : nothing}</div>
-      <nsb-button slot="actions" data-close="cancel" ?disabled=${this.removeBusy}>Cancel</nsb-button>
-      <nsb-button slot="actions" variant="danger" solid ?loading=${this.removeBusy} @click=${() => void this.confirmRemove()}>Remove</nsb-button>
-    </nsb-dialog>`;
-  }
-
   render() {
     if (!this.supported) {
       return html`<div class="pagehead"><h2>Volumes</h2></div>
@@ -592,8 +557,19 @@ export class NsbVolumes extends LitElement {
       </div>
       ${this.renderBanner()}
       <div class="tablewrap">${this.renderBody()}</div>
-      ${this.renderCreate()} ${this.renderRemove()}
-      ${renderConfirmDialog(this, this.confirm, (ok) => (ok ? void this.confirmed() : (this.confirm = null)))}
+      ${this.renderCreate()}
+      ${renderConfirmDialog(
+        this,
+        this.confirm,
+        (ok) => {
+          if (ok) void this.confirmed();
+          else {
+            this.confirm = null;
+            this.confirmRun = CONFIRM_IDLE;
+          }
+        },
+        this.confirmRun
+      )}
     `;
   }
 }

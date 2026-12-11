@@ -76,7 +76,8 @@ async function settle(el: El): Promise<void> {
 const text = (el: Element) => (el.shadowRoot?.textContent ?? "").replace(/\s+/g, " ").trim();
 const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
 const createDialog = (el: El) => q<NsbDialog>(el, "nsb-dialog.create");
-const removeDialog = (el: El) => q<NsbDialog>(el, "nsb-dialog.remove");
+// Remove and bulk delete share one danger dialog.
+const removeDialog = (el: El) => q<NsbDialog>(el, "nsb-dialog.confirm");
 
 function sandbox(name: string, state: SandboxRow["state"]): SandboxRow {
   return { name, image: "img", agent: null, model: null, state, exit_code: null, ports: [], project: null, branch: null, started_at_ms: 0, labels: {} };
@@ -322,7 +323,7 @@ describe("Create volume dialog", () => {
     // No folder picker while the create runs, and a remove is not blocked by it.
     await el.chooseFolder();
     expect(ipc.calls.some((c) => c[0] === "pickFolder")).toBe(false);
-    expect(el.removeBusy).toBe(false);
+    expect(el.confirmRun.busy).toBeNull();
     open();
     await first;
     await settle(el);
@@ -365,7 +366,7 @@ describe("Remove volume dialog", () => {
     el.requestRemove(VOLUMES[0]);
     await settle(el);
     expect(removeDialog(el)?.textContent).toContain("It is mounted in pg-test:/var/lib/postgresql.");
-    await el.confirmRemove();
+    await el.confirmed();
     await settle(el);
     expect(removeDialog(el)?.open).toBe(true);
     expect(removeDialog(el)?.querySelector('[role="alert"]')?.textContent).toContain("mounted by running sandbox(es): pg-test");
@@ -419,7 +420,7 @@ describe("bulk delete", () => {
     expect([d?.open, d?.heading, d?.tone]).toEqual([true, "Delete 1 volume?", "danger"]);
     expect(d?.textContent).toContain("Removes scratch and the data it owns");
     expect(d?.textContent).toContain("Skipped: pg-data (mounted in running pg-test).");
-    d?.querySelector<HTMLElement>('[data-close="confirm"]')?.click();
+    kitButton(d, "Delete").click();
     await vi.waitFor(() => expect(noticeStore.items[0]?.title).toBe("1 volume removed, 1 skipped"));
     expect(ipc.calls.filter((c) => c[0] === "volumeRemove")).toEqual([["volumeRemove", "scratch"]]);
     await settle(el);

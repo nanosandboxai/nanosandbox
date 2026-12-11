@@ -48,7 +48,7 @@ test("volumes_remove_of_a_mounted_volume_is_refused_in_the_dialog", async ({ pag
   await openScreen(page, "vol");
   const view = page.locator("nsb-volumes");
   await view.getByRole("button", { name: "Remove pg-data" }).click();
-  const dialog = view.locator("nsb-dialog.remove");
+  const dialog = view.locator("nsb-dialog.confirm");
   await dialog.getByRole("button", { name: "Remove", exact: true }).click();
   await expect(dialog.getByRole("alert")).toContainText("mounted by running sandbox(es): pg-test");
   await expect(view.getByRole("alertdialog", { name: "Remove volume pg-data?" })).toBeVisible();
@@ -76,7 +76,7 @@ test("volumes_create_and_remove_with_no_running_sandbox", async ({ page }) => {
   await expect(view.locator(".sub")).toHaveText("4 volumes · 2.1 GB");
 
   await view.getByRole("button", { name: "Remove build-cache" }).click();
-  await view.locator("nsb-dialog.remove").getByRole("button", { name: "Remove", exact: true }).click();
+  await view.locator("nsb-dialog.confirm").getByRole("button", { name: "Remove", exact: true }).click();
   await expect(view.getByRole("row", { name: /build-cache/ })).toHaveCount(0);
   await expect(view.locator(".sub")).toHaveText("3 volumes · 2.1 GB");
 });
