@@ -88,6 +88,21 @@ desktop app). Pulls no longer use the macOS platform verifier, so revocation
 is not checked through the OS; a registry configured with `skip_tls_verify`
 still skips verification. See `crates/runtime/src/tls_roots.rs`.
 
+### Firmware library (`libkrunfw`)
+
+The VM boot child loads `libkrunfw` (`libkrunfw.5.dylib` / `libkrunfw.so.5`)
+from one folder, `runtime_config::firmware_dir()`: `$NANOSB_HOME/libs` when
+`NANOSB_HOME` is an absolute path to an existing folder (the install root,
+authoritative even if `libs` is missing), else `~/.nanosandbox/libs`. On
+macOS that folder is the only one besides system paths that the boot
+child's deny-default Seatbelt profile may read, and `preload_libkrunfw`
+loads from it (then `/opt/homebrew/lib`, `/usr/local/lib`); on Linux it
+leads the boot child's `LD_LIBRARY_PATH`. The doctor checks
+(`runtime/validation.rs`) and the desktop pre-flight look in the same
+folder. `gvproxy` (`$NANOSB_HOME/bin`, after `PATH`) and the exec agent
+(`NANOSB_GUEST_BIN_DIR`, else `$NANOSB_HOME/guest-bin`) already follow
+`NANOSB_HOME`.
+
 ### Root filesystem cache
 
 Every sandbox gets its own rootfs (`bundles/<id>/rootfs` under the image

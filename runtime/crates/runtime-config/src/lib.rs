@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+pub mod firmware;
+pub use firmware::{firmware_dir, firmware_dir_for};
+
 /// Runtime mode selection.
 ///
 /// - `Legacy` (default): Current behavior — boots with nanosb-init.sh wrapper,

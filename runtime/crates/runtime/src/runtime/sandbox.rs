@@ -20,7 +20,8 @@ pub struct VmSandboxPaths {
     pub rootfs: String,
     /// Declared mounts and extra mounts as `(host_path, read_only)`.
     pub mounts: Vec<(String, bool)>,
-    /// Firmware library directory (e.g. `~/.nanosandbox/libs`).
+    /// Firmware library directory: `runtime_config::firmware_dir()`
+    /// (`$NANOSB_HOME/libs`, else `~/.nanosandbox/libs`), the one the loader uses.
     pub firmware_dir: Option<String>,
     /// Host paths that must be writable (gvproxy/vsock sockets, console log).
     pub writable_paths: Vec<String>,

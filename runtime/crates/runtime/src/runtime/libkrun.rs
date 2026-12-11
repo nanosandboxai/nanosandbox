@@ -492,9 +492,8 @@ pub fn handle_boot_vm_subprocess() -> ! {
     // Applied before any mount is served. Best-effort — see `sandbox.rs`.
     #[cfg(target_os = "macos")]
     {
-        let firmware_dir = std::env::var("HOME")
-            .ok()
-            .map(|h| format!("{}/.nanosandbox/libs", h));
+        // Exactly the folder `preload_libkrunfw` loads from.
+        let firmware_dir = crate::config::firmware_dir().map(|d| d.to_string_lossy().into_owned());
         let mut writable: Vec<String> = Vec::new();
         if let Some(sock) = config.gvproxy_socket.as_ref() {
             writable.push(sock.clone());
@@ -670,18 +669,11 @@ pub fn handle_boot_vm_subprocess() -> ! {
 /// function is called in a forked child process that will be consumed by the VM.
 #[cfg(target_os = "macos")]
 fn preload_libkrunfw() {
-    // NANOSB_HOME (default ~/.nanosandbox) is authoritative, then HOME, then system.
+    // The runtime's firmware folder (`$NANOSB_HOME/libs`, else
+    // `~/.nanosandbox/libs`: the one the Seatbelt profile allows), then system.
     let mut search_dirs: Vec<String> = Vec::new();
-    let nanosb_home = std::env::var("NANOSB_HOME").ok().or_else(|| {
-        std::env::var("HOME")
-            .ok()
-            .map(|h| format!("{h}/.nanosandbox"))
-    });
-    if let Some(base) = &nanosb_home {
-        search_dirs.push(format!("{base}/libs"));
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        search_dirs.push(format!("{}/.nanosandbox/libs", home));
+    if let Some(dir) = crate::config::firmware_dir() {
+        search_dirs.push(dir.to_string_lossy().into_owned());
     }
     search_dirs.extend([
         "/opt/homebrew/lib".to_string(),
@@ -697,6 +689,18 @@ fn preload_libkrunfw() {
             return;
         }
     }
+}
+
+/// `LD_LIBRARY_PATH` for the Linux boot child: the runtime's firmware folder
+/// (`runtime_config::firmware_dir`) ahead of any inherited value.
+#[cfg(target_os = "linux")]
+fn firmware_library_path() -> Option<String> {
+    let libs = crate::config::firmware_dir()?;
+    let libs = libs.to_string_lossy();
+    Some(match std::env::var("LD_LIBRARY_PATH") {
+        Ok(existing) if !existing.is_empty() => format!("{}:{}", libs, existing),
+        _ => libs.into_owned(),
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1949,15 +1953,8 @@ impl LibkrunRuntime {
             .stderr(std::process::Stdio::piped());
 
         #[cfg(target_os = "linux")]
-        if let Ok(home) = std::env::var("HOME") {
-            let nanosandbox_libs = format!("{}/.nanosandbox/libs", home);
-            let new_path = match std::env::var("LD_LIBRARY_PATH") {
-                Ok(existing) if !existing.is_empty() => {
-                    format!("{}:{}", nanosandbox_libs, existing)
-                }
-                _ => nanosandbox_libs,
-            };
-            cmd.env("LD_LIBRARY_PATH", new_path);
+        if let Some(path) = firmware_library_path() {
+            cmd.env("LD_LIBRARY_PATH", path);
         }
 
         unsafe {
@@ -2127,19 +2124,13 @@ impl LibkrunRuntime {
             .stderr(std::process::Stdio::piped());
 
         // On Linux, libkrun dlopens libkrunfw.so.5 by bare name, but install-deps
-        // places it at ~/.nanosandbox/libs/ which is not in ld.so's default
+        // places it in the firmware folder ($NANOSB_HOME/libs, else
+        // ~/.nanosandbox/libs) which is not in ld.so's default
         // search path. Inject LD_LIBRARY_PATH so the child's dlopen finds it.
         // (macOS uses the chdir trick in preload_libkrunfw() instead.)
         #[cfg(target_os = "linux")]
-        if let Ok(home) = std::env::var("HOME") {
-            let nanosandbox_libs = format!("{}/.nanosandbox/libs", home);
-            let new_path = match std::env::var("LD_LIBRARY_PATH") {
-                Ok(existing) if !existing.is_empty() => {
-                    format!("{}:{}", nanosandbox_libs, existing)
-                }
-                _ => nanosandbox_libs,
-            };
-            cmd.env("LD_LIBRARY_PATH", new_path);
+        if let Some(path) = firmware_library_path() {
+            cmd.env("LD_LIBRARY_PATH", path);
         }
 
         // Create a new process group so the VM can be killed as a group
