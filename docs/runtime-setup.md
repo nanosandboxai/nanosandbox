@@ -126,3 +126,59 @@ layout above. Running `install.sh` installs the helper (`bin/nanosb-runtime`),
 `ensure-runtime.sh` finds its runtime already present and exits 0; conversely,
 running the SDK provisioner produces the files `install.sh` relies on. Either
 installation satisfies the other.
+
+## Building Docker test images and netfilter firmware locally
+
+Two dev scripts reproduce, on macOS arm64, the Docker-enabled test image and the
+Docker-netfilter guest firmware that the live Docker tests use. Both boot a
+`docker:dind` builder sandbox with `nanosb apply` (`docker.enabled: true`) and
+pre-format its data disk on the host with `mke2fs -t ext4`
+(`brew install e2fsprogs`), which gives the builds a case-sensitive ext4
+filesystem. Builds run with `--network host`: Docker Tier 1 has no bridge
+network. Both scripts find `nanosb` through `NANOSB_BIN`, then `PATH` (it must be
+codesigned with `entitlements.plist`), and stop and remove their builder on
+exit, including on failure.
+
+### `claude-docker` test image
+
+```bash
+NANOSB_BIN="$PWD/target/debug/nanosb" scripts/dev/build-docker-test-image.sh [tag]
+# → localhost:5050/nanosandbox/claude-docker:<tag>   (default tag: dev)
+```
+
+The script copies `registries/docker/Dockerfile.{base,docker-base,claude}` into
+the builder, builds base → docker-base → claude, pushes the result to a
+registry on host port `REGISTRY_PORT` (default `5050`; `5000` or `5001` also
+work, as they are the only localhost ports `nanosb pull` reaches over plain
+HTTP), runs `nanosb pull` on
+it, and prints the image ref. If a registry already answers
+`http://localhost:$REGISTRY_PORT/v2/`, the script reuses it. Otherwise it starts
+`registry:2` inside the builder and publishes it on that port. That registry
+goes away with the builder; the image stays in the nanosb cache. Pass
+`--keep-registry` to leave the builder and its registry running. Use the
+printed ref as `NANOSB_TEST_DOCKER_IMAGE`.
+
+### Netfilter firmware
+
+```bash
+NANOSB_BIN="$PWD/target/debug/nanosb" scripts/dev/build-netfilter-firmware-macos.sh
+# → $NANOSB_HOME/libs/libkrunfw.5.dylib + libkrunfw.docker-netfilter (6.12.76)
+```
+
+On the host the script applies the overlay
+(`runtime/scripts/ci/enable-docker-netfilter.py --all`), checks it
+(`check-docker-netfilter-config.py --configs`), and fetches the pinned kernel
+tarball (`fetch-kernel-tarball.sh`). It then builds `kernel.c` in a
+`debian:bookworm-slim` container inside the builder. Back on the host it runs
+`check-docker-netfilter-config.py --built` and `write-netfilter-marker.sh`, and
+`make` links `libkrunfw.5.dylib`. The firmware and the marker are installed into
+`$NANOSB_HOME/libs` (default `~/.nanosandbox/libs`) with `rm` then `cp`, never
+overwriting the signed dylib in place. Set `INSTALL_DIR` to install somewhere
+else. The kernel build takes tens of minutes and needs several GiB of free
+host disk (the builder's sparse data disk grows as the build writes). Tune it
+with `BUILDER_CPUS`, `BUILDER_MEMORY` and `BUILD_TIMEOUT`.
+
+The `runtime/deps/libkrunfw` submodule is left dirty: the overlaid configs,
+`kernel.c`, `built.config` and `libkrunfw.5.dylib`. This is expected; never
+commit it. `git submodule update` resets the submodule, and the script
+re-applies the overlay on its next run.

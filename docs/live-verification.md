@@ -221,7 +221,8 @@ iptables v1.8.9 (nf_tables): TABLE_ADD failed (Operation not supported): table n
 
 **Status (2026-10-28):** the locally installed deps firmware predates the
 overlay, so the bridge live test fails with the NAT-chain error above until the
-deps bundle is rebuilt (`runtime/scripts/build-all.sh libkrunfw`). Tier 1
+deps bundle is rebuilt (`runtime/scripts/build-all.sh libkrunfw`; on macOS,
+`scripts/dev/build-netfilter-firmware-macos.sh`). Tier 1
 (`epic7_docker_live`) passes against the same firmware. Rebuild the firmware
 before treating the bridge test as evidence.
 
@@ -234,7 +235,10 @@ kernel 6.12.76, marker `libkrunfw.docker-netfilter` installed next to it.
 **Image:** `localhost:5050/nanosandbox/claude-docker:dev`, built from
 `registries/docker/Dockerfile.docker-base` + `Dockerfile.claude` inside a
 Docker-enabled sandbox (`docker build --network host`) and pushed to a
-registry published from that sandbox.
+registry published from that sandbox. Both the image and the firmware are now
+reproduced by `scripts/dev/build-docker-test-image.sh` and
+`scripts/dev/build-netfilter-firmware-macos.sh` (see
+[runtime-setup.md](runtime-setup.md#building-docker-test-images-and-netfilter-firmware-locally)).
 
 ```bash
 NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
