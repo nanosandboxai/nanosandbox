@@ -37,5 +37,12 @@ mod tests {
         assert_eq!(parse_workload_user(r#"{"gid":20}"#), None);
         assert_eq!(parse_workload_user(r#"{"uid":"dev"}"#), None);
         assert_eq!(parse_workload_user("not json"), None);
+        // A non-scalar id is neither a number nor a string.
+        assert_eq!(parse_workload_user(r#"{"uid":{"n":1}}"#), None);
+        assert_eq!(parse_workload_user(r#"{"uid":true}"#), None);
+        // gid falls back to uid when it is unusable.
+        assert_eq!(parse_workload_user(r#"{"uid":7,"gid":null}"#), Some((7, 7)));
+        // An id beyond u32 is rejected.
+        assert_eq!(parse_workload_user(r#"{"uid":4294967296}"#), None);
     }
 }

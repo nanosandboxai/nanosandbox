@@ -64,6 +64,15 @@ runtime/scripts/build-libkrun.sh
 NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
   cargo test -p nanosb-cli tui::vm_test -- --ignored --nocapture
 
+# Docker-only modules must stay at 100% line coverage (CI job `docker-coverage`).
+# Needs cargo-llvm-cov + the llvm-tools component (use rustup's toolchain).
+cargo llvm-cov --lib -p runtime --json --output-path cov-runtime.json
+(cd guest/crates/exec-agent && cargo llvm-cov --lib --json --output-path ../../../cov-guest.json)
+python3 scripts/ci/check-coverage.py --json cov-runtime.json cov-guest.json --require \
+  guest/crates/exec-agent/src/docker_plan.rs \
+  guest/crates/exec-agent/src/workload_user.rs \
+  runtime/crates/runtime/src/firmware.rs
+
 # Protocol conformance harness
 cargo build -p nanosb-conformance
 

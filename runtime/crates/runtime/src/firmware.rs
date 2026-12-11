@@ -32,16 +32,22 @@ fn dir_has_firmware(dir: &Path) -> bool {
 /// Directories searched for libkrunfw, in priority order. Mirrors
 /// `preload_libkrunfw()` (macOS), plus the system library dirs on Linux.
 pub fn search_dirs() -> Vec<PathBuf> {
+    search_dirs_from(
+        std::env::var("NANOSB_HOME").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    )
+}
+
+/// [`search_dirs`] with the `NANOSB_HOME` and `HOME` values passed in.
+pub fn search_dirs_from(nanosb_home: Option<&str>, home: Option<&str>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    let nanosb_home = std::env::var("NANOSB_HOME").ok().or_else(|| {
-        std::env::var("HOME")
-            .ok()
-            .map(|h| format!("{h}/.nanosandbox"))
-    });
-    if let Some(base) = nanosb_home {
+    let base = nanosb_home
+        .map(str::to_string)
+        .or_else(|| home.map(|h| format!("{h}/.nanosandbox")));
+    if let Some(base) = base {
         dirs.push(PathBuf::from(format!("{base}/libs")));
     }
-    if let Ok(home) = std::env::var("HOME") {
+    if let Some(home) = home {
         dirs.push(PathBuf::from(format!("{home}/.nanosandbox/libs")));
     }
     dirs.push(PathBuf::from("/opt/homebrew/lib"));
@@ -66,7 +72,12 @@ pub fn first_dir_with(dirs: &[PathBuf], file: &str) -> Option<PathBuf> {
 /// [`search_dirs`] holding [`MACOS_FIRMWARE`]. `preload_libkrunfw` chdirs here
 /// and the VM's seatbelt profile allows reading it, so both always agree.
 pub fn macos_firmware_dir() -> Option<PathBuf> {
-    first_dir_with(&search_dirs(), MACOS_FIRMWARE)
+    macos_firmware_dir_in(&search_dirs())
+}
+
+/// [`macos_firmware_dir`] over an explicit directory list.
+pub fn macos_firmware_dir_in(dirs: &[PathBuf]) -> Option<PathBuf> {
+    first_dir_with(dirs, MACOS_FIRMWARE)
 }
 
 /// Directories the VM sandbox must allow reading so `file` in `dir` can be
@@ -97,7 +108,12 @@ pub fn marker_in(dirs: &[PathBuf]) -> bool {
 
 /// Whether the installed libkrunfw was built with the Docker netfilter overlay.
 pub fn docker_netfilter_supported() -> bool {
-    marker_in(&search_dirs())
+    docker_netfilter_supported_in(&search_dirs())
+}
+
+/// [`docker_netfilter_supported`] over an explicit directory list.
+pub fn docker_netfilter_supported_in(dirs: &[PathBuf]) -> bool {
+    marker_in(dirs)
 }
 
 #[cfg(test)]
@@ -181,5 +197,74 @@ mod tests {
         touch(a.path(), NETFILTER_MARKER);
         assert!(!marker_in(&[a.path().to_path_buf()]));
         assert!(!marker_in(&[]));
+    }
+
+    #[test]
+    fn search_dirs_puts_nanosb_home_first() {
+        let dirs = search_dirs_from(Some("/n"), Some("/h"));
+        assert_eq!(dirs[0], PathBuf::from("/n/libs"));
+        assert_eq!(dirs[1], PathBuf::from("/h/.nanosandbox/libs"));
+        assert_eq!(dirs[2], PathBuf::from("/opt/homebrew/lib"));
+        assert_eq!(dirs[3], PathBuf::from("/usr/local/lib"));
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            &dirs[4..],
+            &[PathBuf::from("/usr/lib64"), PathBuf::from("/usr/lib")]
+        );
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(dirs.len(), 4);
+    }
+
+    #[test]
+    fn search_dirs_without_nanosb_home_falls_back_to_home() {
+        let dirs = search_dirs_from(None, Some("/h"));
+        assert_eq!(dirs[0], PathBuf::from("/h/.nanosandbox/libs"));
+        assert_eq!(dirs[1], PathBuf::from("/h/.nanosandbox/libs"));
+        // Neither set: only the system dirs remain.
+        let dirs = search_dirs_from(None, None);
+        assert_eq!(dirs[0], PathBuf::from("/opt/homebrew/lib"));
+    }
+
+    #[test]
+    fn search_dirs_reads_the_environment() {
+        // The wrapper must agree with the pure variant for the live env.
+        let expected = search_dirs_from(
+            std::env::var("NANOSB_HOME").ok().as_deref(),
+            std::env::var("HOME").ok().as_deref(),
+        );
+        assert_eq!(search_dirs(), expected);
+        // Live wrappers over the real dirs run without panicking and agree.
+        assert_eq!(macos_firmware_dir(), macos_firmware_dir_in(&expected));
+        assert_eq!(
+            docker_netfilter_supported(),
+            docker_netfilter_supported_in(&expected)
+        );
+    }
+
+    #[test]
+    fn macos_firmware_dir_in_finds_the_first_holder() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        touch(b.path(), MACOS_FIRMWARE);
+        let dirs = vec![a.path().to_path_buf(), b.path().to_path_buf()];
+        assert_eq!(macos_firmware_dir_in(&dirs), Some(b.path().to_path_buf()));
+        assert_eq!(macos_firmware_dir_in(&[a.path().to_path_buf()]), None);
+    }
+
+    #[test]
+    fn docker_netfilter_supported_in_requires_marker_beside_firmware() {
+        let a = tempfile::tempdir().unwrap();
+        touch(a.path(), "libkrunfw.so.5");
+        let dirs = vec![a.path().to_path_buf()];
+        assert!(!docker_netfilter_supported_in(&dirs));
+        touch(a.path(), NETFILTER_MARKER);
+        assert!(docker_netfilter_supported_in(&dirs));
+    }
+
+    #[test]
+    fn firmware_read_dirs_for_a_missing_file_is_just_the_dir() {
+        let empty = tempfile::tempdir().unwrap();
+        let dirs = firmware_read_dirs(empty.path(), MACOS_FIRMWARE);
+        assert_eq!(dirs, vec![empty.path().to_path_buf()]);
     }
 }

@@ -482,6 +482,33 @@ mod tests {
     }
 
     #[test]
+    fn ext4_fs_bytes_rejects_a_block_size_that_overflows() {
+        // log 54 shifts every bit of 1024 out (wrapping to 0): detected by the
+        // round-trip check, not by `checked_shl`.
+        assert_eq!(ext4_fs_bytes(&sb_head(1, 54, 0, 0)), None);
+        // log >= 64 is rejected by `checked_shl` itself.
+        assert_eq!(ext4_fs_bytes(&sb_head(1, 64, 0, 0)), None);
+        // A product that overflows u64 is rejected too.
+        assert_eq!(ext4_fs_bytes(&sb_head(u32::MAX, 50, 0x80, u32::MAX)), None);
+    }
+
+    #[test]
+    fn daemon_json_maps_fuse_overlayfs() {
+        let cfg = DockerConfig {
+            enabled: true,
+            storage_driver: DockerStorageDriver::FuseOverlayfs,
+            ..Default::default()
+        };
+        assert_eq!(daemon_json(&cfg)["storage-driver"], "fuse-overlayfs");
+        let cfg = DockerConfig {
+            enabled: true,
+            storage_driver: DockerStorageDriver::Overlay2,
+            ..Default::default()
+        };
+        assert_eq!(daemon_json(&cfg)["storage-driver"], "overlay2");
+    }
+
+    #[test]
     fn ping_ok_accepts_only_200_ok() {
         assert!(ping_ok(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK"));
         assert!(!ping_ok(b"HTTP/1.1 500 Internal Server Error\r\n\r\n"));

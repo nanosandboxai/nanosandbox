@@ -86,3 +86,6 @@ examples/sandboxes/*/.omo/
 /.npm/
 /.omx/
 /.claude.json
+
+# cargo-llvm-cov reports (docker-coverage gate)
+/cov-*.json
