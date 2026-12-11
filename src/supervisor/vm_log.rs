@@ -1,0 +1,151 @@
+//! The VM subprocess's last log lines, kept in memory so a supervisor can say
+//! why its VM exited during boot (the `state.json` `failure` reason) in every
+//! front door — the local CLI/TUI/desktop and the cloud node agent / shim,
+//! whose supervisor log may live elsewhere.
+//!
+//! The runtime forwards the VM's stderr/stdout into `tracing` as
+//! `[vm-<id>] <line>` / `[vm-<id>-stdout] <line>`; [`VmLogTail`] is a
+//! `tracing` layer that keeps the last [`KEEP`] such lines.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::sync::Mutex;
+
+use tracing::field::{Field, Visit};
+use tracing_subscriber::layer::Context;
+
+/// How many VM lines are kept.
+pub const KEEP: usize = 16;
+
+/// How many of the last lines a failure reason quotes.
+pub const QUOTED: usize = 2;
+
+static TAIL: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+
+/// A `tracing` layer that keeps the VM's last log lines ([`tail`]).
+pub struct VmLogTail;
+
+struct Message(Option<String>);
+
+impl Visit for Message {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "message" {
+            self.0 = Some(value.to_string());
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = Some(format!("{value:?}"));
+        }
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for VmLogTail {
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: Context<'_, S>) {
+        let mut m = Message(None);
+        event.record(&mut m);
+        if let Some(line) = m.0.as_deref().and_then(vm_line) {
+            push(line);
+        }
+    }
+}
+
+/// The VM's own line in a forwarded log message (`[vm-<id>] <line>` or
+/// `[vm-<id>-stdout] <line>`); `None` for any other message.
+pub fn vm_line(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("[vm-")?;
+    let end = rest.find("] ")?;
+    let line = rest[end + 2..].trim();
+    (!line.is_empty()).then_some(line)
+}
+
+fn push(line: &str) {
+    let mut tail = TAIL.lock().unwrap_or_else(|e| e.into_inner());
+    if tail.len() == KEEP {
+        tail.pop_front();
+    }
+    tail.push_back(line.to_string());
+}
+
+/// The VM's last log lines, oldest first.
+pub fn tail() -> Vec<String> {
+    TAIL.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .cloned()
+        .collect()
+}
+
+/// Why the boot failed when the VM exited before its guest exec agent
+/// answered: that, the exit code when known, and the VM's last
+/// [`QUOTED`] lines.
+pub fn exit_reason(lines: &[String], exit_code: Option<i32>) -> String {
+    let mut reason = match exit_code {
+        Some(code) => format!("the VM exited (code {code}) before its guest agent answered"),
+        None => "the VM exited before its guest agent answered".to_string(),
+    };
+    let quoted = &lines[lines.len().saturating_sub(QUOTED)..];
+    if !quoted.is_empty() {
+        reason.push_str(": ");
+        reason.push_str(&quoted.join("; "));
+    }
+    reason
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    #[test]
+    fn only_the_vms_own_lines_are_read() {
+        assert_eq!(
+            vm_line("[vm-e4799a41] Couldn't find or load libkrunfw.5.dylib"),
+            Some("Couldn't find or load libkrunfw.5.dylib")
+        );
+        assert_eq!(vm_line("[vm-e4799a41-stdout] hello"), Some("hello"));
+        assert_eq!(vm_line("VM exited for sandbox 'x'"), None);
+        assert_eq!(vm_line("[vm-e4799a41] "), None);
+    }
+
+    #[test]
+    fn the_layer_keeps_the_last_vm_lines() {
+        let subscriber = tracing_subscriber::registry().with(VmLogTail);
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!("not a vm line");
+            for i in 0..(KEEP + 3) {
+                tracing::info!("[vm-tailtest] line {}", i);
+            }
+            tracing::info!(
+                "[vm-tailtest] internal-boot-vm: configure_and_start_vm failed: krun_start_enter failed with code -2"
+            );
+        });
+        let tail = tail();
+        assert!(tail.len() <= KEEP);
+        assert_eq!(
+            tail.last().map(String::as_str),
+            Some("internal-boot-vm: configure_and_start_vm failed: krun_start_enter failed with code -2")
+        );
+        assert!(!tail.iter().any(|l| l == "not a vm line"));
+    }
+
+    #[test]
+    fn the_reason_quotes_the_last_lines() {
+        let lines: Vec<String> = [
+            "nanosb-seatbelt: confinement applied",
+            "Couldn't find or load libkrunfw.5.dylib",
+            "internal-boot-vm: configure_and_start_vm failed: krun_start_enter failed with code -2",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            exit_reason(&lines, Some(1)),
+            "the VM exited (code 1) before its guest agent answered: Couldn't find or load libkrunfw.5.dylib; internal-boot-vm: configure_and_start_vm failed: krun_start_enter failed with code -2"
+        );
+        assert_eq!(
+            exit_reason(&[], None),
+            "the VM exited before its guest agent answered"
+        );
+    }
+}

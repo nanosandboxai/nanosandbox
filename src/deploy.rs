@@ -104,16 +104,16 @@ pub async fn wait_supervisor_running_progress(
     let mut last: Option<crate::supervisor::BootProgress> = None;
     loop {
         if let Some(state) = client.read_state() {
-            if let Some(boot) = state.boot.filter(|b| last.as_ref() != Some(b)) {
+            if let Some(boot) = state.boot.clone().filter(|b| last.as_ref() != Some(b)) {
                 on_boot(&boot);
                 last = Some(boot);
             }
-            match state.state {
-                crate::supervisor::SandboxState::Running => return Ok(()),
-                crate::supervisor::SandboxState::Error => {
-                    anyhow::bail!("sandbox failed to start (see supervisor.log)")
-                }
-                _ => {}
+            if state.state == crate::supervisor::SandboxState::Running {
+                return Ok(());
+            }
+            // A failed start (its recorded reason) or a dead supervisor.
+            if let Some(why) = nanosb_host::deploy::start_ended(&state) {
+                anyhow::bail!("{why}");
             }
         }
         if std::time::Instant::now() > deadline {
@@ -401,12 +401,11 @@ pub fn restart_sandbox(
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
     loop {
         if let Some(state) = client.read_state() {
-            match state.state {
-                crate::supervisor::SandboxState::Running => return Ok(()),
-                crate::supervisor::SandboxState::Error => {
-                    anyhow::bail!("sandbox failed to start (see supervisor.log)")
-                }
-                _ => {}
+            if state.state == crate::supervisor::SandboxState::Running {
+                return Ok(());
+            }
+            if let Some(why) = nanosb_host::deploy::start_ended(&state) {
+                anyhow::bail!("{why}");
             }
         }
         if std::time::Instant::now() > deadline {

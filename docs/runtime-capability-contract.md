@@ -119,6 +119,26 @@ reports nothing). Additive only: the `SandboxSpec`, the protocol and the
 `nanosb supervise` contract are unchanged, so the node agent and the shim need
 no change and may read the field to show progress.
 
+**A failed start in `state.json`.** When a start fails, the supervisor writes
+a terminal `error` state with an optional `failure` object:
+`{ "phase", "reason" }` — the boot phase id that failed and why, in the
+runtime's words. A boot error before the VM runs records the phase it was in
+and the runtime's error. While the supervisor waits for the guest exec agent
+(`guest`, capped at 30 s for a VM that runs), it watches the VM subprocess:
+if the VM exits first, the wait ends at once and the failure is `guest` with
+`the VM exited (code N) before its guest agent answered: <the VM's last log
+lines>` (kept in memory from the forwarded VM stderr, so the reason does not
+depend on where the supervisor log goes). `nanosb supervise` then exits 1
+right away (before, it went on to `running` and only stopped after the 30 s
+wait, ending as `stopped`). Every host front end (`nanosb_host::deploy`
+`wait_for_running*`, `wait_for_exec_channel*`, `apply::wait_running`, the
+TUI and the helper's restart) ends its wait as soon as the state is terminal
+or a `starting` state's supervisor process is gone, and quotes the reason
+(`SupervisorState::start_failure_message`). The key is absent otherwise and
+in older files. Cloud / shim impact: additive only; the node agent and the
+shim see the same exit code 1 they see for any boot error, only sooner, and
+may read `failure` to report why.
+
 ### 3.2 Non-OCI rootfs (containerd snapshotter mounts)
 
 A `SandboxSpec.rootfs` of `{ "kind": "local_dir", "path": "<dir>" }` (or

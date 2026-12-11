@@ -456,9 +456,7 @@ pub fn wait_running(client: &SupervisorClient, timeout_secs: u64) -> anyhow::Res
         if let Some(state) = client.read_state() {
             match state.state {
                 SandboxState::Running => return Ok(()),
-                SandboxState::Error => {
-                    anyhow::bail!("sandbox failed to start (see supervisor.log)")
-                }
+                SandboxState::Error => anyhow::bail!("{}", state.start_failure_message()),
                 _ => {}
             }
         }

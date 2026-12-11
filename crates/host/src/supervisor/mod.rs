@@ -70,6 +70,36 @@ pub struct SupervisorState {
     /// Omitted from the file when `None`, so older readers see no change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boot: Option<BootProgress>,
+    /// Why a start failed (a terminal `error` state written while the
+    /// sandbox was still starting): the boot phase that failed and the
+    /// reason, e.g. the VM's last log lines when it exited before its guest
+    /// exec agent answered. Omitted from the file when `None`, so older
+    /// readers see no change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<StartFailure>,
+}
+
+/// A failed start (`state.json` `failure`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartFailure {
+    /// The boot phase id that failed ([`boot::PHASES`]).
+    pub phase: String,
+    /// Why, in the runtime's words (one or more lines).
+    pub reason: String,
+}
+
+impl SupervisorState {
+    /// What a front door says when this state ends a start: the recorded
+    /// failure's reason, else a pointer to `supervisor.log`.
+    pub fn start_failure_message(&self) -> String {
+        match &self.failure {
+            Some(f) => format!("sandbox failed to start: {}", f.reason),
+            None => format!(
+                "sandbox failed to start (state: {:?}; see supervisor.log)",
+                self.state
+            ),
+        }
+    }
 }
 
 /// A `Starting` sandbox's current boot phase (`state.json` `boot`).
@@ -183,6 +213,7 @@ mod tests {
             exited_at_ms: None,
             supervisor_pid: Some(7),
             boot,
+            failure: None,
         }
     }
 
@@ -220,6 +251,29 @@ mod tests {
         let minimal = r#"{"sandbox_name":"a","state":"starting","pid":null,"exit_code":null,"started_at":"t0","config_hash":"h","boot":{"phase":"vm","phase_started_at":"t2"}}"#;
         let s: SupervisorState = serde_json::from_str(minimal).unwrap();
         assert_eq!(s.boot.unwrap().phase, "vm");
+    }
+
+    #[test]
+    fn a_failed_start_round_trips_and_names_its_reason() {
+        let mut failed = state(None);
+        failed.state = SandboxState::Error;
+        failed.failure = Some(StartFailure {
+            phase: boot::GUEST.into(),
+            reason: "the VM exited before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(),
+        });
+        let json = serde_json::to_string(&failed).unwrap();
+        assert!(json.contains(r#""failure":{"phase":"guest""#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<SupervisorState>(&json).unwrap(),
+            failed
+        );
+        assert!(failed
+            .start_failure_message()
+            .ends_with("Couldn't find or load libkrunfw.5.dylib"));
+        // Without a recorded failure: no `failure` key, the log is named.
+        let plain = state(None);
+        assert!(!serde_json::to_string(&plain).unwrap().contains("failure"));
+        assert!(plain.start_failure_message().contains("supervisor.log"));
     }
 
     #[test]

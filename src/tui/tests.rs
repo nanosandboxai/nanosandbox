@@ -142,6 +142,68 @@ async fn loading_message_follows_the_boot_phases() {
     assert!(!text.contains("Checking resources"), "got: {text:?}");
 }
 
+/// A VM that exits during boot: the supervisor records the failure in
+/// `state.json`, the panel's wait ends at once (not after the 30 s guest
+/// wait or the 300 s start timeout) and its loading view shows the VM's reason.
+#[tokio::test]
+async fn an_early_vm_exit_fails_the_loading_panel_at_once_with_its_reason() {
+    use nanosb_host::supervisor::{SandboxState, StartFailure, SupervisorState};
+    let dir = std::env::temp_dir().join(format!("nsb-tui-vm-exit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = SupervisorState {
+        sandbox_name: "claude-early".into(),
+        state: SandboxState::Error,
+        pid: None,
+        exit_code: Some(1),
+        started_at: "t0".into(),
+        config_hash: "h".into(),
+        exited_at_ms: Some(1),
+        supervisor_pid: None,
+        boot: None,
+        failure: Some(StartFailure {
+            phase: "guest".into(),
+            reason: "the VM exited (code 1) before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into(),
+        }),
+    };
+    std::fs::write(
+        dir.join("state.json"),
+        serde_json::to_string(&state).unwrap(),
+    )
+    .unwrap();
+    let client = nanosb_host::supervisor::client::SupervisorClient::at(dir.clone());
+    let t0 = std::time::Instant::now();
+    let err = crate::deploy::wait_supervisor_running_progress(&client, 300, |_| {})
+        .await
+        .unwrap_err();
+    assert!(t0.elapsed() < std::time::Duration::from_secs(1));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    panel.mode = PanelMode::Loading;
+    let panel_id = panel.panel_id;
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    app.show_welcome = false;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let _ = handle_event(
+        &mut app,
+        AppEvent::SandboxFailed {
+            panel_id,
+            error: format!("Supervisor did not start: {err}"),
+        },
+        &tx,
+    )
+    .await;
+    let text = render_screen(&mut app, 220, 40);
+    assert!(text.contains("libkrunfw.5.dylib"), "got: {text:?}");
+    assert!(
+        text.contains("before its guest agent answered"),
+        "got: {text:?}"
+    );
+}
+
 #[test]
 fn frame_panel_error() {
     let mut app = App::new();

@@ -631,6 +631,7 @@ fn handle_restart(stream: &mut UnixStream, ctx: &Ctx) -> std::io::Result<()> {
             exited_at_ms: None,
             supervisor_pid: Some(std::process::id() as i32),
             boot: None,
+            failure: None,
         },
     );
     ctx.restart_requested.store(true, Ordering::SeqCst);
@@ -1679,6 +1680,7 @@ mod tests {
                 exited_at_ms: Some(1234),
                 supervisor_pid: None,
                 boot: None,
+                failure: None,
             };
             crate::supervisor::write_state(&self.dir, &s);
         }

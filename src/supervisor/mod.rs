@@ -39,13 +39,14 @@
 pub mod proto;
 pub mod secrets;
 pub mod snapshots;
+pub mod vm_log;
 pub mod volumes;
 
 use nanosb_host::supervisor::boot::{self, BootRecorder};
 pub use nanosb_host::supervisor::client;
 pub use nanosb_host::supervisor::{
     nanosb_home, sandboxes_root, AttachFrame, AttachInput, BootProgress, ControlRequest,
-    ControlResponse, SandboxState, SupervisorState, SANDBOXES_DIR,
+    ControlResponse, SandboxState, StartFailure, SupervisorState, SANDBOXES_DIR,
 };
 
 use runtime::config::{ConsoleSpec, ExtraMount};
@@ -216,7 +217,17 @@ fn deadline_for(timeout_secs: u64) -> Option<Instant> {
 }
 
 pub fn run_supervisor(args: SuperviseArgs) -> ! {
-    let _ = tracing_subscriber::fmt().with_env_filter("info").try_init();
+    {
+        use tracing_subscriber::layer::SubscriberExt;
+        use tracing_subscriber::util::SubscriberInitExt;
+        // The VM's last lines are kept too: a VM that exits during boot is
+        // reported with them (`state.json` `failure`).
+        let _ = tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new("info"))
+            .with(tracing_subscriber::fmt::layer())
+            .with(vm_log::VmLogTail)
+            .try_init();
+    }
 
     // Install signal handlers early so a `kill` (SIGTERM/SIGINT) drains the
     // loop and runs the same cleanup as a graceful stop.
@@ -313,6 +324,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         exited_at_ms: None,
         supervisor_pid,
         boot: None,
+        failure: None,
     };
     write_state(&sandbox_dir, &state);
 
@@ -346,18 +358,53 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         Ok(booted) => booted,
         Err(e) => {
             error!("Failed to start sandbox (next mode): {}", e);
-            lock_recorder(&recorder).finish();
+            let phase = {
+                let mut rec = lock_recorder(&recorder);
+                rec.finish();
+                rec.current()
+                    .map(|p| p.phase.clone())
+                    .unwrap_or_else(|| boot::IMAGE.to_string())
+            };
             if let Some(sb) = sandbox.lock().unwrap().take() {
                 let _ = rt.block_on(sb.destroy());
             }
-            write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
+            write_failed_start(&sandbox_dir, &state, StartFailure { phase, reason: e }, -1);
             std::process::exit(1);
         }
     };
     let vm_pid = booted.vm_pid;
     lock_recorder(&recorder).record(boot::GUEST, None, None, Instant::now());
-    wait_for_guest_exec(&sandbox_dir, &config);
+    let guest = wait_for_guest_exec(&config, &sandbox_dir, GUEST_WAIT, &|| {
+        vm_has_exited(&sandbox)
+    });
     lock_recorder(&recorder).finish();
+    if guest == GuestWait::VmExited {
+        // Fail the start at once (not after the guest wait's cap): every
+        // front door reads the reason from `state.json`.
+        let exit_code = sandbox
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|sb| sb.vm_exit_code());
+        let reason = vm_log::exit_reason(&vm_log::tail(), exit_code);
+        error!(
+            "Sandbox '{}' failed to start: {}",
+            args.sandbox_name, reason
+        );
+        if let Some(sb) = sandbox.lock().unwrap().take() {
+            let _ = rt.block_on(sb.destroy());
+        }
+        write_failed_start(
+            &sandbox_dir,
+            &state,
+            StartFailure {
+                phase: boot::GUEST.to_string(),
+                reason,
+            },
+            exit_code.unwrap_or(1),
+        );
+        std::process::exit(1);
+    }
 
     // Update state with PID
     let state = SupervisorState {
@@ -370,6 +417,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         exited_at_ms: None,
         supervisor_pid,
         boot: None,
+        failure: None,
     };
     write_state(&sandbox_dir, &state);
 
@@ -566,9 +614,13 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             exited_at_ms: None,
                             supervisor_pid,
                             boot: None,
+                            failure: None,
                         },
                     );
-                    wait_for_guest_exec(&sandbox_dir, &config);
+                    // A VM that exits here is seen by the loop below.
+                    let _ = wait_for_guest_exec(&config, &sandbox_dir, GUEST_WAIT, &|| {
+                        vm_has_exited(&sandbox)
+                    });
                     deadline = deadline_for(args.timeout_secs);
                     restart_failed = false;
                     Ok(())
@@ -679,6 +731,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             // The owner is exiting: drop it so a later PID reuse can't read as running.
             supervisor_pid: None,
             boot: None,
+            failure: None,
         };
         write_state(&sandbox_dir, &final_state);
     }
@@ -707,20 +760,62 @@ fn recorded_config_hash(
     nanosb_host::apply::recorded_hash(config_json, env, salt.as_ref())
 }
 
-fn wait_for_guest_exec(sandbox_dir: &Path, config: &runtime::config::SandboxConfig) {
+/// How long a supervisor waits for the guest exec agent of a VM that runs.
+const GUEST_WAIT: Duration = Duration::from_secs(30);
+
+/// How [`wait_for_guest_exec`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuestWait {
+    /// The exec agent answers (or the sandbox has none).
+    Ready,
+    /// The VM runs but its agent did not answer within the cap.
+    TimedOut,
+    /// The VM exited first: the start failed.
+    VmExited,
+}
+
+/// Wait for the guest exec agent's socket (`exec.sock`) to accept a
+/// connection, up to `cap`, checking `vm_exited` on every poll so a VM that
+/// dies during boot ends the wait at once.
+fn wait_for_guest_exec(
+    config: &runtime::config::SandboxConfig,
+    sandbox_dir: &Path,
+    cap: Duration,
+    vm_exited: &dyn Fn() -> bool,
+) -> GuestWait {
     if config.vsock_socket.is_none() {
-        return;
+        return GuestWait::Ready;
     }
     let exec_sock = sandbox_dir.join("exec.sock");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + cap;
     // A stale socket file from the previous VM may still exist, so probe with a
     // real connect instead of an existence check.
-    while std::os::unix::net::UnixStream::connect(&exec_sock).is_err() {
+    loop {
+        if std::os::unix::net::UnixStream::connect(&exec_sock).is_ok() {
+            return GuestWait::Ready;
+        }
+        if vm_exited() {
+            return GuestWait::VmExited;
+        }
         if Instant::now() > deadline {
-            break;
+            warn!(
+                "the guest exec agent did not answer within {}s",
+                cap.as_secs()
+            );
+            return GuestWait::TimedOut;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Whether the sandbox's VM subprocess has exited: its exit code is known,
+/// or its pid is gone (killed by a signal). No sandbox counts as exited.
+fn vm_has_exited(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) -> bool {
+    let guard = sandbox.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(sb) = guard.as_ref() else {
+        return true;
+    };
+    sb.vm_exit_code().is_some() || sb.vm_pid().is_some_and(|pid| !pid_alive(pid))
 }
 
 struct BootedVm {
@@ -870,6 +965,27 @@ fn write_error_state(sandbox_dir: &Path, name: &str, started_at: &str, config_ha
         exited_at_ms: Some(now_ms()),
         supervisor_pid: Some(std::process::id() as i32),
         boot: None,
+        failure: None,
+    };
+    write_state(sandbox_dir, &state);
+}
+
+/// A start that failed: `base` (the `Starting` state) as `error`, with the
+/// failed phase and its reason ([`StartFailure`]).
+fn write_failed_start(
+    sandbox_dir: &Path,
+    base: &SupervisorState,
+    failure: StartFailure,
+    exit_code: i32,
+) {
+    let state = SupervisorState {
+        state: SandboxState::Error,
+        pid: None,
+        exit_code: Some(exit_code),
+        exited_at_ms: Some(now_ms()),
+        boot: None,
+        failure: Some(failure),
+        ..base.clone()
     };
     write_state(sandbox_dir, &state);
 }
@@ -1500,6 +1616,7 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
             exited_at_ms: None,
             supervisor_pid: None,
             boot: None,
+            failure: None,
         });
     reconcile(state)
 }
@@ -1717,6 +1834,7 @@ mod tests {
             exited_at_ms: None,
             supervisor_pid: None,
             boot: None,
+            failure: None,
         }
     }
 
@@ -1740,6 +1858,7 @@ mod tests {
             exited_at_ms: Some(42),
             supervisor_pid: None,
             boot: None,
+            failure: None,
         };
         let reconciled = reconcile(state.clone());
         assert_eq!(reconciled, state);
@@ -1806,6 +1925,103 @@ mod tests {
         }
     }
 
+    fn guest_config() -> runtime::config::SandboxConfig {
+        let mut c = runtime::config::SandboxConfig::builder()
+            .name("t")
+            .image("alpine")
+            .build();
+        c.vsock_socket = Some("exec.sock".into());
+        c
+    }
+
+    fn guest_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nsb-guest-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A VM that exits during boot (a fake child here) ends the guest wait
+    /// at once, not after the 30 s cap.
+    #[test]
+    fn a_vm_that_exits_during_boot_ends_the_guest_wait_at_once() {
+        let dir = guest_dir("exit");
+        let vm = Mutex::new(
+            std::process::Command::new("sh")
+                .args(["-c", "sleep 0.2; exit 3"])
+                .spawn()
+                .unwrap(),
+        );
+        let t0 = Instant::now();
+        let r = wait_for_guest_exec(&guest_config(), &dir, GUEST_WAIT, &|| {
+            vm.lock().unwrap().try_wait().unwrap().is_some()
+        });
+        assert_eq!(r, GuestWait::VmExited);
+        assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_vm_that_runs_waits_for_its_agent_up_to_the_cap() {
+        let dir = guest_dir("cap");
+        let r = wait_for_guest_exec(&guest_config(), &dir, Duration::from_millis(300), &|| false);
+        assert_eq!(r, GuestWait::TimedOut);
+        // An agent that answers ends the wait as ready; no vsock: nothing to wait for.
+        let _listener = UnixListener::bind(dir.join("exec.sock")).unwrap();
+        let r = wait_for_guest_exec(&guest_config(), &dir, GUEST_WAIT, &|| true);
+        assert_eq!(r, GuestWait::Ready);
+        let mut plain = guest_config();
+        plain.vsock_socket = None;
+        assert_eq!(
+            wait_for_guest_exec(&plain, &dir, GUEST_WAIT, &|| true),
+            GuestWait::Ready
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The failed start lands in `state.json` as `error` with the phase
+    /// and the VM's reason; the rest of the starting state is kept.
+    #[test]
+    fn a_failed_start_is_written_with_its_reason() {
+        let dir = guest_dir("failed");
+        let base = SupervisorState {
+            sandbox_name: "box".into(),
+            state: SandboxState::Starting,
+            pid: None,
+            exit_code: None,
+            started_at: "t0".into(),
+            config_hash: "h".into(),
+            exited_at_ms: None,
+            supervisor_pid: Some(42),
+            boot: None,
+            failure: None,
+        };
+        let reason = vm_log::exit_reason(
+            &["Couldn't find or load libkrunfw.5.dylib".to_string()],
+            Some(1),
+        );
+        write_failed_start(
+            &dir,
+            &base,
+            StartFailure {
+                phase: boot::GUEST.into(),
+                reason: reason.clone(),
+            },
+            1,
+        );
+        let read: SupervisorState =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap())
+                .unwrap();
+        assert_eq!(read.state, SandboxState::Error);
+        assert_eq!(read.exit_code, Some(1));
+        assert!(read.exited_at_ms.is_some());
+        assert_eq!(read.sandbox_name, "box");
+        let f = read.failure.unwrap();
+        assert_eq!(f.phase, "guest");
+        assert_eq!(f.reason, reason);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn write_state_is_atomic_and_roundtrips() {
         let tmp = std::env::temp_dir().join(format!("nsb-state-{}", std::process::id()));
@@ -1820,6 +2036,7 @@ mod tests {
             exited_at_ms: Some(99),
             supervisor_pid: None,
             boot: None,
+            failure: None,
         };
         write_state(&tmp, &state);
         assert!(!tmp.join("state.json.tmp").exists());
@@ -1848,6 +2065,7 @@ mod tests {
             exited_at_ms: None,
             supervisor_pid: Some(42),
             boot: None,
+            failure: None,
         };
         let read = || -> SupervisorState {
             serde_json::from_str(&std::fs::read_to_string(tmp.join("state.json")).unwrap()).unwrap()
