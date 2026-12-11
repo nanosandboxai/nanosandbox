@@ -4,7 +4,9 @@
 //! on each supported platform.
 
 use crate::error::{Error, Result};
-use tracing::{debug, error, info, warn};
+use tracing::error;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tracing::{debug, info, warn};
 
 #[cfg(target_os = "linux")]
 use std::path::Path;

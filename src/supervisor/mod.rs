@@ -55,6 +55,7 @@ use runtime::exec::ExecHandle;
 use runtime::Sandbox as RuntimeSandbox;
 use runtime::SandboxConfig;
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -708,6 +709,17 @@ type ConsoleParts = (
     std::io::PipeWriter,
 );
 
+#[cfg(not(unix))]
+fn make_console() -> std::io::Result<ConsoleParts> {
+    // The VM console hands raw pipe fds to the VM driver; Windows has no
+    // driver yet, so there is nothing to hand them to.
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "VM console is unsupported on Windows (no VM driver for Windows yet)",
+    ))
+}
+
+#[cfg(unix)]
 fn make_console() -> std::io::Result<ConsoleParts> {
     let (stdin_read, stdin_write) = std::io::pipe()?;
     let (stdout_read, stdout_write) = std::io::pipe()?;
@@ -842,6 +854,7 @@ fn pid_alive(pid: i32) -> bool {
 /// Decode a `waitpid` status into a deterministic exit code: `128 + signal`
 /// when the process was killed by a signal (SIGKILL → 137), the exit status
 /// when it exited, else 255.
+#[cfg(unix)]
 fn decode_status(status: libc::c_int) -> i32 {
     if libc::WIFSIGNALED(status) {
         128 + libc::WTERMSIG(status)
@@ -850,6 +863,21 @@ fn decode_status(status: libc::c_int) -> i32 {
     } else {
         255
     }
+}
+
+/// The exit code of `pid` if it is a zombie child of ours (reaping it), else
+/// `None` while it is still running.
+#[cfg(unix)]
+fn reap_zombie(pid: i32) -> Option<i32> {
+    let mut status: libc::c_int = 0;
+    let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+    (rc == pid).then(|| decode_status(status))
+}
+
+/// Windows has no zombies: a live pid is simply still running.
+#[cfg(not(unix))]
+fn reap_zombie(_pid: i32) -> Option<i32> {
+    None
 }
 
 /// Reconcile a persisted state against the live VM pid. A `running` state whose
@@ -869,14 +897,12 @@ fn reconcile(state: SupervisorState) -> SupervisorState {
     };
     if pid_alive(pid) {
         // The process exists; a zombie is terminal and carries its real status.
-        let mut status: libc::c_int = 0;
-        let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-        if rc != pid {
+        let Some(code) = reap_zombie(pid) else {
             return state;
-        }
+        };
         let mut s = state;
         s.state = SandboxState::Stopped;
-        s.exit_code = Some(decode_status(status));
+        s.exit_code = Some(code);
         s.exited_at_ms = Some(now_ms());
         return s;
     }

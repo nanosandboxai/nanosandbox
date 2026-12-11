@@ -486,13 +486,18 @@ fn ack_stop(stream: &mut LocalStream, ctx: &Ctx, force: bool) -> std::io::Result
     ack_ok(stream)
 }
 
+/// POSIX signal numbers as carried by the protocol's `kill` verb (fixed by the
+/// wire format, so they are the same on every host OS).
+const SIGTERM: i32 = 15;
+const SIGKILL: i32 = 9;
+
 /// `kill` with an optional signal. `None`/`SIGKILL` force-stop; `SIGTERM`
 /// requests a graceful stop; any other signal is `unsupported` (never silently
 /// ignored).
 fn handle_kill(stream: &mut LocalStream, ctx: &Ctx, signal: Option<i32>) -> std::io::Result<()> {
     match signal {
-        None | Some(libc::SIGKILL) => ack_stop(stream, ctx, true),
-        Some(libc::SIGTERM) => ack_stop(stream, ctx, false),
+        None | Some(SIGKILL) => ack_stop(stream, ctx, true),
+        Some(SIGTERM) => ack_stop(stream, ctx, false),
         Some(other) => {
             send_error(
                 stream,

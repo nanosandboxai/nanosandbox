@@ -1288,6 +1288,14 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
                     e
                 ))
             })?;
+            #[cfg(not(unix))]
+            return Err(Error::UnsupportedPlatform {
+                platform: format!(
+                    "windows (rootfs symlink {} -> {})",
+                    dest_path.display(),
+                    target.display()
+                ),
+            });
         } else {
             fs::copy(&src_path, &dest_path).map_err(|e| {
                 Error::LayerExtractionFailed(format!(

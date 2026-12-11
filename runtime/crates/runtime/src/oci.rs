@@ -450,6 +450,19 @@ impl OciBundle {
 
         // Create a symlink from bundle/rootfs -> cached rootfs so the runtime
         // can find it via the conventional bundle_path/rootfs path.
+        #[cfg(windows)]
+        if !rootfs_link.exists() {
+            // Rootfs bundles are only consumed by a VM driver, and Windows has
+            // none yet.
+            return Err(crate::error::Error::UnsupportedPlatform {
+                platform: format!(
+                    "windows (rootfs bundle symlink {} -> {})",
+                    rootfs_link.display(),
+                    rootfs.display()
+                ),
+            });
+        }
+        #[cfg(unix)]
         if !rootfs_link.exists() {
             std::os::unix::fs::symlink(rootfs, &rootfs_link).map_err(|e| {
                 error!(

@@ -28,6 +28,7 @@ fn send(writer: &mut LocalStream, resp: &Response) -> anyhow::Result<()> {
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
 
+    #[cfg(unix)]
     if args.get(1).map(String::as_str) == Some("internal-boot-vm") {
         sandbox::handle_boot_vm_subprocess();
     }
@@ -86,7 +87,7 @@ fn sandboxes_dir() -> PathBuf {
 }
 
 fn capabilities() -> Vec<Capability> {
-    vec![
+    let all = vec![
         Capability::Lifecycle,
         Capability::Exec,
         Capability::Fs,
@@ -101,7 +102,44 @@ fn capabilities() -> Vec<Capability> {
         Capability::Pause,
         Capability::Restart,
         Capability::Wait,
-    ]
+    ];
+    // Without a VM driver (Windows, for now) nothing can exec, pause, restart
+    // or snapshot, so those capabilities are not advertised.
+    if cfg!(unix) {
+        all
+    } else {
+        all.into_iter()
+            .filter(|c| {
+                !matches!(
+                    c,
+                    Capability::Exec
+                        | Capability::Pause
+                        | Capability::Restart
+                        | Capability::Snapshots
+                )
+            })
+            .collect()
+    }
+}
+
+/// `Some(unsupported)` when this platform has no VM driver, so verbs that boot
+/// or snapshot a VM cannot be served. Unix always has libkrun; probing it here
+/// would initialise the driver in the helper, so only non-Unix asks.
+fn driver_unavailable() -> Option<ProtocolError> {
+    #[cfg(unix)]
+    {
+        None
+    }
+    #[cfg(not(unix))]
+    {
+        let rt = match tokio::runtime::Builder::new_current_thread().build() {
+            Ok(rt) => rt,
+            Err(e) => return Some(ProtocolError::internal(format!("tokio runtime: {e}"))),
+        };
+        rt.block_on(runtime::runtime::detect_driver())
+            .err()
+            .map(|e| ProtocolError::unsupported(e.to_string()))
+    }
 }
 
 fn serve(socket: &Path) -> anyhow::Result<()> {
@@ -213,6 +251,11 @@ fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> an
 
 fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
     use nanosb_cli::supervisor::client::SupervisorClient;
+    if needs_driver(&req) {
+        if let Some(err) = driver_unavailable() {
+            return send(writer, &Response::Error(err));
+        }
+    }
     match req {
         Request::Hello(_) => Ok(()),
         Request::Ping => send(
@@ -486,6 +529,21 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
             ))),
         ),
     }
+}
+
+/// Verbs the helper serves by booting or snapshotting a VM itself, which
+/// needs a VM driver on this host. Sandbox-scoped verbs are proxied to that
+/// sandbox's supervisor and fail there on their own if it is not running.
+fn needs_driver(req: &Request) -> bool {
+    matches!(
+        req,
+        Request::Create(_)
+            | Request::Start { .. }
+            | Request::Restart { .. }
+            | Request::SnapshotCreate(_)
+            | Request::SnapshotRestore(_)
+            | Request::SnapshotFork(_)
+    )
 }
 
 /// Fail-closed OCI security-context check (Epic 9 C6 / #162): name the first

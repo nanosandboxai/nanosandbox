@@ -40,6 +40,8 @@ pub use gateway::{ExecOptions, ExecResult, GatewayClient, OutputChunk, Stream};
 
 // VM boot subprocess entry point (macOS HVF workaround — re-invokes nanosb as a
 // clean single-threaded process before Tokio starts, so hv_vm_create() succeeds).
+// Unix only: it belongs to the libkrun driver, which Windows does not have.
+#[cfg(unix)]
 pub use runtime::runtime::handle_boot_vm_subprocess;
 
 // System prerequisite validation (KVM/HVF availability checks).

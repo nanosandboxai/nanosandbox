@@ -432,7 +432,7 @@ impl Sandbox {
 
     /// Dynamically forward a guest port to the same host port via gvproxy.
     pub fn expose_port(&self, port: u16) -> std::result::Result<(), String> {
-        self.expose_port_to(port, crate::runtime::gvproxy::GUEST_IP)
+        self.expose_port_to(port, crate::runtime::DEFAULT_GUEST_IP)
     }
 
     /// Forward a guest port to an explicit remote host inside the guest stack.

@@ -22,9 +22,9 @@ pub use validation::{
 #[cfg(unix)]
 mod ffi;
 #[cfg(unix)]
-mod libkrun;
-#[cfg(unix)]
 pub(crate) mod gvproxy;
+#[cfg(unix)]
+mod libkrun;
 
 #[cfg(unix)]
 pub use self::libkrun::{handle_boot_vm_subprocess, BootVmRequest, LibkrunRuntime};
