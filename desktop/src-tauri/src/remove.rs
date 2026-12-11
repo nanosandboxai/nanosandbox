@@ -1,0 +1,201 @@
+//! Removing a sandbox safely (the Sandboxes row's Remove and bulk delete).
+//!
+//! The runtime's `stop` only asks the supervisor to shut the VM down, and its
+//! `remove` deletes the sandbox folder (control socket, state) at once
+//! without checking the state. Removing right after a stop can therefore
+//! pull the folder out from under a VM that is still shutting down and leave
+//! it orphaned. So: stop a sandbox that is not stopped, **wait** until the
+//! runtime reports it stopped (bounded; on timeout nothing is removed), save
+//! its project work (the same teardown as `/kill`: auto-commit, fetch back to
+//! the source repo, remove the clone), and only then remove it.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use nanosb_client::SandboxClient;
+
+use crate::commands::workspace::Workspace;
+use crate::dto::SandboxRowState;
+use crate::error::{ApiError, ApiErrorCode};
+use crate::reconcile::{mount_for_clone, SessionClones};
+use crate::watchers::rows_from_infos;
+
+/// How long a stop may take before Remove gives up (and removes nothing).
+pub const STOP_WAIT: Duration = Duration::from_secs(30);
+
+/// The runtime calls the remove path needs (a seam for the tests).
+pub trait RemoveOps {
+    /// The sandbox's current state; `NotFound` when the runtime does not know it.
+    fn state(&self, name: &str) -> Result<SandboxRowState, ApiError>;
+    fn stop(&self, name: &str) -> Result<(), ApiError>;
+    /// Wait until `name` has stopped; [`still_stopping`] after `timeout`.
+    fn wait_stopped(&self, name: &str, timeout: Duration) -> Result<(), ApiError>;
+    fn remove(&self, name: &str) -> Result<(), ApiError>;
+}
+
+/// The refusal when a stop takes longer than [`STOP_WAIT`].
+pub fn still_stopping(name: &str) -> ApiError {
+    ApiError::new(
+        ApiErrorCode::Conflict,
+        format!("{name} is still stopping, so it was not removed. Try again in a moment."),
+    )
+}
+
+/// Whether `state` is one the runtime can remove without stopping first.
+pub fn is_stopped(state: SandboxRowState) -> bool {
+    matches!(state, SandboxRowState::Stopped | SandboxRowState::Error)
+}
+
+/// Save the project work of panes `ids` (the `/kill` teardown: auto-commit,
+/// fetch back to the source repo, remove the clone). A failed teardown gives
+/// the pane its clone back and stops there.
+pub fn save_pane_work(ws: &Workspace, ids: &[u32]) -> Result<(), String> {
+    for &id in ids {
+        if let Some(mut mount) = ws.take_project(id) {
+            if let Err(why) = mount.teardown() {
+                let _ = ws.set_project(id, Some(mount));
+                return Err(why);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Where [`save_config_clones`] looks.
+pub struct CloneScan<'a> {
+    pub sandboxes_root: &'a Path,
+    /// Source repos to look in (panes', the sandbox's project label, recent).
+    pub projects: &'a [PathBuf],
+    /// Clones a pane holds (never touched here).
+    pub referenced: &'a HashSet<PathBuf>,
+    pub clones_dir: &'a dyn Fn(&Path) -> PathBuf,
+    /// Clones the TUI's saved sessions of a project reference.
+    pub sessions: SessionClones<'a>,
+}
+
+/// Save the work of the clones only sandbox `name`'s saved config names (no
+/// pane holds them; the orphan scan's evidence): the same teardown as
+/// `/kill`. A clone a TUI session still references, or an unreadable
+/// session list, refuses (fail closed).
+pub fn save_config_clones(scan: &CloneScan<'_>, name: &str) -> Result<(), String> {
+    for (source, clone) in clones_of_sandbox(
+        scan.sandboxes_root,
+        name,
+        scan.projects,
+        scan.referenced,
+        scan.clones_dir,
+    )? {
+        if (scan.sessions)(&source)?.contains(&clone) {
+            return Err(format!("{} is open in a TUI session", clone.display()));
+        }
+        mount_for_clone(&source, &clone)?.teardown()?;
+    }
+    Ok(())
+}
+
+/// Stop `name` (unless it is stopped), wait for it, save its project work
+/// with `save`, then remove it. Nothing is removed when the stop times out
+/// or fails, or when saving the work fails.
+pub fn stop_and_remove(
+    ops: &dyn RemoveOps,
+    name: &str,
+    timeout: Duration,
+    save: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), ApiError> {
+    if !is_stopped(ops.state(name)?) {
+        ops.stop(name)?;
+        ops.wait_stopped(name, timeout)?;
+    }
+    save().map_err(|why| {
+        ApiError::internal(format!(
+            "{name} was stopped, but saving its project work failed: {why}. The sandbox and its clone were kept."
+        ))
+    })?;
+    ops.remove(name)
+}
+
+/// [`RemoveOps`] over the runtime helper.
+pub struct ProtocolOps<'a> {
+    pub client: &'a SandboxClient,
+}
+
+impl RemoveOps for ProtocolOps<'_> {
+    fn state(&self, name: &str) -> Result<SandboxRowState, ApiError> {
+        rows_from_infos(&self.client.list(true)?)
+            .into_iter()
+            .find(|r| r.name == name)
+            .map(|r| r.state)
+            .ok_or_else(|| {
+                ApiError::new(ApiErrorCode::NotFound, format!("no sandbox named '{name}'"))
+            })
+    }
+
+    fn stop(&self, name: &str) -> Result<(), ApiError> {
+        self.client.sandbox(name.to_string()).stop(false)?;
+        Ok(())
+    }
+
+    fn wait_stopped(&self, name: &str, timeout: Duration) -> Result<(), ApiError> {
+        match self
+            .client
+            .sandbox(name.to_string())
+            .wait_until_stopped(timeout)
+        {
+            Ok(_) => Ok(()),
+            Err(nanosb_client::Error::Timeout(_)) => Err(still_stopping(name)),
+            // "entered error state while waiting": an errored VM is down too.
+            Err(e) => match self.state(name) {
+                Ok(s) if is_stopped(s) => Ok(()),
+                _ => Err(e.into()),
+            },
+        }
+    }
+
+    fn remove(&self, name: &str) -> Result<(), ApiError> {
+        self.client.sandbox(name.to_string()).remove(false)?;
+        Ok(())
+    }
+}
+
+/// The clone directories of `projects` that sandbox `name`'s saved config
+/// mentions (as `(source, clone)`), skipping clones in `referenced` (held by
+/// a pane). The lookup the orphan scan uses, for one sandbox.
+pub fn clones_of_sandbox(
+    sandboxes_root: &Path,
+    name: &str,
+    projects: &[PathBuf],
+    referenced: &HashSet<PathBuf>,
+    clones_dir: &dyn Fn(&Path) -> PathBuf,
+) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    let text = crate::reconcile::sandbox_config_text(&sandboxes_root.join(name))?;
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for project in projects {
+        let Ok(source) = project.canonicalize() else {
+            continue;
+        };
+        if !seen.insert(source.clone()) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(clones_dir(&source)) else {
+            continue;
+        };
+        let mut clones: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && !referenced.contains(p))
+            .collect();
+        clones.sort();
+        for clone in clones {
+            if text.contains(clone.to_string_lossy().as_ref()) {
+                out.push((source.clone(), clone));
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+#[path = "remove_tests.rs"]
+mod tests;

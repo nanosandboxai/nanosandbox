@@ -1,0 +1,278 @@
+use super::*;
+use std::cell::RefCell;
+use std::process::Command;
+
+use crate::store::NewPane;
+
+/// Records the calls in order; the wait answers as configured.
+struct FakeOps {
+    state: SandboxRowState,
+    calls: RefCell<Vec<String>>,
+    stop_fails: bool,
+    /// The VM never stops within the wait.
+    slow: bool,
+}
+
+impl FakeOps {
+    fn new(state: SandboxRowState) -> Self {
+        Self {
+            state,
+            calls: RefCell::new(Vec::new()),
+            stop_fails: false,
+            slow: false,
+        }
+    }
+    fn log(&self, s: &str) {
+        self.calls.borrow_mut().push(s.to_string());
+    }
+}
+
+impl RemoveOps for FakeOps {
+    fn state(&self, _: &str) -> Result<SandboxRowState, ApiError> {
+        self.log("state");
+        Ok(self.state)
+    }
+    fn stop(&self, _: &str) -> Result<(), ApiError> {
+        self.log("stop");
+        if self.stop_fails {
+            return Err(ApiError::new(ApiErrorCode::Conflict, "busy"));
+        }
+        Ok(())
+    }
+    fn wait_stopped(&self, name: &str, timeout: Duration) -> Result<(), ApiError> {
+        self.log(&format!("wait {}s", timeout.as_secs()));
+        if self.slow {
+            Err(still_stopping(name))
+        } else {
+            Ok(())
+        }
+    }
+    fn remove(&self, _: &str) -> Result<(), ApiError> {
+        self.log("remove");
+        Ok(())
+    }
+}
+
+fn run(ops: &FakeOps, save_result: Result<(), String>) -> Result<(), ApiError> {
+    let calls = &ops.calls;
+    let mut save = || {
+        calls.borrow_mut().push("save".into());
+        save_result.clone()
+    };
+    stop_and_remove(ops, "web", STOP_WAIT, &mut save)
+}
+
+#[test]
+fn a_running_sandbox_is_stopped_waited_for_saved_then_removed() {
+    for state in [
+        SandboxRowState::Running,
+        SandboxRowState::Starting,
+        SandboxRowState::Paused,
+    ] {
+        let ops = FakeOps::new(state);
+        run(&ops, Ok(())).unwrap();
+        assert_eq!(
+            *ops.calls.borrow(),
+            ["state", "stop", "wait 30s", "save", "remove"],
+            "{state:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stopped_sandbox_is_saved_then_removed_without_a_stop() {
+    for state in [SandboxRowState::Stopped, SandboxRowState::Error] {
+        let ops = FakeOps::new(state);
+        run(&ops, Ok(())).unwrap();
+        assert_eq!(
+            *ops.calls.borrow(),
+            ["state", "save", "remove"],
+            "{state:?}"
+        );
+    }
+}
+
+#[test]
+fn a_stop_that_times_out_removes_nothing() {
+    let mut ops = FakeOps::new(SandboxRowState::Running);
+    ops.slow = true;
+    let err = run(&ops, Ok(())).unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    assert_eq!(
+        err.message,
+        "web is still stopping, so it was not removed. Try again in a moment."
+    );
+    assert_eq!(*ops.calls.borrow(), ["state", "stop", "wait 30s"]);
+}
+
+#[test]
+fn a_failed_stop_or_save_removes_nothing() {
+    let mut ops = FakeOps::new(SandboxRowState::Running);
+    ops.stop_fails = true;
+    assert!(run(&ops, Ok(())).is_err());
+    assert_eq!(*ops.calls.borrow(), ["state", "stop"]);
+
+    let ops = FakeOps::new(SandboxRowState::Stopped);
+    let err = run(&ops, Err("fetch failed".into())).unwrap_err();
+    assert!(
+        err.message
+            .contains("saving its project work failed: fetch failed"),
+        "{}",
+        err.message
+    );
+    assert!(err.message.contains("The sandbox and its clone were kept."));
+    assert_eq!(*ops.calls.borrow(), ["state", "save"]);
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@t")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@t")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A source repo and a clone of it under `<tmp>/clones` (never the real
+/// `~/.nanosandbox/clones`), with uncommitted agent work in the clone.
+fn project_with_work(tmp: &Path, id: &str) -> (PathBuf, sandbox::ProjectMount, PathBuf) {
+    let src = tmp.join("src");
+    std::fs::create_dir(&src).unwrap();
+    git(&src, &["init", "-q", "-b", "main"]);
+    std::fs::write(src.join("README"), "hi").unwrap();
+    git(&src, &["add", "README"]);
+    git(&src, &["commit", "-q", "-m", "init"]);
+    let mut pm = sandbox::ProjectMount::detect(&src).unwrap();
+    let clone = pm
+        .setup_in(&tmp.join("clones"), id, &sandbox::BranchStrategy::Auto)
+        .unwrap();
+    std::fs::write(clone.join("agent-work.txt"), "done").unwrap();
+    (src.canonicalize().unwrap(), pm, clone)
+}
+
+fn work_fetched_back(src: &Path, id: &str) -> bool {
+    let files = git(
+        src,
+        &[
+            "show",
+            "--name-only",
+            "--format=%s",
+            &format!("refs/nanosb/{id}"),
+        ],
+    );
+    files.contains("agent-work.txt")
+}
+
+// Bulk delete of a running project sandbox with a pane: stop, wait, the
+// pane's clone is committed and fetched back, then the sandbox is removed.
+#[test]
+fn removing_a_running_pane_sandbox_fetches_its_work_back_first() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, pm, clone) = project_with_work(tmp.path(), "a3f9c1d2");
+    let ws = Workspace::default();
+    let id = ws.add(
+        NewPane {
+            sandbox: "web".into(),
+            ..NewPane::default()
+        },
+        Some(pm),
+    );
+    let ops = FakeOps::new(SandboxRowState::Running);
+    let calls = &ops.calls;
+    let mut save = || {
+        calls
+            .borrow_mut()
+            .push(format!("save (clone there: {})", clone.exists()));
+        save_pane_work(&ws, &[id])
+    };
+    stop_and_remove(&ops, "web", STOP_WAIT, &mut save).unwrap();
+    assert_eq!(
+        *ops.calls.borrow(),
+        [
+            "state",
+            "stop",
+            "wait 30s",
+            "save (clone there: true)",
+            "remove"
+        ]
+    );
+    assert!(!clone.exists(), "clone removed after the fetch");
+    assert!(work_fetched_back(&src, "a3f9c1d2"));
+    assert!(ws.take_project(id).is_none());
+}
+
+// No pane: the clone is found through the sandbox's saved config (the
+// orphan scan's evidence) and saved the same way before the removal.
+#[test]
+fn removing_a_sandbox_saves_the_clone_its_config_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, _pm, clone) = project_with_work(tmp.path(), "b4e0aa11");
+    let root = tmp.path().join("sandboxes");
+    std::fs::create_dir_all(root.join("web")).unwrap();
+    std::fs::write(
+        root.join("web/config.json"),
+        format!("{{\"mounts\":[\"{}:/workspace\"]}}", clone.display()),
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("other")).unwrap();
+    let clones_root = tmp.path().join("clones");
+    let clones_dir = move |_: &Path| clones_root.clone();
+    let referenced = HashSet::new();
+    let projects = [src.clone()];
+    let no_sessions = |_: &Path| -> Result<Vec<PathBuf>, String> { Ok(Vec::new()) };
+    let scan = CloneScan {
+        sandboxes_root: &root,
+        projects: &projects,
+        referenced: &referenced,
+        clones_dir: &clones_dir,
+        sessions: &no_sessions,
+    };
+    // Another sandbox's config does not name it.
+    assert!(
+        clones_of_sandbox(&root, "other", &projects, &referenced, &clones_dir)
+            .unwrap()
+            .is_empty()
+    );
+    // A pane holds it: left alone.
+    let held: HashSet<PathBuf> = [clone.clone()].into();
+    assert!(
+        clones_of_sandbox(&root, "web", &projects, &held, &clones_dir)
+            .unwrap()
+            .is_empty()
+    );
+    // A TUI session has it open: refused, nothing removed.
+    let open = |_: &Path| -> Result<Vec<PathBuf>, String> { Ok(vec![clone.clone()]) };
+    let busy = CloneScan {
+        sessions: &open,
+        ..scan
+    };
+    let ops = FakeOps::new(SandboxRowState::Running);
+    let err = stop_and_remove(&ops, "web", STOP_WAIT, &mut || {
+        save_config_clones(&busy, "web")
+    })
+    .unwrap_err();
+    assert!(
+        err.message.contains("open in a TUI session"),
+        "{}",
+        err.message
+    );
+    assert!(clone.exists());
+
+    let scan = CloneScan {
+        sessions: &no_sessions,
+        ..busy
+    };
+    let ops = FakeOps::new(SandboxRowState::Running);
+    stop_and_remove(&ops, "web", STOP_WAIT, &mut || {
+        save_config_clones(&scan, "web")
+    })
+    .unwrap();
+    assert_eq!(*ops.calls.borrow(), ["state", "stop", "wait 30s", "remove"]);
+    assert!(!clone.exists());
+    assert!(work_fetched_back(&src, "b4e0aa11"));
+}

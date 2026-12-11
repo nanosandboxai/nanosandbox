@@ -540,27 +540,25 @@ class StubBackend {
       case "pty_close":
       case "plugin:opener|open_url":
         return null;
+      case "sandbox_stop_and_remove":
+        // A VM that does not stop within the wait is not removed (the bulk
+        // delete's partial failure, e2e/bulk.spec.ts).
+        if (args.name === "goose-c41d08") {
+          throw { code: "Conflict", message: "goose-c41d08 is still stopping, so it was not removed. Try again in a moment." } satisfies ApiError;
+        }
+        this.rows = this.rows.filter((r) => r.name !== args.name);
+        return null;
       case "sandbox_action":
         // A runtime refusal for the notifications test (e2e/notify.spec.ts).
         if (args.name === "web-preview" && args.action === "kill") {
           throw { code: "Conflict", message: "invalid_state: sandbox 'web-preview' is busy" } satisfies ApiError;
         }
-        // A starting sandbox refuses a stop (the bulk delete's partial failure, e2e/bulk.spec.ts).
-        if (args.name === "goose-c41d08" && args.action === "stop") {
-          throw { code: "Conflict", message: "invalid_state: sandbox 'goose-c41d08' is starting" } satisfies ApiError;
-        }
         if (args.action === "stop") {
           this.rows = this.rows.map((r): SandboxRow => (r.name === args.name ? { ...r, state: "stopped", exit_code: 0 } : r));
         }
-        if (args.action === "remove") {
-          // Like the runtime, a sandbox that is not stopped is not removed.
-          const r = this.rows.find((x) => x.name === args.name);
-          if (r && r.state !== "stopped" && r.state !== "error") {
-            throw { code: "Conflict", message: `invalid_state: sandbox '${r.name}' is ${r.state}; stop it first` } satisfies ApiError;
-          }
-          // Remove takes the row away (e2e/confirms.spec.ts).
-          this.rows = this.rows.filter((x) => x.name !== args.name);
-        }
+        // Remove takes the row away (e2e/confirms.spec.ts); the core stops a
+        // running one and waits for it first (`sandbox_stop_and_remove`).
+        if (args.action === "remove") this.rows = this.rows.filter((r) => r.name !== args.name);
         return null;
       case "pty_open":
         return this.ptyOpen(typeof args.paneId === "number" ? args.paneId : -1, args.onData);

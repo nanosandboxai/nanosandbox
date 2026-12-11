@@ -20,6 +20,7 @@ pub mod preflight;
 pub mod pty_bridge;
 pub mod recent;
 pub mod reconcile;
+pub mod remove;
 pub mod runtime_mgr;
 pub mod runtime_sup;
 pub mod settings_store;
@@ -127,6 +128,7 @@ pub fn run() {
             commands::runtime::runtime_log_open,
             commands::sandboxes::sandboxes_list,
             commands::sandboxes::sandbox_action,
+            commands::sandboxes::sandbox_stop_and_remove,
             commands::sandboxes::sandboxes_prune_stopped,
             commands::sandboxes::metrics_subscribe,
             commands::sandboxes::view_visibility,

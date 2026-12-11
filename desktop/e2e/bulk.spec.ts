@@ -44,7 +44,7 @@ test("sandboxes_bulk_delete_stops_running_ones_and_reports_once", async ({ page 
   const host = view.locator("nsb-dialog.confirm");
   await expect(host).toHaveAttribute("tone", "danger");
   await expect(host).toContainText(
-    "goose-c41d08, opencode-91aa4e and web-preview are removed with their state. goose-c41d08 and web-preview are running: they are stopped first. This cannot be undone."
+    "goose-c41d08, opencode-91aa4e and web-preview are removed with their state. goose-c41d08 and web-preview are running: they are stopped first. Project work is saved to its branch first. This cannot be undone."
   );
   await expect(host.getByRole("button", { name: "Cancel" })).toBeFocused();
   await host.getByRole("button", { name: "Stop and delete" }).click();

@@ -3,7 +3,7 @@ import { live } from "lit/directives/live.js";
 import "@nanosandbox/ui/text-field";
 import type { ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
-import { sandboxAction, sandboxesPruneStopped } from "../ipc/client";
+import { sandboxAction, sandboxStopAndRemove, sandboxesPruneStopped } from "../ipc/client";
 import { notify } from "../notices";
 import { errorText, humanError, notifyError } from "../errors";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
@@ -454,18 +454,19 @@ export class NsbSandboxes extends LitElement {
       running.length === 0
         ? ""
         : ` ${listNames(running)} ${running.length === 1 ? "is running: it is" : "are running: they are"} stopped first.`;
+    // The project clone's work is committed and fetched back before removal.
+    const saves = rows.some((r) => r.project !== null) ? " Project work is saved to its branch first." : "";
     this.confirm = {
       title: `Delete ${count(rows.length, SANDBOX)}?`,
-      body: `${listNames(names)} ${one ? "is" : "are"} removed with ${one ? "its" : "their"} state.${stops} This cannot be undone.`,
+      body: `${listNames(names)} ${one ? "is" : "are"} removed with ${one ? "its" : "their"} state.${stops}${saves} This cannot be undone.`,
       label: running.length > 0 ? "Stop and delete" : "Delete",
       run: async () => {
         this.picked = [];
+        // The core stops and waits for a running one, saves its project
+        // work, and only then removes it (never a bare remove).
         const report = await runBulk(
           rows.map((r) => ({ label: r.name, item: r, skip: null })),
-          async (r) => {
-            if (!isStopped(r)) await sandboxAction(r.name, "stop");
-            await sandboxAction(r.name, "remove");
-          }
+          (r) => sandboxStopAndRemove(r.name)
         );
         notify(bulkNotice(report, SANDBOX, "sandboxes"));
       }

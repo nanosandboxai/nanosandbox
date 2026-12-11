@@ -161,6 +161,15 @@ export function sandboxAction(name: string, action: SandboxAction): Promise<void
   return call<void>("sandbox_action", { name, action });
 }
 
+/**
+ * Remove `name` safely: a sandbox that is not stopped is stopped and waited
+ * for (refused with "still stopping" after a bounded wait), its project work
+ * is saved to its branch, then it is removed (bulk delete).
+ */
+export function sandboxStopAndRemove(name: string): Promise<void> {
+  return call<void>("sandbox_stop_and_remove", { name });
+}
+
 export function sandboxesPruneStopped(): Promise<PruneReport> {
   return call<PruneReport>("sandboxes_prune_stopped");
 }

@@ -154,13 +154,76 @@ pub(crate) fn run_action(
                 .map_err(|why| ApiError::new(ApiErrorCode::Conflict, why))?;
             sb.restart()?
         }
-        SandboxAction::Remove => {
-            sb.remove(false)?;
-            super::env::forget_sandbox_env(app, name);
-        }
+        // Never a bare `remove`: a sandbox that is not stopped is stopped
+        // and waited for first, and its project work saved (crate::remove).
+        SandboxAction::Remove => remove_sandbox(app, &client, name)?,
     }
     app.state::<Watchers>().nudge();
     Ok(())
+}
+
+/// Stop `name` (unless stopped) and wait for it, save its project work (a
+/// pane's clone, or the clones its saved config names: auto-commit, fetch
+/// back, remove), then remove it; close its panes and forget its env. On a
+/// stop that times out, a failed stop or a failed save nothing is removed.
+pub(crate) fn remove_sandbox(
+    app: &AppHandle,
+    client: &SandboxClient,
+    name: &str,
+) -> Result<(), ApiError> {
+    use crate::commands::workspace::Workspace;
+    use crate::persist::{desktop_dir, read_recent_projects, RECENT_FILE};
+    use crate::remove::{
+        save_config_clones, save_pane_work, stop_and_remove, CloneScan, ProtocolOps, STOP_WAIT,
+    };
+    let ws = app.state::<Workspace>();
+    let pane_ids: Vec<u32> = ws
+        .panes()
+        .iter()
+        .filter(|p| p.sandbox == name)
+        .map(|p| p.id)
+        .collect();
+    let label_project = rows_from_infos(&client.list(true)?)
+        .into_iter()
+        .find(|r| r.name == name)
+        .and_then(|r| r.project);
+    let mut save = || -> Result<(), String> {
+        save_pane_work(&ws, &pane_ids)?;
+        let home = nanosb_host::supervisor::nanosb_home();
+        let mut projects = ws.known_projects();
+        projects.extend(label_project.iter().map(std::path::PathBuf::from));
+        projects.extend(read_recent_projects(&desktop_dir(&home).join(RECENT_FILE)));
+        let scan = CloneScan {
+            sandboxes_root: &home.join("sandboxes"),
+            projects: &projects,
+            referenced: &ws.referenced_clones(),
+            clones_dir: &sandbox::project::clones_dir,
+            sessions: &crate::reconcile::tui_session_clones,
+        };
+        save_config_clones(&scan, name)
+    };
+    stop_and_remove(&ProtocolOps { client }, name, STOP_WAIT, &mut save)?;
+    for &id in &pane_ids {
+        app.state::<super::pty::PtyPanes>().close(id);
+        ws.drop_pane(id);
+    }
+    super::env::forget_sandbox_env(app, name);
+    if !pane_ids.is_empty() {
+        super::workspace::emit(app);
+    }
+    Ok(())
+}
+
+/// Remove one sandbox the safe way (bulk delete): see [`remove_sandbox`].
+#[tauri::command]
+pub async fn sandbox_stop_and_remove(app: AppHandle, name: String) -> Result<(), ApiError> {
+    blocking(move || {
+        let (client, _) = connect(&app)?;
+        remove_sandbox(&app, &client, &name)?;
+        app.state::<Watchers>().nudge();
+        Ok(())
+    })
+    .await
 }
 
 /// Remove every stopped/error sandbox, one after another, reporting each

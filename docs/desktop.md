@@ -504,10 +504,25 @@ for the controls):
 - Rows in use are left alone and named with the reason: an image any sandbox
   (running or stopped) uses, a volume a running sandbox mounts. When every
   selected row is in use nothing is asked; an info notification says why.
-- The rows go one after another through the same single-item commands the
-  row's x uses (`sandbox_action` stop + remove, `image_remove` without force,
-  `volume_remove`, `secret_remove`): no protocol verb of its own, and a
-  failure never stops the rest. One [notification](#notifications) reports
+- The rows go one after another through single-item commands
+  (`sandbox_stop_and_remove`, `image_remove` without force, `volume_remove`,
+  `secret_remove`): no protocol verb of its own, and a failure never stops
+  the rest.
+- A sandbox is never removed while its VM may still run: the runtime's
+  `stop` only asks for a shutdown and its `remove` deletes the sandbox
+  folder (socket, state) at once. `sandbox_stop_and_remove` (and the row's
+  Remove, `sandbox_action remove`, which takes the same path;
+  `desktop/src-tauri/src/remove.rs`) stops a sandbox that is not stopped
+  (running, starting, paused), waits until the runtime reports it stopped
+  (at most 30 s; past that it removes nothing and says "… is still stopping,
+  so it was not removed. Try again in a moment."), then saves its project
+  work with the `/kill` teardown (auto-commit, fetch back to the source
+  repo's `refs/nanosb/<id>`, remove the clone): a pane's clone, or the clones
+  its saved `config.json` / `deploy.json` names (the orphan scan's evidence;
+  a clone a TUI session has open refuses). Only then is it removed and its
+  panes closed. A failed save keeps the sandbox and its clone. The confirm
+  says "Project work is saved to its branch first." when a selected sandbox
+  has a project. One [notification](#notifications) reports
   the result, e.g. "2 sandboxes removed, 1 failed" with each failure's plain
   reason and each skipped row (success when nothing failed, a warning when
   some did, an error when none went; Copy details has the raw errors).

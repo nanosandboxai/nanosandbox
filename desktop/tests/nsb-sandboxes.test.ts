@@ -17,6 +17,10 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       ipc.actions.push([name, action]);
       if (`${name}:${action}` === ipc.fail) throw { code: "Conflict", message: `invalid_state: sandbox '${name}' is busy` };
     },
+    sandboxStopAndRemove: async (name: string) => {
+      ipc.actions.push([name, "stop-and-remove"]);
+      if (`${name}:stop-and-remove` === ipc.fail) throw { code: "Conflict", message: `${name} is still stopping, so it was not removed. Try again in a moment.` };
+    },
     sandboxesPruneStopped: async () => {
       ipc.pruned += 1;
       return { removed: ["old"], failed: [] };
@@ -228,9 +232,9 @@ describe("nsb-sandboxes", () => {
 
   it("bulk_deletes_the_ticked_rows_stopping_running_ones_first", async () => {
     ipc.actions.length = 0;
-    ipc.fail = "busy:stop";
+    ipc.fail = "busy:stop-and-remove";
     noticeStore.reset();
-    const el = await mount([row("web", "running"), row("old", "stopped"), row("busy", "running"), row("db", "running")]);
+    const el = await mount([row("web", "running", { project: "/src/web" }), row("old", "stopped"), row("busy", "running"), row("db", "running")]);
     const root = el.shadowRoot;
     const boxes = () => [...(root?.querySelectorAll<HTMLElement & { checked: boolean; indeterminate: boolean; label: string }>("nsb-checkbox") ?? [])];
     expect(boxes().map((b) => b.label)).toEqual(["Select all sandboxes", "Select web", "Select old", "Select busy", "Select db"]);
@@ -268,16 +272,18 @@ describe("nsb-sandboxes", () => {
     await el.updateComplete;
     const c = confirmDialog(el);
     expect([c?.open, c?.heading, c?.tone]).toEqual([true, "Delete 3 sandboxes?", "danger"]);
-    expect(c?.textContent).toContain("web, old and busy are removed with their state. web and busy are running: they are stopped first. This cannot be undone.");
+    expect(c?.textContent).toContain(
+      "web, old and busy are removed with their state. web and busy are running: they are stopped first. Project work is saved to its branch first. This cannot be undone."
+    );
     expect([...(c?.querySelectorAll("nsb-button") ?? [])].map((b) => b.textContent?.trim())).toEqual(["Cancel", "Stop and delete"]);
     expect(ipc.actions).toEqual([]);
     c?.querySelector<HTMLElement>('[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(noticeStore.items).toHaveLength(1));
+    // Every row through the core's safe path (stop, wait, save, remove).
     expect(ipc.actions).toEqual([
-      ["web", "stop"],
-      ["web", "remove"],
-      ["old", "remove"],
-      ["busy", "stop"]
+      ["web", "stop-and-remove"],
+      ["old", "stop-and-remove"],
+      ["busy", "stop-and-remove"]
     ]);
     const n = noticeStore.items[0];
     expect([n?.tone, n?.title, n?.source]).toEqual(["warning", "2 sandboxes removed, 1 failed", "sandboxes"]);

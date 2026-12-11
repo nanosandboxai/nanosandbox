@@ -180,7 +180,7 @@ fn clone_branch(clone: &Path) -> Result<String, String> {
 /// A mount that can tear down the clone at `clone` of the project `source`.
 /// Every branch must be readable: `teardown` skips a repo with no branch but
 /// still removes the clone directory, which would delete unfetched work.
-fn mount_for_clone(source: &Path, clone: &Path) -> Result<ProjectMount, String> {
+pub(crate) fn mount_for_clone(source: &Path, clone: &Path) -> Result<ProjectMount, String> {
     let mut mount = ProjectMount::detect(source)?;
     mount.worktree_base = Some(clone.to_path_buf());
     match &mount.layout {
@@ -231,18 +231,24 @@ fn sandbox_configs(root: &Path) -> Result<Vec<(String, String)>, String> {
             .file_name()
             .into_string()
             .map_err(|n| format!("non-UTF-8 sandbox directory {n:?}"))?;
-        let mut text = String::new();
-        for file in ["config.json", "deploy.json"] {
-            let path = entry.path().join(file);
-            match std::fs::read_to_string(&path) {
-                Ok(t) => text.push_str(&t),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-            }
-        }
-        out.push((name, text));
+        out.push((name, sandbox_config_text(&entry.path())?));
     }
     Ok(out)
+}
+
+/// A sandbox directory's saved `config.json` + `deploy.json` text (a
+/// missing file is empty; any other read error fails).
+pub(crate) fn sandbox_config_text(dir: &Path) -> Result<String, String> {
+    let mut text = String::new();
+    for file in ["config.json", "deploy.json"] {
+        let path = dir.join(file);
+        match std::fs::read_to_string(&path) {
+            Ok(t) => text.push_str(&t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+        }
+    }
+    Ok(text)
 }
 
 /// Age of `path`; `None` when it cannot be read (callers must then skip).
