@@ -54,7 +54,9 @@ here" rather than retrying. See §3.3.
 
 - The runtime helper binary is **`nanosb-runtime`** (`src/bin/nanosb_runtime.rs`).
   It serves the protocol on a local socket and is the only process a consumer
-  needs to speak to.
+  needs to speak to. The control endpoint is a Unix socket on macOS/Linux and a
+  per-user named pipe on Windows, derived from the same path. On Windows the
+  helper serves `volumes/*` itself and VM verbs return `unsupported`.
 - The **supervisor** for a sandbox is a separate process; control flows over
   `$NANOSB_HOME/<sandbox>/control.sock` (see `supervisor::client`).
 
