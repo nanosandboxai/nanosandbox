@@ -35,6 +35,11 @@ const WHITEOUT_PREFIX: &str = ".wh.";
 /// in the tree, or a half-written entry) is rebuilt, never cloned.
 const ROOTFS_CACHE_FORMAT: &str = "nanosb-rootfs-cache 2\n";
 
+/// Read-ahead of one layer's decompressed stream: chunks of this size, at
+/// most `LAYER_READ_AHEAD` of them buffered per layer.
+const LAYER_CHUNK: usize = 1 << 20;
+const LAYER_READ_AHEAD: usize = 4;
+
 /// A layer path as plain relative components: `./usr/bin` -> `usr/bin`.
 /// `None` for paths that leave the root (`..`) or carry a prefix; those
 /// entries are skipped, as `tar` itself skips them.
@@ -221,6 +226,33 @@ fn apply_layer<R: Read>(reader: R, dest: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A reader over chunks produced by another thread (see [`spawn_layer_reader`]).
+struct ChunkReader {
+    rx: std::sync::mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    chunk: Vec<u8>,
+    pos: usize,
+}
+
+impl Read for ChunkReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        while self.pos == self.chunk.len() {
+            match self.rx.recv() {
+                Ok(Ok(chunk)) => {
+                    self.chunk = chunk;
+                    self.pos = 0;
+                }
+                Ok(Err(e)) => return Err(e),
+                // Producer finished: end of stream.
+                Err(_) => return Ok(0),
+            }
+        }
+        let n = buf.len().min(self.chunk.len() - self.pos);
+        buf[..n].copy_from_slice(&self.chunk[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
 /// Open a layer's uncompressed tar stream: a decompressed `<digest>.tar` left
 /// by older versions, else the blob itself (gzip-decoded when gzipped).
 fn open_layer(blobs_dir: &Path, digest: &str) -> Result<Box<dyn Read + Send>> {
@@ -240,12 +272,50 @@ fn open_layer(blobs_dir: &Path, digest: &str) -> Result<Box<dyn Read + Send>> {
     let file = File::open(&blob_path).map_err(|e| {
         Error::LayerExtractionFailed(format!("Open layer blob {}: {}", blob_path.display(), e))
     })?;
-    let file = std::io::BufReader::new(file);
+    let file = std::io::BufReader::with_capacity(LAYER_CHUNK, file);
     Ok(if gzipped {
         Box::new(GzDecoder::new(file))
     } else {
         Box::new(file)
     })
+}
+
+/// Read (and decompress) a layer on its own thread, `LAYER_READ_AHEAD`
+/// chunks ahead of the extractor, so decompression overlaps file creation.
+/// The thread stops when the returned reader is dropped.
+fn spawn_layer_reader<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    mut source: Box<dyn Read + Send>,
+) -> ChunkReader {
+    let (tx, rx) = std::sync::mpsc::sync_channel(LAYER_READ_AHEAD);
+    scope.spawn(move || loop {
+        let mut chunk = vec![0u8; LAYER_CHUNK];
+        let mut filled = 0;
+        while filled < chunk.len() {
+            match source.read(&mut chunk[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            }
+        }
+        if filled == 0 {
+            return;
+        }
+        chunk.truncate(filled);
+        let last = filled < LAYER_CHUNK;
+        if tx.send(Ok(chunk)).is_err() || last {
+            return;
+        }
+    });
+    ChunkReader {
+        rx,
+        chunk: Vec::new(),
+        pos: 0,
+    }
 }
 
 /// Extract `layers` (in order) into the empty directory `dest`, creating it.
@@ -262,26 +332,32 @@ fn extract_layers(blobs_dir: &Path, layers: &[String], dest: &Path) -> Result<()
         .map(|digest| open_layer(blobs_dir, digest))
         .collect::<Result<Vec<_>>>()?;
     let num_layers = layers.len();
-    for (i, (source, digest)) in sources.into_iter().zip(layers).enumerate() {
-        let layer_start = Instant::now();
-        apply_layer(source, &dest).map_err(|e| {
-            error!(
-                "Failed to unpack layer {}/{} {}: {}",
+    std::thread::scope(|scope| {
+        let readers: Vec<ChunkReader> = sources
+            .into_iter()
+            .map(|source| spawn_layer_reader(scope, source))
+            .collect();
+        for (i, (reader, digest)) in readers.into_iter().zip(layers).enumerate() {
+            let layer_start = Instant::now();
+            apply_layer(reader, &dest).map_err(|e| {
+                error!(
+                    "Failed to unpack layer {}/{} {}: {}",
+                    i + 1,
+                    num_layers,
+                    digest,
+                    e
+                );
+                Error::LayerExtractionFailed(format!("Failed to unpack layer {}: {}", digest, e))
+            })?;
+            debug!(
+                "Extracted layer {}/{} in {:?}",
                 i + 1,
                 num_layers,
-                digest,
-                e
+                layer_start.elapsed()
             );
-            Error::LayerExtractionFailed(format!("Failed to unpack layer {}: {}", digest, e))
-        })?;
-        debug!(
-            "Extracted layer {}/{} in {:?}",
-            i + 1,
-            num_layers,
-            layer_start.elapsed()
-        );
-    }
-    Ok(())
+        }
+        Ok(())
+    })
 }
 
 /// Remove a directory tree, first giving the owner access to any directory
@@ -2301,6 +2377,54 @@ mod tests {
             .create_rootfs(&layers, &dest, Some("sha256:cfgdigest"))
             .is_err());
         assert_eq!(fs::read_dir(manager.extracted_dir()).unwrap().count(), 0);
+    }
+
+    /// Root filesystem timing (manual): first create (extract + build the
+    /// rootfs cache) and second create (clone from the cache) of one image,
+    /// with the image cache in `NANOSB_TIMING_CACHE` (a scratch dir, never
+    /// `~/.nanosandbox`).
+    ///
+    /// ```bash
+    /// NANOSB_TIMING_CACHE=/tmp/x NANOSB_TIMING_IMAGE=python:3.12-slim \
+    ///   cargo test --release -p runtime --lib rootfs_timing -- --ignored --nocapture
+    /// ```
+    #[tokio::test]
+    #[ignore]
+    async fn rootfs_timing() {
+        let cache =
+            PathBuf::from(std::env::var("NANOSB_TIMING_CACHE").expect("NANOSB_TIMING_CACHE"));
+        let image =
+            std::env::var("NANOSB_TIMING_IMAGE").unwrap_or_else(|_| "alpine:3.19".to_string());
+        let manager = ImageManager::new(cache.clone()).unwrap();
+        let start = Instant::now();
+        let pulled = manager.pull(&image).await.unwrap();
+        println!(
+            "pull {image}: {:?} ({} layers, {} bytes)",
+            start.elapsed(),
+            pulled.layers.len(),
+            pulled.size
+        );
+        for run in 1..=2 {
+            let dest = cache.join(format!("timing-rootfs-{run}"));
+            let start = Instant::now();
+            manager
+                .create_rootfs(&pulled.layers, &dest, Some(&pulled.config_digest))
+                .unwrap();
+            println!("create {run}: {:?}", start.elapsed());
+            let mut whiteouts = 0;
+            let mut stack = vec![dest.clone()];
+            while let Some(dir) = stack.pop() {
+                for e in fs::read_dir(&dir).unwrap().flatten() {
+                    if e.file_name().to_string_lossy().starts_with(".wh.") {
+                        whiteouts += 1;
+                    }
+                    if e.file_type().unwrap().is_dir() {
+                        stack.push(e.path());
+                    }
+                }
+            }
+            println!("create {run}: {whiteouts} whiteout files left");
+        }
     }
 
     #[test]

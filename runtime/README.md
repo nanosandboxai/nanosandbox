@@ -108,8 +108,8 @@ leaves nothing behind; an entry without the current stamp (older versions,
 which kept whiteout files in the tree) is rebuilt. Every create then clones
 the cached tree: APFS `clonefile` on macOS (copy-on-write, about 0.1–0.3 s
 for the 1.2 GB Claude image), a file copy on Linux (`copy_file_range`, which
-reflinks on btrfs/XFS). Extraction streams each layer straight from its blob
-in one pass; it no longer writes decompressed
+reflinks on btrfs/XFS). Extraction streams each layer straight from its blob,
+decompressing on a read-ahead thread; it no longer writes decompressed
 `<layer>.tar` files (ones left by older versions are still used, and
 `nanosb cache prune` removes them). Removing the image (`image_remove`) or
 `nanosb cache prune --all` removes the cache entry. See `crates/runtime/src/image.rs` (`create_rootfs`).
