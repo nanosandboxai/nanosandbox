@@ -93,6 +93,18 @@ pub fn exit_reason(lines: &[String], exit_code: Option<i32>) -> String {
     reason
 }
 
+/// Why the boot failed when the VM ran but its guest exec agent did not
+/// answer within `cap`: that, and the VM's last [`QUOTED`] lines.
+pub fn timeout_reason(lines: &[String], cap: std::time::Duration) -> String {
+    let mut reason = format!("the guest agent did not answer within {} s", cap.as_secs());
+    let quoted = &lines[lines.len().saturating_sub(QUOTED)..];
+    if !quoted.is_empty() {
+        reason.push_str("; the VM's last lines: ");
+        reason.push_str(&quoted.join("; "));
+    }
+    reason
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +158,21 @@ mod tests {
         assert_eq!(
             exit_reason(&[], None),
             "the VM exited before its guest agent answered"
+        );
+    }
+
+    #[test]
+    fn a_guest_that_never_answers_is_reported_with_the_vms_last_lines() {
+        let lines: Vec<String> = ["mounted /agent", "eth0 configured with IP 192.168.127.2"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            timeout_reason(&lines, std::time::Duration::from_secs(30)),
+            "the guest agent did not answer within 30 s; the VM's last lines: mounted /agent; eth0 configured with IP 192.168.127.2"
+        );
+        assert_eq!(
+            timeout_reason(&[], std::time::Duration::from_secs(30)),
+            "the guest agent did not answer within 30 s"
         );
     }
 }

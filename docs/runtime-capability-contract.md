@@ -142,6 +142,32 @@ in older files. Cloud / shim impact: additive only; the node agent and the
 shim see the same exit code 1 they see for any boot error, only sooner, and
 may read `failure` to report why.
 
+**The guest agent must answer.** The guest wait ends `Ready` only when the
+exec agent answers one request (an `fs_exists /` round trip on
+`exec.sock`): libkrun's end of that socket accepts as soon as the VM runs,
+whether or not the agent listens in the guest, so a connect proves nothing.
+A VM that runs but whose agent does not answer within the 30 s cap now
+fails the start: `error`, exit code 1, failure `guest` with `the guest agent
+did not answer within 30 s; the VM's last lines: <…>`, and the supervisor
+exits 1 (before, it wrote `running` with no agent to talk to). A sandbox
+with no exec channel (no `vsock_socket`) has nothing to wait for.
+
+**The control socket while the sandbox starts.** The supervisor binds
+`control.sock` right after it writes `starting`, before the image pull and
+the VM boot (replacing a stale file a killed supervisor left, which used to
+make every connect fail with "Connection refused" until the boot ended). Until
+the guest agent answers it serves only: `ping`, `status` (`starting`, with
+the boot phases in `state.json`), and `stop` / `kill` / `remove` / `drain`,
+which are acknowledged at once; every other verb answers `invalid_state`
+"sandbox '<name>' is starting; … works once it runs". A stop during the start
+takes effect as soon as the current boot step returns (at once during the
+guest wait) and ends the sandbox `stopped` (exit code 0, no `failure`),
+never `running`; a start that ends removes the socket. Both framings (legacy
+`ControlRequest` and `hello`-first protocol) are served. Cloud / shim impact:
+none to the `SandboxSpec` or the protocol; a consumer that connects during
+`starting` now gets an answer instead of a refused or missing socket, and can
+stop a sandbox that is still starting.
+
 ### 3.2 Non-OCI rootfs (containerd snapshotter mounts)
 
 A `SandboxSpec.rootfs` of `{ "kind": "local_dir", "path": "<dir>" }` (or

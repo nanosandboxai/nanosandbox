@@ -22,7 +22,7 @@ use crate::supervisor::secrets::SecretStore;
 use crate::supervisor::volumes::{self, VolumeRegistry};
 use crate::supervisor::{now_ms, read_current_state, ScrollbackRing, Subscribers};
 
-fn map_state(s: crate::supervisor::SandboxState) -> nanosb_protocol::SandboxState {
+pub(crate) fn map_state(s: crate::supervisor::SandboxState) -> nanosb_protocol::SandboxState {
     use crate::supervisor::SandboxState as S;
     use nanosb_protocol::SandboxState as P;
     match s {

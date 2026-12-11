@@ -36,6 +36,7 @@
 //! Newline-delimited JSON over Unix stream socket.
 //! See the plan §5 for verb definitions.
 
+mod boot_control;
 pub mod proto;
 pub mod secrets;
 pub mod snapshots;
@@ -328,13 +329,48 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     };
     write_state(&sandbox_dir, &state);
 
+    // The control socket is served from now on, while the sandbox starts too
+    // (`boot_control`): status and stop/kill are answered during the image
+    // pull and the VM boot, and a stale socket a dead supervisor left is
+    // replaced, so a client is never refused while the sandbox is `starting`.
+    let control_sock_path = sandbox_dir.join("control.sock");
+    let stop_requested = Arc::new(AtomicBool::new(false));
+    let force_stop = Arc::new(AtomicBool::new(false));
+    let listener = match boot_control::bind(&sandbox_dir) {
+        Ok(l) => Some(l),
+        Err(e) => {
+            error!(
+                "Failed to bind control socket: {} — continuing without control socket",
+                e
+            );
+            None
+        }
+    };
+    let boot_ctl = Arc::new(boot_control::BootControl {
+        sandbox_dir: sandbox_dir.clone(),
+        sandbox_name: args.sandbox_name.clone(),
+        stop_requested: stop_requested.clone(),
+        force_stop: force_stop.clone(),
+        booting: AtomicBool::new(true),
+    });
+    let boot_server = listener
+        .as_ref()
+        .and_then(|l| l.try_clone().ok())
+        .map(|l| boot_control::spawn(l, boot_ctl.clone()));
+    let stop_asked = || boot_ctl.stop_requested() || STOP_SIGNAL.load(Ordering::SeqCst);
+    // A start that ends here leaves no socket behind.
+    let end_start = |code: i32| -> ! {
+        let _ = std::fs::remove_file(&control_sock_path);
+        std::process::exit(code);
+    };
+
     // Boot the VM through the runtime SDK (image pull, gvproxy, VM subprocess).
     let rt = match tokio::runtime::Runtime::new() {
         Ok(rt) => rt,
         Err(e) => {
             error!("Failed to create tokio runtime: {}", e);
             write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
-            std::process::exit(1);
+            end_start(1);
         }
     };
 
@@ -369,15 +405,75 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 let _ = rt.block_on(sb.destroy());
             }
             write_failed_start(&sandbox_dir, &state, StartFailure { phase, reason: e }, -1);
-            std::process::exit(1);
+            end_start(1);
         }
     };
     let vm_pid = booted.vm_pid;
-    lock_recorder(&recorder).record(boot::GUEST, None, None, Instant::now());
-    let guest = wait_for_guest_exec(&config, &sandbox_dir, GUEST_WAIT, &|| {
-        vm_has_exited(&sandbox)
-    });
+    let guest = if stop_asked() {
+        GuestWait::Stopped
+    } else {
+        lock_recorder(&recorder).record(boot::GUEST, None, None, Instant::now());
+        wait_for_guest_exec(
+            &config,
+            &sandbox_dir,
+            GUEST_WAIT,
+            &|| vm_has_exited(&sandbox),
+            &stop_asked,
+        )
+    };
     lock_recorder(&recorder).finish();
+    // The full server takes the listener over from here; a stop that arrived
+    // meanwhile is still in the shared flags.
+    boot_ctl.booting.store(false, Ordering::SeqCst);
+    if let Some(t) = boot_server {
+        let _ = t.join();
+    }
+    if guest == GuestWait::Stopped || stop_asked() {
+        info!(
+            "Sandbox '{}' was stopped while it started",
+            args.sandbox_name
+        );
+        if let Some(sb) = sandbox.lock().unwrap().take() {
+            let _ = rt.block_on(sb.destroy());
+        }
+        write_state(
+            &sandbox_dir,
+            &SupervisorState {
+                state: SandboxState::Stopped,
+                pid: None,
+                exit_code: Some(0),
+                exited_at_ms: Some(now_ms()),
+                supervisor_pid: None,
+                boot: None,
+                failure: None,
+                ..state.clone()
+            },
+        );
+        cleanup_after_stop(&sandbox_dir, ephemeral);
+        end_start(0);
+    }
+    if guest == GuestWait::TimedOut {
+        // A VM that runs but whose agent never answers would be `running`
+        // with nothing to talk to: fail the start with a plain reason.
+        let reason = vm_log::timeout_reason(&vm_log::tail(), GUEST_WAIT);
+        error!(
+            "Sandbox '{}' failed to start: {}",
+            args.sandbox_name, reason
+        );
+        if let Some(sb) = sandbox.lock().unwrap().take() {
+            let _ = rt.block_on(sb.destroy());
+        }
+        write_failed_start(
+            &sandbox_dir,
+            &state,
+            StartFailure {
+                phase: boot::GUEST.to_string(),
+                reason,
+            },
+            1,
+        );
+        end_start(1);
+    }
     if guest == GuestWait::VmExited {
         // Fail the start at once (not after the guest wait's cap): every
         // front door reads the reason from `state.json`.
@@ -403,7 +499,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
             },
             exit_code.unwrap_or(1),
         );
-        std::process::exit(1);
+        end_start(1);
     }
 
     // Update state with PID
@@ -442,8 +538,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // Shared state between threads
     let scrollback = Arc::new(Mutex::new(ScrollbackRing::new(SCROLLBACK_CAPACITY)));
     let running = Arc::new(AtomicBool::new(true));
-    let stop_requested = Arc::new(AtomicBool::new(false));
-    let force_stop = Arc::new(AtomicBool::new(false));
     let log_file = Arc::new(Mutex::new(log_file));
     let current_log_size = Arc::new(Mutex::new(0u64));
     let stdin_writer = Arc::new(Mutex::new(booted.stdin_writer));
@@ -459,26 +553,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let restart_reply: Arc<
         Mutex<Option<std::sync::mpsc::Sender<std::result::Result<(), String>>>>,
     > = Arc::new(Mutex::new(None));
-
-    // Start control socket listener
-    let control_sock_path = sandbox_dir.join("control.sock");
-    let _ = std::fs::remove_file(&control_sock_path);
-    let listener = match UnixListener::bind(&control_sock_path) {
-        Ok(l) => {
-            let _ = std::fs::set_permissions(
-                &control_sock_path,
-                std::fs::Permissions::from_mode(0o600),
-            );
-            Some(l)
-        }
-        Err(e) => {
-            error!(
-                "Failed to bind control socket: {} — continuing without control socket",
-                e
-            );
-            None
-        }
-    };
 
     let mut vm_threads = vec![
         spawn_output_reader(
@@ -617,10 +691,18 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             failure: None,
                         },
                     );
-                    // A VM that exits here is seen by the loop below.
-                    let _ = wait_for_guest_exec(&config, &sandbox_dir, GUEST_WAIT, &|| {
-                        vm_has_exited(&sandbox)
-                    });
+                    // A VM that exits here is seen by the loop below, and
+                    // so is a stop asked for meanwhile.
+                    let _ = wait_for_guest_exec(
+                        &config,
+                        &sandbox_dir,
+                        GUEST_WAIT,
+                        &|| vm_has_exited(&sandbox),
+                        &|| {
+                            stop_requested.load(Ordering::SeqCst)
+                                || STOP_SIGNAL.load(Ordering::SeqCst)
+                        },
+                    );
                     deadline = deadline_for(args.timeout_secs);
                     restart_failed = false;
                     Ok(())
@@ -772,30 +854,66 @@ enum GuestWait {
     TimedOut,
     /// The VM exited first: the start failed.
     VmExited,
+    /// A stop was asked for (control socket or signal) while it waited.
+    Stopped,
 }
 
-/// Wait for the guest exec agent's socket (`exec.sock`) to accept a
-/// connection, up to `cap`, checking `vm_exited` on every poll so a VM that
-/// dies during boot ends the wait at once.
+/// How long one [`guest_agent_answers`] probe waits for the agent's reply.
+const AGENT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Whether the guest exec agent behind `exec_sock` answers. libkrun accepts
+/// a connection on the host socket as soon as the VM runs, whether or not
+/// the agent listens in the guest (it then closes it at once), so a connect
+/// alone proves nothing: one `fs_exists /` round trip does. Any reply frame
+/// counts (an agent that does not know the request answers with an error
+/// event).
+fn guest_agent_answers(exec_sock: &Path) -> bool {
+    let Ok(mut s) = UnixStream::connect(exec_sock) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(AGENT_PROBE_TIMEOUT));
+    let _ = s.set_write_timeout(Some(AGENT_PROBE_TIMEOUT));
+    let Ok(body) = serde_json::to_vec(&nanosb_protocol::FsRequest::FsExists {
+        path: "/".to_string(),
+    }) else {
+        return false;
+    };
+    let mut frame = (body.len() as u32).to_le_bytes().to_vec();
+    frame.extend_from_slice(&body);
+    if s.write_all(&frame).is_err() {
+        return false;
+    }
+    let mut len = [0u8; 4];
+    s.read_exact(&mut len).is_ok()
+}
+
+/// Wait for the guest exec agent behind `exec.sock` to answer
+/// ([`guest_agent_answers`]), up to `cap`, checking `vm_exited` and
+/// `stopped` on every poll so a VM that dies during boot, or a stop, ends
+/// the wait at once.
 fn wait_for_guest_exec(
     config: &runtime::config::SandboxConfig,
     sandbox_dir: &Path,
     cap: Duration,
     vm_exited: &dyn Fn() -> bool,
+    stopped: &dyn Fn() -> bool,
 ) -> GuestWait {
     if config.vsock_socket.is_none() {
         return GuestWait::Ready;
     }
     let exec_sock = sandbox_dir.join("exec.sock");
     let deadline = Instant::now() + cap;
-    // A stale socket file from the previous VM may still exist, so probe with a
-    // real connect instead of an existence check.
+    // A stale socket file from the previous VM may still exist, and the
+    // VM's own end accepts before the agent runs: probe with a round trip.
     loop {
-        if std::os::unix::net::UnixStream::connect(&exec_sock).is_ok() {
+        if guest_agent_answers(&exec_sock) {
             return GuestWait::Ready;
         }
         if vm_exited() {
             return GuestWait::VmExited;
+        }
+        if stopped() {
+            return GuestWait::Stopped;
         }
         if Instant::now() > deadline {
             warn!(
@@ -1953,9 +2071,13 @@ mod tests {
                 .unwrap(),
         );
         let t0 = Instant::now();
-        let r = wait_for_guest_exec(&guest_config(), &dir, GUEST_WAIT, &|| {
-            vm.lock().unwrap().try_wait().unwrap().is_some()
-        });
+        let r = wait_for_guest_exec(
+            &guest_config(),
+            &dir,
+            GUEST_WAIT,
+            &|| vm.lock().unwrap().try_wait().unwrap().is_some(),
+            &|| false,
+        );
         assert_eq!(r, GuestWait::VmExited);
         assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
         let _ = std::fs::remove_dir_all(dir);
@@ -1964,18 +2086,133 @@ mod tests {
     #[test]
     fn a_vm_that_runs_waits_for_its_agent_up_to_the_cap() {
         let dir = guest_dir("cap");
-        let r = wait_for_guest_exec(&guest_config(), &dir, Duration::from_millis(300), &|| false);
+        let r = wait_for_guest_exec(
+            &guest_config(),
+            &dir,
+            Duration::from_millis(300),
+            &|| false,
+            &|| false,
+        );
+        assert_eq!(r, GuestWait::TimedOut);
+        // The VM's end of the socket accepts and closes while the agent is
+        // not up (as libkrun does): not ready.
+        let listener = UnixListener::bind(dir.join("exec.sock")).unwrap();
+        let closer = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            drop(s);
+            listener
+        });
+        let r = wait_for_guest_exec(
+            &guest_config(),
+            &dir,
+            Duration::from_millis(300),
+            &|| false,
+            &|| false,
+        );
         assert_eq!(r, GuestWait::TimedOut);
         // An agent that answers ends the wait as ready; no vsock: nothing to wait for.
-        let _listener = UnixListener::bind(dir.join("exec.sock")).unwrap();
-        let r = wait_for_guest_exec(&guest_config(), &dir, GUEST_WAIT, &|| true);
+        drop(closer.join().unwrap());
+        std::fs::remove_file(dir.join("exec.sock")).unwrap();
+        let listener = UnixListener::bind(dir.join("exec.sock")).unwrap();
+        let agent = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut len = [0u8; 4];
+            s.read_exact(&mut len).unwrap();
+            let mut body = vec![0u8; u32::from_le_bytes(len) as usize];
+            s.read_exact(&mut body).unwrap();
+            assert!(String::from_utf8_lossy(&body).contains("fs_exists"));
+            let reply = br#"{"type":"fs_exists","exists":true}"#;
+            s.write_all(&(reply.len() as u32).to_le_bytes()).unwrap();
+            s.write_all(reply).unwrap();
+        });
+        let r = wait_for_guest_exec(&guest_config(), &dir, GUEST_WAIT, &|| true, &|| true);
         assert_eq!(r, GuestWait::Ready);
+        agent.join().unwrap();
         let mut plain = guest_config();
         plain.vsock_socket = None;
         assert_eq!(
-            wait_for_guest_exec(&plain, &dir, GUEST_WAIT, &|| true),
+            wait_for_guest_exec(&plain, &dir, GUEST_WAIT, &|| true, &|| false),
             GuestWait::Ready
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A guest whose agent never answers (no `exec.sock` listener): the
+    /// control socket still answers `status` and `kill` while the supervisor
+    /// waits, the kill ends the wait at once, and without one the wait ends
+    /// at the cap (the start then fails, see `vm_log::timeout_reason`).
+    #[test]
+    fn a_guest_that_never_answers_keeps_the_control_socket_served() {
+        use std::io::BufRead;
+        let dir = guest_dir("silent");
+        write_state(
+            &dir,
+            &SupervisorState {
+                sandbox_name: "box".into(),
+                state: SandboxState::Starting,
+                pid: None,
+                exit_code: None,
+                started_at: "t".into(),
+                config_hash: "h".into(),
+                exited_at_ms: None,
+                supervisor_pid: Some(std::process::id() as i32),
+                boot: None,
+                failure: None,
+            },
+        );
+        let ctl = Arc::new(boot_control::BootControl {
+            sandbox_dir: dir.clone(),
+            sandbox_name: "box".into(),
+            stop_requested: Arc::new(AtomicBool::new(false)),
+            force_stop: Arc::new(AtomicBool::new(false)),
+            booting: AtomicBool::new(true),
+        });
+        let server = boot_control::spawn(boot_control::bind(&dir).unwrap(), ctl.clone());
+
+        // No stop: the wait runs to its cap.
+        let t0 = Instant::now();
+        let r = wait_for_guest_exec(
+            &guest_config(),
+            &dir,
+            Duration::from_millis(400),
+            &|| false,
+            &|| ctl.stop_requested(),
+        );
+        assert_eq!(r, GuestWait::TimedOut);
+        assert!(t0.elapsed() >= Duration::from_millis(400));
+
+        // A client asks for the state, then kills, while the wait runs.
+        let sock = dir.join("control.sock");
+        let client = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let s = UnixStream::connect(&sock).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut w = s.try_clone().unwrap();
+            let mut r = BufReader::new(s);
+            let mut ask = |line: &str| {
+                w.write_all(format!("{line}\n").as_bytes()).unwrap();
+                let mut resp = String::new();
+                r.read_line(&mut resp).unwrap();
+                resp
+            };
+            (
+                ask(r#"{"type":"status"}"#),
+                ask(r#"{"type":"stop","force":true}"#),
+            )
+        });
+        let t0 = Instant::now();
+        let r = wait_for_guest_exec(&guest_config(), &dir, GUEST_WAIT, &|| false, &|| {
+            ctl.stop_requested()
+        });
+        assert_eq!(r, GuestWait::Stopped);
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+        let (status, stop) = client.join().unwrap();
+        assert!(status.contains("\"starting\""), "{status}");
+        assert!(stop.contains("\"ok\""), "{stop}");
+        assert!(ctl.force_stop.load(Ordering::SeqCst));
+
+        ctl.booting.store(false, Ordering::SeqCst);
+        server.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

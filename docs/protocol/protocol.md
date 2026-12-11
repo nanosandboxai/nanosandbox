@@ -21,7 +21,10 @@ resolution. One transport carries everything: `exec_stream`, `attach`,
 - **Socket:** a Unix stream socket. Three well-known socket files are defined in
   `crates/protocol/src/lib.rs`:
   - `control.sock` — per-sandbox control socket, relative to a sandbox's state
-    directory.
+    directory. It is served from the moment the supervisor writes `starting`;
+    until the guest agent answers only `ping`, `status` and `stop` / `kill` /
+    `remove` / `drain` are served, every other verb answers `invalid_state`
+    ("… is starting") (see `docs/runtime-capability-contract.md` §3.1).
   - `exec.sock` — per-sandbox exec bridge socket.
   - `helper.sock` — the global helper daemon socket, relative to
     `$HOME/.nanosandbox`.
