@@ -21,6 +21,8 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       ipc.actions.push([name, "stop-and-remove"]);
       if (`${name}:stop-and-remove` === ipc.fail) throw { code: "Conflict", message: `${name} is still stopping, so it was not removed. Try again in a moment.` };
     },
+    // The core's answer: only `web` has a clone to save.
+    sandboxesProjectWork: async (names: string[]) => names.filter((n) => n === "web"),
     sandboxesPruneStopped: async () => {
       ipc.pruned += 1;
       return { removed: ["old"], failed: [] };
@@ -234,7 +236,7 @@ describe("nsb-sandboxes", () => {
     ipc.actions.length = 0;
     ipc.fail = "busy:stop-and-remove";
     noticeStore.reset();
-    const el = await mount([row("web", "running", { project: "/src/web" }), row("old", "stopped"), row("busy", "running"), row("db", "running")]);
+    const el = await mount([row("web", "running"), row("old", "stopped"), row("busy", "running"), row("db", "running")]);
     const root = el.shadowRoot;
     const boxes = () => [...(root?.querySelectorAll<HTMLElement & { checked: boolean; indeterminate: boolean; label: string }>("nsb-checkbox") ?? [])];
     expect(boxes().map((b) => b.label)).toEqual(["Select all sandboxes", "Select web", "Select old", "Select busy", "Select db"]);
@@ -269,7 +271,7 @@ describe("nsb-sandboxes", () => {
     await el.updateComplete;
 
     click(el, ".selbar nsb-button", "Delete");
-    await el.updateComplete;
+    await vi.waitFor(() => expect(confirmDialog(el)?.open).toBe(true));
     const c = confirmDialog(el);
     expect([c?.open, c?.heading, c?.tone]).toEqual([true, "Delete 3 sandboxes?", "danger"]);
     expect(c?.textContent).toContain(
@@ -362,6 +364,23 @@ describe("nsb-sandboxes", () => {
     const drawer = el.shadowRoot?.querySelector("nsb-sandbox-drawer");
     await (drawer as unknown as { updateComplete: Promise<boolean> }).updateComplete;
     expect(drawer?.shadowRoot?.querySelector<HTMLButtonElement>("button.primary")?.disabled).toBe(true);
+    el.remove();
+  });
+
+  it("single_remove_stays_busy_and_keeps_a_refusal", async () => {
+    ipc.actions.length = 0;
+    ipc.fail = "web:stop-and-remove";
+    const el = await mount([row("web", "running")]);
+    el.requestAction("web", "remove");
+    await el.updateComplete;
+    const c = confirmDialog(el);
+    const go = [...(c?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Remove");
+    go?.click();
+    await el.updateComplete;
+    expect(c?.querySelector('[role="status"]')?.textContent).toBe("Stopping…");
+    await vi.waitFor(() => expect(c?.querySelector('[role="alert"]')?.textContent).toContain("still stopping"));
+    expect([c?.open, ipc.actions]).toEqual([true, [["web", "stop-and-remove"]]]);
+    ipc.fail = "";
     el.remove();
   });
 });

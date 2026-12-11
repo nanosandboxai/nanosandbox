@@ -170,6 +170,11 @@ export function sandboxStopAndRemove(name: string): Promise<void> {
   return call<void>("sandbox_stop_and_remove", { name });
 }
 
+/** Which of `names` have project work a remove saves first (a pane's clone, or one their config names). */
+export function sandboxesProjectWork(names: string[]): Promise<string[]> {
+  return call<string[]>("sandboxes_project_work", { names });
+}
+
 export function sandboxesPruneStopped(): Promise<PruneReport> {
   return call<PruneReport>("sandboxes_prune_stopped");
 }

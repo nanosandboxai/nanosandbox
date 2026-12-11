@@ -517,14 +517,22 @@ for the controls):
   `desktop/src-tauri/src/remove.rs`) stops a sandbox that is not stopped
   (running, starting, paused), waits until the runtime reports it stopped
   (at most 30 s; past that it removes nothing and says "… is still stopping,
-  so it was not removed. Try again in a moment."), then saves its project
+  so it was not removed. Try again in a moment."), confirms with a fresh
+  state query that it stopped (the client's wait takes a dropped connection
+  as "stopped"; if the runtime cannot be reached or still reports it
+  running, nothing is saved or removed: "Couldn't confirm that … stopped"),
+  then saves its project
   work with the `/kill` teardown (auto-commit, fetch back to the source
   repo's `refs/nanosb/<id>`, remove the clone): a pane's clone, or the clones
   its saved `config.json` / `deploy.json` names (the orphan scan's evidence;
   a clone a TUI session has open refuses). Only then is it removed and its
-  panes closed. A failed save keeps the sandbox and its clone. The confirm
+  panes closed. A failed save keeps the sandbox and its clone. A sandbox the
+  runtime no longer knows is already gone: its work is still saved, its
+  panes closed and its env forgotten, and it counts as removed. The confirm
   says "Project work is saved to its branch first." when a selected sandbox
-  has a project. One [notification](#notifications) reports
+  has a clone (a pane's, or one its config names; `sandboxes_project_work`).
+  The row's Remove stays open and busy too ("Stopping…" for a sandbox that
+  is not stopped) and keeps a refusal in the dialog. One [notification](#notifications) reports
   the result, e.g. "2 sandboxes removed, 1 failed" with each failure's plain
   reason and each skipped row (success when nothing failed, a warning when
   some did, an error when none went; Copy details has the raw errors).

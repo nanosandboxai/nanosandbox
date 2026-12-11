@@ -4,9 +4,10 @@ use std::process::Command;
 
 use crate::store::NewPane;
 
-/// Records the calls in order; the wait answers as configured.
+/// Records the calls in order. `state` answers from a script (the last
+/// answer repeats); the wait answers as configured.
 struct FakeOps {
-    state: SandboxRowState,
+    answers: RefCell<Vec<Result<SandboxRowState, ApiError>>>,
     calls: RefCell<Vec<String>>,
     stop_fails: bool,
     /// The VM never stops within the wait.
@@ -14,9 +15,13 @@ struct FakeOps {
 }
 
 impl FakeOps {
+    /// Starts in `state`; once stopped, the runtime says so.
     fn new(state: SandboxRowState) -> Self {
+        Self::with_answers(vec![Ok(state), Ok(SandboxRowState::Stopped)])
+    }
+    fn with_answers(answers: Vec<Result<SandboxRowState, ApiError>>) -> Self {
         Self {
-            state,
+            answers: RefCell::new(answers),
             calls: RefCell::new(Vec::new()),
             stop_fails: false,
             slow: false,
@@ -30,7 +35,12 @@ impl FakeOps {
 impl RemoveOps for FakeOps {
     fn state(&self, _: &str) -> Result<SandboxRowState, ApiError> {
         self.log("state");
-        Ok(self.state)
+        let mut a = self.answers.borrow_mut();
+        if a.len() > 1 {
+            a.remove(0)
+        } else {
+            a[0].clone()
+        }
     }
     fn stop(&self, _: &str) -> Result<(), ApiError> {
         self.log("stop");
@@ -53,7 +63,7 @@ impl RemoveOps for FakeOps {
     }
 }
 
-fn run(ops: &FakeOps, save_result: Result<(), String>) -> Result<(), ApiError> {
+fn run(ops: &FakeOps, save_result: Result<(), String>) -> Result<Removed, ApiError> {
     let calls = &ops.calls;
     let mut save = || {
         calls.borrow_mut().push("save".into());
@@ -62,20 +72,18 @@ fn run(ops: &FakeOps, save_result: Result<(), String>) -> Result<(), ApiError> {
     stop_and_remove(ops, "web", STOP_WAIT, &mut save)
 }
 
+const STOPPED_THEN_REMOVED: [&str; 6] = ["state", "stop", "wait 30s", "state", "save", "remove"];
+
 #[test]
-fn a_running_sandbox_is_stopped_waited_for_saved_then_removed() {
+fn a_running_sandbox_is_stopped_waited_for_confirmed_saved_then_removed() {
     for state in [
         SandboxRowState::Running,
         SandboxRowState::Starting,
         SandboxRowState::Paused,
     ] {
         let ops = FakeOps::new(state);
-        run(&ops, Ok(())).unwrap();
-        assert_eq!(
-            *ops.calls.borrow(),
-            ["state", "stop", "wait 30s", "save", "remove"],
-            "{state:?}"
-        );
+        assert_eq!(run(&ops, Ok(())).unwrap(), Removed::Removed);
+        assert_eq!(*ops.calls.borrow(), STOPPED_THEN_REMOVED, "{state:?}");
     }
 }
 
@@ -90,6 +98,50 @@ fn a_stopped_sandbox_is_saved_then_removed_without_a_stop() {
             "{state:?}"
         );
     }
+}
+
+// The client's wait counts a transport error as "stopped" (a helper restart
+// mid-wait): the fresh query afterwards must confirm it, or nothing happens.
+#[test]
+fn a_stop_that_cannot_be_confirmed_saves_and_removes_nothing() {
+    for after in [
+        Err(ApiError::runtime_unavailable("helper restarting")),
+        Ok(SandboxRowState::Running),
+        Ok(SandboxRowState::Starting),
+    ] {
+        let ops = FakeOps::with_answers(vec![Ok(SandboxRowState::Running), after]);
+        let err = run(&ops, Ok(())).unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+        assert_eq!(
+            err.message,
+            "Couldn't confirm that web stopped, so nothing was saved or removed. Try again."
+        );
+        assert_eq!(*ops.calls.borrow(), ["state", "stop", "wait 30s", "state"]);
+    }
+}
+
+#[test]
+fn a_sandbox_already_gone_still_saves_its_work_and_counts_as_removed() {
+    let gone = || {
+        Err(ApiError::new(
+            ApiErrorCode::NotFound,
+            "no sandbox named 'web'",
+        ))
+    };
+    let ops = FakeOps::with_answers(vec![gone()]);
+    assert_eq!(run(&ops, Ok(())).unwrap(), Removed::AlreadyGone);
+    assert_eq!(*ops.calls.borrow(), ["state", "save"]);
+    // Gone while it was stopping.
+    let ops = FakeOps::with_answers(vec![Ok(SandboxRowState::Running), gone()]);
+    assert_eq!(run(&ops, Ok(())).unwrap(), Removed::AlreadyGone);
+    assert_eq!(
+        *ops.calls.borrow(),
+        ["state", "stop", "wait 30s", "state", "save"]
+    );
+    // Any other state error stops everything.
+    let ops = FakeOps::with_answers(vec![Err(ApiError::runtime_unavailable("down"))]);
+    assert!(run(&ops, Ok(())).is_err());
+    assert_eq!(*ops.calls.borrow(), ["state"]);
 }
 
 #[test]
@@ -197,6 +249,7 @@ fn removing_a_running_pane_sandbox_fetches_its_work_back_first() {
             "state",
             "stop",
             "wait 30s",
+            "state",
             "save (clone there: true)",
             "remove"
         ]
@@ -272,7 +325,10 @@ fn removing_a_sandbox_saves_the_clone_its_config_names() {
         save_config_clones(&scan, "web")
     })
     .unwrap();
-    assert_eq!(*ops.calls.borrow(), ["state", "stop", "wait 30s", "remove"]);
+    assert_eq!(
+        *ops.calls.borrow(),
+        ["state", "stop", "wait 30s", "state", "remove"]
+    );
     assert!(!clone.exists());
     assert!(work_fetched_back(&src, "b4e0aa11"));
 }

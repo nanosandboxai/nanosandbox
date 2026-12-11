@@ -3,7 +3,7 @@ import { live } from "lit/directives/live.js";
 import "@nanosandbox/ui/text-field";
 import type { ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
-import { sandboxAction, sandboxStopAndRemove, sandboxesPruneStopped } from "../ipc/client";
+import { sandboxAction, sandboxStopAndRemove, sandboxesProjectWork, sandboxesPruneStopped } from "../ipc/client";
 import { notify } from "../notices";
 import { errorText, humanError, notifyError } from "../errors";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
@@ -343,6 +343,14 @@ export class NsbSandboxes extends LitElement {
       backdrop-filter: blur(2px);
       -webkit-backdrop-filter: blur(2px);
     }
+    .notice {
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      background: rgba(241, 76, 76, 0.1);
+      color: var(--err);
+      overflow-wrap: anywhere;
+    }
     .empty {
       padding: 40px 16px;
       text-align: center;
@@ -418,12 +426,26 @@ export class NsbSandboxes extends LitElement {
       void this.run(`Could not ${ACTION_LABEL[action].toLowerCase()} ${name}`, () => sandboxAction(name, action));
       return;
     }
+    if (action === "remove") {
+      // The core stops and waits for a sandbox that is not stopped (its row
+      // may be stale), saves its project work, then removes it: the dialog
+      // stays busy meanwhile and keeps a refusal.
+      const stopped = this.rows.find((r) => r.name === name);
+      this.confirm = {
+        title: `${ACTION_LABEL[action]} ${name}?`,
+        body: "The sandbox and its state are deleted. This cannot be undone.",
+        label: ACTION_LABEL[action],
+        stay: true,
+        run: async (progress) => {
+          progress?.(stopped && !isStopped(stopped) ? "Stopping…" : "Removing…");
+          await sandboxStopAndRemove(name);
+        }
+      };
+      return;
+    }
     this.confirm = {
       title: `${ACTION_LABEL[action]} ${name}?`,
-      body:
-        action === "remove"
-          ? "The sandbox and its state are deleted. This cannot be undone."
-          : "The sandbox is stopped immediately without a graceful shutdown.",
+      body: "The sandbox is stopped immediately without a graceful shutdown.",
       label: ACTION_LABEL[action],
       run: () => sandboxAction(name, action)
     };
@@ -455,7 +477,7 @@ export class NsbSandboxes extends LitElement {
    * Confirm, then remove every ticked sandbox (running ones are stopped
    * first, as the confirm says) and report the result in one notification.
    */
-  requestBulkDelete(): void {
+  async requestBulkDelete(): Promise<void> {
     const rows = this.visibleRows.filter((r) => this.picked.includes(r.name));
     if (rows.length === 0) return;
     const names = rows.map((r) => r.name);
@@ -465,8 +487,11 @@ export class NsbSandboxes extends LitElement {
       running.length === 0
         ? ""
         : ` ${shortList(running)} ${running.length === 1 ? "is running: it is" : "are running: they are"} stopped first.`;
-    // The project clone's work is committed and fetched back before removal.
-    const saves = rows.some((r) => r.project !== null) ? " Project work is saved to its branch first." : "";
+    // A pane's clone or one the sandbox's config names is committed and
+    // fetched back before removal. If the core cannot tell, say so anyway
+    // (the save runs whenever there is a clone).
+    const withWork = await sandboxesProjectWork(names).catch((): string[] => names);
+    const saves = withWork.length > 0 ? " Project work is saved to its branch first." : "";
     this.confirm = {
       title: `Delete ${count(rows.length, SANDBOX)}?`,
       body: `${shortList(names)} ${one ? "is" : "are"} removed with ${one ? "its" : "their"} state.${stops}${saves} This cannot be undone.`,
@@ -602,7 +627,7 @@ export class NsbSandboxes extends LitElement {
         <h2>Sandboxes</h2>
         <span class="sub">${this.rows.length} total · ${runningCount(this.rows)} running</span>
         <div class="r">
-          ${renderSelectBar(this.picked.length, () => this.requestBulkDelete(), () => (this.picked = []))}
+          ${renderSelectBar(this.picked.length, () => void this.requestBulkDelete(), () => (this.picked = []))}
           <button class="btn" ?disabled=${stopped === 0} @click=${() => this.requestPrune()}>Prune stopped</button>
         </div>
       </div>

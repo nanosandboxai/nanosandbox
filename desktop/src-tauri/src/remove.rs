@@ -42,6 +42,26 @@ pub fn still_stopping(name: &str) -> ApiError {
     )
 }
 
+/// The refusal when the stop cannot be confirmed afterwards (the runtime
+/// went away mid-wait, or still reports the sandbox as running).
+pub fn not_confirmed(name: &str) -> ApiError {
+    ApiError::new(
+        ApiErrorCode::Conflict,
+        format!(
+            "Couldn't confirm that {name} stopped, so nothing was saved or removed. Try again."
+        ),
+    )
+}
+
+/// How a remove ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removed {
+    /// Removed by the runtime.
+    Removed,
+    /// The runtime no longer knows it; its project work was still saved.
+    AlreadyGone,
+}
+
 /// Whether `state` is one the runtime can remove without stopping first.
 pub fn is_stopped(state: SandboxRowState) -> bool {
     matches!(state, SandboxRowState::Stopped | SandboxRowState::Error)
@@ -94,25 +114,43 @@ pub fn save_config_clones(scan: &CloneScan<'_>, name: &str) -> Result<(), String
     Ok(())
 }
 
-/// Stop `name` (unless it is stopped), wait for it, save its project work
-/// with `save`, then remove it. Nothing is removed when the stop times out
-/// or fails, or when saving the work fails.
+/// Stop `name` (unless it is stopped), wait for it, **confirm** with a fresh
+/// state query that it stopped (the client's wait counts any transport
+/// error as stopped: a helper restart mid-wait must not pass), save its
+/// project work with `save`, then remove it. Nothing is saved or removed
+/// when the stop fails, times out or cannot be confirmed; nothing is removed
+/// when saving fails. A sandbox the runtime no longer knows (`NotFound`) is
+/// already gone: its work is still saved and nothing is removed.
 pub fn stop_and_remove(
     ops: &dyn RemoveOps,
     name: &str,
     timeout: Duration,
     save: &mut dyn FnMut() -> Result<(), String>,
-) -> Result<(), ApiError> {
-    if !is_stopped(ops.state(name)?) {
-        ops.stop(name)?;
-        ops.wait_stopped(name, timeout)?;
-    }
+) -> Result<Removed, ApiError> {
+    let gone = match ops.state(name) {
+        Ok(s) if is_stopped(s) => false,
+        Ok(_) => {
+            ops.stop(name)?;
+            ops.wait_stopped(name, timeout)?;
+            match ops.state(name) {
+                Ok(s) if is_stopped(s) => false,
+                Err(e) if e.code == ApiErrorCode::NotFound => true,
+                _ => return Err(not_confirmed(name)),
+            }
+        }
+        Err(e) if e.code == ApiErrorCode::NotFound => true,
+        Err(e) => return Err(e),
+    };
     save().map_err(|why| {
         ApiError::internal(format!(
             "{name} was stopped, but saving its project work failed: {why}. The sandbox and its clone were kept."
         ))
     })?;
-    ops.remove(name)
+    if gone {
+        return Ok(Removed::AlreadyGone);
+    }
+    ops.remove(name)?;
+    Ok(Removed::Removed)
 }
 
 /// [`RemoveOps`] over the runtime helper.

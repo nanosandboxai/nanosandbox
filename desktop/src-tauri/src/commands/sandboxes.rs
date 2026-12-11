@@ -172,7 +172,6 @@ pub(crate) fn remove_sandbox(
     name: &str,
 ) -> Result<(), ApiError> {
     use crate::commands::workspace::Workspace;
-    use crate::persist::{desktop_dir, read_recent_projects, RECENT_FILE};
     use crate::remove::{
         save_config_clones, save_pane_work, stop_and_remove, CloneScan, ProtocolOps, STOP_WAIT,
     };
@@ -190,9 +189,7 @@ pub(crate) fn remove_sandbox(
     let mut save = || -> Result<(), String> {
         save_pane_work(&ws, &pane_ids)?;
         let home = nanosb_host::supervisor::nanosb_home();
-        let mut projects = ws.known_projects();
-        projects.extend(label_project.iter().map(std::path::PathBuf::from));
-        projects.extend(read_recent_projects(&desktop_dir(&home).join(RECENT_FILE)));
+        let projects = scan_projects(&ws, label_project.as_deref());
         let scan = CloneScan {
             sandboxes_root: &home.join("sandboxes"),
             projects: &projects,
@@ -212,6 +209,67 @@ pub(crate) fn remove_sandbox(
         super::workspace::emit(app);
     }
     Ok(())
+}
+
+/// Source repos a sandbox's clones may belong to: the panes', its
+/// `nanosb.project` label, the recent projects.
+fn scan_projects(
+    ws: &crate::commands::workspace::Workspace,
+    label: Option<&str>,
+) -> Vec<std::path::PathBuf> {
+    use crate::persist::{desktop_dir, read_recent_projects, RECENT_FILE};
+    let home = nanosb_host::supervisor::nanosb_home();
+    let mut projects = ws.known_projects();
+    projects.extend(label.map(std::path::PathBuf::from));
+    projects.extend(read_recent_projects(&desktop_dir(&home).join(RECENT_FILE)));
+    projects
+}
+
+/// Which of `names` have project work a remove saves first: a pane's clone,
+/// or a clone their saved config names (the bulk-delete confirm says so).
+#[tauri::command]
+pub async fn sandboxes_project_work(
+    app: AppHandle,
+    names: Vec<String>,
+) -> Result<Vec<String>, ApiError> {
+    use crate::commands::workspace::Workspace;
+    blocking(move || {
+        let (client, _) = connect(&app)?;
+        let rows = rows_from_infos(&client.list(true)?);
+        let ws = app.state::<Workspace>();
+        let panes = ws.panes();
+        let referenced = ws.referenced_clones();
+        let root = nanosb_host::supervisor::sandboxes_root();
+        Ok(names
+            .into_iter()
+            .filter(|name| {
+                let pane_clone = panes.iter().filter(|p| &p.sandbox == name).any(|p| {
+                    ws.with_project(p.id, |pp| {
+                        pp.is_some_and(|pp| pp.mount.worktree_base.is_some())
+                    })
+                    // Err only when the pane closed meanwhile: it holds no clone.
+                    .is_ok_and(|has| has)
+                });
+                pane_clone || {
+                    let label = rows
+                        .iter()
+                        .find(|r| &r.name == name)
+                        .and_then(|r| r.project.clone());
+                    let projects = scan_projects(&ws, label.as_deref());
+                    // An unreadable config counts as having work: say it is saved.
+                    crate::remove::clones_of_sandbox(
+                        &root,
+                        name,
+                        &projects,
+                        &referenced,
+                        &sandbox::project::clones_dir,
+                    )
+                    .map_or(true, |c| !c.is_empty())
+                }
+            })
+            .collect())
+    })
+    .await
 }
 
 /// Remove one sandbox the safe way (bulk delete): see [`remove_sandbox`].

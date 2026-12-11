@@ -540,6 +540,9 @@ class StubBackend {
       case "pty_close":
       case "plugin:opener|open_url":
         return null;
+      case "sandboxes_project_work":
+        // The stub's sandboxes with a project have a clone to save.
+        return (Array.isArray(args.names) ? args.names : []).filter((n) => this.rows.some((r) => r.name === n && r.project !== null));
       case "sandbox_stop_and_remove":
         // A VM that does not stop within the wait is not removed (the bulk
         // delete's partial failure, e2e/bulk.spec.ts).
