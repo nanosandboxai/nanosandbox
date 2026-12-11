@@ -65,7 +65,7 @@ fn pane_clone(ws: &Workspace, pane: Option<&crate::store::Pane>) -> PaneClone {
 
 /// Broadcast `settings.json` after an app-wide change (even a half-done one).
 fn settings_changed(app: &AppHandle) {
-    super::prefs::emit_settings(app, &app.state::<SettingsStore>().get());
+    super::prefs::emit_settings(app);
 }
 
 /// Delete `sandbox`'s saved environment (file and keychain entries): the

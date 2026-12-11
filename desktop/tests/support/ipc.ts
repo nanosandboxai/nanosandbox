@@ -4,6 +4,9 @@
 // stubbing `../src/ipc/client` with `vi.mock` instead.
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import type { ApiError } from "../../src/ipc/bindings/ApiError";
+import type { Settings } from "../../src/ipc/bindings/Settings";
+import type { SavedSettings } from "../../src/ipc/bindings/SavedSettings";
+import type { SettingsView } from "../../src/ipc/bindings/SettingsView";
 
 /** One answer per IPC command; the value (or a returned promise) is what `invoke` resolves to. */
 export type IpcHandlers = Record<string, (args: Record<string, unknown>) => unknown>;
@@ -26,4 +29,18 @@ export function stubIpc(handlers: IpcHandlers): void {
 export function clearIpc(): void {
   clearMocks();
   ipcCalls.length = 0;
+}
+
+/** The fakes' save counter (the core's `SettingsStore` revision), shared by every test. */
+let settingsRevision = 0;
+
+/** What a fake `settings_set` answers: `settings` under the next revision. */
+export function savedSettings(settings: Settings): SavedSettings {
+  settingsRevision += 1;
+  return { revision: settingsRevision, settings };
+}
+
+/** What a fake `settings_get` answers: `settings` at the latest revision. */
+export function settingsView(settings: Settings, notices: string[] = [], readOnly = false): SettingsView {
+  return { settings, notices, read_only: readOnly, revision: settingsRevision };
 }

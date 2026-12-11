@@ -3,6 +3,7 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { call } from "./client";
 import type { Settings } from "./bindings/Settings";
+import type { SavedSettings } from "./bindings/SavedSettings";
 import type { SettingsView } from "./bindings/SettingsView";
 import type { ProviderKeys } from "./bindings/ProviderKeys";
 import type { StorageSummary } from "./bindings/StorageSummary";
@@ -18,17 +19,17 @@ export function settingsGet(): Promise<SettingsView> {
   return call<SettingsView>("settings_get");
 }
 
-/** Apply `patch` (validated and saved by the app); returns the new settings. */
-export function settingsSet(patch: SettingsPatch): Promise<Settings> {
-  return call<Settings>("settings_set", { patch });
+/** Apply `patch` (validated and saved by the app); returns the new settings and their revision. */
+export function settingsSet(patch: SettingsPatch): Promise<SavedSettings> {
+  return call<SavedSettings>("settings_set", { patch });
 }
 
 /** Broadcast by the core after every saved change (prefs.rs `SETTINGS_EVENT`). */
 export const SETTINGS_SAVED_EVENT = "app://settings";
 
-/** Call `cb` with the settings the core saved (`settings_set`, `key_add`, `key_delete`). */
-export function onSettingsSaved(cb: (s: Settings) => void): Promise<UnlistenFn> {
-  return listen<Settings>(SETTINGS_SAVED_EVENT, (event) => cb(event.payload));
+/** Call `cb` with the settings the core saved (`settings_set`, `key_add`, `key_delete`) and their revision. */
+export function onSettingsSaved(cb: (s: SavedSettings) => void): Promise<UnlistenFn> {
+  return listen<SavedSettings>(SETTINGS_SAVED_EVENT, (event) => cb(event.payload));
 }
 
 // ── provider keys (names and sources only; a value only travels to Rust) ──

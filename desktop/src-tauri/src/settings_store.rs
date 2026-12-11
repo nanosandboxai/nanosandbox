@@ -322,6 +322,22 @@ pub struct SettingsView {
     /// The file was written by a newer app (a higher `version`): its known
     /// values are used, but this app never writes it.
     pub read_only: bool,
+    /// How many saves this app made since it started (see [`SavedSettings`]).
+    #[ts(type = "number")]
+    pub revision: u64,
+}
+
+/// The settings after a save, numbered: what `settings_set` returns and
+/// what `app://settings` broadcasts. The revision grows by one with every
+/// save (from 0 at launch), so a page that gets the response and the
+/// broadcasts in any order keeps the highest and never goes back to an
+/// older state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SavedSettings {
+    #[ts(type = "number")]
+    pub revision: u64,
+    pub settings: Settings,
 }
 
 // ── Validation ────────────────────────────────────────────────────────────
@@ -686,6 +702,7 @@ pub fn load(file: &Path) -> SettingsView {
         settings: Settings::default(),
         notices: notice.into_iter().collect(),
         read_only: false,
+        revision: 0,
     };
     let bytes = match std::fs::read(file) {
         Ok(b) => b,
@@ -717,6 +734,7 @@ pub fn load(file: &Path) -> SettingsView {
         settings,
         notices,
         read_only: newer.is_some(),
+        revision: 0,
     }
 }
 
@@ -858,6 +876,15 @@ impl SettingsStore {
         self.lock().settings.clone()
     }
 
+    /// The settings with their revision, read together.
+    pub fn saved(&self) -> SavedSettings {
+        let cur = self.lock();
+        SavedSettings {
+            revision: cur.revision,
+            settings: cur.settings.clone(),
+        }
+    }
+
     /// Apply `patch`, write the file, and return the new settings. Load
     /// notices are cleared once the user saves (the file now holds valid
     /// values).
@@ -888,6 +915,7 @@ impl SettingsStore {
         })?;
         cur.settings = next.clone();
         cur.notices.clear();
+        cur.revision += 1;
         Ok(next)
     }
 }

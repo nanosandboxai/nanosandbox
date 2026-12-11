@@ -4,6 +4,7 @@
 // terminals, the theme and the New sandbox sheet can follow.
 import { errorText } from "./errors";
 import type { Settings } from "./ipc/bindings/Settings";
+import type { SavedSettings } from "./ipc/bindings/SavedSettings";
 import type { TerminalSettings } from "./ipc/bindings/TerminalSettings";
 
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -25,6 +26,12 @@ export function defaultSettings(): Settings {
 }
 
 let current: Settings = defaultSettings();
+/**
+ * The core's revision of {@link current} (`SavedSettings.revision`, one more
+ * per save); -1 before anything was read. A response or broadcast with a
+ * lower one is older than what is shown and is dropped.
+ */
+let revision = -1;
 let loadNotices: string[] = [];
 let readOnly = false;
 
@@ -51,9 +58,13 @@ function announce(): void {
 export async function loadSettings(): Promise<Settings> {
   try {
     const view = await settingsGet();
-    current = view.settings;
-    loadNotices = view.notices;
     readOnly = view.read_only;
+    // A broadcast may already have brought a newer save.
+    if (view.revision >= revision) {
+      current = view.settings;
+      revision = view.revision;
+      loadNotices = view.notices;
+    }
   } catch (err) {
     loadNotices = [`Could not read the settings, using the built-in ones: ${errorText(err)}`];
     console.warn(`nanosb: ${loadNotices[0]}`);
@@ -62,26 +73,37 @@ export async function loadSettings(): Promise<Settings> {
   return current;
 }
 
-/** Save `patch` (the app validates it); rejects with the app's error, changing nothing. */
-export async function patchSettings(patch: SettingsPatch): Promise<Settings> {
-  current = await settingsSet(patch);
+/**
+ * Take a save the core reports (a `settings_set` response or an
+ * `app://settings` broadcast; the two arrive in either order): only one
+ * newer than what is shown replaces it, and is announced once.
+ */
+function applySaved(saved: SavedSettings): void {
+  if (saved.revision <= revision) return;
+  current = saved.settings;
+  revision = saved.revision;
   loadNotices = [];
   announce();
+}
+
+/**
+ * Save `patch` (the app validates it); rejects with the app's error,
+ * changing nothing. Resolves with the newest settings shown (a later save
+ * may already have replaced this one's).
+ */
+export async function patchSettings(patch: SettingsPatch): Promise<Settings> {
+  applySaved(await settingsSet(patch));
   return current;
 }
 
 /**
  * Follow every save the core broadcasts (`app://settings`): also the ones
  * this page did not make through {@link patchSettings}, such as Settings →
- * Provider keys' `key_add` / `key_delete` changing `keys.custom`. Each one
- * replaces the current value and is announced. Call once at startup.
+ * Provider keys' `key_add` / `key_delete` changing `keys.custom`. Each newer
+ * one replaces the current value and is announced. Call once at startup.
  */
 export function followSavedSettings(): Promise<UnlistenFn> {
-  return onSettingsSaved((s) => {
-    current = s;
-    loadNotices = [];
-    announce();
-  });
+  return onSettingsSaved(applySaved);
 }
 
 /** Call `cb` on every change; returns the unsubscribe. */
@@ -94,6 +116,7 @@ export function onSettings(cb: (s: Settings) => void): () => void {
 /** For tests: put the module back to the built-ins. */
 export function resetSettingsForTests(value: Settings = defaultSettings()): void {
   current = value;
+  revision = -1;
   loadNotices = [];
   readOnly = false;
 }

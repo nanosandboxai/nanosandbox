@@ -4,7 +4,7 @@ import type { Settings } from "../src/ipc/bindings/Settings";
 import type { SettingsSnapshot } from "../src/ipc/bindings/SettingsSnapshot";
 import type { RuntimeInfo } from "../src/ipc/bindings/RuntimeInfo";
 import { bootstrapFixture } from "./fixtures";
-import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
+import { clearIpc, ipcCalls, savedSettings, settingsView, stubIpc } from "./support/ipc";
 import "../src/components/nsb-settings";
 import type { NsbSettings } from "../src/components/nsb-settings";
 import { SOURCE_LABEL, lastRestartText, pathRows, sourceLabel } from "../src/components/nsb-settings-storage";
@@ -75,7 +75,7 @@ function backend(over: Partial<Backend> = {}): Backend {
       if (b.revealError) throw b.revealError;
       return null;
     },
-    settings_get: () => ({ settings: b.settings, notices: [] }),
+    settings_get: () => settingsView(b.settings),
     runtime_info: (args) => {
       b.infoFresh.push(args.fresh);
       if (!b.info) throw { code: "Unsupported", message: "runtime_info is not stubbed" };
@@ -105,7 +105,7 @@ function backend(over: Partial<Backend> = {}): Backend {
         // Like the app: `shortcuts` replaces the whole map.
         shortcuts: p.shortcuts === undefined ? b.settings.shortcuts : (p.shortcuts ?? {})
       };
-      return b.settings;
+      return savedSettings(b.settings);
     },
     agents_catalog: () => CATALOG,
     env_vars_get: () => ({ vars: [], store: "macOS Keychain", import_login_shell: false, login_shell: { ran: false, imported: [], error: null } }),
@@ -539,7 +539,7 @@ describe("read-only settings", () => {
   it("says_changes_cannot_be_saved_when_a_newer_app_wrote_the_file", async () => {
     const b = backend();
     stubIpc({
-      settings_get: () => ({ settings: b.settings, notices: ["Settings were saved by a newer Nanosandbox"], read_only: true }),
+      settings_get: () => settingsView(b.settings, ["Settings were saved by a newer Nanosandbox"], true),
       settings_snapshot: () => SNAP,
       agents_catalog: () => CATALOG
     });

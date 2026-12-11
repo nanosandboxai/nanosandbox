@@ -10,4 +10,8 @@ export type SettingsView = { settings: Settings, notices: Array<string>,
  * The file was written by a newer app (a higher `version`): its known
  * values are used, but this app never writes it.
  */
-read_only: boolean, };
+read_only: boolean, 
+/**
+ * How many saves this app made since it started (see [`SavedSettings`]).
+ */
+revision: number, };

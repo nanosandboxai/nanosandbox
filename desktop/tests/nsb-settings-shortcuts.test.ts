@@ -2,7 +2,7 @@
 // rows, rebinding, conflicts, reset and the locked keys.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Settings } from "../src/ipc/bindings/Settings";
-import { clearIpc, stubIpc } from "./support/ipc";
+import { clearIpc, savedSettings, settingsView, stubIpc } from "./support/ipc";
 import { setPlatform } from "./fixtures";
 import "../src/components/nsb-settings-shortcuts";
 import "../src/components/nsb-split-button";
@@ -23,12 +23,12 @@ function backend(initial: Settings["shortcuts"] = {}): { patches: unknown[] } {
   resetSettingsForTests(value);
   const patches: unknown[] = [];
   stubIpc({
-    settings_get: () => ({ settings: value, notices: [] }),
+    settings_get: () => settingsView(value),
     settings_set: (a) => {
       patches.push(a.patch);
       const p = a.patch as { shortcuts?: Settings["shortcuts"] | null };
       value = { ...value, shortcuts: p.shortcuts ?? {} };
-      return value;
+      return savedSettings(value);
     }
   });
   return { patches };
@@ -225,11 +225,11 @@ describe("keyboard shortcuts section", () => {
     const patches: unknown[] = [];
     resetSettingsForTests({ ...defaultSettings(), shortcuts: {} });
     stubIpc({
-      settings_get: () => ({ settings: settings(), notices: [] }),
+      settings_get: () => settingsView(settings()),
       settings_set: (a) => {
         patches.push(a.patch);
         return new Promise((resolve) => {
-          release = () => resolve({ ...defaultSettings(), shortcuts: (a.patch as { shortcuts: Settings["shortcuts"] }).shortcuts });
+          release = () => resolve(savedSettings({ ...defaultSettings(), shortcuts: (a.patch as { shortcuts: Settings["shortcuts"] }).shortcuts }));
         });
       }
     });

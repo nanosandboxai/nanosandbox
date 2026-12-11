@@ -507,3 +507,30 @@ fn a_shortcuts_patch_replaces_the_map_and_refuses_bad_syntax() {
     // settings_set's generic patch takes shortcuts.
     assert!(generic_patch(&cur, &json!({"shortcuts": {"zoom": "Meta+KeyZ"}})).is_ok());
 }
+
+#[test]
+fn every_save_gets_a_higher_revision_and_a_failed_one_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::open(dir.path().join("settings.json"));
+    assert_eq!(store.view().revision, 0);
+    assert_eq!(store.saved().revision, 0);
+    store
+        .update(&json!({"terminal": {"font_size": 14}}))
+        .unwrap();
+    store
+        .update(&json!({"terminal": {"font_size": 16}}))
+        .unwrap();
+    let saved = store.saved();
+    assert_eq!(saved.revision, 2);
+    assert_eq!(saved.settings.terminal.font_size, 16);
+    assert_eq!(store.view().revision, 2);
+    // A refused value changes nothing, the revision included.
+    store
+        .update(&json!({"terminal": {"font_size": 1}}))
+        .unwrap_err();
+    assert_eq!(store.saved().revision, 2);
+    // Sent as `{revision, settings}` (the broadcast and `settings_set`).
+    let json = serde_json::to_value(&saved).unwrap();
+    assert_eq!(json["revision"], json!(2));
+    assert_eq!(json["settings"]["terminal"]["font_size"], json!(16));
+}

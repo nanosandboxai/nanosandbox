@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderKeys } from "../src/ipc/bindings/ProviderKeys";
-import { clearIpc, stubIpc } from "./support/ipc";
+import { clearIpc, savedSettings, stubIpc } from "./support/ipc";
 import "../src/components/nsb-settings-keys";
 import type { NsbSettingsKeys } from "../src/components/nsb-settings-keys";
 import { RESERVED_KEY_NAMES, SHELL_KEY_TIP, SOURCE_CHIP, keyNameError } from "../src/components/nsb-settings-keys";
@@ -80,7 +80,7 @@ function backend(data = keysData()): Calls {
     },
     settings_set: (a) => {
       calls.patches.push(a.patch);
-      return { ...defaultSettings(), keys: { import_login_shell: true, custom: [] } };
+      return savedSettings({ ...defaultSettings(), keys: { import_login_shell: true, custom: [] } });
     }
   });
   return calls;

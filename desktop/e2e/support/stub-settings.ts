@@ -5,6 +5,7 @@ import type { ApiError } from "../../src/ipc/bindings/ApiError";
 import type { ProviderKeyRow } from "../../src/ipc/bindings/ProviderKeyRow";
 import type { ProviderKeys } from "../../src/ipc/bindings/ProviderKeys";
 import type { Settings } from "../../src/ipc/bindings/Settings";
+import type { SavedSettings } from "../../src/ipc/bindings/SavedSettings";
 import type { SettingsView } from "../../src/ipc/bindings/SettingsView";
 import type { StorageSummary } from "../../src/ipc/bindings/StorageSummary";
 import type { AppEnv } from "../../src/ipc/bindings/AppEnv";
@@ -115,6 +116,8 @@ function storage(): StorageSummary {
 
 export class SettingsStub {
   private value: Settings;
+  /** One more per save, as the core's `SettingsStore` counts them. */
+  private revision = 0;
   private keys: ProviderKeyRow[] = keyRows();
   private env: EnvRow[] = envRows();
   /** Each sandbox's own variables (sandbox_env_*), and whether they changed since it was created. */
@@ -230,9 +233,11 @@ export class SettingsStub {
   handle(cmd: string, args: Record<string, unknown>): unknown {
     switch (cmd) {
       case "settings_get":
-        return { settings: this.value, notices: [], read_only: false } satisfies SettingsView;
-      case "settings_set":
-        return this.set((args.patch ?? null) as Json);
+        return { settings: this.value, notices: [], read_only: false, revision: this.revision } satisfies SettingsView;
+      case "settings_set": {
+        const settings = this.set((args.patch ?? null) as Json);
+        return { revision: ++this.revision, settings } satisfies SavedSettings;
+      }
       case "storage_summary":
         return storage();
       case "provider_keys":

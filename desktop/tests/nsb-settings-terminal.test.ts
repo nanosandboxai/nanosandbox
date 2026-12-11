@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Settings } from "../src/ipc/bindings/Settings";
 import type { StorageSummary } from "../src/ipc/bindings/StorageSummary";
 import type { SettingsSnapshot } from "../src/ipc/bindings/SettingsSnapshot";
-import { clearIpc, stubIpc } from "./support/ipc";
+import { clearIpc, savedSettings, settingsView, stubIpc } from "./support/ipc";
 import { bootstrapFixture } from "./fixtures";
 import "../src/components/nsb-settings-terminal";
 import "../src/components/nsb-settings-storage";
@@ -31,7 +31,7 @@ function settingsBackend(initial: Settings = defaultSettings()): { patches: unkn
   let value = initial;
   const patches: unknown[] = [];
   stubIpc({
-    settings_get: () => ({ settings: value, notices: [] }),
+    settings_get: () => settingsView(value),
     settings_set: (a) => {
       patches.push(a.patch);
       const p = a.patch as Partial<Record<keyof Settings, Record<string, unknown>>>;
@@ -40,7 +40,7 @@ function settingsBackend(initial: Settings = defaultSettings()): { patches: unkn
         terminal: { ...value.terminal, ...(p.terminal ?? {}) },
         appearance: { ...value.appearance, ...(p.appearance ?? {}) }
       } as Settings;
-      return value;
+      return savedSettings(value);
     }
   });
   return { patches, value: () => value };
@@ -136,7 +136,7 @@ describe("terminal & appearance", () => {
   it("failed_saves_snap_controls_back_but_rejected_typing_stays", async () => {
     const patches: unknown[] = [];
     stubIpc({
-      settings_get: () => ({ settings: defaultSettings(), notices: [] }),
+      settings_get: () => settingsView(defaultSettings()),
       settings_set: (a) => {
         patches.push(a.patch);
         throw { code: "Conflict", message: "settings.json is read-only" };

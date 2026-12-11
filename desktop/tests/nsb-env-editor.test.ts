@@ -7,7 +7,7 @@ import type { EnvImportPreview } from "../src/ipc/bindings/EnvImportPreview";
 import type { EnvRow } from "../src/ipc/bindings/EnvRow";
 import type { NewAgentReq } from "../src/ipc/bindings/NewAgentReq";
 import { APPLIES_ON_RECREATE, RECREATE_BODY, RESOLUTION_ORDER, SECRET_MASK, envNameError, envValueError, overridden } from "../src/env-vars";
-import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
+import { clearIpc, ipcCalls, savedSettings, stubIpc } from "./support/ipc";
 import "../src/components/nsb-env-editor";
 import type { EnvChangeDetail, EnvDeleteDetail, EnvImportDetail, NsbEnvEditor } from "../src/components/nsb-env-editor";
 import "../src/components/nsb-settings-env";
@@ -322,7 +322,7 @@ describe("settings → environment", () => {
       env_vars_get: () => appEnv([], { login_shell: { ran: true, imported: ["OPENROUTER_API_KEY"], error: null } }),
       settings_set: (a) => {
         patches.push(a.patch);
-        return { ...defaultSettings(), keys: { import_login_shell: true, custom: [] } };
+        return savedSettings({ ...defaultSettings(), keys: { import_login_shell: true, custom: [] } });
       }
     });
     const el = await settingsEnv();

@@ -121,7 +121,7 @@ pub async fn key_add(
             value.as_deref(),
         );
         // A half-done add (row saved, value not) still changed settings.json.
-        super::prefs::emit_settings(&app, &app.state::<SettingsStore>().get());
+        super::prefs::emit_settings(&app);
         result?;
         Ok(overview(&app))
     })
@@ -134,7 +134,7 @@ pub async fn key_add(
 pub async fn key_delete(app: AppHandle, name: String) -> Result<ProviderKeys, ApiError> {
     super::sandboxes::blocking(move || {
         let result = keys::delete_key(&app.state::<Keys>(), &app.state::<SettingsStore>(), &name);
-        super::prefs::emit_settings(&app, &app.state::<SettingsStore>().get());
+        super::prefs::emit_settings(&app);
         result?;
         Ok(overview(&app))
     })
