@@ -1531,10 +1531,26 @@ fn rootfs_cache_valid(entry: &Path) -> bool {
         && entry.join("rootfs").is_dir()
 }
 
-/// True while a create holds the build lock of the `.tmp.` dir `dir`.
+/// A `.tmp.` dir younger than this is never pruned: a create makes the dir
+/// and then takes its build lock, and prune must not slip in between.
+const ROOTFS_BUILD_GRACE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// True while the `.tmp.` dir `dir` may still be a create's build: its build
+/// lock is held, or it is younger than [`ROOTFS_BUILD_GRACE`].
 fn rootfs_build_running(dir: &Path) -> bool {
-    if !dir.is_dir() {
+    let Ok(meta) = fs::metadata(dir) else {
         return false;
+    };
+    if !meta.is_dir() {
+        return false;
+    }
+    let young = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.elapsed().ok())
+        .is_none_or(|age| age < ROOTFS_BUILD_GRACE);
+    if young {
+        return true;
     }
     match lock_cache(&dir.join(ROOTFS_BUILD_LOCK), true, true) {
         Ok(_free) => false,
@@ -2384,7 +2400,8 @@ mod tests {
                     T::File("d/.wh...", "", 0o000),
                     T::File("d/.wh..", "", 0o000),
                     T::File("d/.wh.", "", 0o000),
-                    T::File(".wh.a/b", "", 0o000),
+                    // A whiteout of something no lower layer has: a no-op.
+                    T::File("d/.wh.nothing", "", 0o000),
                 ],
             ),
         ];
@@ -2399,6 +2416,7 @@ mod tests {
         assert_eq!(fs::read_to_string(dest.join("top")).unwrap(), "t");
         assert_eq!(fs::read_to_string(dest.join("d/keep")).unwrap(), "k");
         assert!(!dest.join(".wh..").exists() && !dest.join("d/.wh.").exists());
+        assert!(!dest.join("d/nothing").exists() && !dest.join("d/.wh.nothing").exists());
     }
 
     #[test]
@@ -2531,6 +2549,19 @@ mod tests {
         manager.prune(true).unwrap();
         assert!(build.join("rootfs/who").exists(), "running build kept");
         drop(lock);
+        // Not locked yet but young (a create between mkdir and its lock).
+        manager.prune(false).unwrap();
+        assert!(build.join("rootfs/who").exists(), "young build kept");
+        // Old and unlocked: abandoned.
+        let c_path = std::ffi::CString::new(build.to_str().unwrap()).unwrap();
+        let old = libc::timeval {
+            tv_sec: 1_000_000_000,
+            tv_usec: 0,
+        };
+        assert_eq!(
+            unsafe { libc::utimes(c_path.as_ptr(), [old, old].as_ptr()) },
+            0
+        );
         manager.prune(false).unwrap();
         assert!(!build.exists(), "abandoned build removed");
     }
