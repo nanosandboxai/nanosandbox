@@ -18,6 +18,7 @@ import type { AgentOption } from "../ipc/bindings/AgentOption";
 import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
 import type { SandboxDefaults } from "../ipc/bindings/SandboxDefaults";
+import { IMPORTING_TEXT, watchKeychainImport } from "../keychain-import";
 import { agentAddCommand, agentCreate, agentsCatalog, envKeys, projectStatus, toApiError } from "../ipc/client";
 import type { EnvRow } from "../ipc/bindings/EnvRow";
 import { envImportPreview, envVarsGet } from "../ipc/env";
@@ -49,6 +50,7 @@ export interface CreatedDetail {
  */
 export class NsbNewAgent extends LitElement {
   static properties = {
+    importing: { state: true },
     catalog: { attribute: false },
     recent: { attribute: false },
     initial: { attribute: false },
@@ -117,12 +119,21 @@ export class NsbNewAgent extends LitElement {
 
   static styles = newAgentStyles;
 
+  /** The launch Keychain import still runs: a saved key may not show as found yet. */
+  importing = false;
+  private stopWatch: (() => void) | null = null;
+
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener("keydown", this.onKey, true);
     this.reset();
     if (this.catalog.length === 0) void this.loadCatalog();
     void this.loadAppEnv();
+    this.stopWatch = watchKeychainImport((importing) => {
+      this.importing = importing;
+      // The import ended: provider status changed, read it again.
+      if (!importing) void this.loadCatalog();
+    });
   }
 
   private async loadAppEnv(): Promise<void> {
@@ -203,6 +214,8 @@ export class NsbNewAgent extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this.onKey, true);
+    this.stopWatch?.();
+    this.stopWatch = null;
   }
 
   private async loadCatalog(): Promise<void> {
@@ -493,7 +506,7 @@ export class NsbNewAgent extends LitElement {
   private renderSecrets() {
     const configured = (this.option()?.providers ?? []).filter((p) => p.configured).map((p) => p.key);
     const picked = this.req.use_env.filter((k) => !configured.includes(k));
-    return html`<div class="chips">
+    return html`${this.importing ? html`<div class="importing" role="status">${IMPORTING_TEXT}</div>` : nothing}<div class="chips">
       ${configured.map((k) => html`<span class="chip" title="Found by the app (environment, login shell or secret store — Settings → Provider keys)">${k}${barIcon("dot", "i sm")}</span>`)}
       ${picked.map(
         (k) => html`<button

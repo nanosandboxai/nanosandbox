@@ -40,6 +40,7 @@ import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { Confirm } from "./confirm-dialog";
 import { cardHeading, cardHit, findRow } from "./settings-row";
 import { settingsStyles } from "./settings.styles";
+import { IMPORTING_TEXT, watchKeychainImport } from "../keychain-import";
 
 /** The kit's credential-source chip per source (Variant A's colours, mark and label). */
 export const SOURCE_CHIP: Record<KeySource, ChipSource> = {
@@ -115,7 +116,8 @@ export class NsbSettingsKeys extends LitElement {
     busy: { state: true },
     error: { state: true },
     confirm: { state: true },
-    asking: { state: true }
+    asking: { state: true },
+    importing: { state: true }
   };
 
   query = "";
@@ -123,6 +125,9 @@ export class NsbSettingsKeys extends LitElement {
   data: ProviderKeys | null = null;
   /** The secret store's state (paths, problem, last Keychain import). */
   vault: SecretStoreStatus | null = null;
+  /** The launch Keychain import still runs: saved keys may not show yet. */
+  importing = false;
+  private stopWatch: (() => void) | null = null;
   /** The last key form opened (kept while its dialog fades out). */
   form: KeyForm | null = null;
   /** The key form's dialog is open. */
@@ -192,6 +197,16 @@ export class NsbSettingsKeys extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     void this.load();
+    this.stopWatch = watchKeychainImport((importing) => {
+      this.importing = importing;
+      if (!importing) void this.load();
+    });
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.stopWatch?.();
+    this.stopWatch = null;
   }
 
   async load(): Promise<void> {
@@ -568,6 +583,7 @@ export class NsbSettingsKeys extends LitElement {
         sub="Keys agents use to reach model providers. Stored encrypted by Nanosandbox — never shown again, never written in plain text."
       >
         ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
+        ${this.importing ? html`<div class="hint importing" role="status">${IMPORTING_TEXT}</div>` : nothing}
         ${this.vault?.problem
           ? html`<div class="notice" role="alert">
               The secret store can't be read: ${this.vault.problem}. Saved keys show as Missing and nothing can be saved until it is fixed or reset.

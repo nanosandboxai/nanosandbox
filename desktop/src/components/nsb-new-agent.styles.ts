@@ -152,6 +152,12 @@ export const newAgentStyles = css`
     width: auto;
     min-width: 0;
   }
+  /* The launch Keychain import still runs (status text, not an action). */
+  .importing {
+    margin: 0 0 6px;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
   .chips {
     display: flex;
     flex-wrap: wrap;

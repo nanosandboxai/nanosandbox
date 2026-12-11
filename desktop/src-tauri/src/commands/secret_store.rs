@@ -26,6 +26,26 @@ pub type Vault = Arc<VaultStore>;
 #[derive(Default)]
 pub struct KeychainImporting(AtomicBool);
 
+/// How long a sandbox create waits for a running Keychain import, so keys
+/// still being imported count as found.
+pub const IMPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl KeychainImporting {
+    /// Wait (at most `limit`) until no Keychain import runs. Returns `true`
+    /// when none runs any more, `false` when the limit passed first (the
+    /// create then goes on with the keys the store has).
+    pub fn wait_idle(&self, limit: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        while self.0.load(Ordering::SeqCst) {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        true
+    }
+}
+
 /// Settings' view of the secret store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
@@ -286,5 +306,37 @@ mod tests {
             outcome_notice(&failed).as_deref(),
             Some("Could not import 1 secret from the Keychain (keychain read B: denied); imported 1. Retry in Settings → Provider keys")
         );
+    }
+}
+
+#[cfg(test)]
+mod importing_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn wait_idle_returns_at_once_when_no_import_runs() {
+        assert!(KeychainImporting::default().wait_idle(Duration::from_millis(10)));
+    }
+
+    #[test]
+    fn wait_idle_waits_for_a_running_import_to_end() {
+        let flag = Arc::new(KeychainImporting::default());
+        flag.0.store(true, Ordering::SeqCst);
+        let ender = Arc::clone(&flag);
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            ender.0.store(false, Ordering::SeqCst);
+        });
+        assert!(flag.wait_idle(Duration::from_secs(5)));
+        t.join().expect("ender thread");
+    }
+
+    #[test]
+    fn wait_idle_gives_up_after_its_limit() {
+        let flag = KeychainImporting::default();
+        flag.0.store(true, Ordering::SeqCst);
+        assert!(!flag.wait_idle(Duration::from_millis(60)));
     }
 }

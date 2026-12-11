@@ -284,7 +284,14 @@ pub async fn agents_catalog(app: AppHandle) -> Result<Vec<AgentOption>, ApiError
 /// Create an agent into a new pane (see [`start_create`]).
 #[tauri::command]
 pub async fn agent_create(app: AppHandle, req: NewAgentReq) -> Result<u32, ApiError> {
-    blocking(move || start_create(&app, req)).await
+    blocking(move || {
+        // Keys still being imported from the Keychain count as found: wait
+        // for the launch import (bounded) before resolving them.
+        app.state::<crate::commands::secret_store::KeychainImporting>()
+            .wait_idle(crate::commands::secret_store::IMPORT_WAIT);
+        start_create(&app, req)
+    })
+    .await
 }
 
 /// The `/add …` line equivalent to the sheet's form, or a `Conflict` whose
