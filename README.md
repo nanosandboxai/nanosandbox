@@ -19,7 +19,7 @@ sandboxes (via [libkrun](https://github.com/containers/libkrun)).
 | `registries/` | Open-source MCP registry sources, agent VM images |
 | `install-deps/` | Runtime dependency (libkrunfw + gvproxy) installer |
 | `guest/` | In-guest exec agent (linux/aarch64, cross-compiled) |
-| `desktop/` | Nanosandbox Desktop app (Tauri 2 + Lit; see [`docs/desktop.md`](docs/desktop.md)): runtime manager with the bundled runtime, Workspace (agent panes as tabs, the default, or a grid) with the TUI's slash commands and `/kill` project teardown, Sandboxes view with a detail drawer (logs, files with upload, snapshots, secrets), Images and Volumes views, New sandbox sheet (`/add` as a form, ⌘N), ⌘K command palette and Settings (Sandboxes: the new-sandbox defaults, provider keys in the OS keychain, runtime & storage, terminal & appearance). `desktop/src-tauri` is the `nanosb-desktop` crate (protocol client only, no FFI) |
+| `desktop/` | Nanosandbox Desktop app (Tauri 2 + Lit; see [`docs/desktop.md`](docs/desktop.md)): runtime manager with the bundled runtime, Workspace (agent panes as tabs, the default, or a grid) with the TUI's slash commands and `/kill` project teardown, Sandboxes view with a detail drawer (logs, files with upload, snapshots, secrets), Images and Volumes views, New sandbox sheet (`/add` as a form, ⌘N), ⌘K command palette and Settings (Sandboxes: the new-sandbox defaults, provider keys in its own encrypted secret store, runtime & storage, terminal & appearance). `desktop/src-tauri` is the `nanosb-desktop` crate (protocol client only, no FFI) |
 | `ui/` | `@nanosandbox/ui`: the shared UI kit (design tokens and `nsb-*` Lit components) used by the desktop app; see [`ui/README.md`](ui/README.md) |
 | `docs/` | Protocol spec, ADRs, epics/plans, live-verification reports |
 | `examples/` | Runnable sample sandboxes (`sandbox.yml`) across all agent types |
@@ -164,7 +164,7 @@ for the same sandboxes: a Workspace (agent panes as tabs like the TUI, or a
 grid) with the TUI's slash commands,
 a Sandboxes table with a detail drawer (logs, files, snapshots, secrets),
 Images, Volumes, a New sandbox sheet (⌘N), a ⌘K command palette and Settings
-(Sandboxes: the new-sandbox defaults, provider keys saved in the OS keychain, disk usage and
+(Sandboxes: the new-sandbox defaults, provider keys saved in its own encrypted secret store, disk usage and
 cleanup, terminal and theme). It is a
 protocol client only (no FFI) and shares the `nanosb-runtime` helper with the
 TUI and the SDKs; closing it never stops sandboxes, and reopening reattaches

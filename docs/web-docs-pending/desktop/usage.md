@@ -192,7 +192,7 @@ restarts.
 
 The sheet covers everything `/add` does: agent, model (from the provider
 catalog), project and branch, CPUs/memory, timeout, permissions, environment
-(key names the app resolves — environment, login shell or Keychain — or an env file) and a custom
+(key names the app resolves — environment, login shell or secret store — or an env file) and a custom
 image. It shows the equivalent `/add` command line, so you can copy it into the
 TUI. Missing provider credentials are reported before anything is created.
 Every field checks what you type: a number field takes only digits, a value
@@ -227,8 +227,8 @@ names each with the reason. If a stopped sandbox's clone was removed, *Restart* 
 sandbox's project clone was removed; recreate the sandbox." 
 
 Its **Environment** section sets variables for this sandbox only: *Add
-variable* (name, value and a *Secret* switch — a secret is kept in your
-Keychain and never shown again) and *Load .env file* (the file stays where it
+variable* (name, value and a *Secret* switch — a secret is kept in the
+app's encrypted secret store and never shown again) and *Load .env file* (the file stays where it
 is and is read when the sandbox starts). It also lists, collapsed, the
 app-wide variables from Settings → Environment the sandbox inherits. Your
 own variables are not part of the `/add` line.
@@ -323,7 +323,7 @@ The **Secrets** page lists the names of the secrets in every running sandbox
 (never their values). *Set secret* stores one in a running sandbox (the
 value field is cleared once sent); *Remove* (the x) removes one after a confirm. Secrets live
 in a running sandbox's memory and are lost when it stops; new agents read
-provider keys from Settings → Provider keys instead (your Keychain, the app's
+provider keys from Settings → Provider keys instead (the app's secret store, its
 environment or your login shell). With no sandbox running
 there is nothing to list and *Set secret* is disabled.
 
@@ -358,32 +358,43 @@ matching setting and highlights it. Everything you change is saved at once in
   tells you.
 - **Provider keys** — the provider API keys agents use, with the agents that
   use each one and where the app finds it: *Environment*, *Login shell* or
-  *Keychain* — or *Missing*. The list shows the common keys
+  *Stored* (saved in the app) — or *Missing*. The list shows the common keys
   (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY`,
   `CODEX_API_KEY`, `CURSOR_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
   `OPENROUTER_API_KEY`, `OPENCODE_API_KEY`, the AWS access key pair,
   `AZURE_OPENAI_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `XAI_API_KEY`,
   `MISTRAL_API_KEY`), any other known key that has a value, and the keys you
   added; agents still get every known key whether it is listed or not.
-  *Set key* and *Edit* save a key in your macOS Keychain (Secret Service on
-  Linux); the value is typed into a password field, never shown again and
-  never written to disk by the app. *Add key* adds a known key (suggested as
+  *Set key* and *Edit* save a key in the app's own encrypted secret store
+  (no password or system prompt); the value is typed into a password field,
+  never shown again and never written to disk in plain text. *Add key* adds a known key (suggested as
   you type) or your own variable (capital letters, digits and `_`; names such
   as `PATH`, `HOME` or `NANOSB_*` are refused), with an optional value and
   the agents that get it (all agents, or the ones you choose). *Remove*
-  deletes a key's Keychain value; *Delete* removes a key you added and its
-  value. *Save to Keychain* keeps a key the app found in its environment,
+  deletes a key's stored value; *Delete* removes a key you added and its
+  value. *Save* keeps a key the app found in its environment,
   so it is still there when you open the app from the Dock (to remove such a
   key, unset it in your shell). *Import from
   login shell* (off by default) runs your login shell once at launch
   (`$SHELL -l -c 'env -0'`, 3 s timeout) and takes only the provider key names
   the app knows from it, nothing else (the switch is in Settings →
   Environment). New sandboxes look for a key in the app's environment, then
-  the login shell, then the Keychain.
+  the login shell, then the secret store. The **Secret store** card below
+  the keys shows where the store is (`~/.nanosandbox/desktop/secrets.vault`,
+  its key in `secrets.key`). It protects against accidental exposure — the
+  vault alone, in a backup, a sync folder or a copied file, can't be read
+  without the key file — not against other software running as you.
+  Deleting the key file makes the vault unreadable; **Reset secret store**
+  deletes both, after a confirm, and every saved key then shows *Missing*.
+  If the store can't be read (a changed file, a missing key), Settings says
+  why and nothing is saved over it until you reset it. Keys and secrets
+  earlier versions kept in your macOS Keychain (Secret Service on Linux) are
+  imported once on the first launch (macOS may ask one last time); if that
+  fails you're told, and **Import from Keychain** tries again.
 - **Environment** — variables every new sandbox starts with. *Add variable*
   takes a name (letters, digits and `_`; names such as `PATH`, `HOME` or
   `NANOSB_*` are refused), a value (up to 32 KiB) and *Secret* (the value
-  goes to your Keychain and is shown as `••••••••` from then on). *Import
+  goes to the encrypted secret store and is shown as `••••••••` from then on). *Import
   .env file* reads a `.env` file (`KEY=VALUE`, `export KEY=…`, comments,
   quotes; up to 256 KiB) and shows what it found first: you choose which
   variables to add, which are secret, and for a name you already have,

@@ -140,7 +140,7 @@ Wrong (control inline under the label, help below the control, own layout):
 
 Button and menu-item labels never end in "…": say what happens. "Pull image",
 "Set key", "Clean up", "Kill", "Open folder", "Import sandbox.yml",
-"New sandbox", "Save to Keychain", "Upload". "…" is allowed only in
+"New sandbox", "Reset secret store", "Upload". "…" is allowed only in
 placeholders ("Filter projects…") and in-progress or status text
 ("Loading…", "Waiting for output…", "Creating…"). Guarded by the same test.
 
@@ -244,7 +244,7 @@ Every input says what it holds, and a wrong value is never quietly replaced.
   `npm --prefix desktop run build`) fails if the Playwright stub reaches `dist/`.
 - Tests use the Vitest IPC stub (`desktop/tests/support/ipc.ts`) and the
   Playwright stub (`desktop/e2e/support/`, injected by `openScreen`).
-- Tests never touch the real HOME, `~/.nanosandbox` or the Keychain (use
+- Tests never touch the real HOME, `~/.nanosandbox`, the secret store or the Keychain (use
   `NANOSB_HOME=$(mktemp -d)`); provider key values never cross IPC.
 
 ## 9. Known kit limits (do not work around silently)

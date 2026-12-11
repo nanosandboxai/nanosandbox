@@ -190,8 +190,9 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | `persist`, `recent`, `reconcile` | `workspace.json`, `recent.json`, launch-time restore and orphan-clone reconcile |
 | `commands::secrets` | Drawer Env tab and the Secrets page (`secrets_overview`): secret **names** per running sandbox; values only ever go into the runtime |
 | `commands::settings` | Settings page (`settings_snapshot`, `settings_reveal` of a named directory only) |
-| `keys`, `commands::keys` | Provider keys: the resolver agent creation and the sheet's key status use (app env → login-shell import → OS keychain via `keyring`, behind the `SecretStore` trait), the opt-in login-shell import, and Settings → Provider keys (`provider_keys`, `provider_key_set`, `provider_key_save`, `provider_key_remove`, `key_add`, `key_delete`; added keys in `settings.json` `keys.custom`) — key names and sources only cross IPC toward the WebView |
-| `env_vars`, `commands::env` | Environment variables: app-wide (`settings.json` `env.vars`) and per sandbox (`$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`), secret values in the keychain, the `.env` parser and import, the merge order agent creation uses, and *Apply and recreate* (`sandbox_recreate`) — names, non-secret values and the `secret` flag only cross IPC toward the WebView ([Environment variables](#environment-variables)) |
+| `vault`, `keychain_migrate`, `commands::secret_store` | The app's [encrypted secret store](#secret-store) (`secret_store_status`, `secret_store_reset`, `secret_store_import_keychain`) and the one-time import from the OS keychain — paths, counts and names only cross IPC |
+| `keys`, `commands::keys` | Provider keys: the resolver agent creation and the sheet's key status use (app env → login-shell import → the encrypted secret store, behind the `SecretStore` trait), the opt-in login-shell import, and Settings → Provider keys (`provider_keys`, `provider_key_set`, `provider_key_save`, `provider_key_remove`, `key_add`, `key_delete`; added keys in `settings.json` `keys.custom`) — key names and sources only cross IPC toward the WebView |
+| `env_vars`, `commands::env` | Environment variables: app-wide (`settings.json` `env.vars`) and per sandbox (`$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`), secret values in the secret store, the `.env` parser and import, the merge order agent creation uses, and *Apply and recreate* (`sandbox_recreate`) — names, non-secret values and the `secret` flag only cross IPC toward the WebView ([Environment variables](#environment-variables)) |
 | `settings_store`, `commands::prefs` | `settings.json` (`settings_get`, `settings_set` with a JSON merge patch, answered and broadcast on `app://settings` as `SavedSettings { revision, settings }`): Rust owns the file, validates every value and writes it atomically; the WebView never writes it |
 | `commands::ws_upload` | Workspace drawer Upload (`fs_upload_workspace`): create `/home/developer/.uploads` (the TUI's `UPLOAD_DIR`), then the Files tab's checked upload |
 | `commands::project` | Toolbar project menu (`project_current`, `project_select`, `project_pills` for the recent projects' branches; branch via hardened `git rev-parse --abbrev-ref HEAD`) |
@@ -439,8 +440,10 @@ All under `$NANOSB_HOME/desktop/` (default `~/.nanosandbox/desktop/`):
 |---|---|
 | `workspace.json` | `version: 1`; `{ panes: [{ id, sandbox, agent, display_name, mode, model, project, branch, project_clone, created }], focused, zoomed, hidden, project?, created_sandboxes?, layout?, drawer_width? }` (`layout`: `"tabs"` (default) or `"grid"`, the Workspace layout — a file without it opens in Tabs; `drawer_width`: the side drawer's width in px set with the [panel splitter](#workspace-layouts), clamped to 260–560 on load and on save, absent (written only once the splitter is used) = 340; `project`: the toolbar's selected project, absent for "All projects"; `created_sandboxes`: `[{ name, ino, born_secs, born_nanos, started_at }]`, the sandboxes the app created with the fingerprint of their dir taken when they were created (inode, birth time — the inode change time where the platform has none — and `state.json`'s `started_at`), kept after their panes close and dropped once the dir is absent (checked on load and on every `/gc` scan) or the runtime says the sandbox is gone — the only sandboxes the app's `/gc` may remove, and only while every field still matches. All optional, so older files load unchanged; for a file without `created_sandboxes`, panes it marked `created` are fingerprinted from their current dir on load, when it exists and is readable). Written atomically (tmp + fsync + rename), debounced 250 ms, flushed on exit. A corrupt or unknown-version file is moved to `workspace.json.bak` and the app starts empty |
 | `sandbox-env/<sandbox>.json` | A sandbox's own environment variables, env file and creation request (see [Environment variables](#environment-variables)); no secret values; deleted with the sandbox |
+| `secrets.vault`, `secrets.key`, `secrets.lock` | The [encrypted secret store](#secret-store): provider key values and secret environment variables (XChaCha20-Poly1305), its 32-byte key, and the lock file that serializes writers; all 0600, the `desktop/` directory 0700 |
+| `secrets.migrated` | The one-time Keychain import's outcome (names imported and names that could not be read, never a value), 0600 |
 | `recent.json` | Recent projects, `[{ path, last_used_ms }]`, most recent first, at most 20; written on every successful create |
-| `settings.json` | The Settings page's choices, owned by the Rust core (`settings_get` / `settings_set(patch)`, a JSON merge patch where `null` resets a value): `{ version: 1, defaults: { agent, models: { <agent>: <model> }, cpus, memory_mb, timeout_secs, permissions, project: "last_used" \| "ask" }, keys: { import_login_shell, custom: [{ name, agents }] }, env: { vars: [{ name, value?, secret }] }, terminal: { font_size, scrollback, cursor_style, cursor_blink }, appearance: { theme, default_layout, theme_migrated }, shortcuts: { <action id>: <binding> \| null } }` (`keys.custom`: the provider keys added in Settings → Provider keys, names and agents only (empty `agents` = every agent), the value lives in the OS keychain; `shortcuts`: custom keyboard shortcuts, action id (`new-sandbox`, `focus-1`, …) → canonical binding such as `"Meta+Shift+KeyK"` or `null` (unbound); an action not listed keeps its default, unknown ids are kept and ignored, and a patch's `shortcuts` replaces the whole map; `env.vars`: the app-wide environment variables, a secret's value in the OS keychain, changed only through the env commands — a `settings_set` patch that would change them is `Conflict`). Never holds a secret. Written atomically (tmp + fsync + rename, mode 0600). Missing → built-in defaults; unreadable or corrupt → moved to `settings.json.bak` and the defaults are used; a newer `version` (written by a newer app) → the values this app knows are used, the file is never set aside or rewritten, Settings says "Settings were saved by a newer Nanosandbox — changes can't be saved here" and `settings_set` returns `Conflict`; unknown fields (top level or in a section) are kept and written back unchanged; a value of the wrong type or out of range (an unknown agent, a permission level `/add` does not take, …) falls back to its built-in value — each fallback is a notification (toast + bell) and a note on Settings → Sandboxes. `settings_set` rejects an invalid value (`Conflict`) and changes nothing |
+| `settings.json` | The Settings page's choices, owned by the Rust core (`settings_get` / `settings_set(patch)`, a JSON merge patch where `null` resets a value): `{ version: 1, defaults: { agent, models: { <agent>: <model> }, cpus, memory_mb, timeout_secs, permissions, project: "last_used" \| "ask" }, keys: { import_login_shell, custom: [{ name, agents }] }, env: { vars: [{ name, value?, secret }] }, terminal: { font_size, scrollback, cursor_style, cursor_blink }, appearance: { theme, default_layout, theme_migrated }, shortcuts: { <action id>: <binding> \| null } }` (`keys.custom`: the provider keys added in Settings → Provider keys, names and agents only (empty `agents` = every agent), the value lives in the encrypted secret store; `shortcuts`: custom keyboard shortcuts, action id (`new-sandbox`, `focus-1`, …) → canonical binding such as `"Meta+Shift+KeyK"` or `null` (unbound); an action not listed keeps its default, unknown ids are kept and ignored, and a patch's `shortcuts` replaces the whole map; `env.vars`: the app-wide environment variables, a secret's value in the encrypted secret store, changed only through the env commands — a `settings_set` patch that would change them is `Conflict`). Never holds a secret. Written atomically (tmp + fsync + rename, mode 0600). Missing → built-in defaults; unreadable or corrupt → moved to `settings.json.bak` and the defaults are used; a newer `version` (written by a newer app) → the values this app knows are used, the file is never set aside or rewritten, Settings says "Settings were saved by a newer Nanosandbox — changes can't be saved here" and `settings_set` returns `Conflict`; unknown fields (top level or in a section) are kept and written back unchanged; a value of the wrong type or out of range (an unknown agent, a permission level `/add` does not take, …) falls back to its built-in value — each fallback is a notification (toast + bell) and a note on Settings → Sandboxes. `settings_set` rejects an invalid value (`Conflict`) and changes nothing |
 
 Closing the app never kills sandboxes. On launch every saved pane waits
 ("Waiting for runtime") until the runtime answers; then a running sandbox
@@ -483,7 +486,7 @@ and the empty Workspace show it); Settings sits at its bottom.
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env), and [Import sandbox.yml](#import-sandboxyml) |
 | Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running; errors stay in the dialog. Pulls trust the OS certificate store (corporate CAs added to the macOS keychain or the Linux CA bundle work), falling back to the bundled Mozilla roots (`runtime/README.md`, "Registry TLS trust"). A running pull shows in its image's row (matched by the normalised reference, `alpine:3.19` ≡ `docker.io/library/alpine:3.19`): Pulled and the row actions give way to a short status (Resolving, Pulling 45 / 120 MB, Extracting), a progress bar and a Cancel pull icon button; a reference not yet listed gets a temporary row at the top that becomes the real row on success and goes away on failure or cancel (a notification says which). Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal; [bulk delete](#bulk-delete) skips images a sandbox uses. Needs the `images` capability |
 | Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
-| Secrets | Secret **names** across every running sandbox (Name / Sandbox / Remove (x icon), with a confirm), Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new sandboxes read provider keys through [Settings → Provider keys](#settings) (app environment, login shell, keychain). With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name. [Bulk delete](#bulk-delete) removes several names at once |
+| Secrets | Secret **names** across every running sandbox (Name / Sandbox / Remove (x icon), with a confirm), Set secret (sandbox, name, password field cleared after sending). Secrets live in a running sandbox's memory and are lost when it stops; new sandboxes read provider keys through [Settings → Provider keys](#settings) (app environment, login shell, secret store). With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name. [Bulk delete](#bulk-delete) removes several names at once |
 | Settings (gear) | [Settings](#settings): Sandboxes, Provider keys, Environment, Runtime & storage, Terminal & appearance, Keyboard shortcuts, About — a sub-navigation with *Find a setting* and one section at a time |
 
 ### Bulk delete
@@ -677,24 +680,29 @@ Every choice is saved by the Rust core to `settings.json` (see
   only); new sandboxes of those agents get the key when the resolver finds a
   value. The source is where agent creation would find it —
   *Environment* (the app's own environment), *Login shell* (the opt-in
-  import), *Keychain* (macOS Keychain / Linux Secret Service, service
-  `ai.nanosandbox.desktop`, account = the key name) or *Missing*. *Set key* /
+  import), *Stored* (the app's [encrypted secret store](#secret-store),
+  account = the key name) or *Missing*. *Set key* /
   *Edit* open a dialog that takes a new value (the stored one is never shown)
   in a password field cleared once sent; errors stay in the dialog.
-  *Save to Keychain* copies the value the app already sees into the keychain
+  *Save* copies the value the app already sees into the secret store
   (it never reaches the WebView; its tooltip says to unset the variable in
-  your shell to remove it); *Remove* deletes the keychain value and an added
+  your shell to remove it); *Remove* deletes the stored value and an added
   row's *Delete* removes its value and the row — both ask first (danger
   dialog). A key's value is looked up in the app's environment, then the
-  login-shell import, then the keychain (a sandbox's `--use-env` keys resolve
+  login-shell import, then the secret store (a sandbox's `--use-env` keys resolve
   the same way). The New sandbox sheet's key status
   (`agents_catalog`, `env_keys`) uses the same resolver plus the app-wide
-  variables (Settings → Environment; a secret only when the keychain has its
-  value), which every new sandbox gets, so it shows what creation will
-  actually find. Names only cross IPC, never values.
+  variables (Settings → Environment; a secret only when the secret store has
+  its value), which every new sandbox gets, so it shows what creation will
+  actually find. Names only cross IPC, never values. Below the keys, the
+  **Secret store** card: where the store is and how many values it holds,
+  **Reset secret store** (danger confirm; deletes the vault and its key file,
+  so every stored key and secret then shows *Missing*) and **Import from
+  Keychain** (the one-time import's result and its retry). A store that
+  cannot be read shows a notice with the reason above the keys.
 - **Environment** — the app-wide variables every new sandbox starts with, in
   the shared `nsb-env-editor`: Name / Value (a secret shows a lock and
-  `••••••••`, never its value; a secret whose keychain value is gone says
+  `••••••••`, never its value; a secret whose stored value is gone says
   *Value missing*) / *Edit* · *Delete* (asks first). *Add variable* opens a
   dialog: Name (`^[A-Za-z_][A-Za-z0-9_]{0,127}$`, not PATH, HOME, USER,
   SHELL, TERM, LANG, PWD, TMPDIR, LD_*, DYLD_*, NANOSB_* or KRUN_*), Value
@@ -709,7 +717,7 @@ Every choice is saved by the Rust core to `settings.json` (see
   *Replace*, and the lines it skips with the reason. Below, **Where values
   come from**: *Import from login shell* (off by default; moved here from
   Provider keys) and the resolution order, later wins:
-  `app-wide → provider keys (app env → login shell → Keychain) → sandbox env
+  `app-wide → provider keys (app env → login shell → secret store) → sandbox env
   file → sandbox variables → --use-env`.
 - **Runtime & storage** — the runtime's **State** (dot + Starting / Running /
   Restarting / Needs attention, with the reason), runtime and protocol
@@ -751,7 +759,7 @@ Where a new sandbox's environment comes from, later wins
 
 1. **App-wide variables** (Settings → Environment).
 2. **Provider keys** the agent accepts, and the keys you added for it (the
-   resolver: app environment → login-shell import → keychain).
+   resolver: app environment → login-shell import → secret store).
 3. **The sandbox's env file** (`--env-file`, *Load .env file* in the sheet;
    see *Env file format* below).
 4. **The sandbox's own variables** (the sheet's *Environment* section,
@@ -796,10 +804,10 @@ panel last changed it), written atomically with mode 0600 when the sandbox is
 created. Variables saved in a sandbox's panel while it is still starting (or
 being recreated) are kept and stay pending, since the sandbox did not get
 them; anything older in the file was left by an earlier sandbox of the same
-name and is replaced. A secret's value lives only in the OS
-keychain (service `ai.nanosandbox.desktop`): account `env:<NAME>` for an
+name and is replaced. A secret's value lives only in the app's
+[encrypted secret store](#secret-store): account `env:<NAME>` for an
 app-wide variable, `sandbox:<sandbox>:<NAME>` for a sandbox's own. The file
-and its keychain entries are deleted with the sandbox (`/kill`, `/destroy`,
+and its secret-store entries are deleted with the sandbox (`/kill`, `/destroy`,
 Remove, *Remove stopped*, `/gc`).
 
 Commands: `env_vars_get`, `env_var_set(name, value?, secret)` (`value: null`
@@ -904,26 +912,75 @@ names contain KEY, TOKEN, SECRET, PASS, PWD, CREDENTIAL, AUTH or PRIVATE) and
 reads the file again in Rust on save; **the values of the other rows are sent
 to the WebView** so the preview can show them — a secret under an ordinary
 name is shown there until it is marked *Secret*. Tests use the
-in-memory keychain and temp dirs only.
+in-memory store and temp dirs only.
+
+#### Secret store
+
+Provider key values and secret environment variables (app-wide `env:<NAME>`,
+per sandbox `sandbox:<sandbox>:<NAME>`) live in the app's own encrypted store
+(`desktop/src-tauri/src/vault.rs`), never in the OS keychain and never in a
+plain file. The app never asks for a password or shows a system prompt for it.
+
+- **Files** (`$NANOSB_HOME/desktop/`, directory 0700): `secrets.key` holds 32
+  random bytes from the OS RNG (0600, created on the first write, never
+  replaced while a vault exists); `secrets.vault` (0600) is
+  `"NSBVAULT" | version 1 | 24-byte nonce | ciphertext + 16-byte tag`,
+  XChaCha20-Poly1305 (RustCrypto `chacha20poly1305`) with a fresh random
+  nonce per write and the magic + version as associated data; the plaintext
+  is the account → value map (length-prefixed). Every write is atomic (tmp
+  file 0600, fsync, rename, fsync of the directory) and runs under a process
+  mutex plus an `flock` on `secrets.lock`, so two app processes never lose an
+  update. Looser modes found on the files (a restore from a backup) are
+  narrowed to 0600 / 0700 on the next use. Decrypted buffers and the map's
+  strings are wiped (`zeroize`) when dropped.
+- **Failures are never an empty store.** A truncated or changed vault, a vault
+  written by a newer app, or a missing or wrong key file makes every read and
+  write fail with the reason (no value in it): Settings → Provider keys shows
+  it above the keys, saved keys show *Missing*, and nothing can be saved until
+  the key file is put back or the store is reset — so a later save can never
+  replace your keys with an empty store. A missing vault (with or without a
+  key file) is an empty store.
+- **Reset secret store** (Settings → Provider keys, danger confirm) deletes
+  the vault and its key; every stored provider key and secret is gone and
+  shows *Missing* (values from the environment or the login shell stay).
+- **What it protects against:** accidental exposure — the vault alone (in a
+  backup, a sync folder, a copied file) is unreadable without the key file.
+  **Not** against software running as your user, which can read both files.
+  Deleting the key file makes the vault unreadable (use Reset to start over).
+- **One-time Keychain import** (`keychain_migrate.rs`, the only user of the
+  `keyring` crate). Earlier versions kept these values in the macOS Keychain
+  / Linux Secret Service (service `ai.nanosandbox.desktop`). On the first
+  launch with the new store the app reads, in the background, every account
+  it knows about — the catalog's and the added provider key names, every
+  secret app-wide variable in `settings.json`, every secret in
+  `sandbox-env/*.json` — and copies the ones the store does not hold yet in
+  one write (macOS may ask one last time for each entry). The outcome (names
+  only) goes to `secrets.migrated`, so it is not retried on every launch; the
+  app never reads the keychain again unless you press **Import from
+  Keychain** in Settings (the retry after a failure, which is also reported
+  once as a notification). The keychain entries are not deleted; remove them
+  with Keychain Access if you like. An unreadable store stops the import
+  before anything is read (no marker is written, so it runs after a Reset).
 
 #### Provider keys: security
 
 - Key **values** never cross IPC toward the WebView: every DTO carries names
   and sources only (a serde test checks a value is absent). A value travels
   only the other way, once, from the *Set key* password field to Rust, which
-  writes it straight into the OS keychain.
-- The app never logs a value and never writes one to a file (`settings.json`
-  holds no secret). It reads them from the keychain only when it resolves a
-  key, and passes them only into the sandbox being created.
-- The keychain sits behind a `SecretStore` trait; every test uses the
-  in-memory fake, and building the real store in a test build panics, so no
-  test can touch the real Keychain / Secret Service.
+  writes it straight into the [encrypted secret store](#secret-store).
+- The app never logs a value and never writes one to a plain file
+  (`settings.json` holds no secret). It reads them from the store only when
+  it resolves a key, and passes them only into the sandbox being created.
+- The store sits behind a `SecretStore` trait; tests use the in-memory fake
+  or a vault in a temp dir, and building the real keychain reader (the
+  one-time import) in a test build panics, so no test can touch the real
+  Keychain / Secret Service or `~/.nanosandbox`.
 - Only provider key names the catalog knows, or that the user added (Add
   key), can be saved, removed or imported. `settings.json` keeps an added
-  key's name and agents only; its value lives in the keychain. `key_add`
+  key's name and agents only; its value lives in the secret store. `key_add`
   takes an optional value once (never logged or returned) and `key_delete`
   removes the added entry first (so a read-only `settings.json` fails
-  before the value is touched), then the keychain value. Both change
+  before the value is touched), then the stored value. Both change
   `keys.custom` atomically under the settings lock and broadcast
   `app://settings` (every save does; the WebView's settings copy,
   `desktop/src/settings.ts` `followSavedSettings`, takes each broadcast and
@@ -935,10 +992,10 @@ in-memory keychain and temp dirs only.
   briefly show the older one whatever order the responses and broadcasts
   arrive in; a generic `settings_set` patch that would change
   `keys.custom` is refused (`Conflict`).
-- The keychain is read at most once per key name per request: the Provider
-  keys page, `agents_catalog` and `env_keys` take one snapshot of which known
-  keys it holds, and agent creation memoizes its lookups; unknown names never
-  reach it. Read failures are logged once per request, by key name only.
+- The secret store is read once per request for the Provider keys page,
+  `agents_catalog` and `env_keys` (one decryption, one snapshot of which
+  known keys it holds), and agent creation memoizes its lookups; unknown
+  names never reach it. Read failures are logged once per request, by key name only.
 - *Import from login shell* is **off by default**. When on, the app runs
   `$SHELL -l -c` once at launch (and when the switch is turned on) with a
   script that prints a marker and then `env -0`, so whatever the profile
@@ -1069,7 +1126,7 @@ The **Env sheet** hosts `nsb-env-editor` (`nsb-panel-env`): the sandbox's own
 variables editable (`sandbox_env_set` / `sandbox_env_delete`, *Import .env
 file* → `env_import_preview` + `sandbox_env_import_apply`, *Remove* of the env
 file → `sandbox_env_file_set`), the app-wide and env-file variables it
-inherits read-only. A secret's value goes to the keychain and never comes
+inherits read-only. A secret's value goes to the secret store and never comes
 back. Saved changes apply when the sandbox is recreated: the editor shows
 "Saved. Applies when you recreate the sandbox." with **Apply and recreate**
 (`sandbox_recreate`, confirmed first; the Workspace then focuses the new

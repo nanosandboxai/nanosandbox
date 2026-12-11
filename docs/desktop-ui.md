@@ -223,7 +223,7 @@ tooltip (`title`) and an accessible name (`label` or `aria-label`).
 
 A button or menu item says what it does and never ends in "…": "Pull image",
 "Set key", "Clean up", "Kill", "Open folder", "Import sandbox.yml",
-"New sandbox", "Save to Keychain", "Upload". The ellipsis belongs only in
+"New sandbox", "Reset secret store", "Upload". The ellipsis belongs only in
 placeholders ("Filter projects…") and in text that reports work in progress
 ("Loading…", "Waiting for output…", "Creating…").
 
