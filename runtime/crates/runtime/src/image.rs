@@ -1555,6 +1555,8 @@ fn publish_rootfs_cache(temp: &Path, entry: &Path, extracted_dir: &Path) -> std:
 /// Clone a cached rootfs to a per-sandbox rootfs directory (replacing it).
 ///
 /// On macOS: APFS clonefile (instant CoW), falling back to a recursive copy.
+/// clonefile turns hard links into separate CoW clones (same content, own
+/// inodes); the copy fallback keeps them as links.
 /// On Linux: recursive copy (`fs::copy` uses `copy_file_range`, which
 /// reflinks on filesystems that support it).
 fn clone_tree(src: &Path, dest: &Path) -> Result<()> {
@@ -1617,58 +1619,106 @@ fn try_clonefile(src: &Path, dest: &Path) -> bool {
     }
 }
 
-/// Recursive directory copy preserving permissions and symlinks. A
-/// directory's mode is applied after its children are copied, so a
-/// read-only directory does not block them.
+/// Recursive directory copy (the clone fallback, and the clone on Linux).
+///
+/// Keeps modes, symlinks, hard links within the tree (one copy, then links),
+/// and fifos (recreated, never opened: reading one would hang the create);
+/// sockets and device nodes are skipped with a note. On macOS the
+/// `override_stat` ownership xattr is carried to every entry. A directory's
+/// mode is applied after its children are copied, so a read-only directory
+/// does not block them.
 fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
-    fs::create_dir_all(dest).map_err(|e| {
-        Error::LayerExtractionFailed(format!("Create dir {}: {}", dest.display(), e))
-    })?;
+    let mut links = HashMap::new();
+    copy_tree(src, dest, &mut links)
+}
 
-    for entry in fs::read_dir(src)
-        .map_err(|e| Error::LayerExtractionFailed(format!("Read dir {}: {}", src.display(), e)))?
+fn copy_err(what: &str, path: &Path, e: std::io::Error) -> Error {
+    Error::LayerExtractionFailed(format!("{} {}: {}", what, path.display(), e))
+}
+
+/// macOS: copy the guest ownership xattr (see [`finish_entry`]) without
+/// following symlinks.
+fn copy_override_stat(src: &Path, dest: &Path) {
+    #[cfg(target_os = "macos")]
     {
-        let entry = entry.map_err(|e| {
-            Error::LayerExtractionFailed(format!("Read entry in {}: {}", src.display(), e))
-        })?;
-        let src_path = entry.path();
-        let dest_path = dest.join(entry.file_name());
-        let file_type = entry.file_type().map_err(|e| {
-            Error::LayerExtractionFailed(format!("Get file type {}: {}", src_path.display(), e))
-        })?;
-
-        if file_type.is_dir() {
-            copy_dir_recursive(&src_path, &dest_path)?;
-        } else if file_type.is_symlink() {
-            let target = fs::read_link(&src_path).map_err(|e| {
-                Error::LayerExtractionFailed(format!("Read symlink {}: {}", src_path.display(), e))
-            })?;
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&target, &dest_path).map_err(|e| {
-                Error::LayerExtractionFailed(format!(
-                    "Create symlink {} -> {}: {}",
-                    dest_path.display(),
-                    target.display(),
-                    e
-                ))
-            })?;
-        } else {
-            fs::copy(&src_path, &dest_path).map_err(|e| {
-                Error::LayerExtractionFailed(format!(
-                    "Copy {} -> {}: {}",
-                    src_path.display(),
-                    dest_path.display(),
-                    e
-                ))
-            })?;
+        const XATTR_KEY: &str = "user.containers.override_stat";
+        match xattr::get(src, XATTR_KEY) {
+            Ok(Some(value)) => {
+                if let Err(e) = xattr::set(dest, XATTR_KEY, &value) {
+                    tracing::trace!("Failed to set xattr on {}: {}", dest.display(), e);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => tracing::trace!("Failed to read xattr of {}: {}", src.display(), e),
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (src, dest);
+}
 
-    let meta = fs::metadata(src)
-        .map_err(|e| Error::LayerExtractionFailed(format!("Stat {}: {}", src.display(), e)))?;
-    fs::set_permissions(dest, meta.permissions()).map_err(|e| {
-        Error::LayerExtractionFailed(format!("Set mode on {}: {}", dest.display(), e))
-    })?;
+fn copy_tree(src: &Path, dest: &Path, links: &mut HashMap<(u64, u64), PathBuf>) -> Result<()> {
+    fs::create_dir_all(dest).map_err(|e| copy_err("Create dir", dest, e))?;
+
+    for entry in fs::read_dir(src).map_err(|e| copy_err("Read dir", src, e))? {
+        let entry = entry.map_err(|e| copy_err("Read entry in", src, e))?;
+        let src_path = entry.path();
+        let dest_path = dest.join(entry.file_name());
+        let meta = fs::symlink_metadata(&src_path).map_err(|e| copy_err("Stat", &src_path, e))?;
+        let file_type = meta.file_type();
+
+        if file_type.is_dir() {
+            copy_tree(&src_path, &dest_path, links)?;
+            continue;
+        }
+        if file_type.is_symlink() {
+            let target =
+                fs::read_link(&src_path).map_err(|e| copy_err("Read symlink", &src_path, e))?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &dest_path)
+                .map_err(|e| copy_err("Create symlink", &dest_path, e))?;
+            copy_override_stat(&src_path, &dest_path);
+            continue;
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+            if file_type.is_fifo() {
+                let c_path = std::ffi::CString::new(dest_path.as_os_str().as_encoded_bytes())
+                    .map_err(|e| copy_err("Create fifo", &dest_path, std::io::Error::other(e)))?;
+                let mode = (meta.permissions().mode() & 0o7777) as libc::mode_t;
+                if unsafe { libc::mkfifo(c_path.as_ptr(), mode) } != 0 {
+                    return Err(copy_err(
+                        "Create fifo",
+                        &dest_path,
+                        std::io::Error::last_os_error(),
+                    ));
+                }
+                copy_override_stat(&src_path, &dest_path);
+                continue;
+            }
+            if file_type.is_socket() || file_type.is_char_device() || file_type.is_block_device() {
+                info!("Not copying special file {}", src_path.display());
+                continue;
+            }
+            if meta.nlink() > 1 {
+                let key = (meta.dev(), meta.ino());
+                if let Some(first) = links.get(&key) {
+                    fs::hard_link(first, &dest_path)
+                        .map_err(|e| copy_err("Hard link", &dest_path, e))?;
+                    continue;
+                }
+                links.insert(key, dest_path.clone());
+            }
+        }
+
+        fs::copy(&src_path, &dest_path).map_err(|e| copy_err("Copy", &src_path, e))?;
+        copy_override_stat(&src_path, &dest_path);
+    }
+
+    let meta = fs::metadata(src).map_err(|e| copy_err("Stat", src, e))?;
+    copy_override_stat(src, dest);
+    fs::set_permissions(dest, meta.permissions()).map_err(|e| copy_err("Set mode on", dest, e))?;
     Ok(())
 }
 
@@ -1918,6 +1968,7 @@ pub struct PulledImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 
     #[tokio::test]
     async fn a_crashed_pull_task_is_a_plain_error() {
@@ -2320,6 +2371,57 @@ mod tests {
         for bad in ["", ".", "..", "a/b", "a/", "/a", "../a"] {
             assert_eq!(whiteout_name(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_copy_fallback_keeps_fifos_hard_links_and_ownership() {
+        use std::os::unix::fs::MetadataExt;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(src.join("ro")).unwrap();
+        fs::write(src.join("a"), "x").unwrap();
+        fs::hard_link(src.join("a"), src.join("ro/b")).unwrap();
+        let fifo = std::ffi::CString::new(src.join("pipe").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o640) }, 0);
+        std::os::unix::fs::symlink("/etc/passwd", src.join("link")).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let key = "user.containers.override_stat";
+            xattr::set(src.join("link"), key, b"0:0:777").unwrap();
+            xattr::set(src.join("ro"), key, b"0:0:555").unwrap();
+        }
+        fs::set_permissions(src.join("ro"), fs::Permissions::from_mode(0o555)).unwrap();
+
+        // Would hang on the fifo if it were opened.
+        let dest = tmp.path().join("dest");
+        copy_dir_recursive(&src, &dest).unwrap();
+
+        assert!(fs::symlink_metadata(dest.join("pipe"))
+            .unwrap()
+            .file_type()
+            .is_fifo());
+        let a = fs::metadata(dest.join("a")).unwrap();
+        let b = fs::metadata(dest.join("ro/b")).unwrap();
+        assert_eq!((a.ino(), a.nlink()), (b.ino(), 2), "hard link kept");
+        assert_eq!(
+            fs::read_link(dest.join("link")).unwrap(),
+            Path::new("/etc/passwd")
+        );
+        assert_eq!(fs::metadata(dest.join("ro")).unwrap().mode() & 0o777, 0o555);
+        #[cfg(target_os = "macos")]
+        {
+            let key = "user.containers.override_stat";
+            assert_eq!(
+                xattr::get(dest.join("link"), key).unwrap().unwrap(),
+                b"0:0:777"
+            );
+            assert_eq!(
+                xattr::get(dest.join("ro"), key).unwrap().unwrap(),
+                b"0:0:555"
+            );
+        }
+        fs::set_permissions(dest.join("ro"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(src.join("ro"), fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]

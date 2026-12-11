@@ -107,8 +107,10 @@ a pristine extraction (never a sandbox's modified rootfs) and a failed build
 leaves nothing behind; an entry without the current stamp (older versions,
 which kept whiteout files in the tree) is rebuilt. Every create then clones
 the cached tree: APFS `clonefile` on macOS (copy-on-write, about 0.1–0.3 s
-for the 1.2 GB Claude image), a file copy on Linux (`copy_file_range`, which
-reflinks on btrfs/XFS). Extraction streams each layer straight from its blob,
+for the 1.2 GB Claude image; hard links become separate copy-on-write
+files), a file copy on Linux (`copy_file_range`, which reflinks on
+btrfs/XFS; hard links, fifos and the ownership xattr are kept, sockets and
+device nodes skipped). Extraction streams each layer straight from its blob,
 decompressing on a read-ahead thread; it no longer writes decompressed
 `<layer>.tar` files (ones left by older versions are still used, and
 `nanosb cache prune` removes them). Removing the image (`image_remove`) or
