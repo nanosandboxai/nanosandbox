@@ -8,6 +8,32 @@ the `nanosb` CLI + TUI, the microVM runtime, the agent-aware sandbox SDK, the
 protocol-first language SDKs, the registries, and the release/dependency
 tooling.
 
+## Definition of done: everything PASS, nothing partial (MANDATORY)
+
+A check, test, device, capability, acceptance criterion or issue is either
+**PASS / DONE** or it is **not finished**. "Partial", "mostly", "good enough"
+and "known limitation" never count as done.
+
+- Every item in a verification matrix, test plan, spike or issue checklist
+  must reach **PASS**, including items labelled optional.
+- An item that does not pass is **OPEN**: record it as `OPEN` (never
+  `PARTIAL`) with the exact failure, the root cause if known, and the fix in
+  progress or the issue tracking it, then keep working on it.
+- Never close an issue, mark a task done, write a verdict or report success
+  while any item under it is OPEN. A summary with OPEN items says plainly
+  that the work is not finished.
+- Never reach PASS by redefining the item (narrowing the test, moving it to
+  "documented limitations", relabelling it optional or out of scope). Scope
+  changes need an explicit user decision recorded in the issue.
+- Upstream breakage (libkrun, libkrunfw, gvproxy, the OS) is a root cause,
+  not a status: fix it in our fork, carry a patch, or contribute upstream.
+- PASS means verified on the target platform (macOS, Linux, or the Windows
+  test VM run as the normal user; see the `windows-vm-testing` skill), not
+  reasoned about from code.
+- The only stop short of PASS is a blocker only the user can remove
+  (credentials, paid resources, access, a product decision): report it as
+  BLOCKED with what is needed, and carry on with everything else.
+
 ## Repository layout
 
 | Path | Contents |
