@@ -363,18 +363,23 @@ reopen it.
 Remove (the row's, bulk delete, Prune stopped) and Recreate (the pane's and
 the sandbox panel's Apply and recreate) go through the helper, which
 forwards them to the sandbox's own control socket. A supervisor from this
-version answers there while the sandbox starts too; when the socket refuses
-(an older supervisor still starting, a wedged one, or one that died and left
-a stale socket and a `running` state), the helper answers `invalid_state`
-"sandbox '…' is not running (Connection refused …)". The app then stops it
+version answers there while the sandbox starts too. When the socket refuses
+(an older supervisor still starting, or one that died and left a stale
+socket and a `running` state), the helper answers `invalid_state` "sandbox
+'…' is not running (Connection refused …)"; when the supervisor accepts but
+never answers, the request times out (30 s). Either way the app stops it
 by force instead of giving up (`desktop/src-tauri/src/force_stop.rs`): it
 reads `state.json` and signals only the processes it records, after checking
 they are this sandbox's — the supervisor only when its command line is
 `… __supervise <sandbox> …`, its VM (`internal-boot-vm`) and `gvproxy` only
 as that supervisor's children. The supervisor gets `SIGTERM` (its own clean
-shutdown) and 5 s, then it and those children get `SIGKILL`. A state that
-still says the sandbox runs is then recorded `stopped` (exit code 137) and
-the stale socket removed. The request then goes on as usual (Recreate saves
+shutdown) and 5 s; then the process table is read again and only what
+still passes those checks (a child still under that supervisor, or the same
+pid with the same command line; the supervisor still `__supervise
+<sandbox>`) gets `SIGKILL`. A state that still says the sandbox runs (same
+supervisor, same start, checked again right before the write) is then
+recorded `stopped` (exit code 137), and the socket removed if nothing
+answers on it. A helper that can't be reached never leads to this. The request then goes on as usual (Recreate saves
 the project work and creates the sandbox again; Remove saves and removes),
 with one notification: "claude-2cc52af2 stopped answering, so it was stopped
 by force." When no live process is the sandbox's, nothing is signalled and

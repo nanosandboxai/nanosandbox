@@ -145,7 +145,7 @@ pub(crate) fn run_action(
     let stop_or_force = |asked: Result<(), nanosb_client::Error>| -> Result<(), ApiError> {
         let refused = match asked {
             Ok(()) => return Ok(()),
-            Err(e) => ApiError::from(e),
+            Err(e) => e,
         };
         if crate::force_stop::after_refused(name, refused)? == crate::force_stop::Forced::Stopped {
             super::app::notify(app, crate::force_stop::forced_notice(name));

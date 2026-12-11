@@ -189,7 +189,7 @@ impl RemoveOps for ProtocolOps<'_> {
     fn stop(&self, name: &str) -> Result<(), ApiError> {
         let refused = match self.client.sandbox(name.to_string()).stop(false) {
             Ok(()) => return Ok(()),
-            Err(e) => ApiError::from(e),
+            Err(e) => e,
         };
         if crate::force_stop::after_refused(name, refused)? == crate::force_stop::Forced::Stopped {
             self.forced.set(true);

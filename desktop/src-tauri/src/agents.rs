@@ -44,7 +44,7 @@ impl SandboxKiller for ProtocolKiller {
         let client = SandboxClient::connect(&self.helper_socket)?;
         let refused = match client.sandbox(sandbox.to_string()).kill() {
             Ok(()) => return Ok(()),
-            Err(e) => ApiError::from(e),
+            Err(e) => e,
         };
         if crate::force_stop::after_refused(sandbox, refused)? == crate::force_stop::Forced::Stopped
         {

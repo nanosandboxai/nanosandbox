@@ -1,11 +1,13 @@
 //! Stopping a sandbox whose supervisor does not answer.
 //!
 //! Stop / Kill / Remove / Recreate go through the helper, which forwards
-//! them to the sandbox's own control socket. When that socket refuses the
-//! connection (a supervisor that is wedged, or one that died and left a
-//! stale socket and a `running` state behind) the helper answers
-//! `invalid_state` "… is not running (Connection refused …)", and the
-//! request used to stop there with that raw text.
+//! them to the sandbox's own control socket. That fails in two ways
+//! ([`should_force`]): the socket refuses the connection (a supervisor that
+//! died and left a stale socket and a `running` state behind, or an older
+//! one that serves no socket while it starts), which the helper answers with
+//! `invalid_state` "… is not running (Connection refused …)"; or the
+//! supervisor accepts but never answers, so the request times out. The
+//! request used to stop there with the raw text.
 //!
 //! [`force_stop`] is the fallback: it reads the processes `state.json`
 //! records and stops **only** those, and only after checking they are this
@@ -17,10 +19,13 @@
 //!   children of that verified supervisor.
 //!
 //! The supervisor gets `SIGTERM` first (its own clean shutdown: VM stopped,
-//! state written, socket removed) and [`TERM_GRACE`]; then its VM and
-//! network children and it get `SIGKILL`. A state that still says the
-//! sandbox runs is then recorded `stopped` (exit code 137), the way the
-//! runtime's own reconcile records a dead VM, and the stale socket removed.
+//! state written, socket removed) and [`TERM_GRACE`]; then the process table
+//! is read again and only the processes that still pass those checks (a
+//! child still under that supervisor, or the same pid with the same command
+//! line) get `SIGKILL`. A state that still says the sandbox runs (same
+//! supervisor, same start) is then recorded `stopped` (exit code 137), the
+//! way the runtime's own reconcile records a dead VM, and the socket
+//! removed if nothing answers on it.
 //! When no live process is this sandbox's, nothing is signalled: the state
 //! is recorded `stopped` and the caller goes on as for a stopped sandbox.
 
@@ -142,11 +147,18 @@ fn read_state(dir: &Path) -> Option<SupervisorState> {
 }
 
 /// Record `stopped` for the state `before` described, unless `state.json`
-/// changed meanwhile (a new supervisor, or the old one's own final write).
+/// changed meanwhile (a new supervisor, or the old one's own final write):
+/// the file is checked when read and again, byte for byte, right before the
+/// new one replaces it. The socket is removed only when nothing answers on
+/// it.
 fn record_stopped(dir: &Path, before: &SupervisorState) -> Result<(), ApiError> {
     use std::os::unix::fs::PermissionsExt;
-    match read_state(dir) {
-        Some(now)
+    let path = dir.join("state.json");
+    let Ok(raw) = std::fs::read(&path) else {
+        return Ok(());
+    };
+    match serde_json::from_slice::<SupervisorState>(&raw) {
+        Ok(now)
             if now.state.is_active()
                 && now.supervisor_pid == before.supervisor_pid
                 && now.started_at == before.started_at => {}
@@ -164,13 +176,25 @@ fn record_stopped(dir: &Path, before: &SupervisorState) -> Result<(), ApiError> 
     };
     let json = serde_json::to_string_pretty(&stopped)
         .map_err(|e| ApiError::internal(format!("could not record the stop: {e}")))?;
-    let tmp = dir.join("state.json.tmp");
+    let tmp = dir.join("state.json.force-stop.tmp");
+    let failed = |e: std::io::Error| ApiError::internal(format!("could not record the stop: {e}"));
     std::fs::write(&tmp, json)
         .and_then(|()| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)))
-        .and_then(|()| std::fs::rename(&tmp, dir.join("state.json")))
-        .map_err(|e| ApiError::internal(format!("could not record the stop: {e}")))?;
-    // The dead supervisor's socket: nothing listens on it.
-    match std::fs::remove_file(dir.join("control.sock")) {
+        .map_err(failed)?;
+    if std::fs::read(&path).ok().as_deref() != Some(raw.as_slice()) {
+        // Someone wrote it meanwhile: theirs stands.
+        let _ = std::fs::remove_file(&tmp);
+        return Ok(());
+    }
+    std::fs::rename(&tmp, &path).map_err(failed)?;
+    let sock = dir.join("control.sock");
+    match std::os::unix::net::UnixStream::connect(&sock) {
+        // Served: it is not the dead supervisor's.
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {}
+    }
+    match std::fs::remove_file(&sock) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(ApiError::internal(format!(
@@ -186,11 +210,16 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn all_gone(procs: &dyn Processes, pids: &[i32], within: Duration) -> bool {
+/// Whether none of `procs_before` is still there (same pid, same command
+/// line: a reused pid is another process).
+fn all_gone(procs: &dyn Processes, before: &[Proc], within: Duration) -> bool {
     let deadline = Instant::now() + within;
     loop {
         let live = procs.list();
-        if !pids.iter().any(|p| live.iter().any(|l| l.pid == *p)) {
+        if !before.iter().any(|b| {
+            live.iter()
+                .any(|l| l.pid == b.pid && l.command == b.command)
+        }) {
             return true;
         }
         if Instant::now() >= deadline {
@@ -198,6 +227,19 @@ fn all_gone(procs: &dyn Processes, pids: &[i32], within: Duration) -> bool {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Of `children` (seen under supervisor `sup` before it was signalled),
+/// those still there: under `sup`, or the same pid with the same command.
+fn still_children(live: &[Proc], sup: i32, children: &[Proc]) -> Vec<i32> {
+    children
+        .iter()
+        .filter(|c| {
+            live.iter()
+                .any(|l| l.pid == c.pid && (l.ppid == sup || l.command == c.command))
+        })
+        .map(|c| c.pid)
+        .collect()
 }
 
 /// Stop sandbox `name` (folder `dir`) whose supervisor did not answer: see
@@ -221,27 +263,37 @@ pub fn force_stop(
         .supervisor_pid
         .and_then(|pid| live.iter().find(|p| p.pid == pid))
         .filter(|p| is_supervisor_of(&p.command, name))
-        .map(|p| p.pid);
+        .cloned();
     let Some(sup) = supervisor else {
         record_stopped(dir, &state)?;
         return Ok(Forced::NothingRunning);
     };
     // Its children now: once it is gone they are re-parented.
-    let children: Vec<i32> = live
+    let children: Vec<Proc> = live
         .iter()
-        .filter(|p| p.ppid == sup && is_sandbox_child(&p.command))
-        .map(|p| p.pid)
+        .filter(|p| p.ppid == sup.pid && is_sandbox_child(&p.command))
+        .cloned()
         .collect();
-    eprintln!("nanosb-desktop: {name} did not answer; stopping supervisor {sup} by signal");
-    procs.signal(sup, libc::SIGTERM);
-    let mut pids = children.clone();
-    pids.push(sup);
-    if !all_gone(procs, &pids, term_grace) {
-        for &c in &children {
+    eprintln!(
+        "nanosb-desktop: {name} did not answer; stopping supervisor {} by signal",
+        sup.pid
+    );
+    procs.signal(sup.pid, libc::SIGTERM);
+    let mut all = children.clone();
+    all.push(sup.clone());
+    if !all_gone(procs, &all, term_grace) {
+        // Read the table again: signal only what still passes the checks.
+        let live = procs.list();
+        for c in still_children(&live, sup.pid, &children) {
             procs.signal(c, libc::SIGKILL);
         }
-        procs.signal(sup, libc::SIGKILL);
-        if !all_gone(procs, &pids, kill_grace) {
+        if live
+            .iter()
+            .any(|l| l.pid == sup.pid && is_supervisor_of(&l.command, name))
+        {
+            procs.signal(sup.pid, libc::SIGKILL);
+        }
+        if !all_gone(procs, &all, kill_grace) {
             return Err(ApiError::new(
                 ApiErrorCode::Conflict,
                 format!("{name} stopped answering and could not be stopped. Try again."),
@@ -252,12 +304,30 @@ pub fn force_stop(
     Ok(Forced::Stopped)
 }
 
-/// After the helper answered `e` to a stop/kill of `name`: a `Conflict` is
-/// its "not running" (the sandbox's socket refused the connection), so
-/// [`force_stop`] it; any other error is returned as is.
-pub fn after_refused(name: &str, e: ApiError) -> Result<Forced, ApiError> {
-    if e.code != ApiErrorCode::Conflict {
-        return Err(e);
+/// Whether the helper's answer `e` to a stop/kill means the sandbox's own
+/// socket did not answer: `invalid_state` (the helper's "not running": the
+/// socket refused the connection) or a timeout (it accepted and never
+/// answered). A helper that cannot be reached is not one of them.
+pub fn should_force(e: &nanosb_client::Error) -> bool {
+    use nanosb_client::Error;
+    use nanosb_protocol::ErrorCode;
+    match e {
+        Error::Protocol(p) => matches!(p.code, ErrorCode::InvalidState | ErrorCode::Timeout),
+        Error::Timeout(_) => true,
+        Error::Io(io) => matches!(
+            io.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
+        _ => false,
+    }
+}
+
+/// After the helper answered `e` to a stop/kill of `name`: when the sandbox
+/// did not answer ([`should_force`]), [`force_stop`] it; any other error is
+/// returned as is.
+pub fn after_refused(name: &str, e: nanosb_client::Error) -> Result<Forced, ApiError> {
+    if !should_force(&e) {
+        return Err(e.into());
     }
     let dir = nanosb_host::supervisor::sandboxes_root().join(name);
     force_stop(&dir, name, &SystemProcesses, TERM_GRACE, KILL_GRACE)
@@ -423,9 +493,103 @@ mod tests {
     }
 
     #[test]
-    fn only_a_conflict_falls_back() {
-        let e = ApiError::new(ApiErrorCode::RuntimeUnavailable, "helper gone");
-        assert_eq!(after_refused("box", e.clone()).unwrap_err(), e);
+    fn a_refused_or_unanswered_request_falls_back_a_missing_helper_does_not() {
+        use nanosb_client::Error;
+        use nanosb_protocol::ProtocolError;
+        assert!(should_force(&Error::Protocol(
+            ProtocolError::invalid_state(
+                "sandbox 'box' is not running (Connection refused (os error 61))"
+            )
+        )));
+        assert!(should_force(&Error::Io(std::io::Error::from(
+            std::io::ErrorKind::WouldBlock
+        ))));
+        assert!(should_force(&Error::Timeout("no answer".into())));
+        assert!(!should_force(&Error::Connect("helper.sock".into())));
+        assert!(!should_force(&Error::Protocol(ProtocolError::not_found(
+            "box"
+        ))));
+        let e = after_refused("box", Error::Connect("helper.sock".into())).unwrap_err();
+        assert_eq!(e.code, ApiErrorCode::RuntimeUnavailable);
+    }
+
+    /// Between SIGTERM and SIGKILL the supervisor exits and its pids are
+    /// reused: nothing that no longer passes the checks is killed.
+    #[test]
+    fn processes_are_checked_again_before_sigkill() {
+        struct Reused {
+            calls: RefCell<u32>,
+            signals: RefCell<Vec<(i32, i32)>>,
+        }
+        impl Processes for Reused {
+            fn list(&self) -> Vec<Proc> {
+                let n = {
+                    let mut c = self.calls.borrow_mut();
+                    *c += 1;
+                    *c
+                };
+                if n == 1 {
+                    // Before SIGTERM: the sandbox's own processes.
+                    vec![
+                        p(10, 1, "/x/nanosb-runtime __supervise box {}"),
+                        p(20, 10, "/x/nanosb-runtime internal-boot-vm"),
+                        p(21, 10, "/x/gvproxy --listen-vfkit unixgram:///tmp/a"),
+                    ]
+                } else {
+                    // Afterwards: 10 and 21 are other programs now; 20 is
+                    // still the VM, re-parented.
+                    vec![
+                        p(10, 1, "/usr/bin/vim notes.txt"),
+                        p(20, 1, "/x/nanosb-runtime internal-boot-vm"),
+                        p(21, 1, "/usr/bin/top"),
+                    ]
+                }
+            }
+            fn signal(&self, pid: i32, signal: i32) {
+                self.signals.borrow_mut().push((pid, signal));
+            }
+        }
+        let dir = sandbox("running", 10);
+        let procs = Reused {
+            calls: RefCell::new(0),
+            signals: RefCell::new(Vec::new()),
+        };
+        // 20 never goes away here, so the stop is reported as failed.
+        assert!(force_stop(dir.path(), "box", &procs, SHORT, SHORT).is_err());
+        assert_eq!(
+            *procs.signals.borrow(),
+            vec![(10, libc::SIGTERM), (20, libc::SIGKILL)]
+        );
+    }
+
+    #[test]
+    fn the_stop_is_not_recorded_over_a_newer_state_nor_a_served_socket_removed() {
+        let dir = sandbox("running", 99);
+        let before = state_of(dir.path());
+        // A new supervisor started meanwhile and serves the socket.
+        std::fs::remove_file(dir.path().join("control.sock")).unwrap();
+        let _live =
+            std::os::unix::net::UnixListener::bind(dir.path().join("control.sock")).unwrap();
+        let mut newer = before.clone();
+        newer.supervisor_pid = Some(1234);
+        newer.started_at = "later".into();
+        std::fs::write(
+            dir.path().join("state.json"),
+            serde_json::to_string(&newer).unwrap(),
+        )
+        .unwrap();
+        record_stopped(dir.path(), &before).unwrap();
+        assert_eq!(state_of(dir.path()), newer);
+        // Same state as before, but a live socket: the state is recorded,
+        // the socket kept.
+        std::fs::write(
+            dir.path().join("state.json"),
+            serde_json::to_string(&before).unwrap(),
+        )
+        .unwrap();
+        record_stopped(dir.path(), &before).unwrap();
+        assert_eq!(state_of(dir.path()).state, SandboxState::Stopped);
+        assert!(std::os::unix::net::UnixStream::connect(dir.path().join("control.sock")).is_ok());
     }
 
     #[test]
