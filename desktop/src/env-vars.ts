@@ -1,4 +1,4 @@
-// Environment variables (Settings → Environment, the New sandbox sheet, a
+// Environment variables (the Environment page, the New sandbox sheet, a
 // sandbox's panel): the rules the app's Rust core checks (env_vars.rs),
 // the shared copy, and helpers. Pure: no DOM, no IPC.
 import type { EnvRow } from "./ipc/bindings/EnvRow";
@@ -9,9 +9,6 @@ export const ENV_NAME_RULE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 export const RESERVED_NAMES = ["PATH", "HOME", "USER", "SHELL", "TERM", "LANG", "PWD", "TMPDIR", "LD_*", "DYLD_*", "NANOSB_*", "KRUN_*"];
 /** The largest value in bytes (env_vars.rs `VALUE_MAX`). */
 export const ENV_VALUE_MAX = 32 * 1024;
-
-/** How new sandboxes merge their environment, later wins (new_agent.rs `agent_env`). */
-export const RESOLUTION_ORDER = "app-wide → provider keys (app env → login shell → secret store) → sandbox env file → sandbox variables → --use-env";
 
 /** What a sandbox's editor says once a change is saved but not applied yet. */
 export const APPLIES_ON_RECREATE = "Saved. Applies when you recreate the sandbox.";

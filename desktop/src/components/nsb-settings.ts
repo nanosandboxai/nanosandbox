@@ -13,7 +13,6 @@ import "@nanosandbox/ui/text-field";
 import type { ValueDetail } from "@nanosandbox/ui/text-field";
 import "./nsb-settings-defaults";
 import "./nsb-settings-keys";
-import "./nsb-settings-env";
 import "./nsb-settings-storage";
 import "./nsb-settings-terminal";
 import "./nsb-settings-shortcuts";
@@ -196,8 +195,6 @@ export class NsbSettings extends LitElement {
         return html`<nsb-settings-defaults .query=${q} .settings=${this.current}></nsb-settings-defaults>`;
       case "keys":
         return html`<nsb-settings-keys .query=${q} .settings=${this.current}></nsb-settings-keys>`;
-      case "env":
-        return html`<nsb-settings-env .query=${q} .settings=${this.current}></nsb-settings-env>`;
       case "storage":
         return html`<nsb-settings-storage .query=${q} .snap=${this.snap} .runtimeState=${this.runtimeState}></nsb-settings-storage>`;
       case "terminal":

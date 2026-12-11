@@ -9,7 +9,7 @@ import "../src/components/nsb-settings";
 import type { NsbSettings } from "../src/components/nsb-settings";
 import { SOURCE_LABEL, lastRestartText, pathRows, sourceLabel } from "../src/components/nsb-settings-storage";
 import { defaultSettings, loadSettings, resetSettingsForTests, settings } from "../src/settings";
-import { SECTIONS, findSettings, visibleSections, type SettingsSection } from "../src/settings-search";
+import { SECTIONS, findSettings, isSection, visibleSections, type SettingsSection } from "../src/settings-search";
 import { ICONS } from "../src/components/icons";
 import type { NsbRow } from "@nanosandbox/ui/row";
 import type { NsbSelect } from "@nanosandbox/ui/select";
@@ -108,7 +108,6 @@ function backend(over: Partial<Backend> = {}): Backend {
       return savedSettings(b.settings);
     },
     agents_catalog: () => CATALOG,
-    env_vars_get: () => ({ vars: [], store: "encrypted secret store", import_login_shell: false, login_shell: { ran: false, imported: [], error: null } }),
     "plugin:opener|open_url": (a) => {
       b.opened.push(String(a.url));
       return null;
@@ -203,7 +202,7 @@ describe("nsb-settings", () => {
     expect(el.shadowRoot?.querySelector("nsb-nav-list .ic, nsb-nav-list [style]")).toBeNull();
     const icons = items.map((b) => b.querySelector('svg[slot="icon"].icon'));
     expect(icons.every((i) => i?.getAttribute("viewBox") === "0 0 24 24" && i.getAttribute("aria-hidden") === "true")).toBe(true);
-    expect(SECTIONS.map((s) => s.icon)).toEqual(["box", "key", "braces", "disk", "terminal", "keyboard", "info"]);
+    expect(SECTIONS.map((s) => s.icon)).toEqual(["box", "key", "disk", "terminal", "keyboard", "info"]);
     // The same stroke geometry as the rail's (shared ICONS).
     const probe = document.createElement("div");
     probe.innerHTML = `<svg>${ICONS.key.strings.join("")}</svg>`;
@@ -215,6 +214,21 @@ describe("nsb-settings", () => {
     const kit = item.styles.map((x) => x.cssText).join("");
     expect(kit).toMatch(/::slotted\(\[slot="icon"\]\) \{[^}]*color: var\(--_text-muted\);/);
     expect(kit).toMatch(/:host\(\[current\]\) ::slotted\(\[slot="icon"\]\) \{\s*color: var\(--_accent\);/);
+  });
+
+  it("environment_is_a_page_not_a_section", async () => {
+    backend();
+    expect(SECTIONS.map((s) => s.title)).not.toContain("Environment");
+    expect(isSection("env")).toBe(false);
+    // The login-shell import is found under Provider keys; nothing points at a removed section.
+    expect(findSettings("login shell").map((e) => [e.section, e.label])).toEqual([
+      ["keys", "From your login shell"],
+      ["keys", "Import from login shell"]
+    ]);
+    expect(findSettings("resolution order")).toEqual([]);
+    // A remembered "env" (the old section) opens Sandboxes.
+    const el = await mount("env");
+    expect(el.section).toBe("defaults");
   });
 
   it("sandboxes_is_the_renamed_defaults_section", async () => {

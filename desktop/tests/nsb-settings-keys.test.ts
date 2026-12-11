@@ -10,6 +10,8 @@ import type { NsbChip } from "@nanosandbox/ui/chip";
 import type { NsbDialog } from "@nanosandbox/ui/dialog";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { NsbCombobox } from "@nanosandbox/ui/combobox";
+import type { NsbRow } from "@nanosandbox/ui/row";
+import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import { defaultSettings, resetSettingsForTests } from "../src/settings";
 import { noticeStore } from "../src/notices";
 
@@ -137,7 +139,7 @@ async function typeName(el: El, name: string): Promise<void> {
   await el.updateComplete;
   await nameField(el)?.updateComplete;
 }
-const env = (el: El) => el.shadowRoot?.querySelector('nsb-card[aria-label="Environment"]');
+const shellCard = (el: El) => el.shadowRoot?.querySelector('nsb-card[aria-label="From your login shell"]');
 
 /** The latest notification's title (the page reports outcomes through notify()). */
 const noticeTitle = () => noticeStore.items[0]?.title;
@@ -149,6 +151,42 @@ afterEach(() => {
   noticeStore.reset();
   clearIpc();
   resetSettingsForTests();
+});
+
+describe("provider keys → from your login shell", () => {
+  it("the_switch_saves_and_its_result_sits_under_the_label", async () => {
+    const calls = backend(keysData({ login_shell: { ran: true, imported: ["OPENROUTER_API_KEY"], error: null } }));
+    const el = await mount();
+    const card = shellCard(el);
+    expect(card?.getAttribute("hint")).toBe("Apps opened from the Dock don't see your shell's variables.");
+    const tog = card?.querySelector<NsbSwitch>("nsb-switch");
+    expect(tog?.label).toBe("Import from login shell");
+    expect(tog?.checked).toBe(false);
+    tog?.click();
+    await vi.waitFor(() => expect(calls.patches).toEqual([{ keys: { import_login_shell: true } }]));
+    await vi.waitFor(() => expect(noticeTitle()).toBe("Importing provider keys from your login shell"));
+    el.settings = { ...defaultSettings(), keys: { import_login_shell: true, custom: [] } };
+    await el.updateComplete;
+    // Row rule: the explanation and the result sit under the label; the switch alone on the right.
+    const r = card?.querySelector<NsbRow>("nsb-row");
+    expect(text(r?.querySelector('[slot="help"]'))).toContain("Imported at launch: OPENROUTER_API_KEY");
+    expect([...(r?.children ?? [])].filter((c) => c.slot === "").map((c) => c.localName)).toEqual(["nsb-switch"]);
+  });
+
+  it("a_failed_toggle_snaps_back", async () => {
+    stubIpc({
+      secret_store_status: () => vaultData(),
+      provider_keys: () => keysData(),
+      settings_set: () => {
+        throw { code: "Conflict", message: "settings.json is read-only" };
+      }
+    });
+    const el = await mount();
+    const tog = shellCard(el)?.querySelector<NsbSwitch>("nsb-switch");
+    tog?.click();
+    await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not change the login-shell import" }));
+    await vi.waitFor(() => expect(tog?.checked).toBe(false));
+  });
 });
 
 describe("provider keys section", () => {
@@ -178,8 +216,9 @@ describe("provider keys section", () => {
     expect([chip?.tone, text(chip?.shadowRoot?.querySelector("span")), chip?.shadowRoot?.querySelector("slot")?.textContent]).toEqual(["error", "○", "Missing"]);
     expect(btn(el, "Remove ANTHROPIC_API_KEY")?.getAttribute("variant")).toBe("danger");
     expect(el.shadowRoot?.querySelector("nsb-section")?.sub).toContain("Stored encrypted by Nanosandbox");
-    // The login-shell import and the resolution order moved to Settings → Environment.
-    expect(env(el)).toBeNull();
+    // The login-shell import is the last card; the resolution order is gone.
+    expect([...(el.shadowRoot?.querySelectorAll("nsb-card") ?? [])].map((c) => c.getAttribute("aria-label"))).toEqual(["Keys", "Secret store", "From your login shell"]);
+    expect(text(el.shadowRoot?.querySelector("nsb-section"))).not.toContain("--use-env");
   });
 
   it("set_key_opens_a_dialog_sends_the_value_once_and_clears_it", async () => {

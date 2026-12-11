@@ -24,16 +24,18 @@ import {
   secretStoreStatus
 } from "../ipc/settings";
 import { highlight, isHit } from "../settings-search";
-import { defaultSettings } from "../settings";
+import { defaultSettings, patchSettings } from "../settings";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/checkbox";
 import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/combobox";
 import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/row";
+import "@nanosandbox/ui/switch";
 import "@nanosandbox/ui/text-field";
 import "@nanosandbox/ui/tooltip";
 import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
+import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import type { ChipSource } from "@nanosandbox/ui/chip";
 import type { ComboboxOption } from "@nanosandbox/ui/combobox";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
@@ -102,8 +104,9 @@ interface KeyForm {
  * The Secret store card says what the store protects, resets it (danger)
  * and retries the one-time import from the Keychain; a store that cannot
  * be read is a page notice with its reason and Reset.
- * The login-shell import and the resolution order are in Settings →
- * Environment.
+ * The From your login shell card holds the login-shell import (provider
+ * key names only, once at launch; its result under the label). The app-wide
+ * environment variables are on the Environment page.
  */
 export class NsbSettingsKeys extends LitElement {
   static properties = {
@@ -384,6 +387,55 @@ export class NsbSettingsKeys extends LitElement {
     if (value === "confirm" && c) await c.run();
   }
 
+  /** Turn the login-shell import on or off (instant; only a failure is notified). */
+  private async toggleImport(): Promise<void> {
+    const on = !this.settings.keys.import_login_shell;
+    try {
+      await patchSettings({ keys: { import_login_shell: on } });
+      // The switch shows its own state; turning it on starts work in the background, so say so.
+      if (on) notify({ tone: "info", title: "Importing provider keys from your login shell", detail: "The result shows under Import from login shell.", source: "settings-keys" });
+      // The import runs in the background; show its result (and the keys it found) when it lands.
+      setTimeout(() => void this.load(), on ? 3500 : 0);
+    } catch (err) {
+      notifyError("Could not change the login-shell import", err, { source: "settings-keys" });
+      // The switch flipped itself: put it back on the saved state.
+      const sw = this.renderRoot.querySelector<NsbSwitch>('nsb-card[aria-label="From your login shell"] nsb-switch');
+      if (sw) sw.checked = this.settings.keys.import_login_shell;
+    }
+  }
+
+  /** The From your login shell card: the import switch and its last result. */
+  private renderLoginShell(d: ProviderKeys) {
+    const q = this.query;
+    const on = this.settings.keys.import_login_shell;
+    const ls = d.login_shell;
+    const status = !on
+      ? null
+      : ls.error
+        ? html`<span class="notice" role="alert">Import failed: ${ls.error}</span>`
+        : ls.ran
+          ? html`<span class="muted">Imported at launch: ${ls.imported.length === 0 ? "no provider keys" : ls.imported.join(", ")}</span>`
+          : html`<span class="muted">Runs at the next launch.</span>`;
+    return html`<nsb-card
+      role="region"
+      aria-label="From your login shell"
+      heading="From your login shell"
+      hint="Apps opened from the Dock don't see your shell's variables."
+      class=${cardHit("keys", "From your login shell", q)}
+      data-setting="From your login shell"
+    >
+      ${cardHeading("keys", "From your login shell", q)}
+      ${findRow(
+        "keys",
+        "Import from login shell",
+        q,
+        html`<nsb-switch .checked=${live(on)} @change=${() => void this.toggleImport()}></nsb-switch>`,
+        html`<div>Runs <span class="mono">$SHELL -l -c 'env -0'</span> once at launch (3 s timeout) · known key names only</div>
+          ${status ?? nothing}`
+      )}
+    </nsb-card>`;
+  }
+
   /** Fixed right-aligned actions per source; an added row also has Delete. */
   private renderActions(row: ProviderKeyRow) {
     const k = row.key;
@@ -591,6 +643,7 @@ export class NsbSettingsKeys extends LitElement {
           : nothing}
         ${d ? this.renderKeys(d) : nothing}
         ${this.vault ? this.renderStore(this.vault) : nothing}
+        ${d ? this.renderLoginShell(d) : nothing}
       </nsb-section>
       ${this.renderForm(d)}
       <nsb-dialog

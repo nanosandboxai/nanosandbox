@@ -3,7 +3,7 @@
 import { html, type TemplateResult } from "lit";
 import type { IconName } from "./components/icons";
 
-export type SettingsSection = "defaults" | "keys" | "env" | "storage" | "terminal" | "shortcuts" | "about";
+export type SettingsSection = "defaults" | "keys" | "storage" | "terminal" | "shortcuts" | "about";
 
 export interface SectionInfo {
   key: SettingsSection;
@@ -17,7 +17,6 @@ export interface SectionInfo {
 export const SECTIONS: readonly SectionInfo[] = [
   { key: "defaults", title: "Sandboxes", group: "Sandboxes", icon: "box" },
   { key: "keys", title: "Provider keys", group: "Sandboxes", icon: "key" },
-  { key: "env", title: "Environment", group: "Sandboxes", icon: "braces" },
   { key: "storage", title: "Runtime & storage", group: "System", icon: "disk" },
   { key: "terminal", title: "Terminal & appearance", group: "System", icon: "terminal" },
   { key: "shortcuts", title: "Keyboard shortcuts", group: "System", icon: "keyboard" },
@@ -52,10 +51,8 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   entry("keys", "Secret store", "vault", "encrypted", "encryption", "secrets"),
   entry("keys", "Encrypted store", "vault", "reset", "key file", "secrets.vault"),
   entry("keys", "Import from Keychain", "keychain", "secret service", "migrate", "import"),
-  entry("env", "Variables", "env", "environment variables", "app-wide", "global", "secret", ".env", "dotenv", "import", "add variable"),
-  entry("env", "Where values come from", "env", "dock"),
-  entry("env", "Import from login shell", "shell", "environment", "env", "zsh", "bash", "dock"),
-  entry("env", "Resolution order", "env-file", "environment", "secret store", "order", "precedence"),
+  entry("keys", "From your login shell", "shell", "dock", "environment", "env"),
+  entry("keys", "Import from login shell", "shell", "environment", "env", "zsh", "bash", "dock"),
   entry("storage", "Runtime", "helper", "nanosb-runtime"),
   entry("storage", "State", "runtime", "running", "starting", "restarting", "needs attention", "status"),
   entry("storage", "Version", "runtime", "protocol", "outdated", "update"),

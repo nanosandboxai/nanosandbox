@@ -1,25 +1,22 @@
-// The environment variable editor (Settings → Environment, the New sandbox
-// sheet, a sandbox's panel) and its rules; plus the sheet's Environment
-// section and Settings → Environment.
+// The environment variable editor (the Environment page's dialogs, the New
+// sandbox sheet, a sandbox's panel) and its rules; plus the sheet's
+// Environment section. The Environment page: nsb-environment.test.ts.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppEnv } from "../src/ipc/bindings/AppEnv";
 import type { EnvImportPreview } from "../src/ipc/bindings/EnvImportPreview";
 import type { EnvRow } from "../src/ipc/bindings/EnvRow";
 import type { NewAgentReq } from "../src/ipc/bindings/NewAgentReq";
-import { APPLIES_ON_RECREATE, RECREATE_BODY, RESOLUTION_ORDER, SECRET_MASK, envNameError, envValueError, overridden } from "../src/env-vars";
-import { clearIpc, ipcCalls, savedSettings, stubIpc } from "./support/ipc";
+import { APPLIES_ON_RECREATE, RECREATE_BODY, SECRET_MASK, envNameError, envValueError, overridden } from "../src/env-vars";
+import { clearIpc, stubIpc } from "./support/ipc";
 import "../src/components/nsb-env-editor";
 import type { EnvChangeDetail, EnvDeleteDetail, EnvImportDetail, NsbEnvEditor } from "../src/components/nsb-env-editor";
-import "../src/components/nsb-settings-env";
-import type { NsbSettingsEnv } from "../src/components/nsb-settings-env";
 import "../src/components/nsb-new-agent";
 import type { NsbNewAgent } from "../src/components/nsb-new-agent";
 import type { NsbDialog } from "@nanosandbox/ui/dialog";
-import type { NsbRow } from "@nanosandbox/ui/row";
 import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
-import { defaultSettings, resetSettingsForTests } from "../src/settings";
+import { resetSettingsForTests } from "../src/settings";
 import { noticeStore } from "../src/notices";
 
 const SECRET = "ghp-typed-secret-value-0123";
@@ -54,7 +51,7 @@ afterEach(() => {
 });
 
 describe("env rules", () => {
-  it("names_values_and_the_resolution_order", () => {
+  it("names_and_values", () => {
     expect(envNameError("", [])).toBe("Type a name");
     expect(envNameError("1A", [])).toContain("letters, digits and _");
     expect(envNameError("PATH", [])).toContain("reserved");
@@ -64,7 +61,6 @@ describe("env rules", () => {
     expect(envValueError("x".repeat(32 * 1024))).toBe("");
     expect(envValueError("x".repeat(32 * 1024 + 1))).toContain("32 KiB");
     expect(envValueError(`${SECRET}\0`)).not.toContain(SECRET);
-    expect(RESOLUTION_ORDER).toBe("app-wide → provider keys (app env → login shell → secret store) → sandbox env file → sandbox variables → --use-env");
     expect([...overridden([row("A", { source: "App" }), row("B", { source: "App" })], [row("A")])]).toEqual(["A"]);
   });
 });
@@ -80,6 +76,18 @@ describe("nsb-env-editor", () => {
     ]);
     expect(root(el).querySelector("tbody tr:nth-child(2) svg")).not.toBeNull();
     expect(text(root(el).querySelector(".count"))).toBe("3 variables");
+  });
+
+  it("dialogs_only_draws_no_table_or_buttons_but_opens_its_dialogs", async () => {
+    const el = await editor({ own: [row("REGION", { value: "eu" })], dialogsOnly: true });
+    expect(root(el).querySelector("table, .bar")).toBeNull();
+    expect(btnText(el, "Add variable")).toBeUndefined();
+    el.openEdit(row("REGION", { value: "eu" }));
+    await el.updateComplete;
+    expect([formDialog(el)?.open, formDialog(el)?.heading]).toEqual([true, "Edit REGION"]);
+    el.showImport({ path: "/p/.env", rows: [{ line: 1, name: "A", value: "1", secret: false, exists: false }], skipped: [] });
+    await el.updateComplete;
+    expect(root(el).querySelector<NsbDialog>("nsb-dialog.import")?.open).toBe(true);
   });
 
   it("add_opens_a_dialog_and_responds", async () => {
@@ -257,103 +265,6 @@ describe("nsb-env-editor", () => {
 function appEnv(vars: EnvRow[] = [], over: Partial<AppEnv> = {}): AppEnv {
   return { vars, store: "encrypted secret store", import_login_shell: false, login_shell: { ran: false, imported: [], error: null }, ...over };
 }
-
-async function settingsEnv(): Promise<NsbSettingsEnv> {
-  const el = document.createElement("nsb-settings-env");
-  document.body.append(el);
-  await vi.waitFor(() => expect(el.data).not.toBeNull());
-  await el.updateComplete;
-  return el;
-}
-
-const card = (el: Element, name: string) => root(el).querySelector(`nsb-card[aria-label="${name}"]`);
-
-describe("settings → environment", () => {
-  it("adds_a_variable_and_never_sees_its_value_back", async () => {
-    let data = appEnv([row("REGION", { value: "eu", source: "App" })]);
-    const sets: unknown[] = [];
-    stubIpc({
-      env_vars_get: () => data,
-      env_var_set: (a) => {
-        sets.push(a);
-        data = appEnv([...data.vars, row(String(a.name), { value: null, secret: true, source: "App" })]);
-        return data;
-      }
-    });
-    const el = await settingsEnv();
-    expect(root(el).querySelector("nsb-section")?.heading).toBe("Environment");
-    const ed = root(el).querySelector<NsbEnvEditor>("nsb-env-editor");
-    if (!ed) throw new Error("no editor");
-    await ed.updateComplete;
-    ed.dispatchEvent(new CustomEvent("nsb-env-add", { bubbles: true, composed: true, detail: { name: "GH_TOKEN", value: SECRET, secret: true, respondWith: (p: Promise<unknown>) => void p } }));
-    await vi.waitFor(() => expect(sets).toEqual([{ name: "GH_TOKEN", value: SECRET, secret: true }]));
-    await vi.waitFor(() => expect(el.data?.vars.map((v) => v.name)).toEqual(["REGION", "GH_TOKEN"]));
-    expect(noticeStore.items[0]?.title).toBe("GH_TOKEN added; its value is in the encrypted secret store");
-    expect(JSON.stringify(noticeStore.items)).not.toContain(SECRET);
-  });
-
-  it("import_picks_a_file_previews_and_saves", async () => {
-    const applied: unknown[] = [];
-    stubIpc({
-      env_vars_get: () => appEnv(),
-      "plugin:dialog|open": () => "/home/me/app/.env",
-      env_import_preview: (a) => ({ path: String(a.path), rows: [{ line: 1, name: "DEBUG", value: "1", secret: false, exists: false }], skipped: [] }),
-      env_import_apply: (a) => {
-        applied.push(a);
-        return appEnv([row("DEBUG", { value: "1", source: "App" })]);
-      }
-    });
-    const el = await settingsEnv();
-    const ed = root(el).querySelector<NsbEnvEditor>("nsb-env-editor");
-    if (!ed) throw new Error("no editor");
-    await ed.updateComplete;
-    btnText(ed, "Import .env file")?.click();
-    await vi.waitFor(() => expect(ed.importing).toBe(true));
-    expect(ipcCalls).toContain("env_import_preview");
-    await ed.updateComplete;
-    [...(root(ed).querySelector("nsb-dialog.import")?.querySelectorAll<HTMLElement>('nsb-button[slot="actions"]') ?? [])].pop()?.click();
-    await vi.waitFor(() => expect(applied).toEqual([{ path: "/home/me/app/.env", picks: [{ name: "DEBUG", secret: false }] }]));
-    await vi.waitFor(() => expect(noticeStore.items[0]?.title).toBe("Imported 1 variable"));
-  });
-
-  it("login_shell_import_moved_here_and_toggles", async () => {
-    const patches: unknown[] = [];
-    stubIpc({
-      env_vars_get: () => appEnv([], { login_shell: { ran: true, imported: ["OPENROUTER_API_KEY"], error: null } }),
-      settings_set: (a) => {
-        patches.push(a.patch);
-        return savedSettings({ ...defaultSettings(), keys: { import_login_shell: true, custom: [] } });
-      }
-    });
-    const el = await settingsEnv();
-    const sources = card(el, "Where values come from");
-    expect(text(sources)).toContain(RESOLUTION_ORDER);
-    const tog = sources?.querySelector<NsbSwitch>("nsb-switch");
-    expect(tog?.label).toBe("Import from login shell");
-    tog?.click();
-    await vi.waitFor(() => expect(patches).toEqual([{ keys: { import_login_shell: true } }]));
-    el.settings = { ...defaultSettings(), keys: { import_login_shell: true, custom: [] } };
-    await el.updateComplete;
-    // Row rule: the explanation and the result sit under the label; the switch alone on the right.
-    const r = sources?.querySelector<NsbRow>("nsb-row");
-    expect(text(r?.querySelector('[slot="help"]'))).toContain("Imported at launch: OPENROUTER_API_KEY");
-    expect([...(r?.children ?? [])].filter((c) => c.slot === "").map((c) => c.localName)).toEqual(["nsb-switch"]);
-  });
-
-  it("a_failed_import_toggle_snaps_back", async () => {
-    stubIpc({
-      env_vars_get: () => appEnv(),
-      settings_set: () => {
-        throw { code: "Conflict", message: "settings.json is read-only" };
-      }
-    });
-    const el = await settingsEnv();
-    const tog = card(el, "Where values come from")?.querySelector<NsbSwitch>("nsb-switch");
-    tog?.click();
-    await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not change the login-shell import" }));
-    await vi.waitFor(() => expect(tog?.checked).toBe(false));
-  });
-});
 
 describe("new sandbox → environment", () => {
   it("own_variables_and_the_env_file_reach_the_request", async () => {
