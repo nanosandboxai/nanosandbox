@@ -1363,7 +1363,7 @@ button confirms (`desktop/src/components/confirm-dialog.ts`
 | `/branches`, `/diff [--stat]`, `/status` | The project's `nanosb/*` branches and review refs, the agent's diff, the clone's changed files |
 | `/sync` | Auto-sync state, notify-on-commit and the clone branch. Default from `[gitsync]` in `~/.nanosandbox/config.toml` |
 | `/sync on` · `/sync off` | Per pane: a commit poller (every 3 s) fetches each new agent commit to the project's `refs/nanosb/<id>` (never your branch), or only announces it; its notices are [notifications](#notifications) (toast + bell) |
-| `/sync now` · `/sync --dry-run` | Fetch the clone now / say what would be fetched |
+| `/sync now` · `/sync --dry-run` | Fetch the clone now (each sub-repo of a multi-repo project to its own `refs/nanosb/<id>`, reported per repo: "2 of 3 synced." then a line each) / say what would be fetched |
 | `/apply` | Fast-forward your project's current branch to `refs/nanosb/<id>` |
 | `/apply --force` | **Confirm**, then merge (a merge commit when it cannot fast-forward) |
 | `/discard` | **Confirm** (clone path, base commit), then reset the clone to its base: in the guest over the protocol `exec` verb when the runtime has it, else a hardened host `git reset --hard` |

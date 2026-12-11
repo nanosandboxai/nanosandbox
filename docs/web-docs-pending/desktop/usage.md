@@ -49,7 +49,8 @@ details. To talk to an agent, type straight into its terminal.
 
 - **Git workflow.** `/sync on|off` turns auto-sync on or off for the focused
   pane: new agent commits are fetched into your project as `refs/nanosb/<id>`
-  (never your branch). `/sync now` fetches immediately, `/sync --dry-run` says
+  (never your branch). `/sync now` fetches immediately (in a multi-repo
+  project, every sub-repo, with a line per repo), `/sync --dry-run` says
   what it would fetch. `/apply` fast-forwards your current branch to the
   agent's commits; `/apply --force` (asks first) merges them.
 - **`/discard`** asks first, showing the clone and the base commit, then

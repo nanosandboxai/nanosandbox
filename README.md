@@ -641,6 +641,7 @@ Agent changes stay in the sandbox clone until you review them. From the TUI:
 /diff [--stat]     # show what the agent changed vs the base commit
 /status            # branch, dirty files, sync state
 /sync [--dry-run]  # fetch agent commits to refs/nanosb/<id> in the source repo
+                   # (/sync now: every sub-repo of a multi-repo project, reported per repo)
 /discard           # reset the clone to its base commit
 ```
 

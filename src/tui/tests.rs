@@ -1977,6 +1977,82 @@ async fn handler_sync_dry_run_reports() {
     );
 }
 
+/// `/sync now` on a multi-repo project fetches every sub-clone to its own
+/// `refs/nanosb/<id>` (it used to fetch only one, from the base dir) and
+/// reports per repo; one that cannot be fetched does not stop the others.
+#[tokio::test]
+async fn sync_now_fetches_every_sub_repo_and_reports_each() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    let git = |dir: &std::path::Path, args: &[&str]| -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    for r in ["repo-a", "repo-b", "repo-c"] {
+        let dir = project.join(r);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("README"), r).unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "init"]);
+    }
+    let mut pm = sandbox::ProjectMount::detect(&project).unwrap();
+    let base = pm
+        .setup_in(
+            &tmp.path().join("clones"),
+            "tuisync1",
+            &sandbox::BranchStrategy::Auto,
+        )
+        .unwrap();
+    for r in ["repo-a", "repo-b"] {
+        let clone = base.join(r);
+        std::fs::write(clone.join("work.txt"), r).unwrap();
+        git(&clone, &["add", "work.txt"]);
+        git(&clone, &["commit", "-qm", "work"]);
+    }
+    // repo-c's clone lost its branch: its fetch fails.
+    let c = base.join("repo-c");
+    git(&c, &["checkout", "-q", "--detach"]);
+    git(&c, &["branch", "-D", "nanosb/tuisync1"]);
+
+    let mut app = App::new();
+    let mut panel = AgentPanel::new("claude");
+    panel.project_mount = Some(pm);
+    app.panels.push(panel);
+    app.focused_panel = 0;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    handle_command(
+        &mut app,
+        Command::Sync {
+            dry_run: false,
+            action: Some("now".into()),
+        },
+        &tx,
+    )
+    .await;
+
+    let last = &app.panels[0].chat_history.last().unwrap().content;
+    let synced = "Synced to 'refs/nanosb/tuisync1'.";
+    assert_eq!(
+        last,
+        &format!(
+            "2 of 3 synced.\nrepo-a: {synced}\nrepo-b: {synced}\nrepo-c: Sync failed. Check clone state."
+        )
+    );
+    for r in ["repo-a", "repo-b"] {
+        assert_eq!(
+            git(&project.join(r), &["rev-parse", "refs/nanosb/tuisync1"]),
+            git(&base.join(r), &["rev-parse", "HEAD"])
+        );
+    }
+}
+
 #[tokio::test]
 async fn handler_project_lists_or_reports() {
     let mut app = App::new();

@@ -143,14 +143,13 @@ fn sync_now(ws: &Workspace, id: u32) -> Result<CommandOutcome, ApiError> {
             ApiError::new(ApiErrorCode::NotFound, "No project mount for this panel.")
         })?;
         clone_ops::ensure_source_branch(&mut p.mount).map_err(conflict)?;
-        Ok::<_, ApiError>(clone_ops::sync_target(&p.mount))
+        Ok::<_, ApiError>(clone_ops::sync_targets(&p.mount))
     })??;
-    let Some((src, wt, branch)) = target else {
+    if target.is_empty() {
         return Ok(message("Nothing to sync (no clone/branch yet)."));
-    };
-    clone_ops::fetch_review(&src, &wt, &branch)
-        .map(message)
-        .map_err(conflict)
+    }
+    // One fetch per clone (each sub-repo of a multi-repo project).
+    clone_ops::sync_all(&target).map(message).map_err(conflict)
 }
 
 /// The pane's clone directory and `/diff` base (`/discard`'s inputs).
@@ -504,6 +503,58 @@ mod tests {
         assert_eq!(
             sync(&ws, bare, false, Some("now")).unwrap_err().message,
             "No project mount for this panel."
+        );
+    }
+
+    /// `/sync now` on a multi-repo pane fetches each sub-clone to its own
+    /// ref and reports per repo; a failed one makes it an error that still
+    /// names what synced.
+    #[test]
+    fn sync_now_fetches_every_sub_repo_of_a_multi_repo_pane() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("multi");
+        for r in ["repo-a", "repo-b"] {
+            let dir = project.join(r);
+            std::fs::create_dir_all(&dir).unwrap();
+            git(&dir, &["init", "-q", "-b", "main"]);
+            commit(&dir, "README");
+        }
+        let mut pm = sandbox::ProjectMount::detect(&project).unwrap();
+        let base = pm
+            .setup_in(
+                &tmp.path().join("clones"),
+                "flowmr01",
+                &sandbox::BranchStrategy::Auto,
+            )
+            .unwrap();
+        let ws = Workspace::default();
+        let id = ws.add(
+            NewPane {
+                sandbox: "sb".into(),
+                project: Some(project.display().to_string()),
+                ..NewPane::default()
+            },
+            Some(pm),
+        );
+        commit(&base.join("repo-a"), "a.txt");
+        commit(&base.join("repo-b"), "b.txt");
+        let synced = "Synced to 'refs/nanosb/flowmr01'.";
+        assert_eq!(
+            text(sync(&ws, id, false, Some("now")).unwrap()),
+            format!("2 of 2 synced.\nrepo-a: {synced}\nrepo-b: {synced}")
+        );
+        for r in ["repo-a", "repo-b"] {
+            assert_eq!(
+                git(&project.join(r), &["rev-parse", "refs/nanosb/flowmr01"]),
+                git(&base.join(r), &["rev-parse", "HEAD"])
+            );
+        }
+        let b = base.join("repo-b");
+        git(&b, &["checkout", "-q", "--detach"]);
+        git(&b, &["branch", "-D", "nanosb/flowmr01"]);
+        assert_eq!(
+            sync(&ws, id, false, Some("now")).unwrap_err().message,
+            format!("1 of 2 synced.\nrepo-a: {synced}\nrepo-b: Sync failed. Check clone state.")
         );
     }
 

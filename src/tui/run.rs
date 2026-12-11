@@ -2863,12 +2863,14 @@ pub(crate) async fn handle_command(
                             return;
                         }
                         // Fetch current state to namespaced ref (no --force needed).
-                        if let Some((src, wt, branch)) = clone_ops::sync_target(pm) {
+                        // One fetch per clone (each sub-repo of a multi-repo project).
+                        let targets = clone_ops::sync_targets(pm);
+                        if !targets.is_empty() {
                             let msg =
-                                tokio::task::spawn_blocking(move || match clone_ops::fetch_review(
-                                    &src, &wt, &branch,
-                                ) {
-                                    Ok(m) | Err(m) => m,
+                                tokio::task::spawn_blocking(move || {
+                                    match clone_ops::sync_all(&targets) {
+                                        Ok(m) | Err(m) => m,
+                                    }
                                 })
                                 .await
                                 .unwrap_or_else(|_| "Sync failed. Check clone state.".to_string());

@@ -1034,6 +1034,20 @@ fn copy_loose_items_capped(
     skipped
 }
 
+/// One clone of a project mount and the branch recorded for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloneTarget {
+    /// For the user: the sub-repo's path in a multi-repo project, else the
+    /// project folder's name.
+    pub label: String,
+    /// The source repository.
+    pub source: PathBuf,
+    /// The clone.
+    pub clone: PathBuf,
+    /// The clone's branch, fetched to `refs/nanosb/<branch>`.
+    pub branch: String,
+}
+
 /// The branch checked out in the clone at `clone_path`, if it can be read
 /// (a detached or unreadable HEAD is `None`).
 pub fn clone_branch(clone_path: &Path) -> Option<String> {
@@ -1482,6 +1496,42 @@ impl ProjectMount {
     pub fn review_target(&self) -> Option<(PathBuf, String)> {
         let (source, branch) = self.created_branches.first()?;
         Some((source.clone(), branch_to_nanosb_ref(branch)))
+    }
+
+    /// Every clone with its recorded branch: the clone of a single repo, or
+    /// each sub-clone of a multi-repo project paired with `created_branches`
+    /// by position (as the teardown pairs them). Empty before a branch is
+    /// recorded (a deferred setup not yet synced).
+    pub fn clone_targets(&self) -> Vec<CloneTarget> {
+        let Some(base) = &self.worktree_base else {
+            return Vec::new();
+        };
+        match &self.layout {
+            ProjectLayout::MultiRepo { repos, .. } => repos
+                .iter()
+                .zip(&self.created_branches)
+                .map(|(repo, (source, branch))| CloneTarget {
+                    label: repo.relative_path.display().to_string(),
+                    source: source.clone(),
+                    clone: base.join(&repo.relative_path),
+                    branch: branch.clone(),
+                })
+                .collect(),
+            _ => self
+                .created_branches
+                .first()
+                .map(|(source, branch)| CloneTarget {
+                    label: self.source_path.file_name().map_or_else(
+                        || self.source_path.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    ),
+                    source: source.clone(),
+                    clone: base.clone(),
+                    branch: branch.clone(),
+                })
+                .into_iter()
+                .collect(),
+        }
     }
 
     /// Detect the git layout of a project directory.
@@ -1990,16 +2040,40 @@ impl ProjectMount {
         };
 
         if !self.created_branches.is_empty() {
-            // Already created — just do a fetch to namespaced ref
-            for (source_path, branch_name) in &self.created_branches {
-                if let Ok(source) = git2::Repository::open(source_path) {
-                    let clone_url = clone_base.to_string_lossy();
-                    if let Ok(mut remote) = source.remote_anonymous(&clone_url) {
-                        let nanosb_ref = branch_to_nanosb_ref(branch_name);
-                        let refspec = format!("+refs/heads/{}:{}", branch_name, nanosb_ref);
-                        let _ = remote.fetch(&[&refspec], None, None);
-                    }
-                }
+            // Already recorded: fetch each clone's branch to its namespaced
+            // ref (each sub-clone of a multi-repo project from its own clone).
+            let failed: Vec<String> = self
+                .clone_targets()
+                .iter()
+                .filter_map(|t| {
+                    let src = format!("+refs/heads/{}", t.branch);
+                    // A fetch of a branch the clone lacks succeeds with nothing.
+                    git2::Repository::open(&t.clone)
+                        .map_err(|e| e.to_string())
+                        .and_then(|c| {
+                            c.find_branch(&t.branch, git2::BranchType::Local)
+                                .map(|_| ())
+                                .map_err(|_| format!("its clone has no branch {}", t.branch))
+                        })
+                        .and_then(|()| git2::Repository::open(&t.source).map_err(|e| e.to_string()))
+                        .and_then(|source| {
+                            fetch_from_clone(
+                                &source,
+                                &t.clone,
+                                &src,
+                                &branch_to_nanosb_ref(&t.branch),
+                            )
+                        })
+                        .err()
+                        .map(|e| format!("{}: {}", t.label, e))
+                })
+                .collect();
+            if !failed.is_empty() {
+                warn!(
+                    "create_source_branch_and_fetch: fetch failed: {}",
+                    failed.join("; ")
+                );
+                return Err(format!("git fetch failed for {}", failed.join("; ")));
             }
             return Ok(());
         }
@@ -3733,6 +3807,55 @@ mod tests {
         assert_eq!(rev(repo, "refs/nanosb/main").unwrap(), theirs);
         assert_eq!(rev(repo, "refs/heads/main").unwrap(), main_before);
         assert!(!clone.exists());
+    }
+
+    /// With branches recorded, a sync fetches each sub-clone (paired by
+    /// position) to its own repo's ref; it used to fetch from the base
+    /// directory, which is no repository, and drop the error.
+    #[test]
+    fn a_recorded_multi_repo_sync_fetches_each_sub_clone_and_reports_failures() {
+        let _home = TestHome::new();
+        let (multi, a, b, _other) = suffixed_multi_repo();
+        let clones = TempDir::new().unwrap();
+        let mut pm = ProjectMount::detect(multi.path()).unwrap();
+        let base = pm
+            .setup_in(clones.path(), "recsync1", &BranchStrategy::Auto)
+            .unwrap();
+        let targets = pm.clone_targets();
+        assert_eq!(
+            targets
+                .iter()
+                .map(|t| (t.label.as_str(), t.clone.clone(), t.branch.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("repo-a", base.join("repo-a"), "nanosb/recsync1"),
+                ("repo-b", base.join("repo-b"), "nanosb/recsync1"),
+            ]
+        );
+        for r in ["repo-a", "repo-b"] {
+            std::fs::write(base.join(r).join("w.txt"), r).unwrap();
+            git_in(&base.join(r), &["add", "w.txt"]);
+            git_in(&base.join(r), &["commit", "-q", "-m", "w"]);
+        }
+        pm.create_source_branch_and_fetch().unwrap();
+        assert_eq!(
+            rev(&a, "refs/nanosb/recsync1"),
+            rev(&base.join("repo-a"), "HEAD")
+        );
+        assert_eq!(
+            rev(&b, "refs/nanosb/recsync1"),
+            rev(&base.join("repo-b"), "HEAD")
+        );
+        git_in(&base.join("repo-b"), &["checkout", "-q", "--detach"]);
+        git_in(&base.join("repo-b"), &["branch", "-D", "nanosb/recsync1"]);
+        let err = pm.create_source_branch_and_fetch().unwrap_err();
+        assert_eq!(
+            err,
+            "git fetch failed for repo-b: its clone has no branch nanosb/recsync1"
+        );
+        assert!(pm.clone_targets().len() == 2);
+        // Leave the kept clone to the temp dir.
+        let _ = pm.teardown();
     }
 
     #[test]

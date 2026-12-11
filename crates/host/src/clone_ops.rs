@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use sandbox::ProjectMount;
+use sandbox::{CloneTarget, ProjectMount};
 
 use crate::gitcmd::{has_real_git_dir, host_git};
 
@@ -98,11 +98,40 @@ pub fn ensure_source_branch(pm: &mut ProjectMount) -> Result<(), String> {
     Ok(())
 }
 
-/// What `/sync now` fetches: `(source repo, clone, branch)`.
-pub fn sync_target(pm: &ProjectMount) -> Option<(PathBuf, PathBuf, String)> {
-    let wt = pm.worktree_base.clone()?;
-    let (source, branch) = pm.created_branches.first()?;
-    Some((source.clone(), wt, branch.clone()))
+/// What `/sync now` fetches: every clone with its recorded branch, one per
+/// sub-repo of a multi-repo project (empty before a branch is recorded).
+pub fn sync_targets(pm: &ProjectMount) -> Vec<CloneTarget> {
+    pm.clone_targets()
+}
+
+/// `/sync now` over `targets`, one fetch per clone. A single clone reports
+/// as [`fetch_review`]; several report how many synced, then one line per
+/// sub-repo ("2 of 3 synced." / "repo-c: Sync failed. Check clone state.").
+/// `Err` when any fetch failed (the others are still synced).
+pub fn sync_all(targets: &[CloneTarget]) -> Result<String, String> {
+    if let [t] = targets {
+        return fetch_review(&t.source, &t.clone, &t.branch);
+    }
+    let results: Vec<(String, Result<String, String>)> = targets
+        .iter()
+        .map(|t| {
+            (
+                t.label.clone(),
+                fetch_review(&t.source, &t.clone, &t.branch),
+            )
+        })
+        .collect();
+    let synced = results.iter().filter(|(_, r)| r.is_ok()).count();
+    let mut lines = vec![format!("{} of {} synced.", synced, results.len())];
+    lines.extend(results.iter().map(|(label, r)| match r {
+        Ok(m) | Err(m) => format!("{label}: {m}"),
+    }));
+    let text = lines.join("\n");
+    if synced == results.len() {
+        Ok(text)
+    } else {
+        Err(text)
+    }
 }
 
 /// `/sync now`: fetch the clone's `branch` into the source repo's
@@ -454,8 +483,13 @@ mod tests {
         let (_tmp, mut pm, clone) = repo_with_clone();
         ensure_source_branch(&mut pm).unwrap();
         commit(&clone, "agent.txt");
-        let (src, wt, branch) = sync_target(&pm).unwrap();
-        let msg = fetch_review(&src, &wt, &branch).unwrap();
+        let targets = sync_targets(&pm);
+        let (src, wt, branch) = (
+            targets[0].source.clone(),
+            targets[0].clone.clone(),
+            targets[0].branch.clone(),
+        );
+        let msg = sync_all(&targets).unwrap();
         let (source, nanosb_ref) = apply_target(&pm).unwrap();
         assert_eq!(msg, format!("Synced to '{nanosb_ref}'."));
         assert_eq!(

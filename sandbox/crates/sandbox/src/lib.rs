@@ -64,7 +64,8 @@ pub mod validation {
 #[cfg(feature = "vm")]
 pub use crate::agent_sandbox::AgentSandbox as Sandbox;
 pub use crate::project::{
-    BranchStrategy, GitRepo, LooseSkipReason, ProjectLayout, ProjectMount, SkippedLooseItem,
+    BranchStrategy, CloneTarget, GitRepo, LooseSkipReason, ProjectLayout, ProjectMount,
+    SkippedLooseItem,
 };
 
 // Re-exports from this crate
