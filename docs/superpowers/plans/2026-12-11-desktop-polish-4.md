@@ -80,3 +80,4 @@ Prune stopped"; the New sandbox sheet's "✓ Agent · Configure · Review" chips
 ## Order
 
 1 → 2 → 3 (UI), then 4 (secret store), then 5.
+- **WebKit checks:** Playwright WebKit (user OK to download, 2026-12-11).
