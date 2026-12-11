@@ -54,11 +54,15 @@ pub enum PaneStatus {
     /// The pane's sandbox is not running (stopped, failed, or gone): the
     /// pane shows what happened and offers Start, not Reconnect
     /// ([`crate::stopped`]). `failed`: it ended in an error; `reason`: why,
-    /// in the runtime's words (none for a plain stop).
+    /// in the runtime's words (none for a plain stop); `startable`: it once
+    /// ran and can be started again (its `deploy.json` is there and every
+    /// mount in it exists, [`crate::stopped::startable`]) — Start is offered
+    /// only then.
     Stopped {
         code: Option<i32>,
         failed: bool,
         reason: Option<String>,
+        startable: bool,
     },
 }
 

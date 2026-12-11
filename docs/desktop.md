@@ -1353,17 +1353,27 @@ with code -2"), with **Repair installation** when the app has a bundled
 runtime, else **Open runtime settings**. A supervisor that could not be spawned because the runtime program is gone
 reads "The runtime program is missing (<path>). Repair the installation or
 restart the app." (the host's "Failed to spawn supervisor: No such file or
-directory" stays in the details). A create that failed **after** its
-supervisor came up (the host stopped it and tore its clone down, but its
-`state.json` stays) is a failed sandbox, not a failed create: the pane is
-`Stopped {failed}` with **Start** and Recreate, like any stopped sandbox.
+directory" stays in the details). Any failed create — before or after its
+supervisor came up — is a failed create (`Error` with its steps, never
+`Stopped`): after the spawn the host already stopped the supervisor and
+tore the project clone down (`agent::abort`), so a Start (a restart from
+`deploy.json` with the clone mount) could not work.
 A failed create's sandbox was never created, so nothing dials it afterwards: the pane opens no terminal or log follow (its menu has
 no Reconnect; `pty_open` refuses it with "… was not created, so it has no
 terminal"), the panel's meters subscribe to nothing and the panel reads
 neither changed files nor snapshots. The pane's state view heads it
-**Could not start** and offers **Retry** (the sandbox is created again in
-the pane, when the *Apply and recreate* rules allow it: `sandbox_env_get`
-`recreate_blocked`), **Show log** and **Close pane** (the Kill confirm); its
+**Could not start** and offers **Retry** (always, the primary action;
+`pane_retry`, `commands/agents.rs` `retry_create`), **Show log** and
+**Close pane** (the Kill confirm). Retry removes what the failed create
+left — its own stopped sandbox folder, only when it got as far as its
+supervisor (nothing to save: its clone is already torn down and its work
+fetched back; a folder of that name from before is never touched) — and
+creates again in the same pane from the request the pane was created
+from (kept in memory until the create succeeds), under the same sandbox
+name and branch: a git project resumes `refs/nanosb/<branch>` when the
+failed create saved any, as a recreate does; a folder is simply used
+again. After a relaunch the request is no longer known and Retry says to
+create it again from New sandbox. Its
 log, empty, says "The sandbox didn't start, so there is no boot log.". The
 state view is one centred column at most 560 px wide: the heading (the state
 word — *Could not start*, *Failed* in the error colour, or *Stopped* — not a
@@ -1376,7 +1386,7 @@ loaded." (or "The VM stopped before the sandbox was ready.").
 ### A pane whose sandbox is not running
 
 A pane whose sandbox has stopped, failed or is gone is `Stopped { code,
-failed, reason }` (`desktop/src-tauri/src/stopped.rs`): when a restore finds
+failed, reason, startable }` (`desktop/src-tauri/src/stopped.rs`): when a restore finds
 the sandbox stopped, when opening its terminal finds it not running (instead
 of a terminal error line), and when a session's stream ends and the sandbox
 stops within 5 s. The reason comes from `state.json` (the supervisor's
@@ -1386,9 +1396,15 @@ non-zero exit and no recorded failure, the VM's last two lines in its
 headline (**Failed** with a red x, or **Stopped**), the reason in plain words
 (raw text in its tooltip) or "The sandbox is not running.", and **Start**,
 **Recreate** (when the *Apply and recreate* rules allow it; asks first),
-**Show log** and **Close pane**. Its menu has **Start** instead of
+**Show log** and **Close pane**. **Start** is offered only when the sandbox
+can be started again (`startable`, `stopped::startable`): it once ran (its
+supervisor wrote `deploy.json`) and every mount in it still exists
+(`nanosb_host::agent::check_restart_mounts`, which also makes the restart
+itself refuse a torn-down clone: "This sandbox's project clone was removed;
+recreate the sandbox."); otherwise Recreate is the primary action and
+`pane_start` refuses. Its menu has **Start** (when offered) instead of
 **Reconnect**; `/reconnect` on it says the sandbox is not running, with a
-Start action. Reconnect stays for a running sandbox whose terminal dropped.
+Start action when Start is offered. Reconnect stays for a running sandbox whose terminal dropped.
 A restored pane on a stopped sandbox never opens its terminal, so nothing
 reconnects in a loop.
 

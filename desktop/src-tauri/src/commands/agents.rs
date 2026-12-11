@@ -156,6 +156,24 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     // Variables saved in the pane's panel from now on are kept by
     // `record_created`.
     let started_ms = now_ms();
+    let (prepared, status) = prepare_create(app, &req)?;
+    let ws = app.state::<Workspace>();
+    let id = ws.add_creating(prepared.pane.clone(), first_step(&prepared));
+    // Kept until the create succeeds: a failed create is retried from it.
+    ws.keep_request(id, req.clone());
+    emit(app);
+    spawn_create(app, id, prepared, status, move |app, name, ok| {
+        created(app, id, name, ok, &req, started_ms)
+    })?;
+    Ok(id)
+}
+
+/// Validate `req` into a create ([`prepare`]) against the current runtime:
+/// compatible, and with the runtime files it needs ([`refuse_missing_files`]).
+fn prepare_create(
+    app: &AppHandle,
+    req: &NewAgentReq,
+) -> Result<(Prepared, crate::runtime_mgr::RuntimeStatus), ApiError> {
     let auto_sync = sandbox::UserSettings::load().gitsync.auto_sync;
     let keys = app.state::<super::keys::Keys>().inner().clone();
     let own =
@@ -164,7 +182,7 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     let prepared = {
         let lookup = keys.lookup();
         prepare(
-            &req,
+            req,
             &|k: &str| lookup.value(k),
             &keys.custom(),
             auto_sync,
@@ -179,31 +197,121 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
         ));
     }
     refuse_missing_files(app, &prepared)?;
-    let id = app
-        .state::<Workspace>()
-        .add_creating(prepared.pane.clone(), first_step(&prepared));
+    Ok((prepared, status))
+}
+
+/// A create (or Retry) of pane `id` ended: on success its request is no
+/// longer kept, and the sandbox's own variables, env file and request are
+/// saved ([`env_vars::SandboxEnvStore::record_created`]).
+fn created(app: &AppHandle, id: u32, name: &str, ok: bool, req: &NewAgentReq, started_ms: u64) {
+    if !ok {
+        return;
+    }
+    app.state::<Workspace>().forget_request(id);
+    let keys = app.state::<super::keys::Keys>();
+    if let Err(e) = app.state::<env_vars::SandboxEnvStore>().record_created(
+        keys.secrets(),
+        name,
+        req,
+        started_ms,
+    ) {
+        super::app::notify(
+            app,
+            format!(
+                "Sandbox {name} was created, but its environment variables were not saved: {}",
+                e.message
+            ),
+        );
+    }
+}
+
+/// The request a Retry of a failed create runs ([`retry_create`]): the
+/// kept one, under the pane's sandbox name and on its branch (a git
+/// project's work then resumes from `refs/nanosb/<branch>` when the failed
+/// create saved any, as a recreate does; a folder is simply used again).
+pub fn retry_req(mut req: NewAgentReq, sandbox: &str, branch: Option<String>) -> NewAgentReq {
+    req.name = Some(sandbox.to_string());
+    if branch.is_some() {
+        req.branch = branch;
+    }
+    req
+}
+
+/// Retry pane `id`'s failed create in place: remove what the failed create
+/// left (its own stopped sandbox folder, if it got that far: nothing to
+/// save, its clone was already torn down and its work fetched back), then
+/// create again from the kept request ([`retry_req`]). Returns once the new
+/// create runs; its steps and outcome show on the pane.
+pub fn retry_create(app: &AppHandle, id: u32) -> Result<(), ApiError> {
+    let started_ms = now_ms();
+    let ws = app.state::<Workspace>();
+    let (sandbox, record) = ws.retry_request(id)?;
+    let branch = ws
+        .snapshot()
+        .panes
+        .into_iter()
+        .find(|p| p.id == id)
+        .and_then(|p| p.branch);
+    let req = retry_req(record.req, &sandbox, branch);
+    let (mut prepared, status) = prepare_create(app, &req)?;
+    prepared.resume_branch = true;
+    if record.leftover {
+        let killer = ProtocolKiller {
+            helper_socket: status.helper_socket.clone(),
+        };
+        remove_leftover(
+            &nanosb_host::supervisor::sandboxes_root(),
+            &sandbox,
+            &killer,
+        )?;
+    }
+    ws.set_status(
+        id,
+        crate::store::PaneStatus::Loading {
+            step: first_step(&prepared).to_string(),
+        },
+    );
     emit(app);
     spawn_create(app, id, prepared, status, move |app, name, ok| {
-        if !ok {
-            return;
-        }
-        let keys = app.state::<super::keys::Keys>();
-        if let Err(e) = app.state::<env_vars::SandboxEnvStore>().record_created(
-            keys.secrets(),
-            name,
-            &req,
-            started_ms,
-        ) {
-            super::app::notify(
-                app,
-                format!(
-                    "Sandbox {name} was created, but its environment variables were not saved: {}",
-                    e.message
-                ),
-            );
-        }
-    })?;
-    Ok(id)
+        created(app, id, name, ok, &req, started_ms)
+    })
+}
+
+/// Remove the stopped sandbox folder a failed create of `sandbox` left
+/// under `sandboxes_root`: the runtime's remove (`kill`; already gone is
+/// fine), then the folder itself if it is still there. Refused while its
+/// supervisor runs (it would then not be a leftover).
+pub fn remove_leftover(
+    sandboxes_root: &Path,
+    sandbox: &str,
+    killer: &dyn crate::agents::SandboxKiller,
+) -> Result<(), ApiError> {
+    let dir = sandboxes_root.join(sandbox);
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    if nanosb_host::supervisor::client::SupervisorClient::at(dir.clone()).is_running() {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            format!("{sandbox} is running, so the failed create can't be retried"),
+        ));
+    }
+    match killer.kill(sandbox) {
+        Ok(()) => {}
+        Err(e) if e.code == ApiErrorCode::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)
+            .map_err(|e| ApiError::internal(format!("cannot remove {}: {e}", dir.display())))?;
+    }
+    Ok(())
+}
+
+/// Retry a failed create in its pane ([`retry_create`]).
+#[tauri::command]
+pub async fn pane_retry(app: AppHandle, id: u32) -> Result<(), ApiError> {
+    blocking(move || retry_create(&app, id)).await
 }
 
 /// A missing runtime file would only fail the create later, in its pane:
@@ -378,6 +486,105 @@ pub async fn project_status(project: String) -> Result<String, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Killer(std::sync::Mutex<Vec<String>>, ApiErrorCode);
+
+    impl crate::agents::SandboxKiller for Killer {
+        fn kill(&self, sandbox: &str) -> Result<(), ApiError> {
+            self.0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(sandbox.to_string());
+            Err(ApiError::new(self.1, "gone"))
+        }
+    }
+
+    #[test]
+    fn a_retry_creates_the_same_sandbox_on_its_branch() {
+        let req = NewAgentReq {
+            agent: "claude".into(),
+            project: Some("/code/app".into()),
+            ..NewAgentReq::default()
+        };
+        let again = retry_req(
+            req.clone(),
+            "claude-4ed436ca",
+            Some("nanosb/4ed436ca".into()),
+        );
+        assert_eq!(again.name.as_deref(), Some("claude-4ed436ca"));
+        assert_eq!(again.branch.as_deref(), Some("nanosb/4ed436ca"));
+        assert_eq!(again.project, req.project);
+        // A folder pane has no branch: the request's own stays.
+        let folder = retry_req(req, "claude-1", None);
+        assert_eq!(folder.branch, None);
+    }
+
+    #[test]
+    fn a_retry_removes_only_a_stopped_leftover() {
+        let root = tempfile::tempdir().unwrap();
+        // Nothing left: nothing to do, nothing killed.
+        let killer = Killer(std::sync::Mutex::new(Vec::new()), ApiErrorCode::NotFound);
+        remove_leftover(root.path(), "claude-x", &killer).unwrap();
+        assert!(killer.0.lock().unwrap().is_empty());
+        // A stopped folder: removed through the runtime, then from disk
+        // (the runtime said it was already gone).
+        let dir = root.path().join("claude-x");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("state.json"),
+            r#"{"sandbox_name":"claude-x","state":"error","pid":null,"exit_code":1,"started_at":"0","config_hash":"","supervisor_pid":null}"#,
+        )
+        .unwrap();
+        remove_leftover(root.path(), "claude-x", &killer).unwrap();
+        assert_eq!(*killer.0.lock().unwrap(), ["claude-x"]);
+        assert!(!dir.exists());
+        // Any other refusal stops the Retry and keeps the folder.
+        std::fs::create_dir_all(&dir).unwrap();
+        let refusing = Killer(std::sync::Mutex::new(Vec::new()), ApiErrorCode::Conflict);
+        assert_eq!(
+            remove_leftover(root.path(), "claude-x", &refusing)
+                .unwrap_err()
+                .code,
+            ApiErrorCode::Conflict
+        );
+        assert!(dir.exists());
+    }
+
+    #[test]
+    fn only_a_failed_create_with_its_request_can_be_retried() {
+        use crate::store::{NewPane, PaneStatus};
+        let ws = Workspace::default();
+        let id = ws.add_creating(NewPane::default(), "Preparing sandbox");
+        assert_eq!(
+            ws.retry_request(id).unwrap_err().code,
+            ApiErrorCode::Conflict,
+            "still creating"
+        );
+        ws.keep_request(id, NewAgentReq::default());
+        ws.set_startup(id, crate::startup::StartupProgress::new(false, true, 1));
+        ws.fail_startup(id, "boom".into(), 2);
+        assert!(ws.retry_request(id).is_ok());
+        // Created after all (a Retry that succeeded): nothing kept.
+        ws.forget_request(id);
+        let err = ws.retry_request(id).unwrap_err();
+        assert!(
+            err.message.contains("create it again from New sandbox"),
+            "{}",
+            err.message
+        );
+        // A sandbox that stopped is Start's, never Retry's.
+        let other = ws.add(NewPane::default(), None);
+        ws.set_status(
+            other,
+            PaneStatus::Stopped {
+                code: Some(1),
+                failed: true,
+                reason: None,
+                startable: true,
+            },
+        );
+        assert!(ws.retry_request(other).is_err());
+    }
 
     #[test]
     fn catalog_lists_add_agents_with_key_status_only() {

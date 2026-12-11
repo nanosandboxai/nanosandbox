@@ -65,6 +65,21 @@ struct Inner {
     /// The Workspace panel's width set with the splitter (`None` = never
     /// set: [`DRAWER_WIDTH_DEFAULT`], and not written to `workspace.json`).
     drawer_width: Option<u32>,
+    /// The request each creating pane was created from, kept until its
+    /// create succeeds, so a failed create can be retried in place
+    /// ([`Workspace::retry_request`]).
+    create_requests: HashMap<u32, CreateRecord>,
+}
+
+/// A creating pane's request ([`Inner::create_requests`]).
+#[derive(Debug, Clone)]
+pub struct CreateRecord {
+    pub req: crate::new_agent::NewAgentReq,
+    /// The failed create got as far as its supervisor: the sandbox folder
+    /// it left (stopped by the host, its clone torn down) is this create's
+    /// own, so a Retry removes it first. Never set for a create that failed
+    /// earlier (the name may then be another sandbox's).
+    pub leftover: bool,
 }
 
 /// The workspace, managed by Tauri.
@@ -357,11 +372,25 @@ impl Workspace {
                 format!("no pane {id}"),
             ));
         };
-        if !matches!(p.status, PaneStatus::Stopped { .. }) {
-            return Err(ApiError::new(
-                ApiErrorCode::Conflict,
-                format!("{} is not stopped, so there is nothing to start", p.sandbox),
-            ));
+        match &p.status {
+            PaneStatus::Stopped {
+                startable: true, ..
+            } => {}
+            PaneStatus::Stopped { .. } => {
+                return Err(ApiError::new(
+                    ApiErrorCode::Conflict,
+                    format!(
+                        "{} can't be started again (it never ran, or its project clone is gone); recreate it",
+                        p.sandbox
+                    ),
+                ))
+            }
+            _ => {
+                return Err(ApiError::new(
+                    ApiErrorCode::Conflict,
+                    format!("{} is not stopped, so there is nothing to start", p.sandbox),
+                ))
+            }
         }
         if let Some(step) = startup.active_label() {
             p.status = PaneStatus::Loading {
@@ -432,7 +461,7 @@ impl Workspace {
     /// A Start failed ([`crate::commands::start`]): pane `id` is `Stopped`
     /// again (failed, `reason`), its active start-up step marked failed at
     /// `now_ms` and kept.
-    pub fn fail_start(&self, id: u32, reason: String, now_ms: u64) -> bool {
+    pub fn fail_start(&self, id: u32, reason: String, startable: bool, now_ms: u64) -> bool {
         match self.lock().store.get_mut(id) {
             Some(p) => {
                 if let Some(sp) = p.startup.as_mut() {
@@ -442,10 +471,64 @@ impl Workspace {
                     code: None,
                     failed: true,
                     reason: Some(reason),
+                    startable,
                 };
                 true
             }
             None => false,
+        }
+    }
+
+    /// Keep the request pane `id` is being created from (until it succeeds).
+    pub fn keep_request(&self, id: u32, req: crate::new_agent::NewAgentReq) {
+        self.lock().create_requests.insert(
+            id,
+            CreateRecord {
+                req,
+                leftover: false,
+            },
+        );
+    }
+
+    /// Pane `id`'s create succeeded: its request is no longer needed.
+    pub fn forget_request(&self, id: u32) {
+        self.lock().create_requests.remove(&id);
+    }
+
+    /// Pane `id`'s create failed; `leftover`: it left its own stopped
+    /// sandbox folder ([`CreateRecord::leftover`]).
+    pub fn set_leftover(&self, id: u32, leftover: bool) {
+        if let Some(r) = self.lock().create_requests.get_mut(&id) {
+            r.leftover = leftover;
+        }
+    }
+
+    /// What a Retry of pane `id` creates again: its sandbox name and kept
+    /// request. `Conflict` unless its create failed and the request was
+    /// kept (a pane restored after a relaunch has none: create it again from
+    /// New sandbox).
+    pub fn retry_request(&self, id: u32) -> Result<(String, CreateRecord), ApiError> {
+        let inner = self.lock();
+        let Some(p) = inner.store.get(id) else {
+            return Err(ApiError::new(
+                ApiErrorCode::NotFound,
+                format!("no pane {id}"),
+            ));
+        };
+        let failed = matches!(p.status, PaneStatus::Error { .. }) && p.startup.is_some();
+        match inner.create_requests.get(&id) {
+            Some(r) if failed => Ok((p.sandbox.clone(), r.clone())),
+            _ if !failed => Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                format!("{} did not fail to be created, so there is nothing to retry", p.sandbox),
+            )),
+            _ => Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                format!(
+                    "{}'s request is no longer known (the app was restarted): create it again from New sandbox",
+                    p.sandbox
+                ),
+            )),
         }
     }
 
@@ -743,6 +826,7 @@ impl Inner {
         self.created.remove(&id);
         self.sync_override.remove(&id);
         self.heads.remove(&id);
+        self.create_requests.remove(&id);
     }
 }
 

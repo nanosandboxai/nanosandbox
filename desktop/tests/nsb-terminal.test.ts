@@ -593,13 +593,13 @@ describe("pane header helpers", () => {
     expect(paneStatusText({ kind: "Exited", code: null })).toBe("Disconnected");
     expect(paneStatusText({ kind: "Error", msg: "no sandbox" })).toBe("Failed");
     expect(paneStatusText({ kind: "Loading", step: "Booting microVM" })).toBe("Starting");
-    expect(paneStatusText({ kind: "Stopped", code: 0, failed: false, reason: null })).toBe("Stopped");
-    expect(paneStatusText({ kind: "Stopped", code: 1, failed: true, reason: "x" })).toBe("Failed");
+    expect(paneStatusText({ kind: "Stopped", code: 0, failed: false, reason: null, startable: true })).toBe("Stopped");
+    expect(paneStatusText({ kind: "Stopped", code: 1, failed: true, reason: "x", startable: true })).toBe("Failed");
     // The detail is the tooltip's.
     expect(paneStatusDetail({ kind: "Error", msg: "no sandbox" })).toBe("no sandbox");
     expect(paneStatusDetail({ kind: "Loading", step: "Booting microVM" })).toBe("Booting microVM");
-    expect(paneStatusDetail({ kind: "Stopped", code: 1, failed: true, reason: "the VM exited (code 1)" })).toBe("the VM exited (code 1)");
-    expect(paneStatusDetail({ kind: "Stopped", code: 0, failed: false, reason: null })).toBe("The sandbox stopped (exit code 0)");
+    expect(paneStatusDetail({ kind: "Stopped", code: 1, failed: true, reason: "the VM exited (code 1)", startable: true })).toBe("the VM exited (code 1)");
+    expect(paneStatusDetail({ kind: "Stopped", code: 0, failed: false, reason: null, startable: true })).toBe("The sandbox stopped (exit code 0)");
   });
 
   it("derives_the_short_id_from_the_branch", () => {

@@ -923,21 +923,18 @@ pub fn run_create(
         Ok(created) => finish_create(env, pane_id, created),
         Err(e) => {
             let msg = spawn_failure(format!("{e:#}"), &exe);
-            // Failed after its supervisor came up: the host stopped it and
-            // tore its clone down, but the sandbox (its state.json) is
-            // there, so the pane is a failed sandbox (Start / Recreate).
-            // Before that, nothing exists: the pane is a failed create.
-            let exists = spawned.load(std::sync::atomic::Ordering::SeqCst)
+            // Any failed create is a failed create (Retry), before or after
+            // its supervisor came up: after, the host already stopped it and
+            // tore its clone down, so a Start could not work. The stopped
+            // sandbox folder it left is this create's own: a Retry removes it.
+            let leftover = spawned.load(std::sync::atomic::Ordering::SeqCst)
                 && nanosb_host::supervisor::client::SupervisorClient::at(
                     env.sandboxes_root.join(&name),
                 )
                 .read_state()
                 .is_some();
-            let changed = if exists {
-                env.ws.fail_start(pane_id, msg.clone(), (env.clock)())
-            } else {
-                env.ws.fail_startup(pane_id, msg.clone(), (env.clock)())
-            };
+            let changed = env.ws.fail_startup(pane_id, msg.clone(), (env.clock)());
+            env.ws.set_leftover(pane_id, leftover);
             if changed {
                 (env.notify)();
             }
@@ -2152,14 +2149,16 @@ mod tests {
         );
     }
 
-    /// Failed after its supervisor came up (the host stopped it; its
-    /// state.json stays): the pane is a failed sandbox with Start, not a
-    /// failed create. The host already cleaned up: nothing is killed here.
+    /// Failed after its supervisor came up (the host stopped it and tore
+    /// its clone down; its state.json stays): still a failed create (Retry,
+    /// never Start), and the folder it left is marked as its own for the
+    /// Retry to remove. The host already cleaned up: nothing is killed here.
     #[test]
-    fn a_create_that_fails_after_the_spawn_leaves_a_failed_sandbox_pane() {
+    fn a_create_that_fails_after_the_spawn_is_a_failed_create_with_its_leftover() {
         let h = Harness::new();
         let p = prepared("claude-afterspawn");
         let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        h.ws.keep_request(id, NewAgentReq::default());
         let dir = h.root.path().join("sandboxes/claude-afterspawn");
         h.run(|env| {
             run_create(env, id, p, PathBuf::from("x"), &|r| {
@@ -2180,23 +2179,21 @@ mod tests {
             })
             .unwrap_err();
         });
-        assert!(!h.ws.create_failed(id), "the sandbox exists");
-        match h.status(id) {
-            Some(PaneStatus::Stopped { failed, reason, .. }) => {
-                assert!(failed);
-                assert!(reason.is_some_and(|r| r.contains("libkrunfw")));
-            }
-            other => panic!("expected Stopped, got {other:?}"),
-        }
+        assert!(h.ws.create_failed(id));
+        assert!(matches!(h.status(id), Some(PaneStatus::Error { .. })));
         assert!(
             h.ws.snapshot().panes[0].startup.is_some(),
             "the failed step stays"
         );
         assert!(h.killed().is_empty(), "the host already stopped it");
-        // A failure before the spawn (no boot phase) stays a failed create,
-        // even if a folder of that name exists.
+        let (sandbox, rec) = h.ws.retry_request(id).unwrap();
+        assert_eq!(sandbox, "claude-afterspawn");
+        assert!(rec.leftover, "its own stopped folder");
+        // A failure before the spawn (no boot phase) leaves nothing of its
+        // own, even if a folder of that name exists (another sandbox's).
         let p = prepared("claude-afterspawn");
         let id = h.ws.add_creating(p.pane.clone(), first_step(&p));
+        h.ws.keep_request(id, NewAgentReq::default());
         h.run(|env| {
             run_create(env, id, p, PathBuf::from("x"), &|_| {
                 Err(anyhow::anyhow!(
@@ -2206,6 +2203,7 @@ mod tests {
             .unwrap_err();
         });
         assert!(h.ws.create_failed(id));
+        assert!(!h.ws.retry_request(id).unwrap().1.leftover);
     }
 
     #[test]

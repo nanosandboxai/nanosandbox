@@ -1227,7 +1227,9 @@ mod tests {
             Some(PaneStatus::Stopped {
                 code: Some(3),
                 failed: false,
-                reason: None
+                reason: None,
+                // The test's sandbox folders have no deploy.json.
+                startable: false
             })
         );
         assert_eq!(
@@ -1235,7 +1237,9 @@ mod tests {
             Some(PaneStatus::Stopped {
                 code: None,
                 failed: false,
-                reason: None
+                reason: None,
+                // The test's sandbox folders have no deploy.json.
+                startable: false
             })
         );
         // The layout survived.

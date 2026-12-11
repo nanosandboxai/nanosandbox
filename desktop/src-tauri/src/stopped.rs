@@ -35,8 +35,10 @@ pub fn status_if_stopped(sandboxes_root: &Path, sandbox: &str) -> Option<PaneSta
             code: None,
             failed: true,
             reason: Some(format!("{sandbox} no longer exists.")),
+            startable: false,
         });
     }
+    let start = startable(&dir);
     let client = SupervisorClient::at(dir);
     if client.is_running() {
         return None;
@@ -45,7 +47,16 @@ pub fn status_if_stopped(sandboxes_root: &Path, sandbox: &str) -> Option<PaneSta
         client.read_state().as_ref(),
         None,
         &vm_lines(sandboxes_root, sandbox),
+        start,
     ))
+}
+
+/// Whether the stopped sandbox in `dir` can be started again: it once ran
+/// (its supervisor wrote `deploy.json`) and every mount in it still exists
+/// (`nanosb_host::agent::check_restart_mounts`: a project clone torn down by
+/// a failed create or a kill refuses the restart). Start is offered only then.
+pub fn startable(dir: &Path) -> bool {
+    dir.join("deploy.json").is_file() && nanosb_host::agent::check_restart_mounts(dir).is_ok()
 }
 
 /// [`status_if_stopped`] polled until the sandbox stops or `grace` ends.
@@ -65,18 +76,26 @@ pub fn wait_stopped(sandboxes_root: &Path, sandbox: &str, grace: Duration) -> Op
 /// The `Stopped` status of a sandbox known to be stopped (a restore's probe
 /// said so, with its exit `code`).
 pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -> PaneStatus {
-    let state = SupervisorClient::at(sandboxes_root.join(sandbox)).read_state();
-    status(state.as_ref(), code, &vm_lines(sandboxes_root, sandbox))
+    let dir = sandboxes_root.join(sandbox);
+    let start = startable(&dir);
+    let state = SupervisorClient::at(dir).read_state();
+    status(
+        state.as_ref(),
+        code,
+        &vm_lines(sandboxes_root, sandbox),
+        start,
+    )
 }
 
 /// What a stopped sandbox's `state` (and its VM's last `vm_lines`) say:
 /// a recorded start failure; an `error` state; a non-zero exit with the
 /// VM's last lines; else a plain stop. `code` is used when the state has
-/// none.
+/// none; `startable` as [`startable`] found it.
 pub fn status(
     state: Option<&SupervisorState>,
     code: Option<i32>,
     vm_lines: &[String],
+    startable: bool,
 ) -> PaneStatus {
     let code = state.and_then(|s| s.exit_code).or(code);
     if let Some(f) = state.and_then(|s| s.failure.as_ref()) {
@@ -84,6 +103,7 @@ pub fn status(
             code,
             failed: true,
             reason: Some(f.reason.clone()),
+            startable,
         };
     }
     let errored = state.is_some_and(|s| s.state == SandboxState::Error);
@@ -100,6 +120,7 @@ pub fn status(
         code,
         failed: errored || reason.is_some(),
         reason,
+        startable,
     }
 }
 
@@ -176,11 +197,12 @@ mod tests {
             }),
         );
         assert_eq!(
-            status(Some(&s), None, &[]),
+            status(Some(&s), None, &[], true),
             PaneStatus::Stopped {
                 code: Some(1),
                 failed: true,
                 reason: Some("the VM exited (code 1) before its guest agent answered: Couldn't find or load libkrunfw.5.dylib".into()),
+                startable: true,
             }
         );
     }
@@ -195,7 +217,8 @@ mod tests {
             code,
             failed,
             reason,
-        } = status(Some(&s), None, &lines)
+            ..
+        } = status(Some(&s), None, &lines, true)
         else {
             panic!("not stopped");
         };
@@ -212,20 +235,22 @@ mod tests {
         let lines: Vec<String> = LOG.lines().filter_map(vm_line).collect();
         let s = state(SandboxState::Stopped, Some(0), None);
         assert_eq!(
-            status(Some(&s), None, &lines),
+            status(Some(&s), None, &lines, true),
             PaneStatus::Stopped {
                 code: Some(0),
                 failed: false,
-                reason: None
+                reason: None,
+                startable: true
             }
         );
         // No state file: the probe's code is used.
         assert_eq!(
-            status(None, Some(0), &[]),
+            status(None, Some(0), &[], true),
             PaneStatus::Stopped {
                 code: Some(0),
                 failed: false,
-                reason: None
+                reason: None,
+                startable: true
             }
         );
     }
@@ -252,6 +277,13 @@ mod tests {
         };
         assert!(failed);
         assert_eq!(reason.as_deref(), Some("gone no longer exists."));
+        assert!(matches!(
+            status_if_stopped(root.path(), "gone"),
+            Some(PaneStatus::Stopped {
+                startable: false,
+                ..
+            })
+        ));
 
         // Written as stopped meanwhile: the wait sees it.
         std::fs::write(
@@ -263,5 +295,26 @@ mod tests {
             wait_stopped(root.path(), "live", Duration::from_millis(500)),
             Some(PaneStatus::Stopped { failed: false, .. })
         ));
+    }
+
+    /// Start only for a sandbox that once ran and still has its mounts: a
+    /// failed create left no deploy.json; a torn-down clone mount refuses.
+    #[test]
+    fn only_a_sandbox_that_ran_with_its_mounts_is_startable() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("box");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!startable(&dir), "never ran: no deploy.json");
+        let mount = root.path().join("project");
+        std::fs::create_dir_all(&mount).unwrap();
+        let mounts = serde_json::json!([{ "tag": "p", "host_path": mount, "target": "/p", "readonly": false }]);
+        std::fs::write(
+            dir.join("deploy.json"),
+            serde_json::json!({ "extra_mounts_json": mounts.to_string() }).to_string(),
+        )
+        .unwrap();
+        assert!(startable(&dir));
+        std::fs::remove_dir_all(&mount).unwrap();
+        assert!(!startable(&dir), "its mount is gone");
     }
 }

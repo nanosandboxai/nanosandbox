@@ -251,3 +251,25 @@ test("resources_fields_block_letters_and_show_the_range", async ({ page }) => {
   await branch.pressSequentially("feat x");
   await expect(branch).toHaveValue("featx");
 });
+
+// A create that failed (here after its supervisor came up) is retried in
+// its pane: Retry is the primary action (never Start), and the new create
+// walks its steps and connects.
+test("a_failed_create_is_retried_in_its_pane", async ({ page }) => {
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  await sheet.getByRole("combobox", { name: "Model" }).fill("stub/fail-once");
+  await sheet.getByRole("combobox", { name: "Model" }).press("Tab");
+  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  await expect(sheet).toBeHidden();
+  const pane = page.locator("nsb-pane").filter({ hasText: "claude" });
+  const view = pane.locator(".loading.centred");
+  await expect(view.locator(".head")).toHaveText("Could not start", { timeout: 10_000 });
+  await expect(view.locator(".foot nsb-button")).toHaveText(["Retry", "Hide log", "Close pane"]);
+  await expect(view.getByRole("button", { name: "Start" })).toHaveCount(0);
+  await view.getByRole("button", { name: "Retry" }).click();
+  await expect(pane.locator(".loading")).toHaveCount(0, { timeout: 15_000 });
+  await expect(pane.locator(".ph .chip.e")).toHaveCount(0);
+  expect(await page.evaluate(() => window.__NSB_RETRIES__)).toHaveLength(1);
+});

@@ -35,6 +35,9 @@ pub struct StartEnv<'a> {
     pub state: &'a (dyn Fn() -> Option<SupervisorState> + Sync),
     /// Wait for the guest exec channel (interactive panes).
     pub exec_ready: &'a (dyn Fn() -> anyhow::Result<()> + Sync),
+    /// Whether the sandbox can still be started after a failed Start
+    /// ([`crate::stopped::startable`]).
+    pub startable: &'a (dyn Fn() -> bool + Sync),
     pub poll: Duration,
     pub timeout: Duration,
 }
@@ -78,7 +81,10 @@ pub fn run_start(
             Ok(())
         }
         Err(e) => {
-            if env.ws.fail_start(pane_id, e.message.clone(), (env.clock)()) {
+            if env
+                .ws
+                .fail_start(pane_id, e.message.clone(), (env.startable)(), (env.clock)())
+            {
                 (env.notify)();
             }
             Err(e)
@@ -163,7 +169,7 @@ fn start(app: &AppHandle, id: u32) -> Result<(), ApiError> {
     app.state::<super::pty::PtyPanes>().close(id);
     emit(app);
     let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
-    let client = nanosb_host::supervisor::client::SupervisorClient::at(dir);
+    let client = nanosb_host::supervisor::client::SupervisorClient::at(dir.clone());
     let stale = client.read_state().map(|s| s.started_at);
     let app = app.clone();
     std::thread::Builder::new()
@@ -180,12 +186,18 @@ fn start(app: &AppHandle, id: u32) -> Result<(), ApiError> {
                 notify: &|| emit(&app),
                 clock: &super::agents::now_ms,
                 state: &|| client.read_state(),
+                // `wait_for_exec_channel` only checks that `exec.sock` exists.
+                // A stale socket left by the stopped sandbox can't pass for
+                // the new one: this runs only after the new supervisor wrote
+                // Running, which it does only once its own connect probe of
+                // the exec channel succeeded, so the socket is the live one.
                 exec_ready: &|| {
                     nanosb_host::deploy::wait_for_exec_channel(
                         &exec_name,
                         nanosb_host::deploy::SUPERVISOR_START_TIMEOUT_SECS,
                     )
                 },
+                startable: &|| crate::stopped::startable(&dir),
                 poll: Duration::from_millis(150),
                 timeout: START_TIMEOUT,
             };
@@ -242,6 +254,7 @@ mod tests {
                 code: Some(1),
                 failed: true,
                 reason: None,
+                startable: true,
             },
         );
         id
@@ -268,6 +281,7 @@ mod tests {
             clock: &|| 1_000,
             state,
             exec_ready: &|| Ok(()),
+            startable: &|| true,
             poll: Duration::from_millis(1),
             timeout: Duration::from_secs(5),
         }

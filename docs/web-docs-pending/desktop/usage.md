@@ -265,12 +265,14 @@ and Attaching terminal, each with how long it took. The list stays centred
 in the pane. *Show log* opens the last 40 lines of the sandbox's boot log
 below it. If start-up fails, the failing step is marked in red, the reason
 is shown in plain words (for example "The VM could not start:
-libkrunfw.5.dylib could not be loaded.") and the log opens, with *Retry*,
+libkrunfw.5.dylib could not be loaded.") and the log opens, with *Retry*
+(creates the sandbox again in the same pane, from the same settings),
 *Show log* and *Close pane*.
 
 A pane whose sandbox is not running — it stopped, failed, or the app was
 reopened after it stopped — says so (*Stopped*, or *Failed* with the reason)
-and offers *Start* (starts it again; the steps show as above), *Recreate*
+and offers *Start* (starts it again; the steps show as above — only when it
+can be: a sandbox whose project clone is gone is recreated instead), *Recreate*
 (when the sandbox can be recreated; asks first), *Show log* and *Close
 pane*. Its menu offers *Start* instead of *Reconnect*. The pane's header
 shows short state words only: Starting, Live, Exited, Failed, Stopped.

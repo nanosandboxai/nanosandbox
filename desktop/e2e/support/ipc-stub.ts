@@ -46,12 +46,15 @@ import type { NsbSandboxes } from "../../src/components/nsb-sandboxes";
 import type { NsbVolumes } from "../../src/components/nsb-volumes";
 import type { NsbImages } from "../../src/components/nsb-images";
 import { gridDims } from "../../src/workspace";
+import type { StartupProgress } from "../../src/ipc/bindings/StartupProgress";
 import { BOOT_LOG, LIBKRUNFW_FAILURE, createStepIds, sketchStartup, startStepIds, startupAt } from "./stub-startup";
 
 declare global {
   interface Window {
     /** Restore the codex pane on a sandbox whose VM could not start (its pane shows Start). */
     __NSB_STOPPED_PANE__?: boolean;
+    /** `pane_retry` calls, by pane id. */
+    __NSB_RETRIES__?: number[];
   }
 }
 
@@ -433,7 +436,7 @@ class StubBackend {
   constructor(private readonly screen: StubScreen) {
     this.snap = workspace(screen);
     if (window.__NSB_STOPPED_PANE__) {
-      const stopped: Pane["status"] = { kind: "Stopped", code: 1, failed: true, reason: LIBKRUNFW_FAILURE };
+      const stopped: Pane["status"] = { kind: "Stopped", code: 1, failed: true, reason: LIBKRUNFW_FAILURE, startable: true };
       this.snap = { ...this.snap, panes: this.snap.panes.map((p) => (p.id === 2 ? { ...p, status: stopped } : p)) };
     }
     // `vol-idle`: no sandbox is running, yet the Volumes view still lists
@@ -474,14 +477,57 @@ class StubBackend {
     const p = pane(id, { sandbox: name, agent: req.agent, model: req.model, project: req.project, folder, mode: interactive ? "Interactive" : "Headless", status: loading(0), startup: at(0) });
     this.creating.add(id);
     void this.update((s) => ({ ...s, panes: [...s.panes, p], focused: id }));
-    void (async () => {
-      for (let i = 1; i < ids.length; i++) {
-        await delay(250);
-        await this.updatePane(id, { status: loading(i), startup: at(i) });
-      }
-    })();
+    // `stub/fail-once`: the create fails at Guest boot (after its spawn);
+    // a Retry (`pane_retry`) then creates it again in the same pane.
+    const failAt = req.model === "stub/fail-once" ? ids.indexOf("guest") : -1;
+    if (failAt >= 0) this.retryable.set(id, req);
+    void this.walk(id, ids, at, loading, failAt, 250);
     return id;
   }
+
+  /** Walk pane `id` through `ids` from the second step; at `failAt` (≥ 0) the create fails there instead. */
+  private async walk(
+    id: number,
+    ids: string[],
+    at: (i: number) => StartupProgress,
+    loading: (i: number) => Pane["status"],
+    failAt: number,
+    ms: number
+  ): Promise<void> {
+    for (let i = 1; i < ids.length; i++) {
+      await delay(ms);
+      if (i === failAt) {
+        const sp = at(i);
+        sp.steps[i] = { ...sp.steps[i], state: "failed", started_ms: null, elapsed_ms: 2_000 };
+        this.creating.delete(id);
+        await this.updatePane(id, { status: { kind: "Error", msg: `Supervisor did not start: ${LIBKRUNFW_FAILURE}` }, startup: sp });
+        return;
+      }
+      await this.updatePane(id, { status: loading(i), startup: at(i) });
+    }
+  }
+
+  /** `pane_retry`: a failed create of the stub is created again in its pane (and succeeds). */
+  private retry(id: number): null {
+    const p = this.snap.panes.find((x) => x.id === id);
+    const req = this.retryable.get(id);
+    if (!p || p.status.kind !== "Error" || !p.startup || !req) {
+      throw { code: "Conflict", message: "did not fail to be created, so there is nothing to retry" } satisfies ApiError;
+    }
+    this.retryable.delete(id);
+    (window.__NSB_RETRIES__ ??= []).push(id);
+    const folder = req.project !== null && req.project_mode === "folder";
+    const ids = createStepIds(req.project !== null && !folder, req.headless_prompt === null);
+    const at = (i: number) => startupAt(ids, i, Date.now());
+    const loading = (i: number): Pane["status"] => ({ kind: "Loading", step: at(i).steps[i].label });
+    this.creating.add(id);
+    void this.updatePane(id, { status: loading(0), startup: at(0) });
+    void this.walk(id, ids, at, loading, -1, 150);
+    return null;
+  }
+
+  /** Failed creates `pane_retry` can create again, by pane. */
+  private readonly retryable = new Map<number, NewAgentReq>();
 
   /** `pane_start`: a stopped pane walks the start's steps to "Attaching terminal", then connects. */
   private start(id: number): null {
@@ -600,6 +646,8 @@ class StubBackend {
         return BOOT_LOG;
       case "pane_start":
         return this.start(id);
+      case "pane_retry":
+        return this.retry(id);
       case "pane_changed_files":
         return id === 1 ? FILES : [];
       case "pane_mcp":

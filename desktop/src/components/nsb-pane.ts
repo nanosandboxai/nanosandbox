@@ -7,7 +7,7 @@ import type { ApiError } from "../ipc/bindings/ApiError";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
 import type { StartupStep } from "../ipc/bindings/StartupStep";
-import { paneBootLog, paneStart } from "../ipc/client";
+import { paneBootLog, paneRetry, paneStart } from "../ipc/client";
 import { sandboxEnvGet, sandboxRecreate } from "../ipc/env";
 import {
   canFollowLogs,
@@ -15,6 +15,7 @@ import {
   createFailed,
   isAttaching,
   isStopped,
+  canStart,
   isWebUrl,
   loadingSteps,
   paneStatusDetail,
@@ -502,7 +503,7 @@ export class NsbPane extends LitElement {
   /** Start: start the stopped sandbox again; the pane shows its steps and the outcome. */
   async start(): Promise<void> {
     const pane = this.pane;
-    if (!pane || !isStopped(pane) || this.busy) return;
+    if (!pane || !canStart(pane) || this.busy) return;
     this.menuOpen = false;
     this.busy = true;
     try {
@@ -514,7 +515,21 @@ export class NsbPane extends LitElement {
     }
   }
 
-  /** Recreate (Retry for a failed create): create the sandbox again in this pane. */
+  /** Retry a failed create: remove what it left and create it again from its request, in this pane. */
+  private async retry(): Promise<void> {
+    const pane = this.pane;
+    if (!pane || !createFailed(pane) || this.busy) return;
+    this.busy = true;
+    try {
+      await paneRetry(pane.id);
+    } catch (err) {
+      notifyError(`Could not retry ${pane.sandbox}`, err, { source: "pane" });
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** Recreate: create the stopped sandbox again in this pane, from its saved settings. */
   private async recreate(): Promise<void> {
     const pane = this.pane;
     if (!pane || this.busy) return;
@@ -591,8 +606,8 @@ export class NsbPane extends LitElement {
       notify({
         tone: "info",
         title: `${pane.sandbox} is not running`,
-        detail: "Start it to open its terminal again.",
-        action: { label: "Start", run: () => void this.start() },
+        detail: canStart(pane) ? "Start it to open its terminal again." : "Recreate it to open a terminal again.",
+        action: canStart(pane) ? { label: "Start", run: () => void this.start() } : undefined,
         source: "pane"
       });
       return Promise.resolve();
@@ -662,7 +677,9 @@ export class NsbPane extends LitElement {
     // Reconnect only while the sandbox runs (its terminal dropped); a stopped one offers Start.
     return html`<div class="menu" role="menu">
       ${stopped
-        ? html`<button role="menuitem" @click=${() => void this.start()}>Start</button>`
+        ? pane !== null && canStart(pane)
+          ? html`<button role="menuitem" @click=${() => void this.start()}>Start</button>`
+          : nothing
         : failed
           ? nothing
           : html`<button role="menuitem" @click=${() => {
@@ -727,20 +744,27 @@ export class NsbPane extends LitElement {
     return html`<div class="msg plain">${how}</div>`;
   }
 
-  /** The state view's actions: Start (or Retry), Recreate when allowed, Show log, Close pane. */
+  /**
+   * The state view's actions. A failed create (before or after its spawn):
+   * Retry (always, primary). A stopped sandbox: Start when it can be
+   * started again (it once ran and has its mounts), Recreate when the Apply
+   * and recreate rules allow it (primary when there is no Start). Then Show
+   * log and Close pane.
+   */
   private renderActions(pane: Pane) {
     const stateView = showsStateView(pane);
     const failedCreate = createFailed(pane);
-    const recreate = stateView && this.recreateBlocked === null;
+    const start = stateView && canStart(pane);
+    const recreate = stateView && !failedCreate && this.recreateBlocked === null;
     return html`<div class="foot">
-      ${stateView && isStopped(pane)
+      ${start
         ? html`<nsb-button variant="filled" size="sm" ?loading=${this.busy} ?disabled=${this.busy} @click=${() => void this.start()}>Start</nsb-button>`
         : nothing}
-      ${recreate && failedCreate
-        ? html`<nsb-button variant="filled" size="sm" ?disabled=${this.busy} @click=${() => void this.recreate()}>Retry</nsb-button>`
+      ${failedCreate
+        ? html`<nsb-button variant="filled" size="sm" ?loading=${this.busy} ?disabled=${this.busy} @click=${() => void this.retry()}>Retry</nsb-button>`
         : nothing}
-      ${recreate && !failedCreate
-        ? html`<nsb-button variant="outline" size="sm" ?disabled=${this.busy} @click=${() => this.askRecreateConfirm()}>Recreate</nsb-button>`
+      ${recreate
+        ? html`<nsb-button variant=${start ? "outline" : "filled"} size="sm" ?disabled=${this.busy} @click=${() => this.askRecreateConfirm()}>Recreate</nsb-button>`
         : nothing}
       <nsb-button class="log" variant="ghost" size="sm" aria-expanded=${this.logOpen ? "true" : "false"} @click=${() => this.toggleLog()}
         >${this.logOpen ? "Hide log" : "Show log"}</nsb-button

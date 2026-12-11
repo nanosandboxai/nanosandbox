@@ -223,6 +223,16 @@ export function isStopped(pane: Pick<Pane, "status">): boolean {
 }
 
 /**
+ * Whether Start is offered: a stopped sandbox that once ran and still has
+ * its mounts (`startable`, stopped.rs). A failed create never offers Start
+ * (it isn't Stopped: Retry), nor does a sandbox whose project clone is gone
+ * (Recreate).
+ */
+export function canStart(pane: Pick<Pane, "status">): boolean {
+  return pane.status.kind === "Stopped" && pane.status.startable;
+}
+
+/**
  * Whether the pane shows its state view (what happened, with Start or
  * Retry, Recreate, Show log and Close pane) over the terminal: a failed
  * create, or a sandbox that is not running.

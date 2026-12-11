@@ -9,6 +9,7 @@ const ipc = vi.hoisted(() => ({
   pending: null as ((lines: string[]) => void)[] | null,
   ptyOpens: 0,
   starts: [] as number[],
+  retries: [] as number[],
   recreates: [] as string[],
   /** `sandbox_env_get`'s `recreate_blocked` (null: allowed). */
   recreateBlocked: null as string | null
@@ -35,6 +36,9 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       const pending = ipc.pending;
       if (pending) return new Promise<string[]>((resolve) => pending.push(resolve));
       return ipc.lines;
+    },
+    paneRetry: async (id: number) => {
+      ipc.retries.push(id);
     },
     ptyOpen: async () => {
       ipc.ptyOpens += 1;
@@ -311,14 +315,21 @@ describe("a failed create", () => {
     }
   });
 
-  it("offers_retry_show_log_and_close_pane", async () => {
+  it("offers_retry_show_log_and_close_pane_whatever_the_recreate_rules", async () => {
     ipc.recreates = [];
-    ipc.recreateBlocked = null;
+    ipc.retries = [];
+    // A git project whose clone no pane holds: Recreate would be refused,
+    // but a failed create is retried from its own request.
+    ipc.recreateBlocked = "This sandbox's project clone isn't open in a pane, so its work can't be saved before it is recreated.";
     const el = await mount(failed());
     expect(el.shadowRoot?.querySelector(".startup .head")?.textContent?.trim()).toBe("Could not start");
-    await vi.waitFor(() => expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Retry", "Show log", "Close pane"]));
+    await new Promise((r) => setTimeout(r, 10));
+    await el.updateComplete;
+    expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Retry", "Show log", "Close pane"]);
     button(el, "Retry")?.click();
-    await vi.waitFor(() => expect(ipc.recreates).toEqual(["goose-c41d08"]));
+    await vi.waitFor(() => expect(ipc.retries).toEqual([7]));
+    expect(ipc.recreates).toEqual([]);
+    ipc.recreateBlocked = null;
   });
 });
 
@@ -345,7 +356,7 @@ describe("a stopped sandbox", () => {
   const LIB = "the VM exited (code 1): Couldn't find or load libkrunfw.5.dylib; internal-boot-vm: configure_and_start_vm failed: krun_start_enter failed with code -2";
 
   function stopped(over: Partial<Pane> = {}): Pane {
-    return pane({ status: { kind: "Stopped", code: 1, failed: true, reason: LIB }, startup: null, ...over });
+    return pane({ status: { kind: "Stopped", code: 1, failed: true, reason: LIB, startable: true }, startup: null, ...over });
   }
 
   it("shows_what_happened_with_start_and_never_a_terminal", async () => {
@@ -374,7 +385,7 @@ describe("a stopped sandbox", () => {
 
   it("a_plain_stop_says_so_and_recreate_follows_its_rule", async () => {
     ipc.recreateBlocked = "No saved request";
-    const el = await mount(stopped({ status: { kind: "Stopped", code: 0, failed: false, reason: null } }));
+    const el = await mount(stopped({ status: { kind: "Stopped", code: 0, failed: false, reason: null, startable: true } }));
     expect(el.shadowRoot?.querySelector(".startup .head")?.textContent?.trim()).toBe("Stopped");
     expect(el.shadowRoot?.querySelector(".startup .msg")?.textContent).toBe("The sandbox is not running.");
     expect(el.shadowRoot?.querySelector(".ph .chip")?.textContent).toBe("Stopped");
@@ -382,6 +393,22 @@ describe("a stopped sandbox", () => {
     await el.updateComplete;
     expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Start", "Show log", "Close pane"]);
     ipc.recreateBlocked = null;
+  });
+
+  it("a_sandbox_that_cannot_be_started_again_offers_no_start", async () => {
+    ipc.recreateBlocked = null;
+    ipc.starts = [];
+    // Its project clone is gone (or it never ran): Start would be refused.
+    const el = await mount(stopped({ status: { kind: "Stopped", code: 1, failed: true, reason: LIB, startable: false } }));
+    await vi.waitFor(() => expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Recreate", "Show log", "Close pane"]));
+    expect(button(el, "Recreate")?.getAttribute("variant")).toBe("filled");
+    el.shadowRoot?.querySelector<HTMLElement>('button[aria-label="More"]')?.click();
+    await el.updateComplete;
+    const items = [...(el.shadowRoot?.querySelectorAll('[role="menuitem"]') ?? [])].map((b) => b.textContent?.trim());
+    expect(items).not.toContain("Start");
+    expect(items).not.toContain("Reconnect");
+    await el.start();
+    expect(ipc.starts).toEqual([]);
   });
 
   it("start_runs_the_start_and_the_steps_appear_as_they_run", async () => {

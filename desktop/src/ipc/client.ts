@@ -315,6 +315,11 @@ export function paneStart(id: number): Promise<void> {
   return call<void>("pane_start", { id });
 }
 
+/** Retry pane `id`'s failed create in place (its kept request, the same sandbox name and branch). */
+export function paneRetry(id: number): Promise<void> {
+  return call<void>("pane_retry", { id });
+}
+
 export function paneKill(id: number): Promise<PaneKilled> {
   return call<PaneKilled>("pane_kill", { id });
 }
