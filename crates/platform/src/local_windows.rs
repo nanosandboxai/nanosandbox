@@ -1,0 +1,537 @@
+//! Windows implementation of local IPC over named pipes.
+//!
+//! A filesystem endpoint path (e.g. `...\control.sock`) maps to a pipe name
+//! via [`endpoint_name`]. The listener also keeps an empty marker file at the
+//! path so `path.exists()` checks behave as with Unix sockets.
+
+use std::ffi::OsStr;
+use std::io::{self, Read, Write};
+use std::net::Shutdown;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
+use windows_sys::Win32::Foundation::{
+    GetLastError, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
+    ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED,
+    GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::{
+    AddAccessAllowedAce, GetLengthSid, GetTokenInformation, InitializeAcl,
+    InitializeSecurityDescriptor, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
+    TokenUser as TokenUserClass, ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, PSID, SECURITY_ATTRIBUTES,
+    SECURITY_DESCRIPTOR, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE,
+    FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
+    SECURITY_SQOS_PRESENT,
+};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject, INFINITE,
+};
+use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+const PIPE_PREFIX: &str = r"\\.\pipe\nanosb-";
+const PIPE_BUFFER: u32 = 64 * 1024;
+const CONNECT_BUSY_WAIT: Duration = Duration::from_secs(5);
+const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+
+/// Windows pipe name for a filesystem endpoint path.
+///
+/// `\\.\pipe\nanosb-` + first 16 hex chars of SHA-256 over the normalised
+/// path. Normalisation: absolute, `\\?\` prefix stripped, `/` → `\`, lowercased.
+pub fn endpoint_name(path: &Path) -> String {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+    };
+    let mut s = abs.to_string_lossy().replace('/', "\\");
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        s = format!(r"\\{rest}");
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        s = rest.to_string();
+    }
+    let digest = Sha256::digest(s.to_lowercase().as_bytes());
+    let mut name = String::with_capacity(PIPE_PREFIX.len() + 16);
+    name.push_str(PIPE_PREFIX);
+    for b in &digest[..8] {
+        name.push_str(&format!("{b:02x}"));
+    }
+    name
+}
+
+fn wide(s: &OsStr) -> Vec<u16> {
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn last_error() -> u32 {
+    unsafe { GetLastError() }
+}
+
+fn handle_of(h: &OwnedHandle) -> HANDLE {
+    h.as_raw_handle() as HANDLE
+}
+
+/// Takes ownership of a handle returned by a Win32 call; `INVALID_HANDLE_VALUE`
+/// or null become the last OS error.
+fn own(h: HANDLE) -> io::Result<OwnedHandle> {
+    if h.is_null() || h == INVALID_HANDLE_VALUE {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(unsafe { OwnedHandle::from_raw_handle(h as RawHandle) })
+    }
+}
+
+/// The current process token's user (`TOKEN_USER`), owning its buffer.
+pub(crate) struct TokenUser {
+    buf: Vec<u64>,
+}
+
+impl TokenUser {
+    pub(crate) fn current() -> io::Result<Self> {
+        unsafe {
+            let mut token: HANDLE = null_mut();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let token = own(token)?;
+            let mut len = 0u32;
+            GetTokenInformation(handle_of(&token), TokenUserClass, null_mut(), 0, &mut len);
+            if len == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut buf = vec![0u64; (len as usize).div_ceil(8)];
+            if GetTokenInformation(
+                handle_of(&token),
+                TokenUserClass,
+                buf.as_mut_ptr().cast(),
+                len,
+                &mut len,
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self { buf })
+        }
+    }
+
+    pub(crate) fn sid(&self) -> PSID {
+        unsafe { (*(self.buf.as_ptr() as *const TOKEN_USER)).User.Sid }
+    }
+}
+
+/// A security descriptor whose DACL holds exactly one allow ACE
+/// (`GENERIC_READ | GENERIC_WRITE`) for the current token user.
+struct UserOnlySecurity {
+    sd: Box<SECURITY_DESCRIPTOR>,
+    _acl: Vec<u64>,
+}
+
+// The descriptor only points into its own heap buffers, which never move.
+unsafe impl Send for UserOnlySecurity {}
+unsafe impl Sync for UserOnlySecurity {}
+
+impl UserOnlySecurity {
+    fn new() -> io::Result<Self> {
+        let user = TokenUser::current()?;
+        unsafe {
+            let sid_len = GetLengthSid(user.sid());
+            let acl_len = std::mem::size_of::<ACL>() + std::mem::size_of::<ACCESS_ALLOWED_ACE>()
+                - std::mem::size_of::<u32>()
+                + sid_len as usize;
+            let mut acl = vec![0u64; acl_len.div_ceil(8)];
+            let pacl = acl.as_mut_ptr() as *mut ACL;
+            if InitializeAcl(pacl, acl_len as u32, ACL_REVISION) == 0
+                || AddAccessAllowedAce(pacl, ACL_REVISION, GENERIC_READ | GENERIC_WRITE, user.sid())
+                    == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let mut sd: Box<SECURITY_DESCRIPTOR> = Box::new(std::mem::zeroed());
+            let psd = &mut *sd as *mut SECURITY_DESCRIPTOR as *mut core::ffi::c_void;
+            if InitializeSecurityDescriptor(psd, SECURITY_DESCRIPTOR_REVISION) == 0
+                || SetSecurityDescriptorDacl(psd, 1, pacl, 0) == 0
+                || SetSecurityDescriptorControl(psd, SE_DACL_PROTECTED, SE_DACL_PROTECTED) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self { sd, _acl: acl })
+        }
+    }
+
+    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: &*self.sd as *const SECURITY_DESCRIPTOR as *mut _,
+            bInheritHandle: 0,
+        }
+    }
+}
+
+/// Runs one overlapped operation on `h` and waits for it, at most `timeout_ms`
+/// (`INFINITE` for no limit). On timeout the operation is cancelled and
+/// `TimedOut` is returned. Returns the number of bytes transferred.
+fn overlapped(
+    h: HANDLE,
+    timeout_ms: u32,
+    start: impl FnOnce(*mut OVERLAPPED) -> i32,
+) -> io::Result<u32> {
+    unsafe {
+        let event = own(CreateEventW(null(), 1, 0, null()))?;
+        let mut ov: OVERLAPPED = std::mem::zeroed();
+        ov.hEvent = handle_of(&event);
+        let mut timed_out = false;
+        if start(&mut ov) == 0 {
+            let err = last_error();
+            if err != ERROR_IO_PENDING {
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
+            match WaitForSingleObject(handle_of(&event), timeout_ms) {
+                WAIT_OBJECT_0 => {}
+                WAIT_TIMEOUT => {
+                    CancelIoEx(h, &ov);
+                    timed_out = true;
+                }
+                _ => {
+                    // Never leave the stack OVERLAPPED in flight.
+                    let e = io::Error::last_os_error();
+                    CancelIoEx(h, &ov);
+                    let mut n = 0;
+                    GetOverlappedResult(h, &ov, &mut n, 1);
+                    return Err(e);
+                }
+            }
+        }
+        // Waits for completion (or cancellation) so `ov` is no longer in use.
+        let mut n = 0u32;
+        if GetOverlappedResult(h, &ov, &mut n, 1) == 0 {
+            let err = last_error();
+            if timed_out && err == ERROR_OPERATION_ABORTED {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "named pipe operation timed out",
+                ));
+            }
+            return Err(io::Error::from_raw_os_error(err as i32));
+        }
+        Ok(n)
+    }
+}
+
+/// Listens for local connections on a filesystem endpoint (a named pipe).
+pub struct LocalListener {
+    path: PathBuf,
+    name: Vec<u16>,
+    security: UserOnlySecurity,
+    /// The instance the next client connects to.
+    pending: Mutex<Option<OwnedHandle>>,
+}
+
+impl LocalListener {
+    /// Creates the pipe (failing if another live listener owns the name),
+    /// restricted to the current user, and writes the marker file at `path`.
+    pub fn bind(path: &Path) -> io::Result<Self> {
+        let name = wide(OsStr::new(&endpoint_name(path)));
+        let security = UserOnlySecurity::new()?;
+        let first = create_instance(&name, &security, true).map_err(|e| {
+            if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
+                io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!("endpoint {} is already in use", path.display()),
+                )
+            } else {
+                e
+            }
+        })?;
+        std::fs::write(path, b"")?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            name,
+            security,
+            pending: Mutex::new(Some(first)),
+        })
+    }
+
+    pub fn accept(&self) -> io::Result<LocalStream> {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let pipe = match pending.take() {
+            Some(p) => p,
+            None => create_instance(&self.name, &self.security, false)?,
+        };
+        let h = handle_of(&pipe);
+        let connected = overlapped(h, INFINITE, |ov| unsafe { ConnectNamedPipe(h, ov) });
+        match connected {
+            Ok(_) => {}
+            // Client connected between CreateNamedPipe and ConnectNamedPipe,
+            // or connected and already left (it then reads as EOF).
+            Err(e)
+                if e.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32)
+                    || e.raw_os_error() == Some(ERROR_NO_DATA as i32) => {}
+            Err(e) => {
+                *pending = create_instance(&self.name, &self.security, false).ok();
+                return Err(e);
+            }
+        }
+        // Next instance for the following client; retried on the next accept
+        // if it fails (clients see ERROR_PIPE_BUSY and wait meanwhile).
+        *pending = create_instance(&self.name, &self.security, false).ok();
+        Ok(LocalStream::new(pipe, true))
+    }
+
+    pub fn incoming(&self) -> Incoming<'_> {
+        Incoming { listener: self }
+    }
+}
+
+fn create_instance(
+    name: &[u16],
+    security: &UserOnlySecurity,
+    first: bool,
+) -> io::Result<OwnedHandle> {
+    let attrs = security.attributes();
+    let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+    if first {
+        open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+    }
+    own(unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            open_mode,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_UNLIMITED_INSTANCES,
+            PIPE_BUFFER,
+            PIPE_BUFFER,
+            0,
+            &attrs,
+        )
+    })
+}
+
+impl Drop for LocalListener {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Iterator over incoming connections; never ends.
+pub struct Incoming<'a> {
+    listener: &'a LocalListener,
+}
+
+impl Iterator for Incoming<'_> {
+    type Item = io::Result<LocalStream>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        Some(self.listener.accept())
+    }
+}
+
+/// State shared by a stream and its clones (like socket options on Unix).
+#[derive(Debug)]
+struct Shared {
+    read_ms: AtomicU32,
+    write_ms: AtomicU32,
+    /// Set by a client-side `shutdown`: further I/O on any clone fails/EOFs.
+    shut: AtomicBool,
+}
+
+/// A bidirectional local connection.
+#[derive(Debug)]
+pub struct LocalStream {
+    handle: OwnedHandle,
+    server: bool,
+    shared: Arc<Shared>,
+}
+
+impl LocalStream {
+    fn new(handle: OwnedHandle, server: bool) -> Self {
+        Self {
+            handle,
+            server,
+            shared: Arc::new(Shared {
+                read_ms: AtomicU32::new(INFINITE),
+                write_ms: AtomicU32::new(INFINITE),
+                shut: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    /// Opens the pipe for `path`; if every instance is busy, waits up to
+    /// 5 seconds for one to become free.
+    pub fn connect(path: &Path) -> io::Result<Self> {
+        let name = wide(OsStr::new(&endpoint_name(path)));
+        let deadline = Instant::now() + CONNECT_BUSY_WAIT;
+        loop {
+            let h = unsafe {
+                CreateFileW(
+                    name.as_ptr(),
+                    GENERIC_READ | GENERIC_WRITE,
+                    0,
+                    null(),
+                    OPEN_EXISTING,
+                    FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                    null_mut(),
+                )
+            };
+            match own(h) {
+                Ok(handle) => return Ok(Self::new(handle, false)),
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "all pipe instances stayed busy",
+                        ));
+                    }
+                    // Returns early when an instance frees up; failure here
+                    // (timeout or pipe gone) is re-evaluated by the next CreateFileW.
+                    unsafe { WaitNamedPipeW(name.as_ptr(), left.as_millis().max(1) as u32) };
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    pub fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            handle: self.handle.try_clone()?, // DuplicateHandle(DUPLICATE_SAME_ACCESS)
+            server: self.server,
+            shared: Arc::clone(&self.shared),
+        })
+    }
+
+    pub fn set_read_timeout(&self, t: Option<Duration>) -> io::Result<()> {
+        self.shared.read_ms.store(timeout_ms(t)?, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub fn set_write_timeout(&self, t: Option<Duration>) -> io::Result<()> {
+        self.shared.write_ms.store(timeout_ms(t)?, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Named pipes cannot half-close. `Read` is a no-op. `Write`/`Both`
+    /// flush pending data to the peer, then disconnect (server side) or mark
+    /// this stream and its clones closed and cancel their pending I/O
+    /// (client side; the peer sees EOF once every clone is dropped).
+    pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        if how == Shutdown::Read {
+            return Ok(());
+        }
+        let h = handle_of(&self.handle);
+        unsafe {
+            FlushFileBuffers(h);
+            if self.server {
+                if DisconnectNamedPipe(h) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            } else {
+                self.shared.shut.store(true, Ordering::SeqCst);
+                CancelIoEx(h, null());
+            }
+        }
+        Ok(())
+    }
+
+    fn read_raw(&self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() || self.shared.shut.load(Ordering::SeqCst) {
+            return Ok(0);
+        }
+        let h = handle_of(&self.handle);
+        let len = buf.len().min(u32::MAX as usize) as u32;
+        let timeout = self.shared.read_ms.load(Ordering::SeqCst);
+        let ptr = buf.as_mut_ptr();
+        match overlapped(h, timeout, |ov| unsafe {
+            ReadFile(h, ptr, len, null_mut(), ov)
+        }) {
+            Ok(n) => Ok(n as usize),
+            // Peer closed / disconnected: end of stream.
+            Err(e)
+                if e.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32)
+                    || e.raw_os_error() == Some(ERROR_PIPE_NOT_CONNECTED as i32) =>
+            {
+                Ok(0)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn write_raw(&self, buf: &[u8]) -> io::Result<usize> {
+        if self.shared.shut.load(Ordering::SeqCst) {
+            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        }
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let h = handle_of(&self.handle);
+        let len = buf.len().min(u32::MAX as usize) as u32;
+        let timeout = self.shared.write_ms.load(Ordering::SeqCst);
+        overlapped(h, timeout, |ov| unsafe {
+            WriteFile(h, buf.as_ptr(), len, null_mut(), ov)
+        })
+        .map(|n| n as usize)
+    }
+}
+
+fn timeout_ms(t: Option<Duration>) -> io::Result<u32> {
+    match t {
+        None => Ok(INFINITE),
+        Some(d) if d.is_zero() => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cannot set a 0 duration timeout",
+        )),
+        // Round up sub-millisecond timeouts; INFINITE is reserved for `None`.
+        Some(d) => Ok(d.as_millis().clamp(1, (INFINITE - 1) as u128) as u32),
+    }
+}
+
+/// Windows escape hatch for handle-level operations the seam does not wrap.
+impl AsRawHandle for LocalStream {
+    fn as_raw_handle(&self) -> RawHandle {
+        self.handle.as_raw_handle()
+    }
+}
+
+impl Read for LocalStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.read_raw(buf)
+    }
+}
+
+impl Write for LocalStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.write_raw(buf)
+    }
+    /// Pipe writes are handed to the kernel immediately; like a socket,
+    /// there is nothing to flush (`FlushFileBuffers` would block until the
+    /// peer has read everything).
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Read for &LocalStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.read_raw(buf)
+    }
+}
+
+impl Write for &LocalStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.write_raw(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}

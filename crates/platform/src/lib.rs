@@ -6,5 +6,7 @@ pub mod sys;
 
 #[cfg(unix)]
 mod local_unix;
+#[cfg(windows)]
+mod local_windows;
 #[cfg(unix)]
 mod process_unix;

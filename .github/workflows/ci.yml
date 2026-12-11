@@ -125,6 +125,19 @@ jobs:
             exit 1
           fi
 
+  windows-host:
+    name: Windows host (nanosb-platform)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.94.0
+
+      - name: Test nanosb-platform
+        run: cargo test -p nanosb-platform
+
   docs:
     name: Docs accuracy gate
     runs-on: ubuntu-latest
