@@ -524,7 +524,9 @@ pub async fn run_tui(
         // Full teardown: auto-commit + sync + remove clones.
         for panel in &mut app.panels {
             if let Some(mut pm) = panel.project_mount.take() {
-                let _ = pm.teardown();
+                if let Some(note) = teardown_note(&mut pm) {
+                    eprintln!("{}: {}", panel.agent_name, note);
+                }
             }
         }
 
@@ -976,17 +978,19 @@ pub async fn handle_event(
                 if !alive {
                     // Keep the panel (and its frozen output) so the failure is
                     // visible; still stop the dead supervisor / destroy the sandbox.
-                    let (name, supervisor_name, sandbox_arc) = match app.panels.get_mut(panel_idx) {
-                        Some(panel) => {
-                            if let Some(mut pm) = panel.project_mount.take() {
-                                let _ = pm.teardown();
+                    let (name, supervisor_name, sandbox_arc, note) =
+                        match app.panels.get_mut(panel_idx) {
+                            Some(panel) => {
+                                let note = panel
+                                    .project_mount
+                                    .take()
+                                    .and_then(|mut pm| teardown_note(&mut pm));
+                                let sname = panel.supervisor_name().map(str::to_string);
+                                let arc = panel.take_sandbox();
+                                (panel.agent_name.clone(), sname, arc, note)
                             }
-                            let sname = panel.supervisor_name().map(str::to_string);
-                            let arc = panel.take_sandbox();
-                            (panel.agent_name.clone(), sname, arc)
-                        }
-                        None => (String::new(), None, None),
-                    };
+                            None => (String::new(), None, None, None),
+                        };
                     if let Some(sb) = sandbox_arc {
                         spawn_sandbox_destroy(sb);
                     }
@@ -1004,7 +1008,11 @@ pub async fn handle_event(
                             panel.loading_error = Some(reason);
                         }
                     }
-                    app.set_status_message(format!("'{}' sandbox ended; see panel output.", name));
+                    let msg = format!("'{}' sandbox ended; see panel output.", name);
+                    app.set_status_message(match note {
+                        Some(note) => format!("{} {}", msg, note.replace('\n', "; ")),
+                        None => msg,
+                    });
                 } else if let Some(panel) = app.panels.get_mut(panel_idx) {
                     let name = panel.agent_name.clone();
                     let reason = error.unwrap_or_else(|| "agent exited (no exit code)".to_string());
@@ -1062,7 +1070,7 @@ pub async fn handle_event(
                 });
 
                 if !alive || attempts_exhausted {
-                    if let Some((name, sandbox_arc, supervisor_name)) =
+                    if let Some((name, sandbox_arc, supervisor_name, note)) =
                         kill_panel_at(app, panel_idx)
                     {
                         if let Some(sb) = sandbox_arc {
@@ -1078,6 +1086,10 @@ pub async fn handle_event(
                                 "'{}' dropped after {} reconnect attempts: {}",
                                 name, MAX_RECONNECT_ATTEMPTS, error
                             )
+                        };
+                        let msg = match note {
+                            Some(note) => format!("{} \u{2014} {}", msg, note.replace('\n', "; ")),
+                            None => msg,
                         };
                         app.set_status_message(msg);
                     }
@@ -1370,20 +1382,38 @@ fn print_validation_results(validation: &sandbox::validation::ValidationResult) 
     }
 }
 
+/// Tear down a panel's project mount and return what the user should be
+/// told, if anything: work saved under a `refs/nanosb/<branch>-moved-<n>`
+/// ref (the agent moved the clone off its branch), or a clone that was kept
+/// and why.
+pub(crate) fn teardown_note(pm: &mut sandbox::ProjectMount) -> Option<String> {
+    match pm.teardown_with_notes() {
+        Ok(notes) if notes.is_empty() => None,
+        Ok(notes) => Some(notes.join("\n")),
+        Err(e) => Some(format!("Project work not fully saved: {}", e)),
+    }
+}
+
+/// What [`kill_panel_at`] returns: the agent name, the sandbox Arc for
+/// background destruction, the supervisor name, and the teardown's note.
+type KilledPanel = (
+    String,
+    Option<Arc<Mutex<Sandbox>>>,
+    Option<String>,
+    Option<String>,
+);
+
 /// Kill a panel's sandbox, teardown its project mount, and remove it from the panel list.
-/// Returns the agent name and optional sandbox Arc for background destruction.
-fn kill_panel_at(
-    app: &mut App,
-    idx: usize,
-) -> Option<(String, Option<Arc<Mutex<Sandbox>>>, Option<String>)> {
+fn kill_panel_at(app: &mut App, idx: usize) -> Option<KilledPanel> {
     if idx >= app.panels.len() {
         return None;
     }
 
     // Teardown project mount.
-    if let Some(mut pm) = app.panels[idx].project_mount.take() {
-        let _ = pm.teardown();
-    }
+    let note = app.panels[idx]
+        .project_mount
+        .take()
+        .and_then(|mut pm| teardown_note(&mut pm));
 
     let sandbox_arc = app.panels[idx].take_sandbox();
     let supervisor_name = app.panels[idx].supervisor_name().map(|s| s.to_string());
@@ -1410,7 +1440,7 @@ fn kill_panel_at(
         }
     }
 
-    Some((agent_name, sandbox_arc, supervisor_name))
+    Some((agent_name, sandbox_arc, supervisor_name, note))
 }
 
 /// Spawn a background task to destroy a sandbox.
@@ -2692,7 +2722,8 @@ pub(crate) async fn handle_command(
                 }
             };
 
-            if let Some((agent_name, sandbox_arc, supervisor_name)) = kill_panel_at(app, idx) {
+            if let Some((agent_name, sandbox_arc, supervisor_name, note)) = kill_panel_at(app, idx)
+            {
                 if let Some(sb) = sandbox_arc {
                     spawn_sandbox_destroy(sb);
                 }
@@ -2700,9 +2731,14 @@ pub(crate) async fn handle_command(
                     spawn_supervisor_stop(name);
                 }
 
+                let mut content = format!("Killed '{}'.", agent_name);
+                if let Some(note) = note {
+                    content.push('\n');
+                    content.push_str(&note);
+                }
                 app.set_system_message(ChatMessage {
                     role: MessageRole::System,
-                    content: format!("Killed '{}'.", agent_name),
+                    content,
                 });
             }
         }

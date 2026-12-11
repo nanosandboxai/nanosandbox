@@ -897,6 +897,19 @@ front, before anything is stopped:
   branch, so its work can't be carried over.") and a branch that is the
   project's checked-out branch.
 
+The teardown (`ProjectMount::teardown_with_notes`; every teardown path) also
+saves a clone the agent moved off its branch: when a clone's HEAD is on
+another branch or detached with commits the branch lacks, that HEAD
+(uncommitted changes auto-committed onto it) is fetched to a new
+`refs/nanosb/<branch>-moved-<n>`, the first `n` with no ref (an existing ref
+is never written; a `-moved-` ref already holding that commit is reused), and
+the kill message ends with the note ("repo-b: the clone was on feature, not
+nanosb/<id>; its work was saved as refs/nanosb/<id>-moved-1",
+`Teardown::Done.notes`; a recreate, remove or launch reconcile logs it). A
+clone whose branch the agent deleted, or whose fetch failed, is kept (its path
+and the reason are in the error) and the mount keeps its state for a retry;
+the other sub-repos of a multi-repo project are still saved and removed.
+
 A kill or teardown failure is returned (the clone is kept
 and nothing is recreated); an old supervisor still running after 15 s gives
 "The old sandbox is still stopping. Try Apply and recreate again in a

@@ -35,7 +35,9 @@ impl SandboxKiller for ProtocolKiller {
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub enum Teardown {
     /// Auto-committed, fetched back to the source repo, clone removed.
-    Done { clone: String },
+    /// `notes` name work saved elsewhere (a clone the agent moved off its
+    /// branch has its HEAD saved under `refs/nanosb/<branch>-moved-<n>`).
+    Done { clone: String, notes: Vec<String> },
     /// The pane has no known clone (e.g. attached to an existing sandbox).
     NoClone,
     /// Teardown failed; the clone is left in place.
@@ -46,9 +48,15 @@ impl Teardown {
     /// The user-facing result line for killing `sandbox`.
     pub fn message(&self, sandbox: &str) -> String {
         match self {
-            Teardown::Done { clone } => format!(
-                "Killed '{sandbox}'. Work was committed and fetched back to the project; clone {clone} removed."
-            ),
+            Teardown::Done { clone, notes } => {
+                let mut msg = format!(
+                    "Killed '{sandbox}'. Work was committed and fetched back to the project; clone {clone} removed."
+                );
+                for note in notes {
+                    msg.push_str(&format!(" {note}."));
+                }
+                msg
+            }
             Teardown::NoClone => format!(
                 "Killed '{sandbox}'. This pane has no project clone on record, so teardown was skipped (`nanosb cleanup` reclaims leftover clones)."
             ),
@@ -77,11 +85,17 @@ pub fn kill_and_teardown(
         return Ok(Teardown::NoClone);
     };
     let clone = pm.worktree_base.clone();
-    Ok(match (pm.teardown(), clone) {
-        (Ok(()), Some(clone)) => Teardown::Done {
-            clone: clone.display().to_string(),
-        },
-        (Ok(()), None) => Teardown::NoClone,
+    Ok(match (pm.teardown_with_notes(), clone) {
+        (Ok(notes), Some(clone)) => {
+            for note in &notes {
+                eprintln!("nanosb-desktop: teardown of '{sandbox}': {note}");
+            }
+            Teardown::Done {
+                clone: clone.display().to_string(),
+                notes,
+            }
+        }
+        (Ok(_), None) => Teardown::NoClone,
         (Err(error), _) => Teardown::Failed { error },
     })
 }
@@ -177,7 +191,8 @@ mod tests {
         assert_eq!(
             outcome,
             Teardown::Done {
-                clone: clone.display().to_string()
+                clone: clone.display().to_string(),
+                notes: Vec::new(),
             }
         );
         assert!(!clone.exists(), "clone removed");
@@ -208,6 +223,30 @@ mod tests {
         };
         let outcome = kill_and_teardown(&killer, "sb", Some(&mut pm)).unwrap();
         assert!(matches!(outcome, Teardown::Done { .. }));
+        assert!(!clone.exists());
+    }
+
+    /// A clone the agent moved off its branch: the kill saves its HEAD
+    /// under a `-moved-` ref and the message says where.
+    #[test]
+    fn kill_says_where_a_moved_clone_was_saved() {
+        let (src, mut pm, clone) = repo_with_clone("moved001");
+        git(&clone, &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(clone.join("work.txt"), "w").unwrap();
+        let outcome = kill_and_teardown(&FakeKiller::ok(), "sb", Some(&mut pm)).unwrap();
+        let note = "src: the clone was on feature, not nanosb/moved001; its work was saved as refs/nanosb/moved001-moved-1";
+        assert_eq!(
+            outcome,
+            Teardown::Done {
+                clone: clone.display().to_string(),
+                notes: vec![note.to_string()],
+            }
+        );
+        assert!(outcome.message("sb").ends_with(&format!(" {note}.")));
+        git(
+            src.path(),
+            &["cat-file", "-e", "refs/nanosb/moved001-moved-1:work.txt"],
+        );
         assert!(!clone.exists());
     }
 

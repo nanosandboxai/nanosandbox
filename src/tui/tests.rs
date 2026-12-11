@@ -1367,6 +1367,75 @@ async fn handler_kill_removes_panel() {
     assert!(app.panels.is_empty(), "all panels should be removed");
 }
 
+/// `/kill` on a panel whose clone the agent moved off its branch: the
+/// teardown saves that HEAD under a `-moved-` ref and the kill message says
+/// where; a kill with nothing to report keeps the plain message.
+#[tokio::test]
+async fn kill_says_where_a_moved_clone_was_saved() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("project");
+    std::fs::create_dir_all(&src).unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&src, &["init", "-q", "-b", "main"]);
+    std::fs::write(src.join("README"), "hi").unwrap();
+    git(&src, &["add", "."]);
+    git(&src, &["commit", "-qm", "init"]);
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    for (id, moved) in [("tuimove1", true), ("tuikeep1", false)] {
+        let mut pm = sandbox::ProjectMount::detect(&src).unwrap();
+        let clone = pm
+            .setup_in(
+                &tmp.path().join("clones"),
+                id,
+                &sandbox::BranchStrategy::Auto,
+            )
+            .unwrap();
+        if moved {
+            git(&clone, &["checkout", "-q", "--detach"]);
+            std::fs::write(clone.join("work.txt"), "w").unwrap();
+        }
+        let mut app = App::new();
+        let mut panel = AgentPanel::new("claude");
+        panel.project_mount = Some(pm);
+        app.panels.push(panel);
+        app.focused_panel = 0;
+
+        handle_command(&mut app, Command::Kill { panel: None }, &tx).await;
+
+        assert!(app.panels.is_empty());
+        assert!(!clone.exists(), "everything saved, clone removed");
+        let texts: Vec<&str> = app
+            .system_messages
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect();
+        if moved {
+            assert_eq!(
+                texts,
+                vec![
+                    "Killed 'claude'.\nproject: the clone was on a detached HEAD, not nanosb/tuimove1; its work was saved as refs/nanosb/tuimove1-moved-1"
+                ]
+            );
+            git(
+                &src,
+                &["cat-file", "-e", "refs/nanosb/tuimove1-moved-1:work.txt"],
+            );
+        } else {
+            assert_eq!(texts, vec!["Killed 'claude'."]);
+        }
+    }
+}
+
 #[tokio::test]
 async fn handler_env_set() {
     let mut app = App::new();

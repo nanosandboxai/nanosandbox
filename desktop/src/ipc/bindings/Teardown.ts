@@ -3,4 +3,4 @@
 /**
  * What happened to the pane's project clone.
  */
-export type Teardown = { "kind": "Done", clone: string, } | { "kind": "NoClone" } | { "kind": "Failed", error: string, };
+export type Teardown = { "kind": "Done", clone: string, notes: Array<string>, } | { "kind": "NoClone" } | { "kind": "Failed", error: string, };

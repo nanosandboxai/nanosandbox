@@ -77,9 +77,12 @@ details. To talk to an agent, type straight into its terminal.
 
 **Killing** a pane (`/kill` or ⌘⇧K) stops its sandbox and tears down its
 project clone: the agent's work is committed and fetched back into your
-project as `refs/nanosb/<id>`, then the clone is removed. **Closing** the app
-does neither — sandboxes keep running and their panes come back on the next
-launch.
+project as `refs/nanosb/<id>`, then the clone is removed. If the agent left
+the clone on another branch or a detached HEAD with new commits, those are
+saved too, as `refs/nanosb/<id>-moved-<n>`, and the kill message says so; a
+clone whose branch the agent deleted is kept, and the message says where.
+**Closing** the app does neither — sandboxes keep running and their panes come
+back on the next launch.
 
 ### Window controls
 
