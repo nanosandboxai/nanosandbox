@@ -1910,35 +1910,34 @@ impl ProjectMount {
                 })?;
                 let base_branch = base_branch.clone();
 
-                // Each sub-clone's real checked-out branch (what its teardown
-                // fetches), read before anything changes: a name made unique
-                // in the source (`-2`) would not exist in the clone, and a
-                // recreate would resume from, and later write to, that other
-                // name's ref.
-                let mut names = Vec::new();
+                // Every sub-clone was set up on the deferred name, and that
+                // name is what is fetched (never the clone's HEAD: the agent
+                // controls it, and `git checkout -b main` would write over
+                // `refs/nanosb/main`, possibly another sandbox's). A sub-clone
+                // no longer on it is not synced.
+                let mut refused = Vec::new();
+                let mut failed = Vec::new();
                 for repo in repos {
                     let clone_path = clone_base.join(&repo.relative_path);
-                    let name = clone_branch(&clone_path).ok_or_else(|| {
-                        let msg = format!(
-                            "cannot read the branch of the clone of {}",
-                            repo.relative_path.display()
-                        );
+                    let on = clone_branch(&clone_path);
+                    if on.as_deref() != Some(base_branch.as_str()) {
+                        let now = on.map_or_else(|| "a detached HEAD".to_string(), |b| b);
                         warn!(
-                            "create_source_branch_and_fetch: {} (clone={}, base={})",
-                            msg,
-                            clone_path.display(),
-                            base_branch
+                            "create_source_branch_and_fetch: not synced: the clone is on {} instead of {} (repo={})",
+                            now,
+                            base_branch,
+                            repo.absolute_path.display()
                         );
-                        msg
-                    })?;
-                    names.push(name);
-                }
-
-                let mut failed = Vec::new();
-                for (repo, branch_name) in repos.iter().zip(&names) {
-                    let clone_path = clone_base.join(&repo.relative_path);
-                    let nanosb_ref = branch_to_nanosb_ref(branch_name);
-                    let refspec = format!("+refs/heads/{}:{}", branch_name, nanosb_ref);
+                        refused.push(format!(
+                            "{} (its clone is on {} instead of {})",
+                            repo.relative_path.display(),
+                            now,
+                            base_branch
+                        ));
+                        continue;
+                    }
+                    let nanosb_ref = branch_to_nanosb_ref(&base_branch);
+                    let refspec = format!("+refs/heads/{}:{}", base_branch, nanosb_ref);
                     let fetched = git2::Repository::open(&repo.absolute_path)
                         .and_then(|source| {
                             source
@@ -1951,22 +1950,32 @@ impl ProjectMount {
                             "create_source_branch_and_fetch: fetch failed: {} (repo={}, branch={}, ref={})",
                             e,
                             repo.absolute_path.display(),
-                            branch_name,
+                            base_branch,
                             nanosb_ref
                         );
                         failed.push(format!("{}: {}", repo.relative_path.display(), e));
                     }
                 }
-                // The names are the clones' own, so they are recorded even
-                // when a fetch failed (the teardown fetches them again).
-                self.created_branches = repos
-                    .iter()
-                    .map(|r| r.absolute_path.clone())
-                    .zip(names)
-                    .collect();
-                self.deferred_branch = None;
+                // Recorded only when every sub-clone is on the deferred name
+                // (the teardown pairs the record with the sub-repos by
+                // position, so it is all or nothing); a failed fetch is
+                // retried by the teardown.
+                if refused.is_empty() {
+                    self.created_branches = repos
+                        .iter()
+                        .map(|r| (r.absolute_path.clone(), base_branch.clone()))
+                        .collect();
+                    self.deferred_branch = None;
+                }
+                let mut problems = Vec::new();
+                if !refused.is_empty() {
+                    problems.push(format!("not synced: {}", refused.join("; ")));
+                }
                 if !failed.is_empty() {
-                    return Err(format!("git fetch failed for {}", failed.join("; ")));
+                    problems.push(format!("git fetch failed for {}", failed.join("; ")));
+                }
+                if !problems.is_empty() {
+                    return Err(problems.join(". "));
                 }
             }
 
@@ -3248,20 +3257,20 @@ mod tests {
         pm.teardown().unwrap();
     }
 
-    /// A deferred `/sync` records each sub-clone's real branch: where the
-    /// source has a local `feature/x`, it used to record `feature/x-2` (a
-    /// name the clone never had) and a recreate would then resume from that
-    /// other name's ref. Another sandbox's `refs/nanosb/feature/x-2` is
-    /// never touched.
+    /// A deferred `/sync` fetches and records the deferred name in every
+    /// sub-repo: where the source has a local `feature/y`, it used to record
+    /// `feature/y-2` (a name the clone never had), and a recreate would then
+    /// resume from that other name's ref. No other sandbox's ref is touched.
     #[test]
-    fn deferred_sync_records_the_clones_real_branch_names() {
+    fn deferred_sync_records_the_deferred_name_in_every_sub_repo() {
         let _home = TestHome::new();
-        let (multi, a, b, _other) = suffixed_multi_repo();
-        git_in(&b, &["update-ref", "refs/nanosb/feature/x-2", "main"]);
-        let kept = rev(&b, "refs/nanosb/feature/x-2").unwrap();
+        let (multi, a, b, other) = suffixed_multi_repo();
+        git_in(&b, &["branch", "feature/y"]);
+        git_in(&b, &["update-ref", "refs/nanosb/feature/y-2", "main"]);
+        let kept = rev(&b, "refs/nanosb/feature/y-2").unwrap();
         let mut pm = ProjectMount::detect(multi.path()).unwrap();
         let base = pm
-            .setup_deferred("sync0001", &BranchStrategy::Named("feature/x".into()))
+            .setup_deferred("sync0001", &BranchStrategy::Named("feature/y".into()))
             .unwrap();
         std::fs::write(base.join("repo-a/a.txt"), "a").unwrap();
         git_in(&base.join("repo-a"), &["add", "a.txt"]);
@@ -3271,19 +3280,61 @@ mod tests {
         assert_eq!(
             pm.created_branches,
             vec![
-                (canon(&a), "feature/x".to_string()),
-                (canon(&b), "feature/x".to_string()),
+                (canon(&a), "feature/y".to_string()),
+                (canon(&b), "feature/y".to_string()),
             ]
         );
         assert!(pm.deferred_branch.is_none());
         assert_eq!(
-            rev(&a, "refs/nanosb/feature/x"),
+            rev(&a, "refs/nanosb/feature/y"),
             rev(&base.join("repo-a"), "HEAD"),
             "the sync really fetched"
         );
-        assert_eq!(rev(&b, "refs/nanosb/feature/x-2").unwrap(), kept);
+        assert_eq!(rev(&b, "refs/nanosb/feature/y-2").unwrap(), kept);
+        assert_eq!(rev(&b, "refs/nanosb/feature/x").unwrap(), other);
         pm.teardown().unwrap();
-        assert_eq!(rev(&b, "refs/nanosb/feature/x-2").unwrap(), kept);
+        assert_eq!(rev(&b, "refs/nanosb/feature/y-2").unwrap(), kept);
+        assert_eq!(rev(&b, "refs/nanosb/feature/x").unwrap(), other);
+    }
+
+    /// A sub-clone the agent moved off the deferred name (another branch, or
+    /// a detached HEAD) is not synced and nothing is recorded, so its HEAD
+    /// name never picks the source ref that is written; the other
+    /// sub-repos still sync.
+    #[test]
+    fn deferred_sync_skips_a_sub_clone_moved_off_its_branch() {
+        let _home = TestHome::new();
+        for detach in [false, true] {
+            let (multi, a, b, _other) = suffixed_multi_repo();
+            // Another sandbox's saved work under `main`.
+            git_in(&b, &["update-ref", "refs/nanosb/main", "refs/heads/other"]);
+            let theirs = rev(&b, "refs/nanosb/main").unwrap();
+            let mut pm = ProjectMount::detect(multi.path()).unwrap();
+            let base = pm
+                .setup_deferred("move0001", &BranchStrategy::Named("nanosb/move0001".into()))
+                .unwrap();
+            let web = base.join("repo-b");
+            if detach {
+                git_in(&web, &["checkout", "-q", "--detach"]);
+            } else {
+                // The agent switches the sub-clone to `main`.
+                git_in(&web, &["checkout", "-q", "main"]);
+            }
+            let err = pm.create_source_branch_and_fetch().unwrap_err();
+            let now = if detach { "a detached HEAD" } else { "main" };
+            assert!(
+                err.contains(&format!(
+                    "repo-b (its clone is on {now} instead of nanosb/move0001)"
+                )),
+                "{err}"
+            );
+            assert_eq!(rev(&b, "refs/nanosb/main").unwrap(), theirs, "untouched");
+            assert!(rev(&b, "refs/nanosb/move0001").is_none());
+            // repo-a still synced; nothing recorded, still deferred.
+            assert!(rev(&a, "refs/nanosb/move0001").is_some());
+            assert!(pm.created_branches.is_empty());
+            assert!(pm.deferred_branch.is_some());
+        }
     }
 
     #[test]

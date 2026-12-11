@@ -784,8 +784,11 @@ the one deferred name every sub-repo uses), and the new clone resumes each
 from its own `refs/nanosb/<name>` (`sandbox::BranchStrategy::ResumeEach`,
 `CreateAgent.resume_repo_branches`), so it never starts from, or writes back
 to, another sandbox's ref. The record is used only when every sub-clone under
-the clone base is checked out on its recorded name (a deferred `/sync` records
-each sub-clone's real branch, never a `-2` name made up in the source);
+the clone base is checked out on its recorded name (a deferred `/sync`
+fetches and records the deferred name in every sub-repo, never a `-2` name
+made up in the source and never the name a sub-clone's HEAD is on: the agent
+controls that. A sub-clone moved off the deferred name, or on a detached HEAD,
+is not synced, nothing is recorded, and `/sync` says which and why);
 otherwise the recreate is refused, before anything stops. Once the old
 sandbox has stopped (its work fetched back), the project is checked again
 (`commands::env::recheck_after_stop`): if its repositories changed meanwhile,
