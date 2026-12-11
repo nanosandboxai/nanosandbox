@@ -2,6 +2,7 @@
 
 pub mod local;
 pub mod process;
+pub mod sys;
 
 #[cfg(unix)]
 mod local_unix;

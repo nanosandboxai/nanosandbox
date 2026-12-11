@@ -1,0 +1,168 @@
+//! Host facts and file locking.
+//!
+//! Only Unix is implemented today.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// `NANOSB_HOME` if set and non-empty; else `<user home>/.nanosandbox`
+/// (user home = `HOME` on Unix, falling back to `/tmp` when unset).
+pub fn nanosb_home() -> PathBuf {
+    if let Some(dir) = std::env::var_os("NANOSB_HOME").filter(|d| !d.is_empty()) {
+        return PathBuf::from(dir);
+    }
+    let home = std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into());
+    PathBuf::from(home).join(".nanosandbox")
+}
+
+/// Exclusive advisory lock, released on drop. Creates the file if missing.
+pub fn lock_exclusive(path: &Path) -> io::Result<std::fs::File> {
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    f.lock()?;
+    Ok(f)
+}
+
+/// Restrict a file or directory to the current user (0600 / 0700).
+pub fn restrict_to_user(path: &Path, is_dir: bool) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if is_dir { 0o700 } else { 0o600 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+/// Free disk space (bytes) on the filesystem holding `path`; if `path` does
+/// not exist, its parent is queried instead.
+pub fn disk_free_bytes(path: &Path) -> Option<u64> {
+    let target = if path.exists() {
+        path.to_path_buf()
+    } else {
+        path.parent()?.to_path_buf()
+    };
+    let out = std::process::Command::new("df")
+        .arg("-P")
+        .arg("-k")
+        .arg(&target)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().nth(1)?;
+    let avail_kb: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
+    Some(avail_kb.saturating_mul(1024))
+}
+
+#[cfg(target_os = "macos")]
+pub fn total_memory_bytes() -> Option<u64> {
+    let out = std::process::Command::new("sysctl")
+        .args(["-n", "hw.memsize"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+#[cfg(target_os = "linux")]
+pub fn total_memory_bytes() -> Option<u64> {
+    meminfo_kb("MemTotal:")
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn total_memory_bytes() -> Option<u64> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub fn available_memory_bytes() -> Option<u64> {
+    meminfo_kb("MemAvailable:")
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn available_memory_bytes() -> Option<u64> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn meminfo_kb(prefix: &str) -> Option<u64> {
+    let content = std::fs::read_to_string("/proc/meminfo").ok()?;
+    for line in content.lines() {
+        if let Some(rest) = line.strip_prefix(prefix) {
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb.saturating_mul(1024));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn nanosb_home_honours_env_override() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("NANOSB_HOME", dir.path());
+        let got = nanosb_home();
+        std::env::remove_var("NANOSB_HOME");
+        assert_eq!(got, dir.path());
+    }
+
+    #[test]
+    fn nanosb_home_default_ends_with_dot_nanosandbox() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("NANOSB_HOME");
+        assert_eq!(nanosb_home().file_name().unwrap(), ".nanosandbox");
+    }
+
+    #[test]
+    fn memory_and_disk_are_plausible() {
+        assert!(total_memory_bytes().unwrap() > 256 * 1024 * 1024);
+        if let Some(avail) = available_memory_bytes() {
+            assert!(avail <= total_memory_bytes().unwrap());
+        }
+        assert!(disk_free_bytes(&std::env::temp_dir()).unwrap() > 0);
+    }
+
+    #[test]
+    fn second_exclusive_lock_blocks_until_first_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.lock");
+        let first = lock_exclusive(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p2 = path.clone();
+        let t = std::thread::spawn(move || {
+            let _second = lock_exclusive(&p2).unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(rx
+            .recv_timeout(std::time::Duration::from_millis(200))
+            .is_err());
+        drop(first);
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        t.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restrict_to_user_sets_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("f");
+        std::fs::write(&f, b"x").unwrap();
+        restrict_to_user(&f, false).unwrap();
+        restrict_to_user(dir.path(), true).unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&f), 0o600);
+        assert_eq!(mode(dir.path()), 0o700);
+    }
+}
