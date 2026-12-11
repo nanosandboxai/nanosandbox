@@ -127,8 +127,11 @@ and the runtime's error. While the supervisor waits for the guest exec agent
 (`guest`, capped at 30 s for a VM that runs), it watches the VM subprocess:
 if the VM exits first, the wait ends at once and the failure is `guest` with
 `the VM exited (code N) before its guest agent answered: <the VM's last log
-lines>` (kept in memory from the forwarded VM stderr, so the reason does not
-depend on where the supervisor log goes). `nanosb supervise` then exits 1
+lines>`. Those lines are quoted from the stderr of the VM boot subprocess
+(`internal-boot-vm`: libkrun's own messages, e.g. "Couldn't find or load
+libkrunfw.5.dylib", and the boot child's), not from the guest console; they
+are kept in memory from the forwarded stderr, so the reason does not depend
+on where the supervisor log goes. `nanosb supervise` then exits 1
 right away (before, it went on to `running` and only stopped after the 30 s
 wait, ending as `stopped`). Every host front end (`nanosb_host::deploy`
 `wait_for_running*`, `wait_for_exec_channel*`, `apply::wait_running`, the
