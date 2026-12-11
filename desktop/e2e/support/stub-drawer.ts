@@ -158,6 +158,9 @@ function images(now: number): ImageRow[] {
   ];
 }
 
+/** References `image_remove` took away (this page load). */
+const removedImages = new Set<string>();
+
 /** A stub pull that stalls halfway (the `img-pull` parity screen): never ends. */
 export function stalledPull(channel: unknown, send: Send): void {
   const ch = channelId(channel);
@@ -230,12 +233,15 @@ export function drawerHandle(cmd: string, args: Record<string, unknown>, send: S
     case "secret_list":
       return SECRETS;
     case "image_list":
-      return images(Date.now());
+      return images(Date.now()).filter((r) => !removedImages.has(r.reference));
     case "image_pull":
       stubPull(args.onEvent, send);
       return { id: 1 };
     case "image_pull_cancel":
+      return null;
     case "image_remove":
+      // The next list leaves it out (e2e/bulk.spec.ts).
+      removedImages.add(String(args.reference));
       return null;
     case "image_prune":
       return { removed: ["docker.io/library/ubuntu:24.04"], freed_bytes: 78 * MIB };

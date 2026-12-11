@@ -4,6 +4,8 @@ import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
 const ipc = vi.hoisted(() => ({
   actions: [] as [string, string][],
   pruned: 0,
+  /** `name:action` the stub refuses. */
+  fail: "" as string,
   follows: [] as [string, number | null][]
 }));
 
@@ -13,6 +15,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     ...real,
     sandboxAction: async (name: string, action: string) => {
       ipc.actions.push([name, action]);
+      if (`${name}:${action}` === ipc.fail) throw { code: "Conflict", message: `invalid_state: sandbox '${name}' is busy` };
     },
     sandboxesPruneStopped: async () => {
       ipc.pruned += 1;
@@ -220,6 +223,67 @@ describe("nsb-sandboxes", () => {
     expect(bars.at(-1)).toBe(`height:${sparkHeight(50)}px`);
     expect(root?.querySelector("tbody tr:first-child")?.textContent).toContain("50%");
     expect([sparkHeight(0), sparkHeight(12), sparkHeight(40), sparkHeight(90)]).toEqual([2, 6, 14, 14]);
+    el.remove();
+  });
+
+  it("bulk_deletes_the_ticked_rows_stopping_running_ones_first", async () => {
+    ipc.actions.length = 0;
+    ipc.fail = "busy:stop";
+    noticeStore.reset();
+    const el = await mount([row("web", "running"), row("old", "stopped"), row("busy", "running"), row("db", "running")]);
+    const root = el.shadowRoot;
+    const boxes = () => [...(root?.querySelectorAll<HTMLElement & { checked: boolean; indeterminate: boolean; label: string }>("nsb-checkbox") ?? [])];
+    expect(boxes().map((b) => b.label)).toEqual(["Select all sandboxes", "Select web", "Select old", "Select busy", "Select db"]);
+    expect(root?.querySelector(".selbar")).toBeNull();
+    // A row checkbox ticks the row (and does not open the drawer).
+    boxes()[2]?.click();
+    await el.updateComplete;
+    expect([el.picked, el.selected]).toEqual([["old"], null]);
+    expect([boxes()[0]?.checked, boxes()[0]?.indeterminate]).toEqual([false, true]);
+    expect(root?.querySelector(".selbar")?.textContent?.replace(/\s+/g, " ").trim()).toBe("1 selected Delete Clear");
+    // Space on a focused row toggles it; ⌘A in the table selects every shown row.
+    const rows = [...(root?.querySelectorAll<HTMLElement>("tbody tr") ?? [])];
+    rows[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+    await el.updateComplete;
+    expect(el.picked).toEqual(["old", "web"]);
+    rows[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "a", metaKey: true, bubbles: true }));
+    await el.updateComplete;
+    expect(el.picked).toEqual(["web", "old", "busy", "db"]);
+    expect(boxes()[0]?.checked).toBe(true);
+    // Clear, then the header box selects all; a filter drops what it hides.
+    click(el, ".selbar nsb-button", "Clear");
+    await el.updateComplete;
+    expect(el.picked).toEqual([]);
+    boxes()[0]?.click();
+    await el.updateComplete;
+    expect(el.picked).toEqual(["web", "old", "busy", "db"]);
+    el.query = "old";
+    await el.updateComplete;
+    expect(el.picked).toEqual(["old"]);
+    el.query = "";
+    el.picked = ["web", "old", "busy"];
+    await el.updateComplete;
+
+    click(el, ".selbar nsb-button", "Delete");
+    await el.updateComplete;
+    const c = confirmDialog(el);
+    expect([c?.open, c?.heading, c?.tone]).toEqual([true, "Delete 3 sandboxes?", "danger"]);
+    expect(c?.textContent).toContain("web, old and busy are removed with their state. web and busy are running: they are stopped first. This cannot be undone.");
+    expect([...(c?.querySelectorAll("nsb-button") ?? [])].map((b) => b.textContent?.trim())).toEqual(["Cancel", "Stop and delete"]);
+    expect(ipc.actions).toEqual([]);
+    c?.querySelector<HTMLElement>('[data-close="confirm"]')?.click();
+    await vi.waitFor(() => expect(noticeStore.items).toHaveLength(1));
+    expect(ipc.actions).toEqual([
+      ["web", "stop"],
+      ["web", "remove"],
+      ["old", "remove"],
+      ["busy", "stop"]
+    ]);
+    const n = noticeStore.items[0];
+    expect([n?.tone, n?.title, n?.source]).toEqual(["warning", "2 sandboxes removed, 1 failed", "sandboxes"]);
+    expect(n?.detail).toMatch(/^busy: /);
+    expect(el.picked).toEqual([]);
+    ipc.fail = "";
     el.remove();
   });
 

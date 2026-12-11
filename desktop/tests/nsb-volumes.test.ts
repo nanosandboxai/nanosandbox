@@ -390,3 +390,40 @@ describe("volume helpers", () => {
     expect(drawerLib.volumeSummary(VOLUMES)).toBe("2 volumes · 1.8 GB");
   });
 });
+
+describe("bulk delete", () => {
+  it("skips_a_volume_a_running_sandbox_mounts_and_removes_the_rest", async () => {
+    const el = await mount();
+    el.sandboxes = [sandbox("pg-test", "running")];
+    noticeStore.reset();
+    await settle(el);
+    expect(lib.runningMounts(VOLUMES[0], el.sandboxes)).toEqual(["pg-test"]);
+    expect(lib.runningMounts(VOLUMES[0], [sandbox("pg-test", "stopped")])).toEqual([]);
+    // Only pg-data ticked: nothing to delete, nothing asked.
+    el.picked = ["pg-data"];
+    await settle(el);
+    kitButton(el.shadowRoot, "Delete").click();
+    await settle(el);
+    expect(q<NsbDialog>(el, "nsb-dialog.confirm")?.open).toBe(false);
+    expect([noticeStore.items[0]?.tone, noticeStore.items[0]?.title, noticeStore.items[0]?.detail]).toEqual([
+      "info",
+      "No volumes to delete",
+      "Skipped: pg-data (mounted in running pg-test)."
+    ]);
+    // Both: the confirm names what goes and what is skipped.
+    el.picked = ["pg-data", "scratch"];
+    await settle(el);
+    kitButton(el.shadowRoot, "Delete").click();
+    await settle(el);
+    const d = q<NsbDialog>(el, "nsb-dialog.confirm");
+    expect([d?.open, d?.heading, d?.tone]).toEqual([true, "Delete 1 volume?", "danger"]);
+    expect(d?.textContent).toContain("Removes scratch and the data it owns");
+    expect(d?.textContent).toContain("Skipped: pg-data (mounted in running pg-test).");
+    d?.querySelector<HTMLElement>('[data-close="confirm"]')?.click();
+    await vi.waitFor(() => expect(noticeStore.items[0]?.title).toBe("1 volume removed, 1 skipped"));
+    expect(ipc.calls.filter((c) => c[0] === "volumeRemove")).toEqual([["volumeRemove", "scratch"]]);
+    await settle(el);
+    expect(el.picked).toEqual([]);
+    expect([...(el.shadowRoot?.querySelectorAll("tbody td:first-child b") ?? [])].map((b) => b.textContent)).toEqual(["pg-data"]);
+  });
+});

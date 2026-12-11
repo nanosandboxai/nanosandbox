@@ -473,3 +473,25 @@ describe("images helpers", () => {
     expect(lib.unusedImages(unknown)).toEqual([]);
   });
 });
+
+describe("bulk delete", () => {
+  it("skips_images_in_use_and_reports_once", async () => {
+    const el = await mount();
+    noticeStore.reset();
+    const boxes = [...(el.shadowRoot?.querySelectorAll<HTMLElement & { label: string }>("nsb-checkbox") ?? [])];
+    expect(boxes.map((b) => b.label)).toEqual(["Select all images", "Select ghcr.io/nanosandboxai/claude:latest", "Select node:22-alpine", "Select ubuntu:24.04"]);
+    boxes[0]?.click();
+    await settle(el);
+    expect(el.picked).toHaveLength(3);
+    kitButton(el.shadowRoot, "Delete").click();
+    await settle(el);
+    const d = confirmDialog(el);
+    expect([d?.open, d?.heading, d?.tone]).toEqual([true, "Delete 1 image?", "danger"]);
+    expect(d?.textContent).toContain("Removes ubuntu:24.04 and the layers no other image shares. Skipped: ghcr.io/nanosandboxai/claude:latest (used by claude-a), node:22-alpine (used by web, web-2).");
+    kitButton(d, "Delete").click();
+    await vi.waitFor(() => expect(noticeStore.items[0]?.title).toBe("1 image removed, 2 skipped"));
+    expect(ipc.calls.filter((c) => c[0] === "imageRemove")).toEqual([["imageRemove", "docker.io/library/ubuntu:24.04", false]]);
+    expect(el.picked).toEqual([]);
+    el.remove();
+  });
+});

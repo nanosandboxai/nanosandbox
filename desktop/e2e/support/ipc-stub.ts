@@ -545,8 +545,22 @@ class StubBackend {
         if (args.name === "web-preview" && args.action === "kill") {
           throw { code: "Conflict", message: "invalid_state: sandbox 'web-preview' is busy" } satisfies ApiError;
         }
-        // Remove takes the row away (e2e/confirms.spec.ts).
-        if (args.action === "remove") this.rows = this.rows.filter((r) => r.name !== args.name);
+        // A starting sandbox refuses a stop (the bulk delete's partial failure, e2e/bulk.spec.ts).
+        if (args.name === "goose-c41d08" && args.action === "stop") {
+          throw { code: "Conflict", message: "invalid_state: sandbox 'goose-c41d08' is starting" } satisfies ApiError;
+        }
+        if (args.action === "stop") {
+          this.rows = this.rows.map((r): SandboxRow => (r.name === args.name ? { ...r, state: "stopped", exit_code: 0 } : r));
+        }
+        if (args.action === "remove") {
+          // Like the runtime, a sandbox that is not stopped is not removed.
+          const r = this.rows.find((x) => x.name === args.name);
+          if (r && r.state !== "stopped" && r.state !== "error") {
+            throw { code: "Conflict", message: `invalid_state: sandbox '${r.name}' is ${r.state}; stop it first` } satisfies ApiError;
+          }
+          // Remove takes the row away (e2e/confirms.spec.ts).
+          this.rows = this.rows.filter((x) => x.name !== args.name);
+        }
         return null;
       case "pty_open":
         return this.ptyOpen(typeof args.paneId === "number" ? args.paneId : -1, args.onData);

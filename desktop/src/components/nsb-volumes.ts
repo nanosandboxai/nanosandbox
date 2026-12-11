@@ -21,6 +21,18 @@ import "@nanosandbox/ui/text-field";
 import type { SegmentedOption } from "@nanosandbox/ui/segmented";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
+import { isStopped } from "../sandboxes";
+import { bulkNotice, count, keepShown, listNames, nothingNotice, removable, runBulk, skippedLine, type BulkTarget, type Noun } from "../bulk";
+import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
+import { failedTitle, renderConfirmDialog, type Confirm } from "./confirm-dialog";
+
+const VOLUME: Noun = ["volume", "volumes"];
+
+/** The running sandboxes that mount `v` (`mounted_in` is `sandbox:/guest/path`). */
+export function runningMounts(v: VolumeRow, sandboxes: readonly SandboxRow[]): string[] {
+  const running = new Set(sandboxes.filter((s) => !isStopped(s)).map((s) => s.name));
+  return [...new Set(v.mounted_in.map((m) => m.split(":")[0]))].filter((n) => running.has(n));
+}
 
 /** Column widths (%) measured from the sketch's Volumes table (screen 5, 1120 px wide). */
 export const VOLUME_COLUMNS = [15.95, 21.5, 18.21, 30.48, 13.85] as const;
@@ -106,6 +118,8 @@ export class NsbVolumes extends LitElement {
     asking: { state: true },
     createBusy: { state: true },
     removeBusy: { state: true },
+    picked: { state: true },
+    confirm: { state: true }
   };
 
   capabilities: string[] = [];
@@ -131,6 +145,10 @@ export class NsbVolumes extends LitElement {
   createBusy = false;
   /** A remove is running. */
   removeBusy = false;
+  /** Names ticked for bulk delete. */
+  picked: string[] = [];
+  /** The bulk delete waiting for its confirm. */
+  confirm: Confirm | null = null;
 
   private seenSandboxes: string | null = null;
   private slowTimer: ReturnType<typeof setTimeout> | undefined;
@@ -138,6 +156,7 @@ export class NsbVolumes extends LitElement {
   static styles = css`
     ${boxSizing}
     ${drawerStyles}
+    ${bulkStyles}
     :host {
       display: flex;
       flex-direction: column;
@@ -257,6 +276,12 @@ export class NsbVolumes extends LitElement {
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has("rows") || changed.has("picked")) {
+      this.picked = keepShown(
+        this.picked,
+        this.rows.map((r) => r.name)
+      );
+    }
     if (changed.has("capabilities") && changed.get("capabilities") !== undefined && this.supported && !this.loaded) {
       void this.load();
     }
@@ -360,6 +385,49 @@ export class NsbVolumes extends LitElement {
     }
   }
 
+  private readonly setPicked = (next: string[]): void => {
+    this.picked = next;
+  };
+
+  /** Confirm, then remove every ticked volume no running sandbox mounts; one notification says how it went. */
+  requestBulkDelete(): void {
+    const targets: BulkTarget<VolumeRow>[] = this.rows
+      .filter((v) => this.picked.includes(v.name))
+      .map((v) => {
+        const users = runningMounts(v, this.sandboxes);
+        return { label: v.name, item: v, skip: users.length > 0 ? `mounted in running ${listNames(users)}` : null };
+      });
+    const go = removable(targets);
+    const skipped = targets.filter((t) => t.skip !== null).map((t) => ({ label: t.label, reason: t.skip ?? "" }));
+    if (go.length === 0) {
+      if (targets.length > 0) notify(nothingNotice(skipped, VOLUME, "volumes"));
+      return;
+    }
+    const skip = skippedLine(skipped);
+    this.confirm = {
+      title: `Delete ${count(go.length, VOLUME)}?`,
+      body: `Removes ${listNames(go.map((t) => t.label))} and the data ${go.length === 1 ? "it owns" : "they own"}; an existing folder that backs one is left in place.${skip ? ` ${skip}` : ""} This cannot be undone.`,
+      label: "Delete",
+      run: async () => {
+        this.picked = [];
+        const report = await runBulk(targets, (v) => volumeRemove(v.name));
+        notify(bulkNotice(report, VOLUME, "volumes"));
+        await this.load();
+      }
+    };
+  }
+
+  private async confirmed(): Promise<void> {
+    const c = this.confirm;
+    this.confirm = null;
+    if (!c) return;
+    try {
+      await c.run();
+    } catch (err) {
+      notifyError(failedTitle(c), err, { source: "volumes" });
+    }
+  }
+
   private async browse(v: VolumeRow): Promise<void> {
     try {
       await volumeBrowse(v.name);
@@ -405,13 +473,18 @@ export class NsbVolumes extends LitElement {
         <nsb-button variant="filled" @click=${() => this.openCreate()}>Create volume</nsb-button>
       </div>`;
     }
-    return html`<table>
+    const ids = this.rows.map((v) => v.name);
+    return html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
       <colgroup>${VOLUME_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
-      <thead><tr><th>Name</th><th>Backing</th><th>Size / quota</th><th>Mounted in</th><th></th></tr></thead>
+      <thead><tr><th>${renderHeadBox(ids, this.picked, this.setPicked, "volumes")}Name</th><th>Backing</th><th>Size / quota</th><th>Mounted in</th><th></th></tr></thead>
       <tbody>
         ${this.rows.map(
-          (v) => html`<tr>
-            <td><b>${v.name}</b></td>
+          (v) => html`<tr
+            class="pickable ${this.picked.includes(v.name) ? "picked" : ""}"
+            tabindex="0"
+            @keydown=${(e: KeyboardEvent) => rowKeydown(e, v.name, this.picked, this.setPicked)}
+          >
+            <td>${renderRowBox(v.name, v.name, this.picked, this.setPicked)}<b>${v.name}</b></td>
             <td class="mono" title=${v.host_path ?? ""}>${v.backing}</td>
             <td>${sizeQuota(v)}</td>
             ${v.mounted_in.length > 0 ? html`<td title=${v.mounted_in.join(", ")}>${v.mounted_in.join(", ")}</td>` : html`<td class="muted">—</td>`}
@@ -511,6 +584,7 @@ export class NsbVolumes extends LitElement {
         <h2>Volumes</h2>
         ${read ? html`<span class="sub">${volumeSummary(this.rows)}</span>` : nothing}
         <div class="r">
+          ${read ? renderSelectBar(this.picked.length, () => this.requestBulkDelete(), () => (this.picked = [])) : nothing}
           <nsb-button @click=${() => this.openCreate()}
             ><svg slot="icon" class="i" viewBox="0 0 16 16" aria-hidden="true">${BAR_ICONS.plus}</svg>Create volume</nsb-button
           >
@@ -519,6 +593,7 @@ export class NsbVolumes extends LitElement {
       ${this.renderBanner()}
       <div class="tablewrap">${this.renderBody()}</div>
       ${this.renderCreate()} ${this.renderRemove()}
+      ${renderConfirmDialog(this, this.confirm, (ok) => (ok ? void this.confirmed() : (this.confirm = null)))}
     `;
   }
 }

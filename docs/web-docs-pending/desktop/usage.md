@@ -327,6 +327,20 @@ provider keys from Settings → Provider keys instead (your Keychain, the app's
 environment or your login shell). With no sandbox running
 there is nothing to list and *Set secret* is disabled.
 
+## Bulk delete
+
+Sandboxes, Images, Volumes and Secrets have a checkbox before each row's name
+and one in the header to select every row. While rows are selected the page
+head shows **N selected · Delete · Clear**. Space ticks the focused row and
+⌘A (Ctrl+A on Linux) selects every row in the table.
+
+**Delete** asks once and lists what will be removed. Running sandboxes in the
+selection are stopped first (the dialog says so and its button reads *Stop and
+delete*). Rows still in use are left alone and named with the reason: an image
+a sandbox uses, or a volume a running sandbox mounts. The rows are removed one
+after another; one notification gives the result, for example
+"2 sandboxes removed, 1 failed", with the reason for each failure.
+
 ## Settings
 
 The gear opens **Settings**. A list of sections sits on the left, with

@@ -9,6 +9,7 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 | 1b · Workspace · Grid (`#ws`) | `ws-sketch.png` | `ws-app.png` (stub screen `ws-grid`) |
 | 1b · Workspace pane starting (`#ws`, the goose pane) | `pane-loading-sketch.png` (the pane only) | `pane-loading-app.png` (stub screen `ws-grid`, the goose pane at 1180×720; `parity_pane_loading_*` in `e2e/parity.spec.ts`) |
 | 2 · Sandboxes (`#sb`) | `sb-sketch.png` | `sb-app.png` (stub screen `sb`) |
+| 2b · Bulk delete (`#sb-bulk`): three rows ticked, the header box mixed, the selection bar and the danger confirm | `sb-bulk-sketch.png` | `sb-bulk-app.png` (stub screen `sb`, drawer closed, `opencode-91aa4e`, `web-preview`, `pg-test` ticked, Delete pressed; both from `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts -g sb_bulk`) |
 | 2 · Sandboxes, drawer Logs tab | `sb-logs-sketch.png` (the sketch draws Overview only) | `sb-logs-app.png` (stub screen `sb`, tab `logs`) |
 | 5 · Images & Volumes (`#vol`), Volumes half | `vol-sketch.png` | `vol-app.png` (stub screen `vol`) |
 | 5 · Images & Volumes (`#vol`), Images half | `img-sketch.png` | `img-app.png` (stub screen `img`, runtime advertises `images`) and `img-nocap-app.png` (stub screen `img-nocap`, it does not) |
@@ -94,7 +95,15 @@ Secrets info line, no step labels in the New sandbox sheet) changed the rail
 on every screen, so every pair was re-captured (`parity.spec.ts`, plus
 `settings.spec.ts` and `env.spec.ts` with `-g parity`); the folder picker
 (*Choose folder* next to the sheet's Project field) re-captured `new-sketch.png`,
-`new-app.png`, `new-model-open-app.png` and `new-env-app.png`.
+`new-app.png`, `new-model-open-app.png` and `new-env-app.png`. The bulk-delete
+pass (Task 48: a checkbox before each row's name and in the first header cell
+of the Sandboxes, Images, Volumes and Secrets tables) added the `sb-bulk-*`
+pair and re-captured `sb-sketch.png`, `sb-app.png`, `vol-sketch.png`,
+`vol-app.png`, `img-sketch.png`, `img-app.png`, `img-pull-sketch.png`,
+`img-pull-app.png`, `notify-sketch.png`, `notify-app.png`, `secrets-app.png`,
+`runtime-attention-app.png` and `runtime-outdated-app.png` (`sb-logs-app.png`
+has no capture test and was not re-taken; `img-nocap-app.png`, `vol-new-*`
+show no table and did not change).
 
 The sketch is served by `npm --prefix desktop run dev` at
 http://localhost:1420/design/sketches/index.html (keys 1–9 switch screens, in
@@ -145,6 +154,7 @@ inconsistency inside the sketch, or a rule of the UI kit
 | Panes | terminal text as HTML, no wrap | xterm.js | Real terminals wrap at the pane width (codex's long `Read …` line wraps); box-drawing glyphs are drawn by xterm; the cursor is xterm's (hidden when the pane is not focused). |
 | Workspace, starting pane | Image `2.4 s` | Image `3.6 s` (or so) | The running step's time ticks from its start (`started_ms`); the capture is taken about a second after the stub sets the sketch's 2.4 s. The failure state (failed step red with an x icon, the error under the list, the log open) and the open boot log are not drawn in the sketch; its note describes them and Vitest (`tests/nsb-pane-startup.test.ts`) covers them. |
 | Workspace, headless pane | `[headless] -p …` terminal text, `→ Review diff  Keep sandbox  Kill` | the sandbox's log lines (`time source text`, `ws-app.png` re-captured), no action row | A headless agent has no exec PTY, so the pane follows `logs_follow` read-only (`nsb-log-view`); the stub streams the sketch's text as log lines. Review diff / Keep / Kill stay in the header More menu and slash commands. |
+| Sandboxes table, drawer open | names in full | long names cut with "…" | The bulk-delete checkbox (16 px + 8 px) sits inside the Name cell so every column keeps the sketch's x position (`COLUMN_WIDTHS`); with the drawer open the Name column is 123 px, so `claude-a3f9c1` no longer fits (its full name is in the drawer and the row's checkbox label). The sketch's own table runs under its drawer, so its names stay whole. |
 | Sandboxes table | `opencode · headless` | `opencode` | A row's agent column is `agent · model`; the headless flag is not a model. |
 | Sandboxes rows | open, pause, kill icons | same icons (28 px targets), pause dimmed | Pause needs the runtime's `pause` capability, which the sketch's own capability list (screen 6) does not include; the tooltip says why. Stop moved to the drawer's More menu. |
 | Sandboxes table | columns sized to their content | same x positions (`COLUMN_WIDTHS`, `table-layout: fixed`) | The sketch's widths are fixed as percentages of the table, so Name, Agent / image, State, CPU, Mem, Ports, Uptime start where the sketch's do (56 / 190 / 345 / 429 / 498 / 566 / 652 px at 1180×720). The row actions are three 28 px icon buttons (100 px column, Task 27), so the table is 760 px with the drawer closed. With the drawer open (`sb-app.png`) the table is 700 px (`TABLE_MIN_WIDTH_DRAWER`), the cells pad 8 px instead of 12 and the actions pack 2 px apart, so at 1180×720 it fits beside the drawer without scrolling and every row action is in view (Task 28; the sketch's own row actions run under its drawer). |

@@ -27,6 +27,8 @@ import {
 import { drawerStyles } from "./drawer.styles";
 import { barIcon } from "./icons";
 import type { Confirm } from "./confirm-dialog";
+import { bulkNotice, count, keepShown, listNames, nothingNotice, removable, runBulk, skippedLine, type BulkTarget, type Noun } from "../bulk";
+import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/dialog";
 import "@nanosandbox/ui/icon-button";
@@ -36,6 +38,8 @@ import "@nanosandbox/ui/text-field";
 
 /** Column widths (%) measured from the sketch's Images table (screen 5, 1118 px wide). */
 export const IMAGE_COLUMNS = [37.49, 14.48, 12.7, 14.94, 12.18, 8.21] as const;
+
+const IMAGE: Noun = ["image", "images"];
 
 /** A destructive confirm of this page (Remove, Prune unused); its error stays in the dialog. */
 interface ImageConfirm extends Confirm {
@@ -69,7 +73,8 @@ export class NsbImages extends LitElement {
     asking: { state: true },
     confirmBusy: { state: true },
     starting: { state: true },
-    loaded: { state: true }
+    loaded: { state: true },
+    picked: { state: true }
   };
 
   capabilities: string[] = [];
@@ -94,6 +99,8 @@ export class NsbImages extends LitElement {
   /** The confirmed action is running. */
   confirmBusy = false;
   loaded = false;
+  /** References ticked for bulk delete. */
+  picked: string[] = [];
   private handle: PullHandle | null = null;
   /** Bumped per pull so a late event from an older pull is ignored. */
   private generation = 0;
@@ -101,6 +108,7 @@ export class NsbImages extends LitElement {
   static styles = css`
     ${boxSizing}
     ${drawerStyles}
+    ${bulkStyles}
     :host {
       display: flex;
       flex-direction: column;
@@ -234,6 +242,12 @@ export class NsbImages extends LitElement {
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has("rows") || changed.has("picked")) {
+      this.picked = keepShown(
+        this.picked,
+        this.rows.map((r) => r.reference)
+      );
+    }
     if (changed.has("capabilities") && changed.get("capabilities") !== undefined && this.supported && !this.loaded) {
       void this.load();
     }
@@ -386,6 +400,41 @@ export class NsbImages extends LitElement {
     });
   }
 
+  private readonly setPicked = (next: string[]): void => {
+    this.picked = next;
+  };
+
+  /** A ticked image and why it is left alone: used by a sandbox, or being pulled. */
+  private target(r: ImageRow): BulkTarget<ImageRow> {
+    const p = this.running;
+    const pulling = p !== null && normalizeReference(p.reference) === normalizeReference(r.reference);
+    const skip = r.used_by.length > 0 ? `used by ${r.used_by.join(", ")}` : pulling ? "being pulled" : null;
+    return { label: `${r.name}:${r.tag}`, item: r, skip };
+  }
+
+  /** Confirm, then remove every ticked image no sandbox uses; one notification says how it went. */
+  requestBulkDelete(): void {
+    const targets = this.rows.filter((r) => this.picked.includes(r.reference)).map((r) => this.target(r));
+    const go = removable(targets);
+    const skipped = targets.filter((t) => t.skip !== null).map((t) => ({ label: t.label, reason: t.skip ?? "" }));
+    if (go.length === 0) {
+      if (targets.length > 0) notify(nothingNotice(skipped, IMAGE, "images"));
+      return;
+    }
+    const skip = skippedLine(skipped);
+    this.ask({
+      title: `Delete ${count(go.length, IMAGE)}?`,
+      body: `Removes ${listNames(go.map((t) => t.label))} and the layers no other image shares.${skip ? ` ${skip}` : ""} This cannot be undone.`,
+      label: "Delete",
+      run: async () => {
+        this.picked = [];
+        const report = await runBulk(targets, (r) => imageRemove(r.reference, false));
+        notify(bulkNotice(report, IMAGE, "images"));
+        await this.load();
+      }
+    });
+  }
+
   /** Run the confirmed action; close on success, keep the error in the dialog otherwise. */
   async confirmed(): Promise<void> {
     const c = this.confirm;
@@ -437,16 +486,22 @@ export class NsbImages extends LitElement {
     const inTable = key !== null && this.rows.some((r) => normalizeReference(r.reference) === key);
     if (this.rows.length === 0 && !p) return html`<div class="empty">${this.error ? "" : "No cached images. Pull an image, or create a sandbox."}</div>`;
     const now = Date.now();
-    return html`<table>
+    const ids = this.rows.map((r) => r.reference);
+    return html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
       <colgroup>${IMAGE_COLUMNS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
-      <thead><tr><th>Image</th><th>Tag</th><th>Size</th><th>Used by</th><th>Pulled</th><th></th></tr></thead>
+      <thead><tr><th>${renderHeadBox(ids, this.picked, this.setPicked, "images")}Image</th><th>Tag</th><th>Size</th><th>Used by</th><th>Pulled</th><th></th></tr></thead>
       <tbody>
         ${p && !inTable ? this.renderPullRow(p) : nothing}
         ${this.rows.map((r) => {
           const used = usedByLabel(r);
           const pulling = p !== null && normalizeReference(r.reference) === key;
-          return html`<tr>
-            <td title=${r.reference}><b>${r.name}</b></td>
+          const picked = this.picked.includes(r.reference);
+          return html`<tr
+            class="pickable ${picked ? "picked" : ""}"
+            tabindex="0"
+            @keydown=${(e: KeyboardEvent) => rowKeydown(e, r.reference, this.picked, this.setPicked)}
+          >
+            <td title=${r.reference}>${renderRowBox(r.reference, `${r.name}:${r.tag}`, this.picked, this.setPicked)}<b>${r.name}</b></td>
             <td class="mono" title=${r.digest}>${r.tag}</td>
             <td>${size(r.size_bytes)}</td>
             ${used
@@ -549,6 +604,7 @@ export class NsbImages extends LitElement {
         <h2>Images</h2>
         <span class="sub">${imageSummary(this.rows)}</span>
         <div class="r">
+          ${renderSelectBar(this.picked.length, () => this.requestBulkDelete(), () => (this.picked = []))}
           <nsb-button @click=${() => this.openPull()}>Pull image</nsb-button>
           <nsb-button ?disabled=${this.busy || !this.loaded} @click=${() => this.requestPrune()}>Prune unused</nsb-button>
         </div>

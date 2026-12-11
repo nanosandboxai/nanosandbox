@@ -5,7 +5,8 @@ import type { SecretsOverview } from "../src/ipc/bindings/SecretsOverview";
 const ipc = vi.hoisted(() => ({
   data: { sandboxes: [], rows: [], failed: [] } as SecretsOverview,
   calls: [] as unknown[][],
-  setError: null as unknown
+  setError: null as unknown,
+  failKey: ""
 }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
@@ -22,10 +23,12 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     },
     secretRemove: async (...args: unknown[]) => {
       ipc.calls.push(["secretRemove", ...args]);
+      if (args[1] === ipc.failKey) throw { code: "Internal", message: "exec channel is not available" };
     }
   };
 });
 
+const { noticeStore } = await import("../src/notices");
 const { NsbSecrets, SET_NEEDS_RUNNING, secretsSummary, validSecretKey } = await import("../src/components/nsb-secrets");
 
 type El = InstanceType<typeof NsbSecrets>;
@@ -162,6 +165,31 @@ describe("nsb-secrets", () => {
     el.sandboxes = [{ ...row }]; // same running set: no reload
     await settle(el);
     expect(ipc.calls).toEqual([["secretsOverview"]]);
+    el.remove();
+  });
+});
+
+describe("bulk delete", () => {
+  it("removes_the_ticked_secrets_and_names_the_failure", async () => {
+    ipc.data = RUNNING;
+    ipc.failKey = "OPENAI_API_KEY";
+    const el = await mount();
+    noticeStore.reset();
+    const rows = [...(el.shadowRoot?.querySelectorAll<HTMLElement>("tbody tr") ?? [])];
+    rows[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true }));
+    await el.updateComplete;
+    expect(el.picked).toEqual(["claude-a3f9c1/GITHUB_TOKEN", "codex-7be210/OPENAI_API_KEY"]);
+    [...(el.shadowRoot?.querySelectorAll<HTMLElement>(".selbar nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Delete")?.click();
+    await el.updateComplete;
+    const d = el.shadowRoot?.querySelector<HTMLElement & { open: boolean; heading: string }>("nsb-dialog.confirm");
+    expect([d?.open, d?.heading]).toEqual([true, "Delete 2 secrets?"]);
+    expect(d?.textContent).toContain("Removes GITHUB_TOKEN in claude-a3f9c1 and OPENAI_API_KEY in codex-7be210");
+    d?.querySelector<HTMLElement>('[data-close="confirm"]')?.click();
+    await vi.waitFor(() => expect(noticeStore.items).toHaveLength(1));
+    const n = noticeStore.items[0];
+    expect([n?.tone, n?.title]).toEqual(["warning", "1 secret removed, 1 failed"]);
+    expect(n?.detail).toMatch(/^OPENAI_API_KEY in codex-7be210: /);
+    ipc.failKey = "";
     el.remove();
   });
 });

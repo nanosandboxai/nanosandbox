@@ -34,6 +34,10 @@ import { onManifestDrop } from "./nsb-import-sheet";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { failedTitle, renderConfirmDialog, type Confirm } from "./confirm-dialog";
 import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
+import { bulkNotice, count, keepShown, listNames, runBulk, type Noun } from "../bulk";
+import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
+
+const SANDBOX: Noun = ["sandbox", "sandboxes"];
 
 /**
  * Column widths (%) measured from the sketch's Sandboxes table (screen 2:
@@ -81,6 +85,7 @@ export class NsbSandboxes extends LitElement {
     selected: {},
     now: { type: Number },
     confirm: { state: true },
+    picked: { state: true },
     cpuHistory: { state: true },
     importPath: { state: true }
   };
@@ -93,6 +98,8 @@ export class NsbSandboxes extends LitElement {
   selected: string | null = null;
   now = Date.now();
   confirm: Confirm | null = null;
+  /** Names ticked for bulk delete (shown rows only). */
+  picked: string[] = [];
   /** The last SPARK_SAMPLES CPU readings per sandbox (from `metrics` updates). */
   cpuHistory: Record<string, number[]> = {};
   /** The manifest the Import sheet shows, or null when it is closed. */
@@ -290,6 +297,7 @@ export class NsbSandboxes extends LitElement {
     }
     ${barIconStyles}
     ${iconButtonStyles}
+    ${bulkStyles}
     .btn {
       display: inline-flex;
       align-items: center;
@@ -361,6 +369,10 @@ export class NsbSandboxes extends LitElement {
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    // A removed or filtered-out row is no longer selected (never deleted unseen).
+    if (changed.has("rows") || changed.has("filter") || changed.has("query") || changed.has("picked")) {
+      this.picked = keepShown(this.picked, this.visibleRows.map((r) => r.name));
+    }
     if (!changed.has("metrics")) return;
     const before = changed.get("metrics") as Record<string, MetricsEvent> | undefined;
     const next = { ...this.cpuHistory };
@@ -424,6 +436,42 @@ export class NsbSandboxes extends LitElement {
     };
   }
 
+  private readonly setPicked = (next: string[]): void => {
+    this.picked = next;
+  };
+
+  /**
+   * Confirm, then remove every ticked sandbox (running ones are stopped
+   * first, as the confirm says) and report the result in one notification.
+   */
+  requestBulkDelete(): void {
+    const rows = this.visibleRows.filter((r) => this.picked.includes(r.name));
+    if (rows.length === 0) return;
+    const names = rows.map((r) => r.name);
+    const running = rows.filter((r) => !isStopped(r)).map((r) => r.name);
+    const one = rows.length === 1;
+    const stops =
+      running.length === 0
+        ? ""
+        : ` ${listNames(running)} ${running.length === 1 ? "is running: it is" : "are running: they are"} stopped first.`;
+    this.confirm = {
+      title: `Delete ${count(rows.length, SANDBOX)}?`,
+      body: `${listNames(names)} ${one ? "is" : "are"} removed with ${one ? "its" : "their"} state.${stops} This cannot be undone.`,
+      label: running.length > 0 ? "Stop and delete" : "Delete",
+      run: async () => {
+        this.picked = [];
+        const report = await runBulk(
+          rows.map((r) => ({ label: r.name, item: r, skip: null })),
+          async (r) => {
+            if (!isStopped(r)) await sandboxAction(r.name, "stop");
+            await sandboxAction(r.name, "remove");
+          }
+        );
+        notify(bulkNotice(report, SANDBOX, "sandboxes"));
+      }
+    };
+  }
+
   /** Run an action; a failure is notified under `doing` ("Could not stop web"). */
   private async run(doing: string, fn: () => Promise<void>): Promise<void> {
     try {
@@ -464,8 +512,14 @@ export class NsbSandboxes extends LitElement {
     const agent = row.agent ? [row.agent, row.model].filter(Boolean).join(" · ") : row.image;
     const status = isStopped(row) && row.exit_code !== null ? `${row.state === "stopped" ? "exited" : row.state} ${row.exit_code}` : row.state;
     const uptime = (live || row.state === "starting") && row.started_at_ms !== null ? duration(this.now - row.started_at_ms) : "—";
-    return html`<tr class=${row.name === this.selected ? "sel" : ""} @click=${() => (this.selected = row.name)}>
-      <td><b>${row.name}</b></td>
+    const picked = this.picked.includes(row.name);
+    return html`<tr
+      class="pickable ${row.name === this.selected ? "sel" : ""} ${picked ? "picked" : ""}"
+      tabindex="0"
+      @click=${() => (this.selected = row.name)}
+      @keydown=${(e: KeyboardEvent) => rowKeydown(e, row.name, this.picked, this.setPicked)}
+    >
+      <td>${renderRowBox(row.name, row.name, this.picked, this.setPicked)}<b>${row.name}</b></td>
       <td><span class="mono">${agent}</span></td>
       <td><span class="st"><span class="dot ${dotClass(row.state)}"></span>${status}</span></td>
       ${this.renderCpu(row, m)}
@@ -507,6 +561,7 @@ export class NsbSandboxes extends LitElement {
 
   render() {
     const rows = this.visibleRows;
+    const ids = rows.map((r) => r.name);
     const selected = this.rows.find((r) => r.name === this.selected) ?? null;
     const stopped = this.rows.filter(isStopped).length;
     return html`
@@ -514,6 +569,7 @@ export class NsbSandboxes extends LitElement {
         <h2>Sandboxes</h2>
         <span class="sub">${this.rows.length} total · ${runningCount(this.rows)} running</span>
         <div class="r">
+          ${renderSelectBar(this.picked.length, () => this.requestBulkDelete(), () => (this.picked = []))}
           <button class="btn" ?disabled=${stopped === 0} @click=${() => this.requestPrune()}>Prune stopped</button>
         </div>
       </div>
@@ -536,9 +592,9 @@ export class NsbSandboxes extends LitElement {
         <div class="tablewrap">
           ${rows.length === 0
             ? html`<div class="empty">${this.rows.length === 0 ? "No sandboxes yet." : "No sandboxes match this filter."}</div>`
-            : html`<table>
+            : html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
                 <colgroup>${COLUMN_WIDTHS.map((w) => html`<col style="width:${w}%" />`)}</colgroup>
-                <thead><tr><th>Name</th><th>Agent / image</th><th>State</th><th>CPU</th><th>Mem</th><th>Ports</th><th>Uptime</th><th></th></tr></thead>
+                <thead><tr><th>${renderHeadBox(ids, this.picked, this.setPicked, "sandboxes")}Name</th><th>Agent / image</th><th>State</th><th>CPU</th><th>Mem</th><th>Ports</th><th>Uptime</th><th></th></tr></thead>
                 <tbody>${rows.map((r) => this.renderRow(r))}</tbody>
               </table>`}
         </div>

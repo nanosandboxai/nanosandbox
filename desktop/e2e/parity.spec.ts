@@ -227,6 +227,25 @@ test.describe("parity", () => {
     });
   }
 
+  // Bulk delete (sketch 2b): three rows ticked, the selection bar, the confirm.
+  test("parity_sb_bulk_sketch", async ({ page }) => {
+    await sketch(page, "sb-bulk", "sb-bulk-sketch.png");
+  });
+
+  test("parity_sb_bulk_app", async ({ page }) => {
+    await openScreen(page, "sb");
+    const view = page.locator("nsb-sandboxes");
+    await view.getByRole("row", { name: /pg-test/ }).waitFor();
+    await view.evaluate((el: HTMLElementTagNameMap["nsb-sandboxes"]) => {
+      el.selected = null;
+      el.picked = ["opencode-91aa4e", "web-preview", "pg-test"];
+    });
+    await view.getByRole("group", { name: "Selection" }).getByRole("button", { name: "Delete" }).click();
+    await page.getByRole("alertdialog", { name: "Delete 3 sandboxes?" }).waitFor();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/sb-bulk-app.png" });
+  });
+
   // Runtime banners and confirms (sketch 7b / 7c).
   test("parity_runtime_sketches", async ({ page }) => {
     await sketch(page, "rt-attn", "runtime-attention-sketch.png");

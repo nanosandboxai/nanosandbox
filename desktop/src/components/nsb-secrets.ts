@@ -14,6 +14,20 @@ import type { SecretsOverview } from "../ipc/bindings/SecretsOverview";
 import { drawerStyles } from "./drawer.styles";
 import { barIcon } from "./icons";
 import { failedTitle, renderConfirmDialog, type Confirm } from "./confirm-dialog";
+import { bulkNotice, count, keepShown, listNames, runBulk, type Noun } from "../bulk";
+import { bulkStyles, renderHeadBox, renderRowBox, renderSelectBar, rowKeydown, tableKeydown } from "./bulk-select";
+
+const SECRET: Noun = ["secret", "secrets"];
+
+/** A secret row's selection id (sandbox names have no `/`). */
+export function secretId(r: SecretRow): string {
+  return `${r.sandbox}/${r.key}`;
+}
+
+/** How a secret is named in the confirm and the notification: "API_TOKEN in web". */
+function secretLabel(r: SecretRow): string {
+  return `${r.key} in ${r.sandbox}`;
+}
 
 /** Why Set secret is disabled with no running sandbox. */
 export const SET_NEEDS_RUNNING = "Start a sandbox first: secrets live in a running sandbox's memory.";
@@ -47,7 +61,8 @@ export class NsbSecrets extends LitElement {
     setting: { state: true },
     target: { state: true },
     key: { state: true },
-    confirm: { state: true }
+    confirm: { state: true },
+    picked: { state: true }
   };
 
   capabilities: string[] = [];
@@ -62,12 +77,15 @@ export class NsbSecrets extends LitElement {
   target = "";
   key = "";
   confirm: Confirm | null = null;
+  /** Secrets ticked for bulk delete ({@link secretId}). */
+  picked: string[] = [];
 
   private runningKey = "";
 
   static styles = css`
     ${boxSizing}
     ${drawerStyles}
+    ${bulkStyles}
     :host {
       display: flex;
       flex-direction: column;
@@ -132,6 +150,7 @@ export class NsbSecrets extends LitElement {
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has("data") || changed.has("picked")) this.picked = keepShown(this.picked, this.data.rows.map(secretId));
     const key = this.sandboxes
       .filter((s) => s.state === "running")
       .map((s) => s.name)
@@ -211,6 +230,30 @@ export class NsbSecrets extends LitElement {
     };
   }
 
+  private readonly setPicked = (next: string[]): void => {
+    this.picked = next;
+  };
+
+  /** Confirm, then remove every ticked secret; one notification says how it went. */
+  requestBulkDelete(): void {
+    const rows = this.data.rows.filter((r) => this.picked.includes(secretId(r)));
+    if (rows.length === 0) return;
+    this.confirm = {
+      title: `Delete ${count(rows.length, SECRET)}?`,
+      body: `Removes ${listNames(rows.map(secretLabel))} from the sandboxes' stores. Processes that already read them keep their copy.`,
+      label: "Delete",
+      run: async () => {
+        this.picked = [];
+        const report = await runBulk(
+          rows.map((r) => ({ label: secretLabel(r), item: r, skip: null })),
+          (r) => secretRemove(r.sandbox, r.key)
+        );
+        notify(bulkNotice(report, SECRET, "secrets"));
+        await this.load();
+      }
+    };
+  }
+
   private async confirmed(): Promise<void> {
     const c = this.confirm;
     this.confirm = null;
@@ -247,13 +290,18 @@ export class NsbSecrets extends LitElement {
       return html`<div class="empty">${this.error ? "" : "No running sandbox, so no secrets. Start one from Sandboxes or New sandbox."}</div>`;
     }
     if (this.data.rows.length === 0) return html`<div class="empty">No secrets set in the running sandboxes.</div>`;
-    return html`<table>
+    const ids = this.data.rows.map(secretId);
+    return html`<table @keydown=${(e: KeyboardEvent) => tableKeydown(e, ids, this.setPicked)}>
       <colgroup><col style="width:45%" /><col style="width:45%" /><col style="width:10%" /></colgroup>
-      <thead><tr><th>Name</th><th>Sandbox</th><th></th></tr></thead>
+      <thead><tr><th>${renderHeadBox(ids, this.picked, this.setPicked, "secrets")}Name</th><th>Sandbox</th><th></th></tr></thead>
       <tbody>
         ${this.data.rows.map(
-          (r) => html`<tr>
-            <td class="key">${r.key}</td>
+          (r) => html`<tr
+            class="pickable ${this.picked.includes(secretId(r)) ? "picked" : ""}"
+            tabindex="0"
+            @keydown=${(e: KeyboardEvent) => rowKeydown(e, secretId(r), this.picked, this.setPicked)}
+          >
+            <td class="key">${renderRowBox(secretId(r), secretLabel(r), this.picked, this.setPicked)}${r.key}</td>
             <td>${r.sandbox}</td>
             <td>
               <span class="rowact">
@@ -277,6 +325,7 @@ export class NsbSecrets extends LitElement {
         <h2>Secrets</h2>
         <span class="sub">${this.loaded ? secretsSummary(this.data) : ""}</span>
         <div class="r">
+          ${renderSelectBar(this.picked.length, () => this.requestBulkDelete(), () => (this.picked = []))}
           <button class="btn ghost" title="Refresh" aria-label="Refresh" @click=${() => void this.load()}>${barIcon("refresh")}</button>
           <button class="btn" ?disabled=${none} title=${none ? SET_NEEDS_RUNNING : "Set a secret in a running sandbox"} @click=${() => (this.setting = !this.setting)}>
             ${barIcon("plus")}Set secret
