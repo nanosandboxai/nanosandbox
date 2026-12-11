@@ -173,7 +173,9 @@ download_and_install() {
     fi
     # Marker proving the firmware has the Docker netfilter overlay (bridge
     # networking). Optional: older bundles lack it and bridge mode is then
-    # reported as unsupported.
+    # reported as unsupported, so a stale marker from a previous install must
+    # go with the firmware it described.
+    rm -f "$LIB_DIR/libkrunfw.docker-netfilter"
     if [ -f "$tmpdir/lib/libkrunfw.docker-netfilter" ]; then
         cp "$tmpdir/lib/libkrunfw.docker-netfilter" "$LIB_DIR/"
     fi

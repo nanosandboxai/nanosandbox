@@ -12,7 +12,7 @@ Runtime dependencies install under `$NANOSANDBOX_HOME` (default
 | Component | Description | Install path |
 |-----------|-------------|-------------|
 | **libkrunfw** | Kernel firmware loaded at VM boot | `$NANOSANDBOX_HOME/libs/` (default `~/.nanosandbox/libs/`) |
-| `libkrunfw.docker-netfilter` | Marker (content: kernel version) shipped next to libkrunfw by builds that carry the Docker netfilter overlay; its presence enables `docker.network: bridge` and the `docker_bridge` capability. Optional: bundles without it install fine, bridge mode is just reported unsupported | same directory as libkrunfw |
+| `libkrunfw.docker-netfilter` | Marker (content: kernel version) shipped next to libkrunfw by builds that carry the Docker netfilter overlay; its presence enables `docker.network: bridge` and the `docker_bridge` capability. Optional: bundles without it install fine, bridge mode is just reported unsupported (a marker left by a previous install is removed) | same directory as libkrunfw |
 | **gvproxy** | User-mode networking daemon | `$NANOSANDBOX_HOME/bin/gvproxy` (default `~/.nanosandbox/bin/gvproxy`) |
 
 The installer symlinks `gvproxy` into `/usr/local/bin` when it can (so it is on

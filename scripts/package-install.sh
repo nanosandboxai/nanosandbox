@@ -36,7 +36,9 @@ if ls "$HERE"/libs/libkrunfw*.dylib >/dev/null 2>&1; then
     replace_file "$f" "$NANOSB_HOME/libs/$(basename "$f")"
   done
 fi
-# Marker for the Docker-netfilter firmware build; optional.
+# Marker for the Docker-netfilter firmware build; optional. A stale marker from
+# a previous install must go with the firmware it described.
+rm -f "$NANOSB_HOME/libs/libkrunfw.docker-netfilter"
 if [ -f "$HERE/libs/libkrunfw.docker-netfilter" ]; then
   cp -f "$HERE/libs/libkrunfw.docker-netfilter" "$NANOSB_HOME/libs/"
 fi

@@ -127,9 +127,9 @@ Path abbreviations: `rc` = `runtime/crates/runtime-config/src/lib.rs`,
 
 | Behavior | Test(s) | Level |
 |---|---|---|
-| Installers replace files via a new inode (`rm` + `cp`) | `test/test_install_replace.sh` (`package-install.sh` and `install-deps/install.sh`, 4 cases) | script (CI) |
+| Installers replace files via a new inode (`rm` + `cp`) | `test/test_install_replace.sh` (`package-install.sh` and `install-deps/install.sh`, 4 cases; plus 2 `ensure-runtime.sh` marker cases) | script (CI) |
 | Netfilter marker — build (`write-netfilter-marker.sh` after `--built` check) | CI steps in `deps-build.yml` / `release.yml` / `runtime/scripts/build-all.sh`; no test drives `write-netfilter-marker.sh` itself | CI, **GAP (partial)** |
-| Netfilter marker — install (copied when present, old one kept when absent) | `test/test_install_replace.sh` ("installs marker", "re-run without marker … keeps old marker") | script (CI) |
+| Netfilter marker — install (copied when present, a stale one removed when absent) — `package-install.sh`, `install-deps/install.sh`, `sdk/ensure-runtime.sh` | `test/test_install_replace.sh` ("installs marker", "re-run without marker … removes stale marker", "ensure-runtime.sh: bundle without marker removes a stale marker") | script (CI) |
 | Netfilter marker — package (`package-sdk.sh`, `sdk/build-runtime-bundle.sh`) | none | **GAP** |
 | Runtime reads the marker | `rt/firmware.rs::marker_with_firmware_is_supported`, `rt/firmware.rs::docker_netfilter_supported_in_requires_marker_beside_firmware` | unit |
 

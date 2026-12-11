@@ -7,8 +7,9 @@
 # installers end to end against a local fake bundle and a temp install root
 # (mocked curl/uname/sysctl/sudo/codesign; no network, no sudo, no signing) and
 # asserts that every pre-existing target gets a new inode and the new content,
-# and that a bundle without the optional netfilter marker leaves the old
-# marker untouched.
+# and that a bundle without the optional netfilter marker removes a stale one
+# (otherwise `docker_bridge` stays advertised for firmware without the
+# overlay). scripts/sdk/ensure-runtime.sh is driven the same way for the marker.
 #
 # lib.sh is intentionally NOT sourced: it requires a real nanosb binary in PATH.
 
@@ -133,15 +134,15 @@ elif check_replaced "$NSB_P/bin/nanosb-runtime"     "$B_RT" "new-runtime" \
   fi
 fi
 
-begin "package-install.sh: re-run without marker exits 0, keeps old marker, still replaces"
+begin "package-install.sh: re-run without marker exits 0, removes stale marker, still replaces"
 rm -f "$P/bundle/libs/libkrunfw.docker-netfilter"
 printf 'newer-runtime\n' > "$P/bundle/bin/nanosb-runtime"
 B_RT="$(inode "$NSB_P/bin/nanosb-runtime")"
 if ! HOME="$HOME_P" NANOSB_HOME="$NSB_P" PATH="$MOCKBIN:$PATH" \
      bash "$P/bundle/install.sh" > "$P/out2" 2>&1; then
   fail "second install exited non-zero: $(tail -5 "$P/out2")"
-elif [ "$(cat "$NSB_P/libs/libkrunfw.docker-netfilter" 2>/dev/null)" != "new-marker" ]; then
-  fail "old marker was not left as is"
+elif [ -e "$NSB_P/libs/libkrunfw.docker-netfilter" ]; then
+  fail "stale netfilter marker survived a bundle without one"
 elif ! check_replaced "$NSB_P/bin/nanosb-runtime" "$B_RT" "newer-runtime"; then
   :
 else
@@ -187,16 +188,62 @@ elif check_replaced "$NSB_D/libs/libkrunfw.5.dylib" "$B_LB" "deps-dylib-one" \
   fi
 fi
 
-begin "install-deps/install.sh: re-run without marker exits 0, keeps old marker, still replaces"
+begin "install-deps/install.sh: re-run without marker exits 0, removes stale marker, still replaces"
 make_deps_tarball "$SANDBOX/deps2.tar.gz" nomarker two
 B_LB="$(inode "$NSB_D/libs/libkrunfw.5.dylib")"
 B_GV="$(inode "$NSB_D/bin/gvproxy")"
 if ! run_deps "$SANDBOX/deps2.tar.gz"; then
   fail "second install exited non-zero: $(tail -5 "$D/out")"
-elif [ "$(cat "$NSB_D/libs/libkrunfw.docker-netfilter" 2>/dev/null)" != "deps-marker" ]; then
-  fail "old marker was not left as is"
+elif [ -e "$NSB_D/libs/libkrunfw.docker-netfilter" ]; then
+  fail "stale netfilter marker survived a bundle without one"
 elif check_replaced "$NSB_D/libs/libkrunfw.5.dylib" "$B_LB" "deps-dylib-two" \
   && check_replaced "$NSB_D/bin/gvproxy"            "$B_GV" "deps-gvproxy-two"; then
+  ok
+fi
+
+# ═════════════════════════════════════════════════════════════════════
+# 3. scripts/sdk/ensure-runtime.sh (the SDK provisioner; mocked curl)
+# ═════════════════════════════════════════════════════════════════════
+ENSURE="$ROOT/scripts/sdk/ensure-runtime.sh"
+make_runtime_tarball() { # $1 = tarball path, $2 = "marker" | "nomarker", $3 = tag
+  local stage="$SANDBOX/rt-stage-$3"
+  mkdir -p "$stage/bin" "$stage/libs"
+  printf '#!/bin/sh\n' > "$stage/bin/nanosb-runtime"
+  chmod +x "$stage/bin/nanosb-runtime"
+  printf 'rt-dylib-%s\n' "$3" > "$stage/libs/libkrunfw.5.dylib"
+  [ "$2" = "marker" ] && printf 'rt-marker\n' > "$stage/libs/libkrunfw.docker-netfilter"
+  tar czf "$1" -C "$stage" bin libs
+}
+run_ensure() { # $1 = install root, $2 = tarball
+  HOME="$SANDBOX/rt-home" NANOSB_HOME="$1" NANOSB_VERSION="0.0.0-test" \
+    MOCK_TARBALL="$2" PATH="$MOCKBIN:$PATH" bash "$ENSURE" > "$SANDBOX/rt-out" 2>&1
+}
+mkdir -p "$SANDBOX/rt-home"
+
+begin "ensure-runtime.sh: bundle with marker installs it"
+R1="$SANDBOX/rt1"
+make_runtime_tarball "$SANDBOX/rt1.tar.gz" marker one
+if ! run_ensure "$R1" "$SANDBOX/rt1.tar.gz"; then
+  fail "provisioning failed: $(tail -5 "$SANDBOX/rt-out")"
+elif [ "$(cat "$R1/libs/libkrunfw.docker-netfilter" 2>/dev/null)" != "rt-marker" ]; then
+  fail "netfilter marker was not installed"
+else
+  ok
+fi
+
+begin "ensure-runtime.sh: bundle without marker removes a stale marker"
+R2="$SANDBOX/rt2"
+mkdir -p "$R2/libs"
+printf 'stale-marker\n' > "$R2/libs/libkrunfw.docker-netfilter"
+make_runtime_tarball "$SANDBOX/rt2.tar.gz" nomarker two
+if ! run_ensure "$R2" "$SANDBOX/rt2.tar.gz"; then
+  fail "provisioning failed: $(tail -5 "$SANDBOX/rt-out")"
+elif [ ! -x "$R2/bin/nanosb-runtime" ] \
+  || [ "$(cat "$R2/libs/libkrunfw.5.dylib")" != "rt-dylib-two" ]; then
+  fail "runtime was not installed"
+elif [ -e "$R2/libs/libkrunfw.docker-netfilter" ]; then
+  fail "stale netfilter marker survived a bundle without one"
+else
   ok
 fi
 

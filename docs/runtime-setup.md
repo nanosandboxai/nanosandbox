@@ -8,7 +8,7 @@ protocol helper (`nanosb-runtime`) need three runtime artifacts:
 | `nanosb-runtime` | the slim helper daemon (boots/controls VMs, serves the protocol) | on `PATH`, or `$NANOSB_HOME/bin/` |
 | `gvproxy` | user-mode networking sidecar | `$NANOSB_HOME/bin/gvproxy`, `PATH`, or `/usr/local/bin` |
 | `libkrunfw.5.dylib` | kernel firmware `dlopen`ed at boot | `$NANOSB_HOME/libs/` or system lib dirs |
-| `libkrunfw.docker-netfilter` | optional marker next to the firmware: it was built with the Docker netfilter overlay, enabling `docker.network: bridge` / `docker_bridge` | same directory as `libkrunfw` |
+| `libkrunfw.docker-netfilter` | optional marker next to the firmware: it was built with the Docker netfilter overlay, enabling `docker.network: bridge` / `docker_bridge`. Installers and the SDK provisioner remove a stale marker when the new bundle has none | same directory as `libkrunfw` |
 
 `$NANOSB_HOME` defaults to `~/.nanosandbox` and overrides every lookup above.
 On macOS the VM's seatbelt profile allows reading exactly the directory the
