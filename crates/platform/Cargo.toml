@@ -6,6 +6,8 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "OS-specific primitives for nanosandbox behind a platform-neutral API (local IPC)"
+keywords = ["sandbox", "microvm", "ipc", "platform"]
+categories = ["development-tools", "os"]
 
 [dev-dependencies]
 tempfile = "3"
