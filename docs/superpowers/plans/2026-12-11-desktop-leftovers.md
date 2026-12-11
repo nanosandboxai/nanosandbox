@@ -102,3 +102,9 @@ together, one kit budget decision), P3, and P4 as the user can run them.
   (recommended), or trim first.
 - **L3 — sandbox.yml projects:** keep mounting the folder (today), or clone
   like `/add --project`.
+
+## Decisions (user, 2026-12-11: "Approve as recommended")
+
+- **L1:** OS trust store via `rustls-native-certs`, `webpki-roots` fallback.
+- **L2:** kit gate 30 → 32 KB gz.
+- **L3:** `sandbox.yml` projects keep mounting the folder (document it; no change).
