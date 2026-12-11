@@ -10,3 +10,5 @@ mod local_unix;
 mod local_windows;
 #[cfg(unix)]
 mod process_unix;
+#[cfg(windows)]
+mod process_windows;

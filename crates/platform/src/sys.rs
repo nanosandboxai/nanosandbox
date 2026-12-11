@@ -1,18 +1,32 @@
 //! Host facts and file locking.
 //!
-//! Only Unix is implemented today.
+//! Unix uses `df`, `sysctl` and `/proc`; Windows uses `GlobalMemoryStatusEx`
+//! and `GetDiskFreeSpaceExW`.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// `NANOSB_HOME` if set and non-empty; else `<user home>/.nanosandbox`
-/// (user home = `HOME` on Unix, falling back to `/tmp` when unset).
+/// (user home = `HOME` on Unix, falling back to `/tmp` when unset;
+/// `USERPROFILE` on Windows, falling back to the temp directory).
 pub fn nanosb_home() -> PathBuf {
     if let Some(dir) = std::env::var_os("NANOSB_HOME").filter(|d| !d.is_empty()) {
         return PathBuf::from(dir);
     }
-    let home = std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into());
-    PathBuf::from(home).join(".nanosandbox")
+    user_home().join(".nanosandbox")
+}
+
+#[cfg(unix)]
+fn user_home() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/tmp".into()))
+}
+
+#[cfg(windows)]
+fn user_home() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
 }
 
 /// Exclusive advisory lock, released on drop. Creates the file if missing.
@@ -26,15 +40,25 @@ pub fn lock_exclusive(path: &Path) -> io::Result<std::fs::File> {
     Ok(f)
 }
 
-/// Restrict a file or directory to the current user (0600 / 0700).
+/// Restrict a file or directory to the current user (0600 / 0700 on Unix;
+/// no-op on Windows).
+#[cfg(unix)]
 pub fn restrict_to_user(path: &Path, is_dir: bool) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mode = if is_dir { 0o700 } else { 0o600 };
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
+/// No-op on Windows: the user profile directory's ACL already restricts
+/// access to the current user, and files inherit it.
+#[cfg(windows)]
+pub fn restrict_to_user(_path: &Path, _is_dir: bool) -> io::Result<()> {
+    Ok(())
+}
+
 /// Free disk space (bytes) on the filesystem holding `path`; if `path` does
 /// not exist, its parent is queried instead.
+#[cfg(unix)]
 pub fn disk_free_bytes(path: &Path) -> Option<u64> {
     let target = if path.exists() {
         path.to_path_buf()
@@ -56,6 +80,48 @@ pub fn disk_free_bytes(path: &Path) -> Option<u64> {
     Some(avail_kb.saturating_mul(1024))
 }
 
+/// Free disk space (bytes) available to the caller on the volume holding
+/// `path`; for a file or a missing path, its parent directory is queried.
+#[cfg(windows)]
+pub fn disk_free_bytes(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let dir = if path.is_dir() { path } else { path.parent()? };
+    let wide: Vec<u16> = dir
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut avail = 0u64;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut avail,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(avail)
+}
+
+#[cfg(windows)]
+fn memory_status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut st: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    st.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    (unsafe { GlobalMemoryStatusEx(&mut st) } != 0).then_some(st)
+}
+
+#[cfg(windows)]
+pub fn total_memory_bytes() -> Option<u64> {
+    memory_status().map(|st| st.ullTotalPhys)
+}
+
+#[cfg(windows)]
+pub fn available_memory_bytes() -> Option<u64> {
+    memory_status().map(|st| st.ullAvailPhys)
+}
+
 #[cfg(target_os = "macos")]
 pub fn total_memory_bytes() -> Option<u64> {
     let out = std::process::Command::new("sysctl")
@@ -73,7 +139,7 @@ pub fn total_memory_bytes() -> Option<u64> {
     meminfo_kb("MemTotal:")
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 pub fn total_memory_bytes() -> Option<u64> {
     None
 }
@@ -83,7 +149,7 @@ pub fn available_memory_bytes() -> Option<u64> {
     meminfo_kb("MemAvailable:")
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn available_memory_bytes() -> Option<u64> {
     None
 }
@@ -122,6 +188,21 @@ mod tests {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("NANOSB_HOME");
         assert_eq!(nanosb_home().file_name().unwrap(), ".nanosandbox");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nanosb_home_handles_non_ascii_profile() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = std::env::var_os("USERPROFILE");
+        std::env::remove_var("NANOSB_HOME");
+        std::env::set_var("USERPROFILE", r"C:\Users\Jan Vaća");
+        let got = nanosb_home();
+        match saved {
+            Some(v) => std::env::set_var("USERPROFILE", v),
+            None => std::env::remove_var("USERPROFILE"),
+        }
+        assert_eq!(got, Path::new(r"C:\Users\Jan Vaća").join(".nanosandbox"));
     }
 
     #[test]

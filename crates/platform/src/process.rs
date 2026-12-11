@@ -1,9 +1,15 @@
 //! Process control: liveness, signals, suspend/resume, stop handlers.
 //!
-//! The implementation is selected per OS; only Unix exists today.
+//! The implementation is selected per OS: signals on Unix; named events,
+//! `TerminateProcess` and Job Objects on Windows.
 
 #[cfg(unix)]
 pub use crate::process_unix::{
+    configure_detached, contract_exit_code, detach_current_process, install_stop_handler, is_alive,
+    own_child, resume, suspend, terminate, OwnedChildGuard,
+};
+#[cfg(windows)]
+pub use crate::process_windows::{
     configure_detached, contract_exit_code, detach_current_process, install_stop_handler, is_alive,
     own_child, resume, suspend, terminate, OwnedChildGuard,
 };
@@ -16,9 +22,9 @@ pub const EXIT_KILLED: i32 = 137;
 /// How [`terminate`] should stop a process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopKind {
-    /// SIGTERM on Unix.
+    /// SIGTERM on Unix; the `Local\nanosb-stop-<pid>` event on Windows.
     Graceful,
-    /// SIGKILL on Unix.
+    /// SIGKILL on Unix; `TerminateProcess(pid, 137)` on Windows.
     Force,
 }
 
@@ -129,6 +135,7 @@ mod tests {
         assert_eq!(contract_exit_code(st), EXIT_KILLED);
     }
 
+    #[cfg(unix)]
     #[test]
     fn graceful_terminate_without_handler_yields_143() {
         let mut c = spawn_helper("sleep");
@@ -137,6 +144,27 @@ mod tests {
         terminate(c.0.id() as i32, StopKind::Graceful).unwrap();
         let st = wait_exit(&mut c, 5);
         assert_eq!(contract_exit_code(st), EXIT_TERMINATED);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn graceful_terminate_without_handler_on_windows_is_not_found() {
+        let c = spawn_helper("sleep");
+        let pid = c.0.id() as i32;
+        std::thread::sleep(Duration::from_millis(300));
+        let err = terminate(pid, StopKind::Graceful).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(is_alive(pid));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn owned_child_dies_when_guard_dropped() {
+        let mut c = spawn_helper("sleep");
+        let guard = own_child(&c.0).unwrap();
+        assert!(is_alive(c.0.id() as i32));
+        drop(guard);
+        wait_exit(&mut c, 5);
     }
 
     #[test]
