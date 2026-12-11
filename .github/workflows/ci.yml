@@ -193,6 +193,46 @@ jobs:
               guest/crates/exec-agent/src/workload_user.rs \
               runtime/crates/runtime/src/firmware.rs
 
+  # The exec-agent is excluded from the workspace (linux-only, own version), so
+  # nothing else exercises its bin target or the guest release builds.
+  exec-agent:
+    name: Guest exec-agent (tests + musl cross-builds)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.94.0
+        with:
+          targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl
+
+      - name: Cache cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            guest/crates/exec-agent/target
+          key: ${{ runner.os }}-exec-agent-${{ hashFiles('guest/crates/exec-agent/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-exec-agent-
+
+      - name: Unit tests (lib + bin)
+        working-directory: guest/crates/exec-agent
+        run: cargo test --lib --bins
+
+      - name: Build release (aarch64-unknown-linux-musl)
+        working-directory: guest/crates/exec-agent
+        env:
+          RUSTFLAGS: -D warnings -C linker=rust-lld
+        run: cargo build --release --target aarch64-unknown-linux-musl
+
+      - name: Build release (x86_64-unknown-linux-musl)
+        working-directory: guest/crates/exec-agent
+        env:
+          RUSTFLAGS: -D warnings -C linker=rust-lld
+        run: cargo build --release --target x86_64-unknown-linux-musl
+
   docs:
     name: Docs accuracy gate
     runs-on: ubuntu-latest

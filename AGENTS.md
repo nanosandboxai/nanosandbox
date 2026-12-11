@@ -73,6 +73,12 @@ python3 scripts/ci/check-coverage.py --json cov-runtime.json cov-guest.json --re
   guest/crates/exec-agent/src/workload_user.rs \
   runtime/crates/runtime/src/firmware.rs
 
+# In-guest exec-agent as CI runs it (job `exec-agent`; excluded from the workspace,
+# so run from its own directory). Needs both musl targets via rustup.
+(cd guest/crates/exec-agent && cargo test --lib --bins)
+(cd guest/crates/exec-agent && RUSTFLAGS="-D warnings -C linker=rust-lld" \
+  cargo build --release --target aarch64-unknown-linux-musl)   # and x86_64-unknown-linux-musl
+
 # Protocol conformance harness
 cargo build -p nanosb-conformance
 
