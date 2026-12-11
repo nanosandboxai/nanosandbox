@@ -2013,7 +2013,26 @@ impl ProjectMount {
                     );
                     "No deferred branch info"
                 })?;
-                let branch_name = resolve_branch_name(repo_path, branch_name);
+                // The clone was set up on the deferred name, and that name is
+                // what is fetched and recorded (as for a multi-repo project):
+                // a `-2` name made unique in the source is not the clone's,
+                // so its fetch could only fail. A clone the agent moved off
+                // it is not synced (the teardown saves a moved HEAD).
+                let branch_name = branch_name.clone();
+                let on = clone_branch(&clone_base);
+                if on.as_deref() != Some(branch_name.as_str()) {
+                    let now = on.unwrap_or_else(|| "a detached HEAD".to_string());
+                    warn!(
+                        "create_source_branch_and_fetch: not synced: the clone is on {} instead of {} (repo={})",
+                        now,
+                        branch_name,
+                        repo_path.display()
+                    );
+                    return Err(format!(
+                        "not synced: the clone is on {} instead of {}",
+                        now, branch_name
+                    ));
+                }
 
                 // Never create a branch in the user's source repo (read-only to
                 // nanosb). Fetch the clone's commits straight to refs/nanosb/<id>.
@@ -3635,6 +3654,85 @@ mod tests {
         assert!(again.contains("refs/nanosb/del00001-moved-1"), "{again}");
         assert!(rev(&a, "refs/nanosb/del00001-moved-2").is_none());
         assert!(api.exists());
+    }
+
+    /// A single-repo deferred `/sync` fetches and records the clone's own
+    /// name even when the source has a local branch of that name (it used
+    /// to pick `feature/x-2`, a name the clone lacks, and fail). Another
+    /// sandbox's `-2` ref is untouched.
+    #[test]
+    fn single_repo_deferred_sync_records_the_clones_own_name() {
+        let _home = TestHome::new();
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path();
+        git_init(repo);
+        git_in(repo, &["branch", "feature/x"]);
+        git_in(repo, &["update-ref", "refs/nanosb/feature/x-2", "main"]);
+        let theirs = rev(repo, "refs/nanosb/feature/x-2").unwrap();
+        let user_branch = rev(repo, "refs/heads/feature/x").unwrap();
+        let mut pm = ProjectMount::detect(repo).unwrap();
+        let clone = pm
+            .setup_deferred("clash001", &BranchStrategy::Named("feature/x".into()))
+            .unwrap();
+        std::fs::write(clone.join("work.txt"), "work").unwrap();
+        git_in(&clone, &["add", "work.txt"]);
+        git_in(&clone, &["commit", "-q", "-m", "work"]);
+
+        pm.create_source_branch_and_fetch().unwrap();
+
+        assert_eq!(
+            pm.created_branches,
+            vec![(repo.canonicalize().unwrap(), "feature/x".to_string())]
+        );
+        assert!(pm.deferred_branch.is_none());
+        assert_eq!(rev(repo, "refs/nanosb/feature/x"), rev(&clone, "HEAD"));
+        assert_eq!(rev(repo, "refs/nanosb/feature/x-2").unwrap(), theirs);
+        assert_eq!(rev(repo, "refs/heads/feature/x").unwrap(), user_branch);
+        pm.teardown().unwrap();
+        assert_eq!(rev(repo, "refs/nanosb/feature/x-2").unwrap(), theirs);
+    }
+
+    /// A single-repo clone moved off its deferred name is not synced (as
+    /// for a multi-repo project); the teardown then saves its HEAD under a
+    /// `-moved-` ref, never over another sandbox's `refs/nanosb/main`.
+    #[test]
+    fn single_repo_deferred_sync_refuses_a_moved_clone_and_teardown_saves_it() {
+        let _home = TestHome::new();
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path();
+        git_init(repo);
+        git_in(repo, &["update-ref", "refs/nanosb/main", "main"]);
+        let theirs = rev(repo, "refs/nanosb/main").unwrap();
+        let main_before = rev(repo, "refs/heads/main").unwrap();
+        let mut pm = ProjectMount::detect(repo).unwrap();
+        let clone = pm
+            .setup_deferred("move0004", &BranchStrategy::Auto)
+            .unwrap();
+        git_in(&clone, &["checkout", "-q", "main"]);
+        std::fs::write(clone.join("work.txt"), "work").unwrap();
+        git_in(&clone, &["add", "work.txt"]);
+        git_in(&clone, &["commit", "-q", "-m", "work"]);
+
+        let err = pm.create_source_branch_and_fetch().unwrap_err();
+        assert_eq!(
+            err,
+            "not synced: the clone is on main instead of nanosb/move0004"
+        );
+        assert!(pm.created_branches.is_empty());
+        assert!(pm.deferred_branch.is_some());
+        assert!(rev(repo, "refs/nanosb/move0004").is_none());
+
+        let label = repo.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            pm.teardown_with_notes().unwrap(),
+            vec![format!(
+                "{label}: the clone was on main, not nanosb/move0004; its work was saved as refs/nanosb/move0004-moved-1"
+            )]
+        );
+        assert!(rev(repo, "refs/nanosb/move0004-moved-1:work.txt").is_some());
+        assert_eq!(rev(repo, "refs/nanosb/main").unwrap(), theirs);
+        assert_eq!(rev(repo, "refs/heads/main").unwrap(), main_before);
+        assert!(!clone.exists());
     }
 
     #[test]

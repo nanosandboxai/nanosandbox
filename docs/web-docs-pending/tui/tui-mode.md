@@ -61,6 +61,8 @@ an existing ref), and the kill message says so. A clone whose branch the agent
 deleted, or whose work could not be fetched, is kept (the message names its
 path and why) while the other repositories of a multi-repo project are still
 saved and removed.
+A deferred `/sync` (single or multi-repo) fetches the clone's own branch name;
+a clone the agent moved off it is not synced, and `/sync` says where it is.
 
 Behaviour change: earlier builds mounted the project folder itself (the clone
 was created but not used), so agents edited your folder directly. Sandboxes

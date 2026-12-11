@@ -908,7 +908,11 @@ nanosb/<id>; its work was saved as refs/nanosb/<id>-moved-1",
 `Teardown::Done.notes`; a recreate, remove or launch reconcile logs it). A
 clone whose branch the agent deleted, or whose fetch failed, is kept (its path
 and the reason are in the error) and the mount keeps its state for a retry;
-the other sub-repos of a multi-repo project are still saved and removed.
+the other sub-repos of a multi-repo project are still saved and removed. A
+single-repo deferred `/sync` fetches and records the clone's own deferred
+name, like a multi-repo one (it used to pick a `-2` name the clone lacked and
+fail); a clone moved off that name is not synced ("not synced: the clone is on
+main instead of nanosb/<id>").
 
 A kill or teardown failure is returned (the clone is kept
 and nothing is recreated); an old supervisor still running after 15 s gives
