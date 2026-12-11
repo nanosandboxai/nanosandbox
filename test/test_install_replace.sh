@@ -9,7 +9,9 @@
 # asserts that every pre-existing target gets a new inode and the new content,
 # and that a bundle without the optional netfilter marker removes a stale one
 # (otherwise `docker_bridge` stays advertised for firmware without the
-# overlay). scripts/sdk/ensure-runtime.sh is driven the same way for the marker.
+# overlay). scripts/sdk/ensure-runtime.sh and scripts/install.sh (its runtime
+# bundle step, with install-deps failing soft) are driven the same way for the
+# marker.
 #
 # lib.sh is intentionally NOT sourced: it requires a real nanosb binary in PATH.
 
@@ -242,6 +244,51 @@ elif [ ! -x "$R2/bin/nanosb-runtime" ] \
   || [ "$(cat "$R2/libs/libkrunfw.5.dylib")" != "rt-dylib-two" ]; then
   fail "runtime was not installed"
 elif [ -e "$R2/libs/libkrunfw.docker-netfilter" ]; then
+  fail "stale netfilter marker survived a bundle without one"
+else
+  ok
+fi
+
+# ═════════════════════════════════════════════════════════════════════
+# 4. scripts/install.sh install_runtime_bundle (the curl | bash installer)
+#
+# The mocked curl serves the runtime tarball for every download, so the
+# install-deps step gets a gzip as its "script" and fails soft: exactly the
+# case where only install_runtime_bundle can drop a stale marker.
+# ═════════════════════════════════════════════════════════════════════
+CLI_INSTALLER="$ROOT/scripts/install.sh"
+I="$SANDBOX/cli"
+mkdir -p "$I/home"
+printf '#!/bin/sh\n' > "$I/local-nanosb"
+run_cli_install() { # $1 = install root, $2 = tarball
+  HOME="$I/home" NANOSANDBOX_HOME="$1" NANOSB_VERSION="0.0.0-test" \
+    DEPS_VERSION="v0.0.0-test" NANOSB_BINARY="$I/local-nanosb" \
+    MOCK_TARBALL="$2" PATH="$MOCKBIN:$PATH" bash "$CLI_INSTALLER" > "$I/out" 2>&1
+}
+
+begin "install.sh: runtime bundle with marker installs it"
+C1="$I/nsb1"
+make_runtime_tarball "$SANDBOX/cli1.tar.gz" marker cli-one
+if ! run_cli_install "$C1" "$SANDBOX/cli1.tar.gz"; then
+  fail "install failed: $(tail -5 "$I/out")"
+elif [ "$(cat "$C1/libs/libkrunfw.docker-netfilter" 2>/dev/null)" != "rt-marker" ]; then
+  fail "netfilter marker was not installed"
+else
+  ok
+fi
+
+begin "install.sh: reinstall with a bundle without marker removes a stale marker (install-deps failed)"
+C2="$I/nsb2"
+mkdir -p "$C2/libs"
+printf 'stale-marker\n' > "$C2/libs/libkrunfw.docker-netfilter"
+make_runtime_tarball "$SANDBOX/cli2.tar.gz" nomarker cli-two
+if ! run_cli_install "$C2" "$SANDBOX/cli2.tar.gz"; then
+  fail "install failed: $(tail -5 "$I/out")"
+elif ! grep -q 'dependency installer exited with an error' "$I/out"; then
+  fail "install-deps step did not fail soft as this case needs: $(tail -5 "$I/out")"
+elif [ "$(cat "$C2/libs/libkrunfw.5.dylib")" != "rt-dylib-cli-two" ]; then
+  fail "runtime bundle was not installed"
+elif [ -e "$C2/libs/libkrunfw.docker-netfilter" ]; then
   fail "stale netfilter marker survived a bundle without one"
 else
   ok
