@@ -172,7 +172,7 @@ export class NsbEnvironment extends LitElement {
   }
 
   private store(): string {
-    return this.data?.store ?? "secret store";
+    return this.data?.store ?? "encrypted secret store";
   }
 
   private editor(): NsbEnvEditor | null {
