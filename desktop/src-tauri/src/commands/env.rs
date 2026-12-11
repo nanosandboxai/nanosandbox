@@ -433,7 +433,10 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     };
     match &pane {
         Some(p) => {
-            ws.stop_for_recreate(p.id, &killer)?;
+            let (_, notes) = ws.stop_for_recreate(p.id, &killer)?;
+            if let Some(notice) = recreate_saved_notice(sandbox, &notes) {
+                super::app::notify(app, notice);
+            }
             app.state::<super::pty::PtyPanes>().close(p.id);
         }
         // No project (`check_recreate`): there is no clone to tear down.
@@ -508,6 +511,17 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
         }
     })?;
     Ok(id)
+}
+
+/// The notice for a recreate whose teardown saved work the agent had left
+/// on another branch or a detached HEAD (`None` when there was none).
+pub(crate) fn recreate_saved_notice(sandbox: &str, notes: &[String]) -> Option<String> {
+    (!notes.is_empty()).then(|| {
+        format!(
+            "Recreating {sandbox}: {}. The new sandbox resumes from its own branch.",
+            notes.join("; ")
+        )
+    })
 }
 
 /// Recreate a sandbox so its saved variables apply (see [`start_recreate`]).

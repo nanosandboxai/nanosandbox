@@ -80,7 +80,8 @@ details. To talk to an agent, type straight into its terminal.
 project clone: the agent's work is committed and fetched back into your
 project as `refs/nanosb/<id>`, then the clone is removed. If the agent left
 the clone on another branch or a detached HEAD with new commits, those are
-saved too, as `refs/nanosb/<id>-moved-<n>`, and the kill message says so; a
+saved too, as `refs/nanosb/<id>-moved-<n>`, and the kill message says so (a
+recreate, a remove and the launch clean-up show it as a notification); a
 clone whose branch the agent deleted is kept, and the message says where.
 **Closing** the app does neither — sandboxes keep running and their panes come
 back on the next launch.

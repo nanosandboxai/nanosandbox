@@ -905,14 +905,24 @@ another branch or detached with commits the branch lacks, that HEAD
 is never written; a `-moved-` ref already holding that commit is reused), and
 the kill message ends with the note ("repo-b: the clone was on feature, not
 nanosb/<id>; its work was saved as refs/nanosb/<id>-moved-1",
-`Teardown::Done.notes`; a recreate, remove or launch reconcile logs it). A
-clone whose branch the agent deleted, or whose fetch failed, is kept (its path
-and the reason are in the error) and the mount keeps its state for a retry;
-the other sub-repos of a multi-repo project are still saved and removed. A
-single-repo deferred `/sync` fetches and records the clone's own deferred
-name, like a multi-repo one (it used to pick a `-2` name the clone lacked and
-fail); a clone moved off that name is not synced ("not synced: the clone is on
-main instead of nanosb/<id>").
+`Teardown::Done.notes`). A recreate, a remove (bulk delete included) and the
+launch clean-up say it too, once per event, as a
+[notification](#notifications): "Recreating <name>: <note>. The new sandbox
+resumes from its own branch.", "Removing <name>: <note>." and a "Work the
+agents had left on another branch was saved too:" section of the launch
+notice. A clone no pane holds (the remove's config-named clones, the launch
+clean-up's orphans) has no record of its branch, so it is saved as a leftover
+(`sandbox::project::save_leftover_clone`, as `nanosb cleanup` does): the
+sandbox's own `nanosb/<id>` to `refs/nanosb/<id>`, anything else under a new
+`refs/nanosb/<id>-moved-<n>`, never a ref named after the clone's HEAD; each
+sub-clone of a multi-repo clone on its own. A clone whose branch the agent
+deleted, or whose fetch failed, is kept (its path and the reason are in the
+error) and the mount keeps its state for a retry; the other sub-repos of a
+multi-repo project are still saved and removed. A single-repo deferred `/sync`
+fetches and records the clone's own deferred name, like a multi-repo one (it
+used to pick a `-2` name the clone lacked and fail); a clone moved off that
+name is not synced ("not synced: the clone is on main instead of
+nanosb/<id>").
 
 A kill or teardown failure is returned (the clone is kept
 and nothing is recreated); an old supervisor still running after 15 s gives

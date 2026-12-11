@@ -36,8 +36,11 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(test)]
 use nanosb_host::gitcmd::{has_real_git_dir, host_git};
-use sandbox::{ProjectLayout, ProjectMount};
+#[cfg(test)]
+use sandbox::ProjectLayout;
+use sandbox::ProjectMount;
 
 use crate::persist::{Liveness, PersistedClone, SandboxProbe};
 
@@ -111,6 +114,9 @@ pub struct ReconcileReport {
     /// Set when the sandbox configs could not all be read: nothing was
     /// attributed, so nothing was torn down on that evidence.
     pub unreadable: Option<String>,
+    /// Teardown notes: work the agents had left on another branch or a
+    /// detached HEAD, saved under a `-moved-` ref.
+    pub saved_elsewhere: Vec<String>,
 }
 
 impl ReconcileReport {
@@ -144,6 +150,10 @@ impl ReconcileReport {
                     .map(|c| format!("  {}", c.display())),
             );
         }
+        if !self.saved_elsewhere.is_empty() {
+            lines.push("Work the agents had left on another branch was saved too:".to_string());
+            lines.extend(self.saved_elsewhere.iter().map(|n| format!("  {n}")));
+        }
         if let Some(why) = &self.unreadable {
             lines.push(format!("Skipped the leftover-clone check: {why}"));
         }
@@ -155,11 +165,20 @@ impl ReconcileReport {
         self.torn_down.extend(other.torn_down);
         self.failed.extend(other.failed);
         self.unattributed.extend(other.unattributed);
+        self.saved_elsewhere.extend(other.saved_elsewhere);
         self.unreadable = self.unreadable.take().or(other.unreadable);
     }
 }
 
+/// Save and remove the leftover clone `clone` of the project `source`, whose
+/// branch no record names: never a ref named after the clone's HEAD (the
+/// agent controls it), see [`sandbox::project::save_leftover_clone`].
+pub(crate) fn save_leftover(source: &Path, clone: &Path) -> Result<Vec<String>, String> {
+    sandbox::project::save_leftover_clone(&ProjectMount::detect(source)?, clone)
+}
+
 /// `git rev-parse --abbrev-ref HEAD` in a clone.
+#[cfg(test)]
 fn clone_branch(clone: &Path) -> Result<String, String> {
     if !has_real_git_dir(clone) {
         return Err(format!("{} is not a git clone", clone.display()));
@@ -180,6 +199,7 @@ fn clone_branch(clone: &Path) -> Result<String, String> {
 /// A mount that can tear down the clone at `clone` of the project `source`.
 /// Every branch must be readable: `teardown` skips a repo with no branch but
 /// still removes the clone directory, which would delete unfetched work.
+#[cfg(test)]
 pub(crate) fn mount_for_clone(source: &Path, clone: &Path) -> Result<ProjectMount, String> {
     let mut mount = ProjectMount::detect(source)?;
     mount.worktree_base = Some(clone.to_path_buf());
@@ -309,8 +329,11 @@ pub fn teardown_dropped(
             report.unattributed.push(clone);
             continue;
         }
-        match saved.to_mount().teardown() {
-            Ok(()) => report.torn_down.push(clone),
+        match saved.to_mount().teardown_with_notes() {
+            Ok(notes) => {
+                report.torn_down.push(clone);
+                report.saved_elsewhere.extend(notes);
+            }
             Err(why) => report.failed.push((clone, why)),
         }
     }
@@ -398,8 +421,11 @@ pub fn reconcile_orphans(
                 report.unattributed.push(clone);
                 continue;
             }
-            match mount_for_clone(&source, &clone).and_then(|mut m| m.teardown()) {
-                Ok(()) => report.torn_down.push(clone),
+            match save_leftover(&source, &clone) {
+                Ok(notes) => {
+                    report.torn_down.push(clone);
+                    report.saved_elsewhere.extend(notes);
+                }
                 Err(why) => report.failed.push((clone, why)),
             }
         }
@@ -600,6 +626,41 @@ mod tests {
             "work fetched back: {files}"
         );
         assert!(report.notice().unwrap().contains("orphan01"));
+    }
+
+    /// An orphan whose agent switched its clone to `main`: its work goes
+    /// to a new `refs/nanosb/<id>-moved-1` (never over another sandbox's
+    /// `refs/nanosb/main`, as taking the HEAD's name did) and the launch
+    /// notice says so.
+    #[test]
+    fn reconcile_saves_a_moved_orphan_under_a_new_ref_and_says_so() {
+        let w = World::new();
+        git(&w.src, &["update-ref", "refs/nanosb/main", "main"]);
+        let theirs = git(&w.src, &["rev-parse", "refs/nanosb/main"]);
+        let clone = w.clone("orphan02");
+        git(&clone, &["checkout", "-q", "main"]);
+        std::fs::write(clone.join("w.txt"), "w").unwrap();
+        w.sandbox_mounting("nanosb-claude-gone", &clone);
+        let report = w.run(
+            &HashSet::new(),
+            Duration::ZERO,
+            &DestroyingProbe(w.sandboxes.clone()),
+        );
+        assert_eq!(report.torn_down, vec![clone.clone()]);
+        let note = "proj: the clone was on main, not nanosb/orphan02; its work was saved as refs/nanosb/orphan02-moved-1";
+        assert_eq!(report.saved_elsewhere, vec![note.to_string()]);
+        assert_eq!(git(&w.src, &["rev-parse", "refs/nanosb/main"]), theirs);
+        git(
+            &w.src,
+            &["cat-file", "-e", "refs/nanosb/orphan02-moved-1:w.txt"],
+        );
+        let notice = report.notice().unwrap();
+        assert!(
+            notice.contains(&format!(
+                "Work the agents had left on another branch was saved too:\n  {note}"
+            )),
+            "{notice}"
+        );
     }
 
     #[test]
@@ -844,8 +905,14 @@ mod tests {
         );
         assert!(report.torn_down.is_empty(), "{report:?}");
         assert_eq!(report.failed.len(), 1, "{report:?}");
-        assert!(clone.exists(), "unfetched work must not be deleted");
-        assert!(a.join("work.txt").exists());
+        assert!(clone.exists(), "the base holding b is kept");
+        assert!(clone.join("b").exists(), "b's clone could not be saved");
+        // Each sub-clone on its own: `a`'s work is saved and its clone gone.
+        git(
+            &proj.join("a"),
+            &["cat-file", "-e", "refs/nanosb/multi001:work.txt"],
+        );
+        assert!(!a.exists());
     }
 
     #[test]

@@ -240,7 +240,7 @@ fn removing_a_running_pane_sandbox_fetches_its_work_back_first() {
         calls
             .borrow_mut()
             .push(format!("save (clone there: {})", clone.exists()));
-        save_pane_work(&ws, &[id])
+        save_pane_work(&ws, &[id]).map(|_| ())
     };
     stop_and_remove(&ops, "web", STOP_WAIT, &mut save).unwrap();
     assert_eq!(
@@ -306,7 +306,7 @@ fn removing_a_sandbox_saves_the_clone_its_config_names() {
     };
     let ops = FakeOps::new(SandboxRowState::Running);
     let err = stop_and_remove(&ops, "web", STOP_WAIT, &mut || {
-        save_config_clones(&busy, "web")
+        save_config_clones(&busy, "web").map(|_| ())
     })
     .unwrap_err();
     assert!(
@@ -322,7 +322,7 @@ fn removing_a_sandbox_saves_the_clone_its_config_names() {
     };
     let ops = FakeOps::new(SandboxRowState::Running);
     stop_and_remove(&ops, "web", STOP_WAIT, &mut || {
-        save_config_clones(&scan, "web")
+        save_config_clones(&scan, "web").map(|_| ())
     })
     .unwrap();
     assert_eq!(
@@ -331,4 +331,86 @@ fn removing_a_sandbox_saves_the_clone_its_config_names() {
     );
     assert!(!clone.exists());
     assert!(work_fetched_back(&src, "b4e0aa11"));
+}
+
+// A remove whose pane's clone the agent moved off its branch: the work is
+// saved under a `-moved-` ref, and so is a config-named clone switched to
+// `main` (never over another sandbox's `refs/nanosb/main`); the notes make
+// one notice.
+#[test]
+fn removing_saves_moved_work_under_new_refs_and_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, pm, clone) = project_with_work(tmp.path(), "mvd00001");
+    git(&clone, &["checkout", "-q", "--detach"]);
+    let ws = Workspace::default();
+    let id = ws.add(
+        NewPane {
+            sandbox: "web".into(),
+            ..NewPane::default()
+        },
+        Some(pm),
+    );
+    let notes = save_pane_work(&ws, &[id]).unwrap();
+    assert_eq!(
+        notes,
+        vec!["src: the clone was on a detached HEAD, not nanosb/mvd00001; its work was saved as refs/nanosb/mvd00001-moved-1".to_string()]
+    );
+    git(
+        &src,
+        &[
+            "cat-file",
+            "-e",
+            "refs/nanosb/mvd00001-moved-1:agent-work.txt",
+        ],
+    );
+    assert!(!clone.exists());
+
+    // A clone only the saved config names, its HEAD switched to `main`.
+    git(&src, &["update-ref", "refs/nanosb/main", "main"]);
+    let theirs = git(&src, &["rev-parse", "refs/nanosb/main"]);
+    let mut other = sandbox::ProjectMount::detect(&src).unwrap();
+    let left = other
+        .setup_in(
+            &tmp.path().join("clones"),
+            "mvd00002",
+            &sandbox::BranchStrategy::Auto,
+        )
+        .unwrap();
+    git(&left, &["checkout", "-q", "main"]);
+    std::fs::write(left.join("w.txt"), "w").unwrap();
+    let root = tmp.path().join("sandboxes");
+    std::fs::create_dir_all(root.join("web")).unwrap();
+    std::fs::write(
+        root.join("web/config.json"),
+        format!("{{\"mounts\":[\"{}:/workspace\"]}}", left.display()),
+    )
+    .unwrap();
+    let clones_root = tmp.path().join("clones");
+    let clones_dir = move |_: &Path| clones_root.clone();
+    let referenced = HashSet::new();
+    let projects = [src.clone()];
+    let no_sessions = |_: &Path| -> Result<Vec<PathBuf>, String> { Ok(Vec::new()) };
+    let scan = CloneScan {
+        sandboxes_root: &root,
+        projects: &projects,
+        referenced: &referenced,
+        clones_dir: &clones_dir,
+        sessions: &no_sessions,
+    };
+    let notes = save_config_clones(&scan, "web").unwrap();
+    assert_eq!(
+        notes,
+        vec!["src: the clone was on main, not nanosb/mvd00002; its work was saved as refs/nanosb/mvd00002-moved-1".to_string()]
+    );
+    assert_eq!(git(&src, &["rev-parse", "refs/nanosb/main"]), theirs);
+    git(
+        &src,
+        &["cat-file", "-e", "refs/nanosb/mvd00002-moved-1:w.txt"],
+    );
+    assert!(!left.exists());
+    assert_eq!(
+        crate::commands::sandboxes::removed_saved_notice("web", &notes).unwrap(),
+        format!("Removing web: {}.", notes[0])
+    );
+    assert!(crate::commands::sandboxes::removed_saved_notice("web", &[]).is_none());
 }

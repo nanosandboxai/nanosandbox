@@ -667,7 +667,7 @@ fn stop_for_recreate_keeps_the_pane() {
     assert!(ws.has_pane(id));
     assert_eq!(
         ws.stop_for_recreate(id, &Killer(Ok(()))).unwrap(),
-        "claude-1"
+        ("claude-1".to_string(), Vec::new())
     );
     assert!(ws.has_pane(id), "the pane stays for the new sandbox");
     assert_eq!(ws.pane_of("claude-1").map(|p| p.id), Some(id));
@@ -1335,4 +1335,59 @@ fn a_project_changed_while_stopping_is_caught_before_the_create() {
     git_in(&late, &["commit", "-qm", "init"]);
     let err = recheck_after_stop(&req, &prepared).unwrap_err();
     assert_eq!(err.message, RECREATE_MULTI_REPO);
+}
+
+#[test]
+fn stop_for_recreate_returns_moved_work_notes_for_the_notice() {
+    use crate::commands::workspace::Workspace;
+    use crate::store::NewPane;
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("app");
+    std::fs::create_dir(&src).unwrap();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&src, &["init", "-q", "-b", "main"]);
+    std::fs::write(src.join("README"), "hi").unwrap();
+    git(&src, &["add", "."]);
+    git(&src, &["commit", "-qm", "init"]);
+    let mut pm = sandbox::ProjectMount::detect(&src).unwrap();
+    let clone = pm
+        .setup_in(
+            &tmp.path().join("clones"),
+            "rcr00001",
+            &sandbox::BranchStrategy::Auto,
+        )
+        .unwrap();
+    git(&clone, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(clone.join("w.txt"), "w").unwrap();
+    let ws = Workspace::default();
+    let id = ws.add(
+        NewPane {
+            sandbox: "claude-1".into(),
+            ..NewPane::default()
+        },
+        Some(pm),
+    );
+    let (sandbox, notes) = ws.stop_for_recreate(id, &Killer(Ok(()))).unwrap();
+    assert_eq!(sandbox, "claude-1");
+    let note = "app: the clone was on side, not nanosb/rcr00001; its work was saved as refs/nanosb/rcr00001-moved-1";
+    assert_eq!(notes, vec![note.to_string()]);
+    git(
+        &src,
+        &["cat-file", "-e", "refs/nanosb/rcr00001-moved-1:w.txt"],
+    );
+    assert_eq!(
+        crate::commands::env::recreate_saved_notice("claude-1", &notes).unwrap(),
+        format!("Recreating claude-1: {note}. The new sandbox resumes from its own branch.")
+    );
+    assert!(crate::commands::env::recreate_saved_notice("claude-1", &[]).is_none());
 }

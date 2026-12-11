@@ -427,12 +427,13 @@ impl Workspace {
     /// keeping the pane. On a failed kill nothing changes; on a failed
     /// teardown the clone stays with the pane and the error says where it
     /// is (nothing is recreated). The caller closes the terminal and creates
-    /// the sandbox again in the same pane.
+    /// the sandbox again in the same pane. Returns the sandbox and the
+    /// teardown's notes (work saved under a `-moved-` ref).
     pub(crate) fn stop_for_recreate(
         &self,
         id: u32,
         killer: &dyn crate::agents::SandboxKiller,
-    ) -> Result<String, ApiError> {
+    ) -> Result<(String, Vec<String>), ApiError> {
         let sandbox = self.sandbox_of(id)?;
         let mut project = self.lock().projects.remove(&id);
         let result = kill_and_teardown(killer, &sandbox, project.as_mut().map(|p| &mut p.mount));
@@ -453,11 +454,15 @@ impl Workspace {
                     "Stopped {sandbox}, but saving its project work failed: {error}. The clone was kept at {clone}; the sandbox was not recreated."
                 )))
             }
-            Ok(_) => {
+            Ok(teardown) => {
                 let mut inner = self.lock();
                 inner.heads.remove(&id);
                 inner.created.remove(&id);
-                Ok(sandbox)
+                let notes = match teardown {
+                    Teardown::Done { notes, .. } => notes,
+                    _ => Vec::new(),
+                };
+                Ok((sandbox, notes))
             }
             Err(e) => {
                 restore(project);

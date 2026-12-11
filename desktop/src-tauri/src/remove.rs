@@ -18,7 +18,7 @@ use nanosb_client::SandboxClient;
 use crate::commands::workspace::Workspace;
 use crate::dto::SandboxRowState;
 use crate::error::{ApiError, ApiErrorCode};
-use crate::reconcile::{mount_for_clone, SessionClones};
+use crate::reconcile::{save_leftover, SessionClones};
 use crate::watchers::rows_from_infos;
 
 /// How long a stop may take before Remove gives up (and removes nothing).
@@ -69,17 +69,22 @@ pub fn is_stopped(state: SandboxRowState) -> bool {
 
 /// Save the project work of panes `ids` (the `/kill` teardown: auto-commit,
 /// fetch back to the source repo, remove the clone). A failed teardown gives
-/// the pane its clone back and stops there.
-pub fn save_pane_work(ws: &Workspace, ids: &[u32]) -> Result<(), String> {
+/// the pane its clone back and stops there. Returns the teardowns' notes
+/// (work saved under a `-moved-` ref).
+pub fn save_pane_work(ws: &Workspace, ids: &[u32]) -> Result<Vec<String>, String> {
+    let mut notes = Vec::new();
     for &id in ids {
         if let Some(mut mount) = ws.take_project(id) {
-            if let Err(why) = mount.teardown() {
-                let _ = ws.set_project(id, Some(mount));
-                return Err(why);
+            match mount.teardown_with_notes() {
+                Ok(n) => notes.extend(n),
+                Err(why) => {
+                    let _ = ws.set_project(id, Some(mount));
+                    return Err(why);
+                }
             }
         }
     }
-    Ok(())
+    Ok(notes)
 }
 
 /// Where [`save_config_clones`] looks.
@@ -97,8 +102,11 @@ pub struct CloneScan<'a> {
 /// Save the work of the clones only sandbox `name`'s saved config names (no
 /// pane holds them; the orphan scan's evidence): the same teardown as
 /// `/kill`. A clone a TUI session still references, or an unreadable
-/// session list, refuses (fail closed).
-pub fn save_config_clones(scan: &CloneScan<'_>, name: &str) -> Result<(), String> {
+/// session list, refuses (fail closed). No record names their branch, so
+/// they are saved as leftovers ([`crate::reconcile::save_leftover`]).
+/// Returns the notes (work saved under a `-moved-` ref).
+pub fn save_config_clones(scan: &CloneScan<'_>, name: &str) -> Result<Vec<String>, String> {
+    let mut notes = Vec::new();
     for (source, clone) in clones_of_sandbox(
         scan.sandboxes_root,
         name,
@@ -109,9 +117,9 @@ pub fn save_config_clones(scan: &CloneScan<'_>, name: &str) -> Result<(), String
         if (scan.sessions)(&source)?.contains(&clone) {
             return Err(format!("{} is open in a TUI session", clone.display()));
         }
-        mount_for_clone(&source, &clone)?.teardown()?;
+        notes.extend(save_leftover(&source, &clone)?);
     }
-    Ok(())
+    Ok(notes)
 }
 
 /// Stop `name` (unless it is stopped), wait for it, **confirm** with a fresh

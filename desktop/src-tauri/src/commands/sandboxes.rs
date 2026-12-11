@@ -186,8 +186,11 @@ pub(crate) fn remove_sandbox(
         .into_iter()
         .find(|r| r.name == name)
         .and_then(|r| r.project);
+    // Work the agents had left elsewhere, saved under `-moved-` refs: one
+    // notice per remove.
+    let mut notes = Vec::new();
     let mut save = || -> Result<(), String> {
-        save_pane_work(&ws, &pane_ids)?;
+        notes.extend(save_pane_work(&ws, &pane_ids)?);
         let home = nanosb_host::supervisor::nanosb_home();
         let projects = scan_projects(&ws, label_project.as_deref());
         let scan = CloneScan {
@@ -197,9 +200,14 @@ pub(crate) fn remove_sandbox(
             clones_dir: &sandbox::project::clones_dir,
             sessions: &crate::reconcile::tui_session_clones,
         };
-        save_config_clones(&scan, name)
+        notes.extend(save_config_clones(&scan, name)?);
+        Ok(())
     };
-    stop_and_remove(&ProtocolOps { client }, name, STOP_WAIT, &mut save)?;
+    let removed = stop_and_remove(&ProtocolOps { client }, name, STOP_WAIT, &mut save);
+    if let Some(notice) = removed_saved_notice(name, &notes) {
+        super::app::notify(app, notice);
+    }
+    removed?;
     for &id in &pane_ids {
         app.state::<super::pty::PtyPanes>().close(id);
         ws.drop_pane(id);
@@ -209,6 +217,12 @@ pub(crate) fn remove_sandbox(
         super::workspace::emit(app);
     }
     Ok(())
+}
+
+/// The notice for a remove whose save found work the agent had left on
+/// another branch or a detached HEAD (`None` when there was none).
+pub(crate) fn removed_saved_notice(name: &str, notes: &[String]) -> Option<String> {
+    (!notes.is_empty()).then(|| format!("Removing {name}: {}.", notes.join("; ")))
 }
 
 /// Source repos a sandbox's clones may belong to: the panes', its
