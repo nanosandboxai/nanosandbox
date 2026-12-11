@@ -246,7 +246,10 @@ and branch, in the same pane. Its terminal session restarts; its project
 branch and committed work are kept (uncommitted changes are committed first),
 and the new sandbox continues from them. A headless sandbox runs its saved
 prompt again on that branch. If the old sandbox takes long to stop, the app
-says so: try again in a moment. *Apply and recreate* is unavailable (its
+says so: try again in a moment. A sandbox that stopped answering (Recreate,
+Stop, Kill or Remove get no reply from it) is stopped by force — only its own
+processes, checked first — and the app says "<sandbox> stopped answering, so
+it was stopped by force."; the recreate or remove then goes on as usual. *Apply and recreate* is unavailable (its
 tooltip says why) when a Git repo sandbox's project folder isn't a git
 repository (the sandbox's work would be discarded; a Folder sandbox can always
 be recreated: its work is the folder itself), when the app has no record of how the

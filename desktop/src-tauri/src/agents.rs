@@ -16,15 +16,40 @@ pub trait SandboxKiller {
     fn kill(&self, sandbox: &str) -> Result<(), ApiError>;
 }
 
-/// Protocol `kill` through the runtime helper.
+/// Protocol `kill` through the runtime helper. A sandbox whose own control
+/// socket refuses the kill is stopped by force
+/// ([`crate::force_stop::after_refused`]); [`ProtocolKiller::forced`] then
+/// says so.
 pub struct ProtocolKiller {
-    pub helper_socket: PathBuf,
+    helper_socket: PathBuf,
+    forced: std::sync::atomic::AtomicBool,
+}
+
+impl ProtocolKiller {
+    pub fn new(helper_socket: PathBuf) -> Self {
+        Self {
+            helper_socket,
+            forced: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Whether a kill had to stop a sandbox that did not answer by force.
+    pub fn forced(&self) -> bool {
+        self.forced.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl SandboxKiller for ProtocolKiller {
     fn kill(&self, sandbox: &str) -> Result<(), ApiError> {
         let client = SandboxClient::connect(&self.helper_socket)?;
-        client.sandbox(sandbox.to_string()).kill()?;
+        let refused = match client.sandbox(sandbox.to_string()).kill() {
+            Ok(()) => return Ok(()),
+            Err(e) => ApiError::from(e),
+        };
+        if crate::force_stop::after_refused(sandbox, refused)? == crate::force_stop::Forced::Stopped
+        {
+            self.forced.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         Ok(())
     }
 }

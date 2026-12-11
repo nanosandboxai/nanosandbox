@@ -256,9 +256,7 @@ pub fn retry_create(app: &AppHandle, id: u32) -> Result<(), ApiError> {
     let (mut prepared, status) = prepare_create(app, &req)?;
     prepared.resume_branch = true;
     if record.leftover {
-        let killer = ProtocolKiller {
-            helper_socket: status.helper_socket.clone(),
-        };
+        let killer = ProtocolKiller::new(status.helper_socket.clone());
         remove_leftover(
             &nanosb_host::supervisor::sandboxes_root(),
             &sandbox,
@@ -347,9 +345,7 @@ pub(crate) fn spawn_create(
         .spawn(move || {
             let app = handle;
             let ws = app.state::<Workspace>();
-            let killer = ProtocolKiller {
-                helper_socket: status.helper_socket,
-            };
+            let killer = ProtocolKiller::new(status.helper_socket);
             let notify = || emit(&app);
             let notice = |text: String| crate::commands::app::notify(&app, text);
             let env = CreateEnv {

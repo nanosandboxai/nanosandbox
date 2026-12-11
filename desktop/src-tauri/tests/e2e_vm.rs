@@ -100,9 +100,7 @@ fn desktop_vm_end_to_end() {
     let name = prepared.name.clone();
     let ws = Workspace::default();
     let pane = ws.add_creating(prepared.pane.clone(), new_agent::first_step(&prepared));
-    let killer = ProtocolKiller {
-        helper_socket: status.helper_socket.clone(),
-    };
+    let killer = ProtocolKiller::new(status.helper_socket.clone());
     let sandbox_dir = nanosb_client::sandbox_dir(&name);
     // Every active start-up step the pane shows, in the order seen.
     let seen: std::sync::Mutex<Vec<String>> = std::sync::Mutex::default();

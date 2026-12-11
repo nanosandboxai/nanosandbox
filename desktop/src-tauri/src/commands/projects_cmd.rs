@@ -344,9 +344,7 @@ pub fn destroy_with(
 /// `command_confirm` for `/destroy`.
 pub fn destroy(app: &AppHandle, ids: &[u32]) -> Result<CommandOutcome, ApiError> {
     let status = super::sandboxes::current_status(app)?;
-    let killer = ProtocolKiller {
-        helper_socket: status.helper_socket,
-    };
+    let killer = ProtocolKiller::new(status.helper_socket);
     let ws = app.state::<Workspace>();
     let ptys = app.state::<super::pty::PtyPanes>();
     let names: std::collections::HashMap<u32, String> = ids

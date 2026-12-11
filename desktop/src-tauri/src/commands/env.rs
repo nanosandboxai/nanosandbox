@@ -430,9 +430,7 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     }
     // Before anything is stopped: the new sandbox could not start.
     super::agents::refuse_missing_files(app, &prepared)?;
-    let killer = ProtocolKiller {
-        helper_socket: status.helper_socket.clone(),
-    };
+    let killer = ProtocolKiller::new(status.helper_socket.clone());
     match &pane {
         Some(p) => {
             let (_, notes) = ws.stop_for_recreate(p.id, &killer)?;
@@ -447,6 +445,9 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
             Err(e) if e.code == ApiErrorCode::NotFound => {}
             Err(e) => return Err(e),
         },
+    }
+    if killer.forced() {
+        super::app::notify(app, crate::force_stop::forced_notice(sandbox));
     }
     let client = nanosb_host::supervisor::client::SupervisorClient::new(sandbox);
     if !wait_until_stopped(

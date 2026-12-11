@@ -381,6 +381,16 @@ describe("plain-language errors", () => {
     expect(h.detail).not.toContain("could not be reached");
   });
 
+  it("a_sandbox_socket_that_refused_is_said_plainly_never_with_its_code", () => {
+    const err = { code: "Conflict", message: "invalid_state: sandbox 'claude-2cc52af2' is not running (Connection refused (os error 61))" };
+    const h = humanError(err, "Could not recreate claude-2cc52af2");
+    expect(h.detail).toBe("claude-2cc52af2 is not running or stopped answering. Try again in a moment.");
+    expect(errorText(err)).toBe(h.detail);
+    expect(h.detail).not.toMatch(/Conflict|invalid_state|os error/);
+    // The raw text stays for Copy details and the bell.
+    expect(h.raw).toBe("Conflict: invalid_state: sandbox 'claude-2cc52af2' is not running (Connection refused (os error 61))");
+  });
+
   it("formats MiB and strips stacked prefixes", () => {
     expect([mib(785), mib(1024), mib(2048), mib(1536)]).toEqual(["785 MB", "1 GB", "2 GB", "1.5 GB"]);
     expect(plainMessage("unexpected response: invalid_state: busy")).toBe("Busy.");

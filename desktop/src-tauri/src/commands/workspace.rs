@@ -2031,10 +2031,11 @@ pub fn pane_show(app: AppHandle, id: u32) -> Result<(), ApiError> {
 pub async fn pane_kill(app: AppHandle, id: u32) -> Result<PaneKilled, ApiError> {
     blocking(move || {
         let status = super::sandboxes::current_status(&app)?;
-        let killer = ProtocolKiller {
-            helper_socket: status.helper_socket,
-        };
+        let killer = ProtocolKiller::new(status.helper_socket);
         let (sandbox, teardown) = app.state::<Workspace>().kill_pane(id, &killer)?;
+        if killer.forced() {
+            super::app::notify(&app, crate::force_stop::forced_notice(&sandbox));
+        }
         app.state::<super::pty::PtyPanes>().close(id);
         super::env::forget_sandbox_env(&app, &sandbox);
         emit(&app);

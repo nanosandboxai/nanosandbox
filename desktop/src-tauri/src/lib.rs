@@ -10,6 +10,7 @@ pub mod commands;
 pub mod dto;
 pub mod env_vars;
 pub mod error;
+pub mod force_stop;
 pub mod helper_diag;
 pub mod helper_stop;
 pub mod import;

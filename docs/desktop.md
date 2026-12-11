@@ -353,11 +353,34 @@ survival with a fake helper whose "supervisor" is in its own session.)
 
 Only a failure on the **helper's** socket means the runtime is unavailable
 (`RuntimeUnavailable`, "The runtime could not be reached…"). Terminals and
-log follows dial the **sandbox's own** control socket, which exists only
-while the sandbox runs: a connect or transport failure there is a
+log follows dial the **sandbox's own** control socket, which answers only
+while the sandbox starts or runs (while it starts: status and stop only): a connect or transport failure there is a
 `Conflict` — "claude-4ed436ca is not running: its terminal opens only while
 it runs." (`ApiError::from_sandbox`) — and a runtime restart does not
 reopen it.
+
+**A sandbox that stopped answering.** Stop, Kill (`/kill`, `/destroy`),
+Remove (the row's, bulk delete, Prune stopped) and Recreate (the pane's and
+the sandbox panel's Apply and recreate) go through the helper, which
+forwards them to the sandbox's own control socket. A supervisor from this
+version answers there while the sandbox starts too; when the socket refuses
+(an older supervisor still starting, a wedged one, or one that died and left
+a stale socket and a `running` state), the helper answers `invalid_state`
+"sandbox '…' is not running (Connection refused …)". The app then stops it
+by force instead of giving up (`desktop/src-tauri/src/force_stop.rs`): it
+reads `state.json` and signals only the processes it records, after checking
+they are this sandbox's — the supervisor only when its command line is
+`… __supervise <sandbox> …`, its VM (`internal-boot-vm`) and `gvproxy` only
+as that supervisor's children. The supervisor gets `SIGTERM` (its own clean
+shutdown) and 5 s, then it and those children get `SIGKILL`. A state that
+still says the sandbox runs is then recorded `stopped` (exit code 137) and
+the stale socket removed. The request then goes on as usual (Recreate saves
+the project work and creates the sandbox again; Remove saves and removes),
+with one notification: "claude-2cc52af2 stopped answering, so it was stopped
+by force." When no live process is the sandbox's, nothing is signalled and
+it is treated as stopped. Any other refusal reads "… is not running or
+stopped answering. Try again in a moment."; the raw text stays in the
+notification's details.
 
 **Supervise.** A health check pings the helper every 5 s and when the window
 gets focus. If it stops answering or exits, the app starts it again with

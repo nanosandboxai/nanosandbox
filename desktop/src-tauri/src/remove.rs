@@ -167,9 +167,12 @@ pub fn stop_and_remove(
     Ok(Removed::Removed)
 }
 
-/// [`RemoveOps`] over the runtime helper.
+/// [`RemoveOps`] over the runtime helper. A sandbox whose own socket
+/// refuses the stop is stopped by force
+/// ([`crate::force_stop::after_refused`]); `forced` then says so.
 pub struct ProtocolOps<'a> {
     pub client: &'a SandboxClient,
+    pub forced: std::cell::Cell<bool>,
 }
 
 impl RemoveOps for ProtocolOps<'_> {
@@ -184,7 +187,13 @@ impl RemoveOps for ProtocolOps<'_> {
     }
 
     fn stop(&self, name: &str) -> Result<(), ApiError> {
-        self.client.sandbox(name.to_string()).stop(false)?;
+        let refused = match self.client.sandbox(name.to_string()).stop(false) {
+            Ok(()) => return Ok(()),
+            Err(e) => ApiError::from(e),
+        };
+        if crate::force_stop::after_refused(name, refused)? == crate::force_stop::Forced::Stopped {
+            self.forced.set(true);
+        }
         Ok(())
     }
 

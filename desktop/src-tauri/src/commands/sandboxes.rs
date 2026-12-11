@@ -141,9 +141,20 @@ pub(crate) fn run_action(
     let (client, status) = connect(app)?;
     check_capability(&status.capabilities, action)?;
     let sb = client.sandbox(name.to_string());
+    // A sandbox whose own socket refuses a stop is stopped by force.
+    let stop_or_force = |asked: Result<(), nanosb_client::Error>| -> Result<(), ApiError> {
+        let refused = match asked {
+            Ok(()) => return Ok(()),
+            Err(e) => ApiError::from(e),
+        };
+        if crate::force_stop::after_refused(name, refused)? == crate::force_stop::Forced::Stopped {
+            super::app::notify(app, crate::force_stop::forced_notice(name));
+        }
+        Ok(())
+    };
     match action {
-        SandboxAction::Stop => sb.stop(false)?,
-        SandboxAction::Kill => sb.kill()?,
+        SandboxAction::Stop => stop_or_force(sb.stop(false))?,
+        SandboxAction::Kill => stop_or_force(sb.kill())?,
         SandboxAction::Pause => sb.pause()?,
         SandboxAction::Resume => sb.resume()?,
         SandboxAction::Restart => {
@@ -210,7 +221,14 @@ pub(crate) fn remove_sandbox(
         }
         Ok(())
     };
-    let removed = stop_and_remove(&ProtocolOps { client }, name, STOP_WAIT, &mut save);
+    let ops = ProtocolOps {
+        client,
+        forced: std::cell::Cell::new(false),
+    };
+    let removed = stop_and_remove(&ops, name, STOP_WAIT, &mut save);
+    if ops.forced.get() {
+        super::app::notify(app, crate::force_stop::forced_notice(name));
+    }
     if let Some(notice) = removed_saved_notice(name, &notes) {
         super::app::notify(app, notice);
     }

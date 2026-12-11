@@ -143,6 +143,10 @@ function sentence(e: ApiError): string {
   if (files) return files;
   const vm = vmFailureSentence(e.message);
   if (vm) return vm;
+  // The helper's "sandbox 'x' is not running (Connection refused (os error 61))":
+  // its own socket did not answer. The OS error stays in the details.
+  const refused = e.message.match(/sandbox '([^']+)' is not running \(/);
+  if (refused) return `${refused[1]} is not running or stopped answering. Try again in a moment.`;
   const m = e.message.toLowerCase();
   if (/permission denied|operation not permitted|^unauthorized:|eacces/.test(m)) {
     return "Permission denied. Check that Nanosandbox may use this file or folder.";
