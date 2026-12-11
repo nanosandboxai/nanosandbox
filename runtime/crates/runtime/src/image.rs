@@ -34,6 +34,12 @@ const WHITEOUT_PREFIX: &str = ".wh.";
 /// entry without this exact stamp (older layouts, which kept whiteout files
 /// in the tree, or a half-written entry) is rebuilt, never cloned.
 const ROOTFS_CACHE_FORMAT: &str = "nanosb-rootfs-cache 2\n";
+/// Held (flock) by every publisher of a rootfs cache entry, so a valid entry
+/// is never moved aside as stale by a racing create.
+const ROOTFS_PUBLISH_LOCK: &str = ".publish.lock";
+/// Held (flock) inside a `<digest>.tmp.<uuid>` dir while its build runs, so
+/// `prune` never deletes a build in progress.
+const ROOTFS_BUILD_LOCK: &str = ".building";
 
 /// Read-ahead of one layer's decompressed stream: chunks of this size, at
 /// most `LAYER_READ_AHEAD` of them buffered per layer.
@@ -1456,6 +1462,11 @@ impl ImageManager {
                 self.extracted_dir()
                     .join(format!("{}.tmp.{}", digest_short, uuid::Uuid::new_v4()));
             let temp_rootfs = temp.join("rootfs");
+            // Keeps `prune` off this build until the lock drops (end of block).
+            let _building =
+                lock_cache(&temp.join(ROOTFS_BUILD_LOCK), true, false).map_err(|e| {
+                    Error::LayerExtractionFailed(format!("Lock {}: {}", temp.display(), e))
+                })?;
             if let Err(e) = extract_layers(&blobs_dir, layers, &temp_rootfs) {
                 if let Err(rm) = remove_tree(&temp) {
                     warn!("Failed to remove {}: {}", temp.display(), rm);
@@ -1520,23 +1531,49 @@ fn rootfs_cache_valid(entry: &Path) -> bool {
         && entry.join("rootfs").is_dir()
 }
 
+/// True while a create holds the build lock of the `.tmp.` dir `dir`.
+fn rootfs_build_running(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    match lock_cache(&dir.join(ROOTFS_BUILD_LOCK), true, true) {
+        Ok(_free) => false,
+        Err(e) => e.kind() == std::io::ErrorKind::WouldBlock,
+    }
+}
+
 /// Stamp the finished build in `temp` and rename it to `entry`. A stale entry
 /// (older format) is moved aside and deleted first; if another create won the
 /// race with a valid entry, ours is discarded.
 fn publish_rootfs_cache(temp: &Path, entry: &Path, extracted_dir: &Path) -> std::io::Result<()> {
     fs::write(temp.join("format"), ROOTFS_CACHE_FORMAT)?;
-    if fs::symlink_metadata(entry).is_ok() {
-        if rootfs_cache_valid(entry) {
-            return remove_tree(temp);
-        }
-        let name = entry.file_name().unwrap_or(entry.as_os_str());
-        let stale = extracted_dir.join(format!(
-            "{}.tmp.stale-{}",
-            name.to_string_lossy(),
-            uuid::Uuid::new_v4()
-        ));
-        info!("Replacing stale rootfs cache {}", entry.display());
-        fs::rename(entry, &stale)?;
+    let stale = {
+        let _publishing = lock_cache(&extracted_dir.join(ROOTFS_PUBLISH_LOCK), true, false)?;
+        // Entries change only under this lock (or are deleted), so an entry
+        // seen as invalid here cannot become valid before it is moved aside.
+        let stale = if fs::symlink_metadata(entry).is_ok() {
+            if rootfs_cache_valid(entry) {
+                return remove_tree(temp);
+            }
+            let name = entry.file_name().unwrap_or(entry.as_os_str());
+            let stale = extracted_dir.join(format!(
+                "{}.tmp.stale-{}",
+                name.to_string_lossy(),
+                uuid::Uuid::new_v4()
+            ));
+            info!("Replacing stale rootfs cache {}", entry.display());
+            fs::rename(entry, &stale)?;
+            Some(stale)
+        } else {
+            None
+        };
+        fs::rename(temp, entry)?;
+        stale
+    };
+    if let Err(e) = fs::remove_file(entry.join(ROOTFS_BUILD_LOCK)) {
+        debug!("Failed to remove build lock in {}: {}", entry.display(), e);
+    }
+    if let Some(stale) = stale {
         if let Err(e) = remove_tree(&stale) {
             warn!(
                 "Failed to remove stale rootfs cache {}: {}",
@@ -1545,11 +1582,7 @@ fn publish_rootfs_cache(temp: &Path, entry: &Path, extracted_dir: &Path) -> std:
             );
         }
     }
-    match fs::rename(temp, entry) {
-        Ok(()) => Ok(()),
-        Err(_) if rootfs_cache_valid(entry) => remove_tree(temp),
-        Err(e) => Err(e),
-    }
+    Ok(())
 }
 
 /// Clone a cached rootfs to a per-sandbox rootfs directory (replacing it).
@@ -1843,6 +1876,10 @@ impl ImageManager {
                 for entry in entries.flatten() {
                     let name = entry.file_name().to_string_lossy().to_string();
                     let is_temp = name.contains(".tmp.");
+                    if is_temp && rootfs_build_running(&entry.path()) {
+                        debug!("Keeping rootfs cache build in progress: {}", name);
+                        continue;
+                    }
                     if is_temp || all {
                         let size = dir_size(&entry.path());
                         if fs::remove_dir_all(entry.path()).is_ok() {
@@ -2424,6 +2461,80 @@ mod tests {
         fs::set_permissions(src.join("ro"), fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// What `extracted/` holds, without the publishers' lock file.
+    fn cache_names(manager: &ImageManager) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(manager.extracted_dir())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != ROOTFS_PUBLISH_LOCK)
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A finished build dir as `create_rootfs` leaves it before publishing.
+    fn fake_build(extracted: &Path, tag: &str) -> PathBuf {
+        let temp = extracted.join(format!("cfg.tmp.{tag}"));
+        fs::create_dir_all(temp.join("rootfs")).unwrap();
+        fs::write(temp.join("rootfs/who"), tag).unwrap();
+        temp
+    }
+
+    #[test]
+    fn racing_publishers_never_move_a_valid_entry_aside() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(tmp.path().join("cache")).unwrap();
+        let extracted = manager.extracted_dir();
+        let entry = extracted.join("cfg");
+        // A stale (unstamped) entry from an older version.
+        fs::create_dir_all(entry.join("usr")).unwrap();
+
+        publish_rootfs_cache(&fake_build(&extracted, "a"), &entry, &extracted).unwrap();
+        publish_rootfs_cache(&fake_build(&extracted, "b"), &entry, &extracted).unwrap();
+        assert_eq!(fs::read_to_string(entry.join("rootfs/who")).unwrap(), "a");
+
+        // Many publishers at once over a stale entry: exactly one wins and
+        // its entry stays in place.
+        remove_tree(&entry).unwrap();
+        fs::create_dir_all(entry.join("usr")).unwrap();
+        let builds: Vec<_> = (0..8)
+            .map(|i| fake_build(&extracted, &i.to_string()))
+            .collect();
+        std::thread::scope(|scope| {
+            for build in &builds {
+                let (entry, extracted) = (&entry, &extracted);
+                scope.spawn(move || publish_rootfs_cache(build, entry, extracted).unwrap());
+            }
+        });
+        assert!(rootfs_cache_valid(&entry));
+        assert!(!entry.join("usr").exists());
+        let mut left: Vec<_> = fs::read_dir(&extracted)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec![ROOTFS_PUBLISH_LOCK.to_string(), "cfg".to_string()]
+        );
+        assert!(!entry.join(ROOTFS_BUILD_LOCK).exists());
+    }
+
+    #[test]
+    fn prune_keeps_a_rootfs_build_in_progress() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(tmp.path().join("cache")).unwrap();
+        let build = fake_build(&manager.extracted_dir(), "live");
+        let lock = lock_cache(&build.join(ROOTFS_BUILD_LOCK), true, false).unwrap();
+        manager.prune(true).unwrap();
+        assert!(build.join("rootfs/who").exists(), "running build kept");
+        drop(lock);
+        manager.prune(false).unwrap();
+        assert!(!build.exists(), "abandoned build removed");
+    }
+
     #[test]
     fn whiteouts_never_reach_through_a_symlink() {
         let tmp = tempfile::TempDir::new().unwrap();
@@ -2466,12 +2577,7 @@ mod tests {
         assert!(rootfs_cache_valid(&entry));
         assert_eq!(whiteout_files(&entry.join("rootfs")), Vec::<PathBuf>::new());
         // Only the entry: no temp dir left over.
-        let names: Vec<_> = fs::read_dir(manager.extracted_dir())
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name())
-            .collect();
-        assert_eq!(names, vec![std::ffi::OsString::from("cfgdigest")]);
+        assert_eq!(cache_names(&manager), vec!["cfgdigest".to_string()]);
 
         // The sandbox changes its rootfs: the cache stays pristine.
         fs::write(first.join("a/keep"), "changed").unwrap();
@@ -2523,7 +2629,7 @@ mod tests {
         assert!(!entry.join("a").exists(), "old layout replaced");
         assert_eq!(fs::read_to_string(dest.join("a/keep")).unwrap(), "k");
         assert_eq!(whiteout_files(&dest), Vec::<PathBuf>::new());
-        assert_eq!(fs::read_dir(manager.extracted_dir()).unwrap().count(), 1);
+        assert_eq!(cache_names(&manager), vec!["cfgdigest".to_string()]);
     }
 
     #[test]
@@ -2542,7 +2648,7 @@ mod tests {
             .create_rootfs(&layers, &dest, Some("sha256:cfgdigest"))
             .unwrap_err();
         assert!(err.to_string().contains("corrupt"), "{err}");
-        assert_eq!(fs::read_dir(manager.extracted_dir()).unwrap().count(), 0);
+        assert_eq!(cache_names(&manager), Vec::<String>::new());
 
         // A missing blob fails before anything is written.
         layers.pop();
@@ -2550,7 +2656,7 @@ mod tests {
         assert!(manager
             .create_rootfs(&layers, &dest, Some("sha256:cfgdigest"))
             .is_err());
-        assert_eq!(fs::read_dir(manager.extracted_dir()).unwrap().count(), 0);
+        assert_eq!(cache_names(&manager), Vec::<String>::new());
     }
 
     /// Root filesystem timing (manual): first create (extract + build the
