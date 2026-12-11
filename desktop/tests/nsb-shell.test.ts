@@ -379,24 +379,14 @@ describe("nsb-shell", () => {
     el.remove();
   });
 
-  it("rail_shows_the_logo_above_the_workspace_item", async () => {
+  it("rail_starts_with_the_workspace_item_and_has_no_logo", async () => {
     boot.next = bootstrapFixture();
     const el = await mount();
     const root = el.shadowRoot?.querySelector("nsb-rail")?.shadowRoot;
     const kids = [...(root?.children ?? [])].filter((c) => c.tagName !== "STYLE");
-    expect(kids.map((c) => c.tagName.toLowerCase() + (c.className ? `.${c.className}` : ""))).toEqual([
-      "img.mark",
-      "span.divider",
-      "nav",
-      "span.sp",
-      "button"
-    ]);
-    const mark = kids[0] as HTMLImageElement;
-    expect([mark.alt, mark.getAttribute("width"), mark.getAttribute("height")]).toEqual(["Nanosandbox", "28", "28"]);
-    expect(mark.getAttribute("src")).toMatch(/logo\.svg$|^data:image\/svg\+xml/);
-    // The app mark, not a nav item: not a button, not focusable, never "on".
-    expect(mark.closest("button, nav, a")).toBeNull();
-    expect(mark.hasAttribute("tabindex")).toBe(false);
+    expect(kids.map((c) => c.tagName.toLowerCase() + (c.className ? `.${c.className}` : ""))).toEqual(["nav", "span.sp", "button"]);
+    // The logo lives in About only (polish 4).
+    expect(root?.querySelector("img, .mark, .divider")).toBeNull();
     expect(root?.querySelector("nav button")?.getAttribute("title")).toBe("Workspace");
     el.remove();
   });
@@ -448,7 +438,7 @@ describe("nsb-shell", () => {
     const group = [...(root?.querySelector(".cmd")?.children ?? [])].map((c) => c.className || c.tagName.toLowerCase());
     expect(group).toEqual(["pop", "search", "nsb-split-button"]);
     expect(root?.querySelector("nsb-split-button")?.hasAttribute("joined")).toBe(true);
-    // The logo lives in the rail; the bar draws no native-control room.
+    // The bar draws no logo and no native-control room.
     expect(root?.querySelector("img, .lights")).toBeNull();
     expect(projectName("/a/b/")).toBe("b");
     boot.project = null;
@@ -519,6 +509,21 @@ describe("nsb-shell", () => {
     boot.dialog = null;
     await el.requestImport();
     expect(el.importPath).toBeNull();
+    el.remove();
+  });
+
+  it("palette_import_opens_the_import_sheet", async () => {
+    boot.next = bootstrapFixture();
+    boot.dialog = "/Users/me/code/app/sandbox.yml";
+    const el = await mount();
+    el.palette = "";
+    await el.updateComplete;
+    el.shadowRoot?.querySelector("nsb-palette")?.dispatchEvent(
+      new CustomEvent("nsb-palette-action", { detail: { kind: "app", action: "importSandbox" }, bubbles: true, composed: true })
+    );
+    await vi.waitFor(() => expect(el.importPath).toBe("/Users/me/code/app/sandbox.yml"));
+    expect(el.palette).toBeNull();
+    boot.dialog = null;
     el.remove();
   });
 

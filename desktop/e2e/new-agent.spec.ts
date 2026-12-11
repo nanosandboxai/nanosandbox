@@ -171,6 +171,15 @@ test("a_folder_that_is_not_a_git_repository_is_used_as_a_folder", async ({ page 
   await expect(pane.locator(".startup")).not.toContainText("Cloning project");
 });
 
+test("the_sheet_has_no_step_labels", async ({ page }) => {
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  await expect(sheet).toBeVisible();
+  await expect(sheet).not.toContainText("Configure");
+  await expect(sheet).not.toContainText("Review");
+});
+
 test("resources_fields_block_letters_and_show_the_range", async ({ page }) => {
   await openScreen(page, "first");
   await page.getByRole("button", { name: "New sandbox", exact: true }).click();

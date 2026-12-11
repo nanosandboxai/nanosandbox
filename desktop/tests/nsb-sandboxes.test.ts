@@ -27,7 +27,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
   };
 });
 
-const { IMPORT_TITLE, NsbSandboxes, SPARK_SAMPLES, sparkHeight } = await import("../src/components/nsb-sandboxes");
+const { NsbSandboxes, SPARK_SAMPLES, sparkHeight } = await import("../src/components/nsb-sandboxes");
 const { applyPatch, filterRows, runningCount } = await import("../src/sandboxes");
 const { noticeStore } = await import("../src/notices");
 
@@ -204,11 +204,8 @@ describe("nsb-sandboxes", () => {
     const heads = [...(root?.querySelectorAll("thead th") ?? [])].map((th) => th.textContent);
     expect(heads).toEqual(["Name", "Agent / image", "State", "CPU", "Mem", "Ports", "Uptime", ""]);
     const head = [...(root?.querySelectorAll(".pagehead .btn") ?? [])] as HTMLButtonElement[];
-    expect(head.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([
-      ["Import sandbox.yml", false],
-      ["Prune stopped", false]
-    ]);
-    expect(head[0]?.title).toBe(IMPORT_TITLE);
+    // Import sandbox.yml is in the toolbar's New sandbox menu and the palette, not here.
+    expect(head.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([["Prune stopped", false]]);
     expect([...(root?.querySelectorAll(".seg button") ?? [])].map((b) => b.textContent)).toEqual(["All", "Running", "Stopped", "Agents"]);
     const filter = root?.querySelector("nsb-text-field");
     expect([filter?.type, filter?.label, filter?.placeholder]).toEqual(["search", "Filter sandboxes", "Filter by name, agent, label…"]);

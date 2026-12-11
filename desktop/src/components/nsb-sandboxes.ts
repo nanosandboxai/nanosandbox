@@ -30,13 +30,10 @@ import {
   type SandboxActionDetail
 } from "./nsb-sandbox-drawer";
 import "./nsb-sandbox-drawer";
-import { onManifestDrop, pickManifest } from "./nsb-import-sheet";
+import { onManifestDrop } from "./nsb-import-sheet";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { failedTitle, renderConfirmDialog, type Confirm } from "./confirm-dialog";
 import { barIcon, barIconStyles, iconButtonStyles } from "./icons";
-
-/** Tooltip of Import sandbox.yml. */
-export const IMPORT_TITLE = "Preview and deploy a sandbox.yml like nanosb apply (or drop one on this page)";
 
 /**
  * Column widths (%) measured from the sketch's Sandboxes table (screen 2:
@@ -358,16 +355,6 @@ export class NsbSandboxes extends LitElement {
     this.unlistenDrop = null;
   }
 
-  /** Import sandbox.yml: pick a manifest, then show its preview sheet. */
-  async requestImport(): Promise<void> {
-    try {
-      const path = await pickManifest();
-      if (path !== null) this.importPath = path;
-    } catch (err) {
-      notifyError("Could not open sandbox.yml", err, { source: "sandboxes" });
-    }
-  }
-
   /** Apply a backend patch to the rows (the shell does the same to its copy). */
   applyPatch(patch: SandboxesPatch): void {
     this.rows = applyPatch(this.rows, patch);
@@ -527,7 +514,6 @@ export class NsbSandboxes extends LitElement {
         <h2>Sandboxes</h2>
         <span class="sub">${this.rows.length} total · ${runningCount(this.rows)} running</span>
         <div class="r">
-          <button class="btn ghost" title=${IMPORT_TITLE} @click=${() => void this.requestImport()}>Import sandbox.yml</button>
           <button class="btn" ?disabled=${stopped === 0} @click=${() => this.requestPrune()}>Prune stopped</button>
         </div>
       </div>

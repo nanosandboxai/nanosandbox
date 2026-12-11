@@ -15,10 +15,6 @@ import { drawerStyles } from "./drawer.styles";
 import { barIcon } from "./icons";
 import { failedTitle, renderConfirmDialog, type Confirm } from "./confirm-dialog";
 
-/** The model, said plainly (page info line). */
-export const SECRETS_MODEL =
-  "Secrets live in a running sandbox's memory and are lost when it stops. New sandboxes read provider keys from the app's environment.";
-
 /** Why Set secret is disabled with no running sandbox. */
 export const SET_NEEDS_RUNNING = "Start a sandbox first: secrets live in a running sandbox's memory.";
 
@@ -102,14 +98,9 @@ export class NsbSecrets extends LitElement {
       display: flex;
       gap: 8px;
     }
-    .info,
     .notice,
     form {
       margin: 0 16px 10px;
-    }
-    .info {
-      font-size: 12px;
-      color: var(--text-muted);
     }
     form {
       display: flex;
@@ -292,7 +283,6 @@ export class NsbSecrets extends LitElement {
           </button>
         </div>
       </div>
-      <p class="info">${SECRETS_MODEL}</p>
       ${this.renderForm()}
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       ${this.data.failed.map((f) => html`<div class="notice" role="alert">Could not list ${f.sandbox}'s secrets: ${errorText(f.error)}</div>`)}

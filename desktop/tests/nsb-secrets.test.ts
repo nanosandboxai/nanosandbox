@@ -26,7 +26,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
   };
 });
 
-const { NsbSecrets, SECRETS_MODEL, SET_NEEDS_RUNNING, secretsSummary, validSecretKey } = await import("../src/components/nsb-secrets");
+const { NsbSecrets, SET_NEEDS_RUNNING, secretsSummary, validSecretKey } = await import("../src/components/nsb-secrets");
 
 type El = InstanceType<typeof NsbSecrets>;
 
@@ -75,7 +75,9 @@ describe("nsb-secrets", () => {
   it("with_no_running_sandbox_is_an_honest_empty_state", async () => {
     ipc.data = { sandboxes: [], rows: [], failed: [] };
     const el = await mount();
-    expect(text(el)).toContain(SECRETS_MODEL);
+    // No page info line about where secrets live (removed, polish 4).
+    expect(text(el)).not.toContain("lost when it stops");
+    expect(el.shadowRoot?.querySelector(".info")).toBeNull();
     expect(text(el)).toContain("No running sandbox, so no secrets.");
     expect(el.shadowRoot?.querySelector("table")).toBeNull();
     const set = button(el, "Set secret");

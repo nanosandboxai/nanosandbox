@@ -7,7 +7,7 @@ import { shortId } from "./panes";
 import { keyHint } from "./key-hints";
 
 /** An app action the palette offers (not a slash command). */
-export type AppAction = "newSandbox" | "nextTab" | "prevTab" | "layoutTabs" | "layoutGrid";
+export type AppAction = "newSandbox" | "importSandbox" | "nextTab" | "prevTab" | "layoutTabs" | "layoutGrid";
 
 /** What choosing a row does. */
 export type PaletteAction =
@@ -42,10 +42,11 @@ export interface ActionItem {
   action: AppAction;
 }
 
-/** The app actions (New sandbox, the Workspace's tabs and layout), with the platform's shortcuts. */
+/** The app actions (New sandbox, Import sandbox.yml, the Workspace's tabs and layout), with the platform's shortcuts. */
 export function appActions(mac: boolean): ActionItem[] {
   return [
     { title: "New sandbox", shortcut: keyHint("new-sandbox", mac ? "⌘N" : "Ctrl+Shift+N", mac) || undefined, action: "newSandbox" },
+    { title: "Import sandbox.yml", action: "importSandbox" },
     { title: "Next tab", shortcut: keyHint("next-tab", mac ? "⌘⇧]" : "Ctrl+Tab", mac) || undefined, action: "nextTab" },
     { title: "Previous tab", shortcut: keyHint("prev-tab", mac ? "⌘⇧[" : "Ctrl+Shift+Tab", mac) || undefined, action: "prevTab" },
     { title: "Layout: Tabs", action: "layoutTabs" },

@@ -281,7 +281,7 @@ export class NsbWorkspace extends LitElement {
   }
 
   /** A palette app action on the Workspace (Next tab, Layout: Grid, …). */
-  runAction(action: Exclude<AppAction, "newSandbox">): void {
+  runAction(action: Exclude<AppAction, "newSandbox" | "importSandbox">): void {
     if (action === "nextTab" || action === "prevTab") this.cycleTab(action === "nextTab" ? 1 : -1);
     else void this.setLayout(action === "layoutTabs" ? "tabs" : "grid");
   }

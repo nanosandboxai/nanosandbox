@@ -3,7 +3,10 @@ import { openScreen } from "./support/app";
 
 test("import_sheet_previews_and_applies", async ({ page }) => {
   await openScreen(page, "sb");
-  await page.getByRole("button", { name: "Import sandbox.yml" }).click();
+  // The Sandboxes page has no Import button: it is in the toolbar's New sandbox menu.
+  await expect(page.locator("nsb-sandboxes").getByRole("button", { name: "Import sandbox.yml" })).toHaveCount(0);
+  await page.getByRole("button", { name: "More ways to create a sandbox" }).click();
+  await page.getByRole("menuitem", { name: "Import sandbox.yml" }).click();
   const sheet = page.getByRole("dialog", { name: "Import sandbox.yml" });
   await expect(sheet).toBeVisible();
   await expect(sheet).toContainText("examples/sandboxes/sandbox.yml · 4 sandboxes");
@@ -46,6 +49,18 @@ test("import_sheet_previews_and_applies", async ({ page }) => {
   await expect(page.locator("nsb-pane").filter({ hasText: "fullstack" })).toHaveCount(1);
   await expect(page.locator("nsb-pane").filter({ hasText: "net-mounts" })).toHaveCount(1);
   await expect(page.locator("nsb-pane").filter({ hasText: "pg-test" })).toHaveCount(0);
+});
+
+test("palette_opens_the_import_sheet", async ({ page }) => {
+  await openScreen(page, "sb");
+  await page.getByRole("button", { name: /Search sandboxes, files, \/commands/ }).click();
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await palette.getByRole("textbox").fill("import");
+  await palette.getByRole("option", { name: /Import sandbox\.yml/ }).click();
+  await expect(palette).toBeHidden();
+  const sheet = page.getByRole("dialog", { name: "Import sandbox.yml" });
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toContainText("examples/sandboxes/sandbox.yml · 4 sandboxes");
 });
 
 test("escape_closes_the_import_sheet", async ({ page }) => {

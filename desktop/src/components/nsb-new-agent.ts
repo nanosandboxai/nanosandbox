@@ -625,15 +625,13 @@ export class NsbNewAgent extends LitElement {
     const chosen = this.option() !== undefined;
     const invalid = this.fieldErrors();
     return html`<div role="dialog" aria-modal="true" aria-labelledby="new-title">
-      <header><h3 id="new-title">New sandbox</h3><span class="kbd">esc</span></header>
-      <div class="stepper">
-        <span class=${chosen ? "done" : "on"}>${chosen ? barIcon("check", "i sm") : nothing}Agent</span>
-        <span class=${chosen && !this.busy ? "on" : this.busy ? "done" : ""}>${this.busy ? barIcon("check", "i sm") : nothing}Configure</span>
-        <span class=${this.busy ? "on" : ""}>Review</span>
+      <header>
+        <h3 id="new-title">New sandbox</h3>
         ${this.catalog.length > 4
-          ? html`<button @click=${() => (this.allAgents = !this.allAgents)}>${this.allAgents ? html`Fewer agents${barIcon("chevUp", "i chev")}` : html`All agents (${this.catalog.length})${barIcon("chev", "i chev")}`}</button>`
+          ? html`<button class="more" @click=${() => (this.allAgents = !this.allAgents)}>${this.allAgents ? html`Fewer agents${barIcon("chevUp", "i chev")}` : html`All agents (${this.catalog.length})${barIcon("chev", "i chev")}`}</button>`
           : nothing}
-      </div>
+        <span class="kbd">esc</span>
+      </header>
       ${this.renderAgents()} ${this.renderForm()}
       ${this.commandNote === null
         ? html`<div class="cmdline"><code>$ ${this.command.split(" ").map((t) => html`<span class="tok">${t}</span> `)}</code><button @click=${() => void this.copyCommand()}>${barIcon("copy", "i sm")}copy</button></div>`

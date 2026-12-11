@@ -474,9 +474,8 @@ listed in a notice; `nanosb cleanup` stays the manual fallback.
 
 ## Views
 
-The views are the items of the 52 px left rail, under the Nanosandbox logo
-(the app mark at the top of the rail, not a nav item); Settings sits at its
-bottom.
+The views are the items of the 52 px left rail (no logo: Settings → About
+and the empty Workspace show it); Settings sits at its bottom.
 
 | View | What it does |
 |---|---|
@@ -1026,6 +1025,8 @@ pane). Every outcome is a [notification](#notifications).
 
 ### Project as: Git repo or Folder
 
+The sheet has no step labels: the agent cards, then the form.
+
 Once the New sandbox sheet has a project, **Project as** (`nsb-segmented`)
 picks how the sandbox works on it (`NewAgentReq.project_mode`, `"git"` |
 `"folder"`; serde default `"git"`, so older callers and saved requests are
@@ -1126,7 +1127,7 @@ shows under the list and the log opens.
 
 ## Import sandbox.yml
 
-*Import sandbox.yml* on the Sandboxes page or in the toolbar's New sandbox chevron menu (or a `.yml`/`.yaml` file dropped
+*Import sandbox.yml* in the toolbar's New sandbox chevron menu or the ⌘K palette (an *Actions* row; the Sandboxes page has no button for it), or a `.yml`/`.yaml` file dropped
 on the page while no sandbox drawer is open — the drawer's Files tab takes
 drops) deploys a manifest exactly like `nanosb apply -f <file>`. An
 entry's `project:` folder is **mounted directly**, unlike *New sandbox*'s Git
@@ -1264,7 +1265,7 @@ On macOS Ctrl stays with the terminal, and ⌘M / ⌃⌘F are the app menu's
 items, not page keys. On Linux every plain Ctrl key
 (Ctrl+W, Ctrl+K, Ctrl+N, …) reaches the terminal pane, which is why the app's
 shortcuts there are Ctrl+Shift. Plain Tab always reaches the terminal; only
-Ctrl+Tab is the app's. The palette also offers *Next tab*, *Previous tab*,
+Ctrl+Tab is the app's. The palette also offers *Import sandbox.yml*, *Next tab*, *Previous tab*,
 *Layout: Tabs* and *Layout: Grid*. The app shows the platform's keys (or
 yours, once changed) in tooltips, the palette and Settings → Keyboard
 shortcuts. These are the defaults: see below.

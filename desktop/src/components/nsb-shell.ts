@@ -450,6 +450,10 @@ export class NsbShell extends LitElement {
           this.openSheet();
           return;
         }
+        if (a.action === "importSandbox") {
+          await this.requestImport();
+          return;
+        }
         this.view = "workspace";
         this.workspace()?.runAction(a.action);
         return;

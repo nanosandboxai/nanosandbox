@@ -19,7 +19,8 @@ export const newAgentStyles = css`
     font: 13px/1.45 var(--sans);
   }
   header {
-    padding: 16px 18px 6px;
+    padding: 16px 18px 12px;
+    gap: 10px;
     display: flex;
     align-items: center;
   }
@@ -38,29 +39,8 @@ export const newAgentStyles = css`
   header .kbd {
     margin-left: auto;
   }
-  .stepper {
-    display: flex;
-    gap: 6px;
-    padding: 4px 18px 12px;
-    font-size: 11.5px;
-    color: var(--text-muted);
-  }
-  .stepper span {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 8px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-  }
-  .stepper .on {
-    color: var(--text);
-    border-color: var(--border-focus);
-  }
-  .stepper .done {
-    color: var(--ok);
-  }
-  .stepper button {
+  /* "All agents (N)" / "Fewer agents": only when the catalog has more than four. */
+  header .more {
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -68,9 +48,12 @@ export const newAgentStyles = css`
     border: 0;
     background: transparent;
     color: var(--text-muted);
-    font: inherit;
+    font: 11.5px var(--sans);
     cursor: pointer;
     padding: 2px 0;
+  }
+  header .more + .kbd {
+    margin-left: 0;
   }
   .agents {
     display: grid;

@@ -6,7 +6,7 @@ test("secrets_lists_names_and_sets_one", async ({ page }) => {
   const view = page.locator("nsb-secrets");
   await expect(view.getByRole("heading", { name: "Secrets" })).toBeVisible();
   await expect(view.locator(".sub")).toHaveText("4 secrets · 4 running sandboxes · in memory");
-  await expect(view).toContainText("Secrets live in a running sandbox's memory and are lost when it stops.");
+  await expect(view).not.toContainText("lost when it stops");
   await expect(view.getByRole("row", { name: /POSTGRES_PASSWORD/ })).toContainText("pg-test");
 
   await view.getByRole("button", { name: "Set secret" }).click();

@@ -54,7 +54,7 @@ body{background:#030306;color:var(--text);font:13px/1.45 var(--sans);-webkit-fon
 .rail a.on{color:var(--text);background:rgba(var(--accent-rgb),.12)}
 .rail a.on::before{content:"";position:absolute;left:-8px;top:9px;bottom:9px;width:2px;border-radius:2px;background:var(--accent)}
 .rail .sp{flex:1}
-.rail .mark{display:block;width:28px;height:28px;margin:2px 0 4px}.rail .divider{width:24px;height:1px;margin-bottom:4px;background:var(--border-subtle)}
+
 .rail svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .badge{position:absolute;top:3px;right:3px;font:600 9px var(--sans);background:var(--accent);color:#1a0a0c;border-radius:6px;padding:0 4px}
 .main{min-width:0;min-height:0;display:flex;flex-direction:column}
@@ -165,9 +165,7 @@ td .muted{color:var(--text-muted)}
 .it code{font:12px var(--mono);color:var(--text);min-width:180px}
 .it .d{color:var(--text-muted)}.it .k{margin-left:auto}
 .sheet{width:640px;background:var(--bg-surface);border:1px solid var(--border);border-radius:12px;box-shadow:0 24px 60px rgba(0,0,0,.6);overflow:hidden}
-.sheet header{padding:16px 18px 6px;display:flex;align-items:center}.sheet header h3{margin:0;font-size:15px}
-.stepper{display:flex;gap:6px;padding:4px 18px 12px;font-size:11.5px;color:var(--text-muted)}
-.stepper span{padding:2px 8px;border-radius:999px;border:1px solid var(--border)}.stepper span.on{color:var(--text);border-color:var(--border-focus)}.stepper span.done{color:var(--ok)}
+.sheet header{padding:16px 18px 12px;display:flex;align-items:center}.sheet header h3{margin:0;font-size:15px}
 .agents{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:0 18px}
 .ag{border:1px solid var(--border);border-radius:8px;padding:10px;background:var(--bg-elevated)}
 .ag.on{border-color:var(--border-focus);background:rgba(var(--accent-rgb),.07)}
@@ -344,8 +342,6 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 
 <template id="tpl-rail">
   <nav class="rail">
-    <img class="mark" src="../logo.svg" alt="Nanosandbox" width="28" height="28">
-    <span class="divider"></span>
     <a data-k="ws" title="Workspace"><svg><use href="#i-grid"/></svg></a>
     <a data-k="sb" title="Sandboxes"><svg><use href="#i-box"/></svg><span class="badge">5</span></a>
     <a data-k="img" title="Images"><svg><use href="#i-layers"/></svg></a>
@@ -507,13 +503,13 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 2 SANDBOXES -->
-<section class="screen" id="sb" data-note="The Docker-Desktop half. Every sandbox the runtime owns — including ones started from the CLI, SDKs or sandbox.yml — not just agent panels. Row click opens the detail drawer (Overview · Logs · Files · Snapshots · Env). “Open terminal” sends a sandbox into the Workspace grid.">
+<section class="screen" id="sb" data-note="The Docker-Desktop half. Every sandbox the runtime owns — including ones started from the CLI, SDKs or sandbox.yml — not just agent panels. Row click opens the detail drawer (Overview · Logs · Files · Snapshots · Env). “Open terminal” sends a sandbox into the Workspace grid. Import sandbox.yml lives in the toolbar’s New sandbox ▾ menu and the ⌘K palette (or drop a sandbox.yml on this page), not in the page head.">
 <div class="win" data-rail="sb">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
     <div class="main">
       <div class="pagehead"><h2>Sandboxes</h2><span class="sub">6 total · 5 running</span>
-        <div class="r"><span class="btn ghost">Import sandbox.yml</span><span class="btn">Prune stopped</span></div></div>
+        <div class="r"><span class="btn">Prune stopped</span></div></div>
       <div class="filters"><div class="field"><svg class="b"><use href="#b-search"/></svg> Filter by name, agent, label…</div>
         <div class="seg"><span class="on">All</span><span>Running</span><span>Stopped</span><span>Agents</span></div></div>
       <div class="split">
@@ -550,14 +546,13 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 3 NEW AGENT -->
-<section class="screen" id="new" data-note="“New sandbox” = /add with a form. Project as (shown once a project is set): Git repo = an isolated clone on a nanosb/&lt;id&gt; branch (Branch shown); Folder = the agent works in the folder itself (no clone, no branch; Branch hidden, help under it: “The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.”). Git repo is disabled with the tooltip “Not a git repository” for a folder that is not one, and the default follows the folder (Git repo for a repository, Folder otherwise). Folder has no /add line (/add always clones): the command line shows that note instead. Agent → model (from the provider catalog) → project/branch → resources. Every control is the kit’s: Model and Project are nsb-combobox (free text + a themed list at least the field’s width, whole names), Resources are number fields with units and steppers, Permissions an nsb-select, Mode an nsb-segmented. The exact /add command line is shown so CLI and GUI stay teachable from each other. Env/secret keys come from the runtime secret store, never typed in plain text. Environment: the sandbox's own variables (nsb-env-editor: Name / Value / Edit · Delete; a secret shows a lock and a mask, never its value), Add variable (a dialog: Name, Value, Secret switch), Load .env file (kept as the sandbox's env file, read when it starts; its names join the inherited list) and the app-wide variables it inherits, collapsed to a count.">
+<section class="screen" id="new" data-note="“New sandbox” = /add with a form. Project as (shown once a project is set): Git repo = an isolated clone on a nanosb/&lt;id&gt; branch (Branch shown); Folder = the agent works in the folder itself (no clone, no branch; Branch hidden, help under it: “The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.”). Git repo is disabled with the tooltip “Not a git repository” for a folder that is not one, and the default follows the folder (Git repo for a repository, Folder otherwise). Folder has no /add line (/add always clones): the command line shows that note instead. No step labels: the agent cards come first, then the form. Agent → model (from the provider catalog) → project/branch → resources. Every control is the kit’s: Model and Project are nsb-combobox (free text + a themed list at least the field’s width, whole names), Resources are number fields with units and steppers, Permissions an nsb-select, Mode an nsb-segmented. The exact /add command line is shown so CLI and GUI stay teachable from each other. Env/secret keys come from the runtime secret store, never typed in plain text. Environment: the sandbox's own variables (nsb-env-editor: Name / Value / Edit · Delete; a secret shows a lock and a mask, never its value), Add variable (a dialog: Name, Value, Secret switch), Load .env file (kept as the sandbox's env file, read when it starts; its names join the inherited list) and the app-wide variables it inherits, collapsed to a count.">
 <div class="win" data-rail="ws">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div><div class="main"><div class="empty"></div></div></div>
   <div slot="status"></div>
   <div class="scrim"><div class="sheet">
     <header><h3>New sandbox</h3><span style="margin-left:auto" class="kbd">esc</span></header>
-    <div class="stepper"><span class="done"><svg class="b s"><use href="#b-check"/></svg> Agent</span><span class="on">Configure</span><span>Review</span></div>
     <div class="agents">
       <div class="ag on"><b>Claude Code</b><span>anthropic · oauth set</span></div>
       <div class="ag"><b>Codex</b><span>openai · key set</span></div>
@@ -592,7 +587,6 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <div slot="status"></div>
   <div class="scrim"><div class="sheet">
     <header><h3>New sandbox</h3><span style="margin-left:auto" class="kbd">esc</span></header>
-    <div class="stepper"><span class="done"><svg class="b s"><use href="#b-check"/></svg> Agent</span><span class="on">Configure</span><span>Review</span></div>
     <div class="agents">
       <div class="ag on"><b>Claude Code</b><span>anthropic · oauth set</span></div>
       <div class="ag"><b>Codex</b><span>openai · key set</span></div>

@@ -5,7 +5,7 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 
 | Screen | Sketch | App |
 |--------|--------|-----|
-| 1 · Workspace · Tabs (`#tabs`, the default layout) | `ws-tabs-sketch.png` | `ws-tabs-app.png` (stub screen `ws`; this pair, re-captured for the rail logo, and `settings-sketch.png` come from `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts`) |
+| 1 · Workspace · Tabs (`#tabs`, the default layout) | `ws-tabs-sketch.png` | `ws-tabs-app.png` (stub screen `ws`; this pair and `settings-sketch.png` come from `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts`) |
 | 1b · Workspace · Grid (`#ws`) | `ws-sketch.png` | `ws-app.png` (stub screen `ws-grid`) |
 | 1b · Workspace pane starting (`#ws`, the goose pane) | `pane-loading-sketch.png` (the pane only) | `pane-loading-app.png` (stub screen `ws-grid`, the goose pane at 1180×720; `parity_pane_loading_*` in `e2e/parity.spec.ts`) |
 | 2 · Sandboxes (`#sb`) | `sb-sketch.png` | `sb-app.png` (stub screen `sb`) |
@@ -88,7 +88,12 @@ every-control-from-the-kit pass (Task 34: `nsb-combobox` for Model, Project
 and Add key's name, kit number fields, select, segmented and checkboxes, kit
 filter fields in the Sandboxes page and the project menu) re-captured
 `new-sketch.png`, `new-app.png`, `import-app.png`, `sb-app.png` and
-`toolbar-menu-app.png`, and added `new-model-open-app.png`.
+`toolbar-menu-app.png`, and added `new-model-open-app.png`. The removals pass
+(Task 47: no rail logo, no Import sandbox.yml button on the Sandboxes page, no
+Secrets info line, no step labels in the New sandbox sheet) changed the rail
+on every screen, so every pair was re-captured (`parity.spec.ts`, plus
+`settings.spec.ts` and `env.spec.ts` with `-g parity`); the `new-*` captures
+land with the folder picker.
 
 The sketch is served by `npm --prefix desktop run dev` at
 http://localhost:1420/design/sketches/index.html (keys 1–9 switch screens, in
@@ -152,7 +157,7 @@ inconsistency inside the sketch, or a rule of the UI kit
 | Volumes | 3 volumes · 2.1 GB, `pg-data disk-image · ext4` | same (stub data) | The helper serves the volume verbs itself, so the page lists with no sandbox running; the count shows only after a successful read. "Mounted in" comes from each sandbox's `config.json` mounts and reloads when a sandbox starts or stops. Browse (folder icon) reveals the backing directory in Finder; Remove (x) asks in a danger dialog that also shows the helper's refusal for a volume a running sandbox mounts. A first read over 300 ms shows skeleton rows (not drawn); a failed read is an error banner with Retry, an older runtime helper a warning banner (not drawn). |
 | Create volume, Pull image dialogs | `.btn` buttons, sketch fields | the kit's `nsb-dialog`, `nsb-row`, `nsb-text-field`, `nsb-segmented`, `nsb-button`, `nsb-progress` | Same layout and copy; the kit's look (focus ring on the focused field, the Quota field's − / + stepper, the progress bar's track). On success Create volume closes and the app's toaster says "Volume … created" (screen 5d). |
 | Sandbox drawer | Pause enabled | Pause dimmed | Same capability reason as the rows. |
-| Sandboxes head | Import sandbox.yml | same look, works | Opens a file picker (`*.yml`, `*.yaml`); a dropped file works too. The sketch has no import sheet: `import-app.png` (stub screen `import`) shows it in New sandbox's sheet style (720 px wide for the entry list) over the Sandboxes page — every entry of the repo's `examples/sandboxes/sandbox.yml` (cut to four) with key names, mounts, conflicts (`running` + `recreate` / `skip · unchanged`), `--force` and the equivalent `nanosb apply` line. |
+| Import sandbox.yml | in the toolbar's New sandbox ▾ menu and the ⌘K palette (not in the Sandboxes head) | same, works | Opens a file picker (`*.yml`, `*.yaml`); a file dropped on the Sandboxes page works too. The sketch has no import sheet: `import-app.png` (stub screen `import`) shows it in New sandbox's sheet style (720 px wide for the entry list) over the Sandboxes page — every entry of the repo's `examples/sandboxes/sandbox.yml` (cut to four) with key names, mounts, conflicts (`running` + `recreate` / `skip · unchanged`), `--force` and the equivalent `nanosb apply` line. |
 | First run | recent projects listed | listed from `recent.json` | Written on every successful create (`[{path, last_used_ms}]`, max 20); "2 branches" is the project's `nanosb/*` branch count (`project_branches`). Hidden when empty. A row opens New sandbox in that project. The runtime version, socket and capability lines and the palette hint are gone from both (runtime facts live in Settings → Runtime & storage). |
 | Settings → Provider keys (dialogs not drawn) | — | *Add key*, *Set key* and *Edit* open a kit `nsb-dialog` (560 px): `nsb-row`s for Name (an `nsb-combobox` suggesting the catalog keys not yet listed, with the agents that read them; validated as typed), Value (password) and Pass to (*All agents* / agent checkboxes; read-only for a catalog key) | Create and edit flows open a dialog, never an inline form; the sketch draws only the table and the *Add key* button. |
 | Settings → Environment | Resolution order right-aligned | left edge of the kit row's control cell | The kit's `nsb-row` puts the value in its control cell (the row rule); the long mono line wraps there. |
@@ -164,7 +169,7 @@ inconsistency inside the sketch, or a rule of the UI kit
 | New sandbox | — | — | No difference left in widths: every form control (Model, Project, Project as, Branch, Mode, the Resources trio, Permissions) fills the one field column, so they share a left and right edge; the Mode options share it equally (sketch and app, Task 28; `e2e/new-agent.spec.ts` checks it). Since Task 34 they are the kit's controls (`nsb-combobox`, `nsb-text-field` number fields with units, `nsb-segmented`, `nsb-select`), stretched to the sheet's field column, which is wider than `--nsb-control-width`. |
 | New sandbox, Project as | Git repo \| Folder, Git repo on | same (`new-app.png`) | Folder mode (Branch hidden, the help line in the field column under the control, as the sheet's hand-rolled grid has no room under its 120 px labels; no `/add` line) and the disabled Git repo with its "Not a git repository" tooltip are described in the sketch's note, not drawn; `tests/new-agent-defaults.test.ts` and `e2e/new-agent.spec.ts` cover them. |
 | New sandbox, Secrets *add* | an `add` chip | the chip, then a kit `nsb-text-field` (`KEY_NAME`, 280 px) while typing | The key-name entry is the kit field; Enter adds the key, Esc closes the sheet as before. |
-| New sandbox | — | "All agents (N)" with a chevron in the stepper row | Shown only when the catalog has more than the four featured agents (the real catalog has 11; the stub has 4). |
+| New sandbox | — | "All agents (N)" with a chevron in the header, before `esc` | Shown only when the catalog has more than the four featured agents (the real catalog has 11; the stub has 4). |
 | New sandbox | four cards only | four cards, Resources has no `/add` flag | cpus/memory change the sandbox but are not in the `/add` preview (the parser has no flags for them). |
 | Palette | `/keys` row | none | There is no `/keys` command (controller ruling 1); only real `HELP_ENTRIES` are listed. |
 | Palette | Go to: `Sandboxes ⌘2`, `pg-test` for `/k` | Go to: `Workspace` (no key) | Go to matches the query (minus `/`) against view titles, sandbox names and images; for `/k` only "Workspace" contains "k". Since Task 30 Go to shows no key: ⌘1–9 select Workspace tabs (rebindable in Settings → Keyboard shortcuts), they do not switch views. |

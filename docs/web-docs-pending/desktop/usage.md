@@ -273,8 +273,8 @@ sandbox to the Workspace.
 
 ## Import sandbox.yml
 
-*Import sandbox.yml* on the Sandboxes page (or dropping a `.yml` file on the
-page) deploys a `sandbox.yml` exactly like `nanosb apply`. A preview lists
+*Import sandbox.yml* in the New sandbox chevron menu or the ⌘K palette (or dropping a `.yml` file on the
+Sandboxes page) deploys a `sandbox.yml` exactly like `nanosb apply`. A preview lists
 each sandbox the file defines — agent, model, project, resources, MCP servers
 and skills, environment variable **names** (never values), mounts — with any
 validation error and what Apply will do: *create*, *recreate* (the config
