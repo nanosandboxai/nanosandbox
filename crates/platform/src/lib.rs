@@ -12,3 +12,5 @@ mod local_windows;
 mod process_unix;
 #[cfg(windows)]
 mod process_windows;
+#[cfg(all(test, windows))]
+mod xil_tests;

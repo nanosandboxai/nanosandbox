@@ -49,11 +49,110 @@ pub fn restrict_to_user(path: &Path, is_dir: bool) -> io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
-/// No-op on Windows: the user profile directory's ACL already restricts
-/// access to the current user, and files inherit it.
+/// Restrict `path` to the current user.
+///
+/// Inside the user profile this is a no-op: the profile's ACL already limits
+/// access to the user (plus SYSTEM and Administrators) and files inherit it.
+/// Anywhere else — e.g. `NANOSB_HOME` on another drive or under `C:\dev`,
+/// where `BUILTIN\Users` often has access — the path gets a **protected**
+/// DACL granting only the current token user full control (inherited by
+/// children for a directory), so the parent's ACEs no longer apply.
 #[cfg(windows)]
-pub fn restrict_to_user(_path: &Path, _is_dir: bool) -> io::Result<()> {
-    Ok(())
+pub fn restrict_to_user(path: &Path, is_dir: bool) -> io::Result<()> {
+    if is_inside_profile(path) {
+        return Ok(());
+    }
+    win_acl::set_user_only_dacl(path, is_dir)
+}
+
+/// True if `path` (resolved) lies under the user profile directory.
+#[cfg(windows)]
+fn is_inside_profile(path: &Path) -> bool {
+    let Some(profile) = std::env::var_os("USERPROFILE").filter(|p| !p.is_empty()) else {
+        return false;
+    };
+    let norm = |p: &Path| -> Option<String> {
+        let c = std::fs::canonicalize(p).ok()?;
+        let s = c.to_string_lossy().to_lowercase();
+        Some(s.trim_end_matches('\\').to_string() + "\\")
+    };
+    match (norm(path), norm(Path::new(&profile))) {
+        (Some(p), Some(home)) => p.starts_with(&home),
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+pub(crate) mod win_acl {
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    };
+
+    pub(crate) fn user_sid_string() -> io::Result<String> {
+        let user = crate::local_windows::TokenUser::current()?;
+        unsafe {
+            let mut s: *mut u16 = null_mut();
+            if ConvertSidToStringSidW(user.sid(), &mut s) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let len = (0..).take_while(|&i| *s.add(i) != 0).count();
+            let out = String::from_utf16_lossy(std::slice::from_raw_parts(s, len));
+            LocalFree(s as _);
+            Ok(out)
+        }
+    }
+
+    pub(super) fn set_user_only_dacl(path: &Path, is_dir: bool) -> io::Result<()> {
+        // FA = FILE_ALL_ACCESS; OICI = inherited by files and subdirectories.
+        let flags = if is_dir { "OICI" } else { "" };
+        let sddl = format!("D:P(A;{flags};FA;;;{})", user_sid_string()?);
+        let wide_sddl: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+        let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe {
+            let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide_sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                null_mut(),
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let mut present = 0;
+            let mut defaulted = 0;
+            let mut dacl: *mut ACL = null_mut();
+            let got = GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted);
+            let rc = if got == 0 {
+                io::Error::last_os_error().raw_os_error().unwrap_or(1) as u32
+            } else {
+                SetNamedSecurityInfoW(
+                    wide_path.as_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    null_mut(),
+                    null_mut(),
+                    dacl,
+                    null_mut(),
+                )
+            };
+            LocalFree(sd as _);
+            if rc != 0 {
+                return Err(io::Error::from_raw_os_error(rc as i32));
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Free disk space (bytes) on the filesystem holding `path`; if `path` does
@@ -167,7 +266,7 @@ fn meminfo_kb(prefix: &str) -> Option<u64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Mutex;
 
@@ -245,5 +344,167 @@ mod tests {
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&f), 0o600);
         assert_eq!(mode(dir.path()), 0o700);
+    }
+
+    #[cfg(windows)]
+    fn sddl_of(path: &Path) -> String {
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr::null_mut;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+            SDDL_REVISION_1, SE_FILE_OBJECT,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        unsafe {
+            let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+            let rc = GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut sd,
+            );
+            assert_eq!(rc, 0, "GetNamedSecurityInfoW {}", path.display());
+            let mut s: *mut u16 = null_mut();
+            assert_ne!(
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    sd,
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut s,
+                    null_mut(),
+                ),
+                0
+            );
+            let len = (0..).take_while(|&i| *s.add(i) != 0).count();
+            let out = String::from_utf16_lossy(std::slice::from_raw_parts(s, len));
+            LocalFree(s as _);
+            LocalFree(sd as _);
+            out
+        }
+    }
+
+    /// The ACE part (`(…)…`) of `sddl` in Windows' canonical form, so raw SIDs
+    /// compare equal to aliases such as `LA`.
+    #[cfg(windows)]
+    pub(crate) fn canonical_aces(sddl: &str) -> String {
+        use std::ptr::null_mut;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW,
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+        let wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
+        let out = unsafe {
+            let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+            assert_ne!(
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    wide.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut sd,
+                    null_mut()
+                ),
+                0
+            );
+            let mut s: *mut u16 = null_mut();
+            assert_ne!(
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    sd,
+                    SDDL_REVISION_1,
+                    DACL_SECURITY_INFORMATION,
+                    &mut s,
+                    null_mut(),
+                ),
+                0
+            );
+            let len = (0..).take_while(|&i| *s.add(i) != 0).count();
+            let out = String::from_utf16_lossy(std::slice::from_raw_parts(s, len));
+            LocalFree(s as _);
+            LocalFree(sd as _);
+            out
+        };
+        aces(&out).to_string()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn aces(sddl: &str) -> &str {
+        &sddl[sddl.find('(').expect("DACL has ACEs")..]
+    }
+
+    /// Outside the profile: protected DACL with one full-control ACE for the
+    /// current user (inheritable on a directory), and children inherit it.
+    /// Base dir: `NANOSB_TEST_OUTSIDE_DIR` (e.g. on another drive), default
+    /// `C:\ProgramData` — both writable by a standard user, neither in the
+    /// profile.
+    #[cfg(windows)]
+    #[test]
+    fn restrict_to_user_outside_profile_sets_protected_user_dacl() {
+        let base = std::env::var_os("NANOSB_TEST_OUTSIDE_DIR")
+            .filter(|d| !d.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"));
+        let root = base.join(format!("nanosb-acl-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(
+            !is_inside_profile(&root),
+            "{} must be outside the profile",
+            root.display()
+        );
+        let file = root.join("state.json");
+        std::fs::write(&file, b"{}").unwrap();
+
+        restrict_to_user(&root, true).unwrap();
+        restrict_to_user(&file, false).unwrap();
+
+        let sid = win_acl::user_sid_string().unwrap();
+        // Protected ("P"), exactly the user's full-control ACE.
+        let dir_sddl = sddl_of(&root);
+        assert!(dir_sddl.starts_with("D:P"), "{dir_sddl}");
+        assert_eq!(
+            aces(&dir_sddl),
+            canonical_aces(&format!("D:P(A;OICI;FA;;;{sid})")),
+            "{dir_sddl}"
+        );
+        let file_sddl = sddl_of(&file);
+        assert!(file_sddl.starts_with("D:P"), "{file_sddl}");
+        assert_eq!(
+            aces(&file_sddl),
+            canonical_aces(&format!("D:P(A;;FA;;;{sid})")),
+            "{file_sddl}"
+        );
+
+        // A file created later inherits only the user's ACE.
+        let later = root.join("later.log");
+        std::fs::write(&later, b"x").unwrap();
+        let later_sddl = sddl_of(&later);
+        assert_eq!(
+            aces(&later_sddl),
+            canonical_aces(&format!("D:(A;ID;FA;;;{sid})")),
+            "{later_sddl}"
+        );
+
+        // Still fully usable by the owner.
+        std::fs::write(&file, b"{\"ok\":true}").unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Inside the profile nothing changes: the DACL stays inherited.
+    #[cfg(windows)]
+    #[test]
+    fn restrict_to_user_inside_profile_keeps_inherited_dacl() {
+        let profile = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+        let dir = tempfile::tempdir_in(&profile).unwrap();
+        assert!(is_inside_profile(dir.path()));
+        let before = sddl_of(dir.path());
+        restrict_to_user(dir.path(), true).unwrap();
+        assert_eq!(sddl_of(dir.path()), before);
+        assert!(!before.starts_with("D:P"), "{before}");
     }
 }

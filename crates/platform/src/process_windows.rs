@@ -13,7 +13,8 @@ use std::sync::OnceLock;
 
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, HANDLE, WAIT_TIMEOUT,
+    GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HANDLE,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
 use windows_sys::Win32::System::JobObjects::{
@@ -25,7 +26,7 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentProcessId, OpenEventW, OpenProcess, SetEvent,
     TerminateProcess, WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP,
     DETACHED_PROCESS, EVENT_MODIFY_STATE, INFINITE, PROCESS_ACCESS_RIGHTS, PROCESS_SUSPEND_RESUME,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE,
 };
 
 #[link(name = "ntdll")]
@@ -141,16 +142,46 @@ unsafe extern "system" fn console_ctrl(ctrl: u32) -> BOOL {
     0
 }
 
-/// Creates `Local\nanosb-stop-<own pid>` (a later [`terminate`] with
-/// [`StopKind::Graceful`] signals it), watches it on a background thread,
-/// and installs a Ctrl-C / Ctrl-Break handler. Only the first call has effect.
+/// Creates the manual-reset stop event `Local\nanosb-stop-<pid>`.
+///
+/// The event is not squattable: its protected DACL grants only the current
+/// token user (`SYNCHRONIZE | EVENT_MODIFY_STATE`), and if an object with the
+/// name already exists — someone created it first, possibly with their own
+/// DACL — this fails with `AlreadyExists` instead of adopting it.
+///
+/// `Local\` names are per logon session. Stopping from another session uses
+/// the supervisor's control-pipe `stop` message (named pipes are global, with
+/// their own per-user DACL and server identity check); this event is the
+/// same-session fallback behind [`terminate`] with [`StopKind::Graceful`].
+fn create_stop_event(pid: u32) -> io::Result<OwnedHandle> {
+    let security = crate::local_windows::UserOnlySecurity::with_access(
+        SYNCHRONIZATION_SYNCHRONIZE | EVENT_MODIFY_STATE,
+    )?;
+    let sa = security.attributes();
+    let name = stop_event_name(pid);
+    // Manual reset: stays signalled, so a stop is never missed.
+    let h = unsafe { CreateEventW(&sa, 1, 0, name.as_ptr()) };
+    let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    let event = own(h)?;
+    if already {
+        drop(event);
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(r"stop event Local\nanosb-stop-{pid} already exists (squatted?); not using it"),
+        ));
+    }
+    Ok(event)
+}
+
+/// Creates the stop event for this process (see [`create_stop_event`]; a later
+/// [`terminate`] with [`StopKind::Graceful`] signals it), watches it on a
+/// background thread, and installs a Ctrl-C / Ctrl-Break handler. Only the
+/// first call has effect.
 pub fn install_stop_handler(flag: &'static AtomicBool) {
     if STOP_FLAG.set(flag).is_err() {
         return;
     }
-    let name = stop_event_name(unsafe { GetCurrentProcessId() });
-    // Manual reset: stays signalled, so a stop is never missed.
-    match own(unsafe { CreateEventW(null(), 1, 0, name.as_ptr()) }) {
+    match create_stop_event(unsafe { GetCurrentProcessId() }) {
         Ok(event) => {
             std::thread::Builder::new()
                 .name("nanosb-stop".into())
@@ -234,4 +265,99 @@ pub fn own_child(child: &std::process::Child) -> io::Result<OwnedChildGuard> {
 /// (`terminate(Force)` exits with 137 itself).
 pub fn contract_exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+        SE_KERNEL_OBJECT,
+    };
+    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+
+    /// A pid-shaped number no live process uses, unique per test.
+    fn fake_pid() -> u32 {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        // Positive as i32 (terminate rejects pid <= 0); far above real pids.
+        0x7000_0000
+            | ((std::process::id() << 8) & 0x0FFF_FF00)
+            | (NEXT.fetch_add(1, Ordering::SeqCst) & 0xFF)
+    }
+
+    fn dacl_sddl(h: &OwnedHandle) -> String {
+        unsafe {
+            let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+            let rc = GetSecurityInfo(
+                raw(h),
+                SE_KERNEL_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut sd,
+            );
+            assert_eq!(rc, 0, "GetSecurityInfo");
+            let mut s: *mut u16 = null_mut();
+            let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                sd,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &mut s,
+                null_mut(),
+            );
+            assert_ne!(
+                ok, 0,
+                "ConvertSecurityDescriptorToStringSecurityDescriptorW"
+            );
+            let len = (0..).take_while(|&i| *s.add(i) != 0).count();
+            let out = String::from_utf16_lossy(std::slice::from_raw_parts(s, len));
+            LocalFree(s as _);
+            LocalFree(sd as _);
+            out
+        }
+    }
+
+    #[test]
+    fn stop_event_dacl_is_protected_and_user_only() {
+        let ev = create_stop_event(fake_pid()).expect("create stop event");
+        let sddl = dacl_sddl(&ev);
+        // Protected DACL with exactly one ACE for the current user:
+        // SYNCHRONIZE | EVENT_MODIFY_STATE.
+        let sid = crate::sys::win_acl::user_sid_string().unwrap();
+        assert!(sddl.starts_with("D:P"), "{sddl}");
+        assert_eq!(
+            crate::sys::tests::aces(&sddl),
+            crate::sys::tests::canonical_aces(&format!("D:P(A;;0x100002;;;{sid})")),
+            "{sddl}"
+        );
+    }
+
+    #[test]
+    fn stop_event_refuses_a_squatted_name() {
+        let pid = fake_pid();
+        let name = stop_event_name(pid);
+        // A squatter creates the name first, with a default (permissive) DACL.
+        let squat = own(unsafe { CreateEventW(null(), 1, 0, name.as_ptr()) }).unwrap();
+        let err = create_stop_event(pid).expect_err("must not adopt a squatted event");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists, "{err}");
+        drop(squat);
+        // Once the name is free again it can be created normally.
+        create_stop_event(pid).expect("create after squatter left");
+    }
+
+    #[test]
+    fn graceful_terminate_signals_the_stop_event() {
+        let pid = fake_pid();
+        let ev = create_stop_event(pid).unwrap();
+        terminate(pid as i32, StopKind::Graceful).expect("signal stop event");
+        assert_eq!(
+            unsafe { WaitForSingleObject(raw(&ev), 0) },
+            0,
+            "event signalled"
+        );
+    }
 }

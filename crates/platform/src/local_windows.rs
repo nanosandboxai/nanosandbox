@@ -285,9 +285,10 @@ fn open_client(name: &[u16]) -> io::Result<OwnedHandle> {
     })
 }
 
-/// A security descriptor owned by the current token user whose DACL holds
-/// exactly one allow ACE (`GENERIC_READ | GENERIC_WRITE`) for that user.
-struct UserOnlySecurity {
+/// A security descriptor owned by the current token user whose protected DACL
+/// holds exactly one allow ACE for that user (`GENERIC_READ | GENERIC_WRITE`
+/// for pipes; see [`UserOnlySecurity::with_access`] for other objects).
+pub(crate) struct UserOnlySecurity {
     sd: Box<SECURITY_DESCRIPTOR>,
     _acl: Vec<u64>,
     /// Holds the owner SID the descriptor points to.
@@ -300,6 +301,11 @@ unsafe impl Sync for UserOnlySecurity {}
 
 impl UserOnlySecurity {
     fn new() -> io::Result<Self> {
+        Self::with_access(GENERIC_READ | GENERIC_WRITE)
+    }
+
+    /// Like `new`, but the user's ACE grants `access` (an object-specific mask).
+    pub(crate) fn with_access(access: u32) -> io::Result<Self> {
         let user = TokenUser::current()?;
         unsafe {
             let sid_len = GetLengthSid(user.sid());
@@ -309,8 +315,7 @@ impl UserOnlySecurity {
             let mut acl = vec![0u64; acl_len.div_ceil(8)];
             let pacl = acl.as_mut_ptr() as *mut ACL;
             if InitializeAcl(pacl, acl_len as u32, ACL_REVISION) == 0
-                || AddAccessAllowedAce(pacl, ACL_REVISION, GENERIC_READ | GENERIC_WRITE, user.sid())
-                    == 0
+                || AddAccessAllowedAce(pacl, ACL_REVISION, access, user.sid()) == 0
             {
                 return Err(io::Error::last_os_error());
             }
@@ -331,7 +336,7 @@ impl UserOnlySecurity {
         }
     }
 
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+    pub(crate) fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: &*self.sd as *const SECURITY_DESCRIPTOR as *mut _,
