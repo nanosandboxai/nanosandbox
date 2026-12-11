@@ -992,6 +992,21 @@ fn default_docker_network() -> DockerNetwork {
     DockerNetwork::Host
 }
 
+/// Component-wise socket path check: under `/run/` or `/var/run/`, no empty or
+/// `..` segment, a non-empty final name, and no whitespace.
+fn docker_socket_path_ok(socket: &str) -> bool {
+    let Some(rest) = socket
+        .strip_prefix("/run/")
+        .or_else(|| socket.strip_prefix("/var/run/"))
+    else {
+        return false;
+    };
+    if socket.chars().any(char::is_whitespace) {
+        return false;
+    }
+    rest.split('/').all(|seg| !seg.is_empty() && seg != "..")
+}
+
 fn default_docker_socket() -> String {
     "/var/run/docker.sock".to_string()
 }
@@ -1128,10 +1143,7 @@ impl DockerConfig {
                 self.data_size_bytes, DOCKER_MIN_DATA_SIZE_BYTES
             ));
         }
-        if !(self.socket.starts_with("/run/") || self.socket.starts_with("/var/run/"))
-            || self.socket.contains("..")
-            || self.socket.chars().any(char::is_whitespace)
-        {
+        if !docker_socket_path_ok(&self.socket) {
             return Err(format!(
                 "docker: socket '{}' must be an absolute path under /run or /var/run with no '..' or whitespace",
                 self.socket
@@ -1860,6 +1872,9 @@ mod tests {
             "/var/lib/docker.sock",
             "/run/../etc/x.sock",
             "/run/a b.sock",
+            "/run/",
+            "/run//docker.sock",
+            "/run/../etc/x",
         ] {
             let c = DockerConfig {
                 enabled: true,
@@ -1868,7 +1883,7 @@ mod tests {
             };
             assert!(c.validate().unwrap_err().contains("socket"), "{bad}");
         }
-        for good in ["/run/docker.sock", "/var/run/docker.sock"] {
+        for good in ["/run/docker.sock", "/var/run/docker.sock", "/run/foo..sock"] {
             let c = DockerConfig {
                 enabled: true,
                 socket: good.into(),
@@ -1972,6 +1987,22 @@ mod tests {
             ..Default::default()
         };
         assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn normalize_image_maps_docker_variants_to_the_agents_registry() {
+        assert_eq!(
+            normalize_image("codex-docker"),
+            "ghcr.io/nanosandboxai/nanosandbox/codex-docker:latest"
+        );
+        assert_eq!(
+            normalize_image("docker-base"),
+            "ghcr.io/nanosandboxai/nanosandbox/docker-base:latest"
+        );
+        assert_eq!(
+            normalize_image("docker-base:1.2"),
+            "ghcr.io/nanosandboxai/nanosandbox/docker-base:1.2"
+        );
     }
 
     #[test]

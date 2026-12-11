@@ -1349,21 +1349,6 @@ mod cli {
         Ok(())
     }
 
-    fn format_docker_status(docker: &nanosb_protocol::DockerStatus) -> String {
-        use nanosb_protocol::DockerState;
-        let state = match docker.state {
-            DockerState::Starting => "starting",
-            DockerState::Ready => "ready",
-            DockerState::Restarting => "restarting",
-            DockerState::Failed => "failed",
-            DockerState::Stopped => "stopped",
-        };
-        match &docker.error {
-            Some(err) => format!("{state} ({err})"),
-            None => state.to_string(),
-        }
-    }
-
     async fn cmd_describe(sandbox_id: &str) -> anyhow::Result<()> {
         use crate::supervisor::client::SupervisorClient;
 
@@ -1382,7 +1367,10 @@ mod cli {
             println!("Config:    {}", state.config_hash);
             if state.state == crate::supervisor::SandboxState::Running {
                 if let Some(docker) = nanosb_cli::supervisor::proto::docker_status_in(&dir) {
-                    println!("docker: {}", format_docker_status(&docker));
+                    println!(
+                        "docker: {}",
+                        nanosb_cli::deploy::format_docker_status(&docker)
+                    );
                 }
             }
         }

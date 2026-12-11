@@ -1256,3 +1256,60 @@ pub fn restart_sandbox(
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
 }
+
+/// Render a guest Docker daemon status for `nanosb describe` / `list`.
+pub fn format_docker_status(docker: &nanosb_protocol::DockerStatus) -> String {
+    use nanosb_protocol::DockerState;
+    let state = match docker.state {
+        DockerState::Starting => "starting",
+        DockerState::Ready => "ready",
+        DockerState::Restarting => "restarting",
+        DockerState::Failed => "failed",
+        DockerState::Stopped => "stopped",
+    };
+    match &docker.error {
+        Some(err) => format!("{state} ({err})"),
+        None => state.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod docker_status_tests {
+    use super::format_docker_status;
+    use nanosb_protocol::{DockerState, DockerStatus};
+
+    fn status(state: DockerState, error: Option<&str>) -> DockerStatus {
+        DockerStatus {
+            state,
+            error: error.map(String::from),
+            restarts: 0,
+            updated_ms: 0,
+        }
+    }
+
+    #[test]
+    fn formats_every_state_without_error() {
+        for (state, want) in [
+            (DockerState::Starting, "starting"),
+            (DockerState::Ready, "ready"),
+            (DockerState::Restarting, "restarting"),
+            (DockerState::Failed, "failed"),
+            (DockerState::Stopped, "stopped"),
+        ] {
+            assert_eq!(format_docker_status(&status(state, None)), want);
+        }
+    }
+
+    #[test]
+    fn formats_every_state_with_error() {
+        for (state, want) in [
+            (DockerState::Starting, "starting (x)"),
+            (DockerState::Ready, "ready (x)"),
+            (DockerState::Restarting, "restarting (x)"),
+            (DockerState::Failed, "failed (x)"),
+            (DockerState::Stopped, "stopped (x)"),
+        ] {
+            assert_eq!(format_docker_status(&status(state, Some("x"))), want);
+        }
+    }
+}

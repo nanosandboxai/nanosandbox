@@ -301,3 +301,79 @@ fn rootfs_patch_to_config(p: &nanosb_protocol::RootfsPatch) -> runtime_config::R
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(json: &str) -> SandboxSpec {
+        serde_json::from_str(json).expect("valid spec json")
+    }
+
+    #[test]
+    fn spec_to_config_without_docker_has_no_docker_block() {
+        let cfg = spec_to_config(&spec(r#"{"name":"t","image":"alpine"}"#)).unwrap();
+        assert!(cfg.docker.is_none());
+    }
+
+    #[test]
+    fn spec_to_config_rejects_invalid_docker() {
+        let err = spec_to_config(&spec(
+            r#"{"name":"t","image":"alpine","docker":{"enabled":true,"runtime":"podman"}}"#,
+        ))
+        .unwrap_err();
+        assert!(err.to_string().contains("docker"), "{err}");
+    }
+
+    #[test]
+    fn spec_to_config_copies_only_complete_registry_credentials() {
+        let cfg = spec_to_config(&spec(
+            r#"{"name":"t","image":"alpine","docker":{"enabled":true},
+                "registry":[
+                  {"host":"a.io","username":"u","password":"p"},
+                  {"host":"b.io","username":"u"},
+                  {"host":"c.io","password":"p"},
+                  {"host":"d.io"}]}"#,
+        ))
+        .unwrap();
+        let auths = cfg.docker.unwrap().registry_auths;
+        assert_eq!(auths.len(), 1);
+        assert_eq!(auths[0].host, "a.io");
+        assert_eq!(auths[0].username, "u");
+        assert_eq!(auths[0].password, "p");
+    }
+
+    #[test]
+    fn spec_to_config_skips_registry_credentials_when_docker_disabled() {
+        let cfg = spec_to_config(&spec(
+            r#"{"name":"t","image":"alpine","docker":{"enabled":false},
+                "registry":[{"host":"a.io","username":"u","password":"p"}]}"#,
+        ))
+        .unwrap();
+        assert!(cfg.docker.unwrap().registry_auths.is_empty());
+    }
+
+    #[test]
+    fn spec_to_config_maps_docker_enums() {
+        let cfg = spec_to_config(&spec(
+            r#"{"name":"t","image":"alpine","docker":{"enabled":true,
+                "runtime":"dockerd","storage_driver":"vfs","network":"bridge"}}"#,
+        ))
+        .unwrap();
+        let d = cfg.docker.unwrap();
+        assert_eq!(d.runtime, runtime_config::DockerRuntime::Dockerd);
+        assert_eq!(d.storage_driver, runtime_config::DockerStorageDriver::Vfs);
+        assert_eq!(d.network, runtime_config::DockerNetwork::Bridge);
+    }
+
+    #[test]
+    fn spec_to_config_rejects_unsupported_docker_runtimes_and_network_none() {
+        for docker in [
+            r#"{"enabled":true,"runtime":"containerd"}"#,
+            r#"{"enabled":true,"network":"none"}"#,
+        ] {
+            let json = format!(r#"{{"name":"t","image":"alpine","docker":{docker}}}"#);
+            assert!(spec_to_config(&spec(&json)).is_err(), "{docker}");
+        }
+    }
+}

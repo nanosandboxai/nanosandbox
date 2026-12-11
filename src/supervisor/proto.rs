@@ -75,6 +75,17 @@ fn exec_configured(ctx: &Ctx) -> bool {
         .is_some_and(|s| !s.is_empty())
 }
 
+/// Docker capabilities shared by the per-sandbox supervisor and the helper:
+/// `docker` always, plus `docker_bridge` when the guest kernel carries the
+/// netfilter overlay.
+pub fn docker_capabilities(netfilter: bool) -> Vec<Capability> {
+    let mut caps = vec![Capability::Docker];
+    if netfilter {
+        caps.push(Capability::DockerBridge);
+    }
+    caps
+}
+
 fn capabilities(ctx: &Ctx) -> Vec<Capability> {
     let mut caps = vec![
         Capability::Lifecycle,
@@ -89,11 +100,10 @@ fn capabilities(ctx: &Ctx) -> Vec<Capability> {
         Capability::Pause,
         Capability::Restart,
         Capability::Wait,
-        Capability::Docker,
     ];
-    if runtime::firmware::docker_netfilter_supported() {
-        caps.push(Capability::DockerBridge);
-    }
+    caps.extend(docker_capabilities(
+        runtime::firmware::docker_netfilter_supported(),
+    ));
     if exec_configured(ctx) {
         caps.push(Capability::Exec);
         caps.push(Capability::ExecPty);
@@ -1807,6 +1817,23 @@ mod tests {
         .unwrap();
         let st = docker_status(&h.ctx()).expect("docker enabled");
         assert_eq!(st.state, nanosb_protocol::DockerState::Starting);
+    }
+
+    #[test]
+    fn docker_capabilities_gate_bridge_on_netfilter() {
+        assert_eq!(docker_capabilities(false), vec![Capability::Docker]);
+        assert_eq!(
+            docker_capabilities(true),
+            vec![Capability::Docker, Capability::DockerBridge]
+        );
+    }
+
+    #[test]
+    fn capabilities_include_docker_and_never_unknown() {
+        let h = TestHarness::new();
+        let caps = capabilities(&h.ctx());
+        assert!(caps.contains(&Capability::Docker));
+        assert!(!caps.contains(&Capability::Unknown));
     }
 
     #[test]

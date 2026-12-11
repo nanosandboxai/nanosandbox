@@ -107,11 +107,10 @@ fn capabilities() -> Vec<Capability> {
         Capability::Pause,
         Capability::Restart,
         Capability::Wait,
-        Capability::Docker,
     ];
-    if runtime::firmware::docker_netfilter_supported() {
-        caps.push(Capability::DockerBridge);
-    }
+    caps.extend(nanosb_cli::supervisor::proto::docker_capabilities(
+        runtime::firmware::docker_netfilter_supported(),
+    ));
     caps
 }
 

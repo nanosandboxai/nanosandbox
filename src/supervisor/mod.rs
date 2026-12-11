@@ -730,11 +730,11 @@ fn final_exit_code(vm_exited_on_its_own: bool, recorded: Option<i32>) -> i32 {
 /// runs. The Docker data disk is then unmounted (or, if still busy, remounted
 /// read-only) so its ext4 journal is clean and the next boot needs no
 /// recovery. The script always exits 0. POSIX sh + busybox-safe commands only.
-const DOCKER_DRAIN_SCRIPT: &str = r#"STATUS=/run/nanosb/docker-status.json
-mkdir -p /run/nanosb
+const DRAIN_TEMPLATE: &str = r#"STATUS=@STATUS@
+mkdir -p @STATUS_DIR@
 printf '%s' '{"state":"stopped","restarts":0,"updated_ms":0}' > "$STATUS.drain.$$" \
   && mv -f "$STATUS.drain.$$" "$STATUS"
-PID=$(cat /run/docker.pid 2>/dev/null)
+PID=$(cat @PIDFILE@ 2>/dev/null)
 if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
   kill -TERM "$PID" 2>/dev/null
   i=0
@@ -744,9 +744,33 @@ if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
   done
 fi
 sync
-umount /var/lib/docker 2>/dev/null || mount -o remount,ro /var/lib/docker 2>/dev/null
+umount @DATA@ 2>/dev/null || mount -o remount,ro @DATA@ 2>/dev/null
 exit 0
 "#;
+
+/// Render the drain script for the given status file, pidfile and Docker data
+/// root. Production uses [`docker_drain_script`] (the guest paths); tests render
+/// it against temp paths.
+pub fn drain_script(status_path: &str, pidfile: &str, data_root: &str) -> String {
+    let status_dir = std::path::Path::new(status_path)
+        .parent()
+        .and_then(|p| p.to_str())
+        .unwrap_or("/");
+    DRAIN_TEMPLATE
+        .replace("@STATUS_DIR@", status_dir)
+        .replace("@STATUS@", status_path)
+        .replace("@PIDFILE@", pidfile)
+        .replace("@DATA@", data_root)
+}
+
+/// The production drain script (guest paths).
+fn docker_drain_script() -> String {
+    drain_script(
+        runtime::config::DOCKER_STATUS_PATH,
+        "/run/docker.pid",
+        "/var/lib/docker",
+    )
+}
 
 /// Cap on the drain script inside the guest.
 const DOCKER_DRAIN_SCRIPT_TIMEOUT_SECS: u64 = 20;
@@ -805,7 +829,7 @@ fn drain_docker(sandbox_dir: &Path) {
         ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(DOCKER_DRAIN_IO_TIMEOUT);
     match client.exec_with(
         "/bin/sh",
-        &["-c", DOCKER_DRAIN_SCRIPT],
+        &["-c", &docker_drain_script()],
         ExecOptions::new().timeout_secs(DOCKER_DRAIN_SCRIPT_TIMEOUT_SECS),
     ) {
         Ok(r) if r.success() => {}
@@ -1701,19 +1725,97 @@ mod tests {
 
     #[test]
     fn drain_script_is_posix_and_ordered() {
-        let stopped = DOCKER_DRAIN_SCRIPT.find("\"state\":\"stopped\"").unwrap();
-        let term = DOCKER_DRAIN_SCRIPT.find("kill -TERM").unwrap();
+        let script = docker_drain_script();
+        let stopped = script.find("\"state\":\"stopped\"").unwrap();
+        let term = script.find("kill -TERM").unwrap();
         assert!(stopped < term, "stopped must be written before TERM");
-        assert!(DOCKER_DRAIN_SCRIPT.contains(runtime::config::DOCKER_STATUS_PATH));
-        assert!(DOCKER_DRAIN_SCRIPT.contains("/run/docker.pid"));
-        let sync = DOCKER_DRAIN_SCRIPT.find("\nsync\n").unwrap();
-        let umount = DOCKER_DRAIN_SCRIPT.find("umount /var/lib/docker").unwrap();
+        assert!(script.contains(runtime::config::DOCKER_STATUS_PATH));
+        assert!(script.contains("/run/docker.pid"));
+        let sync = script.find("\nsync\n").unwrap();
+        let umount = script.find("umount /var/lib/docker").unwrap();
         assert!(
             term < sync && sync < umount,
             "sync, then unmount the data disk"
         );
-        assert!(DOCKER_DRAIN_SCRIPT.contains("mount -o remount,ro /var/lib/docker"));
-        assert!(DOCKER_DRAIN_SCRIPT.trim_end().ends_with("exit 0"));
+        assert!(script.contains("mount -o remount,ro /var/lib/docker"));
+        assert!(script.trim_end().ends_with("exit 0"));
+    }
+
+    /// The pre-refactor production script, verbatim.
+    const LEGACY_DRAIN_SCRIPT: &str = r#"STATUS=/run/nanosb/docker-status.json
+mkdir -p /run/nanosb
+printf '%s' '{"state":"stopped","restarts":0,"updated_ms":0}' > "$STATUS.drain.$$" \
+  && mv -f "$STATUS.drain.$$" "$STATUS"
+PID=$(cat /run/docker.pid 2>/dev/null)
+if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+  kill -TERM "$PID" 2>/dev/null
+  i=0
+  while [ "$i" -lt 15 ] && kill -0 "$PID" 2>/dev/null; do
+    sleep 1
+    i=$((i + 1))
+  done
+fi
+sync
+umount /var/lib/docker 2>/dev/null || mount -o remount,ro /var/lib/docker 2>/dev/null
+exit 0
+"#;
+
+    #[test]
+    fn production_drain_script_is_byte_identical_to_legacy() {
+        assert_eq!(docker_drain_script(), LEGACY_DRAIN_SCRIPT);
+    }
+
+    #[cfg(unix)]
+    fn run_drain(status: &Path, pidfile: &Path, data: &Path) -> std::process::ExitStatus {
+        let script = drain_script(
+            status.to_str().unwrap(),
+            pidfile.to_str().unwrap(),
+            data.to_str().unwrap(),
+        );
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .status()
+            .expect("run sh")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drain_script_without_pidfile_writes_stopped_and_exits_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = dir.path().join("run/docker-status.json");
+        let code = run_drain(&status, &dir.path().join("none.pid"), dir.path());
+        assert!(code.success());
+        let written = std::fs::read_to_string(&status).unwrap();
+        assert!(written.contains("\"state\":\"stopped\""), "{written}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drain_script_terminates_a_live_pid() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pidfile = dir.path().join("docker.pid");
+        std::fs::write(&pidfile, child.id().to_string()).unwrap();
+        let status = dir.path().join("status.json");
+        let code = run_drain(&status, &pidfile, dir.path());
+        assert!(code.success());
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut gone = false;
+        while std::time::Instant::now() < deadline {
+            if child.try_wait().unwrap().is_some() {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !gone {
+            let _ = child.kill();
+        }
+        assert!(gone, "sleep process survived the drain");
     }
 
     #[test]
