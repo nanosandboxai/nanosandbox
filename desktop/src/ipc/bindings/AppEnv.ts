@@ -3,7 +3,7 @@ import type { EnvRow } from "./EnvRow";
 import type { LoginShellStatus } from "./LoginShellStatus";
 
 /**
- * Settings → Environment.
+ * the Environment page.
  */
 export type AppEnv = { vars: Array<EnvRow>, 
 /**

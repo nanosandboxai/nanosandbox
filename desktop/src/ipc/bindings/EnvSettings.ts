@@ -2,7 +2,7 @@
 import type { EnvEntry } from "./EnvEntry";
 
 /**
- * App-wide environment variables (Settings → Environment): passed to every
+ * App-wide environment variables (the Environment page): passed to every
  * new sandbox, below everything else ([`crate::env_vars`]).
  */
 export type EnvSettings = { 

@@ -298,7 +298,7 @@ fn conflict(message: impl Into<String>) -> ApiError {
 /// resolved to values ([`crate::env_vars`]).
 #[derive(Default)]
 pub struct EnvLayers {
-    /// Settings → Environment (lowest precedence).
+    /// the Environment page (lowest precedence).
     pub app: Vec<(String, String)>,
     /// The sandbox's own variables (above its env file).
     pub sandbox: Vec<(String, String)>,

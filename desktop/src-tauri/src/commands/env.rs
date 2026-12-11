@@ -1,4 +1,4 @@
-//! Environment variables over IPC: Settings → Environment (app-wide), a
+//! Environment variables over IPC: the Environment page (app-wide), a
 //! sandbox's own variables, `.env` import, and recreating a sandbox so its
 //! changed variables apply. Names, non-secret values and the `secret` flag
 //! travel to the WebView; a secret's value only ever travels the other way
@@ -109,7 +109,7 @@ pub fn forget_sandbox_env(app: &AppHandle, sandbox: &str) {
 
 // ── App-wide ──────────────────────────────────────────────────────────────
 
-/// Settings → Environment: the app-wide variables (names, non-secret values,
+/// the Environment page: the app-wide variables (names, non-secret values,
 /// `secret`), the secret store's name and the login-shell import.
 #[tauri::command]
 pub async fn env_vars_get(app: AppHandle) -> Result<AppEnv, ApiError> {

@@ -147,7 +147,7 @@ fn tolerant_keys(saved: Option<&Value>, notices: &mut Vec<String>) -> Option<Val
     Some(keys)
 }
 
-/// App-wide environment variables (Settings → Environment): passed to every
+/// App-wide environment variables (the Environment page): passed to every
 /// new sandbox, below everything else ([`crate::env_vars`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
@@ -839,7 +839,7 @@ pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiErro
     if next.env.vars != current.env.vars {
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
-            "environment variables change through Settings → Environment (env_var_set / env_var_delete / env_import_apply), not settings_set",
+            "environment variables change through the Environment page (env_var_set / env_var_delete / env_import_apply), not settings_set",
         ));
     }
     Ok(patch.clone())

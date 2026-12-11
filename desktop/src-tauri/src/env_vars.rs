@@ -1,5 +1,5 @@
 //! Environment variables a sandbox starts with, besides its provider keys:
-//! app-wide ones (Settings → Environment) and each sandbox's own.
+//! app-wide ones (the Environment page) and each sandbox's own.
 //!
 //! **Precedence** (later wins), as [`crate::new_agent::agent_env`] merges them:
 //! app-wide variables → provider keys (the key resolver's order) → the
@@ -190,7 +190,7 @@ pub fn inputs_layer(inputs: &[EnvInput]) -> Result<Vec<(String, String)>, String
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub enum EnvSource {
-    /// Settings → Environment (every new sandbox).
+    /// the Environment page (every new sandbox).
     App,
     /// The sandbox's env file (names only; the values stay in the file).
     File,
@@ -211,7 +211,7 @@ pub struct EnvRow {
     pub missing: bool,
 }
 
-/// Settings → Environment.
+/// the Environment page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct AppEnv {
@@ -603,7 +603,7 @@ fn store_err(name: &str, e: String) -> ApiError {
 
 // ── App-wide ──────────────────────────────────────────────────────────────
 
-/// Settings → Environment's rows.
+/// the Environment page's rows.
 pub fn app_rows(settings: &SettingsStore, store: &dyn SecretStore) -> Vec<EnvRow> {
     rows(&settings.get().env.vars, EnvSource::App, &|n| {
         in_store(store, &app_account(n))
@@ -729,7 +729,7 @@ pub fn app_layer(
                 .get(&app_account(n))
                 .map_err(|e| conflict(format!("could not read {n} from the secret store: {e}")))
         },
-        "Settings → Environment",
+        "the Environment page",
     )
 }
 

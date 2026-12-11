@@ -261,7 +261,7 @@ pub(crate) fn spawn_create(
 }
 
 /// Whether agent creation can find a value for each key: an app-wide
-/// variable (Settings → Environment), or the key resolver (app env → login
+/// variable (the Environment page), or the key resolver (app env → login
 /// shell → secret store). Names only; values stay in Rust.
 fn key_finder(app: &AppHandle) -> impl Fn(&str) -> bool + '_ {
     let keys = app.state::<super::keys::Keys>().inner();
@@ -303,7 +303,7 @@ pub fn agent_add_command(req: NewAgentReq) -> Result<String, ApiError> {
         .map_err(|e| ApiError::new(ApiErrorCode::Conflict, e.to_string()))
 }
 
-/// Whether agent creation can find each key (Settings → Environment, app
+/// Whether agent creation can find each key (the Environment page, app
 /// env → login shell → secret store; names only, never values).
 #[tauri::command]
 pub async fn env_keys(app: AppHandle, keys: Vec<String>) -> Result<Vec<ProviderStatus>, ApiError> {
