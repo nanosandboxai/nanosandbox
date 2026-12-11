@@ -1303,14 +1303,20 @@ A pane created by New sandbox (or `/add`) lists its start-up steps while the
 agent is created: **Cloning project** (with a project, Git repo only) · **Preparing
 sandbox** · **Checking resources** · **Image** · **Root filesystem** ·
 **Network** · **Starting microVM** · **Guest boot** · **Starting agent**
-(interactive agents) · **Attaching terminal**. Each step has a 16 px state
-icon (check = done, the kit spinner = running, ring = pending, a red x =
-failed) and its time right-aligned (`1.2 s`; the running step's time ticks).
+(interactive agents) · **Attaching terminal**. The steps appear one by one
+as they run: the steps done and the one running are listed; steps still to
+come are not. Each step has a 16 px state icon (check = done, the kit
+spinner = running, a red x = failed) and its time right-aligned (`1.2 s`;
+the running step's time ticks).
 The running step shows its detail on a muted line under it — `cached`, or
 `pulling <image> 45/120 MB` with a determinate bar while the pull's size is
 known; a finished image keeps `cached` / `pulled … MB`. A step the create
 skips (e.g. Image for a local rootfs) is checked without a time. The terminal
-opens at Attaching terminal and the list goes once it connects.
+opens at Attaching terminal and the list goes once it connects. The block
+of steps sits in the middle row of a three-row grid (the same space above
+and below it), so it stays centred in the pane whether its log is shown or
+not; the log opens in the row below it (scrolling there) and never moves the
+steps. The header chip says only **Starting** (the step in its tooltip).
 
 The steps come from the host's `CreateProgress` (`nanosb_host::agent`): the
 create path's own steps, and while booting, the supervisor's boot phase, which
@@ -1324,7 +1330,14 @@ snapshot.
 sandbox's boot log, `<sandbox dir>/logs/supervisor.log` (`pane_boot_log`: the
 pane's sandbox and the path are resolved in Rust, colour codes removed;
 refreshed about once a second while the pane starts); **Hide log** collapses
-it. If the create fails, the failing step turns red with its time, the error
+it. A start never waits on a sandbox that has stopped: the host's waits
+(`nanosb_host::deploy` `wait_for_running*`, `wait_for_exec_channel*`) end as
+soon as the sandbox's `state.json` is terminal or a `starting` state's
+supervisor process is gone, and the supervisor fails the start the moment
+its VM exits during boot (`state.json` `failure`: the phase and the VM's
+last log lines, see `docs/runtime-capability-contract.md` §3.1) — a VM that
+cannot load `libkrunfw` fails Guest boot in about two seconds, not after 30 s
+plus a spinning "Starting agent". If the create fails, the failing step turns red with its time, the error
 shows under the list in plain words (the raw text in its tooltip) and the log
 opens. One notification says so — "Could not start claude-4ed436ca" with the
 cause — and stays until dismissed. A missing runtime file is named with its
@@ -1335,7 +1348,46 @@ runtime settings**. A failed create's sandbox was never created, so nothing
 dials it afterwards: the pane opens no terminal or log follow (its menu has
 no Reconnect; `pty_open` refuses it with "… was not created, so it has no
 terminal"), the panel's meters subscribe to nothing and the panel reads
-neither changed files nor snapshots. **Kill** closes the pane.
+neither changed files nor snapshots. The pane's state view heads it
+**Could not start** and offers **Retry** (the sandbox is created again in
+the pane, when the *Apply and recreate* rules allow it: `sandbox_env_get`
+`recreate_blocked`), **Show log** and **Close pane** (the Kill confirm). A VM
+failure reads "The VM could not start: libkrunfw.5.dylib could not be
+loaded." (or "The VM stopped before the sandbox was ready.").
+
+### A pane whose sandbox is not running
+
+A pane whose sandbox has stopped, failed or is gone is `Stopped { code,
+failed, reason }` (`desktop/src-tauri/src/stopped.rs`): when a restore finds
+the sandbox stopped, when opening its terminal finds it not running (instead
+of a terminal error line), and when a session's stream ends and the sandbox
+stops within 5 s. The reason comes from `state.json` (the supervisor's
+recorded start failure) or, for a sandbox an older supervisor stopped with a
+non-zero exit and no recorded failure, the VM's last two lines in its
+`supervisor.log`. The pane shows the same centred view as a failed start: a
+headline (**Failed** with a red x, or **Stopped**), the reason in plain words
+(raw text in its tooltip) or "The sandbox is not running.", and **Start**,
+**Recreate** (when the *Apply and recreate* rules allow it; asks first),
+**Show log** and **Close pane**. Its menu has **Start** instead of
+**Reconnect**; `/reconnect` on it says the sandbox is not running, with a
+Start action. Reconnect stays for a running sandbox whose terminal dropped.
+A restored pane on a stopped sandbox never opens its terminal, so nothing
+reconnects in a loop.
+
+**Start** (`pane_start`, `desktop/src-tauri/src/commands/start.rs`) starts
+the sandbox again through the existing restart path (the helper starts a
+stopped sandbox from its `deploy.json`; `Restart` with its mount check). The
+pane shows the start's steps as they run — Checking resources · Image · Root
+filesystem · Network · Starting microVM · Guest boot · Starting agent
+(interactive) · Attaching terminal — read from the new supervisor's
+`state.json` boot phases (the old state is ignored until the new supervisor
+writes its own), then its terminal opens. A start that fails marks its step,
+keeps the pane `Stopped` (failed, the reason) with Start still offered, and
+sends one "Could not start <sandbox>" notification.
+
+The header chip always has short state words — **Starting**, **Live**,
+**Exited 3**, **Disconnected**, **Failed**, **Stopped** — and never shrinks;
+the detail is in the body and the chip's tooltip, never a cut-off message.
 
 ## Import sandbox.yml
 

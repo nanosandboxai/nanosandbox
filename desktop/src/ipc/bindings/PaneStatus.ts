@@ -3,4 +3,4 @@
 /**
  * A pane's connection state (driven by the PTY bridge and agent creation).
  */
-export type PaneStatus = { "kind": "Loading", step: string, } | { "kind": "Connected" } | { "kind": "Exited", code: number | null, } | { "kind": "Error", msg: string, };
+export type PaneStatus = { "kind": "Loading", step: string, } | { "kind": "Connected" } | { "kind": "Exited", code: number | null, } | { "kind": "Error", msg: string, } | { "kind": "Stopped", code: number | null, failed: boolean, reason: string | null, };

@@ -46,7 +46,14 @@ import type { NsbSandboxes } from "../../src/components/nsb-sandboxes";
 import type { NsbVolumes } from "../../src/components/nsb-volumes";
 import type { NsbImages } from "../../src/components/nsb-images";
 import { gridDims } from "../../src/workspace";
-import { BOOT_LOG, createStepIds, sketchStartup, startupAt } from "./stub-startup";
+import { BOOT_LOG, LIBKRUNFW_FAILURE, createStepIds, sketchStartup, startStepIds, startupAt } from "./stub-startup";
+
+declare global {
+  interface Window {
+    /** Restore the codex pane on a sandbox whose VM could not start (its pane shows Start). */
+    __NSB_STOPPED_PANE__?: boolean;
+  }
+}
 
 /** A string only the stub contains; the build asserts dist/ lacks it. */
 export const STUB_MARKER = "nsb-dev-mock-ipc";
@@ -425,6 +432,10 @@ class StubBackend {
 
   constructor(private readonly screen: StubScreen) {
     this.snap = workspace(screen);
+    if (window.__NSB_STOPPED_PANE__) {
+      const stopped: Pane["status"] = { kind: "Stopped", code: 1, failed: true, reason: LIBKRUNFW_FAILURE };
+      this.snap = { ...this.snap, panes: this.snap.panes.map((p) => (p.id === 2 ? { ...p, status: stopped } : p)) };
+    }
     // `vol-idle`: no sandbox is running, yet the Volumes view still lists
     // (the helper serves the volume verbs itself).
     const rows = sandboxes(Date.now());
@@ -470,6 +481,24 @@ class StubBackend {
       }
     })();
     return id;
+  }
+
+  /** `pane_start`: a stopped pane walks the start's steps to "Attaching terminal", then connects. */
+  private start(id: number): null {
+    const p = this.snap.panes.find((x) => x.id === id);
+    if (!p || p.status.kind !== "Stopped") throw { code: "Conflict", message: "not stopped, so there is nothing to start" } satisfies ApiError;
+    const ids = startStepIds(p.mode === "Interactive");
+    const at = (i: number) => startupAt(ids, i, Date.now());
+    const loading = (i: number): Pane["status"] => ({ kind: "Loading", step: at(i).steps[i].label });
+    void this.updatePane(id, { status: loading(0), startup: at(0) });
+    this.creating.add(id);
+    void (async () => {
+      for (let i = 1; i < ids.length; i++) {
+        await delay(400);
+        await this.updatePane(id, { status: loading(i), startup: at(i) });
+      }
+    })();
+    return null;
   }
 
   private readonly creating = new Set<number>();
@@ -569,6 +598,8 @@ class StubBackend {
         return this.ptyOpen(typeof args.paneId === "number" ? args.paneId : -1, args.onData);
       case "pane_boot_log":
         return BOOT_LOG;
+      case "pane_start":
+        return this.start(id);
       case "pane_changed_files":
         return id === 1 ? FILES : [];
       case "pane_mcp":

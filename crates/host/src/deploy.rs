@@ -360,7 +360,7 @@ pub fn wait_for_exec_channel_at(
     let mut polls = 0u32;
     while !exec_sock.exists() {
         // The state is read every 200 ms (the socket every 50 ms).
-        if polls % 4 == 0 {
+        if polls.is_multiple_of(4) {
             if let Some(why) = client.read_state().as_ref().and_then(start_ended) {
                 anyhow::bail!("{why}");
             }

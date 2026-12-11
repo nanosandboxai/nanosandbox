@@ -80,6 +80,21 @@ export function runtimeFilesSentence(message: string): string | null {
   return null;
 }
 
+/**
+ * A start that failed because the VM exited or its supervisor stopped (the
+ * supervisor's recorded `state.json` failure, or the VM's last log lines),
+ * in plain words; null for anything else.
+ */
+export function vmFailureSentence(message: string): string | null {
+  const lib = message.match(/Couldn't find or load ([\w.+-]+)/);
+  if (lib) return `The VM could not start: ${lib[1].replace(/\.$/, "")} could not be loaded.`;
+  if (/the VM exited(?: \(code -?\d+\))? before its guest agent answered/.test(message)) return "The VM stopped before the sandbox was ready.";
+  const code = message.match(/the VM exited \(code (-?\d+)\)/);
+  if (code) return `The VM stopped (exit code ${code[1]}).`;
+  if (/its supervisor exited/.test(message)) return "The sandbox stopped while it was starting.";
+  return null;
+}
+
 /** Ask the shell to repair the installation (it confirms first). */
 export function requestRepair(): void {
   window.dispatchEvent(new CustomEvent<"repair">(RUNTIME_ACTION_EVENT, { detail: "repair" }));
@@ -112,6 +127,8 @@ export function unavailableSentence(state: RuntimeState | null, message = ""): s
 
 /** One sentence per class of failure, by the code and the message's own prefix. */
 function sentence(e: ApiError): string {
+  const vm = vmFailureSentence(e.message);
+  if (vm) return vm;
   const files = runtimeFilesSentence(e.message);
   if (files) return files;
   const m = e.message.toLowerCase();

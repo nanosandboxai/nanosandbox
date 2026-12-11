@@ -350,12 +350,17 @@ fn open_blocking(
     ) {
         workspace::emit(&app);
     }
-    let res = open_session(app.clone(), pane_id, sandbox, cols, rows, on_data);
+    let res = open_session(app.clone(), pane_id, sandbox.clone(), cols, rows, on_data);
     let status = match &res {
         Ok(_) => PaneStatus::Connected,
-        Err(e) => PaneStatus::Error {
-            msg: e.message.clone(),
-        },
+        // A sandbox that is not running shows what happened (Start, not a
+        // terminal error line); any other failure stays an error.
+        Err(e) => {
+            crate::stopped::status_if_stopped(&nanosb_host::supervisor::sandboxes_root(), &sandbox)
+                .unwrap_or_else(|| PaneStatus::Error {
+                    msg: e.message.clone(),
+                })
+        }
     };
     workspace::report_open_status(&app, pane_id, status);
     res
@@ -461,9 +466,27 @@ fn open_session(
                 return;
             }
             let exit = exit_event(pane_id, end, failure.take(), bridge.stats().sent);
-            workspace::report_status(&app_for_thread, pane_id, exit_status(&exit));
+            let status = exit_status(&exit);
+            workspace::report_status(&app_for_thread, pane_id, status.clone());
             if let Err(e) = app_for_thread.emit(PTY_EXIT_EVENT, &exit) {
                 eprintln!("nanosb-desktop: failed to emit {PTY_EXIT_EVENT}: {e}");
+            }
+            // A stream that ended without an exit status (or in an error)
+            // may mean the sandbox stopped: once it has, the pane shows
+            // that (Start), unless something else changed it meanwhile.
+            if exit.code.is_none() {
+                if let Some(stopped) = crate::stopped::wait_stopped(
+                    &nanosb_host::supervisor::sandboxes_root(),
+                    &sandbox,
+                    crate::stopped::STOP_GRACE,
+                ) {
+                    if app_for_thread
+                        .state::<workspace::Workspace>()
+                        .replace_status(pane_id, &status, stopped)
+                    {
+                        workspace::emit(&app_for_thread);
+                    }
+                }
             }
         });
     if let Err(e) = spawned {

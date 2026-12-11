@@ -249,6 +249,20 @@ describe("the toaster", () => {
   });
 });
 
+describe("a start the VM ended", () => {
+  it("says_why_in_plain_words", () => {
+    // The supervisor's recorded failure, as the host quotes it.
+    expect(
+      plainFailure(
+        "Supervisor did not start: sandbox failed to start: the VM exited (code 1) before its guest agent answered: Couldn't find or load libkrunfw.5.dylib; internal-boot-vm: configure_and_start_vm failed: krun_start_enter failed with code -2"
+      )
+    ).toBe("The VM could not start: libkrunfw.5.dylib could not be loaded.");
+    expect(plainFailure("sandbox failed to start: the VM exited before its guest agent answered")).toBe("The VM stopped before the sandbox was ready.");
+    expect(plainFailure("the VM exited (code 137): killed")).toBe("The VM stopped (exit code 137).");
+    expect(plainFailure("sandbox failed to start: its supervisor exited (see supervisor.log)")).toBe("The sandbox stopped while it was starting.");
+  });
+});
+
 describe("plain-language errors", () => {
   const cases: [string, { code: string; message: string }, { title: string; detail: string; action?: string }][] = [
     ["disk full", { code: "Conflict", message: DISK }, { title: "Not enough disk space to start a sandbox", detail: "785 MB free, 2 GB needed.", action: "Open storage" }],

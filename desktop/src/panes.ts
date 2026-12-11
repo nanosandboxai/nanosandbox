@@ -3,17 +3,39 @@ import type { Pane } from "./ipc/bindings/Pane";
 import type { PaneStatus } from "./ipc/bindings/PaneStatus";
 import type { StartupStep } from "./ipc/bindings/StartupStep";
 
-/** Header status text for a pane. */
+/**
+ * The header chip's short state words: "Starting", "Live", "Exited 3",
+ * "Disconnected", "Failed", "Stopped". Never a message: the detail goes
+ * in the body and the chip's tooltip ({@link paneStatusDetail}).
+ */
 export function paneStatusText(status: PaneStatus): string {
+  switch (status.kind) {
+    case "Loading":
+      return "Starting";
+    case "Connected":
+      return "Live";
+    case "Exited":
+      return status.code !== null ? `Exited ${status.code}` : "Disconnected";
+    case "Error":
+      return "Failed";
+    case "Stopped":
+      return status.failed ? "Failed" : "Stopped";
+  }
+}
+
+/** The chip's tooltip: what the state words stand for, as the core said it (raw; the body shows it in plain words). */
+export function paneStatusDetail(status: PaneStatus): string {
   switch (status.kind) {
     case "Loading":
       return status.step;
     case "Connected":
-      return "live";
+      return "The terminal is connected";
     case "Exited":
-      return status.code !== null ? `exited ${status.code}` : "disconnected";
+      return status.code !== null ? `The session exited with code ${status.code}` : "The terminal lost its session";
     case "Error":
-      return `failed: ${status.msg}`;
+      return status.msg;
+    case "Stopped":
+      return status.reason ?? (status.code !== null ? `The sandbox stopped (exit code ${status.code})` : "The sandbox stopped");
   }
 }
 
@@ -40,6 +62,7 @@ export function canOpenTerminal(status: PaneStatus): boolean {
     case "Loading":
       return status.step === ATTACH_STEP || status.step === REATTACH_STEP;
     case "Exited":
+    case "Stopped":
       return false;
     case "Connected":
     case "Error":
@@ -59,6 +82,7 @@ export function isAttaching(status: PaneStatus): boolean {
  * is still being created.
  */
 export function canFollowLogs(status: PaneStatus): boolean {
+  if (status.kind === "Stopped") return false;
   return status.kind !== "Loading" || isAttaching(status);
 }
 
@@ -73,6 +97,8 @@ export function statusDot(status: PaneStatus): string {
       return "i";
     case "Error":
       return "e";
+    case "Stopped":
+      return status.failed ? "e" : "i";
   }
 }
 
@@ -140,13 +166,13 @@ export function pullPercent(step: StartupStep): number | null {
 }
 
 /**
- * Whether a pane shows its start-up step list: a creating pane while it
- * loads (not once a headless pane's log view is up), and a failed create
- * (its failing step marked).
+ * Whether a pane shows its start-up step list: a creating (or starting)
+ * pane while it loads (not once a headless pane's log view is up), a failed
+ * create and a failed Start (their failing step marked).
  */
 export function showsStartup(pane: Pick<Pane, "status" | "startup" | "mode">): boolean {
   if (!pane.startup) return false;
-  if (pane.status.kind === "Error") return true;
+  if (pane.status.kind === "Error" || pane.status.kind === "Stopped") return true;
   return pane.status.kind === "Loading" && !(pane.mode === "Headless" && isAttaching(pane.status));
 }
 
@@ -160,12 +186,54 @@ export function createFailed(pane: Pick<Pane, "status" | "startup">): boolean {
   return pane.status.kind === "Error" && pane.startup !== null;
 }
 
+/** Whether a create or a Start failed: its steps are kept with the failing one marked. */
+export function startFailed(pane: Pick<Pane, "status" | "startup">): boolean {
+  return createFailed(pane) || (pane.status.kind === "Stopped" && pane.status.failed && pane.startup !== null);
+}
+
+/** Why a failed create or Start failed, as the core said it ("" for any other pane). */
+export function failureCause(pane: Pick<Pane, "status">): string {
+  if (pane.status.kind === "Error") return pane.status.msg;
+  if (pane.status.kind === "Stopped") return pane.status.reason ?? "";
+  return "";
+}
+
 /**
- * The panes of `next` whose create failed since `prev` (they were creating
- * there): each gets one notification. A pane already failed in `prev`, or
- * not in it (a WebView reload), gets none.
+ * The panes of `next` whose create or Start failed since `prev` (they were
+ * starting there): each gets one notification. A pane already failed in
+ * `prev`, or not in it (a WebView reload), gets none.
  */
 export function newCreateFailures(prev: readonly Pane[], next: readonly Pane[]): Pane[] {
   const before = new Map(prev.map((p) => [p.id, p]));
-  return next.filter((p) => createFailed(p) && before.get(p.id)?.status.kind === "Loading");
+  return next.filter((p) => startFailed(p) && before.get(p.id)?.status.kind === "Loading");
+}
+
+/**
+ * The start-up steps a pane lists: those done (or failed) and the one
+ * running; steps still to come are not listed, so the list grows as the
+ * start goes on.
+ */
+export function visibleSteps(steps: readonly StartupStep[]): StartupStep[] {
+  return steps.filter((s) => s.state !== "pending");
+}
+
+/** Whether the pane's sandbox is not running (stopped, failed or gone): it offers Start, never Reconnect. */
+export function isStopped(pane: Pick<Pane, "status">): boolean {
+  return pane.status.kind === "Stopped";
+}
+
+/**
+ * Whether the pane shows its state view (what happened, with Start or
+ * Retry, Recreate, Show log and Close pane) over the terminal: a failed
+ * create, or a sandbox that is not running.
+ */
+export function showsStateView(pane: Pick<Pane, "status" | "startup">): boolean {
+  return createFailed(pane) || isStopped(pane);
+}
+
+/** The state view's headline. */
+export function stateHeadline(pane: Pick<Pane, "status" | "startup">): string {
+  if (createFailed(pane)) return "Could not start";
+  if (pane.status.kind === "Stopped") return pane.status.failed ? "Failed" : "Stopped";
+  return "";
 }

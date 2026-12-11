@@ -1,0 +1,414 @@
+//! Start a stopped pane's sandbox again (the pane's **Start**): the existing
+//! restart path (the helper starts a stopped sandbox from its persisted
+//! `deploy.json`, [`super::sandboxes::run_action`] `Restart`), with the
+//! pane showing its start-up steps as they run (read from the new
+//! supervisor's `state.json` boot phases), then Starting agent and
+//! Attaching terminal. A start that fails marks its step and says why
+//! (the supervisor's recorded failure), like a failed create.
+
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use nanosb_host::agent::{CreateProgress, CreateStep};
+use nanosb_host::supervisor::{BootProgress, SandboxState, SupervisorState};
+use tauri::{AppHandle, Manager};
+
+use super::sandboxes::blocking;
+use super::workspace::{emit, Workspace};
+use crate::dto::SandboxAction;
+use crate::error::ApiError;
+use crate::startup::{StartupProgress, ATTACH};
+use crate::store::PaneMode;
+
+/// How long a start may take before it is given up.
+pub const START_TIMEOUT: Duration =
+    Duration::from_secs(nanosb_host::deploy::SUPERVISOR_START_TIMEOUT_SECS);
+
+/// What [`run_start`] needs (seams for tests).
+pub struct StartEnv<'a> {
+    pub ws: &'a Workspace,
+    /// Broadcast the workspace after a change.
+    pub notify: &'a (dyn Fn() + Sync),
+    /// Epoch ms now.
+    pub clock: &'a (dyn Fn() -> u64 + Sync),
+    /// The sandbox's `state.json`.
+    pub state: &'a (dyn Fn() -> Option<SupervisorState> + Sync),
+    /// Wait for the guest exec channel (interactive panes).
+    pub exec_ready: &'a (dyn Fn() -> anyhow::Result<()> + Sync),
+    pub poll: Duration,
+    pub timeout: Duration,
+}
+
+/// Drive pane `pane_id`'s start (already showing its steps,
+/// [`Workspace::begin_start`]): run `request` (the restart, on its own
+/// thread: the helper answers only once the sandbox runs, or the client
+/// times out first) and walk the steps with the new supervisor's boot
+/// phases until it runs, then wait for the agent and attach. `stale` is the
+/// `started_at` of the state the stopped sandbox left (ignored until a new
+/// supervisor writes its own). On failure the pane shows it and the
+/// error is returned.
+pub fn run_start(
+    env: &StartEnv<'_>,
+    pane_id: u32,
+    mode: PaneMode,
+    stale: Option<String>,
+    request: Box<dyn FnOnce() -> Result<(), ApiError> + Send>,
+) -> Result<(), ApiError> {
+    let result = boot(env, pane_id, stale, request).and_then(|()| {
+        if mode == PaneMode::Interactive {
+            let now = (env.clock)();
+            if env.ws.update_startup(pane_id, |sp| {
+                sp.apply(&CreateProgress::step(CreateStep::WaitingExec), now)
+            }) {
+                (env.notify)();
+            }
+            (env.exec_ready)().map_err(|e| ApiError::internal(format!("{e:#}")))?;
+        }
+        Ok(())
+    });
+    match result {
+        Ok(()) => {
+            let now = (env.clock)();
+            if env
+                .ws
+                .update_startup(pane_id, |sp| sp.advance(ATTACH, None, None, now))
+            {
+                (env.notify)();
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if env.ws.fail_start(pane_id, e.message.clone(), (env.clock)()) {
+                (env.notify)();
+            }
+            Err(e)
+        }
+    }
+}
+
+fn boot(
+    env: &StartEnv<'_>,
+    pane_id: u32,
+    stale: Option<String>,
+    request: Box<dyn FnOnce() -> Result<(), ApiError> + Send>,
+) -> Result<(), ApiError> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name(format!("pane-start-{pane_id}"))
+        .spawn(move || {
+            // The receiver may be gone (the start already ended).
+            tx.send(request()).ok();
+        })
+        .map_err(|e| ApiError::internal(format!("spawn start: {e}")))?;
+    let deadline = Instant::now() + env.timeout;
+    let mut last: Option<BootProgress> = None;
+    let mut answered: Option<Result<(), ApiError>> = None;
+    loop {
+        if answered.is_none() {
+            answered = rx.try_recv().ok();
+        }
+        let fresh = (env.state)().filter(|s| stale.as_deref() != Some(s.started_at.as_str()));
+        if let Some(s) = &fresh {
+            if let Some(b) = s.boot.as_ref().filter(|b| last.as_ref() != Some(*b)) {
+                let now = (env.clock)();
+                if env
+                    .ws
+                    .update_startup(pane_id, |sp| sp.apply(&CreateProgress::from_boot(b), now))
+                {
+                    (env.notify)();
+                }
+                last = Some(b.clone());
+            }
+            if s.state == SandboxState::Running {
+                return Ok(());
+            }
+            if let Some(why) = nanosb_host::deploy::start_ended(s) {
+                return Err(ApiError::internal(why));
+            }
+        }
+        // A refused request with no new supervisor: nothing started. (One
+        // that timed out while the new supervisor boots is waited out.)
+        if let Some(Err(e)) = &answered {
+            if fresh.is_none() {
+                return Err(e.clone());
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(ApiError::internal(
+                "timed out waiting for the sandbox to start",
+            ));
+        }
+        std::thread::sleep(env.poll);
+    }
+}
+
+/// Start pane `id`'s stopped sandbox again (see the module doc). Returns at
+/// once; the pane shows the steps and the outcome.
+#[tauri::command]
+pub async fn pane_start(app: AppHandle, id: u32) -> Result<(), ApiError> {
+    blocking(move || start(&app, id)).await
+}
+
+fn start(app: &AppHandle, id: u32) -> Result<(), ApiError> {
+    let ws = app.state::<Workspace>();
+    let interactive = ws
+        .snapshot()
+        .panes
+        .iter()
+        .find(|p| p.id == id)
+        .is_some_and(|p| p.mode == PaneMode::Interactive);
+    let now = super::agents::now_ms();
+    let (sandbox, mode) = ws.begin_start(id, StartupProgress::for_start(interactive, now))?;
+    // The old session (if any) is over; the terminal reopens on attach.
+    app.state::<super::pty::PtyPanes>().close(id);
+    emit(app);
+    let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
+    let client = nanosb_host::supervisor::client::SupervisorClient::at(dir);
+    let stale = client.read_state().map(|s| s.started_at);
+    let app = app.clone();
+    std::thread::Builder::new()
+        .name(format!("pane-start-{id}"))
+        .spawn(move || {
+            let req_app = app.clone();
+            let req_sandbox = sandbox.clone();
+            let request: Box<dyn FnOnce() -> Result<(), ApiError> + Send> = Box::new(move || {
+                super::sandboxes::run_action(&req_app, &req_sandbox, SandboxAction::Restart)
+            });
+            let exec_name = sandbox.clone();
+            let env = StartEnv {
+                ws: &app.state::<Workspace>(),
+                notify: &|| emit(&app),
+                clock: &super::agents::now_ms,
+                state: &|| client.read_state(),
+                exec_ready: &|| {
+                    nanosb_host::deploy::wait_for_exec_channel(
+                        &exec_name,
+                        nanosb_host::deploy::SUPERVISOR_START_TIMEOUT_SECS,
+                    )
+                },
+                poll: Duration::from_millis(150),
+                timeout: START_TIMEOUT,
+            };
+            if let Err(e) = run_start(&env, id, mode, stale, request) {
+                eprintln!("nanosb-desktop: could not start {sandbox}: {}", e.message);
+            }
+        })
+        .map_err(|e| ApiError::internal(format!("spawn start: {e}")))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::startup::StartupStepState;
+    use crate::store::{NewPane, PaneStatus};
+    use nanosb_host::supervisor::StartFailure;
+    use std::sync::{Arc, Mutex};
+
+    fn state(
+        s: SandboxState,
+        started_at: &str,
+        boot: Option<&str>,
+        failure: Option<&str>,
+    ) -> SupervisorState {
+        SupervisorState {
+            sandbox_name: "box".into(),
+            state: s,
+            pid: None,
+            exit_code: None,
+            started_at: started_at.into(),
+            config_hash: "h".into(),
+            exited_at_ms: None,
+            supervisor_pid: None,
+            boot: boot.map(|phase| BootProgress {
+                phase: phase.into(),
+                detail: None,
+                phase_started_at: "t".into(),
+                bytes_done: None,
+                bytes_total: None,
+            }),
+            failure: failure.map(|r| StartFailure {
+                phase: "guest".into(),
+                reason: r.into(),
+            }),
+        }
+    }
+
+    fn stopped_pane(ws: &Workspace) -> u32 {
+        let id = ws.add(NewPane::default(), None);
+        ws.set_status(
+            id,
+            PaneStatus::Stopped {
+                code: Some(1),
+                failed: true,
+                reason: None,
+            },
+        );
+        id
+    }
+
+    /// The states a fake supervisor writes, one per poll (the last repeats).
+    fn script(states: Vec<Option<SupervisorState>>) -> impl Fn() -> Option<SupervisorState> + Sync {
+        let at = Mutex::new(0usize);
+        move || {
+            let mut i = at.lock().unwrap();
+            let s = states[(*i).min(states.len() - 1)].clone();
+            *i += 1;
+            s
+        }
+    }
+
+    fn env<'a>(
+        ws: &'a Workspace,
+        state: &'a (dyn Fn() -> Option<SupervisorState> + Sync),
+    ) -> StartEnv<'a> {
+        StartEnv {
+            ws,
+            notify: &|| {},
+            clock: &|| 1_000,
+            state,
+            exec_ready: &|| Ok(()),
+            poll: Duration::from_millis(1),
+            timeout: Duration::from_secs(5),
+        }
+    }
+
+    #[test]
+    fn a_start_walks_the_boot_steps_and_attaches() {
+        let ws = Workspace::default();
+        let id = stopped_pane(&ws);
+        ws.begin_start(id, StartupProgress::for_start(true, 0))
+            .unwrap();
+        // A second Start while this one runs is refused.
+        assert!(ws
+            .begin_start(id, StartupProgress::for_start(true, 0))
+            .is_err());
+        let state = script(vec![
+            // The stopped sandbox's old state (ignored), then the new supervisor.
+            Some(state(SandboxState::Stopped, "old", None, None)),
+            Some(state(SandboxState::Starting, "new", Some("image"), None)),
+            Some(state(SandboxState::Starting, "new", Some("guest"), None)),
+            Some(state(SandboxState::Running, "new", None, None)),
+        ]);
+        let asked = Arc::new(Mutex::new(false));
+        let flag = Arc::clone(&asked);
+        run_start(
+            &env(&ws, &state),
+            id,
+            PaneMode::Interactive,
+            Some("old".into()),
+            Box::new(move || {
+                *flag.lock().unwrap() = true;
+                Ok(())
+            }),
+        )
+        .unwrap();
+        let pane = ws
+            .snapshot()
+            .panes
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap();
+        assert_eq!(
+            pane.status,
+            PaneStatus::Loading {
+                step: crate::store::ATTACH_STEP.into()
+            }
+        );
+        let steps = pane.startup.unwrap().steps;
+        assert!(steps
+            .iter()
+            .filter(|s| s.id != ATTACH)
+            .all(|s| s.state == StartupStepState::Done));
+        assert!(*asked.lock().unwrap());
+    }
+
+    #[test]
+    fn a_vm_that_exits_fails_the_start_with_its_reason() {
+        let ws = Workspace::default();
+        let id = stopped_pane(&ws);
+        ws.begin_start(id, StartupProgress::for_start(true, 0))
+            .unwrap();
+        let state = script(vec![
+            None,
+            Some(state(SandboxState::Starting, "new", Some("guest"), None)),
+            Some(state(
+                SandboxState::Error,
+                "new",
+                None,
+                Some("the VM exited (code 1) before its guest agent answered: Couldn't find or load libkrunfw.5.dylib"),
+            )),
+        ]);
+        // The helper's answer never comes (it would time out later).
+        let err = run_start(
+            &env(&ws, &state),
+            id,
+            PaneMode::Interactive,
+            None,
+            Box::new(|| {
+                std::thread::sleep(Duration::from_secs(2));
+                Ok(())
+            }),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("libkrunfw.5.dylib"), "{}", err.message);
+        let pane = ws
+            .snapshot()
+            .panes
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap();
+        // Stopped again (Start stays offered), its failing step marked.
+        assert!(matches!(
+            pane.status,
+            PaneStatus::Stopped { failed: true, reason: Some(ref r), .. } if r.contains("libkrunfw")
+        ));
+        let failed: Vec<_> = pane
+            .startup
+            .unwrap()
+            .steps
+            .into_iter()
+            .filter(|s| s.state == StartupStepState::Failed)
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(failed, ["guest"]);
+    }
+
+    #[test]
+    fn a_refused_start_says_why_at_once() {
+        let ws = Workspace::default();
+        let id = stopped_pane(&ws);
+        ws.begin_start(id, StartupProgress::for_start(false, 0))
+            .unwrap();
+        let old = Some(state(SandboxState::Stopped, "old", None, None));
+        let state = script(vec![old]);
+        let err = run_start(
+            &env(&ws, &state),
+            id,
+            PaneMode::Headless,
+            Some("old".into()),
+            Box::new(|| {
+                Err(ApiError::new(
+                    crate::error::ApiErrorCode::Conflict,
+                    "cannot start 'box': its env/secrets cannot be re-resolved",
+                ))
+            }),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("re-resolved"));
+        let pane = ws
+            .snapshot()
+            .panes
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap();
+        assert!(matches!(
+            pane.status,
+            PaneStatus::Stopped { failed: true, .. }
+        ));
+        assert!(
+            !ws.create_failed(id),
+            "a stopped sandbox exists: not a failed create"
+        );
+    }
+}

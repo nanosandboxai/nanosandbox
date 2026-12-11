@@ -26,6 +26,7 @@ pub mod runtime_mgr;
 pub mod runtime_sup;
 pub mod settings_store;
 pub mod startup;
+pub mod stopped;
 pub mod store;
 pub mod timing;
 pub mod validation;
@@ -180,6 +181,7 @@ pub fn run() {
             commands::logs::logs_stop,
             commands::logs::logs_recent,
             commands::logs::pane_boot_log,
+            commands::start::pane_start,
             commands::fs::fs_list,
             commands::fs::fs_read,
             commands::fs::fs_upload,

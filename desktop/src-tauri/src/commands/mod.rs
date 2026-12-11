@@ -21,6 +21,7 @@ pub mod secret_store;
 pub mod secrets;
 pub mod settings;
 pub mod snapshots;
+pub mod start;
 pub mod volumes;
 pub mod workflow;
 pub mod workspace;

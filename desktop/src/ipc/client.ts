@@ -310,6 +310,11 @@ export function drawerWidthSet(width: number): Promise<number> {
   return call<number>("drawer_width_set", { width: Math.round(width) });
 }
 
+/** Start a stopped pane's sandbox again; the pane shows its start-up steps and the outcome. */
+export function paneStart(id: number): Promise<void> {
+  return call<void>("pane_start", { id });
+}
+
 export function paneKill(id: number): Promise<PaneKilled> {
   return call<PaneKilled>("pane_kill", { id });
 }

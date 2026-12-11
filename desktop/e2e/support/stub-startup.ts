@@ -22,6 +22,15 @@ export function createStepIds(cloning: boolean, interactive: boolean): string[] 
   return STEPS.map(([id]) => id).filter((id) => (id !== "clone" || cloning) && (id !== "agent" || interactive));
 }
 
+/** The step ids of a Start (a stopped sandbox started again): the boot phases, the agent, attach. */
+export function startStepIds(interactive: boolean): string[] {
+  return createStepIds(false, interactive).filter((id) => id !== "prepare");
+}
+
+/** What a sandbox whose VM could not load libkrunfw recorded (`state.json` `failure`). */
+export const LIBKRUNFW_FAILURE =
+  "the VM exited (code 1) before its guest agent answered: Couldn't find or load libkrunfw.5.dylib; internal-boot-vm: configure_and_start_vm failed: krun_start_enter failed with code -2";
+
 function blank(id: string): StartupStep {
   const label = STEPS.find(([s]) => s === id)?.[1] ?? id;
   return { id, label, state: "pending", started_ms: null, elapsed_ms: null, detail: null, bytes_done: null, bytes_total: null };

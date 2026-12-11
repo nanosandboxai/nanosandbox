@@ -19,7 +19,11 @@ moves through the phases in order:
 
 When the guest answers, the panel switches to the agent's terminal as before.
 If the sandbox fails to start, the panel shows the error in place of the
-loading line. Phases that finish instantly may not appear; a sandbox started
+loading line, as soon as it happens: when the VM exits during boot (for
+example because it cannot load `libkrunfw`), the supervisor stops waiting for
+the guest at once and records why in `state.json` (`failure`: the phase and
+the VM's last log lines), and the panel shows that reason instead of waiting
+out the guest's 30-second limit. Phases that finish instantly may not appear; a sandbox started
 by an older runtime shows `Booting microVM: Checking resources...` until it is
 running.
 

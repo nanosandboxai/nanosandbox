@@ -41,10 +41,25 @@ pub enum Layout {
 #[serde(tag = "kind")]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub enum PaneStatus {
-    Loading { step: String },
+    Loading {
+        step: String,
+    },
     Connected,
-    Exited { code: Option<i32> },
-    Error { msg: String },
+    Exited {
+        code: Option<i32>,
+    },
+    Error {
+        msg: String,
+    },
+    /// The pane's sandbox is not running (stopped, failed, or gone): the
+    /// pane shows what happened and offers Start, not Reconnect
+    /// ([`crate::stopped`]). `failed`: it ended in an error; `reason`: why,
+    /// in the runtime's words (none for a plain stop).
+    Stopped {
+        code: Option<i32>,
+        failed: bool,
+        reason: Option<String>,
+    },
 }
 
 /// One agent pane.

@@ -341,6 +341,49 @@ impl Workspace {
         }
     }
 
+    /// Start pane `id`'s stopped sandbox again: only a `Stopped` pane may
+    /// (checked and changed under one lock, so a second Start is refused);
+    /// it shows `startup` (`Loading` at its active step). Returns the
+    /// sandbox and the pane's mode.
+    pub fn begin_start(
+        &self,
+        id: u32,
+        startup: crate::startup::StartupProgress,
+    ) -> Result<(String, crate::store::PaneMode), ApiError> {
+        let mut inner = self.lock();
+        let Some(p) = inner.store.get_mut(id) else {
+            return Err(ApiError::new(
+                ApiErrorCode::NotFound,
+                format!("no pane {id}"),
+            ));
+        };
+        if !matches!(p.status, PaneStatus::Stopped { .. }) {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                format!("{} is not stopped, so there is nothing to start", p.sandbox),
+            ));
+        }
+        if let Some(step) = startup.active_label() {
+            p.status = PaneStatus::Loading {
+                step: step.to_string(),
+            };
+        }
+        p.startup = Some(startup);
+        Ok((p.sandbox.clone(), p.mode))
+    }
+
+    /// Set pane `id`'s status to `next` only while it is still `expected`
+    /// (a late report must not replace a newer state); `true` when changed.
+    pub fn replace_status(&self, id: u32, expected: &PaneStatus, next: PaneStatus) -> bool {
+        match self.lock().store.get_mut(id) {
+            Some(p) if &p.status == expected && p.startup.is_none() => {
+                p.status = next;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Show `startup` on creating pane `id`: `Loading` at its active step.
     pub fn set_startup(&self, id: u32, startup: crate::startup::StartupProgress) -> bool {
         match self.lock().store.get_mut(id) {
@@ -380,6 +423,26 @@ impl Workspace {
                     sp.fail(now_ms);
                 }
                 p.status = PaneStatus::Error { msg };
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A Start failed ([`crate::commands::start`]): pane `id` is `Stopped`
+    /// again (failed, `reason`), its active start-up step marked failed at
+    /// `now_ms` and kept.
+    pub fn fail_start(&self, id: u32, reason: String, now_ms: u64) -> bool {
+        match self.lock().store.get_mut(id) {
+            Some(p) => {
+                if let Some(sp) = p.startup.as_mut() {
+                    sp.fail(now_ms);
+                }
+                p.status = PaneStatus::Stopped {
+                    code: None,
+                    failed: true,
+                    reason: Some(reason),
+                };
                 true
             }
             None => false,

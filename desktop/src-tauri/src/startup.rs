@@ -98,6 +98,23 @@ impl StartupProgress {
         sp
     }
 
+    /// The steps of starting a stopped sandbox again (Start): the boot
+    /// phases, Starting agent (`interactive`), Attaching terminal; the first
+    /// one active at `now_ms`.
+    pub fn for_start(interactive: bool, now_ms: u64) -> Self {
+        let mut steps: Vec<StartupStep> = boot::PHASES
+            .iter()
+            .map(|id| step(id, boot::phase_label(id).unwrap_or(id)))
+            .collect();
+        if interactive {
+            steps.push(step(AGENT, "Starting agent"));
+        }
+        steps.push(step(ATTACH, ATTACH_STEP));
+        let mut sp = Self { steps };
+        sp.advance(boot::ADMISSION, None, None, now_ms);
+        sp
+    }
+
     /// Apply a host progress report at `now_ms`.
     pub fn apply(&mut self, p: &CreateProgress, now_ms: u64) {
         let id = match p.step {
@@ -284,6 +301,28 @@ mod tests {
         assert_eq!(get("network").state, StartupStepState::Done);
         assert_eq!(get("network").elapsed_ms, None);
         assert_eq!(get("admission").state, StartupStepState::Done);
+    }
+
+    #[test]
+    fn a_start_has_the_boot_steps_only() {
+        let sp = StartupProgress::for_start(true, 5);
+        assert_eq!(
+            labels(&sp),
+            [
+                "Checking resources",
+                "Image",
+                "Root filesystem",
+                "Network",
+                "Starting microVM",
+                "Guest boot",
+                "Starting agent",
+                "Attaching terminal"
+            ]
+        );
+        assert_eq!(sp.active_label(), Some("Checking resources"));
+        assert_eq!(sp.steps[0].started_ms, Some(5));
+        let headless = StartupProgress::for_start(false, 0);
+        assert!(!labels(&headless).contains(&"Starting agent"));
     }
 
     #[test]

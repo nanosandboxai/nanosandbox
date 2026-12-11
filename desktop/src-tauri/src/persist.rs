@@ -614,7 +614,13 @@ pub fn restore_panes(ws: &Workspace, probe: &dyn SandboxProbe) -> RestoreReport 
                 report.reattached.push(id);
             }
             Ok(Liveness::Stopped { code }) => {
-                ws.set_status(id, PaneStatus::Exited { code });
+                // What happened (Start, not a reconnect loop on a stopped sandbox).
+                let status = crate::stopped::stopped_status(
+                    &nanosb_host::supervisor::sandboxes_root(),
+                    &sandbox,
+                    code,
+                );
+                ws.set_status(id, status);
                 report.exited.push(id);
             }
             Ok(Liveness::Missing) => {
@@ -1214,11 +1220,24 @@ mod tests {
                 step: REATTACH_STEP.into()
             })
         );
+        // A stopped sandbox's pane shows it stopped (Start), never a
+        // terminal that reconnects in a loop.
         assert_eq!(
             status_of(&ws, 2),
-            Some(PaneStatus::Exited { code: Some(3) })
+            Some(PaneStatus::Stopped {
+                code: Some(3),
+                failed: false,
+                reason: None
+            })
         );
-        assert_eq!(status_of(&ws, 5), Some(PaneStatus::Exited { code: None }));
+        assert_eq!(
+            status_of(&ws, 5),
+            Some(PaneStatus::Stopped {
+                code: None,
+                failed: false,
+                reason: None
+            })
+        );
         // The layout survived.
         let snap = ws.snapshot();
         assert_eq!(snap.focused, Some(2));

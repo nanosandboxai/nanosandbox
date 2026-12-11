@@ -78,6 +78,9 @@ export function paneDetail(index: number, pane: Pane | undefined, row: SandboxRo
     case "Error":
       state = "failed";
       break;
+    case "Stopped":
+      state = pane.status.failed ? "failed" : "stopped";
+      break;
   }
   return `panel ${index} · ${state}`;
 }

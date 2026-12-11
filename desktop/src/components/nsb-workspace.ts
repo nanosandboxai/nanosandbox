@@ -50,7 +50,7 @@ import type { PanelActionDetail, ShowDetail } from "./nsb-ws-drawer";
 import type { RecreatedDetail } from "./nsb-panel-env";
 import type { BarAction } from "./nsb-ws-bar";
 import type { TabAction, TabItem } from "./nsb-ws-tabs";
-import { createFailed, newCreateFailures } from "../panes";
+import { createFailed, failureCause, newCreateFailures } from "../panes";
 import "./nsb-pane";
 import "./nsb-ws-tabs";
 import "./nsb-first-run";
@@ -200,8 +200,7 @@ export class NsbWorkspace extends LitElement {
    */
   applySnapshot(snap: WorkspaceSnapshot): void {
     for (const pane of newCreateFailures(this.snapshot.panes, snap.panes)) {
-      if (pane.status.kind !== "Error") continue;
-      notifyError(`Could not start ${pane.sandbox}`, { code: "Internal", message: pane.status.msg }, { source: "workspace" });
+      notifyError(`Could not start ${pane.sandbox}`, { code: "Internal", message: failureCause(pane) }, { source: "workspace" });
     }
     this.snapshot = snap;
   }
