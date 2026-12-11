@@ -155,7 +155,11 @@ with no exec channel (no `vsock_socket`) has nothing to wait for.
 **The control socket while the sandbox starts.** The supervisor binds
 `control.sock` right after it writes `starting`, before the image pull and
 the VM boot (replacing a stale file a killed supervisor left, which used to
-make every connect fail with "Connection refused" until the boot ended). Until
+make every connect fail with "Connection refused" until the boot ended). A
+socket that a live supervisor answers on is never taken: a second
+supervisor for the same sandbox exits 1 at once ("… is already supervised")
+without writing `state.json`, and a supervisor only ever removes the socket
+file it bound itself (same device and inode). Until
 the guest agent answers it serves only: `ping`, `status` (`starting`, with
 the boot phases in `state.json`), and `stop` / `kill` / `remove` / `drain`,
 which are acknowledged at once; every other verb answers `invalid_state`

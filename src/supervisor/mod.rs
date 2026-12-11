@@ -304,6 +304,44 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let started_at = chrono::Utc::now().to_rfc3339();
     let supervisor_pid = Some(std::process::id() as i32);
 
+    // The control socket is served from now on, while the sandbox starts too
+    // (`boot_control`): status and stop/kill are answered during the image
+    // pull and the VM boot, and a stale socket a dead supervisor left is
+    // replaced, so a client is never refused while the sandbox is `starting`.
+    // A socket a live supervisor answers on is never taken: this one then
+    // exits before it writes anything.
+    let stop_requested = Arc::new(AtomicBool::new(false));
+    let force_stop = Arc::new(AtomicBool::new(false));
+    let bound = match boot_control::bind(&sandbox_dir) {
+        Ok(b) => Some(b),
+        Err(boot_control::BindError::AlreadySupervised) => {
+            error!(
+                "sandbox '{}' is already supervised; not starting a second supervisor",
+                args.sandbox_name
+            );
+            eprintln!(
+                "Error: sandbox '{}' is already supervised (its control socket answers)",
+                args.sandbox_name
+            );
+            std::process::exit(1);
+        }
+        Err(e) => {
+            error!(
+                "Failed to bind control socket: {} — continuing without control socket",
+                e
+            );
+            None
+        }
+    };
+    // A start that ends here leaves no socket of its own behind (never
+    // another supervisor's).
+    let end_start = |code: i32| -> ! {
+        if let Some(b) = &bound {
+            b.remove_if_ours(&sandbox_dir);
+        }
+        std::process::exit(code);
+    };
+
     // Drop the pre-flight reservation for this sandbox so its own request is not
     // double-counted; the running supervisor is counted from state.json instead.
     nanosb_host::capacity::release_reservation(&args.sandbox_name);
@@ -311,7 +349,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         error!("admission denied for '{}': {}", args.sandbox_name, e);
         eprintln!("admission denied: {e}");
         write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
-        std::process::exit(1);
+        end_start(1);
     }
 
     // Write initial state
@@ -329,23 +367,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     };
     write_state(&sandbox_dir, &state);
 
-    // The control socket is served from now on, while the sandbox starts too
-    // (`boot_control`): status and stop/kill are answered during the image
-    // pull and the VM boot, and a stale socket a dead supervisor left is
-    // replaced, so a client is never refused while the sandbox is `starting`.
-    let control_sock_path = sandbox_dir.join("control.sock");
-    let stop_requested = Arc::new(AtomicBool::new(false));
-    let force_stop = Arc::new(AtomicBool::new(false));
-    let listener = match boot_control::bind(&sandbox_dir) {
-        Ok(l) => Some(l),
-        Err(e) => {
-            error!(
-                "Failed to bind control socket: {} — continuing without control socket",
-                e
-            );
-            None
-        }
-    };
     let boot_ctl = Arc::new(boot_control::BootControl {
         sandbox_dir: sandbox_dir.clone(),
         sandbox_name: args.sandbox_name.clone(),
@@ -353,16 +374,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         force_stop: force_stop.clone(),
         booting: AtomicBool::new(true),
     });
-    let boot_server = listener
+    let boot_server = bound
         .as_ref()
-        .and_then(|l| l.try_clone().ok())
+        .and_then(|b| b.listener.try_clone().ok())
         .map(|l| boot_control::spawn(l, boot_ctl.clone()));
     let stop_asked = || boot_ctl.stop_requested() || STOP_SIGNAL.load(Ordering::SeqCst);
-    // A start that ends here leaves no socket behind.
-    let end_start = |code: i32| -> ! {
-        let _ = std::fs::remove_file(&control_sock_path);
-        std::process::exit(code);
-    };
 
     // Boot the VM through the runtime SDK (image pull, gvproxy, VM subprocess).
     let rt = match tokio::runtime::Runtime::new() {
@@ -577,49 +593,52 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         ),
     ];
 
-    let _accept_thread = listener.map(|listener| {
-        let running = running.clone();
-        let stop_requested = stop_requested.clone();
-        let force_stop = force_stop.clone();
-        let scrollback = scrollback.clone();
-        let sandbox_dir = sandbox_dir.clone();
-        let sandbox_name = args.sandbox_name.clone();
-        let started_at = started_at.clone();
-        let config_hash = config_hash.clone();
-        let stdin_writer = stdin_writer.clone();
-        let subscribers = subscribers.clone();
-        let next_subscriber_id = next_subscriber_id.clone();
-        let secrets = secrets.clone();
-        let volumes = volumes.clone();
-        let exec_session = exec_session.clone();
-        let active_waiters = active_waiters.clone();
-        let restart_requested = restart_requested.clone();
-        let restart_reply = restart_reply.clone();
-        let sandbox = sandbox.clone();
-        std::thread::spawn(move || {
-            accept_connections(
-                &listener,
-                running,
-                stop_requested,
-                force_stop,
-                &scrollback,
-                &sandbox_dir,
-                &sandbox_name,
-                &started_at,
-                &config_hash,
-                stdin_writer,
-                subscribers,
-                next_subscriber_id,
-                secrets,
-                volumes,
-                exec_session,
-                active_waiters,
-                restart_requested,
-                restart_reply,
-                sandbox,
-            );
-        })
-    });
+    let _accept_thread = bound
+        .as_ref()
+        .and_then(|b| b.listener.try_clone().ok())
+        .map(|listener| {
+            let running = running.clone();
+            let stop_requested = stop_requested.clone();
+            let force_stop = force_stop.clone();
+            let scrollback = scrollback.clone();
+            let sandbox_dir = sandbox_dir.clone();
+            let sandbox_name = args.sandbox_name.clone();
+            let started_at = started_at.clone();
+            let config_hash = config_hash.clone();
+            let stdin_writer = stdin_writer.clone();
+            let subscribers = subscribers.clone();
+            let next_subscriber_id = next_subscriber_id.clone();
+            let secrets = secrets.clone();
+            let volumes = volumes.clone();
+            let exec_session = exec_session.clone();
+            let active_waiters = active_waiters.clone();
+            let restart_requested = restart_requested.clone();
+            let restart_reply = restart_reply.clone();
+            let sandbox = sandbox.clone();
+            std::thread::spawn(move || {
+                accept_connections(
+                    &listener,
+                    running,
+                    stop_requested,
+                    force_stop,
+                    &scrollback,
+                    &sandbox_dir,
+                    &sandbox_name,
+                    &started_at,
+                    &config_hash,
+                    stdin_writer,
+                    subscribers,
+                    next_subscriber_id,
+                    secrets,
+                    volumes,
+                    exec_session,
+                    active_waiters,
+                    restart_requested,
+                    restart_reply,
+                    sandbox,
+                );
+            })
+        });
 
     let disk_quota_mb = config_disk_quota_mb.or_else(nanosb_host::capacity::sandbox_disk_quota_mb);
     let mut last_disk_check = Instant::now();
@@ -796,7 +815,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
 
     broadcast_exit(&subscribers, exit_code);
 
-    let _ = std::fs::remove_file(&control_sock_path);
+    if let Some(b) = &bound {
+        b.remove_if_ours(&sandbox_dir);
+    }
     let _ = std::fs::remove_file(sandbox_dir.join("supervisor.pid"));
 
     // A failed restart leaves the real `error` state in place; do not overwrite
@@ -2167,7 +2188,7 @@ mod tests {
             force_stop: Arc::new(AtomicBool::new(false)),
             booting: AtomicBool::new(true),
         });
-        let server = boot_control::spawn(boot_control::bind(&dir).unwrap(), ctl.clone());
+        let server = boot_control::spawn(boot_control::bind(&dir).unwrap().listener, ctl.clone());
 
         // No stop: the wait runs to its cap.
         let t0 = Instant::now();

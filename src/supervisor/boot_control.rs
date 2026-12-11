@@ -64,14 +64,76 @@ impl BootControl {
     }
 }
 
-/// Bind `control.sock` in `sandbox_dir` (0600), replacing a stale file.
-pub fn bind(sandbox_dir: &std::path::Path) -> std::io::Result<UnixListener> {
-    use std::os::unix::fs::PermissionsExt;
+/// Why [`bind`] did not bind.
+#[derive(Debug)]
+pub enum BindError {
+    /// A live supervisor already serves this sandbox's `control.sock`.
+    AlreadySupervised,
+    /// The socket could not be probed, removed or bound.
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for BindError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BindError::AlreadySupervised => {
+                write!(
+                    f,
+                    "the sandbox is already supervised (its control socket answers)"
+                )
+            }
+            BindError::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// The socket a supervisor bound: its listener and the file's identity, so
+/// only that file is ever removed ([`remove_if_ours`]).
+pub struct Bound {
+    pub listener: UnixListener,
+    dev: u64,
+    ino: u64,
+}
+
+impl Bound {
+    /// Remove `sandbox_dir/control.sock` only if it is still this socket.
+    pub fn remove_if_ours(&self, sandbox_dir: &std::path::Path) {
+        remove_if_same(&sandbox_dir.join("control.sock"), self.dev, self.ino);
+    }
+}
+
+fn remove_if_same(path: &std::path::Path, dev: u64, ino: u64) {
+    use std::os::unix::fs::MetadataExt;
+    if let Ok(m) = std::fs::symlink_metadata(path) {
+        if m.dev() == dev && m.ino() == ino {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Bind `control.sock` in `sandbox_dir` (0600). A file that already exists
+/// is probed first: one a live supervisor answers on is never touched
+/// ([`BindError::AlreadySupervised`]); only a stale one (connection
+/// refused) is replaced. Any other probe error is returned as is.
+pub fn bind(sandbox_dir: &std::path::Path) -> Result<Bound, BindError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let path = sandbox_dir.join("control.sock");
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)?;
+    match UnixStream::connect(&path) {
+        Ok(_) => return Err(BindError::AlreadySupervised),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            std::fs::remove_file(&path).map_err(BindError::Io)?;
+        }
+        Err(e) => return Err(BindError::Io(e)),
+    }
+    let listener = UnixListener::bind(&path).map_err(BindError::Io)?;
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    Ok(listener)
+    let m = std::fs::symlink_metadata(&path).map_err(BindError::Io)?;
+    Ok(Bound {
+        listener,
+        dev: m.dev(),
+        ino: m.ino(),
+    })
 }
 
 /// Serve `listener` on a thread until `ctl.booting` is cleared. Each
@@ -291,8 +353,34 @@ mod tests {
         // A dead supervisor's socket: the file exists, nobody listens.
         drop(UnixListener::bind(dir.path().join("control.sock")).unwrap());
         assert!(UnixStream::connect(dir.path().join("control.sock")).is_err());
-        let _l = bind(dir.path()).unwrap();
+        let b = bind(dir.path()).unwrap();
         assert!(UnixStream::connect(dir.path().join("control.sock")).is_ok());
+        // A second supervisor never steals a live socket.
+        assert!(matches!(
+            bind(dir.path()),
+            Err(BindError::AlreadySupervised)
+        ));
+        assert!(UnixStream::connect(dir.path().join("control.sock")).is_ok());
+        b.remove_if_ours(dir.path());
+        assert!(!dir.path().join("control.sock").exists());
+    }
+
+    #[test]
+    fn only_the_socket_a_supervisor_bound_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let ours = bind(dir.path()).unwrap();
+        drop(ours.listener);
+        // Another supervisor replaced the stale file meanwhile.
+        let theirs = bind(dir.path()).unwrap();
+        let stale = Bound {
+            listener: UnixListener::bind(dir.path().join("other.sock")).unwrap(),
+            dev: ours.dev,
+            ino: ours.ino,
+        };
+        stale.remove_if_ours(dir.path());
+        assert!(UnixStream::connect(dir.path().join("control.sock")).is_ok());
+        theirs.remove_if_ours(dir.path());
+        assert!(!dir.path().join("control.sock").exists());
     }
 
     #[test]
@@ -304,7 +392,7 @@ mod tests {
         )
         .unwrap();
         let c = ctl(dir.path());
-        let t = spawn(bind(dir.path()).unwrap(), c.clone());
+        let t = spawn(bind(dir.path()).unwrap().listener, c.clone());
         let sock = dir.path().join("control.sock");
 
         let hello = serde_json::to_string(&Request::Hello(nanosb_protocol::HelloRequest::new(
