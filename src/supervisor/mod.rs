@@ -366,7 +366,6 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let log_file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .write(true)
         .open(&log_path)
         .unwrap_or_else(|e| {
             error!("Failed to open console log: {}", e);
@@ -391,9 +390,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // blocking wait always receives its terminal response.
     let active_waiters = Arc::new(AtomicUsize::new(0));
     let restart_requested = Arc::new(AtomicBool::new(false));
-    let restart_reply: Arc<
-        Mutex<Option<std::sync::mpsc::Sender<std::result::Result<(), String>>>>,
-    > = Arc::new(Mutex::new(None));
+    type RestartReply = std::sync::mpsc::Sender<std::result::Result<(), String>>;
+    let restart_reply: Arc<Mutex<Option<RestartReply>>> = Arc::new(Mutex::new(None));
 
     // Start control socket listener
     let control_sock_path = sandbox_dir.join("control.sock");
@@ -637,7 +635,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = rt.block_on(sb.destroy());
     }
 
-    let exit_code = vm_exit_code.unwrap_or(0);
+    // Protocol v1.0.0 exit-code contract: 255 when the cause is unknowable.
+    let exit_code = vm_exit_code.unwrap_or(255);
 
     broadcast_exit(&subscribers, exit_code);
 
@@ -960,6 +959,7 @@ fn log_source_str(source: nanosb_protocol::LogSource) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_output_reader<R: Read + Send + 'static>(
     mut reader: R,
     running: Arc<AtomicBool>,
@@ -1032,7 +1032,6 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                                 if let Ok(new_file) = std::fs::OpenOptions::new()
                                     .create(true)
                                     .append(true)
-                                    .write(true)
                                     .open(&log_path)
                                 {
                                     if let Ok(mut lf2) = log_file.lock() {
@@ -1062,6 +1061,7 @@ fn spawn_output_reader<R: Read + Send + 'static>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn accept_connections(
     listener: &LocalListener,
     running: Arc<AtomicBool>,
@@ -1162,6 +1162,30 @@ fn serve_control_endpoint(
     }
 }
 
+/// The peer's UID on a connected Unix socket, via `getsockopt(SO_PEERCRED)`
+/// (a stable replacement for the unstable `SocketExt::peer_cred`); `None`
+/// if the kernel does not report it.
+#[cfg(target_os = "linux")]
+fn peer_uid(stream: &impl std::os::fd::AsRawFd) -> Option<libc::uid_t> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut cred as *mut libc::ucred as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    (rc == 0).then_some(cred.uid)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn handle_connection(
     mut stream: LocalStream,
     _running: &AtomicBool,
@@ -1191,26 +1215,9 @@ fn handle_connection(
     }
     #[cfg(target_os = "linux")]
     {
-        // Stable replacement for the unstable `SocketExt::peer_cred`:
-        // getsockopt(SO_PEERCRED) yields the peer's pid/uid/gid.
-        let mut cred = libc::ucred {
-            pid: 0,
-            uid: 0,
-            gid: 0,
-        };
-        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        let rc = unsafe {
-            libc::getsockopt(
-                stream.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                &mut cred as *mut libc::ucred as *mut libc::c_void,
-                &mut len,
-            )
-        };
-        if rc == 0 {
+        if let Some(peer_uid) = peer_uid(&stream) {
             let our_uid = unsafe { libc::getuid() };
-            if cred.uid != our_uid {
+            if peer_uid != our_uid {
                 let _ = stream.write_all(
                     serde_json::to_string(&ControlResponse::Error {
                         message: "Permission denied: peer UID mismatch".to_string(),
@@ -1648,6 +1655,22 @@ mod tests {
             exited_at_ms: None,
             supervisor_pid: None,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn peer_uid_reports_the_connecting_user() {
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let me = unsafe { libc::getuid() };
+        assert_eq!(peer_uid(&a), Some(me));
+        assert_eq!(peer_uid(&b), Some(me));
+        // Also through the platform stream type the supervisor actually uses.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let listener = nanosb_platform::local::LocalListener::bind(&path).unwrap();
+        let _client = nanosb_platform::local::LocalStream::connect(&path).unwrap();
+        let server = listener.accept().unwrap();
+        assert_eq!(peer_uid(&server), Some(me));
     }
 
     #[test]

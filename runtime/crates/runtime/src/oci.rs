@@ -749,7 +749,7 @@ mod tests {
             .expect("/tmp options should be an array");
         let has_size = tmp_options
             .iter()
-            .any(|o| o.as_str().map_or(false, |s| s.starts_with("size=")));
+            .any(|o| o.as_str().is_some_and(|s| s.starts_with("size=")));
         assert!(has_size, "/tmp mount should have a size= option");
     }
 }

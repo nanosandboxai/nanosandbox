@@ -45,7 +45,7 @@ async fn async_main() {
 
     println!("=== Spike (a): Console stdin->stdout echo + TTY resize ===");
     println!("Image: {}", image);
-    println!("");
+    println!();
 
     let (input_rx, mut input_tx) = std::os::unix::net::UnixStream::pair().unwrap();
     let (output_rx, output_tx) = std::os::unix::net::UnixStream::pair().unwrap();

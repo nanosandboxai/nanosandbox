@@ -29,6 +29,12 @@ pub struct CommandHistory {
     draft: String,
 }
 
+impl Default for CommandHistory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CommandHistory {
     pub fn new() -> Self {
         Self {
@@ -255,6 +261,7 @@ pub struct ChatMessage {
 
 /// Result of submitting input (pressing Enter).
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum SubmitResult {
     /// Regular message to send to the focused agent
     Message(String),

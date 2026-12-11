@@ -270,7 +270,7 @@ mod tests {
 
         // .git file at the root pointing to inner/.git
         let gitfile = tmp.path().join(".git");
-        fs::write(&gitfile, format!("gitdir: inner/.git\n")).unwrap();
+        fs::write(&gitfile, "gitdir: inner/.git\n").unwrap();
 
         assert!(has_real_git_dir(tmp.path()));
     }

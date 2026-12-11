@@ -682,10 +682,7 @@ pub fn is_auth_url(url: &str) -> bool {
         Some(s) => s,
         None => return false,
     };
-    let authority = after_scheme
-        .split(|c: char| c == '/' || c == '?' || c == '#')
-        .next()
-        .unwrap_or("");
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
     // Strip optional port
     let host = authority.split(':').next().unwrap_or(authority);
     AUTH_DOMAINS.iter().any(|d| host.eq_ignore_ascii_case(d))
@@ -714,10 +711,7 @@ pub fn is_device_code_url(url: &str) -> bool {
         Some(pos) => &after_scheme[pos..],
         None => return false,
     };
-    let path = after_host
-        .split(|c: char| c == '?' || c == '#')
-        .next()
-        .unwrap_or(after_host);
+    let path = after_host.split(['?', '#']).next().unwrap_or(after_host);
     DEVICE_CODE_PATHS
         .iter()
         .any(|p| path.eq_ignore_ascii_case(p) || path.starts_with(&format!("{}/", p)))
@@ -821,13 +815,13 @@ pub fn url_dedup_key(url: &str) -> String {
         None => {
             // Non-https: fall back to stripping query string.
             return url
-                .find(|c| c == '?' || c == '#')
+                .find(['?', '#'])
                 .map_or_else(|| url.to_string(), |pos| url[..pos].to_string());
         }
     };
 
     let host = after_scheme
-        .split(|c: char| c == '/' || c == '?' || c == '#' || c == ':')
+        .split(['/', '?', '#', ':'])
         .next()
         .unwrap_or(after_scheme);
 
@@ -837,7 +831,7 @@ pub fn url_dedup_key(url: &str) -> String {
     }
 
     // Non-auth: keep scheme + host + path, strip query/fragment.
-    if let Some(pos) = url.find(|c| c == '?' || c == '#') {
+    if let Some(pos) = url.find(['?', '#']) {
         url[..pos].to_string()
     } else {
         url.to_string()

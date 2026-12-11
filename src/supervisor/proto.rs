@@ -293,7 +293,6 @@ fn handle(
                 tty: spec.tty,
                 cols: spec.cols,
                 rows: spec.rows,
-                ..ExecOptions::default()
             };
             let args: Vec<String> = spec.args.clone();
             let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -763,12 +762,7 @@ fn ensure_exec_session(ctx: &Ctx) -> Result<(), String> {
 }
 
 fn drain_session(h: &mut ExecHandle) {
-    loop {
-        match h.next_event(Some(Duration::ZERO)) {
-            Ok(Some(_)) => continue,
-            Ok(None) | Err(_) => break,
-        }
-    }
+    while let Ok(Some(_)) = h.next_event(Some(Duration::ZERO)) {}
 }
 
 fn attach_input(stream: &mut LocalStream, ctx: &Ctx, data: String) -> std::io::Result<()> {
@@ -912,6 +906,7 @@ fn sandbox_info(ctx: &Ctx) -> SandboxInfo {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn exec_buffered(
     stream: &mut LocalStream,
     ctx: &Ctx,
@@ -1899,9 +1894,11 @@ mod tests {
         )
         .unwrap();
 
-        let mut spec = ModifySpec::default();
-        spec.idle_timeout_secs = Some(120);
-        spec.max_duration_secs = Some(3600);
+        let mut spec = ModifySpec {
+            idle_timeout_secs: Some(120),
+            max_duration_secs: Some(3600),
+            ..Default::default()
+        };
         spec.labels.insert("b".to_string(), "2".to_string());
         apply_modify(&dir, &spec).unwrap();
 
