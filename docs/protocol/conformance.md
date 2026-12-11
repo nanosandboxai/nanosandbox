@@ -43,7 +43,7 @@ Each scenario is one JSON file in `sdk/conformance/scenarios/`:
 }
 ```
 
-`docker` and `docker_bridge` are protocol-declared but no frozen scenario advertises them, so the 35-scenario corpus is unchanged.
+`docker` and `docker_bridge` are protocol-declared but no frozen scenario advertises them, so the 35-scenario corpus is unchanged. They belong to protocol revision `1.1.0`: a real helper advertises them only when the client's `hello` offers `protocol_max` >= `1.1.0`, and omits them for a `1.0.0`-only peer (see [protocol.md §3](protocol.md#3-handshake-hello--version--capability)). The harness does not negotiate (it always answers `protocol: "1.0.0"` with the scenario's list), so a scenario that lists them advertises a combination a real helper never sends. The non-Rust SDKs currently send `protocol_max` `1.0.0`, so a real helper never shows them these capabilities.
 
 - `expect` is a **partial** request match: every field present must appear in the
   incoming request with an equal value. Omit to accept any request.

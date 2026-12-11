@@ -93,8 +93,8 @@ Clients gate optional verbs on these. The full set (`Capability::all()`):
 | `signal` | reserved — never advertised. `kill` accepts only `SIGTERM`/`SIGKILL` |
 | `wait` | blocking `wait` verb |
 | `exec_pty` | tty `exec_stream` + live stdin/`exec_resize` frames |
-| `docker` | helper advertises Docker-in-VM config support; clients gate on it. Container operations use `exec`; bridge networking needs `docker_bridge` |
-| `docker_bridge` | helper advertises Docker-in-VM bridge networking (Epic 8 Tier 2). Clients gate `docker.network: bridge` on it; without it use `host`. Advertised only when the installed libkrunfw carries the `libkrunfw.docker-netfilter` marker. `docker.runtime` must be `dockerd`, `storage_driver` `overlay2`/`vfs`, `network` `host`/`bridge`, `data_size_bytes` >= 1 GiB, `socket` under `/run` or `/var/run`; other values are rejected |
+| `docker` | helper advertises Docker-in-VM config support; clients gate on it. Container operations use `exec`; bridge networking needs `docker_bridge`. Advertised only on a `1.1.0` hello (see below). |
+| `docker_bridge` | helper advertises Docker-in-VM bridge networking (Epic 8 Tier 2). Clients gate `docker.network: bridge` on it; without it use `host`. Advertised only when the installed libkrunfw carries the `libkrunfw.docker-netfilter` marker. `docker.runtime` must be `dockerd`, `storage_driver` `overlay2`/`vfs`, `network` `host`/`bridge`, `data_size_bytes` >= 1 GiB, `socket` under `/run` or `/var/run`; other values are rejected. Like `docker`, it also needs a `1.1.0` hello (see below). |
 
 **Unknown capabilities.** A helper may advertise capabilities newer than the
 client. Clients MUST tolerate unknown capability strings in `hello_ok` and

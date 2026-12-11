@@ -227,7 +227,8 @@ Tier 1 has no default bridge. Containers must use `docker run --network host
 image builds `docker build --network host ...`: without it a `RUN` step fails
 with `network bridge not found`. Docker's default bridge requires the Tier-2
 kernel. With a helper that advertises the
-`docker_bridge` capability, set `docker.network: bridge` and Docker starts with
+`docker_bridge` capability (advertised, like `docker`, only on a protocol
+`1.1.0` hello; see `docs/protocol/protocol.md`), set `docker.network: bridge` and Docker starts with
 its default `docker0` bridge, iptables/NAT, and IPv4 forwarding (the exec-agent
 enables the bridge sysctls at boot, and passes no networking flags to
 `dockerd`: an `mtu` comes only from `daemon.json`, since a duplicate `--mtu`

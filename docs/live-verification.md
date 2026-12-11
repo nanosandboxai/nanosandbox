@@ -200,7 +200,8 @@ Observed inside the microVM:
 
 Tier 1 has no default bridge; use `--network host` for containers that need
 outbound networking. Tier 2 bridge/NAT networking is implemented (Epic 8);
-gate it on the `docker_bridge` capability and set `docker.network: bridge`.
+gate it on the `docker_bridge` capability (advertised only on a protocol `1.1.0`
+hello) and set `docker.network: bridge`.
 A live bridge-mode VM test remains opt-in:
 
 ```bash
