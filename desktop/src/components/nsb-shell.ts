@@ -50,7 +50,7 @@ import type { NsbSettings } from "./nsb-settings";
 import "./nsb-app-toaster";
 import { pickManifest } from "./nsb-import-sheet";
 import { attentionMessage, bannerStyles, errorBanner, incompatibleMessage, type BannerAction } from "./shell-banner";
-import { openHelperLog, repairConfirm, restartConfirm, runRuntimeAction, type RuntimeAction, type RuntimeConfirm } from "../runtime-actions";
+import { openHelperLog, repairConfirm, restartConfirm, runRuntimeAction, takeManualRestart, type RuntimeAction, type RuntimeConfirm } from "../runtime-actions";
 import { renderRuntimeConfirm } from "./runtime-confirm";
 import { settings } from "../settings";
 import { setHostLimits } from "../validation";
@@ -560,7 +560,8 @@ export class NsbShell extends LitElement {
     setCurrentRuntimeState(next);
     if (next.kind !== "Running") return;
     if (isRecovery(prev, next)) {
-      notify({ tone: "success", title: "Runtime restarted", source: "runtime" });
+      // A manual Restart / Repair says how it ended itself.
+      if (!takeManualRestart()) notify({ tone: "success", title: "Runtime restarted", source: "runtime" });
       window.dispatchEvent(new Event(RUNTIME_RESTARTED_EVENT));
     }
     if (!this.bootstrap) void this.load();

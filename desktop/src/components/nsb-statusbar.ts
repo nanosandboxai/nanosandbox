@@ -7,6 +7,7 @@ import type { RuntimeState } from "../ipc/bindings/RuntimeState";
 import { isStarting } from "../runtime-state";
 import { runtimeChip } from "../runtime-actions";
 import { openSettings } from "../errors";
+import "@nanosandbox/ui/button";
 import { gibShort, majorMinor } from "../format";
 
 export type ConnectionState = "connecting" | "connected" | "incompatible" | "unavailable";
@@ -75,30 +76,18 @@ export class NsbStatusbar extends LitElement {
       display: flex;
       gap: 16px;
     }
-    .rt {
-      all: unset;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      height: 24px;
-      margin: 0 -6px;
-      padding: 0 6px;
-      border-radius: 4px;
-      /* The bar's own colour: it stays dark in both themes. */
-      color: inherit;
-      cursor: pointer;
-      transition: background var(--motion-fast, 120ms) var(--ease-standard, ease);
+    /* The kit's ghost button (states, focus ring, hover layer); the bar is
+       dark in both themes, so the button takes the bar's text colour and
+       the bar's mono type. */
+    nsb-button.rt {
+      --text-subtle: var(--text-muted);
+      margin-left: -8px;
     }
-    .rt:hover {
-      background: var(--bg-elevated);
-      color: var(--text);
+    nsb-button.rt.e {
+      --text-subtle: var(--err);
     }
-    .rt:focus-visible {
-      outline: 2px solid var(--border-focus);
-      outline-offset: -2px;
-    }
-    .rt.e {
-      color: var(--err);
+    nsb-button.rt::part(control) {
+      font: 11px var(--mono);
     }
     .dot {
       flex: none;
@@ -159,15 +148,16 @@ export class NsbStatusbar extends LitElement {
     const host = this.bootstrap?.host;
     return html`
       <span class="runtime">
-        <button
+        <nsb-button
           class="rt ${DOT[chip.tone]}"
-          data-state=${state}
+          variant="ghost"
+          size="sm"
+          data-runtime=${state}
           title="Open Runtime & storage"
-          aria-label=${`Runtime: ${chip.label}. Open Runtime & storage`}
+          label=${`Runtime: ${chip.label}. Open Runtime & storage`}
           @click=${() => openSettings("storage")}
+          ><span slot="icon" class="dot ${DOT[chip.tone]}"></span>${chip.label}</nsb-button
         >
-          <span class="dot ${DOT[chip.tone]}"></span>${chip.label}
-        </button>
         ${this.renderVersion()}
       </span>
       ${this.running === null

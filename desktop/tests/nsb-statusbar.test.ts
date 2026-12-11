@@ -27,10 +27,10 @@ describe("nsb-statusbar", () => {
     expect(t).not.toContain("protocol 1.0.0");
     expect(t).toContain("RAM 8/16 GB");
     expect(el.shadowRoot?.querySelector(".dot")?.className).toBe("dot ");
-    const chip = el.shadowRoot?.querySelector<HTMLButtonElement>("button.rt");
-    expect(chip?.dataset.state).toBe("connected");
+    const chip = el.shadowRoot?.querySelector<HTMLElement>("nsb-button.rt");
+    expect(chip?.dataset.runtime).toBe("connected");
     expect(chip?.textContent?.trim()).toBe("Running");
-    expect(chip?.getAttribute("aria-label")).toBe("Runtime: Running. Open Runtime & storage");
+    expect(chip?.getAttribute("label")).toBe("Runtime: Running. Open Runtime & storage");
     const meters = [...(el.shadowRoot?.querySelectorAll(".meter i") ?? [])].map((i) => i.getAttribute("style"));
     expect(meters).toEqual(["width:0%", "width:50%"]);
     el.remove();
@@ -54,7 +54,7 @@ describe("nsb-statusbar", () => {
     const el = await mount();
     el.error = { code: "RuntimeUnavailable", message: "no helper" };
     await el.updateComplete;
-    expect(el.shadowRoot?.querySelector("button.rt")?.textContent?.trim()).toBe("Unavailable");
+    expect(el.shadowRoot?.querySelector("nsb-button.rt")?.textContent?.trim()).toBe("Unavailable");
     expect(el.shadowRoot?.querySelector(".rt .dot")?.className).toBe("dot e");
     el.remove();
   });
@@ -63,7 +63,7 @@ describe("nsb-statusbar", () => {
     const el = await mount();
     el.bootstrap = bootstrapFixture({ protocol_version: "2.1.0", compatible: false });
     await el.updateComplete;
-    expect(el.shadowRoot?.querySelector("button.rt")?.textContent?.trim()).toBe("Incompatible");
+    expect(el.shadowRoot?.querySelector("nsb-button.rt")?.textContent?.trim()).toBe("Incompatible");
     expect(el.shadowRoot?.querySelector(".rt .dot")?.className).toBe("dot w");
     el.remove();
   });
@@ -71,7 +71,7 @@ describe("nsb-statusbar", () => {
   it("the_chip_follows_the_runtime_state_and_opens_runtime_and_storage", async () => {
     const el = await mount();
     el.bootstrap = bootstrapFixture();
-    const chip = () => el.shadowRoot?.querySelector<HTMLButtonElement>("button.rt");
+    const chip = () => el.shadowRoot?.querySelector<HTMLElement>("nsb-button.rt");
     const cases: [RuntimeState, string, string][] = [
       [{ kind: "Starting" }, "Starting", "dot i"],
       [{ kind: "Running" }, "Running", "dot "],

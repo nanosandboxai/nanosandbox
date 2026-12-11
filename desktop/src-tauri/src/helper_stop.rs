@@ -27,9 +27,11 @@ pub const STOP_GRACE: Duration = Duration::from_secs(5);
 /// The same, when the app quits (it should not hang on the way out).
 pub const QUIT_GRACE: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_millis(50);
-/// How long [`other_clients`] waits for connections that just closed (the
-/// helper drops a connection when it reads its end).
-const CLIENTS_SETTLE: Duration = Duration::from_millis(400);
+/// The most [`other_clients`] may take, `lsof` runs and the wait for
+/// connections that just closed (the helper drops a connection when it
+/// reads its end) included.
+pub const CLIENTS_DEADLINE: Duration = Duration::from_secs(1);
+const LSOF: &str = "/usr/sbin/lsof";
 
 /// Finds and stops the helper on a socket (faked in tests).
 pub trait Stopper: Sync {
@@ -194,31 +196,75 @@ fn signal_stop(socket: &Path, term_grace: Duration) -> Result<(), ApiError> {
 /// socket's path (plus its listening socket), and this app's own client
 /// sockets name the helper's end they connect to (`->0x…`). Polls briefly:
 /// a connection that just closed (the one [`peer_pid`] made) lingers until
-/// the helper reads its end. `None` when `lsof` is missing or shows nothing
-/// for the helper, and always on Linux (its `lsof` does not show the peer of
-/// a Unix socket): the quit policy then leaves the helper running.
+/// the helper reads its end. Bounded by [`CLIENTS_DEADLINE`] in all (it runs
+/// while the app quits): `lsof` gets `-b` (no blocking kernel calls) and is
+/// killed when time runs out. `None` when `lsof` is missing, too slow or
+/// shows nothing for the helper, and always on Linux (its `lsof` does not
+/// show the peer of a Unix socket): the quit policy then leaves the helper
+/// running.
 pub fn other_clients(socket: &Path, helper_pid: i32) -> Option<usize> {
     if !cfg!(target_os = "macos") {
         return None;
     }
+    other_clients_with(Path::new(LSOF), socket, helper_pid, CLIENTS_DEADLINE)
+}
+
+/// [`other_clients`] with the `lsof` program and the time budget as seams.
+fn other_clients_with(
+    lsof: &Path,
+    socket: &Path,
+    helper_pid: i32,
+    budget: Duration,
+) -> Option<usize> {
     let me = std::process::id() as i32;
-    let deadline = Instant::now() + CLIENTS_SETTLE;
+    let deadline = Instant::now() + budget;
     loop {
-        let out = std::process::Command::new("/usr/sbin/lsof")
-            .args(["-nP", "-w", "-a", "-U", "-F", "pfdn", "-p"])
-            .arg(format!("{helper_pid},{me}"))
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
+        let mut cmd = std::process::Command::new(lsof);
+        cmd.args(["-b", "-nP", "-w", "-a", "-U", "-F", "pfdn", "-p"])
+            .arg(format!("{helper_pid},{me}"));
         // lsof exits 1 when a listed pid has no matching file: read anyway.
-        let text = String::from_utf8_lossy(&out.stdout);
+        let text = run_until(cmd, deadline)?;
         let n = count_other_clients(&text, socket, helper_pid, me)?;
-        if n == 0 || Instant::now() >= deadline {
+        if n == 0 || Instant::now() + Duration::from_millis(100) >= deadline {
             return Some(n);
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Run `cmd` and return its stdout, or `None` when it cannot start or has
+/// not exited by `deadline` (it is killed and reaped).
+fn run_until(mut cmd: std::process::Command, deadline: Instant) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    // Read on a thread so a full pipe never stalls the child.
+    let reader = std::thread::spawn(move || {
+        let mut out = String::new();
+        stdout.read_to_string(&mut out).map(|_| out)
+    });
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL),
+            Ok(None) | Err(_) => {
+                if let Err(e) = child.kill() {
+                    eprintln!("nanosb-desktop: cannot stop a slow lsof: {e}");
+                }
+                if let Err(e) = child.wait() {
+                    eprintln!("nanosb-desktop: cannot reap lsof: {e}");
+                }
+                return None;
+            }
+        }
+    }
+    reader.join().ok()?.ok()
 }
 
 /// Parse `lsof -F pfdn` output (see [`other_clients`]): the helper's sockets
@@ -348,6 +394,61 @@ mod tests {
         assert_eq!(other_clients(&socket, me), Some(1));
         child.kill().unwrap();
         child.wait().unwrap();
+    }
+
+    /// A script standing in for `lsof`.
+    fn fake_lsof(dir: &Path, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join("lsof");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_slow_lsof_is_killed_and_counts_as_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let lsof = fake_lsof(dir.path(), "exec sleep 30");
+        let t = Instant::now();
+        let n = other_clients_with(
+            &lsof,
+            Path::new("/h/helper.sock"),
+            10,
+            Duration::from_millis(300),
+        );
+        assert_eq!(n, None, "unknown: the helper is left running");
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn lsof_output_is_read_through_the_seam() {
+        let dir = tempfile::tempdir().unwrap();
+        let lsof = fake_lsof(
+            dir.path(),
+            "printf 'p10\\nf3\\nd0xa\\nn/h/helper.sock\\nf4\\nd0xb\\nn/h/helper.sock\\n'",
+        );
+        let t = Instant::now();
+        let n = other_clients_with(
+            &lsof,
+            Path::new("/h/helper.sock"),
+            10,
+            Duration::from_millis(500),
+        );
+        assert_eq!(n, Some(1), "one connection that is not ours");
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "bounded while it polls"
+        );
+        // Missing program: unknown.
+        assert_eq!(
+            other_clients_with(
+                &dir.path().join("none"),
+                Path::new("/h/helper.sock"),
+                10,
+                Duration::from_millis(200)
+            ),
+            None
+        );
     }
 
     #[test]

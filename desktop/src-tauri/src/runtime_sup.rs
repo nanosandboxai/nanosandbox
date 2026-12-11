@@ -164,6 +164,8 @@ struct Sup {
     shown: HashSet<String>,
     /// The helper this app started, if it still serves (pid checked on use).
     owned: Option<Owned>,
+    /// The pid of the helper the current start spawned (from the spawner).
+    spawned_pid: Option<i32>,
     /// When the runtime last came back after a restart (ms since the epoch).
     last_restart_ms: Option<u64>,
     /// The app is quitting: no more checks, restarts or repairs.
@@ -199,6 +201,7 @@ impl RuntimeMonitor {
                 pending: None,
                 shown: HashSet::new(),
                 owned: None,
+                spawned_pid: None,
                 last_restart_ms: None,
                 quitting: false,
             }),
@@ -659,13 +662,18 @@ impl RuntimeMonitor {
         self.record(&result.clone().map_err(|f| f.error), |u| hooks.update(u));
         match result {
             Ok(status) => {
-                if status.source != RuntimeSource::Running {
-                    // This app just started it: remember which process.
-                    let pid = deps.stopper.serving_pid(&self.cfg.helper_socket);
-                    self.sup().owned = pid.map(|pid| Owned {
-                        pid,
-                        source: status.source,
-                    });
+                {
+                    let mut sup = self.sup();
+                    let spawned = sup.spawned_pid.take();
+                    if status.source != RuntimeSource::Running {
+                        // This app just started it: remember the child it
+                        // spawned (never a pid read off the socket). Quit
+                        // and `info` check that it still serves.
+                        sup.owned = spawned.map(|pid| Owned {
+                            pid,
+                            source: status.source,
+                        });
+                    }
                 }
                 let pending = self.sup().pending.take();
                 if let Some(done) = pending {
@@ -700,6 +708,7 @@ impl RuntimeMonitor {
                 HEALTH_INTERVAL
             }
             Err(failure) => {
+                self.sup().spawned_pid = None;
                 let pending = self.sup().pending.take();
                 // A fresh install has nothing to put back: count the failure.
                 if let Some(done) = pending.filter(|d| !d.replaced.is_empty()) {
@@ -785,6 +794,10 @@ impl Progress for StartProgress<'_> {
         if !quiet {
             self.mon.set_state(RuntimeState::Starting, self.hooks);
         }
+    }
+
+    fn spawned(&self, helper: &runtime_mgr::SpawnedHelper) {
+        self.mon.sup().spawned_pid = helper.pid();
     }
 
     fn preflight(&self, report: &preflight::Report) {

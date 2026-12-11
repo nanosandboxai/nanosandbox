@@ -307,17 +307,21 @@ exit that ends Tauri's event loop: `RunEvent::Exit`) supervision ends and the
 helper is stopped only if **all** of these hold; otherwise it keeps running
 for the CLI, TUI and SDKs:
 
-- this app started it — the socket's peer is still the pid the app started
-  (a helper another front end started, or one that replaced the app's own, is
-  never stopped);
+- this app started it — the socket's peer is still the pid of the child the
+  app spawned (a helper another front end started, or one that replaced the
+  app's own, is never stopped). After the app restarts a helper someone else
+  started (Restart runtime, or a restart after it died), the new helper is
+  the app's own; the sandbox and client checks below still apply;
 - no sandbox runs on this `$NANOSB_HOME` (the same disk scan as R2);
 - no other client is connected. The protocol has no client count, so the app
   reads the sockets (`helper_stop::other_clients`): on macOS `lsof` lists the
   helper's sockets bound to `helper.sock` (one per connection plus the
   listening one) and the app's own client sockets, which name the helper end
   they are connected to; whatever is left belongs to another process (the
-  CLI, TUI, an SDK, another app instance). On Linux, or when `lsof` shows
-  nothing, this is **unknown** and the helper is left running.
+  CLI, TUI, an SDK, another app instance). `lsof` runs with `-b` and the
+  whole check gets 1 s; a slower `lsof` is killed. On Linux, or when `lsof`
+  shows nothing or runs out of time, this is **unknown** and the helper is
+  left running.
 
 The stop is the same peer-pid `SIGTERM` as Restart runtime with a 1 s grace
 (then `SIGKILL`). A check, restart or repair still in progress gets 2 s;

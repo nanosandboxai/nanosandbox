@@ -7,7 +7,7 @@ import { openScreen } from "./support/app";
 
 const statusbar = (page: Page) => page.locator("nsb-statusbar");
 const toasts = (page: Page) => page.locator("nsb-toaster nsb-toast");
-const chip = (page: Page) => statusbar(page).locator("button.rt");
+const chip = (page: Page) => statusbar(page).locator("nsb-button.rt");
 
 test("a_dying_helper_comes_back_with_a_toast", async ({ page }) => {
   await openScreen(page, "sb");

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { errorText, unavailableSentence } from "../src/errors";
 import { isRecovery, isStarting, setCurrentRuntimeState } from "../src/runtime-state";
-import { repairConfirm, restartConfirm, runtimeChip } from "../src/runtime-actions";
+import { repairConfirm, restartConfirm, runtimeChip, takeManualRestart } from "../src/runtime-actions";
 import { connectionState } from "../src/components/nsb-statusbar";
 import { attentionMessage } from "../src/components/shell-banner";
 
@@ -69,6 +69,7 @@ describe("runtime controls", () => {
     expect(one?.body).toContain("1 sandbox is running. They keep running; their terminals and log views reconnect");
     expect(restartConfirm(3)?.body).toContain("3 sandboxes are running.");
     expect(one?.confirm).toBe("Restart runtime");
+    expect(takeManualRestart(), "no manual action: automatic").toBe(false);
     expect(repairConfirm()).toMatchObject({ action: "repair", heading: "Repair the installation?", confirm: "Repair installation" });
   });
 });

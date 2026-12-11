@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { bootstrapFixture, setPlatform } from "./fixtures";
+import { takeManualRestart } from "../src/runtime-actions";
 import type { ApiError } from "../src/ipc/bindings/ApiError";
 import type { AppBootstrap } from "../src/ipc/bindings/AppBootstrap";
 
@@ -123,7 +124,11 @@ function text(el: HTMLElement): string {
 }
 
 describe("nsb-shell", () => {
-  beforeEach(() => setPlatform("mac"));
+  beforeEach(() => {
+    setPlatform("mac");
+    // Forget an earlier test's manual Restart / Repair (its toast window).
+    takeManualRestart(Number.NEGATIVE_INFINITY);
+  });
 
   it("shows_incompatible_banner", async () => {
     boot.next = bootstrapFixture({ runtime_version: "2.1.4", protocol_version: "2.1.0", compatible: false });
@@ -282,6 +287,29 @@ describe("nsb-shell", () => {
     expect(restarted()).toBe(before + 1);
     expect(reattached).toBe(1);
     window.removeEventListener("nsb-runtime-restarted", onRestarted);
+    el.remove();
+  });
+
+  it("a_manual_restart_says_so_once_not_twice", async () => {
+    boot.next = bootstrapFixture();
+    boot.runtimeCalls = [];
+    boot.sandboxes = [];
+    const restarted = () => noticeStore.items.filter((n) => n.title === "Runtime restarted").length;
+    const el = await mount();
+    el.applyRuntimeState({ kind: "NeedsAttention", reason: "Runtime helper exited.", log_line: null });
+    await el.updateComplete;
+    const before = restarted();
+    el.shadowRoot?.querySelector<HTMLButtonElement>(".banner button")?.click();
+    await vi.waitFor(() => expect(boot.runtimeCalls).toEqual(["restart"]));
+    await vi.waitFor(() => expect(restarted()).toBe(before + 1));
+    // The state event trails the reply: no second toast.
+    el.applyRuntimeState({ kind: "Restarting", attempt: 1 });
+    el.applyRuntimeState({ kind: "Running" });
+    expect(restarted()).toBe(before + 1);
+    // A later automatic restart still says so.
+    el.applyRuntimeState({ kind: "Restarting", attempt: 1 });
+    el.applyRuntimeState({ kind: "Running" });
+    expect(restarted()).toBe(before + 2);
     el.remove();
   });
 

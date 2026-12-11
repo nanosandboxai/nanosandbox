@@ -234,6 +234,8 @@ pub fn run() {
             }
             // Decision R1: stop the helper only if this app started it and
             // nothing else uses it (runtime_sup::RuntimeMonitor::quit).
+            // Any future updater restart (`AppHandle::restart`) exits without
+            // this event: it must call `commands::runtime::on_exit` first.
             if matches!(event, tauri::RunEvent::Exit) {
                 commands::runtime::on_exit(app);
             }

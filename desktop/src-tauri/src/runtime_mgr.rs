@@ -87,6 +87,8 @@ pub trait Progress {
     fn slow(&self) {}
     /// The pre-flight checks found something (fixed, or to show once).
     fn preflight(&self, _report: &preflight::Report) {}
+    /// A helper was started (its pid, when the spawner knows it).
+    fn spawned(&self, _helper: &SpawnedHelper) {}
 }
 
 /// A [`Progress`] that ignores everything.
@@ -129,14 +131,29 @@ pub trait Spawner {
     fn spawn(&self, exe: &Path, socket: &Path, log: &Path) -> io::Result<SpawnedHelper>;
 }
 
-/// What [`ensure_with`] can learn about a helper it started: whether it has
-/// exited (and how). A helper that keeps running reports nothing.
+/// What [`ensure_with`] can learn about a helper it started: its pid (when
+/// the spawner knows it) and whether it has exited (and how). A helper that
+/// keeps running reports nothing.
 #[derive(Debug, Clone, Default)]
 pub struct SpawnedHelper {
     exit: Arc<Mutex<Option<String>>>,
+    pid: Option<i32>,
 }
 
 impl SpawnedHelper {
+    /// A helper started as process `pid`.
+    pub fn with_pid(pid: i32) -> Self {
+        Self {
+            pid: Some(pid),
+            ..Self::default()
+        }
+    }
+
+    /// The started process's pid, if known.
+    pub fn pid(&self) -> Option<i32> {
+        self.pid
+    }
+
     /// Record that the helper exited (`how`: e.g. `exit status: 1`).
     pub fn mark_exited(&self, how: String) {
         *self.exit.lock().unwrap_or_else(|p| p.into_inner()) = Some(how);
@@ -312,6 +329,7 @@ pub fn ensure_progress(
             exe.display()
         )))
     })?;
+    progress.spawned(&child);
 
     let started = std::time::Instant::now();
     let deadline = started + cfg.spawn_wait;
@@ -601,7 +619,12 @@ impl Spawner for DetachedSpawner {
             });
         }
         let mut child = cmd.spawn()?;
-        let spawned = SpawnedHelper::default();
+        // `setsid` in the child, no fork after it: this pid is the helper's.
+        let spawned = match i32::try_from(child.id()) {
+            Ok(pid) => SpawnedHelper::with_pid(pid),
+            // Outside pid_t (cannot happen): unknown, so never "owned".
+            Err(_) => SpawnedHelper::default(),
+        };
         let exited = spawned.clone();
         // Reap it if it exits while the app runs (and say how); after the app
         // quits it is re-parented to init.

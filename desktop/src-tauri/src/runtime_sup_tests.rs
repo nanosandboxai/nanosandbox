@@ -57,6 +57,8 @@ impl Spawner for FakeSpawner {
             Next::Start(v) => {
                 let h = FakeHelper::bind(socket.to_path_buf(), PROTOCOL_VERSION, v);
                 self.running.lock().unwrap().push(h);
+                // The "child" is the fake helper: the pid the fake stopper serves.
+                return Ok(SpawnedHelper::with_pid(FAKE_PID));
             }
             Next::Fail(line) => {
                 use std::io::Write;
@@ -800,5 +802,31 @@ fn info_reports_the_last_restart_and_the_log() {
     assert!(
         info.started_by_app,
         "the restarted helper is the app's own too"
+    );
+}
+
+#[test]
+fn a_helper_without_a_known_child_pid_is_not_owned() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = cfg(dir.path());
+    c.spawn_wait = Duration::from_secs(5);
+    let mon = RuntimeMonitor::new(c);
+    // SlowSpawner reports no pid: the app cannot tell its child serves.
+    let sp = SlowSpawner::default();
+    let st = FakeStopper {
+        others: Some(0),
+        ..FakeStopper::default()
+    };
+    let hooks = RecHooks::default();
+    mon.check(&Deps {
+        spawner: &sp,
+        stopper: &st,
+        hooks: &hooks,
+    });
+    assert_eq!(mon.state(), RuntimeState::Running);
+    assert!(!mon.info(&st).started_by_app);
+    assert_eq!(
+        mon.quit(&st),
+        QuitOutcome::Left("this app did not start it".into())
     );
 }

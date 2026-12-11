@@ -1,10 +1,12 @@
 // The runtime's controls, shared by the status banner (NeedsAttention) and
 // Settings → Runtime & storage: Restart runtime (asks first while sandboxes
 // run: they keep running, but their terminals and log views reconnect),
-// Repair installation (always asks) and Open helper log. Failures go to
-// `notifyError`; a restart that ends well says "Runtime restarted" through
-// the state event (nsb-shell), not here.
+// Repair installation (always asks) and Open helper log. A manual action
+// says how it ended itself ("Runtime restarted" / "Installation repaired",
+// or `notifyError`); the shell's own "Runtime restarted" toast is for
+// automatic restarts only (`takeManualRestart`).
 import { notifyError } from "./errors";
+import { notify } from "./notices";
 import { runtimeLogOpen, runtimeRepair, runtimeRestart } from "./ipc/client";
 import type { RuntimeState } from "./ipc/bindings/RuntimeState";
 
@@ -44,12 +46,32 @@ export function repairConfirm(): RuntimeConfirm {
   };
 }
 
+/** How long after a manual action its Restarting → Running still counts as manual (the state event may trail the reply). */
+const MANUAL_GRACE_MS = 3000;
+/** Until when a recovery is the manual action's (Infinity while it runs). */
+let manualUntil = 0;
+
+/**
+ * Whether the recovery the shell just saw came from a manual Restart /
+ * Repair (which says so itself); consumes it, so a later automatic restart
+ * still gets its toast.
+ */
+export function takeManualRestart(now: number = Date.now()): boolean {
+  if (now >= manualUntil) return false;
+  manualUntil = 0;
+  return true;
+}
+
 /** Run `action`; false when it failed (already notified). */
 export async function runRuntimeAction(action: RuntimeAction): Promise<boolean> {
+  manualUntil = Number.POSITIVE_INFINITY;
   try {
     await (action === "restart" ? runtimeRestart() : runtimeRepair());
+    if (manualUntil !== 0) manualUntil = Date.now() + MANUAL_GRACE_MS;
+    notify({ tone: "success", title: action === "restart" ? "Runtime restarted" : "Installation repaired", source: "runtime" });
     return true;
   } catch (err) {
+    manualUntil = 0;
     notifyError(action === "restart" ? "Could not restart the runtime" : "Could not repair the installation", err, { source: "runtime" });
     return false;
   }
