@@ -108,8 +108,8 @@ pub async fn validate_runtime_prerequisites_detailed() -> ValidationResult {
     {
         let mut result = ValidationResult::default();
         result.add_error(
-            "Platform",
-            format!("Unsupported platform: {}", std::env::consts::OS),
+            "vm-driver",
+            "Platform not supported: no VM driver for Windows yet",
             None,
         );
         result

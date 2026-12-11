@@ -908,7 +908,7 @@ struct SandboxState {
 /// the pure-Rust `ImageManager`, eliminating the buildah dependency entirely.
 pub struct LibkrunRuntime {
     /// Tracked sandboxes by ID (behind Mutex for interior mutability,
-    /// so RuntimeBackend can call create/destroy with &self)
+    /// so VmDriver can call create/destroy with &self)
     sandboxes: std::sync::Mutex<HashMap<String, SandboxState>>,
 }
 
@@ -1402,7 +1402,7 @@ impl LibkrunRuntime {
     }
 }
 
-// Public API matching the RuntimeBackend interface
+// Public API backing the VmDriver trait
 impl LibkrunRuntime {
     /// Dynamically forward a guest port to the same host port via gvproxy.
     pub fn guest_ip(&self, _id: &str) -> Option<String> {

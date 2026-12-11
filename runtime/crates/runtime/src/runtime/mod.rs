@@ -10,6 +10,7 @@
 //! The runtime is a pure VM engine. Gateway communication, SSH setup, and
 //! orchestration logic belong in the sandbox layer.
 
+pub mod driver;
 pub mod sandbox;
 pub mod validation;
 
@@ -17,26 +18,32 @@ pub use validation::{
     validate_runtime_prerequisites, validate_runtime_prerequisites_detailed, ValidationResult,
 };
 
-// libkrun FFI bindings — libkrun-sys rlib on all platforms
+// libkrun FFI bindings, libkrun backend and gvproxy networking (Unix only)
+#[cfg(unix)]
 mod ffi;
-
-// libkrun runtime backend
+#[cfg(unix)]
 mod libkrun;
-
-// gvproxy networking (Unix only — uses Unix sockets)
+#[cfg(unix)]
 pub(crate) mod gvproxy;
 
+#[cfg(unix)]
 pub use self::libkrun::{handle_boot_vm_subprocess, BootVmRequest, LibkrunRuntime};
 
+#[cfg(unix)]
 pub use self::gvproxy::GvproxyManager;
+
+pub use self::driver::{detect_driver, VmDriver};
+
+/// Default guest IP inside the gvproxy network stack.
+pub(crate) const DEFAULT_GUEST_IP: &str = "192.168.127.2";
 
 /// Check if gvproxy is available on this system.
 pub fn gvproxy_available() -> bool {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(unix)]
     {
         gvproxy::GvproxyManager::is_available()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(unix))]
     {
         false
     }
@@ -44,130 +51,19 @@ pub fn gvproxy_available() -> bool {
 
 use crate::config::{ConsoleSpec, ExtraMount, SandboxConfig};
 use crate::error::Result;
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-use crate::error::Error;
 use std::path::Path;
-use tracing::info;
-
-/// Runtime backend enum — pure VM engine.
-///
-/// All platforms use the same backend:
-/// - Linux/macOS: `Libkrun` (direct FFI via libkrun C API)
-pub enum RuntimeBackend {
-    Libkrun(LibkrunRuntime),
-}
-
-impl RuntimeBackend {
-    pub fn name(&self) -> &str {
-        match self {
-            RuntimeBackend::Libkrun(_) => "libkrun",
-        }
-    }
-
-    pub async fn create(
-        &self,
-        id: &str,
-        config: &SandboxConfig,
-        bundle_path: Option<&Path>,
-    ) -> Result<()> {
-        match self {
-            RuntimeBackend::Libkrun(r) => r.create(id, config, bundle_path).await,
-        }
-    }
-
-    pub async fn start(&self, id: &str) -> Result<()> {
-        match self {
-            RuntimeBackend::Libkrun(r) => r.start(id).await,
-        }
-    }
-
-    /// Start the VM in next mode with console fds and extra mounts.
-    pub async fn start_next(
-        &self,
-        id: &str,
-        console: Option<ConsoleSpec>,
-        extra_mounts: Vec<ExtraMount>,
-    ) -> Result<()> {
-        match self {
-            RuntimeBackend::Libkrun(r) => r.start_next(id, console, extra_mounts).await,
-        }
-    }
-
-    /// Dynamically forward a guest port to the same host port via gvproxy.
-    pub fn expose_port(&self, id: &str, port: u16) -> std::result::Result<(), String> {
-        self.expose_port_to(id, port, gvproxy::GUEST_IP)
-    }
-
-    /// Forward a guest port to an explicit remote host inside the guest stack.
-    pub fn expose_port_to(
-        &self,
-        id: &str,
-        port: u16,
-        remote_host: &str,
-    ) -> std::result::Result<(), String> {
-        match self {
-            RuntimeBackend::Libkrun(r) => r.expose_port_to(id, port, remote_host),
-        }
-    }
-
-    /// Get the guest IP address for a sandbox.
-    pub fn guest_ip(&self, id: &str) -> Option<String> {
-        match self {
-            RuntimeBackend::Libkrun(r) => r.guest_ip(id),
-        }
-    }
-
-    pub fn is_vm_running(&self, id: &str) -> bool {
-        match self {
-            RuntimeBackend::Libkrun(r) => r.is_vm_running(id),
-        }
-    }
-
-    pub fn vm_pid(&self, id: &str) -> Option<i32> {
-        match self {
-            RuntimeBackend::Libkrun(r) => r.vm_pid(id),
-        }
-    }
-
-    pub fn vm_exit_code(&self, id: &str) -> Option<i32> {
-        match self {
-            RuntimeBackend::Libkrun(r) => r.vm_exit_code(id),
-        }
-    }
-
-    pub async fn stop(&self, id: &str) -> Result<()> {
-        match self {
-            RuntimeBackend::Libkrun(r) => r.stop(id).await,
-        }
-    }
-
-    pub async fn destroy(&self, id: &str) -> Result<()> {
-        match self {
-            RuntimeBackend::Libkrun(r) => r.destroy(id).await,
-        }
-    }
-}
-
-/// Detect and create the runtime for the current platform
-pub async fn detect_runtime() -> Result<RuntimeBackend> {
-    info!("Initializing libkrun FFI runtime - direct VM management");
-    let runtime = LibkrunRuntime::new().await?;
-    info!("Using libkrun FFI runtime");
-    Ok(RuntimeBackend::Libkrun(runtime))
-}
 
 /// Runtime wrapper — pure VM engine.
 ///
 /// The runtime manages VM lifecycle (create, start, stop, exec).
 /// Gateway communication, SSH, and orchestration belong in the sandbox layer.
 pub struct Runtime {
-    backend: RuntimeBackend,
+    backend: Box<dyn VmDriver>,
 }
 
 impl Runtime {
     pub async fn new() -> Result<Self> {
-        let backend = detect_runtime().await?;
+        let backend = detect_driver().await?;
         Ok(Self { backend })
     }
 
@@ -204,7 +100,7 @@ impl Runtime {
 
     /// Dynamically forward a guest port to the same host port via gvproxy.
     pub fn expose_port(&self, id: &str, port: u16) -> std::result::Result<(), String> {
-        self.backend.expose_port(id, port)
+        self.backend.expose_port_to(id, port, DEFAULT_GUEST_IP)
     }
 
     /// Forward a guest port to an explicit remote host inside the guest stack.

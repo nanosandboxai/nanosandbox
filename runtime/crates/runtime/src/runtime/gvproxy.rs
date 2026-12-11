@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 /// Guest IP address assigned by gvproxy DHCP.
-pub const GUEST_IP: &str = "192.168.127.2";
+pub const GUEST_IP: &str = super::DEFAULT_GUEST_IP;
 
 /// Build the JSON body for a gvproxy `/services/forwarder/expose` request.
 fn forward_body(host_port: u16, remote_host: &str, guest_port: u16, protocol: &str) -> String {
