@@ -1061,11 +1061,12 @@ mod cli {
 
     /// Wait until the sandbox's supervisor reports a terminal state. Returns
     /// `false` if it is still running at the deadline.
-    async fn wait_supervisor_stopped(
-        client: &crate::supervisor::client::SupervisorClient,
-        timeout_secs: u64,
-    ) -> bool {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    ///
+    /// Bounded by [`crate::supervisor::GRACEFUL_STOP_WAIT`]: callers force-stop
+    /// (which skips the dockerd drain), but a graceful stop already in flight
+    /// keeps draining and can hold the sandbox up to that bound.
+    async fn wait_supervisor_stopped(client: &crate::supervisor::client::SupervisorClient) -> bool {
+        let deadline = std::time::Instant::now() + crate::supervisor::GRACEFUL_STOP_WAIT;
         loop {
             match client.read_state() {
                 None => return true,
@@ -1213,11 +1214,12 @@ mod cli {
                 if running {
                     if let Err(e) = client.stop(true) {
                         outcome = Err(anyhow::anyhow!("{}", e));
-                    } else if !wait_supervisor_stopped(&client, 20).await {
+                    } else if !wait_supervisor_stopped(&client).await {
                         // Never stage files or respawn over a live VM: that
                         // would unlink its exec socket and rewrite its agent.
                         outcome = Err(anyhow::anyhow!(
-                            "sandbox is still running after 20s; not recreating it"
+                            "sandbox is still running after {}s; not recreating it",
+                            crate::supervisor::GRACEFUL_STOP_WAIT.as_secs()
                         ));
                     }
                 }
@@ -1280,12 +1282,15 @@ mod cli {
                 let client = SupervisorClient::new(&name);
                 if client.is_running() {
                     let _ = client.stop(true);
-                    if !wait_supervisor_stopped(&client, 20).await {
+                    if !wait_supervisor_stopped(&client).await {
                         any_error = true;
                         results.push((
                             name,
                             "error".to_string(),
-                            "still running after 20s; not deleting it".to_string(),
+                            format!(
+                                "still running after {}s; not deleting it",
+                                crate::supervisor::GRACEFUL_STOP_WAIT.as_secs()
+                            ),
                         ));
                         continue;
                     }

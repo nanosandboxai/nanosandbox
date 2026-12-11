@@ -304,6 +304,8 @@ logged and the stop continues. `--force` stops and SIGKILL do not drain, nor
 does a sandbox whose exec agent is unreachable.
 `nanosb stop` waits up to 45 s (drain worst case plus normal stop) for the sandbox to reach
 `stopped`/`error`, and fails with an error rather than reporting success if it is still stopping.
+`nanosb apply` (recreate) and `nanosb delete` force-stop, which skips the drain, but they
+wait the same 45 s bound so a graceful stop already draining does not make them fail early.
 
 **Live evidence (2026-10-19, macOS arm64, next mode).** With
 `claude-docker` from a local registry and a 4 GiB `data_size_bytes`, the sandbox
