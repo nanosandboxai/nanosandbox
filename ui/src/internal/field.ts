@@ -156,13 +156,16 @@ export abstract class KindField extends FormElement {
   }
 
   /**
-   * Typing: refuse an insert the kind cannot hold, or insert what is left of
-   * it (a decimal's `,` as `.`): a typed key through `execCommand` so native
-   * undo keeps working, a longer insert through `setRangeText`. A dropped separator or a multi-character
-   * insert gets the note.
+   * Typing, pasting, dropping: refuse an insert the kind cannot hold, or
+   * insert what is left of it (a decimal's `,` as `.`) through
+   * `execCommand("insertText")`, so native undo (⌘Z) keeps working: a typed
+   * key at once, a longer insert (paste, drop, fill) right after the event
+   * (Chromium drops a nested execCommand's edit inside it). Without
+   * execCommand (or when it refuses) the text is set directly, with no undo
+   * step. A dropped separator or a multi-character insert gets the note.
    */
   protected onBeforeInput(e: InputEvent): void {
-    const d = e.data;
+    const d = e.data ?? e.dataTransfer?.getData("text/plain") ?? null;
     const input = this.inputEl;
     if (e.isComposing || !d || !input || e.inputType === "insertCompositionText") return;
     const v = input.value;
@@ -172,16 +175,28 @@ export abstract class KindField extends FormElement {
     const kept = keepChars(kind, d, this.negative(), (v.slice(0, s) + v.slice(end)).includes("."));
     if (kept === d) return;
     e.preventDefault();
-    // A typed key (a decimal's `,`) goes in through execCommand, which keeps
-    // native undo. A longer insert (fill, replacement text) is set directly:
-    // Chromium drops a nested execCommand's edit inside such an insert.
+    const note = kept.length < d.length && (d.length > 1 || /[.,]/.test(d));
     const typed = d.length === 1 && e.inputType === "insertText";
-    if (kept && !(typed && document.execCommand?.("insertText", false, kept))) {
-      input.setRangeText(kept, s, end, "end");
+    if (!kept || (typed && document.execCommand?.("insertText", false, kept))) {
+      // After the insert (its `input` clears the note).
+      if (note) this.note = this.leftOut();
+    } else if (typeof document.execCommand === "function" && input.selectionStart !== null) {
+      setTimeout(() => this.insert(input, kept, s, end, note), 0);
+    } else this.insert(input, kept, s, end, note, false);
+  }
+
+  /** Put `text` over `start`–`end`: as an undoable edit when `undoable`, else directly. */
+  private insert(input: HTMLInputElement | HTMLTextAreaElement, text: string, start: number, end: number, note: boolean, undoable = true): void {
+    if (!input.isConnected) return;
+    if (undoable) {
+      input.focus();
+      input.setSelectionRange(start, end);
+    }
+    if (!(undoable && document.execCommand("insertText", false, text))) {
+      input.setRangeText(text, start, end, "end");
       this.take(input);
     }
-    // After the insert (its `input` clears the note).
-    if (kept.length < d.length && (d.length > 1 || /[.,]/.test(d))) this.note = this.leftOut();
+    if (note) this.note = this.leftOut();
   }
 
   private leftOut(): string {

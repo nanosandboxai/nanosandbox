@@ -76,6 +76,20 @@ describe("input kinds: characters", () => {
     expect(part(el, ".help").textContent?.trim()).toBe("Whole vCPUs");
   });
 
+  it("filters a paste at beforeinput; without execCommand the rest goes in directly", async () => {
+    const el = await mount("nsb-text-field", (f) => (f.kind = "integer"));
+    const input = part<HTMLInputElement>(el, "input");
+    expect(typeof document.execCommand).not.toBe("function");
+    expect(before(input, "8 GB", { inputType: "insertFromPaste" })).toBe(true);
+    await settle(el);
+    expect(input.value).toBe("8");
+    expect(el.value).toBe("8");
+    expect(part(el, ".help").textContent?.trim()).toBe("Some characters were left out (digits only)");
+    // Nothing left to insert: refused, with the note.
+    expect(before(input, "GB", { inputType: "insertFromPaste" })).toBe(true);
+    expect(input.value).toBe("8");
+  });
+
   it("a decimal takes a comma as its separator and keeps one", async () => {
     const el = await mount("nsb-text-field", (f) => {
       f.type = "number";

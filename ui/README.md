@@ -135,11 +135,16 @@ states in the gallery; the doc comment at the top of its file is the API.
   | `url` | no whitespace | `http(s)://…` |
 
   Disallowed characters are blocked while typing (`beforeinput`; never
-  during IME composition); what is left of an insert (a decimal's `,` as
-  `.`) goes in through `execCommand("insertText")` for a typed key, so
-  native undo keeps working, and through `setRangeText` for a longer insert
-  (no undo step there). Pasted or dropped text is filtered and a short
-  note under the field says characters were left out. `required`,
+  during IME composition), and pasted or dropped text is filtered there too,
+  with a short note under the field saying characters were left out. What is
+  left of an insert (a decimal's `,` as `.`) goes in through
+  `execCommand("insertText")`, so native undo (⌘Z) steps back over it: a
+  typed key at once, a longer insert (paste, drop, fill) right after the
+  event, since Chromium drops a nested execCommand inside it. Only without
+  execCommand (or when it refuses) is the text set directly, with no undo
+  step. Covered in Chromium by `desktop/e2e/kit-undo.spec.ts`; WebKit (the
+  macOS WebView) supports the same `execCommand("insertText")` on inputs
+  but is not run by the suite. `required`,
   `maxlength`, `min` / `max` (number kinds) and the `validate(value) => string`
   hook (field-specific rules; "" when fine) are checked in that order by
   `fieldProblem(value, rules)` (exported from `text-field`, so an app can
