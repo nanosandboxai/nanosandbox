@@ -103,3 +103,23 @@ test("repair_says_when_it_replaces_a_newer_installed_runtime", async ({ page }) 
   const dialog = page.locator("nsb-shell nsb-dialog.runtime-confirm");
   await expect(dialog).toContainText("This replaces runtime v0.5.0 with the app's v0.3.0.");
 });
+
+test("restart_with_an_unknown_client_count_asks_first_and_a_double_click_restarts_once", async ({ page }) => {
+  await openScreen(page, "sb");
+  await expect(chip(page)).toHaveText("Running");
+  // Linux: the other clients cannot be counted.
+  await page.evaluate(() => window.__NSB_RUNTIME__?.setClients(null));
+  await chip(page).click();
+  const storage = page.locator("nsb-settings-storage");
+  const runtime = storage.getByRole("region", { name: "Runtime" });
+  // Two clicks before runtime_info answers: one confirm, one restart.
+  await runtime.locator("nsb-button", { hasText: "Restart runtime" }).evaluate((b: HTMLElement) => {
+    b.click();
+    b.click();
+  });
+  const dialog = storage.locator("nsb-dialog.runtime-confirm");
+  await expect(dialog).toContainText("Other tools connected to the runtime may be disconnected.");
+  await dialog.getByRole("button", { name: "Restart runtime" }).click();
+  await expect(toasts(page).first()).toContainText("Runtime restarted");
+  expect(await page.evaluate(() => window.__NSB_RUNTIME_CALLS__)).toEqual(["runtime_restart"]);
+});

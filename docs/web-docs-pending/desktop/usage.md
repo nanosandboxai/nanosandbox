@@ -9,7 +9,8 @@ version, running/starting counts and host CPU/RAM. Click the state to open
 **Settings → Runtime & storage**: it shows the state, version, where the
 runtime came from and when it last restarted, with **Restart runtime** (asks
 first while sandboxes are running — they keep running and your terminals
-reconnect), **Repair installation** (asks first) and **Open helper log**. On launch the app reuses a runtime
+reconnect — or while other tools such as the CLI are connected; on Linux,
+where the app cannot tell, it always asks), **Repair installation** (asks first) and **Open helper log**. On launch the app reuses a runtime
 helper that is already running (started by the TUI, an SDK or an earlier app
 run); if none is running, it starts one in the background ("Starting the
 runtime…"). An older helper is replaced by the app's runtime when no sandbox

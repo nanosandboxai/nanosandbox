@@ -126,9 +126,14 @@ export function runtimeRepair(): Promise<RuntimeStatus> {
   return call<RuntimeStatus>("runtime_repair");
 }
 
-/** Settings → Runtime & storage's lifecycle facts (state, started by the app, last restart, helper log). */
-export function runtimeInfo(): Promise<RuntimeInfo> {
-  return call<RuntimeInfo>("runtime_info");
+/**
+ * Settings → Runtime & storage's lifecycle facts (state, started by the app,
+ * last restart, helper log, sandboxes, other clients). `fresh`: count the
+ * other clients now (a confirm is about to ask); otherwise the core reuses a
+ * count up to a few seconds old (counting takes up to a second).
+ */
+export function runtimeInfo(fresh = false): Promise<RuntimeInfo> {
+  return call<RuntimeInfo>("runtime_info", { fresh });
 }
 
 /** Open the helper's log (`$NANOSB_HOME/logs/helper.log`) in the system's viewer. */

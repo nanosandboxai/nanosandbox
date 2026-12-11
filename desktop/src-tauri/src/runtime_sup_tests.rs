@@ -81,6 +81,8 @@ struct FakeStopper {
     outside: Mutex<Option<FakeHelper>>,
     pid: Mutex<Option<i32>>,
     others: Option<usize>,
+    /// `other_clients` calls (each an `lsof` run for real).
+    counted: Mutex<usize>,
 }
 
 const FAKE_PID: i32 = 4242;
@@ -99,6 +101,7 @@ impl Stopper for FakeStopper {
             .then(|| self.pid.lock().unwrap().unwrap_or(FAKE_PID))
     }
     fn other_clients(&self, _socket: &Path, _helper_pid: i32) -> Option<usize> {
+        *self.counted.lock().unwrap() += 1;
         self.others
     }
 }
@@ -679,7 +682,7 @@ fn quit_stops_the_helper_the_app_started_when_nothing_uses_it() {
     let dir = tempfile::tempdir().unwrap();
     let (mon, sp) = started(dir.path(), |_| 0);
     let st = stopper_for(&sp, Some(0));
-    assert!(mon.info(&st).started_by_app);
+    assert!(mon.info(&st, false).started_by_app);
     assert_eq!(mon.quit(&st), QuitOutcome::Stopped);
     assert_eq!(*st.calls.lock().unwrap(), 1);
     assert!(sp.running.lock().unwrap().is_empty(), "the helper is gone");
@@ -709,7 +712,7 @@ fn quit_leaves_a_helper_the_app_did_not_start() {
     let hooks = RecHooks::default();
     mon.check(&deps(&sp, &st, &hooks));
     assert_eq!(sp.spawns(), 0, "reused");
-    assert!(!mon.info(&st).started_by_app);
+    assert!(!mon.info(&st, false).started_by_app);
     assert_eq!(
         mon.quit(&st),
         QuitOutcome::Left("this app did not start it".into())
@@ -757,7 +760,7 @@ fn quit_leaves_a_helper_that_replaced_the_apps_own() {
     let st = stopper_for(&sp, Some(0));
     // Another front end's helper now serves the socket (a different pid).
     *st.pid.lock().unwrap() = Some(777);
-    assert!(!mon.info(&st).started_by_app);
+    assert!(!mon.info(&st, false).started_by_app);
     assert_eq!(
         mon.quit(&st),
         QuitOutcome::Left("another helper (pid 777) serves the socket now".into())
@@ -785,7 +788,7 @@ fn info_reports_the_last_restart_and_the_log() {
     let dir = tempfile::tempdir().unwrap();
     let (mon, sp) = started(dir.path(), |_| 3);
     let st = stopper_for(&sp, Some(0));
-    let info = mon.info(&st);
+    let info = mon.info(&st, false);
     assert_eq!(info.state, RuntimeState::Running);
     assert_eq!(info.last_restart_ms, None, "a first start is no restart");
     assert_eq!(info.spawned, Some(RuntimeSource::SpawnedBundled));
@@ -798,7 +801,7 @@ fn info_reports_the_last_restart_and_the_log() {
     );
     let hooks = RecHooks::default();
     mon.restart(&deps(&sp, &st, &hooks)).unwrap();
-    let info = mon.info(&st);
+    let info = mon.info(&st, false);
     assert!(info.last_restart_ms.is_some_and(|ms| ms > 0));
     assert!(
         info.started_by_app,
@@ -825,7 +828,7 @@ fn a_helper_without_a_known_child_pid_is_not_owned() {
         hooks: &hooks,
     });
     assert_eq!(mon.state(), RuntimeState::Running);
-    assert!(!mon.info(&st).started_by_app);
+    assert!(!mon.info(&st, false).started_by_app);
     assert_eq!(
         mon.quit(&st),
         QuitOutcome::Left("this app did not start it".into())
@@ -990,4 +993,38 @@ fn a_launch_whose_install_fails_starts_the_installed_helper() {
     mon.check(&deps(&sp, &st, &hooks));
     assert_eq!(*st.calls.lock().unwrap(), 0);
     assert_eq!(sp.spawns(), 1);
+}
+
+#[test]
+fn info_reuses_the_client_count_unless_asked_fresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mon, sp) = started(dir.path(), |_| 0);
+    let st = stopper_for(&sp, Some(2));
+    assert_eq!(mon.info(&st, false).other_clients, Some(2));
+    assert_eq!(mon.info(&st, false).other_clients, Some(2));
+    assert_eq!(
+        *st.counted.lock().unwrap(),
+        1,
+        "counted once within CLIENTS_CACHE"
+    );
+    assert_eq!(mon.info(&st, true).other_clients, Some(2));
+    assert_eq!(*st.counted.lock().unwrap(), 2, "a confirm counts again");
+    // Another helper serves now: its count is not the old one's.
+    *st.pid.lock().unwrap() = Some(777);
+    mon.info(&st, false);
+    assert_eq!(*st.counted.lock().unwrap(), 3);
+}
+
+#[test]
+fn info_counts_no_clients_when_nothing_serves_and_none_when_it_cannot_tell() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mon, sp) = started(dir.path(), |_| 0);
+    let st = stopper_for(&sp, None);
+    assert_eq!(
+        mon.info(&st, true).other_clients,
+        None,
+        "cannot tell (Linux)"
+    );
+    sp.kill_all();
+    assert_eq!(mon.info(&st, true).other_clients, Some(0), "nothing serves");
 }

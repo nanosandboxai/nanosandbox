@@ -34,8 +34,10 @@ can_repair: boolean,
  */
 running_sandboxes: number, 
 /**
- * Connections to the helper from other processes (CLI, TUI, SDKs);
- * `None` when that cannot be told (Linux) or nothing serves.
+ * Connections to the helper from other processes (CLI, TUI, SDKs):
+ * `0` when nothing serves, `None` when that cannot be told (Linux, or
+ * `lsof` gave no answer). Up to [`CLIENTS_CACHE`] old unless asked
+ * for fresh.
  */
 other_clients: number | null, 
 /**

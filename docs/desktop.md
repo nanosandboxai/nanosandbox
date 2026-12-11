@@ -372,7 +372,15 @@ yet it follows the connection (Unavailable in red, Incompatible in amber).
 **Restart runtime** asks first while sandboxes run or another program (CLI,
 TUI, SDK) is connected (the bounded `lsof` check of the quit policy, macOS
 only): they keep running; "Open terminal sessions through the runtime will
-disconnect." **Repair installation** always asks, and says "This replaces
+disconnect." Where the other clients cannot be counted (Linux, or an `lsof`
+that gave no answer) it always asks, saying "Other tools connected to the
+runtime may be disconnected."; when no helper serves, there is nobody to
+disconnect. The confirm reads `runtime_info { fresh: true }`, which counts
+the clients again; Settings' own refreshes reuse a count up to 5 s old
+(`CLIENTS_CACHE`), since `lsof` takes up to a second, and quitting always
+counts afresh. Restart runtime and Repair installation are busy from the
+click on, so a double click while the facts load opens one confirm and
+restarts once. **Repair installation** always asks, and says "This replaces
 runtime vX with the app's vY." when it would replace a newer installed
 runtime; the banner's buttons are the kit's `nsb-button` (ghost, small); **Open helper log**
 opens `$NANOSB_HOME/logs/helper.log` in the system's viewer
@@ -647,7 +655,7 @@ Every choice is saved by the Rust core to `settings.json` (see
   helper the app started still serves; otherwise shared), **Last restart**
   (when the runtime last came back, this launch), its socket and
   capabilities, and **Controls**: Restart runtime (asks first while sandboxes
-  run or another client is connected), Repair installation (asks first; disabled in a build without a
+  run or another client is, or may be, connected), Repair installation (asks first; disabled in a build without a
   bundle) and Open helper log (`runtime_info`, `runtime_restart`,
   `runtime_repair`, `runtime_log_open`). The card says what quitting does
   (decision R1). Then the outdated-runtime warning, and the data folders

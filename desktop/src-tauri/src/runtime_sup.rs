@@ -45,6 +45,9 @@ pub const BOOT_WAIT: Duration = Duration::from_secs(25);
 /// How long quitting waits for a check, restart or repair in progress
 /// before it leaves the helper alone.
 pub const QUIT_WAIT: Duration = Duration::from_secs(2);
+/// How long [`RuntimeMonitor::info`] reuses the other-clients count (an
+/// `lsof` run, up to a second) unless asked for a fresh one.
+pub const CLIENTS_CACHE: Duration = Duration::from_secs(5);
 
 /// The runtime's lifecycle as the app sees it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -94,8 +97,10 @@ pub struct RuntimeInfo {
     /// Sandboxes running on this `$NANOSB_HOME` (a restart keeps them; their
     /// terminals and log views reconnect).
     pub running_sandboxes: u32,
-    /// Connections to the helper from other processes (CLI, TUI, SDKs);
-    /// `None` when that cannot be told (Linux) or nothing serves.
+    /// Connections to the helper from other processes (CLI, TUI, SDKs):
+    /// `0` when nothing serves, `None` when that cannot be told (Linux, or
+    /// `lsof` gave no answer). Up to [`CLIENTS_CACHE`] old unless asked
+    /// for fresh.
     pub other_clients: Option<u32>,
     /// `$NANOSB_HOME/bin/nanosb-runtime --version`, if it reports one.
     pub installed_version: Option<String>,
@@ -119,6 +124,15 @@ pub enum QuitOutcome {
 struct Owned {
     pid: i32,
     source: RuntimeSource,
+}
+
+/// The last other-clients count ([`RuntimeMonitor::info`]).
+#[derive(Debug, Clone, Copy)]
+struct ClientsSeen {
+    at: Instant,
+    /// The helper it was counted for.
+    pid: i32,
+    count: Option<usize>,
 }
 
 /// The delay before attempt `failed + 1` after `failed` failed attempts:
@@ -194,6 +208,8 @@ pub struct RuntimeMonitor {
     changed: Condvar,
     /// Held for a whole check / restart / repair.
     ops: Mutex<()>,
+    /// The other-clients count, reused for [`CLIENTS_CACHE`].
+    clients: Mutex<Option<ClientsSeen>>,
 }
 
 impl RuntimeMonitor {
@@ -219,6 +235,7 @@ impl RuntimeMonitor {
             }),
             changed: Condvar::new(),
             ops: Mutex::new(()),
+            clients: Mutex::new(None),
         }
     }
 
@@ -475,13 +492,35 @@ impl RuntimeMonitor {
         self.restart_locked(deps)
     }
 
-    /// The lifecycle facts for Settings → Runtime & storage.
-    pub fn info(&self, stopper: &dyn Stopper) -> RuntimeInfo {
+    /// The other clients of helper `pid`: the count from the last
+    /// [`CLIENTS_CACHE`] unless `fresh` (a confirm about to ask), else a new
+    /// [`Stopper::other_clients`] (`lsof`, up to a second).
+    fn other_clients(&self, stopper: &dyn Stopper, pid: i32, fresh: bool) -> Option<usize> {
+        let mut seen = self.clients.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(s) = *seen {
+            if !fresh && s.pid == pid && s.at.elapsed() < CLIENTS_CACHE {
+                return s.count;
+            }
+        }
+        let count = stopper.other_clients(&self.cfg.helper_socket, pid);
+        *seen = Some(ClientsSeen {
+            at: Instant::now(),
+            pid,
+            count,
+        });
+        count
+    }
+
+    /// The lifecycle facts for Settings → Runtime & storage. `fresh`: count
+    /// the other clients now (for a confirm); otherwise a count up to
+    /// [`CLIENTS_CACHE`] old is reused, so refreshing Settings stays quick.
+    pub fn info(&self, stopper: &dyn Stopper, fresh: bool) -> RuntimeInfo {
         let (state, owned, last_restart_ms) = {
             let sup = self.sup();
             (sup.state.clone(), sup.owned, sup.last_restart_ms)
         };
-        let owned = owned.filter(|o| stopper.serving_pid(&self.cfg.helper_socket) == Some(o.pid));
+        let serving = stopper.serving_pid(&self.cfg.helper_socket);
+        let owned = owned.filter(|o| serving == Some(o.pid));
         RuntimeInfo {
             state,
             started_by_app: owned.is_some(),
@@ -493,10 +532,13 @@ impl RuntimeMonitor {
             can_repair: self.bundle.is_some(),
             running_sandboxes: u32::try_from((self.cfg.running_sandboxes)(&self.cfg.nanosb_home))
                 .unwrap_or(u32::MAX),
-            other_clients: stopper
-                .serving_pid(&self.cfg.helper_socket)
-                .and_then(|pid| stopper.other_clients(&self.cfg.helper_socket, pid))
-                .map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+            other_clients: match serving {
+                // Nothing serves: nobody to disconnect.
+                None => Some(0),
+                Some(pid) => self
+                    .other_clients(stopper, pid, fresh)
+                    .map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+            },
             installed_version: {
                 let exe = self
                     .cfg

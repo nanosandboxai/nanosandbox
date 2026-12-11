@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { errorText, unavailableSentence } from "../src/errors";
 import { isRecovery, isStarting, setCurrentRuntimeState } from "../src/runtime-state";
-import { confirmFor, olderVersion, repairConfirm, restartConfirm, runtimeChip, takeManualRestart } from "../src/runtime-actions";
+import { confirmFor, olderVersion, repairConfirm, restartConfirm, runtimeChip, takeManualRestart, UNKNOWN_CLIENTS } from "../src/runtime-actions";
 import { outdatedMessage } from "../src/format";
 import { connectionState } from "../src/components/nsb-statusbar";
 import { attentionMessage } from "../src/components/shell-banner";
@@ -76,12 +76,22 @@ describe("runtime controls", () => {
 
   it("restart_also_asks_while_another_client_is_connected", () => {
     expect(restartConfirm(0, 0)).toBeNull();
-    expect(restartConfirm(0, null), "unknown clients: no prompt").toBeNull();
     expect(restartConfirm(0, 1)?.body).toBe(
       "Another program (CLI, TUI or SDK) is connected to the runtime. Open terminal sessions through the runtime will disconnect."
     );
     expect(restartConfirm(2, 3)?.body).toContain("3 other programs (CLI, TUI or SDK) are connected");
     expect(confirmFor("restart", null, 1)?.body).toContain("1 sandbox is running.");
+    expect(confirmFor("restart", null, 0), "no runtime_info: no client prompt").toBeNull();
+  });
+
+  it("restart_asks_when_the_other_clients_cannot_be_counted_linux", () => {
+    expect(restartConfirm(0, null)?.body).toBe(
+      "Other tools connected to the runtime may be disconnected. Open terminal sessions through the runtime will disconnect."
+    );
+    expect(restartConfirm(2, null)?.body).toContain("2 sandboxes are running. They keep running; their terminals and log views reconnect when the runtime is back. Other tools connected to the runtime may be disconnected.");
+    const info = { running_sandboxes: 0, other_clients: null, installed_version: null, bundled_version: null };
+    expect(confirmFor("restart", info, 0)?.body).toContain(UNKNOWN_CLIENTS);
+    expect(confirmFor("restart", { ...info, other_clients: 0 }, 0)).toBeNull();
   });
 
   it("repair_says_when_it_replaces_a_newer_installed_runtime", () => {

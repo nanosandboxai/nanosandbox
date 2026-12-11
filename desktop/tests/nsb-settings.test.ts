@@ -52,6 +52,8 @@ const CATALOG = [agentOpt("claude", "Claude Code", ["claude-opus-4", "claude-son
 interface Backend {
   snap: SettingsSnapshot | null;
   info: RuntimeInfo | null;
+  /** `runtime_info`'s `fresh` argument, per call. */
+  infoFresh: unknown[];
   runtimeCalls: string[];
   settings: Settings;
   patches: unknown[];
@@ -62,7 +64,7 @@ interface Backend {
 }
 
 function backend(over: Partial<Backend> = {}): Backend {
-  const b: Backend = { snap: SNAP, info: null, runtimeCalls: [], settings: defaultSettings(), patches: [], revealed: [], opened: [], revealError: null, setError: null, ...over };
+  const b: Backend = { snap: SNAP, info: null, infoFresh: [], runtimeCalls: [], settings: defaultSettings(), patches: [], revealed: [], opened: [], revealError: null, setError: null, ...over };
   stubIpc({
     settings_snapshot: () => {
       if (!b.snap) throw { code: "RuntimeUnavailable", message: "no helper" };
@@ -74,7 +76,8 @@ function backend(over: Partial<Backend> = {}): Backend {
       return null;
     },
     settings_get: () => ({ settings: b.settings, notices: [] }),
-    runtime_info: () => {
+    runtime_info: (args) => {
+      b.infoFresh.push(args.fresh);
       if (!b.info) throw { code: "Unsupported", message: "runtime_info is not stubbed" };
       return b.info;
     },
@@ -337,9 +340,11 @@ describe("nsb-settings", () => {
     const buttons = [...(controls?.querySelectorAll<HTMLElement & { disabled: boolean }>("nsb-button") ?? [])];
     expect(buttons.map((x) => text(x))).toEqual(["Restart runtime", "Repair installation", "Open helper log"]);
     const dialog = page(el).shadowRoot?.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.runtime-confirm");
-    // Two sandboxes run: Restart asks first.
+    expect(b.infoFresh.every((f) => f === false), "showing the card reuses the client count").toBe(true);
+    // Two sandboxes run: Restart asks first, from a fresh client count.
     buttons[0].click();
     await vi.waitFor(() => expect(dialog?.open).toBe(true));
+    expect(b.infoFresh.at(-1)).toBe(true);
     expect(text(dialog)).toContain("2 sandboxes are running. They keep running");
     dialog?.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(b.runtimeCalls).toEqual(["restart"]));
@@ -363,7 +368,7 @@ describe("nsb-settings", () => {
         last_restart_ms: null,
         helper_log: "missing",
         can_repair: false,
-        running_sandboxes: 0, other_clients: null, installed_version: null, bundled_version: null
+        running_sandboxes: 0, other_clients: 0, installed_version: null, bundled_version: null
       }
     });
     const el = await mount("storage");
@@ -382,6 +387,57 @@ describe("nsb-settings", () => {
     await vi.waitFor(() => expect(b.runtimeCalls).toEqual(["restart"]));
     buttons[2].click();
     await vi.waitFor(() => expect(noticeStore.items[0]).toMatchObject({ tone: "error", title: "Could not open the runtime log" }));
+    el.remove();
+  });
+
+  it("a_double_click_on_restart_restarts_once", async () => {
+    const info: RuntimeInfo = {
+      state: { kind: "Running" },
+      started_by_app: true,
+      spawned: "SpawnedBundled",
+      last_restart_ms: null,
+      helper_log: "",
+      can_repair: true,
+      running_sandboxes: 0, other_clients: 0, installed_version: null, bundled_version: null
+    };
+    const b = backend({ info });
+    const el = await mount("storage");
+    const storage = page(el) as HTMLElement & { info: RuntimeInfo | null; updateComplete: Promise<boolean> };
+    await vi.waitFor(() => expect(storage.info).not.toBeNull());
+    await storage.updateComplete;
+    const restart = card(el, "Runtime")?.querySelector<HTMLElement>('nsb-row[data-setting="Controls"] nsb-button');
+    restart?.click();
+    restart?.click();
+    await vi.waitFor(() => expect(b.runtimeCalls).toEqual(["restart"]));
+    await storage.updateComplete;
+    expect(b.runtimeCalls).toEqual(["restart"]);
+    expect(b.infoFresh.filter((f) => f === true)).toHaveLength(1);
+    el.remove();
+  });
+
+  it("restart_asks_when_other_clients_cannot_be_counted_linux", async () => {
+    const b = backend({
+      info: {
+        state: { kind: "Running" },
+        started_by_app: true,
+        spawned: "SpawnedBundled",
+        last_restart_ms: null,
+        helper_log: "",
+        can_repair: true,
+        running_sandboxes: 0, other_clients: null, installed_version: null, bundled_version: null
+      }
+    });
+    const el = await mount("storage");
+    const storage = page(el) as HTMLElement & { info: RuntimeInfo | null; updateComplete: Promise<boolean> };
+    await vi.waitFor(() => expect(storage.info).not.toBeNull());
+    await storage.updateComplete;
+    card(el, "Runtime")?.querySelector<HTMLElement>('nsb-row[data-setting="Controls"] nsb-button')?.click();
+    const dialog = page(el).shadowRoot?.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.runtime-confirm");
+    await vi.waitFor(() => expect(dialog?.open).toBe(true));
+    expect(text(dialog)).toContain("Other tools connected to the runtime may be disconnected.");
+    dialog?.dispatchEvent(new CustomEvent("close", { detail: { value: "cancel" } }));
+    await storage.updateComplete;
+    expect(b.runtimeCalls).toEqual([]);
     el.remove();
   });
 

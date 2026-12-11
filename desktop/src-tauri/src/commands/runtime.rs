@@ -7,8 +7,10 @@
 //!   processes, see `helper_stop`). Resolves with the new status.
 //! * `runtime_repair` — restore the bundled runtime files into
 //!   `$NANOSB_HOME`, then restart. Fails in a build without a bundle.
-//! * `runtime_info` — Settings → Runtime & storage's lifecycle facts
-//!   ([`RuntimeInfo`]: state, started by the app, last restart, helper log).
+//! * `runtime_info { fresh? }` — Settings → Runtime & storage's lifecycle
+//!   facts ([`RuntimeInfo`]: state, started by the app, last restart, helper
+//!   log, sandboxes, other clients). The other-clients count (`lsof`) is
+//!   reused for a few seconds unless `fresh` (the restart confirm).
 //! * `runtime_log_open` — open `$NANOSB_HOME/logs/helper.log` in the
 //!   system's viewer.
 //!
@@ -88,9 +90,15 @@ pub async fn runtime_repair(app: AppHandle) -> Result<RuntimeStatus, ApiError> {
     super::sandboxes::blocking(move || with_deps(&app, |mon, deps| mon.repair(deps))).await
 }
 
+/// `fresh`: count the other clients now (a confirm is about to ask);
+/// otherwise a count up to `CLIENTS_CACHE` old is reused.
 #[tauri::command]
-pub async fn runtime_info(app: AppHandle) -> Result<RuntimeInfo, ApiError> {
-    super::sandboxes::blocking(move || Ok(app.state::<RuntimeMonitor>().info(&SignalStopper))).await
+pub async fn runtime_info(app: AppHandle, fresh: Option<bool>) -> Result<RuntimeInfo, ApiError> {
+    let fresh = fresh.unwrap_or(false);
+    super::sandboxes::blocking(move || {
+        Ok(app.state::<RuntimeMonitor>().info(&SignalStopper, fresh))
+    })
+    .await
 }
 
 /// Open the helper's log (`$NANOSB_HOME/logs/helper.log`).

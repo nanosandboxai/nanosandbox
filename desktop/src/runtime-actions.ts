@@ -1,6 +1,7 @@
 // The runtime's controls, shared by the status banner (NeedsAttention) and
 // Settings → Runtime & storage: Restart runtime (asks first while sandboxes
-// run: they keep running, but their terminals and log views reconnect),
+// run: they keep running, but their terminals and log views reconnect; and
+// while other programs are connected, or may be when that cannot be told),
 // Repair installation (always asks) and Open helper log. A manual action
 // says how it ended itself ("Runtime restarted" / "Installation repaired",
 // or `notifyError`); the shell's own "Runtime restarted" toast is for
@@ -29,17 +30,20 @@ function clients(n: number): string {
   return n === 1 ? "Another program (CLI, TUI or SDK) is connected" : `${n} other programs (CLI, TUI or SDK) are connected`;
 }
 
+/** The confirm's line when the other clients cannot be counted (Linux). */
+export const UNKNOWN_CLIENTS = "Other tools connected to the runtime may be disconnected.";
+
 /**
  * What a restart asks first while sandboxes run or another client is
- * connected (`otherClients`: null when that cannot be told); null: restart
- * at once.
+ * connected, or may be (`otherClients`: null when that cannot be told, as on
+ * Linux); null: restart at once.
  */
-export function restartConfirm(running: number, otherClients: number | null = null): RuntimeConfirm | null {
-  const others = otherClients ?? 0;
-  if (running <= 0 && others <= 0) return null;
+export function restartConfirm(running: number, otherClients: number | null = 0): RuntimeConfirm | null {
+  if (running <= 0 && otherClients === 0) return null;
   const parts: string[] = [];
   if (running > 0) parts.push(`${sandboxes(running)}. They keep running; their terminals and log views reconnect when the runtime is back.`);
-  if (others > 0) parts.push(`${clients(others)} to the runtime.`);
+  if (otherClients === null) parts.push(UNKNOWN_CLIENTS);
+  else if (otherClients > 0) parts.push(`${clients(otherClients)} to the runtime.`);
   parts.push("Open terminal sessions through the runtime will disconnect.");
   return { action: "restart", heading: "Restart the runtime?", body: parts.join(" "), confirm: "Restart runtime" };
 }
@@ -69,10 +73,14 @@ export function repairConfirm(installed: string | null = null, bundled: string |
   };
 }
 
-/** The confirm for `what` from fresh runtime facts (`runtime_info`). */
+/**
+ * The confirm for `what` from fresh runtime facts (`runtime_info`; null when
+ * it did not answer: then only `fallbackRunning` counts).
+ */
 export function confirmFor(what: RuntimeAction, info: { running_sandboxes: number; other_clients: number | null; installed_version: string | null; bundled_version: string | null } | null, fallbackRunning: number): RuntimeConfirm | null {
   if (what === "repair") return repairConfirm(info?.installed_version ?? null, info?.bundled_version ?? null);
-  return restartConfirm(info?.running_sandboxes ?? fallbackRunning, info?.other_clients ?? null);
+  if (!info) return restartConfirm(fallbackRunning, 0);
+  return restartConfirm(info.running_sandboxes, info.other_clients);
 }
 
 /** How long after a manual action its Restarting → Running still counts as manual (the state event may trail the reply). */

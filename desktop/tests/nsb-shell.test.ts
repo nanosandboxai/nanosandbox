@@ -18,6 +18,8 @@ const boot = vi.hoisted(() => ({
   sandboxes: [] as unknown[],
   /** `runtime_info` for the confirms; null: it fails (the shell falls back to its list). */
   info: null as Record<string, unknown> | null,
+  /** `runtime_info`'s `fresh` argument, per call. */
+  infoFresh: [] as boolean[],
   onRuntimeState: null as ((s: unknown) => void) | null
 }));
 
@@ -48,7 +50,8 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     runtimeLogOpen: async () => {
       boot.runtimeCalls.push("log");
     },
-    runtimeInfo: async () => {
+    runtimeInfo: async (fresh?: boolean) => {
+      boot.infoFresh.push(fresh ?? false);
       if (!boot.info) throw { code: "RuntimeUnavailable", message: "no info" };
       return boot.info;
     },
@@ -277,6 +280,31 @@ describe("nsb-shell", () => {
     dialog?.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
     await vi.waitFor(() => expect(boot.runtimeCalls).toEqual(["restart"]));
     boot.sandboxes = [];
+    el.remove();
+  });
+
+  it("a_double_click_on_restart_runtime_asks_once_and_restarts_once", async () => {
+    boot.next = bootstrapFixture();
+    boot.runtimeCalls = [];
+    boot.infoFresh = [];
+    boot.sandboxes = [];
+    boot.info = { running_sandboxes: 1, other_clients: 0, installed_version: null, bundled_version: null };
+    const el = await mount();
+    el.applyRuntimeState({ kind: "NeedsAttention", reason: "Runtime helper exited.", log_line: null });
+    await el.updateComplete;
+    const restart = el.shadowRoot?.querySelector<HTMLElement>(".banner nsb-button");
+    restart?.click();
+    restart?.click();
+    const dialog = () => el.shadowRoot?.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.runtime-confirm");
+    await vi.waitFor(() => expect(dialog()?.open).toBe(true));
+    expect(boot.infoFresh, "one fresh runtime_info for the confirm").toEqual([true]);
+    restart?.click(); // behind the open confirm: ignored
+    dialog()?.querySelector<HTMLElement>('nsb-button[data-close="confirm"]')?.click();
+    await vi.waitFor(() => expect(boot.runtimeCalls).toEqual(["restart"]));
+    await el.updateComplete;
+    expect(boot.runtimeCalls).toEqual(["restart"]);
+    expect(boot.infoFresh).toEqual([true]);
+    boot.info = null;
     el.remove();
   });
 

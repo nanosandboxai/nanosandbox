@@ -575,15 +575,19 @@ export class NsbShell extends LitElement {
    * always asks first, Restart only while sandboxes run.
    */
   private async askRuntime(what: RuntimeAction): Promise<void> {
-    if (this.runtimeBusy) return;
+    if (this.runtimeBusy || this.runtimeAsking) return;
+    // Busy from the click on: a second click while runtime_info loads
+    // neither opens the confirm twice nor restarts twice.
+    this.runtimeBusy = true;
     // Fresh facts: sandboxes, other clients, installed / bundled versions.
     let info: RuntimeInfo | null = null;
     try {
-      info = await runtimeInfo();
+      info = await runtimeInfo(true);
     } catch (err) {
       console.info(`nanosb: no runtime info for the confirm: ${toApiError(err).message}`);
     }
     const ask = confirmFor(what, info, runningCount(this.sandboxes));
+    this.runtimeBusy = false;
     if (!ask) {
       void this.runtimeAction(what);
       return;

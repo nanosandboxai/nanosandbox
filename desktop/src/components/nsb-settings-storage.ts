@@ -239,9 +239,10 @@ export class NsbSettingsStorage extends LitElement {
     }
   }
 
-  async loadInfo(): Promise<void> {
+  /** `fresh`: count the other clients now (for a confirm). */
+  async loadInfo(fresh = false): Promise<void> {
     try {
-      this.info = await runtimeInfo();
+      this.info = await runtimeInfo(fresh);
     } catch (err) {
       // The rows fall back to the snapshot (an older core, or no answer yet).
       console.info(`nanosb: no runtime info: ${toApiError(err).message}`);
@@ -250,9 +251,13 @@ export class NsbSettingsStorage extends LitElement {
 
   /** Restart runtime / Repair installation: ask first when it says so (a fresh sandbox count). */
   private async askRuntime(what: RuntimeAction): Promise<void> {
-    if (this.rtBusy) return;
-    await this.loadInfo();
+    if (this.rtBusy || this.rtAsking) return;
+    // Busy from the click on: a second click while runtime_info loads
+    // neither opens the confirm twice nor restarts twice.
+    this.rtBusy = true;
+    await this.loadInfo(true);
     const ask = confirmFor(what, this.info, 0);
+    this.rtBusy = false;
     if (!ask) {
       void this.runtimeAction(what);
       return;

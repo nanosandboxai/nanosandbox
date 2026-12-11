@@ -4,7 +4,7 @@
 // and `runtime_repair` bring it back (recorded in `__NSB_RUNTIME_CALLS__`,
 // with `runtime_log_open`); `runtime_info` reports the state, the last
 // restart, `running` sandboxes (`__NSB_RUNTIME__.setRunning(n)`), other
-// clients (`setClients(n)`) and the installed / bundled versions
+// clients (`setClients(n)`, null: cannot be counted, as on Linux) and the installed / bundled versions
 // (`setInstalled(v)`); `outdated(v)` makes the helper an older one (R2).
 import { emit } from "@tauri-apps/api/event";
 import type { RuntimeInfo } from "../../src/ipc/bindings/RuntimeInfo";
