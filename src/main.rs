@@ -1365,13 +1365,11 @@ mod cli {
             println!("Exit code: {:?}", state.exit_code);
             println!("Started:   {}", state.started_at);
             println!("Config:    {}", state.config_hash);
-            if state.state == crate::supervisor::SandboxState::Running {
-                if let Some(docker) = nanosb_cli::supervisor::proto::docker_status_in(&dir) {
-                    println!(
-                        "docker: {}",
-                        nanosb_cli::deploy::format_docker_status(&docker)
-                    );
-                }
+            if let Some(docker) = nanosb_cli::supervisor::proto::docker_status_for(&dir, &state) {
+                println!(
+                    "docker: {}",
+                    nanosb_cli::deploy::format_docker_status(&docker)
+                );
             }
         }
 

@@ -234,7 +234,7 @@ sandbox whose VM is not running reports no `docker` field.
 
 | Field | Type | JSON key | Default | Required | Units | Notes |
 |---|---|---|---|---|---|---|
-| `state` | `DockerState` | `state` | — | **yes** | — | `starting` \| `ready` \| `restarting` \| `failed` \| `stopped`. `ready` means dockerd answered `GET /_ping`. The supervisor reports `starting` until the guest has written its status (or when the guest cannot be reached within 3 s). |
+| `state` | `DockerState` | `state` | — | **yes** | — | `starting` \| `ready` \| `restarting` \| `failed` \| `stopped`. `ready` means dockerd answered `GET /_ping`. The supervisor reports `starting` until the guest has written its status (or when the guest cannot be reached within 3 s). The whole `docker` object is omitted unless the VM is `running` and not paused: a stopped or exited sandbox has no daemon, and a paused VM is not probed. |
 | `error` | `Option<String>` | `error` | `None` (skip) | no | — | Failure reason when `state` is `failed`, or the last restart cause. |
 | `restarts` | `u32` | `restarts` | `0` | no | count | Daemon restarts attempted so far. |
 | `updated_ms` | `u64` | `updated_ms` | — | **yes** | ms since epoch | Time of the guest's last status write. |

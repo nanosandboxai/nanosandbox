@@ -208,17 +208,36 @@ fn unsupported(stream: &mut UnixStream, msg: impl Into<String>) -> std::io::Resu
 /// exec agent can never hang the response.
 const DOCKER_STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Docker daemon status for the `status` response.
+/// Docker daemon status for the `status` response and `nanosb describe`.
 ///
-/// `None` unless `config.json` enables Docker. When enabled but the guest
-/// cannot be read (exec unavailable, file not written yet, call timed out) the
-/// daemon is reported as `Starting`; an unparseable status file is `Failed`.
+/// `None` unless the VM is `Running` and not paused (SIGSTOPped): a stopped or
+/// exited sandbox has no guest daemon, and a paused VM cannot answer, so the
+/// guest read would only stall for [`DOCKER_STATUS_TIMEOUT`]. This matches the
+/// helper, which reports `docker: None` once the VM is not running.
+pub fn docker_status_for(
+    sandbox_dir: &std::path::Path,
+    state: &crate::supervisor::SupervisorState,
+) -> Option<DockerStatus> {
+    if state.state != crate::supervisor::SandboxState::Running
+        || state.pid.is_some_and(process_is_stopped)
+    {
+        return None;
+    }
+    docker_status_in(sandbox_dir)
+}
+
+#[cfg(test)]
 fn docker_status(ctx: &Ctx) -> Option<DockerStatus> {
     docker_status_in(ctx.sandbox_dir)
 }
 
-/// [`docker_status`] for a sandbox directory (also used by `nanosb describe`).
-pub fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
+/// Read the guest Docker status file for a sandbox directory.
+///
+/// `None` unless `config.json` enables Docker. When enabled but the guest
+/// cannot be read (exec unavailable, file not written yet, call timed out) the
+/// daemon is reported as `Starting`; an unparseable status file is `Failed`.
+/// Callers gate on the VM state via [`docker_status_for`].
+fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
     let enabled = std::fs::read_to_string(sandbox_dir.join("config.json"))
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
@@ -243,6 +262,38 @@ pub fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
             updated_ms: now_ms(),
         }),
     }
+}
+
+/// True when `pid` is stopped by a signal (e.g. a `pause`d VM, SIGSTOP).
+#[cfg(target_os = "macos")]
+fn process_is_stopped(pid: i32) -> bool {
+    // `SSTOP` from <sys/proc.h>; not exported by the libc crate.
+    const SSTOP: u32 = 4;
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            &mut info as *mut _ as *mut libc::c_void,
+            size,
+        )
+    };
+    n == size && info.pbi_status == SSTOP
+}
+
+/// True when `pid` is stopped by a signal (e.g. a `pause`d VM, SIGSTOP).
+#[cfg(not(target_os = "macos"))]
+fn process_is_stopped(pid: i32) -> bool {
+    // /proc/<pid>/stat: "pid (comm) S ..."; comm may contain spaces/parens.
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|s| {
+            s.rsplit_once(')')
+                .and_then(|(_, rest)| rest.trim_start().chars().next())
+        })
+        .is_some_and(|c| c == 'T' || c == 't')
 }
 
 fn exec_client(ctx: &Ctx) -> ExecClient {
@@ -273,6 +324,7 @@ fn handle(
         ),
         Request::Status { .. } => {
             let state = read_current_state(ctx.sandbox_dir);
+            let docker = docker_status_for(ctx.sandbox_dir, &state);
             send(
                 stream,
                 &Response::Status {
@@ -281,7 +333,7 @@ fn handle(
                     exit_code: state.exit_code,
                     started_at: Some(state.started_at),
                     config_hash: Some(state.config_hash),
-                    docker: docker_status(ctx),
+                    docker,
                 },
             )
         }
@@ -1817,6 +1869,85 @@ mod tests {
         .unwrap();
         let st = docker_status(&h.ctx()).expect("docker enabled");
         assert_eq!(st.state, nanosb_protocol::DockerState::Starting);
+    }
+
+    fn status_docker(h: &TestHarness) -> Option<DockerStatus> {
+        let ctx = h.ctx();
+        let (mut server, mut client) = pair();
+        let mut reader = BufReader::new(server.try_clone().unwrap());
+        handle(
+            &mut server,
+            &mut reader,
+            &ctx,
+            Request::Status { name: None },
+        )
+        .unwrap();
+        match recv_resp(&mut client) {
+            Response::Status { docker, .. } => docker,
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+
+    fn enable_docker(h: &TestHarness) {
+        std::fs::write(
+            h.dir.join("config.json"),
+            r#"{"name":"t","image":"alpine","docker":{"enabled":true}}"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn status_reports_no_docker_when_sandbox_not_running() {
+        let h = TestHarness::new();
+        enable_docker(&h);
+        for state in [
+            crate::supervisor::SandboxState::Stopped,
+            crate::supervisor::SandboxState::Error,
+            crate::supervisor::SandboxState::Starting,
+        ] {
+            h.write_state(state, Some(0));
+            assert!(
+                status_docker(&h).is_none(),
+                "docker must be None while {state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_reports_docker_when_running() {
+        let h = TestHarness::new();
+        enable_docker(&h);
+        h.write_state(crate::supervisor::SandboxState::Running, None);
+        let st = status_docker(&h).expect("running docker sandbox");
+        assert_eq!(st.state, nanosb_protocol::DockerState::Starting);
+    }
+
+    #[test]
+    fn status_skips_docker_probe_while_vm_paused() {
+        let h = TestHarness::new();
+        enable_docker(&h);
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        unsafe { libc::kill(pid, libc::SIGSTOP) };
+        // SIGSTOP delivery is asynchronous; wait until the kernel reports it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !process_is_stopped(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut s = crate::supervisor::read_current_state(&h.dir);
+        s.state = crate::supervisor::SandboxState::Running;
+        s.pid = Some(pid);
+        crate::supervisor::write_state(&h.dir, &s);
+
+        let paused = status_docker(&h);
+
+        unsafe { libc::kill(pid, libc::SIGCONT) };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(paused.is_none(), "paused VM must not be probed");
     }
 
     #[test]
