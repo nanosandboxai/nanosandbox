@@ -13,8 +13,8 @@
 #   global_flags   - Global flags across commands
 #   config         - sandbox.yml configuration parsing
 #   images         - Image listing
-#   cache          - Cache management
-#   cleanup        - Stale clone cleanup
+#   cache          - Cache management (scratch NANOSB_HOME; never prunes ~/.nanosandbox)
+#   cleanup        - Stale clone cleanup (scratch HOME/NANOSB_HOME)
 #   pull           - Image pulling (network required)
 #   ps             - Sandbox listing
 #   lifecycle      - Full sandbox lifecycle (run/exec/stop/rm)

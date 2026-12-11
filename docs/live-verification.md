@@ -369,12 +369,14 @@ NANOSB_LIVE=1 NANOSB="$PWD/target/debug/nanosb" bash test/test_apply_docker_live
 | `tui::vm_test` | 4 passed, including `docker_interactive_session_runs_as_developer`; `test_interactive_launches_agent_command` returns early without `NANOSB_TEST_AGENT_IMAGE` | 23 s |
 | `test/test_apply_docker_live.sh` | 6/6 passed | 11 s |
 
-**Note — `test/run_all.sh` prunes the real image cache.** Its `cache` suite
-runs `nanosb cache prune --all` against the user's `$NANOSB_HOME`, so running
-the full shell suite before the live suites removes the cached Docker test
-image (the first live attempt in this pass failed with `image … is not cached
-and pull_policy is 'never'`). Run the live suites before `run_all.sh`, or
-rebuild the image afterwards with `scripts/dev/build-docker-test-image.sh`.
+**Note — `test/run_all.sh` pruned the real image cache (fixed).** At the time of
+this pass its `cache` suite ran `nanosb cache prune --all` against the user's
+`$NANOSB_HOME`, so running the full shell suite before the live suites removed
+the cached Docker test image (the first live attempt in this pass failed with
+`image … is not cached and pull_policy is 'never'`). The `cache` and `cleanup`
+suites now run against a scratch `HOME`/`NANOSB_HOME` under a `mktemp -d`
+directory (`use_scratch_home` in `test/lib.sh`), refuse to prune anywhere else,
+and assert that the real `~/.nanosandbox` cache listing is unchanged.
 
 **Linux/KVM:** pending — no Linux/KVM host (x86_64 or aarch64 with `/dev/kvm`)
 was available. Running the same table there needs libkrun built by
