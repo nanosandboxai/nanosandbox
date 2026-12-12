@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use nanosb_client::connection::Connection;
 use nanosb_protocol::{
     Capability, CreateRequest, ErrorCode, ExecRequest, Request, Response, SandboxSpec,
-    VolumeCreateSpec, VolumeRef, VolumeSpec, PROTOCOL_VERSION,
+    VolumeCreateSpec, VolumeSpec, PROTOCOL_VERSION,
 };
 
 struct Helper {
@@ -95,16 +95,6 @@ fn error_code(result: nanosb_client::Result<Response>) -> (ErrorCode, String) {
     }
 }
 
-fn list_volumes(conn: &mut Connection) -> Vec<String> {
-    match conn
-        .call(&Request::VolumeList { name: None })
-        .expect("volume list")
-    {
-        Response::Volumes { volumes } => volumes.into_iter().map(|v| v.name).collect(),
-        other => panic!("unexpected volume list response: {other:?}"),
-    }
-}
-
 #[test]
 fn helper_answers_hello_on_a_named_pipe() {
     let (_helper, mut conn) = start_helper("hello");
@@ -112,12 +102,7 @@ fn helper_answers_hello_on_a_named_pipe() {
     let hello = conn.capabilities();
     assert_eq!(hello.protocol, PROTOCOL_VERSION);
     assert_eq!(hello.protocol, "1.0.0");
-    for present in [
-        Capability::Lifecycle,
-        Capability::Handles,
-        Capability::Volumes,
-        Capability::Wait,
-    ] {
+    for present in [Capability::Lifecycle, Capability::Handles, Capability::Wait] {
         assert!(hello.supports(present), "{present:?} missing: {hello:?}");
     }
     for absent in [
@@ -131,6 +116,7 @@ fn helper_answers_hello_on_a_named_pipe() {
         Capability::Pause,
         Capability::Restart,
         Capability::Snapshots,
+        Capability::Volumes,
     ] {
         assert!(!hello.supports(absent), "{absent:?} advertised: {hello:?}");
     }
@@ -165,78 +151,26 @@ fn helper_answers_hello_on_a_named_pipe() {
 }
 
 #[test]
-fn helper_serves_volumes_without_a_driver() {
-    let (helper, mut conn) = start_helper("volumes");
-    assert!(list_volumes(&mut conn).is_empty());
-
-    // An owned volume: created under the private NANOSB_HOME.
-    let owned = VolumeSpec {
+fn volume_verbs_go_to_a_sandbox_supervisor() {
+    // Volume verbs are served by a sandbox's supervisor, as on Unix (WIN-41);
+    // with no driver no supervisor runs, so the helper reports that instead
+    // of keeping a Windows-only registry of its own.
+    let (_helper, mut conn) = start_helper("volumes");
+    let (code, message) = error_code(conn.call(&Request::VolumeList {
+        name: Some("win-none".into()),
+    }));
+    assert_eq!(code, ErrorCode::InvalidState, "{message}");
+    assert!(message.contains("not running"), "{message}");
+    let spec = VolumeSpec {
         name: "win-vol".into(),
         dir: None,
         disk_image: None,
         fstype: None,
         quota_bytes: None,
     };
-    match conn
-        .call(&Request::VolumeCreate(VolumeCreateSpec {
-            name: None,
-            volume: owned,
-        }))
-        .expect("volume create")
-    {
-        Response::Volume(v) => {
-            assert_eq!(v.name, "win-vol");
-            let dir = PathBuf::from(v.dir.expect("dir-backed"));
-            assert!(
-                dir.starts_with(helper.dir.join("home")),
-                "{}",
-                dir.display()
-            );
-            assert!(dir.is_dir(), "{}", dir.display());
-        }
-        other => panic!("unexpected volume create response: {other:?}"),
-    }
-
-    // A volume pinned to an external dir: remove must leave that dir alone.
-    let external = helper.dir.join("external");
-    let pinned = VolumeSpec {
-        name: "win-pinned".into(),
-        dir: Some(external.to_string_lossy().into_owned()),
-        disk_image: None,
-        fstype: None,
-        quota_bytes: None,
-    };
-    conn.call(&Request::VolumeCreate(VolumeCreateSpec {
-        name: None,
-        volume: pinned,
-    }))
-    .expect("pinned volume create");
-    assert_eq!(list_volumes(&mut conn), ["win-pinned", "win-vol"]);
-
-    match conn
-        .call(&Request::VolumeGet(VolumeRef {
-            name: None,
-            volume: "win-vol".into(),
-        }))
-        .expect("volume get")
-    {
-        Response::Volume(v) => assert_eq!(v.name, "win-vol"),
-        other => panic!("unexpected volume get response: {other:?}"),
-    }
-
-    for name in ["win-vol", "win-pinned"] {
-        conn.call(&Request::VolumeRemove(VolumeRef {
-            name: None,
-            volume: name.into(),
-        }))
-        .expect("volume remove");
-    }
-    assert!(list_volumes(&mut conn).is_empty());
-    assert!(external.is_dir(), "pinned dir was deleted");
-
-    let (code, message) = error_code(conn.call(&Request::VolumeGet(VolumeRef {
-        name: None,
-        volume: "win-vol".into(),
+    let (code, message) = error_code(conn.call(&Request::VolumeCreate(VolumeCreateSpec {
+        name: Some("win-none".into()),
+        volume: spec,
     })));
-    assert_eq!(code, ErrorCode::NotFound, "{message}");
+    assert_eq!(code, ErrorCode::InvalidState, "{message}");
 }

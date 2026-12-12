@@ -113,8 +113,8 @@ fn capabilities() -> Vec<Capability> {
     // sandbox can be created or run, so only capabilities whose verbs the
     // helper serves locally are advertised: lifecycle (list/get/ping;
     // create/start answer `unsupported`), handles (labelled, paginated
-    // list/get), volumes (served by the helper itself) and wait (answered
-    // from the on-disk state).
+    // list/get) and wait (answered from the on-disk state). Volume verbs are
+    // served by a sandbox's supervisor, as on Unix, so they need a driver.
     if cfg!(unix) || driver_unavailable().is_none() {
         all
     } else {
@@ -122,10 +122,7 @@ fn capabilities() -> Vec<Capability> {
             .filter(|c| {
                 matches!(
                     c,
-                    Capability::Lifecycle
-                        | Capability::Handles
-                        | Capability::Volumes
-                        | Capability::Wait
+                    Capability::Lifecycle | Capability::Handles | Capability::Wait
                 )
             })
             .collect()
@@ -269,12 +266,6 @@ fn dispatch(writer: &mut LocalStream, req: Request) -> anyhow::Result<()> {
         if let Some(err) = driver_unavailable() {
             return send(writer, &Response::Error(err));
         }
-    }
-    // Without a VM driver no supervisor can run to proxy to, and the volume
-    // registry is global anyway, so the helper serves volumes itself.
-    #[cfg(not(unix))]
-    if let Some(result) = serve_volume(writer, &req) {
-        return result;
     }
     match req {
         Request::Hello(_) => Ok(()),
@@ -591,35 +582,6 @@ fn needs_driver(req: &Request) -> bool {
             | Request::MetricsStream { .. }
             | Request::MountAdd(_)
     )
-}
-
-/// Serve a volume verb from the global registry, as the supervisor does on
-/// Unix. `None` when `req` is not a volume verb.
-#[cfg(not(unix))]
-fn serve_volume(writer: &mut LocalStream, req: &Request) -> Option<anyhow::Result<()>> {
-    use nanosb_cli::supervisor::volumes::VolumeRegistry;
-    let volumes = VolumeRegistry::new();
-    let resp = match req {
-        Request::VolumeCreate(s) => match volumes.create(&s.volume) {
-            Ok(v) => Response::Volume(v),
-            Err(e) => Response::Error(e.to_protocol()),
-        },
-        Request::VolumeList { .. } => Response::Volumes {
-            volumes: volumes.list(),
-        },
-        Request::VolumeGet(r) => match volumes.get(&r.volume) {
-            Ok(v) => Response::Volume(v),
-            Err(e) => Response::Error(e.to_protocol()),
-        },
-        Request::VolumeRemove(r) => match volumes.remove(&r.volume) {
-            Ok(()) => Response::Ok {
-                version: HELPER_VERSION.to_string(),
-            },
-            Err(e) => Response::Error(e.to_protocol()),
-        },
-        _ => return None,
-    };
-    Some(send(writer, &resp))
 }
 
 /// Fail-closed OCI security-context check (Epic 9 C6 / #162): name the first
