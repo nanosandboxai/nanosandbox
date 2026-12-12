@@ -227,7 +227,17 @@ disabled until it is fixed; nothing is silently replaced by a default.
 
 Type a project path, pick a recent project from the field's suggestions, or
 click **Choose folder** to pick one with your system's folder picker; a picked
-folder is checked like a typed one.
+folder is checked like a typed one. The home folder itself, a sandbox's own
+working copy (under `~/.nanosandbox/clones`), a folder the app can't read and
+a path that is no folder each say why under **Project**, and Create waits.
+
+Before **Create**, the sheet also tells you what the app would refuse, in the
+same words: a sandbox name already in use (also from `/add --name`), a branch
+another sandbox is working on ("Branch feat/x is used by sandbox claude-1"),
+provider keys the app can't find, an env file it can't read, and a picked
+secret whose value is missing. A branch that already exists gets a note
+("Exists — the sandbox will use feat/x-2"), and vCPUs or memory above what
+the running sandboxes leave free gets a note too; neither stops Create.
 
 With a project chosen, **Project as** says how the agent works on it:
 
