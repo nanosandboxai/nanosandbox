@@ -304,6 +304,33 @@ pub fn disk_free_bytes(path: &Path) -> Option<u64> {
     (ok != 0).then_some(avail)
 }
 
+/// Bytes a file counts against a disk quota. Unix: its length. Windows: the
+/// space it occupies on disk (`GetCompressedFileSizeW`), so a sparse disk
+/// image counts what was written, not its nominal size; its length if that
+/// query fails.
+#[cfg(unix)]
+pub fn file_usage_bytes(_path: &Path, meta: &std::fs::Metadata) -> u64 {
+    meta.len()
+}
+
+/// See the Unix variant.
+#[cfg(windows)]
+pub fn file_usage_bytes(path: &Path, meta: &std::fs::Metadata) -> u64 {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetCompressedFileSizeW, INVALID_FILE_SIZE};
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut high = 0u32;
+    let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
+    if low == INVALID_FILE_SIZE && io::Error::last_os_error().raw_os_error() != Some(0) {
+        return meta.len();
+    }
+    (u64::from(high) << 32) | u64::from(low)
+}
+
 #[cfg(windows)]
 fn memory_status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -372,6 +399,16 @@ pub(crate) mod tests {
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn file_usage_counts_written_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("f");
+        std::fs::write(&p, vec![7u8; 8192]).unwrap();
+        let meta = std::fs::metadata(&p).unwrap();
+        let used = file_usage_bytes(&p, &meta);
+        assert!((8192..1 << 20).contains(&used), "{used}");
+    }
 
     #[test]
     fn nanosb_home_honours_env_override() {
