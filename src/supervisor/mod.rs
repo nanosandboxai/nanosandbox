@@ -52,7 +52,7 @@ use nanosb_platform::local::{LocalListener, LocalStream};
 use nanosb_platform::process::{self, StopKind};
 use nanosb_platform::sys;
 use runtime::config::{ConsoleSpec, ExtraMount};
-use runtime::exec::ExecHandle;
+use runtime::exec::{ExecClient, ExecHandle, ExecOptions};
 use runtime::Sandbox as RuntimeSandbox;
 use runtime::SandboxConfig;
 use std::io::{BufReader, Read, Write};
@@ -284,16 +284,14 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     let extra_mounts: Vec<ExtraMount> =
         serde_json::from_str(&args.extra_mounts_json).unwrap_or_default();
 
-    // Compute config hash (simple SHA256 of the serialized config)
-    let config_hash = {
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
-        hasher.update(args.config_json.as_bytes());
-        hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{:02x}", b))
-            .collect::<String>()
+    // Canonical hash of the config this supervisor runs (boot env merged in),
+    // the same value `nanosb apply` computes to decide `unchanged`.
+    let config_hash = match crate::deploy::config_hash(&config) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("Failed to hash sandbox config: {}", e);
+            std::process::exit(1);
+        }
     };
 
     let started_at = chrono::Utc::now().to_rfc3339();
@@ -308,6 +306,10 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         write_error_state(&sandbox_dir, &args.sandbox_name, &started_at, &config_hash);
         std::process::exit(1);
     }
+
+    // Every boot regrows the Docker data disk: a respawn from deploy.json
+    // (`nanosb restart` of a stopped sandbox) never runs the host-side create path.
+    restore_docker_data_disk(&config, &sandbox_dir);
 
     // Write initial state
     let state = SupervisorState {
@@ -497,6 +499,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         monitored_paths.push(bundle.clone());
     }
     let mut restart_failed = false;
+    // The VM ended without a stop request (workload exit or a VMM crash).
+    let mut vm_exited_on_its_own = false;
     let mut restart_failed_at = Instant::now();
     loop {
         if stop_requested.load(Ordering::SeqCst) || STOP_SIGNAL.load(Ordering::SeqCst) {
@@ -505,14 +509,13 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
         if restart_requested.swap(false, Ordering::SeqCst) {
             info!("Restart requested for sandbox '{}'", args.sandbox_name);
+            resume_vm_for_stop(&sandbox);
+            // A restart is a graceful stop: drain dockerd so its data disk is
+            // synced before the VM goes down (the lock is not held meanwhile).
+            drain_docker_if_needed(&sandbox, &sandbox_dir, false);
             {
                 let mut guard = sandbox.lock().unwrap();
                 if let Some(sb) = guard.as_mut() {
-                    if let Some(runtime) = sb.runtime_ref() {
-                        // A SIGSTOPped VMM defers SIGTERM; SIGCONT first so the
-                        // graceful stop is not stalled for the full kill timeout.
-                        let _ = runtime.resume(sb.id());
-                    }
                     let _ = rt.block_on(sb.stop());
                 }
             }
@@ -520,6 +523,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                 let _ = t.join();
             }
             *exec_session.lock().unwrap() = None;
+            restore_docker_data_disk(&config, &sandbox_dir);
             let outcome = match boot_existing(&rt, &sandbox, extra_mounts.clone()) {
                 Ok(booted) => {
                     *stdin_writer.lock().unwrap() = booted.stdin_writer;
@@ -586,6 +590,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
         if vm_threads.iter().all(|t| t.is_finished()) {
             info!("VM exited for sandbox '{}'", args.sandbox_name);
+            vm_exited_on_its_own = true;
             break;
         }
         if deadline.is_some_and(|d| Instant::now() > d) {
@@ -625,6 +630,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = tx.send(Err("sandbox is stopping".to_string()));
     }
     let force = force_stop.load(Ordering::SeqCst);
+    // A paused VM can neither answer the drain exec nor act on SIGTERM.
+    resume_vm_for_stop(&sandbox);
+    // Drain dockerd first so its data disk is cleanly synced before the VM goes
+    // down. Skipped on a forced stop/kill or when the guest agent is unreachable.
+    drain_docker_if_needed(&sandbox, &sandbox_dir, force);
     {
         let mut guard = sandbox.lock().unwrap();
         if let Some(sb) = guard.as_mut() {
@@ -656,8 +666,16 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = rt.block_on(sb.destroy());
     }
 
-    // Protocol v1.0.0 exit-code contract: 255 when the cause is unknowable.
-    let exit_code = vm_exit_code.unwrap_or(255);
+    // Protocol v1.0.0 exit-code contract: the recorded VM status (143 on a
+    // graceful stop, 137 on a kill), 255 when the cause is unknowable.
+    let exit_code = final_exit_code(vm_exit_code);
+    if vm_exited_on_its_own && exit_code > 128 && exit_code != 255 {
+        warn!(
+            "VM for sandbox '{}' died from signal {}",
+            args.sandbox_name,
+            exit_code - 128
+        );
+    }
 
     broadcast_exit(&subscribers, exit_code);
 
@@ -736,6 +754,149 @@ fn owns_sandbox_dir(sandbox_dir: &Path) -> bool {
         .ok()
         .and_then(|s| serde_json::from_str::<SupervisorState>(&s).ok())
         .is_some_and(|st| st.supervisor_pid.is_none_or(|pid| pid == me))
+}
+
+/// The exit code a supervisor records for its sandbox (protocol v1.0.0
+/// contract): the VM process status, shell-style (`128 + signal`), so a crash
+/// (e.g. `134` for SIGABRT) is never reported as a clean `0`, a graceful stop
+/// is `143` and a kill `137`; `255` when the status is unknowable.
+fn final_exit_code(recorded: Option<i32>) -> i32 {
+    recorded.unwrap_or(255)
+}
+
+/// Guest-side script that drains dockerd before the VM shuts down.
+///
+/// `stopped` is written to the status file BEFORE sending TERM: the guest's
+/// dockerd supervisor thread is blocked in `wait()` on the still-live daemon,
+/// and when it exits that thread reads `stopped` and does not restart it. The
+/// status file is replaced atomically through a temp name private to this script.
+/// A missing/empty pidfile or a dead pid skips the kill and wait; `sync` always
+/// runs. The Docker data disk is then unmounted (or, if still busy, remounted
+/// read-only) so its ext4 journal is clean and the next boot needs no
+/// recovery. The script always exits 0. POSIX sh + busybox-safe commands only.
+const DRAIN_TEMPLATE: &str = r#"STATUS=@STATUS@
+mkdir -p @STATUS_DIR@
+printf '%s' '{"state":"stopped","restarts":0,"updated_ms":0}' > "$STATUS.drain.$$" \
+  && mv -f "$STATUS.drain.$$" "$STATUS"
+PID=$(cat @PIDFILE@ 2>/dev/null)
+if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+  kill -TERM "$PID" 2>/dev/null
+  i=0
+  while [ "$i" -lt 15 ] && kill -0 "$PID" 2>/dev/null; do
+    sleep 1
+    i=$((i + 1))
+  done
+fi
+sync
+umount @DATA@ 2>/dev/null || mount -o remount,ro @DATA@ 2>/dev/null
+exit 0
+"#;
+
+/// Render the drain script for the given status file, pidfile and Docker data
+/// root. Production uses [`docker_drain_script`] (the guest paths); tests render
+/// it against temp paths.
+pub fn drain_script(status_path: &str, pidfile: &str, data_root: &str) -> String {
+    let status_dir = std::path::Path::new(status_path)
+        .parent()
+        .and_then(|p| p.to_str())
+        .unwrap_or("/");
+    DRAIN_TEMPLATE
+        .replace("@STATUS_DIR@", status_dir)
+        .replace("@STATUS@", status_path)
+        .replace("@PIDFILE@", pidfile)
+        .replace("@DATA@", data_root)
+}
+
+/// The production drain script (guest paths).
+fn docker_drain_script() -> String {
+    drain_script(
+        runtime::config::DOCKER_STATUS_PATH,
+        "/run/docker.pid",
+        "/var/lib/docker",
+    )
+}
+
+/// Cap on the drain script inside the guest.
+const DOCKER_DRAIN_SCRIPT_TIMEOUT_SECS: u64 = 20;
+
+/// Upper bound for the drain exec round trip (script itself is capped above).
+const DOCKER_DRAIN_IO_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// Time a graceful stop normally needs once any drain is done.
+const STOP_BASE_WAIT: Duration = Duration::from_secs(20);
+
+/// How long a client must wait for a graceful stop to reach a terminal state:
+/// the worst-case dockerd drain plus the normal stop time.
+pub const GRACEFUL_STOP_WAIT: Duration =
+    Duration::from_secs(DOCKER_DRAIN_IO_TIMEOUT.as_secs() + STOP_BASE_WAIT.as_secs());
+
+/// Whether a stop should drain dockerd first: Docker is enabled, the stop is
+/// graceful (not `--force`/kill), and the guest exec agent is reachable.
+fn should_drain_docker(config: &SandboxConfig, force: bool, exec_available: bool) -> bool {
+    config.docker.as_ref().is_some_and(|d| d.enabled) && !force && exec_available
+}
+
+/// Grow the Docker data disk back to `docker.data_size_bytes` before every
+/// boot: the supervisor's first boot and an in-place re-boot. A guest discard that reaches the end of the raw image is
+/// applied by libkrun's block backend (imago) as a host `truncate` — and
+/// `mkfs.ext4` discards the whole device on first boot — so the image can come
+/// back shorter than the ext4 inside it, which then fails to mount with "bad
+/// geometry". `nanosb apply` regrows it in `create_docker_data_image`, but a
+/// respawn from deploy.json and an in-place restart do not. The regrown tail reads as zeroes, which
+/// is what the discard promised. No-op without Docker.
+fn restore_docker_data_disk(config: &SandboxConfig, sandbox_dir: &Path) {
+    if let Err(e) = nanosb_host::deploy::create_docker_data_image(config, sandbox_dir) {
+        warn!("failed to restore the Docker data disk size: {}", e);
+    }
+}
+
+/// Resume a possibly paused (SIGSTOPped) VMM before stopping it. A stopped VMM
+/// defers SIGTERM and cannot serve the dockerd drain exec, so without this a
+/// graceful stop stalls for the full kill timeout and skips the drain.
+/// Harmless when the VM is running.
+fn resume_vm_for_stop(sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>) {
+    let mut guard = sandbox.lock().unwrap();
+    if let Some(sb) = guard.as_mut() {
+        if let Some(runtime) = sb.runtime_ref() {
+            let _ = runtime.resume(sb.id());
+        }
+    }
+}
+
+/// Drain dockerd when [`should_drain_docker`] says so. The sandbox lock is only
+/// held to read the config, never across the drain exec.
+fn drain_docker_if_needed(
+    sandbox: &Arc<Mutex<Option<RuntimeSandbox>>>,
+    sandbox_dir: &Path,
+    force: bool,
+) {
+    let exec_available = ExecClient::new(sandbox_dir.join("exec.sock")).is_available();
+    let drain = sandbox
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|sb| should_drain_docker(sb.config(), force, exec_available));
+    if drain {
+        drain_docker(sandbox_dir);
+    }
+}
+
+/// Best-effort dockerd drain; failures are logged and never block the stop.
+fn drain_docker(sandbox_dir: &Path) {
+    let client =
+        ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(DOCKER_DRAIN_IO_TIMEOUT);
+    match client.exec_with(
+        "/bin/sh",
+        &["-c", &docker_drain_script()],
+        ExecOptions::new().timeout_secs(DOCKER_DRAIN_SCRIPT_TIMEOUT_SECS),
+    ) {
+        Ok(r) if r.success() => {}
+        Ok(r) => warn!(
+            "docker drain exited with code {}: {}",
+            r.exit_code, r.stderr
+        ),
+        Err(e) => warn!("docker drain failed: {}", e),
+    }
 }
 
 /// Wait until the in-guest exec agent answers on the exec socket, locking the
@@ -929,8 +1090,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Whether a pid is alive (or exists but is not signalable, i.e. EPERM).
-/// Recursive logical size of a directory tree, in bytes.
 /// Files the host-side disk check leaves out. Windows: the guest's disks;
 /// the writable one is fixed-size, so the quota is its size (WIN-31).
 #[cfg(windows)]
@@ -938,11 +1097,18 @@ const QUOTA_EXEMPT_FILES: &[&str] = &["rw.ext4", "boot.ext4"];
 #[cfg(not(windows))]
 const QUOTA_EXEMPT_FILES: &[&str] = &[];
 
-#[cfg(test)]
-fn dir_size(path: &std::path::Path) -> u64 {
+/// Recursive on-disk size of a directory tree, in bytes
+/// ([`nanosb_platform::sys::file_usage_bytes`] per file).
+///
+/// This counts allocated space, not the apparent length: the sparse Docker
+/// data disk (`docker-data.img`, 20 GiB apparent by default) lives in the
+/// sandbox dir and must only count what the guest has actually written.
+#[cfg(any(test, feature = "tui"))]
+pub(crate) fn dir_size(path: &std::path::Path) -> u64 {
     dir_size_skipping(path, &[])
 }
 
+/// [`dir_size`] leaving out files named in `skip`.
 fn dir_size_skipping(path: &std::path::Path, skip: &[&str]) -> u64 {
     let mut total = 0;
     if let Ok(entries) = std::fs::read_dir(path) {
@@ -962,6 +1128,7 @@ fn dir_size_skipping(path: &std::path::Path, skip: &[&str]) -> u64 {
     total
 }
 
+/// Whether a pid is alive (or exists but is not signalable, i.e. EPERM).
 fn pid_alive(pid: i32) -> bool {
     process::is_alive(pid)
 }
@@ -1625,6 +1792,207 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn dir_size_counts_allocated_bytes_of_sparse_files() {
+        let dir = std::env::temp_dir().join(format!("nanosb-dir-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        // 20 GiB apparent, nothing written: must not count toward the quota.
+        std::fs::File::create(dir.join("docker-data.img"))
+            .unwrap()
+            .set_len(20 * 1024 * 1024 * 1024)
+            .unwrap();
+        std::fs::write(dir.join("sub/real"), vec![1u8; 64 * 1024]).unwrap();
+        let size = dir_size(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(size >= 64 * 1024, "real data counted: {size}");
+        assert!(size < 16 * 1024 * 1024, "sparse image not counted: {size}");
+    }
+
+    #[test]
+    fn drain_only_on_graceful_stop_with_docker() {
+        let mut cfg: SandboxConfig =
+            serde_json::from_str(r#"{"name":"t","image":"x"}"#).expect("minimal config parses");
+        let docker = |enabled: bool| runtime::config::DockerConfig {
+            enabled,
+            ..serde_json::from_str("{}").expect("default docker config parses")
+        };
+        for (docker_cfg, force, exec, want) in [
+            (Some(true), false, true, true),
+            (Some(true), true, true, false),
+            (Some(true), false, false, false),
+            (Some(false), false, true, false),
+            (None, false, true, false),
+        ] {
+            cfg.docker = docker_cfg.map(docker);
+            assert_eq!(
+                should_drain_docker(&cfg, force, exec),
+                want,
+                "docker={docker_cfg:?} force={force} exec={exec}"
+            );
+        }
+    }
+
+    #[test]
+    fn restart_regrows_a_tail_discarded_docker_data_disk() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut cfg: SandboxConfig =
+            serde_json::from_str(r#"{"name":"t","image":"x"}"#).expect("minimal config parses");
+        let size = 4 * 1024 * 1024;
+        cfg.docker = Some(runtime::config::DockerConfig {
+            enabled: true,
+            data_size_bytes: size,
+            ..serde_json::from_str("{}").expect("default docker config parses")
+        });
+        // What a tail discard leaves behind: the image 64 KiB short.
+        let img = dir.path().join("docker-data.img");
+        std::fs::File::create(&img)
+            .unwrap()
+            .set_len(size - 64 * 1024)
+            .unwrap();
+        restore_docker_data_disk(&cfg, dir.path());
+        assert_eq!(std::fs::metadata(&img).unwrap().len(), size);
+
+        // Without Docker nothing is created.
+        let plain = tempfile::TempDir::new().unwrap();
+        cfg.docker = None;
+        restore_docker_data_disk(&cfg, plain.path());
+        assert!(!plain.path().join("docker-data.img").exists());
+    }
+
+    #[test]
+    fn graceful_stop_wait_covers_drain_and_stop() {
+        assert!(GRACEFUL_STOP_WAIT >= DOCKER_DRAIN_IO_TIMEOUT + STOP_BASE_WAIT);
+        assert!(DOCKER_DRAIN_IO_TIMEOUT.as_secs() > DOCKER_DRAIN_SCRIPT_TIMEOUT_SECS);
+    }
+
+    #[test]
+    fn final_exit_code_follows_the_v1_contract() {
+        // The VM ended on its own: its status is the truth.
+        assert_eq!(final_exit_code(Some(0)), 0);
+        assert_eq!(final_exit_code(Some(3)), 3);
+        assert_eq!(final_exit_code(Some(134)), 134); // SIGABRT
+                                                     // A requested stop: 143 graceful, 137 kill (protocol v1.0.0).
+        assert_eq!(final_exit_code(Some(143)), 143);
+        assert_eq!(final_exit_code(Some(137)), 137);
+        // Nothing recorded: unknowable.
+        assert_eq!(final_exit_code(None), 255);
+    }
+
+    #[test]
+    fn drain_script_is_posix_and_ordered() {
+        let script = docker_drain_script();
+        let stopped = script.find("\"state\":\"stopped\"").unwrap();
+        let term = script.find("kill -TERM").unwrap();
+        assert!(stopped < term, "stopped must be written before TERM");
+        assert!(script.contains(runtime::config::DOCKER_STATUS_PATH));
+        assert!(script.contains("/run/docker.pid"));
+        let sync = script.find("\nsync\n").unwrap();
+        let umount = script.find("umount /var/lib/docker").unwrap();
+        assert!(
+            term < sync && sync < umount,
+            "sync, then unmount the data disk"
+        );
+        assert!(script.contains("mount -o remount,ro /var/lib/docker"));
+        assert!(script.trim_end().ends_with("exit 0"));
+    }
+
+    /// The pre-refactor production script, verbatim.
+    const LEGACY_DRAIN_SCRIPT: &str = r#"STATUS=/run/nanosb/docker-status.json
+mkdir -p /run/nanosb
+printf '%s' '{"state":"stopped","restarts":0,"updated_ms":0}' > "$STATUS.drain.$$" \
+  && mv -f "$STATUS.drain.$$" "$STATUS"
+PID=$(cat /run/docker.pid 2>/dev/null)
+if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+  kill -TERM "$PID" 2>/dev/null
+  i=0
+  while [ "$i" -lt 15 ] && kill -0 "$PID" 2>/dev/null; do
+    sleep 1
+    i=$((i + 1))
+  done
+fi
+sync
+umount /var/lib/docker 2>/dev/null || mount -o remount,ro /var/lib/docker 2>/dev/null
+exit 0
+"#;
+
+    #[test]
+    fn production_drain_script_is_byte_identical_to_legacy() {
+        assert_eq!(docker_drain_script(), LEGACY_DRAIN_SCRIPT);
+    }
+
+    #[cfg(unix)]
+    fn run_drain(status: &Path, pidfile: &Path, data: &Path) -> std::process::ExitStatus {
+        let script = drain_script(
+            status.to_str().unwrap(),
+            pidfile.to_str().unwrap(),
+            data.to_str().unwrap(),
+        );
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(script)
+            .status()
+            .expect("run sh")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drain_script_without_pidfile_writes_stopped_and_exits_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = dir.path().join("run/docker-status.json");
+        let code = run_drain(&status, &dir.path().join("none.pid"), dir.path());
+        assert!(code.success());
+        let written = std::fs::read_to_string(&status).unwrap();
+        assert!(written.contains("\"state\":\"stopped\""), "{written}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drain_script_terminates_a_live_pid() {
+        let dir = tempfile::tempdir().unwrap();
+        // Orphan the target (reparented to init) so it is reaped on death and
+        // `kill -0` cannot keep succeeding on a zombie child of this process.
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("sleep 30 >/dev/null 2>&1 & echo $!")
+            .output()
+            .unwrap();
+        let pid = String::from_utf8(out.stdout).unwrap().trim().to_string();
+        assert!(!pid.is_empty());
+        let alive = |pid: &str| {
+            std::process::Command::new("kill")
+                .args(["-0", pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        assert!(alive(&pid), "target must be alive before the drain");
+        let pidfile = dir.path().join("docker.pid");
+        std::fs::write(&pidfile, &pid).unwrap();
+        let status = dir.path().join("status.json");
+        let started = std::time::Instant::now();
+        let code = run_drain(&status, &pidfile, dir.path());
+        let elapsed = started.elapsed();
+        assert!(code.success());
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "drain took {elapsed:?}; the 15s wait loop ran to completion"
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while alive(&pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let gone = !alive(&pid);
+        if !gone {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid])
+                .status();
+        }
+        assert!(gone, "sleep process survived the drain");
+    }
+
     #[test]
     fn sandbox_dir_ownership_follows_state_json() {
         let dir = tempfile::tempdir().unwrap();
@@ -1657,9 +2025,18 @@ mod tests {
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("a"), vec![0u8; 100]).unwrap();
         std::fs::write(dir.join("sub").join("b"), vec![0u8; 50]).unwrap();
-        assert_eq!(dir_size(&dir), 150);
-        assert_eq!(dir_size_skipping(&dir, &["b"]), 100);
+        // Allocated bytes: whole filesystem blocks (Unix), so at least the 150
+        // bytes written and exactly the per-file allocations summed.
+        let usage = |p: std::path::PathBuf| {
+            nanosb_platform::sys::file_usage_bytes(&p, &std::fs::metadata(&p).unwrap())
+        };
+        let expected = usage(dir.join("a")) + usage(dir.join("sub").join("b"));
+        let size = dir_size(&dir);
+        let skipped = dir_size_skipping(&dir, &["b"]);
+        assert_eq!(skipped, usage(dir.join("a")));
         let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(size, expected);
+        assert!(size >= 150);
     }
 
     #[test]

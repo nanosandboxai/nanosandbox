@@ -131,7 +131,7 @@ impl Sandbox {
             (None, None, None)
         } else {
             // Initialize image manager with per-registry config
-            let cache_dir = nanosb_platform::sys::nanosb_home();
+            let cache_dir = crate::image::default_cache_dir();
             let image_manager = Arc::new(ImageManager::with_options(
                 cache_dir,
                 None,

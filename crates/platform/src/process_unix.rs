@@ -47,6 +47,38 @@ pub fn resume(pid: i32) -> io::Result<()> {
     send(pid, libc::SIGCONT)
 }
 
+/// Whether `pid` is stopped by a signal (e.g. after [`suspend`], SIGSTOP).
+#[cfg(target_os = "macos")]
+pub fn is_suspended(pid: i32) -> io::Result<bool> {
+    // `SSTOP` from <sys/proc.h>; not exported by the libc crate.
+    const SSTOP: u32 = 4;
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            &mut info as *mut _ as *mut libc::c_void,
+            size,
+        )
+    };
+    Ok(n == size && info.pbi_status == SSTOP)
+}
+
+/// Whether `pid` is stopped by a signal (e.g. after [`suspend`], SIGSTOP).
+#[cfg(not(target_os = "macos"))]
+pub fn is_suspended(pid: i32) -> io::Result<bool> {
+    // /proc/<pid>/stat: "pid (comm) S ..."; comm may contain spaces/parens.
+    Ok(std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|s| {
+            s.rsplit_once(')')
+                .and_then(|(_, rest)| rest.trim_start().chars().next())
+        })
+        .is_some_and(|c| c == 'T' || c == 't'))
+}
+
 static STOP_FLAG: OnceLock<&'static AtomicBool> = OnceLock::new();
 
 extern "C" fn handle_stop_signal(_sig: libc::c_int) {

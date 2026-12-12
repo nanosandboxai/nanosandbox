@@ -259,7 +259,10 @@ impl VolumeRegistry {
                     .and_then(|v| v.as_str())
                     .map(String::from),
                 quota_bytes,
-                used_bytes: std::fs::metadata(img).map(|m| m.len()).unwrap_or(0),
+                // Allocated bytes: a sparse disk image is mostly unwritten.
+                used_bytes: std::fs::metadata(img)
+                    .map(|m| nanosb_platform::sys::file_usage_bytes(Path::new(img), &m))
+                    .unwrap_or(0),
             });
         }
         let dir = meta

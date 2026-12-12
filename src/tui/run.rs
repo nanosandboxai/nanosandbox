@@ -1661,10 +1661,7 @@ async fn spawn_supervisor_panel(
             Ok(guest_path) => {
                 let exec_sock = sandbox_dir.join("exec.sock");
                 let _ = std::fs::remove_file(&exec_sock);
-                rc.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
-                rc.vsock_port = Some(deploy::EXEC_VSOCK_PORT);
-                rc.command = Some(guest_path);
-                rc.command_args = vec![deploy::EXEC_VSOCK_PORT.to_string()];
+                wire_interactive_exec(&mut rc, guest_path, &exec_sock);
                 exec_agent_mount = Some(runtime::config::ExtraMount {
                     tag: "agent".to_string(),
                     host_path: agent_dir.to_string_lossy().to_string(),
@@ -1683,6 +1680,24 @@ async fn spawn_supervisor_panel(
                 });
                 return;
             }
+        }
+    }
+
+    // Docker: same wiring as the spec path. Provisions the `/var/lib/docker`
+    // data disk and, when the exec agent is not already PID 1 (interactive),
+    // stages it resident so it can bootstrap dockerd.
+    match deploy::wire_docker(&mut rc, &sandbox_dir) {
+        Ok(Some(mount)) => exec_agent_mount = Some(mount),
+        Ok(None) => {}
+        Err(e) => {
+            if let Some(mut pm) = project_mount {
+                let _ = pm.teardown();
+            }
+            let _ = tx.send(AppEvent::SandboxFailed {
+                panel_id,
+                error: format!("Failed to set up Docker: {}", e),
+            });
+            return;
         }
     }
 
@@ -1767,6 +1782,27 @@ async fn spawn_supervisor_panel(
         project_mount,
         exec_pty,
     });
+}
+
+/// Wire the runtime config for interactive mode: bridge the exec vsock socket
+/// and launch the exec agent. With Docker the agent runs resident (root, started
+/// by init before the drop to the sandbox user) with an idle workload; otherwise
+/// it is PID 1 serving on the vsock port.
+pub(crate) fn wire_interactive_exec(
+    rc: &mut runtime::config::SandboxConfig,
+    guest_path: String,
+    exec_sock: &std::path::Path,
+) {
+    rc.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
+    rc.vsock_port = Some(crate::deploy::EXEC_VSOCK_PORT);
+    if rc.docker.as_ref().is_some_and(|d| d.enabled) {
+        rc.exec_agent = Some(guest_path.clone());
+        rc.command = Some(guest_path);
+        rc.command_args = vec![crate::deploy::EXEC_AGENT_IDLE_ARG.to_string()];
+    } else {
+        rc.command = Some(guest_path);
+        rc.command_args = vec![crate::deploy::EXEC_VSOCK_PORT.to_string()];
+    }
 }
 
 fn spawn_sandbox_destroy(sandbox_arc: Arc<Mutex<Sandbox>>) {
@@ -3370,25 +3406,10 @@ fn handle_apply(app: &mut App, force: bool) {
     push_panel_message(app, content);
 }
 
-/// Sum the byte size of a directory tree (best-effort).
+/// On-disk size of a directory tree: allocated bytes, so the sparse Docker
+/// data disk counts only what the guest has written (same as the quota).
 fn dir_size(path: &std::path::Path) -> u64 {
-    let mut total = 0u64;
-    let mut stack = vec![path.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            if let Ok(meta) = e.metadata() {
-                if meta.is_dir() {
-                    stack.push(e.path());
-                } else {
-                    total += meta.len();
-                }
-            }
-        }
-    }
-    total
+    crate::supervisor::dir_size(path)
 }
 
 fn human_size(bytes: u64) -> String {
@@ -5119,9 +5140,16 @@ fn truncate_str(s: &str, max: usize) -> String {
     }
 }
 
-fn detect_agent_type_from_image(image: &str) -> Option<String> {
+pub(crate) fn detect_agent_type_from_image(image: &str) -> Option<String> {
+    // Get the last path segment first, then strip the tag.
+    // This avoids confusing registry port (localhost:5050) with tag separator.
     let last_segment = image.rsplit('/').next().unwrap_or(image);
     let image_name = last_segment.split(':').next().unwrap_or(last_segment);
+
+    // `<agent>-docker` is the agent image built on docker-base (Docker toolchain
+    // added); detect the agent before the suffix.
+    let image_name = image_name.strip_suffix("-docker").unwrap_or(image_name);
+
     // Exact match wins: "oh-my-codex" must not fall through to "codex" below.
     if let Some(agent) = KNOWN_AGENTS.iter().find(|a| image_name == **a) {
         return Some((*agent).to_string());

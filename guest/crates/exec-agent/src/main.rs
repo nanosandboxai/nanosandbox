@@ -16,6 +16,7 @@
 
 mod boot;
 mod conn_limit;
+mod docker;
 mod fs;
 mod peer;
 mod process;
@@ -44,6 +45,14 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("relay") {
         relay::main(&args[2..]);
     }
+    // `idle`: the placeholder workload when the agent itself runs resident
+    // (as root, e.g. for Docker) and the spec has no command. It keeps the
+    // VM's PID-1 workload alive and does nothing else.
+    if args.get(1).map(String::as_str) == Some("idle") {
+        loop {
+            unsafe { libc::pause() };
+        }
+    }
     let port: u32 = args.get(1).and_then(|p| p.parse().ok()).unwrap_or(1024);
 
     if let Err(e) = run(port) {
@@ -62,7 +71,14 @@ fn diag(msg: &str) {
     }
 }
 
-fn rlimit_resource(name: &str) -> Option<libc::c_int> {
+/// `setrlimit`'s resource type: `__rlimit_resource_t` (u32) on glibc,
+/// `c_int` on musl (the shipped guest build) and elsewhere.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub(crate) type RlimitResource = libc::__rlimit_resource_t;
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub(crate) type RlimitResource = libc::c_int;
+
+fn rlimit_resource(name: &str) -> Option<RlimitResource> {
     let name = name
         .strip_prefix("RLIMIT_")
         .unwrap_or(name)
@@ -94,7 +110,7 @@ fn parse_limit(value: &str) -> libc::rlim_t {
     }
 }
 
-pub(crate) fn parse_rlimits(specs: &[String]) -> Vec<(libc::c_int, libc::rlimit)> {
+pub(crate) fn parse_rlimits(specs: &[String]) -> Vec<(RlimitResource, libc::rlimit)> {
     let mut out = Vec::new();
     for spec in specs {
         let Some((resource, values)) = spec.split_once('=') else {
@@ -175,7 +191,7 @@ fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
         "file" => (
             plan.source.clone().unwrap_or_default(),
             String::new(),
-            libc::MS_BIND as u64,
+            libc::MS_BIND,
         ),
         "disk" => (
             plan.source.clone().unwrap_or_default(),
@@ -206,7 +222,7 @@ fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
         return Err(std::io::Error::last_os_error().to_string());
     }
     // The kernel ignores MS_RDONLY on a new bind mount; it takes a remount.
-    if extra & (libc::MS_BIND as u64) != 0 && flags & (libc::MS_RDONLY as libc::c_ulong) != 0 {
+    if extra & libc::MS_BIND != 0 && flags & (libc::MS_RDONLY as libc::c_ulong) != 0 {
         let rc = unsafe {
             libc::mount(
                 std::ptr::null(),
@@ -265,6 +281,30 @@ fn apply_startup_config() {
                 }
             }
             Err(e) => diag(&format!("exec-agent: bad NANOSB_MOUNTS: {}", e)),
+        }
+    }
+    // Registry credentials ride the boot env (secrets channel), never
+    // NANOSB_DOCKER. Drop the var from our env while still single-threaded so
+    // exec sessions do not inherit it; docker.rs writes them to the /run tmpfs.
+    let registry_auths = std::env::var(runtime_config::DOCKER_AUTH_ENV)
+        .ok()
+        .and_then(|raw| {
+            exec_agent::docker_plan::registry_auths_from_env(&raw)
+                .map_err(|e| diag(&format!("exec-agent: {}", e)))
+                .ok()
+        })
+        .unwrap_or_default();
+    std::env::remove_var(runtime_config::DOCKER_AUTH_ENV);
+    if let Ok(docker) = std::env::var("NANOSB_DOCKER") {
+        match serde_json::from_str::<runtime_config::DockerConfig>(&docker) {
+            // Docker bootstrap runs on a background thread so the vsock
+            // listener binds immediately: dockerd startup can take tens of
+            // seconds and must not delay the exec channel.
+            Ok(mut cfg) => {
+                cfg.registry_auths = registry_auths;
+                std::thread::spawn(move || docker::bootstrap(cfg));
+            }
+            Err(e) => diag(&format!("exec-agent: bad NANOSB_DOCKER: {}", e)),
         }
     }
 }

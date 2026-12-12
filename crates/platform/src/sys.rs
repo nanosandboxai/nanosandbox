@@ -65,6 +65,20 @@ pub fn restrict_to_user(path: &Path, is_dir: bool) -> io::Result<()> {
     win_acl::set_user_only_dacl(path, is_dir)
 }
 
+/// Mark a file executable by everyone (mode 0755 on Unix). Windows has no
+/// exec bit: no-op.
+#[cfg(unix)]
+pub fn set_executable(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+}
+
+/// See the Unix variant.
+#[cfg(windows)]
+pub fn set_executable(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// Restrict a socket file created by another component (e.g. libkrun's
 /// guest exec socket) to the current user, then read the result back and
 /// fail if it is not exactly that. Anyone who can connect to such a socket
@@ -304,13 +318,14 @@ pub fn disk_free_bytes(path: &Path) -> Option<u64> {
     (ok != 0).then_some(avail)
 }
 
-/// Bytes a file counts against a disk quota. Unix: its length. Windows: the
-/// space it occupies on disk (`GetCompressedFileSizeW`), so a sparse disk
-/// image counts what was written, not its nominal size; its length if that
-/// query fails.
+/// Bytes a file counts against a disk quota: the space it occupies on disk,
+/// so a sparse disk image counts what was written, not its nominal size.
+/// Unix: allocated 512-byte blocks. Windows: `GetCompressedFileSizeW`, or the
+/// file's length if that query fails.
 #[cfg(unix)]
 pub fn file_usage_bytes(_path: &Path, meta: &std::fs::Metadata) -> u64 {
-    meta.len()
+    use std::os::unix::fs::MetadataExt;
+    meta.blocks().saturating_mul(512)
 }
 
 /// See the Unix variant.
@@ -399,6 +414,21 @@ pub(crate) mod tests {
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn set_executable_marks_a_file_runnable() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("tool");
+        std::fs::write(&p, b"#!/bin/sh\n").unwrap();
+        set_executable(&p).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+        assert!(set_executable(&dir.path().join("missing")).is_err() || cfg!(windows));
+    }
 
     #[test]
     fn file_usage_counts_written_bytes() {

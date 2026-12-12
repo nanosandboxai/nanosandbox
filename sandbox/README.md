@@ -28,7 +28,7 @@ Language SDKs (Rust, Python, TypeScript/Node, Go, Ruby, Java, C#/.NET, Kotlin)
 - **`AgentSandboxConfig`** -- Extends the runtime `SandboxConfig` with agent-specific fields: MCP servers, skills, permissions, agent type, model selection, and auto mode.
 - **`deploy`** -- Host-side config delivery module. Generates mount plans, MCP config files, skills files, and agent commands at deploy time. Replaces the in-VM Go gateway's config generation.
 - **`Session`** -- Session persistence supporting resume, fresh, and destroy workflows.
-- **`config::file`** -- `sandbox.yml` parsing, resolution, and CLI override application.
+- **`config::file`** -- `sandbox.yml` parsing, resolution, and CLI override application. It accepts a `docker:` block, resolved and validated at config load (Tier-1 allowlist for `daemon_json`, credential-free `preload_images`; `rootless: true` is rejected; only `runtime: dockerd`, `storage_driver: overlay2|vfs`, `network: host|bridge`, `data_size_bytes` >= 1 GiB, and a `socket` under `/run` or `/var/run` are accepted). The same rules are enforced on the protocol path (`SandboxSpec` -> config in `nanosb-host`), so node-agent and shim specs are rejected identically.
 - **`AgentsRegistryClient`** -- Fetches agent definitions and skill content from the OCI-based registries (`ghcr.io/nanosandboxai/nanosandbox`).
 
 ## Config Delivery Model (Phase 4+)
@@ -163,7 +163,7 @@ aliases `omo` (Oh-My-OpenAgent), `omx` (Oh-My-Codex), and `omc`
 
 `sandbox.yml` is validated strictly before any microVM is created. Unknown or
 misspelled fields are rejected at every level (`defaults`, each sandbox, `mcp`
-servers, `network`, `mounts`, `project`, `claude`, `workspace`), unknown
+servers, `network`, `docker`, `mounts`, `project`, `claude`, `workspace`), unknown
 `skills` are rejected when an agents registry is available, and an unknown or
 invalid `model` fails fast with a clear error. The model catalog is compiled
 into the binary and can be overridden at `~/.nanosandbox/models.json`.

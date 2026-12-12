@@ -164,6 +164,62 @@ pub fn spec_to_config(spec: &SandboxSpec) -> anyhow::Result<SandboxConfig> {
             skip_tls_verify: r.skip_tls_verify,
         })
         .collect();
+    if let Some(docker) = &spec.docker {
+        let docker_config = runtime_config::DockerConfig {
+            enabled: docker.enabled,
+            runtime: match docker.runtime {
+                nanosb_protocol::DockerRuntime::Dockerd => runtime_config::DockerRuntime::Dockerd,
+                nanosb_protocol::DockerRuntime::Podman => runtime_config::DockerRuntime::Podman,
+                nanosb_protocol::DockerRuntime::Containerd => {
+                    runtime_config::DockerRuntime::Containerd
+                }
+            },
+            storage_driver: match docker.storage_driver {
+                nanosb_protocol::DockerStorageDriver::Overlay2 => {
+                    runtime_config::DockerStorageDriver::Overlay2
+                }
+                nanosb_protocol::DockerStorageDriver::Vfs => {
+                    runtime_config::DockerStorageDriver::Vfs
+                }
+                nanosb_protocol::DockerStorageDriver::FuseOverlayfs => {
+                    runtime_config::DockerStorageDriver::FuseOverlayfs
+                }
+            },
+            data_size_bytes: docker.data_size_bytes,
+            network: match docker.network {
+                nanosb_protocol::DockerNetwork::Host => runtime_config::DockerNetwork::Host,
+                nanosb_protocol::DockerNetwork::None => runtime_config::DockerNetwork::None,
+                nanosb_protocol::DockerNetwork::Bridge => runtime_config::DockerNetwork::Bridge,
+            },
+            daemon_json: docker.daemon_json.clone(),
+            preload_images: docker.preload_images.clone(),
+            rootless: docker.rootless,
+            socket: docker.socket.clone(),
+            // Secret: `extract_boot_env` moves these into the boot env before
+            // `config.json` is written.
+            registry_auths: if docker.enabled {
+                spec.registry
+                    .iter()
+                    .filter_map(|r| match (&r.username, &r.password) {
+                        (Some(username), Some(password)) => {
+                            Some(runtime_config::DockerRegistryAuth {
+                                host: r.host.clone(),
+                                username: username.clone(),
+                                password: password.clone(),
+                            })
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+        };
+        docker_config
+            .validate()
+            .map_err(|msg| anyhow::anyhow!("{msg}"))?;
+        config.docker = Some(docker_config);
+    }
     if let Some(rootfs) = &spec.rootfs {
         use nanosb_protocol::RootfsKind as K;
         config.rootfs = Some(runtime_config::RootfsConfig {
@@ -243,5 +299,81 @@ fn rootfs_patch_to_config(p: &nanosb_protocol::RootfsPatch) -> runtime_config::R
             path: path.clone(),
             recursive: *recursive,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(json: &str) -> SandboxSpec {
+        serde_json::from_str(json).expect("valid spec json")
+    }
+
+    #[test]
+    fn spec_to_config_without_docker_has_no_docker_block() {
+        let cfg = spec_to_config(&spec(r#"{"name":"t","image":"alpine"}"#)).unwrap();
+        assert!(cfg.docker.is_none());
+    }
+
+    #[test]
+    fn spec_to_config_rejects_invalid_docker() {
+        let err = spec_to_config(&spec(
+            r#"{"name":"t","image":"alpine","docker":{"enabled":true,"runtime":"podman"}}"#,
+        ))
+        .unwrap_err();
+        assert!(err.to_string().contains("docker"), "{err}");
+    }
+
+    #[test]
+    fn spec_to_config_copies_only_complete_registry_credentials() {
+        let cfg = spec_to_config(&spec(
+            r#"{"name":"t","image":"alpine","docker":{"enabled":true},
+                "registry":[
+                  {"host":"a.io","username":"u","password":"p"},
+                  {"host":"b.io","username":"u"},
+                  {"host":"c.io","password":"p"},
+                  {"host":"d.io"}]}"#,
+        ))
+        .unwrap();
+        let auths = cfg.docker.unwrap().registry_auths;
+        assert_eq!(auths.len(), 1);
+        assert_eq!(auths[0].host, "a.io");
+        assert_eq!(auths[0].username, "u");
+        assert_eq!(auths[0].password, "p");
+    }
+
+    #[test]
+    fn spec_to_config_skips_registry_credentials_when_docker_disabled() {
+        let cfg = spec_to_config(&spec(
+            r#"{"name":"t","image":"alpine","docker":{"enabled":false},
+                "registry":[{"host":"a.io","username":"u","password":"p"}]}"#,
+        ))
+        .unwrap();
+        assert!(cfg.docker.unwrap().registry_auths.is_empty());
+    }
+
+    #[test]
+    fn spec_to_config_maps_docker_enums() {
+        let cfg = spec_to_config(&spec(
+            r#"{"name":"t","image":"alpine","docker":{"enabled":true,
+                "runtime":"dockerd","storage_driver":"vfs","network":"bridge"}}"#,
+        ))
+        .unwrap();
+        let d = cfg.docker.unwrap();
+        assert_eq!(d.runtime, runtime_config::DockerRuntime::Dockerd);
+        assert_eq!(d.storage_driver, runtime_config::DockerStorageDriver::Vfs);
+        assert_eq!(d.network, runtime_config::DockerNetwork::Bridge);
+    }
+
+    #[test]
+    fn spec_to_config_rejects_unsupported_docker_runtimes_and_network_none() {
+        for docker in [
+            r#"{"enabled":true,"runtime":"containerd"}"#,
+            r#"{"enabled":true,"network":"none"}"#,
+        ] {
+            let json = format!(r#"{{"name":"t","image":"alpine","docker":{docker}}}"#);
+            assert!(spec_to_config(&spec(&json)).is_err(), "{docker}");
+        }
     }
 }

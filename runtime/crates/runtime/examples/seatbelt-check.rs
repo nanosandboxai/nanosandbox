@@ -28,7 +28,7 @@ fn main() {
     let paths = VmSandboxPaths {
         rootfs: allow_str.clone(),
         mounts: Vec::new(),
-        firmware_dir: Some(allow_str),
+        firmware_dirs: vec![allow_str],
         writable_paths: Vec::new(),
     };
     paths.apply();

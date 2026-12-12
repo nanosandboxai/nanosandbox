@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 use nanosb_platform::local::LocalStream;
 use nanosb_platform::process;
 use nanosb_protocol::{
-    base64_encode, Capability, ExecResult, FsWriteStreamSpec, GuestEvent, HelloRequest,
-    HelloResponse, LogLine, LogSource, Metrics, ModifySpec, Request, Response, SandboxInfo,
-    SecretRef, SecretSetSpec, StreamEvent, PROTOCOL_VERSION,
+    base64_encode, Capability, DockerStatus, ExecResult, FsWriteStreamSpec, GuestEvent,
+    HelloRequest, HelloResponse, LogLine, LogSource, Metrics, ModifySpec, Request, Response,
+    SandboxInfo, SecretRef, SecretSetSpec, StreamEvent, PROTOCOL_VERSION,
 };
 use runtime::exec::{ExecClient, ExecEvent, ExecHandle, ExecOptions};
 
@@ -76,6 +76,23 @@ fn exec_configured(ctx: &Ctx) -> bool {
         .is_some_and(|s| !s.is_empty())
 }
 
+/// Docker capabilities shared by the per-sandbox supervisor and the helper:
+/// `docker` always, plus `docker_bridge` when the guest kernel carries the
+/// netfilter overlay.
+pub fn docker_capabilities(netfilter: bool) -> Vec<Capability> {
+    // The Windows (WHP) driver rejects `docker.enabled` as unsupported, so a
+    // Windows helper or supervisor never advertises Docker.
+    if cfg!(windows) {
+        let _ = netfilter;
+        return Vec::new();
+    }
+    let mut caps = vec![Capability::Docker];
+    if netfilter {
+        caps.push(Capability::DockerBridge);
+    }
+    caps
+}
+
 fn capabilities(ctx: &Ctx) -> Vec<Capability> {
     let mut caps = vec![
         Capability::Lifecycle,
@@ -91,6 +108,9 @@ fn capabilities(ctx: &Ctx) -> Vec<Capability> {
         Capability::Restart,
         Capability::Wait,
     ];
+    caps.extend(docker_capabilities(
+        runtime::firmware::docker_netfilter_supported(),
+    ));
     if exec_configured(ctx) {
         caps.push(Capability::Exec);
         caps.push(Capability::ExecPty);
@@ -105,21 +125,24 @@ pub fn serve(
     ctx: &Ctx,
     hello: HelloRequest,
 ) {
-    if !hello.accepts(PROTOCOL_VERSION) {
+    let Some(protocol) = hello.negotiate() else {
         let err = Response::Error(nanosb_protocol::ProtocolError::new(
             nanosb_protocol::ErrorCode::IncompatibleVersion,
             format!(
-                "helper speaks {} but client range is {}..{}",
-                PROTOCOL_VERSION, hello.protocol_min, hello.protocol_max
+                "helper speaks {}..{} but client range is {}..{}",
+                PROTOCOL_VERSION,
+                nanosb_protocol::PROTOCOL_VERSION_MAX,
+                hello.protocol_min,
+                hello.protocol_max
             ),
         ));
         let _ = send(&mut stream, &err);
         return;
-    }
+    };
     let hello_ok = Response::HelloOk(HelloResponse {
-        protocol: PROTOCOL_VERSION.to_string(),
+        protocol: protocol.to_string(),
         helper_version: HELPER_VERSION.to_string(),
-        capabilities: capabilities(ctx),
+        capabilities: nanosb_protocol::capabilities_for(protocol, capabilities(ctx)),
     });
     if send(&mut stream, &hello_ok).is_err() {
         return;
@@ -189,6 +212,73 @@ fn unsupported(stream: &mut LocalStream, msg: impl Into<String>) -> std::io::Res
     Ok(())
 }
 
+/// Socket read/write timeout for the guest read behind `status`, so a wedged
+/// exec agent can never hang the response.
+const DOCKER_STATUS_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Docker daemon status for the `status` response and `nanosb describe`.
+///
+/// `None` unless the VM is `Running` and not paused (SIGSTOPped): a stopped or
+/// exited sandbox has no guest daemon, and a paused VM cannot answer, so the
+/// guest read would only stall for [`DOCKER_STATUS_TIMEOUT`]. This matches the
+/// helper, which reports `docker: None` once the VM is not running.
+pub fn docker_status_for(
+    sandbox_dir: &std::path::Path,
+    state: &crate::supervisor::SupervisorState,
+) -> Option<DockerStatus> {
+    if state.state != crate::supervisor::SandboxState::Running
+        || state.pid.is_some_and(process_is_stopped)
+    {
+        return None;
+    }
+    docker_status_in(sandbox_dir)
+}
+
+#[cfg(test)]
+fn docker_status(ctx: &Ctx) -> Option<DockerStatus> {
+    docker_status_in(ctx.sandbox_dir)
+}
+
+/// Read the guest Docker status file for a sandbox directory.
+///
+/// `None` unless `config.json` enables Docker. When enabled but the guest
+/// cannot be read (exec unavailable, file not written yet, call timed out) the
+/// daemon is reported as `Starting`; an unparseable status file is `Failed`.
+/// Callers gate on the VM state via [`docker_status_for`].
+fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
+    let enabled = std::fs::read_to_string(sandbox_dir.join("config.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["docker"]["enabled"].as_bool())
+        .unwrap_or(false);
+    if !enabled {
+        return None;
+    }
+    let client =
+        ExecClient::new(sandbox_dir.join("exec.sock")).with_io_timeout(DOCKER_STATUS_TIMEOUT);
+    match client.fs_read_to_string(runtime::config::DOCKER_STATUS_PATH) {
+        Ok(raw) => Some(serde_json::from_str(&raw).unwrap_or_else(|_| DockerStatus {
+            state: nanosb_protocol::DockerState::Failed,
+            error: Some("unreadable docker status".into()),
+            restarts: 0,
+            updated_ms: now_ms(),
+        })),
+        _ => Some(DockerStatus {
+            state: nanosb_protocol::DockerState::Starting,
+            error: None,
+            restarts: 0,
+            updated_ms: now_ms(),
+        }),
+    }
+}
+
+/// True when `pid` is known to be stopped (a `pause`d VM). Where that cannot
+/// be told (Windows), the VM counts as not stopped and the guest read relies on
+/// [`DOCKER_STATUS_TIMEOUT`].
+fn process_is_stopped(pid: i32) -> bool {
+    nanosb_platform::process::is_suspended(pid).unwrap_or(false)
+}
+
 fn exec_client(ctx: &Ctx) -> ExecClient {
     ExecClient::new(ctx.sandbox_dir.join("exec.sock"))
 }
@@ -201,11 +291,14 @@ fn handle(
 ) -> std::io::Result<()> {
     use nanosb_protocol::ErrorCode;
     match req {
-        Request::Hello(_) => {
+        Request::Hello(hello) => {
+            // A repeated hello renegotiates; out of range, keep the baseline
+            // (no 1.1.0-only capability values).
+            let protocol = hello.negotiate().unwrap_or(PROTOCOL_VERSION);
             let resp = Response::HelloOk(HelloResponse {
-                protocol: PROTOCOL_VERSION.to_string(),
+                protocol: protocol.to_string(),
                 helper_version: HELPER_VERSION.to_string(),
-                capabilities: capabilities(ctx),
+                capabilities: nanosb_protocol::capabilities_for(protocol, capabilities(ctx)),
             });
             send(stream, &resp)
         }
@@ -217,6 +310,7 @@ fn handle(
         ),
         Request::Status { .. } => {
             let state = read_current_state(ctx.sandbox_dir);
+            let docker = docker_status_for(ctx.sandbox_dir, &state);
             send(
                 stream,
                 &Response::Status {
@@ -225,6 +319,7 @@ fn handle(
                     exit_code: state.exit_code,
                     started_at: Some(state.started_at),
                     config_hash: Some(state.config_hash),
+                    docker,
                 },
             )
         }
@@ -301,6 +396,8 @@ fn handle(
                 tty: spec.tty,
                 cols: spec.cols,
                 rows: spec.rows,
+                // SDK exec runs as the exec agent's identity (unchanged).
+                workload_user: false,
             };
             let args: Vec<String> = spec.args.clone();
             let argrefs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1946,6 +2043,205 @@ mod tests {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         reader.read_line(&mut line).unwrap();
         serde_json::from_str(line.trim()).unwrap()
+    }
+
+    #[test]
+    fn docker_status_none_when_docker_disabled() {
+        let h = TestHarness::new();
+        std::fs::write(
+            h.dir.join("config.json"),
+            r#"{"name":"t","image":"alpine"}"#,
+        )
+        .unwrap();
+        assert!(docker_status(&h.ctx()).is_none());
+        std::fs::write(
+            h.dir.join("config.json"),
+            r#"{"name":"t","image":"alpine","docker":{"enabled":false}}"#,
+        )
+        .unwrap();
+        assert!(docker_status(&h.ctx()).is_none());
+    }
+
+    #[test]
+    fn docker_status_starting_when_exec_unavailable() {
+        let h = TestHarness::new();
+        std::fs::write(
+            h.dir.join("config.json"),
+            r#"{"name":"t","image":"alpine","docker":{"enabled":true}}"#,
+        )
+        .unwrap();
+        let st = docker_status(&h.ctx()).expect("docker enabled");
+        assert_eq!(st.state, nanosb_protocol::DockerState::Starting);
+    }
+
+    fn status_docker(h: &TestHarness) -> Option<DockerStatus> {
+        let ctx = h.ctx();
+        let (mut server, mut client) = pair();
+        let mut reader = BufReader::new(server.try_clone().unwrap());
+        handle(
+            &mut server,
+            &mut reader,
+            &ctx,
+            Request::Status { name: None },
+        )
+        .unwrap();
+        match recv_resp(&mut client) {
+            Response::Status { docker, .. } => docker,
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+
+    fn enable_docker(h: &TestHarness) {
+        std::fs::write(
+            h.dir.join("config.json"),
+            r#"{"name":"t","image":"alpine","docker":{"enabled":true}}"#,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn status_reports_no_docker_when_sandbox_not_running() {
+        let h = TestHarness::new();
+        enable_docker(&h);
+        for state in [
+            crate::supervisor::SandboxState::Stopped,
+            crate::supervisor::SandboxState::Error,
+            crate::supervisor::SandboxState::Starting,
+        ] {
+            h.write_state(state, Some(0));
+            assert!(
+                status_docker(&h).is_none(),
+                "docker must be None while {state:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_reports_docker_when_running() {
+        let h = TestHarness::new();
+        enable_docker(&h);
+        h.write_state(crate::supervisor::SandboxState::Running, None);
+        let st = status_docker(&h).expect("running docker sandbox");
+        assert_eq!(st.state, nanosb_protocol::DockerState::Starting);
+    }
+
+    #[test]
+    fn status_skips_docker_probe_while_vm_paused() {
+        let h = TestHarness::new();
+        enable_docker(&h);
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        unsafe { libc::kill(pid, libc::SIGSTOP) };
+        // SIGSTOP delivery is asynchronous; wait until the kernel reports it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !process_is_stopped(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut s = crate::supervisor::read_current_state(&h.dir);
+        s.state = crate::supervisor::SandboxState::Running;
+        s.pid = Some(pid);
+        crate::supervisor::write_state(&h.dir, &s);
+
+        let paused = status_docker(&h);
+
+        unsafe { libc::kill(pid, libc::SIGCONT) };
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(paused.is_none(), "paused VM must not be probed");
+    }
+
+    /// `Capability` exactly as `nanosb-protocol` 1.0.0 shipped it (before the
+    /// Docker capabilities): strict, no `#[serde(other)]`. Consumers built
+    /// against it (cloud node agent, containerd shim) fail on any newer value.
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[allow(dead_code)]
+    pub(crate) enum V1Capability {
+        Lifecycle,
+        Exec,
+        Fs,
+        Logs,
+        Metrics,
+        Volumes,
+        Secrets,
+        Snapshots,
+        Pause,
+        Restart,
+        Networking,
+        Handles,
+        Ephemeral,
+        Signal,
+        Wait,
+        ExecPty,
+    }
+
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    pub(crate) struct V1HelloOk {
+        pub protocol: String,
+        pub capabilities: Vec<V1Capability>,
+    }
+
+    /// Run `serve` with `hello` and return the raw `hello_ok` line.
+    fn serve_hello_line(hello: HelloRequest) -> String {
+        let h = TestHarness::new();
+        let ctx = h.ctx();
+        let (server, client) = pair();
+        let reader = BufReader::new(server.try_clone().unwrap());
+        let mut line = String::new();
+        std::thread::scope(|scope| {
+            scope.spawn(|| serve(server, reader, &ctx, hello));
+            BufReader::new(client.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            drop(client);
+        });
+        line
+    }
+
+    #[test]
+    fn hello_from_v1_peer_parses_with_the_v1_capability_enum() {
+        let line = serve_hello_line(HelloRequest::new("old-shim", "1.0.0"));
+        let ok: V1HelloOk = serde_json::from_str(line.trim())
+            .unwrap_or_else(|e| panic!("a 1.0.0 consumer must parse {line}: {e}"));
+        assert_eq!(ok.protocol, "1.0.0");
+    }
+
+    #[test]
+    fn hello_from_current_peer_advertises_docker() {
+        let line = serve_hello_line(HelloRequest::current(nanosb_protocol::CLIENT_NAME));
+        let Response::HelloOk(ok) = serde_json::from_str(line.trim()).unwrap() else {
+            panic!("expected hello_ok: {line}");
+        };
+        assert_eq!(ok.protocol, nanosb_protocol::PROTOCOL_VERSION_MAX);
+        // Windows has no Docker-in-microVM yet, so it never advertises it.
+        assert_eq!(ok.supports(Capability::Docker), cfg!(unix));
+    }
+
+    #[test]
+    fn docker_capabilities_gate_bridge_on_netfilter() {
+        if cfg!(windows) {
+            // The WHP driver rejects docker.enabled: nothing is advertised.
+            assert!(docker_capabilities(false).is_empty());
+            assert!(docker_capabilities(true).is_empty());
+            return;
+        }
+        assert_eq!(docker_capabilities(false), vec![Capability::Docker]);
+        assert_eq!(
+            docker_capabilities(true),
+            vec![Capability::Docker, Capability::DockerBridge]
+        );
+    }
+
+    #[test]
+    fn capabilities_include_docker_and_never_unknown() {
+        let h = TestHarness::new();
+        let caps = capabilities(&h.ctx());
+        assert_eq!(caps.contains(&Capability::Docker), cfg!(unix));
+        assert!(!caps.contains(&Capability::Unknown));
     }
 
     #[test]

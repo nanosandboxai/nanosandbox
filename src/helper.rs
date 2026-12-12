@@ -319,8 +319,9 @@ mod tests {
     #[test]
     fn every_sandbox_spec_field_reaches_runtime_config() {
         use nanosb_protocol::{
-            PullPolicy, RegistrySpec, RootfsKind, RootfsPatch, RootfsSpec, SecretEntry,
-            SecurityProfile, StatVirtualization,
+            DockerConfig, DockerNetwork, DockerRuntime, DockerStorageDriver, PullPolicy,
+            RegistrySpec, RootfsKind, RootfsPatch, RootfsSpec, SecretEntry, SecurityProfile,
+            StatVirtualization,
         };
         let host = tempfile::tempdir().unwrap();
         let mut spec = SandboxSpec::new("alpine");
@@ -375,8 +376,8 @@ mod tests {
             host: "h".to_string(),
             insecure: true,
             skip_tls_verify: true,
-            username: None,
-            password: None,
+            username: Some("ru".to_string()),
+            password: Some("rp".to_string()),
         });
         spec.rootfs = Some(RootfsSpec {
             kind: RootfsKind::LocalDir,
@@ -388,6 +389,20 @@ mod tests {
         spec.patches.push(RootfsPatch::Mkdir {
             path: "/x".to_string(),
             mode: Some(0o755),
+        });
+        spec.docker = Some(DockerConfig {
+            enabled: true,
+            runtime: DockerRuntime::Dockerd,
+            storage_driver: DockerStorageDriver::Vfs,
+            data_size_bytes: 42 * 1024 * 1024 * 1024,
+            network: DockerNetwork::Bridge,
+            daemon_json: HashMap::from([(
+                "log-driver".to_string(),
+                serde_json::from_str::<serde_json::Value>(r#""json-file""#).unwrap(),
+            )]),
+            preload_images: vec!["busybox:latest".to_string()],
+            rootless: false,
+            socket: "/run/docker.sock".to_string(),
         });
 
         let cfg = spec_to_config(&spec).unwrap();
@@ -431,6 +446,61 @@ mod tests {
             runtime::config::RootfsSource::LocalDir
         );
         assert_eq!(cfg.patches.len(), 1);
+        let docker = cfg.docker.as_ref().expect("docker config");
+        assert!(docker.enabled);
+        assert_eq!(docker.runtime, runtime::config::DockerRuntime::Dockerd);
+        assert_eq!(
+            docker.storage_driver,
+            runtime::config::DockerStorageDriver::Vfs
+        );
+        assert_eq!(docker.data_size_bytes, 42 * 1024 * 1024 * 1024);
+        assert_eq!(docker.network, runtime::config::DockerNetwork::Bridge);
+        assert_eq!(
+            serde_json::to_string(docker.daemon_json.get("log-driver").unwrap()).unwrap(),
+            r#""json-file""#,
+        );
+        assert_eq!(docker.preload_images, vec!["busybox:latest".to_string()]);
+        assert!(!docker.rootless);
+        assert_eq!(docker.socket, "/run/docker.sock");
+        assert_eq!(docker.registry_auths.len(), 1);
+        assert_eq!(docker.registry_auths[0].host, "h");
+        assert_eq!(docker.registry_auths[0].username, "ru");
+        assert_eq!(docker.registry_auths[0].password, "rp");
+    }
+
+    #[test]
+    fn spec_with_invalid_docker_is_rejected() {
+        use nanosb_protocol::{DockerConfig, DockerRuntime};
+        let mut spec = SandboxSpec::new("alpine");
+        spec.docker = Some(DockerConfig {
+            enabled: true,
+            runtime: DockerRuntime::Podman,
+            ..Default::default()
+        });
+        let err = spec_to_config(&spec).unwrap_err().to_string();
+        assert!(err.starts_with("docker:"), "{err}");
+    }
+
+    #[test]
+    fn spec_with_forbidden_daemon_json_is_rejected() {
+        use nanosb_protocol::DockerConfig;
+        let mut spec = SandboxSpec::new("alpine");
+        spec.docker = Some(DockerConfig {
+            enabled: true,
+            daemon_json: HashMap::from([("iptables".to_string(), serde_json::json!(true))]),
+            ..Default::default()
+        });
+        assert!(spec_to_config(&spec)
+            .unwrap_err()
+            .to_string()
+            .contains("iptables"));
+    }
+
+    #[test]
+    fn docker_absent_maps_to_none() {
+        let spec = SandboxSpec::new("alpine");
+        let cfg = spec_to_config(&spec).unwrap();
+        assert!(cfg.docker.is_none());
     }
 
     #[test]

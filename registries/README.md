@@ -160,8 +160,17 @@ Dockerfile.base (node:26-slim + minimal system deps + python3/uv)
     ├── Dockerfile.crush    → ghcr.io/nanosandboxai/nanosandbox/crush
     ├── Dockerfile.oh-my-openagent → ghcr.io/nanosandboxai/nanosandbox/oh-my-openagent
     ├── Dockerfile.oh-my-codex     → ghcr.io/nanosandboxai/nanosandbox/oh-my-codex
-    └── Dockerfile.oh-my-claude    → ghcr.io/nanosandboxai/nanosandbox/oh-my-claude
+    ├── Dockerfile.oh-my-claude    → ghcr.io/nanosandboxai/nanosandbox/oh-my-claude
+    |
+    └── Dockerfile.docker-base (Docker CE + compose + buildx) → .../nanosandbox/docker-base
+            |
+            └── the same agent Dockerfiles, built with BASE_IMAGE=<docker-base>
+                → .../claude-docker, codex-docker, ..., oh-my-claude-docker
 ```
+
+Each agent has a plain image and a `<agent>-docker` variant. There are no
+per-agent Docker files: the variant is the same `Dockerfile.<agent>` built on
+`docker-base` instead of `base`.
 
 ### Base Image Contents
 
@@ -185,6 +194,28 @@ Dockerfile.base (node:26-slim + minimal system deps + python3/uv)
 | oh-my-openagent | Oh-My-OpenAgent (OmO) | `ghcr.io/nanosandboxai/nanosandbox/oh-my-openagent:latest` |
 | oh-my-codex | Oh-My-Codex (OMX) | `ghcr.io/nanosandboxai/nanosandbox/oh-my-codex:latest` |
 | oh-my-claude | Oh-My-Claude (OMC) | `ghcr.io/nanosandboxai/nanosandbox/oh-my-claude:latest` |
+| docker-base | Shared base for the `-docker` variants (Docker CE, compose, buildx, e2fsprogs) | `ghcr.io/nanosandboxai/nanosandbox/docker-base:latest` |
+| `<agent>-docker` | Each agent above on `docker-base` (`claude-docker`, `codex-docker`, …, `oh-my-claude-docker`) | `ghcr.io/nanosandboxai/nanosandbox/<agent>-docker:latest` |
+
+> The `-docker` variants add the Docker engine (`docker-ce`, `containerd.io`),
+> the Docker CLI, the `docker compose` and `docker buildx` plugins, and
+> `e2fsprogs` (`mkfs.ext4`, `resize2fs`) on top of the agent image. Only
+> `docker-ce` and `docker-ce-cli` are pinned, by `ARG DOCKER_VERSION` in
+> `Dockerfile.docker-base`; `containerd.io` and the buildx/compose plugins
+> install the apt repo's current version at build time (`DOCKER_VERSION` is an
+> upstream `x.y.z` version; the full `5:x.y.z-1~debian.<id>~<codename>` apt
+> string is derived from the base image's Debian release, and the version must
+> exist in Docker's official apt repo for both amd64 and arm64). A build-time
+> check prints the versions. No daemon is started inside the image: the microVM
+> boot path owns that (see `docs/decisions/docker-in-microvm.md`). In a sandbox
+> with `docker.enabled: true`, containers use the guest network:
+> `docker run --rm --network host <image> ...` and
+> `docker build --network host ...` (Tier 1 has no default bridge).
+> Like the plain images, `docker-base` ships no user. When the workload user is
+> `developer` (the default for `sandbox.yml` agents), the runtime creates it at
+> boot and the guest daemon creates its socket with group `developer`, so the
+> agent can use Docker without root. Otherwise the workload runs as root, and
+> the socket and `DOCKER_CONFIG` stay root-only.
 
 `latest` is published by the release pipeline on a clean `v*` tag. Between
 releases, CI/`workflow_dispatch` builds publish the semver, `sha-<sha>` and
@@ -197,6 +228,15 @@ release exists.
 cd docker
 docker build -f Dockerfile.base -t base:local .
 docker build -f Dockerfile.claude -t claude:local .
+```
+
+A `-docker` variant is the same agent Dockerfile built on `docker-base`:
+
+```bash
+docker build -f Dockerfile.docker-base -t docker-base:local \
+  --build-arg BASE_IMAGE=base:local .
+docker build -f Dockerfile.claude -t claude-docker:local \
+  --build-arg BASE_IMAGE=docker-base:local .
 ```
 
 The `oh-my-*` Dockerfiles (`Dockerfile.oh-my-openagent`,
@@ -216,9 +256,11 @@ builds and publishes every image to GHCR:
 
 - **Triggers** — pushes to `main` that touch `registries/docker/**`, `v*` tags, and
   manual `workflow_dispatch` (optionally a single `agent`).
-- **Order** — `base` first, then all eleven agent images in parallel, for
-  `linux/amd64` and `linux/arm64`.
-- **Target** — `ghcr.io/nanosandboxai/nanosandbox/<agent>`. `latest` is pushed only
+- **Order** — `base` first, then `docker-base` on top of it, then every agent
+  image twice in parallel (plain on `base`, `<agent>-docker` on `docker-base`),
+  for `linux/amd64` and `linux/arm64`.
+- **Target** — `ghcr.io/nanosandboxai/nanosandbox/<agent>` and
+  `ghcr.io/nanosandboxai/nanosandbox/<agent>-docker`. `latest` is pushed only
   on a clean `v*` tag; other runs publish the semver/sha tags.
 - **Registry-side verification** — each agent leg pulls its own just-pushed digest
   back from GHCR and runs `<binary> --version`, so a broken published artifact

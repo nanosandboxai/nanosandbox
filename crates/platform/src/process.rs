@@ -6,12 +6,12 @@
 #[cfg(unix)]
 pub use crate::process_unix::{
     configure_detached, contract_exit_code, detach_current_process, install_stop_handler, is_alive,
-    own_child, resume, suspend, terminate, OwnedChildGuard,
+    is_suspended, own_child, resume, suspend, terminate, OwnedChildGuard,
 };
 #[cfg(windows)]
 pub use crate::process_windows::{
     configure_detached, contract_exit_code, detach_current_process, install_stop_handler, is_alive,
-    own_child, resume, suspend, terminate, OwnedChildGuard,
+    is_suspended, own_child, resume, suspend, terminate, OwnedChildGuard,
 };
 
 /// Contract exit code for a process that stopped gracefully (SIGTERM).
@@ -185,6 +185,32 @@ mod tests {
         assert!(is_alive(pid));
         resume(pid).unwrap();
         assert!(is_alive(pid));
+    }
+
+    #[test]
+    fn is_suspended_tracks_suspend_and_resume() {
+        let c = spawn_helper("sleep");
+        let pid = c.0.id() as i32;
+        if cfg!(windows) {
+            // Not answerable per process on Windows: a typed error.
+            let e = is_suspended(pid).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);
+            return;
+        }
+        assert!(!is_suspended(pid).unwrap());
+        suspend(pid).unwrap();
+        // SIGSTOP delivery is asynchronous; wait until the kernel reports it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !is_suspended(pid).unwrap() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(is_suspended(pid).unwrap());
+        resume(pid).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while is_suspended(pid).unwrap() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!is_suspended(pid).unwrap());
     }
 
     #[test]

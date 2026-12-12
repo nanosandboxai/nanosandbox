@@ -140,6 +140,15 @@ pub fn resume(pid: i32) -> io::Result<()> {
     nt_call(pid, NtResumeProcess, "NtResumeProcess")
 }
 
+/// Whether `pid` is suspended. Windows keeps a suspend count per thread, not
+/// per process, so this is not answered: `Unsupported`.
+pub fn is_suspended(pid: i32) -> io::Result<bool> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!("is_suspended({pid}): not available on Windows"),
+    ))
+}
+
 static STOP_FLAG: OnceLock<&'static AtomicBool> = OnceLock::new();
 
 unsafe extern "system" fn console_ctrl(ctrl: u32) -> BOOL {

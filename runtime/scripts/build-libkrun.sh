@@ -30,6 +30,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 #   - next-mode init (extra virtiofs mounts + static network)
 #   - macOS virtiofs raw-FUSE traversal hardening
 #   - background workload exec agent (KRUN_EXEC_AGENT)
+#   - workload env from NANOSB_ENV_FILE (unlinked once loaded) + KRUN_SCRUB_ENV
 # Base upstream tag: v1.19.5.
 LIBKRUN_TAG="nanosandbox"
 LIBKRUN_SHA="9fbc842609e00e42d4b55b6f96909f2e655e89e8"
@@ -181,8 +182,14 @@ if [ "$(uname)" = "Darwin" ]; then
     export CC_LINUX="$CLANG -target $GCC_TRIPLET -fuse-ld=lld -Wl,-strip-debug --sysroot $SYSROOT_LINUX -B$GCC_LIB_DIR -L$GCC_LIB_DIR -Wno-c23-extensions"
 fi
 
-# Build the staticlib using cargo (with CC_LINUX set for init_blob cross-compilation)
-cargo build --release --features "$LIBKRUN_FEATURES" -j "$JOBS" 2>&1
+# Build the staticlib using cargo (with CC_LINUX set for init_blob cross-compilation).
+# panic=abort: libkrun's vCPU and device threads run in the `internal-boot-vm`
+# process. With unwinding, a panic there (e.g. a virtio device failing to
+# activate) kills only that thread and leaves a wedged VMM that never exits,
+# so the sandbox stays "running" and keeps its memory reserved. Aborting makes
+# the VMM exit, which the supervisor reports and cleans up.
+CARGO_PROFILE_RELEASE_PANIC=abort \
+    cargo build --release -p libkrun --features "$LIBKRUN_FEATURES" -j "$JOBS" 2>&1
 
 # Restore the original Cargo.toml
 mv "$CARGO_TOML.bak" "$CARGO_TOML"

@@ -87,6 +87,16 @@ fn unsupported(what: &str) -> Error {
     Error::InvalidConfig(format!("{what} is not supported on Windows yet"))
 }
 
+/// Docker-in-microVM (dockerd in the guest, its data disk, bridge networking)
+/// is not wired into the WHP boot path yet: `docker.enabled` is a typed error,
+/// never silently ignored.
+fn reject_docker(config: &SandboxConfig) -> Result<()> {
+    if config.docker.as_ref().is_some_and(|d| d.enabled) {
+        return Err(unsupported("Docker in the sandbox (docker.enabled)"));
+    }
+    Ok(())
+}
+
 /// Is `user` root (or unset)?
 fn is_root_user(user: Option<&str>) -> bool {
     matches!(
@@ -573,6 +583,7 @@ impl WhpRuntime {
         if !is_root_user(config.user.as_deref()) {
             return Err(unsupported("running the workload as a non-root user"));
         }
+        reject_docker(config)?;
         // Fail at create, not at boot, on a mount or a network setting that
         // cannot be applied.
         mount_layout(&config.mounts, &[])?;
@@ -1095,6 +1106,20 @@ mod tests {
             }
         );
         assert!(!guest_command(&p, "/").contains(&"--".to_string()));
+    }
+
+    #[test]
+    fn docker_is_rejected_as_unsupported() {
+        let mut c = cfg();
+        assert!(reject_docker(&c).is_ok());
+        c.docker = Some(crate::config::DockerConfig::default());
+        assert!(reject_docker(&c).is_ok(), "docker present but disabled");
+        c.docker = Some(crate::config::DockerConfig {
+            enabled: true,
+            ..Default::default()
+        });
+        let e = reject_docker(&c).unwrap_err().to_string();
+        assert!(e.contains("not supported on Windows"), "{e}");
     }
 
     #[test]

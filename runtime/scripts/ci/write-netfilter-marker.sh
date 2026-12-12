@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Write the libkrunfw Docker-netfilter marker.
+#
+# Run only AFTER `check-docker-netfilter-config.py --built <config>` has passed.
+# The marker is how the runtime, supervisor and shim learn that the installed
+# firmware supports Docker bridge networking (see runtime/crates/runtime/src/
+# firmware.rs, NETFILTER_MARKER). Its content is the kernel version, taken from
+# the built `.config` header so it always matches what was actually compiled.
+#
+# Usage: write-netfilter-marker.sh <built-kernel-.config> <marker-path>
+set -euo pipefail
+
+CONFIG="${1:?usage: write-netfilter-marker.sh <built-kernel-.config> <marker-path>}"
+MARKER="${2:?usage: write-netfilter-marker.sh <built-kernel-.config> <marker-path>}"
+
+# Header looks like: "# Linux/arm64 6.12.76 Kernel Configuration"
+VERSION="$(sed -n 's|^# Linux/[^ ]* \([0-9][^ ]*\) Kernel Configuration$|\1|p' "${CONFIG}" | head -n1)"
+if [ -z "${VERSION}" ]; then
+    echo "ERROR: cannot read the kernel version from ${CONFIG}" >&2
+    exit 1
+fi
+
+printf '%s\n' "${VERSION}" > "${MARKER}"
+echo "==> wrote ${MARKER} (kernel ${VERSION})"
