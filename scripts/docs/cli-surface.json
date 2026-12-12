@@ -335,7 +335,7 @@
         "pattern": "/env [KEY=VALUE]"
       },
       {
-        "description": "Reconnect SSH terminal",
+        "description": "Reconnect the panel's terminal",
         "pattern": "/reconnect"
       },
       {
