@@ -105,6 +105,14 @@ fi
 # ═══════════════════════════════════════════════════════════════════
 # 4. Graceful stop (drains dockerd) finishes within 10 s
 # ═══════════════════════════════════════════════════════════════════
+begin_test "a docker volume is created on the data disk"
+output=$($NANOSB exec "$SB" -- docker volume create nsb-persist 2>&1) && rc=0 || rc=$?
+if [[ $rc -eq 0 ]] && assert_contains "$output" "nsb-persist"; then
+  pass_test
+elif [[ $rc -ne 0 ]]; then
+  fail_test "docker volume create failed (rc=$rc): $output"
+fi
+
 begin_test "nanosb stop finishes within 10s"
 start=$(date +%s)
 output=$($NANOSB stop "$SB" 2>&1) && rc=0 || rc=$?
@@ -116,6 +124,24 @@ elif [[ $elapsed -gt 10 ]]; then
 else
   echo "       stop took ${elapsed}s"
   pass_test
+fi
+
+# A stopped sandbox is respawned from deploy.json. libkrun may have truncated
+# the data disk tail on discard, so the supervisor must regrow it or ext4
+# fails to mount with "bad geometry".
+begin_test "nanosb restart after stop brings Docker back with its data"
+output=$($NANOSB restart "$SB" 2>&1) && rc=0 || rc=$?
+if [[ $rc -ne 0 ]]; then
+  fail_test "restart failed (rc=$rc): $output"
+elif ! out=$(wait_docker_ready); then
+  fail_test "describe never showed 'docker: ready' after restart: $out"
+else
+  output=$($NANOSB exec "$SB" -- docker volume ls -q 2>&1) && rc=0 || rc=$?
+  if [[ $rc -eq 0 ]] && assert_contains "$output" "nsb-persist"; then
+    pass_test
+  elif [[ $rc -ne 0 ]]; then
+    fail_test "docker volume ls failed (rc=$rc): $output"
+  fi
 fi
 
 begin_test "nanosb rm removes the sandbox"

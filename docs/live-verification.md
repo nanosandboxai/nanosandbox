@@ -383,3 +383,27 @@ and assert that the real `~/.nanosandbox` cache listing is unchanged.
 was available. Running the same table there needs libkrun built by
 `runtime/scripts/build-libkrun.sh` and the netfilter libkrunfw from CI. Not
 run; not evidence.
+
+## Docker-in-microVM — sample app run (2026-12-12, macOS arm64)
+
+A real app workflow on the branch's debug build: the `examples/todo-app`
+(Express) mounted read-only, `docker build --network host` of a
+`node:22-alpine` image inside the guest (6 s), `docker run --network host`, the
+API answering in the guest and on the host through `network.ports`
+(`18080:3000`), and the UI usable from a host browser.
+
+**Bug found and fixed in this run:** `nanosb stop` followed by `nanosb restart`
+left Docker `failed (data disk unavailable: … Invalid argument)`: the guest
+logged `EXT4-fs (vda): bad geometry: block count 1048576 exceeds size of device
+(1048560 blocks)`. `nanosb restart` of a stopped sandbox respawns the supervisor
+from `deploy.json` and never ran `create_docker_data_image`, so the tail
+libkrun truncated on discard (64 KiB on a 4 GiB disk) was not regrown. The
+supervisor now regrows the disk on every boot (`restore_docker_data_disk` in
+`run_supervisor`). After the fix the same sandbox restarted to `docker: ready`
+in 6 s with the disk back at 4294967296 bytes, a clean ext4 mount, and both
+images kept.
+
+| Check | Result |
+|---|---|
+| `test/test_apply_docker_live.sh`, with the new "nanosb restart after stop brings Docker back with its data" case (a docker volume survives stop → restart) | pass (8/8) |
+| `cargo test -p nanosb-cli --lib supervisor` | 90 passed |

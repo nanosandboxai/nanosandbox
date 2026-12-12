@@ -305,6 +305,10 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         std::process::exit(1);
     }
 
+    // Every boot regrows the Docker data disk: a respawn from deploy.json
+    // (`nanosb restart` of a stopped sandbox) never runs the host-side create path.
+    restore_docker_data_disk(&config, &sandbox_dir);
+
     // Write initial state
     let state = SupervisorState {
         sandbox_name: args.sandbox_name.clone(),
@@ -793,13 +797,13 @@ fn should_drain_docker(config: &SandboxConfig, force: bool, exec_available: bool
     config.docker.as_ref().is_some_and(|d| d.enabled) && !force && exec_available
 }
 
-/// Grow the Docker data disk back to `docker.data_size_bytes` before an
-/// in-place re-boot. A guest discard that reaches the end of the raw image is
+/// Grow the Docker data disk back to `docker.data_size_bytes` before every
+/// boot: the supervisor's first boot and an in-place re-boot. A guest discard that reaches the end of the raw image is
 /// applied by libkrun's block backend (imago) as a host `truncate` — and
 /// `mkfs.ext4` discards the whole device on first boot — so the image can come
 /// back shorter than the ext4 inside it, which then fails to mount with "bad
-/// geometry". A fresh spawn regrows it in `create_docker_data_image`; the
-/// in-place restart must do the same. The regrown tail reads as zeroes, which
+/// geometry". `nanosb apply` regrows it in `create_docker_data_image`, but a
+/// respawn from deploy.json and an in-place restart do not. The regrown tail reads as zeroes, which
 /// is what the discard promised. No-op without Docker.
 fn restore_docker_data_disk(config: &SandboxConfig, sandbox_dir: &Path) {
     if let Err(e) = nanosb_host::deploy::create_docker_data_image(config, sandbox_dir) {
