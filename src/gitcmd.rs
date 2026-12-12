@@ -147,7 +147,8 @@ pub fn clone_namespaced_ref(sandbox_id: &str) -> String {
 // Tests
 // ---------------------------------------------------------------------------
 
-#[cfg(test)]
+// Unix-only fixtures (symlinks, permission bits).
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;
