@@ -123,6 +123,12 @@ mod linux {
 
     /// Mount the base and the writable disk, stack them and switch the root.
     fn overlay_root(lower: &str, rw: &str) -> Result<(), String> {
+        // The init's mounts are shared; MS_MOVE refuses to move a mount out
+        // of a shared parent, so make the whole tree private first.
+        step(
+            "make / private",
+            mount("none", "/", None, libc::MS_REC | libc::MS_PRIVATE, None),
+        )?;
         step(
             &format!("mount {lower} on {LOWER}"),
             mount(
@@ -157,11 +163,26 @@ mod linux {
         for (dir, fstype) in [("/dev", "devtmpfs"), ("/proc", "proc"), ("/sys", "sysfs")] {
             let target = format!("{ROOT}{dir}");
             step(&format!("mkdir {target}"), mkdir_p(&target))?;
-            if mount(dir, &target, None, libc::MS_MOVE, None).is_err() {
+            if let Err(e) = mount(dir, &target, None, libc::MS_MOVE, None) {
+                diag(&format!("exec-agent: move {dir}: {e}; mounting a fresh {fstype}"));
                 step(
                     &format!("mount {fstype} on {target}"),
                     mount(fstype, &target, Some(fstype), 0, None),
                 )?;
+            }
+        }
+        // The PTYs and POSIX shared memory need these under /dev; present
+        // after a move, missing after a fresh devtmpfs.
+        for (dir, fstype, data) in [
+            ("/dev/pts", "devpts", "gid=5,mode=620,ptmxmode=666"),
+            ("/dev/shm", "tmpfs", "mode=1777"),
+        ] {
+            let target = format!("{ROOT}{dir}");
+            if !is_mountpoint(&target) {
+                let _ = mkdir_p(&target);
+                if let Err(e) = mount(fstype, &target, Some(fstype), 0, Some(data)) {
+                    diag(&format!("exec-agent: mount {fstype} on {dir}: {e}"));
+                }
             }
         }
         // The init's DHCP client wrote the gateway's DNS server into the boot
@@ -194,6 +215,18 @@ mod linux {
             step(&format!("chroot {ROOT}"), chroot(ROOT))?;
         }
         step("chdir /", std::env::set_current_dir("/"))
+    }
+
+    /// Whether `path` is a mount point (its device differs from its parent's).
+    fn is_mountpoint(path: &str) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        match (
+            std::fs::metadata(path),
+            std::fs::metadata(format!("{path}/..")),
+        ) {
+            (Ok(a), Ok(b)) => a.dev() != b.dev(),
+            _ => false,
+        }
     }
 
     fn chroot(dir: &str) -> io::Result<()> {
