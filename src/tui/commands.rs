@@ -1549,8 +1549,13 @@ mod tests {
 
     #[test]
     fn test_parse_add_project_path_not_directory() {
-        // /etc/hosts is a file, not a directory.
-        let result = parse_command_verbose("/add claude --project /etc/hosts");
+        // A regular file of our own: /etc/hosts does not exist everywhere
+        // (minimal containers) and has no Windows equivalent.
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let result = parse_command_verbose(&format!(
+            "/add claude --project {}",
+            file.path().display()
+        ));
         assert!(matches!(result, ParseResult::Err(msg) if msg.contains("not a directory")));
     }
 
