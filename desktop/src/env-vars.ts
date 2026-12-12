@@ -44,7 +44,7 @@ export function envValueError(value: string): string {
   return "";
 }
 
-/** Why an entry's Name cannot be saved ("" when it can; entry_store.rs `check_entry_name`). */
+/** Why an entry's Name cannot be saved ("" when it can); `RULES.entryName` runs it after the kit's checks, mirrored by validation.rs `entry_name`. */
 export function entryNameError(name: string): string {
   if (name.trim() === "") return "Type a name";
   if (name.trim() !== name) return "No spaces at the start or end";

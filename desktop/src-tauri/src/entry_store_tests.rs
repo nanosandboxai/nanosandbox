@@ -100,6 +100,31 @@ fn name_unique_per_store() {
 }
 
 #[test]
+fn name_checked_with_the_fields_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    for (name, want) in [
+        ("", "Name: Fill in this field."),
+        ("   ", "Name: Type a name"),
+        (" work", "Name: No spaces at the start or end"),
+        ("a\tb", "Name: No control characters"),
+    ] {
+        let err = save(
+            &settings,
+            &store,
+            StoreKind::Env,
+            input(name, "FOO", Some("x"), false),
+            &no_users,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+        assert_eq!(err.message, want);
+    }
+    assert!(list(&settings, StoreKind::Env).is_empty());
+}
+
+#[test]
 fn variable_checked() {
     let dir = tempfile::tempdir().unwrap();
     let settings = settings_in(dir.path());
@@ -116,7 +141,7 @@ fn variable_checked() {
         assert_eq!(err.code, ApiErrorCode::Conflict);
         assert_eq!(
             err.message,
-            crate::env_vars::check_name("PATH").unwrap_err()
+            "Variable: PATH is reserved for the sandbox or the runtime"
         );
     }
     assert!(list(&settings, StoreKind::Env).is_empty());

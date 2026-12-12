@@ -187,6 +187,8 @@ form uses it; the backend checks the same values again in
 | Model | no spaces or control characters, at most 128; one outside the agent's list is accepted with a note ("Not in this agent's model list. It's passed to the agent as written.") |
 | Environment key (`--use-env`) | `env-name` kind, at most 128 |
 | Env / provider key names | `env-name` kind + the reserved list |
+| Store entry Name (Secrets, Environment) | required, at most 128, not blank, no space at the start or end, no control characters; unique in its store |
+| Store entry Variable | required, `env-name` kind, at most 128, not reserved |
 | Env / key / secret values | at most 32 KiB, no NUL |
 | Image reference | not empty, no spaces |
 | Project | a full path (`/` or `~`) to an existing folder |

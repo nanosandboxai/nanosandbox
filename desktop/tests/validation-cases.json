@@ -63,6 +63,20 @@
   {"field": "secret_value", "value": "x", "error": "The value is longer than 32 KiB", "repeat": 32769},
   {"field": "project", "value": "/tmp", "error": ""},
   {"field": "project", "value": "~", "error": ""},
-  {"field": "project", "value": "rel/path", "error": "Use a full path (starting with / or ~)"}
+  {"field": "project", "value": "rel/path", "error": "Use a full path (starting with / or ~)"},
+  {"field": "entry_name", "value": "work-openai", "error": ""},
+  {"field": "entry_name", "value": "prod api (eu)", "error": ""},
+  {"field": "entry_name", "value": "", "error": "Fill in this field."},
+  {"field": "entry_name", "value": "   ", "error": "Type a name"},
+  {"field": "entry_name", "value": " work", "error": "No spaces at the start or end"},
+  {"field": "entry_name", "value": "a\tb", "error": "No control characters"},
+  {"field": "entry_name", "value": "a", "error": "Use at most 128 characters", "repeat": 129},
+  {"field": "entry_variable", "value": "OPENAI_API_KEY", "error": ""},
+  {"field": "entry_variable", "value": "", "error": "Fill in this field."},
+  {"field": "entry_variable", "value": "1KEY", "error": "Start with a letter or _"},
+  {"field": "entry_variable", "value": "MY-KEY", "error": "Letters, digits and _ only"},
+  {"field": "entry_variable", "value": "PATH", "error": "PATH is reserved for the sandbox or the runtime"},
+  {"field": "entry_variable", "value": "NANOSB_X", "error": "NANOSB_X is reserved for the sandbox or the runtime"},
+  {"field": "entry_variable", "value": "A", "error": "Use at most 128 characters", "repeat": 129}
  ]
 }

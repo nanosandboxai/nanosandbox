@@ -238,6 +238,53 @@ pub fn env_key(v: &str) -> Result<(), String> {
     max_chars(v, ENV_KEY_MAX)
 }
 
+/// What the kit says for an empty field that must be filled in
+/// (`required`).
+pub const REQUIRED: &str = "Fill in this field.";
+
+/// A store entry's Name (Secrets, Environment; `RULES.entryName`,
+/// `entryNameError`): filled in, at most
+/// [`crate::entry_store::ENTRY_NAME_MAX`] characters, not blank, no space
+/// at the start or end, no control characters. Unique in its store is
+/// checked by the store.
+pub fn entry_name(v: &str) -> Result<(), String> {
+    if v.is_empty() {
+        return Err(REQUIRED.into());
+    }
+    max_chars(v, crate::entry_store::ENTRY_NAME_MAX)?;
+    if v.trim().is_empty() {
+        return Err("Type a name".into());
+    }
+    if v.trim() != v {
+        return Err("No spaces at the start or end".into());
+    }
+    if v.chars().any(char::is_control) {
+        return Err("No control characters".into());
+    }
+    Ok(())
+}
+
+/// A store entry's Variable (`RULES.entryVariable`): filled in, an
+/// environment key ([`env_key`]) and not reserved
+/// ([`crate::keys::RESERVED_NAMES`]). Accepts exactly what
+/// [`crate::env_vars::check_name`] accepts.
+pub fn entry_variable(v: &str) -> Result<(), String> {
+    if v.is_empty() {
+        return Err(REQUIRED.into());
+    }
+    env_key(v)?;
+    let reserved = crate::keys::RESERVED_NAMES
+        .iter()
+        .any(|r| match r.strip_suffix('*') {
+            Some(prefix) => v.starts_with(prefix),
+            None => v == *r,
+        });
+    if reserved {
+        return Err(format!("{v} is reserved for the sandbox or the runtime"));
+    }
+    Ok(())
+}
+
 /// A headless prompt: not blank, at most 32 KiB.
 pub fn prompt(v: &str) -> Result<(), String> {
     if v.trim().is_empty() {
@@ -338,6 +385,8 @@ mod tests {
             "secret_name" => secret_name(value),
             "secret_value" => secret_value(value),
             "project" => project_path(value),
+            "entry_name" => entry_name(value),
+            "entry_variable" => entry_variable(value),
             other => panic!("no Rust rule for {other}"),
         })
     }

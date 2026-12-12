@@ -3,8 +3,8 @@
 //!
 //! **Entries.** Each store holds entries of one shape ([`Entry`]): a stable
 //! random `id` (renaming keeps every sandbox's reference), a `name` unique in
-//! its store, the `variable` it sets (checked by
-//! [`crate::env_vars::check_name`]), a `default` switch and `changed_ms`
+//! its store, the `variable` it sets (both checked by the field rules in
+//! [`crate::validation`], with the UI's messages), a `default` switch and `changed_ms`
 //! (raised when the value, variable or default changes). Environment
 //! entries are `settings.json` `env.entries` with their plain value; Secret
 //! entries are `secrets.entries` without one: the value lives only in the
@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use ts_rs::TS;
 
-use crate::env_vars::{check_name, check_value};
+use crate::env_vars::check_value;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::keys::SecretStore;
 use crate::new_agent::EnvLayers;
@@ -170,24 +170,17 @@ pub fn valid_id(id: &str) -> bool {
     id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// A non-empty name of at most [`ENTRY_NAME_MAX`] characters, no control
-/// characters, no leading or trailing spaces.
+/// An entry's Name as the field checks it ([`crate::validation::entry_name`],
+/// the UI's message after `Name: `).
 pub fn check_entry_name(name: &str) -> Result<(), String> {
-    if name.trim().is_empty() {
-        return Err("give the entry a name".into());
-    }
-    if name.trim() != name {
-        return Err(format!("'{name}' starts or ends with a space"));
-    }
-    if name.chars().count() > ENTRY_NAME_MAX {
-        return Err(format!(
-            "the name is longer than {ENTRY_NAME_MAX} characters"
-        ));
-    }
-    if name.chars().any(char::is_control) {
-        return Err("the name contains a control character".into());
-    }
-    Ok(())
+    crate::validation::entry_name(name).map_err(|m| format!("Name: {m}"))
+}
+
+/// An entry's Variable as the field checks it
+/// ([`crate::validation::entry_variable`], the UI's message after
+/// `Variable: `).
+pub fn check_entry_variable(variable: &str) -> Result<(), String> {
+    crate::validation::entry_variable(variable).map_err(|m| format!("Variable: {m}"))
 }
 
 fn entries(s: &Settings, kind: StoreKind) -> &Vec<Entry> {
@@ -301,7 +294,7 @@ pub fn save(
     pickers: &dyn Fn(&str) -> Vec<String>,
 ) -> Result<Entry, ApiError> {
     check_entry_name(&input.name).map_err(conflict)?;
-    check_name(&input.variable).map_err(conflict)?;
+    check_entry_variable(&input.variable).map_err(conflict)?;
     if let Some(v) = &input.value {
         check_value(&input.variable, v).map_err(conflict)?;
     }
@@ -641,7 +634,7 @@ pub fn sanitize(env: &mut Vec<Entry>, secrets: &mut Vec<Entry>) -> Vec<String> {
                 Some(format!("'{}' has no valid id", e.name))
             } else if let Err(why) = check_entry_name(&e.name) {
                 Some(why)
-            } else if let Err(why) = check_name(&e.variable) {
+            } else if let Err(why) = check_entry_variable(&e.variable) {
                 Some(why)
             } else if ids.contains(&e.id) {
                 Some(format!("the id of {} is listed twice", e.name))

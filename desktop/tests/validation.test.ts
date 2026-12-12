@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import cases from "./validation-cases.json";
+import { entryNameError, validVariable } from "../src/env-vars";
 import { RULES, gbToMb, hostLimits, mbToGb, modelNote, normalizeMemory, problem, setHostLimits, type FieldRules } from "../src/validation";
 
 const GIB = 2 ** 30;
@@ -31,6 +32,10 @@ function rule(field: string): FieldRules {
       return RULES.secretValue;
     case "project":
       return RULES.project;
+    case "entry_name":
+      return RULES.entryName;
+    case "entry_variable":
+      return RULES.entryVariable;
     default:
       throw new Error(`no rule for ${field}`);
   }
@@ -78,5 +83,26 @@ describe("validation table (shared cases with validation.rs)", () => {
     expect(mbToGb(2048)).toBe("2");
     expect(mbToGb(2560)).toBe("2.5");
     expect(gbToMb("2.5")).toBe(2560);
+  });
+});
+
+describe("store entry Name and Variable", () => {
+  it("entryNameError says why a Name can't be saved", () => {
+    expect(entryNameError("work-openai")).toBe("");
+    expect(entryNameError("prod api (eu)")).toBe("");
+    expect(entryNameError("")).toBe("Type a name");
+    expect(entryNameError("   ")).toBe("Type a name");
+    expect(entryNameError("work ")).toBe("No spaces at the start or end");
+    expect(entryNameError("a\u0085b")).toBe("No control characters");
+  });
+
+  it("validVariable is whether a Name can be copied into Variable as it is", () => {
+    expect(validVariable("OPENAI_API_KEY")).toBe(true);
+    expect(validVariable("_x1")).toBe(true);
+    expect(validVariable("")).toBe(false);
+    expect(validVariable("work-openai")).toBe(false);
+    expect(validVariable("1KEY")).toBe(false);
+    expect(validVariable("PATH")).toBe(false);
+    expect(validVariable("A".repeat(129))).toBe(false);
   });
 });
