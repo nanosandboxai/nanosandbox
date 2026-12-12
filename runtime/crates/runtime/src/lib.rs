@@ -56,7 +56,7 @@ pub use error::{Error, Result};
 pub use image::{ImageManager, ImageRef, PruneResult, PulledImage};
 pub use oci::OciBundle;
 pub use registry::{SandboxInfo, SandboxRegistry};
-pub use runtime::{detect_runtime, Runtime};
+pub use runtime::{detect_driver, Runtime};
 pub use runtime_config::{
     ConsoleSpec, ExtraMount, Mount, MountType, NetworkConfig, NetworkMode, NetworkScope,
     PortMapping, ProjectConfig, RegistryConfig, RuntimeMode, SandboxConfig, WorkspaceMode,

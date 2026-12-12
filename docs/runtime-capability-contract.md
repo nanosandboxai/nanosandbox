@@ -50,11 +50,26 @@ supervisor honours. A consumer that gates on `Signal` must be updated to gate on
 (the resident agent is up); a consumer should treat their absence as "no exec
 here" rather than retrying. See §3.3.
 
+**On Windows VM sandboxes are not supported yet** (no VM driver), so the helper
+advertises only `lifecycle`, `handles`, `volumes` and `wait`. It omits `exec`,
+`exec_pty`, `fs`, `logs`, `metrics`, `networking`, `ephemeral`, `secrets`,
+`snapshots`, `pause` and `restart`, because no sandbox can be created or run
+there. See §3 for how the verbs behave.
+
 ## 3. Process contract
 
 - The runtime helper binary is **`nanosb-runtime`** (`src/bin/nanosb_runtime.rs`).
   It serves the protocol on a local socket and is the only process a consumer
-  needs to speak to.
+  needs to speak to. On macOS/Linux the control endpoint is a Unix socket.
+  On Windows (where VM sandboxes are not supported yet) it is a per-user
+  named pipe derived from the same path, and, lacking a VM driver, the helper
+  serves `volumes/*`, `ping`, `list`, `get`, `remove`, `status`, `wait` and snapshot
+  list/remove itself. Verbs that need a VM (`create`, `start`, `restart`,
+  `exec*`, `shell`, `attach*`, `pause`/`resume`, `fs/*`, `metrics*`,
+  `mount_add`, `snapshot` create/restore/fork) answer `unsupported`. Verbs
+  proxied to a sandbox's supervisor (`stop`, `kill`, `drain`, `touch`,
+  `modify`, `logs`, `secrets/*`) answer `invalid_state`, since no supervisor
+  can be running.
 - The **supervisor** for a sandbox is a separate process; control flows over
   `$NANOSB_HOME/<sandbox>/control.sock` (see `supervisor::client`).
 

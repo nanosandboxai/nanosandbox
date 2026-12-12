@@ -106,9 +106,7 @@ impl Sandbox {
             (None, None, None)
         } else {
             // Initialize image manager with per-registry config
-            let cache_dir = dirs::home_dir()
-                .unwrap_or_else(|| PathBuf::from("/tmp"))
-                .join(".nanosandbox");
+            let cache_dir = nanosb_platform::sys::nanosb_home();
             let image_manager = Arc::new(ImageManager::with_options(
                 cache_dir,
                 None,
@@ -432,7 +430,7 @@ impl Sandbox {
 
     /// Dynamically forward a guest port to the same host port via gvproxy.
     pub fn expose_port(&self, port: u16) -> std::result::Result<(), String> {
-        self.expose_port_to(port, crate::runtime::gvproxy::GUEST_IP)
+        self.expose_port_to(port, crate::runtime::DEFAULT_GUEST_IP)
     }
 
     /// Forward a guest port to an explicit remote host inside the guest stack.
@@ -467,18 +465,19 @@ impl Sandbox {
 
     /// Freeze the VM (SIGSTOP). `exec` and console I/O stall until [`resume`].
     pub fn pause(&mut self) -> Result<()> {
-        self.signal(libc::SIGSTOP)
+        self.runtime_or_err()?.pause(&self.id)
     }
 
     /// Thaw the VM (SIGCONT).
     pub fn resume(&mut self) -> Result<()> {
-        self.signal(libc::SIGCONT)
+        self.runtime_or_err()?.resume(&self.id)
     }
 
     /// Force-stop the VM immediately (SIGKILL), without the graceful SIGTERM
     /// prelude used by [`stop`].
     pub fn kill(&mut self) -> Result<()> {
-        self.signal(libc::SIGKILL)?;
+        self.runtime_or_err()?
+            .stop_vm(&self.id, nanosb_platform::process::StopKind::Force)?;
         self.status = SandboxStatus::Stopped;
         Ok(())
     }
@@ -501,12 +500,10 @@ impl Sandbox {
         }
     }
 
-    fn signal(&self, sig: i32) -> Result<()> {
-        let runtime = self
-            .runtime
+    fn runtime_or_err(&self) -> Result<&Runtime> {
+        self.runtime
             .as_ref()
-            .ok_or_else(|| Error::InvalidState("no runtime".to_string()))?;
-        runtime.signal(&self.id, sig)
+            .ok_or_else(|| Error::InvalidState("no runtime".to_string()))
     }
 
     /// Destroy the sandbox and clean up all resources
@@ -538,28 +535,6 @@ impl Sandbox {
 
         info!("Sandbox {} destroyed", self.id);
         Ok(())
-    }
-
-    /// Create a sandbox in a specific state for testing.
-    #[cfg(test)]
-    fn new_test(id: &str, status: SandboxStatus) -> Self {
-        use std::sync::Arc;
-        let cache_dir = std::env::temp_dir().join(format!("nanosandbox-test-{}", id));
-        let _ = std::fs::create_dir_all(&cache_dir);
-        let image_manager = Arc::new(ImageManager::new(cache_dir).expect("test image manager"));
-        Sandbox {
-            id: id.to_string(),
-            config: SandboxConfig::builder()
-                .name("test")
-                .image("alpine:latest")
-                .build(),
-            status,
-            runtime: None,
-            bundle: None,
-            image_manager,
-            pulled_image: None,
-            created_at: Utc::now(),
-        }
     }
 }
 

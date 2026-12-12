@@ -4,8 +4,9 @@ VM-based sandbox engine using libkrun FFI.
 
 > **Platform Status**: **macOS Apple Silicon** is stable. **Linux x86_64 (KVM)** is
 > live-verified (see [`../docs/live-verification-linux.md`](../docs/live-verification-linux.md));
-> Linux aarch64 uses the same code path but is not yet exercised. Windows support
-> has been archived (see the `archive/windows-track` branch).
+> Linux aarch64 uses the same code path but is not yet exercised. On
+> **Windows 11 x64** the host crates and the slim helper build and pass tests,
+> but there is no VM driver yet (WHP driver in progress).
 
 ## Overview
 
@@ -74,7 +75,7 @@ in `crates/runtime/src/lib.rs`.
 
 - **macOS Apple Silicon (M1/M2/M3/M4)**: Stable. Use the install script for setup.
 - **Linux x86_64**: Live-verified on KVM. Requires `/dev/kvm` accessible to the user.
-- **Windows**: archived (see the `archive/windows-track` branch).
+- **Windows 11 x64**: Host crates and the slim helper build and pass tests; no VM driver yet (WHP driver in progress).
 
 ## Build Instructions
 
@@ -167,7 +168,7 @@ executed in an `alpine` container on macOS).
 | OCI Registry Support | Any | Own registry | Any | Any |
 | Linux Support | Yes (KVM) | Yes | Yes | Yes |
 | macOS Support | Apple Silicon | Apple Silicon | Yes | No |
-| Windows Support | Archived | No | Yes | No |
+| Windows Support | Host + helper only (no VM driver yet) | No | Yes | No |
 | Boot Time | <1s | <1s | <0.5s | <0.5s |
 | Self-Hosted | Yes | Requires server | Yes | Yes |
 

@@ -68,10 +68,12 @@ jobs:
       - name: Resolve libclang for the libkrun build
         run: |
           set -euo pipefail
-          lib="$(find /usr/lib/llvm-*/lib /usr/lib /usr/local/lib -maxdepth 1 \
-                   -name 'libclang.so' -print 2>/dev/null | sort -V | tail -1)"
+          lib="$(find /usr/lib/llvm-*/lib /usr/lib /usr/lib/x86_64-linux-gnu /usr/local/lib -maxdepth 1 \
+                   \( -name 'libclang.so' -o -name 'libclang-*.so' -o -name 'libclang.so.*' \) \
+                   -print 2>/dev/null | sort -V | tail -1)"
           if [ -z "$lib" ]; then
             echo "::error::libclang.so not found; the libkrun build needs libclang-dev"
+            dpkg -L $(dpkg -l 'libclang*-dev' | awk '/^ii/{print $2}') 2>/dev/null | grep -i 'libclang' || true
             exit 1
           fi
           echo "LIBCLANG_PATH=$(dirname "$lib")" >> "$GITHUB_ENV"
@@ -124,6 +126,25 @@ jobs:
             echo "$tree" | grep -E 'ratatui|tui-term|arboard'
             exit 1
           fi
+
+  windows-host:
+    name: Windows host crates + slim helper
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.94.0
+
+      # Built first: nanosb-client's windows_helper_hello test runs this binary.
+      - name: Build slim helper for Windows
+        run: cargo build -p nanosb-cli --no-default-features --features runtime-host --bin nanosb-runtime
+
+      # Includes nanosb-client's windows_helper_hello (helper answers hello on
+      # a named pipe), so it is not run as a separate step.
+      - name: Test host-side crates
+        run: cargo test -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host
 
   docs:
     name: Docs accuracy gate

@@ -15,13 +15,9 @@ use nanosb_protocol::{VolumeInfo, VolumeSpec};
 const DEFAULT_DISK_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Root directory for volumes: `$NANOSB_HOME/volumes` (default
-/// `~/.nanosandbox/volumes`).
+/// `<user home>/.nanosandbox/volumes`; see [`nanosb_platform::sys::nanosb_home`]).
 pub fn volumes_root() -> PathBuf {
-    if let Ok(dir) = std::env::var("NANOSB_HOME") {
-        return PathBuf::from(dir).join("volumes");
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".nanosandbox").join("volumes")
+    nanosb_platform::sys::nanosb_home().join("volumes")
 }
 
 /// Typed volume error, mapped to a protocol `ErrorCode` at the verb boundary.

@@ -7,13 +7,12 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use nanosb_platform::local::LocalStream;
 use nanosb_protocol::exec_v2::{self, kind};
 use nanosb_protocol::{FsEntry, FsRequest, FsResponse, FsStat, Utf8Carry};
 
@@ -207,7 +206,7 @@ enum Wire {
 /// [`ExecHandle::kill`]; drain output with [`ExecHandle::next_event`] (text) or
 /// [`ExecHandle::next_raw_event`] (exact bytes).
 pub struct ExecHandle {
-    stream: UnixStream,
+    stream: LocalStream,
     wire: Wire,
     /// Buffered, restartable v1 frame decoder: a read that stops part-way
     /// through a frame (timeout, short read) never loses bytes.
@@ -225,7 +224,7 @@ pub struct ExecHandle {
 /// with the original handle, so it can be moved to another thread to feed
 /// stdin/resize/signal while the owner drains output events.
 pub struct ExecWriter {
-    stream: UnixStream,
+    stream: LocalStream,
     wire: Wire,
 }
 
@@ -298,7 +297,7 @@ fn v1_frame(body: &[u8]) -> Vec<u8> {
     out
 }
 
-fn send_ctl(stream: &mut UnixStream, wire: Wire, ctl: Ctl<'_>) -> ExecResultT<()> {
+fn send_ctl(stream: &mut LocalStream, wire: Wire, ctl: Ctl<'_>) -> ExecResultT<()> {
     let frame = ctl_frame(wire, ctl)?;
     stream.write_all(&frame)?;
     stream.flush()?;
@@ -702,35 +701,26 @@ impl ExecClient {
     }
 
     /// Connect to the host exec socket.
-    fn connect(&self) -> ExecResultT<UnixStream> {
+    fn connect(&self) -> ExecResultT<LocalStream> {
         if !self.socket.exists() {
             return Err(ExecError::NotAvailable(format!(
                 "no exec socket at {}",
                 self.socket.display()
             )));
         }
-        let stream = UnixStream::connect(&self.socket).map_err(|e| {
+        let stream = LocalStream::connect(&self.socket).map_err(|e| {
             ExecError::NotAvailable(format!("connect {}: {}", self.socket.display(), e))
         })?;
         Ok(stream)
     }
 }
 
-/// Restrict a sandbox's host exec socket to its owner (mode 0600) and verify
-/// it. Anyone who can connect to it can run commands in the guest, and the
-/// socket is created with the process umask (TTY-9 #297).
+/// Restrict a sandbox's host exec socket to its owner and verify it (mode
+/// 0600 on Unix, a user-only DACL on Windows). Anyone who can connect to it
+/// can run commands in the guest, and the socket is created with the
+/// process umask (TTY-9 #297).
 pub fn secure_exec_socket(path: &std::path::Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    let mode = std::fs::metadata(path)?.permissions().mode() & 0o777;
-    if mode != 0o600 {
-        return Err(std::io::Error::other(format!(
-            "exec socket {} has mode {:o} after chmod 0600",
-            path.display(),
-            mode
-        )));
-    }
-    Ok(())
+    nanosb_platform::sys::secure_socket_file(path)
 }
 
 impl ExecClient {
@@ -761,7 +751,7 @@ pub fn retry_backoff(attempt: u32) -> Duration {
 }
 
 impl ExecHandle {
-    fn new(stream: UnixStream) -> Self {
+    fn new(stream: LocalStream) -> Self {
         Self {
             stream,
             wire: Wire::V1,
@@ -866,7 +856,7 @@ impl ExecHandle {
     }
 
     /// One read into the active decoder; `Ok(0)` on EOF. With a deadline, waits
-    /// with `poll(2)` and fails with `Io(TimedOut)` when it passes.
+    /// for readability (`poll(2)` on Unix) and fails with `Io(TimedOut)` when it passes.
     fn read_some(&mut self, deadline: Option<Instant>) -> ExecResultT<usize> {
         if let Some(deadline) = deadline {
             if !wait_readable(&self.stream, deadline)? {
@@ -975,8 +965,8 @@ impl ExecHandle {
     /// `None` or `Some(Duration::ZERO)` blocks until an event or EOF. `Some(t)`
     /// waits at most `t` and then fails with an `Io` error of kind `TimedOut`.
     /// A timeout never loses data: a partially received frame stays buffered
-    /// and the next call continues it. The wait uses `poll(2)`, so the
-    /// socket's `SO_RCVTIMEO` is never touched (macOS can reject re-applying
+    /// and the next call continues it. The wait uses `poll(2)` on Unix, so
+    /// the socket's `SO_RCVTIMEO` is never touched (macOS can reject re-applying
     /// it on a connected socket).
     ///
     /// A frame whose announced length exceeds the limit ([`MAX_FRAME_LEN`] for
@@ -1114,35 +1104,12 @@ impl ExecHandle {
 
 /// Wait until `stream` is readable (data or EOF) or `deadline` passes.
 /// Returns `Ok(false)` on timeout.
-fn wait_readable(stream: &UnixStream, deadline: Instant) -> ExecResultT<bool> {
-    loop {
-        let now = Instant::now();
-        if now >= deadline {
-            return Ok(false);
-        }
-        let ms = (deadline - now).as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
-        let mut pfd = libc::pollfd {
-            fd: stream.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: `pfd` is a valid pollfd for the lifetime of the call.
-        let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
-        if rc > 0 {
-            return Ok(true);
-        }
-        if rc < 0 {
-            let err = std::io::Error::last_os_error();
-            if err.kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(ExecError::Io(err));
-        }
-    }
+fn wait_readable(stream: &LocalStream, deadline: Instant) -> ExecResultT<bool> {
+    Ok(stream.wait_readable(deadline)?)
 }
 
 /// Read a 4-byte little-endian length prefix; `None` on clean EOF.
-fn read_len(stream: &mut UnixStream) -> ExecResultT<Option<usize>> {
+fn read_len(stream: &mut LocalStream) -> ExecResultT<Option<usize>> {
     let mut len_buf = [0u8; 4];
     match stream.read_exact(&mut len_buf) {
         Ok(()) => {}
@@ -1154,7 +1121,7 @@ fn read_len(stream: &mut UnixStream) -> ExecResultT<Option<usize>> {
 
 /// Send one fs request on an already-open connection and read its response.
 /// A socket timeout surfaces as `Io(TimedOut)` on every platform.
-fn fs_call_on(stream: &mut UnixStream, request: &FsRequest) -> ExecResultT<FsResponse> {
+fn fs_call_on(stream: &mut LocalStream, request: &FsRequest) -> ExecResultT<FsResponse> {
     fs_call_inner(stream, request).map_err(|e| match e {
         ExecError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock => {
             ExecError::Io(std::io::Error::new(
@@ -1166,7 +1133,7 @@ fn fs_call_on(stream: &mut UnixStream, request: &FsRequest) -> ExecResultT<FsRes
     })
 }
 
-fn fs_call_inner(stream: &mut UnixStream, request: &FsRequest) -> ExecResultT<FsResponse> {
+fn fs_call_inner(stream: &mut LocalStream, request: &FsRequest) -> ExecResultT<FsResponse> {
     let body = serde_json::to_vec(request)
         .map_err(|e| ExecError::Protocol(format!("serialize fs request: {}", e)))?;
     let len = (body.len() as u32).to_le_bytes();
@@ -1188,7 +1155,7 @@ fn fs_call_inner(stream: &mut UnixStream, request: &FsRequest) -> ExecResultT<Fs
 
 impl ExecClient {
     /// A connection for fs calls, with [`ExecClient::with_io_timeout`] applied.
-    fn connect_fs(&self) -> ExecResultT<UnixStream> {
+    fn connect_fs(&self) -> ExecResultT<LocalStream> {
         let stream = self.connect()?;
         if let Some(t) = self.io_timeout {
             // A fresh socket, so setting the timeouts once is safe on macOS.
@@ -1371,7 +1338,7 @@ impl ExecClient {
 /// A live streamed fs write to the guest, opened by
 /// [`ExecClient::fs_write_stream_open`].
 pub struct FsWriteStream {
-    stream: UnixStream,
+    stream: LocalStream,
 }
 
 impl FsWriteStream {
@@ -1394,12 +1361,12 @@ impl FsWriteStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nanosb_platform::local::LocalListener;
     use std::io::Write;
-    use std::os::unix::net::UnixListener;
     /// Spawn a fake agent on a temp socket; returns (path, join-handle).
     fn fake_agent<F>(handler: F) -> (PathBuf, std::thread::JoinHandle<()>)
     where
-        F: FnOnce(&mut UnixStream) + Send + 'static,
+        F: FnOnce(&mut LocalStream) + Send + 'static,
     {
         // Unix socket paths are length-limited on macOS, so keep this short and
         // unique per test (an atomic counter avoids nanosecond collisions).
@@ -1408,10 +1375,10 @@ mod tests {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("nsb-x{}-{}.sock", std::process::id(), n));
         let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = LocalListener::bind(&path).unwrap();
         let path_c = path.clone();
         let h = std::thread::spawn(move || {
-            if let Ok((mut s, _)) = listener.accept() {
+            if let Ok(mut s) = listener.accept() {
                 answer_hello_like_v1_guest(&mut s);
                 handler(&mut s);
             }
@@ -1422,33 +1389,24 @@ mod tests {
     /// If the next frame is the v2 hello, consume it and answer exactly like a
     /// pre-v2 guest agent does (it cannot parse the frame and reports an
     /// error). Every legacy test therefore also covers the v1 fallback.
-    fn answer_hello_like_v1_guest(s: &mut UnixStream) {
-        let fd = s.as_raw_fd();
-        let peek = |buf: &mut [u8]| -> usize {
+    fn answer_hello_like_v1_guest(s: &mut LocalStream) {
+        let peek = |s: &LocalStream, buf: &mut [u8]| -> usize {
             let deadline = Instant::now() + Duration::from_secs(2);
             loop {
-                // SAFETY: valid fd and buffer for the duration of the call.
-                let n = unsafe {
-                    libc::recv(
-                        fd,
-                        buf.as_mut_ptr() as *mut libc::c_void,
-                        buf.len(),
-                        libc::MSG_PEEK,
-                    )
-                };
-                if n as usize >= buf.len() || n <= 0 || Instant::now() > deadline {
-                    return n.max(0) as usize;
+                let n = s.peek(buf).unwrap_or(0);
+                if n >= buf.len() || n == 0 || Instant::now() > deadline {
+                    return n;
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
         };
         let mut len = [0u8; 4];
-        if peek(&mut len) < 4 {
+        if peek(s, &mut len) < 4 {
             return;
         }
         let n = u32::from_le_bytes(len) as usize;
         let mut whole = vec![0u8; 4 + n];
-        if n > 4096 || peek(&mut whole) < 4 + n {
+        if n > 4096 || peek(s, &mut whole) < 4 + n {
             return;
         }
         let is_hello = serde_json::from_slice::<serde_json::Value>(&whole[4..])
@@ -1464,14 +1422,14 @@ mod tests {
         }
     }
 
-    fn write_frame(s: &mut UnixStream, v: &serde_json::Value) {
+    fn write_frame(s: &mut LocalStream, v: &serde_json::Value) {
         let body = serde_json::to_vec(v).unwrap();
         s.write_all(&(body.len() as u32).to_le_bytes()).unwrap();
         s.write_all(&body).unwrap();
         s.flush().unwrap();
     }
 
-    fn read_frame(s: &mut UnixStream) -> serde_json::Value {
+    fn read_frame(s: &mut LocalStream) -> serde_json::Value {
         let mut len = [0u8; 4];
         s.read_exact(&mut len).unwrap();
         let mut buf = vec![0u8; u32::from_le_bytes(len) as usize];
@@ -1869,17 +1827,17 @@ mod tests {
     /// Accepts `conns` connections in sequence.
     fn fake_v2_agent<F>(conns: usize, handler: F) -> (PathBuf, std::thread::JoinHandle<()>)
     where
-        F: Fn(usize, &mut UnixStream) + Send + 'static,
+        F: Fn(usize, &mut LocalStream) + Send + 'static,
     {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("nsb-v{}-{}.sock", std::process::id(), n));
         let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path).unwrap();
+        let listener = LocalListener::bind(&path).unwrap();
         let h = std::thread::spawn(move || {
             for i in 0..conns {
-                let Ok((mut s, _)) = listener.accept() else {
+                let Ok(mut s) = listener.accept() else {
                     return;
                 };
                 let hello = read_frame(&mut s);
@@ -1894,7 +1852,7 @@ mod tests {
         (path, h)
     }
 
-    fn v2_read(s: &mut UnixStream) -> exec_v2::Frame {
+    fn v2_read(s: &mut LocalStream) -> exec_v2::Frame {
         let mut h = [0u8; exec_v2::HEADER_LEN];
         s.read_exact(&mut h).unwrap();
         let (kind, flags, len) = exec_v2::parse_header(&h).unwrap();
@@ -1907,11 +1865,11 @@ mod tests {
         }
     }
 
-    fn v2_write(s: &mut UnixStream, k: u8, payload: &[u8]) {
+    fn v2_write(s: &mut LocalStream, k: u8, payload: &[u8]) {
         s.write_all(&exec_v2::encode(k, payload)).unwrap();
     }
 
-    fn v2_json(s: &mut UnixStream, k: u8, v: serde_json::Value) {
+    fn v2_json(s: &mut LocalStream, k: u8, v: serde_json::Value) {
         v2_write(s, k, &serde_json::to_vec(&v).unwrap());
     }
 
@@ -2166,12 +2124,13 @@ mod tests {
         assert_eq!(retry_backoff(u32::MAX), Duration::from_millis(500));
     }
 
+    #[cfg(unix)]
     #[test]
     fn secure_exec_socket_sets_0600() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("exec.sock");
-        let _l = UnixListener::bind(&path).unwrap();
+        let _l = std::os::unix::net::UnixListener::bind(&path).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();
         secure_exec_socket(&path).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;

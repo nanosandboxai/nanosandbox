@@ -416,6 +416,8 @@ mod cli {
         name: String,
         image: String,
         status: String,
+        /// Exit code of a stopped/error sandbox (shown as `Stopped (143)`).
+        exit_code: Option<i32>,
         created: String,
     }
 
@@ -1172,8 +1174,8 @@ mod cli {
             anyhow::bail!("manifest not found: {}", path.display());
         }
 
-        let configs =
-            sandbox::load_sandbox_files(&[path.clone()]).map_err(|e| anyhow::anyhow!("{}", e))?;
+        let configs = sandbox::load_sandbox_files(std::slice::from_ref(&path))
+            .map_err(|e| anyhow::anyhow!("{}", e))?;
 
         // Resolve agent definitions + skills from the registry so apply materializes
         // skill files (the TUI does the same). Fatal on unknown skill when a registry
@@ -1206,9 +1208,8 @@ mod cli {
 
             let action = if state.is_none() {
                 "created"
-            } else if force {
-                "recreated"
-            } else if state.as_ref().map(|s| s.config_hash.as_str()) != Some(desired_hash.as_str())
+            } else if force
+                || state.as_ref().map(|s| s.config_hash.as_str()) != Some(desired_hash.as_str())
             {
                 "recreated"
             } else if running {
@@ -1401,6 +1402,7 @@ mod cli {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn cmd_run_next(
         sandbox_name: &str,
         image: &str,
@@ -1600,6 +1602,7 @@ mod cli {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn cmd_run(
         image: &str,
         name: Option<String>,
@@ -1827,10 +1830,16 @@ mod cli {
             let created = chrono::DateTime::parse_from_rfc3339(&started_at)
                 .map(|dt| format_duration(chrono::Utc::now() - dt.with_timezone(&chrono::Utc)))
                 .unwrap_or_else(|_| "-".to_string());
+            let exit_code = if running {
+                None
+            } else {
+                state.as_ref().and_then(|s| s.exit_code)
+            };
             supervised.push(SupervisedSandboxRow {
                 name,
                 image,
                 status,
+                exit_code,
                 created,
             });
         }
@@ -1874,11 +1883,15 @@ mod cli {
                     .collect();
 
                 for row in supervised {
+                    let shown = match row.exit_code {
+                        Some(code) => format!("{} ({code})", row.status),
+                        None => row.status.clone(),
+                    };
                     let status_str = match row.status.as_str() {
-                        "Running" => format!("{}", row.status.green()),
-                        "Starting" => format!("{}", row.status.yellow()),
-                        "Error" => format!("{}", row.status.red()),
-                        _ => format!("{}", row.status.yellow()),
+                        "Running" => format!("{}", shown.green()),
+                        "Starting" => format!("{}", shown.yellow()),
+                        "Error" => format!("{}", shown.red()),
+                        _ => format!("{}", shown.yellow()),
                     };
                     rows.push(SandboxRow {
                         id: "-".to_string(),
@@ -1902,6 +1915,7 @@ mod cli {
                         "name": row.name,
                         "image": row.image,
                         "status": row.status,
+                        "exit_code": row.exit_code,
                         "started": row.created,
                         "mode": "supervised",
                     }));
@@ -2132,7 +2146,8 @@ mod cli {
         }
 
         // Foreground: own + reap the supervisor in the caller's process tree.
-        let mut child = nanosb_cli::deploy::spawn_supervisor_foreground(&sp)?;
+        // `_owned` must outlive the child: it is held until process exit.
+        let (mut child, _owned) = nanosb_cli::deploy::spawn_supervisor_foreground(&sp)?;
         let pid = child.id();
         // Readiness handshake: report only once the sandbox is Running.
         if let Err(e) = nanosb_cli::deploy::wait_for_running(
@@ -2288,10 +2303,7 @@ mod cli {
                 if rows.is_empty() {
                     println!("No sandboxes.");
                 } else {
-                    println!(
-                        "{:<24} {:>5} {:>11}  {}",
-                        "NAME", "CPUS", "MEMORY", "STATUS"
-                    );
+                    println!("{:<24} {:>5} {:>11}  STATUS", "NAME", "CPUS", "MEMORY");
                     for (n, c, m, s) in &rows {
                         println!("{:<24} {:>5} {:>11}  {}", n, c, format!("{m} MiB"), s);
                     }
@@ -2776,14 +2788,22 @@ mod cli {
                 if ppid != 1 || !rest.contains("gvproxy") {
                     continue;
                 }
-                killed_gvproxy += 1;
                 if dry_run {
+                    killed_gvproxy += 1;
                     println!("Would kill orphaned gvproxy (pid {})", pid);
                 } else {
-                    unsafe {
-                        libc::kill(pid, libc::SIGTERM);
+                    match nanosb_platform::process::terminate(
+                        pid,
+                        nanosb_platform::process::StopKind::Graceful,
+                    ) {
+                        Ok(()) => {
+                            killed_gvproxy += 1;
+                            println!("Killed orphaned gvproxy (pid {})", pid);
+                        }
+                        Err(e) => {
+                            eprintln!("Failed to kill orphaned gvproxy (pid {}): {}", pid, e)
+                        }
                     }
-                    println!("Killed orphaned gvproxy (pid {})", pid);
                 }
             }
         }

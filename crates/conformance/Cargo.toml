@@ -9,6 +9,7 @@ description = "CI-safe protocol conformance harness for the nanosandbox SDK driv
 
 [dependencies]
 nanosb-protocol = { path = "../protocol" }
+nanosb-platform = { path = "../platform" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

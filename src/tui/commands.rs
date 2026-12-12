@@ -2,6 +2,7 @@
 
 /// Parsed slash command.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     /// Exit the TUI.
     Quit,
@@ -178,6 +179,7 @@ pub enum Command {
 
 /// Result of parsing a slash command.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum ParseResult {
     /// Successfully parsed command.
     Ok(Command),
@@ -522,11 +524,11 @@ pub fn parse_command_verbose(input: &str) -> ParseResult {
         "/projects" => parse_projects(&parts),
         "/disk" => ParseResult::Ok(Command::Disk),
         "/gc" => {
-            let dry_run = parts.iter().any(|p| *p == "--dry-run");
+            let dry_run = parts.contains(&"--dry-run");
             ParseResult::Ok(Command::Gc { dry_run })
         }
         "/apply" => {
-            let force = parts.iter().any(|p| *p == "--force");
+            let force = parts.contains(&"--force");
             ParseResult::Ok(Command::Apply { force })
         }
         "/project" => {
@@ -1547,8 +1549,11 @@ mod tests {
 
     #[test]
     fn test_parse_add_project_path_not_directory() {
-        // /etc/hosts is a file, not a directory.
-        let result = parse_command_verbose("/add claude --project /etc/hosts");
+        // A regular file of our own: /etc/hosts does not exist everywhere
+        // (minimal containers) and has no Windows equivalent.
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let result =
+            parse_command_verbose(&format!("/add claude --project {}", file.path().display()));
         assert!(matches!(result, ParseResult::Err(msg) if msg.contains("not a directory")));
     }
 

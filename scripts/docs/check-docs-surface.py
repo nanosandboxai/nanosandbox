@@ -16,6 +16,7 @@ Checks (against ``scripts/docs/cli-surface.json``, regenerated from
    code spans are not treated as doc references.
 5. Platform guard: lines mentioning ``Windows|WHPX|HCS|install.ps1`` fail,
    unless the line itself says the support is archived / not supported.
+   Planning docs under ``docs/epics/`` and ``docs/plans/`` are exempt.
 
 Dependency-light: Python 3 standard library only. Deterministic: sorted walk,
 stable output, exit 0 = clean, exit 1 = one or more failures (CI-friendly).
@@ -37,6 +38,7 @@ SHELL_LANG_RE = re.compile(
     r"^(sh|bash|zsh|fish|ksh|dash|shell|console|powershell|pwsh|cmd|ps1|code|exit|\$)$",
     re.IGNORECASE,
 )
+PLANNING_PREFIXES = ("docs/epics/", "docs/plans/")
 WIN_RE = re.compile(r"\b(Windows|WHPX|HCS)\b|install\.ps1")
 ARCHIVED_RE = re.compile(
     r"(?i)\barchiv|no longer supported|not supported|\bunsupported\b|"
@@ -282,6 +284,10 @@ def main():
             _check_target(m.group(2), fpath, rel, errors)
 
         # ---- platform guard (whole file) ----
+        # User-facing docs must not claim Windows support before it ships.
+        # Planning docs (epics, plans) describe the port itself and are exempt.
+        if rel.replace(os.sep, "/").startswith(PLANNING_PREFIXES):
+            continue
         for lineno, line in enumerate(text.splitlines(), 1):
             if WIN_RE.search(line) and not ARCHIVED_RE.search(line):
                 errors.append(

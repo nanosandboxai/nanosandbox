@@ -1362,7 +1362,9 @@ mod tests {
 
     #[test]
     fn test_all_agents_interactive_and_headless_argv() {
-        let cases: &[(AgentType, &str, &[&str], &str, &[&str])] = &[
+        /// (agent, interactive bin, interactive argv, headless bin, headless argv)
+        type Case<'a> = (AgentType, &'a str, &'a [&'a str], &'a str, &'a [&'a str]);
+        let cases: &[Case] = &[
             (
                 AgentType::Claude,
                 "claude",

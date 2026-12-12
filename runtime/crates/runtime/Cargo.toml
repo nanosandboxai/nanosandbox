@@ -32,6 +32,8 @@ serde_json = "1"
 # Shared guest <-> host exec-channel frame types (fs verbs).
 nanosb-protocol = { path = "../../../crates/protocol" }
 runtime-config = { path = "../runtime-config" }
+# OS-specific primitives (process control, local IPC) behind one seam.
+nanosb-platform = { path = "../../../crates/platform" }
 
 # OCI/Container support
 oci-client = "0.18"         # ORAS-maintained OCI distribution client

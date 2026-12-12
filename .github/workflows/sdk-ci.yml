@@ -49,7 +49,9 @@ jobs:
       - run: chmod +x target/debug/nanosb-conformance
       - run: cargo test -p nanosb-client -p nanosandbox-sdk
       - name: package (dry run)
-        run: cargo package -p nanosb-protocol
+        run: |
+          cargo package -p nanosb-protocol
+          cargo package -p nanosb-platform
 
   python:
     name: python

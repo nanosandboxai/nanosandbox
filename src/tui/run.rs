@@ -1451,10 +1451,10 @@ fn print_validation_results(validation: &sandbox::validation::ValidationResult) 
 
 /// Kill a panel's sandbox, teardown its project mount, and remove it from the panel list.
 /// Returns the agent name and optional sandbox Arc for background destruction.
-fn kill_panel_at(
-    app: &mut App,
-    idx: usize,
-) -> Option<(String, Option<Arc<Mutex<Sandbox>>>, Option<String>)> {
+/// `(agent name, sandbox to destroy in the background, project mount)`.
+type KilledPanel = (String, Option<Arc<Mutex<Sandbox>>>, Option<String>);
+
+fn kill_panel_at(app: &mut App, idx: usize) -> Option<KilledPanel> {
     if idx >= app.panels.len() {
         return None;
     }
@@ -1861,6 +1861,7 @@ pub(crate) fn plan_reconnect(panel: &AgentPanel) -> ReconnectPlan {
 /// On success it sends `AppEvent::TerminalConnected` (the handler resets the retry
 /// counter); on failure it sends `AppEvent::ConsoleReadError` so the handler
 /// can retry within the bounded budget or give up.
+#[allow(clippy::too_many_arguments)]
 fn spawn_panel_reconnect(
     tx: mpsc::UnboundedSender<AppEvent>,
     panel_id: u64,
@@ -4108,6 +4109,7 @@ const KNOWN_AGENTS: &[&str] = &[
 /// - `localhost:5050/agent-claude:latest` → `"claude"`
 /// - `ghcr.io/nanosandboxai/nanosandbox/codex:v1` → `"codex"`
 /// - `nanosb-goose:latest` → `"goose"`
+///
 /// Parse raw terminal bytes as NDJSON and update the headless state.
 ///
 /// Each agent emits NDJSON events in a slightly different schema, but the
@@ -4394,7 +4396,7 @@ fn parse_headless_data(state: &mut super::app::HeadlessState, data: &[u8]) {
                 if !state.agent_text.is_empty() && !state.agent_text.ends_with('\n') {
                     state.agent_text.push('\n');
                 }
-                state.agent_text.push_str("[");
+                state.agent_text.push('[');
                 state.agent_text.push_str(event_type);
                 state.agent_text.push_str("]\n");
             }
@@ -5267,6 +5269,7 @@ fn parse_runtime_env_file(path: &str) -> std::result::Result<Vec<(String, String
 }
 
 /// Add a new agent panel, creating and starting a sandbox in the background.
+#[allow(clippy::too_many_arguments)]
 fn add_agent(
     app: &mut App,
     agent: &str,
@@ -6184,6 +6187,7 @@ async fn handle_mcp_list(app: &mut App) {
 /// 1. `NANOSB_REGISTRY_PATH` environment variable
 /// 2. `~/.nanosandbox/registries/`
 /// 3. `../registries/` (sibling directory — dev setup)
+///
 /// Build a session snapshot from the current TUI application state.
 ///
 /// This replaces `Session::from_app()` which lived in the runtime crate and

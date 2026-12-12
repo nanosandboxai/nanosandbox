@@ -36,7 +36,7 @@ guest `exec-agent`, then codesigns the binary on macOS.
 - **macOS Apple Silicon (arm64)** — stable.
 - **Linux x86_64 (KVM)** — live-verified (see [`docs/live-verification-linux.md`](docs/live-verification-linux.md));
   aarch64 uses the same code path but is not yet exercised. Requires `/dev/kvm`.
-- **Windows** — support has been archived (see the `archive/windows-track` branch).
+- **Windows** — Windows 11 x64: host crates and the slim helper build and pass tests; no VM driver yet (WHP driver in progress).
 
 ### Build from Source
 

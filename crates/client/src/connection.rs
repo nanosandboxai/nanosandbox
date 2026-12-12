@@ -1,10 +1,10 @@
 //! The wire connection: dial, handshake, and request/response exchange.
 
 use std::io::BufReader;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use nanosb_platform::local::LocalStream;
 use nanosb_protocol::{
     read_message, write_message, Capability, HelloRequest, HelloResponse, Request, Response,
     PROTOCOL_VERSION,
@@ -17,8 +17,8 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A single connection to a helper or sandbox control socket.
 pub struct Connection {
-    stream: UnixStream,
-    reader: BufReader<UnixStream>,
+    stream: LocalStream,
+    reader: BufReader<LocalStream>,
     capabilities: HelloResponse,
     scratch: String,
 }
@@ -26,7 +26,7 @@ pub struct Connection {
 impl Connection {
     /// Dial `path` and complete the `hello` handshake.
     pub fn dial(path: &Path) -> Result<Self> {
-        let stream = UnixStream::connect(path)
+        let stream = LocalStream::connect(path)
             .map_err(|e| Error::connect(format!("{}: {e}", path.display())))?;
         stream.set_read_timeout(Some(DEFAULT_TIMEOUT)).ok();
         stream.set_write_timeout(Some(DEFAULT_TIMEOUT)).ok();
@@ -136,13 +136,14 @@ impl Connection {
     }
 }
 
-/// Resolve the default helper daemon socket path (`$HOME/.nanosandbox/helper.sock`).
+/// Resolve the default helper daemon socket path (`<nanosb home>/helper.sock`;
+/// a per-user named pipe derived from that path on Windows).
 pub fn default_helper_socket() -> PathBuf {
     nanosb_home().join(nanosb_protocol::HELPER_SOCKET_FILE)
 }
 
 /// Resolve a sandbox's control socket path
-/// (`$HOME/.nanosandbox/sandboxes/<name>/control.sock`).
+/// (`<nanosb home>/sandboxes/<name>/control.sock`).
 pub fn sandbox_control_socket(name: &str) -> PathBuf {
     sandbox_dir(name).join(nanosb_protocol::CONTROL_SOCKET_FILE)
 }
@@ -152,11 +153,9 @@ pub fn sandbox_dir(name: &str) -> PathBuf {
     nanosb_home().join("sandboxes").join(name)
 }
 
-/// `$HOME/.nanosandbox` (overridable with `NANOSB_HOME`).
+/// The nanosandbox state home: `NANOSB_HOME` if set and non-empty, else
+/// `.nanosandbox` under the user's home (`$HOME` on Unix, `%USERPROFILE%` on
+/// Windows). See [`nanosb_platform::sys::nanosb_home`].
 pub fn nanosb_home() -> PathBuf {
-    if let Ok(dir) = std::env::var("NANOSB_HOME") {
-        return PathBuf::from(dir);
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".nanosandbox")
+    nanosb_platform::sys::nanosb_home()
 }

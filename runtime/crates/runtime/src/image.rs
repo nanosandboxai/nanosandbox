@@ -312,18 +312,14 @@ impl ImageManager {
 
     /// Create with default cache directory (~/.nanosandbox)
     pub fn with_default_cache() -> Result<Self> {
-        let cache_dir = dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join(".nanosandbox");
+        let cache_dir = nanosb_platform::sys::nanosb_home();
 
         Self::new(cache_dir)
     }
 
     /// Create with default cache and loaded credentials
     pub fn with_default_cache_and_auth() -> Result<Self> {
-        let cache_dir = dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join(".nanosandbox");
+        let cache_dir = nanosb_platform::sys::nanosb_home();
 
         let credentials = CredentialStore::load().ok();
         Self::with_options(cache_dir, credentials, Vec::new())
@@ -1288,6 +1284,14 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
                     e
                 ))
             })?;
+            #[cfg(not(unix))]
+            return Err(Error::UnsupportedPlatform {
+                platform: format!(
+                    "windows (rootfs symlink {} -> {})",
+                    dest_path.display(),
+                    target.display()
+                ),
+            });
         } else {
             fs::copy(&src_path, &dest_path).map_err(|e| {
                 Error::LayerExtractionFailed(format!(

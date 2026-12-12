@@ -10,9 +10,10 @@
 - `78c8c5b7` — fix CRI app-container VM boot (IRQs, cmdline, GSIs)
 - `e43537c1` — fix extra-virtiofs parser so every `KRUN_EXTRA_MOUNTS` entry mounts
 - `a35080e9` — `mkdir -p` extra mount targets (nested agent-state dirs)
+- `9fbc8426` — unlink the boot env file (`NANOSB_ENV_FILE`) once read; `KRUN_SCRUB_ENV` hook
 
-`runtime/scripts/build-libkrun.sh` builds that branch at the pinned SHA
-(`a35080e9`) and no longer applies patches at build time. The patch file below
+`runtime/scripts/build-libkrun.sh` fetches the pinned commit of that branch
+(`9fbc8426`) by SHA and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 
 ## Purpose

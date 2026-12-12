@@ -492,9 +492,8 @@ pub fn handle_boot_vm_subprocess() -> ! {
     // Applied before any mount is served. Best-effort — see `sandbox.rs`.
     #[cfg(target_os = "macos")]
     {
-        let firmware_dir = std::env::var("HOME")
-            .ok()
-            .map(|h| format!("{}/.nanosandbox/libs", h));
+        // Grant the directory `preload_libkrunfw` will load the firmware from.
+        let firmware_dir = firmware_dir().map(|d| d.to_string_lossy().into_owned());
         let mut writable: Vec<String> = Vec::new();
         if let Some(sock) = config.gvproxy_socket.as_ref() {
             writable.push(sock.clone());
@@ -505,7 +504,10 @@ pub fn handle_boot_vm_subprocess() -> ! {
         let mounts = config
             .mounts
             .iter()
-            .map(|(host, _container)| (host.clone(), false))
+            // `mounts` holds `(virtiofs tag, canonical host path)`: grant the
+            // host path. Granting the tag left every mount outside /tmp denied,
+            // so virtiofs could not open its root and the VM aborted.
+            .map(|(_tag, host)| (host.clone(), false))
             .chain(
                 config
                     .extra_mounts
@@ -670,33 +672,38 @@ pub fn handle_boot_vm_subprocess() -> ! {
 /// function is called in a forked child process that will be consumed by the VM.
 #[cfg(target_os = "macos")]
 fn preload_libkrunfw() {
-    // NANOSB_HOME (default ~/.nanosandbox) is authoritative, then HOME, then system.
-    let mut search_dirs: Vec<String> = Vec::new();
-    let nanosb_home = std::env::var("NANOSB_HOME").ok().or_else(|| {
-        std::env::var("HOME")
-            .ok()
-            .map(|h| format!("{h}/.nanosandbox"))
-    });
-    if let Some(base) = &nanosb_home {
-        search_dirs.push(format!("{base}/libs"));
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        search_dirs.push(format!("{}/.nanosandbox/libs", home));
-    }
-    search_dirs.extend([
-        "/opt/homebrew/lib".to_string(),
-        "/usr/local/lib".to_string(),
-    ]);
-
-    for dir in &search_dirs {
-        let path = format!("{}/libkrunfw.5.dylib", dir);
-        if std::path::Path::new(&path).exists() {
-            if let Ok(cdir) = std::ffi::CString::new(dir.as_str()) {
-                unsafe { libc::chdir(cdir.as_ptr()) };
-            }
-            return;
+    if let Some(dir) = firmware_dir() {
+        if let Ok(cdir) = std::ffi::CString::new(dir.to_string_lossy().into_owned()) {
+            unsafe { libc::chdir(cdir.as_ptr()) };
         }
     }
+}
+
+/// Firmware library directories in search order: `nanosb_home()/libs`
+/// (`NANOSB_HOME` is authoritative), then the user-local install
+/// `~/.nanosandbox/libs` when that is a different directory.
+fn libs_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = vec![nanosb_platform::sys::nanosb_home().join("libs")];
+    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+        let local = std::path::PathBuf::from(home).join(".nanosandbox/libs");
+        if !dirs.contains(&local) {
+            dirs.push(local);
+        }
+    }
+    dirs
+}
+
+/// The directory holding `libkrunfw.5.dylib`: [`libs_dirs`], then Homebrew
+/// and `/usr/local`. The Seatbelt profile grants exactly this directory.
+#[cfg(target_os = "macos")]
+fn firmware_dir() -> Option<std::path::PathBuf> {
+    libs_dirs()
+        .into_iter()
+        .chain([
+            std::path::PathBuf::from("/opt/homebrew/lib"),
+            std::path::PathBuf::from("/usr/local/lib"),
+        ])
+        .find(|d| d.join("libkrunfw.5.dylib").exists())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -908,7 +915,7 @@ struct SandboxState {
 /// the pure-Rust `ImageManager`, eliminating the buildah dependency entirely.
 pub struct LibkrunRuntime {
     /// Tracked sandboxes by ID (behind Mutex for interior mutability,
-    /// so RuntimeBackend can call create/destroy with &self)
+    /// so VmDriver can call create/destroy with &self)
     sandboxes: std::sync::Mutex<HashMap<String, SandboxState>>,
 }
 
@@ -1296,7 +1303,7 @@ impl LibkrunRuntime {
         // file named by `KRUN_CONFIG` and applies setgid/setuid before exec.
         // `KRUN_HOME` is applied by init so the dropped-privilege process finds
         // the agent config mounted under its home directory.
-        if let Some(ref user) = user {
+        if let Some(user) = user {
             let (uid, gid, resolved_home) =
                 resolve_guest_user(std::path::Path::new(rootfs_path), user, home)?;
             let guest_config = "/.nanosb_user.json";
@@ -1402,7 +1409,7 @@ impl LibkrunRuntime {
     }
 }
 
-// Public API matching the RuntimeBackend interface
+// Public API backing the VmDriver trait
 impl LibkrunRuntime {
     /// Dynamically forward a guest port to the same host port via gvproxy.
     pub fn guest_ip(&self, _id: &str) -> Option<String> {
@@ -1949,15 +1956,17 @@ impl LibkrunRuntime {
             .stderr(std::process::Stdio::piped());
 
         #[cfg(target_os = "linux")]
-        if let Ok(home) = std::env::var("HOME") {
-            let nanosandbox_libs = format!("{}/.nanosandbox/libs", home);
-            let new_path = match std::env::var("LD_LIBRARY_PATH") {
-                Ok(existing) if !existing.is_empty() => {
-                    format!("{}:{}", nanosandbox_libs, existing)
+        {
+            let mut parts: Vec<String> = libs_dirs()
+                .iter()
+                .map(|d| d.to_string_lossy().into_owned())
+                .collect();
+            if let Ok(existing) = std::env::var("LD_LIBRARY_PATH") {
+                if !existing.is_empty() {
+                    parts.push(existing);
                 }
-                _ => nanosandbox_libs,
-            };
-            cmd.env("LD_LIBRARY_PATH", new_path);
+            }
+            cmd.env("LD_LIBRARY_PATH", parts.join(":"));
         }
 
         unsafe {
@@ -1999,7 +2008,7 @@ impl LibkrunRuntime {
             let stdout_prefix = prefix.clone();
             let stdout_thread = stdout.map(|out| {
                 std::thread::spawn(move || {
-                    for line in BufReader::new(out).lines().flatten() {
+                    for line in BufReader::new(out).lines().map_while(|l| l.ok()) {
                         info!("[vm-{}-stdout] {}", stdout_prefix, line);
                     }
                 })
@@ -2008,7 +2017,7 @@ impl LibkrunRuntime {
             let stderr_prefix = prefix;
             let stderr_thread = stderr.map(|err| {
                 std::thread::spawn(move || {
-                    for line in BufReader::new(err).lines().flatten() {
+                    for line in BufReader::new(err).lines().map_while(|l| l.ok()) {
                         info!("[vm-{}] {}", stderr_prefix, line);
                     }
                 })
@@ -2021,11 +2030,11 @@ impl LibkrunRuntime {
                 let _ = t.join();
             }
 
+            // A VM killed by a signal has no `code()`; record the contract code
+            // (128 + signal: 143 for SIGTERM, 137 for SIGKILL) instead of nothing.
             if let Ok(status) = child.wait() {
-                if let Some(code) = status.code() {
-                    if let Ok(mut slot) = exit_code_slot.lock() {
-                        *slot = Some(code);
-                    }
+                if let Ok(mut slot) = exit_code_slot.lock() {
+                    slot.get_or_insert(nanosb_platform::process::contract_exit_code(status));
                 }
             }
         });
@@ -2131,15 +2140,17 @@ impl LibkrunRuntime {
         // search path. Inject LD_LIBRARY_PATH so the child's dlopen finds it.
         // (macOS uses the chdir trick in preload_libkrunfw() instead.)
         #[cfg(target_os = "linux")]
-        if let Ok(home) = std::env::var("HOME") {
-            let nanosandbox_libs = format!("{}/.nanosandbox/libs", home);
-            let new_path = match std::env::var("LD_LIBRARY_PATH") {
-                Ok(existing) if !existing.is_empty() => {
-                    format!("{}:{}", nanosandbox_libs, existing)
+        {
+            let mut parts: Vec<String> = libs_dirs()
+                .iter()
+                .map(|d| d.to_string_lossy().into_owned())
+                .collect();
+            if let Ok(existing) = std::env::var("LD_LIBRARY_PATH") {
+                if !existing.is_empty() {
+                    parts.push(existing);
                 }
-                _ => nanosandbox_libs,
-            };
-            cmd.env("LD_LIBRARY_PATH", new_path);
+            }
+            cmd.env("LD_LIBRARY_PATH", parts.join(":"));
         }
 
         // Create a new process group so the VM can be killed as a group
@@ -2182,7 +2193,7 @@ impl LibkrunRuntime {
             let stdout_prefix = prefix.clone();
             let stdout_thread = stdout.map(|out| {
                 std::thread::spawn(move || {
-                    for line in BufReader::new(out).lines().flatten() {
+                    for line in BufReader::new(out).lines().map_while(|l| l.ok()) {
                         info!("[vm-{}-stdout] {}", stdout_prefix, line);
                     }
                 })
@@ -2191,7 +2202,7 @@ impl LibkrunRuntime {
             let stderr_prefix = prefix;
             let stderr_thread = stderr.map(|err| {
                 std::thread::spawn(move || {
-                    for line in BufReader::new(err).lines().flatten() {
+                    for line in BufReader::new(err).lines().map_while(|l| l.ok()) {
                         info!("[vm-{}] {}", stderr_prefix, line);
                     }
                 })
@@ -2389,34 +2400,50 @@ impl LibkrunRuntime {
 
     /// Stop the VM by killing the VM process.
     pub async fn stop(&self, id: &str) -> Result<()> {
-        let vm_pid = {
+        let (vm_pid, exit_slot) = {
             let sandboxes = self.lock_sandboxes();
             let state = match sandboxes.get(id) {
                 Some(s) => s,
                 None => return Ok(()),
             };
-            state.vm_pid
+            (state.vm_pid, state.exit_code.clone())
         };
 
         if let Some(pid) = vm_pid {
             info!("Stopping VM for sandbox '{}' (pid: {})", id, pid);
 
-            // Kill the VM process group and wait for exit (with timeout)
+            // Kill the VM process group and wait for exit (with timeout). If
+            // this reaps the VM (rather than the boot thread's `child.wait()`),
+            // record its status here so the exit code is not lost.
             let pid_c = pid;
+            let record = move |status: libc::c_int| {
+                use std::os::unix::process::ExitStatusExt;
+                let st = std::process::ExitStatus::from_raw(status);
+                if let Ok(mut slot) = exit_slot.lock() {
+                    slot.get_or_insert(nanosb_platform::process::contract_exit_code(st));
+                }
+            };
             let _ = tokio::task::spawn_blocking(move || {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 // Send SIGTERM first for graceful shutdown
                 unsafe { libc::kill(-pid_c, libc::SIGTERM) };
                 loop {
-                    let ret = unsafe { libc::waitpid(pid_c, std::ptr::null_mut(), libc::WNOHANG) };
-                    if ret == pid_c || ret < 0 {
-                        break; // Process exited or error
+                    let mut status: libc::c_int = 0;
+                    let ret = unsafe { libc::waitpid(pid_c, &mut status, libc::WNOHANG) };
+                    if ret == pid_c {
+                        record(status);
+                        break;
+                    }
+                    if ret < 0 {
+                        break; // Already reaped by the boot thread, which recorded it.
                     }
                     if std::time::Instant::now() > deadline {
                         // Force kill the process group if still running
                         unsafe {
                             libc::kill(-pid_c, libc::SIGKILL);
-                            libc::waitpid(pid_c, std::ptr::null_mut(), 0);
+                            if libc::waitpid(pid_c, &mut status, 0) == pid_c {
+                                record(status);
+                            }
                         }
                         break;
                     }
@@ -2526,15 +2553,16 @@ mod rootfs_resolution_tests {
     use crate::config::RootfsConfig;
 
     fn cfg(source: RootfsSource, path: Option<&str>) -> SandboxConfig {
-        let mut c = SandboxConfig::default();
-        c.rootfs = Some(RootfsConfig {
-            source,
-            path: path.map(str::to_string),
-            fstype: None,
-            format: None,
-            read_only: false,
-        });
-        c
+        SandboxConfig {
+            rootfs: Some(RootfsConfig {
+                source,
+                path: path.map(str::to_string),
+                fstype: None,
+                format: None,
+                read_only: false,
+            }),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -2789,7 +2817,7 @@ mod tests {
 
         apply_rootfs_patches(
             &root,
-            &vec![RootfsPatchConfig::Remove {
+            &[RootfsPatchConfig::Remove {
                 path: "/opt/copied.txt".to_string(),
                 recursive: false,
             }],
@@ -2805,7 +2833,7 @@ mod tests {
         let root = fixture_rootfs_dir();
         let err = apply_rootfs_patches(
             &root,
-            &vec![RootfsPatchConfig::Text {
+            &[RootfsPatchConfig::Text {
                 path: "../escape.txt".to_string(),
                 content: "x".to_string(),
                 mode: None,
@@ -2878,7 +2906,7 @@ mod tests {
         assert_eq!(first.get("target").unwrap().as_str().unwrap(), "/workspace");
         assert_eq!(first.get("kind").unwrap().as_str().unwrap(), "virtiofs");
         assert_eq!(first.get("tag").unwrap().as_str().unwrap(), "mount0");
-        assert_eq!(first.get("readonly").unwrap().as_bool().unwrap(), false);
+        assert!(!first.get("readonly").unwrap().as_bool().unwrap());
 
         let tmpfs = parsed[1].as_object().unwrap();
         assert_eq!(tmpfs.get("kind").unwrap().as_str().unwrap(), "tmpfs");
@@ -2887,7 +2915,7 @@ mod tests {
         let file = parsed[2].as_object().unwrap();
         assert_eq!(file.get("kind").unwrap().as_str().unwrap(), "file");
         assert_eq!(file.get("tag").unwrap().as_str().unwrap(), "mount1");
-        assert_eq!(file.get("readonly").unwrap().as_bool().unwrap(), true);
+        assert!(file.get("readonly").unwrap().as_bool().unwrap());
         assert_eq!(file.get("uid").unwrap().as_u64().unwrap(), 1000);
         assert_eq!(
             file.get("options").unwrap().as_array().unwrap()[0]

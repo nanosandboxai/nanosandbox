@@ -298,7 +298,7 @@ impl GatewayClient {
             }
 
             match self.transport.http_get("/health") {
-                Ok((status, _)) if status == 200 => {
+                Ok((200, _)) => {
                     let elapsed = start.elapsed().as_secs_f32();
                     info!("Gateway health check passed in {:.1}s", elapsed);
                     return Ok(());

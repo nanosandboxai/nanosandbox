@@ -61,32 +61,38 @@ pub fn spawn_supervisor_with_pid(
 
 /// Spawn the supervisor as a live child of the caller (no `setsid`, no `drop`),
 /// so an external parent (the shim) owns and reaps it. Used by
-/// `nanosb supervise --foreground`.
-pub fn spawn_supervisor_foreground(sp: &SupervisorSpawn) -> anyhow::Result<std::process::Child> {
-    spawn_supervisor_child(sp, true)
+/// `nanosb supervise --foreground`. Keep the returned guard for as long as the
+/// child lives: it ties the child's lifetime to the caller where the OS needs it.
+pub fn spawn_supervisor_foreground(
+    sp: &SupervisorSpawn,
+) -> anyhow::Result<(
+    std::process::Child,
+    nanosb_platform::process::OwnedChildGuard,
+)> {
+    let mut child = spawn_supervisor_child(sp, true)?;
+    match nanosb_platform::process::own_child(&child) {
+        Ok(guard) => Ok((child, guard)),
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            nanosb_host::capacity::release_reservation(&sp.name);
+            Err(anyhow::anyhow!(
+                "failed to take ownership of supervisor: {e}"
+            ))
+        }
+    }
 }
 
 /// Map a `wait()` status to the task exit code: the exit code, or `128 + signal`
 /// when the process was killed by a signal (the #164 contract).
 pub fn exit_code_from_status(status: std::process::ExitStatus) -> i32 {
-    if let Some(code) = status.code() {
-        return code;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(sig) = status.signal() {
-            return 128 + sig;
-        }
-    }
-    -1
+    nanosb_platform::process::contract_exit_code(status)
 }
 
 fn spawn_supervisor_child(
     sp: &SupervisorSpawn,
     foreground: bool,
 ) -> anyhow::Result<std::process::Child> {
-    use std::os::unix::fs::PermissionsExt;
     // Tests run under the cargo test harness binary, which does not know the
     // `__supervise` subcommand. Honor NANOSB_BINARY_PATH (as the runtime does)
     // so tests can spawn the real nanosb binary.
@@ -107,13 +113,17 @@ fn spawn_supervisor_child(
     std::fs::write(&origin_path, &sp.origin_json)?;
     let supervisor_log_path = sp.sandbox_dir.join("logs").join("supervisor.log");
     let supervisor_log = std::fs::File::create(&supervisor_log_path)?;
-    for path in [
-        &config_path,
-        &deploy_path,
-        &origin_path,
-        &supervisor_log_path,
-    ] {
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for path in [
+            &config_path,
+            &deploy_path,
+            &origin_path,
+            &supervisor_log_path,
+        ] {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644));
+        }
     }
     let supervisor_log_err = supervisor_log.try_clone()?;
 
@@ -135,6 +145,8 @@ fn spawn_supervisor_child(
         .stderr(std::process::Stdio::from(supervisor_log_err));
     if foreground {
         cmd.arg("--foreground");
+    } else {
+        nanosb_platform::process::configure_detached(&mut cmd);
     }
     match cmd.spawn() {
         Ok(child) => Ok(child),
@@ -221,9 +233,7 @@ pub fn materialize_plan(
     // Agent state dirs hold session state and tokens, so keep them private
     // (0700). OmO's device service refuses a state dir that other users can
     // read (`insecure_state_dir`), which otherwise breaks its sign-in.
-    #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let state = sandbox_dir.join("state");
         let mut state_dirs: Vec<&std::path::Path> = Vec::new();
         state_dirs.push(&state);
@@ -241,7 +251,7 @@ pub fn materialize_plan(
         }
         for dir in state_dirs {
             if dir.exists() {
-                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+                nanosb_platform::sys::restrict_to_user(dir, true)?;
             }
         }
     }
@@ -336,6 +346,187 @@ pub fn sha256_hex(data: &str) -> String {
         .iter()
         .map(|b| format!("{:02x}", b))
         .collect()
+}
+
+/// Parse `KEY=VALUE` flags and `.env`-style files (later files override earlier).
+pub fn parse_env_vars(
+    env_args: &[String],
+    env_files: &[String],
+) -> anyhow::Result<Vec<(String, String)>> {
+    let mut vars = Vec::new();
+    for path in env_files {
+        const MAX_ENV_FILE: u64 = 1 << 20;
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                anyhow::bail!("env file '{}' is a symlink; refusing", path)
+            }
+            Ok(m) if !m.is_file() => anyhow::bail!("env file '{}' is not a regular file", path),
+            Ok(m) if m.len() > MAX_ENV_FILE => {
+                anyhow::bail!("env file '{}' is too large ({} bytes)", path, m.len())
+            }
+            Ok(_) => {}
+            Err(e) => anyhow::bail!("failed to access env file '{}': {}", path, e),
+        }
+        let content = std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("Failed to read env file '{}': {}", path, e))?;
+        for line in content.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                vars.push((key.trim().to_string(), value.trim().to_string()));
+            }
+        }
+    }
+    for entry in env_args {
+        if let Some((key, value)) = entry.split_once('=') {
+            vars.push((key.to_string(), value.to_string()));
+        } else if let Ok(value) = std::env::var(entry) {
+            vars.push((entry.to_string(), value));
+        } else {
+            anyhow::bail!(
+                "Environment variable '{}' not found. Use KEY=VALUE format.",
+                entry
+            );
+        }
+    }
+    Ok(vars)
+}
+
+/// Re-resolve a sandbox's boot env from its recorded origin.
+pub fn resolve_boot_env(origin: &Origin) -> anyhow::Result<Option<String>> {
+    if origin.source.is_empty() {
+        return Ok(None);
+    }
+    let mut env: Vec<(String, String)> = Vec::new();
+    if origin.source == "cli" {
+        for path in &origin.env_files {
+            env.extend(parse_env_vars(&[], std::slice::from_ref(path))?);
+        }
+        let mut missing: Vec<String> = Vec::new();
+        for key in &origin.env_keys {
+            match std::env::var(key) {
+                Ok(val) => {
+                    if !env.iter().any(|(k, _)| k == key) {
+                        env.push((key.clone(), val));
+                    }
+                }
+                Err(_) => {
+                    if !env.iter().any(|(k, _)| k == key) {
+                        missing.push(key.clone());
+                    }
+                }
+            }
+        }
+        if !missing.is_empty() {
+            anyhow::bail!(
+                "cannot re-resolve env for restart; not set on host: {}",
+                missing.join(", ")
+            );
+        }
+    }
+    let map: std::collections::HashMap<String, String> = env.into_iter().collect();
+    Ok(Some(
+        serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string()),
+    ))
+}
+
+/// Start (or restart) a stopped sandbox from its persisted `deploy.json`.
+///
+/// The supervisor is one-shot: once a sandbox stops, its supervisor has exited
+/// and removed the control socket. This spawns a fresh supervisor from the
+/// persisted spec and waits until it is running.
+pub fn restart_sandbox(
+    sandbox_id: &str,
+    allow_no_env: bool,
+    timeout_secs: u64,
+) -> anyhow::Result<()> {
+    let client = SupervisorClient::new(sandbox_id);
+    let dir = client.sandbox_dir().to_path_buf();
+    if !dir.exists() {
+        anyhow::bail!("sandbox not found: {}", sandbox_id);
+    }
+    let deploy_raw = std::fs::read_to_string(dir.join("deploy.json")).map_err(|_| {
+        anyhow::anyhow!(
+            "sandbox '{}' has no persisted spec (deploy.json); cannot start",
+            sandbox_id
+        )
+    })?;
+    let deploy: serde_json::Value = serde_json::from_str(&deploy_raw)?;
+    let config_json = deploy["config_json"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let extra_mounts_json = deploy["extra_mounts_json"]
+        .as_str()
+        .unwrap_or("[]")
+        .to_string();
+    let boot_timeout = serde_json::from_str::<runtime::config::SandboxConfig>(&config_json)
+        .map(|c| c.timeout_secs)
+        .unwrap_or(600);
+    let origin = std::fs::read_to_string(dir.join("origin.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Origin>(&raw).ok())
+        .unwrap_or_default();
+
+    let boot_env_json = if allow_no_env {
+        resolve_boot_env(&origin)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "{}".into())
+    } else {
+        match resolve_boot_env(&origin)? {
+            Some(env) => env,
+            None => anyhow::bail!(
+                "cannot start '{}': its env/secrets cannot be re-resolved (source: {}). \
+                 Restart it with the CLI and --allow-no-env to boot without them.",
+                sandbox_id,
+                if origin.source.is_empty() {
+                    "unknown (pre-dates origin tracking)"
+                } else {
+                    origin.source.as_str()
+                }
+            ),
+        }
+    };
+
+    if client.is_running() {
+        let _ = client.stop(true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while client.is_running() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    let _ = std::fs::remove_file(dir.join("state.json"));
+    let _ = std::fs::remove_file(dir.join("config.json"));
+    let _ = std::fs::remove_dir_all(dir.join("logs"));
+
+    spawn_supervisor(
+        sandbox_id,
+        &config_json,
+        &extra_mounts_json,
+        &boot_env_json,
+        &origin.to_json(),
+        boot_timeout,
+    )?;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    loop {
+        if let Some(state) = client.read_state() {
+            match state.state {
+                crate::supervisor::SandboxState::Running => return Ok(()),
+                crate::supervisor::SandboxState::Error => {
+                    anyhow::bail!("sandbox failed to start (see supervisor.log)")
+                }
+                _ => {}
+            }
+        }
+        if std::time::Instant::now() > deadline {
+            anyhow::bail!("timed out waiting for sandbox to start");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
 }
 
 #[cfg(test)]
@@ -478,6 +669,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&sandbox_dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn materialize_writes_agent_config_byte_identical_with_0644() {
         use std::os::unix::fs::PermissionsExt;
@@ -514,6 +706,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&sandbox_dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn materialize_keeps_state_dirs_private_0700() {
         use std::os::unix::fs::PermissionsExt;
@@ -551,6 +744,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&sandbox_dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn materialize_keeps_all_oh_my_state_dirs_private() {
         use std::os::unix::fs::PermissionsExt;
@@ -598,6 +792,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn foreground_spawn_is_reapable_and_maps_exit_code() {
         use std::os::unix::fs::PermissionsExt;
@@ -618,7 +813,7 @@ mod tests {
             origin_json: "{}".to_string(),
             timeout_secs: 1,
         };
-        let mut child = spawn_supervisor_foreground(&sp).unwrap();
+        let (mut child, _owned) = spawn_supervisor_foreground(&sp).unwrap();
         let status = child.wait().unwrap();
         assert_eq!(exit_code_from_status(status), 7);
         assert!(sp.sandbox_dir.join("logs/supervisor.log").exists());
@@ -709,186 +904,5 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-/// Parse `KEY=VALUE` flags and `.env`-style files (later files override earlier).
-pub fn parse_env_vars(
-    env_args: &[String],
-    env_files: &[String],
-) -> anyhow::Result<Vec<(String, String)>> {
-    let mut vars = Vec::new();
-    for path in env_files {
-        const MAX_ENV_FILE: u64 = 1 << 20;
-        match std::fs::symlink_metadata(path) {
-            Ok(m) if m.file_type().is_symlink() => {
-                anyhow::bail!("env file '{}' is a symlink; refusing", path)
-            }
-            Ok(m) if !m.is_file() => anyhow::bail!("env file '{}' is not a regular file", path),
-            Ok(m) if m.len() > MAX_ENV_FILE => {
-                anyhow::bail!("env file '{}' is too large ({} bytes)", path, m.len())
-            }
-            Ok(_) => {}
-            Err(e) => anyhow::bail!("failed to access env file '{}': {}", path, e),
-        }
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| anyhow::anyhow!("Failed to read env file '{}': {}", path, e))?;
-        for line in content.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some((key, value)) = line.split_once('=') {
-                vars.push((key.trim().to_string(), value.trim().to_string()));
-            }
-        }
-    }
-    for entry in env_args {
-        if let Some((key, value)) = entry.split_once('=') {
-            vars.push((key.to_string(), value.to_string()));
-        } else if let Ok(value) = std::env::var(entry) {
-            vars.push((entry.to_string(), value));
-        } else {
-            anyhow::bail!(
-                "Environment variable '{}' not found. Use KEY=VALUE format.",
-                entry
-            );
-        }
-    }
-    Ok(vars)
-}
-
-/// Re-resolve a sandbox's boot env from its recorded origin.
-pub fn resolve_boot_env(origin: &Origin) -> anyhow::Result<Option<String>> {
-    if origin.source.is_empty() {
-        return Ok(None);
-    }
-    let mut env: Vec<(String, String)> = Vec::new();
-    if origin.source == "cli" {
-        for path in &origin.env_files {
-            env.extend(parse_env_vars(&[], &[path.clone()])?);
-        }
-        let mut missing: Vec<String> = Vec::new();
-        for key in &origin.env_keys {
-            match std::env::var(key) {
-                Ok(val) => {
-                    if !env.iter().any(|(k, _)| k == key) {
-                        env.push((key.clone(), val));
-                    }
-                }
-                Err(_) => {
-                    if !env.iter().any(|(k, _)| k == key) {
-                        missing.push(key.clone());
-                    }
-                }
-            }
-        }
-        if !missing.is_empty() {
-            anyhow::bail!(
-                "cannot re-resolve env for restart; not set on host: {}",
-                missing.join(", ")
-            );
-        }
-    }
-    let map: std::collections::HashMap<String, String> = env.into_iter().collect();
-    Ok(Some(
-        serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string()),
-    ))
-}
-
-/// Start (or restart) a stopped sandbox from its persisted `deploy.json`.
-///
-/// The supervisor is one-shot: once a sandbox stops, its supervisor has exited
-/// and removed the control socket. This spawns a fresh supervisor from the
-/// persisted spec and waits until it is running.
-pub fn restart_sandbox(
-    sandbox_id: &str,
-    allow_no_env: bool,
-    timeout_secs: u64,
-) -> anyhow::Result<()> {
-    let client = SupervisorClient::new(sandbox_id);
-    let dir = client.sandbox_dir().to_path_buf();
-    if !dir.exists() {
-        anyhow::bail!("sandbox not found: {}", sandbox_id);
-    }
-    let deploy_raw = std::fs::read_to_string(dir.join("deploy.json")).map_err(|_| {
-        anyhow::anyhow!(
-            "sandbox '{}' has no persisted spec (deploy.json); cannot start",
-            sandbox_id
-        )
-    })?;
-    let deploy: serde_json::Value = serde_json::from_str(&deploy_raw)?;
-    let config_json = deploy["config_json"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    let extra_mounts_json = deploy["extra_mounts_json"]
-        .as_str()
-        .unwrap_or("[]")
-        .to_string();
-    let boot_timeout = serde_json::from_str::<runtime::config::SandboxConfig>(&config_json)
-        .map(|c| c.timeout_secs)
-        .unwrap_or(600);
-    let origin = std::fs::read_to_string(dir.join("origin.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Origin>(&raw).ok())
-        .unwrap_or_default();
-
-    let boot_env_json = if allow_no_env {
-        resolve_boot_env(&origin)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "{}".into())
-    } else {
-        match resolve_boot_env(&origin)? {
-            Some(env) => env,
-            None => anyhow::bail!(
-                "cannot start '{}': its env/secrets cannot be re-resolved (source: {}). \
-                 Restart it with the CLI and --allow-no-env to boot without them.",
-                sandbox_id,
-                if origin.source.is_empty() {
-                    "unknown (pre-dates origin tracking)"
-                } else {
-                    origin.source.as_str()
-                }
-            ),
-        }
-    };
-
-    if client.is_running() {
-        let _ = client.stop(true);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while client.is_running() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-    }
-    let _ = std::fs::remove_file(dir.join("state.json"));
-    let _ = std::fs::remove_file(dir.join("config.json"));
-    let _ = std::fs::remove_dir_all(dir.join("logs"));
-
-    spawn_supervisor(
-        sandbox_id,
-        &config_json,
-        &extra_mounts_json,
-        &boot_env_json,
-        &origin.to_json(),
-        boot_timeout,
-    )?;
-
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
-    loop {
-        if let Some(state) = client.read_state() {
-            match state.state {
-                crate::supervisor::SandboxState::Running => return Ok(()),
-                crate::supervisor::SandboxState::Error => {
-                    anyhow::bail!("sandbox failed to start (see supervisor.log)")
-                }
-                _ => {}
-            }
-        }
-        if std::time::Instant::now() > deadline {
-            anyhow::bail!("timed out waiting for sandbox to start");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200));
     }
 }

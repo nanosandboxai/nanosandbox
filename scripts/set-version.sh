@@ -75,7 +75,7 @@ rewrite "$REPO_ROOT/Cargo.toml" '[workspace.package]' '
 # --- 3. Cargo.lock workspace-member entries ---------------------------------
 # Every workspace member that carries the workspace version must move together,
 # otherwise the lockfile is stale (the exact bug this tooling fixes).
-export LOCK_MEMBERS='nanosb-cli nanosandbox-sdk nanosb-protocol nanosb-client nanosb-host nanosb-conformance sandbox gateway runtime runtime-config libkrun-sys'
+export LOCK_MEMBERS='nanosb-cli nanosandbox-sdk nanosb-protocol nanosb-platform nanosb-client nanosb-host nanosb-conformance sandbox gateway runtime runtime-config libkrun-sys'
 rewrite "$REPO_ROOT/Cargo.lock" 'name = "nanosb-cli"' '
   BEGIN { n=split(ENVIRON["LOCK_MEMBERS"], a, " "); for (i=1;i<=n;i++) members[a[i]]=1 }
   /^name = "/ {

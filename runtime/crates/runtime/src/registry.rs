@@ -42,10 +42,7 @@ pub struct SandboxRegistry {
 impl SandboxRegistry {
     /// Create a new registry with default state directory
     pub fn new() -> Result<Self> {
-        let state_dir = dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join(".nanosandbox")
-            .join("sandboxes");
+        let state_dir = nanosb_platform::sys::nanosb_home().join("sandboxes");
 
         Self::with_state_dir(state_dir)
     }

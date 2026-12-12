@@ -4,7 +4,9 @@
 //! on each supported platform.
 
 use crate::error::{Error, Result};
-use tracing::{debug, error, info, warn};
+use tracing::error;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tracing::{debug, info, warn};
 
 #[cfg(target_os = "linux")]
 use std::path::Path;
@@ -108,8 +110,8 @@ pub async fn validate_runtime_prerequisites_detailed() -> ValidationResult {
     {
         let mut result = ValidationResult::default();
         result.add_error(
-            "Platform",
-            format!("Unsupported platform: {}", std::env::consts::OS),
+            "vm-driver",
+            "Platform not supported: no VM driver for Windows yet",
             None,
         );
         result
@@ -219,14 +221,8 @@ fn find_linux_libkrunfw() -> Option<String> {
 
     // NANOSB_HOME (default ~/.nanosandbox) is authoritative, then HOME, then system.
     let mut search_dirs: Vec<String> = Vec::new();
-    let nanosb_home = std::env::var("NANOSB_HOME").ok().or_else(|| {
-        std::env::var("HOME")
-            .ok()
-            .map(|h| format!("{h}/.nanosandbox"))
-    });
-    if let Some(base) = &nanosb_home {
-        search_dirs.push(format!("{base}/libs"));
-    }
+    let nanosb_home = nanosb_platform::sys::nanosb_home();
+    search_dirs.push(format!("{}/libs", nanosb_home.display()));
     if let Ok(home) = std::env::var("HOME") {
         search_dirs.push(format!("{}/.nanosandbox/libs", home));
     }
@@ -331,14 +327,8 @@ async fn validate_macos_detailed() -> ValidationResult {
 fn find_macos_libkrunfw() -> Option<String> {
     // NANOSB_HOME (default ~/.nanosandbox) is authoritative, then HOME, then system.
     let mut search_dirs: Vec<String> = Vec::new();
-    let nanosb_home = std::env::var("NANOSB_HOME").ok().or_else(|| {
-        std::env::var("HOME")
-            .ok()
-            .map(|h| format!("{h}/.nanosandbox"))
-    });
-    if let Some(base) = &nanosb_home {
-        search_dirs.push(format!("{base}/libs"));
-    }
+    let nanosb_home = nanosb_platform::sys::nanosb_home();
+    search_dirs.push(format!("{}/libs", nanosb_home.display()));
     if let Ok(home) = std::env::var("HOME") {
         search_dirs.push(format!("{}/.nanosandbox/libs", home));
     }
