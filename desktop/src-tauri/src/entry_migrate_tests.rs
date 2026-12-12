@@ -76,6 +76,22 @@ impl Fx {
     fn marker(&self) -> PathBuf {
         crate::persist::desktop_dir(self.home()).join(MARKER_FILE)
     }
+    fn journal(&self) -> PathBuf {
+        crate::persist::desktop_dir(self.home()).join(JOURNAL_FILE)
+    }
+    /// A run that stops after `step` as a crash would.
+    fn crash_after(&self, step: usize) {
+        run(
+            self.home(),
+            &self.settings,
+            &self.store,
+            &self.sandboxes,
+            step,
+        )
+        .unwrap();
+        assert!(self.journal().exists());
+        assert!(!self.marker().exists());
+    }
 }
 
 /// App-wide plain `FOO`, app-wide secret `TOKEN`; sandbox `a` own plain
@@ -360,6 +376,7 @@ fn old_accounts_removed_after_success() {
 /// Every piece of the old data is as it was, and nothing new is left.
 fn assert_old_data_intact(fx: &Fx, raw: &[(String, Vec<u8>)]) {
     assert!(!fx.marker().exists(), "no marker after a failure");
+    assert!(!fx.journal().exists(), "no journal after a complete undo");
     let s = fx.settings.get();
     let names: Vec<&str> = s.env.vars.iter().map(|v| v.name.as_str()).collect();
     assert_eq!(names, ["FOO", "TOKEN"]);
@@ -409,6 +426,7 @@ fn failed_migration_keeps_old_data_and_reruns() {
     fx.store.fail_sets.store(1, Ordering::SeqCst);
     let err = fx.migrate().unwrap_err();
     assert!(err.contains("store is locked"), "{err}");
+    assert!(err.contains("Nothing was changed"), "{err}");
     assert_old_data_intact(&fx, &raw);
     let before = env_of(&old_layers(&fx, "a"));
     let report = fx.migrate().unwrap();
@@ -491,4 +509,109 @@ fn nothing_to_migrate_writes_only_the_marker() {
         .join(MARKER_FILE)
         .exists());
     assert!(!settings_file(tmp.path()).exists());
+}
+
+/// The secret store holds a `secret:<id>` value for exactly the Secret
+/// entries that have one, and no old account.
+fn assert_no_orphans(fx: &Fx) {
+    let s = fx.settings.get();
+    let mut want: Vec<String> = s
+        .secrets
+        .entries
+        .iter()
+        .map(|e| secret_account(&e.id))
+        .filter(|a| fx.store.get(a).unwrap().is_some())
+        .collect();
+    want.sort();
+    assert_eq!(fx.store.accounts(), want);
+    assert_eq!(want.len(), s.secrets.entries.len());
+}
+
+/// No ` 2` names, one entry per (store, Variable, value), each sandbox's
+/// environment as before.
+fn assert_clean_rerun(fx: &Fx, before: &[HashMap<String, String>]) {
+    let s = fx.settings.get();
+    let names: Vec<&str> = s
+        .env
+        .entries
+        .iter()
+        .chain(&s.secrets.entries)
+        .map(|e| e.name.as_str())
+        .collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(sorted, ["BAR", "FOO", "KEY (a)", "KEY (b)", "TOKEN"]);
+    assert_no_orphans(fx);
+    for (sandbox, want) in ["a", "b", "c"].iter().zip(before) {
+        assert_eq!(&env_of(&new_layers(fx, sandbox)), want, "sandbox {sandbox}");
+    }
+    assert!(fx.marker().exists());
+    assert!(!fx.journal().exists());
+}
+
+fn envs_before(fx: &Fx) -> Vec<HashMap<String, String>> {
+    ["a", "b", "c"]
+        .iter()
+        .map(|s| env_of(&old_layers(fx, s)))
+        .collect()
+}
+
+#[test]
+fn a_stop_after_the_values_leaves_no_orphaned_values() {
+    let fx = fixture();
+    let before = envs_before(&fx);
+    fx.crash_after(1);
+    assert!(fx.store.accounts().iter().any(|a| a.starts_with("secret:")));
+    let report = fx.migrate().unwrap();
+    assert_eq!(report.secrets, 3);
+    assert_clean_rerun(&fx, &before);
+}
+
+#[test]
+fn a_stop_after_settings_is_finished_without_duplicates() {
+    let fx = fixture();
+    let before = envs_before(&fx);
+    fx.crash_after(2);
+    assert!(fx.settings.get().env.vars.is_empty());
+    let report = fx.migrate().unwrap();
+    assert_eq!(
+        report,
+        MigrateReport {
+            env: 2,
+            secrets: 3,
+            sandboxes: 3,
+            missing: 0
+        }
+    );
+    assert_clean_rerun(&fx, &before);
+    let a = fx.sandboxes.load("a").unwrap();
+    assert_eq!((a.version, a.applied_ms, a.pending), (2, 1000, false));
+    assert!(fx.sandboxes.load("c").unwrap().pending);
+}
+
+#[test]
+fn a_stop_after_the_files_deletes_the_old_accounts_next_run() {
+    let fx = fixture();
+    let before = envs_before(&fx);
+    fx.crash_after(3);
+    assert!(fx.store.accounts().contains(&"env:TOKEN".to_string()));
+    fx.migrate().unwrap();
+    assert_clean_rerun(&fx, &before);
+}
+
+#[test]
+fn a_half_finished_undo_is_finished_next_launch() {
+    let fx = fixture();
+    let before = envs_before(&fx);
+    // Settings written, two files rewritten, then the undo stopped (as a
+    // failed put-back would): a.json is version 2, b.json version 1.
+    fx.crash_after(2);
+    let journal: Journal = serde_json::from_slice(&std::fs::read(fx.journal()).unwrap()).unwrap();
+    let a = &journal.files[0];
+    let mut file = fx.sandboxes.load("a").unwrap();
+    file.picks.picked = a.picked.clone();
+    file.applied_ms = a.applied_ms;
+    fx.sandboxes.write_v2("a", &file).unwrap();
+    fx.migrate().unwrap();
+    assert_clean_rerun(&fx, &before);
 }

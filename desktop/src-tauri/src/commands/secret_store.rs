@@ -224,8 +224,9 @@ pub fn store_migration_notice(
     result: Result<crate::entry_migrate::MigrateReport, String>,
 ) -> Option<String> {
     match result {
+        // The message says what state the variables are in.
         Err(e) => Some(format!(
-            "Could not move your environment variables into Secrets and Environment: {e}. Nothing was changed; the app tries again next launch"
+            "Could not move your environment variables into Secrets and Environment: {e}"
         )),
         Ok(r) if r.missing > 0 => Some(format!(
             "{} moved secret{} had no stored value; set {} again on the Secrets page",
@@ -308,8 +309,12 @@ mod tests {
     fn store_migration_notice_names_a_failure_or_missing_values() {
         use crate::entry_migrate::MigrateReport;
         assert_eq!(store_migration_notice(Ok(MigrateReport::default())), None);
-        let failed = store_migration_notice(Err("disk full".into())).unwrap();
-        assert!(failed.contains("disk full") && failed.contains("next launch"));
+        let failed =
+            store_migration_notice(Err("disk full. Your variables were moved".into())).unwrap();
+        assert!(
+            failed.ends_with(": disk full. Your variables were moved"),
+            "{failed}"
+        );
         let missing = MigrateReport {
             secrets: 3,
             missing: 2,

@@ -203,8 +203,9 @@ fn epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// A new id no entry of either store has.
-fn new_id(s: &Settings) -> Result<String, ApiError> {
+/// A new random entry id (16 lowercase hex characters) for which `taken`
+/// is false (also the one-time migration's, [`crate::entry_migrate`]).
+pub(crate) fn random_id(taken: &dyn Fn(&str) -> bool) -> Result<String, ApiError> {
     loop {
         let bytes = <[u8; 8]>::try_generate().map_err(|e| {
             ApiError::internal(format!(
@@ -212,16 +213,21 @@ fn new_id(s: &Settings) -> Result<String, ApiError> {
             ))
         })?;
         let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let taken = s
-            .env
-            .entries
-            .iter()
-            .chain(&s.secrets.entries)
-            .any(|e| e.id == id);
-        if !taken {
+        if !taken(&id) {
             return Ok(id);
         }
     }
+}
+
+/// A new id no entry of either store has.
+fn new_id(s: &Settings) -> Result<String, ApiError> {
+    random_id(&|id| {
+        s.env
+            .entries
+            .iter()
+            .chain(&s.secrets.entries)
+            .any(|e| e.id == id)
+    })
 }
 
 fn store_err(name: &str, e: String) -> ApiError {

@@ -26,15 +26,28 @@
 //! `applied_ms` of the sandboxes that use it (now when none has one), so no
 //! sandbox shows "changed since start" because of the move.
 //!
-//! **Order of writes** (the design's): the Secret values, then
-//! `settings.json` (entries added, `env.vars` removed; it stays version 1),
-//! then each sandbox file as version 2, then the old accounts are deleted,
-//! then the marker `$NANOSB_HOME/desktop/store.migrated` is written. A
-//! failure before the old accounts are deleted puts everything back as it
-//! was (the files rewritten so far, `settings.json`, the new values) and is
-//! returned; the move runs again next launch. A failure to delete an old
+//! **Order of writes** (the design's): a journal
+//! `$NANOSB_HOME/desktop/store.migrating` (ids and account names only:
+//! the new entries' ids and values' accounts, the old accounts, each
+//! file's new picks), then the Secret values, then `settings.json` (entries
+//! added, `env.vars` removed; it stays version 1), then each sandbox file as
+//! version 2, then the old accounts are deleted, the journal deleted, and
+//! the marker `$NANOSB_HOME/desktop/store.migrated` written. A failure
+//! before the old accounts are deleted puts everything back as it was (the
+//! files rewritten so far, `settings.json`, the new values, the journal) and
+//! is returned; the move runs again next launch. A failure to delete an old
 //! account is logged and the move still completes (the value is already in
 //! its entry). With the marker present nothing runs.
+//!
+//! **After a crash** (or an undo that could not finish) the journal is
+//! still there, and the next run deals with it first: if `settings.json`
+//! already has the new entries it rolls forward (every listed file made
+//! version 2 with its picks, the old accounts deleted, the marker written);
+//! if not, it removes the listed new values and starts afresh. Either way
+//! no entry is duplicated and no value is left without an entry. The undo
+//! after a returned failure goes backwards (files, `settings.json`, values,
+//! journal) and stops at its first failure so the journal's state stays
+//! one of those two.
 //!
 //! Entries are written directly, not through [`crate::entry_store::save`],
 //! with its invariants: new ids unique across both stores, names unique in
@@ -45,10 +58,10 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use chacha20poly1305::aead::Generate;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::entry_store::{secret_account, Entry, StoreKind, ENTRY_NAME_MAX};
+use crate::entry_store::{random_id, secret_account, Entry, StoreKind, ENTRY_NAME_MAX};
 use crate::env_vars::{
     app_account, check_name, check_value, sandbox_account, SandboxEnvFile, SandboxEnvStore,
 };
@@ -57,6 +70,9 @@ use crate::settings_store::{EnvEntry, Settings, SettingsStore};
 
 /// The marker's file name under `$NANOSB_HOME/desktop/`.
 pub const MARKER_FILE: &str = "store.migrated";
+/// The journal's file name under `$NANOSB_HOME/desktop/` (a run in
+/// progress, see [`Journal`]).
+pub const JOURNAL_FILE: &str = "store.migrating";
 
 /// What one run moved (all zero when the marker was already there).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -259,15 +275,9 @@ fn suffixed(variable: &str, first: &str) -> String {
 
 /// A new id no entry has (`taken` holds every id, new ones added).
 fn new_id(taken: &mut BTreeSet<String>) -> Result<String, String> {
-    loop {
-        let bytes = <[u8; 8]>::try_generate().map_err(|e| {
-            format!("could not get random bytes from the system for an entry id: {e}")
-        })?;
-        let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        if taken.insert(id.clone()) {
-            return Ok(id);
-        }
-    }
+    let id = random_id(&|id| taken.contains(id)).map_err(|e| e.message)?;
+    taken.insert(id.clone());
+    Ok(id)
 }
 
 /// What a run writes.
@@ -423,19 +433,57 @@ fn plan(
     Ok(out)
 }
 
-/// Write the marker (atomic, mode 0600).
-fn write_marker(desktop: &Path, report: &MigrateReport, now: u64) -> Result<(), String> {
+/// What a run is about to write, saved before it writes anything (names
+/// and ids only, never a value): a run that finds it after a crash
+/// finishes or undoes that run first ([`resume`]).
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Journal {
+    /// The new entries' ids.
+    new_ids: Vec<String>,
+    /// The new Secret values' accounts (`secret:<id>`).
+    new_accounts: Vec<String>,
+    /// The old accounts to delete once every file is version 2.
+    old_accounts: Vec<String>,
+    /// Each version 1 file's new picks and start time.
+    files: Vec<JournalFile>,
+    report: JournalReport,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct JournalFile {
+    sandbox: String,
+    picked: Vec<String>,
+    applied_ms: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct JournalReport {
+    env: usize,
+    secrets: usize,
+    sandboxes: usize,
+    missing: usize,
+}
+
+impl From<&JournalReport> for MigrateReport {
+    fn from(r: &JournalReport) -> Self {
+        Self {
+            env: r.env,
+            secrets: r.secrets,
+            sandboxes: r.sandboxes,
+            missing: r.missing,
+        }
+    }
+}
+
+/// Write `value` as `desktop/<name>` (atomic, mode 0600).
+fn write_json(desktop: &Path, name: &str, value: &Value) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let path = desktop.join(MARKER_FILE);
-    let tmp = desktop.join(format!(".{MARKER_FILE}.{}.tmp", std::process::id()));
-    let json = serde_json::json!({
-        "migrated_ms": now,
-        "env": report.env,
-        "secrets": report.secrets,
-        "sandboxes": report.sandboxes,
-        "missing": report.missing,
-    });
+    let path = desktop.join(name);
+    let tmp = desktop.join(format!(".{name}.{}.tmp", std::process::id()));
     let result = (|| {
         std::fs::create_dir_all(desktop)?;
         let mut f = std::fs::OpenOptions::new()
@@ -444,9 +492,10 @@ fn write_marker(desktop: &Path, report: &MigrateReport, now: u64) -> Result<(), 
             .truncate(true)
             .mode(0o600)
             .open(&tmp)?;
-        f.write_all(json.to_string().as_bytes())?;
+        f.write_all(value.to_string().as_bytes())?;
         f.sync_all()?;
-        std::fs::rename(&tmp, &path)
+        std::fs::rename(&tmp, &path)?;
+        std::fs::File::open(desktop)?.sync_all()
     })();
     if result.is_err() {
         std::fs::remove_file(&tmp).ok();
@@ -454,25 +503,133 @@ fn write_marker(desktop: &Path, report: &MigrateReport, now: u64) -> Result<(), 
     result.map_err(|e| format!("could not write {}: {e}", path.display()))
 }
 
+fn remove_journal(desktop: &Path) -> Result<(), String> {
+    let path = desktop.join(JOURNAL_FILE);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("could not delete {}: {e}", path.display())),
+    }
+}
+
+const NOTHING_CHANGED: &str = "Nothing was changed; the app tries again next launch";
+const HALF_DONE: &str = "The move is half done; the app finishes or undoes it next launch";
+
+/// The last steps: delete the old accounts (a failure is logged: the
+/// values are in the entries), the journal, then write the marker.
+fn complete(
+    desktop: &Path,
+    store: &dyn SecretStore,
+    old_accounts: &[String],
+    report: &MigrateReport,
+) -> Result<(), String> {
+    for account in old_accounts {
+        if let Err(e) = store.remove(account) {
+            eprintln!("nanosb-desktop: could not remove {account} from the secret store: {e}");
+        }
+    }
+    let moved = "Your variables were moved; the app finishes next launch";
+    remove_journal(desktop).map_err(|e| format!("{e}. {moved}"))?;
+    let marker = serde_json::json!({
+        "migrated_ms": epoch_ms(),
+        "env": report.env,
+        "secrets": report.secrets,
+        "sandboxes": report.sandboxes,
+        "missing": report.missing,
+    });
+    write_json(desktop, MARKER_FILE, &marker).map_err(|e| format!("{e}. {moved}"))
+}
+
+/// A run that stopped (crashed) left `journal`. When its `settings.json`
+/// write happened (a new id is there, or it had no entries) it is finished:
+/// every listed file is made version 2 with its picks, the old accounts
+/// deleted, the marker written (`Ok(Some(report))`). Otherwise its new
+/// values are removed and the journal deleted (`Ok(None)`): a fresh run
+/// follows.
+fn resume(
+    desktop: &Path,
+    journal: &Journal,
+    settings: &SettingsStore,
+    store: &dyn SecretStore,
+    sandboxes: &SandboxEnvStore,
+) -> Result<Option<MigrateReport>, String> {
+    let s = settings.get();
+    let settings_done = journal.new_ids.is_empty()
+        || s.env
+            .entries
+            .iter()
+            .chain(&s.secrets.entries)
+            .any(|e| journal.new_ids.contains(&e.id));
+    if !settings_done {
+        for account in &journal.new_accounts {
+            store.remove(account).map_err(|e| {
+                format!("could not remove a value an earlier attempt saved: {e}. {NOTHING_CHANGED}")
+            })?;
+        }
+        remove_journal(desktop).map_err(|e| format!("{e}. {NOTHING_CHANGED}"))?;
+        return Ok(None);
+    }
+    for f in &journal.files {
+        let mut next = sandboxes
+            .load(&f.sandbox)
+            .map_err(|e| format!("{}. {HALF_DONE}", e.message))?;
+        if next.version < crate::env_vars::SANDBOX_ENV_VERSION {
+            next.applied_ms = f.applied_ms;
+        }
+        for id in &f.picked {
+            if !next.picks.picked.contains(id) {
+                next.picks.picked.push(id.clone());
+            }
+        }
+        sandboxes
+            .write_v2(&f.sandbox, &next)
+            .map_err(|e| format!("{}. {HALF_DONE}", e.message))?;
+    }
+    let report = MigrateReport::from(&journal.report);
+    complete(desktop, store, &journal.old_accounts, &report)?;
+    Ok(Some(report))
+}
+
 /// Move the old variables into the stores, once (see the module doc).
-/// `Err` is a plain message (never a value); the old data is then as it
-/// was, unless the message says what could not be put back.
+/// `Err` is a plain message (never a value) that says what state the data
+/// is in: unchanged, half moved (finished or undone next launch), or moved.
 pub fn migrate(
     home: &Path,
     settings: &SettingsStore,
     store: &dyn SecretStore,
     sandboxes: &SandboxEnvStore,
 ) -> Result<MigrateReport, String> {
+    run(home, settings, store, sandboxes, usize::MAX)
+}
+
+/// [`migrate`], stopping (as a crash would) after step `stop_after` (1 =
+/// values, 2 = `settings.json`, 3 = sandbox files) when it is below 4.
+fn run(
+    home: &Path,
+    settings: &SettingsStore,
+    store: &dyn SecretStore,
+    sandboxes: &SandboxEnvStore,
+    stop_after: usize,
+) -> Result<MigrateReport, String> {
     let desktop = crate::persist::desktop_dir(home);
     if desktop.join(MARKER_FILE).exists() {
         return Ok(MigrateReport::default());
     }
+    if let Ok(bytes) = std::fs::read(desktop.join(JOURNAL_FILE)) {
+        // An unreadable journal says nothing; it is replaced below.
+        if let Ok(journal) = serde_json::from_slice::<Journal>(&bytes) {
+            if let Some(report) = resume(&desktop, &journal, settings, store, sandboxes)? {
+                return Ok(report);
+            }
+        }
+    }
+    let unchanged = |why: String| format!("{why}. {NOTHING_CHANGED}");
     let now = epoch_ms();
     let start = settings.get();
     let old_vars = start.env.vars.clone();
-    let app = app_vars(&old_vars, store)?;
-    let (files, other_applied) = old_files(sandboxes, store, now)?;
-    let plan = plan(&start, &app, &files, &other_applied, now)?;
+    let app = app_vars(&old_vars, store).map_err(unchanged)?;
+    let (files, other_applied) = old_files(sandboxes, store, now).map_err(unchanged)?;
+    let plan = plan(&start, &app, &files, &other_applied, now).map_err(unchanged)?;
     let new_ids: BTreeSet<String> = plan.entries.iter().map(|(_, e, _)| e.id.clone()).collect();
     let mut report = MigrateReport {
         sandboxes: files.len(),
@@ -489,16 +646,57 @@ pub fn migrate(
             }
         }
     }
+    let old_accounts: Vec<String> = app
+        .iter()
+        .chain(files.iter().flat_map(|f| &f.vars))
+        .filter_map(|v| v.account.clone())
+        .collect();
 
-    // What has been written so far, to put back after a failure.
+    // 0. The journal.
+    let journal = Journal {
+        new_ids: new_ids.iter().cloned().collect(),
+        new_accounts: plan
+            .entries
+            .iter()
+            .filter(|(_, _, v)| v.is_some())
+            .map(|(_, e, _)| secret_account(&e.id))
+            .collect(),
+        old_accounts: old_accounts.clone(),
+        files: files
+            .iter()
+            .zip(&plan.picks)
+            .map(|(f, picked)| JournalFile {
+                sandbox: f.sandbox.clone(),
+                picked: picked.clone(),
+                applied_ms: f.applied_ms,
+            })
+            .collect(),
+        report: JournalReport {
+            env: report.env,
+            secrets: report.secrets,
+            sandboxes: report.sandboxes,
+            missing: report.missing,
+        },
+    };
+    let journal_json = serde_json::to_value(&journal)
+        .map_err(|e| unchanged(format!("could not serialize the migration journal: {e}")))?;
+    write_json(&desktop, JOURNAL_FILE, &journal_json).map_err(unchanged)?;
+
+    // What has been written so far, to put back after a failure. The undo
+    // goes backwards and stops at its first failure, leaving the journal:
+    // the next launch then finishes or undoes the rest consistently.
     let mut written: Vec<String> = Vec::new();
     let mut settings_written = false;
     let mut files_written: Vec<&OldFile> = Vec::new();
-    let undo = |written: &[String], settings_written: bool, files_written: &[&OldFile]| {
-        let mut failed: Vec<String> = Vec::new();
+    let undo = |why: String,
+                written: &[String],
+                settings_written: bool,
+                files_written: &[&OldFile]|
+     -> String {
+        let half = |e: String| format!("{why}; also could not put it back ({e}). {HALF_DONE}");
         for f in files_written {
             if let Err(e) = sandboxes.write_raw(&f.sandbox, &f.raw) {
-                failed.push(e.message);
+                return half(e.message);
             }
         }
         if settings_written {
@@ -515,22 +713,18 @@ pub fn migrate(
                 }))
             });
             if let Err(e) = put_back {
-                failed.push(e.message);
+                return half(e.message);
             }
         }
         for account in written {
             if let Err(e) = store.remove(account) {
-                failed.push(format!("could not remove a moved value: {e}"));
+                return half(format!("could not remove a moved value: {e}"));
             }
         }
-        failed
-    };
-    let fail = |why: String, failed: Vec<String>| -> String {
-        if failed.is_empty() {
-            why
-        } else {
-            format!("{why}; also could not put back: {}", failed.join("; "))
+        if let Err(e) = remove_journal(&desktop) {
+            return half(e);
         }
+        unchanged(why)
     };
 
     // 1. The Secret values.
@@ -538,13 +732,17 @@ pub fn migrate(
         let Some(value) = value else { continue };
         let account = secret_account(&e.id);
         if let Err(err) = store.set(&account, value) {
-            let failed = undo(&written, false, &[]);
-            return Err(fail(
+            return Err(undo(
                 format!("could not save {} in the secret store: {err}", e.name),
-                failed,
+                &written,
+                false,
+                &[],
             ));
         }
         written.push(account);
+    }
+    if stop_after <= 1 {
+        return Ok(report);
     }
 
     // 2. settings.json: the entries added, env.vars removed.
@@ -572,10 +770,12 @@ pub fn migrate(
             }))
         });
         if let Err(e) = saved {
-            let failed = undo(&written, false, &[]);
-            return Err(fail(e.message, failed));
+            return Err(undo(e.message, &written, false, &[]));
         }
         settings_written = true;
+    }
+    if stop_after <= 2 {
+        return Ok(report);
     }
 
     // 3. Each sandbox file as version 2.
@@ -588,25 +788,16 @@ pub fn migrate(
         }
         next.applied_ms = f.applied_ms;
         if let Err(e) = sandboxes.write_v2(&f.sandbox, &next) {
-            let failed = undo(&written, settings_written, &files_written);
-            return Err(fail(e.message, failed));
+            return Err(undo(e.message, &written, settings_written, &files_written));
         }
         files_written.push(f);
     }
-
-    // 4. The old accounts (their values are in the entries now).
-    let old_accounts = app
-        .iter()
-        .chain(files.iter().flat_map(|f| &f.vars))
-        .filter_map(|v| v.account.as_deref());
-    for account in old_accounts {
-        if let Err(e) = store.remove(account) {
-            eprintln!("nanosb-desktop: could not remove {account} from the secret store: {e}");
-        }
+    if stop_after <= 3 {
+        return Ok(report);
     }
 
-    // 5. Done.
-    write_marker(&desktop, &report, now)?;
+    // 4. The old accounts, the journal, then the marker.
+    complete(&desktop, store, &old_accounts, &report)?;
     Ok(report)
 }
 
