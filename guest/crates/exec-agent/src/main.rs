@@ -133,7 +133,17 @@ struct MountPlan {
 }
 
 fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
-    let _ = std::fs::create_dir_all(&plan.target);
+    if plan.kind == "file" {
+        // A file is bind-mounted over a file: create an empty one to cover.
+        if let Some(parent) = std::path::Path::new(&plan.target).parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::symlink_metadata(&plan.target).is_err() {
+            let _ = std::fs::File::create(&plan.target);
+        }
+    } else {
+        let _ = std::fs::create_dir_all(&plan.target);
+    }
     let target = std::ffi::CString::new(plan.target.clone()).map_err(|e| e.to_string())?;
     let mut flags: libc::c_ulong = 0;
     for opt in &plan.options {
@@ -187,6 +197,24 @@ fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
     };
     if rc != 0 {
         return Err(std::io::Error::last_os_error().to_string());
+    }
+    // The kernel ignores MS_RDONLY on a new bind mount; it takes a remount.
+    if extra & (libc::MS_BIND as u64) != 0 && flags & (libc::MS_RDONLY as libc::c_ulong) != 0 {
+        let rc = unsafe {
+            libc::mount(
+                std::ptr::null(),
+                target.as_ptr(),
+                std::ptr::null(),
+                flags | libc::MS_BIND as libc::c_ulong | libc::MS_REMOUNT as libc::c_ulong,
+                std::ptr::null(),
+            )
+        };
+        if rc != 0 {
+            return Err(format!(
+                "remount read-only: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
     }
     if plan.uid.is_some() || plan.gid.is_some() {
         let uid = plan.uid.map(|u| u as libc::uid_t).unwrap_or(u32::MAX);
