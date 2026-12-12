@@ -135,11 +135,14 @@ Notes:
   start and immediately exit with code 1. This includes `oh-my-codex` and
   `oh-my-claude`, which are blocked when their API key is missing, and
   `gemini`: Google ended Gemini CLI sign-in for personal Google accounts on
-  2026-06-18, so Gemini needs `GEMINI_API_KEY` (Gemini API) or
-  `GOOGLE_API_KEY` (Vertex AI). With a key, the sandbox's
-  `~/.gemini/settings.json` gets `security.auth.selectedType`
-  (`gemini-api-key`, or `vertex-ai` for a `GOOGLE_API_KEY` alone) unless it
-  already sets one, so Gemini CLI skips its auth menu. A headless start always
+  2026-06-18, so Gemini needs `GEMINI_API_KEY` (Gemini API), or
+  `GOOGLE_API_KEY` with `GOOGLE_CLOUD_PROJECT` or
+  `GOOGLE_GENAI_USE_VERTEXAI=true` (Vertex AI). Then the sandbox's
+  `~/.gemini/settings.json` gets `security.auth.selectedType` (`vertex-ai`
+  for that Vertex setup, else `gemini-api-key`), so Gemini CLI skips its
+  auth menu; a type it already sets is kept unless it is one of these two
+  (updated when the keys change). A `GOOGLE_API_KEY` alone selects nothing
+  (it may be an AI Studio key, which Vertex refuses). A headless start always
   needs a key. See
   [Prerequisite validation](https://nanosandboxai.github.io/docs/cli/tui-mode#prerequisite-validation)
   for the per-agent requirements and the browser sign-in hosts.

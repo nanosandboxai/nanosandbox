@@ -98,10 +98,12 @@ and `oh-my-openagent` (OpenCode-based: set a key per provider in its own UI).
 It is **blocking** for `oh-my-codex` and `oh-my-claude`, which cannot start
 without their API key, and for `gemini`: Google ended Gemini CLI sign-in for
 personal Google accounts on 2026-06-18, so it needs `GEMINI_API_KEY` (Gemini
-API) or `GOOGLE_API_KEY` (Vertex AI). With a key, the sandbox's
-`~/.gemini/settings.json` gets `security.auth.selectedType` (`gemini-api-key`,
-or `vertex-ai` for a `GOOGLE_API_KEY` alone) unless it already sets one, so
-Gemini CLI starts without its auth menu. A headless start always needs a key.
+API), or `GOOGLE_API_KEY` with `GOOGLE_CLOUD_PROJECT` or
+`GOOGLE_GENAI_USE_VERTEXAI=true` (Vertex AI). Then the sandbox's
+`~/.gemini/settings.json` gets `security.auth.selectedType` (`vertex-ai` for
+that Vertex setup, else `gemini-api-key`; a `GOOGLE_API_KEY` alone selects
+nothing), so Gemini CLI starts without its auth menu. A type the user picked
+is kept; one of these two follows the keys when they change. A headless start always needs a key.
 An interactive `goose` panel with no provider set (`GOOSE_PROVIDER`) or saved
 in the sandbox's goose config opens `goose configure` first, then the session;
 headless Goose never runs `goose configure`.

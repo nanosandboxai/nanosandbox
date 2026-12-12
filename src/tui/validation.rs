@@ -274,7 +274,7 @@ pub fn agent_requirements(agent: &str) -> &'static [AgentRequirement] {
             label: "Gemini API key",
             keys: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
             mandatory: true,
-            hint: "export GEMINI_API_KEY=... (Gemini API, from Google AI Studio) or GOOGLE_API_KEY=... (Vertex AI) before launching the TUI. Google sign-in in Gemini CLI no longer works for personal Google accounts (Google ended it on 2026-06-18)",
+            hint: "export GEMINI_API_KEY=... (Gemini API, from Google AI Studio) or GOOGLE_API_KEY=... with GOOGLE_CLOUD_PROJECT or GOOGLE_GENAI_USE_VERTEXAI=true (Vertex AI) before launching the TUI. Google sign-in in Gemini CLI no longer works for personal Google accounts (Google ended it on 2026-06-18)",
         }],
         "cursor" => &[AgentRequirement {
             label: "Cursor API key",

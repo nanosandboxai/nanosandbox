@@ -777,11 +777,14 @@ Every choice is saved by the Rust core to `settings.json` (see
   which takes a provider key in its own UI); a headless start always needs a
   key. Gemini always needs one: Google ended Gemini CLI sign-in for personal
   Google accounts on 2026-06-18, and the refusal says so (`GEMINI_API_KEY`
-  for the Gemini API, `GOOGLE_API_KEY` for Vertex AI). With a key, creation
-  fills `security.auth.selectedType` into the sandbox's
-  `~/.gemini/settings.json` (`gemini-api-key`, or `vertex-ai` for a
-  `GOOGLE_API_KEY` alone; never over a type already set, other settings
-  kept) so Gemini CLI starts without its auth menu. An interactive Goose pane
+  for the Gemini API; `GOOGLE_API_KEY` with `GOOGLE_CLOUD_PROJECT` or
+  `GOOGLE_GENAI_USE_VERTEXAI=true` for Vertex AI). Then creation sets
+  `security.auth.selectedType` in the sandbox's `~/.gemini/settings.json`
+  (`vertex-ai` for that Vertex setup, else `gemini-api-key`; a
+  `GOOGLE_API_KEY` alone selects nothing) so Gemini CLI starts without its
+  auth menu — other settings kept, a type the user picked (anything but
+  these two) never changed, and one of these two updated when the keys
+  change (atomic write). An interactive Goose pane
   with no provider set or saved opens `goose configure` first, then the
   session. Names only cross IPC, never values. Below the keys, the
   **Secret store** card: where the store is and how many values it holds,

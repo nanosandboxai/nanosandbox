@@ -47,9 +47,9 @@ pub fn materialize_plan(
 
     // Settings filled into the agent's own JSON files (Gemini's auth type):
     // last, so they see the generated and user files, and never change a
-    // value already set there.
+    // value already set there unless it is one we manage.
     for defaults in &plan.json_defaults {
-        fill_json_defaults(&defaults.host_path, &defaults.value)?;
+        fill_json_defaults(&defaults.host_path, &defaults.value, &defaults.managed)?;
     }
 
     // Agent state dirs hold session state and tokens, so keep them private
@@ -83,11 +83,21 @@ pub fn materialize_plan(
 }
 
 /// Fill `defaults` into the JSON file at `path`: keys it does not set are
-/// added (nested objects filled the same way), everything it sets is kept. A
-/// missing file is created; a file that is not a JSON object (for example
-/// one with comments) is left as it is, so a user's settings are never lost.
-fn fill_json_defaults(path: &std::path::Path, defaults: &serde_json::Value) -> anyhow::Result<()> {
-    fn fill(target: &mut serde_json::Map<String, serde_json::Value>, defaults: &serde_json::Value) {
+/// added (nested objects filled the same way); a value it sets is kept unless
+/// it is one of `managed` (written by us before, e.g. for other keys), which
+/// is updated. A missing file is created; a file that is not a JSON object
+/// (for example one with comments) is left as it is, so a user's settings
+/// are never lost. The file is replaced atomically (temp file + rename).
+fn fill_json_defaults(
+    path: &std::path::Path,
+    defaults: &serde_json::Value,
+    managed: &[serde_json::Value],
+) -> anyhow::Result<()> {
+    fn fill(
+        target: &mut serde_json::Map<String, serde_json::Value>,
+        defaults: &serde_json::Value,
+        managed: &[serde_json::Value],
+    ) {
         let Some(defaults) = defaults.as_object() else {
             return;
         };
@@ -96,8 +106,12 @@ fn fill_json_defaults(path: &std::path::Path, defaults: &serde_json::Value) -> a
                 None => {
                     target.insert(key.clone(), value.clone());
                 }
-                Some(serde_json::Value::Object(inner)) => fill(inner, value),
-                Some(_) => {}
+                Some(serde_json::Value::Object(inner)) => fill(inner, value, managed),
+                Some(existing) => {
+                    if !value.is_object() && existing != value && managed.contains(existing) {
+                        *existing = value.clone();
+                    }
+                }
             }
         }
     }
@@ -112,15 +126,33 @@ fn fill_json_defaults(path: &std::path::Path, defaults: &serde_json::Value) -> a
         Err(e) => return Err(e.into()),
     };
     let before = doc.clone();
-    fill(&mut doc, defaults);
+    fill(&mut doc, defaults, managed);
     if doc == before && path.exists() {
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("{} has no parent directory", path.display()))?;
+    std::fs::create_dir_all(parent)?;
     let text = serde_json::to_string_pretty(&serde_json::Value::Object(doc))?;
-    std::fs::write(path, text)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| anyhow::anyhow!("{} has no file name", path.display()))?;
+    let tmp = parent.join(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    let written = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut file, text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written?;
     Ok(())
 }
 
@@ -329,7 +361,7 @@ mod tests {
         // Existing settings are kept, and a type the user chose wins.
         std::fs::write(
             &settings,
-            r#"{"ui":{"theme":"Dracula"},"security":{"folderTrust":{"enabled":false},"auth":{"selectedType":"vertex-ai"}}}"#,
+            r#"{"ui":{"theme":"Dracula"},"security":{"folderTrust":{"enabled":false},"auth":{"selectedType":"oauth-personal"}}}"#,
         )
         .unwrap();
         materialize_plan(&sandbox_dir, &plan).unwrap();
@@ -337,7 +369,7 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
         assert_eq!(v["ui"]["theme"], "Dracula");
         assert_eq!(v["security"]["folderTrust"]["enabled"], false);
-        assert_eq!(v["security"]["auth"]["selectedType"], "vertex-ai");
+        assert_eq!(v["security"]["auth"]["selectedType"], "oauth-personal");
 
         // A file without the type gets it, its other settings kept.
         std::fs::write(&settings, r#"{"ui":{"theme":"Dracula"},"security":{}}"#).unwrap();
@@ -352,6 +384,93 @@ mod tests {
         std::fs::write(&settings, jsonc).unwrap();
         materialize_plan(&sandbox_dir, &plan).unwrap();
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), jsonc);
+    }
+
+    fn gemini_config(env: &[(&str, &str)]) -> sandbox::AgentSandboxConfig {
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "gemini-keys".to_string();
+        config.sandbox.image = "gemini".to_string();
+        config.agent_type = Some(sandbox::AgentType::Gemini);
+        for (k, v) in env {
+            config.sandbox.env.insert(k.to_string(), v.to_string());
+        }
+        config
+    }
+
+    fn selected_type(settings: &std::path::Path) -> serde_json::Value {
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(settings).unwrap()).unwrap();
+        v["security"]["auth"]["selectedType"].clone()
+    }
+
+    #[test]
+    fn materialize_follows_gemini_keys_that_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox_dir = dir.path().join("sb");
+        let settings = sandbox_dir.join("state/.gemini/settings.json");
+        let materialize = |env: &[(&str, &str)]| {
+            let (plan, _rc) = deploy_plan_for(&gemini_config(env), &sandbox_dir).unwrap();
+            materialize_plan(&sandbox_dir, &plan).unwrap();
+        };
+
+        materialize(&[("GOOGLE_API_KEY", "k"), ("GOOGLE_CLOUD_PROJECT", "p")]);
+        assert_eq!(selected_type(&settings), "vertex-ai");
+        // Recreated with a Gemini API key instead: the type we wrote follows.
+        materialize(&[("GEMINI_API_KEY", "k")]);
+        assert_eq!(selected_type(&settings), "gemini-api-key");
+        // And back.
+        materialize(&[
+            ("GOOGLE_API_KEY", "k"),
+            ("GOOGLE_GENAI_USE_VERTEXAI", "true"),
+        ]);
+        assert_eq!(selected_type(&settings), "vertex-ai");
+        // Keys that select nothing leave the file as it is.
+        let before = std::fs::read_to_string(&settings).unwrap();
+        materialize(&[("GOOGLE_API_KEY", "k")]);
+        materialize(&[]);
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), before);
+        // A type we never write is the user's: kept whatever the keys.
+        std::fs::write(
+            &settings,
+            r#"{"security":{"auth":{"selectedType":"compute-default-credentials"}}}"#,
+        )
+        .unwrap();
+        materialize(&[("GEMINI_API_KEY", "k")]);
+        assert_eq!(selected_type(&settings), "compute-default-credentials");
+        // No temp files are left beside it.
+        let leftovers: Vec<_> = std::fs::read_dir(settings.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn materialize_gemini_mcp_settings_keep_the_selected_type() {
+        // config_gen writes ~/.gemini/settings.json (mcpServers) on every
+        // create; the auth type is filled in after it.
+        let mut config = gemini_config(&[("GEMINI_API_KEY", "k")]);
+        config.mcp_servers.insert(
+            "fetch".to_string(),
+            sandbox::McpServerConfig {
+                command: "uvx".to_string(),
+                args: vec!["mcp-server-fetch".to_string()],
+                env: std::collections::HashMap::new(),
+                enabled: true,
+            },
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox_dir = dir.path().join("sb");
+        let settings = sandbox_dir.join("state/.gemini/settings.json");
+        for _ in 0..2 {
+            let (plan, _rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
+            materialize_plan(&sandbox_dir, &plan).unwrap();
+            let v: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+            assert_eq!(v["mcpServers"]["fetch"]["command"], "uvx", "{v}");
+            assert_eq!(v["security"]["auth"]["selectedType"], "gemini-api-key");
+        }
     }
 
     #[test]

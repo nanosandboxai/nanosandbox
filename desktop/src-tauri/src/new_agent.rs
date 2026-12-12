@@ -258,7 +258,7 @@ pub const INTERACTIVE_SIGN_IN_AGENTS: &[&str] = &[
 ];
 
 /// Why Gemini needs a key (its missing-credentials note).
-pub const GEMINI_NO_SIGN_IN: &str = "Google sign-in in Gemini CLI no longer works for personal Google accounts (Google ended it on 2026-06-18): Gemini needs an API key — GEMINI_API_KEY (Gemini API, from Google AI Studio) or GOOGLE_API_KEY (Vertex AI).";
+pub const GEMINI_NO_SIGN_IN: &str = "Google sign-in in Gemini CLI no longer works for personal Google accounts (Google ended it on 2026-06-18): Gemini needs an API key — GEMINI_API_KEY (Gemini API, from Google AI Studio), or GOOGLE_API_KEY with GOOGLE_CLOUD_PROJECT or GOOGLE_GENAI_USE_VERTEXAI=true for Vertex AI.";
 
 /// The credential keys `agent` (with `model`) accepts — any one is enough.
 /// Empty when it needs none (an OAuth-only provider, a custom image).

@@ -61,9 +61,10 @@ pub struct DeployPlan {
     /// Inline agent-config files (absolute host paths under the sandbox state
     /// dir). Written after `config_files` so user overrides win.
     pub agent_config_files: Vec<PlannedFile>,
-    /// Settings filled into existing JSON files under the sandbox state dir
-    /// (written last): only the keys the file does not set yet, every other
-    /// setting kept. Gemini's auth type when a key is present.
+    /// Settings filled into JSON files under the sandbox state dir (written
+    /// last): keys the file does not set yet, plus values we manage
+    /// ([`JsonDefaults::managed`]); every other setting kept. Gemini's auth
+    /// type when a key selects one.
     pub json_defaults: Vec<JsonDefaults>,
     /// Agent command to boot inside the VM.
     pub agent_command: AgentCommand,
@@ -73,23 +74,40 @@ pub struct DeployPlan {
 
 /// Settings to fill into a JSON file (an absolute host path under the sandbox
 /// state dir): each key of `value` the file does not set yet is added, nested
-/// objects are filled the same way, and nothing the file sets is changed. A
-/// missing file is created with `value`.
+/// objects are filled the same way. A value the file already sets is kept,
+/// unless it is one of `managed` (a value we wrote earlier, e.g. for keys
+/// that have changed since): then it is updated. A missing file is created
+/// with `value`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JsonDefaults {
     pub host_path: std::path::PathBuf,
     pub value: serde_json::Value,
+    /// Leaf values this planner may have written and so may replace.
+    pub managed: Vec<serde_json::Value>,
 }
 
-/// The Gemini CLI auth type a sandbox environment's key selects, so the CLI
-/// skips its auth menu: `GEMINI_API_KEY` is the Gemini API
-/// (`gemini-api-key`); a `GOOGLE_API_KEY` alone is Vertex AI (`vertex-ai`,
-/// the only auth type Gemini CLI uses it with). `None` without either key.
+/// The Gemini CLI auth types [`gemini_auth_type`] writes, and so may replace
+/// when the keys change. A type the user picked (`oauth-personal`,
+/// `compute-default-credentials`, …) is never touched.
+pub const GEMINI_MANAGED_AUTH_TYPES: &[&str] = &["gemini-api-key", "vertex-ai"];
+
+/// The Gemini CLI auth type a sandbox environment selects, so the CLI skips
+/// its auth menu. Vertex AI (`vertex-ai`) only when `GOOGLE_API_KEY` is set
+/// and Vertex is asked for (`GOOGLE_GENAI_USE_VERTEXAI` true/1, or a
+/// `GOOGLE_CLOUD_PROJECT`); else `GEMINI_API_KEY` is the Gemini API
+/// (`gemini-api-key`). `None` otherwise — a `GOOGLE_API_KEY` alone may be an
+/// AI Studio key, which Vertex refuses, so the CLI's own menu decides.
 pub fn gemini_auth_type(env: &HashMap<String, String>) -> Option<&'static str> {
-    if env.contains_key("GEMINI_API_KEY") {
-        Some("gemini-api-key")
-    } else if env.contains_key("GOOGLE_API_KEY") {
+    let vertex_asked = env
+        .get("GOOGLE_GENAI_USE_VERTEXAI")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        || env
+            .get("GOOGLE_CLOUD_PROJECT")
+            .is_some_and(|v| !v.is_empty());
+    if env.contains_key("GOOGLE_API_KEY") && vertex_asked {
         Some("vertex-ai")
+    } else if env.contains_key("GEMINI_API_KEY") {
+        Some("gemini-api-key")
     } else {
         None
     }
@@ -191,6 +209,10 @@ impl DeployPlanner {
                 json_defaults.push(JsonDefaults {
                     host_path,
                     value: serde_json::json!({ "security": { "auth": { "selectedType": auth } } }),
+                    managed: GEMINI_MANAGED_AUTH_TYPES
+                        .iter()
+                        .map(|t| serde_json::Value::from(*t))
+                        .collect(),
                 });
             }
         }
@@ -343,13 +365,40 @@ mod tests {
             gemini_auth_type(&env(&["GEMINI_API_KEY"])),
             Some("gemini-api-key")
         );
-        assert_eq!(
-            gemini_auth_type(&env(&["GOOGLE_API_KEY"])),
-            Some("vertex-ai")
-        );
+        // A GOOGLE_API_KEY alone may be an AI Studio key: nothing selected.
+        assert_eq!(gemini_auth_type(&env(&["GOOGLE_API_KEY"])), None);
         assert_eq!(
             gemini_auth_type(&env(&["GOOGLE_API_KEY", "GEMINI_API_KEY"])),
             Some("gemini-api-key")
+        );
+        let with = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        for vertex in [
+            ("GOOGLE_GENAI_USE_VERTEXAI", "true"),
+            ("GOOGLE_GENAI_USE_VERTEXAI", "1"),
+            ("GOOGLE_CLOUD_PROJECT", "my-project"),
+        ] {
+            assert_eq!(
+                gemini_auth_type(&with(&[("GOOGLE_API_KEY", "k"), vertex])),
+                Some("vertex-ai"),
+                "{vertex:?}"
+            );
+            assert_eq!(
+                gemini_auth_type(&with(&[("GEMINI_API_KEY", "k"), vertex])),
+                Some("gemini-api-key"),
+                "Vertex needs GOOGLE_API_KEY too ({vertex:?})"
+            );
+        }
+        assert_eq!(
+            gemini_auth_type(&with(&[
+                ("GOOGLE_API_KEY", "k"),
+                ("GOOGLE_GENAI_USE_VERTEXAI", "false")
+            ])),
+            None
         );
     }
 
@@ -373,6 +422,7 @@ mod tests {
                 value: serde_json::json!({
                     "security": { "auth": { "selectedType": "gemini-api-key" } }
                 }),
+                managed: vec!["gemini-api-key".into(), "vertex-ai".into()],
             }]
         );
 
