@@ -1552,10 +1552,8 @@ mod tests {
         // A regular file of our own: /etc/hosts does not exist everywhere
         // (minimal containers) and has no Windows equivalent.
         let file = tempfile::NamedTempFile::new().unwrap();
-        let result = parse_command_verbose(&format!(
-            "/add claude --project {}",
-            file.path().display()
-        ));
+        let result =
+            parse_command_verbose(&format!("/add claude --project {}", file.path().display()));
         assert!(matches!(result, ParseResult::Err(msg) if msg.contains("not a directory")));
     }
 
