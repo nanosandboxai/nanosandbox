@@ -21,12 +21,9 @@ pub struct AgentCommandBuilder;
 
 /// The `sh -c` script interactive goose runs through (`"$@"` is
 /// `goose session`): `goose configure` first when no provider is set in
-/// the environment or saved in the sandbox's goose config.
-fn goose_interactive_script() -> String {
-    format!(
-        "if [ -z \"$GOOSE_PROVIDER\" ] && ! grep -qs '^GOOSE_PROVIDER:' {GUEST_HOME}/.config/goose/config.yaml; then goose configure; fi; exec \"$@\""
-    )
-}
+/// the environment or saved in the sandbox's goose config (under `$HOME`,
+/// so a root or custom-home sandbox reads its own).
+const GOOSE_INTERACTIVE_SCRIPT: &str = "if [ -z \"$GOOSE_PROVIDER\" ] && ! grep -qs '^GOOSE_PROVIDER:' \"$HOME/.config/goose/config.yaml\"; then goose configure; fi; exec \"$@\"";
 
 /// The `sh -c` script interactive codex runs through: `"$@"` is `codex` and
 /// its args; `--no-daemon` is appended when the guest has no `ps`.
@@ -353,7 +350,7 @@ impl AgentCommandBuilder {
                 binary: "sh".to_string(),
                 args: vec![
                     "-c".to_string(),
-                    goose_interactive_script(),
+                    GOOSE_INTERACTIVE_SCRIPT.to_string(),
                     "sh".to_string(),
                     "goose".to_string(),
                     "session".to_string(),
@@ -1189,7 +1186,7 @@ mod tests {
             cmd.args,
             vec![
                 "-c".to_string(),
-                goose_interactive_script(),
+                GOOSE_INTERACTIVE_SCRIPT.to_string(),
                 "sh".to_string(),
                 "goose".to_string(),
                 "session".to_string(),
@@ -1200,8 +1197,8 @@ mod tests {
     #[test]
     fn test_goose_interactive_configures_only_without_a_provider() {
         assert_eq!(
-            goose_interactive_script(),
-            r#"if [ -z "$GOOSE_PROVIDER" ] && ! grep -qs '^GOOSE_PROVIDER:' /home/developer/.config/goose/config.yaml; then goose configure; fi; exec "$@""#
+            GOOSE_INTERACTIVE_SCRIPT.to_string(),
+            r#"if [ -z "$GOOSE_PROVIDER" ] && ! grep -qs '^GOOSE_PROVIDER:' "$HOME/.config/goose/config.yaml"; then goose configure; fi; exec "$@""#
         );
         // Headless never runs `goose configure`.
         for prompt in ["", "do it"] {
@@ -1471,7 +1468,7 @@ mod tests {
         assert!(cmd.args.contains(&"--yolo".to_string()));
     }
 
-    const GOOSE_SCRIPT: &str = r#"if [ -z "$GOOSE_PROVIDER" ] && ! grep -qs '^GOOSE_PROVIDER:' /home/developer/.config/goose/config.yaml; then goose configure; fi; exec "$@""#;
+    const GOOSE_SCRIPT: &str = r#"if [ -z "$GOOSE_PROVIDER" ] && ! grep -qs '^GOOSE_PROVIDER:' "$HOME/.config/goose/config.yaml"; then goose configure; fi; exec "$@""#;
 
     #[test]
     fn test_all_agents_interactive_and_headless_argv() {
