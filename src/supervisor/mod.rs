@@ -1844,6 +1844,16 @@ mod tests {
         }
     }
 
+    /// The endpoint closes a late connection at once, so the socket may
+    /// already be shut down when the timeout is set; macOS then fails
+    /// `SO_RCVTIMEO` with EINVAL. A closed connection reads EOF without
+    /// blocking, so that error is fine; any other is not.
+    fn set_read_timeout_racing_close(s: &LocalStream) {
+        if let Err(e) = s.set_read_timeout(Some(Duration::from_secs(5))) {
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{e}");
+        }
+    }
+
     #[test]
     fn control_endpoint_survives_shutdown_and_closes_late_connections() {
         // Shutdown has begun (`running == false`) but teardown has not finished:
@@ -1852,7 +1862,7 @@ mod tests {
         // promptly rather than hang.
         let (_dir, listener, path, served) = spawn_control_endpoint(false);
         let mut late = LocalStream::connect(&path).unwrap();
-        late.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        set_read_timeout_racing_close(&late);
         let start = Instant::now();
         assert_eq!(
             late.read(&mut [0u8; 1]).unwrap(),
@@ -1866,9 +1876,7 @@ mod tests {
         // A second late client is handled the same way (the accept loop
         // did not exit and drop its listener handle).
         let mut again = LocalStream::connect(&path).unwrap();
-        again
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        set_read_timeout_racing_close(&again);
         assert_eq!(again.read(&mut [0u8; 1]).unwrap(), 0);
         assert!(path.exists());
 
