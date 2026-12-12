@@ -2,11 +2,14 @@ import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
 import { errorText, notifyError } from "../errors";
 import { live } from "lit/directives/live.js";
+import "@nanosandbox/ui/button";
+import "@nanosandbox/ui/dialog";
+import "@nanosandbox/ui/row";
 import "@nanosandbox/ui/select";
 import "@nanosandbox/ui/text-field";
-import { NsbTextField, type ValueDetail } from "@nanosandbox/ui/text-field";
+import type { NsbTextField, ValueDetail } from "@nanosandbox/ui/text-field";
 import { boxSizing } from "../styles/shared";
-import { RULES, fieldRules } from "../validation";
+import { RULES, fieldRules, problem } from "../validation";
 import { secretRemove, secretSet, secretsOverview } from "../ipc/client";
 import type { SandboxRow } from "../ipc/bindings/SandboxRow";
 import type { SecretRow } from "../ipc/bindings/SecretRow";
@@ -46,10 +49,15 @@ export function secretsSummary(o: SecretsOverview): string {
 
 const EMPTY: SecretsOverview = { sandboxes: [], rows: [], failed: [] };
 
+/** The Set secret dialog's rules: both fields must be filled in. */
+const NAME_RULE = { ...RULES.secretName, required: true };
+const VALUE_RULE = { ...RULES.secretValue, required: true };
+
 /**
  * Secrets page: secret NAMES across every running sandbox (never values —
- * the IPC carries none), Set secret into one of them, Remove with a
- * confirm. Gated on the runtime's `secrets` capability.
+ * the IPC carries none), Set secret into one of them (a dialog: Sandbox,
+ * Secret name, Secret value), Remove with a confirm. Gated on the
+ * runtime's `secrets` capability.
  */
 export class NsbSecrets extends LitElement {
   static properties = {
@@ -61,6 +69,9 @@ export class NsbSecrets extends LitElement {
     setting: { state: true },
     target: { state: true },
     key: { state: true },
+    keyError: { state: true },
+    valueBad: { state: true },
+    busy: { state: true },
     confirm: { state: true },
     picked: { state: true }
   };
@@ -71,11 +82,17 @@ export class NsbSecrets extends LitElement {
   data: SecretsOverview = EMPTY;
   loaded = false;
   error: string | null = null;
-  /** The Set secret form is open. */
+  /** The Set secret dialog is open. */
   setting = false;
-  /** The form's sandbox. */
+  /** The dialog's sandbox. */
   target = "";
   key = "";
+  /** A name the runtime would refuse, shown under the name field. */
+  keyError = "";
+  /** The typed value breaks its rule (the value itself is never kept here). */
+  valueBad = false;
+  /** Set is on its way to the runtime. */
+  busy = false;
   confirm: Confirm | null = null;
   /** Secrets ticked for bulk delete ({@link secretId}). */
   picked: string[] = [];
@@ -116,15 +133,11 @@ export class NsbSecrets extends LitElement {
       display: flex;
       gap: 8px;
     }
-    .notice,
-    form {
+    .notice {
       margin: 0 16px 10px;
     }
-    form {
-      display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
-      align-items: flex-start;
+    nsb-dialog.set {
+      --dialog-width: 560px;
     }
     .tablewrap {
       flex: 1;
@@ -187,34 +200,62 @@ export class NsbSecrets extends LitElement {
     }
   }
 
-  /** Submit the form: the value goes to the runtime and is cleared here. */
-  async submit(e?: Event): Promise<void> {
-    e?.preventDefault();
-    const form = this.renderRoot.querySelector<HTMLFormElement>("form");
+  private valueField(): NsbTextField | null {
+    return this.renderRoot.querySelector<NsbTextField>("nsb-dialog.set nsb-text-field.value");
+  }
+
+  /** Open the Set secret dialog on a fresh name and value. */
+  openSet(): void {
+    this.key = "";
+    this.keyError = "";
+    this.valueBad = false;
+    const field = this.valueField();
+    if (field) field.value = "";
+    if (!this.data.sandboxes.includes(this.target)) this.target = this.data.sandboxes[0] ?? "";
+    this.setting = true;
+  }
+
+  /** The dialog closed (Cancel, Esc, the scrim or Set): drop the typed value. */
+  private setClosed(): void {
+    this.setting = false;
+    const field = this.valueField();
+    if (field) field.value = "";
+  }
+
+  /**
+   * Set: the value goes to the runtime once. On success the dialog closes
+   * and the value is dropped; a failure is notified and the dialog stays
+   * open with what was typed.
+   */
+  async submit(): Promise<void> {
+    if (this.busy) return;
+    const fields = [...this.renderRoot.querySelectorAll<NsbTextField>("nsb-dialog.set nsb-text-field")];
     // Each field shows its own reason (the validation table); nothing is sent.
-    const checks = [...(form?.querySelectorAll<NsbTextField>("nsb-text-field") ?? [])].map((f) => f.reportValidity());
-    if (checks.includes(false)) return;
-    const valueInput = form?.querySelector<NsbTextField>('nsb-text-field[type="password"]');
-    const value = valueInput?.value ?? "";
-    if (valueInput) valueInput.value = "";
+    if (fields.map((f) => f.reportValidity()).includes(false)) return;
     const key = this.key.trim();
     if (!validSecretKey(key)) {
-      this.error = `'${key}' is not a valid secret name (letters, digits and _).`;
+      this.keyError = `'${key}' is not a valid secret name (letters, digits and _).`;
       return;
     }
-    if (value === "") {
-      this.error = "A secret needs a value.";
-      return;
-    }
+    const valueInput = this.valueField();
+    const value = valueInput?.value ?? "";
     const target = this.target;
-    this.error = null;
+    this.busy = true;
     const ok = await this.run(`Could not set ${key} in ${target}`, () => secretSet(target, key, value));
-    if (ok) {
-      this.key = "";
-      this.setting = false;
-      notify({ tone: "success", title: `${key} set in ${target}`, source: "secrets" });
-    }
+    this.busy = false;
+    if (!ok) return;
+    if (valueInput) valueInput.value = "";
+    this.key = "";
+    this.setting = false;
+    notify({ tone: "success", title: `${key} set in ${target}`, source: "secrets" });
     await this.load();
+  }
+
+  /** Enter in a kit field sends (its input is in the field's shadow root). */
+  private enter(e: KeyboardEvent): void {
+    if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    void this.submit();
   }
 
   private requestRemove(r: SecretRow): void {
@@ -260,28 +301,50 @@ export class NsbSecrets extends LitElement {
     if (c) await this.run(failedTitle(c), c.run);
   }
 
-  private renderForm() {
-    if (!this.setting) return nothing;
-    // Enter in a kit field sends the form (its input is in the field's shadow root).
-    return html`<form
-      @submit=${(e: Event) => void this.submit(e)}
-      @keydown=${(e: KeyboardEvent) => {
-        if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || !e.composedPath().some((n) => n instanceof NsbTextField)) return;
-        e.preventDefault();
-        void this.submit();
-      }}
-    >
-      <nsb-select
-        label="Sandbox"
-        .options=${this.data.sandboxes.map((s) => ({ value: s, label: s }))}
-        .value=${this.target}
-        @change=${(e: CustomEvent<ValueDetail>) => (this.target = e.detail.value)}
-      ></nsb-select>
-      <nsb-text-field mono label="Secret name" placeholder="NAME" ${fieldRules(RULES.secretName)} .value=${live(this.key)} @input=${(e: CustomEvent<ValueDetail>) => (this.key = e.detail.value)}></nsb-text-field>
-      <nsb-text-field type="password" label="Secret value" placeholder="value" autocomplete="off" ${fieldRules(RULES.secretValue)}></nsb-text-field>
-      <button class="btn primary" type="submit">Set</button>
-      <button class="btn ghost" type="button" @click=${() => (this.setting = false)}>Cancel</button>
-    </form>`;
+  private renderSetDialog() {
+    const nameProblem = this.keyError || (this.key === "" ? "" : problem(this.key, NAME_RULE));
+    return html`<nsb-dialog class="set" heading="Set secret" .open=${this.setting} @close=${() => this.setClosed()}>
+      Kept in the sandbox's memory and gone when it stops. The value is never shown again.
+      <div slot="body">
+        <nsb-row label="Sandbox" help="A running sandbox">
+          <nsb-select
+            autofocus
+            .options=${this.data.sandboxes.map((s) => ({ value: s, label: s }))}
+            .value=${this.target}
+            @change=${(e: CustomEvent<ValueDetail>) => (this.target = e.detail.value)}
+          ></nsb-select>
+        </nsb-row>
+        <nsb-row label="Secret name" help="Letters, digits and _, not starting with a digit">
+          <nsb-text-field
+            class="name"
+            mono
+            placeholder="NAME"
+            ${fieldRules(NAME_RULE)}
+            .value=${live(this.key)}
+            .error=${this.keyError}
+            @input=${(e: CustomEvent<ValueDetail>) => {
+              this.key = e.detail.value;
+              this.keyError = "";
+            }}
+            @keydown=${(e: KeyboardEvent) => this.enter(e)}
+          ></nsb-text-field>
+        </nsb-row>
+        <nsb-row label="Secret value" help="Sent once; this field is cleared">
+          <nsb-text-field
+            class="value"
+            mono
+            type="password"
+            placeholder="value"
+            autocomplete="off"
+            ${fieldRules(VALUE_RULE)}
+            @input=${(e: CustomEvent<ValueDetail>) => (this.valueBad = e.detail.value !== "" && problem(e.detail.value, VALUE_RULE) !== "")}
+            @keydown=${(e: KeyboardEvent) => this.enter(e)}
+          ></nsb-text-field>
+        </nsb-row>
+      </div>
+      <nsb-button slot="actions" data-close="cancel">Cancel</nsb-button>
+      <nsb-button slot="actions" variant="filled" ?loading=${this.busy} ?disabled=${this.busy || nameProblem !== "" || this.valueBad} @click=${() => void this.submit()}>Set</nsb-button>
+    </nsb-dialog>`;
   }
 
   private renderTable() {
@@ -328,15 +391,15 @@ export class NsbSecrets extends LitElement {
         <div class="r">
           ${renderSelectBar(this.picked.length, () => this.requestBulkDelete(), () => (this.picked = []))}
           <button class="btn ghost" title="Refresh" aria-label="Refresh" @click=${() => void this.load()}>${barIcon("refresh")}</button>
-          <button class="btn" ?disabled=${none} title=${none ? SET_NEEDS_RUNNING : "Set a secret in a running sandbox"} @click=${() => (this.setting = !this.setting)}>
+          <button class="btn" ?disabled=${none} title=${none ? SET_NEEDS_RUNNING : "Set a secret in a running sandbox"} @click=${() => this.openSet()}>
             ${barIcon("plus")}Set secret
           </button>
         </div>
       </div>
-      ${this.renderForm()}
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
       ${this.data.failed.map((f) => html`<div class="notice" role="alert">Could not list ${f.sandbox}'s secrets: ${errorText(f.error)}</div>`)}
       <div class="tablewrap">${this.renderTable()}</div>
+      ${this.renderSetDialog()}
       ${renderConfirmDialog(this, this.confirm, (ok) => (ok ? void this.confirmed() : (this.confirm = null)))}
     `;
   }

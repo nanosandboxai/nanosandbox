@@ -50,6 +50,20 @@ async function mount(caps: string[] = ["lifecycle", "secrets"]): Promise<El> {
   return el;
 }
 
+/**
+ * Remove `el` with nothing focused inside it. The dialog focuses the
+ * Sandbox select (a delegatesFocus host); happy-dom's
+ * `ShadowRoot.activeElement` throws on a focused host nested in another
+ * shadow root, or one left in a detached tree, which the next dialog asks.
+ */
+function drop(el: El): void {
+  for (const f of el.shadowRoot?.querySelectorAll<HTMLElement>("nsb-select, nsb-text-field") ?? []) {
+    f.shadowRoot?.querySelector<HTMLElement>("input, button")?.blur();
+    f.blur();
+  }
+  el.remove();
+}
+
 function button(el: El, label: string): HTMLButtonElement {
   const b = [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find(
     (x) => x.textContent?.trim() === label || x.getAttribute("aria-label") === label
@@ -105,40 +119,111 @@ describe("nsb-secrets", () => {
     el.remove();
   });
 
+  it("set_secret_opens_a_dialog_and_nothing_under_the_title", async () => {
+    ipc.data = RUNNING;
+    const el = await mount();
+    const dialog = () => el.shadowRoot?.querySelector<HTMLElement & { open: boolean; heading: string }>("nsb-dialog.set");
+    expect(dialog()?.open).toBe(false);
+    button(el, "Set secret").click();
+    await el.updateComplete;
+    expect([dialog()?.open, dialog()?.heading]).toEqual([true, "Set secret"]);
+    // No inline form under the page title any more: every field is in the dialog.
+    expect(el.shadowRoot?.querySelector("form")).toBeNull();
+    const fields = [...(el.shadowRoot?.querySelectorAll("nsb-select, nsb-text-field") ?? [])];
+    expect(fields).toHaveLength(3);
+    expect(fields.every((f) => f.closest("nsb-dialog.set"))).toBe(true);
+    const rows = [...(dialog()?.querySelectorAll<HTMLElement & { label: string }>("nsb-row") ?? [])].map((r) => r.label);
+    expect(rows).toEqual(["Sandbox", "Secret name", "Secret value"]);
+    // Focus starts on the first field.
+    expect(dialog()?.querySelector("nsb-select")?.hasAttribute("autofocus")).toBe(true);
+    const actions = [...(dialog()?.querySelectorAll<HTMLElement>('[slot="actions"]') ?? [])].map((b) => [b.textContent?.trim(), b.getAttribute("variant")]);
+    expect(actions).toEqual([
+      ["Cancel", "outline"],
+      ["Set", "filled"]
+    ]);
+    drop(el);
+  });
+
   it("sets_a_secret_and_clears_the_value", async () => {
+    ipc.data = RUNNING;
+    noticeStore.reset();
+    const el = await mount();
+    button(el, "Set secret").click();
+    await el.updateComplete;
+    const dialog = el.shadowRoot?.querySelector<HTMLElement & { open: boolean }>("nsb-dialog.set");
+    const select = dialog?.querySelector("nsb-select");
+    expect(select?.options.map((o) => o.value)).toEqual(["claude-a3f9c1", "codex-7be210"]);
+    const value = dialog?.querySelector<NsbTextField>("nsb-text-field.value");
+    expect(value?.type).toBe("password");
+    el.target = "codex-7be210";
+    el.key = "ANTHROPIC_API_KEY";
+    await el.updateComplete;
+    if (value) value.value = "sk-s3cret";
+    // Enter in a field sends.
+    value?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true }));
+    await vi.waitFor(() => expect(ipc.calls).toContainEqual(["secretSet", "codex-7be210", "ANTHROPIC_API_KEY", "sk-s3cret"]));
+    await settle(el);
+    expect(value?.value).toBe("");
+    expect([el.setting, dialog?.open]).toEqual([false, false]);
+    expect(el.shadowRoot?.textContent).not.toContain("sk-s3cret");
+    expect(noticeStore.items.map((n) => [n.tone, n.title])).toEqual([["success", "ANTHROPIC_API_KEY set in codex-7be210"]]);
+    drop(el);
+  });
+
+  it("an_invalid_name_never_reaches_the_runtime", async () => {
     ipc.data = RUNNING;
     const el = await mount();
     button(el, "Set secret").click();
     await el.updateComplete;
-    const form = el.shadowRoot?.querySelector("form");
-    const select = form?.querySelector("nsb-select");
-    expect(select?.options.map((o) => o.value)).toEqual(["claude-a3f9c1", "codex-7be210"]);
-    expect(select?.label).toBe("Sandbox");
-    const value = form?.querySelector<NsbTextField>('nsb-text-field[type="password"]');
-    expect(value?.label).toBe("Secret value");
-    el.target = "codex-7be210";
-    el.key = "ANTHROPIC_API_KEY";
-    if (value) value.value = "sk-s3cret";
-    await el.submit();
-    await settle(el);
-    expect(ipc.calls).toContainEqual(["secretSet", "codex-7be210", "ANTHROPIC_API_KEY", "sk-s3cret"]);
-    expect(value?.value).toBe("");
-    expect(el.setting).toBe(false);
-    expect(el.shadowRoot?.textContent).not.toContain("sk-s3cret");
-    // An invalid name never reaches the runtime, and the value is still cleared.
-    button(el, "Set secret").click();
-    await el.updateComplete;
-    const again = el.shadowRoot?.querySelector<NsbTextField>('form nsb-text-field[type="password"]');
-    el.key = "1BAD";
-    if (again) again.value = "v";
+    const name = el.shadowRoot?.querySelector<NsbTextField>("nsb-dialog.set nsb-text-field.name");
+    const value = el.shadowRoot?.querySelector<NsbTextField>("nsb-dialog.set nsb-text-field.value");
+    // Empty fields: each says so under itself, nothing is sent.
     ipc.calls = [];
     await el.submit();
     await el.updateComplete;
     expect(ipc.calls).toEqual([]);
-    expect(again?.value).toBe("");
-    expect(text(el)).toContain("'1BAD' is not a valid secret name");
+    el.key = "1BAD";
+    await el.updateComplete;
+    if (value) value.value = "v";
+    await el.submit();
+    await el.updateComplete;
+    expect(ipc.calls).toEqual([]);
+    expect(el.setting).toBe(true);
+    expect(name?.validationMessage).toBe("Start with a letter or _");
+    // Set stays off while the name breaks its rule.
+    const set = [...(el.shadowRoot?.querySelectorAll<HTMLElement & { disabled: boolean }>('nsb-dialog.set [slot="actions"]') ?? [])].find((b) => b.textContent?.trim() === "Set");
+    expect(set?.disabled).toBe(true);
     expect([validSecretKey("_X9"), validSecretKey("A-B")]).toEqual([true, false]);
-    el.remove();
+    drop(el);
+  });
+
+  it("a_failed_set_keeps_the_dialog_open_and_notifies", async () => {
+    ipc.data = RUNNING;
+    ipc.setError = { code: "Internal", message: "exec channel is not available" };
+    noticeStore.reset();
+    const el = await mount();
+    button(el, "Set secret").click();
+    await el.updateComplete;
+    const value = el.shadowRoot?.querySelector<NsbTextField>("nsb-dialog.set nsb-text-field.value");
+    el.key = "API_TOKEN";
+    await el.updateComplete;
+    if (value) value.value = "t0ken";
+    await el.submit();
+    await el.updateComplete;
+    expect(ipc.calls).toContainEqual(["secretSet", "claude-a3f9c1", "API_TOKEN", "t0ken"]);
+    expect([el.setting, el.key, value?.value]).toEqual([true, "API_TOKEN", "t0ken"]);
+    expect(noticeStore.items.map((n) => [n.tone, n.title])).toEqual([["error", "Could not set API_TOKEN in claude-a3f9c1"]]);
+    // No inline error strip on the page (the one notice is the listing failure).
+    expect([...(el.shadowRoot?.querySelectorAll(".notice") ?? [])].map((n) => n.textContent)).toEqual([
+      "Could not list web-preview's secrets: Exec channel is not available."
+    ]);
+    // Cancel closes and drops the typed value.
+    const dialog = el.shadowRoot?.querySelector<HTMLElement>("nsb-dialog.set");
+    dialog?.querySelector<HTMLElement>('[data-close="cancel"]')?.click();
+    await vi.waitFor(() => expect(el.setting).toBe(false));
+    expect(value?.value).toBe("");
+    ipc.setError = null;
+    drop(el);
   });
 
   it("removes_after_a_confirm", async () => {

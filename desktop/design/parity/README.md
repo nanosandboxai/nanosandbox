@@ -20,7 +20,8 @@ pair here is the sketch screen next to the built app, both at 1180×720:
 | 4 · ⌘K palette (`#pal`) | `pal-sketch.png` | `pal-app.png` (stub screen `pal`) |
 | 5d · Notifications (`#notify`): the app's one toaster over Volumes | `notify-sketch.png` | `notify-app.png` (stub screen `vol`; the four notifications go in through the app's `notify()` / `notifyError()`; both from `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts -g notify`; re-captured for the error toasts' **Copy details**, Task 45) |
 | 6 · First run (`#first`) | `first-sketch.png` | `first-app.png` (stub screen `first`) |
-| Secrets page | — (not drawn) | `secrets-app.png` (stub screen `secrets`) |
+| Secrets page | — (the page itself is drawn only behind 5f's dialog) | `secrets-app.png` (stub screen `secrets`) |
+| 5f · Set secret (`#sec-set`): the Secrets page with the Set secret dialog open (Sandbox, Secret name, Secret value) | `secrets-set-sketch.png` | `secrets-set-app.png` (stub screen `secrets`, *web-preview* / `API_TOKEN` / a value typed; both from `NSB_PARITY=1 npx playwright test e2e/parity.spec.ts -g secrets`) |
 | 5e · Environment (`#env`): the app-wide variables page (rail, after Secrets) | `env-sketch.png` (`e2e/parity.spec.ts -g parity_env_sketch`) | `env-app.png` (stub screen `env`, dark; `e2e/env.spec.ts -g parity`) |
 | 7 · Settings (`#set`, Variant A of `settings-variants.html`) | `settings-sketch.png` (Provider keys, its last card *From your login shell* below the fold) | `settings-keys-app.png`, `settings-defaults-app.png`, `settings-storage-app.png`, `settings-terminal-app.png`, `settings-about-app.png` (stub screen `settings`, one per section, dark) and `settings-keys-light-app.png` (Provider keys in the light theme, keyboard focus on the first nav item); `NSB_PARITY=1 npx playwright test e2e/settings.spec.ts -g parity`. Built from the `@nanosandbox/ui` kit since Task 26. |
 | 3 · New sandbox, Environment section (`#new`, the sheet's last rows) | `new-sketch.png` | `new-env-app.png` (stub screen `first`, one variable added; `e2e/env.spec.ts -g parity`) |
@@ -38,8 +39,11 @@ block (log stream, file preview), `.kv`, the `table`/`th`/`td`/`.rowact`
 styles and `.btn` (`src/components/drawer.styles.ts`). The stub's `sb` screen
 takes a drawer tab: `logs`, `files`, `snapshots` or `env`.
 
-The sketch draws no Secrets page either: it uses the page head (`h2` +
-`.sub`, buttons right) and `table` of the Volumes page. Settings is sketch
+The Secrets page is drawn only behind sketch 5f's Set secret dialog: it
+uses the page head (`h2` + `.sub`, buttons right) and `table` of the Volumes
+page. Set secret opens a kit `nsb-dialog` (it was an inline form under the
+page title until the dialog pass, which added the `secrets-set-*` pair and
+re-captured `secrets-app.png`). Settings is sketch
 screen 7, the chosen Variant A of `settings-variants.html` (kept as the
 decision record): the 220 px sub-navigation with *Find a setting*, and one
 section of `.card`s of `.row`s at a time — label and help on the left, the
@@ -176,6 +180,7 @@ inconsistency inside the sketch, or a rule of the UI kit
 | Volumes | under the Images table, head at x 72 | its own page (Volumes rail item), head at x 68 | Images and Volumes are separate rail items; the Volumes page lines up with the other page heads. Columns use the sketch's measured widths (`VOLUME_COLUMNS`), so Name / Backing / Size / Mounted in start at the sketch's x. |
 | Volumes | 3 volumes · 2.1 GB, `pg-data disk-image · ext4` | same (stub data) | The helper serves the volume verbs itself, so the page lists with no sandbox running; the count shows only after a successful read. "Mounted in" comes from each sandbox's `config.json` mounts and reloads when a sandbox starts or stops. Browse (folder icon) reveals the backing directory in Finder; Remove (x) asks in a danger dialog that also shows the helper's refusal for a volume a running sandbox mounts. A first read over 300 ms shows skeleton rows (not drawn); a failed read is an error banner with Retry, an older runtime helper a warning banner (not drawn). |
 | Create volume, Pull image dialogs | `.btn` buttons, sketch fields | the kit's `nsb-dialog`, `nsb-row`, `nsb-text-field`, `nsb-segmented`, `nsb-button`, `nsb-progress` | Same layout and copy; the kit's look (focus ring on the focused field, the Quota field's − / + stepper, the progress bar's track). On success Create volume closes and the app's toaster says "Volume … created" (screen 5d). |
+| Set secret dialog (5f) | `.btn` buttons, sketch fields; the scrim stops at the title and status bars | the kit's `nsb-dialog`, `nsb-row`, `nsb-select`, `nsb-text-field` (the focused field's ring, the password field's reveal button), `nsb-button`; the modal scrim covers the whole window | Same layout and copy (heading, description, three rows, Cancel / Set); the kit's look, as in Create volume and Pull image. |
 | Sandbox drawer | Pause enabled | Pause dimmed | Same capability reason as the rows. |
 | Import sandbox.yml | in the toolbar's New sandbox ▾ menu and the ⌘K palette (not in the Sandboxes head) | same, works | Opens a file picker (`*.yml`, `*.yaml`); a file dropped on the Sandboxes page works too. The sketch has no import sheet: `import-app.png` (stub screen `import`) shows it in New sandbox's sheet style (720 px wide for the entry list) over the Sandboxes page — every entry of the repo's `examples/sandboxes/sandbox.yml` (cut to four) with key names, mounts, conflicts (`running` + `recreate` / `skip · unchanged`), `--force` and the equivalent `nanosb apply` line. |
 | First run | recent projects listed | listed from `recent.json` | Written on every successful create (`[{path, last_used_ms}]`, max 20); "2 branches" is the project's `nanosb/*` branch count (`project_branches`). Hidden when empty. A row opens New sandbox in that project. The runtime version, socket and capability lines and the palette hint are gone from both (runtime facts live in Settings → Runtime & storage). |

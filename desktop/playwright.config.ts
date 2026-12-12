@@ -27,7 +27,7 @@ export default defineConfig({
     {
       name: "webkit",
       use: { browserName: "webkit" },
-      testMatch: ["kit-undo.spec.ts", "kit-form.spec.ts", "overlay-focus.spec.ts", "confirms.spec.ts", "notify.spec.ts", "new-agent.spec.ts"]
+      testMatch: ["kit-undo.spec.ts", "kit-form.spec.ts", "overlay-focus.spec.ts", "confirms.spec.ts", "notify.spec.ts", "new-agent.spec.ts", "secrets.spec.ts"]
     }
   ],
   webServer: {

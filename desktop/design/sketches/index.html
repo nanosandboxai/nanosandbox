@@ -308,6 +308,7 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="img-pull">5c · Pull image</button>
   <button data-s="notify">5d · Notifications</button>
   <button data-s="env">5e · Environment</button>
+  <button data-s="sec-set">5f · Secrets · Set secret</button>
   <button data-s="first">6 · First run</button>
   <button data-s="set">7 · Settings</button>
   <button data-s="rt-attn">7b · Runtime needs attention</button>
@@ -855,6 +856,36 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
         </tbody></table></div>
     </div>
   </div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 5f SECRETS · SET SECRET -->
+<section class="screen" id="sec-set" data-note="Secrets (rail, key icon): the secret names in every running sandbox (never a value), laid out like the other pages: the head says how many (“4 secrets · 4 running sandboxes · in memory”), a Refresh icon button and Set secret; the table has a checkbox column (the bulk-delete pattern of 2b), Name (mono), Sandbox and a Remove icon button (asks first in the kit's danger dialog). Set secret opens a dialog, never an inline form under the title: Sandbox (a select of the running sandboxes), Secret name (mono, letters, digits and _, not starting with a digit) and Secret value (a password field, at most 32 KiB); focus starts on the first field, Enter in a field sends, Esc or Cancel closes, and Set stays off while a field breaks its rule. On success the dialog closes, the value is dropped, the list reloads and a notification says “API_TOKEN set in web-preview”; a failure keeps the dialog open with what was typed and is reported as a notification. With no running sandbox Set secret is disabled (its tooltip says to start one first) and the page says “No running sandbox, so no secrets.”">
+<div class="win" data-rail="sec">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>Secrets</h2><span class="sub">4 secrets · 4 running sandboxes · in memory</span><div class="r"><span class="btn ghost" title="Refresh"><svg class="b"><use href="#b-refresh"/></svg></span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Set secret</span></div></div>
+      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:44%"><col style="width:43.5%"><col style="width:10%"></colgroup>
+        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Sandbox</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">GITHUB_TOKEN</td><td>claude-a3f9c1</td><td class="rowact"><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">GITHUB_TOKEN</td><td>codex-7be210</td><td class="rowact"><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">OPENAI_API_KEY</td><td>codex-7be210</td><td class="rowact"><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">POSTGRES_PASSWORD</td><td>pg-test</td><td class="rowact"><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+  <div class="scrim dlg-scrim"><div class="dlg">
+    <header><h3>Set secret</h3><p>Kept in the sandbox's memory and gone when it stops. The value is never shown again.</p></header>
+    <div class="bd">
+      <div class="row"><div class="lab"><label>Sandbox</label><span class="help">A running sandbox</span></div><span class="field" style="display:flex;justify-content:space-between;align-items:center;color:var(--text)">web-preview <svg class="b s"><use href="#b-chev"/></svg></span></div>
+      <div class="row"><div class="lab"><label>Secret name</label><span class="help">Letters, digits and _, not starting with a digit</span></div><span class="field mono">API_TOKEN</span></div>
+      <div class="row"><div class="lab"><label>Secret value</label><span class="help">Sent once; this field is cleared</span></div><span class="field mono">••••••••</span></div>
+    </div>
+    <footer><span class="btn">Cancel</span><span class="btn primary">Set</span></footer>
+  </div></div>
   <div slot="status"></div>
 </div>
 </section>
