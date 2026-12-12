@@ -945,6 +945,13 @@ mod cli {
         }
 
         let pulled = manager.pull(&image).await?;
+        // Windows boots every image from its ext4 base disk: build it now, so
+        // the first sandbox of the image does not spend its create on it.
+        #[cfg(windows)]
+        {
+            pb.set_message(format!("Preparing the disk image of {}", image));
+            manager.ext4_base_image(&pulled)?;
+        }
         pb.finish_and_clear();
 
         match format {
