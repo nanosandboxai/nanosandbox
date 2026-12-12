@@ -24,7 +24,7 @@ test("drawer_tabs_show_logs_files_snapshots_and_env", async ({ page }) => {
   await drawer.getByRole("tab", { name: "Env" }).click();
   const env = drawer.locator("nsb-drawer-env");
   await expect(env.locator("tbody tr")).toHaveCount(3);
-  await expect(env.locator("tbody tr").first()).toContainText(/GITHUB_TOKEN\s*••••••••\s*GITHUB_TOKEN/);
+  await expect(env.locator("tbody tr").first()).toContainText(/GITHUB_TOKEN\s*GITHUB_TOKEN\s*••••••••/);
   await expect(env).toContainText("development");
   await expect(env.getByRole("textbox")).toHaveCount(0);
 });

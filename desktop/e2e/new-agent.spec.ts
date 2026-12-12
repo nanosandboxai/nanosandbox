@@ -335,6 +335,45 @@ test("create_a_sandbox_picking_a_stored_secret", async ({ page }) => {
 });
 
 // Parity capture of the sheet's Environment section (NSB_PARITY=1; sketch 3c).
+// The picker's layout: a heading row per group (Name, Variable, Value), the
+// checkbox column on the group title's left edge, the row named "Secrets &
+// variables", the Env file row on its own line, and the /add line and the
+// buttons in view while the fields scroll.
+test("the_picker_has_column_headings_and_one_left_edge", async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 720 });
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  await expect(sheet.locator(".form > label.top")).toHaveText("Secrets & variables");
+  const picker = sheet.locator("nsb-entry-picker");
+  for (const g of [".group.secret", ".group.env"]) {
+    await expect(picker.locator(`${g} thead th`)).toHaveText(["", "Name", "Variable", "Value"]);
+    const title = await picker.locator(`${g} .gh h4`).boundingBox();
+    const box = await picker.locator(`${g} tbody nsb-checkbox`).first().boundingBox();
+    const table = await picker.locator(`${g} table`).boundingBox();
+    if (!title || !box || !table) throw new Error("not laid out");
+    expect(Math.abs(box.x - title.x), `${g} checkbox vs title`).toBeLessThanOrEqual(1);
+    expect(Math.abs(table.x - title.x), `${g} table vs title`).toBeLessThanOrEqual(1);
+    const size = await picker.locator(`${g} thead th`).nth(1).evaluate((el) => getComputedStyle(el).fontSize);
+    expect(size).toBe("11px");
+  }
+  const file = picker.locator(".picker > .file");
+  await expect(file.locator(".label")).toHaveText("Env file");
+  await expect(file.getByRole("button", { name: "Load .env file" })).toBeVisible();
+  const fileBox = await file.boundingBox();
+  const lastTable = await picker.locator(".group.env table").boundingBox();
+  if (!fileBox || !lastTable) throw new Error("not laid out");
+  expect(fileBox.y).toBeGreaterThanOrEqual(lastTable.y + lastTable.height);
+  // The /add line and the footer are whole and inside the sheet.
+  const sheetBox = await page.locator("nsb-new-agent").boundingBox();
+  const cmd = await sheet.locator(".cmdline").boundingBox();
+  const vh = page.viewportSize()?.height ?? 0;
+  if (!sheetBox || !cmd) throw new Error("not laid out");
+  expect(sheetBox.y + sheetBox.height).toBeLessThanOrEqual(vh);
+  expect(cmd.y + cmd.height).toBeLessThanOrEqual(sheetBox.y + sheetBox.height);
+  await expect(sheet.getByRole("button", { name: /Create & open terminal/ })).toBeInViewport();
+});
+
 test("parity_new_env", async ({ page }) => {
   test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
   await page.setViewportSize({ width: 1180, height: 720 });
@@ -343,7 +382,8 @@ test("parity_new_env", async ({ page }) => {
   const picker = page.getByRole("dialog", { name: "New sandbox" }).locator("nsb-entry-picker");
   await picker.getByRole("checkbox", { name: /^Use personal-openai / }).click();
   await picker.getByRole("checkbox", { name: /^Use work-openai / }).click();
-  await picker.locator(".group.env").scrollIntoViewIfNeeded();
+  // The fields scroll inside the sheet: down to its last row, the Env file.
+  await picker.locator(".picker > .file").scrollIntoViewIfNeeded();
   await page.waitForTimeout(600);
   await page.screenshot({ path: "design/parity/new-env-app.png" });
 });

@@ -288,8 +288,9 @@ describe("nsb-sandbox-drawer tabs", () => {
     expect(ipc.calls).toContainEqual(["sandboxEnvGet", "claude-a"]);
     const rows = [...(env.shadowRoot?.querySelectorAll("tbody tr") ?? [])].map((r) => [...r.querySelectorAll("td")].map((c) => c.textContent?.trim()));
     expect(rows).toEqual([
-      ["GITHUB_TOKEN", "••••••••", "work-github"],
-      ["NODE_ENV", "development", "NODE_ENV"]
+      // Name, Variable, Value: the picker's columns.
+      ["work-github", "GITHUB_TOKEN", "••••••••"],
+      ["NODE_ENV", "NODE_ENV", "development"]
     ]);
     // No value field: the stores and the panel's Env sheet change it.
     expect(env.shadowRoot?.querySelector("nsb-text-field")).toBeNull();

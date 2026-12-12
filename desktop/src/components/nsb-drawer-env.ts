@@ -9,8 +9,8 @@ import { drawerStyles } from "./drawer.styles";
 /**
  * Drawer Env tab: the variables the sandbox uses (`/env`'s list): each
  * Secrets and Environment entry it uses (`sandbox_env_get`, the ticked
- * rows), its Variable, the value (a secret masked, never sent to the page)
- * and the entry's Name; and its env file. Read-only: the sandbox panel's
+ * rows) under the same columns as the picker: Name, Variable, the value (a
+ * secret masked, never sent to the page); and its env file. Read-only: the sandbox panel's
  * Env sheet and the Secrets / Environment pages change it. A sandbox the
  * app did not create (`managed: false`) shows a note instead.
  */
@@ -81,13 +81,13 @@ export class NsbDrawerEnv extends LitElement {
       ${this.env?.managed && used.length === 0 ? html`<div class="empty">${this.sandbox} uses no secrets or variables.</div>` : nothing}
       ${used.length > 0
         ? html`<table>
-            <thead><tr><th>Variable</th><th>Value</th><th>From</th></tr></thead>
+            <thead><tr><th>Name</th><th>Variable</th><th>Value</th></tr></thead>
             <tbody>
               ${used.map(
                 (r) => html`<tr>
+                  <td title=${r.name}>${r.name}</td>
                   <td><span class="mono" title=${r.variable}>${r.variable}</span></td>
                   <td class=${r.kind === "secret" ? "muted" : ""}>${r.kind === "secret" ? SECRET_MASK : html`<span class="mono" title=${r.value ?? ""}>${r.value}</span>`}</td>
-                  <td class="muted" title=${r.name}>${r.name}</td>
                 </tr>`
               )}
             </tbody>

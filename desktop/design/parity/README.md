@@ -135,7 +135,17 @@ count (Env 3) re-captured, with the whole `parity.spec.ts` run,
 `pane-loading-app.png`, `pane-log-app.png`, `pane-stopped-app.png`,
 `sb-app.png`, `runtime-attention-app.png`, `runtime-outdated-app.png` and the
 sketches `ws-tabs-sketch.png`, `ws-sketch.png`, `pal-sketch.png`,
-`env-sketch.png` (`panel-env-app.png` came out unchanged).
+`env-sketch.png` (`panel-env-app.png` came out unchanged). The picker
+layout pass (a heading row Name · Variable · Value per group, the checkbox
+column on the group title's left edge, Name in the body font, the sheet's
+row renamed *Secrets & variables*, *Env file* its own row with its help, the
+sheet's fields scrolling under a pinned header, `/add` line and buttons;
+checked by `e2e/new-agent.spec.ts` `the_picker_has_column_headings_and_one_left_edge`)
+re-captured `new-sketch.png`, `new-app.png`, `new-model-open-app.png`,
+`new-env-sketch.png`, `new-env-app.png`, `panel-env-sketch.png` and
+`panel-env-app.png`; the Sandboxes drawer's Env tab follows the same
+columns (Name · Variable · Value; `sb-logs-app.png` shows the Logs tab and
+was not re-taken).
 
 The sketch is served by `npm --prefix desktop run dev` at
 http://localhost:1420/design/sketches/index.html (keys 1–9 switch screens, in
@@ -182,7 +192,7 @@ inconsistency inside the sketch, or a rule of the UI kit
 | Sandbox panel, changed files | `+18 −2` | `+18 −2`, a long path ends in "…" (full path in its tooltip) | Counts from `git diff --numstat HEAD` in the clone; the sketch's paths are short. |
 | Sandbox panel, diff preview | two changed lines | the hunk header and context lines too (at most 40 lines) | `pane_file_diff` returns the file's diff from its first `@@`; context keeps the change readable. Long lines scroll sideways inside the preview. |
 | Sandbox panel, Env sheet (3d) | *Changed since start* with "An entry it uses was edited after it started."; Apply and recreate a neutral `.btn` | not shown in `panel-env-app.png`; Apply and recreate the kit's tonal `nsb-button` (sm) | The stub never edits an entry after a sandbox started (`changed_since_start` false); `tests/nsb-panel-env.test.ts` checks the chip. The tonal button is the one action of the strip. |
-| Sandbox panel, Env sheet (3d) | `Env file ~/devdone-labs/nanosandbox/.env` + Remove | *Load .env file* | The stub's claude-a3f9c1 has no env file; Load .env file sets one (`sandbox_env_file_set`). |
+| Sandbox panel, Env sheet (3d) | Env file row with the path `~/devdone-labs/nanosandbox/.env` + Remove | Env file row with its help + *Load .env file* | The stub's claude-a3f9c1 has no env file; Load .env file sets one (`sandbox_env_file_set`). |
 | Sandbox panel, actions bar | Diff, Upload, Env, Shell with labels | same; under 300 px icons only with tooltips (`panel-narrow-app.png`) | The sketch draws the 340 px default only. Shell focuses the pane's terminal (the sandbox's exec PTY); the app has no second shell session. |
 | Sandbox panel, count chips | `.chip` (static) | the kit's interactive `nsb-chip` (`interactive`, a button) | Same look; in the app each count is one button (the kit's focus ring and state layer, Enter / Space) that opens its sheet. Re-captured the panel pairs for it (Task 45; `panel-env-app.png` came out unchanged). |
 | Sandbox panel, meters | `--accent-2` bars | same (`nsb-progress` coloured `--accent-2`) | The kit's linear progress, tinted like the sketch. |
@@ -209,7 +219,7 @@ inconsistency inside the sketch, or a rule of the UI kit
 | Secrets and Environment pages | Name and Variable in the sketch's table font (its `td.mono` rule does not match its CSS) | Name, Variable and a plain value in mono (as Settings → Provider keys draws key names) | Names and values are code. |
 | Secrets and Environment pages, Import .env file (not drawn) | — | a file picker, then a kit `nsb-dialog` preview: Name / Value / Secret (ticked for a name that looks secret: it goes to Secrets and its value shows as the mask) / Save (*Add* checkbox, or *Keep* \| *Replace* for a name the chosen store has) and the skipped lines | The sketch's note describes it; `e2e/env.spec.ts` (`import_routes_secret_names_to_secrets`) drives it. |
 | Secrets and Environment pages, Used by | the count, its tooltip the sandboxes | same (`title`) | `—` for an entry no sandbox uses. |
-| New sandbox, Environment (3c) | the picker below the fold of `new-sketch.png` | same; `new-env-app.png` shows the sheet scrolled to it, with the agent cards above | The sheet scrolls; the sketch's 3c draws the sheet's last rows without the rows above them. Name and Variable are mono in both. |
+| New sandbox, Secrets & variables (3c) | the picker below the fold of `new-sketch.png`; 3c draws the sheet's last rows without the rows above them | the fields scroll inside the sheet (header, `/add` line and buttons stay in view); `new-app.png` ends at Provider keys, `new-env-app.png` shows the fields scrolled to the Env file row | The sketch is static; at 720 px the app's sheet is as tall as the window allows and its fields scroll. Name in the body font, Variable and Value mono in both. |
 | New sandbox | `anthropic · oauth set` | `anthropic · key set` | The card says `oauth set` only when an OAuth token (e.g. `CLAUDE_CODE_OAUTH_TOKEN`) is configured; the stub configures `ANTHROPIC_API_KEY` so the Provider keys chips match the sketch. |
 | New sandbox | `--project ~/devdone-labs/nanosandbox` | `--project /Users/me/devdone-labs/nanosandbox` | `~` is expanded: the shared `/add` parser needs an existing absolute `--project` and does not expand `~` (the stub's home is `/Users/me`). A form value with spaces has no `/add` line (the parser has no quoting): the preview then shows "Can't be expressed as a single /add line: <field> contains spaces" with copy disabled. |
 | New sandbox | Permissions `workspace-write` | `default` | The runtime's levels are `default`, `accept-edits`, `allow-all` (`/add --permissions`). |

@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`nsb-sandbox-drawer tabs > renders_each_tab > env 1`] = `"Environment What claude-a uses from Secrets and Environment · secret values are never shown VariableValueFrom GITHUB_TOKEN •••••••• work-github NODE_ENV development NODE_ENV Env file /p/.env Saved changes apply when the sandbox is recreated."`;
+exports[`nsb-sandbox-drawer tabs > renders_each_tab > env 1`] = `"Environment What claude-a uses from Secrets and Environment · secret values are never shown NameVariableValue work-github GITHUB_TOKEN •••••••• NODE_ENV NODE_ENV development Env file /p/.env Saved changes apply when the sandbox is recreated."`;
 
 exports[`nsb-sandbox-drawer tabs > renders_each_tab > files 1`] = `"/ Upload NameSize workspace/ notes.txt 2.0 KB"`;
 

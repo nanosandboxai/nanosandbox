@@ -905,15 +905,21 @@ lose it at their next recreate (they are marked pending). Every result is a
 yet. Add one here and choose it for a sandbox, or make it a default for
 all." (or "No variables yet. …").
 
-**Choosing per sandbox.** The New sandbox sheet's **Environment** row and the
-sandbox panel's Env sheet are one picker (`nsb-entry-picker`) with two
-groups, **Secrets** and **Environment**: every entry as a row with a
-checkbox, Name, Variable and the value (a secret masked), defaults ticked
-and tagged `default`. Ticking an entry unticks the other entries for its
+**Choosing per sandbox.** The New sandbox sheet's **Secrets & variables** row
+and the sandbox panel's Env sheet are one picker (`nsb-entry-picker`) with
+two groups, **Secrets** and **Environment**, each table under a heading row
+(Name · Variable · Value): every entry as a row with a checkbox, Name,
+Variable and the value (Variable and value in mono, a secret masked),
+defaults ticked and tagged `default`. The checkbox column, the group title
+and the table share one left edge; *New secret* / *New variable* end on the
+table's right edge. Ticking an entry unticks the other entries for its
 Variable and says "Replaces <name> for this sandbox" under it; unticking a
 default excludes it for this sandbox. *New secret* / *New variable* open the
-store dialog and tick the new entry. *Load .env file* / *Remove* set the
-sandbox's env file (read when it starts). The sheet's Create sends the
+store dialog and tick the new entry. The **Env file** row under the groups
+(label and help on the left, *Load .env file* / *Remove* at its right end)
+sets the sandbox's env file (read when it starts). The sheet's fields
+scroll inside it; its header, the `/add` line and Cancel / Create stay in
+view. The sheet's Create sends the
 picks (`NewAgentReq.picks`, entry ids); the sheet's row of `--use-env` key
 names is **Provider keys** (it was *Secrets*). The picker's instant feedback
 mirrors `entry_store::{effective, tick}` in `desktop/src/entry-picks.ts`;

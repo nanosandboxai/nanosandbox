@@ -191,7 +191,8 @@ tab):
 checkbox: the ones this sandbox uses are ticked (defaults come ticked; untick
 one to leave it out of this sandbox). Ticking an entry unticks any other
 entry that sets the same variable. *New secret* / *New variable* add an
-entry and tick it; *Load .env file* sets the sandbox's env file. A change is
+entry and tick it; *Load .env file* (the **Env file** row under the lists)
+sets the sandbox's env file. A change is
 saved at once and applies when the sandbox is recreated: the sheet says so
 and offers *Apply and recreate*. *Changed since start* means an entry it uses
 was edited after it started. A sandbox started from the TUI, the CLI or a
@@ -250,12 +251,14 @@ one past 200 MB of top-level files in all is left out, and a notification
 names each with the reason. If a stopped sandbox's clone was removed, *Restart* says "This
 sandbox's project clone was removed; recreate the sandbox." 
 
-Its **Environment** section chooses which entries of the Secrets and
-Environment pages this sandbox uses: defaults come ticked, any other entry
+Its **Secrets & variables** section chooses which entries of the Secrets and
+Environment pages this sandbox uses (two lists, **Secrets** and
+**Environment**, with Name, Variable and Value columns): defaults come ticked, any other entry
 can be ticked, and ticking one unticks any other entry for the same variable
 ("Replaces … for this sandbox"). *New secret* / *New variable* add an entry
-to its page and tick it; *Load .env file* sets an env file (it stays where it
-is and is read when the sandbox starts). The choices are not part of the
+to its page and tick it; *Load .env file*, in the **Env file** row under
+the lists, sets an env file (it stays where it is and is read when the
+sandbox starts). The choices are not part of the
 `/add` line. The row of key names passed from your environment
 (`--use-env`) is called **Provider keys**.
 

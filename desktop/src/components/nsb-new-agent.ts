@@ -48,9 +48,11 @@ export interface CreatedDetail {
  * Folder: the folder itself, no branch; Git repo is off for a folder that
  * is not a git repository, and the default follows the folder) / branch /
  * mode / resources / permissions /
- * provider keys / environment, the equivalent `/add …` line, and Create.
+ * provider keys / secrets & variables, the equivalent `/add …` line, and
+ * Create. The agents and fields scroll inside the sheet; the header, the
+ * `/add` line and the buttons stay in view.
  * Provider keys are key NAMES only (configured ones shown with a filled
- * dot; values never reach the page). Environment is the sandbox picker
+ * dot; values never reach the page). Secrets & variables is the sandbox picker
  * (`nsb-entry-picker`, sketch 3c) over the Secrets and Environment stores:
  * Create sends its picks (entry ids, never a value).
  * Fires `nsb-close` and `nsb-created` (detail: {@link CreatedDetail}).
@@ -640,7 +642,7 @@ export class NsbNewAgent extends LitElement {
       ></nsb-select>
       <label>Provider keys</label>
       ${this.renderSecrets()}
-      <label class="top">Environment</label>
+      <label class="top">Secrets &amp; variables</label>
       ${this.renderEnv()}
     </div>`;
   }
@@ -658,7 +660,7 @@ export class NsbNewAgent extends LitElement {
           : nothing}
         <span class="kbd">esc</span>
       </header>
-      ${this.renderAgents()} ${this.renderForm()}
+      <div class="body">${this.renderAgents()} ${this.renderForm()}</div>
       ${this.commandNote === null
         ? html`<div class="cmdline"><code>$ ${this.command.split(" ").map((t) => html`<span class="tok">${t}</span> `)}</code><button @click=${() => void this.copyCommand()}>${barIcon("copy", "i sm")}copy</button></div>`
         : html`<div class="cmdline note" role="note">${this.commandNote} <button disabled title="Nothing to copy">${barIcon("copy", "i sm")}copy</button></div>`}

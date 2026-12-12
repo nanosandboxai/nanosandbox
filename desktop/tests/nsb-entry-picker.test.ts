@@ -169,6 +169,28 @@ describe("nsb-entry-picker", () => {
     expect(dialog?.kind).toBe("env");
   });
 
+  it("each_group_table_has_a_heading_row_and_the_env_file_is_its_own_row", async () => {
+    const { el } = await mount();
+    for (const g of ["secret", "env"]) {
+      const heads = [...(el.shadowRoot?.querySelectorAll(`.group.${g} table thead th`) ?? [])].map((th) => text(th));
+      // The checkbox column has no title (its header is named for screen readers).
+      expect(heads, g).toEqual(["", "Name", "Variable", "Value"]);
+      expect(el.shadowRoot?.querySelector(`.group.${g} thead th`)?.getAttribute("aria-label")).toBe("Use");
+    }
+    // Variable and value in mono; the name in the body font.
+    expect(el.shadowRoot?.querySelector('tr[data-id="e1"] td:nth-child(2) .nm')).not.toBeNull();
+    expect(el.shadowRoot?.querySelector('tr[data-id="e1"] td:nth-child(3) .mono')).not.toBeNull();
+    expect(el.shadowRoot?.querySelector('tr[data-id="e1"] td.value .mono')).not.toBeNull();
+    // The env file: a row of its own after the groups, label and help, the button at its end.
+    const file = el.shadowRoot?.querySelector(".picker > .file");
+    expect(file?.previousElementSibling?.classList.contains("group")).toBe(true);
+    expect(text(file?.querySelector(".lab .label"))).toBe("Env file");
+    expect(text(file?.querySelector(".lab .help"))).toBe("Its variables are read when the sandbox starts.");
+    expect(text(file?.lastElementChild)).toBe("Load .env file");
+    const css = (picker.NsbEntryPicker as unknown as { styles: { cssText: string }[] }).styles.map((x) => x.cssText).join("\n");
+    expect(css).toMatch(/th\s*\{[^}]*font-size:\s*11px/);
+  });
+
   it("empty_groups_say_so_and_the_env_file_has_load_and_remove", async () => {
     const { el } = await mount([]);
     expect(text(el.shadowRoot?.querySelector(".group.secret .empty"))).toBe("No secrets yet.");

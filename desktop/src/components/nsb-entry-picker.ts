@@ -21,16 +21,22 @@ const GROUPS: { kind: StoreKind; title: string; add: string; empty: string }[] =
 ];
 
 /**
- * The sandbox picker (sketch 3c, 1d): every Secrets and Environment entry
+ * The sandbox picker (sketch 3c, 3d): every Secrets and Environment entry
  * as a row (checkbox, Name, Variable, the value — Environment shown,
- * Secrets masked or *Value missing* — and a `default` tag), in two groups.
+ * Secrets masked or *Value missing* — and a `default` tag), in two groups,
+ * each table under a heading row (Name · Variable · Value). The checkbox
+ * column, the group title and the table share one left edge; the *New …*
+ * button ends on the table's right edge.
  * The ticks are what a sandbox with {@link picks} uses (defaults ticked
  * unless excluded); ticking an entry unticks every other entry for its
  * variable and says "Replaces <name> for this sandbox" under it (the Rust
  * `entry_store::tick`, mirrored in `entry-picks.ts`; Rust stays
  * authoritative). *New secret* / *New variable* open the store dialog
  * (`nsb-store-dialog`, which saves the entry itself) and tick the new
- * entry. *Load .env file* / *Remove* manage the sandbox's env file.
+ * entry. The *Env file* row under the groups (label and help left,
+ * *Load .env file* / *Remove* at its right end, the row rule; hand-rolled
+ * because the picker is narrower than `nsb-row`'s 480 px wrap point)
+ * manages the sandbox's env file.
  *
  * Properties: `rows: PickRow[]` (Secrets, then Environment; their `ticked`
  * is ignored), `picks: EntryPicks`, `envFile`, `envFileError`, `store`
@@ -97,8 +103,10 @@ export class NsbEntryPicker extends LitElement {
         color: var(--text-muted);
         margin-left: 6px;
       }
+      /* The ghost button's own padding hangs past the edge: its label ends on the table's right edge. */
       .gh nsb-button {
         margin-left: auto;
+        margin-right: -8px;
       }
       table {
         width: 100%;
@@ -106,13 +114,23 @@ export class NsbEntryPicker extends LitElement {
         table-layout: fixed;
       }
       col.pk {
-        width: 32px;
+        width: 24px;
       }
       col.name {
-        width: 37%;
+        width: 40%;
       }
       col.variable {
-        width: 31%;
+        width: 30%;
+      }
+      /* The heading row: muted 11 px, like the app's other tables. */
+      th {
+        padding: 4px 8px;
+        border-bottom: 1px solid var(--border-subtle);
+        text-align: left;
+        font-size: 11px;
+        font-weight: 500;
+        color: var(--text-muted);
+        white-space: nowrap;
       }
       td {
         padding: 6px 8px;
@@ -122,6 +140,18 @@ export class NsbEntryPicker extends LitElement {
         white-space: nowrap;
         vertical-align: middle;
       }
+      /* The checkbox column starts on the group title's left edge; the value ends on the table's right edge. */
+      th:first-child,
+      td:first-child {
+        padding-left: 0;
+      }
+      th:last-child,
+      td:last-child {
+        padding-right: 0;
+      }
+      .nm {
+        color: var(--text);
+      }
       /* An entry this sandbox picks (not a default): tinted, as the sketch. */
       tr.picked td {
         background: rgba(var(--accent-rgb), 0.06);
@@ -130,7 +160,7 @@ export class NsbEntryPicker extends LitElement {
         border-bottom: 0;
       }
       td.hint {
-        padding: 0 8px 6px 40px;
+        padding: 0 8px 6px 32px;
         color: var(--accent-2);
         font-size: 11.5px;
         white-space: normal;
@@ -165,21 +195,39 @@ export class NsbEntryPicker extends LitElement {
         color: var(--text-muted);
         font-size: 12px;
       }
+      /* The Env file row, its own line under the groups. */
       .file {
         display: flex;
         align-items: center;
-        gap: 8px;
-        padding: 8px 0 0;
-        color: var(--text-muted);
-        font-size: 12px;
+        justify-content: space-between;
+        gap: 16px;
+        margin-top: 6px;
+        padding: 8px 0;
+        border-top: 1px solid var(--border-subtle);
       }
-      .file .mono {
-        flex: 1;
+      .file .lab {
+        flex: 1 1 auto;
         min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .file .label {
+        color: var(--text-subtle);
+        font-size: 12.5px;
+      }
+      .file .help {
+        color: var(--text-muted);
+        font-size: 11.5px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        color: var(--text-subtle);
+      }
+      .file .help.path {
+        font: 11.5px var(--mono);
+      }
+      .file nsb-button {
+        flex: none;
       }
       .file-error {
         margin-top: 6px;
@@ -245,7 +293,7 @@ export class NsbEntryPicker extends LitElement {
         <td>
           <nsb-checkbox label="Use ${r.name} (${r.variable})" .checked=${live(on)} ?disabled=${this.disabled} @change=${(e: Event) => this.onBox(e, r.id)}></nsb-checkbox>
         </td>
-        <td title=${r.name}><span class="mono">${r.name}</span>${r.default ? html`<nsb-chip title="A default for all sandboxes">default</nsb-chip>` : nothing}</td>
+        <td title=${r.name}><span class="nm">${r.name}</span>${r.default ? html`<nsb-chip title="A default for all sandboxes">default</nsb-chip>` : nothing}</td>
         <td title=${r.variable}><span class="mono">${r.variable}</span></td>
         <td class="value">${this.renderValue(r)}</td>
       </tr>
@@ -264,6 +312,9 @@ export class NsbEntryPicker extends LitElement {
         ? html`<div class="empty">${g.empty}</div>`
         : html`<table aria-label=${g.title}>
             <colgroup><col class="pk" /><col class="name" /><col class="variable" /><col /></colgroup>
+            <thead>
+              <tr><th aria-label="Use"></th><th>Name</th><th>Variable</th><th>Value</th></tr>
+            </thead>
             <tbody>
               ${rows.map((r) => this.renderRow(r, used))}
             </tbody>
@@ -272,15 +323,18 @@ export class NsbEntryPicker extends LitElement {
   }
 
   private renderFile() {
-    return html`${this.envFile
-        ? html`<div class="file">
-            Env file <span class="mono" title=${this.envFile}>${this.envFile}</span>
-            <nsb-button size="sm" variant="outline" label="Remove the env file" ?disabled=${this.disabled} @click=${() => this.fire("nsb-env-file-clear")}>Remove</nsb-button>
-          </div>`
-        : html`<div class="file">
-            <nsb-button size="sm" variant="outline" ?disabled=${this.disabled} @click=${() => this.fire("nsb-env-load-file")}>Load .env file</nsb-button>
-            <span>Its variables are read when the sandbox starts.</span>
-          </div>`}
+    const file = this.envFile;
+    return html`<div class="file">
+        <div class="lab">
+          <span class="label">Env file</span>
+          ${file
+            ? html`<span class="help path" title=${file}>${file}</span>`
+            : html`<span class="help">Its variables are read when the sandbox starts.</span>`}
+        </div>
+        ${file
+          ? html`<nsb-button size="sm" variant="outline" label="Remove the env file" ?disabled=${this.disabled} @click=${() => this.fire("nsb-env-file-clear")}>Remove</nsb-button>`
+          : html`<nsb-button size="sm" variant="outline" ?disabled=${this.disabled} @click=${() => this.fire("nsb-env-load-file")}>Load .env file</nsb-button>`}
+      </div>
       ${this.envFileError ? html`<div class="file-error" role="alert">${this.envFileError}</div>` : nothing}`;
   }
 

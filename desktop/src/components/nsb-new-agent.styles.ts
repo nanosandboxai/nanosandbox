@@ -6,10 +6,13 @@ import { barIconStyles } from "./icons";
 export const newAgentStyles = css`
   ${boxSizing}
   ${barIconStyles}
+  /* At most the scrim's height (less a margin): the fields scroll inside, the header, /add line and buttons stay in view. */
   :host {
-    display: block;
+    display: flex;
+    flex-direction: column;
     width: 640px;
     max-width: calc(100vw - 32px);
+    max-height: calc(100% - 24px);
     background: var(--bg-surface);
     border: 1px solid var(--border);
     border-radius: 12px;
@@ -18,7 +21,19 @@ export const newAgentStyles = css`
     color: var(--text);
     font: 13px/1.45 var(--sans);
   }
+  [role="dialog"] {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+  }
   header {
+    flex: none;
     padding: 16px 18px 12px;
     gap: 10px;
     display: flex;
@@ -94,14 +109,14 @@ export const newAgentStyles = css`
     display: grid;
     grid-template-columns: 120px minmax(0, 1fr);
     gap: 10px 14px;
-    padding: 16px 18px;
+    padding: 16px 18px 4px;
     align-items: center;
     font-size: 12.5px;
   }
   .form > label {
     color: var(--text-muted);
   }
-  /* A label beside a tall control (the Environment picker) sits at its top. */
+  /* A label beside a tall control (the Secrets & variables picker) sits at its top. */
   .form > label.top {
     align-self: start;
     padding-top: 5px;
@@ -188,7 +203,8 @@ export const newAgentStyles = css`
     color: var(--text-muted);
   }
   .cmdline {
-    margin: 0 18px;
+    flex: none;
+    margin: 12px 18px 0;
     padding: 8px 10px;
     border: 1px dashed var(--border);
     border-radius: 6px;
@@ -226,12 +242,14 @@ export const newAgentStyles = css`
     white-space: nowrap;
   }
   .error {
+    flex: none;
     margin: 10px 18px 0;
     color: var(--err);
     font-size: 12px;
     white-space: pre-wrap;
   }
   footer {
+    flex: none;
     display: flex;
     gap: 8px;
     justify-content: flex-end;
