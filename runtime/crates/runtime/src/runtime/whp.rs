@@ -16,11 +16,13 @@
 //! as long as the sandbox (restarts keep it); `fresh_rootfs` recreates it on
 //! every boot.
 
-use crate::config::{ConsoleSpec, ExtraMount, RootfsSource, SandboxConfig};
+use crate::config::{ConsoleSpec, ExtraMount, Mount, MountType, RootfsSource, SandboxConfig};
 use crate::disk_image;
 use crate::error::{Error, Result};
 use nanosb_win_net::{Gvproxy, GvproxyConfig, Protocol};
-use nanosb_win_vmm::{ConsoleMode, Disk, NetLink, VmCommand, VmHandle, VmSpec, VsockBridge};
+use nanosb_win_vmm::{
+    ConsoleMode, Disk, DiskFormat, NetLink, Share, VmCommand, VmHandle, VmSpec, VsockBridge,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -139,6 +141,179 @@ fn guest_command(plan: &BootPlan, workdir: &str) -> Vec<String> {
         cmd.extend(plan.workload.iter().cloned());
     }
     cmd
+}
+
+/// Guest dir where the shares behind single-file mounts are mounted before
+/// the file is bind-mounted to its target.
+const FILE_SHARE_DIR: &str = "/.nanosb/mnt";
+/// Device letter of the first disk-image mount: `vda` boot, `vdb` base,
+/// `vdc` writable layer.
+const FIRST_MOUNT_DISK: u8 = b'd';
+
+/// What the VM needs for the sandbox's mounts: virtio-fs shares, extra
+/// virtio-blk disks, and the plan `exec-agent boot` applies in the guest
+/// (`NANOSB_MOUNTS`, the same schema the Unix driver writes).
+#[derive(Debug, Default)]
+struct MountLayout {
+    shares: Vec<Share>,
+    disks: Vec<Disk>,
+    plans: Vec<serde_json::Value>,
+}
+
+/// A host path as libkrun's virtio-fs and virtio-blk open it: absolute,
+/// resolved, without the `\\?\` prefix `canonicalize` adds to drive paths.
+fn host_path(p: &Path) -> Result<PathBuf> {
+    let c = std::fs::canonicalize(p).map_err(|e| {
+        Error::SandboxCreationFailed(format!(
+            "Mount path cannot be resolved: {}: {e}",
+            p.display()
+        ))
+    })?;
+    let s = c.to_string_lossy();
+    Ok(match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => c,
+    })
+}
+
+fn plan(
+    target: &str,
+    kind: &str,
+    tag: Option<&str>,
+    source: Option<&str>,
+    m: Option<&Mount>,
+    readonly: bool,
+) -> serde_json::Value {
+    let mut o = serde_json::json!({
+        "target": target,
+        "kind": kind,
+        "readonly": readonly,
+        "options": m.map(|m| m.options.clone()).unwrap_or_default(),
+    });
+    if let Some(t) = tag {
+        o["tag"] = t.into();
+    }
+    if let Some(src) = source {
+        o["source"] = src.into();
+    }
+    if let Some(m) = m {
+        if let Some(fs) = &m.fstype {
+            o["fstype"] = fs.clone().into();
+        }
+        if let Some(u) = m.uid {
+            o["uid"] = u.into();
+        }
+        if let Some(g) = m.gid {
+            o["gid"] = g.into();
+        }
+    }
+    o
+}
+
+/// Map the config's mounts and the host layer's extra shares (all but the
+/// agent, which lives on the boot disk) to devices and a guest plan.
+fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
+    let mut l = MountLayout::default();
+    for m in mounts {
+        let target = m.container_path.as_str();
+        if !target.starts_with('/') {
+            return Err(Error::InvalidConfig(format!(
+                "mount target must be an absolute guest path: {target:?}"
+            )));
+        }
+        if m.mount_type == MountType::Tmpfs {
+            l.plans
+                .push(plan(target, "tmpfs", None, None, Some(m), m.readonly));
+            continue;
+        }
+        if let Some(format) = m.disk_image.as_deref() {
+            let letter = FIRST_MOUNT_DISK + l.disks.len() as u8;
+            if letter > b'z' {
+                return Err(Error::InvalidConfig("too many disk-image mounts".into()));
+            }
+            let format: DiskFormat = format
+                .parse()
+                .map_err(|e: nanosb_win_vmm::VmError| Error::InvalidConfig(e.to_string()))?;
+            l.disks.push(Disk {
+                path: host_path(&m.host_path)?,
+                read_only: m.readonly,
+                format,
+            });
+            let dev = format!("/dev/vd{}", letter as char);
+            l.plans
+                .push(plan(target, "disk", None, Some(&dev), Some(m), m.readonly));
+            continue;
+        }
+        let host = host_path(&m.host_path)?;
+        let tag = format!("mount{}", l.shares.len());
+        if m.file || host.is_file() {
+            // Share the file's directory, then bind the file over the target.
+            let (dir, name) = match (host.parent(), host.file_name()) {
+                (Some(d), Some(n)) => (d.to_path_buf(), n.to_string_lossy().to_string()),
+                _ => {
+                    return Err(Error::InvalidConfig(format!(
+                        "file mount without a parent directory: {}",
+                        host.display()
+                    )))
+                }
+            };
+            let staged = format!("{FILE_SHARE_DIR}/{tag}");
+            l.plans.push(plan(
+                &staged,
+                "virtiofs",
+                Some(&tag),
+                None,
+                None,
+                m.readonly,
+            ));
+            l.plans.push(plan(
+                target,
+                "file",
+                None,
+                Some(&format!("{staged}/{name}")),
+                Some(m),
+                m.readonly,
+            ));
+            l.shares.push(Share {
+                tag,
+                host_path: dir,
+            });
+        } else {
+            l.plans.push(plan(
+                target,
+                "virtiofs",
+                Some(&tag),
+                None,
+                Some(m),
+                m.readonly,
+            ));
+            l.shares.push(Share {
+                tag,
+                host_path: host,
+            });
+        }
+    }
+    for em in extra.iter().filter(|e| e.tag != "agent") {
+        if l.shares.iter().any(|s| s.tag == em.tag) {
+            return Err(Error::InvalidConfig(format!(
+                "duplicate share tag '{}'",
+                em.tag
+            )));
+        }
+        l.plans.push(plan(
+            &em.target,
+            "virtiofs",
+            Some(&em.tag),
+            None,
+            None,
+            em.readonly,
+        ));
+        l.shares.push(Share {
+            tag: em.tag.clone(),
+            host_path: host_path(Path::new(&em.host_path))?,
+        });
+    }
+    Ok(l)
 }
 
 /// Guest environment: the config's variables plus what the libkrun driver
@@ -293,9 +468,8 @@ impl WhpRuntime {
         if !is_root_user(config.user.as_deref()) {
             return Err(unsupported("running the workload as a non-root user"));
         }
-        if !config.mounts.is_empty() {
-            return Err(unsupported("host mounts"));
-        }
+        // Fail at create, not at boot, on a mount that cannot be attached.
+        mount_layout(&config.mounts, &[])?;
         if config.project.is_some() {
             return Err(unsupported("project mounts"));
         }
@@ -336,9 +510,6 @@ impl WhpRuntime {
                 "sandbox {id} is already running"
             )));
         }
-        if let Some(m) = extra_mounts.iter().find(|m| m.tag != "agent") {
-            return Err(unsupported(&format!("the host share '{}'", m.tag)));
-        }
         let config = sb.config.clone();
         let agent_mount = extra_mounts.iter().find(|m| m.tag == "agent");
         let agent_guest = agent_mount.map(|m| format!("{}/{AGENT_FILE}", m.target));
@@ -374,22 +545,22 @@ impl WhpRuntime {
         let mut spec = VmSpec::new(&boot_disk, guest_command(&plan, &config.workdir), &run_dir);
         spec.cpus = u8::try_from(config.cpus.max(1)).unwrap_or(u8::MAX);
         spec.memory_mib = config.memory_mb;
-        spec.disks = vec![
-            Disk {
-                path: sb.base.clone(),
-                read_only: true,
-            },
-            Disk {
-                path: rw_disk,
-                read_only: false,
-            },
-        ];
+        let layout = mount_layout(&config.mounts, &extra_mounts)?;
+        spec.disks = vec![Disk::raw(sb.base.clone(), true), Disk::raw(rw_disk, false)];
+        spec.disks.extend(layout.disks);
+        spec.shares = layout.shares;
         spec.console = if tty {
             ConsoleMode::Tty { cols: 80, rows: 24 }
         } else {
             ConsoleMode::Pipes
         };
         spec.env = guest_env(&config, tty);
+        if !layout.plans.is_empty() {
+            spec.env.insert(
+                "NANOSB_MOUNTS".into(),
+                serde_json::Value::Array(layout.plans).to_string(),
+            );
+        }
         spec.workdir = Some("/".into());
         spec.deps_dir = Some(self.deps_dir.clone());
         if let (Some(sock), Some(port)) = (&config.vsock_socket, plan.port) {
@@ -692,6 +863,74 @@ mod tests {
         assert_eq!(e["TERM"], "xterm-256color");
         assert_eq!(e["NANOSB_HOSTNAME"], "box");
         assert_eq!(e["NANOSB_RLIMITS"], "[]");
+    }
+
+    #[test]
+    fn mounts_become_shares_disks_and_a_guest_plan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("data dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = tmp.path().join("conf.txt");
+        std::fs::write(&file, "x").unwrap();
+        let img = tmp.path().join("vol.raw");
+        std::fs::write(&img, "").unwrap();
+        let mut ro = Mount::bind(dir.clone(), "/data");
+        ro.readonly = true;
+        let mut f = Mount::bind(file.clone(), "/etc/app.conf");
+        f.file = true;
+        let mut d = Mount::virtiofs(img.clone(), "/vol");
+        d.disk_image = Some("raw".into());
+        d.fstype = Some("ext4".into());
+        let mounts = vec![ro, f, Mount::tmpfs("/scratch"), d];
+        let extra = vec![
+            ExtraMount {
+                tag: "agent".into(),
+                host_path: tmp.path().display().to_string(),
+                target: "/agent".into(),
+                readonly: false,
+            },
+            ExtraMount {
+                tag: "workspace".into(),
+                host_path: dir.display().to_string(),
+                target: "/workspace".into(),
+                readonly: false,
+            },
+        ];
+        let l = mount_layout(&mounts, &extra).unwrap();
+        let tags: Vec<&str> = l.shares.iter().map(|s| s.tag.as_str()).collect();
+        assert_eq!(tags, ["mount0", "mount1", "workspace"]);
+        assert!(!l.shares[0].host_path.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(l.shares[1].host_path, host_path(tmp.path()).unwrap());
+        assert_eq!(l.disks.len(), 1);
+        assert_eq!(l.disks[0].format, DiskFormat::Raw);
+        let p = &l.plans;
+        assert_eq!(p[0]["kind"], "virtiofs");
+        assert_eq!(p[0]["tag"], "mount0");
+        assert_eq!(p[0]["target"], "/data");
+        assert_eq!(p[0]["readonly"], true);
+        assert_eq!(p[1]["kind"], "virtiofs");
+        assert_eq!(p[1]["target"], "/.nanosb/mnt/mount1");
+        assert_eq!(p[2]["kind"], "file");
+        assert_eq!(p[2]["source"], "/.nanosb/mnt/mount1/conf.txt");
+        assert_eq!(p[2]["target"], "/etc/app.conf");
+        assert_eq!(p[3]["kind"], "tmpfs");
+        assert_eq!(p[4]["kind"], "disk");
+        assert_eq!(p[4]["source"], "/dev/vdd");
+        assert_eq!(p[4]["fstype"], "ext4");
+        assert_eq!(p[5]["tag"], "workspace");
+        assert_eq!(p.len(), 6);
+    }
+
+    #[test]
+    fn a_missing_mount_source_or_relative_target_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = Mount::bind(tmp.path().join("nope"), "/x");
+        assert!(mount_layout(&[m], &[]).is_err());
+        let m = Mount::bind(tmp.path().to_path_buf(), "x");
+        assert!(mount_layout(&[m], &[]).is_err());
+        let mut m = Mount::virtiofs(tmp.path().to_path_buf(), "/x");
+        m.disk_image = Some("vhdx".into());
+        assert!(mount_layout(&[m], &[]).is_err());
     }
 
     #[test]
