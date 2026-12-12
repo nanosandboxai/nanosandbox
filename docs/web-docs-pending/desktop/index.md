@@ -8,7 +8,9 @@ in nanosandbox microVMs. It gives you:
   default) or auto-tiled in a grid (1, 2, 2×2, 3×2…), with zoom, hide and the
   TUI's slash commands;
 - a **Sandboxes** table (state, CPU, RAM, ports, project, uptime) with a
-  detail drawer: logs, files (browse, preview, upload), snapshots and secrets;
+  detail drawer: logs, files (browse, preview, upload), snapshots and environment;
+- **Secrets** and **Environment** stores: define a secret or a variable once,
+  make it a default for every sandbox or pick it per sandbox;
 - **Images** (list, pull with progress, remove, prune) and **Volumes** views;
 - a **New sandbox** sheet — everything `/add` can do, as a form (⌘N);
 - a **⌘K command palette** with every TUI slash command.
@@ -87,7 +89,7 @@ a helper that could not listen there.
   inside the guest (a guest exec-agent fix is planned).
 - On macOS, apps started from Finder or the Dock do not see variables exported
   in your shell profile: "pass from environment" in the New sandbox sheet will
-  not find API keys set only in `~/.zshrc`. Use an env file or secrets, or
+  not find API keys set only in `~/.zshrc`. Use an env file or the Secrets page, or
   start the app from a terminal.
 - The Volumes view needs at least one running sandbox.
 - Image listing fails (rather than guessing) while a directory under

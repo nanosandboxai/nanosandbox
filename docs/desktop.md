@@ -194,11 +194,11 @@ WebView (Lit, xterm.js)  ── invoke (JSON) / Channel<bytes> ──  Rust core
 | `store`, `commands::workspace` | Pane state and layout (Tabs / Grid, TUI layout parity), slash commands via `crates/commands` |
 | `watchers` | Sandbox list poll (1 s while visible, 5 s hidden), per-row metrics |
 | `persist`, `recent`, `reconcile` | `workspace.json`, `recent.json`, launch-time restore and orphan-clone reconcile |
-| `commands::secrets` | Drawer Env tab and the Secrets page (`secrets_overview`): secret **names** per running sandbox; values only ever go into the runtime |
 | `commands::settings` | Settings page (`settings_snapshot`, `settings_reveal` of a named directory only) |
 | `vault`, `keychain_migrate`, `commands::secret_store` | The app's [encrypted secret store](#secret-store) (`secret_store_status`, `secret_store_reset`, `secret_store_import_keychain`) and the one-time import from the OS keychain — paths, counts and names only cross IPC |
 | `keys`, `commands::keys` | Provider keys: the resolver agent creation and the sheet's key status use (app env → login-shell import → the encrypted secret store, behind the `SecretStore` trait), the opt-in login-shell import, and Settings → Provider keys (`provider_keys`, `provider_key_set`, `provider_key_save`, `provider_key_remove`, `key_add`, `key_delete`; added keys in `settings.json` `keys.custom`) — key names and sources only cross IPC toward the WebView |
-| `env_vars`, `commands::env` | Environment variables: app-wide (`settings.json` `env.vars`) and per sandbox (`$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`), secret values in the secret store, the `.env` parser and import, the merge order agent creation uses, and *Apply and recreate* (`sandbox_recreate`) — names, non-secret values and the `secret` flag only cross IPC toward the WebView ([Environment variables](#environment-variables)) |
+| `entry_store`, `env_vars`, `commands::env` | The Secrets and Environment [stores](#environment-variables): entries (`settings.json` `env.entries` / `secrets.entries`, a secret's value in the secret store as `secret:<id>`), the one-entry-per-variable rules (`effective`, `tick`), each sandbox's picks (`$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`), the `.env` parser and import, the merge order agent creation uses, and *Apply and recreate* (`sandbox_recreate`) — names, Variables and plain values only cross IPC toward the WebView; the drawer Env tab and `/env` read the same list (`sandbox_env_get`, `pane_env_list`) |
+| `entry_migrate` | The one-time move of earlier versions' variables into the stores (journal `store.migrating`, marker `store.migrated`; see [Moving to the stores](#moving-to-the-stores)) |
 | `settings_store`, `commands::prefs` | `settings.json` (`settings_get`, `settings_set` with a JSON merge patch, answered and broadcast on `app://settings` as `SavedSettings { revision, settings }`): Rust owns the file, validates every value and writes it atomically; the WebView never writes it |
 | `commands::ws_upload` | Workspace drawer Upload (`fs_upload_workspace`): create `/home/developer/.uploads` (the TUI's `UPLOAD_DIR`), then the Files tab's checked upload |
 | `commands::project` | Toolbar project menu (`project_current`, `project_select`, `project_pills` for the recent projects' branches; branch via hardened `git rev-parse --abbrev-ref HEAD`) |
@@ -507,11 +507,12 @@ All under `$NANOSB_HOME/desktop/` (default `~/.nanosandbox/desktop/`):
 | File | Contents |
 |---|---|
 | `workspace.json` | `version: 1`; `{ panes: [{ id, sandbox, agent, display_name, mode, model, project, branch, project_clone, created }], focused, zoomed, hidden, project?, created_sandboxes?, layout?, drawer_width? }` (`layout`: `"tabs"` (default) or `"grid"`, the Workspace layout — a file without it opens in Tabs; `drawer_width`: the side drawer's width in px set with the [panel splitter](#workspace-layouts), clamped to 260–560 on load and on save, absent (written only once the splitter is used) = 340; `project`: the toolbar's selected project, absent for "All projects"; `created_sandboxes`: `[{ name, ino, born_secs, born_nanos, started_at }]`, the sandboxes the app created with the fingerprint of their dir taken when they were created (inode, birth time — the inode change time where the platform has none — and `state.json`'s `started_at`), kept after their panes close and dropped once the dir is absent (checked on load and on every `/gc` scan) or the runtime says the sandbox is gone — the only sandboxes the app's `/gc` may remove, and only while every field still matches. All optional, so older files load unchanged; for a file without `created_sandboxes`, panes it marked `created` are fingerprinted from their current dir on load, when it exists and is readable). Written atomically (tmp + fsync + rename), debounced 250 ms, flushed on exit. A corrupt or unknown-version file is moved to `workspace.json.bak` and the app starts empty |
-| `sandbox-env/<sandbox>.json` | A sandbox's own environment variables, env file and creation request (see [Environment variables](#environment-variables)); no secret values; deleted with the sandbox |
-| `secrets.vault`, `secrets.key`, `secrets.lock` | The [encrypted secret store](#secret-store): provider key values and secret environment variables (XChaCha20-Poly1305), its 32-byte key, and the lock file that serializes writers; all 0600, the `desktop/` directory 0700 |
+| `sandbox-env/<sandbox>.json` | Version 2: the store entries a sandbox picks and the defaults it excludes, its env file and creation request (see [Environment variables](#environment-variables)); no values; deleted with the sandbox. Only sandboxes created in the app have one |
+| `store.migrating`, `store.migrated` | The [move into the stores](#moving-to-the-stores): its journal while it runs (ids and account names only) and the marker written once it is done |
+| `secrets.vault`, `secrets.key`, `secrets.lock` | The [encrypted secret store](#secret-store): provider key values and the Secrets store's values (XChaCha20-Poly1305), its 32-byte key, and the lock file that serializes writers; all 0600, the `desktop/` directory 0700 |
 | `secrets.migrated` | The one-time Keychain import's outcome (names imported and names that could not be read, never a value), 0600 |
 | `recent.json` | Recent projects, `[{ path, last_used_ms }]`, most recent first, at most 20; written on every successful create |
-| `settings.json` | The Settings page's choices, owned by the Rust core (`settings_get` / `settings_set(patch)`, a JSON merge patch where `null` resets a value): `{ version: 1, defaults: { agent, models: { <agent>: <model> }, cpus, memory_mb, timeout_secs, permissions, project: "last_used" \| "ask" }, keys: { import_login_shell, custom: [{ name, agents }] }, env: { vars: [{ name, value?, secret }] }, terminal: { font_size, scrollback, cursor_style, cursor_blink }, appearance: { theme, default_layout, theme_migrated }, shortcuts: { <action id>: <binding> \| null } }` (`keys.custom`: the provider keys added in Settings → Provider keys, names and agents only (empty `agents` = every agent), the value lives in the encrypted secret store; `shortcuts`: custom keyboard shortcuts, action id (`new-sandbox`, `focus-1`, …) → canonical binding such as `"Meta+Shift+KeyK"` or `null` (unbound); an action not listed keeps its default, unknown ids are kept and ignored, and a patch's `shortcuts` replaces the whole map; `env.vars`: the app-wide environment variables, a secret's value in the encrypted secret store, changed only through the env commands — a `settings_set` patch that would change them is `Conflict`). Never holds a secret. Written atomically (tmp + fsync + rename, mode 0600). Missing → built-in defaults; unreadable or corrupt → moved to `settings.json.bak` and the defaults are used; a newer `version` (written by a newer app) → the values this app knows are used, the file is never set aside or rewritten, Settings says "Settings were saved by a newer Nanosandbox — changes can't be saved here" and `settings_set` returns `Conflict`; unknown fields (top level or in a section) are kept and written back unchanged; a value of the wrong type or out of range (an unknown agent, a permission level `/add` does not take, …) falls back to its built-in value — each fallback is a notification (toast + bell) and a note on Settings → Sandboxes. `settings_set` rejects an invalid value (`Conflict`) and changes nothing |
+| `settings.json` | The Settings page's choices, owned by the Rust core (`settings_get` / `settings_set(patch)`, a JSON merge patch where `null` resets a value): `{ version: 1, defaults: { agent, models: { <agent>: <model> }, cpus, memory_mb, timeout_secs, permissions, project: "last_used" \| "ask" }, keys: { import_login_shell, custom: [{ name, agents }] }, env: { entries: [{ id, name, variable, value, default, changed_ms }] }, secrets: { entries: [{ id, name, variable, default, changed_ms }] }, terminal: { font_size, scrollback, cursor_style, cursor_blink }, appearance: { theme, default_layout, theme_migrated }, shortcuts: { <action id>: <binding> \| null } }` (`keys.custom`: the provider keys added in Settings → Provider keys, names and agents only (empty `agents` = every agent), the value lives in the encrypted secret store; `shortcuts`: custom keyboard shortcuts, action id (`new-sandbox`, `focus-1`, …) → canonical binding such as `"Meta+Shift+KeyK"` or `null` (unbound); an action not listed keeps its default, unknown ids are kept and ignored, and a patch's `shortcuts` replaces the whole map; `env.entries` / `secrets.entries`: the [Environment and Secrets stores](#environment-variables) — a Secret entry has no value here (it lives in the encrypted secret store as `secret:<id>`; one found here is dropped with a notice), changed only through the store commands, a `settings_set` patch that would change them is `Conflict`; earlier versions' `env.vars` is moved into them once and removed). Never holds a secret. Written atomically (tmp + fsync + rename, mode 0600). Missing → built-in defaults; unreadable or corrupt → moved to `settings.json.bak` and the defaults are used; a newer `version` (written by a newer app) → the values this app knows are used, the file is never set aside or rewritten, Settings says "Settings were saved by a newer Nanosandbox — changes can't be saved here" and `settings_set` returns `Conflict`; unknown fields (top level or in a section) are kept and written back unchanged; a value of the wrong type or out of range (an unknown agent, a permission level `/add` does not take, …) falls back to its built-in value — each fallback is a notification (toast + bell) and a note on Settings → Sandboxes. `settings_set` rejects an invalid value (`Conflict`) and changes nothing |
 
 Closing the app never kills sandboxes. On launch every saved pane waits
 ("Waiting for runtime") until the runtime answers; then a running sandbox
@@ -554,8 +555,8 @@ and the empty Workspace show it); Settings sits at its bottom.
 | Sandboxes (⌘2) | Every sandbox the runtime owns, lifecycle actions, [bulk delete](#bulk-delete), the detail drawer (Overview, Logs, Files, Snapshots, Env), and [Import sandbox.yml](#import-sandboxyml) |
 | Images | The shared image cache (Image / Tag / Size / Used by / Pulled). **Pull image** opens a dialog: an image reference (`ghcr.io/org/image:tag`; Docker Hub names like `alpine:3.20` work too), checked as you type (not empty, no spaces), then layers, bytes and a progress bar while it pulls; closing the dialog keeps the pull running; errors stay in the dialog. Pulls trust the OS certificate store (corporate CAs added to the macOS keychain or the Linux CA bundle work), falling back to the bundled Mozilla roots (`runtime/README.md`, "Registry TLS trust"). A running pull shows in its image's row (matched by the normalised reference, `alpine:3.19` ≡ `docker.io/library/alpine:3.19`): Pulled and the row actions give way to a short status (Resolving, Pulling 45 / 120 MB, Extracting), a progress bar and a Cancel pull icon button; a reference not yet listed gets a temporary row at the top that becomes the real row on success and goes away on failure or cancel (a notification says which). Row icon buttons pull again and remove; Remove and **Prune unused** ask in a danger dialog, which also shows the runtime's refusal; [bulk delete](#bulk-delete) skips images a sandbox uses. Needs the `images` capability |
 | Volumes | The host's volumes (`$NANOSB_HOME/volumes`; no sandbox needs to run): Name / Backing / Size·quota / Mounted in, with Browse (reveal the backing folder) and Remove icon buttons. The head shows "N volumes · size" after a successful read; a first read over 300 ms shows skeleton rows; nothing yet shows the empty state with **Create volume**; a failed read is an error banner with Retry (a [too-old runtime helper](#known-limitations) a warning banner). **Create volume** opens a dialog: Name (letters, digits, `. _ -`; a listed name is caught before sending), Backing *Managed* (the runtime owns the folder) or *Existing folder* (Choose folder; removing the volume leaves that folder in place), Quota (disabled: not supported in this build); errors stay in the dialog, success closes it with a "Volume … created" notification. Remove asks in a danger dialog; a volume a running sandbox mounts is refused there ([bulk delete](#bulk-delete) skips it). "Mounted in" reloads when a sandbox starts or stops |
-| Secrets | Secret **names** across every running sandbox (Name / Sandbox / Remove (x icon), with a confirm), Set secret opens a dialog (Sandbox, Secret name, Secret value as a password field; Enter sends, Esc closes; on success it closes, clears the value and notifies, a failure is notified and keeps the dialog open). Secrets live in a running sandbox's memory and are lost when it stops; new sandboxes read provider keys through [Settings → Provider keys](#settings) (app environment, login shell, secret store). With no running sandbox the page says so and Set is disabled. Needs the `secrets` capability. A sandbox that cannot list its secrets is reported by name. [Bulk delete](#bulk-delete) removes several names at once |
-| Environment | The app-wide [environment variables](#environment-variables) every new sandbox starts with: Name / Value (a secret shows a lock and `••••••••`, never its value) / Type (Secret / Plain), *Edit* and *Delete* icon buttons, **Import .env file**, **Add variable** and [bulk delete](#bulk-delete). The head says "N variables · M secret"; with none the page says so and offers the two actions |
+| Secrets | The store of secret values (see [Environment variables](#environment-variables)): Name / Variable / the mask (*Value missing* when the secret store lacks it) / **Default** switch / **Used by** (a count, the sandboxes in its tooltip) / *Edit* and *Delete* icon buttons; **Import .env file**, **Add secret** and [bulk delete](#bulk-delete). The head says "N secrets · M default". Values are write-only. Provider keys stay in [Settings → Provider keys](#settings) |
+| Environment | The store of plain variables: the same table with the value shown, **Import .env file**, **Add variable** and [bulk delete](#bulk-delete). The head says "N variables · M default" |
 | Settings (gear) | [Settings](#settings): Sandboxes, Provider keys, Runtime & storage, Terminal & appearance, Keyboard shortcuts, About — a sub-navigation with *Find a setting* and one section at a time |
 
 ### Bulk delete
@@ -580,7 +581,7 @@ for the controls):
   selected row is in use nothing is asked; an info notification says why.
 - The rows go one after another through single-item commands
   (`sandbox_stop_and_remove`, `image_remove` without force, `volume_remove`,
-  `secret_remove`, `env_var_delete`): no protocol verb of its own, and a failure never stops
+  `store_delete` with one id): no protocol verb of its own, and a failure never stops
   the rest.
 - A sandbox is never removed while its VM may still run: the runtime's
   `stop` only asks for a shutdown and its `remove` deletes the sandbox
@@ -846,47 +847,87 @@ Every choice is saved by the Rust core to `settings.json` (see
 
 #### Environment variables
 
-Where a new sandbox's environment comes from, later wins
-(`new_agent::agent_env`):
+The **Secrets** and **Environment** pages are two **stores** of reusable
+entries (`desktop/src-tauri/src/entry_store.rs`). An entry has a **Name**
+(unique in its store, at most 128 characters), the **Variable** it sets
+(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`, not PATH, HOME, USER, SHELL, TERM, LANG,
+PWD, TMPDIR, LD_*, DYLD_*, NANOSB_* or KRUN_*; it copies the Name while the
+Name is a valid variable name), a **Value** (≤ 32 KiB, no NUL; Environment:
+plain and shown; Secrets: write-only, in the encrypted secret store) and
+**Default for all sandboxes**. A default reaches every sandbox the app
+creates or recreates; any other entry is only stored until a sandbox picks
+it. Two entries for the same Variable can both be stored (a work and a
+personal `OPENAI_API_KEY`), and the rules keep one per sandbox: two defaults
+never set the same Variable (switching the second on is refused, naming the
+first), ticking an entry for a sandbox unticks every other entry for its
+Variable there, and editing an entry's Variable so that a sandbox would pick
+two entries for one Variable is refused, naming the sandboxes. Turning an
+entry into a default while a sandbox picks another entry for that Variable
+is allowed: the pick wins for that sandbox, whose picker shows the default
+unticked.
 
-1. **App-wide variables** (the Environment page).
+Where a new sandbox's environment comes from, later wins
+(`new_agent::agent_env`, layers by how an entry reaches the sandbox):
+
+1. **Default entries** the sandbox uses (both stores).
 2. **Provider keys** the agent accepts, and the keys you added for it (the
    resolver: app environment → login-shell import → secret store).
 3. **The sandbox's env file** (`--env-file`, *Load .env file* in the sheet;
    see *Env file format* below).
-4. **The sandbox's own variables** (the sheet's *Environment* section,
-   `NewAgentReq.env`; later the [sandbox panel](#sandbox-panel)'s Env sheet).
+4. **Picked entries** (both stores): how a sandbox uses the work
+   `OPENAI_API_KEY` over a provider key.
 5. **`--use-env` picks** (explicit, highest).
 
-The **Environment** page (rail, after Secrets) lists the app-wide variables:
-a checkbox, Name, Value (a secret shows a lock and `••••••••`, never its
-value; a secret whose stored value is gone says *Value missing*), Type
-(*Secret* / *Plain*) and the *Edit* and *Delete* icon buttons; the head says
-"N variables · M secret" and holds **Import .env file** and **Add
-variable** (and the [bulk delete](#bulk-delete) bar while rows are ticked).
-*Add variable* and *Edit* open a dialog: Name
-(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`, not PATH, HOME, USER, SHELL, TERM, LANG,
-PWD, TMPDIR, LD_*, DYLD_*, NANOSB_* or KRUN_*), Value (≤ 32 KiB, no NUL; a
-password field once *Secret* is on; on *Edit* of a secret, blank keeps its
-value) and a *Secret* switch. *Import .env file* opens a file picker, then a
-preview dialog: every variable found (see *Env file format* below; files over
-256 KiB are refused) with *Secret* (on by default for names containing KEY,
-TOKEN, SECRET, PASS, PWD, CREDENTIAL, AUTH or PRIVATE — their values stay in
-Rust, the file is read again on save) and *Add*, a name that exists already
-with *Keep* | *Replace*, and the lines it skips with the reason. *Delete* and
-bulk delete ask first in the kit's danger dialog; every result is a
-[notification](#notifications). The dialogs are `nsb-env-editor`'s
-(`dialogs-only`), so the page, the sheet and the sandbox panel check names and
-values the same way. With no variables the page says "No variables yet. Every
-new sandbox starts with the variables you add here." and offers the two
-actions.
+The store pages (`nsb-store-page`; `nsb-secrets` and `nsb-environment` are it
+with `kind` set) list the entries: a checkbox, Name, Variable, Value
+(Environment: the value; Secrets: a lock and `••••••••`, or *Value missing*
+when the secret store lacks it — never a value), **Default** (a switch that
+saves at once; a refusal is a notification and the switch goes back),
+**Used by** (how many sandboxes use it, their names in the tooltip; `—` for
+none) and the *Edit* and *Delete* icon buttons. The head says "N secrets ·
+M default" (or "N variables · …") and holds **Import .env file** and **Add
+secret** / **Add variable** (and the [bulk delete](#bulk-delete) bar while
+rows are ticked). *Add* and *Edit* open the store dialog
+(`nsb-store-dialog`): Name, Variable, Value (Secrets: a password field;
+blank on *Edit* keeps the value) and *Default for all sandboxes*; it saves
+through `store_save`, closes and notifies "<name> added" / "<name> saved",
+and keeps a refusal inside. *Import .env file* opens a file picker, then a
+preview (`nsb-env-editor`): every variable found (see *Env file format*
+below; files over 256 KiB are refused) with **Secret** — on for names
+containing KEY, TOKEN, SECRET, PASS, PWD, CREDENTIAL, AUTH or PRIVATE: the
+row goes to Secrets and its value stays in Rust (the file is read again on
+save); off, it goes to Environment — and *Add*, or *Keep* | *Replace* for a
+Name the chosen store has, and the lines it skips with the reason. Imported
+entries are not defaults. *Delete* and bulk delete ask first in the kit's
+danger dialog; when sandboxes use what goes, it names them and says they
+lose it at their next recreate (they are marked pending). Every result is a
+[notification](#notifications). With no entries the page says "No secrets
+yet. Add one here and choose it for a sandbox, or make it a default for
+all." (or "No variables yet. …").
 
-The New sandbox sheet's **Environment** section shows the sandbox's own
-variables (*Add variable*, *Edit*, *Delete*; a secret is masked), *Load .env
-file* (kept as the sandbox's env file and read when it starts; its names join
-the list it inherits) and the app-wide variables it inherits, collapsed to a
-count. The same `nsb-env-editor` component (`desktop/src/components`) is the
-sandbox panel's editor.
+**Choosing per sandbox.** The New sandbox sheet's **Environment** row and the
+sandbox panel's Env sheet are one picker (`nsb-entry-picker`) with two
+groups, **Secrets** and **Environment**: every entry as a row with a
+checkbox, Name, Variable and the value (a secret masked), defaults ticked
+and tagged `default`. Ticking an entry unticks the other entries for its
+Variable and says "Replaces <name> for this sandbox" under it; unticking a
+default excludes it for this sandbox. *New secret* / *New variable* open the
+store dialog and tick the new entry. *Load .env file* / *Remove* set the
+sandbox's env file (read when it starts). The sheet's Create sends the
+picks (`NewAgentReq.picks`, entry ids); the sheet's row of `--use-env` key
+names is **Provider keys** (it was *Secrets*). The picker's instant feedback
+mirrors `entry_store::{effective, tick}` in `desktop/src/entry-picks.ts`;
+Rust stays authoritative.
+
+**Which sandboxes.** Defaults and picks apply to sandboxes created or
+recreated from the app: they have a `sandbox-env/<sandbox>.json` (or their
+create is running in the app). A TUI, CLI or Import sandbox.yml sandbox gets
+none of them: its panel Env sheet, its drawer Env tab and `/env` say "This
+sandbox wasn't created in the app. Its variables come from where it was
+started." (`SandboxEnv.managed` is `false`, with no entries), and
+`/env KEY=VALUE` refuses with "This sandbox wasn't created in the app, so
+its variables can't be changed here." and creates nothing. *Used by* and the
+delete confirm count only sandboxes with a file.
 
 **Env file format.** A sandbox's env file and an imported `.env` file are
 read by one parser (`env_vars::parse_dotenv`). A sandbox's env file keeps the
@@ -909,31 +950,68 @@ quote, a value over 32 KiB) is no longer skipped silently: creating or
 recreating the sandbox, and setting the file, are refused with the line
 numbers and reasons (never the values).
 
-Storage. App-wide variables are `settings.json` `env.vars`
-(`[{ name, value?, secret }]`, the value only when not secret). A sandbox's
-own variables are `$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`
-(`{ version: 1, vars: [{ name, value?, secret }], env_file?, pending, changed_ms, request }`:
-`request` is the New sandbox request it was created from, without variables,
-so it can be recreated; `pending` = changed since; `changed_ms` = when the
-panel last changed it), written atomically with mode 0600 when the sandbox is
-created. Variables saved in a sandbox's panel while it is still starting (or
-being recreated) are kept and stay pending, since the sandbox did not get
-them; anything older in the file was left by an earlier sandbox of the same
-name and is replaced. A secret's value lives only in the app's
-[encrypted secret store](#secret-store): account `env:<NAME>` for an
-app-wide variable, `sandbox:<sandbox>:<NAME>` for a sandbox's own. The file
-and its secret-store entries are deleted with the sandbox (`/kill`, `/destroy`,
-Remove, *Remove stopped*, `/gc`).
+Storage. Environment entries are `settings.json` `env.entries`
+(`[{ id, name, variable, value, default, changed_ms }]`); Secret entries are
+`secrets.entries` (`[{ id, name, variable, default, changed_ms }]`, no
+value): the value lives only in the [encrypted secret store](#secret-store)
+under account `secret:<id>`. `id` is a stable random id (16 hex
+characters), so renaming an entry keeps every sandbox's reference;
+`changed_ms` rises when the value, Variable or default changes. A sandbox's
+choices are `$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`
+(`{ version: 2, picks: { picked: [id], excluded: [id] }, env_file?, pending,
+changed_ms, picks_changed_ms, applied_ms, request }`): it uses every default
+whose id is not in `excluded` plus every entry in `picked` (a default added
+later reaches it at its next recreate); `request` is the New sandbox request
+it was created from, without picks, so it can be recreated; `pending` =
+changed since; `changed_ms` = when the panel last changed it;
+`picks_changed_ms` = when its picks last changed; `applied_ms` = when the
+create or recreate it runs from started. The file is written atomically with
+mode 0600 when the sandbox is created. Picks saved in a sandbox's panel
+while it is still starting (or being recreated) are kept and stay pending,
+since the sandbox did not get them; anything older in the file was left by
+an earlier sandbox of the same name and is replaced. The file is deleted
+with the sandbox (`/kill`, `/destroy`, Remove, *Remove stopped*, `/gc`);
+the entries stay in their stores. An older app refuses a version 2 file
+(it says it was saved by a newer Nanosandbox).
 
-Commands: `env_vars_get`, `env_var_set(name, value?, secret)` (`value: null`
-on an edit keeps the stored value), `env_var_delete(name)`,
-`env_import_preview(path, sandbox?)`, `env_import_apply(path, picks)`;
-per sandbox `sandbox_env_get(name)` (own and inherited rows, each with its
-source), `sandbox_env_set(name, var)`, `sandbox_env_delete(name, key)`,
-`sandbox_env_file_set(name, path?)`, `sandbox_env_import_apply(name, path,
-picks)` and `sandbox_recreate(name)`. `SandboxEnv.recreate_blocked` is why
-Apply and recreate would be refused up front (below), or `null`; the panel
-disables the button with it as the tooltip.
+Commands: `store_list(kind)` (the entries, each with its *Used by*, and the
+secret store's name), `store_save(kind, input)` (add with `id: null`, or
+edit; a Secret's `value: null` keeps it), `store_delete(kind, ids)`,
+`store_import_preview(path)`, `store_import_apply(path, picks)`; per
+sandbox `sandbox_env_get(name)` (every entry with `ticked`, its env file,
+`pending`, `changed_since_start`, `managed`), `sandbox_picks_set(name,
+picks)`, `sandbox_env_file_set(name, path?)` and `sandbox_recreate(name)`.
+`SandboxEnv.recreate_blocked` is why Apply and recreate would be refused up
+front (below), or `null`; the panel disables the button with it as the
+tooltip. The panel says **Changed since start** when an entry the sandbox
+uses was edited after it started (`changed_ms` > `applied_ms`).
+
+#### Moving to the stores
+
+Earlier versions kept app-wide variables (`settings.json` `env.vars`, a
+secret's value under `env:<NAME>`) and each sandbox's own variables
+(`sandbox-env/<sandbox>.json` version 1 `vars`, a secret's value under
+`sandbox:<sandbox>:<NAME>`), and pushed Secrets into running sandboxes
+through the runtime. The first launch of this version moves them once
+(`entry_migrate.rs`), after the one-time Keychain import: an app-wide
+variable becomes an entry of the matching store named after it, default on
+(its secret value moved to `secret:<id>`); a sandbox's own variable becomes
+an entry, default off, picked by that sandbox — sandboxes with the same
+Variable and value share one entry, different values get `<VARIABLE>
+(<sandbox>)`. Every sandbox keeps exactly the variables it had. Writes go in
+order: a journal `store.migrating` (ids and account names only), the secret
+values, `settings.json` (entries added, `env.vars` removed; it stays
+`version: 1`), each sandbox file as version 2, the old accounts deleted, and
+last the marker `store.migrated`. A failure puts the old data back and is a
+notification ("Could not move your environment variables into Secrets and
+Environment: … Nothing was changed; the app tries again next launch"); after
+a crash the next launch finishes or undoes it from the journal. A moved
+secret whose value the secret store did not have is still an entry and the
+notice says "N moved secrets had no stored value; set them again on the
+Secrets page". After the move the Keychain import no longer looks for
+`env:*` / `sandbox:*:*` accounts. **Downgrading the app after the move is
+not supported**: an older app sees no app-wide variables and refuses the
+version 2 sandbox files.
 
 Changing a running sandbox's variables. The runtime's `restart` re-boots the
 sandbox's stored config, which cannot take a new environment, so a change is
@@ -1047,22 +1125,29 @@ and nothing is recreated); an old supervisor still running after 15 s gives
 "The old sandbox is still stopping. Try Apply and recreate again in a
 moment." (the pane shows it; the saved variables stay pending); the create's
 progress and failure show on the pane and in the notifications.
-`/env KEY=VALUE` saves a secret variable of the pane's sandbox the same way.
+`/env KEY=VALUE` saves a secret for the pane's sandbox the same way: it never
+edits a shared entry, but adds a Secret entry (not a default) for `KEY`,
+named `KEY` or `KEY (<sandbox>)` when that Name is taken, picks it for the
+sandbox (unticking any other entry for `KEY` there) and says "Saved. Applies
+when you recreate the sandbox."; typed again it updates that entry while
+only this sandbox uses it.
 
-Security: no DTO carries a secret's value (`EnvInput`, the only type with
-one, drops it when serialized and never prints it); nothing logs one; no file
-holds one (`settings.json` drops a secret's value it finds, with a notice).
+Security: no DTO toward the WebView carries a secret's value (`EntryInput`,
+the only type with one, travels the other way, drops it when serialized and
+never prints it); nothing logs one; no file holds one (`settings.json` drops
+a Secret entry's value it finds, with a notice).
 An import's preview withholds the values of secret-looking rows (their
 names contain KEY, TOKEN, SECRET, PASS, PWD, CREDENTIAL, AUTH or PRIVATE) and
 reads the file again in Rust on save; **the values of the other rows are sent
 to the WebView** so the preview can show them — a secret under an ordinary
-name is shown there until it is marked *Secret*. Tests use the
+name is shown there until it is switched to *Secret*. Tests use the
 in-memory store and temp dirs only.
 
 #### Secret store
 
-Provider key values and secret environment variables (app-wide `env:<NAME>`,
-per sandbox `sandbox:<sandbox>:<NAME>`) live in the app's own encrypted store
+Provider key values and the Secrets store's values (account `secret:<id>`;
+earlier versions' `env:<NAME>` / `sandbox:<sandbox>:<NAME>` are moved there
+once, see [Moving to the stores](#moving-to-the-stores)) live in the app's own encrypted store
 (`desktop/src-tauri/src/vault.rs`), never in the OS keychain and never in a
 plain file. The app never asks for a password or shows a system prompt for it.
 
@@ -1098,8 +1183,9 @@ plain file. The app never asks for a password or shows a system prompt for it.
   `keyring` crate). Earlier versions kept these values in the macOS Keychain
   / Linux Secret Service (service `ai.nanosandbox.desktop`). On the first
   launch with the new store the app reads, in the background, every account
-  it knows about — the catalog's and the added provider key names, every
-  secret app-wide variable in `settings.json`, every secret in
+  it knows about — the catalog's and the added provider key names, and,
+  before the [move to the stores](#moving-to-the-stores), every secret
+  app-wide variable in `settings.json` and every secret in version 1
   `sandbox-env/*.json` — and copies the ones the store does not hold yet
   (macOS may ask one last time for each entry). The keychain is read with no
   store lock held, so the app keeps reading and saving secrets while a prompt
@@ -1282,15 +1368,17 @@ splitter's 260–560 px:
   headless pane, "Headless sandboxes have no shell"). Under 300 px the
   bar shows icons only, each with an `nsb-tooltip` and an accessible name.
 
-The **Env sheet** hosts `nsb-env-editor` (`nsb-panel-env`): the sandbox's own
-variables editable (`sandbox_env_set` / `sandbox_env_delete`, *Import .env
-file* → `env_import_preview` + `sandbox_env_import_apply`, *Remove* of the env
-file → `sandbox_env_file_set`), the app-wide and env-file variables it
-inherits read-only. A secret's value goes to the secret store and never comes
-back. Saved changes apply when the sandbox is recreated: the editor shows
-"Saved. Applies when you recreate the sandbox." with **Apply and recreate**
-(`sandbox_recreate`, confirmed first; the Workspace then focuses the new
-pane). Every outcome is a [notification](#notifications).
+The **Env sheet** (`nsb-panel-env`) is the [sandbox picker](#environment-variables)
+(`nsb-entry-picker`) on what the sandbox uses: a tick is saved at once
+(`sandbox_picks_set`) and applies when the sandbox is recreated — the sheet
+says "Saved. Applies when you recreate the sandbox." with **Apply and
+recreate** (`sandbox_recreate`, confirmed first; the Workspace then focuses
+the new pane; off with the reason under it when it can't run), and
+**Changed since start** when an entry it uses was edited after it started.
+*Load .env file* / *Remove* set or clear its env file
+(`sandbox_env_file_set`). A failed save is a [notification](#notifications)
+and the ticks go back. The **Env N** count is the number of variables it
+uses. A sandbox the app did not create shows a note instead of the picker.
 
 ### Project as: Git repo or Folder
 
@@ -1586,7 +1674,7 @@ button confirms (`desktop/src/components/confirm-dialog.ts`
 | `/agent list`, `/agent show <name>` | Registry agents (table) / one agent's facts, skills, MCPs and prompt (first 300 characters) |
 | `/focus`, `/close`, `/open`, `/zoom`, `/copy`, `/reconnect` | Pane layout and terminal, as in the TUI |
 | `/kill [n]` | Confirm, then kill the sandbox and tear down its project clone |
-| `/env [KEY=VALUE]` | List (masked) the pane's sandbox's own variables / save `KEY` as a secret variable of it: "Saved. Applies when you recreate the sandbox." ([Environment variables](#environment-variables)) |
+| `/env [KEY=VALUE]` | List (masked) the variables the pane's sandbox uses from the stores / add a Secret entry for `KEY` picked by this sandbox: "Saved. Applies when you recreate the sandbox." A sandbox the app did not create is refused ([Environment variables](#environment-variables)) |
 | `/theme [name]` | `dark` / `light` / `system` (the TUI's `nanosandbox`, `nanosandbox-light` map to dark / light) |
 | `/branches`, `/diff [--stat]`, `/status` | The project's `nanosb/*` branches and review refs, the agent's diff, the clone's changed files |
 | `/sync` | Auto-sync state, notify-on-commit and the clone branch. Default from `[gitsync]` in `~/.nanosandbox/config.toml` |
@@ -1760,6 +1848,11 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
 
 ## Known limitations
 
+- **No downgrade after the move to the stores.** Once a launch has moved
+  earlier variables into Secrets and Environment
+  ([Moving to the stores](#moving-to-the-stores)), an older app sees no
+  app-wide variables and refuses the version 2 `sandbox-env` files. Say so in
+  the release notes of the version that ships the stores.
 - **`/gc` saves leftover clones without their branch name.** The desktop's
   `/gc` removes sandbox state folders; their project clones are then saved by
   the next launch's reconcile, which no longer knows the sandbox's

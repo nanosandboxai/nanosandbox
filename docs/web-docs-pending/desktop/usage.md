@@ -187,10 +187,16 @@ tab):
   panel is narrower than 300 px the bar shows icons only; hover one for its
   name.
 
-**Env** lists the sandbox's own variables, which you can add, edit, delete or
-import from a `.env` file, and, collapsed, the app-wide ones it inherits
-(read-only). A change is saved at once and applies when the sandbox is
-recreated: the sheet says so and offers *Apply and recreate*.
+**Env** shows every entry of the Secrets and Environment pages with a
+checkbox: the ones this sandbox uses are ticked (defaults come ticked; untick
+one to leave it out of this sandbox). Ticking an entry unticks any other
+entry that sets the same variable. *New secret* / *New variable* add an
+entry and tick it; *Load .env file* sets the sandbox's env file. A change is
+saved at once and applies when the sandbox is recreated: the sheet says so
+and offers *Apply and recreate*. *Changed since start* means an entry it uses
+was edited after it started. A sandbox started from the TUI, the CLI or a
+`sandbox.yml` isn't managed by the app: its Env sheet says "This sandbox
+wasn't created in the app. Its variables come from where it was started."
 
 Drag the line between the panes and the panel to make the panel wider or
 narrower (260 to 560 px, at most half the window's Workspace); with the line
@@ -244,15 +250,18 @@ one past 200 MB of top-level files in all is left out, and a notification
 names each with the reason. If a stopped sandbox's clone was removed, *Restart* says "This
 sandbox's project clone was removed; recreate the sandbox." 
 
-Its **Environment** section sets variables for this sandbox only: *Add
-variable* (name, value and a *Secret* switch — a secret is kept in the
-app's encrypted secret store and never shown again) and *Load .env file* (the file stays where it
-is and is read when the sandbox starts). It also lists, collapsed, the
-app-wide variables from the Environment page the sandbox inherits. Your
-own variables are not part of the `/add` line.
+Its **Environment** section chooses which entries of the Secrets and
+Environment pages this sandbox uses: defaults come ticked, any other entry
+can be ticked, and ticking one unticks any other entry for the same variable
+("Replaces … for this sandbox"). *New secret* / *New variable* add an entry
+to its page and tick it; *Load .env file* sets an env file (it stays where it
+is and is read when the sandbox starts). The choices are not part of the
+`/add` line. The row of key names passed from your environment
+(`--use-env`) is called **Provider keys**.
 
 Changing a running sandbox's variables (its panel, or `/env KEY=VALUE` in the
-palette) saves them — "Saved. Applies when you recreate the sandbox." —
+palette, which adds a secret named `KEY` for this sandbox and never changes a
+shared entry) saves them — "Saved. Applies when you recreate the sandbox." —
 and *Apply and recreate* applies them: after you confirm, the sandbox stops
 and is created again with the same name, agent, model, resources, project
 and branch, in the same pane. Its terminal session restarts; its project
@@ -304,7 +313,8 @@ row opens the drawer:
 - **Files** — browse and preview (up to 1 MiB); drag and drop or *Upload* to
   copy host files in (symlinks are skipped, 100 MB per file);
 - **Snapshots** — create, restore, fork, remove;
-- **Env / Secrets** — names only; values only ever go into the runtime.
+- **Env** — the variables the sandbox uses from the Secrets and Environment
+  pages (secret values are never shown), and its env file.
 
 Tabs the runtime does not support are hidden. *Open terminal* sends the
 sandbox to the Workspace.
@@ -353,31 +363,42 @@ to restart the helper.
 
 ## Secrets
 
-The **Secrets** page lists the names of the secrets in every running sandbox
-(never their values). *Set secret* opens a dialog where you pick a running sandbox and type the
-name and value (the value is cleared once sent); *Remove* (the x) removes one after a confirm. Secrets live
-in a running sandbox's memory and are lost when it stops; new agents read
-provider keys from Settings → Provider keys instead (the app's secret store, its
-environment or your login shell). With no sandbox running
-there is nothing to list and *Set secret* is disabled.
+The **Secrets** page is the store of your secret values: API keys, tokens and
+passwords you define once and reuse. Each entry has a **Name** (its label,
+e.g. `work-openai`), the **Variable** it sets (e.g. `OPENAI_API_KEY`), a value
+kept in the app's encrypted secret store and never shown again, and
+**Default**: on, every sandbox the app creates gets it; off, it is only
+stored until you tick it for a sandbox (in the New sandbox sheet or the
+sandbox's Env sheet). *Used by* shows how many sandboxes use it (hover for
+their names). *Add secret* and *Edit* open a dialog (Name, Variable, Value,
+*Default for all sandboxes*); when you edit, leaving the value blank keeps
+it. You can store two entries for the same variable (a work and a personal
+key) and choose one per sandbox; only one default may set a variable.
+Changing a value changes it for every sandbox that uses it, from its next
+recreate. Deleting an entry that sandboxes use asks first and names them.
+Provider keys stay in Settings → Provider keys.
 
 ## Environment
 
-The **Environment** page (the braces icon in the rail, after Secrets) holds the
-variables every new sandbox starts with. Its table shows each variable's name,
-its value (a secret shows a lock and `••••••••`, never its value) and whether
-it is *Secret* or *Plain*, with *Edit* and *Delete* buttons on each row.
-*Add variable* takes a name (letters, digits and `_`; names such as `PATH`,
-`HOME` or `NANOSB_*` are refused), a value (up to 32 KiB) and *Secret* (the
-value goes to the encrypted secret store and is shown as `••••••••` from then
-on; when you edit a secret, leaving the value blank keeps it). *Import .env
-file* reads a `.env` file (`KEY=VALUE`, `export KEY=…`, comments, quotes; up
-to 256 KiB) and shows what it found first: you choose which variables to add,
-which are secret, and for a name you already have, *Keep* or *Replace*; lines
-it cannot read are listed with the reason. *Delete* asks first; tick several
-rows to delete them at once (see *Bulk delete*). When a name is set in several
-places, the later one wins: app-wide variables, provider keys, the sandbox's
-env file, the sandbox's own variables, `--use-env`.
+The **Environment** page (the braces icon in the rail, after Secrets) is the
+same kind of store for plain variables: Name, Variable, the value (shown),
+*Default* and *Used by*, with *Edit* and *Delete* on each row. Variable names
+are letters, digits and `_` (names such as `PATH`, `HOME` or `NANOSB_*` are
+refused) and values up to 32 KiB. *Import .env file* (on both pages) reads a
+`.env` file (`KEY=VALUE`, `export KEY=…`, comments, quotes; up to 256 KiB)
+and shows what it found first: a variable whose name looks secret (it
+contains KEY, TOKEN, SECRET, PASS…) goes to Secrets unless you switch it to
+plain; you choose which to add, and for a name you already have, *Keep* or
+*Replace*; lines it cannot read are listed with the reason. *Delete* asks
+first; tick several rows to delete them at once (see *Bulk delete*). When a
+variable is set in several places, the later one wins: default entries,
+provider keys, the sandbox's env file, the entries ticked for the sandbox,
+`--use-env`.
+
+The first launch of this version moves the variables of earlier versions
+into the two pages: app-wide variables become default entries, a sandbox's
+own variables entries ticked for that sandbox, so every sandbox keeps what it
+had. After that, going back to an older version of the app is not supported.
 
 ## Bulk delete
 
