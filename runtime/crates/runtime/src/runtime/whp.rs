@@ -234,6 +234,12 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
             let format: DiskFormat = format
                 .parse()
                 .map_err(|e: nanosb_win_vmm::VmError| Error::InvalidConfig(e.to_string()))?;
+            if format == DiskFormat::Vmdk && !m.readonly {
+                // libkrun opens VMDK through imago, which reads VMDK only.
+                return Err(Error::InvalidConfig(format!(
+                    "VMDK disk images mount read-only (libkrun has no VMDK write support): {target}"
+                )));
+            }
             l.disks.push(Disk {
                 path: host_path(&m.host_path)?,
                 read_only: m.readonly,
@@ -314,6 +320,47 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
         });
     }
     Ok(l)
+}
+
+/// The agent copy `exec-agent boot` keeps in the guest's tmpfs (`/.nanosb`).
+const GUEST_RELAY_AGENT: &str = "/.nanosb/exec-agent";
+
+/// The sidecar transport of a published port. Ports publish on the host's
+/// loopback only (`nanosb-win-net`: no LAN exposure, no firewall prompt).
+fn publish_protocol(pm: &crate::config::PortMapping) -> Result<Protocol> {
+    if let Some(addr) = pm.bind_address.as_deref().filter(|a| !a.is_empty()) {
+        let loopback = addr == "localhost"
+            || addr
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        if !loopback {
+            return Err(unsupported(&format!(
+                "publishing port {} on {addr} (Windows publishes on 127.0.0.1 only)",
+                pm.host_port
+            )));
+        }
+    }
+    match pm.protocol.to_ascii_lowercase().as_str() {
+        "tcp" | "" => Ok(Protocol::Tcp),
+        "udp" => Ok(Protocol::Udp),
+        other => Err(Error::InvalidConfig(format!(
+            "port {}: unknown protocol {other:?} (tcp or udp)",
+            pm.host_port
+        ))),
+    }
+}
+
+/// gvproxy DNS zones for the config's `dns_zones` (name -> IPv4 address).
+fn dns_zones(config: &SandboxConfig) -> Result<Vec<nanosb_win_net::DnsZone>> {
+    let mut names = Vec::new();
+    for (name, ip) in &config.network.dns_zones {
+        let ip: std::net::Ipv4Addr = ip.parse().map_err(|_| {
+            Error::InvalidConfig(format!("DNS zone {name}: {ip:?} is not an IPv4 address"))
+        })?;
+        names.push((name.as_str(), ip));
+    }
+    names.sort();
+    Ok(nanosb_win_net::dns_zones_for(names))
 }
 
 /// Guest environment: the config's variables plus what the libkrun driver
@@ -468,8 +515,21 @@ impl WhpRuntime {
         if !is_root_user(config.user.as_deref()) {
             return Err(unsupported("running the workload as a non-root user"));
         }
-        // Fail at create, not at boot, on a mount that cannot be attached.
+        // Fail at create, not at boot, on a mount or a network setting that
+        // cannot be applied.
         mount_layout(&config.mounts, &[])?;
+        for pm in &config.network.port_mappings {
+            publish_protocol(pm)?;
+        }
+        dns_zones(config)?;
+        if config.network.enabled && config.network.scope != crate::config::NetworkScope::Any {
+            // gvproxy has no outbound filter; a scope it cannot enforce is an
+            // error, not a silent no-op.
+            return Err(unsupported(&format!(
+                "network scope '{:?}' (only 'any' is enforced)",
+                config.network.scope
+            )));
+        }
         if config.project.is_some() {
             return Err(unsupported("project mounts"));
         }
@@ -555,6 +615,10 @@ impl WhpRuntime {
             ConsoleMode::Pipes
         };
         spec.env = guest_env(&config, tty);
+        if config.network.enabled && !config.network.dns.is_empty() {
+            spec.env
+                .insert("NANOSANDBOX_DNS".into(), config.network.dns.join(","));
+        }
         if !layout.plans.is_empty() {
             spec.env.insert(
                 "NANOSB_MOUNTS".into(),
@@ -581,6 +645,11 @@ impl WhpRuntime {
                 run_dir.join("net"),
             ))
             .map_err(|e| Error::RuntimeNotAvailable(format!("gvproxy: {e}")))?;
+            for zone in dns_zones(&config)? {
+                gv.api().add_dns_zone(&zone).map_err(|e| {
+                    Error::SandboxCreationFailed(format!("DNS zone {}: {e}", zone.name))
+                })?;
+            }
             spec.net = Some(NetLink {
                 socket: gv.vm_link().to_path_buf(),
                 mac: nanosb_win_net::GUEST_MAC,
@@ -617,15 +686,12 @@ impl WhpRuntime {
 
         if let Some(gv) = &gvproxy {
             for pm in &config.network.port_mappings {
-                if !pm.protocol.eq_ignore_ascii_case("tcp") {
-                    warn!("port {}: only TCP forwards are supported", pm.host_port);
-                    continue;
-                }
-                gv.expose(pm.host_port, pm.container_port, Protocol::Tcp)
+                let proto = publish_protocol(pm)?;
+                gv.expose(pm.host_port, pm.container_port, proto)
                     .map_err(|e| {
                         Error::SandboxCreationFailed(format!(
-                            "forward 127.0.0.1:{} -> {}: {e}",
-                            pm.host_port, pm.container_port
+                            "forward 127.0.0.1:{} -> {} ({}): {e}",
+                            pm.host_port, pm.container_port, pm.protocol
                         ))
                     })?;
             }
@@ -733,19 +799,49 @@ impl super::VmDriver for WhpRuntime {
         port: u16,
         remote_host: &str,
     ) -> std::result::Result<(), String> {
-        if remote_host != nanosb_win_net::GUEST_IP.to_string() {
+        let guest = nanosb_win_net::GUEST_IP.to_string();
+        let loopback = matches!(remote_host, "127.0.0.1" | "localhost");
+        if remote_host != guest && !loopback {
             return Err(format!(
-                "forwarding to {remote_host} is not supported on Windows yet (only the guest)"
+                "forwarding to {remote_host} is not supported (the guest's address or its loopback)"
             ));
         }
-        let map = lock(&self.sandboxes);
-        let gv = map
-            .get(id)
-            .and_then(|sb| sb.gvproxy.as_ref())
-            .ok_or_else(|| format!("sandbox {id} has no network"))?;
-        gv.expose(port, port, Protocol::Tcp)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        let sock = {
+            let map = lock(&self.sandboxes);
+            let sb = map
+                .get(id)
+                .ok_or_else(|| format!("sandbox {id} not found"))?;
+            let gv = sb
+                .gvproxy
+                .as_ref()
+                .ok_or_else(|| format!("sandbox {id} has no network"))?;
+            gv.expose(port, port, Protocol::Tcp)
+                .map_err(|e| e.to_string())?;
+            sb.config.vsock_socket.clone()
+        };
+        if !loopback {
+            return Ok(());
+        }
+        // A server bound to the guest's loopback (an OAuth callback) is not
+        // reachable at the guest's address, where the sidecar delivers the
+        // connection: relay it inside the guest (exec-agent relay).
+        let sock = sock.ok_or_else(|| {
+            format!("sandbox {id} has no exec channel to relay to the guest's loopback")
+        })?;
+        let listen = format!("{guest}:{port}");
+        let target = format!("127.0.0.1:{port}");
+        let out = crate::exec::ExecClient::new(&sock)
+            .with_io_timeout(Duration::from_secs(10))
+            .exec(GUEST_RELAY_AGENT, &["relay", &listen, &target])
+            .map_err(|e| format!("start the guest relay: {e}"))?;
+        if out.exit_code != 0 {
+            return Err(format!(
+                "guest relay {listen} -> {target} exited {}: {}",
+                out.exit_code,
+                out.stderr.trim()
+            ));
+        }
+        Ok(())
     }
 
     fn guest_ip(&self, id: &str) -> Option<String> {
@@ -931,6 +1027,41 @@ mod tests {
         let mut m = Mount::virtiofs(tmp.path().to_path_buf(), "/x");
         m.disk_image = Some("vhdx".into());
         assert!(mount_layout(&[m], &[]).is_err());
+        let img = tmp.path().join("d.vmdk");
+        std::fs::write(&img, "").unwrap();
+        let mut m = Mount::virtiofs(img, "/x");
+        m.disk_image = Some("vmdk".into());
+        assert!(mount_layout(std::slice::from_ref(&m), &[]).is_err());
+        m.readonly = true;
+        assert!(mount_layout(&[m], &[]).is_ok());
+    }
+
+    #[test]
+    fn publish_is_tcp_or_udp_on_loopback() {
+        use crate::config::PortMapping;
+        let mut pm = PortMapping::tcp(8080, 80);
+        assert_eq!(publish_protocol(&pm).unwrap(), Protocol::Tcp);
+        pm.protocol = "UDP".into();
+        assert_eq!(publish_protocol(&pm).unwrap(), Protocol::Udp);
+        pm.bind_address = Some("127.0.0.1".into());
+        assert!(publish_protocol(&pm).is_ok());
+        pm.bind_address = Some("0.0.0.0".into());
+        assert!(publish_protocol(&pm).is_err());
+        pm.bind_address = None;
+        pm.protocol = "sctp".into();
+        assert!(publish_protocol(&pm).is_err());
+    }
+
+    #[test]
+    fn dns_zones_need_ipv4_addresses() {
+        let mut c = cfg();
+        c.network
+            .dns_zones
+            .insert("db.internal".into(), "10.0.0.7".into());
+        let z = dns_zones(&c).unwrap();
+        assert_eq!(z[0].name, "db.internal.");
+        c.network.dns_zones.insert("bad".into(), "nope".into());
+        assert!(dns_zones(&c).is_err());
     }
 
     #[test]

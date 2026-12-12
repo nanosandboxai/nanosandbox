@@ -1,0 +1,230 @@
+//! Networking of a real WHP microVM (WIN-46), through the helper: the guest
+//! reaches the internet over gvproxy, published TCP and UDP ports reach
+//! guest servers, DNS zones and DNS servers apply, and a host port is
+//! forwarded to a server bound to the guest's loopback (OAuth callbacks).
+//!
+//!   cargo build -p nanosb-cli --no-default-features --features runtime-host --bin nanosb --bin nanosb-runtime
+//!   cargo test -p nanosb-client --test windows_network_live -- --ignored --nocapture
+//!
+//! Needs the WHP support files (`NANOSB_DEPS_DIR`), the exec agent and
+//! internet access (image pull, `apk add socat`).
+#![cfg(windows)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+use nanosb_client::{SandboxBuilder, SandboxClient};
+use nanosb_protocol::{NetworkSpec, PortPublish};
+
+struct Daemon {
+    child: Child,
+    socket: PathBuf,
+    dir: PathBuf,
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn runtime_bin() -> PathBuf {
+    if let Some(p) = std::env::var_os("NANOSB_RUNTIME_BIN") {
+        return PathBuf::from(p);
+    }
+    let exe = std::env::current_exe().unwrap();
+    exe.parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("nanosb-runtime.exe")
+}
+
+fn start_daemon(tag: &str) -> Daemon {
+    let dir = std::env::temp_dir().join(format!("nsb-net-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("helper.sock");
+    let child = Command::new(runtime_bin())
+        .arg("serve")
+        .arg("--socket")
+        .arg(&socket)
+        .spawn()
+        .expect("spawn nanosb-runtime");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while SandboxClient::connect(&socket).is_err() {
+        assert!(Instant::now() < deadline, "helper never answered");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Daemon { child, socket, dir }
+}
+
+fn image() -> String {
+    std::env::var("NANOSB_TEST_IMAGE").unwrap_or_else(|_| "library/alpine:latest".into())
+}
+
+fn sh(sb: &nanosb_client::Sandbox, script: &str) -> (i32, String, String) {
+    let out = sb.exec("sh", &["-c", script]).expect("exec");
+    (out.exit_code, out.stdout, out.stderr)
+}
+
+/// Retry `f` until it returns `Some` or `secs` pass (guest servers start
+/// in the background).
+fn retry<T>(secs: u64, mut f: impl FnMut() -> Option<T>) -> Option<T> {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        if let Some(v) = f() {
+            return Some(v);
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+fn tcp_line(port: u16) -> Option<String> {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let mut line = String::new();
+    BufReader::new(&mut s).read_line(&mut line).ok()?;
+    let line = line.trim().to_string();
+    (!line.is_empty()).then_some(line)
+}
+
+#[test]
+#[ignore = "boots WHP microVMs"]
+fn publish_tcp_udp_dns_and_loopback_forward() {
+    let d = start_daemon("pub");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let pid = std::process::id();
+    // Ports unlikely to be taken on the test machine.
+    let (tcp_host, udp_host, oauth) = (
+        20000 + (pid % 5000) as u16,
+        26000 + (pid % 5000) as u16,
+        32000 + (pid % 5000) as u16,
+    );
+    let mut net = NetworkSpec::default();
+    net.publish.push(PortPublish {
+        host_port: tcp_host,
+        container_port: 8080,
+        protocol: "tcp".into(),
+        bind_address: Some("127.0.0.1".into()),
+    });
+    net.publish.push(PortPublish {
+        host_port: udp_host,
+        container_port: 5353,
+        protocol: "udp".into(),
+        bind_address: None,
+    });
+    net.dns_zones
+        .insert("db.nanosb.test".into(), "10.1.2.3".into());
+    let name = format!("wnet-{pid}");
+    let sb = client
+        .create_with(
+            SandboxBuilder::new(image())
+                .name(&name)
+                .memory_mb(1024)
+                .network(net),
+        )
+        .expect("create with publish");
+
+    // gvproxy link: the guest has its address and reaches the internet.
+    let (code, out, err) = sh(
+        &sb,
+        "ip -4 addr show eth0 && apk add -q socat && echo apk-ok",
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(out.contains("192.168.127.2"), "{out}");
+
+    // DNS zone served by gvproxy: the name and the names below it.
+    let (code, out, err) = sh(
+        &sb,
+        "nslookup db.nanosb.test 2>&1; nslookup api.db.nanosb.test 2>&1",
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.matches("10.1.2.3").count(), 2, "{out}");
+
+    // Published TCP: a guest server on all addresses.
+    let (code, _, err) = sh(
+        &sb,
+        "nohup socat TCP-LISTEN:8080,fork,reuseaddr SYSTEM:'echo tcp-ok' >/dev/null 2>&1 &",
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(retry(20, || tcp_line(tcp_host)).as_deref(), Some("tcp-ok"));
+
+    // Published UDP: an echo server.
+    let (code, _, err) = sh(
+        &sb,
+        "nohup socat UDP-LISTEN:5353,fork,reuseaddr EXEC:cat >/dev/null 2>&1 &",
+    );
+    assert_eq!(code, 0, "{err}");
+    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    udp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let echoed = retry(20, || {
+        udp.send_to(b"udp-ping", ("127.0.0.1", udp_host)).ok()?;
+        let mut b = [0u8; 64];
+        let (n, _) = udp.recv_from(&mut b).ok()?;
+        Some(String::from_utf8_lossy(&b[..n]).to_string())
+    });
+    assert_eq!(echoed.as_deref(), Some("udp-ping"));
+
+    // OAuth callback: a server bound to the guest's loopback only, reached
+    // from the host's 127.0.0.1 through the supervisor's expose_port.
+    let (code, _, err) = sh(
+        &sb,
+        &format!(
+            "nohup socat TCP-LISTEN:{oauth},bind=127.0.0.1,fork,reuseaddr SYSTEM:'echo callback-ok' >/dev/null 2>&1 &"
+        ),
+    );
+    assert_eq!(code, 0, "{err}");
+    let control = nanosb_client::sandbox_dir(&name).join("control.sock");
+    let mut s = nanosb_platform::local::LocalStream::connect(&control).expect("control socket");
+    writeln!(s, r#"{{"type":"expose_port","port":{oauth}}}"#).unwrap();
+    let mut resp = String::new();
+    BufReader::new(&mut s).read_line(&mut resp).ok();
+    assert!(resp.contains(r#""type":"ok""#), "expose_port: {resp}");
+    assert_eq!(
+        retry(20, || tcp_line(oauth)).as_deref(),
+        Some("callback-ok")
+    );
+
+    sb.stop(true).unwrap();
+    sb.remove(true).unwrap();
+}
+
+#[test]
+#[ignore = "boots WHP microVMs"]
+fn dns_servers_override_the_gateway() {
+    let d = start_daemon("dns");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let net = NetworkSpec {
+        dns: vec!["1.1.1.1".into(), "8.8.8.8".into()],
+        ..NetworkSpec::default()
+    };
+    let sb = client
+        .create_with(
+            SandboxBuilder::new(image())
+                .name(format!("wdns-{}", std::process::id()))
+                .memory_mb(1024)
+                .network(net),
+        )
+        .expect("create with dns");
+    let (code, out, err) = sh(
+        &sb,
+        "cat /etc/resolv.conf; nslookup example.com 1.1.1.1 >/dev/null && echo resolved",
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains("nameserver 1.1.1.1\nnameserver 8.8.8.8"),
+        "{out}"
+    );
+    assert!(!out.contains("192.168.127.1"), "{out}");
+    assert!(out.contains("resolved"), "{out}");
+    sb.stop(true).unwrap();
+    sb.remove(true).unwrap();
+}
