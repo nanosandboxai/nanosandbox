@@ -26,6 +26,7 @@ mod session;
 #[cfg(target_os = "linux")]
 mod vsock;
 mod wire;
+mod workspace;
 
 #[cfg(test)]
 mod tests;

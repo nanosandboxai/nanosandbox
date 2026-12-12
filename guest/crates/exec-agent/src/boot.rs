@@ -296,7 +296,7 @@ mod linux {
         }
         enter_workdir(a.workdir.as_deref());
         crate::apply_startup_config();
-        Ok(())
+        crate::workspace::seed_from_env().map_err(|e| format!("workspace: {e}"))
     }
 
     /// Entry point of `exec-agent boot`. Never returns.
