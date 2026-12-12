@@ -102,3 +102,6 @@ API) or `GOOGLE_API_KEY` (Vertex AI). With a key, the sandbox's
 `~/.gemini/settings.json` gets `security.auth.selectedType` (`gemini-api-key`,
 or `vertex-ai` for a `GOOGLE_API_KEY` alone) unless it already sets one, so
 Gemini CLI starts without its auth menu. A headless start always needs a key.
+An interactive `goose` panel with no provider set (`GOOSE_PROVIDER`) or saved
+in the sandbox's goose config opens `goose configure` first, then the session;
+headless Goose never runs `goose configure`.

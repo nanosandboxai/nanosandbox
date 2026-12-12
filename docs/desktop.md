@@ -781,7 +781,9 @@ Every choice is saved by the Rust core to `settings.json` (see
   fills `security.auth.selectedType` into the sandbox's
   `~/.gemini/settings.json` (`gemini-api-key`, or `vertex-ai` for a
   `GOOGLE_API_KEY` alone; never over a type already set, other settings
-  kept) so Gemini CLI starts without its auth menu. Names only cross IPC, never values. Below the keys, the
+  kept) so Gemini CLI starts without its auth menu. An interactive Goose pane
+  with no provider set or saved opens `goose configure` first, then the
+  session. Names only cross IPC, never values. Below the keys, the
   **Secret store** card: where the store is and how many values it holds,
   **Reset secret store** (danger confirm; deletes the vault and its key file,
   so every stored key and secret then shows *Missing*) and **Import from

@@ -618,6 +618,11 @@ their own in the sandbox (`oh-my-openagent` takes a provider key inside its UI),
 and none of the `oh-my-*` agents gets generated MCP or skills config (MCP/skills
 delivery is deferred for them).
 
+Interactive Goose with no provider (no `GOOSE_PROVIDER` in the environment and
+none saved in the sandbox's `~/.config/goose/config.yaml`) runs `goose configure`
+first, then `goose session`, instead of exiting with "No provider configured".
+Headless Goose never runs `goose configure`.
+
 Interactive Codex (0.171+) starts a background app server that it checks with
 `ps`. The base image installs `procps` for it (this ships with the next image
 release: agent images are rebuilt on release tags); until then, and on any image

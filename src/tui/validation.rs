@@ -1,10 +1,13 @@
 //! Pre-flight validation for `/add <agent>`.
 //!
 //! Every supported agent needs credentials or provider/model configuration
-//! before it can start. Without them the agent boots and immediately exits
-//! with code 1 — for example Goose prints
-//! `No provider configured. Run 'goose configure' first.` and exits 1, which
-//! the TUI surfaces as `agent exited with code 1`.
+//! before it can start. Without them an agent that cannot be set up inside
+//! the sandbox boots and immediately exits with code 1, which the TUI
+//! surfaces as `agent exited with code 1`. (Goose alone would print
+//! `No provider configured. Run 'goose configure' first.`; an interactive
+//! Goose panel therefore runs `goose configure` first when no provider is
+//! set or saved — see `AgentCommandBuilder` — and a headless one needs
+//! the keys.)
 //!
 //! However, most modern coding agents can be **signed in or set up inside the
 //! agent**: an OAuth / device flow, or a provider-key setup in the agent's own
@@ -252,7 +255,7 @@ pub fn agent_requirements(agent: &str) -> &'static [AgentRequirement] {
                 label: "Goose provider",
                 keys: &["GOOSE_PROVIDER"],
                 mandatory: true,
-                hint: "export GOOSE_PROVIDER=anthropic (or openai, google, openrouter), or run 'goose configure'",
+                hint: "export GOOSE_PROVIDER=anthropic (or openai, google, openrouter), or set it up in 'goose configure' (an interactive panel opens it when no provider is set)",
             },
             AgentRequirement {
                 label: "Goose model",

@@ -19,6 +19,15 @@ pub struct AgentCommand {
 /// Agent command builder.
 pub struct AgentCommandBuilder;
 
+/// The `sh -c` script interactive goose runs through (`"$@"` is
+/// `goose session`): `goose configure` first when no provider is set in
+/// the environment or saved in the sandbox's goose config.
+fn goose_interactive_script() -> String {
+    format!(
+        "if [ -z \"$GOOSE_PROVIDER\" ] && ! grep -qs '^GOOSE_PROVIDER:' {GUEST_HOME}/.config/goose/config.yaml; then goose configure; fi; exec \"$@\""
+    )
+}
+
 /// The `sh -c` script interactive codex runs through: `"$@"` is `codex` and
 /// its args; `--no-daemon` is appended when the guest has no `ps`.
 const CODEX_NO_PS_WRAPPER: &str =
@@ -335,7 +344,21 @@ impl AgentCommandBuilder {
         let mut args = Vec::new();
 
         if interactive {
-            args.push("session".to_string());
+            // With no provider configured `goose session` exits 1 ("No
+            // provider configured. Run 'goose configure' first."). Run
+            // `goose configure` first in that case: no `GOOSE_PROVIDER` in
+            // the environment and none saved in the sandbox's goose config
+            // (~/.config/goose persists per sandbox). Then the session.
+            return AgentCommand {
+                binary: "sh".to_string(),
+                args: vec![
+                    "-c".to_string(),
+                    goose_interactive_script(),
+                    "sh".to_string(),
+                    "goose".to_string(),
+                    "session".to_string(),
+                ],
+            };
         } else if !prompt.is_empty() {
             args.push("run".to_string());
             args.push("--text".to_string());
@@ -1161,7 +1184,38 @@ mod tests {
             Permissions::Default,
             None,
         );
-        assert_eq!(cmd.args, vec!["session".to_string()]);
+        assert_eq!(cmd.binary, "sh");
+        assert_eq!(
+            cmd.args,
+            vec![
+                "-c".to_string(),
+                goose_interactive_script(),
+                "sh".to_string(),
+                "goose".to_string(),
+                "session".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_goose_interactive_configures_only_without_a_provider() {
+        assert_eq!(
+            goose_interactive_script(),
+            r#"if [ -z "$GOOSE_PROVIDER" ] && ! grep -qs '^GOOSE_PROVIDER:' /home/developer/.config/goose/config.yaml; then goose configure; fi; exec "$@""#
+        );
+        // Headless never runs `goose configure`.
+        for prompt in ["", "do it"] {
+            let cmd = AgentCommandBuilder::build(
+                &AgentType::Goose,
+                prompt,
+                false,
+                false,
+                Permissions::Default,
+                None,
+            );
+            assert_eq!(cmd.binary, "goose");
+            assert!(!cmd.args.iter().any(|a| a.contains("configure")));
+        }
     }
 
     #[test]
@@ -1417,6 +1471,8 @@ mod tests {
         assert!(cmd.args.contains(&"--yolo".to_string()));
     }
 
+    const GOOSE_SCRIPT: &str = r#"if [ -z "$GOOSE_PROVIDER" ] && ! grep -qs '^GOOSE_PROVIDER:' /home/developer/.config/goose/config.yaml; then goose configure; fi; exec "$@""#;
+
     #[test]
     fn test_all_agents_interactive_and_headless_argv() {
         let cases: &[(AgentType, &str, &[&str], &str, &[&str])] = &[
@@ -1436,8 +1492,8 @@ mod tests {
             ),
             (
                 AgentType::Goose,
-                "goose",
-                &["session"],
+                "sh",
+                &["-c", GOOSE_SCRIPT, "sh", "goose", "session"],
                 "goose",
                 &["run", "--text", "do it"],
             ),
