@@ -41,14 +41,9 @@ fn paused_stop_drains_live() {
     let pid = read_state(&name).expect("state.json")["pid"]
         .as_i64()
         .expect("state.pid") as i32;
-    let ps = std::process::Command::new("ps")
-        .args(["-o", "state=", "-p", &pid.to_string()])
-        .output()
-        .expect("ps");
-    let ps_state = String::from_utf8_lossy(&ps.stdout).trim().to_string();
     assert!(
-        ps_state.starts_with('T'),
-        "VM process {pid} is not stopped after pause (ps state {ps_state:?})"
+        pid_suspended(pid),
+        "VM process {pid} is not stopped after pause"
     );
 
     // A graceful stop of a paused sandbox must still drain dockerd and finish
@@ -164,11 +159,23 @@ fn vmm_crash_reports_exit_code_live() {
         "state.pid must be the sandbox's internal-boot-vm process"
     );
 
-    let status = std::process::Command::new("kill")
-        .args(["-ABRT", &pid.to_string()])
+    // The VMM dies on its own, as a crash does. Unix: SIGABRT, recorded as
+    // 128 + 6. Windows has no signal deaths: the process ends with the code
+    // it was terminated with (`taskkill /F`: 1), which the supervisor
+    // records as is.
+    #[cfg(unix)]
+    let (killer, args, expected) = ("kill", vec!["-ABRT".to_string(), pid.to_string()], 134);
+    #[cfg(windows)]
+    let (killer, args, expected) = (
+        "taskkill",
+        vec!["/F".to_string(), "/PID".to_string(), pid.to_string()],
+        1,
+    );
+    let status = std::process::Command::new(killer)
+        .args(&args)
         .status()
         .expect("kill");
-    assert!(status.success(), "kill -ABRT {pid} failed");
+    assert!(status.success(), "{killer} {args:?} failed");
 
     let deadline = Instant::now() + Duration::from_secs(60);
     let final_state = loop {
@@ -186,8 +193,8 @@ fn vmm_crash_reports_exit_code_live() {
     };
     assert_eq!(
         final_state["exit_code"].as_i64(),
-        Some(134),
-        "expected exit_code 134 (128 + SIGABRT): {final_state}"
+        Some(expected),
+        "expected exit_code {expected} (the crashed VMM's status): {final_state}"
     );
     assert!(!pid_alive(pid), "VM process {pid} still exists");
     assert!(
@@ -195,9 +202,15 @@ fn vmm_crash_reports_exit_code_live() {
         "an internal-boot-vm process for the sandbox remains"
     );
     let log = supervisor_log(&name);
+    #[cfg(unix)]
     assert!(
         log.contains("died from signal 6"),
         "supervisor log lacks `died from signal 6`:\n{log}"
+    );
+    #[cfg(windows)]
+    assert!(
+        log.contains(&format!("VM exited for sandbox '{name}'")),
+        "supervisor log does not record the VM's own exit:\n{log}"
     );
 }
 
