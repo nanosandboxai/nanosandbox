@@ -509,7 +509,10 @@ pub fn create_docker_data_image(
     let image = sandbox_dir.join("docker-data.img");
     warn_if_low_free_space(sandbox_dir, size);
     if !image.exists() {
-        std::fs::File::create(&image)?.set_len(size)?;
+        // Sparse on every host: NTFS allocates an extended file otherwise.
+        let file = std::fs::File::create(&image)?;
+        nanosb_platform::sys::set_sparse(&file)?;
+        file.set_len(size)?;
     } else {
         let len = std::fs::metadata(&image)?.len();
         if len < size {

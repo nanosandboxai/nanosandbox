@@ -346,6 +346,43 @@ pub fn file_usage_bytes(path: &Path, meta: &std::fs::Metadata) -> u64 {
     (u64::from(high) << 32) | u64::from(low)
 }
 
+/// Mark `file` sparse, so ranges never written take no host disk space (a
+/// Docker data disk of many GiB costs only what the guest writes). Unix: a
+/// file extended with `set_len` is sparse already, so this does nothing.
+/// Windows: NTFS allocates an extended file unless it carries the sparse
+/// attribute (`FSCTL_SET_SPARSE`); call it before `set_len`.
+#[cfg(unix)]
+pub fn set_sparse(_file: &std::fs::File) -> io::Result<()> {
+    Ok(())
+}
+
+/// See the Unix variant.
+#[cfg(windows)]
+pub fn set_sparse(file: &std::fs::File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    let mut returned = 0u32;
+    // SAFETY: `file` owns a valid handle for the call; no buffers are passed
+    // (a null input buffer means "set sparse").
+    let ok = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle() as _,
+            FSCTL_SET_SPARSE,
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 fn memory_status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -414,6 +451,20 @@ pub(crate) mod tests {
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn set_sparse_keeps_an_extended_file_unallocated() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("disk.img");
+        let f = std::fs::File::create(&p).unwrap();
+        set_sparse(&f).unwrap();
+        f.set_len(1 << 30).unwrap();
+        drop(f);
+        let meta = std::fs::metadata(&p).unwrap();
+        assert_eq!(meta.len(), 1 << 30);
+        // Nothing was written: far less than the nominal size is allocated.
+        assert!(file_usage_bytes(&p, &meta) < 64 << 20);
+    }
 
     #[test]
     fn set_executable_marks_a_file_runnable() {
