@@ -210,7 +210,8 @@ fn lifecycle_create_rich_spec(c: &Ctx) -> R {
         // The published port forwards to the guest.
         sh(
             &sb,
-            "mkdir -p /www && echo rich > /www/index.html && httpd -p 80 -h /www",
+            // busybox nc as a one-line server on guest port 80.
+            "(while true; do echo rich | nc -l -p 80; done) >/dev/null 2>&1 </dev/null &",
         )?;
         let body = (0..40)
             .find_map(|_| {
@@ -650,7 +651,19 @@ fn retry_lines(
             return Ok(lines);
         }
         if Instant::now() > deadline {
-            return Err(format!("{want:?} not in {lines:?}"));
+            // The raw files, to tell a capture loss from a paging bug.
+            let dir = std::env::var_os("NANOSB_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default()
+                .join("sandboxes")
+                .join(sb.name())
+                .join("logs");
+            let raw = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+            return Err(format!(
+                "{want:?} not in {lines:?}; console.jsonl={:?} stdout.log={:?}",
+                raw("console.jsonl"),
+                raw("stdout.log")
+            ));
         }
         std::thread::sleep(Duration::from_millis(500));
     }

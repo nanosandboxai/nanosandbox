@@ -236,22 +236,18 @@ fn map_host_state(s: nanosb_cli::supervisor::SandboxState) -> nanosb_protocol::S
 fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> anyhow::Result<()> {
     use nanosb_cli::supervisor::client::SupervisorClient;
     let client = SupervisorClient::new(&name);
-    // A supervisor that recorded a terminal state is shutting down: its
-    // endpoint still accepts but answers nothing. Wait for it to go, then
-    // boot afresh instead of proxying into it.
-    let terminal = |c: &SupervisorClient| {
-        c.read_state().is_some_and(|st| {
-            matches!(
-                st.state,
-                nanosb_cli::supervisor::SandboxState::Stopped
-                    | nanosb_cli::supervisor::SandboxState::Error
-            )
-        })
-    };
-    if client.is_running() && terminal(&client) {
+    // A supervisor that is shutting down keeps accepting on its endpoint but
+    // answers nothing (its accept thread outlives the VM). One that does not
+    // answer a ping is on its way out: wait for it to go, then boot afresh
+    // instead of proxying into it.
+    if client.is_running() && client.ping().is_err() {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while client.is_running() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+        while client.is_running() && client.ping().is_err() && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        if client.ping().is_err() {
+            let _ = std::fs::remove_file(client.control_socket_path());
         }
     }
     if client.is_running() {
@@ -659,7 +655,7 @@ fn require_name(name: Option<String>) -> anyhow::Result<String> {
 }
 
 fn not_found(name: &str) -> ProtocolError {
-    ProtocolError::not_found(format!("sandbox '{name}' not found"))
+    ProtocolError::not_found(format!("sandbox '{name}' does not exist"))
 }
 
 fn snapshot_create(

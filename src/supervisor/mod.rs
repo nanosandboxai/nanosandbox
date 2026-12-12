@@ -1037,28 +1037,60 @@ fn broadcast_output(subscribers: &Subscribers, text: &str) {
     if text.is_empty() {
         return;
     }
-    if let Ok(frame) = serde_json::to_string(&AttachFrame::Output {
+    let legacy = serde_json::to_string(&AttachFrame::Output {
         data: text.to_string(),
-    }) {
-        broadcast_line(subscribers, &frame);
+    });
+    let proto = serde_json::to_string(&nanosb_protocol::Response::Guest(
+        nanosb_protocol::GuestEvent::Stdout {
+            data: text.to_string(),
+        },
+    ));
+    if let (Ok(legacy), Ok(proto)) = (legacy, proto) {
+        broadcast_line(subscribers, &legacy, &proto);
     }
 }
 
 fn broadcast_exit(subscribers: &Subscribers, code: i32) {
-    if let Ok(frame) = serde_json::to_string(&AttachFrame::Exit { code }) {
-        broadcast_line(subscribers, &frame);
+    let legacy = serde_json::to_string(&AttachFrame::Exit { code });
+    let proto = serde_json::to_string(&nanosb_protocol::Response::Guest(
+        nanosb_protocol::GuestEvent::Exit { code },
+    ));
+    if let (Ok(legacy), Ok(proto)) = (legacy, proto) {
+        broadcast_line(subscribers, &legacy, &proto);
     }
 }
 
-fn broadcast_line(subscribers: &Subscribers, line: &str) {
-    let mut payload = line.as_bytes().to_vec();
-    payload.push(b'\n');
+/// Subscribers that attached through the protocol (`attach` verb): they get
+/// protocol frames (`{"type":"guest",...}`); the others (legacy CLI attach)
+/// get `AttachFrame` lines.
+pub(crate) fn protocol_subscribers() -> &'static Mutex<std::collections::HashSet<u64>> {
+    static SET: std::sync::OnceLock<Mutex<std::collections::HashSet<u64>>> =
+        std::sync::OnceLock::new();
+    SET.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+fn broadcast_line(subscribers: &Subscribers, legacy: &str, proto: &str) {
+    let line = |l: &str| {
+        let mut payload = l.as_bytes().to_vec();
+        payload.push(b'\n');
+        payload
+    };
+    let (legacy, proto) = (line(legacy), line(proto));
+    let protocol_ids = protocol_subscribers()
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
     let mut dead: Vec<u64> = Vec::new();
     if let Ok(subs) = subscribers.lock() {
         debug!("broadcast: {} subscriber(s)", subs.len());
         for (id, stream) in subs.iter() {
+            let payload = if protocol_ids.contains(id) {
+                &proto
+            } else {
+                &legacy
+            };
             if let Ok(mut s) = stream.lock() {
-                if let Err(e) = s.write_all(&payload) {
+                if let Err(e) = s.write_all(payload) {
                     warn!("broadcast: write failed for subscriber {}: {}", id, e);
                     dead.push(*id);
                 }

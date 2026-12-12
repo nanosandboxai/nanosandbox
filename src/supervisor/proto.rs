@@ -1298,6 +1298,9 @@ fn stream_attach(
     if let Ok(clone) = stream.try_clone() {
         let _ = clone.set_write_timeout(Some(Duration::from_secs(5)));
         if let Ok(mut subs) = ctx.subscribers.lock() {
+            if let Ok(mut p) = super::protocol_subscribers().lock() {
+                p.insert(subscriber_id);
+            }
             subs.push((subscriber_id, Arc::new(Mutex::new(clone))));
             registered = true;
         }
@@ -1334,6 +1337,9 @@ fn stream_attach(
     if registered {
         if let Ok(mut subs) = ctx.subscribers.lock() {
             subs.retain(|(id, _)| *id != subscriber_id);
+        }
+        if let Ok(mut p) = super::protocol_subscribers().lock() {
+            p.remove(&subscriber_id);
         }
     }
     Ok(())
