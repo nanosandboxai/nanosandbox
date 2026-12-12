@@ -42,6 +42,14 @@ case "$(uname -s)" in
   *)      inode() { stat -c %i "$1"; } ;;
 esac
 
+# Inode of a path, pinned: a hard link keeps the old inode allocated so the
+# filesystem cannot hand the same number to the replacement (ext4/tmpfs on
+# Linux reuse a freed inode number at once, which made rm-then-cp look like an
+# in-place overwrite).
+PINS="$SANDBOX/pins"
+mkdir -p "$PINS"
+pin_inode() { ln "$1" "$(mktemp -u "$PINS/pin.XXXXXX")" && inode "$1"; }
+
 printf '\n%b━━━ Installer file replacement (new inode) ━━━%b\n' "$BOLD" "$RESET"
 
 # ── Mocks on a PATH prefix ───────────────────────────────────────────
@@ -117,10 +125,10 @@ printf 'old\n' > "$NSB_P/libs/libkrunfw.5.dylib"
 printf 'old-marker\n' > "$NSB_P/libs/libkrunfw.docker-netfilter"
 printf 'old\n' > "$NSB_P/guest-bin/exec-agent"
 
-B_RT="$(inode "$NSB_P/bin/nanosb-runtime")"
-B_GV="$(inode "$NSB_P/bin/gvproxy")"
-B_LB="$(inode "$NSB_P/libs/libkrunfw.5.dylib")"
-B_AG="$(inode "$NSB_P/guest-bin/exec-agent")"
+B_RT="$(pin_inode "$NSB_P/bin/nanosb-runtime")"
+B_GV="$(pin_inode "$NSB_P/bin/gvproxy")"
+B_LB="$(pin_inode "$NSB_P/libs/libkrunfw.5.dylib")"
+B_AG="$(pin_inode "$NSB_P/guest-bin/exec-agent")"
 
 if ! HOME="$HOME_P" NANOSB_HOME="$NSB_P" PATH="$MOCKBIN:$PATH" \
      bash "$P/bundle/install.sh" > "$P/out1" 2>&1; then
@@ -139,7 +147,7 @@ fi
 begin "package-install.sh: re-run without marker exits 0, removes stale marker, still replaces"
 rm -f "$P/bundle/libs/libkrunfw.docker-netfilter"
 printf 'newer-runtime\n' > "$P/bundle/bin/nanosb-runtime"
-B_RT="$(inode "$NSB_P/bin/nanosb-runtime")"
+B_RT="$(pin_inode "$NSB_P/bin/nanosb-runtime")"
 if ! HOME="$HOME_P" NANOSB_HOME="$NSB_P" PATH="$MOCKBIN:$PATH" \
      bash "$P/bundle/install.sh" > "$P/out2" 2>&1; then
   fail "second install exited non-zero: $(tail -5 "$P/out2")"
@@ -177,8 +185,8 @@ run_deps() { # $1 = tarball
 
 begin "install-deps/install.sh: replaces libkrunfw + gvproxy with new inodes, installs marker"
 make_deps_tarball "$SANDBOX/deps1.tar.gz" marker one
-B_LB="$(inode "$NSB_D/libs/libkrunfw.5.dylib")"
-B_GV="$(inode "$NSB_D/bin/gvproxy")"
+B_LB="$(pin_inode "$NSB_D/libs/libkrunfw.5.dylib")"
+B_GV="$(pin_inode "$NSB_D/bin/gvproxy")"
 if ! run_deps "$SANDBOX/deps1.tar.gz"; then
   fail "install failed: $(tail -5 "$D/out")"
 elif check_replaced "$NSB_D/libs/libkrunfw.5.dylib" "$B_LB" "deps-dylib-one" \
@@ -192,8 +200,8 @@ fi
 
 begin "install-deps/install.sh: re-run without marker exits 0, removes stale marker, still replaces"
 make_deps_tarball "$SANDBOX/deps2.tar.gz" nomarker two
-B_LB="$(inode "$NSB_D/libs/libkrunfw.5.dylib")"
-B_GV="$(inode "$NSB_D/bin/gvproxy")"
+B_LB="$(pin_inode "$NSB_D/libs/libkrunfw.5.dylib")"
+B_GV="$(pin_inode "$NSB_D/bin/gvproxy")"
 if ! run_deps "$SANDBOX/deps2.tar.gz"; then
   fail "second install exited non-zero: $(tail -5 "$D/out")"
 elif [ -e "$NSB_D/libs/libkrunfw.docker-netfilter" ]; then
