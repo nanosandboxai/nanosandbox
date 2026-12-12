@@ -467,6 +467,25 @@ impl WhpRuntime {
         if lock(&exit_slot).is_some() {
             return Ok(());
         }
+        // Already gone (killed, or the workload ended): record the code and
+        // skip the guest sync, which could only time out.
+        let exited = match lock(&vm).try_wait() {
+            Ok(Some(code)) => Some(code),
+            Ok(None) => None,
+            Err(e) => {
+                warn!("VM boot failed: {e}");
+                Some(nanosb_win_vmm::EXIT_BOOT_FAILED)
+            }
+        };
+        if let Some(code) = exited {
+            *lock(&exit_slot) = Some(code);
+            if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
+                if let Some(gv) = sb.gvproxy.take() {
+                    let _ = gv.stop();
+                }
+            }
+            return Ok(());
+        }
         if let Some(sock) = sock {
             let client =
                 crate::exec::ExecClient::new(&sock).with_io_timeout(Duration::from_secs(5));
