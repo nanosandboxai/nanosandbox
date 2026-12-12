@@ -334,7 +334,6 @@ test("create_a_sandbox_picking_a_stored_secret", async ({ page }) => {
   await expect(panel.getByRole("checkbox", { name: /^Use NODE_ENV / })).not.toBeChecked();
 });
 
-// Parity capture of the sheet's Environment section (NSB_PARITY=1; sketch 3c).
 // The picker's layout: a heading row per group (Name, Variable, Value), the
 // checkbox column on the group title's left edge, the row named "Secrets &
 // variables", the Env file row on its own line, and the /add line and the
@@ -372,6 +371,79 @@ test("the_picker_has_column_headings_and_one_left_edge", async ({ page }) => {
   expect(sheetBox.y + sheetBox.height).toBeLessThanOrEqual(vh);
   expect(cmd.y + cmd.height).toBeLessThanOrEqual(sheetBox.y + sheetBox.height);
   await expect(sheet.getByRole("button", { name: /Create & open terminal/ })).toBeInViewport();
+});
+
+/** The sheet's own box, its scrolling fields and the Create button. */
+function sheetParts(page: import("@playwright/test").Page) {
+  const host = page.locator("nsb-new-agent");
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  return { host, sheet, body: host.locator("div[role=dialog] > .body"), create: sheet.getByRole("button", { name: /Create & open terminal/ }) };
+}
+
+async function rect(loc: import("@playwright/test").Locator) {
+  const b = await loc.boundingBox();
+  if (!b) throw new Error("not laid out");
+  return b;
+}
+
+/** The /add line, every error box and the footer lie whole inside the sheet (nothing clipped). */
+async function chromeInside(page: import("@playwright/test").Page): Promise<void> {
+  const { host } = sheetParts(page);
+  const h = await rect(host);
+  for (const sel of [".cmdline", ".error", "footer"]) {
+    for (const part of await host.locator(`div[role=dialog] > ${sel}`).all()) {
+      const b = await rect(part);
+      expect(b.y, `${sel} top`).toBeGreaterThanOrEqual(h.y - 0.5);
+      expect(b.y + b.height, `${sel} bottom`).toBeLessThanOrEqual(h.y + h.height + 0.5);
+    }
+  }
+}
+
+// A short window (500 px): the fields keep a usable height (they never
+// collapse), nothing of the sheet is clipped, and the window's scrim
+// scrolls to the buttons. A focused control at the fields' bottom edge
+// keeps its focus ring (2 px + 2 px offset) inside the scroller.
+test("a_short_window_keeps_the_fields_usable_and_the_buttons_reachable", async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 500 });
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const { body, create } = sheetParts(page);
+  await expect(body).toBeVisible();
+  expect((await rect(body)).height).toBeGreaterThanOrEqual(150);
+  await chromeInside(page);
+  await create.scrollIntoViewIfNeeded();
+  await expect(create).toBeInViewport();
+  // Focus ring room at the scroller's edges.
+  const load = body.getByRole("button", { name: "Load .env file" });
+  await load.focus();
+  const b = await rect(body);
+  const l = await rect(load);
+  expect(l.y + l.height + 4).toBeLessThanOrEqual(b.y + b.height + 0.5);
+  await body.evaluate((el) => (el.scrollTop = 0));
+  const card = await rect(body.getByRole("radio").first());
+  expect(card.y - 4).toBeGreaterThanOrEqual(b.y - 0.5);
+});
+
+// A long error (here many lines, set on the sheet as a failed Create would)
+// scrolls in its own capped box: the fields keep their height and the
+// buttons stay in the sheet.
+test("a_long_error_scrolls_in_its_box_and_never_pushes_the_buttons_away", async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 720 });
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const { body, create } = sheetParts(page);
+  await expect(body).toBeVisible();
+  await page.locator("nsb-new-agent").evaluate((el) => {
+    (el as HTMLElement & { error: string | null }).error = Array.from({ length: 30 }, (_, i) => `Could not create the sandbox: line ${i + 1} of a long reason`).join("\n");
+  });
+  const error = page.locator("nsb-new-agent div[role=dialog] > .error");
+  await expect(error).toBeVisible();
+  const e = await rect(error);
+  expect(e.height).toBeLessThanOrEqual(73);
+  expect(await error.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  expect((await rect(body)).height).toBeGreaterThanOrEqual(150);
+  await chromeInside(page);
+  await expect(create).toBeInViewport();
 });
 
 test("parity_new_env", async ({ page }) => {

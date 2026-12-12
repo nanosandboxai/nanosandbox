@@ -6,13 +6,19 @@ import { barIconStyles } from "./icons";
 export const newAgentStyles = css`
   ${boxSizing}
   ${barIconStyles}
-  /* At most the scrim's height (less a margin): the fields scroll inside, the header, /add line and buttons stay in view. */
+  /*
+   * At most the scrim's height (less a margin): the fields scroll inside, the
+   * header, /add line, errors and buttons stay in view. Never shorter than
+   * 520 px, the header + /add line + two capped errors + buttons + the
+   * fields' 160 px floor: on a shorter window the scrim scrolls instead, so
+   * nothing is clipped.
+   */
   :host {
     display: flex;
     flex-direction: column;
     width: 640px;
     max-width: calc(100vw - 32px);
-    max-height: calc(100% - 24px);
+    max-height: max(calc(100% - 24px), 520px);
     background: var(--bg-surface);
     border: 1px solid var(--border);
     border-radius: 12px;
@@ -27,14 +33,17 @@ export const newAgentStyles = css`
     flex: 1 1 auto;
     min-height: 0;
   }
+  /* The scrolling fields: a floor so they never collapse; 4 px above and 8 px below (the form) keep a kit focus ring (2 px + 2 px offset) inside the scroller. */
   .body {
     flex: 1 1 auto;
-    min-height: 0;
+    min-height: 160px;
+    padding-top: 4px;
     overflow: auto;
+    scroll-padding-block: 8px;
   }
   header {
     flex: none;
-    padding: 16px 18px 12px;
+    padding: 16px 18px 8px;
     gap: 10px;
     display: flex;
     align-items: center;
@@ -109,7 +118,7 @@ export const newAgentStyles = css`
     display: grid;
     grid-template-columns: 120px minmax(0, 1fr);
     gap: 10px 14px;
-    padding: 16px 18px 4px;
+    padding: 16px 18px 8px;
     align-items: center;
     font-size: 12.5px;
   }
@@ -241,8 +250,11 @@ export const newAgentStyles = css`
     padding: 0;
     white-space: nowrap;
   }
+  /* A long error scrolls in its own box (at most ~4 lines), so it never pushes the buttons away. */
   .error {
     flex: none;
+    max-height: 72px;
+    overflow: auto;
     margin: 10px 18px 0;
     color: var(--err);
     font-size: 12px;

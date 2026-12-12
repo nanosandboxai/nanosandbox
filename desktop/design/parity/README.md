@@ -145,7 +145,11 @@ re-captured `new-sketch.png`, `new-app.png`, `new-model-open-app.png`,
 `new-env-sketch.png`, `new-env-app.png`, `panel-env-sketch.png` and
 `panel-env-app.png`; the Sandboxes drawer's Env tab follows the same
 columns (Name · Variable · Value; `sb-logs-app.png` shows the Logs tab and
-was not re-taken).
+was not re-taken). Its review fixes (a stopped pane's short message
+centred as text, not only its box; the sheet's fields with a 160 px floor
+and room for a focus ring, a long error in a capped box) re-captured
+`new-app.png`, `new-env-app.png`, `new-model-open-app.png`,
+`panel-env-app.png` and the three `pane-*-app.png`.
 
 The sketch is served by `npm --prefix desktop run dev` at
 http://localhost:1420/design/sketches/index.html (keys 1–9 switch screens, in

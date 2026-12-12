@@ -918,8 +918,10 @@ default excludes it for this sandbox. *New secret* / *New variable* open the
 store dialog and tick the new entry. The **Env file** row under the groups
 (label and help on the left, *Load .env file* / *Remove* at its right end)
 sets the sandbox's env file (read when it starts). The sheet's fields
-scroll inside it; its header, the `/add` line and Cancel / Create stay in
-view. The sheet's Create sends the
+scroll inside it; its header, the `/add` line, any error (a long one
+scrolls in its own box) and Cancel / Create stay in view. The fields never
+get shorter than 160 px: on a window too short for that, the sheet stops
+shrinking and the window behind it scrolls instead. The sheet's Create sends the
 picks (`NewAgentReq.picks`, entry ids); the sheet's row of `--use-env` key
 names is **Provider keys** (it was *Secrets*). The picker's instant feedback
 mirrors `entry_store::{effective, tick}` in `desktop/src/entry-picks.ts`;

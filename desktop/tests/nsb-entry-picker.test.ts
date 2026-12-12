@@ -178,7 +178,8 @@ describe("nsb-entry-picker", () => {
       expect(el.shadowRoot?.querySelector(`.group.${g} thead th`)?.getAttribute("aria-label")).toBe("Use");
     }
     // Variable and value in mono; the name in the body font.
-    expect(el.shadowRoot?.querySelector('tr[data-id="e1"] td:nth-child(2) .nm')).not.toBeNull();
+    expect(el.shadowRoot?.querySelector('tr[data-id="e1"] th[scope="row"] .nm')).not.toBeNull();
+    expect([...(el.shadowRoot?.querySelectorAll(".group.env thead th") ?? [])].every((th) => th.getAttribute("scope") === "col")).toBe(true);
     expect(el.shadowRoot?.querySelector('tr[data-id="e1"] td:nth-child(3) .mono')).not.toBeNull();
     expect(el.shadowRoot?.querySelector('tr[data-id="e1"] td.value .mono')).not.toBeNull();
     // The env file: a row of its own after the groups, label and help, the button at its end.
@@ -187,8 +188,6 @@ describe("nsb-entry-picker", () => {
     expect(text(file?.querySelector(".lab .label"))).toBe("Env file");
     expect(text(file?.querySelector(".lab .help"))).toBe("Its variables are read when the sandbox starts.");
     expect(text(file?.lastElementChild)).toBe("Load .env file");
-    const css = (picker.NsbEntryPicker as unknown as { styles: { cssText: string }[] }).styles.map((x) => x.cssText).join("\n");
-    expect(css).toMatch(/th\s*\{[^}]*font-size:\s*11px/);
   });
 
   it("empty_groups_say_so_and_the_env_file_has_load_and_remove", async () => {

@@ -103,10 +103,16 @@ export class NsbEntryPicker extends LitElement {
         color: var(--text-muted);
         margin-left: 6px;
       }
-      /* The ghost button's own padding hangs past the edge: its label ends on the table's right edge. */
+      /*
+       * The kit's small button pads its label 8 px each side (ui/src/button.ts,
+       * :host([size="sm"]) button { padding: 0 8px }) and exposes no variable
+       * for it: hang that padding past the edge so the label ends on the
+       * table's right edge, where the values end.
+       */
       .gh nsb-button {
+        --sm-button-pad: 8px;
         margin-left: auto;
-        margin-right: -8px;
+        margin-right: calc(-1 * var(--sm-button-pad));
       }
       table {
         width: 100%;
@@ -123,7 +129,7 @@ export class NsbEntryPicker extends LitElement {
         width: 30%;
       }
       /* The heading row: muted 11 px, like the app's other tables. */
-      th {
+      thead th {
         padding: 4px 8px;
         border-bottom: 1px solid var(--border-subtle);
         text-align: left;
@@ -132,8 +138,12 @@ export class NsbEntryPicker extends LitElement {
         color: var(--text-muted);
         white-space: nowrap;
       }
-      td {
+      /* A row's Name is its row header (th scope="row"), drawn as a cell. */
+      td,
+      tbody th {
         padding: 6px 8px;
+        text-align: left;
+        font-weight: inherit;
         border-bottom: 1px solid var(--border-subtle);
         overflow: hidden;
         text-overflow: ellipsis;
@@ -153,10 +163,12 @@ export class NsbEntryPicker extends LitElement {
         color: var(--text);
       }
       /* An entry this sandbox picks (not a default): tinted, as the sketch. */
-      tr.picked td {
+      tr.picked td,
+      tr.picked th {
         background: rgba(var(--accent-rgb), 0.06);
       }
-      tr.has-hint td {
+      tr.has-hint td,
+      tr.has-hint th {
         border-bottom: 0;
       }
       td.hint {
@@ -293,7 +305,7 @@ export class NsbEntryPicker extends LitElement {
         <td>
           <nsb-checkbox label="Use ${r.name} (${r.variable})" .checked=${live(on)} ?disabled=${this.disabled} @change=${(e: Event) => this.onBox(e, r.id)}></nsb-checkbox>
         </td>
-        <td title=${r.name}><span class="nm">${r.name}</span>${r.default ? html`<nsb-chip title="A default for all sandboxes">default</nsb-chip>` : nothing}</td>
+        <th scope="row" title=${r.name}><span class="nm">${r.name}</span>${r.default ? html`<nsb-chip title="A default for all sandboxes">default</nsb-chip>` : nothing}</th>
         <td title=${r.variable}><span class="mono">${r.variable}</span></td>
         <td class="value">${this.renderValue(r)}</td>
       </tr>
@@ -313,7 +325,7 @@ export class NsbEntryPicker extends LitElement {
         : html`<table aria-label=${g.title}>
             <colgroup><col class="pk" /><col class="name" /><col class="variable" /><col /></colgroup>
             <thead>
-              <tr><th aria-label="Use"></th><th>Name</th><th>Variable</th><th>Value</th></tr>
+              <tr><th scope="col" aria-label="Use"></th><th scope="col">Name</th><th scope="col">Variable</th><th scope="col">Value</th></tr>
             </thead>
             <tbody>
               ${rows.map((r) => this.renderRow(r, used))}
