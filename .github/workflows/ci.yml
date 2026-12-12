@@ -130,12 +130,26 @@ jobs:
   windows-host:
     name: Windows host crates + slim helper
     runs-on: windows-latest
+    env:
+      # The Windows backend crates (nanosanbox-win: libkrun 2.0) need Rust
+      # 1.100; this overrides rust-toolchain.toml for this job only.
+      RUSTUP_TOOLCHAIN: "1.100.1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.94.0
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+          # krun-init-blob (nanosb-win-vmm) cross-builds the musl guest init.
+          targets: x86_64-unknown-linux-musl
+
+      # clang + ld.lld for that musl cross-build (LLVM is preinstalled).
+      - name: LLVM on PATH
+        shell: pwsh
+        run: |
+          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       # Built first: nanosb-client's windows_helper_hello test runs this binary.
       - name: Build slim helper for Windows
@@ -145,6 +159,19 @@ jobs:
       # a named pipe), so it is not run as a separate step.
       - name: Test host-side crates
         run: cargo test -p nanosb-platform -p nanosb-protocol -p nanosb-client -p nanosb-conformance -p nanosb-host
+
+      # Hosted runners have no WHP, so the live microVM tests run on the
+      # Windows test VM; the driver's and CLI's unit tests run here.
+      - name: Test the WHP driver and the CLI (unit)
+        run: |
+          cargo test -p runtime --lib
+          cargo test -p nanosb-cli --no-default-features --features runtime-host --lib --bins
+
+      - name: Clippy (Windows)
+        run: |
+          cargo clippy -p runtime --lib --tests -- -D warnings
+          cargo clippy -p nanosb-client -p nanosb-host -p nanosb-platform --all-targets -- -D warnings
+          cargo clippy -p nanosb-cli --no-default-features --features runtime-host --all-targets -- -D warnings
 
   docker-coverage:
     name: Docker-only modules at 100% line coverage

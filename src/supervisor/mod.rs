@@ -1985,8 +1985,10 @@ exit 0
         let code = run_drain(&status, &pidfile, dir.path());
         let elapsed = started.elapsed();
         assert!(code.success());
+        // Under 15 s means the TERM ended the wait loop early; the global
+        // `sync` alone can take seconds on a busy CI runner.
         assert!(
-            elapsed < Duration::from_secs(5),
+            elapsed < Duration::from_secs(14),
             "drain took {elapsed:?}; the 15s wait loop ran to completion"
         );
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
