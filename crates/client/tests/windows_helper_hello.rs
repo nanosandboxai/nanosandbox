@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use nanosb_client::connection::Connection;
 use nanosb_protocol::{
     Capability, CreateRequest, ErrorCode, ExecRequest, Request, Response, SandboxSpec,
-    VolumeCreateSpec, VolumeSpec, PROTOCOL_VERSION,
+    VolumeCreateSpec, VolumeSpec, PROTOCOL_VERSION_MAX,
 };
 
 struct Helper {
@@ -100,8 +100,9 @@ fn helper_answers_hello_on_a_named_pipe() {
     let (_helper, mut conn) = start_helper("hello");
 
     let hello = conn.capabilities();
-    assert_eq!(hello.protocol, PROTOCOL_VERSION);
-    assert_eq!(hello.protocol, "1.0.0");
+    // The client offers PROTOCOL_VERSION..=PROTOCOL_VERSION_MAX and the
+    // helper picks the newest it speaks.
+    assert_eq!(hello.protocol, PROTOCOL_VERSION_MAX);
     for present in [Capability::Lifecycle, Capability::Handles, Capability::Wait] {
         assert!(hello.supports(present), "{present:?} missing: {hello:?}");
     }
