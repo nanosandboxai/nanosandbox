@@ -215,20 +215,31 @@ impl WhpRuntime {
 
     /// The host path of the exec agent to put on the boot disk: the agent
     /// the host layer staged for this sandbox (the `agent` extra mount), else
-    /// `NANOSB_GUEST_BIN_DIR`, else `<home>\guest-bin`.
-    fn agent_host_path(bundle: &Path, extra_mounts: &[ExtraMount]) -> PathBuf {
+    /// `NANOSB_GUEST_BIN_DIR`, else `<home>\guest-bin`, else the support
+    /// files dir and the directory of this executable (the release zip ships
+    /// the agent as `bin\exec-agent`; see `deploy::exec_agent_candidates`).
+    fn agent_host_path(
+        bundle: &Path,
+        extra_mounts: &[ExtraMount],
+        guest_bin_env: Option<PathBuf>,
+        install_dirs: &[&Path],
+    ) -> PathBuf {
         if let Some(m) = extra_mounts.iter().find(|m| m.tag == "agent") {
             return Path::new(&m.host_path).join(AGENT_FILE);
         }
-        if let Some(d) = std::env::var_os("NANOSB_GUEST_BIN_DIR").filter(|d| !d.is_empty()) {
-            return PathBuf::from(d).join(AGENT_FILE);
+        if let Some(d) = guest_bin_env {
+            return d.join(AGENT_FILE);
         }
         // <home>\bundles\<id> -> <home>\guest-bin
-        bundle
+        let guest_bin = bundle
             .parent()
             .and_then(Path::parent)
             .map(|h| h.join("guest-bin").join(AGENT_FILE))
-            .unwrap_or_else(|| PathBuf::from(AGENT_FILE))
+            .unwrap_or_else(|| PathBuf::from(AGENT_FILE));
+        std::iter::once(guest_bin.clone())
+            .chain(install_dirs.iter().map(|d| d.join(AGENT_FILE)))
+            .find(|p| p.is_file())
+            .unwrap_or(guest_bin)
     }
 
     /// Poll the VM; records the exit code once it has exited.
@@ -334,7 +345,16 @@ impl WhpRuntime {
 
         // Disks.
         let boot_disk = sb.bundle.join("boot.ext4");
-        let agent = Self::agent_host_path(&sb.bundle, &extra_mounts);
+        let exe_dir = self.boot_exe.parent().unwrap_or(Path::new(""));
+        let guest_bin_env = std::env::var_os("NANOSB_GUEST_BIN_DIR")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from);
+        let agent = Self::agent_host_path(
+            &sb.bundle,
+            &extra_mounts,
+            guest_bin_env,
+            &[&self.deps_dir, exe_dir],
+        );
         disk_image::create_boot_disk(&boot_disk, &agent)?;
         let rw_disk = sb.bundle.join("rw.ext4");
         if config.fresh_rootfs && rw_disk.exists() {
@@ -692,8 +712,45 @@ mod tests {
             readonly: false,
         };
         assert_eq!(
-            WhpRuntime::agent_host_path(Path::new(r"C:\h\bundles\x"), &[m]),
+            WhpRuntime::agent_host_path(
+                Path::new(r"C:\h\bundles\x"),
+                &[m],
+                Some(PathBuf::from(r"C:\g")),
+                &[]
+            ),
             Path::new(r"C:\s\agent").join(AGENT_FILE)
+        );
+    }
+
+    #[test]
+    fn agent_falls_back_to_guest_bin_then_the_install_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home dir");
+        let bundle = home.join("bundles").join("x");
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // Nothing staged anywhere: the guest-bin path (for the error).
+        assert_eq!(
+            WhpRuntime::agent_host_path(&bundle, &[], None, &[&bin]),
+            home.join("guest-bin").join(AGENT_FILE)
+        );
+        // Installed next to the executable.
+        std::fs::write(bin.join(AGENT_FILE), b"x").unwrap();
+        assert_eq!(
+            WhpRuntime::agent_host_path(&bundle, &[], None, &[&bin]),
+            bin.join(AGENT_FILE)
+        );
+        // A guest-bin copy wins over the install dir.
+        std::fs::create_dir_all(home.join("guest-bin")).unwrap();
+        std::fs::write(home.join("guest-bin").join(AGENT_FILE), b"x").unwrap();
+        assert_eq!(
+            WhpRuntime::agent_host_path(&bundle, &[], None, &[&bin]),
+            home.join("guest-bin").join(AGENT_FILE)
+        );
+        // The env override wins over both.
+        assert_eq!(
+            WhpRuntime::agent_host_path(&bundle, &[], Some(PathBuf::from(r"C:\g")), &[&bin]),
+            Path::new(r"C:\g").join(AGENT_FILE)
         );
     }
 }
