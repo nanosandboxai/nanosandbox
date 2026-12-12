@@ -102,7 +102,8 @@ fn expect_code<T: std::fmt::Debug>(r: Result<T, Error>, code: ErrorCode) -> R {
 }
 
 /// Exec, retried while the guest's exec channel comes up.
-fn exec_req(sb: &Sandbox, req: ExecRequest) -> Result<nanosb_protocol::ExecResult, String> {
+fn exec_req(sb: &Sandbox, mut req: ExecRequest) -> Result<nanosb_protocol::ExecResult, String> {
+    req.name = Some(sb.name().to_string());
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         match sb.exec_with(req.clone()) {
@@ -452,7 +453,8 @@ fn exec_env_cwd(c: &Ctx) -> R {
     )
 }
 
-fn stream(c: &Ctx, req: ExecRequest) -> Result<(i32, String, String), String> {
+fn stream(c: &Ctx, mut req: ExecRequest) -> Result<(i32, String, String), String> {
+    req.name = Some(c.boxed.name().to_string());
     let (mut o, mut er) = (String::new(), String::new());
     let code = c
         .boxed

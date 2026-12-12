@@ -45,9 +45,15 @@ impl Error {
 
     /// True when the per-sandbox endpoint is gone (a stopped sandbox has no
     /// supervisor socket), so the caller should retry through the helper.
+    ///
+    /// A stopping supervisor's endpoint can still accept and then drop the
+    /// connection (a Windows named pipe reports "the pipe is being closed"),
+    /// which surfaces as a transport failure: that counts as gone too.
     pub fn is_missing_endpoint(&self) -> bool {
         matches!(self, Error::Connect(_) | Error::Io(_))
             || self.code() == Some(ErrorCode::InvalidState)
+            || matches!(self, Error::Protocol(p)
+                if p.code == ErrorCode::Transport || p.message.starts_with("transport:"))
     }
 }
 
