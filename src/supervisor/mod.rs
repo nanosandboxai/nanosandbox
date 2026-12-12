@@ -1113,6 +1113,13 @@ fn log_source_str(source: nanosb_protocol::LogSource) -> &'static str {
     }
 }
 
+/// The next `console.jsonl` cursor, shared by the stdout and stderr readers
+/// (one sandbox per supervisor process).
+fn jsonl_cursor() -> &'static Mutex<u64> {
+    static C: std::sync::OnceLock<Mutex<u64>> = std::sync::OnceLock::new();
+    C.get_or_init(|| Mutex::new(0))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_output_reader<R: Read + Send + 'static>(
     mut reader: R,
@@ -1136,7 +1143,6 @@ fn spawn_output_reader<R: Read + Send + 'static>(
             .append(true)
             .open(logs_dir.join("console.jsonl"))
             .ok();
-        let mut line_cursor: u64 = 0;
         let mut pending = String::new();
         // One decoder per stream: chunk boundaries never split characters.
         let mut carry = nanosb_protocol::Utf8Carry::new();
@@ -1167,15 +1173,19 @@ fn spawn_output_reader<R: Read + Send + 'static>(
                         let line: String = pending.drain(..=idx).collect();
                         let line = line.trim_end_matches(['\n', '\r']);
                         if let Some(j) = jsonl_file.as_mut() {
+                            // stdout and stderr readers share the file and
+                            // the cursor: one record per locked write.
+                            let mut cursor =
+                                jsonl_cursor().lock().unwrap_or_else(|p| p.into_inner());
                             let rec = serde_json::json!({
-                                "cursor": line_cursor,
+                                "cursor": *cursor,
                                 "source": source_name,
                                 "data": line,
                             });
-                            let _ = writeln!(j, "{}", rec);
+                            let _ = j.write_all(format!("{rec}\n").as_bytes());
                             let _ = j.flush();
+                            *cursor += 1;
                         }
-                        line_cursor += 1;
                     }
 
                     if let Ok(lf) = log_file.lock() {

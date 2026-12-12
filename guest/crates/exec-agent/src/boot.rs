@@ -289,6 +289,18 @@ mod linux {
         }
     }
 
+    /// The sandbox's hostname in `/etc/hostname` too, where programs read it
+    /// (the root is the sandbox's own disk, so this stays private to it).
+    fn write_hostname() {
+        if let Ok(h) = std::env::var("NANOSB_HOSTNAME") {
+            if !h.is_empty() {
+                if let Err(e) = std::fs::write("/etc/hostname", format!("{h}\n")) {
+                    diag(&format!("exec-agent: /etc/hostname: {e}"));
+                }
+            }
+        }
+    }
+
     fn setup(a: &BootArgs) -> Result<(), String> {
         if let (Some(lower), Some(rw)) = (&a.lower, &a.rw) {
             overlay_root(lower, rw)?;
@@ -296,6 +308,7 @@ mod linux {
         }
         enter_workdir(a.workdir.as_deref());
         crate::apply_startup_config();
+        write_hostname();
         crate::workspace::seed_from_env().map_err(|e| format!("workspace: {e}"))
     }
 

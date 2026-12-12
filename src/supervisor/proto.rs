@@ -253,17 +253,21 @@ fn handle(
         Request::Restart { .. } => handle_restart(stream, ctx),
         Request::Pause { .. } => pause_vm(stream, ctx),
         Request::Resume { .. } => resume_vm(stream, ctx),
-        Request::Exec(spec) => exec_buffered(
-            stream,
-            ctx,
-            spec.command,
-            spec.args,
-            spec.cwd,
-            spec.env,
-            spec.shell,
-            spec.timeout_secs,
-            spec.rlimits,
-        ),
+        Request::Exec(spec) => {
+            let (command, args) =
+                as_user(spec.user.as_deref(), spec.command, spec.args, spec.shell);
+            exec_buffered(
+                stream,
+                ctx,
+                command,
+                args,
+                spec.cwd,
+                spec.env,
+                spec.shell,
+                spec.timeout_secs,
+                spec.rlimits,
+            )
+        }
         Request::Shell(spec) => exec_buffered(
             stream,
             ctx,
@@ -307,6 +311,14 @@ fn handle(
         }
         Request::Logs(spec) => handle_logs(stream, ctx, spec),
         Request::Metrics { .. } => send(stream, &Response::Metrics(sample_metrics(ctx))),
+        Request::FsRead(p) if !p.path.starts_with('/') => {
+            send_error(
+                stream,
+                ErrorCode::BadRequest,
+                format!("guest path must be absolute: {:?}", p.path),
+            );
+            Ok(())
+        }
         Request::FsRead(p) => {
             let c = exec_client(ctx);
             match c.fs_read(&p.path, p.offset, p.length) {
@@ -1018,6 +1030,48 @@ fn sandbox_info(ctx: &Ctx) -> SandboxInfo {
     }
 }
 
+/// Windows: run an exec as `user` (the exec agent runs commands as root)
+/// by wrapping it in `su`, which keeps the environment and the working
+/// directory. Root, or no user, runs the command as is.
+#[cfg(windows)]
+fn as_user(
+    user: Option<&str>,
+    command: String,
+    args: Vec<String>,
+    shell: bool,
+) -> (String, Vec<String>) {
+    let Some(u) = user.filter(|u| !u.is_empty() && *u != "root" && *u != "0") else {
+        return (command, args);
+    };
+    let quote = |a: &str| format!("'{}'", a.replace('\'', "'\\''"));
+    let line = if shell {
+        std::iter::once(command)
+            .chain(args)
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        std::iter::once(command.as_str())
+            .chain(args.iter().map(String::as_str))
+            .map(quote)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    (
+        "su".into(),
+        vec!["-s".into(), "/bin/sh".into(), u.into(), "-c".into(), line],
+    )
+}
+
+#[cfg(not(windows))]
+fn as_user(
+    _user: Option<&str>,
+    command: String,
+    args: Vec<String>,
+    _shell: bool,
+) -> (String, Vec<String>) {
+    (command, args)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn exec_buffered(
     stream: &mut LocalStream,
@@ -1494,10 +1548,15 @@ fn sample_metrics(ctx: &Ctx) -> Metrics {
         Some(pid) if pid > 0 => sample_process(pid),
         _ => (0, 0.0),
     };
+    // Windows has no `ps`: the guest reports its own memory.
+    #[cfg(windows)]
+    let (rss_bytes, memory_total) = guest_memory(ctx).unwrap_or((rss_bytes, 0));
+    #[cfg(not(windows))]
+    let memory_total = 0;
     Metrics {
         cpu_percent,
         memory_used_bytes: rss_bytes,
-        memory_total_bytes: 0,
+        memory_total_bytes: memory_total,
         disk_used_bytes: dir_size(ctx.sandbox_dir),
         disk_total_bytes: 0,
         net_rx_bytes: 0,
@@ -1507,6 +1566,25 @@ fn sample_metrics(ctx: &Ctx) -> Metrics {
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0),
     }
+}
+
+/// `(used, total)` bytes from the guest's `/proc/meminfo`.
+#[cfg(windows)]
+fn guest_memory(ctx: &Ctx) -> Option<(u64, u64)> {
+    let text = exec_client(ctx)
+        .with_io_timeout(Duration::from_secs(5))
+        .fs_read_to_string("/proc/meminfo")
+        .ok()?;
+    let field = |name: &str| {
+        text.lines()
+            .find(|l| l.starts_with(name))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(|kb| kb * 1024)
+    };
+    let total = field("MemTotal:")?;
+    let avail = field("MemAvailable:").unwrap_or(0);
+    Some((total.saturating_sub(avail), total))
 }
 
 fn sample_process(pid: i32) -> (u64, f64) {

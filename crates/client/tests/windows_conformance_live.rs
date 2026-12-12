@@ -143,13 +143,18 @@ impl Ctx {
     }
 
     fn sandbox(&self, tag: &str) -> Result<Sandbox, String> {
-        self.create(SandboxBuilder::new(image()).name(self.name(tag)))
+        self.create(
+            SandboxBuilder::new(image())
+                .memory_mb(512)
+                .name(self.name(tag)),
+        )
     }
 
     /// A sandbox whose workload is `sh -c script`.
     fn workload(&self, tag: &str, script: &str) -> Result<Sandbox, String> {
         self.create(
             SandboxBuilder::new(image())
+                .memory_mb(512)
                 .name(self.name(tag))
                 .command("sh", &["-c", script]),
         )
@@ -180,6 +185,7 @@ fn lifecycle_create_rich_spec(c: &Ctx) -> R {
     let port = 20000 + (c.pid % 5000) as u16;
     let sb = c.create(
         SandboxBuilder::new(image())
+            .memory_mb(512)
             .name(c.name("rich"))
             .network(NetworkSpec {
                 enabled: true,
@@ -373,7 +379,10 @@ fn wait_terminal(c: &Ctx) -> R {
 }
 
 fn security_context_rejected(c: &Ctx) -> R {
-    let mut spec = SandboxBuilder::new(image()).name(c.name("seccomp")).build();
+    let mut spec = SandboxBuilder::new(image())
+        .memory_mb(512)
+        .name(c.name("seccomp"))
+        .build();
     spec.security = Some(SecurityContext {
         seccomp_profile: Some("default".into()),
         ..Default::default()
@@ -391,7 +400,15 @@ fn errors_not_found(c: &Ctx) -> R {
         )?,
         other => return Err(format!("get: {other:?}")),
     }
-    expect_code(c.boxed.start(), ErrorCode::InvalidState)
+    // An operation the sandbox's state does not allow: exec in a stopped one.
+    let sb = c.sandbox("stopped")?;
+    let r = (|| {
+        sb.stop(false).map_err(e)?;
+        sb.wait_until_stopped(Duration::from_secs(30)).map_err(e)?;
+        expect_code(sb.exec("true", &[]), ErrorCode::InvalidState)
+    })();
+    cleanup(&sb);
+    r
 }
 
 fn errors_bad_request(c: &Ctx) -> R {
@@ -400,7 +417,10 @@ fn errors_bad_request(c: &Ctx) -> R {
     // A verb this engine cannot serve: a seccomp profile (see
     // security_context_rejected) is the unsupported request here, since
     // snapshots are supported.
-    let mut spec = SandboxBuilder::new(image()).name(c.name("unsup")).build();
+    let mut spec = SandboxBuilder::new(image())
+        .memory_mb(512)
+        .name(c.name("unsup"))
+        .build();
     spec.security = Some(SecurityContext {
         apparmor_profile: Some("x".into()),
         ..Default::default()
@@ -505,12 +525,14 @@ fn shell_basic(c: &Ctx) -> R {
 }
 
 fn attach_interactive(c: &Ctx) -> R {
-    let sb = c.workload("attach", "read line; echo \"got $line\"; exit 0")?;
+    let sb = c.workload("attach", "read line; echo \"got $line\"; sleep 3; exit 0")?;
     let r = (|| {
         sh(&sb, "true")?;
         let mut session = sb.attach_session().map_err(e)?;
-        session.resize(120, 40).map_err(e)?;
         session.send_input(b"ls\n").map_err(e)?;
+        session
+            .resize(120, 40)
+            .map_err(|err| format!("resize: {err}"))?;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             while let Ok(Some(ev)) = session.read_events() {
@@ -893,6 +915,7 @@ fn all_protocol_scenarios_against_the_real_helper() {
     let boxed = client
         .create_with(
             SandboxBuilder::new(image())
+                .memory_mb(512)
                 .name(format!("conf-box-{pid}"))
                 .hostname("box"),
         )

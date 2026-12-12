@@ -87,7 +87,7 @@ fn disk_quota_and_snapshots_of_the_writable_disk() {
     let pid = std::process::id();
     let name = format!("wdisk-{pid}");
     let sb = client
-        .create_with(SandboxBuilder::new(image()).name(&name))
+        .create_with(SandboxBuilder::new(image()).memory_mb(512).name(&name))
         .expect("create");
 
     // The root's writable layer is the 256 MiB disk.
