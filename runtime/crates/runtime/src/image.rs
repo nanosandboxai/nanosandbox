@@ -1011,12 +1011,9 @@ impl ImageManager {
     /// The cached image for `image_ref`, if its manifest record and every
     /// layer blob are in the cache. Used when the registry cannot be reached.
     fn cached_pull(&self, image_ref: &ImageRef) -> Option<PulledImage> {
-        let manifest_path = self
-            .cache_dir
-            .join("manifests")
-            .join(image_ref.registry.replace('/', "_"))
-            .join(image_ref.repository.replace('/', "_"))
-            .join(&image_ref.tag);
+        // Same path `save_manifest` writes (a registry port's ':' is mapped
+        // on Windows).
+        let manifest_path = self.manifest_dir(image_ref).join(&image_ref.tag);
         let info: ImageInfo =
             serde_json::from_str(&fs::read_to_string(manifest_path).ok()?).ok()?;
         if info.layers.is_empty() || !info.layers.iter().all(|d| self.layer_exists(d)) {
