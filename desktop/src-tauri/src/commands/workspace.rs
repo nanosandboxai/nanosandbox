@@ -69,6 +69,9 @@ struct Inner {
     /// create succeeds, so a failed create can be retried in place
     /// ([`Workspace::retry_request`]).
     create_requests: HashMap<u32, CreateRecord>,
+    /// Stops the app asked for that are under way, by sandbox
+    /// ([`Workspace::begin_stopping`] / [`Workspace::stop_ended`]).
+    stops: HashMap<String, usize>,
 }
 
 /// A creating pane's request ([`Inner::create_requests`]).
@@ -443,11 +446,12 @@ impl Workspace {
     }
 
     /// A session's end ([`crate::commands::pty`]): pane `id` shows `next`
-    /// unless a stop the app asked for is under way (that stop sets what
-    /// comes next). `false` when nothing changed.
+    /// unless a stop the app asked for is under way or has settled it
+    /// (`Stopping`, `Stopped`: that stop sets what comes next). `false` when
+    /// nothing changed.
     pub fn end_session(&self, id: u32, next: PaneStatus) -> bool {
         match self.lock().store.get_mut(id) {
-            Some(p) if p.status != PaneStatus::Stopping => {
+            Some(p) if !matches!(p.status, PaneStatus::Stopping | PaneStatus::Stopped { .. }) => {
                 p.startup = None;
                 p.status = next;
                 true
@@ -457,19 +461,45 @@ impl Workspace {
     }
 
     /// A stop the app asked for: every pane of `sandbox` that shows its
-    /// session (not one being created or started, not one already stopped)
-    /// shows `Stopping`. Returns those panes with the status each had.
+    /// session (not one being created or started, not one waiting for the
+    /// runtime, not one already stopped or stopping) shows `Stopping`.
+    /// Returns those panes with the status each had. Counts the stop as
+    /// under way until [`Workspace::stop_ended`].
     pub fn begin_stopping(&self, sandbox: &str) -> Vec<(u32, PaneStatus)> {
         let mut inner = self.lock();
+        *inner.stops.entry(sandbox.to_string()).or_default() += 1;
         let mut changed = Vec::new();
         for p in inner.store.panes.iter_mut() {
             let shows_session = p.startup.is_none()
-                && !matches!(p.status, PaneStatus::Stopped { .. } | PaneStatus::Stopping);
+                && match &p.status {
+                    PaneStatus::Loading { step } => {
+                        step == crate::store::ATTACH_STEP || step == crate::persist::REATTACH_STEP
+                    }
+                    PaneStatus::Stopped { .. } | PaneStatus::Stopping => false,
+                    _ => true,
+                };
             if p.sandbox == sandbox && shows_session {
                 changed.push((p.id, std::mem::replace(&mut p.status, PaneStatus::Stopping)));
             }
         }
         changed
+    }
+
+    /// A stop of `sandbox` begun with [`Workspace::begin_stopping`] ended
+    /// (sent or failed). Returns how many are still under way.
+    pub fn stop_ended(&self, sandbox: &str) -> usize {
+        let mut inner = self.lock();
+        let left = match inner.stops.get_mut(sandbox) {
+            Some(n) => {
+                *n = n.saturating_sub(1);
+                *n
+            }
+            None => 0,
+        };
+        if left == 0 {
+            inner.stops.remove(sandbox);
+        }
+        left
     }
 
     /// The stop of `panes` ([`Workspace::begin_stopping`]) ended: each pane

@@ -256,6 +256,11 @@ impl PtyPanes {
     }
 
     /// Drop a pane: its writer thread shuts the socket down.
+    /// Whether pane `pane_id` has an open session (its stream has not ended).
+    pub(crate) fn has_session(&self, pane_id: u32) -> bool {
+        self.lock().contains_key(&pane_id)
+    }
+
     pub(crate) fn close(&self, pane_id: u32) -> bool {
         match self.lock().remove(&pane_id) {
             Some(pane) => {
@@ -410,9 +415,11 @@ pub fn exit_status(exit: &PtyExit) -> PaneStatus {
 /// What a session's reader does when its stream ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEnd {
-    /// A stop the app asked for is under way (the pane is `Stopping`): the
-    /// stop sets what comes next; the end is not reported as a status.
-    StopRequested,
+    /// The pane's status is not the session's to change: a stop the app
+    /// asked for is under way (`Stopping`) or already settled it (`Stopped`,
+    /// or still stopping after its grace, `Error`). `stopped`: the session
+    /// ended because its sandbox stopped.
+    Leave { stopped: bool },
     /// The process exited with a status: report it now.
     Report(PaneStatus),
     /// The stream ended without an exit status: wait this long for the
@@ -423,8 +430,12 @@ pub enum SessionEnd {
 /// How a session that ended in `exit` is handled, its pane showing
 /// `current` (`None`: the pane is gone).
 pub fn session_end(current: Option<&PaneStatus>, exit: &PtyExit) -> SessionEnd {
-    if current == Some(&PaneStatus::Stopping) {
-        return SessionEnd::StopRequested;
+    match current {
+        Some(PaneStatus::Stopping | PaneStatus::Stopped { .. }) => {
+            return SessionEnd::Leave { stopped: true }
+        }
+        Some(PaneStatus::Error { .. }) => return SessionEnd::Leave { stopped: false },
+        _ => {}
     }
     match exit.code {
         Some(_) => SessionEnd::Report(exit_status(exit)),
@@ -504,26 +515,36 @@ fn open_session(
             }
             let mut exit = exit_event(pane_id, end, failure.take(), bridge.stats().sent);
             let ws = app_for_thread.state::<workspace::Workspace>();
+            let emit_exit = |exit: &PtyExit| {
+                if let Err(e) = app_for_thread.emit(PTY_EXIT_EVENT, exit) {
+                    eprintln!("nanosb-desktop: failed to emit {PTY_EXIT_EVENT}: {e}");
+                }
+            };
             let status = match session_end(ws.status_of(pane_id).as_ref(), &exit) {
-                SessionEnd::StopRequested => {
-                    exit.stopped = true;
+                SessionEnd::Leave { stopped } => {
+                    exit.stopped = stopped;
+                    emit_exit(&exit);
                     None
                 }
-                SessionEnd::Report(status) => Some(status),
+                SessionEnd::Report(status) => {
+                    emit_exit(&exit);
+                    Some(status)
+                }
                 // A stream that ended without an exit status may mean the
                 // sandbox is stopping (from the TUI or CLI, or it crashed):
                 // once it has, the pane shows that (Start), never the lost
-                // stream as a failure first.
+                // stream as a failure first. The terminal is told at once
+                // (it takes no more keystrokes); the status follows.
                 SessionEnd::AwaitStop(grace) => {
+                    emit_exit(&exit);
                     let stopped = crate::stopped::wait_stopped(
                         &nanosb_host::supervisor::sandboxes_root(),
                         &sandbox,
                         grace,
                         false,
                     );
-                    exit.stopped = stopped.is_some();
                     // Reopened meanwhile (`/reconnect`): the new session
-                    // owns the pane and its terminal; this end is stale.
+                    // owns the pane; this end is stale.
                     if app_for_thread
                         .state::<PtyPanes>()
                         .lock()
@@ -539,9 +560,6 @@ fn open_session(
                 if ws.end_session(pane_id, status) {
                     workspace::emit(&app_for_thread);
                 }
-            }
-            if let Err(e) = app_for_thread.emit(PTY_EXIT_EVENT, &exit) {
-                eprintln!("nanosb-desktop: failed to emit {PTY_EXIT_EVENT}: {e}");
             }
         });
     if let Err(e) = spawned {
@@ -811,17 +829,17 @@ mod tests {
         let stopping = PaneStatus::Stopping;
         assert_eq!(
             session_end(Some(&stopping), &lost(Some("stream closed"))),
-            SessionEnd::StopRequested
+            SessionEnd::Leave { stopped: true }
         );
         assert_eq!(
             session_end(Some(&stopping), &lost(None)),
-            SessionEnd::StopRequested
+            SessionEnd::Leave { stopped: true }
         );
         let mut coded = lost(None);
         coded.code = Some(137);
         assert_eq!(
             session_end(Some(&stopping), &coded),
-            SessionEnd::StopRequested
+            SessionEnd::Leave { stopped: true }
         );
     }
 
@@ -853,6 +871,30 @@ mod tests {
         assert_eq!(
             ended_status(&lost(None), None),
             PaneStatus::Exited { code: None }
+        );
+    }
+
+    /// A stop the app asked for settled first (Stopped, or still stopping
+    /// after its grace), the stream's end handled later: nothing changes;
+    /// the unrequested rule (a 137 is Failed) is never applied to it.
+    #[test]
+    fn a_stream_end_after_the_stop_settled_changes_nothing() {
+        let settled = PaneStatus::Stopped {
+            code: Some(137),
+            failed: false,
+            reason: None,
+            startable: true,
+        };
+        assert_eq!(
+            session_end(Some(&settled), &lost(Some("stream closed"))),
+            SessionEnd::Leave { stopped: true }
+        );
+        let still = PaneStatus::Error {
+            msg: "box is still stopping after 30 s.".into(),
+        };
+        assert_eq!(
+            session_end(Some(&still), &lost(None)),
+            SessionEnd::Leave { stopped: false }
         );
     }
 

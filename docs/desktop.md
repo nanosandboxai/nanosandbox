@@ -1649,8 +1649,12 @@ reconnects in a loop.
 **Stopping.** A stop the app asks for — Stop (the sandbox panel's menu, the
 Sandboxes page, `/stop`), Kill (`/kill`, the pane's Kill), Remove and
 *Apply and recreate* — first sets the sandbox's panes to `Stopping`
-(`stopped::requested_stop`): the chip says **Stopping** (no error colour), the
-terminal stays as it was. The session's stream then ends while the
+(`stopped::requested_stop`; a pane still being created or waiting for the
+runtime has no session and is left alone): the chip says **Stopping** (no
+error colour), the terminal stays as it was. The request is also recorded in
+the sandbox's folder (`desktop-stop-requested`, the `started_at` of the run
+it stopped), so after a relaunch the restored pane still reads that run's
+exit as a plain stop. The session's stream then ends while the
 supervisor still tears the VM down (its network and disk take a few
 seconds); a pane that is `Stopping` is never set to `Error` or `Exited` by
 that end (`pty::session_end`), and its terminal's last line is a plain
@@ -1665,9 +1669,14 @@ sandbox does not end stopped, so waiting for a stop would show *Stopped* for
 a sandbox that is starting again; its stream's end still takes the
 unrequested path. A stop request that fails gives the panes their
 status back (or `Stopped`, when the sandbox did stop) and the error is
-reported as before. Any other stream end without an exit status (the
+reported as before — except a pane whose session already ended (the VM began
+to exit) or whose sandbox another stop is still stopping: it stays
+**Stopping** and is settled once the sandbox has stopped. A stream end
+handled after the stop settled the pane (`Stopped`, or still stopping)
+changes nothing. Any other stream end without an exit status (the
 sandbox stopped from the TUI or CLI, or crashed) waits up to 5 s
-(`STOP_GRACE`) for the sandbox before it reports anything: a sandbox that
+(`STOP_GRACE`) for the sandbox before it sets the pane's status (the
+terminal shows its "[process disconnected]" line at once): a sandbox that
 stopped shows **Stopped** directly, and only one still running after that
 is a dropped terminal (**Failed** / **Disconnected**, with Reconnect).
 

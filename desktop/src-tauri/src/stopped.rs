@@ -35,35 +35,61 @@ pub const STOP_GRACE: Duration = Duration::from_secs(5);
 /// down) for longer than [`STOP_GRACE`].
 pub const REQUESTED_STOP_GRACE: Duration = Duration::from_secs(30);
 
+/// What [`requested_stop`] needs from the app.
+pub struct StopHooks<'a> {
+    /// Tell the UI the workspace changed.
+    pub changed: &'a dyn Fn(),
+    /// Whether pane `id`'s terminal session is still open (its stream has
+    /// not ended).
+    pub session_open: &'a dyn Fn(u32) -> bool,
+    /// Panes a failed request leaves `Stopping`: wait for the sandbox and
+    /// [`settle`] them.
+    pub settle_later: &'a dyn Fn(Vec<(u32, PaneStatus)>),
+}
+
 /// A stop the app asked for (Stop, Kill, Remove, Recreate, `/stop`,
 /// `/kill`): `sandbox`'s panes show `Stopping` ([`Workspace::begin_stopping`])
-/// and `changed` tells the UI before `stop` is sent, so the session's end it
-/// causes is never shown as a failure. If `stop` fails the panes show
-/// `stopped_now()` (the sandbox did stop) or their earlier status, and the
-/// error is returned for the caller to report. On success the panes are
-/// returned for [`settle`] (a pane that goes away with its sandbox needs
-/// none).
+/// and the UI is told before `stop` is sent, so the session's end it causes
+/// is never shown as a failure. On success the panes are returned for
+/// [`settle`] (a pane that goes away with its sandbox needs none). If `stop`
+/// fails the error is returned for the caller to report, and the panes
+/// show `stopped_now()` when the sandbox did stop; else each gets its
+/// earlier status back, unless its session already ended (the VM began to
+/// exit: nothing would watch it) or another stop of the sandbox is under
+/// way: those stay `Stopping` and go to `settle_later`.
 pub fn requested_stop<T>(
     ws: &Workspace,
     sandbox: &str,
-    changed: &dyn Fn(),
+    hooks: &StopHooks<'_>,
     stop: impl FnOnce() -> Result<T, ApiError>,
     stopped_now: impl FnOnce() -> Option<PaneStatus>,
 ) -> Result<(T, Vec<(u32, PaneStatus)>), ApiError> {
     let panes = ws.begin_stopping(sandbox);
     if !panes.is_empty() {
-        changed();
+        (hooks.changed)();
     }
-    match stop() {
+    let result = stop();
+    let others = ws.stop_ended(sandbox);
+    match result {
         Ok(v) => Ok((v, panes)),
         Err(e) => {
-            if !panes.is_empty() {
-                let now = stopped_now();
-                if ws.end_stopping(&panes, |before| {
-                    now.clone().unwrap_or_else(|| before.clone())
-                }) {
-                    changed();
+            if panes.is_empty() {
+                return Err(e);
+            }
+            if let Some(now) = stopped_now() {
+                if ws.end_stopping(&panes, |_| now.clone()) {
+                    (hooks.changed)();
                 }
+                return Err(e);
+            }
+            let (restore, later): (Vec<_>, Vec<_>) = panes
+                .into_iter()
+                .partition(|(id, _)| others == 0 && (hooks.session_open)(*id));
+            if ws.end_stopping(&restore, |before| before.clone()) {
+                (hooks.changed)();
+            }
+            if !later.is_empty() {
+                (hooks.settle_later)(later);
             }
             Err(e)
         }
@@ -81,7 +107,7 @@ pub fn settle(
 ) -> bool {
     let next = stopped.unwrap_or_else(|| PaneStatus::Error {
         msg: format!(
-            "{sandbox} is still stopping after {} s; its terminal was closed.",
+            "{sandbox} is still stopping after {} s.",
             REQUESTED_STOP_GRACE.as_secs()
         ),
     });
@@ -106,17 +132,44 @@ pub fn status_if_stopped(
         });
     }
     let start = startable(&dir);
-    let client = SupervisorClient::at(dir);
+    let client = SupervisorClient::at(dir.clone());
     if client.is_running() {
         return None;
     }
+    let state = client.read_state();
+    let requested = requested || was_requested(&dir, state.as_ref());
     Some(status(
-        client.read_state().as_ref(),
+        state.as_ref(),
         None,
         &vm_lines(sandboxes_root, sandbox),
         start,
         requested,
     ))
+}
+
+/// The file in a sandbox's folder recording a stop the app asked for:
+/// the `started_at` of the run it stopped ([`mark_requested`]).
+pub const STOP_REQUEST_FILE: &str = "desktop-stop-requested";
+
+/// Record that the app asked the sandbox in `dir` to stop (Stop, Kill, …),
+/// for the run its `state.json` shows now, so its exit reads as a plain stop
+/// even after a relaunch ([`stopped_status`]). Best effort.
+pub fn mark_requested(dir: &Path) {
+    let Some(state) = SupervisorClient::at(dir.to_path_buf()).read_state() else {
+        return;
+    };
+    if let Err(e) = std::fs::write(dir.join(STOP_REQUEST_FILE), state.started_at) {
+        eprintln!("nanosb-desktop: cannot record a stop request: {e}");
+    }
+}
+
+/// Whether the app asked for the stop that ended `state`'s run: the record
+/// [`mark_requested`] wrote names that run (a later run, started from the
+/// TUI or CLI, is not covered by it).
+fn was_requested(dir: &Path, state: Option<&SupervisorState>) -> bool {
+    let Some(state) = state else { return false };
+    std::fs::read_to_string(dir.join(STOP_REQUEST_FILE))
+        .is_ok_and(|run| !run.is_empty() && run == state.started_at)
 }
 
 /// Whether the stopped sandbox in `dir` can be started again: it once ran
@@ -151,13 +204,14 @@ pub fn wait_stopped(
 pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -> PaneStatus {
     let dir = sandboxes_root.join(sandbox);
     let start = startable(&dir);
-    let state = SupervisorClient::at(dir).read_state();
+    let state = SupervisorClient::at(dir.clone()).read_state();
+    let requested = was_requested(&dir, state.as_ref());
     status(
         state.as_ref(),
         code,
         &vm_lines(sandboxes_root, sandbox),
         start,
-        false,
+        requested,
     )
 }
 
@@ -487,10 +541,14 @@ mod tests {
             ("box", plain()),
         ]);
         let told = Cell::new(0);
+        let changed = || told.set(told.get() + 1);
         let (sent, panes) = requested_stop(
             &ws,
             "box",
-            &|| told.set(told.get() + 1),
+            &StopHooks {
+                changed: &changed,
+                ..QUIET
+            },
             || {
                 assert_eq!(status_of(&ws, ids[0]), PaneStatus::Stopping);
                 assert_eq!(told.get(), 1, "the UI saw Stopping first");
@@ -515,15 +573,16 @@ mod tests {
     #[test]
     fn a_stop_that_outlasts_the_grace_says_so() {
         let (ws, ids) = ws_with(&[("box", PaneStatus::Connected)]);
-        let (_, panes) = requested_stop(&ws, "box", &|| {}, || Ok(()), || None).unwrap();
+        let (_, panes) = requested_stop(&ws, "box", &QUIET, || Ok(()), || None).unwrap();
         assert!(settle(&ws, "box", &panes, None));
         let PaneStatus::Error { msg } = status_of(&ws, ids[0]) else {
             panic!("not an error");
         };
-        assert!(msg.contains("box is still stopping"), "{msg}");
+        // It says what is known: the stop is not done (not that the terminal closed).
+        assert_eq!(msg, "box is still stopping after 30 s.");
         // A pane changed meanwhile (closed, recreated) is not touched.
         let (ws, ids) = ws_with(&[("box", PaneStatus::Connected)]);
-        let (_, panes) = requested_stop(&ws, "box", &|| {}, || Ok(()), || None).unwrap();
+        let (_, panes) = requested_stop(&ws, "box", &QUIET, || Ok(()), || None).unwrap();
         ws.set_status(
             ids[0],
             PaneStatus::Loading {
@@ -540,10 +599,14 @@ mod tests {
     fn a_failed_stop_request_restores_the_panes() {
         let (ws, ids) = ws_with(&[("box", PaneStatus::Connected)]);
         let told = Cell::new(0);
+        let changed = || told.set(told.get() + 1);
         let err = requested_stop(
             &ws,
             "box",
-            &|| told.set(told.get() + 1),
+            &StopHooks {
+                changed: &changed,
+                ..QUIET
+            },
             || Err::<(), _>(ApiError::internal("refused")),
             || None,
         )
@@ -556,12 +619,154 @@ mod tests {
         requested_stop(
             &ws,
             "box",
-            &|| {},
+            &QUIET,
             || Err::<(), _>(ApiError::internal("save failed")),
             || Some(plain()),
         )
         .unwrap_err();
         assert_eq!(status_of(&ws, ids[0]), plain());
+    }
+
+    /// Hooks for a pane whose session is open, nothing settled later.
+    const QUIET: StopHooks<'static> = StopHooks {
+        changed: &|| {},
+        session_open: &|_| true,
+        settle_later: &|_| {},
+    };
+
+    /// The request failed after the VM began to exit: the pane's stream
+    /// already ended (nothing reads it any more), so it is not given back
+    /// its Live status over a dead terminal; it is settled once the sandbox
+    /// has stopped.
+    #[test]
+    fn a_failed_request_after_the_stream_ended_settles_instead_of_restoring() {
+        let (ws, ids) = ws_with(&[
+            ("box", PaneStatus::Connected),
+            ("box", PaneStatus::Connected),
+        ]);
+        let later = std::cell::RefCell::new(Vec::new());
+        let open = |id: u32| id == ids[1];
+        let settle_later = |p: Vec<(u32, PaneStatus)>| later.borrow_mut().extend(p);
+        requested_stop(
+            &ws,
+            "box",
+            &StopHooks {
+                session_open: &open,
+                settle_later: &settle_later,
+                ..QUIET
+            },
+            || Err::<(), _>(ApiError::internal("socket closed")),
+            || None,
+        )
+        .unwrap_err();
+        assert_eq!(status_of(&ws, ids[0]), PaneStatus::Stopping);
+        assert_eq!(
+            status_of(&ws, ids[1]),
+            PaneStatus::Connected,
+            "its session is open"
+        );
+        let later = later.into_inner();
+        assert_eq!(later, vec![(ids[0], PaneStatus::Connected)]);
+        assert!(settle(&ws, "box", &later, Some(plain())));
+        assert_eq!(status_of(&ws, ids[0]), plain());
+    }
+
+    /// Two stops overlap: the first one failing does not restore the panes
+    /// the second is still stopping (the second has no waiter for them: they
+    /// were Stopping already); they are settled once the sandbox stopped.
+    #[test]
+    fn a_failed_request_while_another_stop_is_in_flight_does_not_restore() {
+        let (ws, ids) = ws_with(&[("box", PaneStatus::Connected)]);
+        let later = std::cell::RefCell::new(Vec::new());
+        let settle_later = |p: Vec<(u32, PaneStatus)>| later.borrow_mut().extend(p);
+        requested_stop(
+            &ws,
+            "box",
+            &StopHooks {
+                settle_later: &settle_later,
+                ..QUIET
+            },
+            || {
+                // The second stop starts while the first is under way.
+                assert!(ws.begin_stopping("box").is_empty());
+                Err::<(), _>(ApiError::internal("refused"))
+            },
+            || None,
+        )
+        .unwrap_err();
+        assert_eq!(status_of(&ws, ids[0]), PaneStatus::Stopping);
+        assert_eq!(later.into_inner(), vec![(ids[0], PaneStatus::Connected)]);
+        // Once the second one ends too, a later failure restores again.
+        ws.stop_ended("box");
+        ws.set_status(ids[0], PaneStatus::Connected);
+        requested_stop(
+            &ws,
+            "box",
+            &QUIET,
+            || Err::<(), _>(ApiError::internal("x")),
+            || None,
+        )
+        .unwrap_err();
+        assert_eq!(status_of(&ws, ids[0]), PaneStatus::Connected);
+    }
+
+    /// A pane whose sandbox is still being created, or a restored pane
+    /// waiting for the runtime, has no session to stop: it is not marked.
+    /// One attaching its terminal is.
+    #[test]
+    fn a_pane_without_a_session_is_not_marked_stopping() {
+        let loading = |step: &str| PaneStatus::Loading { step: step.into() };
+        let (ws, ids) = ws_with(&[
+            ("box", loading("Booting microVM")),
+            ("box", loading(crate::persist::WAITING_STEP)),
+            ("box", loading(crate::store::ATTACH_STEP)),
+            ("box", loading(crate::persist::REATTACH_STEP)),
+        ]);
+        let marked: Vec<u32> = ws
+            .begin_stopping("box")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(marked, vec![ids[2], ids[3]]);
+        assert_eq!(status_of(&ws, ids[0]), loading("Booting microVM"));
+    }
+
+    /// The app records the stop it asked for in the sandbox (with the run it
+    /// stopped), so a restore after a relaunch shows a kill's 137 as a plain
+    /// stop; a later run (started from the TUI or CLI) is not covered by it.
+    #[test]
+    fn a_recorded_request_marks_that_run_only() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("box");
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |s: &SupervisorState| {
+            std::fs::write(dir.join("state.json"), serde_json::to_string(s).unwrap()).unwrap()
+        };
+        let mut running = state(SandboxState::Running, None, None);
+        running.started_at = "run-1".into();
+        write(&running);
+        mark_requested(&dir);
+        let mut killed = state(SandboxState::Error, Some(137), None);
+        killed.started_at = "run-1".into();
+        write(&killed);
+        assert!(matches!(
+            stopped_status(root.path(), "box", None),
+            PaneStatus::Stopped {
+                failed: false,
+                reason: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            status_if_stopped(root.path(), "box", false),
+            Some(PaneStatus::Stopped { failed: false, .. })
+        ));
+        killed.started_at = "run-2".into();
+        write(&killed);
+        assert!(matches!(
+            stopped_status(root.path(), "box", None),
+            PaneStatus::Stopped { failed: true, .. }
+        ));
     }
 
     #[test]

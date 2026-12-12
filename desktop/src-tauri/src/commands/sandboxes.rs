@@ -190,8 +190,20 @@ pub(crate) fn requested_stop<T>(
     stop: impl FnOnce() -> Result<T, ApiError>,
 ) -> Result<(T, Vec<(u32, crate::store::PaneStatus)>), ApiError> {
     let ws = app.state::<crate::commands::workspace::Workspace>();
-    crate::stopped::requested_stop(&ws, name, &|| super::workspace::emit(app), stop, || {
-        crate::stopped::status_if_stopped(&nanosb_host::supervisor::sandboxes_root(), name, true)
+    let root = nanosb_host::supervisor::sandboxes_root();
+    // Recorded in the sandbox, so its exit reads as a plain stop even after
+    // a relaunch (crate::stopped::stopped_status).
+    crate::stopped::mark_requested(&root.join(name));
+    let changed = || super::workspace::emit(app);
+    let session_open = |id: u32| app.state::<super::pty::PtyPanes>().has_session(id);
+    let settle_later = |panes| settle_in_background(app, name, panes);
+    let hooks = crate::stopped::StopHooks {
+        changed: &changed,
+        session_open: &session_open,
+        settle_later: &settle_later,
+    };
+    crate::stopped::requested_stop(&ws, name, &hooks, stop, || {
+        crate::stopped::status_if_stopped(&root, name, true)
     })
 }
 
