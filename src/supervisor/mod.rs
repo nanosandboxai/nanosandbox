@@ -401,7 +401,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // `bind` replaces a stale endpoint and restricts it to the current user.
     // The main thread keeps one handle until teardown completes, so the
     // endpoint outlives the accept thread's shutdown handling.
-    let listener = match LocalListener::bind(&control_sock_path) {
+    let listener = match bind_control_endpoint(&control_sock_path) {
         Ok(l) => Some(Arc::new(l)),
         Err(e) => {
             error!(
@@ -696,6 +696,22 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     }
 
     std::process::exit(exit_code);
+}
+
+/// Bind the control endpoint. A previous supervisor of the same sandbox
+/// name that is still exiting can hold the endpoint (Windows keeps a pipe
+/// name alive until its owner is gone): wait up to 10 s for it to go.
+fn bind_control_endpoint(path: &Path) -> std::io::Result<LocalListener> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match LocalListener::bind(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < deadline => {
+                debug!("control endpoint busy ({e}); retrying");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            other => return other,
+        }
+    }
 }
 
 /// Whether `sandbox_dir` still belongs to this supervisor: its `state.json`
