@@ -68,10 +68,12 @@ jobs:
       - name: Resolve libclang for the libkrun build
         run: |
           set -euo pipefail
-          lib="$(find /usr/lib/llvm-*/lib /usr/lib /usr/local/lib -maxdepth 1 \
-                   -name 'libclang.so' -print 2>/dev/null | sort -V | tail -1)"
+          lib="$(find /usr/lib/llvm-*/lib /usr/lib /usr/lib/x86_64-linux-gnu /usr/local/lib -maxdepth 1 \
+                   \( -name 'libclang.so' -o -name 'libclang-*.so' -o -name 'libclang.so.*' \) \
+                   -print 2>/dev/null | sort -V | tail -1)"
           if [ -z "$lib" ]; then
             echo "::error::libclang.so not found; the libkrun build needs libclang-dev"
+            dpkg -L $(dpkg -l 'libclang*-dev' | awk '/^ii/{print $2}') 2>/dev/null | grep -i 'libclang' || true
             exit 1
           fi
           echo "LIBCLANG_PATH=$(dirname "$lib")" >> "$GITHUB_ENV"
