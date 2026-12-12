@@ -97,12 +97,15 @@ impl SnapshotStore {
         let state = dir.join("state");
         copy_tree(sandbox_dir, &state)?;
 
+        // Hashed once: a sandbox disk is large, the state never changes.
+        let hash = hash_dir(&dir);
         let manifest = serde_json::json!({
             "id": id,
             "sandbox": sandbox,
             "image": image,
             "created_at_ms": created_at_ms,
             "includes_memory": false,
+            "hash": hash,
         });
         std::fs::write(
             dir.join("manifest.json"),
@@ -110,7 +113,6 @@ impl SnapshotStore {
         )
         .map_err(SnapshotError::Io)?;
 
-        let hash = hash_dir(&dir);
         Ok(SnapshotInfo {
             id,
             sandbox: sandbox.to_string(),
@@ -157,7 +159,13 @@ impl SnapshotStore {
                 .and_then(|v| v.as_str())
                 .map(String::from),
             path: Some(dir.to_string_lossy().to_string()),
-            hash: Some(hash_dir(&dir)),
+            hash: Some(
+                manifest
+                    .get("hash")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| hash_dir(&dir)),
+            ),
             created_at_ms: manifest
                 .get("created_at_ms")
                 .and_then(|v| v.as_u64())
@@ -221,6 +229,21 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Copy one file of a sandbox. Windows: a sandbox's writable disk
+/// (`rw.ext4`, sparse, sized to the disk quota) copies its allocated ranges
+/// only, and stays sparse.
+fn copy_file(src: &Path, dst: &Path) -> Result<(), SnapshotError> {
+    #[cfg(windows)]
+    if src.extension().is_some_and(|e| e == "ext4") {
+        return runtime::disk_image::copy_disk(src, dst)
+            .map(|_| ())
+            .map_err(SnapshotError::Io);
+    }
+    std::fs::copy(src, dst)
+        .map(|_| ())
+        .map_err(SnapshotError::Io)
+}
+
 /// Local IPC endpoints a sandbox dir may hold; never part of a snapshot.
 const ENDPOINT_FILES: [&str; 2] = ["control.sock", "exec.sock"];
 
@@ -253,7 +276,7 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), SnapshotError> {
         if ft.is_dir() {
             copy_tree(&path, &target)?;
         } else if ft.is_file() {
-            std::fs::copy(&path, &target).map_err(SnapshotError::Io)?;
+            copy_file(&path, &target)?;
         }
     }
     Ok(())
@@ -272,15 +295,51 @@ fn hash_dir(dir: &Path) -> String {
         if f == dir.join("manifest.json") {
             continue; // the hash describes the captured state, not the manifest
         }
-        if let Ok(bytes) = std::fs::read(&f) {
-            hasher.update(&bytes);
-        }
+        hash_file(&mut hasher, &f);
     }
     hasher
         .finalize()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>()
+}
+
+/// Feed a file's content to `hasher`, streaming. Windows: a disk image
+/// (`*.ext4`, sparse) contributes its size and allocated ranges only, so
+/// hashing a 16 GiB disk reads just its data.
+fn hash_file(hasher: &mut Sha256, f: &Path) {
+    #[cfg(windows)]
+    if f.extension().is_some_and(|e| e == "ext4") {
+        use std::io::{Read, Seek, SeekFrom};
+        let (Ok(ranges), Ok(mut file)) = (
+            runtime::disk_image::disk_data_ranges(f),
+            std::fs::File::open(f),
+        ) else {
+            return;
+        };
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        hasher.update(len.to_le_bytes());
+        for (offset, length) in ranges {
+            hasher.update(offset.to_le_bytes());
+            if file.seek(SeekFrom::Start(offset)).is_ok() {
+                feed(hasher, &mut (&mut file).take(length));
+            }
+        }
+        return;
+    }
+    if let Ok(mut file) = std::fs::File::open(f) {
+        feed(hasher, &mut file);
+    }
+}
+
+fn feed(hasher: &mut Sha256, r: &mut impl std::io::Read) {
+    let mut buf = vec![0u8; 1 << 16];
+    while let Ok(n) = r.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
 }
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {

@@ -261,6 +261,16 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // clear it so it is not inherited by the VM subprocess.
     let mut config = config;
     let ephemeral = config.ephemeral;
+    // The writable disk of a disk-image sandbox lives with the sandbox, so
+    // stop/start keeps it and snapshots copy it (WIN-31).
+    // Its size is the disk quota, so the host-wide default applies to it.
+    #[cfg(windows)]
+    {
+        config.disk_dir = Some(sandbox_dir.clone());
+        if config.disk_quota_mb == 0 {
+            config.disk_quota_mb = nanosb_host::capacity::sandbox_disk_quota_mb().unwrap_or(0);
+        }
+    }
     if let Ok(boot_env_json) = std::env::var("NANOSB_BOOT_ENV") {
         if let Ok(extra) =
             serde_json::from_str::<std::collections::HashMap<String, String>>(&boot_env_json)
@@ -588,8 +598,12 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         if let Some(quota_mb) = disk_quota_mb {
             if last_disk_check.elapsed() >= Duration::from_secs(30) {
                 last_disk_check = Instant::now();
-                let used_mb =
-                    monitored_paths.iter().map(|p| dir_size(p)).sum::<u64>() / 1024 / 1024;
+                let used_mb = monitored_paths
+                    .iter()
+                    .map(|p| dir_size_skipping(p, QUOTA_EXEMPT_FILES))
+                    .sum::<u64>()
+                    / 1024
+                    / 1024;
                 if used_mb > quota_mb {
                     warn!(
                         "Sandbox '{}' exceeded disk quota ({} MiB > {} MiB); stopping VM",
@@ -917,14 +931,28 @@ fn now_ms() -> u64 {
 
 /// Whether a pid is alive (or exists but is not signalable, i.e. EPERM).
 /// Recursive logical size of a directory tree, in bytes.
+/// Files the host-side disk check leaves out. Windows: the guest's disks;
+/// the writable one is fixed-size, so the quota is its size (WIN-31).
+#[cfg(windows)]
+const QUOTA_EXEMPT_FILES: &[&str] = &["rw.ext4", "boot.ext4"];
+#[cfg(not(windows))]
+const QUOTA_EXEMPT_FILES: &[&str] = &[];
+
+#[cfg(test)]
 fn dir_size(path: &std::path::Path) -> u64 {
+    dir_size_skipping(path, &[])
+}
+
+fn dir_size_skipping(path: &std::path::Path, skip: &[&str]) -> u64 {
     let mut total = 0;
     if let Ok(entries) = std::fs::read_dir(path) {
         for entry in entries.flatten() {
             let p = entry.path();
             if let Ok(meta) = entry.metadata() {
                 if meta.is_dir() {
-                    total += dir_size(&p);
+                    total += dir_size_skipping(&p, skip);
+                } else if skip.iter().any(|s| entry.file_name() == *s) {
+                    continue;
                 } else {
                     total += nanosb_platform::sys::file_usage_bytes(&p, &meta);
                 }
@@ -1588,6 +1616,7 @@ mod tests {
         std::fs::write(dir.join("a"), vec![0u8; 100]).unwrap();
         std::fs::write(dir.join("sub").join("b"), vec![0u8; 50]).unwrap();
         assert_eq!(dir_size(&dir), 150);
+        assert_eq!(dir_size_skipping(&dir, &["b"]), 100);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

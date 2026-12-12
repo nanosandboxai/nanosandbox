@@ -8,13 +8,14 @@
 //! |------------|-------------------------------|-------------------------------------------|
 //! | `/dev/vda` | `<bundle>\boot.ext4` (rw)     | the exec agent and mount points; rebuilt every boot |
 //! | `/dev/vdb` | `<home>\ext4\<digest>.ext4` (ro) | the OCI image (WIN-29), shared         |
-//! | `/dev/vdc` | `<bundle>\rw.ext4` (rw)       | the sandbox's writes (WIN-30)              |
+//! | `/dev/vdc` | `<disk_dir>\rw.ext4` (rw)     | the sandbox's writes (WIN-30); its size is the disk quota (WIN-31) |
 //!
 //! The guest init mounts `vda` as `/` and runs `exec-agent boot`, which
 //! stacks `vdc` over `vdb` with overlayfs, switches into it, serves the exec
 //! channel on the vsock port and execs the workload. The writable disk lives
-//! as long as the sandbox (restarts keep it); `fresh_rootfs` recreates it on
-//! every boot.
+//! as long as the sandbox: `disk_dir` is the supervisor's sandbox dir, so
+//! restarts and supervisor restarts keep it and snapshots copy it;
+//! `fresh_rootfs` recreates it on every boot.
 
 use crate::config::{
     ConsoleSpec, ExtraMount, Mount, MountType, RootfsSource, SandboxConfig, WorkspaceMode,
@@ -660,15 +661,26 @@ impl WhpRuntime {
             &[&self.deps_dir, exe_dir],
         );
         disk_image::create_boot_disk(&boot_disk, &agent)?;
-        let rw_disk = sb.bundle.join("rw.ext4");
-        if config.fresh_rootfs && rw_disk.exists() {
+        // The writable disk enforces the disk quota by its size (WIN-31).
+        // It lives in the supervisor's sandbox dir when there is one, so
+        // stop/start keeps it and snapshots copy it.
+        let disk_dir = config.disk_dir.clone().unwrap_or_else(|| sb.bundle.clone());
+        std::fs::create_dir_all(&disk_dir)?;
+        let rw_disk = disk_dir.join("rw.ext4");
+        let rw_bytes = disk_image::writable_disk_bytes(config.disk_quota_mb);
+        let stale = std::fs::metadata(&rw_disk).is_ok_and(|m| m.len() != rw_bytes);
+        if stale {
+            // A changed quota resets the disk: ext4 cannot shrink in place.
+            warn!(
+                "disk quota of sandbox '{id}' changed: recreating its writable disk ({} MiB)",
+                rw_bytes >> 20
+            );
+        }
+        if (config.fresh_rootfs || stale) && rw_disk.exists() {
             std::fs::remove_file(&rw_disk)?;
         }
         if !rw_disk.exists() {
-            disk_image::create_writable_disk(
-                &rw_disk,
-                disk_image::writable_disk_bytes(config.disk_quota_mb),
-            )?;
+            disk_image::create_writable_disk(&rw_disk, rw_bytes)?;
         }
 
         let run_dir = sb.bundle.join("run");

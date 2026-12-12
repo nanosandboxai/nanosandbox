@@ -195,6 +195,13 @@ pub struct SandboxConfig {
     #[serde(default)]
     pub fresh_rootfs: bool,
 
+    /// Where a disk-image sandbox keeps its writable disk (Windows: the
+    /// supervisor's sandbox dir, so the disk outlives a supervisor restart
+    /// and snapshots carry it). `None`: the sandbox's bundle dir. Set by the
+    /// supervisor at boot, never part of a stored config.
+    #[serde(default, skip_serializing)]
+    pub disk_dir: Option<std::path::PathBuf>,
+
     /// Console I/O specification for next mode.
     /// Ignored in legacy mode.
     #[serde(default, skip_serializing)]
@@ -307,6 +314,7 @@ impl Default for SandboxConfig {
             io_bps: 0,
             disk_quota_mb: 0,
             fresh_rootfs: false,
+            disk_dir: None,
             console: None,
             extra_mounts: Vec::new(),
             vsock_socket: None,

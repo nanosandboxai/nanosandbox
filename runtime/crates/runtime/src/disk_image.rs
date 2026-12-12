@@ -73,6 +73,14 @@ pub fn writable_disk_bytes(quota_mb: u64) -> u64 {
 #[cfg(windows)]
 pub use build::{build_base_image, create_boot_disk, create_writable_disk};
 
+/// Copy a sandbox disk, keeping it sparse (snapshots, WIN-31).
+#[cfg(windows)]
+pub use nanosb_ext4::copy_sparse as copy_disk;
+
+/// The allocated ranges of a sandbox disk (snapshot hashing, WIN-31).
+#[cfg(windows)]
+pub use nanosb_ext4::data_ranges as disk_data_ranges;
+
 #[cfg(windows)]
 mod build {
     use super::*;
