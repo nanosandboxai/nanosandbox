@@ -55,9 +55,9 @@ test("tabs_default_and_switch_to_grid", async ({ page }) => {
   await expect(ws.locator("nsb-pane:visible")).toHaveCount(4);
   await expect(ws.getByRole("button", { name: "Grid", pressed: true })).toBeVisible();
 
-  // Layout → Tabs comes back to the tab strip.
-  await ws.getByRole("button", { name: "Layout", exact: true }).click();
-  await ws.getByRole("menuitemradio", { name: /Tabs/ }).click();
+  // Tabs comes back to the tab strip.
+  await ws.getByRole("button", { name: "Tabs", exact: true }).click();
+  await expect(ws.getByRole("button", { name: "Tabs", pressed: true })).toBeVisible();
   await expect(strip).toBeVisible();
   await expect(ws.locator("nsb-pane:visible")).toHaveCount(1);
 });
@@ -129,9 +129,8 @@ test("panel_splitter_resizes_the_drawer_and_keeps_the_width", async ({ page }) =
   await expect(split).toHaveAttribute("aria-valuenow", "340");
   expect(await width()).toBe(340);
 
-  // Hiding the drawer removes the splitter.
-  await ws.getByRole("button", { name: "Layout", exact: true }).click();
-  await ws.getByRole("menuitemcheckbox", { name: /Side drawer/ }).click();
+  // Hiding the sandbox panel (the bar's panel icon) removes the splitter.
+  await ws.getByRole("button", { name: "Sandbox panel", exact: true }).click();
   await expect(split).toHaveCount(0);
   await expect(drawer).toHaveCount(0);
 });

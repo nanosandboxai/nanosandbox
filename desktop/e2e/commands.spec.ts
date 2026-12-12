@@ -11,9 +11,14 @@ async function openWorkspace(page: Page): Promise<void> {
   await expect(page.locator("nsb-workspace").getByRole("tab", { selected: true })).toContainText("claude");
 }
 
+/** Move the keyboard out of the terminal: a click on the Workspace bar's empty edge (no control there). */
+async function leaveTerminal(page: Page): Promise<void> {
+  await page.locator("nsb-ws-bar").click({ position: { x: 4, y: 4 } });
+}
+
 /** Run a slash command the desktop way: `/` (outside a terminal) opens the palette pre-filled; type the rest, ↵. */
 async function run(page: Page, line: string): Promise<void> {
-  await page.locator("nsb-ws-bar .count").click();
+  await leaveTerminal(page);
   await page.keyboard.press("/");
   const input = palette(page).getByRole("textbox");
   await expect(input).toHaveValue("/");
@@ -31,7 +36,7 @@ test("slash_opens_the_palette_outside_a_terminal_only", async ({ page }) => {
   await page.keyboard.press("/");
   await expect(palette(page)).toBeHidden();
   // …outside it, it opens the palette with `/`.
-  await page.locator("nsb-ws-bar .count").click();
+  await leaveTerminal(page);
   await page.keyboard.press("/");
   await expect(palette(page).getByRole("textbox")).toHaveValue("/");
   // The caret sits after the `/` (the kit field is focused like a native input, nothing selected).
