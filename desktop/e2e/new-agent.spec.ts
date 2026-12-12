@@ -387,3 +387,43 @@ test("parity_new_env", async ({ page }) => {
   await page.waitForTimeout(600);
   await page.screenshot({ path: "design/parity/new-env-app.png" });
 });
+
+test("a_project_folder_that_cant_be_used_says_why_and_blocks_create", async ({ page }) => {
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const project = sheet.getByRole("combobox", { name: "Project", exact: true });
+  const create = sheet.getByRole("button", { name: /Create & open terminal/ });
+  await expect(create).toBeEnabled();
+  for (const [path, why] of [
+    ["/Users/me", "Choose a project folder inside your home folder, not the home folder itself"],
+    ["/Users/me/.nanosandbox/clones/8f3a/a3f9c1", "This folder is a sandbox's working copy — choose the original project"],
+    ["/Users/me/README.md", "No folder at this path"]
+  ]) {
+    await project.fill(path);
+    await project.press("Tab");
+    await expect(sheet.getByText(why, { exact: true })).toBeVisible();
+    await expect(create).toBeDisabled();
+  }
+  // A usable folder again: the reason goes, Create is back.
+  await project.fill("/Users/me/code/app");
+  await project.press("Tab");
+  await expect(sheet.getByText("No folder at this path")).toHaveCount(0);
+  await expect(create).toBeEnabled();
+});
+
+test("a_branch_another_sandbox_is_on_blocks_create_and_an_existing_one_gets_a_note", async ({ page }) => {
+  await openScreen(page, "ws");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const branch = sheet.getByRole("textbox", { name: "Branch" });
+  const create = sheet.getByRole("button", { name: /Create & open terminal/ });
+  await branch.fill("nanosb/a3f9c1");
+  await branch.press("Tab");
+  await expect(sheet.getByText("Branch nanosb/a3f9c1 is used by sandbox claude-a3f9c1", { exact: true })).toBeVisible();
+  await expect(create).toBeDisabled();
+  await branch.fill("main");
+  await branch.press("Tab");
+  await expect(sheet.getByText("Exists — the sandbox will use main-2", { exact: true })).toBeVisible();
+  await expect(create).toBeEnabled();
+});

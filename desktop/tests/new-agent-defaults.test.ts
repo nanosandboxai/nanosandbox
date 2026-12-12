@@ -15,6 +15,7 @@ import { setHostLimits } from "../src/validation";
 import type { StoreEntry } from "../src/ipc/bindings/StoreEntry";
 import type { NsbEntryPicker } from "../src/components/nsb-entry-picker";
 import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
+import type { CreateCheck } from "../src/ipc/bindings/CreateCheck";
 
 type El = InstanceType<typeof NsbNewAgent>;
 
@@ -45,6 +46,10 @@ let pickerOptions: Record<string, unknown> | null = null;
 let stores: Record<string, StoreEntry[]> = { secret: [], env: [] };
 const created: { req: Record<string, unknown> | null } = { req: null };
 
+/** What `agent_check` answers (nothing to say by default), and which keys `env_keys` finds. */
+let check: CreateCheck = { errors: [], notes: [] };
+let foundKeys: string[] = [];
+
 /** What `runtime_files` answers (no problem by default). */
 let files: RuntimeFiles = { problems: [], fix: "", can_repair: false };
 
@@ -54,7 +59,8 @@ async function mount(d: SandboxDefaults | null, initial = {}, status: (project: 
     agents_catalog: () => CATALOG,
     agent_add_command: () => "/add",
     project_status: (args) => status(String(args.project)),
-    env_keys: () => [],
+    env_keys: (args) => (args.keys as string[]).map((key) => ({ key, configured: foundKeys.includes(key) })),
+    agent_check: () => check,
     store_list: (args) => ({ entries: stores[String(args.kind)] ?? [], store: "encrypted secret store" }),
     agent_create: (args) => {
       created.req = args.req as Record<string, unknown>;
@@ -408,5 +414,99 @@ describe("environment picker", () => {
     } finally {
       stores = { secret: [], env: [] };
     }
+  });
+});
+
+describe("checks before create", () => {
+  const create = (el: El) => el.shadowRoot?.querySelector<HTMLButtonElement>("footer .btn.primary") ?? null;
+  const field = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
+  const alerts = (el: El) => [...(el.shadowRoot?.querySelectorAll(".error.blockers p") ?? [])].map((p) => p.textContent);
+  const entry = (id: string, name: string, variable: string, missing: boolean): StoreEntry => ({ id, name, variable, value: null, default: false, changed_ms: 0, missing, used_by: [] });
+
+  afterEach(() => {
+    check = { errors: [], notes: [] };
+    foundKeys = [];
+    stores = { secret: [], env: [] };
+  });
+
+  it("the_project_folders_reason_shows_under_project_and_blocks_create", async () => {
+    const home = "Choose a project folder inside your home folder, not the home folder itself";
+    const clone = "This folder is a sandbox's working copy — choose the original project";
+    const status = (p: string) => {
+      if (p === "/Users/me") throw { code: "Conflict", message: home };
+      if (p.includes("/clones/")) throw { code: "Conflict", message: clone };
+      if (p === "/etc/hosts") throw { code: "NotFound", message: "No folder at this path" };
+      return "git, clean";
+    };
+    for (const [project, msg] of [
+      ["/Users/me", home],
+      ["/Users/me/.nanosandbox/clones/abc/claude-1", clone],
+      ["/etc/hosts", "No folder at this path"]
+    ]) {
+      const el = await mount(defaults(), { project }, status);
+      await vi.waitFor(() => expect(el.fieldErrors()).toContain(`Project: ${msg}`));
+      await el.updateComplete;
+      expect(field<NsbCombobox>(el, "nsb-combobox#project")?.error).toBe(msg);
+      expect(create(el)?.disabled).toBe(true);
+      expect(create(el)?.title).toBe(`Project: ${msg}`);
+    }
+  });
+
+  it("a_branch_in_use_blocks_create_and_an_existing_branch_gets_a_note", async () => {
+    check = { errors: [{ field: "branch", message: "Branch feat/y is used by sandbox claude-1" }], notes: [] };
+    const el = await mount(defaults(), { project: "/code/app", branch: "feat/y" });
+    await vi.waitFor(() => expect(el.fieldErrors()).toContain("Branch: Branch feat/y is used by sandbox claude-1"));
+    await el.updateComplete;
+    expect(field<NsbTextField>(el, "nsb-text-field#branch")?.error).toBe("Branch feat/y is used by sandbox claude-1");
+    expect(create(el)?.disabled).toBe(true);
+    check = { errors: [], notes: [{ field: "branch", message: "Exists — the sandbox will use feat/x-2" }] };
+    const ok = await mount(defaults(), { project: "/code/app", branch: "feat/x" });
+    await vi.waitFor(() => expect(field<NsbTextField>(ok, "nsb-text-field#branch")?.help).toBe("Exists — the sandbox will use feat/x-2"));
+    expect(ok.fieldErrors()).toEqual([]);
+    expect(create(ok)?.disabled).toBe(false);
+  });
+
+  it("core_errors_and_unfound_keys_block_create_with_creates_own_words", async () => {
+    check = {
+      errors: [
+        { field: "name", message: "A sandbox named claude-1 already exists" },
+        { field: "env_file", message: "could not read /code/.env: No such file or directory (os error 2)" }
+      ],
+      notes: []
+    };
+    foundKeys = ["GITHUB_TOKEN"];
+    const el = await mount(defaults(), { name: "claude-1", use_env: ["GITHUB_TOKEN", "NOPE_KEY"], env_file: "/code/.env" });
+    await vi.waitFor(() => expect(alerts(el)).toHaveLength(3));
+    expect(alerts(el)).toEqual([
+      "environment key(s) not found in the app's environment, login shell or secret store: NOPE_KEY",
+      "A sandbox named claude-1 already exists",
+      "could not read /code/.env: No such file or directory (os error 2)"
+    ]);
+    expect(create(el)?.disabled).toBe(true);
+    Object.assign(created, { req: null });
+    await el.submit();
+    expect(created.req).toBeNull();
+  });
+
+  it("a_used_secret_with_no_value_blocks_create_and_unknown_picks_are_dropped", async () => {
+    stores = { secret: [entry("s1", "work-openai", "OPENAI_API_KEY", true)], env: [] };
+    const el = await mount(defaults(), { picks: { picked: ["s1", "gone0000gone0000"], excluded: ["gone1111gone1111"] } });
+    await vi.waitFor(() => expect(el.req.picks).toEqual({ picked: ["s1"], excluded: [] }));
+    await vi.waitFor(() => expect(alerts(el)).toEqual(["work-openai has no value in the secret store — set it again on the Secrets page"]));
+    expect(create(el)?.disabled).toBe(true);
+  });
+
+  it("vcpus_and_memory_over_whats_free_get_a_note_but_create_stays_on", async () => {
+    check = {
+      errors: [],
+      notes: [
+        { field: "cpus", message: "Running sandboxes leave 2 vCPUs free — it may not start until one stops" },
+        { field: "memory", message: "Running sandboxes leave 1.5 GB free — it may not start until one stops" }
+      ]
+    };
+    const el = await mount(defaults());
+    await vi.waitFor(() => expect(field<NsbTextField>(el, "nsb-text-field#cpus")?.help).toContain("leave 2 vCPUs free"));
+    expect(field<NsbTextField>(el, "nsb-text-field#memory")?.help).toContain("leave 1.5 GB free");
+    expect(create(el)?.disabled).toBe(false);
   });
 });

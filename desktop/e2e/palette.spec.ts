@@ -25,3 +25,16 @@ test("cmd_k_opens_and_a_view_jump_closes_it", async ({ page }) => {
   await expect(palette).toBeHidden();
   await expect(page.locator("nsb-sandboxes")).toBeVisible();
 });
+
+test("add_with_a_name_in_use_is_refused_and_says_so", async ({ page }) => {
+  await openScreen(page, "ws");
+  await expect(page.getByRole("button", { name: "New sandbox", exact: true })).toBeVisible();
+  await page.keyboard.press("Meta+k");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  const field = palette.getByRole("textbox");
+  await field.fill("/add claude --name claude-a3f9c1");
+  await field.press("Enter");
+  await expect(page.locator("nsb-app-toaster")).toContainText("A sandbox named claude-a3f9c1 already exists");
+  // No second pane for that name.
+  await expect(page.locator('nsb-pane[aria-label^="claude"]')).toHaveCount(1);
+});

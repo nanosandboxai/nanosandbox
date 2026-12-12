@@ -189,6 +189,7 @@ pub fn run() {
             commands::agents::env_keys,
             commands::agents::recent_projects,
             commands::agents::project_status,
+            commands::agents::agent_check,
             commands::palette::palette_complete,
             commands::logs::logs_follow,
             commands::logs::logs_stop,

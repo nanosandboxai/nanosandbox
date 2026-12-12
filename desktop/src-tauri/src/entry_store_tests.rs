@@ -859,3 +859,32 @@ impl SecretStore for FailingRemove {
         "failing store"
     }
 }
+
+#[test]
+fn picks_naming_an_unknown_entry_or_one_variable_twice_are_refused() {
+    let env = vec![entry("aaaaaaaaaaaaaaaa", "API_URL", false)];
+    let secrets = vec![
+        entry("bbbbbbbbbbbbbbbb", "OPENAI_API_KEY", false),
+        entry("cccccccccccccccc", "OPENAI_API_KEY", false),
+    ];
+    let picks = |picked: &[&str], excluded: &[&str]| EntryPicks {
+        picked: strings(picked),
+        excluded: strings(excluded),
+    };
+    assert!(check_picks(
+        &env,
+        &secrets,
+        &picks(&["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"], &[])
+    )
+    .is_ok());
+    // An exclusion of a deleted entry changes nothing.
+    assert!(check_picks(&env, &secrets, &picks(&[], &["dddddddddddddddd"])).is_ok());
+    assert_eq!(
+        check_picks(&env, &secrets, &picks(&["dddddddddddddddd"], &[])).unwrap_err(),
+        "Secrets & variables: a picked entry no longer exists (id dddddddddddddddd) — open the picker and pick again"
+    );
+    assert_eq!(
+        check_picks(&env, &secrets, &picks(&["bbbbbbbbbbbbbbbb", "cccccccccccccccc"], &[])).unwrap_err(),
+        "Secrets & variables: bbbbbbbbbbbbbbbb and cccccccccccccccc both set OPENAI_API_KEY — pick one"
+    );
+}

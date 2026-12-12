@@ -1914,7 +1914,7 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
         }
         Plan::ClearHistory => CommandOutcome::ClearHistory,
         Plan::AddAgent(req) => {
-            super::agents::start_create(app, *req)?;
+            super::agents::start_create(app, crate::new_agent::add_line_mode(*req))?;
             CommandOutcome::Workspace
         }
         p @ (Plan::Sync { .. } | Plan::Discard | Plan::Apply { .. } | Plan::Mounts) => {

@@ -28,6 +28,7 @@ import type { McpServer } from "./bindings/McpServer";
 import type { PaneKilled } from "./bindings/PaneKilled";
 import type { WorkspaceSnapshot } from "./bindings/WorkspaceSnapshot";
 import type { AgentOption } from "./bindings/AgentOption";
+import type { CreateCheck } from "./bindings/CreateCheck";
 import type { NewAgentReq } from "./bindings/NewAgentReq";
 import type { PaletteItem } from "./bindings/PaletteItem";
 import type { ProviderStatus } from "./bindings/ProviderStatus";
@@ -390,6 +391,16 @@ export function recentProjects(): Promise<RecentProjectEntry[]> {
 /** `git, clean` / `git, 3 changed` / `no git` for a project path. */
 export function projectStatus(project: string): Promise<string> {
   return call<string>("project_status", { project });
+}
+
+/**
+ * The New sandbox sheet's check before Create of what only the core knows:
+ * a name or branch in use, the env file, the picks (errors, as Create
+ * would answer) and notes (an existing branch, vCPUs / memory over what
+ * running sandboxes leave free).
+ */
+export function agentCheck(req: NewAgentReq): Promise<CreateCheck> {
+  return call<CreateCheck>("agent_check", { req });
 }
 
 /** ⌘K palette: slash commands and their arguments for `input`. */

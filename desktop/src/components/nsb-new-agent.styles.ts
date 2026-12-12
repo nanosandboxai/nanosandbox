@@ -248,6 +248,9 @@ export const newAgentStyles = css`
     font-size: 12px;
     white-space: pre-wrap;
   }
+  .error p {
+    margin: 0;
+  }
   footer {
     flex: none;
     display: flex;

@@ -13,7 +13,8 @@ use crate::entry_store::{self, EntryPicks};
 use crate::env_vars;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::new_agent::{
-    first_step, prepare, run_create, CreateEnv, EnvLayers, NewAgentReq, Prepared,
+    check_new, create_check, first_step, name_taken, prepare_with, run_create, CheckContext,
+    CreateCheck, CreateEnv, EnvLayers, FreeResources, NewAgentReq, Prepared,
     INTERACTIVE_SIGN_IN_AGENTS,
 };
 use crate::persist::{desktop_dir, RECENT_FILE};
@@ -152,7 +153,7 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     // Picks saved in the pane's panel from now on are kept by
     // `record_created`.
     let started_ms = now_ms();
-    let (prepared, status) = prepare_create(app, &req)?;
+    let (prepared, status) = prepare_create(app, &req, None)?;
     let ws = app.state::<Workspace>();
     let id = ws.add_creating(prepared.pane.clone(), first_step(&prepared));
     // Kept until the create succeeds: a failed create is retried from it.
@@ -164,25 +165,40 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     Ok(id)
 }
 
-/// Validate `req` into a create ([`prepare`]) against the current runtime:
-/// compatible, and with the runtime files it needs ([`refuse_missing_files`]).
+/// Validate `req` into a create ([`prepare_with`]) against the current
+/// runtime: compatible, and with the runtime files it needs
+/// ([`refuse_missing_files`]). A new sandbox also needs a free name (no
+/// sandbox folder with state, no other pane; [`name_taken`]), picks that
+/// name existing entries, one per variable
+/// ([`entry_store::check_picks`]), and passes [`check_new`]. `own` is a
+/// Retry's pane and sandbox (its own name is no clash).
 fn prepare_create(
     app: &AppHandle,
     req: &NewAgentReq,
+    own: Option<(u32, &str)>,
 ) -> Result<(Prepared, crate::runtime_mgr::RuntimeStatus), ApiError> {
     let auto_sync = sandbox::UserSettings::load().gitsync.auto_sync;
     let keys = app.state::<super::keys::Keys>().inner().clone();
+    {
+        let s = app.state::<SettingsStore>().get();
+        entry_store::check_picks(&s.env.entries, &s.secrets.entries, &req.picks)
+            .map_err(|m| ApiError::new(ApiErrorCode::Conflict, m))?;
+    }
     let layers = env_layers(app, &req.picks)?;
+    let panes = app.state::<Workspace>().snapshot().panes;
+    let root = nanosb_host::supervisor::sandboxes_root();
     let prepared = {
         let lookup = keys.lookup();
-        prepare(
+        prepare_with(
             req,
             &|k: &str| lookup.value(k),
             &keys.custom(),
             auto_sync,
             &layers,
+            &|n: &str| name_taken(&root, &panes, own, n),
         )?
     };
+    check_new(req, &panes, own.map(|(id, _)| id))?;
     // A leftover version 1 file under this name still holds variables the
     // one-time move has not moved: creating would replace it.
     if let Some(name) = &req.name {
@@ -253,7 +269,7 @@ pub fn retry_create(app: &AppHandle, id: u32) -> Result<(), ApiError> {
         .find(|p| p.id == id)
         .and_then(|p| p.branch);
     let req = retry_req(record.req, &sandbox, branch);
-    let (mut prepared, status) = prepare_create(app, &req)?;
+    let (mut prepared, status) = prepare_create(app, &req, Some((id, sandbox.as_str())))?;
     prepared.resume_branch = true;
     if record.leftover {
         let killer = ProtocolKiller::new(status.helper_socket.clone());
@@ -446,9 +462,45 @@ pub async fn recent_projects() -> Result<Vec<RecentProject>, ApiError> {
     blocking(|| Ok(recent::read(&recent_file()))).await
 }
 
+/// The sheet's check before Create of what only the core knows (a name or
+/// branch in use, the env file, the picks, free vCPUs / memory):
+/// [`create_check`].
+#[tauri::command]
+pub async fn agent_check(app: AppHandle, req: NewAgentReq) -> Result<CreateCheck, ApiError> {
+    blocking(move || {
+        let s = app.state::<SettingsStore>().get();
+        let panes = app.state::<Workspace>().snapshot().panes;
+        let root = nanosb_host::supervisor::sandboxes_root();
+        Ok(create_check(
+            &req,
+            &CheckContext {
+                sandboxes_root: &root,
+                panes: &panes,
+                env: &s.env.entries,
+                secrets: &s.secrets.entries,
+                free: FreeResources::detect(),
+            },
+        ))
+    })
+    .await
+}
+
 /// A short description of a project path for the sheet (`git, clean`,
-/// `git, 3 changed`, `2 repos`, `no git`).
+/// `git, 3 changed`, `2 repos`, `no git`). A path that is no folder is
+/// `NotFound` ("No folder at this path"); the home folder, a sandbox's
+/// clone or an unreadable folder is a `Conflict` with the Project field's
+/// message ([`crate::validation::project_dir`]).
 pub fn describe_project(path: &Path) -> Result<String, ApiError> {
+    let path = crate::new_agent::expand_home(path);
+    let path = path.as_path();
+    crate::validation::project_dir(path).map_err(|m| {
+        let code = if m == crate::validation::PROJECT_MISSING {
+            ApiErrorCode::NotFound
+        } else {
+            ApiErrorCode::Conflict
+        };
+        ApiError::new(code, m)
+    })?;
     let pm = sandbox::ProjectMount::detect(path)
         .map_err(|e| ApiError::new(ApiErrorCode::NotFound, e))?;
     Ok(match &pm.layout {
@@ -656,5 +708,18 @@ mod tests {
         assert_eq!(describe_project(dir.path()).unwrap(), "git, 1 changed");
         let missing = describe_project(&dir.path().join("nope")).unwrap_err();
         assert_eq!(missing.code, ApiErrorCode::NotFound);
+        assert_eq!(missing.message, "No folder at this path");
+        // A file is no folder either.
+        let file = describe_project(&dir.path().join("a")).unwrap_err();
+        assert_eq!(
+            (file.code, file.message.as_str()),
+            (ApiErrorCode::NotFound, "No folder at this path")
+        );
+        // The home folder (only read, never written) is refused with its reason.
+        if std::env::var_os("HOME").is_some_and(|h| Path::new(&h).is_dir()) {
+            let home = describe_project(Path::new("~")).unwrap_err();
+            assert_eq!(home.code, ApiErrorCode::Conflict);
+            assert_eq!(home.message, crate::validation::PROJECT_HOME);
+        }
     }
 }

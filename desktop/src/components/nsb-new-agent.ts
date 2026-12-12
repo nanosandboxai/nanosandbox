@@ -19,7 +19,8 @@ import type { NewAgentReq } from "../ipc/bindings/NewAgentReq";
 import type { RecentProject as RecentProjectEntry } from "../ipc/bindings/RecentProject";
 import type { SandboxDefaults } from "../ipc/bindings/SandboxDefaults";
 import { IMPORTING_TEXT, watchKeychainImport } from "../keychain-import";
-import { agentAddCommand, agentCreate, agentsCatalog, envKeys, projectStatus, runtimeFiles, toApiError } from "../ipc/client";
+import { agentAddCommand, agentCheck, agentCreate, agentsCatalog, envKeys, projectStatus, runtimeFiles, toApiError } from "../ipc/client";
+import type { CreateCheck } from "../ipc/bindings/CreateCheck";
 import type { RuntimeFiles } from "../ipc/bindings/RuntimeFiles";
 import { filesBlock } from "../runtime-state";
 import type { EntryPicks } from "../ipc/bindings/EntryPicks";
@@ -28,7 +29,20 @@ import { storeImportPreview, storeList } from "../ipc/env";
 import { rowsFromStores } from "../entry-picks";
 import { pickEnvFile } from "./nsb-env-editor";
 import "./nsb-entry-picker";
-import { FOLDER_HELP, PERMISSIONS, agentSubtitle, emptyRequest, optional, projectIsGit, projectModes, visibleAgents } from "../new-agent";
+import {
+  FOLDER_HELP,
+  PERMISSIONS,
+  agentSubtitle,
+  checkText,
+  emptyRequest,
+  knownPicks,
+  missingKeysMessage,
+  missingSecretMessage,
+  optional,
+  projectIsGit,
+  projectModes,
+  visibleAgents
+} from "../new-agent";
 import { RULES, fieldRules, gbToMb, hostLimits, modelNote, normalizeMemory, numberOrNull, problem } from "../validation";
 
 /** The Mode segments. */
@@ -72,6 +86,8 @@ export class NsbNewAgent extends LitElement {
     command: { state: true },
     commandNote: { state: true },
     projectInfo: { state: true },
+    projectProblem: { state: true },
+    check: { state: true },
     envStatus: { state: true },
     error: { state: true },
     busy: { state: true },
@@ -111,6 +127,10 @@ export class NsbNewAgent extends LitElement {
    */
   commandNote: string | null = null;
   projectInfo: string | null = null;
+  /** Why the project folder can't be used ("" when it can): `project_status`'s refusal. */
+  projectProblem = "";
+  /** The core's pre-Create check (`agent_check`): errors block Create, notes do not. */
+  check: CreateCheck = { errors: [], notes: [] };
   /** Configured flag per picked `use_env` key. */
   envStatus: Record<string, boolean> = {};
   error: string | null = null;
@@ -125,6 +145,7 @@ export class NsbNewAgent extends LitElement {
   private modeTouched = false;
   private commandSeq = 0;
   private projectSeq = 0;
+  private checkSeq = 0;
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
 
   static styles = newAgentStyles;
@@ -151,8 +172,12 @@ export class NsbNewAgent extends LitElement {
   private async loadStores(): Promise<void> {
     try {
       const [secrets, env] = await Promise.all([storeList("secret"), storeList("env")]);
-      this.envRows = rowsFromStores(secrets.entries, env.entries, this.req.picks);
+      const rows = rowsFromStores(secrets.entries, env.entries, this.req.picks);
+      // A prefilled pick of an entry deleted since is not sent.
+      const picks = knownPicks(rows, this.req.picks);
+      this.envRows = rowsFromStores(secrets.entries, env.entries, picks);
       this.envStore = secrets.store;
+      if (picks.picked.length !== this.req.picks.picked.length || picks.excluded.length !== this.req.picks.excluded.length) this.set({ picks });
     } catch (err) {
       // The picker then lists nothing; creation still gives the defaults in Rust.
       console.warn(`nanosb: could not list the secrets and variables: ${toApiError(err).message}`);
@@ -256,7 +281,7 @@ export class NsbNewAgent extends LitElement {
     const all: [string, string][] = [
       ["Model", problem(r.model ?? "", RULES.model)],
       ["Project", problem(r.project ?? "", RULES.project) || this.projectMissing()],
-      ["Branch", folder ? "" : problem(r.branch ?? "", RULES.branch)],
+      ["Branch", folder ? "" : problem(r.branch ?? "", RULES.branch) || checkText(this.check.errors, "branch")],
       ["Prompt", r.headless_prompt === null ? "" : problem(r.headless_prompt, RULES.prompt)],
       ["vCPUs", problem(this.cpusText, RULES.cpus())],
       ["Memory", problem(this.memoryGb, RULES.memoryGb()) || (r.memory_mb === null ? "" : problem(String(r.memory_mb / 1024), RULES.memoryGb()))],
@@ -265,9 +290,21 @@ export class NsbNewAgent extends LitElement {
     return all.filter(([, m]) => m !== "").map(([f, m]) => `${f}: ${m}`);
   }
 
-  /** The project folder does not exist. */
+  /**
+   * What else keeps Create off, each as Create would answer it: `--use-env`
+   * keys the app can't find, a used secret with no stored value, and the
+   * core's check (a name in use, the env file, the picks). Shown above
+   * the buttons.
+   */
+  blockers(): string[] {
+    const keys = this.req.use_env.filter((k) => this.envStatus[k] === false);
+    const core = this.check.errors.filter((m) => m.field !== "branch").map((m) => m.message);
+    return [missingKeysMessage(keys), missingSecretMessage(this.envRows, this.req.picks), ...core].filter((m) => m !== "");
+  }
+
+  /** Why the project folder can't be used (missing, the home folder, a clone, unreadable). */
   private projectMissing(): string {
-    return this.req.project !== null && this.projectInfo === "not found" ? "No folder at this path" : "";
+    return this.req.project !== null ? this.projectProblem : "";
   }
 
   private option(): AgentOption | undefined {
@@ -336,6 +373,20 @@ export class NsbNewAgent extends LitElement {
       });
     if (!patch || "project" in patch) void this.loadProjectInfo();
     if (!patch || "use_env" in patch) void this.loadEnvStatus();
+    void this.loadCheck();
+  }
+
+  /** The core's pre-Create check of the request as it is now (`agent_check`). */
+  private async loadCheck(): Promise<void> {
+    const seq = ++this.checkSeq;
+    try {
+      const check = await agentCheck(this.req);
+      if (seq === this.checkSeq) this.check = check;
+    } catch (err) {
+      // Create checks the same in the core.
+      if (seq === this.checkSeq) this.check = { errors: [], notes: [] };
+      console.warn(`nanosb: agent_check failed: ${toApiError(err).message}`);
+    }
   }
 
   private async loadProjectInfo(): Promise<void> {
@@ -343,17 +394,22 @@ export class NsbNewAgent extends LitElement {
     const project = this.req.project;
     if (!project) {
       this.projectInfo = null;
+      this.projectProblem = "";
       return;
     }
     try {
       const info = await projectStatus(project);
       if (seq === this.projectSeq) {
         this.projectInfo = info;
+        this.projectProblem = "";
         this.followProject();
       }
     } catch (err) {
       if (seq !== this.projectSeq) return;
-      this.projectInfo = toApiError(err).code === "NotFound" ? "not found" : null;
+      const e = toApiError(err);
+      this.projectInfo = e.code === "NotFound" ? "not found" : null;
+      // NotFound: no folder; Conflict: the home folder, a sandbox's clone, unreadable.
+      this.projectProblem = e.code === "NotFound" ? "No folder at this path" : e.code === "Conflict" ? e.message : "";
       // Unknown folder: Project as goes back to its default (Folder), not
       // the previous project's choice.
       if (!this.modeTouched && this.req.project_mode !== "folder") {
@@ -436,7 +492,7 @@ export class NsbNewAgent extends LitElement {
   /** Create the agent; on success the sheet's owner closes it. */
   async submit(): Promise<void> {
     if (this.busy || filesBlock(this.files, this.req.headless_prompt === null) !== null) return;
-    if (this.fieldErrors().length > 0) {
+    if (this.fieldErrors().length > 0 || this.blockers().length > 0) {
       // Show each field's reason (also the ones not left yet).
       this.renderRoot.querySelectorAll<NsbTextField | NsbCombobox>("nsb-text-field, nsb-combobox").forEach((f) => f.reportValidity());
       return;
@@ -576,7 +632,16 @@ export class NsbNewAgent extends LitElement {
       ${folder
         ? nothing
         : html`${this.lab("Branch", "branch")}
-            <nsb-text-field id="branch" label="Branch" placeholder="nanosb/<auto>" ${fieldRules(RULES.branch)} .value=${live(r.branch ?? "")} @change=${(e: Event) => this.set({ branch: optional(value(e)) })}></nsb-text-field>`}
+            <nsb-text-field
+              id="branch"
+              label="Branch"
+              placeholder="nanosb/<auto>"
+              ${fieldRules(RULES.branch)}
+              .error=${checkText(this.check.errors, "branch")}
+              help=${checkText(this.check.notes, "branch")}
+              .value=${live(r.branch ?? "")}
+              @change=${(e: Event) => this.set({ branch: optional(value(e)) })}
+            ></nsb-text-field>`}
       ${this.lab("Mode", "mode")}
       <nsb-segmented
         id="mode"
@@ -605,6 +670,7 @@ export class NsbNewAgent extends LitElement {
           label="vCPUs"
           title="vCPUs"
           ${fieldRules(RULES.cpus())}
+          help=${checkText(this.check.notes, "cpus")}
           .value=${live(this.cpusText)}
           @input=${(e: Event) => this.setNumber("cpus", value(e))}
           ><span slot="suffix">vCPU</span></nsb-text-field
@@ -615,7 +681,7 @@ export class NsbNewAgent extends LitElement {
           label="Memory (GB)"
           title="Memory"
           ${fieldRules(RULES.memoryGb())}
-          help=${this.memoryNote}
+          help=${this.memoryNote || checkText(this.check.notes, "memory")}
           .value=${live(this.memoryGb)}
           @input=${(e: Event) => this.setNumber("memory", value(e))}
           ><span slot="suffix">GB</span></nsb-text-field
@@ -649,7 +715,8 @@ export class NsbNewAgent extends LitElement {
 
   render() {
     const chosen = this.option() !== undefined;
-    const invalid = this.fieldErrors();
+    const invalid = [...this.fieldErrors(), ...this.blockers()];
+    const blockers = this.blockers();
     // A missing runtime file: the sandbox could not start, so Create waits (the reason above the buttons).
     const blocked = filesBlock(this.files, this.req.headless_prompt === null);
     return html`<div role="dialog" aria-modal="true" aria-labelledby="new-title">
@@ -666,6 +733,7 @@ export class NsbNewAgent extends LitElement {
         : html`<div class="cmdline note" role="note">${this.commandNote} <button disabled title="Nothing to copy">${barIcon("copy", "i sm")}copy</button></div>`}
       ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
       ${blocked && !this.error ? html`<div class="error files" role="alert">${blocked}</div>` : nothing}
+      ${blockers.length > 0 && !this.error ? html`<div class="error blockers" role="alert">${blockers.map((m) => html`<p>${m}</p>`)}</div>` : nothing}
       <footer>
         <button class="btn ghost" @click=${() => this.close()}>Cancel</button>
         <button class="btn primary" ?disabled=${this.busy || !chosen || invalid.length > 0 || blocked !== null} title=${invalid[0] ?? blocked ?? nothing} @click=${() => void this.submit()}>

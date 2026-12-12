@@ -547,6 +547,32 @@ pub fn effective<'a>(env: &'a [Entry], secrets: &'a [Entry], picks: &EntryPicks)
     Effective { defaults, picked }
 }
 
+/// A new sandbox's `picks` as [`effective`] would read them, refused
+/// instead of quietly dropping a pick: a picked id that is in neither
+/// store, or two picked entries for one variable. Exclusions of entries
+/// that no longer exist change nothing and pass.
+pub fn check_picks(env: &[Entry], secrets: &[Entry], picks: &EntryPicks) -> Result<(), String> {
+    let mut seen: Vec<&Entry> = Vec::new();
+    for id in &picks.picked {
+        let Some(e) = env.iter().chain(secrets).find(|e| &e.id == id) else {
+            return Err(format!(
+                "Secrets & variables: a picked entry no longer exists (id {id}) — open the picker and pick again"
+            ));
+        };
+        if let Some(first) = seen
+            .iter()
+            .find(|s| s.variable == e.variable && s.id != e.id)
+        {
+            return Err(format!(
+                "Secrets & variables: {} and {} both set {} — pick one",
+                first.name, e.name, e.variable
+            ));
+        }
+        seen.push(e);
+    }
+    Ok(())
+}
+
 /// Tick (`on`) or untick entry `id` for a sandbox. Ticking unticks every
 /// other entry for its variable (a default is excluded, a pick dropped);
 /// unticking excludes a default and drops a pick. Unknown ids change nothing.

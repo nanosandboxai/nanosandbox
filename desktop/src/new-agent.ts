@@ -1,6 +1,11 @@
 // Pure helpers for the New sandbox sheet (no DOM, no IPC).
 import type { AgentOption } from "./ipc/bindings/AgentOption";
 import type { NewAgentReq } from "./ipc/bindings/NewAgentReq";
+import type { CheckField } from "./ipc/bindings/CheckField";
+import type { CheckMessage } from "./ipc/bindings/CheckMessage";
+import type { EntryPicks } from "./ipc/bindings/EntryPicks";
+import type { PickRow } from "./ipc/bindings/PickRow";
+import { effectiveIds } from "./entry-picks";
 
 /** The agents shown as cards before "All agents" (sketch screen 3). */
 export const FEATURED_AGENTS: readonly string[] = ["claude", "codex", "goose", "opencode"];
@@ -75,3 +80,38 @@ export function projectModes(git: boolean | null): { value: string; label: strin
 
 /** Help under Project as in Folder mode. */
 export const FOLDER_HELP = "The agent edits files in this folder directly. Nothing is copied, and there is no branch to review.";
+
+/**
+ * Why `--use-env` keys the app can't find refuse Create: the Rust
+ * `new_agent::missing_keys_message`, word for word ("" when none).
+ */
+export function missingKeysMessage(keys: readonly string[]): string {
+  return keys.length === 0 ? "" : `environment key(s) not found in the app's environment, login shell or secret store: ${keys.join(", ")}`;
+}
+
+/**
+ * Why a used Secret entry with no stored value refuses Create: the Rust
+ * `entry_store::layers` message for the first one ("" when none).
+ */
+export function missingSecretMessage(rows: readonly PickRow[], picks: EntryPicks): string {
+  const used = effectiveIds(rows, picks);
+  const gone = rows.find((r) => r.kind === "secret" && r.missing && used.has(r.id));
+  return gone ? `${gone.name} has no value in the secret store — set it again on the Secrets page` : "";
+}
+
+/**
+ * `picks` without ids the stores no longer have (the sheet re-reads the
+ * stores when it opens, so a prefilled pick of a deleted entry is not sent).
+ */
+export function knownPicks(rows: readonly PickRow[], picks: EntryPicks): EntryPicks {
+  const known = (id: string) => rows.some((r) => r.id === id);
+  return { picked: picks.picked.filter(known), excluded: picks.excluded.filter(known) };
+}
+
+/** The core's pre-Create check messages for one part of the sheet, joined ("" when none). */
+export function checkText(list: readonly CheckMessage[], field: CheckField): string {
+  return list
+    .filter((m) => m.field === field)
+    .map((m) => m.message)
+    .join(" ");
+}

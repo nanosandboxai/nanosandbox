@@ -48,6 +48,7 @@ import type { NsbImages } from "../../src/components/nsb-images";
 import { gridDims } from "../../src/workspace";
 import type { StartupProgress } from "../../src/ipc/bindings/StartupProgress";
 import type { EntryInput } from "../../src/ipc/bindings/EntryInput";
+import type { CreateCheck } from "../../src/ipc/bindings/CreateCheck";
 import { BOOT_LOG, LIBKRUNFW_FAILURE, createStepIds, sketchStartup, startStepIds, startupAt } from "./stub-startup";
 
 declare global {
@@ -293,6 +294,19 @@ const MCP: McpServer[] = [
 
 const HOUR = 3_600_000;
 
+/**
+ * `project_status`: a folder with no git repository (`…/notes`, the Folder
+ * mode test), the home folder, a sandbox's clone and a file refused with
+ * the core's Project messages, else a clean repository.
+ */
+function projectStatus(project: string): string {
+  if (project.endsWith("/notes")) return "no git";
+  if (project === "/Users/me" || project === "~") throw { code: "Conflict", message: "Choose a project folder inside your home folder, not the home folder itself" } satisfies ApiError;
+  if (project.includes("/.nanosandbox/clones/")) throw { code: "Conflict", message: "This folder is a sandbox's working copy — choose the original project" } satisfies ApiError;
+  if (project.endsWith("/README.md")) throw { code: "NotFound", message: "No folder at this path" } satisfies ApiError;
+  return "git, clean";
+}
+
 function recentEntries(now: number): RecentProjectEntry[] {
   return [
     { path: PROJECT, last_used_ms: now - 2 * HOUR },
@@ -486,6 +500,24 @@ class StubBackend {
     if (failAt >= 0) this.retryable.set(id, req);
     void this.walk(id, ids, at, loading, failAt, 250);
     return id;
+  }
+
+  /**
+   * `agent_check` (the core's `new_agent::create_check`): a name a pane
+   * uses, a branch another pane's clone of the project is on (an error),
+   * `main` exists (a note).
+   */
+  private check(req: NewAgentReq): CreateCheck {
+    const errors: CreateCheck["errors"] = [];
+    const notes: CreateCheck["notes"] = [];
+    if (req.name && this.snap.panes.some((p) => p.sandbox === req.name)) errors.push({ field: "name", message: `A sandbox named ${req.name} already exists` });
+    const home = (p: string | null) => (p ?? "").replace(/^~(?=\/|$)/, "/Users/me");
+    if (req.branch && req.project && req.project_mode === "git") {
+      const user = this.snap.panes.find((p) => !p.folder && p.branch === req.branch && home(p.project) === home(req.project));
+      if (user) errors.push({ field: "branch", message: `Branch ${req.branch} is used by sandbox ${user.sandbox}` });
+      else if (req.branch === "main") notes.push({ field: "branch", message: "Exists — the sandbox will use main-2" });
+    }
+    return { errors, notes };
   }
 
   /** Walk pane `id` through `ids` from the second step; at `failAt` (≥ 0) the create fails there instead. */
@@ -697,6 +729,11 @@ class StubBackend {
       case "sandboxes_prune_stopped":
         return { removed: [], failed: [] };
       case "command_run": {
+        // `/add --name <a pane's sandbox>`: refused as the core refuses it.
+        const taken = /^\/add\b.*\s--name\s+(\S+)/.exec(String(args.input))?.[1];
+        if (taken && this.snap.panes.some((p) => p.sandbox === taken)) {
+          throw { code: "Conflict", message: `A sandbox named ${taken} already exists` } satisfies ApiError;
+        }
         const focused = this.snap.panes.find((p) => p.id === this.snap.focused) ?? null;
         return stubCommand(String(args.input), focused?.id ?? null, focused?.sandbox ?? null) satisfies CommandOutcome;
       }
@@ -711,8 +748,9 @@ class StubBackend {
       case "recent_projects":
         return recentEntries(Date.now());
       case "project_status":
-        // A folder with no git repository (the New sandbox Folder mode test).
-        return String(args.project).endsWith("/notes") ? "no git" : "git, clean";
+        return projectStatus(String(args.project));
+      case "agent_check":
+        return this.check(args.req as NewAgentReq);
       case "project_branches":
         return args.project === PROJECT ? ["nanosb/a3f9c1", "nanosb/7be210"] : [];
       case "env_keys":

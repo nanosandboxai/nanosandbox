@@ -367,12 +367,284 @@ pub fn agent_env(
         }
     }
     if !missing.is_empty() {
-        return Err(conflict(format!(
-            "environment key(s) not found in the app's environment, login shell or secret store: {}",
-            missing.join(", ")
-        )));
+        return Err(conflict(missing_keys_message(&missing)));
     }
     Ok(env)
+}
+
+/// Why `--use-env` keys the app can't find refuse a create (the sheet
+/// says the same: `missingKeysMessage` in `desktop/src/new-agent.ts`).
+pub fn missing_keys_message(keys: &[&str]) -> String {
+    format!(
+        "environment key(s) not found in the app's environment, login shell or secret store: {}",
+        keys.join(", ")
+    )
+}
+
+/// Why the env file can't be used (the same refusal [`agent_env`] gives
+/// on Create), or `None` when it reads.
+pub fn env_file_problem(file: &Path) -> Option<String> {
+    match crate::env_vars::read_env_file(file) {
+        Err(e) => Some(e.message),
+        Ok(parsed) => crate::env_vars::unreadable_lines(file, &parsed),
+    }
+}
+
+// ── Checks a new sandbox gets before any pane appears ─────────────────────
+
+/// Why a branch is refused: another sandbox's clone works on it.
+pub fn branch_used_message(branch: &str, sandbox: &str) -> String {
+    format!("Branch {branch} is used by sandbox {sandbox}")
+}
+
+/// What the sheet says under Branch for a project and branch name: a note
+/// when the branch exists (the clone then gets the resolver's `-2`, `-3`,
+/// … name, `sandbox::project::unique_branch_name`), an error when the name
+/// stays and another sandbox (a pane other than `own`, or a clone of the
+/// project) is on it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BranchCheck {
+    pub note: Option<String>,
+    pub error: Option<String>,
+}
+
+/// [`BranchCheck`] for `branch` in `project` (already `~`-expanded; a
+/// folder with no git repository has nothing to say).
+pub fn check_branch(
+    project: &Path,
+    branch: &str,
+    panes: &[crate::store::Pane],
+    own: Option<u32>,
+) -> BranchCheck {
+    let Ok(pm) = sandbox::ProjectMount::detect(project) else {
+        return BranchCheck::default();
+    };
+    let repos: Vec<(PathBuf, Option<PathBuf>)> = match &pm.layout {
+        sandbox::ProjectLayout::SingleRepo { repo_path, .. } => vec![(repo_path.clone(), None)],
+        sandbox::ProjectLayout::MultiRepo { repos, .. } => repos
+            .iter()
+            .map(|r| (r.absolute_path.clone(), Some(r.relative_path.clone())))
+            .collect(),
+        sandbox::ProjectLayout::NoGit => return BranchCheck::default(),
+    };
+    let mut note = None;
+    let mut kept = false;
+    for (repo, rel) in &repos {
+        let got = sandbox::project::unique_branch_name(repo, branch);
+        if got == branch {
+            kept = true;
+        } else if note.is_none() {
+            note = Some(match rel {
+                None => format!("Exists — the sandbox will use {got}"),
+                Some(r) => format!(
+                    "Exists in {} — the sandbox will use {got} there",
+                    r.display()
+                ),
+            });
+        }
+    }
+    let error = kept
+        .then(|| branch_user(&pm.source_path, branch, panes, own))
+        .flatten()
+        .map(|s| branch_used_message(branch, &s));
+    BranchCheck { note, error }
+}
+
+/// The sandbox whose clone of `source` is on `branch`: a pane's (not
+/// `own`), else a clone under the project's clones folders (named by its
+/// folder).
+fn branch_user(
+    source: &Path,
+    branch: &str,
+    panes: &[crate::store::Pane],
+    own: Option<u32>,
+) -> Option<String> {
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let pane = panes.iter().find(|p| {
+        own != Some(p.id)
+            && !p.folder
+            && p.branch.as_deref() == Some(branch)
+            && p.project
+                .as_deref()
+                .is_some_and(|pr| canon(&expand_home(Path::new(pr))) == source)
+    });
+    if let Some(p) = pane {
+        return Some(p.sandbox.clone());
+    }
+    sandbox::project::clones_dirs(source)
+        .into_iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|rd| rd.flatten())
+        .find(|e| sandbox::project::clone_branch(&e.path()).as_deref() == Some(branch))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+}
+
+/// What a new sandbox (not a recreate) must also pass, after [`prepare`]:
+/// a Git repo request needs a git repository (never quietly worked on in
+/// place), and its branch must not be another sandbox's
+/// ([`check_branch`]; `own` is a Retry's pane).
+pub fn check_new(
+    req: &NewAgentReq,
+    panes: &[crate::store::Pane],
+    own: Option<u32>,
+) -> Result<(), ApiError> {
+    let Some(project) = req.project.as_deref().map(expand_home) else {
+        return Ok(());
+    };
+    if req.project_mode != ProjectMode::Git {
+        return Ok(());
+    }
+    if nanosb_host::agent::is_plain_folder(&project) {
+        return Err(conflict(format!(
+            "Project: {}",
+            crate::validation::PROJECT_NOT_GIT
+        )));
+    }
+    let branch = req
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty());
+    if let Some(e) = branch.and_then(|b| check_branch(&project, b, panes, own).error) {
+        return Err(conflict(e));
+    }
+    Ok(())
+}
+
+/// `/add` has no way to say Folder: like the TUI, a project folder with no
+/// git repository is worked on in place (the palette's `/add`; the sheet
+/// asks for Folder itself).
+pub fn add_line_mode(mut req: NewAgentReq) -> NewAgentReq {
+    if req.project_mode == ProjectMode::Git
+        && req
+            .project
+            .as_deref()
+            .map(expand_home)
+            .is_some_and(|p| nanosb_host::agent::is_plain_folder(&p))
+    {
+        req.project_mode = ProjectMode::Folder;
+    }
+    req
+}
+
+/// Which part of the New sandbox sheet a [`CheckMessage`] belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum CheckField {
+    Name,
+    Branch,
+    Cpus,
+    Memory,
+    EnvFile,
+    Picks,
+}
+
+/// One message for the sheet (an error blocks Create, a note does not).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct CheckMessage {
+    pub field: CheckField,
+    pub message: String,
+}
+
+/// What the sheet shows before Create for the parts only the core can
+/// check (`agent_check`): errors are what Create would answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct CreateCheck {
+    pub errors: Vec<CheckMessage>,
+    pub notes: Vec<CheckMessage>,
+}
+
+/// What running sandboxes leave of the admission budget (`None`: not
+/// enforced for that dimension).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FreeResources {
+    pub cpus: Option<u32>,
+    pub memory_mb: Option<u64>,
+}
+
+impl FreeResources {
+    /// From `nanosb_host::capacity` (budget minus live usage).
+    pub fn detect() -> Self {
+        let budget = nanosb_host::capacity::HostBudget::resolve();
+        if !budget.enabled {
+            return Self::default();
+        }
+        let used = nanosb_host::capacity::scan_usage();
+        Self {
+            cpus: budget.cpus.map(|b| b.saturating_sub(used.cpus)),
+            memory_mb: budget.memory_mb.map(|b| b.saturating_sub(used.memory_mb)),
+        }
+    }
+}
+
+/// What [`create_check`] reads besides the request.
+pub struct CheckContext<'a> {
+    pub sandboxes_root: &'a Path,
+    pub panes: &'a [crate::store::Pane],
+    /// The Environment and Secrets stores' entries.
+    pub env: &'a [crate::entry_store::Entry],
+    pub secrets: &'a [crate::entry_store::Entry],
+    pub free: FreeResources,
+}
+
+/// The sheet's pre-Create check of `req`: a name in use, a branch another
+/// sandbox is on (or one that exists: a note), an env file that can't be
+/// read, picks that name no entry or one variable twice, and notes when
+/// the vCPUs / memory exceed what running sandboxes leave free.
+pub fn create_check(req: &NewAgentReq, ctx: &CheckContext) -> CreateCheck {
+    let mut out = CreateCheck::default();
+    let msg = |field, message| CheckMessage { field, message };
+    if let Some(n) = req.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        if name_taken(ctx.sandboxes_root, ctx.panes, None, n) {
+            out.errors
+                .push(msg(CheckField::Name, name_taken_message(n)));
+        }
+    }
+    let branch = req
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty());
+    if let (Some(p), Some(b), ProjectMode::Git) = (&req.project, branch, req.project_mode) {
+        let c = check_branch(&expand_home(p), b, ctx.panes, None);
+        out.errors
+            .extend(c.error.map(|m| msg(CheckField::Branch, m)));
+        out.notes.extend(c.note.map(|m| msg(CheckField::Branch, m)));
+    }
+    if let Some(f) = &req.env_file {
+        out.errors
+            .extend(env_file_problem(f).map(|m| msg(CheckField::EnvFile, m)));
+    }
+    if let Err(m) = crate::entry_store::check_picks(ctx.env, ctx.secrets, &req.picks) {
+        out.errors.push(msg(CheckField::Picks, m));
+    }
+    let compute = req
+        .agent
+        .parse::<sandbox::AgentType>()
+        .map(sandbox::agent_compute_for)
+        .unwrap_or(sandbox::AgentComputeDefaults {
+            cpus: 2,
+            memory_mb: 2048,
+        });
+    let cpus = req.cpus.unwrap_or(compute.cpus);
+    if let Some(free) = ctx.free.cpus.filter(|&f| cpus > f) {
+        out.notes.push(msg(
+            CheckField::Cpus,
+            format!("Running sandboxes leave {free} vCPUs free — it may not start until one stops"),
+        ));
+    }
+    let memory = u64::from(req.memory_mb.unwrap_or(compute.memory_mb));
+    if let Some(free) = ctx.free.memory_mb.filter(|&f| memory > f) {
+        let gb = crate::validation::fmt_num((free as f64 / 1024.0 * 10.0).floor() / 10.0);
+        out.notes.push(msg(
+            CheckField::Memory,
+            format!("Running sandboxes leave {gb} GB free — it may not start until one stops"),
+        ));
+    }
+    out
 }
 
 // ── Config ────────────────────────────────────────────────────────────────
@@ -418,7 +690,7 @@ pub fn generate_name(agent: &str) -> String {
 }
 
 /// `~/x` → `$HOME/x`.
-fn expand_home(path: &Path) -> PathBuf {
+pub(crate) fn expand_home(path: &Path) -> PathBuf {
     match (path.strip_prefix("~"), std::env::var_os("HOME")) {
         (Ok(rest), Some(home)) => PathBuf::from(home).join(rest),
         _ => path.to_path_buf(),
@@ -460,6 +732,9 @@ pub fn check_fields(
     if let Some(p) = &req.headless_prompt {
         field_error("Prompt", v::prompt(p))?;
     }
+    if let Some(p) = &req.permissions {
+        field_error("Permissions", v::permissions(p))?;
+    }
     if let Some(n) = given(&req.name) {
         field_error("Name", v::name(&n))?;
     }
@@ -486,6 +761,48 @@ pub fn prepare(
     custom: &[CustomKey],
     auto_sync: bool,
     layers: &EnvLayers,
+) -> Result<Prepared, ApiError> {
+    prepare_with(req, host, custom, auto_sync, layers, &|_| false)
+}
+
+/// How many fresh names [`prepare_with`] tries before it gives up.
+const NAME_TRIES: usize = 16;
+
+/// The message for a sandbox name already in use ([`name_taken`]).
+pub fn name_taken_message(name: &str) -> String {
+    format!("A sandbox named {name} already exists")
+}
+
+/// Whether `name` is in use: a sandbox folder with state under
+/// `sandboxes_root` (running or stopped), or a pane (one being created
+/// too) other than `own`'s. `own` is a Retry's pane and sandbox: its own
+/// name and leftover folder are not a clash.
+pub fn name_taken(
+    sandboxes_root: &Path,
+    panes: &[crate::store::Pane],
+    own: Option<(u32, &str)>,
+    name: &str,
+) -> bool {
+    if own.is_some_and(|(_, n)| n == name) {
+        return false;
+    }
+    let dir = sandboxes_root.join(name);
+    dir.join("state.json").exists()
+        || nanosb_host::supervisor::client::SupervisorClient::at(dir).is_running()
+        || panes
+            .iter()
+            .any(|p| p.sandbox == name && own.map(|(id, _)| id) != Some(p.id))
+}
+
+/// [`prepare`] for a new sandbox: a name `taken` answers true for is refused
+/// ([`name_taken_message`]); a generated name is drawn again until it is free.
+pub fn prepare_with(
+    req: &NewAgentReq,
+    host: &dyn Fn(&str) -> Option<String>,
+    custom: &[CustomKey],
+    auto_sync: bool,
+    layers: &EnvLayers,
+    taken: &dyn Fn(&str) -> bool,
 ) -> Result<Prepared, ApiError> {
     let agent = req.agent.trim();
     if agent.is_empty() {
@@ -528,13 +845,14 @@ pub fn prepare(
                 cpus: 2,
                 memory_mb: 2048,
             });
-    let name = req
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| generate_name(agent));
+    let name = match req.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) if taken(n) => return Err(conflict(name_taken_message(n))),
+        Some(n) => n.to_string(),
+        None => (0..NAME_TRIES)
+            .map(|_| generate_name(agent))
+            .find(|n| !taken(n))
+            .ok_or_else(|| conflict("Could not find a free sandbox name — try again"))?,
+    };
     let project = req.project.as_deref().map(expand_home);
 
     let mut b = sandbox::AgentSandboxConfig::builder()
@@ -1254,6 +1572,13 @@ mod tests {
                 ..ok.clone()
             }),
             "Project: No folder at this path"
+        );
+        assert_eq!(
+            msg(NewAgentReq {
+                permissions: Some("yolo".into()),
+                ..ok.clone()
+            }),
+            "Permissions: Use default, accept-edits or allow-all"
         );
         // Folder mode has no branch to check.
         let folder = NewAgentReq {
@@ -2362,5 +2687,285 @@ mod tests {
         let a = generate_name("Oh My Claude!");
         assert!(a.starts_with("oh-my-claude-"), "{a}");
         assert_ne!(generate_name("claude"), generate_name("claude"));
+    }
+
+    fn a_pane(id: u32, sandbox: &str, project: &Path, branch: Option<&str>) -> crate::store::Pane {
+        crate::store::Pane {
+            id,
+            sandbox: sandbox.into(),
+            agent: Some("claude".into()),
+            display_name: None,
+            model: None,
+            project: Some(project.display().to_string()),
+            branch: branch.map(str::to_string),
+            folder: false,
+            mode: PaneMode::Interactive,
+            status: PaneStatus::Connected,
+            startup: None,
+        }
+    }
+
+    fn repo_with_commit(dir: &Path) {
+        git(dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a"), "1").unwrap();
+        git(dir, &["add", "a"]);
+        git(dir, &["commit", "-q", "-m", "i"]);
+    }
+
+    /// A name used by a sandbox (running or stopped: a folder with state)
+    /// or by another pane is refused; a Retry's own name is not.
+    #[test]
+    fn a_name_in_use_is_refused_and_a_retry_keeps_its_own() {
+        let root = tempfile::tempdir().unwrap();
+        let stopped = root.path().join("claude-old");
+        std::fs::create_dir_all(&stopped).unwrap();
+        std::fs::write(stopped.join("state.json"), "{}").unwrap();
+        // A folder with no state (nothing ran there) is no sandbox.
+        std::fs::create_dir_all(root.path().join("claude-empty")).unwrap();
+        let panes = [a_pane(4, "claude-new", Path::new("/src/app"), None)];
+        assert!(name_taken(root.path(), &panes, None, "claude-old"));
+        assert!(name_taken(root.path(), &panes, None, "claude-new"));
+        assert!(!name_taken(root.path(), &panes, None, "claude-empty"));
+        assert!(!name_taken(root.path(), &panes, None, "claude-free"));
+        // Retry of pane 4 (sandbox claude-new, with a leftover folder).
+        std::fs::create_dir_all(root.path().join("claude-new")).unwrap();
+        std::fs::write(root.path().join("claude-new/state.json"), "{}").unwrap();
+        assert!(!name_taken(
+            root.path(),
+            &panes,
+            Some((4, "claude-new")),
+            "claude-new"
+        ));
+        assert!(name_taken(
+            root.path(),
+            &panes,
+            Some((4, "claude-new")),
+            "claude-old"
+        ));
+
+        let host = |k: &str| (k == "ANTHROPIC_API_KEY").then(|| "sk".to_string());
+        let taken = |n: &str| name_taken(root.path(), &panes, None, n);
+        let r = NewAgentReq {
+            name: Some("claude-old".into()),
+            ..req("claude")
+        };
+        let err = prepare_with(&r, &host, &[], false, &EnvLayers::default(), &taken)
+            .err()
+            .unwrap();
+        assert_eq!(err.message, "A sandbox named claude-old already exists");
+        // The sheet is told the same before Create.
+        let ctx = CheckContext {
+            sandboxes_root: root.path(),
+            panes: &panes,
+            env: &[],
+            secrets: &[],
+            free: FreeResources::default(),
+        };
+        assert_eq!(
+            create_check(&r, &ctx).errors,
+            [CheckMessage {
+                field: CheckField::Name,
+                message: "A sandbox named claude-old already exists".into()
+            }]
+        );
+    }
+
+    /// A generated name is drawn again while it is in use.
+    #[test]
+    fn a_generated_name_in_use_is_drawn_again() {
+        let host = |k: &str| (k == "ANTHROPIC_API_KEY").then(|| "sk".to_string());
+        let seen = Mutex::new(Vec::<String>::new());
+        let taken = |n: &str| {
+            let mut s = seen.lock().unwrap();
+            s.push(n.to_string());
+            s.len() < 3
+        };
+        let p = prepare_with(
+            &req("claude"),
+            &host,
+            &[],
+            false,
+            &EnvLayers::default(),
+            &taken,
+        )
+        .unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(p.name, seen[2]);
+        assert_eq!(p.pane.sandbox, p.name);
+        let all = |_: &str| true;
+        let err = prepare_with(
+            &req("claude"),
+            &host,
+            &[],
+            false,
+            &EnvLayers::default(),
+            &all,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(
+            err.message,
+            "Could not find a free sandbox name — try again"
+        );
+    }
+
+    /// Git repo on a folder with no git repository is refused (the sheet
+    /// asks for Folder); `/add`, which can't say Folder, works in place.
+    #[test]
+    fn git_mode_needs_a_git_repository() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.md"), "n").unwrap();
+        let r = NewAgentReq {
+            project: Some(dir.path().to_path_buf()),
+            project_mode: ProjectMode::Git,
+            ..req("claude")
+        };
+        assert_eq!(
+            check_new(&r, &[], None).unwrap_err().message,
+            "Project: This folder isn't a git repository — choose Folder"
+        );
+        let folder = NewAgentReq {
+            project_mode: ProjectMode::Folder,
+            ..r.clone()
+        };
+        assert!(check_new(&folder, &[], None).is_ok());
+        assert_eq!(add_line_mode(r).project_mode, ProjectMode::Folder);
+        let repo = tempfile::tempdir().unwrap();
+        repo_with_commit(repo.path());
+        let git_req = NewAgentReq {
+            project: Some(repo.path().to_path_buf()),
+            ..req("claude")
+        };
+        assert!(check_new(&git_req, &[], None).is_ok());
+        assert_eq!(add_line_mode(git_req).project_mode, ProjectMode::Git);
+    }
+
+    /// An existing branch gets the resolver's `-2` name (a note); a branch
+    /// another sandbox's pane is on is refused, except for that pane's Retry.
+    #[test]
+    fn the_branch_check_says_what_happens() {
+        let repo = tempfile::tempdir().unwrap();
+        repo_with_commit(repo.path());
+        git(repo.path(), &["branch", "feat/x"]);
+        let c = check_branch(repo.path(), "feat/x", &[], None);
+        assert_eq!(
+            c.note.as_deref(),
+            Some("Exists — the sandbox will use feat/x-2")
+        );
+        assert_eq!(c.error, None);
+        assert_eq!(
+            check_branch(repo.path(), "feat/y", &[], None),
+            BranchCheck::default()
+        );
+        let panes = [a_pane(9, "claude-1", repo.path(), Some("feat/y"))];
+        let used = check_branch(repo.path(), "feat/y", &panes, None);
+        assert_eq!(
+            used.error.as_deref(),
+            Some("Branch feat/y is used by sandbox claude-1")
+        );
+        assert_eq!(
+            check_branch(repo.path(), "feat/y", &panes, Some(9)).error,
+            None
+        );
+        // An existing branch: the new clone gets feat/x-2, so no clash.
+        let on_x = [a_pane(9, "claude-1", repo.path(), Some("feat/x"))];
+        assert_eq!(check_branch(repo.path(), "feat/x", &on_x, None).error, None);
+        let r = NewAgentReq {
+            project: Some(repo.path().to_path_buf()),
+            branch: Some("feat/y".into()),
+            ..req("claude")
+        };
+        assert_eq!(
+            check_new(&r, &panes, None).unwrap_err().message,
+            "Branch feat/y is used by sandbox claude-1"
+        );
+        let ctx = CheckContext {
+            sandboxes_root: repo.path(),
+            panes: &panes,
+            env: &[],
+            secrets: &[],
+            free: FreeResources::default(),
+        };
+        let check = create_check(&r, &ctx);
+        assert_eq!(check.errors[0].field, CheckField::Branch);
+        let x = NewAgentReq {
+            branch: Some("feat/x".into()),
+            ..r
+        };
+        assert_eq!(
+            create_check(&x, &ctx).notes,
+            [CheckMessage {
+                field: CheckField::Branch,
+                message: "Exists — the sandbox will use feat/x-2".into()
+            }]
+        );
+    }
+
+    /// The env file, the picks and the free resources are told before Create.
+    #[test]
+    fn the_sheet_check_names_the_env_file_picks_and_free_resources() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = |free| CheckContext {
+            sandboxes_root: dir.path(),
+            panes: &[],
+            env: &[],
+            secrets: &[],
+            free,
+        };
+        let gone = dir.path().join("gone.env");
+        let r = NewAgentReq {
+            env_file: Some(gone.clone()),
+            picks: EntryPicks {
+                picked: vec!["dddddddddddddddd".into()],
+                excluded: Vec::new(),
+            },
+            cpus: Some(4),
+            memory_mb: Some(4096),
+            ..req("claude")
+        };
+        let c = create_check(&r, &ctx(FreeResources::default()));
+        let fields: Vec<_> = c.errors.iter().map(|m| m.field).collect();
+        assert_eq!(fields, [CheckField::EnvFile, CheckField::Picks]);
+        // What Create would answer for the same file.
+        assert_eq!(Some(c.errors[0].message.clone()), env_file_problem(&gone));
+        assert!(
+            c.errors[0].message.contains("gone.env"),
+            "{}",
+            c.errors[0].message
+        );
+        assert!(c.notes.is_empty());
+        let tight = create_check(
+            &r,
+            &ctx(FreeResources {
+                cpus: Some(2),
+                memory_mb: Some(3 * 1024 + 512),
+            }),
+        );
+        assert_eq!(
+            tight.notes,
+            [
+                CheckMessage {
+                    field: CheckField::Cpus,
+                    message:
+                        "Running sandboxes leave 2 vCPUs free — it may not start until one stops"
+                            .into()
+                },
+                CheckMessage {
+                    field: CheckField::Memory,
+                    message:
+                        "Running sandboxes leave 3.5 GB free — it may not start until one stops"
+                            .into()
+                }
+            ]
+        );
+        let roomy = create_check(
+            &r,
+            &ctx(FreeResources {
+                cpus: Some(4),
+                memory_mb: Some(4096),
+            }),
+        );
+        assert!(roomy.notes.is_empty());
     }
 }

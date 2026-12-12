@@ -4,7 +4,7 @@
 //! reaching the UI from here is `"<Field>: <message>"` (the field shows the
 //! bare message under itself).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -47,7 +47,7 @@ impl HostLimits {
 }
 
 /// `n` as the UI writes it (`toLocaleString("en-US")`): `1,000`, `0.5`.
-fn fmt_num(n: f64) -> String {
+pub(crate) fn fmt_num(n: f64) -> String {
     let text = format!("{}", (n * 1e6).round() / 1e6);
     let (int, frac) = text
         .split_once('.')
@@ -296,6 +296,13 @@ pub fn prompt(v: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A permission level (`/add --permissions`, the sheet's select).
+pub fn permissions(v: &str) -> Result<(), String> {
+    v.parse::<sandbox::Permissions>()
+        .map(|_| ())
+        .map_err(|_| "Use default, accept-edits or allow-all".into())
+}
+
 /// A project path as typed: full (`/…`, `~` or `~/…`).
 pub fn project_path(v: &str) -> Result<(), String> {
     if v.starts_with('/') || v == "~" || v.starts_with("~/") {
@@ -305,13 +312,60 @@ pub fn project_path(v: &str) -> Result<(), String> {
     }
 }
 
-/// A project folder (already `~`-expanded): it must exist and be a folder.
-pub fn project_dir(p: &Path) -> Result<(), String> {
-    if p.is_dir() {
-        Ok(())
-    } else {
-        Err("No folder at this path".into())
+/// A project path that is not a folder (missing, or a file).
+pub const PROJECT_MISSING: &str = "No folder at this path";
+/// The home folder itself as a project.
+pub const PROJECT_HOME: &str =
+    "Choose a project folder inside your home folder, not the home folder itself";
+/// A project folder the app cannot list.
+pub const PROJECT_UNREADABLE: &str = "Can't read this folder";
+/// A sandbox's own clone (under a clones folder) as a project.
+pub const PROJECT_CLONE: &str =
+    "This folder is a sandbox's working copy — choose the original project";
+/// A Git repo request for a folder with no git repository.
+pub const PROJECT_NOT_GIT: &str = "This folder isn't a git repository — choose Folder";
+
+/// A project folder (already `~`-expanded): an existing folder
+/// ([`PROJECT_MISSING`]), not the home folder itself ([`PROJECT_HOME`]), not
+/// a sandbox's clone, i.e. under one of `clone_roots` or an older
+/// `.nanosb/worktrees` folder ([`PROJECT_CLONE`]), and readable
+/// ([`PROJECT_UNREADABLE`]).
+pub fn project_folder(
+    p: &Path,
+    home: Option<&Path>,
+    clone_roots: &[PathBuf],
+) -> Result<(), String> {
+    if !p.is_dir() {
+        return Err(PROJECT_MISSING.into());
     }
+    let canon = p
+        .canonicalize()
+        .map_err(|_| PROJECT_UNREADABLE.to_string())?;
+    if home.and_then(|h| h.canonicalize().ok()).as_ref() == Some(&canon) {
+        return Err(PROJECT_HOME.into());
+    }
+    let in_clones = clone_roots
+        .iter()
+        .filter_map(|r| r.canonicalize().ok())
+        .any(|r| canon.starts_with(r));
+    let parts: Vec<_> = canon.components().map(|c| c.as_os_str()).collect();
+    let old_clone = parts
+        .windows(2)
+        .any(|w| w[0] == ".nanosb" && w[1] == "worktrees");
+    if in_clones || old_clone {
+        return Err(PROJECT_CLONE.into());
+    }
+    if std::fs::read_dir(&canon).is_err() {
+        return Err(PROJECT_UNREADABLE.into());
+    }
+    Ok(())
+}
+
+/// [`project_folder`] against this machine's home folder and clones
+/// folders (`sandbox::project::clones_roots`).
+pub fn project_dir(p: &Path) -> Result<(), String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    project_folder(p, home.as_deref(), &sandbox::project::clones_roots())
 }
 
 /// `"<field>: <message>"` as a `Conflict`.
@@ -468,6 +522,42 @@ mod tests {
         );
         // Nulls reset to the default; other sections are not this check's.
         assert!(check_settings_patch(&serde_json::json!({"defaults": {"cpus": null, "memory_mb": 4096}, "appearance": {"theme": "light"}}), &h).is_ok());
+    }
+
+    #[test]
+    fn a_project_is_not_home_a_clone_or_unreadable() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let clones = home.path().join(".nanosandbox/clones");
+        let clone = clones.join("0123456789abcdef/claude-1");
+        std::fs::create_dir_all(&clone).expect("mkdir");
+        let app = home.path().join("app");
+        std::fs::create_dir_all(&app).expect("mkdir");
+        let roots = [clones.clone()];
+        let check = |p: &Path| project_folder(p, Some(home.path()), &roots);
+        assert!(check(&app).is_ok());
+        assert_eq!(check(home.path()).unwrap_err(), PROJECT_HOME);
+        assert_eq!(check(&clone).unwrap_err(), PROJECT_CLONE);
+        assert_eq!(check(&clones).unwrap_err(), PROJECT_CLONE);
+        let old = app.join(".nanosb/worktrees/abc");
+        std::fs::create_dir_all(&old).expect("mkdir");
+        assert_eq!(check(&old).unwrap_err(), PROJECT_CLONE);
+        let file = app.join("README");
+        std::fs::write(&file, "x").expect("write");
+        assert_eq!(check(&file).unwrap_err(), PROJECT_MISSING);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = home.path().join("locked");
+            std::fs::create_dir_all(&locked).expect("mkdir");
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+                .expect("chmod");
+            // root reads any folder: only checked when the mode holds.
+            if std::fs::read_dir(&locked).is_err() {
+                assert_eq!(check(&locked).unwrap_err(), PROJECT_UNREADABLE);
+            }
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+        }
     }
 
     #[test]
