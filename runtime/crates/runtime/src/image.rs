@@ -397,15 +397,28 @@ impl ImageManager {
 
     /// Persist image metadata to the manifests cache.
     ///
+    /// `manifests/{registry}/{repo}` for `r` ('/' in a component becomes
+    /// '_'; on Windows ':' too, as in a registry port).
+    fn manifest_dir(&self, r: &ImageRef) -> PathBuf {
+        fn component(s: &str) -> String {
+            let s = s.replace('/', "_");
+            if cfg!(windows) {
+                s.replace(':', "_")
+            } else {
+                s
+            }
+        }
+        self.cache_dir
+            .join("manifests")
+            .join(component(&r.registry))
+            .join(component(&r.repository))
+    }
+
     /// Writes an `ImageInfo` JSON file to `manifests/{registry}/{repo}/{tag}`.
     /// Uses atomic temp+rename for crash safety.
     fn save_manifest(&self, pulled: &PulledImage) -> Result<()> {
         let ref_ = &pulled.reference;
-        let manifest_dir = self
-            .cache_dir
-            .join("manifests")
-            .join(ref_.registry.replace('/', "_"))
-            .join(ref_.repository.replace('/', "_"));
+        let manifest_dir = self.manifest_dir(ref_);
 
         fs::create_dir_all(&manifest_dir)?;
 
@@ -809,12 +822,7 @@ impl ImageManager {
     /// Check if an image exists locally (all layers cached)
     pub async fn exists(&self, image: &str) -> Result<bool> {
         let image_ref = ImageRef::parse(image)?;
-        let manifest_path = self
-            .cache_dir
-            .join("manifests")
-            .join(image_ref.registry.replace('/', "_"))
-            .join(image_ref.repository.replace('/', "_"))
-            .join(&image_ref.tag);
+        let manifest_path = self.manifest_dir(&image_ref).join(&image_ref.tag);
 
         Ok(manifest_path.exists())
     }
@@ -1368,12 +1376,7 @@ impl ImageManager {
         let image_ref = ImageRef::parse(image)?;
 
         // Remove manifest
-        let manifest_path = self
-            .cache_dir
-            .join("manifests")
-            .join(image_ref.registry.replace('/', "_"))
-            .join(image_ref.repository.replace('/', "_"))
-            .join(&image_ref.tag);
+        let manifest_path = self.manifest_dir(&image_ref).join(&image_ref.tag);
 
         if manifest_path.exists() {
             fs::remove_file(&manifest_path)?;
