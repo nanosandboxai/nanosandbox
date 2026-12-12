@@ -1100,6 +1100,13 @@ pub fn clone_branch(clone_path: &Path) -> Option<String> {
     head.shorthand().ok().map(str::to_string)
 }
 
+/// The branch a new clone of the repository at `repo_path` gets when
+/// `desired` is asked for: `desired`, or `desired-2`, `-3`, … when a local
+/// branch of that name exists (the resolver [`ProjectMount::setup`] uses).
+pub fn unique_branch_name(repo_path: &Path, desired: &str) -> String {
+    resolve_branch_name(repo_path, desired)
+}
+
 /// Resolve a unique branch name by appending `-2`, `-3`, etc. if the desired name already exists.
 fn resolve_branch_name(repo_path: &Path, desired: &str) -> String {
     let repo = match git2::Repository::open(repo_path) {
