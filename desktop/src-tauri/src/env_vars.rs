@@ -741,6 +741,9 @@ pub struct SandboxEnvFile {
     /// When it was last changed in the panel (epoch ms; 0 = never): a
     /// change saved after a create or recreate started is kept pending.
     pub changed_ms: u64,
+    /// When `picks` were last saved in the panel (epoch ms; 0 = never):
+    /// picks saved after a create started are kept over the request's.
+    pub picks_changed_ms: u64,
     /// When the create or recreate the sandbox runs from started (epoch ms;
     /// 0 = unknown): a store entry it uses that changed later is "changed
     /// since start".
@@ -758,6 +761,7 @@ impl Default for SandboxEnvFile {
             env_file: None,
             pending: false,
             changed_ms: 0,
+            picks_changed_ms: 0,
             applied_ms: 0,
             request: None,
         }
@@ -1017,6 +1021,7 @@ impl SandboxEnvStore {
         file.picks = picks;
         file.pending = true;
         file.changed_ms = epoch_ms();
+        file.picks_changed_ms = file.changed_ms;
         self.save(sandbox, &file)
     }
 
@@ -1146,10 +1151,18 @@ impl SandboxEnvStore {
             )));
         }
         let keep = old.pending && old.changed_ms >= started_ms;
-        let (picks, env_file) = if keep {
-            (old.picks, old.env_file.or_else(|| req.env_file.clone()))
+        // Only picks saved after the start replace the request's (a later
+        // env file alone keeps the picks the sandbox started with).
+        let keep_picks = keep && old.picks_changed_ms >= started_ms;
+        let env_file = if keep {
+            old.env_file.or_else(|| req.env_file.clone())
         } else {
-            (req.picks.clone(), req.env_file.clone())
+            req.env_file.clone()
+        };
+        let (picks, picks_changed_ms) = if keep_picks {
+            (old.picks, old.picks_changed_ms)
+        } else {
+            (req.picks.clone(), 0)
         };
         self.save(
             sandbox,
@@ -1158,6 +1171,7 @@ impl SandboxEnvStore {
                 env_file,
                 pending: keep,
                 changed_ms: if keep { old.changed_ms } else { 0 },
+                picks_changed_ms,
                 applied_ms: started_ms,
                 request: Some(req.clone()),
                 ..SandboxEnvFile::default()
@@ -1226,7 +1240,14 @@ impl SandboxEnvStore {
             .iter()
             .map(|e| secret_account(&e.id))
             .collect();
-        let present = store.present(&accounts).unwrap_or_default();
+        // A store that can't be read says nothing about what is missing.
+        let present = match store.present(&accounts) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                eprintln!("nanosb-desktop: could not read from the secret store: {e}");
+                None
+            }
+        };
         let row = |kind: StoreKind, e: &Entry| PickRow {
             id: e.id.clone(),
             kind,
@@ -1238,7 +1259,10 @@ impl SandboxEnvStore {
             },
             default: e.default,
             ticked: used.iter().any(|u| u.id == e.id),
-            missing: kind == StoreKind::Secret && !present.contains(&secret_account(&e.id)),
+            missing: kind == StoreKind::Secret
+                && present
+                    .as_ref()
+                    .is_some_and(|p| !p.contains(&secret_account(&e.id))),
         };
         let entries = s
             .secrets

@@ -1680,3 +1680,61 @@ fn sandbox_view_lists_every_entry_with_what_the_sandbox_uses() {
     assert!(v.pending);
     assert!(!v.changed_since_start, "never started from the desktop");
 }
+
+#[test]
+fn record_created_keeps_request_picks_when_only_the_env_file_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    let store = MemoryStore::default();
+    let env_file = dir.path().join("own.env");
+    std::fs::write(&env_file, "A=1\n").unwrap();
+    let req = created_req(picking(&["0000000000000001"]));
+    // The create starts; the user sets an env file in the Loading pane's panel.
+    sb.set_env_file("box", Some(env_file.clone())).unwrap();
+    sb.record_created(&store, "box", &req, 1).unwrap();
+    let file = sb.load("box").unwrap();
+    assert_eq!(
+        file.picks,
+        picking(&["0000000000000001"]),
+        "the picks the sandbox started with"
+    );
+    assert_eq!(file.env_file, Some(env_file), "the later env file is kept");
+    assert!(file.pending, "the sandbox did not get the env file yet");
+}
+
+#[test]
+fn view_does_not_call_secrets_missing_when_the_store_cannot_be_read() {
+    struct Broken;
+    impl crate::keys::SecretStore for Broken {
+        fn get(&self, _: &str) -> Result<Option<String>, String> {
+            Err("locked".into())
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), String> {
+            Err("locked".into())
+        }
+        fn remove(&self, _: &str) -> Result<bool, String> {
+            Err("locked".into())
+        }
+        fn label(&self) -> &'static str {
+            "broken store"
+        }
+        fn present(&self, _: &[String]) -> Result<std::collections::HashSet<String>, String> {
+            Err("locked".into())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    add_entry(
+        &settings,
+        &MemoryStore::default(),
+        StoreKind::Secret,
+        "s",
+        "S",
+        "v",
+        true,
+    );
+    let v = sb.view(&settings, &Broken, "box").unwrap();
+    assert_eq!(v.entries.len(), 1);
+    assert!(!v.entries[0].missing);
+}
