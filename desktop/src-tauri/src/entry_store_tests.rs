@@ -1,0 +1,667 @@
+use super::*;
+use crate::keys::MemoryStore;
+
+fn settings_in(dir: &std::path::Path) -> SettingsStore {
+    SettingsStore::open(crate::settings_store::settings_file(dir))
+}
+
+fn no_users(_: &str) -> Vec<String> {
+    Vec::new()
+}
+
+fn input(name: &str, variable: &str, value: Option<&str>, default: bool) -> EntryInput {
+    EntryInput {
+        id: None,
+        name: name.into(),
+        variable: variable.into(),
+        value: value.map(str::to_string),
+        default,
+    }
+}
+
+fn entry(id: &str, variable: &str, default: bool) -> Entry {
+    Entry {
+        id: id.into(),
+        name: id.into(),
+        variable: variable.into(),
+        default,
+        ..Default::default()
+    }
+}
+
+fn ids(list: &[&Entry]) -> Vec<String> {
+    list.iter().map(|e| e.id.clone()).collect()
+}
+
+fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn save_new_secret_puts_value_in_store_not_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let e = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        input("work-openai", "OPENAI_API_KEY", Some("sk-1"), false),
+        &no_users,
+    )
+    .unwrap();
+    assert_eq!(e.id.len(), 16);
+    assert!(e.id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+    assert_eq!(e.value, None);
+    let text = std::fs::read_to_string(crate::settings_store::settings_file(dir.path())).unwrap();
+    assert!(!text.contains("sk-1"), "{text}");
+    assert!(text.contains("work-openai"));
+    assert_eq!(
+        store.get(&secret_account(&e.id)).unwrap().as_deref(),
+        Some("sk-1")
+    );
+    assert_eq!(secret_account(&e.id), format!("secret:{}", e.id));
+    assert_eq!(list(&settings, StoreKind::Secret), vec![e]);
+    assert!(list(&settings, StoreKind::Env).is_empty());
+}
+
+#[test]
+fn save_new_env_keeps_its_value_in_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let e = save(
+        &settings,
+        &store,
+        StoreKind::Env,
+        input("region", "AWS_REGION", Some("eu-west-1"), true),
+        &no_users,
+    )
+    .unwrap();
+    assert_eq!(e.value.as_deref(), Some("eu-west-1"));
+    assert!(e.default);
+    assert!(e.changed_ms > 0);
+    assert_eq!(store.get(&secret_account(&e.id)).unwrap(), None);
+    // Survives a reload.
+    assert_eq!(list(&settings_in(dir.path()), StoreKind::Env), vec![e]);
+}
+
+#[test]
+fn name_unique_per_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let i = || input("work-openai", "OPENAI_API_KEY", Some("sk-1"), false);
+    save(&settings, &store, StoreKind::Secret, i(), &no_users).unwrap();
+    let err = save(&settings, &store, StoreKind::Secret, i(), &no_users).unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    assert_eq!(err.message, "work-openai exists");
+    save(&settings, &store, StoreKind::Env, i(), &no_users).unwrap();
+}
+
+#[test]
+fn variable_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    for kind in [StoreKind::Env, StoreKind::Secret] {
+        let err = save(
+            &settings,
+            &store,
+            kind,
+            input("p", "PATH", Some("x"), false),
+            &no_users,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+        assert_eq!(
+            err.message,
+            crate::env_vars::check_name("PATH").unwrap_err()
+        );
+    }
+    assert!(list(&settings, StoreKind::Env).is_empty());
+}
+
+#[test]
+fn second_default_for_a_variable_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        input("work-openai", "OPENAI_API_KEY", Some("sk-1"), true),
+        &no_users,
+    )
+    .unwrap();
+    for kind in [StoreKind::Secret, StoreKind::Env] {
+        let err = save(
+            &settings,
+            &store,
+            kind,
+            input("home-openai", "OPENAI_API_KEY", Some("sk-2"), true),
+            &no_users,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+        assert!(err.message.contains("work-openai"), "{}", err.message);
+    }
+    // Stored only (not a default) is fine.
+    save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        input("home-openai", "OPENAI_API_KEY", Some("sk-2"), false),
+        &no_users,
+    )
+    .unwrap();
+}
+
+#[test]
+fn edit_secret_blank_keeps_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let first = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        input("work-openai", "OPENAI_API_KEY", Some("sk-1"), false),
+        &no_users,
+    )
+    .unwrap();
+    let edit = |name: &str, variable: &str, value: Option<&str>, default: bool| EntryInput {
+        id: Some(first.id.clone()),
+        ..input(name, variable, value, default)
+    };
+
+    // Blank value, new name only: value kept, changed_ms unchanged.
+    let renamed = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        edit("work", "OPENAI_API_KEY", None, false),
+        &no_users,
+    )
+    .unwrap();
+    assert_eq!(renamed.name, "work");
+    assert_eq!(renamed.changed_ms, first.changed_ms);
+    assert_eq!(
+        store.get(&secret_account(&first.id)).unwrap().as_deref(),
+        Some("sk-1")
+    );
+    // The same value again is no change either.
+    let same = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        edit("work", "OPENAI_API_KEY", Some("sk-1"), false),
+        &no_users,
+    )
+    .unwrap();
+    assert_eq!(same.changed_ms, first.changed_ms);
+
+    // A new value, a new variable, a new default: each raises changed_ms.
+    let mut last = same.changed_ms;
+    for (variable, value, default) in [
+        ("OPENAI_API_KEY", Some("sk-2"), false),
+        ("OPENAI_KEY", None, false),
+        ("OPENAI_KEY", None, true),
+    ] {
+        let next = save(
+            &settings,
+            &store,
+            StoreKind::Secret,
+            edit("work", variable, value, default),
+            &no_users,
+        )
+        .unwrap();
+        assert!(next.changed_ms > last, "{variable} {default}");
+        last = next.changed_ms;
+    }
+    assert_eq!(
+        store.get(&secret_account(&first.id)).unwrap().as_deref(),
+        Some("sk-2")
+    );
+}
+
+#[test]
+fn edit_env_value_raises_changed_ms() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let first = save(
+        &settings,
+        &store,
+        StoreKind::Env,
+        input("region", "AWS_REGION", Some("eu-west-1"), false),
+        &no_users,
+    )
+    .unwrap();
+    let edit = |value: Option<&str>| EntryInput {
+        id: Some(first.id.clone()),
+        ..input("region", "AWS_REGION", value, false)
+    };
+    let kept = save(&settings, &store, StoreKind::Env, edit(None), &no_users).unwrap();
+    assert_eq!(kept.value.as_deref(), Some("eu-west-1"));
+    assert_eq!(kept.changed_ms, first.changed_ms);
+    let next = save(
+        &settings,
+        &store,
+        StoreKind::Env,
+        edit(Some("us-east-1")),
+        &no_users,
+    )
+    .unwrap();
+    assert_eq!(next.value.as_deref(), Some("us-east-1"));
+    assert!(next.changed_ms > first.changed_ms);
+}
+
+#[test]
+fn rename_keeps_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let first = save(
+        &settings,
+        &store,
+        StoreKind::Env,
+        input("region", "AWS_REGION", Some("eu-west-1"), false),
+        &no_users,
+    )
+    .unwrap();
+    let next = save(
+        &settings,
+        &store,
+        StoreKind::Env,
+        EntryInput {
+            id: Some(first.id.clone()),
+            ..input("zone", "AWS_DEFAULT_REGION", None, false)
+        },
+        &no_users,
+    )
+    .unwrap();
+    assert_eq!(next.id, first.id);
+    assert_eq!(next.name, "zone");
+    assert_eq!(next.variable, "AWS_DEFAULT_REGION");
+    assert_eq!(list(&settings, StoreKind::Env), vec![next]);
+}
+
+#[test]
+fn edit_of_an_unknown_id_is_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let err = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        EntryInput {
+            id: Some("0123456789abcdef".into()),
+            ..input("x", "X_TOKEN", Some("v"), false)
+        },
+        &no_users,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::NotFound);
+    assert_eq!(
+        store.get(&secret_account("0123456789abcdef")).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn new_secret_needs_a_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    for value in [None, Some("")] {
+        let err = save(
+            &settings,
+            &store,
+            StoreKind::Secret,
+            input("work-openai", "OPENAI_API_KEY", value, false),
+            &no_users,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+    }
+}
+
+#[test]
+fn variable_change_refused_when_a_user_would_get_it_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let a = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        input("a", "X_KEY", Some("1"), false),
+        &no_users,
+    )
+    .unwrap();
+    let b = save(
+        &settings,
+        &store,
+        StoreKind::Env,
+        input("b", "Y_KEY", Some("2"), false),
+        &no_users,
+    )
+    .unwrap();
+    let users = |id: &str| -> Vec<String> {
+        if id == a.id || id == b.id {
+            vec!["sb-1".into()]
+        } else {
+            Vec::new()
+        }
+    };
+    let err = save(
+        &settings,
+        &store,
+        StoreKind::Env,
+        EntryInput {
+            id: Some(b.id.clone()),
+            ..input("b", "X_KEY", None, false)
+        },
+        &users,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    assert!(err.message.contains("sb-1"), "{}", err.message);
+    assert!(err.message.contains('a'), "{}", err.message);
+    // With no shared user it is allowed.
+    save(
+        &settings,
+        &store,
+        StoreKind::Env,
+        EntryInput {
+            id: Some(b.id.clone()),
+            ..input("b", "X_KEY", None, false)
+        },
+        &no_users,
+    )
+    .unwrap();
+}
+
+#[test]
+fn delete_removes_entries_and_secret_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let a = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        input("a", "A_KEY", Some("1"), false),
+        &no_users,
+    )
+    .unwrap();
+    let b = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        input("b", "B_KEY", Some("2"), false),
+        &no_users,
+    )
+    .unwrap();
+    let err = delete(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        &[a.id.clone(), "nope".into()],
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::NotFound);
+    assert_eq!(list(&settings, StoreKind::Secret).len(), 2);
+
+    delete(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        std::slice::from_ref(&a.id),
+    )
+    .unwrap();
+    assert_eq!(list(&settings, StoreKind::Secret), vec![b]);
+    assert_eq!(store.get(&secret_account(&a.id)).unwrap(), None);
+}
+
+#[test]
+fn effective_defaults_minus_excluded_plus_picked() {
+    let env = vec![entry("A", "A_VAR", true)];
+    let secrets = vec![entry("B", "B_VAR", true), entry("C", "C_VAR", false)];
+    let picks = EntryPicks {
+        picked: strings(&["C"]),
+        excluded: strings(&["A"]),
+    };
+    let eff = effective(&env, &secrets, &picks);
+    assert_eq!(ids(&eff.defaults), strings(&["B"]));
+    assert_eq!(ids(&eff.picked), strings(&["C"]));
+
+    let none = effective(&env, &secrets, &EntryPicks::default());
+    assert_eq!(ids(&none.defaults), strings(&["A", "B"]));
+    assert!(none.picked.is_empty());
+}
+
+#[test]
+fn pick_beats_default_for_same_variable() {
+    let env = vec![];
+    let secrets = vec![
+        entry("D", "OPENAI_API_KEY", true),
+        entry("P", "OPENAI_API_KEY", false),
+    ];
+    let picks = EntryPicks {
+        picked: strings(&["P"]),
+        excluded: vec![],
+    };
+    let eff = effective(&env, &secrets, &picks);
+    assert!(eff.defaults.is_empty());
+    assert_eq!(ids(&eff.picked), strings(&["P"]));
+}
+
+#[test]
+fn tick_unticks_other_entries_for_the_variable() {
+    let env = vec![entry("D", "OPENAI_API_KEY", true)];
+    let secrets = vec![
+        entry("P", "OPENAI_API_KEY", false),
+        entry("Q", "OTHER_KEY", false),
+    ];
+    let mut picks = EntryPicks {
+        picked: strings(&["Q"]),
+        excluded: vec![],
+    };
+    tick(&env, &secrets, &mut picks, "P", true);
+    assert!(picks.excluded.contains(&"D".to_string()));
+    assert!(picks.picked.contains(&"P".to_string()));
+    assert!(picks.picked.contains(&"Q".to_string()));
+
+    tick(&env, &secrets, &mut picks, "D", true);
+    assert!(!picks.picked.contains(&"P".to_string()));
+    assert!(!picks.excluded.contains(&"D".to_string()));
+    assert_eq!(picks.picked, strings(&["Q"]));
+
+    // Unticking: a default goes into excluded, a pick is removed.
+    tick(&env, &secrets, &mut picks, "D", false);
+    tick(&env, &secrets, &mut picks, "Q", false);
+    assert_eq!(picks.excluded, strings(&["D"]));
+    assert!(picks.picked.is_empty());
+    let eff = effective(&env, &secrets, &picks);
+    assert!(eff.defaults.is_empty() && eff.picked.is_empty());
+}
+
+#[test]
+fn unknown_ids_in_picks_are_ignored() {
+    let env = vec![entry("A", "A_VAR", true)];
+    let secrets = vec![entry("C", "C_VAR", false)];
+    let mut picks = EntryPicks {
+        picked: strings(&["gone", "C"]),
+        excluded: strings(&["also-gone"]),
+    };
+    let eff = effective(&env, &secrets, &picks);
+    assert_eq!(ids(&eff.defaults), strings(&["A"]));
+    assert_eq!(ids(&eff.picked), strings(&["C"]));
+    let before = (picks.picked.clone(), picks.excluded.clone());
+    tick(&env, &secrets, &mut picks, "gone", true);
+    assert_eq!((picks.picked.clone(), picks.excluded.clone()), before);
+}
+
+#[test]
+fn layers_reads_values_defaults_to_app_picks_to_sandbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    save(
+        &settings,
+        &store,
+        StoreKind::Env,
+        input("region", "AWS_REGION", Some("eu-west-1"), true),
+        &no_users,
+    )
+    .unwrap();
+    let work = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        input("work-openai", "OPENAI_API_KEY", Some("sk-1"), false),
+        &no_users,
+    )
+    .unwrap();
+    let picks = EntryPicks {
+        picked: vec![work.id.clone()],
+        excluded: vec![],
+    };
+    let l = layers(&settings, &store, &picks).unwrap();
+    assert_eq!(
+        l.app,
+        vec![("AWS_REGION".to_string(), "eu-west-1".to_string())]
+    );
+    assert_eq!(
+        l.sandbox,
+        vec![("OPENAI_API_KEY".to_string(), "sk-1".to_string())]
+    );
+
+    store.remove(&secret_account(&work.id)).unwrap();
+    // `EnvLayers` has no `Debug` (it holds values), so no `unwrap_err`.
+    let Err(err) = layers(&settings, &store, &picks) else {
+        panic!("a secret without a value must be refused");
+    };
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    assert_eq!(
+        err.message,
+        "work-openai has no value in the secret store — set it again on the Secrets page"
+    );
+}
+
+#[test]
+fn rows_report_missing_values_and_users() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let work = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        input("work-openai", "OPENAI_API_KEY", Some("sk-1"), false),
+        &no_users,
+    )
+    .unwrap();
+    let users = |_: &str| vec!["sb-1".to_string()];
+    let r = rows(&settings, &store, StoreKind::Secret, &users);
+    assert_eq!(r.len(), 1);
+    assert!(!r[0].missing);
+    assert_eq!(r[0].used_by, strings(&["sb-1"]));
+    assert_eq!(r[0].value, None);
+    store.remove(&secret_account(&work.id)).unwrap();
+    assert!(rows(&settings, &store, StoreKind::Secret, &users)[0].missing);
+}
+
+#[test]
+fn entry_input_never_shows_its_value() {
+    let i = input("work-openai", "OPENAI_API_KEY", Some("sk-SECRET-1"), false);
+    assert!(!format!("{i:?}").contains("sk-SECRET-1"));
+    assert!(!serde_json::to_string(&i).unwrap().contains("sk-SECRET-1"));
+}
+
+#[test]
+fn failed_settings_write_undoes_the_secret_value() {
+    let dir = tempfile::tempdir().unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let file = crate::settings_store::settings_file(dir.path());
+    let desktop = file.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&desktop).unwrap();
+    let settings = settings_in(dir.path());
+    // A directory settings.json can't be written in: the save fails after
+    // the value went into the secret store.
+    std::fs::set_permissions(&desktop, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let store = Recording::default();
+    let err = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        input("work-openai", "OPENAI_API_KEY", Some("sk-1"), false),
+        &no_users,
+    )
+    .unwrap_err();
+    std::fs::set_permissions(&desktop, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(err.code, ApiErrorCode::Internal, "{}", err.message);
+    assert!(list(&settings, StoreKind::Secret).is_empty());
+    let written = store.written.lock().unwrap().clone();
+    assert_eq!(written.len(), 1, "the value goes in before settings.json");
+    assert_eq!(store.get(&written[0]).unwrap(), None);
+}
+
+/// A [`MemoryStore`] that records the accounts it was asked to set.
+#[derive(Default)]
+struct Recording {
+    inner: MemoryStore,
+    written: std::sync::Mutex<Vec<String>>,
+}
+
+impl SecretStore for Recording {
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        self.inner.get(key)
+    }
+    fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        self.written.lock().unwrap().push(key.to_string());
+        self.inner.set(key, value)
+    }
+    fn remove(&self, key: &str) -> Result<bool, String> {
+        self.inner.remove(key)
+    }
+    fn label(&self) -> &'static str {
+        "recording store"
+    }
+}
+
+#[test]
+fn users_may_read_the_settings_while_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let a = save(
+        &settings,
+        &store,
+        StoreKind::Env,
+        input("a", "A_VAR", Some("1"), false),
+        &no_users,
+    )
+    .unwrap();
+    // Like the sandbox files' `users_of`, which reads the entries: it must
+    // not be called under the settings lock (that would deadlock).
+    let users = |_: &str| -> Vec<String> {
+        let _ = settings.get();
+        Vec::new()
+    };
+    save(
+        &settings,
+        &store,
+        StoreKind::Env,
+        EntryInput {
+            id: Some(a.id.clone()),
+            ..input("a", "B_VAR", None, false)
+        },
+        &users,
+    )
+    .unwrap();
+}

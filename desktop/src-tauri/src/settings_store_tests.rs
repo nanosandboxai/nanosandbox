@@ -302,7 +302,9 @@ fn empty_workspace_takes_the_default_layout() {
 #[test]
 fn settings_never_carry_a_secret_field() {
     let json = serde_json::to_value(Settings::default()).unwrap();
-    let text = json.to_string().to_lowercase();
+    // The Secrets store's section is named `secrets`; its entries are names
+    // only (store_entries_load_leniently: a value there is dropped).
+    let text = json.to_string().to_lowercase().replace("\"secrets\":", "");
     for word in ["secret", "token", "password", "api_key", "value"] {
         assert!(!text.contains(word), "{word} in {text}");
     }
@@ -533,4 +535,72 @@ fn every_save_gets_a_higher_revision_and_a_failed_one_none() {
     let json = serde_json::to_value(&saved).unwrap();
     assert_eq!(json["revision"], json!(2));
     assert_eq!(json["settings"]["terminal"]["font_size"], json!(16));
+}
+
+#[test]
+fn a_generic_patch_cannot_change_store_entries() {
+    let mut cur = Settings::default();
+    let entry = crate::entry_store::Entry {
+        id: "0123456789abcdef".into(),
+        name: "region".into(),
+        variable: "AWS_REGION".into(),
+        value: Some("eu-west-1".into()),
+        ..Default::default()
+    };
+    cur.env.entries.push(entry.clone());
+    let other = crate::entry_store::Entry {
+        id: "fedcba9876543210".into(),
+        value: None,
+        ..entry
+    };
+    for patch in [
+        json!({ "env": { "entries": [] } }),
+        json!({ "secrets": { "entries": [other] } }),
+        json!({ "secrets": null, "env": null }),
+    ] {
+        let err = generic_patch(&cur, &patch).unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Conflict, "{patch}");
+        assert!(
+            err.message.contains("Secrets and Environment"),
+            "{}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn store_entries_load_leniently() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = |n: u8| format!("{n:016x}");
+    let text = json!({
+        "version": 1,
+        "env": { "entries": [
+            { "id": id(1), "name": "region", "variable": "AWS_REGION", "value": "eu-west-1", "default": true, "changed_ms": 5 },
+            "not an entry",
+            { "id": id(2), "name": "bad", "variable": "PATH", "value": "x" },
+            { "id": id(1), "name": "again", "variable": "AGAIN" },
+        ] },
+        "secrets": { "entries": [
+            { "id": id(3), "name": "work", "variable": "AWS_REGION", "value": "leaked", "default": true },
+            { "id": "short", "name": "no-id", "variable": "X_KEY" },
+            { "id": id(4), "name": "work", "variable": "Y_KEY" },
+        ] },
+    });
+    let file = write(dir.path(), &text.to_string());
+    let view = load(&file);
+    let s = &view.settings;
+    assert_eq!(s.env.entries.len(), 1);
+    assert_eq!(s.env.entries[0].value.as_deref(), Some("eu-west-1"));
+    assert_eq!(s.env.entries[0].changed_ms, 5);
+    assert_eq!(s.secrets.entries.len(), 1);
+    let work = &s.secrets.entries[0];
+    assert_eq!(work.value, None, "a secret's value is never kept");
+    assert!(
+        !work.default,
+        "a second default for AWS_REGION is switched off"
+    );
+    // Not an entry, PATH, a repeated id, a bad id, a repeated name, the
+    // secret's value and the second default: one notice each.
+    assert_eq!(view.notices.len(), 7, "{:#?}", view.notices);
+    assert!(!serde_json::to_string(s).unwrap().contains("leaked"));
 }

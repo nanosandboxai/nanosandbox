@@ -18,7 +18,8 @@ export function defaultSettings(): Settings {
     version: 1,
     defaults: { agent: null, models: {}, cpus: null, memory_mb: null, timeout_secs: null, permissions: null, project: "last_used" },
     keys: { import_login_shell: false, custom: [] },
-    env: { vars: [] },
+    env: { vars: [], entries: [] },
+    secrets: { entries: [] },
     terminal: { font_size: 12, scrollback: 5000, cursor_style: "block", cursor_blink: true },
     appearance: { theme: "dark", default_layout: "tabs", theme_migrated: false },
     shortcuts: {}

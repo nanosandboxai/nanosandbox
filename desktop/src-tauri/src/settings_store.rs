@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use ts_rs::TS;
 
+use crate::entry_store::Entry;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::persist::PersistedWorkspace;
 use crate::store::Layout;
@@ -156,6 +157,25 @@ pub struct EnvSettings {
     /// The variables, in the order they were added. A secret's value lives
     /// only in the encrypted secret store (account `env:<NAME>`), never here.
     pub vars: Vec<EnvEntry>,
+    /// The Environment store's entries ([`crate::entry_store`]): plain
+    /// values, in the order they were added.
+    pub entries: Vec<Entry>,
+    /// Fields this app does not know (a newer app wrote them): kept as they
+    /// are and written back unchanged.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: Map<String, Value>,
+}
+
+/// The Secrets store ([`crate::entry_store`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SecretSettings {
+    /// The entries, in the order they were added. Never a value: each
+    /// value lives only in the encrypted secret store (account
+    /// `secret:<id>`).
+    pub entries: Vec<Entry>,
     /// Fields this app does not know (a newer app wrote them): kept as they
     /// are and written back unchanged.
     #[serde(flatten)]
@@ -199,7 +219,40 @@ fn tolerant_env(saved: Option<&Value>, notices: &mut Vec<String>) -> Option<Valu
             notices.push("env.vars: an entry is not a variable; it is ignored".into());
         }
     }
+    tolerant_entries("env", &mut env, notices);
     Some(env)
+}
+
+/// `<section>.entries` without the items that are not store entries of the
+/// right shape (a newer or hand-edited file), one notice each.
+fn tolerant_entries(section: &str, value: &mut Value, notices: &mut Vec<String>) {
+    let Some(Value::Array(items)) = value.get_mut("entries") else {
+        return;
+    };
+    let before = items.len();
+    items.retain(|i| match i {
+        Value::Object(o) => {
+            ["id", "name", "variable"]
+                .iter()
+                .all(|k| o.get(*k).is_some_and(Value::is_string))
+                && o.get("value").is_none_or(|v| v.is_string() || v.is_null())
+                && o.get("default").is_none_or(Value::is_boolean)
+                && o.get("changed_ms").is_none_or(Value::is_u64)
+        }
+        _ => false,
+    });
+    for _ in items.len()..before {
+        notices.push(format!(
+            "{section}.entries: an item is not an entry; it is ignored"
+        ));
+    }
+}
+
+/// `secrets` with only well-formed entries (see [`tolerant_entries`]).
+fn tolerant_secrets(saved: Option<&Value>, notices: &mut Vec<String>) -> Option<Value> {
+    let mut secrets = saved?.clone();
+    tolerant_entries("secrets", &mut secrets, notices);
+    Some(secrets)
 }
 
 /// xterm's cursor shapes.
@@ -280,8 +333,11 @@ pub struct Settings {
     pub version: u32,
     pub defaults: SandboxDefaults,
     pub keys: KeySettings,
-    /// App-wide environment variables (names and non-secret values only).
+    /// App-wide environment variables (names and non-secret values only)
+    /// and the Environment store's entries.
     pub env: EnvSettings,
+    /// The Secrets store's entries (never a value).
+    pub secrets: SecretSettings,
     pub terminal: TerminalSettings,
     pub appearance: AppearanceSettings,
     /// Custom keyboard shortcuts: action id (`new-sandbox`, `focus-1`, …) →
@@ -304,6 +360,7 @@ impl Default for Settings {
             defaults: SandboxDefaults::default(),
             keys: KeySettings::default(),
             env: EnvSettings::default(),
+            secrets: SecretSettings::default(),
             terminal: TerminalSettings::default(),
             appearance: AppearanceSettings::default(),
             shortcuts: BTreeMap::new(),
@@ -568,6 +625,11 @@ impl Settings {
             true
         });
 
+        out.extend(crate::entry_store::sanitize(
+            &mut self.env.entries,
+            &mut self.secrets.entries,
+        ));
+
         self.shortcuts.retain(|action, binding| {
             let ok = binding.as_deref().is_none_or(valid_binding);
             if !ok {
@@ -635,6 +697,7 @@ const SECTION_KEYS: &[&str] = &[
     "defaults",
     "keys",
     "env",
+    "secrets",
     "terminal",
     "appearance",
     "shortcuts",
@@ -653,6 +716,10 @@ pub fn from_value(value: &Value) -> (Settings, Vec<String>) {
         env: {
             let env = tolerant_env(value.get("env"), &mut notices);
             lenient("env", env.as_ref(), &mut notices)
+        },
+        secrets: {
+            let secrets = tolerant_secrets(value.get("secrets"), &mut notices);
+            lenient("secrets", secrets.as_ref(), &mut notices)
         },
         terminal: lenient("terminal", value.get("terminal"), &mut notices),
         appearance: lenient("appearance", value.get("appearance"), &mut notices),
@@ -825,9 +892,10 @@ pub fn patched(current: &Settings, patch: &Value) -> Result<Settings, ApiError> 
 
 /// `patch` for `settings_set`: added provider keys (`keys.custom`) change
 /// only through `key_add` / `key_delete`, which keep the key resolver in
-/// step, and environment variables (`env.vars`) only through the env
-/// commands, which keep the secret store in step; a generic patch that would
-/// change either is a `Conflict`.
+/// step, environment variables (`env.vars`) only through the env
+/// commands, and store entries (`env.entries`, `secrets.entries`) only
+/// through [`crate::entry_store`], which keep the secret store in step; a
+/// generic patch that would change any of them is a `Conflict`.
 pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiError> {
     let next = patched(current, patch)?;
     if next.keys.custom != current.keys.custom {
@@ -840,6 +908,12 @@ pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiErro
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
             "environment variables change through the Environment page (env_var_set / env_var_delete / env_import_apply), not settings_set",
+        ));
+    }
+    if next.env.entries != current.env.entries || next.secrets.entries != current.secrets.entries {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            "store entries change through the Secrets and Environment pages, not settings_set",
         ));
     }
     Ok(patch.clone())

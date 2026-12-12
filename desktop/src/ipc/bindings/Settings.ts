@@ -3,6 +3,7 @@ import type { AppearanceSettings } from "./AppearanceSettings";
 import type { EnvSettings } from "./EnvSettings";
 import type { KeySettings } from "./KeySettings";
 import type { SandboxDefaults } from "./SandboxDefaults";
+import type { SecretSettings } from "./SecretSettings";
 import type { TerminalSettings } from "./TerminalSettings";
 
 /**
@@ -10,9 +11,14 @@ import type { TerminalSettings } from "./TerminalSettings";
  */
 export type Settings = { version: number, defaults: SandboxDefaults, keys: KeySettings, 
 /**
- * App-wide environment variables (names and non-secret values only).
+ * App-wide environment variables (names and non-secret values only)
+ * and the Environment store's entries.
  */
-env: EnvSettings, terminal: TerminalSettings, appearance: AppearanceSettings, 
+env: EnvSettings, 
+/**
+ * The Secrets store's entries (never a value).
+ */
+secrets: SecretSettings, terminal: TerminalSettings, appearance: AppearanceSettings, 
 /**
  * Custom keyboard shortcuts: action id (`new-sandbox`, `focus-1`, …) →
  * binding (`"Meta+Shift+KeyK"`, see [`valid_binding`]) or `None`

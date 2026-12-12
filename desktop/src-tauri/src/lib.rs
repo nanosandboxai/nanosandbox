@@ -8,6 +8,7 @@ pub mod backoff;
 pub mod bundled;
 pub mod commands;
 pub mod dto;
+pub mod entry_store;
 pub mod env_vars;
 pub mod error;
 pub mod force_stop;
