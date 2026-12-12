@@ -764,6 +764,14 @@ fn rebind_restored(new_dir: &Path, old_dir: &Path, old_name: &str, new_name: &st
             .replace(&quoted2(old_name), &quoted2(new_name));
         let _ = std::fs::write(&path, text);
     }
+    // Snapshots leave out the per-boot staged agent; stage it again when the
+    // spec boots through it.
+    let spec = std::fs::read_to_string(new_dir.join("deploy.json")).unwrap_or_default();
+    if spec.contains("exec-agent") && !new_dir.join("agent").exists() {
+        if let Err(e) = nanosb_cli::deploy::stage_exec_agent(&new_dir.join("agent")) {
+            eprintln!("nanosb-runtime: restore: stage exec agent: {e}");
+        }
+    }
 }
 
 fn sandbox_facing_socket(name: &str) -> PathBuf {
@@ -775,6 +783,16 @@ fn sandbox_facing_socket(name: &str) -> PathBuf {
 /// Forward a sandbox-scoped request to the target sandbox's control socket and
 /// relay every response frame back verbatim.
 fn proxy(writer: &mut LocalStream, name: String, req: Request) -> anyhow::Result<()> {
+    // A finished supervisor's endpoint can linger (Windows pipes accept
+    // until the process exits) and would only drop the connection.
+    if !nanosb_cli::supervisor::client::SupervisorClient::new(&name).is_running() {
+        return send(
+            writer,
+            &Response::Error(ProtocolError::invalid_state(format!(
+                "sandbox '{name}' is not running"
+            ))),
+        );
+    }
     let socket = sandbox_facing_socket(&name);
     let stream = match LocalStream::connect(&socket) {
         Ok(s) => s,
