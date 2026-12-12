@@ -654,9 +654,11 @@ const AUTH_DOMAINS: &[&str] = &[
     "cursor.sh",               // Cursor IDE (legacy domain)
     "cursor.com",              // Cursor IDE (device flow sign-in)
     "www.cursor.com",          // Cursor IDE (www redirect)
-    // Gemini CLI (Google OAuth)
-    "accounts.google.com",   // Gemini CLI OAuth authorize
-    "oauth2.googleapis.com", // Gemini CLI OAuth token refresh
+    // Google OAuth (Gemini CLI sign-in for Workspace / Code Assist licences;
+    // personal Google accounts can no longer sign in since 2026-06-18, so
+    // the TUI requires a Gemini key and never relies on this flow)
+    "accounts.google.com",   // Google OAuth authorize
+    "oauth2.googleapis.com", // Google OAuth token refresh
     // Goose
     "block.github.io", // Goose OAuth authorize
     "goose.ai",        // Goose OAuth callback/redirect host
@@ -1290,8 +1292,6 @@ mod tests {
         // can never be acted on. (oh-my-openagent sets up its keys inside the
         // agent and needs no sign-in host.)
         for domain in [
-            "accounts.google.com", // gemini
-            "oauth2.googleapis.com",
             "block.github.io", // goose
             "goose.ai",
             "opencode.ai", // opencode

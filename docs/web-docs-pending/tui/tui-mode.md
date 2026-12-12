@@ -92,8 +92,13 @@ created by those builds keep their old mount until they are recreated.
 
 `/add` checks the agent's credentials before it creates the sandbox. A missing
 key is **advisory** (a hint; the panel still starts) for the agents that can
-sign in or set up keys inside the agent: `claude`, `codex`, `gemini`, `cursor`,
-`goose`, `opencode`, `crush`, `aider` (browser sign-in, the TUI opens the
-sign-in URL) and `oh-my-openagent` (OpenCode-based: set a key per provider in
-its own UI). It is **blocking** for `oh-my-codex` and `oh-my-claude`, which
-cannot start without their API key. A headless start always needs a key.
+sign in or set up keys inside the agent: `claude`, `codex`, `cursor`, `goose`,
+`opencode`, `crush`, `aider` (browser sign-in, the TUI opens the sign-in URL)
+and `oh-my-openagent` (OpenCode-based: set a key per provider in its own UI).
+It is **blocking** for `oh-my-codex` and `oh-my-claude`, which cannot start
+without their API key, and for `gemini`: Google ended Gemini CLI sign-in for
+personal Google accounts on 2026-06-18, so it needs `GEMINI_API_KEY` (Gemini
+API) or `GOOGLE_API_KEY` (Vertex AI). With a key, the sandbox's
+`~/.gemini/settings.json` gets `security.auth.selectedType` (`gemini-api-key`,
+or `vertex-ai` for a `GOOGLE_API_KEY` alone) unless it already sets one, so
+Gemini CLI starts without its auth menu. A headless start always needs a key.

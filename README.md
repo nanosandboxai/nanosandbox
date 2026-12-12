@@ -133,8 +133,14 @@ Notes:
   browser URL — or, for `oh-my-openagent` (OpenCode-based), takes a provider
   key in its own UI. Agents without such a path are blocked, so they cannot
   start and immediately exit with code 1. This includes `oh-my-codex` and
-  `oh-my-claude`, which are blocked when their API key is missing. A headless
-  start always needs a key. See
+  `oh-my-claude`, which are blocked when their API key is missing, and
+  `gemini`: Google ended Gemini CLI sign-in for personal Google accounts on
+  2026-06-18, so Gemini needs `GEMINI_API_KEY` (Gemini API) or
+  `GOOGLE_API_KEY` (Vertex AI). With a key, the sandbox's
+  `~/.gemini/settings.json` gets `security.auth.selectedType`
+  (`gemini-api-key`, or `vertex-ai` for a `GOOGLE_API_KEY` alone) unless it
+  already sets one, so Gemini CLI skips its auth menu. A headless start always
+  needs a key. See
   [Prerequisite validation](https://nanosandboxai.github.io/docs/cli/tui-mode#prerequisite-validation)
   for the per-agent requirements and the browser sign-in hosts.
 - When the TUI opens a browser sign-in URL that carries a `localhost` OAuth

@@ -201,9 +201,12 @@ catalog), project and branch, CPUs/memory, timeout, permissions, environment
 image. It shows the equivalent `/add` command line, so you can copy it into the
 TUI. Missing provider credentials are reported before anything is created:
 an agent that can sign in or set up keys inside the agent (Claude Code, Codex,
-Gemini CLI, Cursor, Goose, OpenCode, Crush, Aider and Oh My OpenAgent, which
-takes a provider key in its own UI) starts without one in a terminal pane; a
-headless start, and the other agents, need a key.
+Cursor, Goose, OpenCode, Crush, Aider and Oh My OpenAgent, which takes a
+provider key in its own UI) starts without one in a terminal pane; a
+headless start, and the other agents, need a key. Gemini CLI always needs
+one — Google ended its sign-in for personal Google accounts on 2026-06-18 —
+`GEMINI_API_KEY` (Gemini API) or `GOOGLE_API_KEY` (Vertex AI); with a key,
+Gemini starts without its auth menu.
 Every field checks what you type: a number field takes only digits, a value
 out of range (vCPUs above this computer's CPUs, memory above its RAM or not
 in 0.5 GB steps) shows the reason under the field, and **Create** stays

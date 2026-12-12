@@ -45,6 +45,13 @@ pub fn materialize_plan(
         }
     }
 
+    // Settings filled into the agent's own JSON files (Gemini's auth type):
+    // last, so they see the generated and user files, and never change a
+    // value already set there.
+    for defaults in &plan.json_defaults {
+        fill_json_defaults(&defaults.host_path, &defaults.value)?;
+    }
+
     // Agent state dirs hold session state and tokens, so keep them private
     // (0700). OmO's device service refuses a state dir that other users can
     // read (`insecure_state_dir`), which otherwise breaks its sign-in.
@@ -72,6 +79,48 @@ pub fn materialize_plan(
             }
         }
     }
+    Ok(())
+}
+
+/// Fill `defaults` into the JSON file at `path`: keys it does not set are
+/// added (nested objects filled the same way), everything it sets is kept. A
+/// missing file is created; a file that is not a JSON object (for example
+/// one with comments) is left as it is, so a user's settings are never lost.
+fn fill_json_defaults(path: &std::path::Path, defaults: &serde_json::Value) -> anyhow::Result<()> {
+    fn fill(target: &mut serde_json::Map<String, serde_json::Value>, defaults: &serde_json::Value) {
+        let Some(defaults) = defaults.as_object() else {
+            return;
+        };
+        for (key, value) in defaults {
+            match target.get_mut(key) {
+                None => {
+                    target.insert(key.clone(), value.clone());
+                }
+                Some(serde_json::Value::Object(inner)) => fill(inner, value),
+                Some(_) => {}
+            }
+        }
+    }
+    let mut doc = match std::fs::read_to_string(path) {
+        Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(serde_json::Value::Object(map)) => map,
+            // Not ours to rewrite: no warning either (the TUI's screen
+            // would show it); the agent shows its own menu as before.
+            _ => return Ok(()),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let before = doc.clone();
+    fill(&mut doc, defaults);
+    if doc == before && path.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_string_pretty(&serde_json::Value::Object(doc))?;
+    std::fs::write(path, text)?;
     Ok(())
 }
 
@@ -254,6 +303,55 @@ mod tests {
             "config must not be written into the workspace dir"
         );
         let _ = std::fs::remove_dir_all(&sandbox_dir);
+    }
+
+    #[test]
+    fn materialize_selects_gemini_auth_and_keeps_other_settings() {
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "gemini-auth-materialize".to_string();
+        config.sandbox.image = "gemini".to_string();
+        config.agent_type = Some(sandbox::AgentType::Gemini);
+        config
+            .sandbox
+            .env
+            .insert("GEMINI_API_KEY".to_string(), "k".to_string());
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox_dir = dir.path().join("sb");
+        let settings = sandbox_dir.join("state/.gemini/settings.json");
+
+        // A fresh sandbox gets the file.
+        let (plan, _rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
+        materialize_plan(&sandbox_dir, &plan).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(v["security"]["auth"]["selectedType"], "gemini-api-key");
+
+        // Existing settings are kept, and a type the user chose wins.
+        std::fs::write(
+            &settings,
+            r#"{"ui":{"theme":"Dracula"},"security":{"folderTrust":{"enabled":false},"auth":{"selectedType":"vertex-ai"}}}"#,
+        )
+        .unwrap();
+        materialize_plan(&sandbox_dir, &plan).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(v["ui"]["theme"], "Dracula");
+        assert_eq!(v["security"]["folderTrust"]["enabled"], false);
+        assert_eq!(v["security"]["auth"]["selectedType"], "vertex-ai");
+
+        // A file without the type gets it, its other settings kept.
+        std::fs::write(&settings, r#"{"ui":{"theme":"Dracula"},"security":{}}"#).unwrap();
+        materialize_plan(&sandbox_dir, &plan).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(v["ui"]["theme"], "Dracula");
+        assert_eq!(v["security"]["auth"]["selectedType"], "gemini-api-key");
+
+        // A file that is not plain JSON (comments) is left alone.
+        let jsonc = "// mine\n{\"ui\":{}}\n";
+        std::fs::write(&settings, jsonc).unwrap();
+        materialize_plan(&sandbox_dir, &plan).unwrap();
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), jsonc);
     }
 
     #[test]

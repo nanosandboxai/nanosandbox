@@ -610,6 +610,8 @@ mod tests {
         assert!(!omc.interactive_sign_in);
         let omo = cat.iter().find(|a| a.name == "oh-my-openagent").unwrap();
         assert!(omo.interactive_sign_in, "OmO sets up keys inside the agent");
+        let gemini = cat.iter().find(|a| a.name == "gemini").unwrap();
+        assert!(!gemini.interactive_sign_in, "Gemini needs an API key");
     }
 
     #[test]

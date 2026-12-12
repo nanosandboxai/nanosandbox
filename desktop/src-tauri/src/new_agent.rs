@@ -243,11 +243,12 @@ impl std::fmt::Display for Unrepresentable {
 /// Agents that can start without a provider key from an interactive
 /// terminal: they sign in inside the agent (the pane opens the sign-in link)
 /// or let the user set up keys inside the agent (oh-my-openagent's
-/// OpenCode-based provider setup). Mirrors `src/tui/validation.rs`.
+/// OpenCode-based provider setup). Mirrors `src/tui/validation.rs`. Not
+/// Gemini: Google ended Gemini CLI sign-in for personal Google accounts on
+/// 2026-06-18, so it needs an API key ([`GEMINI_NO_SIGN_IN`]).
 pub const INTERACTIVE_SIGN_IN_AGENTS: &[&str] = &[
     "claude",
     "codex",
-    "gemini",
     "cursor",
     "goose",
     "opencode",
@@ -255,6 +256,9 @@ pub const INTERACTIVE_SIGN_IN_AGENTS: &[&str] = &[
     "aider",
     "oh-my-openagent",
 ];
+
+/// Why Gemini needs a key (its missing-credentials note).
+pub const GEMINI_NO_SIGN_IN: &str = "Google sign-in in Gemini CLI no longer works for personal Google accounts (Google ended it on 2026-06-18): Gemini needs an API key — GEMINI_API_KEY (Gemini API, from Google AI Studio) or GOOGLE_API_KEY (Vertex AI).";
 
 /// The credential keys `agent` (with `model`) accepts — any one is enough.
 /// Empty when it needs none (an OAuth-only provider, a custom image).
@@ -289,7 +293,9 @@ pub fn missing_credentials(
     if in_agent && !headless {
         return None;
     }
-    let why = if in_agent {
+    let why = if agent == "gemini" {
+        GEMINI_NO_SIGN_IN
+    } else if in_agent {
         "A headless agent cannot sign in or set up keys inside the agent."
     } else {
         "This agent cannot sign in or set up keys inside the agent."
@@ -1393,6 +1399,26 @@ mod tests {
 
         // Interactive claude may sign in through the browser (TUI advisory).
         assert!(prepare(&req("claude"), &no_env, &[], false, &EnvLayers::default()).is_ok());
+        // Gemini needs a key even interactively, and says why.
+        let err = prepare(&req("gemini"), &no_env, &[], false, &EnvLayers::default())
+            .err()
+            .expect("rejected");
+        assert!(err.message.contains("GEMINI_API_KEY"), "{}", err.message);
+        assert!(
+            err.message
+                .contains("no longer works for personal Google accounts"),
+            "{}",
+            err.message
+        );
+        let gemini_key = |k: &str| (k == "GEMINI_API_KEY").then(|| "k".to_string());
+        assert!(prepare(
+            &req("gemini"),
+            &gemini_key,
+            &[],
+            false,
+            &EnvLayers::default()
+        )
+        .is_ok());
         // Interactive oh-my-openagent sets up its keys inside the agent...
         assert!(prepare(
             &req("oh-my-openagent"),
@@ -1411,7 +1437,8 @@ mod tests {
             .err()
             .expect("rejected");
         assert!(
-            err.message.contains("cannot sign in or set up keys inside the agent"),
+            err.message
+                .contains("cannot sign in or set up keys inside the agent"),
             "{}",
             err.message
         );

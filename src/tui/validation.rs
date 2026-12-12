@@ -80,7 +80,9 @@ impl ValidationResult {
 /// lets the user set a key per provider inside its own UI. Either way a
 /// missing credential is advisory rather than blocking for an interactive
 /// panel. Mirrors `INTERACTIVE_SIGN_IN_AGENTS` in
-/// `desktop/src-tauri/src/new_agent.rs`.
+/// `desktop/src-tauri/src/new_agent.rs`. Gemini is not listed: Google ended
+/// Gemini CLI sign-in for personal Google accounts on 2026-06-18, so it
+/// needs an API key.
 ///
 /// Keep this in sync with the auth-domain whitelist in
 /// [`super::terminal`]: every agent listed here that signs in through the
@@ -89,7 +91,6 @@ impl ValidationResult {
 const INTERACTIVE_SIGN_IN_AGENTS: &[&str] = &[
     "claude",
     "codex",
-    "gemini",
     "cursor",
     "goose",
     "opencode",
@@ -270,7 +271,7 @@ pub fn agent_requirements(agent: &str) -> &'static [AgentRequirement] {
             label: "Gemini API key",
             keys: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
             mandatory: true,
-            hint: "export GEMINI_API_KEY=... (or GOOGLE_API_KEY=...) before launching the TUI, or sign in through the browser",
+            hint: "export GEMINI_API_KEY=... (Gemini API, from Google AI Studio) or GOOGLE_API_KEY=... (Vertex AI) before launching the TUI. Google sign-in in Gemini CLI no longer works for personal Google accounts (Google ended it on 2026-06-18)",
         }],
         "cursor" => &[AgentRequirement {
             label: "Cursor API key",
@@ -399,7 +400,6 @@ mod tests {
         for agent in [
             "claude",
             "codex",
-            "gemini",
             "cursor",
             "goose",
             "opencode",
@@ -413,6 +413,10 @@ mod tests {
             );
         }
         assert!(!agent_supports_interactive_sign_in("myagent"));
+        assert!(
+            !agent_supports_interactive_sign_in("gemini"),
+            "Gemini CLI sign-in ended for personal Google accounts"
+        );
     }
 
     #[test]
@@ -480,9 +484,17 @@ mod tests {
     }
 
     #[test]
-    fn gemini_is_advisory_when_key_missing() {
-        let msg = advisory_message(validate_agent("gemini", &env(&[])));
+    fn gemini_is_blocking_when_key_missing() {
+        let msg = match validate_agent("gemini", &env(&[])) {
+            ValidationResult::Blocking(msg) => msg,
+            other => panic!("expected Blocking, got {other:?}"),
+        };
         assert!(msg.contains("Gemini API key"), "got: {msg}");
+        assert!(
+            msg.contains("no longer works for personal Google accounts"),
+            "got: {msg}"
+        );
+        assert!(!msg.contains("set up keys inside the agent"), "got: {msg}");
         assert_eq!(
             validate_agent("gemini", &env(&[("GEMINI_API_KEY", "k")])),
             ValidationResult::Ok
@@ -563,10 +575,7 @@ mod tests {
         let msg = advisory_message(validate_agent("oh-my-openagent", &env(&[])));
         assert!(msg.contains("OmO provider API key"), "got: {msg}");
         assert!(msg.contains("inside OmO"), "got: {msg}");
-        assert!(
-            msg.contains("set up keys inside the agent"),
-            "got: {msg}"
-        );
+        assert!(msg.contains("set up keys inside the agent"), "got: {msg}");
     }
 
     #[test]

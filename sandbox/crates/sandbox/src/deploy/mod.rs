@@ -61,10 +61,38 @@ pub struct DeployPlan {
     /// Inline agent-config files (absolute host paths under the sandbox state
     /// dir). Written after `config_files` so user overrides win.
     pub agent_config_files: Vec<PlannedFile>,
+    /// Settings filled into existing JSON files under the sandbox state dir
+    /// (written last): only the keys the file does not set yet, every other
+    /// setting kept. Gemini's auth type when a key is present.
+    pub json_defaults: Vec<JsonDefaults>,
     /// Agent command to boot inside the VM.
     pub agent_command: AgentCommand,
     /// Environment variables for the VM boot (includes resolved secrets).
     pub env: HashMap<String, String>,
+}
+
+/// Settings to fill into a JSON file (an absolute host path under the sandbox
+/// state dir): each key of `value` the file does not set yet is added, nested
+/// objects are filled the same way, and nothing the file sets is changed. A
+/// missing file is created with `value`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JsonDefaults {
+    pub host_path: std::path::PathBuf,
+    pub value: serde_json::Value,
+}
+
+/// The Gemini CLI auth type a sandbox environment's key selects, so the CLI
+/// skips its auth menu: `GEMINI_API_KEY` is the Gemini API
+/// (`gemini-api-key`); a `GOOGLE_API_KEY` alone is Vertex AI (`vertex-ai`,
+/// the only auth type Gemini CLI uses it with). `None` without either key.
+pub fn gemini_auth_type(env: &HashMap<String, String>) -> Option<&'static str> {
+    if env.contains_key("GEMINI_API_KEY") {
+        Some("gemini-api-key")
+    } else if env.contains_key("GOOGLE_API_KEY") {
+        Some("vertex-ai")
+    } else {
+        None
+    }
 }
 
 /// Top-level planner that orchestrates mount planning, config generation,
@@ -147,6 +175,26 @@ impl DeployPlanner {
             }
         }
 
+        // Gemini: with a key, preselect its auth type in ~/.gemini/settings.json
+        // (`security.auth.selectedType`) so the CLI skips the auth menu. Google
+        // sign-in no longer works for personal accounts, and without a
+        // selected type the CLI stops at the menu even when a key is set.
+        let mut json_defaults = Vec::new();
+        if agent_type == AgentType::Gemini {
+            if let Some(auth) = gemini_auth_type(&config.sandbox.env) {
+                let host_path = resolve_agent_config_host_path(
+                    sandbox_dir,
+                    ".gemini/settings.json",
+                    agent_type,
+                )
+                .map_err(|e| format!("Sandbox '{}': {}", name, e))?;
+                json_defaults.push(JsonDefaults {
+                    host_path,
+                    value: serde_json::json!({ "security": { "auth": { "selectedType": auth } } }),
+                });
+            }
+        }
+
         // Agent command
         let agent_cmd = AgentCommandBuilder::build_with_session(
             &agent_type,
@@ -169,6 +217,7 @@ impl DeployPlanner {
             mounts,
             config_files,
             agent_config_files,
+            json_defaults,
             agent_command: agent_cmd,
             env,
         })
@@ -280,6 +329,57 @@ mod tests {
             String::from_utf8(file.content.clone()).unwrap(),
             "{\"categories\":{\"default\":{\"model\":\"x\"}}}"
         );
+    }
+
+    #[test]
+    fn test_gemini_auth_type_follows_the_key() {
+        let env = |keys: &[&str]| -> HashMap<String, String> {
+            keys.iter()
+                .map(|k| (k.to_string(), "x".to_string()))
+                .collect()
+        };
+        assert_eq!(gemini_auth_type(&env(&[])), None);
+        assert_eq!(
+            gemini_auth_type(&env(&["GEMINI_API_KEY"])),
+            Some("gemini-api-key")
+        );
+        assert_eq!(
+            gemini_auth_type(&env(&["GOOGLE_API_KEY"])),
+            Some("vertex-ai")
+        );
+        assert_eq!(
+            gemini_auth_type(&env(&["GOOGLE_API_KEY", "GEMINI_API_KEY"])),
+            Some("gemini-api-key")
+        );
+    }
+
+    #[test]
+    fn test_deploy_plan_gemini_with_a_key_selects_its_auth_type() {
+        let (mut config, resolved) = sample_config();
+        config.agent_type = Some(AgentType::Gemini);
+        let sandbox_dir = std::path::Path::new("/tmp/.nanosandbox/sandboxes/test-sandbox");
+        let plan = DeployPlanner::plan(&config, &resolved, sandbox_dir, None).unwrap();
+        assert!(plan.json_defaults.is_empty(), "no key: the CLI's own menu");
+
+        config
+            .sandbox
+            .env
+            .insert("GEMINI_API_KEY".to_string(), "k".to_string());
+        let plan = DeployPlanner::plan(&config, &resolved, sandbox_dir, None).unwrap();
+        assert_eq!(
+            plan.json_defaults,
+            vec![JsonDefaults {
+                host_path: sandbox_dir.join("state/.gemini/settings.json"),
+                value: serde_json::json!({
+                    "security": { "auth": { "selectedType": "gemini-api-key" } }
+                }),
+            }]
+        );
+
+        // Other agents never get it.
+        config.agent_type = Some(AgentType::Claude);
+        let plan = DeployPlanner::plan(&config, &resolved, sandbox_dir, None).unwrap();
+        assert!(plan.json_defaults.is_empty());
     }
 
     #[test]

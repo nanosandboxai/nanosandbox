@@ -773,9 +773,15 @@ Every choice is saved by the Rust core to `settings.json` (see
   except an interactive start of an agent that can sign in or set up keys
   inside the agent (`INTERACTIVE_SIGN_IN_AGENTS` in `new_agent.rs`, the
   catalog's `interactive_sign_in`, mirroring the TUI's advisory validation:
-  claude, codex, gemini, cursor, goose, opencode, crush, aider and
-  oh-my-openagent, which takes a provider key in its own UI); a headless
-  start always needs a key. Names only cross IPC, never values. Below the keys, the
+  claude, codex, cursor, goose, opencode, crush, aider and oh-my-openagent,
+  which takes a provider key in its own UI); a headless start always needs a
+  key. Gemini always needs one: Google ended Gemini CLI sign-in for personal
+  Google accounts on 2026-06-18, and the refusal says so (`GEMINI_API_KEY`
+  for the Gemini API, `GOOGLE_API_KEY` for Vertex AI). With a key, creation
+  fills `security.auth.selectedType` into the sandbox's
+  `~/.gemini/settings.json` (`gemini-api-key`, or `vertex-ai` for a
+  `GOOGLE_API_KEY` alone; never over a type already set, other settings
+  kept) so Gemini CLI starts without its auth menu. Names only cross IPC, never values. Below the keys, the
   **Secret store** card: where the store is and how many values it holds,
   **Reset secret store** (danger confirm; deletes the vault and its key file,
   so every stored key and secret then shows *Missing*) and **Import from
