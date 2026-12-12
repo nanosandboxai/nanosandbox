@@ -13,10 +13,13 @@ use std::sync::OnceLock;
 
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HANDLE,
-    WAIT_TIMEOUT,
+    GetLastError, SetHandleInformation, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
+    ERROR_FILE_NOT_FOUND, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT};
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, SetConsoleCtrlHandler, CTRL_BREAK_EVENT, CTRL_C_EVENT, STD_ERROR_HANDLE,
+    STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JobObjectExtendedLimitInformation,
     QueryInformationJobObject, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -216,12 +219,35 @@ pub fn detach_current_process() {}
 /// `CREATE_BREAKAWAY_FROM_JOB` unless the caller sits in a Job Object that
 /// forbids breakaway: there that flag makes `CreateProcess` fail with
 /// access denied, so the child is spawned inside the caller's job instead.
+///
+/// Also stops the caller's own standard handles from being inherited.
+/// `std::process::Command` spawns with handle inheritance on, so a detached
+/// child would otherwise keep the caller's stdout pipe open for its whole
+/// life, and whoever reads that pipe (a shell capturing `nanosb run -d`, an
+/// SDK) would block until the sandbox ends, as `setsid` plus redirected
+/// stdio prevent on Unix. Children spawned with `Stdio::inherit` are not
+/// affected: std hands them inheritable duplicates.
 pub fn configure_detached(cmd: &mut std::process::Command) {
+    stop_inheriting_std_handles();
     let mut flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
     if breakaway_allowed() {
         flags |= CREATE_BREAKAWAY_FROM_JOB;
     }
     cmd.creation_flags(flags);
+}
+
+/// Clears `HANDLE_FLAG_INHERIT` on this process's stdin, stdout and stderr.
+fn stop_inheriting_std_handles() {
+    for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: GetStdHandle has no preconditions; SetHandleInformation
+        // only changes a flag on a handle this process owns.
+        unsafe {
+            let h = GetStdHandle(id);
+            if !h.is_null() && h != INVALID_HANDLE_VALUE {
+                SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
 }
 
 /// True unless the current process is in a job without `BREAKAWAY_OK`.
@@ -326,6 +352,69 @@ mod tests {
             LocalFree(sd as _);
             out
         }
+    }
+
+    const DETACH_ENV: &str = "NANOSB_TEST_DETACH_CHILD";
+
+    /// Child half of the next test: spawns a long-lived detached process
+    /// (stdio all null) and exits at once, printing its pid.
+    #[test]
+    fn detach_helper_child() {
+        if std::env::var_os(DETACH_ENV).is_none() {
+            return;
+        }
+        let mut cmd = std::process::Command::new("ping.exe");
+        cmd.args(["-n", "120", "127.0.0.1"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        configure_detached(&mut cmd);
+        let child = cmd.spawn().expect("spawn detached");
+        println!("detached-pid={}", child.id());
+        std::process::exit(0);
+    }
+
+    /// A shell capturing `nanosb run -d` reads the CLI's stdout to EOF; a
+    /// detached supervisor that inherited that pipe kept it open for the
+    /// sandbox's whole life.
+    #[test]
+    fn a_detached_child_does_not_hold_the_callers_stdout() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "process_windows::tests::detach_helper_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(DETACH_ENV, "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .expect("run helper");
+        let elapsed = start.elapsed();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let pid: i32 = text
+            .lines()
+            .find_map(|l| l.split("detached-pid=").nth(1))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no pid in helper output: {text} / stderr: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                )
+            })
+            .trim()
+            .parse()
+            .unwrap();
+        let alive = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid as u32) };
+        let _ = terminate(pid, StopKind::Force);
+        assert!(!alive.is_null(), "the detached child is running");
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(alive) };
+        assert!(
+            elapsed < Duration::from_secs(30),
+            "reading the caller's stdout blocked {elapsed:?}: the detached child held the pipe"
+        );
     }
 
     #[test]
