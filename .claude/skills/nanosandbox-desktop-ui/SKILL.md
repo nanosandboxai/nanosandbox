@@ -310,5 +310,13 @@ NANOSB_HOME=$HOME/.nanosandbox-dev NANOSB_RUNTIME_BIN=$PWD/target/release/nanosb
   debug. No other `--release` builds.
 - Uncommitted UI work meant for the build must be in this worktree (commit
   it here) before step 4; `tauri dev` builds the working tree.
+- While other agents keep editing this worktree, don't use `tauri dev`: its
+  watcher rebuilds and restarts the app on every source change. Build a
+  standalone app instead and run a copy, so edits and `cargo clean` can't
+  touch it:
+  `npm --prefix desktop run tauri -- build --debug --no-bundle`, copy
+  `target/debug/nanosb-desktop` and the signed `target/release/nanosb-runtime`
+  to `$HOME/.nanosandbox-dev/app/`, then start it with `NANOSB_HOME` and
+  `NANOSB_RUNTIME_BIN` pointing there.
 - After a long test run (`cargo test` across crates) clean again if space is
   low; the next build is cold (~2 min runtime, ~1 min app).
