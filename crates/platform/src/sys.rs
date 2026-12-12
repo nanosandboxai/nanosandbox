@@ -65,6 +65,36 @@ pub fn restrict_to_user(path: &Path, is_dir: bool) -> io::Result<()> {
     win_acl::set_user_only_dacl(path, is_dir)
 }
 
+/// Restrict a socket file created by another component (e.g. libkrun's
+/// guest exec socket) to the current user, then read the result back and
+/// fail if it is not exactly that. Anyone who can connect to such a socket
+/// can act inside the sandbox.
+///
+/// Unix: mode 0600. Windows: a protected DACL with one full-control ACE for
+/// the current token user, applied even inside the profile (AF_UNIX sockets
+/// on Windows check the socket file's DACL on connect).
+#[cfg(unix)]
+pub fn secure_socket_file(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    let mode = std::fs::metadata(path)?.permissions().mode() & 0o777;
+    if mode != 0o600 {
+        return Err(io::Error::other(format!(
+            "socket {} has mode {:o} after chmod 0600",
+            path.display(),
+            mode
+        )));
+    }
+    Ok(())
+}
+
+/// See the Unix variant.
+#[cfg(windows)]
+pub fn secure_socket_file(path: &Path) -> io::Result<()> {
+    win_acl::set_user_only_dacl(path, false)?;
+    win_acl::verify_user_only_dacl(path)
+}
+
 /// True if `path` (resolved) lies under the user profile directory.
 #[cfg(windows)]
 fn is_inside_profile(path: &Path) -> bool {
@@ -91,12 +121,83 @@ pub(crate) mod win_acl {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+        GetNamedSecurityInfoW, SetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
     };
     use windows_sys::Win32::Security::{
-        GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        EqualSid, GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
+        ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
     };
+    use windows_sys::Win32::Storage::FileSystem::FILE_ALL_ACCESS;
+
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+
+    /// Fails unless `path` has a protected DACL holding exactly one allow
+    /// ACE, for the current token user, granting full control.
+    pub(super) fn verify_user_only_dacl(path: &Path) -> io::Result<()> {
+        let user = crate::local_windows::TokenUser::current()?;
+        let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let bad = |why: &str| {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{} is not restricted to the current user: {why}",
+                    path.display()
+                ),
+            ))
+        };
+        unsafe {
+            let mut dacl: *mut ACL = null_mut();
+            let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+            let rc = GetNamedSecurityInfoW(
+                wide_path.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut dacl,
+                null_mut(),
+                &mut sd,
+            );
+            if rc != 0 {
+                return Err(io::Error::from_raw_os_error(rc as i32));
+            }
+            let verdict = (|| {
+                let mut control = 0u16;
+                let mut revision = 0u32;
+                if GetSecurityDescriptorControl(sd, &mut control, &mut revision) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if control & SE_DACL_PROTECTED == 0 {
+                    return bad("DACL is not protected");
+                }
+                if dacl.is_null() {
+                    return bad("NULL DACL");
+                }
+                if (*dacl).AceCount != 1 {
+                    return bad("DACL does not hold exactly one ACE");
+                }
+                let mut ace: *mut core::ffi::c_void = null_mut();
+                if GetAce(dacl, 0, &mut ace) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let ace = ace as *const ACCESS_ALLOWED_ACE;
+                if (*ace).Header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+                    return bad("ACE is not an allow ACE");
+                }
+                if (*ace).Mask & FILE_ALL_ACCESS != FILE_ALL_ACCESS {
+                    return bad("ACE does not grant full control");
+                }
+                let sid = std::ptr::addr_of!((*ace).SidStart) as PSID;
+                if EqualSid(sid, user.sid()) == 0 {
+                    return bad("ACE is for another account");
+                }
+                Ok(())
+            })();
+            LocalFree(sd as _);
+            verdict
+        }
+    }
 
     pub(crate) fn user_sid_string() -> io::Result<String> {
         let user = crate::local_windows::TokenUser::current()?;
@@ -344,6 +445,41 @@ pub(crate) mod tests {
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&f), 0o600);
         assert_eq!(mode(dir.path()), 0o700);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secure_socket_file_sets_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("exec.sock");
+        let _l = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();
+        secure_socket_file(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    /// Inside the profile too (unlike `restrict_to_user`): protected DACL,
+    /// exactly the user's full-control ACE.
+    #[cfg(windows)]
+    #[test]
+    fn secure_socket_file_sets_protected_user_only_dacl() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("exec.sock");
+        std::fs::write(&path, b"").unwrap();
+        assert!(win_acl::verify_user_only_dacl(&path).is_err());
+        secure_socket_file(&path).unwrap();
+        let sid = win_acl::user_sid_string().unwrap();
+        let sddl = sddl_of(&path);
+        assert!(sddl.starts_with("D:P"), "{sddl}");
+        assert_eq!(
+            aces(&sddl),
+            canonical_aces(&format!("D:P(A;;FA;;;{sid})")),
+            "{sddl}"
+        );
+        // Still usable by the owner.
+        std::fs::write(&path, b"x").unwrap();
     }
 
     #[cfg(windows)]

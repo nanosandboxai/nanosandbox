@@ -325,6 +325,150 @@ mod tests {
         unsafe { LocalFree(local_service as _) };
     }
 
+    /// A connected (server, client) pair on a fresh endpoint.
+    fn pair() -> (tempfile::TempDir, LocalStream, LocalStream) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sock");
+        let l = LocalListener::bind(&path).unwrap();
+        let client = LocalStream::connect(&path).unwrap();
+        let server = l.accept().unwrap();
+        (dir, server, client)
+    }
+
+    #[test]
+    fn wait_readable_times_out_without_data() {
+        let (_d, server, _client) = pair();
+        let start = Instant::now();
+        assert!(!server
+            .wait_readable(start + Duration::from_millis(100))
+            .unwrap());
+        let waited = start.elapsed();
+        assert!(waited >= Duration::from_millis(90), "{waited:?}");
+        assert!(waited < Duration::from_secs(2), "{waited:?}");
+    }
+
+    #[test]
+    fn wait_readable_sees_data_and_keeps_it() {
+        let (_d, mut server, client) = pair();
+        let mut writer = client.try_clone().unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            writer.write_all(b"hello").unwrap();
+        });
+        let start = Instant::now();
+        assert!(server
+            .wait_readable(start + Duration::from_secs(5))
+            .unwrap());
+        assert!(start.elapsed() < Duration::from_secs(2));
+        // Nothing was consumed, and the read timeout is untouched.
+        let mut buf = [0u8; 5];
+        server.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"hello");
+        t.join().unwrap();
+        // Readable again only once more data arrives.
+        assert!(!server
+            .wait_readable(Instant::now() + Duration::from_millis(50))
+            .unwrap());
+        drop(client);
+    }
+
+    #[test]
+    fn wait_readable_reports_eof() {
+        let (_d, mut server, client) = pair();
+        drop(client);
+        assert!(server
+            .wait_readable(Instant::now() + Duration::from_secs(5))
+            .unwrap());
+        assert_eq!(server.read(&mut [0u8; 1]).unwrap(), 0);
+    }
+
+    #[test]
+    fn wait_readable_wakes_promptly() {
+        // Latency guard for the exec channel's deadline reads (TTY-4 #292).
+        let (_d, server, mut client) = pair();
+        let mut reader = server.try_clone().unwrap();
+        let mut samples = Vec::new();
+        for _ in 0..50 {
+            let t0 = Instant::now();
+            client.write_all(b"x").unwrap();
+            assert!(server.wait_readable(t0 + Duration::from_secs(5)).unwrap());
+            reader.read_exact(&mut [0u8; 1]).unwrap();
+            samples.push(t0.elapsed());
+        }
+        samples.sort();
+        assert!(
+            samples[47] < Duration::from_millis(5),
+            "p95 {:?}",
+            samples[47]
+        );
+    }
+
+    #[test]
+    fn peek_does_not_consume() {
+        let (_d, mut server, mut client) = pair();
+        client.write_all(b"abcdef").unwrap();
+        let mut head = [0u8; 2];
+        // Peek may return fewer bytes than are in flight; retry until all six.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut all = [0u8; 6];
+        loop {
+            let n = server.peek(&mut all).unwrap();
+            if n == 6 || Instant::now() > deadline {
+                assert_eq!(n, 6);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(&all, b"abcdef");
+        assert_eq!(server.peek(&mut head).unwrap(), 2);
+        assert_eq!(&head, b"ab");
+        let mut got = [0u8; 6];
+        server.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"abcdef");
+        drop(client);
+        assert_eq!(server.peek(&mut head).unwrap(), 0, "EOF");
+    }
+
+    #[test]
+    fn peer_is_same_user_on_both_ends() {
+        let (_d, server, client) = pair();
+        assert!(server.peer_is_same_user().unwrap());
+        assert!(client.peer_is_same_user().unwrap());
+    }
+
+    /// A client that refuses to be identified (anonymous impersonation
+    /// level) is never taken for the current user.
+    #[cfg(windows)]
+    #[test]
+    fn anonymous_client_is_not_same_user() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, OPEN_EXISTING, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sock");
+        let l = LocalListener::bind(&path).unwrap();
+        let name: Vec<u16> = std::ffi::OsStr::new(&endpoint_name(&path))
+            .encode_wide()
+            .chain([0])
+            .collect();
+        let h = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
+                std::ptr::null_mut(),
+            )
+        };
+        let _client = crate::local_windows::own(h).unwrap();
+        let server = l.accept().unwrap();
+        assert!(!matches!(server.peer_is_same_user(), Ok(true)));
+    }
+
     #[test]
     fn read_timeout_fires() {
         let dir = tempfile::tempdir().unwrap();

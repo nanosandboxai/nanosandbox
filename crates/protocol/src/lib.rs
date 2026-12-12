@@ -18,10 +18,12 @@
 
 pub mod base64;
 pub mod error;
+pub mod exec_v2;
 pub mod frame;
 pub mod guest_fs;
 pub mod hello;
 pub mod types;
+pub mod utf8_carry;
 pub mod verbs;
 
 pub use base64::{decode as base64_decode, encode as base64_encode};
@@ -30,6 +32,7 @@ pub use frame::{read_message, write_message};
 pub use guest_fs::{FsRequest, FsResponse};
 pub use hello::{cmp_version, version_in_range, Capability, HelloRequest, HelloResponse};
 pub use types::*;
+pub use utf8_carry::Utf8Carry;
 pub use verbs::*;
 
 /// The protocol version implemented by this crate.

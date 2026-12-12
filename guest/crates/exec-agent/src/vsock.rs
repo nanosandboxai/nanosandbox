@@ -46,7 +46,7 @@ impl VsockListener {
             unsafe { libc::close(fd) };
             return Err(format!("bind(vsock:{}): {}", port, e));
         }
-        if unsafe { libc::listen(fd, 16) } < 0 {
+        if unsafe { libc::listen(fd, 128) } < 0 {
             let e = io::Error::last_os_error();
             unsafe { libc::close(fd) };
             return Err(format!("listen(vsock:{}): {}", port, e));
@@ -54,13 +54,28 @@ impl VsockListener {
         Ok(Self { fd })
     }
 
-    /// Block until a host connection arrives.
-    pub fn accept(&self) -> Result<VsockStream, String> {
-        let fd = unsafe { libc::accept(self.fd, std::ptr::null_mut(), std::ptr::null_mut()) };
-        if fd < 0 {
-            return Err(format!("accept(vsock): {}", io::Error::last_os_error()));
-        }
-        Ok(VsockStream { fd })
+    /// Block until a connection arrives; returns it with the peer's CID so
+    /// the caller can admit only the host (see `peer::is_host_peer`).
+    pub fn accept(&self) -> Result<(VsockStream, u32), String> {
+        let mut addr: libc::sockaddr_vm = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::sockaddr_vm>() as libc::socklen_t;
+        let fd = loop {
+            let fd = unsafe {
+                libc::accept(
+                    self.fd,
+                    &mut addr as *mut libc::sockaddr_vm as *mut libc::sockaddr,
+                    &mut len,
+                )
+            };
+            if fd >= 0 {
+                break fd;
+            }
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::Interrupted {
+                return Err(format!("accept(vsock): {}", e));
+            }
+        };
+        Ok((VsockStream { fd }, addr.svm_cid))
     }
 }
 

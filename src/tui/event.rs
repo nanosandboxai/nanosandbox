@@ -29,28 +29,28 @@ pub enum AppEvent {
         /// Error description.
         error: String,
     },
-    /// SSH terminal connected and shell is active.
-    SshConnected {
+    /// Panel terminal connected and the agent is attached.
+    TerminalConnected {
         /// Stable panel id (never changes when other panels are removed).
         panel_id: u64,
         /// Handle for sending keystrokes and resize events.
-        handle: super::terminal::SshTerminalHandle,
+        handle: super::terminal::TerminalHandle,
     },
-    /// Data received from SSH channel for a panel's terminal.
+    /// Data received from exec channel for a panel's terminal.
     TerminalData {
         /// Stable panel id (never changes when other panels are removed).
         panel_id: u64,
-        /// Raw bytes from the SSH channel.
+        /// Raw bytes from the exec channel.
         data: Vec<u8>,
     },
-    /// SSH connection failed or disconnected.
-    SshDisconnected {
+    /// Panel terminal connection failed or disconnected.
+    TerminalDisconnected {
         /// Stable panel id (never changes when other panels are removed).
         panel_id: u64,
         /// Error description (None for clean disconnect).
         error: Option<String>,
     },
-    /// A transient failure reading from the SSH console/exec channel (e.g. the
+    /// A transient failure reading from the console/exec channel (e.g. the
     /// event loop was briefly blocked). The sandbox may still be healthy, so
     /// the handler retries with backoff instead of treating this as a genuine
     /// disconnect.

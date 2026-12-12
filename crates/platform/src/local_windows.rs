@@ -23,6 +23,7 @@ use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+use windows_sys::Win32::Security::RevertToSelf;
 use windows_sys::Win32::Security::{
     AddAccessAllowedAce, GetLengthSid, GetTokenInformation, InitializeAcl,
     InitializeSecurityDescriptor, SetSecurityDescriptorControl, SetSecurityDescriptorDacl,
@@ -39,12 +40,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId,
-    WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
-    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ImpersonateNamedPipeClient, PeekNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcess, OpenProcessToken, WaitForSingleObject, INFINITE,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateEventW, GetCurrentProcess, GetCurrentThread, OpenProcess, OpenProcessToken,
+    OpenThreadToken, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -96,7 +97,7 @@ fn handle_of(h: &OwnedHandle) -> HANDLE {
 
 /// Takes ownership of a handle returned by a Win32 call; `INVALID_HANDLE_VALUE`
 /// or null become the last OS error.
-fn own(h: HANDLE) -> io::Result<OwnedHandle> {
+pub(crate) fn own(h: HANDLE) -> io::Result<OwnedHandle> {
     if h.is_null() || h == INVALID_HANDLE_VALUE {
         Err(io::Error::last_os_error())
     } else {
@@ -116,20 +117,24 @@ impl TokenUser {
 
     /// The token user of `process` (needs `PROCESS_QUERY_LIMITED_INFORMATION`).
     fn of_process(process: HANDLE) -> io::Result<Self> {
+        let mut token: HANDLE = null_mut();
+        if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Self::of_token(&own(token)?)
+    }
+
+    /// The user of an open token (needs `TOKEN_QUERY`).
+    fn of_token(token: &OwnedHandle) -> io::Result<Self> {
         unsafe {
-            let mut token: HANDLE = null_mut();
-            if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let token = own(token)?;
             let mut len = 0u32;
-            GetTokenInformation(handle_of(&token), TokenUserClass, null_mut(), 0, &mut len);
+            GetTokenInformation(handle_of(token), TokenUserClass, null_mut(), 0, &mut len);
             if len == 0 {
                 return Err(io::Error::last_os_error());
             }
             let mut buf = vec![0u64; (len as usize).div_ceil(8)];
             if GetTokenInformation(
-                handle_of(&token),
+                handle_of(token),
                 TokenUserClass,
                 buf.as_mut_ptr().cast(),
                 len,
@@ -228,6 +233,29 @@ pub(crate) fn judge_server(
         }
         Err(e) => Err(denied(e)),
     }
+}
+
+/// Token user of the client of the connected server pipe `h`, read by
+/// impersonating the client on this thread (identification level suffices,
+/// which is what [`LocalStream::connect`] grants) and reverting at once.
+/// Works for same-user clients at any integrity level; an anonymous client
+/// fails with an error.
+fn client_token_user(h: HANDLE) -> io::Result<TokenUser> {
+    if unsafe { ImpersonateNamedPipeClient(h) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut token: HANDLE = null_mut();
+    // OpenAsSelf: the access check uses the process token, not the client's.
+    let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) };
+    let open_err = io::Error::last_os_error();
+    if unsafe { RevertToSelf() } == 0 {
+        // Continuing would run with the client's identity.
+        std::process::abort();
+    }
+    if opened == 0 {
+        return Err(open_err);
+    }
+    TokenUser::of_token(&own(token)?)
 }
 
 /// Owner SID of a kernel object, read with `GetSecurityInfo`; owns the
@@ -537,6 +565,9 @@ struct Shared {
     write_ms: AtomicU32,
     /// Set by a client-side `shutdown`: further I/O on any clone fails/EOFs.
     shut: AtomicBool,
+    /// Bytes already taken off the pipe by `wait_readable`/`peek`; reads
+    /// on any clone return these first.
+    ahead: Mutex<Vec<u8>>,
 }
 
 /// A bidirectional local connection.
@@ -556,6 +587,7 @@ impl LocalStream {
                 read_ms: AtomicU32::new(INFINITE),
                 write_ms: AtomicU32::new(INFINITE),
                 shut: AtomicBool::new(false),
+                ahead: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -641,9 +673,27 @@ impl LocalStream {
         if buf.is_empty() || self.shared.shut.load(Ordering::SeqCst) {
             return Ok(0);
         }
+        {
+            let mut ahead = self.ahead();
+            if !ahead.is_empty() {
+                let n = buf.len().min(ahead.len());
+                buf[..n].copy_from_slice(&ahead[..n]);
+                ahead.drain(..n);
+                return Ok(n);
+            }
+        }
+        self.read_pipe(buf, self.shared.read_ms.load(Ordering::SeqCst))
+    }
+
+    fn ahead(&self) -> std::sync::MutexGuard<'_, Vec<u8>> {
+        self.shared.ahead.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// One overlapped read from the pipe itself, at most `timeout` ms;
+    /// `Ok(0)` at end of stream.
+    fn read_pipe(&self, buf: &mut [u8], timeout: u32) -> io::Result<usize> {
         let h = handle_of(&self.handle);
         let len = buf.len().min(u32::MAX as usize) as u32;
-        let timeout = self.shared.read_ms.load(Ordering::SeqCst);
         let ptr = buf.as_mut_ptr();
         match overlapped(h, timeout, |ov| unsafe {
             ReadFile(h, ptr, len, null_mut(), ov)
@@ -657,6 +707,97 @@ impl LocalStream {
                 Ok(0)
             }
             Err(e) => Err(e),
+        }
+    }
+
+    /// Waits until the stream is readable (data pending or EOF) or
+    /// `deadline` passes; `Ok(false)` on timeout. The read timeout is not
+    /// touched. Data that arrives is moved to a buffer shared by all clones
+    /// and returned by the next read, so a timeout never loses bytes (a read
+    /// cancelled at the deadline that still completed keeps its data).
+    pub fn wait_readable(&self, deadline: Instant) -> io::Result<bool> {
+        if self.shared.shut.load(Ordering::SeqCst) || !self.ahead().is_empty() {
+            return Ok(true);
+        }
+        let mut scratch = vec![0u8; PIPE_BUFFER as usize];
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(false);
+            }
+            let ms = left.as_millis().clamp(1, (INFINITE - 1) as u128) as u32;
+            match self.read_pipe(&mut scratch, ms) {
+                Ok(n) => {
+                    self.ahead().extend_from_slice(&scratch[..n]);
+                    // n == 0: end of stream, which the next read reports.
+                    return Ok(true);
+                }
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Copies pending bytes into `buf` without consuming them. Blocks like
+    /// a read (honouring the read timeout) until at least one byte or EOF
+    /// (`Ok(0)`) is available.
+    pub fn peek(&self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() || self.shared.shut.load(Ordering::SeqCst) {
+            return Ok(0);
+        }
+        let mut ahead = self.ahead();
+        if ahead.is_empty() {
+            let mut scratch = vec![0u8; buf.len().min(PIPE_BUFFER as usize)];
+            let n = self.read_pipe(&mut scratch, self.shared.read_ms.load(Ordering::SeqCst))?;
+            if n == 0 {
+                return Ok(0);
+            }
+            ahead.extend_from_slice(&scratch[..n]);
+        }
+        let n = buf.len().min(ahead.len());
+        buf[..n].copy_from_slice(&ahead[..n]);
+        if n == buf.len() {
+            return Ok(n);
+        }
+        // More requested than buffered: add what the pipe holds, unconsumed.
+        let rest = &mut buf[n..];
+        let mut got = 0u32;
+        let ok = unsafe {
+            PeekNamedPipe(
+                handle_of(&self.handle),
+                rest.as_mut_ptr().cast(),
+                rest.len().min(u32::MAX as usize) as u32,
+                &mut got,
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            // Broken pipe etc.: the buffered bytes are still valid.
+            return Ok(n);
+        }
+        Ok(n + got as usize)
+    }
+
+    /// Whether the peer runs as the current token user.
+    ///
+    /// Server side (an accepted stream): the client's token user, read by
+    /// impersonating it. Client side: the server check that
+    /// [`LocalStream::connect`] already performs (token user, with the pipe
+    /// owner as fallback). Errors mean the identity could not be read; treat
+    /// them as "not the same user".
+    pub fn peer_is_same_user(&self) -> io::Result<bool> {
+        let h = handle_of(&self.handle);
+        let me = TokenUser::current()?;
+        if self.server {
+            let peer = client_token_user(h)?;
+            Ok(unsafe { EqualSid(me.sid(), peer.sid()) } != 0)
+        } else {
+            match verify_server_user(h, "peer") {
+                Ok(()) => Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(false),
+                Err(e) => Err(e),
+            }
         }
     }
 

@@ -127,7 +127,20 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   configured** (`SandboxConfig.vsock_socket`), so a client can fail loudly instead
   of hitting a reset.
 - The host exec client retries a new exec while the socket exists and the agent is
-  still binding, so a freshly booted sandbox is reliable.
+  still binding (back-off from 10 ms doubling to 500 ms), so a freshly booted
+  sandbox is reliable.
+- **Readiness.** The supervisor waits for a real handshake with the agent
+  (`ExecClient::probe`), not just for the socket to exist. It records the
+  result as `exec_ready` in `state.json`: an additive boolean that older state
+  files read as `false`. It also restricts `exec.sock` to mode `0600`.
+- **Exec channel v2** (epic #288). The agent serves connections concurrently
+  (up to 64) and only from the host vsock CID. A host may negotiate v2: binary
+  framing, exact bytes, and persistent sessions that survive a disconnect. The
+  host falls back to v1 for older agents, and a v1 host keeps working against
+  a new agent. See [`protocol/exec-channel.md`](protocol/exec-channel.md). The
+  node agent and the shim reach the guest only through `nanosb supervise`'s
+  `ExecClient`, so they get the same negotiation with no change on their
+  side.
 
 **Workload stdin** (the main process, not `exec`) is fed to the guest console:
 write `attach_input` frames on the `attach` stream — the supervisor forwards them

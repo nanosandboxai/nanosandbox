@@ -5,7 +5,7 @@
 //! speaks the length-prefixed JSON frame protocol implemented by the guest
 //! `exec-agent` (`guest/crates/exec-agent`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -13,7 +13,13 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use nanosb_platform::local::LocalStream;
-use nanosb_protocol::{FsEntry, FsRequest, FsResponse, FsStat};
+use nanosb_protocol::exec_v2::{self, kind};
+use nanosb_protocol::{FsEntry, FsRequest, FsResponse, FsStat, Utf8Carry};
+
+pub use nanosb_protocol::exec_v2::{DetachPolicy, SessionInfo};
+
+use crate::exec_frame::FrameReader;
+pub use crate::exec_frame::MAX_FRAME_LEN;
 
 /// Which output stream a chunk came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +124,12 @@ pub enum ExecError {
     /// The guest agent reported an error.
     Agent(String),
     Io(std::io::Error),
+    /// The guest agent refused the connection because it is at its
+    /// connection limit (retryable).
+    Busy(String),
+    /// The guest agent is too old for the requested feature (e.g. persistent
+    /// sessions need exec channel v2).
+    Unsupported(String),
 }
 
 impl std::fmt::Display for ExecError {
@@ -127,6 +139,8 @@ impl std::fmt::Display for ExecError {
             ExecError::Protocol(m) => write!(f, "exec protocol error: {}", m),
             ExecError::Agent(m) => write!(f, "agent error: {}", m),
             ExecError::Io(e) => write!(f, "io error: {}", e),
+            ExecError::Busy(m) => write!(f, "exec agent busy: {}", m),
+            ExecError::Unsupported(m) => write!(f, "unsupported by guest agent: {}", m),
         }
     }
 }
@@ -150,7 +164,7 @@ impl ExecError {
     /// frame then fails with a reset/EOF. Those are retryable.
     fn is_transient(&self) -> bool {
         match self {
-            ExecError::NotAvailable(_) => true,
+            ExecError::NotAvailable(_) | ExecError::Busy(_) => true,
             ExecError::Io(e) => matches!(
                 e.kind(),
                 std::io::ErrorKind::ConnectionReset
@@ -158,7 +172,7 @@ impl ExecError {
                     | std::io::ErrorKind::BrokenPipe
                     | std::io::ErrorKind::UnexpectedEof
             ),
-            ExecError::Protocol(_) | ExecError::Agent(_) => false,
+            ExecError::Protocol(_) | ExecError::Agent(_) | ExecError::Unsupported(_) => false,
         }
     }
 }
@@ -166,19 +180,44 @@ impl ExecError {
 /// How long to keep retrying a new exec while the resident guest agent finishes
 /// coming up (the exec socket precedes the agent's vsock listener).
 const EXEC_READY_TIMEOUT: Duration = Duration::from_secs(10);
-const EXEC_READY_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const EXEC_READY_READ_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Which exec channel framing a connection speaks (see
+/// `docs/protocol/exec-channel.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecProtocol {
+    /// Offer v2 (binary framing, persistent sessions) and fall back to v1 when
+    /// the guest agent predates it. The default.
+    Auto,
+    /// Never offer v2 (escape hatch: `NANOSB_EXEC_PROTOCOL=1`).
+    V1,
+}
+
+/// Framing negotiated for one connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wire {
+    V1,
+    V2,
+}
 
 /// A live streaming execution handle.
 ///
 /// Feed control with [`ExecHandle::write_stdin`] / [`ExecHandle::signal`] /
-/// [`ExecHandle::kill`]; drain output events with [`ExecHandle::next_chunk`].
+/// [`ExecHandle::kill`]; drain output with [`ExecHandle::next_event`] (text) or
+/// [`ExecHandle::next_raw_event`] (exact bytes).
 pub struct ExecHandle {
     stream: LocalStream,
-    applied_timeout: Option<Duration>,
-    /// Event read during the readiness probe in [`ExecClient::start`], replayed
-    /// to the caller before any further reads.
-    pending: Option<ExecEvent>,
+    wire: Wire,
+    /// Buffered, restartable v1 frame decoder: a read that stops part-way
+    /// through a frame (timeout, short read) never loses bytes.
+    reader: FrameReader,
+    /// Same for v2 frames.
+    v2: exec_v2::Decoder,
+    /// Events read ahead (readiness probe, session handshake), replayed to the
+    /// caller before any further reads.
+    pending: VecDeque<RawExecEvent>,
+    carry_out: Utf8Carry,
+    carry_err: Utf8Carry,
 }
 
 /// A write-only clone of an [`ExecHandle`]. Shares the underlying exec socket
@@ -186,47 +225,161 @@ pub struct ExecHandle {
 /// stdin/resize/signal while the owner drains output events.
 pub struct ExecWriter {
     stream: LocalStream,
+    wire: Wire,
+}
+
+/// A host -> guest control message.
+enum Ctl<'a> {
+    Stdin(&'a [u8]),
+    StdinClose,
+    Signal(i32),
+    Resize(u16, u16),
+    Kill,
+    Detach,
+}
+
+/// Encode `ctl` as one complete frame for `wire`, ready for a single write.
+fn ctl_frame(wire: Wire, ctl: Ctl<'_>) -> ExecResultT<Vec<u8>> {
+    Ok(match wire {
+        Wire::V2 => match ctl {
+            Ctl::Stdin(b) => {
+                let mut out = Vec::with_capacity(b.len() + exec_v2::HEADER_LEN);
+                for chunk in b.chunks(exec_v2::MAX_DATA_PAYLOAD) {
+                    out.extend_from_slice(&exec_v2::encode(kind::STDIN, chunk));
+                }
+                out
+            }
+            Ctl::StdinClose => exec_v2::encode(kind::STDIN_CLOSE, &[]),
+            Ctl::Signal(signal) => {
+                exec_v2::encode_json(kind::SIGNAL, &serde_json::json!({ "signal": signal }))
+            }
+            Ctl::Resize(cols, rows) => exec_v2::encode_json(
+                kind::RESIZE,
+                &serde_json::json!({ "cols": cols, "rows": rows }),
+            ),
+            Ctl::Kill => exec_v2::encode(kind::KILL, &[]),
+            Ctl::Detach => exec_v2::encode(kind::SESSION_DETACH, &[]),
+        },
+        Wire::V1 => {
+            let v = match ctl {
+                // JSON strings cannot carry arbitrary bytes: send the exact
+                // bytes base64-encoded alongside a lossy copy for agents that
+                // predate `data_b64` (TTY-6 #294).
+                Ctl::Stdin(b) => match std::str::from_utf8(b) {
+                    Ok(text) => serde_json::json!({ "type": "stdin", "data": text }),
+                    Err(_) => serde_json::json!({
+                        "type": "stdin",
+                        "data": String::from_utf8_lossy(b),
+                        "data_b64": nanosb_protocol::base64_encode(b),
+                    }),
+                },
+                Ctl::StdinClose => serde_json::json!({ "type": "stdin_close" }),
+                Ctl::Signal(signal) => serde_json::json!({ "type": "signal", "signal": signal }),
+                Ctl::Resize(cols, rows) => {
+                    serde_json::json!({ "type": "resize", "cols": cols, "rows": rows })
+                }
+                Ctl::Kill => serde_json::json!({ "type": "kill" }),
+                Ctl::Detach => {
+                    return Err(ExecError::Unsupported(
+                        "session detach needs exec channel v2".into(),
+                    ))
+                }
+            };
+            v1_frame(&serde_json::to_vec(&v).expect("control serializes"))
+        }
+    })
+}
+
+fn v1_frame(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + body.len());
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+fn send_ctl(stream: &mut LocalStream, wire: Wire, ctl: Ctl<'_>) -> ExecResultT<()> {
+    let frame = ctl_frame(wire, ctl)?;
+    stream.write_all(&frame)?;
+    stream.flush()?;
+    Ok(())
 }
 
 impl ExecWriter {
-    /// Write bytes to the running process's stdin.
+    /// Write text to the running process's stdin.
     pub fn write_stdin(&mut self, data: &str) -> ExecResultT<()> {
-        let ctl = serde_json::json!({ "type": "stdin", "data": data });
-        write_frame_to(&mut self.stream, &serde_json::to_vec(&ctl).unwrap())
+        self.write_stdin_bytes(data.as_bytes())
+    }
+
+    /// Write exact bytes to the running process's stdin (lossless on v2 and
+    /// on v1 agents that understand `data_b64`).
+    pub fn write_stdin_bytes(&mut self, data: &[u8]) -> ExecResultT<()> {
+        send_ctl(&mut self.stream, self.wire, Ctl::Stdin(data))
     }
 
     /// Close the process's stdin (signal EOF to the child).
     pub fn close_stdin(&mut self) -> ExecResultT<()> {
-        let ctl = serde_json::json!({ "type": "stdin_close" });
-        write_frame_to(&mut self.stream, &serde_json::to_vec(&ctl).unwrap())
+        send_ctl(&mut self.stream, self.wire, Ctl::StdinClose)
     }
 
     /// Send a POSIX signal number to the process.
     pub fn signal(&mut self, signal: i32) -> ExecResultT<()> {
-        let ctl = serde_json::json!({ "type": "signal", "signal": signal });
-        write_frame_to(&mut self.stream, &serde_json::to_vec(&ctl).unwrap())
+        send_ctl(&mut self.stream, self.wire, Ctl::Signal(signal))
     }
 
     /// Resize the PTY.
     pub fn resize(&mut self, cols: u16, rows: u16) -> ExecResultT<()> {
-        let ctl = serde_json::json!({ "type": "resize", "cols": cols, "rows": rows });
-        write_frame_to(&mut self.stream, &serde_json::to_vec(&ctl).unwrap())
+        send_ctl(&mut self.stream, self.wire, Ctl::Resize(cols, rows))
     }
 
     /// Kill the process.
     pub fn kill(&mut self) -> ExecResultT<()> {
-        let ctl = serde_json::json!({ "type": "kill" });
-        write_frame_to(&mut self.stream, &serde_json::to_vec(&ctl).unwrap())
+        send_ctl(&mut self.stream, self.wire, Ctl::Kill)
+    }
+
+    /// Detach from a persistent session: the process keeps running in the
+    /// guest and can be re-attached with [`ExecClient::session_attach`].
+    pub fn detach(&mut self) -> ExecResultT<()> {
+        send_ctl(&mut self.stream, self.wire, Ctl::Detach)
+    }
+
+    /// Shut down both directions of the shared exec socket. A reader blocked
+    /// in [`ExecHandle::next_event`] on the same connection then sees EOF, so
+    /// both halves of a split reader/writer can be torn down from either side.
+    pub fn shutdown(&self) -> std::io::Result<()> {
+        match self.stream.shutdown(std::net::Shutdown::Both) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotConnected => Ok(()),
+            other => other,
+        }
     }
 }
 
-/// One decoded guest event.
+/// One decoded guest event (text output).
 #[derive(Debug, Clone)]
 pub enum ExecEvent {
     Started { pid: u32 },
     Output(OutputChunk),
     Exit { code: i32 },
     Error { message: String },
+}
+
+/// One decoded guest event with output as exact bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawExecEvent {
+    Started {
+        pid: u32,
+    },
+    Stdout(Vec<u8>),
+    Stderr(Vec<u8>),
+    Exit {
+        code: i32,
+    },
+    Error {
+        message: String,
+    },
+    /// A persistent session's state (v2 only).
+    SessionInfo(SessionInfo),
+    /// Reply to a session listing (v2 only).
+    SessionList(Vec<SessionInfo>),
 }
 
 #[derive(Serialize)]
@@ -255,17 +408,49 @@ enum ExecEventWire {
     Error { message: String },
 }
 
+/// What a new connection asks the guest for.
+enum Open<'a> {
+    /// A plain command bound to this connection (JSON request body).
+    Plain(&'a [u8]),
+    /// A persistent session (v2 only).
+    Session(&'a serde_json::Value, DetachPolicy),
+    /// Re-attach to a session (v2 only).
+    SessionAttach { id: &'a str, since: u64 },
+}
+
 /// Host-side exec client bound to one sandbox's exec socket.
 pub struct ExecClient {
     socket: PathBuf,
+    protocol: ExecProtocol,
+    io_timeout: Option<Duration>,
 }
 
 impl ExecClient {
-    /// Create a client for the sandbox's exec socket path.
+    /// Create a client for the sandbox's exec socket path. Offers exec channel
+    /// v2 unless `NANOSB_EXEC_PROTOCOL=1` is set.
     pub fn new(socket: impl Into<PathBuf>) -> Self {
+        let protocol = match std::env::var("NANOSB_EXEC_PROTOCOL").as_deref() {
+            Ok("1") | Ok("v1") => ExecProtocol::V1,
+            _ => ExecProtocol::Auto,
+        };
         Self {
             socket: socket.into(),
+            protocol,
+            io_timeout: None,
         }
+    }
+
+    /// Choose which exec channel versions to offer.
+    pub fn with_protocol(mut self, protocol: ExecProtocol) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    /// Bound every blocking read/write of fs calls by `timeout`, so a wedged
+    /// guest surfaces as `Io(TimedOut)` instead of hanging (TTY-5 #293).
+    pub fn with_io_timeout(mut self, timeout: Duration) -> Self {
+        self.io_timeout = Some(timeout);
+        self
     }
 
     /// True if the host socket exists (the VM has booted with the exec bridge).
@@ -342,13 +527,7 @@ impl ExecClient {
         }
     }
 
-    /// Start a command and return a streaming handle.
-    pub fn start(
-        &self,
-        command: &str,
-        args: &[&str],
-        options: ExecOptions,
-    ) -> ExecResultT<ExecHandle> {
+    fn request_json(command: &str, args: &[&str], options: &ExecOptions) -> ExecResultT<Vec<u8>> {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         let req = ExecRequestWire {
             command,
@@ -362,9 +541,84 @@ impl ExecClient {
             cols: options.cols,
             rows: options.rows,
         };
-        let wire = serde_json::to_vec(&req)
-            .map_err(|e| ExecError::Protocol(format!("serialize request: {}", e)))?;
+        serde_json::to_vec(&req)
+            .map_err(|e| ExecError::Protocol(format!("serialize request: {}", e)))
+    }
 
+    /// Start a command and return a streaming handle.
+    pub fn start(
+        &self,
+        command: &str,
+        args: &[&str],
+        options: ExecOptions,
+    ) -> ExecResultT<ExecHandle> {
+        let wire = Self::request_json(command, args, &options)?;
+        self.open_with_retry(&Open::Plain(&wire))
+    }
+
+    /// Start a persistent session (exec channel v2): the command keeps running
+    /// when this connection drops, per `policy`, and can be re-attached with
+    /// [`ExecClient::session_attach`]. Returns the handle and the session id /
+    /// pid; output then streams on the handle as for [`ExecClient::start`].
+    pub fn session_open(
+        &self,
+        command: &str,
+        args: &[&str],
+        options: ExecOptions,
+        policy: DetachPolicy,
+    ) -> ExecResultT<(ExecHandle, SessionInfo)> {
+        let body = Self::request_json(command, args, &options)?;
+        let request: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|e| ExecError::Protocol(format!("serialize request: {}", e)))?;
+        let mut handle = self.open_with_retry(&Open::Session(&request, policy))?;
+        let info = handle.await_session_info()?;
+        Ok((handle, info))
+    }
+
+    /// Re-attach to session `id`, receiving every output byte after offset
+    /// `since` that the guest still holds (up to 1 MiB), then live output.
+    pub fn session_attach(&self, id: &str, since: u64) -> ExecResultT<(ExecHandle, SessionInfo)> {
+        let mut handle = self.open_with_retry(&Open::SessionAttach { id, since })?;
+        let info = handle.await_session_info()?;
+        Ok((handle, info))
+    }
+
+    /// List the guest's persistent sessions.
+    pub fn session_list(&self) -> ExecResultT<Vec<SessionInfo>> {
+        let mut h = self.connect_v2()?;
+        h.send_raw(&exec_v2::encode(kind::SESSION_LIST, &[]))?;
+        loop {
+            match h.next_raw_event(Some(EXEC_SESSION_REPLY_TIMEOUT))? {
+                Some(RawExecEvent::SessionList(list)) => return Ok(list),
+                Some(RawExecEvent::Error { message }) => return Err(ExecError::Agent(message)),
+                Some(_) => {}
+                None => return Err(ExecError::Protocol("connection closed".into())),
+            }
+        }
+    }
+
+    /// Kill and forget session `id`.
+    pub fn session_close(&self, id: &str) -> ExecResultT<SessionInfo> {
+        let mut h = self.connect_v2()?;
+        h.send_raw(&exec_v2::encode_json(
+            kind::SESSION_CLOSE,
+            &serde_json::json!({ "id": id }),
+        ))?;
+        h.await_session_info()
+    }
+
+    /// A fresh v2 connection (no command started).
+    fn connect_v2(&self) -> ExecResultT<ExecHandle> {
+        let mut h = ExecHandle::new(self.connect()?);
+        if self.protocol == ExecProtocol::V1 || h.negotiate()? != Wire::V2 {
+            return Err(ExecError::Unsupported(
+                "persistent sessions need exec channel v2".into(),
+            ));
+        }
+        Ok(h)
+    }
+
+    fn open_with_retry(&self, open: &Open<'_>) -> ExecResultT<ExecHandle> {
         // No socket means the VM is not up: fail fast. Retry only when the
         // socket exists but the resident agent is not listening yet.
         if !self.socket.exists() {
@@ -373,35 +627,62 @@ impl ExecClient {
                 self.socket.display()
             )));
         }
-
         let deadline = Instant::now() + EXEC_READY_TIMEOUT;
+        let mut attempt = 0u32;
         loop {
-            match self.try_start(&wire) {
+            attempt += 1;
+            match self.try_open(open) {
                 Ok(handle) => return Ok(handle),
                 Err(e) if e.is_transient() && Instant::now() < deadline => {
-                    std::thread::sleep(EXEC_READY_RETRY_INTERVAL);
+                    std::thread::sleep(retry_backoff(attempt));
                 }
                 Err(e) => return Err(e),
             }
         }
     }
 
-    /// One attempt: connect, send the request, and await the agent's `Started`
-    /// event. A reset/EOF here means the resident agent has not bound its port
-    /// yet; the caller retries. A read timeout means the agent is up but has not
-    /// greeted yet (e.g. an interactive caller that writes stdin first), so the
-    /// handle is returned without consuming anything.
-    fn try_start(&self, wire: &[u8]) -> ExecResultT<ExecHandle> {
-        let stream = self.connect()?;
-        let mut handle = ExecHandle {
-            stream,
-            applied_timeout: None,
-            pending: None,
+    /// One attempt: connect, negotiate, send the request, and await the
+    /// agent's first event. A reset/EOF here means the resident agent has not
+    /// bound its port yet; the caller retries. A read timeout means the agent
+    /// is up but has not greeted yet (e.g. an interactive caller that writes
+    /// stdin first), so the handle is returned without consuming anything.
+    fn try_open(&self, open: &Open<'_>) -> ExecResultT<ExecHandle> {
+        let mut handle = ExecHandle::new(self.connect()?);
+        if self.protocol == ExecProtocol::Auto {
+            handle.negotiate()?;
+        }
+        let frame = match (open, handle.wire) {
+            (Open::Plain(body), Wire::V1) => v1_frame(body),
+            (Open::Plain(body), Wire::V2) => exec_v2::encode(kind::REQ, body),
+            (Open::Session(request, policy), Wire::V2) => exec_v2::encode_json(
+                kind::SESSION_OPEN,
+                &serde_json::json!({ "request": request, "policy": policy }),
+            ),
+            (Open::SessionAttach { id, since }, Wire::V2) => exec_v2::encode_json(
+                kind::SESSION_ATTACH,
+                &exec_v2::SessionAttach {
+                    id: id.to_string(),
+                    since: *since,
+                },
+            ),
+            (_, Wire::V1) => {
+                return Err(ExecError::Unsupported(
+                    "persistent sessions need exec channel v2".into(),
+                ))
+            }
         };
-        handle.write_frame(wire)?;
-        match handle.next_event(Some(EXEC_READY_READ_TIMEOUT)) {
+        handle.send_raw(&frame)?;
+        match handle.next_raw_event(Some(EXEC_READY_READ_TIMEOUT)) {
+            Ok(Some(RawExecEvent::Error { message })) if message.contains("busy") => {
+                Err(ExecError::Busy(message))
+            }
+            Ok(Some(RawExecEvent::Error { message }))
+                if matches!(open, Open::SessionAttach { .. }) =>
+            {
+                Err(ExecError::Agent(message))
+            }
             Ok(Some(ev)) => {
-                handle.pending = Some(ev);
+                handle.pending.push_back(ev);
                 Ok(handle)
             }
             Ok(None) => Err(ExecError::NotAvailable(
@@ -419,7 +700,7 @@ impl ExecClient {
         }
     }
 
-    /// Connect to the host exec socket, retrying while the VM finishes booting.
+    /// Connect to the host exec socket.
     fn connect(&self) -> ExecResultT<LocalStream> {
         if !self.socket.exists() {
             return Err(ExecError::NotAvailable(format!(
@@ -434,79 +715,379 @@ impl ExecClient {
     }
 }
 
+/// Restrict a sandbox's host exec socket to its owner and verify it (mode
+/// 0600 on Unix, a user-only DACL on Windows). Anyone who can connect to it
+/// can run commands in the guest, and the socket is created with the
+/// process umask (TTY-9 #297).
+pub fn secure_exec_socket(path: &std::path::Path) -> std::io::Result<()> {
+    nanosb_platform::sys::secure_socket_file(path)
+}
+
+impl ExecClient {
+    /// Check that the guest agent itself (not just libkrun's vsock acceptor)
+    /// answers; returns the exec channel version it speaks (1 or 2). Used as
+    /// the readiness signal (TTY-4 #292).
+    pub fn probe(&self) -> ExecResultT<u8> {
+        let mut h = ExecHandle::new(self.connect()?);
+        match self.protocol {
+            ExecProtocol::Auto => h.negotiate().map(|w| match w {
+                Wire::V1 => 1,
+                Wire::V2 => 2,
+            }),
+            ExecProtocol::V1 => self.fs_exists("/").map(|_| 1),
+        }
+    }
+}
+
+/// How long session list/close/info replies may take.
+const EXEC_SESSION_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Delay before retry `attempt` (1-based) while the guest agent comes up:
+/// 10 ms doubling to a 500 ms cap, so a ready agent is reached quickly and a
+/// slow boot is not hammered (TTY-4 #292).
+pub fn retry_backoff(attempt: u32) -> Duration {
+    let ms = 10u64.saturating_mul(1u64 << attempt.saturating_sub(1).min(16));
+    Duration::from_millis(ms.min(500))
+}
+
 impl ExecHandle {
-    /// Read the next event. `timeout` bounds the wait for a single frame.
-    ///
-    /// The read timeout is applied once, at the first read: on macOS,
-    /// `set_read_timeout` returns `EINVAL` if called again after the socket has
-    /// already delivered data, so re-applying it per frame is not safe.
-    pub fn next_event(&mut self, timeout: Option<Duration>) -> ExecResultT<Option<ExecEvent>> {
-        if let Some(ev) = self.pending.take() {
-            return Ok(Some(ev));
+    fn new(stream: LocalStream) -> Self {
+        Self {
+            stream,
+            wire: Wire::V1,
+            reader: FrameReader::new(),
+            v2: exec_v2::Decoder::new(),
+            pending: VecDeque::new(),
+            carry_out: Utf8Carry::new(),
+            carry_err: Utf8Carry::new(),
         }
-        let want = timeout.unwrap_or(Duration::ZERO);
-        if self.applied_timeout != Some(want) {
-            let res = if want.is_zero() {
-                self.stream.set_read_timeout(None)
-            } else {
-                self.stream.set_read_timeout(Some(want))
-            };
-            if res.is_ok() {
-                self.applied_timeout = Some(want);
-            }
-        }
-        let len = match read_len(&mut self.stream) {
-            Ok(Some(n)) => n,
-            Ok(None) => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        let mut buf = vec![0u8; len];
-        self.stream.read_exact(&mut buf)?;
-        let wire: ExecEventWire = serde_json::from_slice(&buf)
-            .map_err(|e| ExecError::Protocol(format!("decode event: {}", e)))?;
-        Ok(Some(match wire {
-            ExecEventWire::Started { pid } => ExecEvent::Started { pid },
-            ExecEventWire::Stdout { data } => ExecEvent::Output(OutputChunk {
-                stream: Stream::Stdout,
-                data,
-            }),
-            ExecEventWire::Stderr { data } => ExecEvent::Output(OutputChunk {
-                stream: Stream::Stderr,
-                data,
-            }),
-            ExecEventWire::Exit { code } => ExecEvent::Exit { code },
-            ExecEventWire::Error { message } => ExecEvent::Error { message },
-        }))
     }
 
-    /// Write bytes to the running process's stdin.
+    /// The exec channel version this connection negotiated (1 or 2).
+    pub fn protocol_version(&self) -> u8 {
+        match self.wire {
+            Wire::V1 => 1,
+            Wire::V2 => 2,
+        }
+    }
+
+    /// Offer v2. A v2 agent acks and the connection switches framing; a v1
+    /// agent cannot parse the hello and answers with an `error` event, after
+    /// which the connection simply continues in v1.
+    fn negotiate(&mut self) -> ExecResultT<Wire> {
+        self.send_raw(&v1_frame(&exec_v2::hello_frame()))?;
+        let deadline = Instant::now() + EXEC_READY_READ_TIMEOUT;
+        let body = loop {
+            if let Some(frame) = self
+                .reader
+                .next_frame()
+                .map_err(|e| ExecError::Protocol(e.to_string()))?
+            {
+                break frame;
+            }
+            match self.read_some(Some(deadline)) {
+                Ok(0) => {
+                    return Err(ExecError::NotAvailable(
+                        "exec agent closed the connection during the handshake".into(),
+                    ))
+                }
+                Ok(_) => {}
+                Err(ExecError::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut => {
+                    return Err(ExecError::NotAvailable(
+                        "exec agent did not answer the handshake".into(),
+                    ))
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        let reply: serde_json::Value = serde_json::from_slice(&body)
+            .map_err(|e| ExecError::Protocol(format!("decode handshake reply: {}", e)))?;
+        self.wire = match reply.get("type").and_then(|t| t.as_str()) {
+            Some("hello_ack") if reply.get("version").and_then(|v| v.as_u64()) == Some(2) => {
+                if !self.reader.is_empty() {
+                    return Err(ExecError::Protocol(
+                        "unexpected data after handshake".into(),
+                    ));
+                }
+                Wire::V2
+            }
+            Some("error") => Wire::V1,
+            _ => {
+                return Err(ExecError::Protocol(format!(
+                    "unexpected handshake reply: {reply}"
+                )))
+            }
+        };
+        Ok(self.wire)
+    }
+
+    /// Read until a `SESSION_INFO` arrives; events before it stay queued.
+    fn await_session_info(&mut self) -> ExecResultT<SessionInfo> {
+        let deadline = Instant::now() + EXEC_SESSION_REPLY_TIMEOUT;
+        let mut ahead = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let ev = match self.next_raw_event(Some(left.max(Duration::from_millis(1)))) {
+                Ok(ev) => ev,
+                Err(e) => {
+                    self.pending.extend(ahead);
+                    return Err(e);
+                }
+            };
+            match ev {
+                Some(RawExecEvent::SessionInfo(info)) => {
+                    // Keep order: queued events, then whatever was already pending.
+                    let rest: Vec<_> = self.pending.drain(..).collect();
+                    self.pending.extend(ahead);
+                    self.pending.extend(rest);
+                    return Ok(info);
+                }
+                Some(RawExecEvent::Error { message }) => return Err(ExecError::Agent(message)),
+                Some(other) => ahead.push(other),
+                None => return Err(ExecError::Protocol("connection closed".into())),
+            }
+        }
+    }
+
+    fn send_raw(&mut self, frame: &[u8]) -> ExecResultT<()> {
+        self.stream.write_all(frame)?;
+        self.stream.flush()?;
+        Ok(())
+    }
+
+    /// One read into the active decoder; `Ok(0)` on EOF. With a deadline, waits
+    /// for readability (`poll(2)` on Unix) and fails with `Io(TimedOut)` when it passes.
+    fn read_some(&mut self, deadline: Option<Instant>) -> ExecResultT<usize> {
+        if let Some(deadline) = deadline {
+            if !wait_readable(&self.stream, deadline)? {
+                return Err(ExecError::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "timed out waiting for exec event",
+                )));
+            }
+        }
+        let mut scratch = [0u8; 64 * 1024];
+        loop {
+            match self.stream.read(&mut scratch) {
+                Ok(n) => {
+                    match self.wire {
+                        Wire::V1 => self.reader.push(&scratch[..n]),
+                        Wire::V2 => self.v2.push(&scratch[..n]),
+                    }
+                    return Ok(n);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(ExecError::Io(e)),
+            }
+        }
+    }
+
+    fn decode_buffered(&mut self) -> ExecResultT<Option<RawExecEvent>> {
+        match self.wire {
+            Wire::V1 => {
+                let Some(buf) = self
+                    .reader
+                    .next_frame()
+                    .map_err(|e| ExecError::Protocol(e.to_string()))?
+                else {
+                    return Ok(None);
+                };
+                let wire: ExecEventWire = serde_json::from_slice(&buf)
+                    .map_err(|e| ExecError::Protocol(format!("decode event: {}", e)))?;
+                Ok(Some(match wire {
+                    ExecEventWire::Started { pid } => RawExecEvent::Started { pid },
+                    ExecEventWire::Stdout { data } => RawExecEvent::Stdout(data.into_bytes()),
+                    ExecEventWire::Stderr { data } => RawExecEvent::Stderr(data.into_bytes()),
+                    ExecEventWire::Exit { code } => RawExecEvent::Exit { code },
+                    ExecEventWire::Error { message } => RawExecEvent::Error { message },
+                }))
+            }
+            Wire::V2 => loop {
+                let Some(f) = self
+                    .v2
+                    .next_frame()
+                    .map_err(|e| ExecError::Protocol(e.to_string()))?
+                else {
+                    return Ok(None);
+                };
+                let json = |p: &[u8]| -> ExecResultT<serde_json::Value> {
+                    serde_json::from_slice(p)
+                        .map_err(|e| ExecError::Protocol(format!("decode v2 payload: {}", e)))
+                };
+                let field_i64 = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_i64());
+                return Ok(Some(match f.kind {
+                    kind::STDOUT => RawExecEvent::Stdout(f.payload),
+                    kind::STDERR => RawExecEvent::Stderr(f.payload),
+                    kind::STARTED => RawExecEvent::Started {
+                        pid: field_i64(&json(&f.payload)?, "pid").unwrap_or(0) as u32,
+                    },
+                    kind::EXIT => RawExecEvent::Exit {
+                        code: field_i64(&json(&f.payload)?, "code").unwrap_or(-1) as i32,
+                    },
+                    kind::ERROR => RawExecEvent::Error {
+                        message: json(&f.payload)?
+                            .get("message")
+                            .and_then(|m| m.as_str())
+                            .unwrap_or("unknown guest error")
+                            .to_string(),
+                    },
+                    kind::SESSION_INFO => {
+                        RawExecEvent::SessionInfo(serde_json::from_slice(&f.payload).map_err(
+                            |e| ExecError::Protocol(format!("decode session info: {}", e)),
+                        )?)
+                    }
+                    kind::SESSION_LIST_RESP => {
+                        #[derive(Deserialize)]
+                        struct List {
+                            sessions: Vec<SessionInfo>,
+                        }
+                        let l: List = serde_json::from_slice(&f.payload).map_err(|e| {
+                            ExecError::Protocol(format!("decode session list: {}", e))
+                        })?;
+                        RawExecEvent::SessionList(l.sessions)
+                    }
+                    // Unknown kinds from a newer agent are skipped.
+                    _ => continue,
+                }));
+            },
+        }
+    }
+
+    fn decoder_empty(&self) -> bool {
+        match self.wire {
+            Wire::V1 => self.reader.is_empty(),
+            Wire::V2 => self.v2.is_empty(),
+        }
+    }
+
+    /// Read the next event with output as exact bytes.
+    ///
+    /// `None` or `Some(Duration::ZERO)` blocks until an event or EOF. `Some(t)`
+    /// waits at most `t` and then fails with an `Io` error of kind `TimedOut`.
+    /// A timeout never loses data: a partially received frame stays buffered
+    /// and the next call continues it. The wait uses `poll(2)` on Unix, so
+    /// the socket's `SO_RCVTIMEO` is never touched (macOS can reject re-applying
+    /// it on a connected socket).
+    ///
+    /// A frame whose announced length exceeds the limit ([`MAX_FRAME_LEN`] for
+    /// v1) fails with [`ExecError::Protocol`] before anything is allocated.
+    pub fn next_raw_event(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> ExecResultT<Option<RawExecEvent>> {
+        if let Some(ev) = self.pending.pop_front() {
+            return Ok(Some(ev));
+        }
+        let deadline = timeout.filter(|t| !t.is_zero()).map(|t| Instant::now() + t);
+        loop {
+            if let Some(ev) = self.decode_buffered()? {
+                return Ok(Some(ev));
+            }
+            if self.read_some(deadline)? == 0 {
+                return if self.decoder_empty() {
+                    Ok(None)
+                } else {
+                    Err(ExecError::Protocol(
+                        "connection closed mid-frame".to_string(),
+                    ))
+                };
+            }
+        }
+    }
+
+    /// Read the next event with output decoded as text. A multi-byte UTF-8
+    /// character split across frames is reassembled, never mangled.
+    pub fn next_event(&mut self, timeout: Option<Duration>) -> ExecResultT<Option<ExecEvent>> {
+        loop {
+            let ev = match self.next_raw_event(timeout)? {
+                Some(ev) => ev,
+                None => {
+                    // Flush a dangling partial character before EOF.
+                    let tail = std::mem::take(&mut self.carry_out).finish();
+                    if tail.is_empty() {
+                        return Ok(None);
+                    }
+                    return Ok(Some(ExecEvent::Output(OutputChunk {
+                        stream: Stream::Stdout,
+                        data: tail,
+                    })));
+                }
+            };
+            return Ok(Some(match ev {
+                RawExecEvent::Started { pid } => ExecEvent::Started { pid },
+                RawExecEvent::Stdout(b) => {
+                    let data = self.carry_out.decode(&b);
+                    if data.is_empty() {
+                        continue;
+                    }
+                    ExecEvent::Output(OutputChunk {
+                        stream: Stream::Stdout,
+                        data,
+                    })
+                }
+                RawExecEvent::Stderr(b) => {
+                    let data = self.carry_err.decode(&b);
+                    if data.is_empty() {
+                        continue;
+                    }
+                    ExecEvent::Output(OutputChunk {
+                        stream: Stream::Stderr,
+                        data,
+                    })
+                }
+                RawExecEvent::Exit { code } => {
+                    let out = std::mem::take(&mut self.carry_out).finish();
+                    let err = std::mem::take(&mut self.carry_err).finish();
+                    if !out.is_empty() || !err.is_empty() {
+                        self.pending.push_front(RawExecEvent::Exit { code });
+                        let (stream, data) = if out.is_empty() {
+                            (Stream::Stderr, err)
+                        } else {
+                            if !err.is_empty() {
+                                self.pending
+                                    .push_front(RawExecEvent::Stderr(err.into_bytes()));
+                            }
+                            (Stream::Stdout, out)
+                        };
+                        ExecEvent::Output(OutputChunk { stream, data })
+                    } else {
+                        ExecEvent::Exit { code }
+                    }
+                }
+                RawExecEvent::Error { message } => ExecEvent::Error { message },
+                RawExecEvent::SessionInfo(_) | RawExecEvent::SessionList(_) => continue,
+            }));
+        }
+    }
+
+    /// Write text to the running process's stdin.
     pub fn write_stdin(&mut self, data: &str) -> ExecResultT<()> {
-        let ctl = serde_json::json!({ "type": "stdin", "data": data });
-        self.write_frame(&serde_json::to_vec(&ctl).unwrap())
+        self.write_stdin_bytes(data.as_bytes())
+    }
+
+    /// Write exact bytes to the running process's stdin.
+    pub fn write_stdin_bytes(&mut self, data: &[u8]) -> ExecResultT<()> {
+        send_ctl(&mut self.stream, self.wire, Ctl::Stdin(data))
     }
 
     /// Close the process's stdin (signal EOF to the child).
     pub fn close_stdin(&mut self) -> ExecResultT<()> {
-        let ctl = serde_json::json!({ "type": "stdin_close" });
-        self.write_frame(&serde_json::to_vec(&ctl).unwrap())
+        send_ctl(&mut self.stream, self.wire, Ctl::StdinClose)
     }
 
     /// Send a POSIX signal number to the process.
     pub fn signal(&mut self, signal: i32) -> ExecResultT<()> {
-        let ctl = serde_json::json!({ "type": "signal", "signal": signal });
-        self.write_frame(&serde_json::to_vec(&ctl).unwrap())
+        send_ctl(&mut self.stream, self.wire, Ctl::Signal(signal))
     }
 
     /// Resize the PTY (Phase 6).
     pub fn resize(&mut self, cols: u16, rows: u16) -> ExecResultT<()> {
-        let ctl = serde_json::json!({ "type": "resize", "cols": cols, "rows": rows });
-        self.write_frame(&serde_json::to_vec(&ctl).unwrap())
+        send_ctl(&mut self.stream, self.wire, Ctl::Resize(cols, rows))
     }
 
     /// Kill the process.
     pub fn kill(&mut self) -> ExecResultT<()> {
-        let ctl = serde_json::json!({ "type": "kill" });
-        self.write_frame(&serde_json::to_vec(&ctl).unwrap())
+        send_ctl(&mut self.stream, self.wire, Ctl::Kill)
     }
 
     /// Clone a write-only handle over the same exec socket. The clone shares
@@ -516,21 +1097,15 @@ impl ExecHandle {
     pub fn try_clone_writer(&self) -> std::io::Result<ExecWriter> {
         Ok(ExecWriter {
             stream: self.stream.try_clone()?,
+            wire: self.wire,
         })
-    }
-
-    fn write_frame(&mut self, body: &[u8]) -> ExecResultT<()> {
-        write_frame_to(&mut self.stream, body)
     }
 }
 
-/// Write one length-prefixed JSON frame to an exec socket.
-fn write_frame_to(stream: &mut LocalStream, body: &[u8]) -> ExecResultT<()> {
-    let len = (body.len() as u32).to_le_bytes();
-    stream.write_all(&len)?;
-    stream.write_all(body)?;
-    stream.flush()?;
-    Ok(())
+/// Wait until `stream` is readable (data or EOF) or `deadline` passes.
+/// Returns `Ok(false)` on timeout.
+fn wait_readable(stream: &LocalStream, deadline: Instant) -> ExecResultT<bool> {
+    Ok(stream.wait_readable(deadline)?)
 }
 
 /// Read a 4-byte little-endian length prefix; `None` on clean EOF.
@@ -545,7 +1120,20 @@ fn read_len(stream: &mut LocalStream) -> ExecResultT<Option<usize>> {
 }
 
 /// Send one fs request on an already-open connection and read its response.
+/// A socket timeout surfaces as `Io(TimedOut)` on every platform.
 fn fs_call_on(stream: &mut LocalStream, request: &FsRequest) -> ExecResultT<FsResponse> {
+    fs_call_inner(stream, request).map_err(|e| match e {
+        ExecError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock => {
+            ExecError::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "exec agent did not answer in time",
+            ))
+        }
+        other => other,
+    })
+}
+
+fn fs_call_inner(stream: &mut LocalStream, request: &FsRequest) -> ExecResultT<FsResponse> {
     let body = serde_json::to_vec(request)
         .map_err(|e| ExecError::Protocol(format!("serialize fs request: {}", e)))?;
     let len = (body.len() as u32).to_le_bytes();
@@ -554,6 +1142,11 @@ fn fs_call_on(stream: &mut LocalStream, request: &FsRequest) -> ExecResultT<FsRe
     stream.flush()?;
     let len = read_len(stream)?
         .ok_or_else(|| ExecError::Protocol("connection closed before fs response".into()))?;
+    if len > MAX_FRAME_LEN {
+        return Err(ExecError::Protocol(
+            crate::exec_frame::FrameTooLarge(len).to_string(),
+        ));
+    }
     let mut buf = vec![0u8; len];
     stream.read_exact(&mut buf)?;
     serde_json::from_slice(&buf)
@@ -561,8 +1154,19 @@ fn fs_call_on(stream: &mut LocalStream, request: &FsRequest) -> ExecResultT<FsRe
 }
 
 impl ExecClient {
+    /// A connection for fs calls, with [`ExecClient::with_io_timeout`] applied.
+    fn connect_fs(&self) -> ExecResultT<LocalStream> {
+        let stream = self.connect()?;
+        if let Some(t) = self.io_timeout {
+            // A fresh socket, so setting the timeouts once is safe on macOS.
+            stream.set_read_timeout(Some(t))?;
+            stream.set_write_timeout(Some(t))?;
+        }
+        Ok(stream)
+    }
+
     fn simple_call(&self, request: &FsRequest) -> ExecResultT<FsResponse> {
-        let mut stream = self.connect()?;
+        let mut stream = self.connect_fs()?;
         fs_call_on(&mut stream, request)
     }
 
@@ -626,7 +1230,7 @@ impl ExecClient {
         append: bool,
         mode: Option<u32>,
     ) -> ExecResultT<FsWriteStream> {
-        let mut stream = self.connect()?;
+        let mut stream = self.connect_fs()?;
         Self::fs_ok(fs_call_on(
             &mut stream,
             &FsRequest::FsWriteStreamOpen {
@@ -775,10 +1379,47 @@ mod tests {
         let path_c = path.clone();
         let h = std::thread::spawn(move || {
             if let Ok(mut s) = listener.accept() {
+                answer_hello_like_v1_guest(&mut s);
                 handler(&mut s);
             }
         });
         (path_c, h)
+    }
+
+    /// If the next frame is the v2 hello, consume it and answer exactly like a
+    /// pre-v2 guest agent does (it cannot parse the frame and reports an
+    /// error). Every legacy test therefore also covers the v1 fallback.
+    fn answer_hello_like_v1_guest(s: &mut LocalStream) {
+        let peek = |s: &LocalStream, buf: &mut [u8]| -> usize {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let n = s.peek(buf).unwrap_or(0);
+                if n >= buf.len() || n == 0 || Instant::now() > deadline {
+                    return n;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let mut len = [0u8; 4];
+        if peek(s, &mut len) < 4 {
+            return;
+        }
+        let n = u32::from_le_bytes(len) as usize;
+        let mut whole = vec![0u8; 4 + n];
+        if n > 4096 || peek(s, &mut whole) < 4 + n {
+            return;
+        }
+        let is_hello = serde_json::from_slice::<serde_json::Value>(&whole[4..])
+            .ok()
+            .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(|t| t == "hello"))
+            .unwrap_or(false);
+        if is_hello {
+            let _ = read_frame(s);
+            write_frame(
+                s,
+                &serde_json::json!({"type": "error", "message": "missing field `command`"}),
+            );
+        }
     }
 
     fn write_frame(s: &mut LocalStream, v: &serde_json::Value) {
@@ -1025,6 +1666,484 @@ mod tests {
             "{:?}",
             err
         );
+        h.join().unwrap();
+    }
+
+    // ── Restartable frame reader + frame cap (epic #288: TTY-3 #291, TTY-9 #297) ──
+
+    /// Poll `next_event` with a short timeout, tolerating timeouts, until an
+    /// event or the overall deadline.
+    fn next_event_patiently(h: &mut ExecHandle, step: Duration) -> Option<ExecEvent> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match h.next_event(Some(step)) {
+                Ok(ev) => return ev,
+                Err(ExecError::Io(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ) && Instant::now() < deadline => {}
+                Err(e) => panic!("unexpected error: {e}"),
+            }
+        }
+    }
+
+    #[test]
+    fn next_event_survives_split_frame_with_delay() {
+        let (path, h) = fake_agent(|s| {
+            let _req = read_frame(s);
+            write_frame(s, &serde_json::json!({"type":"started","pid":1}));
+            let body =
+                serde_json::to_vec(&serde_json::json!({"type":"stdout","data":"hello"})).unwrap();
+            s.write_all(&(body.len() as u32).to_le_bytes()).unwrap();
+            s.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            s.write_all(&body).unwrap();
+            write_frame(s, &serde_json::json!({"type":"exit","code":0}));
+        });
+        let client = ExecClient::new(&path);
+        let mut handle = client.start("sh", &[], ExecOptions::new()).unwrap();
+        let mut saw = Vec::new();
+        loop {
+            match next_event_patiently(&mut handle, Duration::from_millis(50)) {
+                Some(ExecEvent::Output(c)) => saw.push(c.data),
+                Some(ExecEvent::Exit { code }) => {
+                    assert_eq!(code, 0);
+                    break;
+                }
+                Some(_) => {}
+                None => panic!("EOF before exit"),
+            }
+        }
+        assert_eq!(saw, vec!["hello".to_string()]);
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn next_event_timeout_mid_body_resumes() {
+        let (path, h) = fake_agent(|s| {
+            let _req = read_frame(s);
+            write_frame(s, &serde_json::json!({"type":"started","pid":1}));
+            let body =
+                serde_json::to_vec(&serde_json::json!({"type":"stdout","data":"split-body"}))
+                    .unwrap();
+            let mut f = (body.len() as u32).to_le_bytes().to_vec();
+            f.extend_from_slice(&body);
+            let mid = f.len() / 2;
+            s.write_all(&f[..mid]).unwrap();
+            s.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+            s.write_all(&f[mid..]).unwrap();
+            s.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        });
+        let client = ExecClient::new(&path);
+        let mut handle = client.start("sh", &[], ExecOptions::new()).unwrap();
+        // Consume `started` (replayed from the readiness probe).
+        assert!(matches!(
+            handle.next_event(Some(Duration::from_millis(50))),
+            Ok(Some(ExecEvent::Started { .. }))
+        ));
+        // Half a frame is buffered: this read must time out, not fail.
+        match handle.next_event(Some(Duration::from_millis(50))) {
+            Err(ExecError::Io(e)) => assert!(matches!(
+                e.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            )),
+            other => panic!("expected timeout, got {other:?}"),
+        }
+        match next_event_patiently(&mut handle, Duration::from_millis(50)) {
+            Some(ExecEvent::Output(c)) => assert_eq!(c.data, "split-body"),
+            other => panic!("expected output, got {other:?}"),
+        }
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn next_event_rejects_oversized_frame() {
+        let (path, h) = fake_agent(|s| {
+            let _req = read_frame(s);
+            write_frame(s, &serde_json::json!({"type":"started","pid":1}));
+            s.write_all(&u32::MAX.to_le_bytes()).unwrap();
+            s.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+        });
+        let client = ExecClient::new(&path);
+        let mut handle = client.start("sh", &[], ExecOptions::new()).unwrap();
+        assert!(matches!(
+            handle.next_event(None),
+            Ok(Some(ExecEvent::Started { .. }))
+        ));
+        let t0 = Instant::now();
+        match handle.next_event(None) {
+            Err(ExecError::Protocol(m)) => assert!(m.contains("too large"), "{m}"),
+            other => panic!("expected protocol error, got {other:?}"),
+        }
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn fs_call_rejects_oversized_frame() {
+        let (path, h) = fake_agent(|s| {
+            let _req = read_frame(s);
+            s.write_all(&u32::MAX.to_le_bytes()).unwrap();
+            s.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+        });
+        let client = ExecClient::new(&path);
+        match client.fs_stat("/etc/hostname") {
+            Err(ExecError::Protocol(m)) => assert!(m.contains("too large"), "{m}"),
+            other => panic!("expected protocol error, got {other:?}"),
+        }
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn next_event_blocks_without_timeout_after_probe() {
+        let (path, h) = fake_agent(|s| {
+            let _req = read_frame(s);
+            write_frame(s, &serde_json::json!({"type":"started","pid":1}));
+            // Longer than the 500 ms readiness-probe timeout.
+            std::thread::sleep(Duration::from_millis(700));
+            write_frame(s, &serde_json::json!({"type":"exit","code":7}));
+        });
+        let client = ExecClient::new(&path);
+        let mut handle = client.start("sh", &[], ExecOptions::new()).unwrap();
+        assert!(matches!(
+            handle.next_event(None),
+            Ok(Some(ExecEvent::Started { .. }))
+        ));
+        match handle.next_event(None) {
+            Ok(Some(ExecEvent::Exit { code })) => assert_eq!(code, 7),
+            other => panic!("expected exit after blocking, got {other:?}"),
+        }
+        h.join().unwrap();
+    }
+
+    // ---- exec channel v2 (TTY-7 #295) and sessions (TTY-8 #296) ----
+
+    /// Fake v2 agent: acks the hello, then hands the stream to `handler`.
+    /// Accepts `conns` connections in sequence.
+    fn fake_v2_agent<F>(conns: usize, handler: F) -> (PathBuf, std::thread::JoinHandle<()>)
+    where
+        F: Fn(usize, &mut LocalStream) + Send + 'static,
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("nsb-v{}-{}.sock", std::process::id(), n));
+        let _ = std::fs::remove_file(&path);
+        let listener = LocalListener::bind(&path).unwrap();
+        let h = std::thread::spawn(move || {
+            for i in 0..conns {
+                let Ok(mut s) = listener.accept() else {
+                    return;
+                };
+                let hello = read_frame(&mut s);
+                assert_eq!(hello["type"], "hello");
+                write_frame(
+                    &mut s,
+                    &serde_json::json!({"type": "hello_ack", "version": 2}),
+                );
+                handler(i, &mut s);
+            }
+        });
+        (path, h)
+    }
+
+    fn v2_read(s: &mut LocalStream) -> exec_v2::Frame {
+        let mut h = [0u8; exec_v2::HEADER_LEN];
+        s.read_exact(&mut h).unwrap();
+        let (kind, flags, len) = exec_v2::parse_header(&h).unwrap();
+        let mut payload = vec![0u8; len];
+        s.read_exact(&mut payload).unwrap();
+        exec_v2::Frame {
+            kind,
+            flags,
+            payload,
+        }
+    }
+
+    fn v2_write(s: &mut LocalStream, k: u8, payload: &[u8]) {
+        s.write_all(&exec_v2::encode(k, payload)).unwrap();
+    }
+
+    fn v2_json(s: &mut LocalStream, k: u8, v: serde_json::Value) {
+        v2_write(s, k, &serde_json::to_vec(&v).unwrap());
+    }
+
+    #[test]
+    fn handshake_v2_with_v2_guest() {
+        let (path, h) = fake_v2_agent(1, |_, s| {
+            let req = v2_read(s);
+            assert_eq!(req.kind, kind::REQ);
+            let body: serde_json::Value = serde_json::from_slice(&req.payload).unwrap();
+            assert_eq!(body["command"], "echo");
+            v2_json(s, kind::STARTED, serde_json::json!({"pid": 7}));
+            // An emoji split across two STDOUT frames must not be mangled.
+            let emoji = "😀".as_bytes();
+            v2_write(s, kind::STDOUT, &emoji[..2]);
+            v2_write(s, kind::STDOUT, &emoji[2..]);
+            v2_write(s, kind::STDERR, b"warn");
+            v2_json(s, kind::EXIT, serde_json::json!({"code": 4}));
+        });
+        let client = ExecClient::new(&path).with_protocol(ExecProtocol::Auto);
+        let res = client.exec("echo", &[]).unwrap();
+        assert_eq!(res.stdout, "😀");
+        assert_eq!(res.stderr, "warn");
+        assert_eq!(res.exit_code, 4);
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn handshake_falls_back_to_v1_guest() {
+        let (path, h) = fake_agent(|s| {
+            let _req = read_frame(s);
+            write_frame(s, &serde_json::json!({"type":"started","pid":1}));
+            let _ = read_frame(s);
+        });
+        let client = ExecClient::new(&path).with_protocol(ExecProtocol::Auto);
+        let mut handle = client.start("sh", &[], ExecOptions::default()).unwrap();
+        assert_eq!(handle.protocol_version(), 1);
+        handle.kill().unwrap();
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn forced_v1_sends_no_hello() {
+        let (path, h) = fake_agent(|s| {
+            let first = read_frame(s);
+            assert_eq!(first["command"], "true", "first frame must be the request");
+            write_frame(s, &serde_json::json!({"type":"exit","code":0}));
+        });
+        let client = ExecClient::new(&path).with_protocol(ExecProtocol::V1);
+        assert_eq!(client.exec("true", &[]).unwrap().exit_code, 0);
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn v1_non_utf8_stdin_is_sent_as_b64() {
+        let (path, h) = fake_agent(|s| {
+            let _req = read_frame(s);
+            write_frame(s, &serde_json::json!({"type":"started","pid":1}));
+            let text = read_frame(s);
+            assert_eq!(text, serde_json::json!({"type": "stdin", "data": "héllo"}));
+            let raw = read_frame(s);
+            assert_eq!(raw["type"], "stdin");
+            assert_eq!(
+                nanosb_protocol::base64_decode(raw["data_b64"].as_str().unwrap()).unwrap(),
+                vec![0xff, b'a', 0xc3]
+            );
+            assert_eq!(raw["data"], "\u{FFFD}a\u{FFFD}");
+        });
+        let client = ExecClient::new(&path);
+        let mut handle = client.start("cat", &[], ExecOptions::default()).unwrap();
+        let mut w = handle.try_clone_writer().unwrap();
+        w.write_stdin("héllo").unwrap();
+        w.write_stdin_bytes(&[0xff, b'a', 0xc3]).unwrap();
+        h.join().unwrap();
+        drop(handle.next_event(None));
+    }
+
+    #[test]
+    fn v2_stdin_and_controls_are_binary_frames() {
+        let (path, h) = fake_v2_agent(1, |_, s| {
+            assert_eq!(v2_read(s).kind, kind::REQ);
+            v2_json(s, kind::STARTED, serde_json::json!({"pid": 1}));
+            let f = v2_read(s);
+            assert_eq!(
+                (f.kind, f.payload.as_slice()),
+                (kind::STDIN, &[0u8, 0xff, 0x80][..])
+            );
+            let f = v2_read(s);
+            assert_eq!(f.kind, kind::RESIZE);
+            let r: serde_json::Value = serde_json::from_slice(&f.payload).unwrap();
+            assert_eq!(
+                (r["cols"].as_u64(), r["rows"].as_u64()),
+                (Some(100), Some(30))
+            );
+            assert_eq!(v2_read(s).kind, kind::STDIN_CLOSE);
+            assert_eq!(v2_read(s).kind, kind::KILL);
+        });
+        let client = ExecClient::new(&path);
+        let mut handle = client.start("cat", &[], ExecOptions::default()).unwrap();
+        assert_eq!(handle.protocol_version(), 2);
+        let mut w = handle.try_clone_writer().unwrap();
+        w.write_stdin_bytes(&[0, 0xff, 0x80]).unwrap();
+        w.resize(100, 30).unwrap();
+        w.close_stdin().unwrap();
+        handle.kill().unwrap();
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn raw_events_keep_exact_bytes() {
+        let (path, h) = fake_v2_agent(1, |_, s| {
+            let _ = v2_read(s);
+            v2_write(s, kind::STDOUT, &[0xff, 0xfe, 0x00]);
+            v2_json(s, kind::EXIT, serde_json::json!({"code": 0}));
+        });
+        let client = ExecClient::new(&path);
+        let mut handle = client.start("x", &[], ExecOptions::default()).unwrap();
+        assert_eq!(
+            handle.next_raw_event(None).unwrap(),
+            Some(RawExecEvent::Stdout(vec![0xff, 0xfe, 0x00]))
+        );
+        assert_eq!(
+            handle.next_raw_event(None).unwrap(),
+            Some(RawExecEvent::Exit { code: 0 })
+        );
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn session_open_then_attach_since_offset() {
+        let (path, h) = fake_v2_agent(2, |i, s| {
+            let f = v2_read(s);
+            let info = |offset: u64| serde_json::json!({"id": "s1", "pid": 42, "offset": offset, "ring_start": 0, "attached": true});
+            if i == 0 {
+                assert_eq!(f.kind, kind::SESSION_OPEN);
+                let open: serde_json::Value = serde_json::from_slice(&f.payload).unwrap();
+                assert_eq!(open["request"]["command"], "sh");
+                assert_eq!(open["policy"]["mode"], "kill_after");
+                v2_json(s, kind::STARTED, serde_json::json!({"pid": 0}));
+                v2_json(s, kind::SESSION_INFO, info(0));
+                v2_write(s, kind::STDOUT, b"hello");
+            } else {
+                assert_eq!(f.kind, kind::SESSION_ATTACH);
+                let a: serde_json::Value = serde_json::from_slice(&f.payload).unwrap();
+                assert_eq!(a, serde_json::json!({"id": "s1", "since": 5}));
+                v2_json(s, kind::SESSION_INFO, info(9));
+                v2_write(s, kind::STDOUT, b"more");
+                assert_eq!(v2_read(s).kind, kind::SESSION_DETACH);
+            }
+        });
+        let client = ExecClient::new(&path);
+        let (mut handle, info) = client
+            .session_open(
+                "sh",
+                &[],
+                ExecOptions::new().tty(true),
+                DetachPolicy::KillAfter { grace_secs: 30 },
+            )
+            .unwrap();
+        assert_eq!((info.id.as_str(), info.pid), ("s1", 42));
+        // `started` (read before the info) is still delivered, in order.
+        assert!(matches!(
+            handle.next_raw_event(None).unwrap(),
+            Some(RawExecEvent::Started { .. })
+        ));
+        assert_eq!(
+            handle.next_raw_event(None).unwrap(),
+            Some(RawExecEvent::Stdout(b"hello".to_vec()))
+        );
+        drop(handle);
+
+        let (mut handle, info) = client.session_attach("s1", 5).unwrap();
+        assert_eq!(info.offset, 9);
+        assert_eq!(
+            handle.next_raw_event(None).unwrap(),
+            Some(RawExecEvent::Stdout(b"more".to_vec()))
+        );
+        handle.try_clone_writer().unwrap().detach().unwrap();
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn session_attach_unknown_id_is_agent_error() {
+        let (path, h) = fake_v2_agent(1, |_, s| {
+            let _ = v2_read(s);
+            v2_json(
+                s,
+                kind::ERROR,
+                serde_json::json!({"message": "no such session: s9"}),
+            );
+        });
+        let err = ExecClient::new(&path)
+            .session_attach("s9", 0)
+            .err()
+            .expect("error");
+        assert!(
+            matches!(&err, ExecError::Agent(m) if m.contains("s9")),
+            "{err:?}"
+        );
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn sessions_on_v1_guest_are_unsupported() {
+        let (path, h) = fake_agent(|_s| {});
+        let err = ExecClient::new(&path)
+            .session_open("sh", &[], ExecOptions::default(), DetachPolicy::default())
+            .err()
+            .expect("error");
+        assert!(matches!(err, ExecError::Unsupported(_)), "{err:?}");
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn busy_agent_maps_to_busy_error() {
+        let (path, h) = fake_agent(|s| {
+            let _req = read_frame(s);
+            write_frame(
+                s,
+                &serde_json::json!({"type":"error","message":"exec agent busy: too many connections"}),
+            );
+        });
+        let client = ExecClient::new(&path);
+        let err = client.try_open(&Open::Plain(b"{}")).err().expect("busy");
+        assert!(matches!(err, ExecError::Busy(_)), "{err:?}");
+        assert!(err.is_transient());
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn fs_call_times_out_on_silent_guest() {
+        let (path, h) = fake_agent(|s| {
+            let _req = read_frame(s);
+            std::thread::sleep(Duration::from_millis(600));
+        });
+        let client = ExecClient::new(&path).with_io_timeout(Duration::from_millis(100));
+        let t0 = Instant::now();
+        let err = client.fs_exists("/").unwrap_err();
+        assert!(
+            matches!(&err, ExecError::Io(e) if e.kind() == std::io::ErrorKind::TimedOut),
+            "{err:?}"
+        );
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn retry_backoff_sequence() {
+        let ms: Vec<u64> = (1..=9)
+            .map(|a| retry_backoff(a).as_millis() as u64)
+            .collect();
+        assert_eq!(ms, vec![10, 20, 40, 80, 160, 320, 500, 500, 500]);
+        assert_eq!(retry_backoff(u32::MAX), Duration::from_millis(500));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secure_exec_socket_sets_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("exec.sock");
+        let _l = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();
+        secure_exec_socket(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn probe_reports_negotiated_version() {
+        let (path, h) = fake_v2_agent(1, |_, _| {});
+        assert_eq!(ExecClient::new(&path).probe().unwrap(), 2);
+        h.join().unwrap();
+        let (path, h) = fake_agent(|_| {});
+        assert_eq!(ExecClient::new(&path).probe().unwrap(), 1);
         h.join().unwrap();
     }
 }
