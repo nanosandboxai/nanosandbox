@@ -57,7 +57,14 @@ fn diag(msg: &str) {
     }
 }
 
-fn rlimit_resource(name: &str) -> Option<libc::c_int> {
+/// `setrlimit`'s resource type: `__rlimit_resource_t` (u32) on glibc,
+/// `c_int` on musl (the shipped guest build) and elsewhere.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub(crate) type RlimitResource = libc::__rlimit_resource_t;
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub(crate) type RlimitResource = libc::c_int;
+
+fn rlimit_resource(name: &str) -> Option<RlimitResource> {
     let name = name
         .strip_prefix("RLIMIT_")
         .unwrap_or(name)
@@ -89,7 +96,7 @@ fn parse_limit(value: &str) -> libc::rlim_t {
     }
 }
 
-pub(crate) fn parse_rlimits(specs: &[String]) -> Vec<(libc::c_int, libc::rlimit)> {
+pub(crate) fn parse_rlimits(specs: &[String]) -> Vec<(RlimitResource, libc::rlimit)> {
     let mut out = Vec::new();
     for spec in specs {
         let Some((resource, values)) = spec.split_once('=') else {
