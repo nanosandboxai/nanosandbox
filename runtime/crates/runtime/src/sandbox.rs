@@ -5,6 +5,7 @@
 use crate::config::{ConsoleSpec, ExtraMount, RootfsSource, RuntimeMode, SandboxConfig};
 use crate::error::{Error, Result};
 use crate::image::{ImageManager, PulledImage};
+#[cfg(not(windows))]
 use crate::oci;
 use crate::oci::OciBundle;
 use crate::runtime::Runtime;
@@ -62,6 +63,30 @@ pub struct Sandbox {
     pulled_image: Option<PulledImage>,
     /// Creation timestamp
     created_at: DateTime<Utc>,
+}
+
+/// Boot `config` from the shared read-only ext4 base image of `pulled`
+/// (built on first use). Returns the sandbox's bundle directory, which holds
+/// no rootfs here but the VM driver's per-sandbox files: the writable disk
+/// stacked over the base (WIN-30) and the VM run dir. Removed with the
+/// sandbox, like a Unix bundle.
+#[cfg(windows)]
+fn use_disk_image_rootfs(
+    config: &mut SandboxConfig,
+    image_manager: &ImageManager,
+    pulled: &PulledImage,
+    id: &str,
+) -> Result<OciBundle> {
+    let base = image_manager.ext4_base_image(pulled)?;
+    let bundle = OciBundle::create(&image_manager.cache_dir().join("bundles"), id)?;
+    config.rootfs = Some(crate::config::RootfsConfig {
+        source: RootfsSource::DiskImage,
+        path: Some(base.to_string_lossy().into_owned()),
+        fstype: Some("ext4".to_string()),
+        format: Some("raw".to_string()),
+        read_only: true,
+    });
+    Ok(bundle)
 }
 
 impl Sandbox {
@@ -126,27 +151,37 @@ impl Sandbox {
                     .or_insert_with(|| value.clone());
             }
 
-            // Create OCI bundle directory (empty rootfs)
-            let bundles_dir = image_manager.cache_dir().join("bundles");
-            let bundle = OciBundle::create(&bundles_dir, &id)?;
+            // Windows: the image's shared ext4 base image is the root (WIN-29).
+            #[cfg(windows)]
+            {
+                progress("Preparing disk image...");
+                let bundle = use_disk_image_rootfs(&mut config, &image_manager, &pulled, &id)?;
+                (Some(bundle), Some(pulled), Some(image_manager))
+            }
+            #[cfg(not(windows))]
+            {
+                // Create OCI bundle directory (empty rootfs)
+                let bundles_dir = image_manager.cache_dir().join("bundles");
+                let bundle = OciBundle::create(&bundles_dir, &id)?;
 
-            // Extract all layers into the bundle's rootfs. The manifest
-            // config_digest enables the golden-rootfs cache: subsequent
-            // sandboxes for the same image clone the cached tree via
-            // APFS clonefile (macOS) or recursive copy (Linux).
-            progress("Preparing rootfs...");
-            debug!("Creating rootfs from {} layers", pulled.layers.len());
-            image_manager.create_rootfs(
-                &pulled.layers,
-                &bundle.rootfs_path,
-                Some(&pulled.config_digest),
-            )?;
+                // Extract all layers into the bundle's rootfs. The manifest
+                // config_digest enables the golden-rootfs cache: subsequent
+                // sandboxes for the same image clone the cached tree via
+                // APFS clonefile (macOS) or recursive copy (Linux).
+                progress("Preparing rootfs...");
+                debug!("Creating rootfs from {} layers", pulled.layers.len());
+                image_manager.create_rootfs(
+                    &pulled.layers,
+                    &bundle.rootfs_path,
+                    Some(&pulled.config_digest),
+                )?;
 
-            progress("Generating config...");
-            let oci_config = oci::generate_config(&config, &bundle.rootfs_path);
-            bundle.write_config(&oci_config)?;
+                progress("Generating config...");
+                let oci_config = oci::generate_config(&config, &bundle.rootfs_path);
+                bundle.write_config(&oci_config)?;
 
-            (Some(bundle), Some(pulled), Some(image_manager))
+                (Some(bundle), Some(pulled), Some(image_manager))
+            }
         };
 
         info!("Sandbox {} created successfully", id);
@@ -210,25 +245,36 @@ impl Sandbox {
                         .or_insert_with(|| value.clone());
                 }
 
-                // Create OCI bundle directory (empty rootfs)
-                let bundles_dir = image_manager.cache_dir().join("bundles");
-                let bundle = OciBundle::create(&bundles_dir, &id)?;
+                // Windows: the image's shared ext4 base image is the root (WIN-29).
+                #[cfg(windows)]
+                {
+                    progress("Preparing disk image...");
+                    let bundle =
+                        use_disk_image_rootfs(&mut config, &image_manager, &pulled_image, &id)?;
+                    (Some(bundle), Some(pulled_image))
+                }
+                #[cfg(not(windows))]
+                {
+                    // Create OCI bundle directory (empty rootfs)
+                    let bundles_dir = image_manager.cache_dir().join("bundles");
+                    let bundle = OciBundle::create(&bundles_dir, &id)?;
 
-                // Extract all layers into the bundle's rootfs, using the golden
-                // rootfs cache (keyed on config_digest) to avoid re-extraction.
-                progress("Preparing rootfs...");
-                debug!("Creating rootfs from {} layers", pulled_image.layers.len());
-                image_manager.create_rootfs(
-                    &pulled_image.layers,
-                    &bundle.rootfs_path,
-                    Some(&pulled_image.config_digest),
-                )?;
+                    // Extract all layers into the bundle's rootfs, using the golden
+                    // rootfs cache (keyed on config_digest) to avoid re-extraction.
+                    progress("Preparing rootfs...");
+                    debug!("Creating rootfs from {} layers", pulled_image.layers.len());
+                    image_manager.create_rootfs(
+                        &pulled_image.layers,
+                        &bundle.rootfs_path,
+                        Some(&pulled_image.config_digest),
+                    )?;
 
-                progress("Generating config...");
-                let oci_config = oci::generate_config(&config, &bundle.rootfs_path);
-                bundle.write_config(&oci_config)?;
+                    progress("Generating config...");
+                    let oci_config = oci::generate_config(&config, &bundle.rootfs_path);
+                    bundle.write_config(&oci_config)?;
 
-                (Some(bundle), Some(pulled_image))
+                    (Some(bundle), Some(pulled_image))
+                }
             };
 
             info!("Sandbox {} created successfully", id);

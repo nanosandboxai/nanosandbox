@@ -41,6 +41,7 @@
 
 pub mod auth;
 pub use runtime_config as config;
+pub mod disk_image;
 pub mod error;
 pub mod exec;
 mod exec_frame;

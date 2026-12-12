@@ -377,6 +377,24 @@ impl ImageManager {
         self.cache_dir.join("extracted")
     }
 
+    /// Directory of the cached ext4 base images (one per image config digest).
+    pub fn ext4_dir(&self) -> PathBuf {
+        self.cache_dir.join(crate::disk_image::EXT4_DIR)
+    }
+
+    /// The read-only ext4 base image of a pulled image, built from its cached
+    /// layer blobs on first use and shared by every sandbox of that image
+    /// (WIN-29). Windows only: there, every OCI image boots from a disk image.
+    #[cfg(windows)]
+    pub fn ext4_base_image(&self, pulled: &PulledImage) -> Result<PathBuf> {
+        crate::disk_image::build_base_image(
+            &self.cache_dir,
+            &self.blobs_dir(),
+            &pulled.layers,
+            &pulled.config_digest,
+        )
+    }
+
     /// Persist image metadata to the manifests cache.
     ///
     /// Writes an `ImageInfo` JSON file to `manifests/{registry}/{repo}/{tag}`.
@@ -1443,8 +1461,20 @@ impl ImageManager {
             }
         }
 
-        // 4. If --all, remove all blobs and manifests
+        // 4. If --all, remove all blobs, manifests and ext4 base images
         if all {
+            let ext4_dir = self.ext4_dir();
+            if let Ok(entries) = fs::read_dir(&ext4_dir) {
+                for entry in entries.flatten() {
+                    let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    // An image attached to a running sandbox stays (in use).
+                    if fs::remove_file(entry.path()).is_ok() {
+                        result.golden_rootfs += 1;
+                        result.golden_rootfs_bytes += size;
+                    }
+                }
+            }
+
             if blobs_dir.exists() {
                 if let Ok(entries) = fs::read_dir(&blobs_dir) {
                     for entry in entries.flatten() {
