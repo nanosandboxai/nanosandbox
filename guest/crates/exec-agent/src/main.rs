@@ -249,7 +249,12 @@ fn apply_one_mount(plan: &MountPlan) -> Result<(), String> {
     Ok(())
 }
 
-fn apply_startup_config() {
+/// Apply the startup config (rlimits, hostname, mounts) and return the
+/// Docker config to bootstrap, if Docker is enabled. The caller starts the
+/// bootstrap ([`start_docker`]) in the process that keeps serving the exec
+/// channel: `exec-agent boot` forks before it, so a thread spawned here
+/// would not survive in the serving child.
+fn apply_startup_config() -> Option<runtime_config::DockerConfig> {
     if let Ok(specs) = std::env::var("NANOSB_RLIMITS") {
         let limits: Vec<String> = serde_json::from_str(&specs).unwrap_or_default();
         for (resource, limit) in parse_rlimits(&limits) {
@@ -271,10 +276,20 @@ fn apply_startup_config() {
             }
         }
     }
+    let docker_enabled = std::env::var("NANOSB_DOCKER")
+        .ok()
+        .and_then(|d| serde_json::from_str::<runtime_config::DockerConfig>(&d).ok())
+        .is_some_and(|d| d.enabled);
     if let Ok(mounts) = std::env::var("NANOSB_MOUNTS") {
         match serde_json::from_str::<Vec<MountPlan>>(&mounts) {
             Ok(plans) => {
                 for plan in &plans {
+                    // The Docker bootstrap owns the data disk: it formats a
+                    // blank one, mounts it and grows the file system after
+                    // the host grew the image.
+                    if docker_enabled && plan.kind == "disk" && plan.target == "/var/lib/docker" {
+                        continue;
+                    }
                     if let Err(e) = apply_one_mount(plan) {
                         diag(&format!("exec-agent: mount {} failed: {}", plan.target, e));
                     }
@@ -295,17 +310,27 @@ fn apply_startup_config() {
         })
         .unwrap_or_default();
     std::env::remove_var(runtime_config::DOCKER_AUTH_ENV);
-    if let Ok(docker) = std::env::var("NANOSB_DOCKER") {
-        match serde_json::from_str::<runtime_config::DockerConfig>(&docker) {
-            // Docker bootstrap runs on a background thread so the vsock
-            // listener binds immediately: dockerd startup can take tens of
-            // seconds and must not delay the exec channel.
+    match std::env::var("NANOSB_DOCKER") {
+        Ok(docker) => match serde_json::from_str::<runtime_config::DockerConfig>(&docker) {
             Ok(mut cfg) => {
                 cfg.registry_auths = registry_auths;
-                std::thread::spawn(move || docker::bootstrap(cfg));
+                Some(cfg)
             }
-            Err(e) => diag(&format!("exec-agent: bad NANOSB_DOCKER: {}", e)),
-        }
+            Err(e) => {
+                diag(&format!("exec-agent: bad NANOSB_DOCKER: {}", e));
+                None
+            }
+        },
+        Err(_) => None,
+    }
+}
+
+/// Start the Docker bootstrap on a background thread so the vsock listener
+/// binds immediately: dockerd startup can take tens of seconds and must not
+/// delay the exec channel.
+fn start_docker(cfg: Option<runtime_config::DockerConfig>) {
+    if let Some(cfg) = cfg {
+        std::thread::spawn(move || docker::bootstrap(cfg));
     }
 }
 
@@ -319,7 +344,7 @@ static CONN_LIMIT: conn_limit::ConnLimit = conn_limit::ConnLimit::new(conn_limit
 
 #[cfg(target_os = "linux")]
 fn run(port: u32) -> Result<(), String> {
-    apply_startup_config();
+    start_docker(apply_startup_config());
     serve_forever(port)
 }
 

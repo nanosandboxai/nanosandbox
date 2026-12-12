@@ -13,13 +13,17 @@
 //! 3. moves `/dev`, `/proc` and `/sys` into the merged tree, carries over
 //!    `/etc/resolv.conf` written by the init's DHCP client, and makes the
 //!    merged tree the root;
-//! 4. creates and enters the working directory, applies the startup config
+//! 4. resolves the workload user (`--user`, `--home`; see `guest_user`),
+//!    creating a named user the image does not ship, and records its ids in
+//!    `/.nanosb_user.json` for exec sessions that ask for it;
+//! 5. creates and enters the working directory, applies the startup config
 //!    (`NANOSB_RLIMITS`, `NANOSB_HOSTNAME`, `NANOSB_MOUNTS`);
-//! 5. serves the exec channel on `--port` (in a forked child when there is a
-//!    workload) and `exec`s the workload, so the workload's exit code is the
-//!    VM's exit code.
+//! 6. serves the exec channel on `--port` (in a forked child when there is a
+//!    workload) as root, which also bootstraps Docker (`NANOSB_DOCKER`), and
+//!    `exec`s the workload as the workload user, so the workload's exit code
+//!    is the VM's exit code.
 //!
-//! Usage: `exec-agent boot [--lower DEV --rw DEV] [--workdir DIR] [--port N] [-- CMD ARGS...]`
+//! Usage: `exec-agent boot [--lower DEV --rw DEV] [--workdir DIR] [--user SPEC [--home DIR]] [--port N] [-- CMD ARGS...]`
 
 /// Parsed `boot` arguments.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -27,6 +31,8 @@ pub struct BootArgs {
     pub lower: Option<String>,
     pub rw: Option<String>,
     pub workdir: Option<String>,
+    pub user: Option<String>,
+    pub home: Option<String>,
     pub port: Option<u32>,
     pub command: Vec<String>,
 }
@@ -45,6 +51,8 @@ pub fn parse(args: &[String]) -> Result<BootArgs, String> {
             "--lower" => out.lower = Some(value("--lower")?),
             "--rw" => out.rw = Some(value("--rw")?),
             "--workdir" => out.workdir = Some(value("--workdir")?),
+            "--user" => out.user = Some(value("--user")?),
+            "--home" => out.home = Some(value("--home")?),
             "--port" => {
                 let v = value("--port")?;
                 out.port = Some(v.parse().map_err(|_| format!("bad --port {v:?}"))?);
@@ -247,16 +255,104 @@ mod linux {
         Ok(())
     }
 
-    fn enter_workdir(workdir: Option<&str>) {
+    /// The user the workload runs as (`--user`), as resolved in the guest.
+    struct WorkloadUser {
+        uid: u32,
+        gid: u32,
+    }
+
+    /// Create `dir` (and missing parents) owned by the workload user, as the
+    /// Unix host does for the home and working directory it materializes.
+    /// An existing directory is left as it is.
+    fn mkdir_owned(dir: &str, user: Option<&WorkloadUser>) -> io::Result<()> {
+        if std::path::Path::new(dir).is_dir() {
+            return Ok(());
+        }
+        mkdir_p(dir)?;
+        if let Some(u) = user {
+            std::os::unix::fs::chown(dir, Some(u.uid), Some(u.gid))?;
+        }
+        Ok(())
+    }
+
+    /// Resolve `--user` in the new root: create a named user the image does
+    /// not ship, record the ids for exec sessions (`/.nanosb_user.json`,
+    /// read by `process::apply_workload_user`), create the home and set the
+    /// environment the Unix host sets for the guest (`USER`, `LOGNAME`,
+    /// `KRUN_HOME`; `HOME` is the workload's own).
+    fn setup_user(spec: &str, home: Option<&str>) -> Result<Option<WorkloadUser>, String> {
+        use exec_agent::guest_user::{append_line, is_root, resolve};
+        if is_root(Some(spec)) {
+            return Ok(None);
+        }
+        let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+        let r = resolve(spec, home, &read("/etc/passwd"), &read("/etc/group"))?;
+        if let Some(new) = &r.create {
+            let _ = mkdir_p("/etc");
+            let write = |p: &str, line: &str| {
+                if line.is_empty() {
+                    return Ok(());
+                }
+                std::fs::write(p, append_line(&read(p), line))
+                    .map_err(|e| format!("write {p}: {e}"))
+            };
+            write("/etc/passwd", &new.passwd)?;
+            write("/etc/group", &new.group)?;
+            if std::path::Path::new("/etc/shadow").exists() {
+                write("/etc/shadow", &new.shadow)?;
+            }
+        }
+        let user = WorkloadUser {
+            uid: r.uid,
+            gid: r.gid,
+        };
+        let ids = serde_json::json!({ "uid": r.uid, "gid": r.gid }).to_string();
+        std::fs::write(exec_agent::workload_user::WORKLOAD_USER_FILE, ids)
+            .map_err(|e| format!("write the workload user file: {e}"))?;
+        if let Some(name) = &r.name {
+            std::env::set_var("USER", name);
+            std::env::set_var("LOGNAME", name);
+        }
+        if let Some(h) = r.home.as_deref().filter(|h| h.starts_with('/')) {
+            mkdir_owned(h, Some(&user)).map_err(|e| format!("home {h}: {e}"))?;
+            std::env::set_var("KRUN_HOME", h);
+        }
+        Ok(Some(user))
+    }
+
+    fn enter_workdir(workdir: Option<&str>, user: Option<&WorkloadUser>) {
         let Some(w) = workdir.filter(|w| w.starts_with('/')) else {
             return;
         };
-        if let Err(e) = mkdir_p(w).and_then(|_| std::env::set_current_dir(w)) {
+        if let Err(e) = mkdir_owned(w, user).and_then(|_| std::env::set_current_dir(w)) {
             diag(&format!("exec-agent: workdir {w}: {e}; staying in /"));
         }
     }
 
-    fn exec_workload(cmd: &[String]) -> ! {
+    /// Drop to the workload user for good (supplementary groups cleared, as
+    /// the Unix init and `process::apply_workload_user` do).
+    fn drop_to(user: &WorkloadUser) -> io::Result<()> {
+        unsafe {
+            if libc::setgroups(0, std::ptr::null()) != 0
+                || libc::setgid(user.gid) != 0
+                || libc::setuid(user.uid) != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        if let Ok(h) = std::env::var("KRUN_HOME") {
+            std::env::set_var("HOME", h);
+        }
+        Ok(())
+    }
+
+    fn exec_workload(cmd: &[String], user: Option<&WorkloadUser>) -> ! {
+        if let Some(u) = user {
+            if let Err(e) = drop_to(u) {
+                diag(&format!("exec-agent boot: drop to uid {}: {e}", u.uid));
+                std::process::exit(EXIT_SETUP_FAILED);
+            }
+        }
         let err = std::process::Command::new(&cmd[0]).args(&cmd[1..]).exec();
         diag(&format!("exec-agent: exec {}: {err}", cmd[0]));
         // The codes a shell uses: not found 127, found but not runnable 126.
@@ -301,15 +397,27 @@ mod linux {
         }
     }
 
-    fn setup(a: &BootArgs) -> Result<(), String> {
+    /// What `setup` leaves for `main`: the workload user and the Docker
+    /// config to bootstrap in the serving process.
+    struct Setup {
+        user: Option<WorkloadUser>,
+        docker: Option<runtime_config::DockerConfig>,
+    }
+
+    fn setup(a: &BootArgs) -> Result<Setup, String> {
         if let (Some(lower), Some(rw)) = (&a.lower, &a.rw) {
             overlay_root(lower, rw)?;
             runtime_dir();
         }
-        enter_workdir(a.workdir.as_deref());
-        crate::apply_startup_config();
+        let user = match &a.user {
+            Some(spec) => setup_user(spec, a.home.as_deref())?,
+            None => None,
+        };
+        enter_workdir(a.workdir.as_deref(), user.as_ref());
+        let docker = crate::apply_startup_config();
         write_hostname();
-        crate::workspace::seed_from_env().map_err(|e| format!("workspace: {e}"))
+        crate::workspace::seed_from_env().map_err(|e| format!("workspace: {e}"))?;
+        Ok(Setup { user, docker })
     }
 
     /// Entry point of `exec-agent boot`. Never returns.
@@ -321,12 +429,16 @@ mod linux {
                 std::process::exit(2);
             }
         };
-        if let Err(e) = setup(&a) {
-            diag(&format!("exec-agent boot: {e}"));
-            std::process::exit(EXIT_SETUP_FAILED);
-        }
+        let Setup { user, docker } = match setup(&a) {
+            Ok(s) => s,
+            Err(e) => {
+                diag(&format!("exec-agent boot: {e}"));
+                std::process::exit(EXIT_SETUP_FAILED);
+            }
+        };
         match (a.port, a.command.is_empty()) {
             (Some(port), true) => {
+                crate::start_docker(docker);
                 let code = match crate::serve_forever(port) {
                     Ok(()) => 0,
                     Err(e) => {
@@ -342,6 +454,9 @@ mod linux {
                 match unsafe { libc::fork() } {
                     0 => {
                         unsafe { libc::setsid() };
+                        // The serving child stays root: it bootstraps
+                        // dockerd and runs exec sessions.
+                        crate::start_docker(docker);
                         if let Err(e) = crate::serve_forever(port) {
                             diag(&format!("exec-agent: {e}"));
                         }
@@ -354,10 +469,15 @@ mod linux {
                         ));
                         std::process::exit(EXIT_SETUP_FAILED)
                     }
-                    _ => exec_workload(&a.command),
+                    _ => exec_workload(&a.command, user.as_ref()),
                 }
             }
-            (None, _) => exec_workload(&a.command),
+            (None, _) => {
+                if docker.is_some() {
+                    diag("exec-agent boot: Docker needs the exec channel (--port); not started");
+                }
+                exec_workload(&a.command, user.as_ref())
+            }
         }
     }
 }
@@ -379,6 +499,10 @@ mod tests {
             "/dev/vdc",
             "--workdir",
             "/home/developer",
+            "--user",
+            "developer",
+            "--home",
+            "/home/developer",
             "--port",
             "1024",
             "--",
@@ -387,6 +511,8 @@ mod tests {
             "x",
         ]))
         .unwrap();
+        assert_eq!(a.user.as_deref(), Some("developer"));
+        assert_eq!(a.home.as_deref(), Some("/home/developer"));
         assert_eq!(a.lower.as_deref(), Some("/dev/vdb"));
         assert_eq!(a.rw.as_deref(), Some("/dev/vdc"));
         assert_eq!(a.workdir.as_deref(), Some("/home/developer"));
