@@ -769,7 +769,13 @@ Every choice is saved by the Rust core to `settings.json` (see
   (`agents_catalog`, `env_keys`) uses the same resolver plus the app-wide
   variables (the [Environment](#environment-variables) page; a secret only when the secret store has
   its value), which every new sandbox gets, so it shows what creation will
-  actually find. Names only cross IPC, never values. Below the keys, the
+  actually find. Creation refuses an agent none of whose keys is found,
+  except an interactive start of an agent that can sign in or set up keys
+  inside the agent (`INTERACTIVE_SIGN_IN_AGENTS` in `new_agent.rs`, the
+  catalog's `interactive_sign_in`, mirroring the TUI's advisory validation:
+  claude, codex, gemini, cursor, goose, opencode, crush, aider and
+  oh-my-openagent, which takes a provider key in its own UI); a headless
+  start always needs a key. Names only cross IPC, never values. Below the keys, the
   **Secret store** card: where the store is and how many values it holds,
   **Reset secret store** (danger confirm; deletes the vault and its key file,
   so every stored key and secret then shows *Missing*) and **Import from

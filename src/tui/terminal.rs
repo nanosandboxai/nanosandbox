@@ -1285,9 +1285,10 @@ mod tests {
 
     #[test]
     fn test_is_auth_url_covers_all_builtin_agents() {
-        // Every built-in agent that supports browser sign-in must have at
-        // least one whitelisted auth domain, otherwise its advisory hint can
-        // never be acted on.
+        // Every built-in agent that signs in through the browser must have
+        // at least one whitelisted auth domain, otherwise its advisory hint
+        // can never be acted on. (oh-my-openagent sets up its keys inside the
+        // agent and needs no sign-in host.)
         for domain in [
             "accounts.google.com", // gemini
             "oauth2.googleapis.com",

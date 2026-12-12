@@ -86,3 +86,14 @@ a clone the agent moved off it is not synced, and `/sync` says where it is.
 Behaviour change: earlier builds mounted the project folder itself (the clone
 was created but not used), so agents edited your folder directly. Sandboxes
 created by those builds keep their old mount until they are recreated.
+
+<!-- target: content/docs/cli/tui-mode.md, section "Prerequisite validation" (update in place) -->
+## Prerequisite validation
+
+`/add` checks the agent's credentials before it creates the sandbox. A missing
+key is **advisory** (a hint; the panel still starts) for the agents that can
+sign in or set up keys inside the agent: `claude`, `codex`, `gemini`, `cursor`,
+`goose`, `opencode`, `crush`, `aider` (browser sign-in, the TUI opens the
+sign-in URL) and `oh-my-openagent` (OpenCode-based: set a key per provider in
+its own UI). It is **blocking** for `oh-my-codex` and `oh-my-claude`, which
+cannot start without their API key. A headless start always needs a key.

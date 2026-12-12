@@ -13,7 +13,7 @@ use crate::env_vars;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::new_agent::{
     first_step, prepare, run_create, CreateEnv, EnvLayers, NewAgentReq, Prepared,
-    BROWSER_LOGIN_AGENTS,
+    INTERACTIVE_SIGN_IN_AGENTS,
 };
 use crate::persist::{desktop_dir, RECENT_FILE};
 use crate::recent::{self, RecentProject};
@@ -47,8 +47,9 @@ pub struct AgentOption {
     /// Default vCPUs / memory (MiB) for this agent.
     pub cpus: u32,
     pub memory_mb: u32,
-    /// Whether it can sign in through the browser from an interactive pane.
-    pub browser_sign_in: bool,
+    /// Whether an interactive pane can start it without a provider key: it
+    /// signs in or sets up keys inside the agent.
+    pub interactive_sign_in: bool,
 }
 
 /// Display name of an agent (`/add` name → product name).
@@ -109,7 +110,7 @@ pub fn catalog(host: &dyn Fn(&str) -> bool) -> Vec<AgentOption> {
                 default_model: None,
                 cpus: compute.cpus,
                 memory_mb: compute.memory_mb,
-                browser_sign_in: BROWSER_LOGIN_AGENTS.contains(&name),
+                interactive_sign_in: INTERACTIVE_SIGN_IN_AGENTS.contains(&name),
             }
         })
         .collect()
@@ -590,7 +591,7 @@ mod tests {
         let claude = &cat[0];
         assert_eq!(claude.label, "Claude Code");
         assert_eq!(claude.provider.as_deref(), Some("anthropic"));
-        assert!(claude.browser_sign_in);
+        assert!(claude.interactive_sign_in);
         assert!(claude.providers.contains(&ProviderStatus {
             key: "ANTHROPIC_API_KEY".into(),
             configured: true
@@ -606,7 +607,9 @@ mod tests {
             "derives the provider from the model"
         );
         let omc = cat.iter().find(|a| a.name == "oh-my-claude").unwrap();
-        assert!(!omc.browser_sign_in);
+        assert!(!omc.interactive_sign_in);
+        let omo = cat.iter().find(|a| a.name == "oh-my-openagent").unwrap();
+        assert!(omo.interactive_sign_in, "OmO sets up keys inside the agent");
     }
 
     #[test]

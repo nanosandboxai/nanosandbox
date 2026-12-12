@@ -17,7 +17,7 @@ function agent(name: string, provider: string | null, configured: string[] = [])
     default_model: null,
     cpus: 2,
     memory_mb: 2048,
-    browser_sign_in: true
+    interactive_sign_in: true
   };
 }
 

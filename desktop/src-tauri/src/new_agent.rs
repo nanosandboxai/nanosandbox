@@ -240,10 +240,20 @@ impl std::fmt::Display for Unrepresentable {
 
 // ── Validation ────────────────────────────────────────────────────────────
 
-/// Agents that can sign in through the browser from an interactive terminal
-/// (the pane opens the sign-in link). Mirrors `src/tui/validation.rs`.
-pub const BROWSER_LOGIN_AGENTS: &[&str] = &[
-    "claude", "codex", "gemini", "cursor", "goose", "opencode", "crush", "aider",
+/// Agents that can start without a provider key from an interactive
+/// terminal: they sign in inside the agent (the pane opens the sign-in link)
+/// or let the user set up keys inside the agent (oh-my-openagent's
+/// OpenCode-based provider setup). Mirrors `src/tui/validation.rs`.
+pub const INTERACTIVE_SIGN_IN_AGENTS: &[&str] = &[
+    "claude",
+    "codex",
+    "gemini",
+    "cursor",
+    "goose",
+    "opencode",
+    "crush",
+    "aider",
+    "oh-my-openagent",
 ];
 
 /// The credential keys `agent` (with `model`) accepts — any one is enough.
@@ -261,10 +271,10 @@ pub fn credential_keys(agent: &str, model: Option<&str>) -> Vec<String> {
 }
 
 /// Why `agent` cannot start with `env`, or `None` when it can. Missing
-/// credentials are fatal only where the agent cannot sign in through the
-/// browser: agents without a browser flow, and every headless run (no
-/// terminal to sign in from). Interactive browser-login agents start and
-/// sign in from the pane, like the TUI's advisory validation.
+/// credentials are fatal only where the agent cannot sign in or set up keys
+/// inside the agent: agents without such a flow, and every headless run (no
+/// terminal to do it from). Interactive [`INTERACTIVE_SIGN_IN_AGENTS`] start
+/// and are set up from the pane, like the TUI's advisory validation.
 pub fn missing_credentials(
     agent: &str,
     model: Option<&str>,
@@ -275,14 +285,14 @@ pub fn missing_credentials(
     if keys.is_empty() || keys.iter().any(|k| env.contains_key(k)) {
         return None;
     }
-    let browser = BROWSER_LOGIN_AGENTS.contains(&agent);
-    if browser && !headless {
+    let in_agent = INTERACTIVE_SIGN_IN_AGENTS.contains(&agent);
+    if in_agent && !headless {
         return None;
     }
-    let why = if browser {
-        "A headless agent cannot sign in through the browser."
+    let why = if in_agent {
+        "A headless agent cannot sign in or set up keys inside the agent."
     } else {
-        "This agent has no browser sign-in."
+        "This agent cannot sign in or set up keys inside the agent."
     };
     Some(format!(
         "Agent '{agent}' is missing credentials: set one of {} in Settings → Provider keys (saved in the encrypted secret store), in the environment the app was started from, or in an env file. {why}",
@@ -1367,7 +1377,8 @@ mod tests {
             err.message
         );
 
-        // An agent without browser sign-in is rejected even interactively.
+        // An agent that cannot sign in or set up keys inside the agent is
+        // rejected even interactively.
         let err = prepare(
             &req("oh-my-claude"),
             &no_env,
@@ -1382,6 +1393,28 @@ mod tests {
 
         // Interactive claude may sign in through the browser (TUI advisory).
         assert!(prepare(&req("claude"), &no_env, &[], false, &EnvLayers::default()).is_ok());
+        // Interactive oh-my-openagent sets up its keys inside the agent...
+        assert!(prepare(
+            &req("oh-my-openagent"),
+            &no_env,
+            &[],
+            false,
+            &EnvLayers::default()
+        )
+        .is_ok());
+        // ...but a headless one still needs a key.
+        let omo_headless = NewAgentReq {
+            headless_prompt: Some("fix the tests".into()),
+            ..req("oh-my-openagent")
+        };
+        let err = prepare(&omo_headless, &no_env, &[], false, &EnvLayers::default())
+            .err()
+            .expect("rejected");
+        assert!(
+            err.message.contains("cannot sign in or set up keys inside the agent"),
+            "{}",
+            err.message
+        );
         // An OAuth token in the app's environment satisfies the headless run.
         let oauth = |k: &str| (k == "CLAUDE_CODE_OAUTH_TOKEN").then(|| "t".to_string());
         assert!(prepare(&headless, &oauth, &[], false, &EnvLayers::default()).is_ok());

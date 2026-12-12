@@ -5283,8 +5283,9 @@ pub(crate) fn add_agent_from_config(
     }
 
     // Reject the panel before creating a sandbox if the agent has no credentials.
-    // Agents that support browser sign-in are advisory: the hint is shown but
-    // the panel is allowed to start and sign in through the auto-opened URL.
+    // Agents that can sign in or set up keys inside the agent are advisory:
+    // the hint is shown but the panel is allowed to start and be set up there
+    // (sign-in URLs are auto-opened).
     let mut advisory_shown = false;
     match super::validation::validate_agent(&agent_type, &panel.env) {
         super::validation::ValidationResult::Ok => {}

@@ -31,6 +31,7 @@ models: Array<string>, default_model: string | null,
  */
 cpus: number, memory_mb: number, 
 /**
- * Whether it can sign in through the browser from an interactive pane.
+ * Whether an interactive pane can start it without a provider key: it
+ * signs in or sets up keys inside the agent.
  */
-browser_sign_in: boolean, };
+interactive_sign_in: boolean, };

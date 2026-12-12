@@ -270,7 +270,7 @@ describe("new sandbox → environment", () => {
   it("own_variables_and_the_env_file_reach_the_request", async () => {
     let created: NewAgentReq | null = null;
     stubIpc({
-      agents_catalog: () => [{ name: "claude", label: "Claude Code", provider: "anthropic", providers: [], models: [], default_model: null, cpus: 2, memory_mb: 2048, browser_sign_in: true }],
+      agents_catalog: () => [{ name: "claude", label: "Claude Code", provider: "anthropic", providers: [], models: [], default_model: null, cpus: 2, memory_mb: 2048, interactive_sign_in: true }],
       agent_add_command: () => "/add claude",
       project_status: () => "git, clean",
       env_keys: () => [],

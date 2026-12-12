@@ -44,7 +44,7 @@ const agentOpt = (name: string, label: string, models: string[]): AgentOption =>
   default_model: models[0] ?? null,
   cpus: 2,
   memory_mb: 2048,
-  browser_sign_in: true
+  interactive_sign_in: true
 });
 
 const CATALOG = [agentOpt("claude", "Claude Code", ["claude-opus-4", "claude-sonnet-4-5"]), agentOpt("codex", "Codex", ["gpt-5"])];

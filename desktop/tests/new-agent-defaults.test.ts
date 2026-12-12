@@ -24,7 +24,7 @@ const opt = (name: string, models: string[], cpus: number, memory_mb: number): A
   default_model: models[0] ?? null,
   cpus,
   memory_mb,
-  browser_sign_in: true
+  interactive_sign_in: true
 });
 
 const CATALOG = [opt("claude", ["claude-opus-4", "claude-sonnet-4-5"], 2, 2048), opt("codex", ["gpt-5", "gpt-5.4-mini"], 4, 4096)];

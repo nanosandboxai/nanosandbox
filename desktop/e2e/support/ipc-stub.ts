@@ -309,7 +309,7 @@ function option(name: string, label: string, provider: string | null, keys: stri
     default_model: models[0] ?? null,
     cpus: 2,
     memory_mb: 2048,
-    browser_sign_in: true
+    interactive_sign_in: true
   };
 }
 

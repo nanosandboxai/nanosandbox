@@ -6,18 +6,19 @@
 //! `No provider configured. Run 'goose configure' first.` and exits 1, which
 //! the TUI surfaces as `agent exited with code 1`.
 //!
-//! However, most modern coding agents support **interactive browser sign-in**
-//! (OAuth / device flow). For those agents a missing environment variable is
+//! However, most modern coding agents can be **signed in or set up inside the
+//! agent**: an OAuth / device flow, or a provider-key setup in the agent's own
+//! UI (oh-my-openagent). For those agents a missing environment variable is
 //! *not* fatal: the agent can start and the TUI auto-opens the provider's
 //! authorization URL in the host browser (see [`super::terminal`]'s auth-domain
-//! whitelist). Blocking those agents would prevent the browser flow from ever
+//! whitelist). Blocking those agents would prevent that setup from ever
 //! running.
 //!
 //! So validation has two severities:
 //!
-//! * [`ValidationResult::Advisory`] — the agent supports browser sign-in. The
-//!   user gets an actionable hint but the agent is allowed to start and sign
-//!   in through the browser.
+//! * [`ValidationResult::Advisory`] — the agent can sign in or set up keys
+//!   inside the agent. The user gets an actionable hint but the agent is
+//!   allowed to start and be set up there.
 //! * [`ValidationResult::Blocking`] — the agent has no interactive sign-in
 //!   path. Missing credentials would leave a dead panel whose only symptom is
 //!   an opaque exit code, so the add is rejected before the sandbox starts.
@@ -47,8 +48,8 @@ pub struct AgentRequirement {
 pub enum ValidationResult {
     /// The agent has every prerequisite it needs; it can start.
     Ok,
-    /// The agent is missing prerequisites, but it supports interactive browser
-    /// sign-in. It can start and the user signs in through the browser. The
+    /// The agent is missing prerequisites, but it can sign in or set up keys
+    /// inside the agent. It can start and the user sets it up there. The
     /// message describes what is missing and how to fix it.
     Advisory(String),
     /// The agent is missing mandatory prerequisites and has no interactive
@@ -72,23 +73,34 @@ impl ValidationResult {
     }
 }
 
-/// Built-in agents that support interactive browser sign-in.
+/// Built-in agents that can sign in or set up keys inside the agent.
 ///
-/// These agents authenticate through an OAuth / device-code flow whose
-/// authorization URL the TUI opens in the host browser, so a missing
-/// credential is advisory rather than blocking.
+/// Most authenticate through an OAuth / device-code flow whose authorization
+/// URL the TUI opens in the host browser; oh-my-openagent (OpenCode-based)
+/// lets the user set a key per provider inside its own UI. Either way a
+/// missing credential is advisory rather than blocking for an interactive
+/// panel. Mirrors `INTERACTIVE_SIGN_IN_AGENTS` in
+/// `desktop/src-tauri/src/new_agent.rs`.
 ///
 /// Keep this in sync with the auth-domain whitelist in
-/// [`super::terminal`]: every agent listed here must have its sign-in host
-/// whitelisted there, otherwise the auto-open never fires and the advisory
-/// hint cannot be acted on.
-const BROWSER_LOGIN_AGENTS: &[&str] = &[
-    "claude", "codex", "gemini", "cursor", "goose", "opencode", "crush", "aider",
+/// [`super::terminal`]: every agent listed here that signs in through the
+/// browser must have its sign-in host whitelisted there, otherwise the
+/// auto-open never fires and the advisory hint cannot be acted on.
+const INTERACTIVE_SIGN_IN_AGENTS: &[&str] = &[
+    "claude",
+    "codex",
+    "gemini",
+    "cursor",
+    "goose",
+    "opencode",
+    "crush",
+    "aider",
+    "oh-my-openagent",
 ];
 
-/// Returns whether the agent supports interactive browser sign-in.
-pub fn agent_supports_browser_login(agent: &str) -> bool {
-    BROWSER_LOGIN_AGENTS
+/// Returns whether the agent can sign in or set up keys inside the agent.
+pub fn agent_supports_interactive_sign_in(agent: &str) -> bool {
+    INTERACTIVE_SIGN_IN_AGENTS
         .iter()
         .any(|a| a.eq_ignore_ascii_case(agent))
 }
@@ -288,7 +300,7 @@ pub fn agent_requirements(agent: &str) -> &'static [AgentRequirement] {
             label: "OmO provider API key",
             keys: ACCEPTED_OMO,
             mandatory: true,
-            hint: "export one of the provider keys (e.g. OPENAI_API_KEY=sk-..., ANTHROPIC_API_KEY=sk-ant-..., or OPENROUTER_API_KEY=sk-or-...) before launching the TUI. OmO has no browser sign-in flow in this sandbox.",
+            hint: "export one of the provider keys (e.g. OPENAI_API_KEY=sk-..., ANTHROPIC_API_KEY=sk-ant-..., or OPENROUTER_API_KEY=sk-or-...) before launching the TUI, or set up a provider key inside OmO.",
         }],
         "oh-my-codex" => &[AgentRequirement {
             label: "OpenAI API key (OMX)",
@@ -310,9 +322,9 @@ pub fn agent_requirements(agent: &str) -> &'static [AgentRequirement] {
 ///
 /// Returns [`ValidationResult::Ok`] when the agent can start, an
 /// [`ValidationResult::Advisory`] when credentials are missing but the agent
-/// supports browser sign-in (the agent may still start), or a
-/// [`ValidationResult::Blocking`] when credentials are missing and the agent
-/// cannot sign in interactively.
+/// can sign in or set up keys inside the agent (the agent may still start),
+/// or a [`ValidationResult::Blocking`] when credentials are missing and the
+/// agent cannot be set up interactively.
 pub fn validate_agent(agent: &str, env: &HashMap<String, String>) -> ValidationResult {
     let reqs = agent_requirements(agent);
     let missing: Vec<&AgentRequirement> = reqs
@@ -324,7 +336,7 @@ pub fn validate_agent(agent: &str, env: &HashMap<String, String>) -> ValidationR
     }
 
     let msg = build_message(agent, &missing);
-    if agent_supports_browser_login(agent) {
+    if agent_supports_interactive_sign_in(agent) {
         ValidationResult::Advisory(msg)
     } else {
         ValidationResult::Blocking(msg)
@@ -349,9 +361,9 @@ fn build_message(agent: &str, missing: &[&AgentRequirement]) -> String {
     lines.push(String::new());
     lines.push("Or add the keys to a per-panel env file: /add <agent> --env-file .env".to_string());
     lines.push("Or set them in the TUI at runtime: /env ANTHROPIC_API_KEY=sk-ant-...".to_string());
-    if agent_supports_browser_login(agent) {
+    if agent_supports_interactive_sign_in(agent) {
         lines.push(
-            "Or let the agent sign in through the browser — the TUI opens the auth URL automatically."
+            "Or sign in or set up keys inside the agent — the TUI opens sign-in URLs automatically."
                 .to_string(),
         );
     }
@@ -383,16 +395,24 @@ mod tests {
     }
 
     #[test]
-    fn all_builtin_agents_support_browser_login() {
+    fn interactive_sign_in_agents() {
         for agent in [
-            "claude", "codex", "gemini", "cursor", "goose", "opencode", "crush", "aider",
+            "claude",
+            "codex",
+            "gemini",
+            "cursor",
+            "goose",
+            "opencode",
+            "crush",
+            "aider",
+            "oh-my-openagent",
         ] {
             assert!(
-                agent_supports_browser_login(agent),
-                "{agent} should support browser sign-in"
+                agent_supports_interactive_sign_in(agent),
+                "{agent} should sign in or set up keys inside the agent"
             );
         }
-        assert!(!agent_supports_browser_login("myagent"));
+        assert!(!agent_supports_interactive_sign_in("myagent"));
     }
 
     #[test]
@@ -502,9 +522,9 @@ mod tests {
 
     #[test]
     fn all_requirement_bearing_builtins_are_advisory() {
-        // Every built-in agent that has requirements must be advisory (never
-        // blocking), because all of them support browser sign-in.
-        for agent in BROWSER_LOGIN_AGENTS {
+        // Every listed agent that has requirements must be advisory (never
+        // blocking), because each can sign in or set up keys inside the agent.
+        for agent in INTERACTIVE_SIGN_IN_AGENTS {
             if agent_requirements(agent).is_empty() {
                 continue;
             }
@@ -517,8 +537,8 @@ mod tests {
     }
 
     #[test]
-    fn oh_my_agents_are_blocking_when_key_missing() {
-        for agent in ["oh-my-openagent", "oh-my-codex", "oh-my-claude"] {
+    fn oh_my_codex_and_claude_are_blocking_when_key_missing() {
+        for agent in ["oh-my-codex", "oh-my-claude"] {
             let reqs = agent_requirements(agent);
             assert!(
                 reqs.iter().any(|r| r.mandatory),
@@ -530,10 +550,23 @@ mod tests {
                 "{agent} should be Blocking, got {result:?}"
             );
             assert!(
-                !agent_supports_browser_login(agent),
-                "{agent} must not support browser sign-in"
+                !agent_supports_interactive_sign_in(agent),
+                "{agent} must not sign in or set up keys inside the agent"
             );
         }
+    }
+
+    #[test]
+    fn oh_my_openagent_is_advisory_when_key_missing() {
+        // OmO is OpenCode-based: the user can set a key per provider inside
+        // its UI, so an interactive panel may start without one.
+        let msg = advisory_message(validate_agent("oh-my-openagent", &env(&[])));
+        assert!(msg.contains("OmO provider API key"), "got: {msg}");
+        assert!(msg.contains("inside OmO"), "got: {msg}");
+        assert!(
+            msg.contains("set up keys inside the agent"),
+            "got: {msg}"
+        );
     }
 
     #[test]

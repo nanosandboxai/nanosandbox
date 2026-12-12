@@ -128,12 +128,13 @@ Notes:
   in-TUI hot-reload.
 - `/add` validates that the agent has the credentials it needs before it
   creates the sandbox. Validation is **advisory** for the built-in agents that
-  support browser sign-in: a missing variable is shown as a hint but the agent
-  still starts and signs in through the auto-opened browser URL. Agents without
-  a browser sign-in path are blocked, so they cannot start and immediately exit
-  with code 1. This includes the three `oh-my-*` agents (`oh-my-openagent`,
-  `oh-my-codex`, `oh-my-claude`), which have no browser sign-in and are blocked
-  when their API key is missing. See
+  can sign in or set up keys inside the agent: a missing variable is shown as
+  a hint but the agent still starts and signs in through the auto-opened
+  browser URL — or, for `oh-my-openagent` (OpenCode-based), takes a provider
+  key in its own UI. Agents without such a path are blocked, so they cannot
+  start and immediately exit with code 1. This includes `oh-my-codex` and
+  `oh-my-claude`, which are blocked when their API key is missing. A headless
+  start always needs a key. See
   [Prerequisite validation](https://nanosandboxai.github.io/docs/cli/tui-mode#prerequisite-validation)
   for the per-agent requirements and the browser sign-in hosts.
 - When the TUI opens a browser sign-in URL that carries a `localhost` OAuth
@@ -606,8 +607,10 @@ modes unless noted:
 - **OMC** — `--madmax` (interactive and headless), under allow-all and
   accept-edits
 
-Unlike the built-in agents, the `oh-my-*` agents have no browser sign-in and no
-generated MCP or skills config (MCP/skills delivery is deferred for them).
+Unlike the built-in agents, `oh-my-codex` and `oh-my-claude` have no sign-in of
+their own in the sandbox (`oh-my-openagent` takes a provider key inside its UI),
+and none of the `oh-my-*` agents gets generated MCP or skills config (MCP/skills
+delivery is deferred for them).
 
 Interactive OMX launches with `omx --direct`: the panel already owns the PTY, and
 OMX's default detached tmux leader fails its authority handshake under the
