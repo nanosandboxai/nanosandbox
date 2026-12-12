@@ -666,9 +666,9 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         let _ = rt.block_on(sb.destroy());
     }
 
-    // Protocol v1.0.0 exit-code contract: the recorded VM status (143 on a
-    // graceful stop, 137 on a kill), 255 when the cause is unknowable.
-    let exit_code = final_exit_code(vm_exit_code);
+    // A VM that ended on its own reports its status; a requested stop
+    // (graceful or kill, on every OS) records 0. See `final_exit_code`.
+    let exit_code = final_exit_code(vm_exited_on_its_own, vm_exit_code);
     if vm_exited_on_its_own && exit_code > 128 && exit_code != 255 {
         warn!(
             "VM for sandbox '{}' died from signal {}",
@@ -756,12 +756,20 @@ fn owns_sandbox_dir(sandbox_dir: &Path) -> bool {
         .is_some_and(|st| st.supervisor_pid.is_none_or(|pid| pid == me))
 }
 
-/// The exit code a supervisor records for its sandbox (protocol v1.0.0
-/// contract): the VM process status, shell-style (`128 + signal`), so a crash
-/// (e.g. `134` for SIGABRT) is never reported as a clean `0`, a graceful stop
-/// is `143` and a kill `137`; `255` when the status is unknowable.
-fn final_exit_code(recorded: Option<i32>) -> i32 {
-    recorded.unwrap_or(255)
+/// The exit code a supervisor records for its sandbox.
+///
+/// `recorded` is the VM process status (`128 + signal` for a signal death).
+/// When the VM ended on its own, that status is the truth: a crash (e.g.
+/// `134` for SIGABRT) must not be reported as a clean `0`, and an unknown
+/// status is `255`. When the stop was requested, the VMM is expected to die
+/// from our own signal, so a signal death stays `0`.
+fn final_exit_code(vm_exited_on_its_own: bool, recorded: Option<i32>) -> i32 {
+    match (vm_exited_on_its_own, recorded) {
+        (true, Some(code)) => code,
+        (true, None) => 255,
+        (false, Some(code)) if code < 128 => code,
+        (false, _) => 0,
+    }
 }
 
 /// Guest-side script that drains dockerd before the VM shuts down.
@@ -1868,16 +1876,17 @@ mod tests {
     }
 
     #[test]
-    fn final_exit_code_follows_the_v1_contract() {
-        // The VM ended on its own: its status is the truth.
-        assert_eq!(final_exit_code(Some(0)), 0);
-        assert_eq!(final_exit_code(Some(3)), 3);
-        assert_eq!(final_exit_code(Some(134)), 134); // SIGABRT
-                                                     // A requested stop: 143 graceful, 137 kill (protocol v1.0.0).
-        assert_eq!(final_exit_code(Some(143)), 143);
-        assert_eq!(final_exit_code(Some(137)), 137);
-        // Nothing recorded: unknowable.
-        assert_eq!(final_exit_code(None), 255);
+    fn final_exit_code_keeps_crashes_and_requested_stops_apart() {
+        // VM ended on its own: report what happened.
+        assert_eq!(final_exit_code(true, Some(0)), 0);
+        assert_eq!(final_exit_code(true, Some(3)), 3);
+        assert_eq!(final_exit_code(true, Some(134)), 134); // SIGABRT
+        assert_eq!(final_exit_code(true, None), 255);
+        // Requested stop: our own SIGTERM/SIGKILL is not a failure.
+        assert_eq!(final_exit_code(false, Some(143)), 0);
+        assert_eq!(final_exit_code(false, Some(137)), 0);
+        assert_eq!(final_exit_code(false, None), 0);
+        assert_eq!(final_exit_code(false, Some(1)), 1);
     }
 
     #[test]

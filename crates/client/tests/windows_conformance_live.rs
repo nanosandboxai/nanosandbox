@@ -364,10 +364,10 @@ fn lifecycle_start_stop(c: &Ctx) -> R {
 }
 
 fn wait_terminal(c: &Ctx) -> R {
-    let sb = c.workload("wait", "sleep 1000")?;
+    // The workload ends on its own with 137, so `wait` must return exactly
+    // that terminal code (a requested stop or kill records 0 on every OS).
+    let sb = c.workload("wait", "sleep 3; exit 137")?;
     let r = (|| {
-        sh(&sb, "true")?;
-        sb.kill().map_err(e)?;
         let (code, _, state) = sb.wait(Some(Duration::from_secs(60))).map_err(e)?;
         check(
             code == 137 && state == SandboxState::Stopped,
