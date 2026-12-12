@@ -388,3 +388,38 @@ fn qcow2_and_vmdk_disk_image_volumes() {
     sb.stop(true).unwrap();
     sb.remove(true).unwrap();
 }
+
+/// The exec agent's unit tests are Linux binaries: run them in a microVM.
+/// `NANOSB_AGENT_TEST_BIN` is the test executable from
+/// `cargo test --target x86_64-unknown-linux-musl --no-run` in
+/// `guest/crates/exec-agent`; the test is skipped without it.
+#[test]
+#[ignore = "boots a WHP microVM"]
+fn exec_agent_unit_tests_in_a_microvm() {
+    let Some(bin) = std::env::var_os("NANOSB_AGENT_TEST_BIN").map(PathBuf::from) else {
+        eprintln!("NANOSB_AGENT_TEST_BIN not set; skipped");
+        return;
+    };
+    let d = start_daemon("agentut");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let dir = d.dir.join("t");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(&bin, dir.join("agent-tests")).unwrap();
+    let sb = client
+        .create_with(
+            SandboxBuilder::new(image())
+                .name(format!("wagentut-{}", std::process::id()))
+                .memory_mb(1024)
+                .mount(dir.to_string_lossy(), "/t"),
+        )
+        .expect("create");
+    let (code, out, err) = sh(
+        &sb,
+        "cp /t/agent-tests /tmp/agent-tests && chmod +x /tmp/agent-tests && cd /tmp && ./agent-tests --test-threads=1 2>&1",
+    );
+    println!("{out}{err}");
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("test result: ok"), "{out}");
+    sb.stop(true).unwrap();
+    sb.remove(true).unwrap();
+}
