@@ -1611,48 +1611,47 @@ pub fn branches(project: &Path) -> Result<Vec<String>, ApiError> {
         .collect())
 }
 
-/// Pane `id`'s sandbox's own variables (`/env`), masked: a secret shows
-/// `****`, any other value like the TUI's `/env` list.
+/// The variables of the store entries pane `id`'s sandbox uses (`/env`),
+/// masked: a secret shows `****`, any other value like the TUI's `/env`
+/// list.
 fn env_list(
     ws: &Workspace,
     store: &crate::env_vars::SandboxEnvStore,
+    settings: &crate::settings_store::SettingsStore,
     id: u32,
 ) -> Result<Vec<EnvVar>, ApiError> {
     let sandbox = ws.sandbox_of(id)?;
-    Ok(store
-        .load(&sandbox)?
-        .vars
-        .into_iter()
-        .map(|v| EnvVar {
-            masked: match (&v.value, v.secret) {
+    let picks = store.load(&sandbox)?.picks;
+    let s = settings.get();
+    let eff = crate::entry_store::effective(&s.env.entries, &s.secrets.entries, &picks);
+    let secret = |id: &str| s.secrets.entries.iter().any(|e| e.id == id);
+    Ok(eff
+        .defaults
+        .iter()
+        .chain(&eff.picked)
+        .map(|e| EnvVar {
+            masked: match (&e.value, secret(&e.id)) {
                 (Some(value), false) => mask_env_value(value),
                 _ => "****".to_string(),
             },
-            key: v.name,
+            key: e.variable.clone(),
         })
         .collect())
 }
 
-/// `/env KEY=VALUE`: save a secret variable of pane `id`'s sandbox (it
-/// applies when the sandbox is recreated).
-fn env_set(
-    ws: &Workspace,
-    store: &crate::env_vars::SandboxEnvStore,
-    secrets: &dyn crate::keys::SecretStore,
-    id: u32,
-    key: String,
-    value: String,
-) -> Result<(), ApiError> {
-    let sandbox = ws.sandbox_of(id)?;
-    store.set_var(
-        secrets,
-        &sandbox,
-        &crate::env_vars::EnvInput {
-            name: key,
-            value: Some(value),
-            secret: true,
-        },
-    )
+/// `/env KEY=VALUE`'s refusal: a sandbox no longer has variables of its
+/// own (it picks store entries), so it points to the Secrets page.
+fn env_set(ws: &Workspace, id: u32, key: &str) -> ApiError {
+    if let Err(e) = ws.sandbox_of(id) {
+        return e;
+    }
+    let msg = match crate::env_vars::check_name(key) {
+        Err(why) => why,
+        Ok(()) => {
+            format!("Add {key} on the Secrets page, then pick it in the sandbox's environment")
+        }
+    };
+    ApiError::new(ApiErrorCode::Conflict, msg)
 }
 
 /// The pane's `sandbox.yml` entry (needs a project).
@@ -1779,23 +1778,20 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
             let id = target(ws, None)?;
             message(lines(
                 "Environment variables:",
-                env_list(ws, &app.state::<crate::env_vars::SandboxEnvStore>(), id)?
-                    .into_iter()
-                    .map(|v| format!("{}={}", v.key, v.masked)),
+                env_list(
+                    ws,
+                    &app.state::<crate::env_vars::SandboxEnvStore>(),
+                    &app.state::<crate::settings_store::SettingsStore>(),
+                    id,
+                )?
+                .into_iter()
+                .map(|v| format!("{}={}", v.key, v.masked)),
                 "No environment variables set.\nUse /env KEY=VALUE to set one.",
             ))
         }
-        Plan::Env(Some((key, value))) => {
+        Plan::Env(Some((key, _))) => {
             let id = target(ws, None)?;
-            env_set(
-                ws,
-                &app.state::<crate::env_vars::SandboxEnvStore>(),
-                app.state::<super::keys::Keys>().secrets(),
-                id,
-                key.clone(),
-                value,
-            )?;
-            message(format!("{key}: {}", crate::env_vars::APPLIES_ON_RECREATE))
+            return Err(env_set(ws, id, &key));
         }
         Plan::Branches => {
             let id = target(ws, None)?;
@@ -2077,6 +2073,7 @@ pub async fn pane_env_list(app: AppHandle, id: u32) -> Result<Vec<EnvVar>, ApiEr
         env_list(
             &app.state::<Workspace>(),
             &app.state::<crate::env_vars::SandboxEnvStore>(),
+            &app.state::<crate::settings_store::SettingsStore>(),
             id,
         )
     })
@@ -2090,17 +2087,9 @@ pub async fn pane_env_set(
     key: String,
     value: String,
 ) -> Result<(), ApiError> {
-    blocking(move || {
-        env_set(
-            &app.state::<Workspace>(),
-            &app.state::<crate::env_vars::SandboxEnvStore>(),
-            app.state::<super::keys::Keys>().secrets(),
-            id,
-            key,
-            value,
-        )
-    })
-    .await
+    // The value is not kept anywhere (see `env_set`).
+    drop(value);
+    blocking(move || Err(env_set(&app.state::<Workspace>(), id, &key))).await
 }
 
 #[tauri::command]
@@ -2571,10 +2560,33 @@ mod tests {
     }
 
     #[test]
-    fn env_is_saved_per_sandbox_as_a_secret_and_masked() {
+    fn env_lists_the_entries_the_sandbox_uses_masked() {
+        use crate::entry_store::{save, EntryInput, EntryPicks, StoreKind};
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::env_vars::SandboxEnvStore::new(dir.path().to_path_buf());
+        let store = crate::env_vars::SandboxEnvStore::new(dir.path().join("sandbox-env"));
+        let settings = crate::settings_store::SettingsStore::open(
+            crate::settings_store::settings_file(dir.path()),
+        );
         let secrets = crate::keys::MemoryStore::default();
+        let add = |kind, name: &str, value: &str, default| {
+            save(
+                &settings,
+                &secrets,
+                kind,
+                EntryInput {
+                    id: None,
+                    name: name.into(),
+                    variable: name.into(),
+                    value: Some(value.into()),
+                    default,
+                },
+                &|_| Vec::new(),
+            )
+            .unwrap()
+        };
+        add(StoreKind::Env, "REGION", "eu-central-1", true);
+        let token = add(StoreKind::Secret, "TOKEN", "abcdefghijkl", false);
+        add(StoreKind::Secret, "UNUSED", "x", false);
         let ws = Workspace::default();
         let id = ws.add(
             NewPane {
@@ -2583,40 +2595,37 @@ mod tests {
             },
             None,
         );
-        env_set(
-            &ws,
-            &store,
-            &secrets,
-            id,
-            "TOKEN".into(),
-            "abcdefghijkl".into(),
-        )
-        .unwrap();
+        store
+            .set_picks(
+                "claude-1",
+                EntryPicks {
+                    picked: vec![token.id],
+                    excluded: Vec::new(),
+                },
+            )
+            .unwrap();
         assert_eq!(
-            env_list(&ws, &store, id).unwrap(),
-            vec![EnvVar {
-                key: "TOKEN".into(),
-                masked: "****".into()
-            }]
-        );
-        let file = std::fs::read_to_string(dir.path().join("claude-1.json")).unwrap();
-        assert!(
-            !file.contains("abcdefghijkl"),
-            "a secret never reaches the file"
+            env_list(&ws, &store, &settings, id).unwrap(),
+            vec![
+                EnvVar {
+                    key: "REGION".into(),
+                    masked: "eu-c...al-1".into()
+                },
+                EnvVar {
+                    key: "TOKEN".into(),
+                    masked: "****".into()
+                }
+            ]
         );
         assert_eq!(
-            crate::keys::SecretStore::get(&secrets, "sandbox:claude-1:TOKEN")
-                .unwrap()
-                .as_deref(),
-            Some("abcdefghijkl")
-        );
-        assert!(store.load("claude-1").unwrap().pending);
-        assert!(env_set(&ws, &store, &secrets, id, "A=B".into(), "x".into()).is_err());
-        assert!(env_set(&ws, &store, &secrets, id, "PATH".into(), "x".into()).is_err());
-        assert_eq!(
-            env_list(&ws, &store, 99).unwrap_err().code,
+            env_list(&ws, &store, &settings, 99).unwrap_err().code,
             ApiErrorCode::NotFound
         );
+        let err = env_set(&ws, id, "TOKEN");
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+        assert!(err.message.contains("Secrets page"), "{}", err.message);
+        assert!(env_set(&ws, id, "A=B").message.contains("not a valid"));
+        assert_eq!(env_set(&ws, 99, "TOKEN").code, ApiErrorCode::NotFound);
     }
 
     #[test]

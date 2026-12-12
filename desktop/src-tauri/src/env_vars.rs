@@ -1,27 +1,30 @@
 //! Environment variables a sandbox starts with, besides its provider keys:
-//! app-wide ones (the Environment page) and each sandbox's own.
+//! the store entries it uses ([`crate::entry_store`]: defaults it does not
+//! exclude and entries it picks) and its env file.
 //!
 //! **Precedence** (later wins), as [`crate::new_agent::agent_env`] merges them:
-//! app-wide variables → provider keys (the key resolver's order) → the
-//! sandbox's env file → the sandbox's own variables → `--use-env` picks.
+//! default entries → provider keys (the key resolver's order) → the
+//! sandbox's env file → the entries it picks → `--use-env` picks.
 //!
-//! **Storage.** App-wide variables are `settings.json` `env.vars` (name,
-//! `secret`, and the value only when it is not secret). Each sandbox's own
-//! are `$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json` ([`SandboxEnvFile`]:
-//! the same rows, its env file path, the request it was created from and
-//! whether it changed since), written atomically, mode 0600. A secret's
-//! value lives only in the app's encrypted secret store
-//! ([`crate::keys::SecretStore`], [`crate::vault`]): account `env:<NAME>` for
-//! an app-wide variable, `sandbox:<sandbox>:<NAME>` for a sandbox's own. No
-//! DTO carries a secret value, nothing logs one, and no plain file holds one. A sandbox's file
-//! and secret-store entries are deleted with the sandbox (`/kill`, `/destroy`,
+//! **Storage.** Each sandbox's choices are
+//! `$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json` ([`SandboxEnvFile`]
+//! version 2: its [`EntryPicks`], its env file path, the request it was
+//! created from, whether it changed since and when it started), written
+//! atomically, mode 0600. It holds entry ids only, never a value. Version 1
+//! files held the sandbox's own variables (`vars`, a secret's value under
+//! `sandbox:<sandbox>:<NAME>` in the secret store); they load with empty
+//! picks and keep `vars` until the one-time migration converts them. The
+//! app-wide variables of earlier versions (`settings.json` `env.vars`, a
+//! secret's value under `env:<NAME>`) are still read for that migration. No
+//! DTO carries a secret value, nothing logs one, and no plain file holds
+//! one. A sandbox's file is deleted with the sandbox (`/kill`, `/destroy`,
 //! Remove, prune, `/gc`).
 //!
 //! **Changes to a running sandbox** are saved and applied by recreating it
 //! (`sandbox_recreate`): the runtime's `restart` re-boots the stored
 //! config, which has no way to take a new environment.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -29,6 +32,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::entry_store::{effective, secret_account, Entry, EntryInput, EntryPicks, StoreKind};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::keys::{SecretStore, RESERVED_NAMES};
 use crate::new_agent::NewAgentReq;
@@ -43,7 +47,7 @@ pub const IMPORT_MAX: u64 = 256 * 1024;
 /// The per-sandbox files' directory under `$NANOSB_HOME/desktop`.
 pub const SANDBOX_ENV_DIR: &str = "sandbox-env";
 /// The per-sandbox file's schema version.
-pub const SANDBOX_ENV_VERSION: u32 = 1;
+pub const SANDBOX_ENV_VERSION: u32 = 2;
 /// What the editor says after a per-sandbox change.
 pub const APPLIES_ON_RECREATE: &str = "Saved. Applies when you recreate the sandbox.";
 
@@ -114,17 +118,16 @@ pub fn app_account(name: &str) -> String {
     format!("env:{name}")
 }
 
-/// The secret store account of a sandbox's own variable's value.
+/// The secret store account of a version 1 sandbox file's secret variable.
 pub fn sandbox_account(sandbox: &str, name: &str) -> String {
     format!("sandbox:{sandbox}:{name}")
 }
 
 // ── Input (UI → Rust only) ────────────────────────────────────────────────
 
-/// A variable as the UI sends it (New sandbox, Add variable). A secret's
-/// value only ever travels this way: serializing an `EnvInput` (or a
-/// [`NewAgentReq`] holding one) drops a secret's value, and `Debug` never
-/// prints a value.
+/// An app-wide variable as the UI sends it. A secret's value only ever
+/// travels this way: serializing an `EnvInput` drops a secret's value, and
+/// `Debug` never prints a value.
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct EnvInput {
@@ -163,27 +166,6 @@ impl std::fmt::Debug for EnvInput {
     }
 }
 
-/// `inputs` as `(name, value)` pairs, checked: valid names, each given once,
-/// valid values, and a value for every row.
-pub fn inputs_layer(inputs: &[EnvInput]) -> Result<Vec<(String, String)>, String> {
-    let mut seen = BTreeSet::new();
-    inputs
-        .iter()
-        .map(|i| {
-            check_name(&i.name)?;
-            if !seen.insert(i.name.as_str()) {
-                return Err(format!("{} is set twice", i.name));
-            }
-            let value = i
-                .value
-                .clone()
-                .ok_or_else(|| format!("type a value for {}", i.name))?;
-            check_value(&i.name, &value)?;
-            Ok((i.name.clone(), value))
-        })
-        .collect()
-}
-
 // ── DTOs (names, non-secret values and the secret flag only) ──────────────
 
 /// Where a variable a sandbox gets comes from.
@@ -220,25 +202,6 @@ pub struct AppEnv {
     pub store: String,
     pub import_login_shell: bool,
     pub login_shell: crate::keys::LoginShellStatus,
-}
-
-/// One sandbox's environment: its own variables and what it inherits.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../src/ipc/bindings/")]
-pub struct SandboxEnv {
-    pub sandbox: String,
-    pub own: Vec<EnvRow>,
-    /// App-wide variables, then the env file's names (provider keys are
-    /// not listed: they depend on the agent).
-    pub inherited: Vec<EnvRow>,
-    pub env_file: Option<String>,
-    /// Why the env file could not be read, when it could not.
-    pub env_file_error: Option<String>,
-    /// Changed since the sandbox was created: applies when it is recreated.
-    pub pending: bool,
-    /// Why Apply and recreate would be refused (no saved request, a
-    /// project that isn't a git repository, …), or `None` when it can run.
-    pub recreate_blocked: Option<String>,
 }
 
 /// A line of a `.env` file the import does not take, and why.
@@ -759,12 +722,18 @@ fn entries_layer(
 // ── Per sandbox ───────────────────────────────────────────────────────────
 
 /// `$NANOSB_HOME/desktop/sandbox-env/<sandbox>.json`.
+///
+/// Version 1 files also held the sandbox's own variables (`vars`); this
+/// struct does not read them, so a version 1 file loads with empty `picks`.
+/// Loading never rewrites a file, and the writes that only mark a sandbox
+/// (env file, pending) keep a version 1 file's other fields: its `vars`
+/// stay for the one-time migration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SandboxEnvFile {
     pub version: u32,
-    /// The sandbox's own variables (a secret's value is in the secret store).
-    pub vars: Vec<EnvEntry>,
+    /// The store entries it picks and the defaults it excludes.
+    pub picks: EntryPicks,
     /// The sandbox's env file (read when it is created).
     pub env_file: Option<PathBuf>,
     /// Changed since the sandbox was created or recreated.
@@ -772,7 +741,11 @@ pub struct SandboxEnvFile {
     /// When it was last changed in the panel (epoch ms; 0 = never): a
     /// change saved after a create or recreate started is kept pending.
     pub changed_ms: u64,
-    /// What it was created from (no variables: they are `vars`), so
+    /// When the create or recreate the sandbox runs from started (epoch ms;
+    /// 0 = unknown): a store entry it uses that changed later is "changed
+    /// since start".
+    pub applied_ms: u64,
+    /// What it was created from (no picks: they are `picks`), so
     /// recreating it keeps its agent, model, resources, project and branch.
     pub request: Option<NewAgentReq>,
 }
@@ -781,13 +754,52 @@ impl Default for SandboxEnvFile {
     fn default() -> Self {
         Self {
             version: SANDBOX_ENV_VERSION,
-            vars: Vec::new(),
+            picks: EntryPicks::default(),
             env_file: None,
             pending: false,
             changed_ms: 0,
+            applied_ms: 0,
             request: None,
         }
     }
+}
+
+/// One store entry in a sandbox's picker: whether the sandbox uses it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct PickRow {
+    pub id: String,
+    pub kind: StoreKind,
+    pub name: String,
+    pub variable: String,
+    /// An Environment entry's value; always `None` for a Secret entry.
+    pub value: Option<String>,
+    /// A default for all sandboxes.
+    pub default: bool,
+    /// The sandbox uses it ([`crate::entry_store::effective`]).
+    pub ticked: bool,
+    /// A Secret entry whose value the secret store does not have.
+    pub missing: bool,
+}
+
+/// One sandbox's environment: every store entry (Secrets, then
+/// Environment) and whether it uses it, its env file and its state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct SandboxEnv {
+    pub sandbox: String,
+    pub entries: Vec<PickRow>,
+    pub env_file: Option<String>,
+    /// Why the env file could not be read, when it could not.
+    pub env_file_error: Option<String>,
+    /// Its picks or env file changed since it was created: applies when it
+    /// is recreated.
+    pub pending: bool,
+    /// An entry it uses changed after its create or recreate started.
+    pub changed_since_start: bool,
+    /// Why Apply and recreate would be refused (no saved request, a
+    /// project that isn't a git repository, …), or `None` when it can run.
+    pub recreate_blocked: Option<String>,
 }
 
 fn epoch_ms() -> u64 {
@@ -824,6 +836,25 @@ fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
         std::fs::remove_file(&tmp).ok();
     }
     result
+}
+
+/// The names of a version 1 file's secret variables (`vars` with
+/// `secret: true`; their values are under [`sandbox_account`]). Empty for a
+/// missing, unreadable or version 2 file.
+fn v1_secret_names(path: &Path) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let Ok(raw) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Vec::new();
+    };
+    raw.get("vars")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|v| v.get("secret").and_then(|s| s.as_bool()) == Some(true))
+        .filter_map(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string))
+        .collect()
 }
 
 /// The per-sandbox files (managed state). One lock serializes every
@@ -863,40 +894,56 @@ impl SandboxEnvStore {
         Ok(self.dir.join(format!("{sandbox}.json")))
     }
 
-    /// The secret-store accounts of every sandbox's secrets
+    /// The sandboxes that have a file, by name.
+    fn names(&self) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        let mut out: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                path.extension()
+                    .filter(|e| *e == "json")
+                    .and(path.file_stem())
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.starts_with('.'))
+                    .map(str::to_string)
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Every sandbox's file that can be read, by name.
+    fn files(&self) -> Vec<(String, SandboxEnvFile)> {
+        self.names()
+            .into_iter()
+            .filter_map(|n| self.load(&n).ok().map(|f| (n, f)))
+            .collect()
+    }
+
+    /// The secret-store accounts of version 1 files' secret variables
     /// (`sandbox:<sandbox>:<NAME>`), names only: what the one-time Keychain
     /// import looks for. An unreadable file is skipped.
     pub fn secret_accounts(&self) -> Vec<String> {
         let _g = self.guard();
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return Vec::new();
-        };
         let mut out = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(sandbox) = path
-                .extension()
-                .filter(|e| *e == "json")
-                .and(path.file_stem())
-                .and_then(|s| s.to_str())
-            else {
-                continue;
-            };
-            let Ok(file) = self.load(sandbox) else {
+        for sandbox in self.names() {
+            let Ok(path) = self.path(&sandbox) else {
                 continue;
             };
             out.extend(
-                file.vars
+                v1_secret_names(&path)
                     .iter()
-                    .filter(|v| v.secret)
-                    .map(|v| sandbox_account(sandbox, &v.name)),
+                    .map(|n| sandbox_account(&sandbox, n)),
             );
         }
         out.sort();
         out
     }
 
-    /// The sandbox's file (the defaults when it has none).
+    /// The sandbox's file (the defaults when it has none). Never rewrites it.
     pub fn load(&self, sandbox: &str) -> Result<SandboxEnvFile, ApiError> {
         let path = self.path(sandbox)?;
         let bytes = match std::fs::read(&path) {
@@ -922,13 +969,14 @@ impl SandboxEnvStore {
         Ok(file)
     }
 
+    /// Write `file` as a version 2 file.
     fn save(&self, sandbox: &str, file: &SandboxEnvFile) -> Result<(), ApiError> {
         let path = self.path(sandbox)?;
         let mut file = file.clone();
         file.version = SANDBOX_ENV_VERSION;
         if let Some(req) = file.request.as_mut() {
-            // Its variables are `vars` (and secrets never go to a file).
-            req.env.clear();
+            // Its picks are `picks`.
+            req.picks = EntryPicks::default();
         }
         let json = serde_json::to_vec_pretty(&file)
             .map_err(|e| ApiError::internal(format!("serialize {}: {e}", path.display())))?;
@@ -936,68 +984,40 @@ impl SandboxEnvStore {
             .map_err(|e| ApiError::internal(format!("could not save {}: {e}", path.display())))
     }
 
-    /// Add or replace one of `sandbox`'s variables (marks it pending).
-    pub fn set_var(
-        &self,
-        store: &dyn SecretStore,
-        sandbox: &str,
-        input: &EnvInput,
-    ) -> Result<(), ApiError> {
-        let _g = self.guard();
-        let mut file = self.load(sandbox)?;
-        let name = input.name.trim().to_string();
-        let account = sandbox_account(sandbox, &name);
-        let current = file.vars.iter().find(|v| v.name == name).cloned();
-        let (entry, secret_value) = plan_set(input, current.as_ref(), &|| {
-            store.get(&account).map_err(|e| store_err(&name, e))
-        })?;
-        if let Some(v) = &secret_value {
-            store.set(&account, v).map_err(|e| store_err(&name, e))?;
-        }
-        match file.vars.iter_mut().find(|v| v.name == name) {
-            Some(v) => *v = entry.clone(),
-            None => file.vars.push(entry.clone()),
-        }
-        file.pending = true;
-        file.changed_ms = epoch_ms();
-        self.save(sandbox, &file)?;
-        if !entry.secret && current.is_some_and(|c| c.secret) {
-            store.remove(&account).map_err(|e| {
-                conflict(format!(
-                    "{name} is saved, but its old stored value was not removed: {e}"
-                ))
-            })?;
-        }
-        Ok(())
+    /// Set `fields` in `sandbox`'s file and keep everything else as it is
+    /// (a version 1 file stays version 1 with its `vars`). Call with the lock
+    /// held.
+    fn patch(&self, sandbox: &str, fields: serde_json::Value) -> Result<(), ApiError> {
+        // Refuses a newer or damaged file the way a load does.
+        let current = self.load(sandbox)?;
+        let path = self.path(sandbox)?;
+        let mut raw: serde_json::Value = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| ApiError::internal(format!("{} is not valid: {e}", path.display())))?,
+            Err(_) => serde_json::to_value(&current)
+                .map_err(|e| ApiError::internal(format!("serialize {}: {e}", path.display())))?,
+        };
+        let (Some(obj), serde_json::Value::Object(fields)) = (raw.as_object_mut(), fields) else {
+            return Err(ApiError::internal(format!(
+                "{} is not a JSON object",
+                path.display()
+            )));
+        };
+        obj.extend(fields);
+        let json = serde_json::to_vec_pretty(&raw)
+            .map_err(|e| ApiError::internal(format!("serialize {}: {e}", path.display())))?;
+        write_atomic(&path, &json)
+            .map_err(|e| ApiError::internal(format!("could not save {}: {e}", path.display())))
     }
 
-    /// Delete one of `sandbox`'s variables (marks it pending).
-    pub fn delete_var(
-        &self,
-        store: &dyn SecretStore,
-        sandbox: &str,
-        name: &str,
-    ) -> Result<(), ApiError> {
+    /// Set `sandbox`'s picks (marks it pending).
+    pub fn set_picks(&self, sandbox: &str, picks: EntryPicks) -> Result<(), ApiError> {
         let _g = self.guard();
         let mut file = self.load(sandbox)?;
-        let Some(at) = file.vars.iter().position(|v| v.name == name) else {
-            return Err(ApiError::new(
-                ApiErrorCode::NotFound,
-                format!("{sandbox} has no variable {name}"),
-            ));
-        };
-        let gone = file.vars.remove(at);
+        file.picks = picks;
         file.pending = true;
         file.changed_ms = epoch_ms();
-        self.save(sandbox, &file)?;
-        if gone.secret {
-            store.remove(&sandbox_account(sandbox, name)).map_err(|e| {
-                conflict(format!(
-                    "{name} was deleted, but its stored value was not: {e}"
-                ))
-            })?;
-        }
-        Ok(())
+        self.save(sandbox, &file)
     }
 
     /// Set or clear `sandbox`'s env file (marks it pending). A file that
@@ -1010,32 +1030,96 @@ impl SandboxEnvStore {
             }
         }
         let _g = self.guard();
-        let mut file = self.load(sandbox)?;
-        file.env_file = path;
-        file.pending = true;
-        file.changed_ms = epoch_ms();
-        self.save(sandbox, &file)
+        self.patch(
+            sandbox,
+            serde_json::json!({
+                "env_file": path,
+                "pending": true,
+                "changed_ms": epoch_ms(),
+            }),
+        )
     }
 
-    /// Save `picks` from `parsed` as `sandbox`'s own variables.
-    pub fn import(
+    /// The sandboxes whose `picks.picked` holds entry `id` (not those that
+    /// get it as a default): [`crate::entry_store::save`]'s `pickers`.
+    pub fn pickers_of(&self, id: &str) -> Vec<String> {
+        self.files()
+            .into_iter()
+            .filter(|(_, f)| f.picks.picked.iter().any(|p| p == id))
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    /// The sandboxes (with a file) whose effective set holds entry `id`:
+    /// "Used by", the delete confirm.
+    pub fn users_of(&self, settings: &SettingsStore, id: &str) -> Vec<String> {
+        let s = settings.get();
+        self.files()
+            .into_iter()
+            .filter(|(_, f)| {
+                let eff = effective(&s.env.entries, &s.secrets.entries, &f.picks);
+                eff.defaults.iter().chain(&eff.picked).any(|e| e.id == id)
+            })
+            .map(|(n, _)| n)
+            .collect()
+    }
+
+    /// Mark every sandbox that uses one of the entries `ids` pending (the
+    /// entries are about to be deleted: they lose them at their next
+    /// recreate).
+    pub fn mark_users_pending(
         &self,
+        settings: &SettingsStore,
+        ids: &[String],
+    ) -> Result<(), ApiError> {
+        let mut users: BTreeSet<String> = BTreeSet::new();
+        for id in ids {
+            users.extend(self.users_of(settings, id));
+        }
+        let _g = self.guard();
+        let now = epoch_ms();
+        for sandbox in users {
+            self.patch(
+                &sandbox,
+                serde_json::json!({ "pending": true, "changed_ms": now }),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Add or edit a store entry ([`crate::entry_store::save`]), refusing a
+    /// Variable change that would make a sandbox pick two entries for one
+    /// variable ([`Self::pickers_of`]).
+    pub fn save_entry(
+        &self,
+        settings: &SettingsStore,
         store: &dyn SecretStore,
-        sandbox: &str,
-        parsed: &ParsedEnv,
-        picks: &[EnvImportPick],
-    ) -> Result<usize, ApiError> {
-        let inputs = picked_inputs(parsed, picks)?;
-        import_each(&inputs, |i| self.set_var(store, sandbox, i))
+        kind: StoreKind,
+        input: EntryInput,
+    ) -> Result<Entry, ApiError> {
+        crate::entry_store::save(settings, store, kind, input, &|id| self.pickers_of(id))
+    }
+
+    /// Delete store entries ([`crate::entry_store::delete`]); the sandboxes
+    /// using them are marked pending first.
+    pub fn delete_entries(
+        &self,
+        settings: &SettingsStore,
+        store: &dyn SecretStore,
+        kind: StoreKind,
+        ids: &[String],
+    ) -> Result<(), ApiError> {
+        self.mark_users_pending(settings, ids)?;
+        crate::entry_store::delete(settings, store, kind, ids)
     }
 
     /// A sandbox whose create started at `started_ms` (epoch ms) was
-    /// created from `req`: its variables (secrets into the secret store), env
-    /// file and request become its file, in one locked step. Changes saved
-    /// in its panel after `started_ms` (while it was starting) are kept on
-    /// top and stay pending: the sandbox did not get them. Anything else in
-    /// the file was left by an earlier sandbox of the same name and is
-    /// replaced (its secrets' secret-store entries removed).
+    /// created from `req`: its picks, env file and request become its file,
+    /// in one locked step. Changes saved in its panel after `started_ms`
+    /// (while it was starting) are kept and stay pending: the sandbox did
+    /// not get them. Anything else in the file was left by an earlier
+    /// sandbox of the same name and is replaced (a version 1 file's
+    /// secret-store values removed).
     pub fn record_created(
         &self,
         store: &dyn SecretStore,
@@ -1043,68 +1127,38 @@ impl SandboxEnvStore {
         req: &NewAgentReq,
         started_ms: u64,
     ) -> Result<(), ApiError> {
-        let mut values = Vec::new();
-        for input in &req.env {
-            let value = input
-                .value
-                .clone()
-                .ok_or_else(|| conflict(format!("type a value for {}", input.name)))?;
-            values.push((input, value));
-        }
         let _g = self.guard();
+        let path = self.path(sandbox)?;
         let old = match self.load(sandbox) {
             Ok(f) => f,
-            // An unreadable file is replaced; its secrets' names are unknown.
+            // An unreadable file is replaced.
             Err(e) if e.code == ApiErrorCode::Internal => SandboxEnvFile::default(),
             Err(e) => return Err(e),
         };
-        let keep = old.pending && old.changed_ms >= started_ms;
-        let kept: Vec<EnvEntry> = if keep { old.vars.clone() } else { Vec::new() };
-        let is_kept = |name: &str| kept.iter().any(|k| k.name == name);
-        // A leftover secret's secret-store entry goes first (a new value under
-        // the same name is set right after).
-        let mut failed = Vec::new();
-        for v in old.vars.iter().filter(|v| v.secret && !is_kept(&v.name)) {
-            if store.remove(&sandbox_account(sandbox, &v.name)).is_err() {
-                failed.push(v.name.clone());
-            }
-        }
+        let failed: Vec<String> = v1_secret_names(&path)
+            .into_iter()
+            .filter(|n| store.remove(&sandbox_account(sandbox, n)).is_err())
+            .collect();
         if !failed.is_empty() {
             return Err(conflict(format!(
                 "could not remove {} from the secret store",
                 failed.join(", ")
             )));
         }
-        let mut vars = Vec::new();
-        for (input, value) in values {
-            if is_kept(&input.name) {
-                continue;
-            }
-            if input.secret {
-                store
-                    .set(&sandbox_account(sandbox, &input.name), &value)
-                    .map_err(|e| store_err(&input.name, e))?;
-            }
-            vars.push(EnvEntry {
-                name: input.name.clone(),
-                value: (!input.secret).then_some(value),
-                secret: input.secret,
-                ..EnvEntry::default()
-            });
-        }
-        vars.extend(kept);
-        let env_file = if keep {
-            old.env_file.or_else(|| req.env_file.clone())
+        let keep = old.pending && old.changed_ms >= started_ms;
+        let (picks, env_file) = if keep {
+            (old.picks, old.env_file.or_else(|| req.env_file.clone()))
         } else {
-            req.env_file.clone()
+            (req.picks.clone(), req.env_file.clone())
         };
         self.save(
             sandbox,
             &SandboxEnvFile {
-                vars,
+                picks,
                 env_file,
                 pending: keep,
                 changed_ms: if keep { old.changed_ms } else { 0 },
+                applied_ms: started_ms,
                 request: Some(req.clone()),
                 ..SandboxEnvFile::default()
             },
@@ -1112,7 +1166,7 @@ impl SandboxEnvStore {
     }
 
     /// The sandbox was recreated (the recreate started at `started_ms`)
-    /// with its current variables; a change saved after that start stays
+    /// with its current picks; a change saved after that start stays
     /// pending.
     pub fn mark_applied(&self, sandbox: &str, started_ms: u64) -> Result<(), ApiError> {
         let _g = self.guard();
@@ -1122,26 +1176,19 @@ impl SandboxEnvStore {
         }
         let mut file = self.load(sandbox)?;
         file.pending = file.pending && file.changed_ms >= started_ms;
+        file.applied_ms = started_ms;
         self.save(sandbox, &file)
     }
 
-    /// Delete `sandbox`'s file and the secret-store entries of its secrets (the
-    /// sandbox is gone). Nothing to delete is fine.
+    /// Delete `sandbox`'s file (the sandbox is gone), and a version 1
+    /// file's secret-store values. Nothing to delete is fine.
     pub fn forget(&self, store: &dyn SecretStore, sandbox: &str) -> Result<(), ApiError> {
         let _g = self.guard();
         let path = self.path(sandbox)?;
-        let file = match self.load(sandbox) {
-            Ok(f) => f,
-            // An unreadable file still goes; its secrets' names are unknown.
-            Err(e) if e.code == ApiErrorCode::Internal => SandboxEnvFile::default(),
-            Err(e) => return Err(e),
-        };
-        let mut failed = Vec::new();
-        for v in file.vars.iter().filter(|v| v.secret) {
-            if store.remove(&sandbox_account(sandbox, &v.name)).is_err() {
-                failed.push(v.name.clone());
-            }
-        }
+        let failed: Vec<String> = v1_secret_names(&path)
+            .into_iter()
+            .filter(|n| store.remove(&sandbox_account(sandbox, n)).is_err())
+            .collect();
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1161,26 +1208,8 @@ impl SandboxEnvStore {
         Ok(())
     }
 
-    /// `sandbox`'s own variables' values (for recreating it).
-    pub fn layer(
-        &self,
-        store: &dyn SecretStore,
-        sandbox: &str,
-    ) -> Result<Vec<(String, String)>, ApiError> {
-        let file = self.load(sandbox)?;
-        entries_layer(
-            &file.vars,
-            |n| {
-                store
-                    .get(&sandbox_account(sandbox, n))
-                    .map_err(|e| conflict(format!("could not read {n} from the secret store: {e}")))
-            },
-            "the sandbox's environment",
-        )
-    }
-
-    /// The panel's view of `sandbox`: its own variables, the app-wide ones
-    /// and its env file's names.
+    /// The panel's view of `sandbox`: every store entry and whether it uses
+    /// it, its env file, and whether it changed since it started.
     pub fn view(
         &self,
         settings: &SettingsStore,
@@ -1188,35 +1217,52 @@ impl SandboxEnvStore {
         sandbox: &str,
     ) -> Result<SandboxEnv, ApiError> {
         let file = self.load(sandbox)?;
-        let own = rows(&file.vars, EnvSource::Sandbox, &|n| {
-            in_store(store, &sandbox_account(sandbox, n))
-        });
-        let mut inherited = app_rows(settings, store);
-        let mut env_file_error = None;
-        if let Some(path) = &file.env_file {
-            match read_env_file(path) {
-                Ok(parsed) => {
-                    env_file_error = unreadable_lines(path, &parsed);
-                    let names: BTreeMap<String, ()> =
-                        parsed.vars.into_iter().map(|(_, k, _)| (k, ())).collect();
-                    inherited.extend(names.into_keys().map(|name| EnvRow {
-                        name,
-                        value: None,
-                        secret: false,
-                        source: EnvSource::File,
-                        missing: false,
-                    }));
-                }
-                Err(e) => env_file_error = Some(e.message),
-            }
-        }
+        let s = settings.get();
+        let eff = effective(&s.env.entries, &s.secrets.entries, &file.picks);
+        let used: Vec<&Entry> = eff.defaults.iter().chain(&eff.picked).copied().collect();
+        let accounts: Vec<String> = s
+            .secrets
+            .entries
+            .iter()
+            .map(|e| secret_account(&e.id))
+            .collect();
+        let present = store.present(&accounts).unwrap_or_default();
+        let row = |kind: StoreKind, e: &Entry| PickRow {
+            id: e.id.clone(),
+            kind,
+            name: e.name.clone(),
+            variable: e.variable.clone(),
+            value: match kind {
+                StoreKind::Env => e.value.clone(),
+                StoreKind::Secret => None,
+            },
+            default: e.default,
+            ticked: used.iter().any(|u| u.id == e.id),
+            missing: kind == StoreKind::Secret && !present.contains(&secret_account(&e.id)),
+        };
+        let entries = s
+            .secrets
+            .entries
+            .iter()
+            .map(|e| row(StoreKind::Secret, e))
+            .chain(s.env.entries.iter().map(|e| row(StoreKind::Env, e)))
+            .collect();
+        let changed_since_start =
+            file.applied_ms > 0 && used.iter().any(|e| e.changed_ms > file.applied_ms);
+        let env_file_error = file
+            .env_file
+            .as_ref()
+            .and_then(|path| match read_env_file(path) {
+                Ok(parsed) => unreadable_lines(path, &parsed),
+                Err(e) => Some(e.message),
+            });
         Ok(SandboxEnv {
             sandbox: sandbox.to_string(),
-            own,
-            inherited,
+            entries,
             env_file: file.env_file.map(|p| p.display().to_string()),
             env_file_error,
             pending: file.pending,
+            changed_since_start,
             recreate_blocked: None,
         })
     }

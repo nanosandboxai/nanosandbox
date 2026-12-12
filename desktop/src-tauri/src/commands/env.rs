@@ -1,6 +1,6 @@
-//! Environment variables over IPC: the Environment page (app-wide), a
-//! sandbox's own variables, `.env` import, and recreating a sandbox so its
-//! changed variables apply. Names, non-secret values and the `secret` flag
+//! Environment variables over IPC: the Environment page (app-wide), the
+//! store entries a sandbox picks, `.env` import, and recreating a sandbox
+//! so its changed picks apply. Names, non-secret values and the `secret` flag
 //! travel to the WebView; a secret's value only ever travels the other way
 //! and goes straight into the encrypted secret store. See [`crate::env_vars`].
 
@@ -16,6 +16,7 @@ use super::keys::Keys;
 use super::sandboxes::blocking;
 use super::workspace::{emit, Workspace};
 use crate::agents::{ProtocolKiller, SandboxKiller};
+use crate::entry_store::{effective, EntryPicks};
 use crate::env_vars::{
     self, AppEnv, EnvImportPick, EnvImportPreview, EnvInput, SandboxEnv, SandboxEnvStore,
 };
@@ -155,8 +156,8 @@ pub async fn env_var_delete(app: AppHandle, name: String) -> Result<AppEnv, ApiE
 }
 
 /// What importing the `.env` file at `path` would save, and the lines it
-/// skips. `sandbox`: compare with that sandbox's own variables instead of
-/// the app-wide ones. Values of rows that look secret stay in Rust.
+/// skips. `sandbox`: compare with the variables of the store entries that
+/// sandbox uses instead of the app-wide ones. Values of rows that look secret stay in Rust.
 #[tauri::command]
 pub async fn env_import_preview(
     app: AppHandle,
@@ -167,13 +168,16 @@ pub async fn env_import_preview(
         let path = PathBuf::from(path);
         let parsed = env_vars::read_dotenv(&path)?;
         let existing = match &sandbox {
-            Some(name) => app
-                .state::<SandboxEnvStore>()
-                .load(name)?
-                .vars
-                .into_iter()
-                .map(|v| v.name)
-                .collect(),
+            Some(name) => {
+                let picks = app.state::<SandboxEnvStore>().load(name)?.picks;
+                let s = app.state::<SettingsStore>().get();
+                let eff = effective(&s.env.entries, &s.secrets.entries, &picks);
+                eff.defaults
+                    .iter()
+                    .chain(&eff.picked)
+                    .map(|e| e.variable.clone())
+                    .collect()
+            }
             None => app
                 .state::<SettingsStore>()
                 .get()
@@ -214,38 +218,23 @@ pub async fn env_import_apply(
 
 // ── Per sandbox ───────────────────────────────────────────────────────────
 
-/// A sandbox's own variables and what it inherits, each with its source.
+/// Every store entry and whether the sandbox uses it, its env file and
+/// state.
 #[tauri::command]
 pub async fn sandbox_env_get(app: AppHandle, name: String) -> Result<SandboxEnv, ApiError> {
     blocking(move || sandbox_env(&app, &name)).await
 }
 
-/// Add or replace one of a sandbox's own variables. It applies when the
-/// sandbox is recreated ([`sandbox_recreate`]).
+/// Set the store entries a sandbox picks and the defaults it excludes. It
+/// applies when the sandbox is recreated ([`sandbox_recreate`]).
 #[tauri::command]
-pub async fn sandbox_env_set(
+pub async fn sandbox_picks_set(
     app: AppHandle,
     name: String,
-    var: EnvInput,
+    picks: EntryPicks,
 ) -> Result<SandboxEnv, ApiError> {
     blocking(move || {
-        app.state::<SandboxEnvStore>()
-            .set_var(app.state::<Keys>().secrets(), &name, &var)?;
-        sandbox_env(&app, &name)
-    })
-    .await
-}
-
-/// Delete one of a sandbox's own variables.
-#[tauri::command]
-pub async fn sandbox_env_delete(
-    app: AppHandle,
-    name: String,
-    key: String,
-) -> Result<SandboxEnv, ApiError> {
-    blocking(move || {
-        app.state::<SandboxEnvStore>()
-            .delete_var(app.state::<Keys>().secrets(), &name, &key)?;
+        app.state::<SandboxEnvStore>().set_picks(&name, picks)?;
         sandbox_env(&app, &name)
     })
     .await
@@ -261,28 +250,6 @@ pub async fn sandbox_env_file_set(
     blocking(move || {
         app.state::<SandboxEnvStore>()
             .set_env_file(&name, path.map(PathBuf::from))?;
-        sandbox_env(&app, &name)
-    })
-    .await
-}
-
-/// Save the chosen rows of the `.env` file at `path` as a sandbox's own
-/// variables (read again here; no value crosses IPC).
-#[tauri::command]
-pub async fn sandbox_env_import_apply(
-    app: AppHandle,
-    name: String,
-    path: String,
-    picks: Vec<EnvImportPick>,
-) -> Result<SandboxEnv, ApiError> {
-    blocking(move || {
-        let parsed = env_vars::read_dotenv(&PathBuf::from(path))?;
-        app.state::<SandboxEnvStore>().import(
-            app.state::<Keys>().secrets(),
-            &name,
-            &parsed,
-            &picks,
-        )?;
         sandbox_env(&app, &name)
     })
     .await
@@ -378,7 +345,7 @@ pub fn recheck_after_stop(req: &NewAgentReq, prepared: &Prepared) -> Result<(), 
 }
 
 fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
-    // The saved variables are read now; one saved after this stays pending.
+    // The saved picks are read now; a change saved after this stays pending.
     let started_ms = super::agents::now_ms();
     let ws = app.state::<Workspace>();
     let store = app.state::<SandboxEnvStore>();
@@ -400,7 +367,7 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
         pane_clone(&ws, pane.as_ref()),
         repos.as_deref(),
     )?;
-    let layers = env_layers(app, store.layer(keys.secrets(), sandbox)?)?;
+    let layers = env_layers(app, &saved.picks)?;
     let auto_sync = match &pane {
         Some(p) => ws.auto_sync(p.id),
         None => sandbox::UserSettings::load().gitsync.auto_sync,

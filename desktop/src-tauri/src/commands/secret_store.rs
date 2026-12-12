@@ -260,8 +260,20 @@ mod tests {
         };
         crate::env_vars::app_set(&settings, &mem, &plain).unwrap();
         let env = SandboxEnvStore::new(tmp.path().join("sandbox-env"));
-        env.set_var(&mem, "claude-1", &secret("DB_PASS")).unwrap();
-        env.set_var(&mem, "claude-1", &plain).unwrap();
+        // A version 1 sandbox file (before the one-time migration).
+        std::fs::create_dir_all(tmp.path().join("sandbox-env")).unwrap();
+        std::fs::write(
+            tmp.path().join("sandbox-env/claude-1.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "vars": [
+                    { "name": "DB_PASS", "value": null, "secret": true },
+                    { "name": "NODE_ENV", "value": "dev", "secret": false }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         std::fs::write(tmp.path().join("sandbox-env/broken.json"), b"{").unwrap();
 
         let keys = Keys::new(KeyResolver::new(Box::new(process_env), Box::new(mem)));

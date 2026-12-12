@@ -9,6 +9,7 @@ use ts_rs::TS;
 
 use crate::agents::ProtocolKiller;
 use crate::commands::workspace::{emit, Workspace};
+use crate::entry_store::{self, EntryPicks};
 use crate::env_vars;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::new_agent::{
@@ -135,26 +136,20 @@ pub(crate) fn recent_file() -> PathBuf {
     desktop_dir(&nanosb_host::supervisor::nanosb_home()).join(RECENT_FILE)
 }
 
-/// The app-wide variables' values and `inputs` (a sandbox's own), for
-/// [`prepare`].
-pub(crate) fn env_layers(
-    app: &AppHandle,
-    sandbox: Vec<(String, String)>,
-) -> Result<EnvLayers, ApiError> {
+/// The values of the store entries a sandbox with `picks` uses, for
+/// [`prepare`] ([`entry_store::layers`]).
+pub(crate) fn env_layers(app: &AppHandle, picks: &EntryPicks) -> Result<EnvLayers, ApiError> {
     let keys = app.state::<super::keys::Keys>();
-    Ok(EnvLayers {
-        app: env_vars::app_layer(&app.state::<SettingsStore>(), keys.secrets())?,
-        sandbox,
-    })
+    entry_store::layers(&app.state::<SettingsStore>(), keys.secrets(), picks)
 }
 
 /// Validate `req`, add a `Loading` pane for it and create the agent in the
 /// background (progress and failure show on the pane). Returns the pane id;
 /// validation errors (unknown agent, missing credentials, …) are returned
-/// before any pane appears. Once created, the sandbox's own variables, env
-/// file and request are saved ([`env_vars::SandboxEnvStore::record_created`]).
+/// before any pane appears. Once created, the sandbox's picks, env file and
+/// request are saved ([`env_vars::SandboxEnvStore::record_created`]).
 pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> {
-    // Variables saved in the pane's panel from now on are kept by
+    // Picks saved in the pane's panel from now on are kept by
     // `record_created`.
     let started_ms = now_ms();
     let (prepared, status) = prepare_create(app, &req)?;
@@ -177,9 +172,7 @@ fn prepare_create(
 ) -> Result<(Prepared, crate::runtime_mgr::RuntimeStatus), ApiError> {
     let auto_sync = sandbox::UserSettings::load().gitsync.auto_sync;
     let keys = app.state::<super::keys::Keys>().inner().clone();
-    let own =
-        env_vars::inputs_layer(&req.env).map_err(|m| ApiError::new(ApiErrorCode::Conflict, m))?;
-    let layers = env_layers(app, own)?;
+    let layers = env_layers(app, &req.picks)?;
     let prepared = {
         let lookup = keys.lookup();
         prepare(
@@ -202,8 +195,8 @@ fn prepare_create(
 }
 
 /// A create (or Retry) of pane `id` ended: on success its request is no
-/// longer kept, and the sandbox's own variables, env file and request are
-/// saved ([`env_vars::SandboxEnvStore::record_created`]).
+/// longer kept, and the sandbox's picks, env file and request are saved
+/// ([`env_vars::SandboxEnvStore::record_created`]).
 fn created(app: &AppHandle, id: u32, name: &str, ok: bool, req: &NewAgentReq, started_ms: u64) {
     if !ok {
         return;

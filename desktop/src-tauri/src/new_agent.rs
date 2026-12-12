@@ -21,7 +21,7 @@ use crate::agents::{kill_and_teardown, SandboxKiller};
 use crate::commands::pty::{PaneCommand, PANE_COMMAND_FILE};
 use crate::commands::workspace::Workspace;
 use crate::dto::label_keys;
-use crate::env_vars::EnvInput;
+use crate::entry_store::EntryPicks;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::settings_store::CustomKey;
 use crate::startup::StartupProgress;
@@ -69,11 +69,11 @@ pub struct NewAgentReq {
     pub use_env: Vec<String>,
     #[ts(type = "string | null")]
     pub env_file: Option<PathBuf>,
-    /// The sandbox's own environment variables (a secret's value travels
-    /// only from the UI into Rust: see [`EnvInput`]). Not expressible in
-    /// `/add`. Saved per sandbox once it exists ([`crate::env_vars`]).
+    /// The store entries the sandbox picks and the defaults it excludes
+    /// (ids only, never a value). Not expressible in `/add`. Saved per
+    /// sandbox once it exists ([`crate::env_vars::SandboxEnvFile`]).
     #[serde(default)]
-    pub env: Vec<EnvInput>,
+    pub picks: EntryPicks,
     pub image: Option<String>,
     pub tag: Option<String>,
     pub run_as_root: bool,
@@ -83,7 +83,7 @@ impl NewAgentReq {
     /// The equivalent `/add …` line. `nanosb_commands::parse` reads it back
     /// to the same request ([`Self::from_command`]), except `cpus` and
     /// `memory_mb`, which `/add` has no flags for. `-p` goes last: it takes
-    /// the rest of the line. `env` (the sandbox's own variables) has no flag
+    /// the rest of the line. `picks` (the store entries it uses) has no flag
     /// either and is left out. A leading `~/` in the project is expanded (as
     /// [`prepare`] does; the parser does not). The parser splits on
     /// whitespace with no quoting, so a value containing whitespace cannot be
@@ -191,7 +191,7 @@ impl NewAgentReq {
             permissions,
             use_env,
             env_file: env_file.map(PathBuf::from),
-            env: Vec::new(),
+            picks: EntryPicks::default(),
             image,
             tag,
             run_as_root,
@@ -311,20 +311,20 @@ fn conflict(message: impl Into<String>) -> ApiError {
 }
 
 /// The variables a sandbox gets besides its provider keys, already
-/// resolved to values ([`crate::env_vars`]).
+/// resolved to values ([`crate::entry_store::layers`]).
 #[derive(Default)]
 pub struct EnvLayers {
-    /// the Environment page (lowest precedence).
+    /// The default store entries it uses (lowest precedence).
     pub app: Vec<(String, String)>,
-    /// The sandbox's own variables (above its env file).
+    /// The store entries it picks (above its env file).
     pub sandbox: Vec<(String, String)>,
 }
 
-/// The agent's environment. Later layers win: the app-wide variables
+/// The agent's environment. Later layers win: the default entries
 /// (`layers.app`), then the agent's credential keys `host` finds (the key
 /// resolver: app env → login shell → secret store) and the keys the user added
-/// (`custom`) that pass to this agent, then the sandbox's env file, then its
-/// own variables (`layers.sandbox`), then Goose's provider/model, then the
+/// (`custom`) that pass to this agent, then the sandbox's env file, then the
+/// entries it picks (`layers.sandbox`), then Goose's provider/model, then the
 /// explicitly picked `use_env` keys.
 pub fn agent_env(
     req: &NewAgentReq,
@@ -717,8 +717,8 @@ impl PaneClone {
 /// (`stored`; without one it is refused, so its image, resources,
 /// permissions and the rest are never silently reset). Always its own
 /// name, its pane's branch (the clone branch name is kept), `env_file`
-/// (from its saved environment) and no inline variables: its own variables
-/// come from its saved environment too.
+/// (from its saved environment) and no picks: they come from its saved
+/// environment too.
 pub fn recreate_request(
     sandbox: &str,
     stored: Option<NewAgentReq>,
@@ -732,7 +732,7 @@ pub fn recreate_request(
     if let Some(branch) = pane.and_then(|p| p.branch.clone()) {
         req.branch = Some(branch);
     }
-    req.env = Vec::new();
+    req.picks = EntryPicks::default();
     req.env_file = env_file;
     let plain = req
         .project

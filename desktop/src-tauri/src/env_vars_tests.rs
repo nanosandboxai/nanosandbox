@@ -212,19 +212,15 @@ fn preview_withholds_values_of_secret_looking_rows() {
 
 #[test]
 fn inputs_never_serialize_or_print_a_secret_value() {
-    let req = NewAgentReq {
-        agent: "claude".into(),
-        env: vec![
-            input("API_TOKEN", Some(SECRET), true),
-            input("REGION", Some("eu"), false),
-        ],
-        ..NewAgentReq::default()
-    };
-    let json = serde_json::to_string(&req).unwrap();
+    let inputs = vec![
+        input("API_TOKEN", Some(SECRET), true),
+        input("REGION", Some("eu"), false),
+    ];
+    let json = serde_json::to_string(&inputs).unwrap();
     assert!(!json.contains(SECRET), "{json}");
     assert!(json.contains("\"REGION\""));
     assert!(json.contains("\"eu\""), "a plain value is kept");
-    let debug = format!("{req:?}");
+    let debug = format!("{inputs:?}");
     assert!(
         !debug.contains(SECRET) && !debug.contains("\"eu\""),
         "{debug}"
@@ -235,15 +231,6 @@ fn inputs_never_serialize_or_print_a_secret_value() {
     ))
     .unwrap();
     assert_eq!(back.value.as_deref(), Some(SECRET));
-}
-
-#[test]
-fn inputs_layer_checks_names_values_and_duplicates() {
-    let ok = inputs_layer(&[input("A", Some("1"), false), input("B", Some("2"), true)]).unwrap();
-    assert_eq!(ok, vec![("A".into(), "1".into()), ("B".into(), "2".into())]);
-    assert!(inputs_layer(&[input("A", Some("1"), false), input("A", Some("2"), false)]).is_err());
-    assert!(inputs_layer(&[input("HOME", Some("1"), false)]).is_err());
-    assert!(inputs_layer(&[input("A", None, false)]).is_err());
 }
 
 // ── App-wide ──────────────────────────────────────────────────────────────
@@ -384,121 +371,91 @@ fn settings_never_keep_a_secret_value_and_settings_set_cannot_change_vars() {
 // ── Per sandbox ───────────────────────────────────────────────────────────
 
 #[test]
-fn sandbox_file_is_written_atomically_and_holds_no_secret() {
+fn sandbox_file_is_written_atomically_and_holds_ids_only() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
-    let store = MemoryStore::default();
-    sb.set_var(&store, "claude-1", &input("TOKEN", Some(SECRET), true))
-        .unwrap();
-    sb.set_var(&store, "claude-1", &input("REGION", Some("eu"), false))
-        .unwrap();
+    let picks = EntryPicks {
+        picked: vec!["0123456789abcdef".into()],
+        excluded: vec!["fedcba9876543210".into()],
+    };
+    sb.set_picks("claude-1", picks.clone()).unwrap();
     let path = dir.path().join("sandbox-env/claude-1.json");
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
     assert_eq!(walk(dir.path()).len(), 1, "no temp file left behind");
-    assert!(!files_text(dir.path()).contains(SECRET));
-    assert_eq!(
-        store.get("sandbox:claude-1:TOKEN").unwrap().as_deref(),
-        Some(SECRET)
-    );
     let file = sb.load("claude-1").unwrap();
     assert!(file.pending);
     assert_eq!(file.version, SANDBOX_ENV_VERSION);
-    assert_eq!(
-        sb.layer(&store, "claude-1").unwrap(),
-        vec![
-            ("TOKEN".into(), SECRET.into()),
-            ("REGION".into(), "eu".into())
-        ]
-    );
-    sb.delete_var(&store, "claude-1", "TOKEN").unwrap();
-    assert_eq!(store.get("sandbox:claude-1:TOKEN").unwrap(), None);
-    assert_eq!(
-        sb.delete_var(&store, "claude-1", "TOKEN").unwrap_err().code,
-        ApiErrorCode::NotFound
-    );
+    assert_eq!(file.picks, picks);
     for bad in ["", "..", "a/b", "a:b"] {
         assert!(sb.path(bad).is_err(), "{bad}");
     }
+    // A file from a newer app is refused, not overwritten.
+    std::fs::write(&path, br#"{"version": 3}"#).unwrap();
+    assert_eq!(
+        sb.set_picks("claude-1", EntryPicks::default())
+            .unwrap_err()
+            .code,
+        ApiErrorCode::Conflict
+    );
 }
 
 #[test]
-fn created_sandbox_records_its_env_and_is_forgotten_with_it() {
+fn created_sandbox_records_its_picks_and_is_forgotten_with_it() {
     let dir = tempfile::tempdir().unwrap();
     let sb = SandboxEnvStore::new(dir.path().to_path_buf());
     let store = MemoryStore::default();
     // A file left by an earlier sandbox of the same name.
-    sb.set_var(&store, "box", &input("OLD", Some("old-secret"), true))
-        .unwrap();
+    sb.set_picks("box", picking(&["0000000000000001"])).unwrap();
     let req = NewAgentReq {
         agent: "claude".into(),
         model: Some("claude-opus-4".into()),
         env_file: Some("/tmp/x.env".into()),
-        env: vec![
-            input("API_TOKEN", Some(SECRET), true),
-            input("REGION", Some("eu"), false),
-        ],
+        picks: picking(&["0000000000000002"]),
         ..NewAgentReq::default()
     };
     // Saved before this create started: an earlier sandbox's.
     sb.record_created(&store, "box", &req, u64::MAX).unwrap();
-    assert_eq!(
-        store.get("sandbox:box:OLD").unwrap(),
-        None,
-        "old entries removed"
-    );
     let file = sb.load("box").unwrap();
     assert!(!file.pending);
+    assert_eq!(file.picks, picking(&["0000000000000002"]));
+    assert_eq!(file.applied_ms, u64::MAX);
     assert_eq!(file.env_file, Some(PathBuf::from("/tmp/x.env")));
     let stored = file.request.expect("request kept");
-    assert!(stored.env.is_empty(), "variables live in `vars`");
+    assert_eq!(stored.picks, EntryPicks::default(), "picks live in `picks`");
     assert_eq!(stored.model.as_deref(), Some("claude-opus-4"));
-    assert_eq!(file.vars.len(), 2);
-    assert!(!files_text(dir.path()).contains(SECRET));
 
-    sb.set_var(&store, "box", &input("MORE", Some("1"), false))
-        .unwrap();
+    sb.set_picks("box", EntryPicks::default()).unwrap();
     assert!(sb.load("box").unwrap().pending);
     sb.mark_applied("box", u64::MAX).unwrap();
     assert!(!sb.load("box").unwrap().pending);
 
     sb.forget(&store, "box").unwrap();
     assert!(walk(dir.path()).is_empty(), "file deleted");
-    assert_eq!(store.get("sandbox:box:API_TOKEN").unwrap(), None);
     sb.forget(&store, "box").unwrap();
     sb.mark_applied("box", 0).unwrap();
     assert!(walk(dir.path()).is_empty(), "nothing recreated");
 }
 
 #[test]
-fn sandbox_view_lists_own_then_inherited_with_sources() {
+fn sandbox_view_shows_its_env_file() {
     let dir = tempfile::tempdir().unwrap();
     let settings = settings_in(dir.path());
     let store = MemoryStore::default();
     let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
-    app_set(&settings, &store, &input("GLOBAL", Some("g"), false)).unwrap();
     let env_file = dir.path().join("own.env");
     std::fs::write(&env_file, format!("FROM_FILE={SECRET}\n")).unwrap();
     sb.set_env_file("box", Some(env_file.clone())).unwrap();
-    sb.set_var(&store, "box", &input("MINE", Some(SECRET), true))
-        .unwrap();
     let v = sb.view(&settings, &store, "box").unwrap();
     let json = serde_json::to_string(&v).unwrap();
     assert!(!json.contains(SECRET), "{json}");
-    assert_eq!(v.own[0].name, "MINE");
-    assert_eq!(v.own[0].source, EnvSource::Sandbox);
-    let inherited: Vec<(&str, EnvSource)> = v
-        .inherited
-        .iter()
-        .map(|r| (r.name.as_str(), r.source))
-        .collect();
-    assert_eq!(
-        inherited,
-        vec![("GLOBAL", EnvSource::App), ("FROM_FILE", EnvSource::File)]
-    );
     assert!(v.pending);
     assert_eq!(v.env_file, Some(env_file.display().to_string()));
+    assert_eq!(v.env_file_error, None);
+    std::fs::remove_file(&env_file).unwrap();
+    let v = sb.view(&settings, &store, "box").unwrap();
+    assert!(v.env_file_error.is_some());
     assert!(sb
         .set_env_file("box", Some(dir.path().join("missing.env")))
         .is_err());
@@ -571,12 +528,11 @@ fn precedence_is_app_then_keys_then_env_file_then_sandbox_then_use_env() {
 fn prepare_puts_every_layer_into_the_config() {
     let req = NewAgentReq {
         agent: "claude".into(),
-        env: vec![input("OWN", Some("o"), false)],
         ..NewAgentReq::default()
     };
     let layers = EnvLayers {
         app: vec![("APP".into(), "a".into())],
-        sandbox: inputs_layer(&req.env).unwrap(),
+        sandbox: vec![("OWN".into(), "o".into())],
     };
     let p = crate::new_agent::prepare(&req, &|_| None, &[], false, &layers).unwrap();
     let env = &p.config.sandbox.env;
@@ -610,7 +566,7 @@ fn recreate_keeps_the_request_name_and_branch() {
         cpus: Some(4),
         memory_mb: Some(4096),
         headless_prompt: Some("do it".into()),
-        env: vec![input("X", Some("x"), false)],
+        picks: picking(&["0123456789abcdef"]),
         ..NewAgentReq::default()
     };
     let p = pane(PaneMode::Headless);
@@ -629,7 +585,11 @@ fn recreate_keeps_the_request_name_and_branch() {
         Some("nanosb/abc12345"),
         "same branch"
     );
-    assert!(req.env.is_empty(), "own variables come from the saved file");
+    assert_eq!(
+        req.picks,
+        EntryPicks::default(),
+        "picks come from the saved file"
+    );
     assert_eq!(req.env_file, Some(PathBuf::from("/tmp/e.env")));
 
     // No saved request (a sandbox made before it was saved): refused,
@@ -700,21 +660,6 @@ fn creation_reads_the_env_file_with_the_same_parser() {
     };
     let err = agent_env(&missing, &|_| None, &[], &EnvLayers::default()).unwrap_err();
     assert!(err.message.starts_with("could not read"), "{}", err.message);
-}
-
-#[test]
-fn record_created_refuses_a_variable_without_a_value() {
-    let dir = tempfile::tempdir().unwrap();
-    let sb = SandboxEnvStore::new(dir.path().to_path_buf());
-    let store = MemoryStore::default();
-    let req = NewAgentReq {
-        agent: "claude".into(),
-        env: vec![input("NOVALUE", None, true)],
-        ..NewAgentReq::default()
-    };
-    let err = sb.record_created(&store, "box", &req, 0).unwrap_err();
-    assert!(err.message.contains("type a value for NOVALUE"));
-    assert_eq!(store.get("sandbox:box:NOVALUE").unwrap(), None);
 }
 
 #[test]
@@ -898,38 +843,20 @@ fn recreate_refuses_a_project_that_is_not_a_git_repository() {
 }
 
 #[test]
-fn record_created_keeps_variables_saved_while_the_sandbox_started() {
+fn record_created_keeps_picks_saved_while_the_sandbox_started() {
     let dir = tempfile::tempdir().unwrap();
     let sb = SandboxEnvStore::new(dir.path().to_path_buf());
     let store = MemoryStore::default();
-    let req = NewAgentReq {
-        agent: "claude".into(),
-        env: vec![
-            input("REGION", Some("eu"), false),
-            input("SHARED", Some("from-sheet"), false),
-        ],
-        ..NewAgentReq::default()
-    };
-    // The create starts; the user saves variables in the Loading pane's panel.
+    let req = created_req(picking(&["0000000000000001"]));
+    // The create starts; the user changes the picks in the Loading pane's panel.
     let started = 1;
-    sb.set_var(&store, "box", &input("LATE", Some(SECRET), true))
-        .unwrap();
-    sb.set_var(&store, "box", &input("SHARED", Some("from-panel"), false))
-        .unwrap();
+    sb.set_picks("box", picking(&["0000000000000002"])).unwrap();
     sb.record_created(&store, "box", &req, started).unwrap();
     let file = sb.load("box").unwrap();
-    let names: Vec<&str> = file.vars.iter().map(|v| v.name.as_str()).collect();
-    assert_eq!(names, ["REGION", "LATE", "SHARED"]);
-    let shared = file.vars.iter().find(|v| v.name == "SHARED").unwrap();
     assert_eq!(
-        shared.value.as_deref(),
-        Some("from-panel"),
+        file.picks,
+        picking(&["0000000000000002"]),
         "the later save wins"
-    );
-    assert_eq!(
-        store.get("sandbox:box:LATE").unwrap().as_deref(),
-        Some(SECRET),
-        "its keychain value is kept"
     );
     assert!(file.pending, "the sandbox did not get them yet");
     assert!(file.request.is_some());
@@ -937,8 +864,7 @@ fn record_created_keeps_variables_saved_while_the_sandbox_started() {
     // A recreate that started before a later save leaves it pending.
     sb.mark_applied("box", u64::MAX).unwrap();
     assert!(!sb.load("box").unwrap().pending);
-    sb.set_var(&store, "box", &input("AGAIN", Some("1"), false))
-        .unwrap();
+    sb.set_picks("box", EntryPicks::default()).unwrap();
     sb.mark_applied("box", 1).unwrap();
     assert!(sb.load("box").unwrap().pending);
 }
@@ -1390,4 +1316,367 @@ fn stop_for_recreate_returns_moved_work_notes_for_the_notice() {
         format!("Recreating claude-1: {note}. The new sandbox resumes from its own branch.")
     );
     assert!(crate::commands::env::recreate_saved_notice("claude-1", &[]).is_none());
+}
+
+// ── Picks (store entries a sandbox uses) ──────────────────────────────────
+
+use crate::entry_store::{secret_account, Entry, EntryInput, EntryPicks, StoreKind};
+
+fn add_entry(
+    settings: &SettingsStore,
+    store: &MemoryStore,
+    kind: StoreKind,
+    name: &str,
+    variable: &str,
+    value: &str,
+    default: bool,
+) -> Entry {
+    crate::entry_store::save(
+        settings,
+        store,
+        kind,
+        EntryInput {
+            id: None,
+            name: name.into(),
+            variable: variable.into(),
+            value: Some(value.into()),
+            default,
+        },
+        &|_| Vec::new(),
+    )
+    .unwrap()
+}
+
+fn picking(ids: &[&str]) -> EntryPicks {
+    EntryPicks {
+        picked: ids.iter().map(|s| s.to_string()).collect(),
+        excluded: Vec::new(),
+    }
+}
+
+fn created_req(picks: EntryPicks) -> NewAgentReq {
+    NewAgentReq {
+        agent: "codex".into(),
+        picks,
+        ..NewAgentReq::default()
+    }
+}
+
+#[test]
+fn create_uses_defaults_then_provider_keys_then_picks() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    add_entry(&settings, &store, StoreKind::Env, "foo", "FOO", "1", true);
+    let work = add_entry(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        "work-openai",
+        "OPENAI_API_KEY",
+        "work",
+        false,
+    );
+    let req = created_req(picking(&[&work.id]));
+    let layers = crate::entry_store::layers(&settings, &store, &req.picks).unwrap();
+    let host = |k: &str| (k == "OPENAI_API_KEY").then(|| "host".to_string());
+    let env = agent_env(&req, &host, &[], &layers).unwrap();
+    assert_eq!(env.get("FOO").map(String::as_str), Some("1"));
+    assert_eq!(
+        env.get("OPENAI_API_KEY").map(String::as_str),
+        Some("work"),
+        "a picked entry beats the provider key"
+    );
+}
+
+#[test]
+fn default_loses_to_provider_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    add_entry(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        "d",
+        "OPENAI_API_KEY",
+        "d",
+        true,
+    );
+    let req = created_req(EntryPicks::default());
+    let layers = crate::entry_store::layers(&settings, &store, &req.picks).unwrap();
+    let host = |k: &str| (k == "OPENAI_API_KEY").then(|| "h".to_string());
+    let env = agent_env(&req, &host, &[], &layers).unwrap();
+    assert_eq!(env.get("OPENAI_API_KEY").map(String::as_str), Some("h"));
+}
+
+#[test]
+fn create_refuses_a_secret_entry_without_a_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let work = add_entry(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        "work-openai",
+        "OPENAI_API_KEY",
+        "work",
+        false,
+    );
+    store.remove(&secret_account(&work.id)).unwrap();
+    // `EnvLayers` has no `Debug` (it holds values), so no `unwrap_err`.
+    let Err(err) = crate::entry_store::layers(&settings, &store, &picking(&[&work.id])) else {
+        panic!("a secret without a value is refused");
+    };
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    assert_eq!(
+        err.message,
+        "work-openai has no value in the secret store — set it again on the Secrets page"
+    );
+}
+
+#[test]
+fn recreate_reads_saved_picks() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    let a = add_entry(&settings, &store, StoreKind::Env, "a", "A", "1", false);
+    let b = add_entry(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        "b",
+        "B",
+        SECRET,
+        false,
+    );
+    sb.record_created(&store, "box", &created_req(picking(&[&a.id])), 1)
+        .unwrap();
+    let file = sb.load("box").unwrap();
+    assert_eq!(file.picks, picking(&[&a.id]));
+    assert_eq!(file.version, 2);
+    let stored = file.request.clone().expect("request kept");
+    assert_eq!(
+        stored.picks,
+        EntryPicks::default(),
+        "picks live in the file"
+    );
+
+    // A change in the panel is saved and applies at the recreate.
+    sb.set_picks("box", picking(&[&a.id, &b.id])).unwrap();
+    let saved = sb.load("box").unwrap();
+    assert!(saved.pending);
+    let req = recreate_request("box", saved.request.clone(), None, None).unwrap();
+    assert_eq!(req.picks, EntryPicks::default());
+    let layers = crate::entry_store::layers(&settings, &store, &saved.picks).unwrap();
+    assert_eq!(
+        layers.sandbox,
+        vec![("A".into(), "1".into()), ("B".into(), SECRET.into())]
+    );
+    assert!(!files_text(dir.path()).contains(SECRET));
+}
+
+#[test]
+fn variable_change_refused_when_a_sandbox_would_get_it_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    let a = add_entry(&settings, &store, StoreKind::Env, "a", "X", "1", false);
+    let b = add_entry(&settings, &store, StoreKind::Env, "b", "Y", "2", false);
+    sb.set_picks("box", picking(&[&a.id, &b.id])).unwrap();
+    assert_eq!(sb.pickers_of(&b.id), vec!["box".to_string()]);
+    let err = sb
+        .save_entry(
+            &settings,
+            &store,
+            StoreKind::Env,
+            EntryInput {
+                id: Some(b.id.clone()),
+                name: "b".into(),
+                variable: "X".into(),
+                value: None,
+                default: false,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    assert!(err.message.contains("box"), "{}", err.message);
+}
+
+#[test]
+fn delete_marks_users_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    let a = add_entry(&settings, &store, StoreKind::Secret, "a", "A", "1", false);
+    sb.record_created(&store, "one", &created_req(picking(&[&a.id])), 1)
+        .unwrap();
+    sb.record_created(&store, "two", &created_req(EntryPicks::default()), 1)
+        .unwrap();
+    let two_before = std::fs::read(sb.path("two").unwrap()).unwrap();
+    assert_eq!(sb.users_of(&settings, &a.id), vec!["one".to_string()]);
+    sb.delete_entries(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        std::slice::from_ref(&a.id),
+    )
+    .unwrap();
+    assert!(sb.load("one").unwrap().pending);
+    assert_eq!(
+        std::fs::read(sb.path("two").unwrap()).unwrap(),
+        two_before,
+        "a sandbox that did not use it is unchanged"
+    );
+    assert!(crate::entry_store::list(&settings, StoreKind::Secret).is_empty());
+    assert_eq!(store.get(&secret_account(&a.id)).unwrap(), None);
+}
+
+#[test]
+fn edit_marks_users_changed_since_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    let a = add_entry(&settings, &store, StoreKind::Env, "a", "A", "1", false);
+    let d = add_entry(&settings, &store, StoreKind::Env, "d", "D", "1", true);
+    let started = a.changed_ms.max(d.changed_ms);
+    sb.record_created(&store, "box", &created_req(picking(&[&a.id])), started)
+        .unwrap();
+    assert!(
+        !sb.view(&settings, &store, "box")
+            .unwrap()
+            .changed_since_start
+    );
+    assert_eq!(sb.users_of(&settings, &d.id), vec!["box".to_string()]);
+    sb.save_entry(
+        &settings,
+        &store,
+        StoreKind::Env,
+        EntryInput {
+            id: Some(a.id.clone()),
+            name: "a".into(),
+            variable: "A".into(),
+            value: Some("2".into()),
+            default: false,
+        },
+    )
+    .unwrap();
+    let v = sb.view(&settings, &store, "box").unwrap();
+    assert!(v.changed_since_start);
+    assert!(!v.pending, "nothing about the sandbox's own choice changed");
+}
+
+#[test]
+fn v1_file_loads_with_empty_picks() {
+    let dir = tempfile::tempdir().unwrap();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    let store = MemoryStore::default();
+    store.set("sandbox:box:TOKEN", SECRET).unwrap();
+    let v1 = serde_json::json!({
+        "version": 1,
+        "vars": [
+            { "name": "TOKEN", "value": null, "secret": true },
+            { "name": "REGION", "value": "eu", "secret": false }
+        ],
+        "env_file": "/tmp/x.env",
+        "pending": true,
+        "changed_ms": 5,
+        "request": { "agent": "claude", "model": "m", "project": null, "branch": null,
+                     "name": null, "headless_prompt": null, "cpus": null, "memory_mb": null,
+                     "timeout_secs": null, "permissions": null, "use_env": [],
+                     "env_file": null, "image": null, "tag": null, "run_as_root": false,
+                     "env": [] }
+    });
+    let path = sb.path("box").unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bytes = serde_json::to_vec_pretty(&v1).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let file = sb.load("box").unwrap();
+    assert_eq!(file.picks, EntryPicks::default());
+    assert_eq!(file.env_file, Some(PathBuf::from("/tmp/x.env")));
+    assert!(file.pending);
+    assert_eq!(file.changed_ms, 5);
+    assert_eq!(file.request.unwrap().model.as_deref(), Some("m"));
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        bytes,
+        "loading never rewrites"
+    );
+    assert_eq!(sb.secret_accounts(), vec!["sandbox:box:TOKEN".to_string()]);
+    // Marking it pending (an entry it used was deleted) keeps its `vars`
+    // for the migration.
+    let settings = settings_in(dir.path());
+    let d = add_entry(&settings, &store, StoreKind::Env, "d", "D", "1", true);
+    sb.mark_users_pending(&settings, std::slice::from_ref(&d.id))
+        .unwrap();
+    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(raw["vars"].as_array().map(Vec::len), Some(2));
+    assert_eq!(raw["version"], 1);
+    assert_eq!(raw["pending"], true);
+    assert!(raw["changed_ms"].as_u64().unwrap() > 5);
+    // A sandbox that is gone takes its old secret values along.
+    sb.forget(&store, "box").unwrap();
+    assert_eq!(store.get("sandbox:box:TOKEN").unwrap(), None);
+    // So does a leftover replaced by a new sandbox of the same name.
+    std::fs::write(&path, &bytes).unwrap();
+    store.set("sandbox:box:TOKEN", SECRET).unwrap();
+    sb.record_created(&store, "box", &created_req(EntryPicks::default()), 1)
+        .unwrap();
+    assert_eq!(store.get("sandbox:box:TOKEN").unwrap(), None);
+    assert_eq!(sb.load("box").unwrap().version, 2);
+}
+
+#[test]
+fn sandbox_view_lists_every_entry_with_what_the_sandbox_uses() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    let d = add_entry(&settings, &store, StoreKind::Env, "d", "D", "dv", true);
+    let s = add_entry(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        "s",
+        "S",
+        SECRET,
+        false,
+    );
+    let gone = add_entry(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        "gone",
+        "G",
+        "x",
+        false,
+    );
+    store.remove(&secret_account(&gone.id)).unwrap();
+    sb.set_picks("box", picking(&[&s.id])).unwrap();
+    let v = sb.view(&settings, &store, "box").unwrap();
+    let json = serde_json::to_string(&v).unwrap();
+    assert!(!json.contains(SECRET), "{json}");
+    let rows: Vec<(&str, StoreKind, bool, bool, bool)> = v
+        .entries
+        .iter()
+        .map(|r| (r.name.as_str(), r.kind, r.default, r.ticked, r.missing))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("s", StoreKind::Secret, false, true, false),
+            ("gone", StoreKind::Secret, false, false, true),
+            ("d", StoreKind::Env, true, true, false),
+        ]
+    );
+    assert_eq!(v.entries[0].value, None);
+    assert_eq!(v.entries[2].value.as_deref(), Some("dv"));
+    assert_eq!(v.entries[2].id, d.id);
+    assert!(v.pending);
+    assert!(!v.changed_since_start, "never started from the desktop");
 }
