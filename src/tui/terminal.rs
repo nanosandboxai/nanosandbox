@@ -469,8 +469,19 @@ pub async fn connect_exec_pty_resume(
     // writer shuts the socket down, which unblocks a reader still waiting.
     let (input_tx, input_rx) = mpsc::unbounded_channel::<PtyInput>();
     {
-        let input_tx = input_tx.clone();
+        // Queues `Shutdown` when the forwarder ends for any reason, including
+        // being cancelled by a runtime shutdown before it saw the channels
+        // close. Without it the writer never shuts the socket, the reader
+        // stays blocked, and dropping the runtime waits on both forever.
+        struct ShutdownOnDrop(mpsc::UnboundedSender<PtyInput>);
+        impl Drop for ShutdownOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.send(PtyInput::Shutdown);
+            }
+        }
+        let guard = ShutdownOnDrop(input_tx.clone());
         tokio::spawn(async move {
+            let input_tx = &guard.0;
             loop {
                 let item = tokio::select! {
                     biased;
@@ -482,7 +493,6 @@ pub async fn connect_exec_pty_resume(
                     return;
                 }
             }
-            let _ = input_tx.send(PtyInput::Shutdown);
         });
     }
     tokio::task::spawn_blocking(move || run_pty_writer(writer, input_rx));
