@@ -426,6 +426,15 @@ fn handle(
             Ok(()) => ack_ok(stream),
             Err(e) => send_volume_error(stream, e),
         },
+        #[cfg(windows)]
+        Request::MountAdd(spec) => match mount_add(ctx, &spec.mount) {
+            Ok(()) => ack_ok(stream),
+            Err((code, msg)) => {
+                send_error(stream, code, msg);
+                Ok(())
+            }
+        },
+        #[cfg(not(windows))]
         Request::MountAdd(_) => unsupported(
             stream,
             "live mounts are not supported by this engine; declare mounts at create time",
@@ -470,6 +479,104 @@ fn handle(
             Ok(())
         }
     }
+}
+
+/// Windows `mount_add`: the VM driver shares `<sandbox dir>\hot` at
+/// `/.nanosb/hot` from boot. A live bind mount links the host path into it
+/// with a directory junction (no privilege needed; virtio-fs follows it) and
+/// bind-mounts the link at the target in the guest over the exec channel.
+/// A tmpfs mount is made in the guest directly. Disk images cannot be added
+/// live (no block-device hotplug).
+#[cfg(windows)]
+fn mount_add(
+    ctx: &Ctx,
+    m: &nanosb_protocol::MountSpec,
+) -> std::result::Result<(), (nanosb_protocol::ErrorCode, String)> {
+    use nanosb_protocol::ErrorCode as C;
+    let bad = |msg: String| (C::BadRequest, msg);
+    let target = m.guest_path.as_str();
+    if !target.starts_with('/') {
+        return Err(bad(format!(
+            "mount target must be an absolute guest path: {target:?}"
+        )));
+    }
+    if m.disk_image.is_some() {
+        return Err((
+            C::Unsupported,
+            "disk images cannot be attached to a running sandbox; declare them at create time"
+                .into(),
+        ));
+    }
+    let client = exec_client(ctx).with_io_timeout(Duration::from_secs(30));
+    let run = |cmd: &str, args: &[&str]| -> std::result::Result<(), (C, String)> {
+        match client.exec(cmd, args) {
+            Ok(r) if r.exit_code == 0 => Ok(()),
+            Ok(r) => Err((
+                C::Internal,
+                format!("{cmd} {}: {}", args.join(" "), r.stderr.trim()),
+            )),
+            Err(e) => Err((C::InvalidState, format!("exec channel: {e}"))),
+        }
+    };
+    let tmpfs = m.tmpfs || matches!(m.mount_type, nanosb_protocol::MountType::Tmpfs);
+    if tmpfs {
+        run("mkdir", &["-p", target])?;
+        let opts = if m.readonly { "ro" } else { "rw" };
+        return run("mount", &["-t", "tmpfs", "-o", opts, "tmpfs", target]);
+    }
+    let host = std::fs::canonicalize(&m.host_path)
+        .map_err(|e| bad(format!("mount source {}: {e}", m.host_path)))?;
+    let (dir, file) = if host.is_file() {
+        let name = host
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| bad(format!("mount source {}", host.display())))?;
+        (
+            host.parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_default(),
+            Some(name),
+        )
+    } else {
+        (host.clone(), None)
+    };
+    // `mklink` wants a plain drive path, not the `\\?\` form.
+    let dir_s = dir.to_string_lossy().to_string();
+    let dir_s = dir_s.strip_prefix(r"\\?\").unwrap_or(&dir_s).to_string();
+    let hot = ctx.sandbox_dir.join("hot");
+    std::fs::create_dir_all(&hot).map_err(|e| (C::Io, format!("{}: {e}", hot.display())))?;
+    let n = std::fs::read_dir(&hot).map(|d| d.count()).unwrap_or(0);
+    let link_name = format!("m{n}");
+    let st = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(hot.join(&link_name))
+        .arg(&dir_s)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|e| (C::Io, format!("mklink: {e}")))?;
+    if !st.success() {
+        return Err((C::Io, format!("mklink /J {link_name} -> {dir_s} failed")));
+    }
+    let source = match &file {
+        Some(name) => format!("/.nanosb/hot/{link_name}/{name}"),
+        None => format!("/.nanosb/hot/{link_name}"),
+    };
+    match &file {
+        Some(_) => {
+            let parent = target.rsplit_once('/').map(|(p, _)| p).unwrap_or("/");
+            run(
+                "mkdir",
+                &["-p", if parent.is_empty() { "/" } else { parent }],
+            )?;
+            run("touch", &[target])?;
+        }
+        None => run("mkdir", &["-p", target])?,
+    }
+    run("mount", &["-o", "bind", &source, target])?;
+    if m.readonly {
+        run("mount", &["-o", "remount,bind,ro", target])?;
+    }
+    Ok(())
 }
 
 fn ack_ok(stream: &mut LocalStream) -> std::io::Result<()> {

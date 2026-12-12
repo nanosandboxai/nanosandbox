@@ -375,6 +375,11 @@ fn workspace_mounts(
     extra
 }
 
+/// The share `mount_add` links live mounts into (the supervisor's
+/// `<sandbox dir>\hot`).
+const HOT_TAG: &str = "nanosb-hot";
+const HOT_GUEST_DIR: &str = "/.nanosb/hot";
+
 /// The agent copy `exec-agent boot` keeps in the guest's tmpfs (`/.nanosb`).
 const GUEST_RELAY_AGENT: &str = "/.nanosb/exec-agent";
 
@@ -694,7 +699,25 @@ impl WhpRuntime {
             ws.bundle_host()?;
             spec.env.insert("NANOSB_WORKSPACE".into(), ws.guest_plan());
         }
-        let extra_mounts = workspace_mounts(&config, sb.workspace.as_deref(), extra_mounts);
+        let mut extra_mounts = workspace_mounts(&config, sb.workspace.as_deref(), extra_mounts);
+        // Live mounts (`mount_add`) link host dirs into this share with
+        // junctions; links of an earlier boot are gone in the guest, so
+        // they go here too (removing a junction leaves its target alone).
+        if let Some(dir) = &config.disk_dir {
+            let hot = dir.join("hot");
+            if let Ok(entries) = std::fs::read_dir(&hot) {
+                for e in entries.flatten() {
+                    let _ = std::fs::remove_dir(e.path());
+                }
+            }
+            std::fs::create_dir_all(&hot)?;
+            extra_mounts.push(ExtraMount {
+                tag: HOT_TAG.into(),
+                host_path: hot.to_string_lossy().into_owned(),
+                target: HOT_GUEST_DIR.into(),
+                readonly: false,
+            });
+        }
         let layout = mount_layout(&config.mounts, &extra_mounts)?;
         spec.disks = vec![Disk::raw(sb.base.clone(), true), Disk::raw(rw_disk, false)];
         spec.disks.extend(layout.disks);
