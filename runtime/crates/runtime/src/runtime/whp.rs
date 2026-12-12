@@ -177,8 +177,33 @@ fn guest_env(config: &SandboxConfig, tty: bool) -> BTreeMap<String, String> {
     env
 }
 
+/// The WHP support files (libkrun, its kernel, the guest init) missing from
+/// the deps dir, or `None` when all are there.
+pub fn missing_support_files() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = deps_dir(&exe);
+    let missing: Vec<&str> = [
+        nanosb_win_vmm::spec::KRUN_DLL,
+        nanosb_win_vmm::spec::KRUNFW_DLL,
+        nanosb_win_vmm::spec::KRUN_INIT,
+    ]
+    .into_iter()
+    .filter(|f| !dir.join(f).is_file())
+    .collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "WHP support files missing from {} (set NANOSB_DEPS_DIR): {}",
+            dir.display(),
+            missing.join(", ")
+        )
+    })
+}
+
 impl WhpRuntime {
     pub fn new() -> Result<Self> {
+        if let Some(msg) = missing_support_files() {
+            return Err(Error::UnsupportedPlatform { platform: msg });
+        }
         let boot_exe = std::env::current_exe()?;
         let deps_dir = deps_dir(&boot_exe);
         Ok(Self {

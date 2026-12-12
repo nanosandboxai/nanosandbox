@@ -65,6 +65,8 @@ fn start_helper(tag: &str) -> (Helper, Connection) {
         .arg("--socket")
         .arg(&socket)
         .env("NANOSB_HOME", dir.join("home"))
+        // No WHP support files: the helper has no VM driver to offer.
+        .env("NANOSB_DEPS_DIR", dir.join("no-deps"))
         .spawn()
         .expect("spawn nanosb-runtime");
     let mut helper = Helper { child, dir };
@@ -152,20 +154,14 @@ fn helper_answers_hello_on_a_named_pipe() {
     spec.name = Some("win-hello".into());
     let (code, message) = error_code(conn.call(&Request::Create(Box::new(CreateRequest { spec }))));
     assert_eq!(code, ErrorCode::Unsupported, "{message}");
-    assert!(
-        message.contains("no VM driver for Windows yet"),
-        "{message}"
-    );
+    assert!(message.contains("WHP support files missing"), "{message}");
 
     // So does a proxied verb that acts on a running guest.
     let mut exec = ExecRequest::new("true");
     exec.name = Some("win-hello".into());
     let (code, message) = error_code(conn.call(&Request::Exec(Box::new(exec))));
     assert_eq!(code, ErrorCode::Unsupported, "{message}");
-    assert!(
-        message.contains("no VM driver for Windows yet"),
-        "{message}"
-    );
+    assert!(message.contains("WHP support files missing"), "{message}");
 }
 
 #[test]

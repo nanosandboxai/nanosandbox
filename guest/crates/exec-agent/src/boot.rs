@@ -131,13 +131,7 @@ mod linux {
         )?;
         step(
             &format!("mount {lower} on {LOWER}"),
-            mount(
-                lower,
-                LOWER,
-                Some("ext4"),
-                libc::MS_RDONLY,
-                Some("noload"),
-            ),
+            mount(lower, LOWER, Some("ext4"), libc::MS_RDONLY, Some("noload")),
         )?;
         step(
             &format!("mount {rw} on {RW}"),
@@ -164,7 +158,9 @@ mod linux {
             let target = format!("{ROOT}{dir}");
             step(&format!("mkdir {target}"), mkdir_p(&target))?;
             if let Err(e) = mount(dir, &target, None, libc::MS_MOVE, None) {
-                diag(&format!("exec-agent: move {dir}: {e}; mounting a fresh {fstype}"));
+                diag(&format!(
+                    "exec-agent: move {dir}: {e}; mounting a fresh {fstype}"
+                ));
                 step(
                     &format!("mount {fstype} on {target}"),
                     mount(fstype, &target, Some(fstype), 0, None),
@@ -205,10 +201,7 @@ mod linux {
     /// Make ROOT the root: move it over `/` (as switch_root does) and chroot
     /// into it. Falls back to a plain chroot if the move is refused.
     fn switch_root() -> Result<(), String> {
-        step(
-            &format!("chdir {ROOT}"),
-            std::env::set_current_dir(ROOT),
-        )?;
+        step(&format!("chdir {ROOT}"), std::env::set_current_dir(ROOT))?;
         if mount(".", "/", None, libc::MS_MOVE, None).is_ok() {
             step("chroot .", chroot("."))?;
         } else {

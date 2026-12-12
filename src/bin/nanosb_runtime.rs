@@ -109,12 +109,13 @@ fn capabilities() -> Vec<Capability> {
         Capability::Restart,
         Capability::Wait,
     ];
-    // Without a VM driver (Windows, for now) no sandbox can be created or
-    // run, so only capabilities whose verbs the helper serves locally are
-    // advertised: lifecycle (list/get/ping; create/start answer
-    // `unsupported`), handles (labelled, paginated list/get), volumes (served
-    // by the helper itself) and wait (answered from the on-disk state).
-    if cfg!(unix) {
+    // Without a VM driver (a Windows host without WHP support files) no
+    // sandbox can be created or run, so only capabilities whose verbs the
+    // helper serves locally are advertised: lifecycle (list/get/ping;
+    // create/start answer `unsupported`), handles (labelled, paginated
+    // list/get), volumes (served by the helper itself) and wait (answered
+    // from the on-disk state).
+    if cfg!(unix) || driver_unavailable().is_none() {
         all
     } else {
         all.into_iter()

@@ -106,14 +106,19 @@ pub async fn validate_runtime_prerequisites_detailed() -> ValidationResult {
         validate_macos_detailed().await
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
     {
         let mut result = ValidationResult::default();
-        result.add_error(
-            "vm-driver",
-            "Platform not supported: no VM driver for Windows yet",
-            None,
-        );
+        if let Some(msg) = super::missing_support_files() {
+            result.add_error("vm-driver", &msg, None);
+        }
+        result
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let mut result = ValidationResult::default();
+        result.add_error("vm-driver", "Platform not supported", None);
         result
     }
 }
