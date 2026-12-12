@@ -330,7 +330,7 @@ fn new_secret_needs_a_value() {
 }
 
 #[test]
-fn variable_change_refused_when_a_user_would_get_it_twice() {
+fn variable_change_refused_when_a_sandbox_would_pick_it_twice() {
     let dir = tempfile::tempdir().unwrap();
     let settings = settings_in(dir.path());
     let store = MemoryStore::default();
@@ -350,7 +350,8 @@ fn variable_change_refused_when_a_user_would_get_it_twice() {
         &no_users,
     )
     .unwrap();
-    let users = |id: &str| -> Vec<String> {
+    // sb-1 picks both a (X_KEY) and b (Y_KEY).
+    let pickers = |id: &str| -> Vec<String> {
         if id == a.id || id == b.id {
             vec!["sb-1".into()]
         } else {
@@ -365,7 +366,7 @@ fn variable_change_refused_when_a_user_would_get_it_twice() {
             id: Some(b.id.clone()),
             ..input("b", "X_KEY", None, false)
         },
-        &users,
+        &pickers,
     )
     .unwrap_err();
     assert_eq!(err.code, ApiErrorCode::Conflict);
@@ -664,4 +665,172 @@ fn users_may_read_the_settings_while_saving() {
         &users,
     )
     .unwrap();
+}
+
+#[test]
+fn editing_a_picked_entry_onto_a_defaults_variable_is_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    // D is a default for X_KEY (every sandbox uses it); sb-1 picks P (Y_KEY).
+    let d = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        input("d", "X_KEY", Some("1"), true),
+        &no_users,
+    )
+    .unwrap();
+    let p = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        input("p", "Y_KEY", Some("2"), false),
+        &no_users,
+    )
+    .unwrap();
+    let pickers = |id: &str| -> Vec<String> {
+        if id == p.id {
+            vec!["sb-1".into()]
+        } else {
+            Vec::new()
+        }
+    };
+    let next = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        EntryInput {
+            id: Some(p.id.clone()),
+            ..input("p", "X_KEY", None, false)
+        },
+        &pickers,
+    )
+    .unwrap();
+    assert_eq!(next.variable, "X_KEY");
+    // For sb-1 the pick now wins over the default.
+    let s = settings.get();
+    let picks = EntryPicks {
+        picked: vec![p.id.clone()],
+        excluded: vec![],
+    };
+    let eff = effective(&s.env.entries, &s.secrets.entries, &picks);
+    assert!(eff.defaults.is_empty());
+    assert_eq!(ids(&eff.picked), vec![p.id.clone()]);
+    assert!(d.default);
+}
+
+#[test]
+fn turning_an_entry_into_a_default_while_another_is_picked_is_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let picked = save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        input("work", "OPENAI_API_KEY", Some("w"), false),
+        &no_users,
+    )
+    .unwrap();
+    let other = save(
+        &settings,
+        &store,
+        StoreKind::Env,
+        input("home", "OPENAI_API_KEY", Some("h"), false),
+        &no_users,
+    )
+    .unwrap();
+    let pickers = |id: &str| -> Vec<String> {
+        if id == picked.id {
+            vec!["sb-1".into()]
+        } else {
+            Vec::new()
+        }
+    };
+    let next = save(
+        &settings,
+        &store,
+        StoreKind::Env,
+        EntryInput {
+            id: Some(other.id.clone()),
+            ..input("home", "OPENAI_API_KEY", None, true)
+        },
+        &pickers,
+    )
+    .unwrap();
+    assert!(next.default);
+    // sb-1 keeps its pick; the new default is dropped there.
+    let s = settings.get();
+    let picks = EntryPicks {
+        picked: vec![picked.id.clone()],
+        excluded: vec![],
+    };
+    let eff = effective(&s.env.entries, &s.secrets.entries, &picks);
+    assert!(eff.defaults.is_empty());
+    assert_eq!(ids(&eff.picked), vec![picked.id.clone()]);
+}
+
+#[test]
+fn delete_removes_every_value_and_names_each_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = FailingRemove::default();
+    let mut made = Vec::new();
+    for name in ["a", "b", "c"] {
+        made.push(
+            save(
+                &settings,
+                &store,
+                StoreKind::Secret,
+                input(
+                    name,
+                    &format!("{}_KEY", name.to_uppercase()),
+                    Some("v"),
+                    false,
+                ),
+                &no_users,
+            )
+            .unwrap(),
+        );
+    }
+    // The first and the last value can't be removed.
+    *store.refuse.lock().unwrap() = vec![secret_account(&made[0].id), secret_account(&made[2].id)];
+    let ids: Vec<String> = made.iter().map(|e| e.id.clone()).collect();
+    let err = delete(&settings, &store, StoreKind::Secret, &ids).unwrap_err();
+    assert_eq!(err.code, ApiErrorCode::Conflict);
+    assert!(
+        err.message.contains("a (") && err.message.contains("c ("),
+        "{}",
+        err.message
+    );
+    assert!(!err.message.contains("b ("), "{}", err.message);
+    assert!(list(&settings, StoreKind::Secret).is_empty());
+    // The one in between was still removed.
+    assert_eq!(store.get(&secret_account(&made[1].id)).unwrap(), None);
+}
+
+/// A [`MemoryStore`] whose `remove` fails for the listed accounts.
+#[derive(Default)]
+struct FailingRemove {
+    inner: MemoryStore,
+    refuse: std::sync::Mutex<Vec<String>>,
+}
+
+impl SecretStore for FailingRemove {
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        self.inner.get(key)
+    }
+    fn set(&self, key: &str, value: &str) -> Result<(), String> {
+        self.inner.set(key, value)
+    }
+    fn remove(&self, key: &str) -> Result<bool, String> {
+        if self.refuse.lock().unwrap().iter().any(|k| k == key) {
+            return Err("locked".into());
+        }
+        self.inner.remove(key)
+    }
+    fn label(&self) -> &'static str {
+        "failing store"
+    }
 }

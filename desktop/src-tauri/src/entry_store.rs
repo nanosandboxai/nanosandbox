@@ -269,16 +269,21 @@ pub fn rows(
 ///
 /// Refused (`Conflict`): an invalid name or variable, a name its store
 /// already has, a second default for a variable (naming the first), a new
-/// entry without a value, or a Variable change that would give a sandbox
-/// two entries for one variable (`users(id)` names the sandboxes using an
-/// entry). A Secret value is written to the secret store before
-/// `settings.json`; a failed settings write undoes it.
+/// entry without a value, or a Variable change that would make a sandbox
+/// pick two entries for one variable. `pickers(id)` names the sandboxes
+/// whose `picks.picked` holds `id` (defaults are not counted: a pick wins
+/// over a default for its variable, so editing a picked entry onto a
+/// variable a default sets, or turning an entry into a default that some
+/// sandbox replaces with a pick, is allowed). It is called before the
+/// settings lock is taken, so it may read the settings. A Secret value is
+/// written to the secret store before `settings.json`; a failed settings
+/// write undoes it.
 pub fn save(
     settings: &SettingsStore,
     store: &dyn SecretStore,
     kind: StoreKind,
     input: EntryInput,
-    users: &dyn Fn(&str) -> Vec<String>,
+    pickers: &dyn Fn(&str) -> Vec<String>,
 ) -> Result<Entry, ApiError> {
     check_entry_name(&input.name).map_err(conflict)?;
     check_name(&input.variable).map_err(conflict)?;
@@ -289,10 +294,10 @@ pub fn save(
         return Err(conflict(format!("type a value for {}", input.name)));
     }
 
-    // What the secret store held before, to undo a failed save.
-    // Who uses what, asked before the settings lock is taken (`users` may
-    // read the settings itself): only for an edit that changes the Variable.
-    let mut used: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // Who picks what, asked before the settings lock is taken (`pickers`
+    // may read the settings itself): only for an edit that changes the
+    // Variable.
+    let mut picked_by: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if let Some(id) = &input.id {
         let s = settings.get();
         let all: Vec<&Entry> = s.env.entries.iter().chain(&s.secrets.entries).collect();
@@ -304,11 +309,13 @@ pub fn save(
                 .iter()
                 .filter(|e| &e.id == id || e.variable == input.variable)
             {
-                used.insert(e.id.clone(), users(&e.id));
+                picked_by.insert(e.id.clone(), pickers(&e.id));
             }
         }
     }
-    let users_of = |id: &str| used.get(id).cloned().unwrap_or_default();
+    let pickers_of = |id: &str| picked_by.get(id).cloned().unwrap_or_default();
+
+    // What the secret store held before, to undo a failed save.
 
     let mut undo: Option<(String, Option<String>)> = None;
     let mut saved: Option<Entry> = None;
@@ -347,15 +354,15 @@ pub fn save(
         let old = current.map(|i| list[i].clone());
         if let Some(old) = &old {
             if old.variable != input.variable {
-                let mine: BTreeSet<String> = users_of(&old.id).into_iter().collect();
+                let mine: BTreeSet<String> = pickers_of(&old.id).into_iter().collect();
                 for other in others().filter(|e| e.variable == input.variable) {
-                    let both: Vec<String> = users_of(&other.id)
+                    let both: Vec<String> = pickers_of(&other.id)
                         .into_iter()
                         .filter(|u| mine.contains(u))
                         .collect();
                     if !both.is_empty() {
                         return Err(conflict(format!(
-                            "{} would get {} twice ({} and {}); untick one there first",
+                            "{} would pick {} twice ({} and {}); untick one there first",
                             both.join(", "),
                             input.variable,
                             other.name,
@@ -488,13 +495,21 @@ pub fn delete(
         Ok(entries_patch(kind, &keep))
     })?;
     if kind == StoreKind::Secret {
-        for e in &gone {
-            store.remove(&secret_account(&e.id)).map_err(|err| {
-                conflict(format!(
-                    "{} was deleted, but its stored value was not: {err}",
-                    e.name
-                ))
-            })?;
+        // Every value, even after a failure; each failure is named.
+        let failed: Vec<String> = gone
+            .iter()
+            .filter_map(|e| {
+                store
+                    .remove(&secret_account(&e.id))
+                    .err()
+                    .map(|err| format!("{} ({err})", e.name))
+            })
+            .collect();
+        if !failed.is_empty() {
+            return Err(conflict(format!(
+                "deleted, but these stored values were not: {}",
+                failed.join(", ")
+            )));
         }
     }
     Ok(())
