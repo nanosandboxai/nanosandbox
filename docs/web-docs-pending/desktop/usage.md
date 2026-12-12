@@ -295,8 +295,8 @@ libkrunfw.5.dylib could not be loaded.") and the log opens, with *Retry*
 *Show log* and *Close pane*.
 
 A pane whose sandbox is not running — it stopped, failed, or the app was
-reopened after it stopped — says so (*Stopped*, or *Failed* with the reason)
-and offers *Start* (starts it again; the steps show as above — only when it
+reopened after it stopped — says so (*Stopped*, or *Failed* with the reason,
+centred in the pane) and offers *Start* (starts it again; the steps show as above — only when it
 can be: a sandbox whose project clone is gone is recreated instead), *Recreate*
 (when the sandbox can be recreated; asks first), *Show log* and *Close
 pane*. Its menu offers *Start* instead of *Reconnect*. The pane's header

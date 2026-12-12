@@ -1543,11 +1543,15 @@ failed create saved any, as a recreate does; a folder is simply used
 again. After a relaunch the request is no longer known and Retry says to
 create it again from New sandbox. Its
 log, empty, says "The sandbox didn't start, so there is no boot log.". The
-state view is one centred column at most 560 px wide: the heading (the state
+state view is centred in the pane. With steps listed, the heading (the state
 word — *Could not start*, *Failed* in the error colour, or *Stopped* — not a
-step, so no step icon), the steps with their icons, the reason, the actions
-and the log share one left edge and one width; text wraps inside it and the
-log scrolls in its box below, without moving the rest. A VM
+step, so no step icon), the steps with their icons, the reason and the
+actions share one column as wide as its content (at most 560 px; a running
+step's changing detail never widens it), the steps left-aligned in it. With
+no steps (a stopped sandbox, a start that failed before any step) the
+heading, the reason and the actions are centred on the line. Text wraps
+inside the column; the log scrolls in its own centred box below (at most
+560 px), without moving the rest. A VM
 failure reads "The VM could not start: libkrunfw.5.dylib could not be
 loaded." (or "The VM stopped before the sandbox was ready.").
 

@@ -342,13 +342,30 @@ describe("the centred start-up view", () => {
     const logRow = view?.querySelector(".logrow");
     // Three rows: the steps in the middle, the log in the last; the same
     // structure whether the log is shown or not (no jump on toggle).
-    expect([...(view?.children ?? [])].map((c) => c.className)).toEqual(["steps startup", "logrow"]);
+    expect([...(view?.children ?? [])].map((c) => [...c.classList].join(" "))).toEqual(["steps startup", "logrow"]);
     logButton(el)?.click();
     await vi.waitFor(() => expect(logRow?.querySelector(".bootlog")).not.toBeNull());
     expect(steps?.querySelector(".bootlog")).toBeNull();
     expect(el.shadowRoot?.querySelector(".loading.centred .startup")).toBe(steps);
     const css = (NsbPane as unknown as { styles: { cssText: string } }).styles.cssText;
     expect(css).toMatch(/\.loading\.centred\s*\{[^}]*grid-template-rows:\s*minmax\(0, 1fr\) minmax\(0, auto\) minmax\(0, 1fr\)/);
+  });
+});
+
+describe("the state view's alignment", () => {
+  it("centres_a_view_without_steps_and_sizes_one_with_steps_to_its_content", async () => {
+    const withSteps = await mount(pane());
+    const column = withSteps.shadowRoot?.querySelector(".startup");
+    expect(column?.querySelector(".st")).not.toBeNull();
+    expect(column?.classList.contains("bare")).toBe(false);
+    const stopped = await mount(pane({ status: { kind: "Stopped", code: 0, failed: false, reason: null, startable: true }, startup: null }));
+    const bare = stopped.shadowRoot?.querySelector(".startup");
+    expect(bare?.querySelector(".st")).toBeNull();
+    expect(bare?.classList.contains("bare")).toBe(true);
+    const css = (NsbPane as unknown as { styles: { cssText: string } }).styles.cssText;
+    expect(css).toMatch(/\.startup\s*\{[^}]*width:\s*fit-content;[^}]*max-width:\s*min\(560px, 100%\)/);
+    expect(css).toMatch(/\.startup\.bare\s*\{[^}]*text-align:\s*center/);
+    expect(css).toMatch(/\.startup\.bare \.foot\s*\{[^}]*justify-content:\s*center/);
   });
 });
 

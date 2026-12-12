@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
+import { classMap } from "lit/directives/class-map.js";
 import { boxSizing } from "../styles/shared";
 import { shortcut } from "../keymap";
 import { KeyHints, keyHint, withHint } from "../key-hints";
@@ -293,7 +294,7 @@ export class NsbPane extends LitElement {
     .centred > .startup {
       grid-row: 2;
     }
-    /* One centred column for the heading, steps, reason, actions and log: same left edge, same width. */
+    /* The log opens below the block in a centred column at most 560 px wide. */
     .logrow {
       grid-row: 3;
       align-self: start;
@@ -328,8 +329,11 @@ export class NsbPane extends LitElement {
     }
     /* Start-up steps: icon · label · time, the running step's detail and pull bar under it. */
     /* The list scrolls when the pane is short; the error, Show log and the log stay in view. */
+    /* With steps: a column as wide as its content (at most 560 px), centred, the steps left-aligned in it. */
     .startup {
-      width: min(560px, 100%);
+      width: fit-content;
+      min-width: min(320px, 100%);
+      max-width: min(560px, 100%);
       max-height: 100%;
       min-height: 0;
       display: flex;
@@ -346,6 +350,14 @@ export class NsbPane extends LitElement {
     .startup .foot {
       flex: none;
     }
+    /* No steps (a stopped sandbox, a start that failed before any step): heading, reason and actions centred. */
+    .startup.bare {
+      width: min(560px, 100%);
+      text-align: center;
+    }
+    .startup.bare .foot {
+      justify-content: center;
+    }
     .startup .st {
       display: grid;
       grid-template-columns: 16px minmax(0, 1fr) auto;
@@ -360,6 +372,8 @@ export class NsbPane extends LitElement {
     }
     .startup .det {
       grid-column: 2 / 4;
+      /* A running step's detail changes as it runs: it never widens the column. */
+      contain: inline-size;
       color: var(--text-muted);
       font: 11px/16px var(--mono);
       white-space: nowrap;
@@ -788,7 +802,10 @@ export class NsbPane extends LitElement {
   /**
    * The start-up steps (done ones, the running one; steps still to come are
    * not listed) and, for a failed create or a stopped sandbox, what
-   * happened with its actions. Centred; the log opens below without moving it.
+   * happened with its actions. Centred: with steps, a column as wide as its
+   * content (≤ 560 px) with the steps left-aligned in it; without steps, the
+   * heading, reason and actions centred on the line. The log opens below
+   * without moving it.
    */
   private renderStartup(pane: Pane) {
     const steps = visibleSteps(pane.startup?.steps ?? []);
@@ -796,7 +813,7 @@ export class NsbPane extends LitElement {
     const stateView = showsStateView(pane);
     const failed = createFailed(pane) || (pane.status.kind === "Stopped" && pane.status.failed);
     return html`<div class="loading centred" role="status">
-      <div class="steps startup">
+      <div class="steps startup ${classMap({ bare: steps.length === 0 })}">
         ${stateView
           ? html`<div class="head ${failed ? "fail" : ""}" role="heading" aria-level="3">${stateHeadline(pane)}</div>`
           : nothing}
