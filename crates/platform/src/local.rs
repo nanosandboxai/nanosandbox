@@ -58,9 +58,10 @@ mod tests {
         let path = dir.path().join("a.sock");
         let _l = LocalListener::bind(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        let err = LocalStream::connect(&path)
-            .err()
-            .expect("connect must fail");
+        let err = match LocalStream::connect(&path) {
+            Ok(_) => panic!("connect must fail"),
+            Err(e) => e,
+        };
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
     }
 

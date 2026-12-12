@@ -1923,6 +1923,7 @@ mod tests {
     }
 
     /// Whether `pid` is a zombie (exited but not yet reaped), via `ps`.
+    #[cfg(unix)]
     fn is_zombie(pid: i32) -> bool {
         let out = std::process::Command::new("ps")
             .args(["-o", "state=", "-p", &pid.to_string()])
