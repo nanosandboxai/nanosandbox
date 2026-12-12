@@ -195,10 +195,10 @@ describe("toolbar", () => {
     expect(root?.querySelector(".bell")?.getAttribute("aria-label")).toBe("Notifications (2 unread)");
     root?.querySelector<HTMLButtonElement>(".bell")?.click();
     await bell?.updateComplete;
-    // Newest first; opening marks them read.
-    const notes = [...(root?.querySelectorAll(".n") ?? [])].map((n) => [n.className, n.querySelector("p")?.textContent, n.querySelector(".d")?.textContent, n.querySelector("code")?.textContent]);
+    // Cards, newest first (an error waits on the user: accent rail); opening marks them read.
+    const notes = [...(root?.querySelectorAll(".n") ?? [])].map((n) => [n.className.trim(), n.querySelector("p")?.textContent, n.querySelector(".d")?.textContent, n.querySelector("code")?.textContent]);
     expect(notes).toEqual([
-      ["n error", "Could not attach claude-a3f9c1", "The runtime did not answer in time. Try again.", "RuntimeUnavailable: timed out: attach"],
+      ["n error need", "Could not attach claude-a3f9c1", "The runtime did not answer in time. Try again.", "RuntimeUnavailable: timed out: attach"],
       ["n info", "Cleaned up 1 leftover project clone", undefined, undefined]
     ]);
     expect(root?.querySelector(".badge")).toBeNull();
@@ -214,6 +214,59 @@ describe("toolbar", () => {
     fresh.shadowRoot?.querySelector<HTMLButtonElement>(".bell")?.click();
     await fresh.updateComplete;
     expect(fresh.shadowRoot?.querySelector(".empty")?.textContent).toBe("No notifications yet.");
+  });
+
+  // notifications-variants.html option B: action cards.
+  it("bell_cards_show_the_subject_link_and_actions_and_dismiss", async () => {
+    const bar = await mountBar();
+    const bell = bar.shadowRoot?.querySelector<Lit>("nsb-notifications");
+    const root = bell?.shadowRoot;
+    const opened: string[] = [];
+    const url = "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fcodeassist";
+    noticeStore.notify({ tone: "success", title: "Killed", subject: "goose-e612fa68", detail: "Teardown skipped." });
+    noticeStore.notify({ tone: "info", title: "Sign-in link detected", subject: "gemini", link: url, action: { label: "Open in browser", run: () => opened.push(url) } });
+    noticeStore.notify({ tone: "success", title: "Killed", subject: "codex-d794b80f" });
+    root?.querySelector<HTMLButtonElement>(".bell")?.click();
+    await bell?.updateComplete;
+    const cards = () => [...(root?.querySelectorAll<HTMLElement>(".n") ?? [])];
+    // The one that waits on the user comes first; then newest first.
+    expect(cards().map((c) => [c.querySelector("p")?.textContent, c.querySelector(".chip")?.textContent, c.classList.contains("need")])).toEqual([
+      ["Sign-in link detected", "gemini", true],
+      ["Killed", "codex-d794b80f", false],
+      ["Killed", "goose-e612fa68", false]
+    ]);
+    expect(root?.querySelector(".head")?.textContent?.replace(/\s+/g, " ").trim()).toBe("Notifications3 this session Clear all");
+    // The link is one line with the full URL as its tooltip; its action and Copy link.
+    const sign = cards()[0];
+    expect([sign?.querySelector(".url span")?.textContent, sign?.querySelector(".url")?.getAttribute("title")]).toEqual([url, url]);
+    expect([...(sign?.querySelectorAll(".acts button") ?? [])].map((b) => b.textContent?.trim())).toEqual(["Open in browser", "Copy link"]);
+    sign?.querySelector<HTMLButtonElement>(".acts .run")?.click();
+    expect(opened).toEqual([url]);
+    const written: string[] = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => void written.push(t) } });
+    sign?.querySelector<HTMLButtonElement>(".acts .copy")?.click();
+    await vi.waitFor(() => expect(written).toEqual([url]));
+    await bell?.updateComplete;
+    expect(cards()[0]?.querySelector(".acts .copy")?.textContent?.trim()).toBe("Copied");
+    // A card without a link or action has no button row.
+    expect(cards()[1]?.querySelector(".acts")).toBeNull();
+    // × drops one card; Clear all empties the list.
+    expect(cards()[1]?.querySelector(".x")?.getAttribute("aria-label")).toBe("Dismiss: Killed");
+    cards()[1]?.querySelector<HTMLButtonElement>(".x")?.click();
+    await bell?.updateComplete;
+    expect(cards().map((c) => c.querySelector(".chip")?.textContent)).toEqual(["gemini", "goose-e612fa68"]);
+    // Tab cycles through the popover's buttons and never leaves it.
+    const buttons = [...(root?.querySelectorAll<HTMLButtonElement>(".menu button") ?? [])];
+    buttons[buttons.length - 1]?.focus();
+    key(root?.querySelector(".menu"), "Tab");
+    expect(root?.activeElement).toBe(buttons[0]);
+    key(root?.querySelector(".menu"), "Tab", true);
+    expect(root?.activeElement).toBe(buttons[buttons.length - 1]);
+    root?.querySelector<HTMLButtonElement>(".head .clear")?.click();
+    await bell?.updateComplete;
+    expect(noticeStore.items).toEqual([]);
+    expect(root?.querySelector(".empty")?.textContent).toBe("No notifications yet.");
+    expect(root?.querySelector(".head .clear")).toBeNull();
   });
 
   it("formats_rows_and_wraps_keyboard_moves", () => {

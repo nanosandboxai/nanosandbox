@@ -655,15 +655,16 @@ palette) │ the icon-only split primary button (plus icon | chevron) at its
 right end (plus: New sandbox, ⌘N, named by its tooltip and aria-label)
 (chevron: *New sandbox ⌘N* and *Import sandbox.yml*, which opens the
 [import sheet](#import-sandboxyml) over the current view) — then empty space
-and the notifications bell. The bell lists this session's notifications,
-newest first (see [Notifications](#notifications)), with a dot while any is
+and the notifications bell. The bell lists this session's notifications as
+cards (see [Notifications](#notifications)), with a dot while any is
 unread; nothing is persisted. The runtime banners show below the bar.
 
 ### Notifications
 
 One place for them (variant A of `desktop/design/sketches/toast-variants.html`,
 sketch screen 5d). Every page reports through `notify({ tone, title, detail?,
-action?, source? })` (`desktop/src/notices.ts`); the shell's one toaster shows
+action?, source?, raw?, subject?, link? })` (`desktop/src/notices.ts`;
+`subject` is the sandbox or agent it is about, `link` a URL it carries); the shell's one toaster shows
 it bottom right, 12 px from the right edge and just above the status bar,
 newest at the bottom, at most three at a time (older ones collapse into
 "+N more", which opens the bell). Success and info hide after 4 s (paused
@@ -675,7 +676,22 @@ and the ones raised before the page loaded: leftover-clone cleanup, reconcile
 results, settings fallbacks, commit-poller messages), which arrive as info.
 Every error toast also has **Copy details**: it copies the raw error the bell
 keeps (`code: message`, else the title and detail) with
-`navigator.clipboard` and says "Copied" for a moment; the toast stays.
+`navigator.clipboard` and says "Copied" for a moment; the toast stays. A
+toast's heading is the title then its subject ("Sign-in link detected ·
+gemini"), and a link with no detail is its message.
+
+The bell (option B of `desktop/design/sketches/notifications-variants.html`)
+shows each notification as a card: tone dot, title, the subject as a mono
+chip, how long ago, one line of detail, a link as one truncated mono line (the
+full URL in its tooltip), the raw error under an error's words, and its action
+plus **Copy link** for a link. Cards that wait on the user (warnings, errors,
+any with an action) carry an accent rail in their tone and come first; the
+rest follow newest first. Hovering a card shows × to dismiss it; **Clear
+all** in the head empties the list. Tab cycles through the popover's buttons,
+Esc or an outside click closes it, and opening it marks everything read. A
+kill is worded by the app from the teardown result ("Killed" with the sandbox
+as its chip: work committed and fetched back, no clone on record so teardown
+was skipped, or an error card when the teardown failed).
 
 Errors are worded plainly (`desktop/src/errors.ts`): the title says what
 failed ("Could not remove pgdata"), the detail one sentence for the class of
@@ -1148,7 +1164,12 @@ plain file. The app never asks for a password or shows a system prompt for it.
 
 ### Workspace layouts
 
-The toolbar's **Tabs | Grid | Zoom** (and the *Layout* menu → Tabs / Auto grid)
+The Workspace bar (`nsb-ws-bar`, `desktop/design/sketches/ws-bar-variants.html`)
+has, on the left, a **Tabs | Grid** segmented control and **Show hidden (n)** (eye-off icon)
+(a menu of the hidden panes; off when none is hidden), and on the right one
+icon that shows or hides the [sandbox panel](#sandbox-panel) (same as `/mcp`).
+Zoom is on each pane's header (and ⌘⏎); while a pane is zoomed the bar keeps
+its layout lit, and picking Tabs or Grid ends the zoom. Tabs | Grid
 picks how the visible panes show; the choice is kept in the Rust store with
 the focus and zoom, sent in every workspace snapshot, set with `layout_set`
 and saved in `workspace.json` (`layout`). A workspace that starts with no
@@ -1168,7 +1189,8 @@ panes opens in Settings → Terminal & appearance → *Default workspace layout*
   project switcher filters the tabs.
 - **Grid** — the TUI's auto-tiling grid (1, 1×2, 2×2 with a full-width last
   row, 2×3, then ⌈√n⌉ columns).
-- **Zoom** — the focused pane alone, in either layout.
+- **Zoom** — the focused pane alone, in either layout (the pane header's
+  Zoom icon or ⌘⏎).
 
 Between the panes and the side drawer an 8 px splitter (the kit's
 `nsb-splitter`, `role="separator"`) resizes the drawer in Tabs, Grid and
@@ -1186,8 +1208,8 @@ already has it (no jump from 340). If that read takes longer than 300 ms
 (`DRAWER_WAIT_MS`) the panes are laid out at 340 and the saved width is
 applied when it arrives (unless the splitter was moved meanwhile). The terminals
 refit through their own `ResizeObserver` (debounced 50 ms, so at most once
-per frame during a drag and once after it). Hiding the drawer (*Layout* →
-Side drawer, `/mcp`) hides the splitter too.
+per frame during a drag and once after it). Hiding the drawer (the
+bar's sandbox panel icon, `/mcp`) hides the splitter too.
 
 Every pane stays mounted whatever the layout: a tab that is not active keeps
 its terminal and PTY session open and its output keeps arriving (so the

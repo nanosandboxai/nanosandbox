@@ -359,11 +359,11 @@ describe("nsb-workspace tabs", () => {
     const el = await mount(tabsSnap([pane(1), pane(2, { agent: "codex" })], { zoomed: 2, focused: 2 }));
     const bar = el.shadowRoot?.querySelector<Lit>("nsb-ws-bar");
     await bar?.updateComplete;
-    const buttons = [...(bar?.shadowRoot?.querySelectorAll<HTMLButtonElement>(".tabs .tab") ?? [])];
-    expect(buttons.map((b) => [b.textContent?.trim(), b.classList.contains("on")])).toEqual([
-      ["Tabs", false],
-      ["Grid", false],
-      ["Zoom", true]
+    // Zoom lives on the pane: the bar keeps the layout lit and says a pick ends the zoom.
+    const buttons = [...(bar?.shadowRoot?.querySelectorAll<HTMLButtonElement>(".seg .tab") ?? [])];
+    expect(buttons.map((b) => [b.textContent?.trim(), b.classList.contains("on"), b.title.endsWith("(ends the zoom)")])).toEqual([
+      ["Tabs", true, true],
+      ["Grid", false, true]
     ]);
     // The tab strip stays while zoomed (TUI).
     expect(tabs(el)).toEqual(["claude 100001", "*codex 200002"]);

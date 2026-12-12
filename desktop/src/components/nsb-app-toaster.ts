@@ -3,7 +3,7 @@ import { repeat } from "lit/directives/repeat.js";
 import "@nanosandbox/ui/button";
 import "@nanosandbox/ui/toast";
 import type { NsbToast, NsbToaster } from "@nanosandbox/ui/toast";
-import { NOTIFY_MS, OPEN_BELL_EVENT, noticeStore, sticky, type Notice, type NoticeStore } from "../notices";
+import { NOTIFY_MS, OPEN_BELL_EVENT, noticeHeading, noticeStore, sticky, type Notice, type NoticeStore } from "../notices";
 
 /** How many toasts show at once; older ones collapse into "+N more". */
 export const MAX_TOASTS = 3;
@@ -211,8 +211,8 @@ export class NsbAppToaster extends LitElement {
           class=${n.tone}
           data-id=${n.id}
           .tone=${n.tone}
-          .heading=${n.title}
-          .message=${n.detail ?? ""}
+          .heading=${noticeHeading(n)}
+          .message=${n.detail ?? n.link ?? ""}
           .duration=${autoHides(n) ? NOTIFY_MS : 0}
           @close=${() => this.drop(n.id)}
           >${n.action

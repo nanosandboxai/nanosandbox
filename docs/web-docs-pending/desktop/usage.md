@@ -32,9 +32,11 @@ header shows the agent, name, sandbox id, branch and a status dot.
 TUI: a tab strip with one tab per visible pane (status dot, name, short id)
 and the active pane full size below it. Click a tab, press ⌘1–9 or Ctrl+Tab /
 Ctrl+Shift+Tab to switch; the x on a tab hides its pane. When two tabs share a
-name, each shows its pane number. Switch to **Grid** in the toolbar (or
-the *Layout* menu) to tile every pane automatically (1, 2, 2×2, 3×2…), exactly
-like the TUI grid; **Zoom** shows one pane alone in either layout. The choice
+name, each shows its pane number. Switch to **Grid** in the bar above the
+panes to tile every pane automatically (1, 2, 2×2, 3×2…), exactly like the
+TUI grid; the Zoom icon on a pane's header (or ⌘⏎) shows that pane alone in
+either layout. **Show hidden** beside them brings a hidden pane back, and the
+icon at the right of the bar shows or hides the sandbox panel. The choice
 is remembered. Panes in other tabs keep running and their output keeps
 arriving — switching never restarts a terminal.
 
@@ -147,9 +149,12 @@ New sandbox starts in it. The choice is remembered.
 
 The project, the search field (opens the command palette, ⌘K) and
 the coral **+** button (New sandbox, ⌘N) are joined into one group in the middle of the toolbar;
-the bell sits at the right. The bell lists this session's notifications
-— everything the app told you, and background notices such as leftover
-clones cleaned up at launch — with a dot while there are unread ones.
+the bell sits at the right. The bell lists this session's notifications as
+cards — everything the app told you, and background notices such as leftover
+clones cleaned up at launch — with a dot while there are unread ones. Each
+card names the sandbox it is about and offers its next step (a sign-in link
+has **Open in browser** and **Copy link**); the ones that need you come
+first. Hover a card and click × to dismiss it, or **Clear all**.
 Notifications pop up at the bottom right, above the status bar, at most
 three at a time ("+N more" opens the bell): confirmations fade after 4
 seconds, errors and warnings stay until you dismiss them. Errors say in

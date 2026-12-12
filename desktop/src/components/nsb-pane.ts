@@ -645,8 +645,9 @@ export class NsbPane extends LitElement {
     const who = this.pane?.agent ?? this.pane?.sandbox;
     notify({
       tone: "info",
-      title: who ? `Sign-in link detected · ${who}` : "Sign-in link detected",
-      detail: url,
+      title: "Sign-in link detected",
+      subject: who,
+      link: url,
       action: { label: "Open in browser", run: () => void this.open(url) },
       source: "pane"
     });

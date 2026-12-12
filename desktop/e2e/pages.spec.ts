@@ -6,7 +6,7 @@ test("project_switcher_filters_the_workspace", async ({ page }) => {
   const bar = page.locator("nsb-titlebar");
   const pill = bar.locator(".proj");
   await expect(pill).toHaveText(/nanosandbox\s*⎇ main/);
-  await expect(page.locator("nsb-ws-bar")).toContainText("4 panels · 1 hidden");
+  await expect(page.locator("nsb-ws-bar")).toContainText("Show hidden (1)");
 
   await pill.click();
   const menu = bar.getByRole("menu", { name: "Projects" });
@@ -24,7 +24,7 @@ test("project_switcher_filters_the_workspace", async ({ page }) => {
   await pill.click();
   await bar.getByRole("menuitem", { name: /All projects/ }).click();
   await expect(pill).toHaveText(/^\s*All projects\s*$/);
-  await expect(page.locator("nsb-ws-bar")).toContainText("4 panels · 1 hidden");
+  await expect(page.locator("nsb-ws-bar")).toContainText("Show hidden (1)");
 });
 
 test("workspace_drawer_uploads_with_progress", async ({ page }) => {

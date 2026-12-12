@@ -114,7 +114,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
 const { NsbPane, canOpenTerminal, loadingSteps, paneStatusText, shortId } = await import("../src/components/nsb-pane");
 const { paneStatusDetail } = await import("../src/panes");
 const { AckBatcher, AuthUrlScanner } = await import("../src/components/nsb-terminal");
-const { noticeStore } = await import("../src/notices");
+const { noticeHeading, noticeStore } = await import("../src/notices");
 
 const enc = new TextEncoder();
 
@@ -270,8 +270,10 @@ describe("nsb-terminal", () => {
     feed(enc.encode("Open https://claude.ai/oauth/authorize?code=true to sign in\r\n"));
     await vi.waitFor(() => expect(noticeStore.items).toHaveLength(1));
     const n = noticeStore.items[0];
-    expect(n).toMatchObject({ tone: "info", detail: "https://claude.ai/oauth/authorize?code=true", source: "pane" });
-    expect(n.title).toMatch(/^Sign-in link detected/);
+    // The agent is the card's chip and the URL its link line (the toast shows both too).
+    expect(n).toMatchObject({ tone: "info", title: "Sign-in link detected", link: "https://claude.ai/oauth/authorize?code=true", source: "pane" });
+    expect(n.detail).toBeUndefined();
+    expect(noticeHeading(n)).toBe(n.subject ? `Sign-in link detected · ${n.subject}` : "Sign-in link detected");
     // The pane draws no toast of its own: the shell's toaster shows it.
     expect(el.shadowRoot?.querySelector("nsb-toast")).toBeNull();
     expect(n.action?.label).toBe("Open in browser");

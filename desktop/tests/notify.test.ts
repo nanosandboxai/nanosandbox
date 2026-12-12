@@ -19,7 +19,8 @@ vi.mock("../src/ipc/client", async (importOriginal) => ({
   startupNotices: async () => ipc.startup
 }));
 
-const { NOTIFY_MS, OPEN_BELL_EVENT, noticeStore, notify } = await import("../src/notices");
+const { NOTIFY_MS, OPEN_BELL_EVENT, needsUser, noticeHeading, noticeStore, notify } = await import("../src/notices");
+type NotifyOptions = import("../src/notices").NotifyOptions;
 const { COPIED_MS, MAX_TOASTS, NsbAppToaster, errorDetails } = await import("../src/components/nsb-app-toaster");
 const { OPEN_SETTINGS_EVENT, errorText, humanError, mib, notifyError, plainFailure, plainMessage } = await import("../src/errors");
 
@@ -58,6 +59,34 @@ describe("notify and the bell history", () => {
     expect(noticeStore.unread).toBe(2);
     noticeStore.markRead();
     expect(noticeStore.unread).toBe(0);
+  });
+
+  it("dismisses one notice or clears them all, telling the bell", () => {
+    const changes: (number | null)[] = [];
+    noticeStore.subscribe((n) => changes.push(n?.id ?? null));
+    const a = notify({ tone: "success", title: "Killed", subject: "goose-e612fa68" });
+    const b = notify({ tone: "warning", title: "Leftover clones found" });
+    noticeStore.dismiss(a.id);
+    noticeStore.dismiss(a.id); // already gone: no change
+    expect(noticeStore.items.map((n) => n.id)).toEqual([b.id]);
+    noticeStore.clear();
+    noticeStore.clear(); // already empty: no change
+    expect([noticeStore.items, noticeStore.unread]).toEqual([[], 0]);
+    expect(changes).toEqual([a.id, b.id, null, null]);
+  });
+
+  it("words a heading with its subject and knows which notices wait on the user", () => {
+    expect(noticeHeading({ tone: "info", title: "Sign-in link detected", subject: "gemini" })).toBe("Sign-in link detected · gemini");
+    expect(noticeHeading({ tone: "info", title: "Startup cleanup done" })).toBe("Startup cleanup done");
+    const run = () => undefined;
+    expect(
+      [
+        { tone: "success", title: "a" },
+        { tone: "info", title: "b", action: { label: "Open", run } },
+        { tone: "warning", title: "c" },
+        { tone: "error", title: "d" }
+      ].map((o) => needsUser(o as NotifyOptions))
+    ).toEqual([false, true, true, true]);
   });
 
   it("takes the core's background notices as info, once per text", async () => {
@@ -226,6 +255,14 @@ describe("the toaster", () => {
     await settle(el);
     expect(shown(el)).toEqual([]);
     expect(noticeStore.items[0].title).toBe("Sign-in link detected");
+  });
+
+  it("puts the subject in the toast's heading and a link as its message", async () => {
+    const el = await mountToaster();
+    notify({ tone: "info", title: "Sign-in link detected", subject: "gemini", link: "https://x.test/auth", action: { label: "Open in browser", run: vi.fn() } });
+    await settle(el);
+    expect(shown(el)).toEqual(["Sign-in link detected · gemini"]);
+    expect(toasts(el)[0].message).toBe("https://x.test/auth");
   });
 
   it("words a disk-full refusal plainly, with Open storage", async () => {

@@ -69,7 +69,10 @@ export const BAR_ICONS = {
   diff: svg`<path d="M5 3v6M2 6h6M3 13h6M11 3v10"/>`,
   upload: svg`<path d="M8 11V3M5 6l3-3 3 3M3 13h10"/>`,
   term: svg`<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="m5 7 2 1.5L5 10M9 10h2"/>`,
-  open: svg`<path d="M9 3h4v4M13 3 7.5 8.5"/><path d="M11.5 9.5V13H3V4.5h3.5"/>`
+  open: svg`<path d="M9 3h4v4M13 3 7.5 8.5"/><path d="M11.5 9.5V13H3V4.5h3.5"/>`,
+  tabs: svg`<rect x="2" y="4.5" width="12" height="8.5" rx="1.5"/><path d="M6 4.5V3.3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.2"/>`,
+  panel: svg`<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M10 3v10"/>`,
+  eyeOff: svg`<path d="M2 2l12 12M6.6 6.6a2 2 0 0 0 2.8 2.8M4.3 4.6C2.6 5.8 1.5 8 1.5 8s2.5 4.5 6.5 4.5c1.3 0 2.5-.4 3.4-1M7 3.6l1-.1c4 0 6.5 4.5 6.5 4.5s-.5 1-1.5 2.1"/>`
 } satisfies Record<string, SVGTemplateResult>;
 
 export type BarIconName = keyof typeof BAR_ICONS;

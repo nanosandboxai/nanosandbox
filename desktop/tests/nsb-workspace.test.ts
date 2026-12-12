@@ -108,7 +108,7 @@ vi.mock("../src/components/nsb-pane", () => {
   return { NsbPane: FakePane };
 });
 
-const { DRAWER_WAIT_MS, NsbWorkspace, projectView, shownPanes, workspaceKey } = await import("../src/components/nsb-workspace");
+const { DRAWER_WAIT_MS, NsbWorkspace, killedNotice, projectView, shownPanes, workspaceKey } = await import("../src/components/nsb-workspace");
 const { DRAWER_WIDTH, clampDrawer, drawerBounds, gridDims } = await import("../src/workspace");
 const { shortcut } = await import("../src/keymap");
 const { noticeStore } = await import("../src/notices");
@@ -237,7 +237,8 @@ describe("nsb-workspace", () => {
     ]);
     expect(panes(el).every((p) => !p.hasAttribute("hidden"))).toBe(true);
     expect(panes(el)[0]?.hasAttribute("focused")).toBe(true);
-    expect(text(el)).toContain("4 panels · 0 hidden");
+    // The bar no longer counts panes; nothing hidden leaves "Show hidden" off.
+    expect(text(el)).toContain("Show hidden (0)");
     el.remove();
   });
 
@@ -248,7 +249,7 @@ describe("nsb-workspace", () => {
     ipc.onWorkspace?.(snap(3, { hidden: [2], rows: 1, cols: 2 }));
     await el.updateComplete;
     expect(panes(el).map((p) => p.hasAttribute("hidden"))).toEqual([false, true, false]);
-    expect(text(el)).toContain("1 hidden");
+    expect(text(el)).toContain("Show hidden (1)");
     ipc.onWorkspace?.(snap(3, { zoomed: 3, rows: 1, cols: 1 }));
     await el.updateComplete;
     expect(panes(el).map((p) => p.hasAttribute("hidden"))).toEqual([true, true, false]);
@@ -323,7 +324,9 @@ describe("nsb-workspace", () => {
     await vi.waitFor(() => expect(ipc.calls).toEqual(["paneKill(1)"]));
     await el.updateComplete;
     expect(killDialog(el)?.open).toBe(false);
-    expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "Killed pane 1" });
+    // The bell's card: "Killed" with the sandbox as its chip and the teardown in plain words.
+    expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "Killed", subject: "sb-1" });
+    expect(noticeStore.items[0]?.detail).toContain("teardown was skipped");
     el.remove();
   });
 
@@ -598,7 +601,7 @@ describe("nsb-workspace", () => {
     expect(panes(el).map((p) => p.hasAttribute("hidden"))).toEqual([false, true, false, true]);
     const bar = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-bar");
     await bar.updateComplete;
-    expect(deep(bar.shadowRoot).replace(/\s+/g, " ")).toContain("2 panels");
+    expect(deep(bar.shadowRoot).replace(/\s+/g, " ")).toContain("Tabs Grid Show hidden (0)");
     // ⌘2 focuses the project's second pane.
     ipc.calls = [];
     key({ key: "2", metaKey: true });
@@ -612,31 +615,59 @@ describe("nsb-workspace", () => {
     el.remove();
   });
 
-  // Sketch `.ws-bar`: Tabs/Grid/Zoom, "N panels · M hidden", Layout menu, Show hidden (n).
+  it("words_each_teardown_as_a_bell_card", () => {
+    expect(killedNotice("goose-e612fa68", { teardown: { kind: "NoClone" }, message: "" })).toMatchObject({
+      tone: "success",
+      title: "Killed",
+      subject: "goose-e612fa68",
+      detail: "No project clone on record, so teardown was skipped. `nanosb cleanup` reclaims leftover clones."
+    });
+    expect(killedNotice("codex-1", { teardown: { kind: "Done", clone: "/c", notes: ["HEAD saved under refs/nanosb/x-moved-1"] }, message: "" })).toMatchObject({
+      tone: "success",
+      title: "Killed",
+      subject: "codex-1",
+      detail: "Work committed and fetched back to the project; clone removed. HEAD saved under refs/nanosb/x-moved-1."
+    });
+    expect(killedNotice("codex-1", { teardown: { kind: "Failed", error: "git fetch failed" }, message: "" })).toMatchObject({
+      tone: "error",
+      title: "Killed, but the project teardown failed",
+      subject: "codex-1",
+      detail: "The clone was left in place.",
+      raw: "git fetch failed"
+    });
+  });
+
+  // ws-bar-variants.html as chosen: Tabs | Grid and Show hidden (n) on the
+  // left, the sandbox panel toggle on the right; no Zoom, count or Layout menu.
   it("renders_the_sketch_toolbar", async () => {
     const el = await mount(snap(5, { hidden: [5] }));
     const bar = sub<HTMLElement & { updateComplete: Promise<boolean> }>(el, "nsb-ws-bar");
-    const t = deep(bar.shadowRoot).replace(/\s+/g, " ");
-    expect(t).toContain("Tabs Grid Zoom");
-    expect(t).toContain("4 panels · 1 hidden");
-    expect(t).toContain("Layout Show hidden (1)");
-    const layout = bar.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
-    expect(layout?.querySelectorAll("svg.i").length).toBe(2);
-    expect(t).toContain("Show hidden (1)");
-    // Layout picks Tabs or the grid and toggles the side drawer (same as /mcp).
-    bar.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.click();
-    await bar.updateComplete;
-    const items = [...(bar.shadowRoot?.querySelectorAll<HTMLButtonElement>(".menu button") ?? [])];
-    expect(items.map((b) => [b.textContent?.replace(/\s+/g, " ").trim(), b.getAttribute("aria-checked")])).toEqual([
-      ["Tabs", "false"],
-      ["Auto grid", "true"],
-      ["Side drawer /mcp", "true"]
+    const root = bar.shadowRoot;
+    expect(deep(root).replace(/\s+/g, " ").trim()).toBe("Tabs Grid Show hidden (1)");
+    const tabs = [...(root?.querySelectorAll<HTMLButtonElement>(".seg .tab") ?? [])];
+    expect(tabs.map((b) => [b.textContent?.trim(), b.getAttribute("aria-pressed"), b.querySelector("svg.i") !== null])).toEqual([
+      ["Tabs", "false", true],
+      ["Grid", "true", true]
     ]);
-    expect(items.map((b) => b.querySelector(".ck svg.i") !== null)).toEqual([false, true, true]);
-    [...(bar.shadowRoot?.querySelectorAll<HTMLButtonElement>(".menu button") ?? [])].find((b) => b.textContent?.includes("Side drawer"))?.click();
+    expect(root?.querySelector('button[aria-haspopup="menu"]')?.textContent?.trim()).toBe("Show hidden (1)");
+    expect(root?.querySelector("button.hidden svg.i")).not.toBeNull();
+    // Show hidden opens the list of hidden panes; picking one shows it.
+    root?.querySelector<HTMLButtonElement>("button.hidden")?.click();
+    await bar.updateComplete;
+    const hidden = [...(root?.querySelectorAll<HTMLButtonElement>(".menu button") ?? [])];
+    expect(hidden.map((b) => b.textContent?.replace(/\s+/g, " ").trim())).toEqual(["claude · sb-5"]);
+    ipc.calls = [];
+    hidden[0]?.click();
+    await vi.waitFor(() => expect(ipc.calls).toEqual(["paneFocus(5)"]));
+    // The right-hand icon shows or hides the sandbox panel (same as /mcp).
+    const panel = root?.querySelector<HTMLButtonElement>(".r button.drawer");
+    expect([panel?.getAttribute("aria-label"), panel?.getAttribute("aria-pressed"), panel?.title]).toEqual(["Sandbox panel", "true", "Hide the sandbox panel (/mcp)"]);
+    panel?.click();
     await el.updateComplete;
     expect(el.drawer).toBe(false);
     expect(el.shadowRoot?.querySelector("nsb-ws-drawer")).toBeNull();
+    await bar.updateComplete;
+    expect([panel?.getAttribute("aria-pressed"), panel?.title]).toEqual(["false", "Show the sandbox panel (/mcp)"]);
     el.remove();
   });
 

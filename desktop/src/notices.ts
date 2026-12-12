@@ -30,6 +30,10 @@ export interface NotifyOptions {
   source?: string;
   /** The raw error (`code: message`), shown only in the bell's entry. */
   raw?: string;
+  /** The sandbox or agent it is about ("gemini"): a chip on the bell's card, after the title in a toast. */
+  subject?: string;
+  /** A URL it carries (a sign-in link): one truncated line on the bell's card, with Copy. */
+  link?: string;
 }
 
 export interface Notice extends NotifyOptions {
@@ -38,7 +42,7 @@ export interface Notice extends NotifyOptions {
   at: number;
 }
 
-/** Called with the new notice, or null when the read state changed. */
+/** Called with the new notice, or null when the read state or the list changed. */
 export type NoticeListener = (added: Notice | null) => void;
 
 /** How many notices the bell keeps (newest first). */
@@ -79,6 +83,22 @@ export class NoticeStore {
     if (this.seen.has(text)) return;
     this.seen.add(text);
     this.notify({ tone: "info", title: text, source: "core" });
+  }
+
+  /** Drop one notice from the bell (its card's ×). */
+  dismiss(id: number): void {
+    const before = this.items.length;
+    this.items = this.items.filter((n) => n.id !== id);
+    if (this.items.length === before) return;
+    for (const l of [...this.listeners]) l(null);
+  }
+
+  /** Drop every notice from the bell ("Clear all"). */
+  clear(): void {
+    if (this.items.length === 0 && this.unread === 0) return;
+    this.items = [];
+    this.unread = 0;
+    for (const l of [...this.listeners]) l(null);
   }
 
   /** The bell was opened: nothing is unread. */
@@ -150,6 +170,19 @@ export function notifyText(text: string, tone: NoticeTone, source = "workspace")
   const [first = "", ...rest] = text.trim().split("\n");
   const detail = rest.join("\n").trim();
   return notify({ tone, title: first.trim().replace(/\.$/, ""), detail: detail === "" ? undefined : detail, source });
+}
+
+/** A notice's one-line heading: the title, then its subject ("Sign-in link detected · gemini"). */
+export function noticeHeading(n: NotifyOptions): string {
+  return n.subject ? `${n.title} · ${n.subject}` : n.title;
+}
+
+/**
+ * Whether a notice waits on the user (a warning, an error, or one with an
+ * action): the bell draws its card with the accent rail and lists it first.
+ */
+export function needsUser(n: NotifyOptions): boolean {
+  return sticky(n.tone) || n.action !== undefined;
 }
 
 /** Ask the toolbar's bell to open (the toaster's "+N more"). */

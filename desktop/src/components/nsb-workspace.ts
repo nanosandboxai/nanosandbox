@@ -1,11 +1,12 @@
 import { LitElement, html, nothing } from "lit";
-import { notify, notifyText } from "../notices";
+import { notify, notifyText, type NotifyOptions } from "../notices";
 import { notifyError } from "../errors";
 import { workspaceStyles } from "./nsb-workspace.styles";
 import { repeat } from "lit/directives/repeat.js";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { CommandOutcome } from "../ipc/bindings/CommandOutcome";
 import type { Pane } from "../ipc/bindings/Pane";
+import type { PaneKilled } from "../ipc/bindings/PaneKilled";
 import type { Layout } from "../ipc/bindings/Layout";
 import type { MetricsEvent } from "../ipc/bindings/MetricsEvent";
 import type { RuntimeStatus } from "../ipc/bindings/RuntimeStatus";
@@ -71,6 +72,42 @@ export { EMPTY_SNAPSHOT, projectView, shownPanes, workspaceKey, type WorkspaceKe
 export interface OpenLogsDetail {
   sandbox: string;
   tail: number;
+}
+
+/**
+ * The bell card for a kill: "Killed" with the sandbox as its chip and what
+ * happened to the project clone, in the app's words (the core's sentence
+ * repeated the name and the hint on every kill).
+ */
+export function killedNotice(sandbox: string, res: PaneKilled): NotifyOptions {
+  const t = res.teardown;
+  switch (t.kind) {
+    case "Done":
+      return {
+        tone: "success",
+        title: "Killed",
+        subject: sandbox,
+        detail: ["Work committed and fetched back to the project; clone removed.", ...t.notes.map((n) => `${n}.`)].join(" "),
+        source: "workspace"
+      };
+    case "NoClone":
+      return {
+        tone: "success",
+        title: "Killed",
+        subject: sandbox,
+        detail: "No project clone on record, so teardown was skipped. `nanosb cleanup` reclaims leftover clones.",
+        source: "workspace"
+      };
+    case "Failed":
+      return {
+        tone: "error",
+        title: "Killed, but the project teardown failed",
+        subject: sandbox,
+        detail: "The clone was left in place.",
+        raw: t.error,
+        source: "workspace"
+      };
+  }
 }
 
 /**
@@ -301,7 +338,7 @@ export class NsbWorkspace extends LitElement {
     else void this.setLayout(action === "layoutTabs" ? "tabs" : "grid");
   }
 
-  /** Show tabs or the grid; picking a layout also ends a zoom (the toolbar's Tabs | Grid | Zoom). */
+  /** Show tabs or the grid; picking a layout also ends a zoom (the toolbar's Tabs | Grid). */
   async setLayout(layout: Layout): Promise<void> {
     const zoomed = this.view().zoomed;
     try {
@@ -365,9 +402,6 @@ export class NsbWorkspace extends LitElement {
 
   private onBar(a: BarAction): void {
     switch (a.kind) {
-      case "zoom":
-        paneZoom(a.id).catch((err: unknown) => this.report("Could not zoom the pane", err));
-        return;
       case "layout":
         void this.setLayout(a.layout);
         return;
@@ -388,8 +422,10 @@ export class NsbWorkspace extends LitElement {
   private async kill(id: number): Promise<void> {
     this.confirmKill = null;
     try {
+      const sandbox = this.snapshot.panes.find((p) => p.id === id)?.sandbox;
       const res = await paneKill(id);
-      notifyText(res.message, res.teardown.kind === "Failed" ? "error" : "success");
+      if (sandbox) notify(killedNotice(sandbox, res));
+      else notifyText(res.message, res.teardown.kind === "Failed" ? "error" : "success");
     } catch (err) {
       this.report("Could not kill the pane", err);
     }
