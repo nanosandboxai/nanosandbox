@@ -34,6 +34,24 @@ pub use self::gvproxy::GvproxyManager;
 
 pub use self::driver::{detect_driver, VmDriver};
 
+#[cfg(windows)]
+mod whp;
+#[cfg(windows)]
+pub use self::whp::WhpRuntime;
+
+/// Windows: whether this process was started as a VM boot subprocess
+/// (`<exe> --spec <vm-spec.json>`, see [`WhpRuntime`]).
+#[cfg(windows)]
+pub fn is_boot_vm_subprocess() -> bool {
+    std::env::args_os().nth(1).is_some_and(|a| a == "--spec")
+}
+
+/// Windows: run the VM boot subprocess. Never returns.
+#[cfg(windows)]
+pub fn handle_boot_vm_subprocess() -> ! {
+    nanosb_win_vmm::boot_subprocess_main()
+}
+
 /// Default guest IP inside the gvproxy network stack.
 pub(crate) const DEFAULT_GUEST_IP: &str = "192.168.127.2";
 

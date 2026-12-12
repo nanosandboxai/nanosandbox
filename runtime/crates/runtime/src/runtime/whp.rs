@@ -1,0 +1,655 @@
+//! Windows VM driver: native WHP microVMs through libkrun (WIN-38).
+//!
+//! Each sandbox VM runs in its own boot subprocess (`nanosb-win-vmm`): this
+//! executable re-launched with `--spec <run dir>\vm-spec.json`, inside a
+//! kill-on-close job. The guest boots from three ext4 disks:
+//!
+//! | disk       | file                          | contents                                  |
+//! |------------|-------------------------------|-------------------------------------------|
+//! | `/dev/vda` | `<bundle>\boot.ext4` (rw)     | the exec agent and mount points; rebuilt every boot |
+//! | `/dev/vdb` | `<home>\ext4\<digest>.ext4` (ro) | the OCI image (WIN-29), shared         |
+//! | `/dev/vdc` | `<bundle>\rw.ext4` (rw)       | the sandbox's writes (WIN-30)              |
+//!
+//! The guest init mounts `vda` as `/` and runs `exec-agent boot`, which
+//! stacks `vdc` over `vdb` with overlayfs, switches into it, serves the exec
+//! channel on the vsock port and execs the workload. The writable disk lives
+//! as long as the sandbox (restarts keep it); `fresh_rootfs` recreates it on
+//! every boot.
+
+use crate::config::{ConsoleSpec, ExtraMount, RootfsSource, SandboxConfig};
+use crate::disk_image;
+use crate::error::{Error, Result};
+use nanosb_win_net::{Gvproxy, GvproxyConfig, Protocol};
+use nanosb_win_vmm::{ConsoleMode, Disk, NetLink, VmCommand, VmHandle, VmSpec, VsockBridge};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tracing::{debug, info, warn};
+
+/// Where the agent sits on the boot disk.
+const GUEST_AGENT: &str = "/.nanosb/exec-agent";
+/// Grace period for a graceful stop before the VM is killed.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+/// The exec agent's file name in a staged agent dir or the guest-bin dir.
+const AGENT_FILE: &str = "exec-agent";
+
+/// Per-sandbox state.
+struct WhpSandbox {
+    config: SandboxConfig,
+    /// The sandbox's private dir (`<home>\bundles\<id>`).
+    bundle: PathBuf,
+    /// The read-only base image (`vdb`).
+    base: PathBuf,
+    vm: Option<Arc<Mutex<VmHandle>>>,
+    pid: Option<i32>,
+    exit_code: Arc<Mutex<Option<i32>>>,
+    gvproxy: Option<Gvproxy>,
+}
+
+/// The Windows driver.
+pub struct WhpRuntime {
+    sandboxes: Mutex<HashMap<String, WhpSandbox>>,
+    deps_dir: PathBuf,
+    boot_exe: PathBuf,
+}
+
+/// Directory of krun.dll, libkrunfw.dll, krun-init and gvproxy.exe:
+/// `NANOSB_DEPS_DIR`, else the directory of this executable (the installed
+/// layout keeps everything in `<NANOSB_HOME>\bin`).
+fn deps_dir(exe: &Path) -> PathBuf {
+    std::env::var_os("NANOSB_DEPS_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| exe.parent().map(Path::to_path_buf).unwrap_or_default())
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn unsupported(what: &str) -> Error {
+    Error::InvalidConfig(format!("{what} is not supported on Windows yet"))
+}
+
+/// Is `user` root (or unset)?
+fn is_root_user(user: Option<&str>) -> bool {
+    matches!(
+        user,
+        None | Some("") | Some("0") | Some("0:0") | Some("root")
+    )
+}
+
+/// What `exec-agent boot` runs after setting up the root.
+#[derive(Debug, PartialEq, Eq)]
+struct BootPlan {
+    /// vsock port to serve the exec channel on.
+    port: Option<u32>,
+    /// The workload (empty: serve only).
+    workload: Vec<String>,
+}
+
+/// Map the config's PID-1 command to a boot plan. With the exec channel on
+/// and no user command, the host layer sets the command to the agent itself
+/// (`<agent mount>/exec-agent <port>`): then the guest only serves.
+fn boot_plan(config: &SandboxConfig, agent_guest_path: Option<&str>) -> BootPlan {
+    let port = config
+        .vsock_socket
+        .as_ref()
+        .and(config.vsock_port)
+        .filter(|p| *p > 0);
+    let workload = match config.command.as_deref() {
+        Some(c) if Some(c) == agent_guest_path || c == GUEST_AGENT => Vec::new(),
+        Some(c) => std::iter::once(c.to_string())
+            .chain(config.command_args.iter().cloned())
+            .collect(),
+        None => Vec::new(),
+    };
+    let workload = if workload.is_empty() && port.is_none() {
+        // Nothing to serve and nothing to run: hold the VM, as on Unix.
+        vec!["/bin/sleep".to_string(), "infinity".to_string()]
+    } else {
+        workload
+    };
+    BootPlan { port, workload }
+}
+
+/// The guest command line: the agent's boot mode over the three disks.
+fn guest_command(plan: &BootPlan, workdir: &str) -> Vec<String> {
+    let mut cmd: Vec<String> = [
+        GUEST_AGENT,
+        "boot",
+        "--lower",
+        "/dev/vdb",
+        "--rw",
+        "/dev/vdc",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    if workdir.starts_with('/') {
+        cmd.extend(["--workdir".to_string(), workdir.to_string()]);
+    }
+    if let Some(p) = plan.port {
+        cmd.extend(["--port".to_string(), p.to_string()]);
+    }
+    if !plan.workload.is_empty() {
+        cmd.push("--".to_string());
+        cmd.extend(plan.workload.iter().cloned());
+    }
+    cmd
+}
+
+/// Guest environment: the config's variables plus what the libkrun driver
+/// adds in next mode and the agent's startup config.
+fn guest_env(config: &SandboxConfig, tty: bool) -> BTreeMap<String, String> {
+    let mut env: BTreeMap<String, String> = config
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let mut default = |k: &str, v: String| {
+        env.entry(k.to_string()).or_insert(v);
+    };
+    default(
+        "PATH",
+        "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into(),
+    );
+    default(
+        "HOME",
+        config.home.clone().unwrap_or_else(|| "/root".into()),
+    );
+    default("TERM", if tty { "xterm-256color" } else { "dumb" }.into());
+    default("COLORTERM", "truecolor".into());
+    default("COLORFGBG", "15;0".into());
+    if let Some(h) = &config.hostname {
+        env.insert("NANOSB_HOSTNAME".into(), h.clone());
+    }
+    env.insert(
+        "NANOSB_SECURITY_PROFILE".into(),
+        config.security_profile.clone(),
+    );
+    env.insert(
+        "NANOSB_RLIMITS".into(),
+        serde_json::to_string(&config.rlimits).unwrap_or_else(|_| "[]".into()),
+    );
+    env
+}
+
+impl WhpRuntime {
+    pub fn new() -> Result<Self> {
+        let boot_exe = std::env::current_exe()?;
+        let deps_dir = deps_dir(&boot_exe);
+        Ok(Self {
+            sandboxes: Mutex::new(HashMap::new()),
+            deps_dir,
+            boot_exe,
+        })
+    }
+
+    /// The host path of the exec agent to put on the boot disk: the agent
+    /// the host layer staged for this sandbox (the `agent` extra mount), else
+    /// `NANOSB_GUEST_BIN_DIR`, else `<home>\guest-bin`.
+    fn agent_host_path(bundle: &Path, extra_mounts: &[ExtraMount]) -> PathBuf {
+        if let Some(m) = extra_mounts.iter().find(|m| m.tag == "agent") {
+            return Path::new(&m.host_path).join(AGENT_FILE);
+        }
+        if let Some(d) = std::env::var_os("NANOSB_GUEST_BIN_DIR").filter(|d| !d.is_empty()) {
+            return PathBuf::from(d).join(AGENT_FILE);
+        }
+        // <home>\bundles\<id> -> <home>\guest-bin
+        bundle
+            .parent()
+            .and_then(Path::parent)
+            .map(|h| h.join("guest-bin").join(AGENT_FILE))
+            .unwrap_or_else(|| PathBuf::from(AGENT_FILE))
+    }
+
+    /// Poll the VM; records the exit code once it has exited.
+    fn refresh(sb: &mut WhpSandbox) -> Option<i32> {
+        if let Some(code) = *lock(&sb.exit_code) {
+            return Some(code);
+        }
+        let vm = sb.vm.as_ref()?;
+        let code = match lock(vm).try_wait() {
+            Ok(Some(code)) => code,
+            Ok(None) => return None,
+            Err(e) => {
+                warn!("VM boot failed: {e}");
+                nanosb_win_vmm::EXIT_BOOT_FAILED
+            }
+        };
+        *lock(&sb.exit_code) = Some(code);
+        if let Some(gv) = sb.gvproxy.take() {
+            let _ = gv.stop();
+        }
+        Some(code)
+    }
+
+    fn create_impl(&self, id: &str, config: &SandboxConfig, bundle: Option<&Path>) -> Result<()> {
+        let rootfs = config.rootfs.as_ref().ok_or_else(|| {
+            Error::InvalidConfig(
+                "Windows sandboxes boot from a disk image; none was prepared".into(),
+            )
+        })?;
+        if rootfs.source != RootfsSource::DiskImage {
+            return Err(unsupported("a directory rootfs"));
+        }
+        if !rootfs.read_only {
+            return Err(unsupported("a writable disk-image rootfs"));
+        }
+        let base = PathBuf::from(
+            rootfs
+                .path
+                .as_deref()
+                .ok_or_else(|| Error::InvalidConfig("disk-image rootfs without a path".into()))?,
+        );
+        if !base.is_file() {
+            return Err(Error::SandboxCreationFailed(format!(
+                "disk image not found: {}",
+                base.display()
+            )));
+        }
+        let bundle = bundle
+            .map(Path::to_path_buf)
+            .ok_or_else(|| Error::InvalidConfig("Windows sandboxes need a bundle dir".into()))?;
+        if !is_root_user(config.user.as_deref()) {
+            return Err(unsupported("running the workload as a non-root user"));
+        }
+        if !config.mounts.is_empty() {
+            return Err(unsupported("host mounts"));
+        }
+        if config.project.is_some() {
+            return Err(unsupported("project mounts"));
+        }
+        std::fs::create_dir_all(&bundle)?;
+        info!(
+            "Created WHP sandbox '{}' (base {}, dir {})",
+            id,
+            base.display(),
+            bundle.display()
+        );
+        lock(&self.sandboxes).insert(
+            id.to_string(),
+            WhpSandbox {
+                config: config.clone(),
+                bundle,
+                base,
+                vm: None,
+                pid: None,
+                exit_code: Arc::new(Mutex::new(None)),
+                gvproxy: None,
+            },
+        );
+        Ok(())
+    }
+
+    fn start_impl(
+        &self,
+        id: &str,
+        console: Option<ConsoleSpec>,
+        extra_mounts: Vec<ExtraMount>,
+    ) -> Result<()> {
+        let mut map = lock(&self.sandboxes);
+        let sb = map
+            .get_mut(id)
+            .ok_or_else(|| Error::SandboxNotFound(id.to_string()))?;
+        if sb.vm.is_some() && Self::refresh(sb).is_none() {
+            return Err(Error::InvalidState(format!(
+                "sandbox {id} is already running"
+            )));
+        }
+        if let Some(m) = extra_mounts.iter().find(|m| m.tag != "agent") {
+            return Err(unsupported(&format!("the host share '{}'", m.tag)));
+        }
+        let config = sb.config.clone();
+        let agent_mount = extra_mounts.iter().find(|m| m.tag == "agent");
+        let agent_guest = agent_mount.map(|m| format!("{}/{AGENT_FILE}", m.target));
+
+        // Disks.
+        let boot_disk = sb.bundle.join("boot.ext4");
+        let agent = Self::agent_host_path(&sb.bundle, &extra_mounts);
+        disk_image::create_boot_disk(&boot_disk, &agent)?;
+        let rw_disk = sb.bundle.join("rw.ext4");
+        if config.fresh_rootfs && rw_disk.exists() {
+            std::fs::remove_file(&rw_disk)?;
+        }
+        if !rw_disk.exists() {
+            disk_image::create_writable_disk(
+                &rw_disk,
+                disk_image::writable_disk_bytes(config.disk_quota_mb),
+            )?;
+        }
+
+        let run_dir = sb.bundle.join("run");
+        std::fs::create_dir_all(&run_dir)?;
+        let tty = console.as_ref().is_some_and(|c| c.tty);
+        let plan = boot_plan(&config, agent_guest.as_deref());
+        let mut spec = VmSpec::new(&boot_disk, guest_command(&plan, &config.workdir), &run_dir);
+        spec.cpus = u8::try_from(config.cpus.max(1)).unwrap_or(u8::MAX);
+        spec.memory_mib = config.memory_mb;
+        spec.disks = vec![
+            Disk {
+                path: sb.base.clone(),
+                read_only: true,
+            },
+            Disk {
+                path: rw_disk,
+                read_only: false,
+            },
+        ];
+        spec.console = if tty {
+            ConsoleMode::Tty { cols: 80, rows: 24 }
+        } else {
+            ConsoleMode::Pipes
+        };
+        spec.env = guest_env(&config, tty);
+        spec.workdir = Some("/".into());
+        spec.deps_dir = Some(self.deps_dir.clone());
+        if let (Some(sock), Some(port)) = (&config.vsock_socket, plan.port) {
+            let _ = std::fs::remove_file(sock);
+            spec.vsock.push(VsockBridge {
+                guest_port: port,
+                endpoint: PathBuf::from(sock),
+            });
+        }
+
+        // Network: one gvproxy per sandbox.
+        if let Some(gv) = sb.gvproxy.take() {
+            let _ = gv.stop();
+        }
+        let gvproxy = if config.network.enabled {
+            let gv = Gvproxy::start(&GvproxyConfig::new(
+                self.deps_dir.join("gvproxy.exe"),
+                run_dir.join("net"),
+            ))
+            .map_err(|e| Error::RuntimeNotAvailable(format!("gvproxy: {e}")))?;
+            spec.net = Some(NetLink {
+                socket: gv.vm_link().to_path_buf(),
+                mac: nanosb_win_net::GUEST_MAC,
+            });
+            Some(gv)
+        } else {
+            None
+        };
+
+        let mut cmd = VmCommand::new(spec).boot_exe(&self.boot_exe);
+        match &console {
+            Some(c) => {
+                cmd = cmd
+                    .stdin(nanosb_platform::pipe::stdio_from_id(c.stdin_fd)?)
+                    .stdout(nanosb_platform::pipe::stdio_from_id(c.stdout_fd)?);
+                cmd = cmd.stderr(if tty {
+                    Stdio::null()
+                } else {
+                    nanosb_platform::pipe::stdio_from_id(c.stderr_fd)?
+                });
+            }
+            None => {
+                cmd = cmd
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+            }
+        }
+        let handle = cmd
+            .spawn()
+            .map_err(|e| Error::SandboxCreationFailed(format!("start VM: {e}")))?;
+        let pid = handle.pid() as i32;
+        info!("Started WHP VM for sandbox '{}' (pid {})", id, pid);
+
+        if let Some(gv) = &gvproxy {
+            for pm in &config.network.port_mappings {
+                if !pm.protocol.eq_ignore_ascii_case("tcp") {
+                    warn!("port {}: only TCP forwards are supported", pm.host_port);
+                    continue;
+                }
+                gv.expose(pm.host_port, pm.container_port, Protocol::Tcp)
+                    .map_err(|e| {
+                        Error::SandboxCreationFailed(format!(
+                            "forward 127.0.0.1:{} -> {}: {e}",
+                            pm.host_port, pm.container_port
+                        ))
+                    })?;
+            }
+        }
+
+        sb.vm = Some(Arc::new(Mutex::new(handle)));
+        sb.pid = Some(pid);
+        sb.exit_code = Arc::new(Mutex::new(None));
+        sb.gvproxy = gvproxy;
+        Ok(())
+    }
+
+    /// Graceful stop: flush the guest's file systems over the exec channel
+    /// (best effort), then ask the boot process to stop (exit 143).
+    fn stop_impl(&self, id: &str) -> Result<()> {
+        let (vm, exit_slot, sock) = {
+            let map = lock(&self.sandboxes);
+            let sb = map
+                .get(id)
+                .ok_or_else(|| Error::SandboxNotFound(id.to_string()))?;
+            match &sb.vm {
+                Some(vm) => (
+                    vm.clone(),
+                    sb.exit_code.clone(),
+                    sb.config.vsock_socket.clone(),
+                ),
+                None => return Ok(()),
+            }
+        };
+        if lock(&exit_slot).is_some() {
+            return Ok(());
+        }
+        if let Some(sock) = sock {
+            let client =
+                crate::exec::ExecClient::new(&sock).with_io_timeout(Duration::from_secs(5));
+            match client.exec("sync", &[]) {
+                Ok(_) => debug!("guest file systems synced before stop"),
+                Err(e) => debug!("guest sync before stop skipped: {e}"),
+            }
+        }
+        let code = lock(&vm)
+            .stop(true, STOP_GRACE)
+            .unwrap_or(nanosb_win_vmm::EXIT_KILLED);
+        *lock(&exit_slot) = Some(code);
+        if let Some(sb) = lock(&self.sandboxes).get_mut(id) {
+            if let Some(gv) = sb.gvproxy.take() {
+                let _ = gv.stop();
+            }
+        }
+        info!("Stopped WHP VM for sandbox '{}' (exit {})", id, code);
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl super::VmDriver for WhpRuntime {
+    fn name(&self) -> &'static str {
+        "whp"
+    }
+
+    async fn create(
+        &self,
+        id: &str,
+        config: &SandboxConfig,
+        bundle_path: Option<&Path>,
+    ) -> Result<()> {
+        self.create_impl(id, config, bundle_path)
+    }
+
+    async fn start(&self, id: &str) -> Result<()> {
+        self.start_impl(id, None, Vec::new())
+    }
+
+    async fn start_next(
+        &self,
+        id: &str,
+        console: Option<ConsoleSpec>,
+        extra_mounts: Vec<ExtraMount>,
+    ) -> Result<()> {
+        self.start_impl(id, console, extra_mounts)
+    }
+
+    fn expose_port_to(
+        &self,
+        id: &str,
+        port: u16,
+        remote_host: &str,
+    ) -> std::result::Result<(), String> {
+        if remote_host != nanosb_win_net::GUEST_IP.to_string() {
+            return Err(format!(
+                "forwarding to {remote_host} is not supported on Windows yet (only the guest)"
+            ));
+        }
+        let map = lock(&self.sandboxes);
+        let gv = map
+            .get(id)
+            .and_then(|sb| sb.gvproxy.as_ref())
+            .ok_or_else(|| format!("sandbox {id} has no network"))?;
+        gv.expose(port, port, Protocol::Tcp)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    fn guest_ip(&self, id: &str) -> Option<String> {
+        let map = lock(&self.sandboxes);
+        map.get(id)
+            .filter(|sb| sb.config.network.enabled)
+            .map(|_| nanosb_win_net::GUEST_IP.to_string())
+    }
+
+    fn is_vm_running(&self, id: &str) -> bool {
+        let mut map = lock(&self.sandboxes);
+        map.get_mut(id)
+            .is_some_and(|sb| sb.vm.is_some() && Self::refresh(sb).is_none())
+    }
+
+    fn vm_pid(&self, id: &str) -> Option<i32> {
+        lock(&self.sandboxes).get(id).and_then(|sb| sb.pid)
+    }
+
+    fn vm_exit_code(&self, id: &str) -> Option<i32> {
+        let mut map = lock(&self.sandboxes);
+        map.get_mut(id).and_then(Self::refresh)
+    }
+
+    async fn stop(&self, id: &str) -> Result<()> {
+        // Blocks for the guest sync and the grace period, as the libkrun
+        // driver's stop does; callers run it on a blocking context.
+        self.stop_impl(id)
+    }
+
+    async fn destroy(&self, id: &str) -> Result<()> {
+        let sb = lock(&self.sandboxes).remove(id);
+        if let Some(mut sb) = sb {
+            if let Some(vm) = sb.vm.take() {
+                let _ = lock(&vm).kill();
+            }
+            if let Some(gv) = sb.gvproxy.take() {
+                let _ = gv.stop();
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> SandboxConfig {
+        SandboxConfig::builder().name("t").image("alpine").build()
+    }
+
+    #[test]
+    fn plan_runs_the_command_and_serves_when_exec_is_on() {
+        let mut c = cfg();
+        c.command = Some("echo".into());
+        c.command_args = vec!["hi".into()];
+        c.vsock_socket = Some(r"C:\x\exec.sock".into());
+        c.vsock_port = Some(1024);
+        let p = boot_plan(&c, Some("/agent/exec-agent"));
+        assert_eq!(p.port, Some(1024));
+        assert_eq!(p.workload, vec!["echo", "hi"]);
+        assert_eq!(
+            guest_command(&p, "/home/developer"),
+            vec![
+                GUEST_AGENT,
+                "boot",
+                "--lower",
+                "/dev/vdb",
+                "--rw",
+                "/dev/vdc",
+                "--workdir",
+                "/home/developer",
+                "--port",
+                "1024",
+                "--",
+                "echo",
+                "hi"
+            ]
+        );
+    }
+
+    #[test]
+    fn agent_as_command_means_serve_only() {
+        let mut c = cfg();
+        c.command = Some("/agent/exec-agent".into());
+        c.command_args = vec!["1024".into()];
+        c.vsock_socket = Some("s".into());
+        c.vsock_port = Some(1024);
+        let p = boot_plan(&c, Some("/agent/exec-agent"));
+        assert_eq!(
+            p,
+            BootPlan {
+                port: Some(1024),
+                workload: vec![]
+            }
+        );
+        assert!(!guest_command(&p, "/").contains(&"--".to_string()));
+    }
+
+    #[test]
+    fn no_command_and_no_exec_holds_the_vm() {
+        let p = boot_plan(&cfg(), None);
+        assert_eq!(p.port, None);
+        assert_eq!(p.workload, vec!["/bin/sleep", "infinity"]);
+    }
+
+    #[test]
+    fn env_has_defaults_and_startup_config() {
+        let mut c = cfg();
+        c.env.insert("PATH".into(), "/custom".into());
+        c.hostname = Some("box".into());
+        let e = guest_env(&c, true);
+        assert_eq!(e["PATH"], "/custom");
+        assert_eq!(e["TERM"], "xterm-256color");
+        assert_eq!(e["NANOSB_HOSTNAME"], "box");
+        assert_eq!(e["NANOSB_RLIMITS"], "[]");
+    }
+
+    #[test]
+    fn root_users() {
+        assert!(is_root_user(None));
+        assert!(is_root_user(Some("0")));
+        assert!(is_root_user(Some("root")));
+        assert!(!is_root_user(Some("developer")));
+        assert!(!is_root_user(Some("1000:1000")));
+    }
+
+    #[test]
+    fn agent_comes_from_the_staged_mount_first() {
+        let m = ExtraMount {
+            tag: "agent".into(),
+            host_path: r"C:\s\agent".into(),
+            target: "/agent".into(),
+            readonly: false,
+        };
+        assert_eq!(
+            WhpRuntime::agent_host_path(Path::new(r"C:\h\bundles\x"), &[m]),
+            Path::new(r"C:\s\agent").join(AGENT_FILE)
+        );
+    }
+}

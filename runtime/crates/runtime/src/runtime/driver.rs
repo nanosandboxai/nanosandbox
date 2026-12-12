@@ -90,7 +90,7 @@ impl VmDriver for super::LibkrunRuntime {
     }
 }
 
-/// The driver for this platform. Unix: libkrun. Windows: unsupported for now.
+/// The driver for this platform. Unix: libkrun.
 #[cfg(unix)]
 pub async fn detect_driver() -> Result<Box<dyn VmDriver>> {
     tracing::info!("Initializing libkrun FFI runtime - direct VM management");
@@ -99,11 +99,12 @@ pub async fn detect_driver() -> Result<Box<dyn VmDriver>> {
     Ok(Box::new(runtime))
 }
 
-#[cfg(not(unix))]
+/// Windows: native WHP microVMs through libkrun (`nanosb-win-vmm`).
+#[cfg(windows)]
 pub async fn detect_driver() -> Result<Box<dyn VmDriver>> {
-    Err(crate::error::Error::UnsupportedPlatform {
-        platform: "Windows (no VM driver for Windows yet)".to_string(),
-    })
+    let runtime = super::WhpRuntime::new()?;
+    tracing::info!("Using WHP runtime (libkrun on Windows Hypervisor Platform)");
+    Ok(Box::new(runtime))
 }
 
 #[cfg(test)]
@@ -120,8 +121,8 @@ mod tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn windows_has_no_driver_yet() {
-        let err = detect_driver().await.err().expect("must be unsupported");
-        assert!(err.to_string().contains("no VM driver for Windows yet"));
+    async fn windows_driver_is_whp() {
+        let d = detect_driver().await.expect("WHP driver");
+        assert_eq!(d.name(), "whp");
     }
 }
