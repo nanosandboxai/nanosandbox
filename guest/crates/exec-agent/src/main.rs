@@ -14,6 +14,7 @@
 //! `conn_limit::MAX_CONNECTIONS`), so a long-running interactive session never
 //! blocks uploads, fs calls or a second terminal.
 
+mod boot;
 mod conn_limit;
 mod fs;
 mod peer;
@@ -29,10 +30,14 @@ mod wire;
 mod tests;
 
 fn main() {
-    let port: u32 = std::env::args()
-        .nth(1)
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(1024);
+    let args: Vec<String> = std::env::args().collect();
+    // `exec-agent boot ...`: set up a disk-image root, then serve and/or run
+    // the workload (see boot.rs; used by Windows hosts).
+    #[cfg(target_os = "linux")]
+    if args.get(1).map(String::as_str) == Some("boot") {
+        boot::main(&args[2..]);
+    }
+    let port: u32 = args.get(1).and_then(|p| p.parse().ok()).unwrap_or(1024);
 
     if let Err(e) = run(port) {
         diag(&format!("exec-agent: {}", e));
@@ -240,6 +245,12 @@ static CONN_LIMIT: conn_limit::ConnLimit = conn_limit::ConnLimit::new(conn_limit
 #[cfg(target_os = "linux")]
 fn run(port: u32) -> Result<(), String> {
     apply_startup_config();
+    serve_forever(port)
+}
+
+/// Serve the exec channel on vsock `port` until the process ends.
+#[cfg(target_os = "linux")]
+fn serve_forever(port: u32) -> Result<(), String> {
     diag(&format!("exec-agent: listening on vsock port {}", port));
     // The guest SERVES a vsock listener and the host connects in (libkrun's
     // `listen=true` acceptor bridges the host's unix socket to us).
