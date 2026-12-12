@@ -29,10 +29,11 @@ fn nanosb_bin() -> PathBuf {
         }
     }
     let exe = std::env::current_exe().unwrap();
-    exe.parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("nanosb.exe")
+    exe.ancestors()
+        .skip(1)
+        .map(|dir| dir.join("nanosb.exe"))
+        .find(|p| p.exists())
+        .unwrap_or_else(|| panic!("nanosb.exe not found above {}", exe.display()))
 }
 
 fn image() -> String {

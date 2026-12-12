@@ -12,7 +12,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpStream, UdpSocket};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -38,10 +38,11 @@ fn runtime_bin() -> PathBuf {
         return PathBuf::from(p);
     }
     let exe = std::env::current_exe().unwrap();
-    exe.parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .join("nanosb-runtime.exe")
+    exe.ancestors()
+        .skip(1)
+        .map(|dir| dir.join("nanosb-runtime.exe"))
+        .find(|p| p.exists())
+        .unwrap_or_else(|| panic!("nanosb-runtime.exe not found above {}", exe.display()))
 }
 
 fn start_daemon(tag: &str) -> Daemon {

@@ -10,7 +10,7 @@
 //! `NANOSB_RUNTIME_BIN`.
 #![cfg(windows)]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -37,20 +37,21 @@ fn helper_bin() -> PathBuf {
     if let Some(p) = std::env::var_os("NANOSB_RUNTIME_BIN") {
         return PathBuf::from(p);
     }
-    // This test runs from `<target>/<profile>/deps/`; binaries sit one up.
+    // The test binary sits under `<target>/<profile>/` (in `deps/`, or deeper
+    // in cargo's newer build-dir layout); the helper is in `<target>/<profile>/`.
     let exe = std::env::current_exe().expect("current_exe");
-    let profile_dir = exe
-        .parent()
-        .and_then(Path::parent)
-        .expect("test binary lives in <target>/<profile>/deps");
-    let bin = profile_dir.join("nanosb-runtime.exe");
-    assert!(
-        bin.exists(),
-        "{} not found; build it first with `cargo build -p nanosb-cli --no-default-features \
-         --features runtime-host --bin nanosb-runtime` or set NANOSB_RUNTIME_BIN",
-        bin.display()
-    );
-    bin
+    exe.ancestors()
+        .skip(1)
+        .map(|dir| dir.join("nanosb-runtime.exe"))
+        .find(|bin| bin.exists())
+        .unwrap_or_else(|| {
+            panic!(
+                "nanosb-runtime.exe not found above {}; build it first with `cargo build -p \
+                 nanosb-cli --no-default-features --features runtime-host --bin nanosb-runtime` \
+                 or set NANOSB_RUNTIME_BIN",
+                exe.display()
+            )
+        })
 }
 
 /// Start `nanosb-runtime serve --socket <temp>\helper.sock` with a private

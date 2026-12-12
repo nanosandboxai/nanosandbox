@@ -55,7 +55,11 @@ fn runtime_bin() -> PathBuf {
     } else {
         "nanosb-runtime"
     };
-    exe.parent().and_then(Path::parent).unwrap().join(name)
+    exe.ancestors()
+        .skip(1)
+        .map(|dir| dir.join(name))
+        .find(|p| p.exists())
+        .unwrap_or_else(|| panic!("helper not found above {}", exe.display()))
 }
 
 fn start_daemon(tag: &str, env: &[(&str, &str)]) -> Daemon {
