@@ -238,6 +238,8 @@ provider keys the app can't find, an env file it can't read, and a picked
 secret whose value is missing. A branch that already exists gets a note
 ("Exists — the sandbox will use feat/x-2"), and vCPUs or memory above what
 the running sandboxes leave free gets a note too; neither stops Create.
+`/add` in the ⌘K palette on a folder that is not a git repository works in
+the folder directly, as in the TUI, and a notification says so.
 
 With a project chosen, **Project as** says how the agent works on it:
 

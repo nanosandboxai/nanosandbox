@@ -1442,11 +1442,12 @@ picks again. A folder that is not a git repository is always worked on in
 place, also from `/add` in the palette and in the TUI
 (`nanosb_host::agent::works_in_folder`: an isolated plain folder is shared):
 a copy would be the only copy of the agent's work, deleted at teardown. A
-Git repo request for such a folder is refused before any pane appears
-("Project: This folder isn't a git repository — choose Folder",
-`new_agent::check_new`), never quietly switched; the palette's `/add`, which
-can't say Folder, asks for Folder itself (`new_agent::add_line_mode`), as the
-TUI does.
+Git repo request from the sheet (or a Retry) for such a folder is refused
+before any pane appears ("Project: This folder isn't a git repository —
+choose Folder", `new_agent::check_new`). The one exception is the palette's
+`/add`, which has no way to say Folder: like the TUI it works in the folder
+(`new_agent::add_line_mode`), and says so with an info notification "No git
+repository in <folder> — the sandbox works in the folder directly".
 
 #### Checks before Create
 
@@ -1466,15 +1467,18 @@ through it too) with the same words:
 - **Name** (`/add --name`; generated names are drawn again on a clash): "A
   sandbox named <name> already exists" when a sandbox folder with state
   (`$NANOSB_HOME/sandboxes/<name>/state.json`, running or stopped) or another
-  pane (one being created too) has it (`new_agent::name_taken`). A Retry keeps
-  its own name and leftover folder.
+  pane (one being created too) has it (`new_agent::name_taken`). The new
+  pane claims the name under the Workspace lock
+  (`Workspace::add_creating_unique`), so two quick creates can't both get
+  it. A Retry keeps its own name and leftover folder.
 - **Branch** (Git repo): when the branch exists in the repository the new
   clone gets the resolver's next name (`sandbox::project::unique_branch_name`,
   `-2`, `-3`, …), and a note under Branch says so ("Exists — the sandbox will
   use feat/x-2"; Create stays on). When the name stays and another sandbox is
   on it (a pane on the same project and branch, or a clone of the project on
   that branch), Create is refused: "Branch <b> is used by sandbox <s>"
-  (`new_agent::check_branch`; a Retry's own pane is not a clash). Git
+  (`new_agent::check_branch`; a Retry's own pane is not a clash). A clone
+  found only on disk (no pane) is named by its folder, a short id. Git
   behaviour is unchanged.
 - **Provider keys** added with *add* (`--use-env`) the app can't find, the
   **env file** (missing, unreadable, lines that can't be read), a used
@@ -1482,8 +1486,10 @@ through it too) with the same words:
   **picks** naming an entry that no longer exists or two entries for one
   variable ("Secrets & variables: …", `entry_store::check_picks`; Rust used
   to drop them quietly): listed above the buttons, word for word what Create
-  answers. The sheet reads both stores each time it opens and drops a
-  prefilled pick of a deleted entry.
+  answers. A Retry, which has no picker, is told to close the pane and create
+  the sandbox again. The sheet reads both stores each time it opens and
+  removes a prefilled pick of a deleted entry, with a note under the picker
+  ("1 picked entry no longer exists and was removed").
 - **Permissions**: "Permissions: Use default, accept-edits or allow-all".
 - **vCPUs / Memory** over what running sandboxes leave of the admission
   budget (`nanosb_host::capacity`: budget minus live usage): a note under the
@@ -1492,7 +1498,8 @@ through it too) with the same words:
 
 The dynamic parts come from one IPC call, `agent_check(req)` →
 `CreateCheck { errors, notes }` (each `{ field, message }`,
-`new_agent::create_check`), run on every change of the form.
+`new_agent::create_check`), run 300 ms after the form stops changing
+(newer answers win).
 
 A multi-repo project (a folder holding several git repositories) is cloned
 repo by repo into a clone base; its top-level files are **copied** into the
