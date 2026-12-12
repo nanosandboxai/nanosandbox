@@ -125,6 +125,30 @@ impl Workspace {
         id
     }
 
+    /// [`Workspace::add_creating`] unless another pane already has its
+    /// sandbox name: checked and added under one lock, so two quick creates
+    /// can't both claim a name (`None` then).
+    pub fn add_creating_unique(&self, pane: NewPane, step: &str) -> Option<u32> {
+        let mut inner = self.lock();
+        if inner
+            .store
+            .snapshot()
+            .panes
+            .iter()
+            .any(|p| p.sandbox == pane.sandbox)
+        {
+            return None;
+        }
+        let id = inner.store.add(pane);
+        if let Some(p) = inner.store.get_mut(id) {
+            p.startup = None;
+            p.status = PaneStatus::Loading {
+                step: step.to_string(),
+            };
+        }
+        Some(id)
+    }
+
     /// Whether pane `id` still exists.
     pub fn has_pane(&self, id: u32) -> bool {
         self.lock().store.get(id).is_some()
@@ -1914,7 +1938,12 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
         }
         Plan::ClearHistory => CommandOutcome::ClearHistory,
         Plan::AddAgent(req) => {
-            super::agents::start_create(app, crate::new_agent::add_line_mode(*req))?;
+            let (req, note) = crate::new_agent::add_line_mode(*req);
+            super::agents::start_create(app, req)?;
+            // Never quietly in place: say why (info).
+            if let Some(note) = note {
+                super::app::notify(app, note);
+            }
             CommandOutcome::Workspace
         }
         p @ (Plan::Sync { .. } | Plan::Discard | Plan::Apply { .. } | Plan::Mounts) => {

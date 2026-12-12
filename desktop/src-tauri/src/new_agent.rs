@@ -513,18 +513,30 @@ pub fn check_new(
 
 /// `/add` has no way to say Folder: like the TUI, a project folder with no
 /// git repository is worked on in place (the palette's `/add`; the sheet
-/// asks for Folder itself).
-pub fn add_line_mode(mut req: NewAgentReq) -> NewAgentReq {
-    if req.project_mode == ProjectMode::Git
-        && req
-            .project
-            .as_deref()
-            .map(expand_home)
-            .is_some_and(|p| nanosb_host::agent::is_plain_folder(&p))
-    {
-        req.project_mode = ProjectMode::Folder;
+/// asks for Folder itself). Never quietly: the second value is the notice
+/// to show when the mode was switched.
+pub fn add_line_mode(mut req: NewAgentReq) -> (NewAgentReq, Option<String>) {
+    let plain = req
+        .project
+        .as_deref()
+        .map(expand_home)
+        .filter(|p| nanosb_host::agent::is_plain_folder(p));
+    match plain {
+        Some(folder) if req.project_mode == ProjectMode::Git => {
+            req.project_mode = ProjectMode::Folder;
+            let note = add_folder_notice(&folder);
+            (req, Some(note))
+        }
+        _ => (req, None),
     }
-    req
+}
+
+/// The notice for a palette `/add` on a folder with no git repository.
+pub fn add_folder_notice(folder: &Path) -> String {
+    format!(
+        "No git repository in {} — the sandbox works in the folder directly",
+        folder.display()
+    )
 }
 
 /// Which part of the New sandbox sheet a [`CheckMessage`] belongs to.
@@ -2830,7 +2842,15 @@ mod tests {
             ..r.clone()
         };
         assert!(check_new(&folder, &[], None).is_ok());
-        assert_eq!(add_line_mode(r).project_mode, ProjectMode::Folder);
+        let (switched, note) = add_line_mode(r);
+        assert_eq!(switched.project_mode, ProjectMode::Folder);
+        assert_eq!(
+            note,
+            Some(format!(
+                "No git repository in {} — the sandbox works in the folder directly",
+                dir.path().display()
+            ))
+        );
         let repo = tempfile::tempdir().unwrap();
         repo_with_commit(repo.path());
         let git_req = NewAgentReq {
@@ -2838,7 +2858,8 @@ mod tests {
             ..req("claude")
         };
         assert!(check_new(&git_req, &[], None).is_ok());
-        assert_eq!(add_line_mode(git_req).project_mode, ProjectMode::Git);
+        let (kept, note) = add_line_mode(git_req);
+        assert_eq!((kept.project_mode, note), (ProjectMode::Git, None));
     }
 
     /// An existing branch gets the resolver's `-2` name (a note); a branch

@@ -547,30 +547,80 @@ pub fn effective<'a>(env: &'a [Entry], secrets: &'a [Entry], picks: &EntryPicks)
     Effective { defaults, picked }
 }
 
-/// A new sandbox's `picks` as [`effective`] would read them, refused
-/// instead of quietly dropping a pick: a picked id that is in neither
-/// store, or two picked entries for one variable. Exclusions of entries
-/// that no longer exist change nothing and pass.
-pub fn check_picks(env: &[Entry], secrets: &[Entry], picks: &EntryPicks) -> Result<(), String> {
+/// Why a new sandbox's `picks` can't be read as [`effective`] would
+/// (instead of quietly dropping a pick).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickProblem {
+    /// A picked id that is in neither store.
+    Gone(String),
+    /// Two picked entries (names) for one variable.
+    Twice {
+        first: String,
+        second: String,
+        variable: String,
+    },
+}
+
+impl PickProblem {
+    /// The refusal: for a create from the sheet, pick again; for a Retry
+    /// (which keeps its request and has no picker), create it again.
+    pub fn message(&self, retry: bool) -> String {
+        let fix = if retry {
+            "close this pane and create the sandbox again from New sandbox"
+        } else {
+            "open the picker and pick again"
+        };
+        match self {
+            Self::Gone(id) if retry => format!(
+                "Secrets & variables: a secret or variable this sandbox picked no longer exists (id {id}) — {fix}"
+            ),
+            Self::Gone(id) => format!(
+                "Secrets & variables: a picked entry no longer exists (id {id}) — {fix}"
+            ),
+            Self::Twice {
+                first,
+                second,
+                variable,
+            } if retry => format!("Secrets & variables: {first} and {second} both set {variable} — {fix}"),
+            Self::Twice {
+                first,
+                second,
+                variable,
+            } => format!("Secrets & variables: {first} and {second} both set {variable} — pick one"),
+        }
+    }
+}
+
+/// The first [`PickProblem`] of `picks`: a picked id in neither store, or
+/// two picked entries for one variable. Exclusions of entries that no
+/// longer exist change nothing and pass.
+pub fn pick_problem(env: &[Entry], secrets: &[Entry], picks: &EntryPicks) -> Option<PickProblem> {
     let mut seen: Vec<&Entry> = Vec::new();
     for id in &picks.picked {
         let Some(e) = env.iter().chain(secrets).find(|e| &e.id == id) else {
-            return Err(format!(
-                "Secrets & variables: a picked entry no longer exists (id {id}) — open the picker and pick again"
-            ));
+            return Some(PickProblem::Gone(id.clone()));
         };
         if let Some(first) = seen
             .iter()
             .find(|s| s.variable == e.variable && s.id != e.id)
         {
-            return Err(format!(
-                "Secrets & variables: {} and {} both set {} — pick one",
-                first.name, e.name, e.variable
-            ));
+            return Some(PickProblem::Twice {
+                first: first.name.clone(),
+                second: e.name.clone(),
+                variable: e.variable.clone(),
+            });
         }
         seen.push(e);
     }
-    Ok(())
+    None
+}
+
+/// [`pick_problem`] for a create from the sheet, as its message.
+pub fn check_picks(env: &[Entry], secrets: &[Entry], picks: &EntryPicks) -> Result<(), String> {
+    match pick_problem(env, secrets, picks) {
+        Some(p) => Err(p.message(false)),
+        None => Ok(()),
+    }
 }
 
 /// Tick (`on`) or untick entry `id` for a sandbox. Ticking unticks every

@@ -155,7 +155,16 @@ pub fn start_create(app: &AppHandle, req: NewAgentReq) -> Result<u32, ApiError> 
     let started_ms = now_ms();
     let (prepared, status) = prepare_create(app, &req, None)?;
     let ws = app.state::<Workspace>();
-    let id = ws.add_creating(prepared.pane.clone(), first_step(&prepared));
+    // The name was free when checked; claim it with the pane under the
+    // Workspace lock (another create may have claimed it since).
+    let id = ws
+        .add_creating_unique(prepared.pane.clone(), first_step(&prepared))
+        .ok_or_else(|| {
+            ApiError::new(
+                ApiErrorCode::Conflict,
+                crate::new_agent::name_taken_message(&prepared.name),
+            )
+        })?;
     // Kept until the create succeeds: a failed create is retried from it.
     ws.keep_request(id, req.clone());
     emit(app);
@@ -181,8 +190,13 @@ fn prepare_create(
     let keys = app.state::<super::keys::Keys>().inner().clone();
     {
         let s = app.state::<SettingsStore>().get();
-        entry_store::check_picks(&s.env.entries, &s.secrets.entries, &req.picks)
-            .map_err(|m| ApiError::new(ApiErrorCode::Conflict, m))?;
+        // A Retry can't open the picker: its message says what to do instead.
+        if let Some(p) = entry_store::pick_problem(&s.env.entries, &s.secrets.entries, &req.picks) {
+            return Err(ApiError::new(
+                ApiErrorCode::Conflict,
+                p.message(own.is_some()),
+            ));
+        }
     }
     let layers = env_layers(app, &req.picks)?;
     let panes = app.state::<Workspace>().snapshot().panes;
@@ -596,6 +610,59 @@ mod tests {
             ApiErrorCode::Conflict
         );
         assert!(dir.exists());
+    }
+
+    /// Two creates that both passed the name check (against an earlier
+    /// snapshot) race to add their pane: only one claims the name.
+    #[test]
+    fn two_concurrent_creates_cannot_claim_one_name() {
+        use crate::store::NewPane;
+        let ws = std::sync::Arc::new(Workspace::default());
+        let root = tempfile::tempdir().unwrap();
+        // Both prepares see the name free.
+        let panes = ws.snapshot().panes;
+        assert!(!crate::new_agent::name_taken(
+            root.path(),
+            &panes,
+            None,
+            "claude-x"
+        ));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let claimed: Vec<Option<u32>> = (0..8)
+            .map(|_| {
+                let (ws, barrier) = (ws.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    ws.add_creating_unique(
+                        NewPane {
+                            sandbox: "claude-x".into(),
+                            ..NewPane::default()
+                        },
+                        "Preparing sandbox",
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect();
+        assert_eq!(claimed.iter().filter(|c| c.is_some()).count(), 1);
+        let snap = ws.snapshot();
+        assert_eq!(snap.panes.len(), 1);
+        assert!(matches!(
+            snap.panes[0].status,
+            crate::store::PaneStatus::Loading { .. }
+        ));
+        // Another name is still free.
+        assert!(ws
+            .add_creating_unique(
+                NewPane {
+                    sandbox: "claude-y".into(),
+                    ..NewPane::default()
+                },
+                "Preparing sandbox"
+            )
+            .is_some());
     }
 
     #[test]

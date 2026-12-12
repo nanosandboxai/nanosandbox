@@ -888,3 +888,25 @@ fn picks_naming_an_unknown_entry_or_one_variable_twice_are_refused() {
         "Secrets & variables: bbbbbbbbbbbbbbbb and cccccccccccccccc both set OPENAI_API_KEY — pick one"
     );
 }
+
+#[test]
+fn a_retrys_pick_problem_says_to_create_again() {
+    let gone = PickProblem::Gone("dddddddddddddddd".into());
+    assert_eq!(
+        gone.message(true),
+        "Secrets & variables: a secret or variable this sandbox picked no longer exists (id dddddddddddddddd) — close this pane and create the sandbox again from New sandbox"
+    );
+    let twice = PickProblem::Twice {
+        first: "a".into(),
+        second: "b".into(),
+        variable: "V".into(),
+    };
+    assert_eq!(
+        twice.message(true),
+        "Secrets & variables: a and b both set V — close this pane and create the sandbox again from New sandbox"
+    );
+    assert_eq!(
+        twice.message(false),
+        "Secrets & variables: a and b both set V — pick one"
+    );
+}
