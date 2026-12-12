@@ -291,3 +291,14 @@ NSB_PARITY=1 npm --prefix desktop exec playwright test e2e/parity.spec.ts
 
 Gallery: `npm --prefix ui run dev`, then `/gallery.html`. Parity captures are
 described in [`desktop/design/parity/README.md`](../desktop/design/parity/README.md).
+
+## Rebuilding the local app
+
+To save disk space, rebuild the local Tauri app from a clean slate: stop the
+dev app, run `cargo clean` in the worktree, remove `desktop/dist` and
+`ui/dist`, `npm cache clean --force`, rebuild and sign the runtime helper
+(`cargo build --release -p nanosb-cli --bin nanosb-runtime`, then `codesign`
+with `entitlements.plist`) and start `npm --prefix desktop run tauri dev`
+with a scratch `NANOSB_HOME` and `NANOSB_RUNTIME_BIN`. Never remove another
+worktree's `target/`, `~/.nanosandbox` or the Playwright browsers. The exact
+commands are in `.claude/skills/nanosandbox-desktop-ui/SKILL.md` §11.

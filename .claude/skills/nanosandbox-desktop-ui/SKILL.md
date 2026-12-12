@@ -1,6 +1,6 @@
 ---
 name: nanosandbox-desktop-ui
-description: Use for any UI work in Nanosandbox Desktop - files under desktop/src, ui/ (the @nanosandbox/ui kit) or desktop/design/ (sketches, parity). Covers screens, components, styling, Settings sections, forms, icons, tokens, motion, copy and the sketch-first workflow.
+description: Use for any UI work in Nanosandbox Desktop - files under desktop/src, ui/ (the @nanosandbox/ui kit) or desktop/design/ (sketches, parity). Covers screens, components, styling, Settings sections, forms, icons, tokens, motion, copy, the sketch-first workflow, and rebuilding the local Tauri app with a clean build to save disk space.
 ---
 
 # Nanosandbox desktop UI rules
@@ -280,3 +280,35 @@ npm --prefix ui run dev                                                   # gall
 
 Docs move with the change: update `docs/desktop-ui.md`, `ui/README.md` and
 `docs/desktop.md` when rules or components change.
+
+## 11. Rebuild the local app (save disk space)
+
+A worktree's `target/` grows to 5–13 GB after a few builds and test runs.
+When asked to rebuild the local Tauri app, or when `df -h /` shows under
+~8 GB free, rebuild from a clean slate:
+
+```bash
+# 1. Stop only the dev app this session started (its task / pid), not other sessions' apps.
+# 2. Free space — this worktree only:
+cargo clean                          # this worktree's target/
+rm -rf desktop/dist ui/dist
+npm cache clean --force              # ~/.npm/_cacache (re-downloads as needed)
+df -h /
+# 3. Rebuild the runtime helper (release) and sign it for Hypervisor.framework:
+LIBKRUN_LIB_DIR=<your libkrun build dir> \
+  cargo build --release -p nanosb-cli --bin nanosb-runtime
+codesign --force --sign - --entitlements entitlements.plist target/release/nanosb-runtime
+# 4. Start the app (debug build) against a scratch home:
+NANOSB_HOME=$HOME/.nanosandbox-dev NANOSB_RUNTIME_BIN=$PWD/target/release/nanosb-runtime \
+  npm --prefix desktop run tauri dev
+```
+
+- Never delete another worktree's `target/`, `~/.nanosandbox` (images, VMs)
+  or the Playwright browsers (`~/Library/Caches/ms-playwright`): other
+  sessions and the e2e suite use them.
+- Build only what you run: the runtime in release, the app and tests in
+  debug. No other `--release` builds.
+- Uncommitted UI work meant for the build must be in this worktree (commit
+  it here) before step 4; `tauri dev` builds the working tree.
+- After a long test run (`cargo test` across crates) clean again if space is
+  low; the next build is cold (~2 min runtime, ~1 min app).
