@@ -1,6 +1,9 @@
-//! The app's own encrypted secret store: provider key values, app-wide secret
-//! environment variables and each sandbox's secrets ([`crate::keys::SecretStore`]
-//! accounts: the key name, `env:<NAME>`, `sandbox:<sandbox>:<NAME>`).
+//! The app's own encrypted secret store: provider key values and the
+//! Secrets store's values ([`crate::keys::SecretStore`] accounts: the key
+//! name, `secret:<id>` per Secret entry). Before the one-time move into the
+//! stores ([`crate::entry_migrate`]) it also held app-wide secret variables
+//! (`env:<NAME>`) and each sandbox's own secrets (`sandbox:<sandbox>:<NAME>`);
+//! the move deletes those accounts.
 //!
 //! **Files** (`$NANOSB_HOME/desktop/`, the directory kept at 0700):
 //!

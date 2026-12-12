@@ -1153,7 +1153,7 @@ An import's preview withholds the values of secret-looking rows (their
 names contain KEY, TOKEN, SECRET, PASS, PWD, CREDENTIAL, AUTH or PRIVATE) and
 reads the file again in Rust on save; **the values of the other rows are sent
 to the WebView** so the preview can show them — a secret under an ordinary
-name is shown there until it is switched to *Secret*. Tests use the
+name is shown there until its *Add to Secrets* box is ticked. Tests use the
 in-memory store and temp dirs only.
 
 #### Secret store
