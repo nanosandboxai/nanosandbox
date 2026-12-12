@@ -265,6 +265,11 @@ mod cli {
             #[arg(short, long)]
             follow: bool,
 
+            /// Start the sandbox in the background: print its name once it is
+            /// running and return (use `nanosb logs`, `exec`, `stop`)
+            #[arg(short = 'd', long, conflicts_with = "follow")]
+            detach: bool,
+
             /// Command to run
             #[arg(trailing_var_arg = true)]
             command: Vec<String>,
@@ -748,6 +753,7 @@ mod cli {
                 workdir,
                 exec,
                 follow,
+                detach,
                 command,
             }) => {
                 let port_pairs = parse_port_specs(&ports)?;
@@ -768,6 +774,7 @@ mod cli {
                     workdir.as_deref(),
                     exec,
                     follow,
+                    detach,
                     &command,
                     cli.format,
                     cli.verbose,
@@ -1180,8 +1187,13 @@ mod cli {
         // Resolve agent definitions + skills from the registry so apply materializes
         // skill files (the TUI does the same). Fatal on unknown skill when a registry
         // is present; non-fatal when no registry is found.
-        let registry = nanosb_cli::tui::run::load_agents_registry();
-        let configs = nanosb_cli::tui::run::resolve_agent_configs(registry.as_ref(), configs)?;
+        // Builds without the TUI (Windows for now, WIN-48) have no agent
+        // registry: the sandbox files apply as written.
+        #[cfg(feature = "tui")]
+        let configs = {
+            let registry = nanosb_cli::tui::run::load_agents_registry();
+            nanosb_cli::tui::run::resolve_agent_configs(registry.as_ref(), configs)?
+        };
 
         let mut results: Vec<(String, String, String)> = Vec::new();
         let mut any_error = false;
@@ -1419,6 +1431,7 @@ mod cli {
         workdir: Option<&str>,
         exec: bool,
         follow: bool,
+        detach: bool,
         command: &[String],
         format: OutputFormat,
         verbose: bool,
@@ -1511,6 +1524,15 @@ mod cli {
         )?;
         let client = SupervisorClient::new(sandbox_name);
         wait_supervisor_running(&client, nanosb_cli::deploy::SUPERVISOR_START_TIMEOUT_SECS).await?;
+        if detach {
+            if json_mode {
+                let json = serde_json::json!({ "sandbox": sandbox_name, "image": image });
+                println!("{}", serde_json::to_string_pretty(&json)?);
+            } else {
+                println!("{}", sandbox_name);
+            }
+            return Ok(());
+        }
         if !json_mode {
             println!("{} Sandbox {} started", "✓".green(), sandbox_name.bold());
         }
@@ -1619,6 +1641,7 @@ mod cli {
         workdir: Option<&str>,
         exec: bool,
         follow: bool,
+        detach: bool,
         command: &[String],
         format: OutputFormat,
         verbose: bool,
@@ -1645,6 +1668,7 @@ mod cli {
             workdir,
             exec,
             follow,
+            detach,
             command,
             format,
             verbose,
@@ -1699,26 +1723,53 @@ mod cli {
             // guest output. The handle is not shared, so multiplex manually:
             // poll stdin briefly, then drain any available guest events.
             if tty {
+                #[cfg(unix)]
                 let mut stdin_buf = [0u8; 1024];
+                #[cfg(unix)]
                 let mut keyfds = [libc::pollfd {
                     fd: 0,
                     events: libc::POLLIN,
                     revents: 0,
                 }];
-                loop {
-                    let r = unsafe { libc::poll(keyfds.as_mut_ptr(), 1, 50) };
-                    if r > 0 && keyfds[0].revents & libc::POLLIN != 0 {
-                        let n = unsafe {
-                            libc::read(
-                                0,
-                                stdin_buf.as_mut_ptr() as *mut libc::c_void,
-                                stdin_buf.len(),
-                            )
-                        };
-                        if n > 0 {
-                            let s = String::from_utf8_lossy(&stdin_buf[..n as usize]).to_string();
-                            let _ = handle.write_stdin(&s);
+                // Windows has no poll(2) on stdin: a thread reads it into a
+                // channel, drained with the same 50 ms budget.
+                #[cfg(not(unix))]
+                let stdin_rx = {
+                    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+                    std::thread::spawn(move || {
+                        use std::io::Read;
+                        let mut buf = [0u8; 1024];
+                        let mut stdin = std::io::stdin();
+                        while let Ok(n) = stdin.read(&mut buf) {
+                            if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                                break;
+                            }
                         }
+                    });
+                    rx
+                };
+                loop {
+                    #[cfg(unix)]
+                    {
+                        let r = unsafe { libc::poll(keyfds.as_mut_ptr(), 1, 50) };
+                        if r > 0 && keyfds[0].revents & libc::POLLIN != 0 {
+                            let n = unsafe {
+                                libc::read(
+                                    0,
+                                    stdin_buf.as_mut_ptr() as *mut libc::c_void,
+                                    stdin_buf.len(),
+                                )
+                            };
+                            if n > 0 {
+                                let s =
+                                    String::from_utf8_lossy(&stdin_buf[..n as usize]).to_string();
+                                let _ = handle.write_stdin(&s);
+                            }
+                        }
+                    }
+                    #[cfg(not(unix))]
+                    if let Ok(chunk) = stdin_rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                        let _ = handle.write_stdin(&String::from_utf8_lossy(&chunk));
                     }
                     // Drain whatever the guest has produced so far.
                     match handle.next_event(Some(std::time::Duration::from_millis(10))) {
@@ -3104,9 +3155,16 @@ fn main() -> anyhow::Result<()> {
     // subprocess via posix_spawn (std::process::Command) and handling it here
     // — before any threads are created — the child runs in a clean,
     // single-threaded process where hv_vm_create() works correctly.
+    #[cfg(unix)]
     if std::env::args().nth(1).as_deref() == Some("internal-boot-vm") {
         sandbox::handle_boot_vm_subprocess();
         // ^ never returns
+    }
+    // Windows: the WHP driver re-launches this executable as the VM boot
+    // subprocess (`nanosb --spec <run dir>\vm-spec.json`).
+    #[cfg(windows)]
+    if runtime::runtime::is_boot_vm_subprocess() {
+        runtime::runtime::handle_boot_vm_subprocess();
     }
 
     if std::env::args().nth(1).as_deref() == Some("__supervise") {

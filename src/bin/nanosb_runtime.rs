@@ -32,6 +32,12 @@ fn main() -> anyhow::Result<()> {
     if args.get(1).map(String::as_str) == Some("internal-boot-vm") {
         sandbox::handle_boot_vm_subprocess();
     }
+    // Windows: the WHP driver re-launches this executable as the VM boot
+    // subprocess (`--spec <run dir>\vm-spec.json`).
+    #[cfg(windows)]
+    if runtime::runtime::is_boot_vm_subprocess() {
+        runtime::runtime::handle_boot_vm_subprocess();
+    }
 
     if args.get(1).map(String::as_str) == Some("__supervise") {
         let sandbox_name = args

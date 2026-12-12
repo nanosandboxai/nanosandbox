@@ -739,13 +739,28 @@ type ConsoleParts = (
     std::io::PipeWriter,
 );
 
+/// Windows: the VM driver gets the child-side pipe ends as handle numbers
+/// (see `nanosb_platform::pipe`) and duplicates them into the VM process.
 #[cfg(not(unix))]
 fn make_console() -> std::io::Result<ConsoleParts> {
-    // The VM console hands raw pipe fds to the VM driver; Windows has no
-    // driver yet, so there is nothing to hand them to.
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "VM console is unsupported on Windows (no VM driver for Windows yet)",
+    use nanosb_platform::pipe::{reader_id, writer_id};
+    let (stdin_read, stdin_write) = std::io::pipe()?;
+    let (stdout_read, stdout_write) = std::io::pipe()?;
+    let (stderr_read, stderr_write) = std::io::pipe()?;
+    let spec = ConsoleSpec {
+        stdin_fd: reader_id(&stdin_read),
+        stdout_fd: writer_id(&stdout_write),
+        stderr_fd: writer_id(&stderr_write),
+        tty: false,
+    };
+    Ok((
+        spec,
+        stdin_write,
+        stdin_read,
+        stdout_read,
+        stdout_write,
+        stderr_read,
+        stderr_write,
     ))
 }
 
@@ -870,7 +885,7 @@ fn dir_size(path: &std::path::Path) -> u64 {
                 if meta.is_dir() {
                     total += dir_size(&p);
                 } else {
-                    total += meta.len();
+                    total += nanosb_platform::sys::file_usage_bytes(&p, &meta);
                 }
             }
         }
