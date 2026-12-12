@@ -32,6 +32,8 @@ pub(super) const WS_TAG: &str = "nanosb-ws";
 pub(super) const WS_GUEST_DIR: &str = "/.nanosb/ws";
 const SEED: &str = "seed.bundle";
 const OUT: &str = "out.bundle";
+/// Numbers the host -> guest bundles.
+static PUSHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// How often the `auto_sync` watcher looks for changes.
 const POLL: Duration = Duration::from_secs(2);
 /// Paths a snapshot of a non-git project leaves out.
@@ -224,18 +226,24 @@ impl Workspace {
 
     /// Write the seed bundle for the next boot (or a running guest's fetch).
     pub fn bundle_host(&self) -> Result<()> {
-        self.snapshot()?;
-        std::fs::create_dir_all(&self.dir)?;
-        let mut c = self.repo.git();
-        c.arg("bundle")
-            .arg("create")
-            .arg(self.dir.join(SEED))
-            .args(["HEAD", "--branches", "--tags"]);
-        run(c, "bundle the project (it needs at least one commit)")?;
-        let refs = self.host_refs()?;
+        let refs = self.write_bundle(SEED)?;
         let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
         st.1 = Some(refs);
         Ok(())
+    }
+
+    /// Bundle the project into `<dir>\<file>`; returns the refs it holds.
+    fn write_bundle(&self, file: &str) -> Result<String> {
+        self.snapshot()?;
+        std::fs::create_dir_all(&self.dir)?;
+        let refs = self.host_refs()?;
+        let mut c = self.repo.git();
+        c.arg("bundle")
+            .arg("create")
+            .arg(self.dir.join(file))
+            .args(["HEAD", "--branches", "--tags"]);
+        run(c, "bundle the project (it needs at least one commit)")?;
+        Ok(refs)
     }
 
     fn exec(client: &ExecClient, args: &[&str], what: &str) -> Result<String> {
@@ -259,21 +267,30 @@ impl Workspace {
 
     /// Host -> guest: refresh the guest's `refs/remotes/host/*`.
     pub fn push_host(&self, client: &ExecClient) -> Result<()> {
-        self.bundle_host()?;
-        let seed = format!("{WS_GUEST_DIR}/{SEED}");
+        // A new file per push: the guest's virtio-fs cache never serves a
+        // stale copy of an earlier bundle under the same name.
+        let n = PUSHES.fetch_add(1, Ordering::SeqCst);
+        let file = format!("push-{n}.bundle");
+        let refs = self.write_bundle(&file)?;
+        let bundle = format!("{WS_GUEST_DIR}/{file}");
         let args = guest_git(
             &self.target,
             &[
                 "fetch",
                 "-q",
                 "--force",
-                &seed,
+                &bundle,
                 "+refs/heads/*:refs/remotes/host/*",
                 "+refs/tags/*:refs/tags/*",
                 "+HEAD:refs/remotes/host/HEAD",
             ],
         );
-        Self::exec(client, &args, "guest fetch")?;
+        let fetched = Self::exec(client, &args, "guest fetch");
+        let _ = std::fs::remove_file(self.dir.join(&file));
+        fetched?;
+        // Recorded only once the guest has them, so a failed push retries.
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.1 = Some(refs);
         Ok(())
     }
 
