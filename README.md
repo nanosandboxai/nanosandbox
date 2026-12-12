@@ -618,6 +618,12 @@ their own in the sandbox (`oh-my-openagent` takes a provider key inside its UI),
 and none of the `oh-my-*` agents gets generated MCP or skills config (MCP/skills
 delivery is deferred for them).
 
+Interactive Codex (0.171+) starts a background app server that it checks with
+`ps`. The base image installs `procps` for it (this ships with the next image
+release: agent images are rebuilt on release tags); until then, and on any image
+without `ps`, the sandbox starts interactive Codex with `--no-daemon` (the launch
+wrapper adds it only when `ps` is missing). Headless `codex exec` is unchanged.
+
 Interactive OMX launches with `omx --direct`: the panel already owns the PTY, and
 OMX's default detached tmux leader fails its authority handshake under the
 sandbox (`malformed detached leader authority`).

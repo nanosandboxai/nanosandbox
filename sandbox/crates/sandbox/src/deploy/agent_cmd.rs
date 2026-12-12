@@ -19,6 +19,11 @@ pub struct AgentCommand {
 /// Agent command builder.
 pub struct AgentCommandBuilder;
 
+/// The `sh -c` script interactive codex runs through: `"$@"` is `codex` and
+/// its args; `--no-daemon` is appended when the guest has no `ps`.
+const CODEX_NO_PS_WRAPPER: &str =
+    "command -v ps >/dev/null 2>&1 || set -- \"$@\" --no-daemon; exec \"$@\"";
+
 impl AgentCommandBuilder {
     /// Build the agent CLI command from configuration.
     ///
@@ -285,9 +290,21 @@ impl AgentCommandBuilder {
                 }
                 Permissions::Default => {}
             }
+            // Interactive codex (0.171+) starts a pid-managed background app
+            // server and checks it with `ps`; an image without procps fails
+            // with "failed to invoke ps ... rerun with --no-daemon". Without
+            // `ps`, run it without that server: `--no-daemon` is a flag of the
+            // interactive CLI and of `codex resume`, so it goes last.
+            let mut wrapped = vec![
+                "-c".to_string(),
+                CODEX_NO_PS_WRAPPER.to_string(),
+                "sh".to_string(),
+                "codex".to_string(),
+            ];
+            wrapped.extend(args);
             return AgentCommand {
-                binary: "codex".to_string(),
-                args,
+                binary: "sh".to_string(),
+                args: wrapped,
             };
         }
 
@@ -1008,6 +1025,23 @@ mod tests {
         assert!(!cmd.args.contains(&"--print".to_string()));
     }
 
+    /// The codex argv of an interactive codex command (after its `sh -c`
+    /// wrapper and `codex`).
+    fn interactive_codex_args(cmd: &AgentCommand) -> Vec<String> {
+        assert_eq!(cmd.binary, "sh");
+        assert_eq!(
+            cmd.args[..4],
+            [
+                "-c".to_string(),
+                CODEX_NO_PS_WRAPPER.to_string(),
+                "sh".to_string(),
+                "codex".to_string()
+            ],
+            "interactive codex runs through the no-ps wrapper"
+        );
+        cmd.args[4..].to_vec()
+    }
+
     #[test]
     fn test_codex_interactive_is_bare_codex() {
         let cmd = AgentCommandBuilder::build(
@@ -1018,12 +1052,33 @@ mod tests {
             Permissions::Default,
             None,
         );
-        assert_eq!(cmd.binary, "codex");
         assert!(
-            cmd.args.is_empty(),
+            interactive_codex_args(&cmd).is_empty(),
             "interactive codex must be bare `codex` (not `codex exec`), got {:?}",
             cmd.args
         );
+    }
+
+    #[test]
+    fn test_codex_interactive_adds_no_daemon_only_without_ps() {
+        // The wrapper keeps the args verbatim and appends `--no-daemon` (a
+        // flag of the interactive CLI and of `codex resume`) only when `ps`
+        // is missing; `exec` replaces the shell with codex.
+        assert_eq!(
+            CODEX_NO_PS_WRAPPER,
+            r#"command -v ps >/dev/null 2>&1 || set -- "$@" --no-daemon; exec "$@""#
+        );
+        // Headless `codex exec` has no `--no-daemon` and is unchanged.
+        let headless = AgentCommandBuilder::build(
+            &AgentType::Codex,
+            "do it",
+            false,
+            false,
+            Permissions::Default,
+            None,
+        );
+        assert_eq!(headless.args[1], "exec \"$@\" < /dev/null");
+        assert!(!headless.args.iter().any(|a| a.contains("--no-daemon")));
     }
 
     #[test]
@@ -1037,8 +1092,10 @@ mod tests {
             None,
             Some("sess-1"),
         );
-        assert_eq!(cmd.binary, "codex");
-        assert_eq!(cmd.args, vec!["resume".to_string(), "sess-1".to_string()]);
+        assert_eq!(
+            interactive_codex_args(&cmd),
+            vec!["resume".to_string(), "sess-1".to_string()]
+        );
     }
 
     #[test]
@@ -1372,8 +1429,8 @@ mod tests {
             ),
             (
                 AgentType::Codex,
-                "codex",
-                &[],
+                "sh",
+                &["-c", CODEX_NO_PS_WRAPPER, "sh", "codex"],
                 "sh",
                 &["exec", "--skip-git-repo-check", "do it"],
             ),
@@ -1517,10 +1574,8 @@ mod tests {
             Permissions::AllowAll,
             None,
         );
-        assert_eq!(allow.binary, "codex");
         assert!(
-            allow
-                .args
+            interactive_codex_args(&allow)
                 .contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()),
             "codex allow-all must bypass approvals, got {:?}",
             allow.args
@@ -1535,7 +1590,7 @@ mod tests {
             None,
         );
         assert_eq!(
-            accept.args,
+            interactive_codex_args(&accept),
             vec![
                 "-a".to_string(),
                 "on-request".to_string(),
@@ -1555,7 +1610,7 @@ mod tests {
             None,
         );
         assert!(
-            default.args.is_empty(),
+            interactive_codex_args(&default).is_empty(),
             "codex default interactive must stay bare, got {:?}",
             default.args
         );

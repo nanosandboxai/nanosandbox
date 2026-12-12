@@ -165,7 +165,8 @@ Dockerfile.base (node:26-slim + minimal system deps + python3/uv)
 
 ### Base Image Contents
 
-- `node:26-slim` with minimal system deps (curl, ca-certificates, git, bash)
+- `node:26-slim` with minimal system deps (curl, ca-certificates, git, bash,
+  procps — Codex checks its background app server with `ps`)
 - Python 3 + uv/uvx (runtime for Python-based MCP servers like mcp-server-fetch)
 - Pure installation: no user/group, no `/workspace`, no `CMD`/`ENTRYPOINT`
 - No nanosb runtime code: sandbox setup happens at the microVM layer
