@@ -140,13 +140,102 @@ pub fn resume(pid: i32) -> io::Result<()> {
     nt_call(pid, NtResumeProcess, "NtResumeProcess")
 }
 
-/// Whether `pid` is suspended. Windows keeps a suspend count per thread, not
-/// per process, so this is not answered: `Unsupported`.
+/// Whether `pid` is suspended (e.g. after [`suspend`], `NtSuspendProcess`):
+/// it has threads and every one of them is waiting with the `Suspended` wait
+/// reason, read from `NtQuerySystemInformation(SystemProcessInformation)`.
+/// A pid with no such process is not suspended.
 pub fn is_suspended(pid: i32) -> io::Result<bool> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        format!("is_suspended({pid}): not available on Windows"),
-    ))
+    if pid <= 0 {
+        return Ok(false);
+    }
+    let buf = system_process_information()?;
+    let bytes = buf.len() * 8;
+    let base = buf.as_ptr() as *const u8;
+    let read_u32 = |off: usize| -> io::Result<u32> {
+        if off + 4 > bytes {
+            return Err(io::Error::other("SystemProcessInformation truncated"));
+        }
+        Ok(unsafe { std::ptr::read_unaligned(base.add(off) as *const u32) })
+    };
+    let read_usize = |off: usize| -> io::Result<usize> {
+        if off + 8 > bytes {
+            return Err(io::Error::other("SystemProcessInformation truncated"));
+        }
+        Ok(unsafe { std::ptr::read_unaligned(base.add(off) as *const usize) })
+    };
+    let mut off = 0usize;
+    loop {
+        let next = read_u32(off + SPI_NEXT_ENTRY_OFFSET)? as usize;
+        if read_usize(off + SPI_UNIQUE_PROCESS_ID)? == pid as usize {
+            let threads = read_u32(off + SPI_NUMBER_OF_THREADS)? as usize;
+            if threads == 0 {
+                return Ok(false);
+            }
+            for i in 0..threads {
+                let t = off + SPI_SIZE + i * STI_SIZE;
+                if read_u32(t + STI_THREAD_STATE)? != THREAD_STATE_WAITING
+                    || read_u32(t + STI_WAIT_REASON)? != WAIT_REASON_SUSPENDED
+                {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        if next == 0 {
+            return Ok(false);
+        }
+        off += next;
+    }
+}
+
+// x64 layouts of SYSTEM_PROCESS_INFORMATION / SYSTEM_THREAD_INFORMATION
+// (winternl.h / ntexapi.h); the thread array follows each process entry.
+const SYSTEM_PROCESS_INFORMATION_CLASS: u32 = 5;
+const SPI_NEXT_ENTRY_OFFSET: usize = 0x00;
+const SPI_NUMBER_OF_THREADS: usize = 0x04;
+const SPI_UNIQUE_PROCESS_ID: usize = 0x50;
+const SPI_SIZE: usize = 0x100;
+const STI_THREAD_STATE: usize = 0x44;
+const STI_WAIT_REASON: usize = 0x48;
+const STI_SIZE: usize = 0x50;
+/// `KTHREAD_STATE::Waiting`.
+const THREAD_STATE_WAITING: u32 = 5;
+/// `KWAIT_REASON::Suspended`.
+const WAIT_REASON_SUSPENDED: u32 = 5;
+const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtQuerySystemInformation(class: u32, info: *mut u8, len: u32, ret_len: *mut u32) -> i32;
+}
+
+/// The `SystemProcessInformation` snapshot, in an 8-byte aligned buffer.
+fn system_process_information() -> io::Result<Vec<u64>> {
+    let mut words = 64 * 1024;
+    loop {
+        let mut buf = vec![0u64; words];
+        let mut needed = 0u32;
+        let status = unsafe {
+            NtQuerySystemInformation(
+                SYSTEM_PROCESS_INFORMATION_CLASS,
+                buf.as_mut_ptr() as *mut u8,
+                (words * 8) as u32,
+                &mut needed,
+            )
+        };
+        if status == STATUS_INFO_LENGTH_MISMATCH && words < 64 * 1024 * 1024 {
+            // Processes can appear between calls: leave headroom.
+            words = (needed as usize / 8 + 1).max(words) * 2;
+            continue;
+        }
+        if status < 0 {
+            return Err(io::Error::other(format!(
+                "NtQuerySystemInformation failed: NTSTATUS {:#010x}",
+                status as u32
+            )));
+        }
+        return Ok(buf);
+    }
 }
 
 static STOP_FLAG: OnceLock<&'static AtomicBool> = OnceLock::new();

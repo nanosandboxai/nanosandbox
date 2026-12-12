@@ -191,26 +191,20 @@ mod tests {
     fn is_suspended_tracks_suspend_and_resume() {
         let c = spawn_helper("sleep");
         let pid = c.0.id() as i32;
-        if cfg!(windows) {
-            // Not answerable per process on Windows: a typed error.
-            let e = is_suspended(pid).unwrap_err();
-            assert_eq!(e.kind(), std::io::ErrorKind::Unsupported);
-            return;
-        }
-        assert!(!is_suspended(pid).unwrap());
+        let wait_for = |want: bool| {
+            // Suspension is asynchronous (signal delivery on Unix); poll.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while is_suspended(pid).unwrap() != want && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            is_suspended(pid).unwrap()
+        };
+        assert!(!wait_for(false));
         suspend(pid).unwrap();
-        // SIGSTOP delivery is asynchronous; wait until the kernel reports it.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !is_suspended(pid).unwrap() && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(is_suspended(pid).unwrap());
+        assert!(wait_for(true));
         resume(pid).unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while is_suspended(pid).unwrap() && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(!is_suspended(pid).unwrap());
+        assert!(!wait_for(false));
+        assert!(!is_suspended(i32::MAX - 7).unwrap(), "no such process");
     }
 
     #[test]

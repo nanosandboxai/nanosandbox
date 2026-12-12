@@ -1379,16 +1379,18 @@ impl FsWriteStream {
 mod tests {
     #[test]
     fn io_timeout_bounds_a_silent_agent() {
+        // Short path: Unix socket paths are length-limited on macOS.
         let dir = std::env::temp_dir().join(format!("nsb-exec-to-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let sock = dir.join("exec.sock");
         let _ = std::fs::remove_file(&sock);
-        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let listener = LocalListener::bind(&sock).unwrap();
         // Accept and hold the connection open without ever replying.
         let holder = std::thread::spawn(move || {
-            let (s, _) = listener.accept().unwrap();
+            let s = listener.accept().unwrap();
             std::thread::sleep(Duration::from_secs(2));
             drop(s);
+            drop(listener);
         });
         let client = ExecClient::new(&sock).with_io_timeout(Duration::from_millis(200));
         let start = std::time::Instant::now();

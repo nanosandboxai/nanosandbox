@@ -272,9 +272,9 @@ fn docker_status_in(sandbox_dir: &std::path::Path) -> Option<DockerStatus> {
     }
 }
 
-/// True when `pid` is known to be stopped (a `pause`d VM). Where that cannot
-/// be told (Windows), the VM counts as not stopped and the guest read relies on
-/// [`DOCKER_STATUS_TIMEOUT`].
+/// True when `pid` is stopped (a `pause`d VM: SIGSTOP on Unix,
+/// `NtSuspendProcess` on Windows). If the state cannot be read, the VM counts
+/// as not stopped and the guest read relies on [`DOCKER_STATUS_TIMEOUT`].
 fn process_is_stopped(pid: i32) -> bool {
     nanosb_platform::process::is_suspended(pid).unwrap_or(false)
 }
@@ -2129,13 +2129,22 @@ mod tests {
     fn status_skips_docker_probe_while_vm_paused() {
         let h = TestHarness::new();
         enable_docker(&h);
-        let mut child = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
+        // A long-lived stand-in for the VM process.
+        let mut child = if cfg!(windows) {
+            let mut c = std::process::Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("30");
+            c
+        }
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
         let pid = child.id() as i32;
-        unsafe { libc::kill(pid, libc::SIGSTOP) };
-        // SIGSTOP delivery is asynchronous; wait until the kernel reports it.
+        nanosb_platform::process::suspend(pid).unwrap();
+        // Suspension is asynchronous (SIGSTOP delivery); wait until reported.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !process_is_stopped(pid) && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
@@ -2147,7 +2156,7 @@ mod tests {
 
         let paused = status_docker(&h);
 
-        unsafe { libc::kill(pid, libc::SIGCONT) };
+        nanosb_platform::process::resume(pid).unwrap();
         let _ = child.kill();
         let _ = child.wait();
         assert!(paused.is_none(), "paused VM must not be probed");
