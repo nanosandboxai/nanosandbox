@@ -348,8 +348,8 @@ to restart the helper.
 ## Secrets
 
 The **Secrets** page lists the names of the secrets in every running sandbox
-(never their values). *Set secret* stores one in a running sandbox (the
-value field is cleared once sent); *Remove* (the x) removes one after a confirm. Secrets live
+(never their values). *Set secret* opens a dialog where you pick a running sandbox and type the
+name and value (the value is cleared once sent); *Remove* (the x) removes one after a confirm. Secrets live
 in a running sandbox's memory and are lost when it stops; new agents read
 provider keys from Settings → Provider keys instead (the app's secret store, its
 environment or your login shell). With no sandbox running
