@@ -307,6 +307,14 @@ pub fn deploy_plan_for(
         .map_err(|e| anyhow::anyhow!("{}", e))?;
     let mut rc = config.sandbox.clone();
     rc.runtime_mode = runtime::config::RuntimeMode::Next;
+    // Windows: the exec agent is always in the guest (it boots the disk
+    // image), so every sandbox serves the exec channel: `nanosb exec` works
+    // and the isolated workspace syncs over it (WIN-43).
+    #[cfg(windows)]
+    if rc.vsock_socket.is_none() {
+        rc.vsock_socket = Some(sandbox_dir.join("exec.sock").to_string_lossy().into_owned());
+        rc.vsock_port = Some(EXEC_VSOCK_PORT);
+    }
     let has_agent = config.agent_type.is_some()
         || config.agent.is_some()
         || config.prompt.is_some()

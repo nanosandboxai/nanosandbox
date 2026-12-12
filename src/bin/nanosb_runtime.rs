@@ -236,6 +236,24 @@ fn map_host_state(s: nanosb_cli::supervisor::SandboxState) -> nanosb_protocol::S
 fn start_or_restart(writer: &mut LocalStream, name: String, restart: bool) -> anyhow::Result<()> {
     use nanosb_cli::supervisor::client::SupervisorClient;
     let client = SupervisorClient::new(&name);
+    // A supervisor that recorded a terminal state is shutting down: its
+    // endpoint still accepts but answers nothing. Wait for it to go, then
+    // boot afresh instead of proxying into it.
+    let terminal = |c: &SupervisorClient| {
+        c.read_state().is_some_and(|st| {
+            matches!(
+                st.state,
+                nanosb_cli::supervisor::SandboxState::Stopped
+                    | nanosb_cli::supervisor::SandboxState::Error
+            )
+        })
+    };
+    if client.is_running() && terminal(&client) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while client.is_running() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
     if client.is_running() {
         let req = if restart {
             Request::Restart { name: None }
