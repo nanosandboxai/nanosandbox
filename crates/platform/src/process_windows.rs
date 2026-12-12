@@ -61,6 +61,9 @@ fn open_process(pid: i32, access: PROCESS_ACCESS_RIGHTS) -> io::Result<OwnedHand
     own(unsafe { OpenProcess(access, 0, pid as u32) })
 }
 
+/// How long a forced stop waits for the process to finish exiting.
+const FORCE_EXIT_WAIT_MS: u32 = 5_000;
+
 fn stop_event_name(pid: u32) -> Vec<u16> {
     OsStr::new(&format!(r"Local\nanosb-stop-{pid}"))
         .encode_wide()
@@ -101,10 +104,14 @@ pub fn terminate(pid: i32, kind: StopKind) -> io::Result<()> {
             Ok(())
         }
         StopKind::Force => {
-            let h = open_process(pid, PROCESS_TERMINATE)?;
+            let h = open_process(pid, PROCESS_TERMINATE | PROCESS_SYNCHRONIZE)?;
             if unsafe { TerminateProcess(raw(&h), EXIT_KILLED as u32) } == 0 {
                 return Err(io::Error::last_os_error());
             }
+            // TerminateProcess only starts the termination; wait (bounded)
+            // until the process is gone, so the caller acts on a dead process
+            // as after SIGKILL is delivered.
+            unsafe { WaitForSingleObject(raw(&h), FORCE_EXIT_WAIT_MS) };
             Ok(())
         }
     }
