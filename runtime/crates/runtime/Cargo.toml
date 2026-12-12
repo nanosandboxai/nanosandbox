@@ -57,6 +57,13 @@ dirs = "6"
 libkrun-sys = { path = "../libkrun-sys", features = ["net", "blk"] }
 libc = "0.2"
 
+# Windows backend (WHP microVM, gvproxy sidecar, ext4 rootfs builder) from the
+# nanosanbox-win repo, pinned by commit.
+[target.'cfg(windows)'.dependencies]
+nanosb-win-vmm = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "b75ab26534b5f842924a0a87bc10d67e99227569" }
+nanosb-win-net = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "b75ab26534b5f842924a0a87bc10d67e99227569" }
+nanosb-ext4 = { git = "https://github.com/nanosandboxai/nanosanbox-win", rev = "b75ab26534b5f842924a0a87bc10d67e99227569" }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 xattr = "1"
 
