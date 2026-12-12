@@ -62,12 +62,16 @@ export function tick(rows: readonly PickRow[], picks: EntryPicks, id: string, on
 
 /**
  * A sandbox's picks from its rows (`sandbox_env_get`): the ticked entries
- * that are not defaults, and the defaults it does not use.
+ * that are not defaults, and the defaults it does not use and whose variable
+ * no ticked entry sets. A default that is unticked only because a pick sets
+ * its variable (it became a default after the pick) is not excluded: when
+ * the pick is unticked, the default applies again.
  */
 export function picksFromRows(rows: readonly PickRow[]): EntryPicks {
+  const set = new Set(rows.filter((r) => r.ticked).map((r) => r.variable));
   return {
     picked: rows.filter((r) => r.ticked && !r.default).map((r) => r.id),
-    excluded: rows.filter((r) => r.default && !r.ticked).map((r) => r.id)
+    excluded: rows.filter((r) => r.default && !r.ticked && !set.has(r.variable)).map((r) => r.id)
   };
 }
 
