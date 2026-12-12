@@ -396,7 +396,9 @@ export class NsbPane extends LitElement {
     .startup .head.fail {
       color: var(--err);
     }
+    /* A block, not a .steps > div flex row: its text then follows the column's text-align (centred when bare). */
     .startup .msg {
+      display: block;
       margin: 6px 0 0;
       color: var(--err);
       font-size: 12px;

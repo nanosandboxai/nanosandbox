@@ -53,8 +53,12 @@ import { BOOT_LOG, LIBKRUNFW_FAILURE, createStepIds, sketchStartup, startStepIds
 
 declare global {
   interface Window {
-    /** Restore the codex pane on a sandbox whose VM could not start (its pane shows Start). */
-    __NSB_STOPPED_PANE__?: boolean;
+    /**
+     * Restore the codex pane on a sandbox whose VM could not start (its pane
+     * shows Start); `"plain"`: on a sandbox that stopped cleanly ("The sandbox
+     * is not running.").
+     */
+    __NSB_STOPPED_PANE__?: boolean | "plain";
     /** `pane_retry` calls, by pane id. */
     __NSB_RETRIES__?: number[];
     /** `store_save` calls (kind and input), in order. */
@@ -455,7 +459,10 @@ class StubBackend {
   constructor(private readonly screen: StubScreen) {
     this.snap = workspace(screen);
     if (window.__NSB_STOPPED_PANE__) {
-      const stopped: Pane["status"] = { kind: "Stopped", code: 1, failed: true, reason: LIBKRUNFW_FAILURE, startable: true };
+      const stopped: Pane["status"] =
+        window.__NSB_STOPPED_PANE__ === "plain"
+          ? { kind: "Stopped", code: 0, failed: false, reason: null, startable: true }
+          : { kind: "Stopped", code: 1, failed: true, reason: LIBKRUNFW_FAILURE, startable: true };
       this.snap = { ...this.snap, panes: this.snap.panes.map((p) => (p.id === 2 ? { ...p, status: stopped } : p)) };
     }
     // `vol-idle`: no sandbox is running, yet the Volumes view still lists

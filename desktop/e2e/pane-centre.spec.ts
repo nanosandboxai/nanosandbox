@@ -33,6 +33,19 @@ async function actionsOffCentre(view: Locator): Promise<number> {
   return Math.max(...[...lines.values()].map((l) => Math.abs((l.left + l.right) / 2 - (o.x + o.width / 2))));
 }
 
+/** |centre of the text drawn in `el` (its glyphs, not its box) − centre of `outer`|, in px. */
+async function textOffCentre(outer: Locator, el: Locator): Promise<number> {
+  const o = await box(outer);
+  const r = await el.evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const b = range.getBoundingClientRect();
+    return { x: b.x, width: b.width };
+  });
+  expect(r.width).toBeGreaterThan(0);
+  return Math.abs(r.x + r.width / 2 - (o.x + o.width / 2));
+}
+
 async function failedCreate(page: Page, width: number) {
   await page.setViewportSize({ width, height: 800 });
   await openScreen(page, "first");
@@ -60,7 +73,7 @@ for (const width of [1600, 900]) {
     expect(await offCentre(view, view.locator(".startup"))).toBeLessThanOrEqual(3);
     // The text and the buttons themselves are centred, not only their column.
     for (const sel of [".head", ".msg"]) {
-      expect(await view.locator(sel).evaluate((el) => getComputedStyle(el).textAlign), sel).toBe("center");
+      expect(await textOffCentre(view, view.locator(sel)), sel).toBeLessThanOrEqual(3);
     }
     expect(await actionsOffCentre(view)).toBeLessThanOrEqual(3);
     // Show log opens below without moving the block.
@@ -71,6 +84,23 @@ for (const width of [1600, 900]) {
     expect(Math.abs(after.x - before.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
     expect(await offCentre(view, view.locator(".logrow"))).toBeLessThanOrEqual(3);
+  });
+
+  // A sandbox that stopped cleanly: a short line, "The sandbox is not running.",
+  // drawn in the middle of the pane (its glyphs, not only its box).
+  test(`a_cleanly_stopped_pane_centres_its_short_message_at_${width}`, async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__NSB_STOPPED_PANE__ = "plain";
+    });
+    await page.setViewportSize({ width, height: 900 });
+    await openScreen(page, "ws-grid");
+    const view = page.locator('nsb-pane[aria-label^="codex"] .loading.centred');
+    await expect(view.locator(".head")).toHaveText("Stopped");
+    await expect(view.locator(".msg")).toHaveText("The sandbox is not running.");
+    for (const sel of [".head", ".msg"]) {
+      expect(await textOffCentre(view, view.locator(sel)), sel).toBeLessThanOrEqual(3);
+    }
+    expect(await actionsOffCentre(view)).toBeLessThanOrEqual(3);
   });
 
   test(`a_failed_create_pane_is_centred_at_${width}`, async ({ page }) => {

@@ -353,7 +353,7 @@ describe("the centred start-up view", () => {
 });
 
 describe("the state view's alignment", () => {
-  it("centres_a_view_without_steps_and_sizes_one_with_steps_to_its_content", async () => {
+  it("marks_a_view_without_steps_bare_and_one_with_steps_not", async () => {
     const withSteps = await mount(pane());
     const column = withSteps.shadowRoot?.querySelector(".startup");
     expect(column?.querySelector(".st")).not.toBeNull();
@@ -362,10 +362,9 @@ describe("the state view's alignment", () => {
     const bare = stopped.shadowRoot?.querySelector(".startup");
     expect(bare?.querySelector(".st")).toBeNull();
     expect(bare?.classList.contains("bare")).toBe(true);
-    const css = (NsbPane as unknown as { styles: { cssText: string } }).styles.cssText;
-    expect(css).toMatch(/\.startup\s*\{[^}]*width:\s*fit-content;[^}]*max-width:\s*min\(560px, 100%\)/);
-    expect(css).toMatch(/\.startup\.bare\s*\{[^}]*text-align:\s*center/);
-    expect(css).toMatch(/\.startup\.bare \.foot\s*\{[^}]*justify-content:\s*center/);
+    // The message is a block of its own (not a flex row), so it can follow the column's alignment;
+    // the geometry itself is checked in a browser: e2e/pane-centre.spec.ts.
+    expect(bare?.querySelector(":scope > .msg")?.textContent).toBe("The sandbox is not running.");
   });
 });
 
