@@ -392,14 +392,13 @@ fn qcow2_and_vmdk_disk_image_volumes() {
 /// The exec agent's unit tests are Linux binaries: run them in a microVM.
 /// `NANOSB_AGENT_TEST_BIN` is the test executable from
 /// `cargo test --target x86_64-unknown-linux-musl --no-run` in
-/// `guest/crates/exec-agent`; the test is skipped without it.
+/// `guest/crates/exec-agent`; required. The image has git (workspace tests).
 #[test]
 #[ignore = "boots a WHP microVM"]
 fn exec_agent_unit_tests_in_a_microvm() {
-    let Some(bin) = std::env::var_os("NANOSB_AGENT_TEST_BIN").map(PathBuf::from) else {
-        eprintln!("NANOSB_AGENT_TEST_BIN not set; skipped");
-        return;
-    };
+    let bin = std::env::var_os("NANOSB_AGENT_TEST_BIN")
+        .map(PathBuf::from)
+        .expect("NANOSB_AGENT_TEST_BIN: the exec agent's x86_64 musl test binary");
     let d = start_daemon("agentut");
     let client = SandboxClient::connect(&d.socket).unwrap();
     let dir = d.dir.join("t");
@@ -407,7 +406,8 @@ fn exec_agent_unit_tests_in_a_microvm() {
     std::fs::copy(&bin, dir.join("agent-tests")).unwrap();
     let sb = client
         .create_with(
-            SandboxBuilder::new(image())
+            // The workspace tests run git.
+            SandboxBuilder::new("docker.io/alpine/git:latest")
                 .name(format!("wagentut-{}", std::process::id()))
                 .memory_mb(1024)
                 .mount(dir.to_string_lossy(), "/t"),
