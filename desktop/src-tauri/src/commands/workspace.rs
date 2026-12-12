@@ -479,6 +479,18 @@ impl Workspace {
         }
     }
 
+    /// A pane for `sandbox` is being created by the app (its request is kept
+    /// until the create succeeds): its variables are the stores' even
+    /// before its sandbox-env file is written.
+    pub(crate) fn creating_in_app(&self, sandbox: &str) -> bool {
+        let inner = self.lock();
+        inner
+            .store
+            .panes
+            .iter()
+            .any(|p| p.sandbox == sandbox && inner.create_requests.contains_key(&p.id))
+    }
+
     /// Keep the request pane `id` is being created from (until it succeeds).
     pub fn keep_request(&self, id: u32, req: crate::new_agent::NewAgentReq) {
         self.lock().create_requests.insert(
@@ -1621,6 +1633,9 @@ fn env_list(
     id: u32,
 ) -> Result<Vec<EnvVar>, ApiError> {
     let sandbox = ws.sandbox_of(id)?;
+    if !in_app(ws, store, &sandbox) {
+        return Ok(Vec::new());
+    }
     let picks = store.load(&sandbox)?.picks;
     let s = settings.get();
     let eff = crate::entry_store::effective(&s.env.entries, &s.secrets.entries, &picks);
@@ -1639,9 +1654,16 @@ fn env_list(
         .collect())
 }
 
+/// The stores manage `sandbox`'s variables: the app created it, or is
+/// creating it. A TUI, CLI or `sandbox.yml` sandbox gets none of them.
+fn in_app(ws: &Workspace, store: &crate::env_vars::SandboxEnvStore, sandbox: &str) -> bool {
+    store.has_file(sandbox) || ws.creating_in_app(sandbox)
+}
+
 /// `/env KEY=VALUE` in pane `id`: a Secret entry for `key` that this
 /// sandbox picks ([`crate::env_vars::SandboxEnvStore::set_own_secret`]).
-/// Applies at the next recreate.
+/// Applies at the next recreate. Refused, creating nothing, for a sandbox
+/// the app did not create ([`crate::env_vars::NOT_CREATED_IN_APP`]).
 fn env_set(
     ws: &Workspace,
     store: &crate::env_vars::SandboxEnvStore,
@@ -1652,6 +1674,12 @@ fn env_set(
     value: &str,
 ) -> Result<(), ApiError> {
     let sandbox = ws.sandbox_of(id)?;
+    if !in_app(ws, store, &sandbox) {
+        return Err(ApiError::new(
+            ApiErrorCode::Conflict,
+            crate::env_vars::NOT_CREATED_IN_APP,
+        ));
+    }
     store
         .set_own_secret(settings, secrets, &sandbox, key, value)
         .map(drop)
@@ -1795,6 +1823,10 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
         },
         Plan::Env(None) => {
             let id = target(ws, None)?;
+            let store = app.state::<crate::env_vars::SandboxEnvStore>();
+            if !in_app(ws, &store, &ws.sandbox_of(id)?) {
+                return Ok(message(crate::env_vars::NOT_CREATED_IN_APP_NOTE));
+            }
             message(lines(
                 "Environment variables:",
                 env_list(
@@ -2669,6 +2701,64 @@ mod tests {
                 .code,
             ApiErrorCode::NotFound
         );
+    }
+
+    #[test]
+    fn env_leaves_a_sandbox_the_app_did_not_create_alone() {
+        use crate::entry_store::{save, EntryInput, StoreKind};
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::env_vars::SandboxEnvStore::new(dir.path().join("sandbox-env"));
+        let settings = crate::settings_store::SettingsStore::open(
+            crate::settings_store::settings_file(dir.path()),
+        );
+        let secrets = crate::keys::MemoryStore::default();
+        save(
+            &settings,
+            &secrets,
+            StoreKind::Env,
+            EntryInput {
+                id: None,
+                name: "REGION".into(),
+                variable: "REGION".into(),
+                value: Some("eu-central-1".into()),
+                default: true,
+            },
+            &|_| Vec::new(),
+        )
+        .unwrap();
+        // A TUI / CLI / sandbox.yml sandbox: no sandbox-env file.
+        let ws = Workspace::default();
+        let id = ws.add(
+            NewPane {
+                sandbox: "from-tui".into(),
+                ..NewPane::default()
+            },
+            None,
+        );
+        assert!(
+            env_list(&ws, &store, &settings, id).unwrap().is_empty(),
+            "it doesn't get the defaults, so none are listed"
+        );
+        let err = env_set(&ws, &store, &settings, &secrets, id, "TOKEN", "x").unwrap_err();
+        assert_eq!(err.code, ApiErrorCode::Conflict);
+        assert_eq!(err.message, crate::env_vars::NOT_CREATED_IN_APP);
+        assert!(!store.has_file("from-tui"), "no file is created");
+        assert!(
+            crate::entry_store::list(&settings, StoreKind::Secret).is_empty(),
+            "no entry is created"
+        );
+        // A pane the app is creating is the stores' before its file exists.
+        let creating = ws.add(
+            NewPane {
+                sandbox: "new-one".into(),
+                ..NewPane::default()
+            },
+            None,
+        );
+        ws.keep_request(creating, crate::new_agent::NewAgentReq::default());
+        assert_eq!(env_list(&ws, &store, &settings, creating).unwrap().len(), 1);
+        env_set(&ws, &store, &settings, &secrets, creating, "TOKEN", "x").unwrap();
+        assert!(store.has_file("new-one"));
     }
 
     #[test]

@@ -2007,3 +2007,28 @@ fn settings_json_no_longer_writes_an_empty_env_vars() {
     assert!(json["env"].get("vars").is_none(), "{text}");
     assert_eq!(json["env"]["entries"].as_array().map(Vec::len), Some(1));
 }
+
+#[test]
+fn a_sandbox_without_a_file_is_not_managed() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    add_entry(&settings, &store, StoreKind::Env, "d", "D", "1", true);
+    let v = sb
+        .view_managed(&settings, &store, "tui-box", false)
+        .unwrap();
+    assert!(!v.managed);
+    assert!(v.entries.is_empty(), "it doesn't get the defaults");
+    assert!(!sb.has_file("tui-box"), "nothing is written");
+    // Being created in the app, or with a file: the stores' view.
+    let v = sb.view_managed(&settings, &store, "tui-box", true).unwrap();
+    assert!(v.managed);
+    assert_eq!(v.entries.len(), 1);
+    sb.record_created(&store, "box", &created_req(EntryPicks::default()), 1)
+        .unwrap();
+    let v = sb.view_managed(&settings, &store, "box", false).unwrap();
+    assert!(v.managed);
+    assert!(v.entries[0].ticked);
+    assert!(sb.view_managed(&settings, &store, "../x", false).is_err());
+}

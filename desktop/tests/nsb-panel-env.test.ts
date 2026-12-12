@@ -49,6 +49,7 @@ const ENV: SandboxEnv = {
   env_file: null,
   env_file_error: null,
   pending: false,
+  managed: true,
   changed_since_start: false,
   recreate_blocked: null
 };
@@ -122,6 +123,12 @@ describe("nsb-panel-env", () => {
     const button = el.shadowRoot?.querySelector<HTMLElement>(".pending nsb-button");
     expect(button?.hasAttribute("disabled")).toBe(true);
     expect(text(el.shadowRoot?.querySelector(".blocked"))).toBe("This sandbox has no saved request");
+  });
+
+  it("a_sandbox_the_app_did_not_create_shows_a_note_not_the_picker", async () => {
+    const el = await mount({ ...ENV, managed: false, entries: [] });
+    expect(picker(el)).toBeNull();
+    expect(text(el.shadowRoot?.querySelector(".unmanaged"))).toBe("This sandbox wasn't created in the app. Its variables come from where it was started.");
   });
 
   it("apply_and_recreate_asks_first_then_recreates", async () => {

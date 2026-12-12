@@ -251,6 +251,7 @@ export class SettingsStub {
       env_file: mine.envFile ?? null,
       env_file_error: null,
       pending: mine.pending,
+      managed: true,
       changed_since_start: false,
       recreate_blocked: null
     };

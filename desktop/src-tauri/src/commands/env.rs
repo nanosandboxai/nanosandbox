@@ -40,15 +40,16 @@ fn list_of(app: &AppHandle, kind: StoreKind) -> StoreList {
 
 fn sandbox_env(app: &AppHandle, name: &str) -> Result<SandboxEnv, ApiError> {
     let store = app.state::<SandboxEnvStore>();
-    let mut env = store.view(
+    let ws = app.state::<Workspace>();
+    let mut env = store.view_managed(
         &app.state::<SettingsStore>(),
         app.state::<Keys>().secrets(),
         name,
+        ws.creating_in_app(name),
     )?;
     // Why Apply and recreate would be refused up front (the panel
     // disables it with this as the reason).
     let saved = store.load(name)?;
-    let ws = app.state::<Workspace>();
     let pane = ws.pane_of(name);
     let clone = pane_clone(&ws, pane.as_ref());
     let repos = pane_repo_branches(&ws, pane.as_ref());

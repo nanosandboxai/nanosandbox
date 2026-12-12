@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing } from "lit";
 import { errorText } from "../errors";
 import { boxSizing } from "../styles/shared";
-import { SECRET_MASK } from "../env-vars";
+import { NOT_CREATED_IN_APP, SECRET_MASK } from "../env-vars";
 import { sandboxEnvGet } from "../ipc/env";
 import type { SandboxEnv } from "../ipc/bindings/SandboxEnv";
 import { drawerStyles } from "./drawer.styles";
@@ -11,7 +11,8 @@ import { drawerStyles } from "./drawer.styles";
  * Secrets and Environment entry it uses (`sandbox_env_get`, the ticked
  * rows), its Variable, the value (a secret masked, never sent to the page)
  * and the entry's Name; and its env file. Read-only: the sandbox panel's
- * Env sheet and the Secrets / Environment pages change it.
+ * Env sheet and the Secrets / Environment pages change it. A sandbox the
+ * app did not create (`managed: false`) shows a note instead.
  */
 export class NsbDrawerEnv extends LitElement {
   static properties = {
@@ -76,7 +77,8 @@ export class NsbDrawerEnv extends LitElement {
         <div class="sub">What ${this.sandbox} uses from Secrets and Environment · secret values are never shown</div>
       </div>
       ${this.error ? html`<div class="notice" role="alert">${this.error}</div>` : nothing}
-      ${this.env && used.length === 0 ? html`<div class="empty">${this.sandbox} uses no secrets or variables.</div>` : nothing}
+      ${this.env && !this.env.managed ? html`<div class="empty" role="note">${NOT_CREATED_IN_APP}</div>` : nothing}
+      ${this.env?.managed && used.length === 0 ? html`<div class="empty">${this.sandbox} uses no secrets or variables.</div>` : nothing}
       ${used.length > 0
         ? html`<table>
             <thead><tr><th>Variable</th><th>Value</th><th>From</th></tr></thead>

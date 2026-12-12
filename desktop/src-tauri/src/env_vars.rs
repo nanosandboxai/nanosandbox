@@ -54,6 +54,16 @@ pub const SANDBOX_ENV_VERSION: u32 = 2;
 /// What the editor says after a per-sandbox change.
 pub const APPLIES_ON_RECREATE: &str = "Saved. Applies when you recreate the sandbox.";
 
+/// `/env KEY=VALUE` on a sandbox the app did not create (TUI, CLI,
+/// `sandbox.yml`): the stores don't manage it.
+pub const NOT_CREATED_IN_APP: &str =
+    "This sandbox wasn't created in the app, so its variables can't be changed here.";
+
+/// What the panel, the drawer and `/env` say for a sandbox the app did not
+/// create.
+pub const NOT_CREATED_IN_APP_NOTE: &str =
+    "This sandbox wasn't created in the app. Its variables come from where it was started.";
+
 fn conflict(msg: impl Into<String>) -> ApiError {
     ApiError::new(ApiErrorCode::Conflict, msg)
 }
@@ -541,6 +551,10 @@ pub struct PickRow {
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct SandboxEnv {
     pub sandbox: String,
+    /// The app created it (it has a sandbox-env file, or its create is
+    /// running in the app): the stores manage its variables. `false` for a
+    /// TUI, CLI or `sandbox.yml` sandbox, which then has no `entries`.
+    pub managed: bool,
     pub entries: Vec<PickRow>,
     pub env_file: Option<String>,
     /// Why the env file could not be read, when it could not.
@@ -645,6 +659,13 @@ impl SandboxEnvStore {
             return Err(conflict(format!("'{sandbox}' is not a sandbox name")));
         }
         Ok(self.dir.join(format!("{sandbox}.json")))
+    }
+
+    /// `sandbox` has a file: the app created it (or a change was saved for
+    /// it while the app was creating it), so the stores manage its
+    /// variables. A TUI, CLI or `sandbox.yml` sandbox has none.
+    pub fn has_file(&self, sandbox: &str) -> bool {
+        self.path(sandbox).is_ok_and(|p| p.exists())
     }
 
     /// The sandboxes that have a file, by name.
@@ -1206,6 +1227,33 @@ impl SandboxEnvStore {
         Ok(())
     }
 
+    /// [`Self::view`] for a sandbox the stores manage: one with a file, or
+    /// whose create is running in the app (`creating`). Any other sandbox
+    /// (TUI, CLI, `sandbox.yml`) gets no entries and `managed: false`: it
+    /// doesn't get the store's defaults, so none are listed.
+    pub fn view_managed(
+        &self,
+        settings: &SettingsStore,
+        store: &dyn SecretStore,
+        sandbox: &str,
+        creating: bool,
+    ) -> Result<SandboxEnv, ApiError> {
+        if creating || self.has_file(sandbox) {
+            return self.view(settings, store, sandbox);
+        }
+        self.path(sandbox)?;
+        Ok(SandboxEnv {
+            sandbox: sandbox.to_string(),
+            managed: false,
+            entries: Vec::new(),
+            env_file: None,
+            env_file_error: None,
+            pending: false,
+            changed_since_start: false,
+            recreate_blocked: None,
+        })
+    }
+
     /// The panel's view of `sandbox`: every store entry and whether it uses
     /// it, its env file, and whether it changed since it started.
     pub fn view(
@@ -1266,6 +1314,7 @@ impl SandboxEnvStore {
             });
         Ok(SandboxEnv {
             sandbox: sandbox.to_string(),
+            managed: true,
             entries,
             env_file: file.env_file.map(|p| p.display().to_string()),
             env_file_error,

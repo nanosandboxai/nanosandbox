@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { notify } from "../notices";
 import { notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
-import { APPLIES_ON_RECREATE, RECREATE_BODY, RECREATE_TITLE } from "../env-vars";
+import { APPLIES_ON_RECREATE, NOT_CREATED_IN_APP, RECREATE_BODY, RECREATE_TITLE } from "../env-vars";
 import { picksFromRows } from "../entry-picks";
 import type { EntryPicks } from "../ipc/bindings/EntryPicks";
 import type { SandboxEnv } from "../ipc/bindings/SandboxEnv";
@@ -37,7 +37,8 @@ export const CHANGED_SINCE_START = "An entry it uses was edited after it started
  * uses was edited after it started. Load .env file / Remove set or clear
  * the sandbox's env file. Fires `nsb-env-changed` (detail: the new
  * SandboxEnv) after every save and `nsb-recreated` after a recreate; a
- * failed save is a notification and the ticks go back.
+ * failed save is a notification and the ticks go back. A sandbox the app
+ * did not create (`managed: false`) shows a note instead of the picker.
  */
 export class NsbPanelEnv extends LitElement {
   static properties = {
@@ -89,6 +90,10 @@ export class NsbPanelEnv extends LitElement {
       .blocked {
         margin-top: -6px;
         padding: 0 10px;
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+      .unmanaged {
         font-size: 12px;
         color: var(--text-muted);
       }
@@ -174,6 +179,7 @@ export class NsbPanelEnv extends LitElement {
   render() {
     const env = this.env;
     if (!env) return nothing;
+    if (!env.managed) return html`<div class="unmanaged" role="note">${NOT_CREATED_IN_APP}</div>`;
     const blocked = env.recreate_blocked ?? "";
     return html`${env.pending
         ? html`<div class="pending" role="status">${barIcon("dot", "i")}<span>${APPLIES_ON_RECREATE}</span>${this.renderRecreate(env)}</div>

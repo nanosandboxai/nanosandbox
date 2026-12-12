@@ -61,6 +61,7 @@ const ENV: SandboxEnv = {
   env_file: null,
   env_file_error: null,
   pending: false,
+  managed: true,
   changed_since_start: false,
   recreate_blocked: null
 };

@@ -31,6 +31,7 @@ const SANDBOX_ENV: SandboxEnv = {
   env_file: "/p/.env",
   env_file_error: null,
   pending: true,
+  managed: true,
   changed_since_start: false,
   recreate_blocked: null
 };
@@ -38,7 +39,9 @@ const SANDBOX_ENV: SandboxEnv = {
 const ipc = vi.hoisted(() => ({
   calls: [] as unknown[][],
   follows: [] as { cursor: string | null; onEvent: (ev: LogEvent) => void; tail?: number | null }[],
-  stopped: [] as number[]
+  stopped: [] as number[],
+  /** What sandbox_env_get answers instead of SANDBOX_ENV. */
+  env: null as SandboxEnv | null
 }));
 
 vi.mock("../src/ipc/client", async (importOriginal) => {
@@ -91,7 +94,7 @@ vi.mock("../src/ipc/env", async (importOriginal) => {
     ...real,
     sandboxEnvGet: async (name: string) => {
       ipc.calls.push(["sandboxEnvGet", name]);
-      return SANDBOX_ENV;
+      return ipc.env ?? SANDBOX_ENV;
     }
   };
 });
@@ -292,6 +295,20 @@ describe("nsb-sandbox-drawer tabs", () => {
     expect(text(env)).toContain("Env file /p/.env");
     expect(text(env)).toContain("Saved changes apply when the sandbox is recreated.");
     el.remove();
+  });
+
+  it("env_of_a_sandbox_the_app_did_not_create_is_a_note", async () => {
+    ipc.env = { ...SANDBOX_ENV, managed: false, entries: [], env_file: null, pending: false };
+    try {
+      const el = await mountDrawer();
+      const env = await showTab(el, "Env");
+      expect(text(env)).toContain("This sandbox wasn't created in the app. Its variables come from where it was started.");
+      expect(env.shadowRoot?.querySelector("table")).toBeNull();
+      expect(text(env)).not.toContain("uses no secrets or variables");
+      el.remove();
+    } finally {
+      ipc.env = null;
+    }
   });
 
   it("snapshot_restore_is_confirmed_and_needs_a_stopped_sandbox", async () => {

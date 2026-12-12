@@ -5,7 +5,13 @@ import type { PickRow } from "./PickRow";
  * One sandbox's environment: every store entry (Secrets, then
  * Environment) and whether it uses it, its env file and its state.
  */
-export type SandboxEnv = { sandbox: string, entries: Array<PickRow>, env_file: string | null, 
+export type SandboxEnv = { sandbox: string, 
+/**
+ * The app created it (it has a sandbox-env file, or its create is
+ * running in the app): the stores manage its variables. `false` for a
+ * TUI, CLI or `sandbox.yml` sandbox, which then has no `entries`.
+ */
+managed: boolean, entries: Array<PickRow>, env_file: string | null, 
 /**
  * Why the env file could not be read, when it could not.
  */

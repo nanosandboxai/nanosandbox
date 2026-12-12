@@ -14,6 +14,8 @@ export const ENV_VALUE_MAX = 32 * 1024;
 
 /** What a sandbox's editor says once a change is saved but not applied yet. */
 export const APPLIES_ON_RECREATE = "Saved. Applies when you recreate the sandbox.";
+/** A sandbox the app did not create (TUI, CLI, sandbox.yml): the stores don't manage it (env_vars.rs `NOT_CREATED_IN_APP_NOTE`). */
+export const NOT_CREATED_IN_APP = "This sandbox wasn't created in the app. Its variables come from where it was started.";
 /** The Apply and recreate confirm. */
 export const RECREATE_TITLE = "Apply and recreate?";
 export const RECREATE_BODY = "The sandbox stops and is created again with these variables. Its terminal session restarts; its project branch and committed work are kept. A headless sandbox runs its saved prompt again on that branch.";
