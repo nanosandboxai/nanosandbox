@@ -12,6 +12,9 @@ import type { NsbSegmented } from "@nanosandbox/ui/segmented";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { NsbCombobox } from "@nanosandbox/ui/combobox";
 import { setHostLimits } from "../src/validation";
+import type { StoreEntry } from "../src/ipc/bindings/StoreEntry";
+import type { NsbEntryPicker } from "../src/components/nsb-entry-picker";
+import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 
 type El = InstanceType<typeof NsbNewAgent>;
 
@@ -38,6 +41,10 @@ let picked: string | null = null;
 /** The options the folder picker was opened with. */
 let pickerOptions: Record<string, unknown> | null = null;
 
+/** What `store_list` answers per store (none by default), and the last `agent_create` request. */
+let stores: Record<string, StoreEntry[]> = { secret: [], env: [] };
+const created: { req: Record<string, unknown> | null } = { req: null };
+
 /** What `runtime_files` answers (no problem by default). */
 let files: RuntimeFiles = { problems: [], fix: "", can_repair: false };
 
@@ -48,6 +55,11 @@ async function mount(d: SandboxDefaults | null, initial = {}, status: (project: 
     agent_add_command: () => "/add",
     project_status: (args) => status(String(args.project)),
     env_keys: () => [],
+    store_list: (args) => ({ entries: stores[String(args.kind)] ?? [], store: "encrypted secret store" }),
+    agent_create: (args) => {
+      created.req = args.req as Record<string, unknown>;
+      return 7;
+    },
     "plugin:dialog|open": (args) => {
       pickerOptions = (args.options ?? null) as Record<string, unknown> | null;
       return picked;
@@ -358,5 +370,43 @@ describe("project as git repo or folder", () => {
     await el.updateComplete;
     expect(el.req.project_mode).toBe("folder");
     expect(branch(el)).toBeNull();
+  });
+});
+
+describe("environment picker", () => {
+  const entry = (id: string, name: string, variable: string, value: string | null, def: boolean): StoreEntry => ({ id, name, variable, value, default: def, changed_ms: 0, missing: false, used_by: [] });
+
+  it("the_sheet_picks_store_entries_and_create_sends_picks_and_no_values", async () => {
+    stores = {
+      secret: [entry("s1", "GITHUB_TOKEN", "GITHUB_TOKEN", null, true), entry("s2", "work-openai", "OPENAI_API_KEY", null, false)],
+      env: [entry("e1", "NODE_ENV", "NODE_ENV", "development", true), entry("e2", "staging-api", "API_URL", "https://staging.internal", false)]
+    };
+    Object.assign(created, { req: null });
+    try {
+      const el = await mount(defaults());
+      const picker = () => el.shadowRoot?.querySelector<NsbEntryPicker>("nsb-entry-picker") ?? null;
+      await vi.waitFor(() => expect(picker()?.rows.length).toBe(4));
+      await picker()?.updateComplete;
+      // Defaults start ticked; nothing is picked yet.
+      expect(el.req.picks).toEqual({ picked: [], excluded: [] });
+      const ticked = () => [...(picker()?.shadowRoot?.querySelectorAll<NsbCheckbox>("tr[data-id] nsb-checkbox") ?? [])].filter((b) => b.checked).map((b) => b.closest("tr")?.dataset.id);
+      expect(ticked()).toEqual(["s1", "e1"]);
+      // Pick work-openai and leave NODE_ENV out.
+      for (const id of ["s2", "e1"]) {
+        const b = picker()?.shadowRoot?.querySelector<NsbCheckbox>(`tr[data-id="${id}"] nsb-checkbox`);
+        if (!b) throw new Error(`no ${id}`);
+        b.checked = !b.checked;
+        b.dispatchEvent(new CustomEvent("change", { detail: { checked: b.checked }, bubbles: true, composed: true }));
+        await picker()?.updateComplete;
+      }
+      expect(el.req.picks).toEqual({ picked: ["s2"], excluded: ["e1"] });
+      await el.submit();
+      expect(created.req?.picks).toEqual({ picked: ["s2"], excluded: ["e1"] });
+      // Ids only: no `env` list and no value crosses to Rust.
+      expect(created.req).not.toHaveProperty("env");
+      expect(JSON.stringify(created.req)).not.toContain("development");
+    } finally {
+      stores = { secret: [], env: [] };
+    }
   });
 });

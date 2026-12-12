@@ -124,8 +124,9 @@ export function envCount(env: SandboxEnv): number {
  *   Sandboxes, Copy name); project and branch; CPU and RAM meters from the
  *   `metrics` feed (only with the runtime's `metrics` capability); and the
  *   **Env N**, **MCP N**, **Snapshots N** counts, each opening an
- *   `nsb-sheet` (Env: `nsb-panel-env`, the sandbox's own variables and the
- *   inherited ones; Snapshots: the Sandboxes drawer's tab).
+ *   `nsb-sheet` (Env: `nsb-panel-env`, the sandbox picker on what it uses
+ *   from the Secrets and Environment stores; Snapshots: the Sandboxes
+ *   drawer's tab).
  * - **Changed files:** `git status` of the pane's project clone with +/−
  *   line counts; a click shows the file's first 40 diff lines inline, a
  *   second hides them. A pane that works directly in its folder (no clone)

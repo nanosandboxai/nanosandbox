@@ -20,9 +20,13 @@ test("drawer_tabs_show_logs_files_snapshots_and_env", async ({ page }) => {
   await drawer.getByRole("tab", { name: "Snapshots" }).click();
   await expect(drawer).toContainText("a3f9c1-20261…");
 
+  // Env: what the sandbox uses (the `/env` list), a secret masked, read-only.
   await drawer.getByRole("tab", { name: "Env" }).click();
-  await expect(drawer).toContainText("GITHUB_TOKEN");
-  await expect(drawer.getByLabel("Secret value")).toHaveAttribute("type", "password");
+  const env = drawer.locator("nsb-drawer-env");
+  await expect(env.locator("tbody tr")).toHaveCount(3);
+  await expect(env.locator("tbody tr").first()).toContainText(/GITHUB_TOKEN\s*••••••••\s*GITHUB_TOKEN/);
+  await expect(env).toContainText("development");
+  await expect(env.getByRole("textbox")).toHaveCount(0);
 });
 
 test("kill_asks_for_confirmation", async ({ page }) => {

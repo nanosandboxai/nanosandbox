@@ -58,6 +58,8 @@ declare global {
     __NSB_RETRIES__?: number[];
     /** `store_save` calls (kind and input), in order. */
     __NSB_STORE_SAVES__?: { kind: string; input: EntryInput }[];
+    /** `agent_create` requests, in order (the sheet's picks: ids, never a value). */
+    __NSB_CREATE_REQS__?: NewAgentReq[];
   }
 }
 
@@ -464,11 +466,12 @@ class StubBackend {
     if (req.model === "stub/full-disk") {
       throw { code: "Conflict", message: "invalid_state: host disk too full (785 MiB free, need at least 2048 MiB); free disk space" } satisfies ApiError;
     }
+    (window.__NSB_CREATE_REQS__ ??= []).push(req);
     const id = this.nextId++;
     const name = `${req.agent}-${id.toString(16).padStart(6, "0")}`;
     // The store entries it picks (`/env` lists what it uses: a secret is masked).
     this.envs.set(id, name);
-    this.settings.seedSandboxEnv(name, req.picks);
+    this.settings.seedSandboxEnv(name, req.picks, req.env_file);
     const interactive = req.headless_prompt === null;
     const folder = req.project !== null && req.project_mode === "folder";
     const ids = createStepIds(req.project !== null && !folder, interactive);

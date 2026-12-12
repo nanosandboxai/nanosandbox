@@ -101,6 +101,11 @@ export const newAgentStyles = css`
   .form > label {
     color: var(--text-muted);
   }
+  /* A label beside a tall control (the Environment picker) sits at its top. */
+  .form > label.top {
+    align-self: start;
+    padding-top: 5px;
+  }
   /* A hand-rolled form grid: every kit control fills the field column (one
      width, one left and right edge); the Resources trio shares it equally. */
   .form > nsb-combobox,

@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { LogEvent } from "../src/ipc/bindings/LogEvent";
 import type { LogLineDto } from "../src/ipc/bindings/LogLineDto";
 import type { SandboxRow } from "../src/ipc/bindings/SandboxRow";
+import type { SandboxEnv } from "../src/ipc/bindings/SandboxEnv";
 import type { VolumeRow } from "../src/ipc/bindings/VolumeRow";
 import type { Confirm } from "../src/components/confirm-dialog";
-import type { NsbTextField } from "@nanosandbox/ui/text-field";
 
 const NOW = new Date(2026, 11, 7, 12, 30, 0).getTime();
 const at = (h: number, m: number, s: number) => new Date(2026, 11, 7, h, m, s).getTime();
@@ -18,6 +18,22 @@ const VOLUMES: VolumeRow[] = [
   { name: "pg-data", backing: "disk-image · ext4", host_path: "/v/pg.img", used_bytes: 1.8 * 1024 ** 3, quota_bytes: 10 * 1024 ** 3, mounted_in: ["pg-test:/var/lib/postgresql"] },
   { name: "scratch", backing: "dir", host_path: "/v/scratch", used_bytes: 12 * 1024 ** 2, quota_bytes: null, mounted_in: [] }
 ];
+
+/** What the sandbox uses (`sandbox_env_get`): GITHUB_TOKEN (secret), NODE_ENV; not UNUSED or the excluded LOG_LEVEL. */
+const SANDBOX_ENV: SandboxEnv = {
+  sandbox: "claude-a",
+  entries: [
+    { id: "s1", kind: "secret", name: "work-github", variable: "GITHUB_TOKEN", value: null, default: false, ticked: true, missing: false },
+    { id: "s2", kind: "secret", name: "UNUSED", variable: "UNUSED", value: null, default: false, ticked: false, missing: false },
+    { id: "e1", kind: "env", name: "NODE_ENV", variable: "NODE_ENV", value: "development", default: true, ticked: true, missing: false },
+    { id: "e2", kind: "env", name: "LOG_LEVEL", variable: "LOG_LEVEL", value: "debug", default: true, ticked: false, missing: false }
+  ],
+  env_file: "/p/.env",
+  env_file_error: null,
+  pending: true,
+  changed_since_start: false,
+  recreate_blocked: null
+};
 
 const ipc = vi.hoisted(() => ({
   calls: [] as unknown[][],
@@ -62,13 +78,21 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
     snapshotFork: rec("snapshotFork", "claude-a-fork-1a2b"),
     snapshotRemove: rec("snapshotRemove", undefined),
     sandboxFork: rec("sandboxFork", "claude-a-fork-1a2b"),
-    secretList: rec("secretList", [{ key: "ANTHROPIC_API_KEY" }, { key: "GITHUB_TOKEN" }]),
-    secretSet: rec("secretSet", undefined),
-    secretRemove: rec("secretRemove", undefined),
     volumeList: rec("volumeList", VOLUMES),
     volumeCreate: rec("volumeCreate", VOLUMES[1]),
     volumeRemove: rec("volumeRemove", undefined),
     volumeBrowse: rec("volumeBrowse", undefined)
+  };
+});
+
+vi.mock("../src/ipc/env", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../src/ipc/env")>();
+  return {
+    ...real,
+    sandboxEnvGet: async (name: string) => {
+      ipc.calls.push(["sandboxEnvGet", name]);
+      return SANDBOX_ENV;
+    }
   };
 });
 
@@ -162,7 +186,8 @@ describe("nsb-sandbox-drawer tabs", () => {
   it("hides_tabs_and_buttons_the_runtime_cannot_serve", async () => {
     const el = await mountDrawer(["lifecycle", "fs"]);
     const tabs = [...(el.shadowRoot?.querySelectorAll(".dtabs button") ?? [])].map((b) => b.textContent?.trim());
-    expect(tabs).toEqual(["Overview", "Files"]);
+    // Env is the app's own list: it needs no runtime capability.
+    expect(tabs).toEqual(["Overview", "Files", "Env"]);
     const buttons = [...(el.shadowRoot?.querySelectorAll(".actions .btn") ?? [])].map((b) => b.textContent?.trim());
     expect(buttons).toEqual(["Pause", "Kill"]);
     expect(text(el)).not.toContain("Recent logs");
@@ -252,39 +277,20 @@ describe("nsb-sandbox-drawer tabs", () => {
     el.remove();
   });
 
-  it("env_sends_the_value_once_and_clears_it", async () => {
+  it("env_lists_what_the_sandbox_uses_with_secrets_masked", async () => {
     ipc.calls = [];
     const el = await mountDrawer();
     const env = await showTab(el, "Env");
-    expect(text(env)).toContain("GITHUB_TOKEN ••••••••");
-    const [name, value] = [...(env.shadowRoot?.querySelectorAll<NsbTextField>("form nsb-text-field") ?? [])];
-    expect([name.label, value.label, value.type]).toEqual(["Secret name", "Secret value", "password"]);
-    const typeInto = (f: NsbTextField, text: string) => {
-      const input = f.shadowRoot?.querySelector("input");
-      if (!input) throw new Error("no input");
-      input.value = text;
-      input.dispatchEvent(new Event("input"));
-    };
-    typeInto(name, "OPENAI_API_KEY");
-    typeInto(value, "sk-test");
-    await env.updateComplete;
-    env.shadowRoot?.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
-    await vi.waitFor(() => expect(ipc.calls).toContainEqual(["secretSet", "claude-a", "OPENAI_API_KEY", "sk-test"]));
-    expect(value.value).toBe("");
-    // Enter in a field sends the form too.
-    typeInto(name, "SECOND_KEY");
-    typeInto(value, "v2");
-    await env.updateComplete;
-    value.shadowRoot?.querySelector("input")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true, cancelable: true }));
-    await vi.waitFor(() => expect(ipc.calls).toContainEqual(["secretSet", "claude-a", "SECOND_KEY", "v2"]));
-
-    const asked: Confirm[] = [];
-    el.addEventListener("nsb-confirm", (e) => asked.push((e as CustomEvent<Confirm>).detail));
-    env.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-label="Remove GITHUB_TOKEN"]')?.click();
-    expect(asked.map((c) => c.title)).toEqual(["Remove GITHUB_TOKEN?"]);
-    expect(ipc.calls.some((c) => c[0] === "secretRemove")).toBe(false);
-    await asked[0].run();
-    expect(ipc.calls).toContainEqual(["secretRemove", "claude-a", "GITHUB_TOKEN"]);
+    expect(ipc.calls).toContainEqual(["sandboxEnvGet", "claude-a"]);
+    const rows = [...(env.shadowRoot?.querySelectorAll("tbody tr") ?? [])].map((r) => [...r.querySelectorAll("td")].map((c) => c.textContent?.trim()));
+    expect(rows).toEqual([
+      ["GITHUB_TOKEN", "••••••••", "work-github"],
+      ["NODE_ENV", "development", "NODE_ENV"]
+    ]);
+    // No value field: the stores and the panel's Env sheet change it.
+    expect(env.shadowRoot?.querySelector("nsb-text-field")).toBeNull();
+    expect(text(env)).toContain("Env file /p/.env");
+    expect(text(env)).toContain("Saved changes apply when the sandbox is recreated.");
     el.remove();
   });
 
@@ -351,8 +357,6 @@ describe("drawer helpers", () => {
     expect(drawerLib.sizeQuota(VOLUMES[0])).toBe("1.8 GB / 10 GB");
     expect(drawerLib.fileSize(512)).toBe("512 B");
     expect(drawerLib.logTime(0)).toBe("--:--:--");
-    expect(drawerLib.validSecretKey("OPENAI_API_KEY")).toBe(true);
-    expect(drawerLib.validSecretKey("9X")).toBe(false);
     expect(drawerLib.percent(5, 10)).toBe(50);
     const many = Array.from({ length: drawerLib.MAX_LOG_LINES + 5 }, (_, i) => ({ ...LINES[0], cursor: String(i) }));
     const kept = drawerLib.appendLines([], many);

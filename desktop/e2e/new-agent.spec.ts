@@ -273,3 +273,77 @@ test("a_failed_create_is_retried_in_its_pane", async ({ page }) => {
   await expect(pane.locator(".ph .chip.e")).toHaveCount(0);
   expect(await page.evaluate(() => window.__NSB_RETRIES__)).toHaveLength(1);
 });
+
+// The sheet's Environment row is the sandbox picker: defaults start ticked,
+// a stored secret is picked, a default left out, New variable adds an entry
+// to Environment and ticks it; Create sends the picks (ids only, never a
+// value) and the panel's Env sheet shows what the new sandbox uses.
+test("create_a_sandbox_picking_a_stored_secret", async ({ page }) => {
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const picker = sheet.locator("nsb-entry-picker");
+  await expect(picker.locator(".group.secret .gh")).toContainText("Secrets 1 of 3");
+  await expect(picker.locator(".group.env .gh")).toContainText("Environment 2 of 3");
+  const box = (name: string) => picker.getByRole("checkbox", { name: new RegExp(`^Use ${name} `) });
+  await expect(box("GITHUB_TOKEN")).toBeChecked();
+  await expect(box("work-openai")).not.toBeChecked();
+  // A secret's value is never on the page.
+  await expect(picker.locator('tr[data-id="00000000000000a2"] td.value')).toHaveText("••••••••");
+  await expect(picker.locator('tr[data-id="00000000000000a3"] td.value')).toHaveText("Value missing");
+  await box("work-openai").click();
+  await expect(box("work-openai")).toBeChecked();
+  // The other key for that variable: it replaces work-openai here.
+  await box("personal-openai").click();
+  await expect(box("work-openai")).not.toBeChecked();
+  await expect(picker.locator(".hint")).toHaveText("Replaces work-openai for this sandbox");
+  await box("work-openai").click();
+  await box("NODE_ENV").click();
+  await expect(box("NODE_ENV")).not.toBeChecked();
+  // New variable: the store dialog adds it to Environment and ticks it here.
+  await picker.getByRole("button", { name: "New variable" }).click();
+  const dialog = picker.locator("nsb-store-dialog");
+  await expect(page.getByRole("dialog", { name: "Add variable" })).toBeVisible();
+  await dialog.getByLabel("Name", { exact: true }).fill("FEATURE_FLAG");
+  await dialog.getByLabel("Value", { exact: true }).fill("on");
+  await dialog.locator("nsb-button", { hasText: "Add variable" }).click();
+  await expect(page.getByRole("dialog", { name: "Add variable" })).toBeHidden();
+  await expect(sheet).toBeVisible();
+  await expect(box("FEATURE_FLAG")).toBeChecked();
+  await picker.getByRole("button", { name: "Load .env file" }).click();
+  await expect(picker.locator(".file")).toContainText("/Users/me/devdone-labs/nanosandbox/.env");
+  await sheet.getByRole("button", { name: /Create & open terminal/ }).click();
+  await expect(sheet).toBeHidden();
+  const reqs = await page.evaluate(() => window.__NSB_CREATE_REQS__ ?? []);
+  expect(reqs).toHaveLength(1);
+  const added = await page.evaluate(() => (window.__NSB_STORE_SAVES__ ?? []).length);
+  expect(added).toBe(1);
+  expect(reqs[0].picks.picked).toHaveLength(2);
+  expect(reqs[0].picks.picked[0]).toBe("00000000000000a2");
+  expect(reqs[0].picks.excluded).toEqual(["00000000000000b1"]);
+  expect(reqs[0].env_file).toBe("/Users/me/devdone-labs/nanosandbox/.env");
+  expect(reqs[0]).not.toHaveProperty("env");
+  expect(JSON.stringify(reqs[0])).not.toContain("development");
+  // The Workspace panel's Env sheet: the same picker on the new sandbox's choices.
+  await expect(page.locator('nsb-pane[aria-label^="claude"]')).toHaveCount(1);
+  await page.locator("nsb-ws-drawer").getByRole("toolbar", { name: "Sandbox actions" }).getByRole("button", { name: "Env", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Environment" })).toBeVisible();
+  const panel = page.locator("nsb-ws-drawer nsb-entry-picker");
+  await expect(panel.getByRole("checkbox", { name: /^Use work-openai / })).toBeChecked();
+  await expect(panel.getByRole("checkbox", { name: /^Use FEATURE_FLAG / })).toBeChecked();
+  await expect(panel.getByRole("checkbox", { name: /^Use NODE_ENV / })).not.toBeChecked();
+});
+
+// Parity capture of the sheet's Environment section (NSB_PARITY=1; sketch 3c).
+test("parity_new_env", async ({ page }) => {
+  test.skip(!process.env.NSB_PARITY, "set NSB_PARITY=1 to capture the parity screenshots");
+  await page.setViewportSize({ width: 1180, height: 720 });
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "New sandbox" }).locator("nsb-entry-picker");
+  await picker.getByRole("checkbox", { name: /^Use personal-openai / }).click();
+  await picker.getByRole("checkbox", { name: /^Use work-openai / }).click();
+  await picker.locator(".group.env").scrollIntoViewIfNeeded();
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: "design/parity/new-env-app.png" });
+});

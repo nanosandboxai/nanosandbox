@@ -170,13 +170,13 @@ export class SettingsStub {
   private entries: StubEntry[] = storeEntries();
   private nextEntry = 1;
   /** Each sandbox's picks (sandbox_picks_set), and whether they changed since it was created. */
-  private sandboxEnv = new Map<string, { picks: EntryPicks; pending: boolean }>([
+  private sandboxEnv = new Map<string, { picks: EntryPicks; pending: boolean; envFile?: string | null }>([
     ["claude-a3f9c1", { picks: { picked: [], excluded: [] }, pending: false }]
   ]);
 
-  /** A sandbox the stub created starts with the New sandbox sheet's picks. */
-  seedSandboxEnv(name: string, picks: EntryPicks): void {
-    this.sandboxEnv.set(name, { picks, pending: false });
+  /** A sandbox the stub created starts with the New sandbox sheet's picks and env file. */
+  seedSandboxEnv(name: string, picks: EntryPicks, envFile: string | null = null): void {
+    this.sandboxEnv.set(name, { picks, pending: false, envFile });
   }
 
   private picksOf(name: string): EntryPicks {
@@ -248,7 +248,7 @@ export class SettingsStub {
     return {
       sandbox: name,
       entries: [...this.entries.filter((e) => e.kind === "secret"), ...this.entries.filter((e) => e.kind === "env")].map(row),
-      env_file: null,
+      env_file: mine.envFile ?? null,
       env_file_error: null,
       pending: mine.pending,
       changed_since_start: false,
@@ -257,7 +257,7 @@ export class SettingsStub {
   }
 
   private setPicks(name: string, picks: EntryPicks): SandboxEnv {
-    this.sandboxEnv.set(name, { picks, pending: true });
+    this.sandboxEnv.set(name, { ...this.sandboxEnv.get(name), picks, pending: true });
     return this.sandboxEnvOf(name);
   }
 
@@ -388,8 +388,11 @@ export class SettingsStub {
         return this.sandboxEnvOf(String(args.name));
       case "sandbox_picks_set":
         return this.setPicks(String(args.name), args.picks as EntryPicks);
-      case "sandbox_env_file_set":
-        return this.sandboxEnvOf(String(args.name));
+      case "sandbox_env_file_set": {
+        const name = String(args.name);
+        this.sandboxEnv.set(name, { ...(this.sandboxEnv.get(name) ?? { picks: { picked: [], excluded: [] } }), pending: true, envFile: typeof args.path === "string" ? args.path : null });
+        return this.sandboxEnvOf(name);
+      }
       case "sandbox_recreate": {
         const name = String(args.name);
         const mine = this.sandboxEnv.get(name);

@@ -90,5 +90,8 @@ test("workspace_kill_confirms_in_the_kit_dialog", async ({ page }) => {
   await expect(c.host).toContainText("Work in its project clone is committed and fetched back to the project");
   await c.host.getByRole("button", { name: "Kill" }).click();
   await expect(c.dialog).toBeHidden();
-  await expect(page.locator("nsb-toaster nsb-toast")).toContainText("Killed pane 1");
+  // The kill card (killedNotice): "Killed" with the sandbox as its subject.
+  const toast = page.locator("nsb-toaster nsb-toast");
+  await expect(toast).toContainText("Killed");
+  await expect(toast).toContainText("claude-a3f9c1");
 });

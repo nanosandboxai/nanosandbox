@@ -51,8 +51,8 @@ test("a_sheet_and_a_dialog_nested_in_it_keep_the_focus_inside", async ({ page })
   await staysInside(page, sheet, "Tab", 30);
   await staysInside(page, sheet, "Shift+Tab", 30);
   // A dialog opened from the sheet traps on its own, in its fields' shadow roots too.
-  await drawer.locator("nsb-env-editor").getByRole("button", { name: "Add variable" }).click();
-  const form = page.locator("nsb-dialog.var-form");
+  await drawer.locator("nsb-entry-picker").getByRole("button", { name: "New variable" }).click();
+  const form = drawer.locator("nsb-entry-picker nsb-store-dialog nsb-dialog");
   await expect.poll(() => focusInside(form)).toBe(true);
   await staysInside(page, form, "Tab", 12);
   await staysInside(page, form, "Shift+Tab", 12);

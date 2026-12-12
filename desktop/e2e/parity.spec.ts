@@ -2,7 +2,7 @@
 // (NSB_PARITY=1 npx playwright test e2e/parity.spec.ts), including the
 // toolbar's two states next to Variant A of toolbar-variants.html. The
 // Settings sections are captured by e2e/settings.spec.ts.
-import { test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { openScreen } from "./support/app";
 import type { StubScreen } from "./support/ipc-stub";
 
@@ -76,7 +76,11 @@ test.describe("parity", () => {
     await openScreen(page, "ws");
     const drawer = page.locator("nsb-workspace nsb-ws-drawer");
     await drawer.locator(".counts").getByRole("button", { name: /^Env/ }).click();
-    await drawer.locator("nsb-env-editor").getByRole("button", { name: /Inherited/ }).click();
+    // As sketch 1d: a pick saved (pending), the other OPENAI_API_KEY replaced.
+    const picker = drawer.locator("nsb-entry-picker");
+    await picker.getByRole("checkbox", { name: /^Use personal-openai / }).click();
+    await picker.getByRole("checkbox", { name: /^Use work-openai / }).click();
+    await expect(drawer.locator("nsb-panel-env .pending")).toBeVisible();
     await page.waitForTimeout(800);
     await page.screenshot({ path: "design/parity/panel-env-app.png" });
   });
@@ -183,6 +187,8 @@ test.describe("parity", () => {
     ["vol-new", "vol-new-sketch.png"],
     ["img-pull", "img-pull-sketch.png"],
     ["new", "new-sketch.png"],
+    ["new-env", "new-env-sketch.png"],
+    ["panel-env", "panel-env-sketch.png"],
     ["pal", "pal-sketch.png"],
     ["first", "first-sketch.png"]
   ];

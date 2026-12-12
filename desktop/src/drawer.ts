@@ -18,7 +18,8 @@ export const DRAWER_TABS: readonly TabDef[] = [
   { key: "logs", label: "Logs", cap: "logs" },
   { key: "files", label: "Files", cap: "fs" },
   { key: "snapshots", label: "Snapshots", cap: "snapshots" },
-  { key: "env", label: "Env", cap: "secrets" }
+  // The app's own list (the stores and the sandbox's picks): no runtime capability.
+  { key: "env", label: "Env", cap: null }
 ];
 
 /** The tabs the runtime supports. */
@@ -110,11 +111,6 @@ export function sizeQuota(v: VolumeRow): string {
 export function volumeSummary(rows: readonly VolumeRow[]): string {
   const n = rows.length;
   return `${n} volume${n === 1 ? "" : "s"} · ${size(rows.reduce((t, v) => t + v.used_bytes, 0))}`;
-}
-
-/** An env-var style secret name. */
-export function validSecretKey(key: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(key);
 }
 
 /** Upload progress as a percentage (0–100). */

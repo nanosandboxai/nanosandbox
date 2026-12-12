@@ -333,10 +333,14 @@ describe("nsb-sandboxes", () => {
     expect(t).toContain("12%");
     expect(t).toContain("812 MB");
     expect(t).toContain("2.0 GB");
-    // A runtime with base lifecycle only: the Logs/Files/Snapshots/Env tabs,
-    // Recent logs and Snapshot/Fork are hidden (each needs its capability).
+    // A runtime with base lifecycle only: the Logs/Files/Snapshots tabs,
+    // Recent logs and Snapshot/Fork are hidden (each needs its capability);
+    // Env is the app's own list and stays.
     const tabs = [...(drawer?.shadowRoot?.querySelectorAll(".dtabs button") ?? [])];
-    expect(tabs.map((t) => [t.textContent?.trim(), t.className])).toEqual([["Overview", "on"]]);
+    expect(tabs.map((t) => [t.textContent?.trim(), t.className])).toEqual([
+      ["Overview", "on"],
+      ["Env", ""]
+    ]);
     expect(t).not.toContain("Recent logs");
     const actions = [...(drawer?.shadowRoot?.querySelectorAll<HTMLButtonElement>(".actions .btn") ?? [])];
     expect(actions.map((b) => [b.textContent?.trim(), b.disabled])).toEqual([

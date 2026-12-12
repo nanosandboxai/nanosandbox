@@ -120,3 +120,41 @@ test("parity_env_app", async ({ page }) => {
   await page.waitForTimeout(600);
   await page.screenshot({ path: "design/parity/env-app.png" });
 });
+
+// The panel's Env sheet is the sandbox picker: a tick is saved at once and
+// marked "applies when you recreate", the Env count follows, and Apply and
+// recreate asks first.
+test("panel_env_sheet_picks_an_entry_and_applies_on_recreate", async ({ page }) => {
+  await openScreen(page, "ws");
+  const drawer = page.locator("nsb-ws-drawer");
+  await expect(drawer.locator(".counts")).toContainText("Env 3");
+  await drawer.locator(".counts").getByRole("button", { name: /^Env/ }).click();
+  await expect(page.getByRole("dialog", { name: "Environment" })).toBeVisible();
+  const env = drawer.locator("nsb-panel-env");
+  const picker = env.locator("nsb-entry-picker");
+  await expect(picker.getByRole("checkbox", { name: /^Use GITHUB_TOKEN / })).toBeChecked();
+  await expect(env.locator(".pending")).toHaveCount(0);
+  await picker.getByRole("checkbox", { name: /^Use staging-api / }).click();
+  await expect(env.locator(".pending")).toContainText("Saved. Applies when you recreate the sandbox.");
+  await expect(drawer.locator(".counts")).toContainText("Env 4");
+  // No "saved" notification for an instant save.
+  await expect(page.locator("nsb-toaster nsb-toast")).toHaveCount(0);
+  // Picking the other key for a variable replaces the default here.
+  await picker.getByRole("button", { name: "New secret" }).click();
+  const dialog = picker.locator("nsb-store-dialog");
+  await dialog.getByLabel("Name", { exact: true }).fill("ci-github");
+  await dialog.getByLabel("Variable", { exact: true }).fill("GITHUB_TOKEN");
+  await dialog.getByLabel("Value", { exact: true }).fill("ghp-typed");
+  await dialog.locator("nsb-button", { hasText: "Add secret" }).click();
+  await expect(picker.getByRole("checkbox", { name: /^Use ci-github / })).toBeChecked();
+  await expect(picker.getByRole("checkbox", { name: /^Use GITHUB_TOKEN / })).not.toBeChecked();
+  await expect(picker.locator(".hint")).toHaveText("Replaces GITHUB_TOKEN for this sandbox");
+  await expect(page.locator("nsb-toaster nsb-toast")).toContainText("ci-github added");
+  await expect(page.locator("nsb-ws-drawer")).not.toContainText("ghp-typed");
+  // Apply and recreate asks first.
+  await env.locator(".pending").getByRole("button", { name: "Apply and recreate" }).click();
+  const confirm = env.locator("nsb-dialog.recreate");
+  await expect(page.getByRole("dialog", { name: "Apply and recreate?" })).toBeVisible();
+  await confirm.locator("nsb-button", { hasText: "Apply and recreate" }).click();
+  await expect(page.locator("nsb-toaster nsb-toast").filter({ hasText: "Recreating claude-a3f9c1 with its variables" })).toBeVisible();
+});

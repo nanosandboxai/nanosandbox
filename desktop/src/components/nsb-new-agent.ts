@@ -22,9 +22,12 @@ import { IMPORTING_TEXT, watchKeychainImport } from "../keychain-import";
 import { agentAddCommand, agentCreate, agentsCatalog, envKeys, projectStatus, runtimeFiles, toApiError } from "../ipc/client";
 import type { RuntimeFiles } from "../ipc/bindings/RuntimeFiles";
 import { filesBlock } from "../runtime-state";
-import type { EnvRow } from "../ipc/bindings/EnvRow";
-import { envImportPreview, envVarsGet } from "../ipc/env";
-import { pickEnvFile, type EnvChangeDetail, type EnvDeleteDetail } from "./nsb-env-editor";
+import type { EntryPicks } from "../ipc/bindings/EntryPicks";
+import type { PickRow } from "../ipc/bindings/PickRow";
+import { storeImportPreview, storeList } from "../ipc/env";
+import { rowsFromStores } from "../entry-picks";
+import { pickEnvFile } from "./nsb-env-editor";
+import "./nsb-entry-picker";
 import { FOLDER_HELP, PERMISSIONS, agentSubtitle, emptyRequest, optional, projectIsGit, projectModes, visibleAgents } from "../new-agent";
 import { RULES, fieldRules, gbToMb, hostLimits, modelNote, normalizeMemory, numberOrNull, problem } from "../validation";
 
@@ -45,9 +48,11 @@ export interface CreatedDetail {
  * Folder: the folder itself, no branch; Git repo is off for a folder that
  * is not a git repository, and the default follows the folder) / branch /
  * mode / resources / permissions /
- * secrets, the equivalent `/add …` line, and Create. Secrets are key NAMES
- * only (configured provider keys shown with a filled dot; values never
- * reach the page).
+ * provider keys / environment, the equivalent `/add …` line, and Create.
+ * Provider keys are key NAMES only (configured ones shown with a filled
+ * dot; values never reach the page). Environment is the sandbox picker
+ * (`nsb-entry-picker`, sketch 3c) over the Secrets and Environment stores:
+ * Create sends its picks (entry ids, never a value).
  * Fires `nsb-close` and `nsb-created` (detail: {@link CreatedDetail}).
  */
 export class NsbNewAgent extends LitElement {
@@ -70,8 +75,7 @@ export class NsbNewAgent extends LitElement {
     busy: { state: true },
     allAgents: { state: true },
     adding: { state: true },
-    appEnv: { state: true },
-    fileEnv: { state: true },
+    envRows: { state: true },
     files: { state: true }
   };
 
@@ -111,10 +115,8 @@ export class NsbNewAgent extends LitElement {
   busy = false;
   allAgents = false;
   adding = false;
-  /** The Environment page's variables (every new sandbox gets them). */
-  appEnv: EnvRow[] = [];
-  /** The env file's variable names (its values stay in the file). */
-  fileEnv: EnvRow[] = [];
+  /** Every Secrets and Environment entry, for the picker (Secrets first). */
+  envRows: PickRow[] = [];
   private envStore = "encrypted secret store";
 
   /** Project as was picked by hand (or prefilled): the folder's kind no longer picks it. */
@@ -134,7 +136,7 @@ export class NsbNewAgent extends LitElement {
     window.addEventListener("keydown", this.onKey, true);
     this.reset();
     if (this.catalog.length === 0) void this.loadCatalog();
-    void this.loadAppEnv();
+    void this.loadStores();
     void this.loadFiles();
     this.stopWatch = watchKeychainImport((importing) => {
       this.importing = importing;
@@ -143,34 +145,16 @@ export class NsbNewAgent extends LitElement {
     });
   }
 
-  private async loadAppEnv(): Promise<void> {
+  /** Read both stores for the picker (also after its dialog added an entry). */
+  private async loadStores(): Promise<void> {
     try {
-      const d = await envVarsGet();
-      this.appEnv = d.vars;
-      this.envStore = d.store;
+      const [secrets, env] = await Promise.all([storeList("secret"), storeList("env")]);
+      this.envRows = rowsFromStores(secrets.entries, env.entries, this.req.picks);
+      this.envStore = secrets.store;
     } catch (err) {
-      // The inherited list is informative; creation still merges them in Rust.
-      console.warn(`nanosb: could not list the app-wide variables: ${toApiError(err).message}`);
+      // The picker then lists nothing; creation still gives the defaults in Rust.
+      console.warn(`nanosb: could not list the secrets and variables: ${toApiError(err).message}`);
     }
-  }
-
-  /** The sheet's own variables as the editor shows them (a secret's value never shown). */
-  private ownRows(): EnvRow[] {
-    return this.req.env.map((v) => ({ name: v.name, value: v.secret ? null : v.value, secret: v.secret, source: "Sandbox", missing: false }));
-  }
-
-  private addVar(e: CustomEvent<EnvChangeDetail>): void {
-    const { name, value, secret } = e.detail;
-    this.set({ env: [...this.req.env, { name, value: value ?? "", secret }] });
-  }
-
-  private editVar(e: CustomEvent<EnvChangeDetail>): void {
-    const { name, value, secret } = e.detail;
-    this.set({ env: this.req.env.map((v) => (v.name === name ? { name, value: value ?? v.value, secret } : v)) });
-  }
-
-  private deleteVar(e: CustomEvent<EnvDeleteDetail>): void {
-    this.set({ env: this.req.env.filter((v) => v.name !== e.detail.name) });
   }
 
   /**
@@ -186,13 +170,12 @@ export class NsbNewAgent extends LitElement {
     }
   }
 
-  /** Load .env file: kept as the sandbox's env file (read when it starts); its names are listed. */
+  /** Load .env file: kept as the sandbox's env file (read when it starts), once it can be read. */
   private async loadEnvFile(): Promise<void> {
     try {
       const path = await pickEnvFile("Load .env file");
       if (!path) return;
-      const preview = await envImportPreview(path);
-      this.fileEnv = preview.rows.map((r) => ({ name: r.name, value: null, secret: false, source: "File", missing: false }));
+      await storeImportPreview(path);
       this.set({ env_file: path });
     } catch (err) {
       this.error = `Could not read the .env file: ${errorText(err)}`;
@@ -200,22 +183,16 @@ export class NsbNewAgent extends LitElement {
   }
 
   private renderEnv() {
-    return html`<nsb-env-editor
-      .own=${this.ownRows()}
-      .inherited=${[...this.appEnv, ...this.fileEnv]}
+    return html`<nsb-entry-picker
+      .rows=${this.envRows}
+      .picks=${this.req.picks}
       .envFile=${this.req.env_file}
       .store=${this.envStore}
-      .confirmDeletes=${false}
-      file-label="Load .env file"
-      @nsb-env-add=${(e: CustomEvent<EnvChangeDetail>) => this.addVar(e)}
-      @nsb-env-edit=${(e: CustomEvent<EnvChangeDetail>) => this.editVar(e)}
-      @nsb-env-delete=${(e: CustomEvent<EnvDeleteDetail>) => this.deleteVar(e)}
+      @change=${(e: CustomEvent<EntryPicks>) => this.set({ picks: e.detail })}
+      @nsb-store-saved=${() => void this.loadStores()}
       @nsb-env-load-file=${() => void this.loadEnvFile()}
-      @nsb-env-file-clear=${() => {
-        this.fileEnv = [];
-        this.set({ env_file: null });
-      }}
-    ></nsb-env-editor>`;
+      @nsb-env-file-clear=${() => this.set({ env_file: null })}
+    ></nsb-entry-picker>`;
   }
 
   disconnectedCallback(): void {
@@ -661,9 +638,9 @@ export class NsbNewAgent extends LitElement {
         .value=${r.permissions ?? "default"}
         @change=${(e: Event) => this.set({ permissions: value(e) === "default" ? null : value(e) })}
       ></nsb-select>
-      <label>Secrets</label>
+      <label>Provider keys</label>
       ${this.renderSecrets()}
-      <label>Environment</label>
+      <label class="top">Environment</label>
       ${this.renderEnv()}
     </div>`;
   }
