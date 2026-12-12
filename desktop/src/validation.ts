@@ -9,7 +9,7 @@ import { directive, Directive, PartType, type ElementPart, type PartInfo } from 
 import { noChange } from "lit";
 import { fieldProblem, type FieldRules } from "@nanosandbox/ui/text-field";
 import type { HostCapacityDto } from "./ipc/bindings/HostCapacityDto";
-import { ENV_VALUE_MAX, envNameError, envValueError } from "./env-vars";
+import { ENTRY_NAME_MAX, ENV_VALUE_MAX, entryNameError, envNameError, envValueError } from "./env-vars";
 import { referenceError } from "./images";
 
 export type { FieldRules };
@@ -127,6 +127,10 @@ export const RULES = {
   prompt: { validate: promptError } satisfies FieldRules,
   /** Environment variable name (`taken`: names already listed). */
   envName: (taken: readonly string[]): FieldRules => ({ kind: "env-name", validate: (v) => envNameError(v, taken) }),
+  /** A store entry's Name (Secrets, Environment): its label, unique in its store. */
+  entryName: { maxlength: ENTRY_NAME_MAX, required: true, validate: entryNameError } satisfies FieldRules,
+  /** A store entry's Variable: the environment variable it sets. */
+  entryVariable: { kind: "env-name", maxlength: 128, required: true, validate: (v: string) => envNameError(v, []) } satisfies FieldRules,
   /** An environment key passed by name (`--use-env`). */
   useEnv: { kind: "env-name", maxlength: 128 } satisfies FieldRules,
   /** Environment variable value. */

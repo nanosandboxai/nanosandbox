@@ -64,16 +64,15 @@ test("sandboxes_remove_confirms_in_the_kit_dialog", async ({ page }) => {
   await expect(view.getByRole("row", { name: /opencode-91aa4e/ })).toHaveCount(0);
 });
 
-test("secrets_remove_confirms_in_the_kit_dialog", async ({ page }) => {
+test("secrets_delete_confirms_in_the_kit_dialog", async ({ page }) => {
   await openScreen(page, "secrets");
   const view = page.locator("nsb-secrets");
-  const row = view.getByRole("button", { name: /^Remove \w+ from / }).first();
-  const label = (await row.getAttribute("aria-label")) ?? "";
-  const c = confirm(page, view, `${label}?`);
+  const row = view.getByRole("button", { name: "Delete work-openai" });
+  const c = confirm(page, view, "Delete work-openai?");
   await cancels(page, () => row.click(), c);
   await row.click();
   await expect(c.host).toHaveAttribute("tone", "danger");
-  await c.host.getByRole("button", { name: "Remove" }).click();
+  await c.host.getByRole("button", { name: "Delete" }).click();
   await expect(c.dialog).toBeHidden();
 });
 

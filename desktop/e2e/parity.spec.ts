@@ -259,22 +259,38 @@ test.describe("parity", () => {
     });
   }
 
-  // Set secret (sketch 5f): the Secrets page with the dialog open, filled in.
-  test("parity_secrets_set_sketch", async ({ page }) => {
-    await sketch(page, "sec-set", "secrets-set-sketch.png");
+  // Secrets store (sketch 5f), Add secret (5g) and the delete-in-use confirm (5h).
+  test("parity_secrets_sketch", async ({ page }) => {
+    await sketch(page, "sec", "secrets-sketch.png");
   });
 
-  test("parity_secrets_set_app", async ({ page }) => {
+  test("parity_secrets_add_sketch", async ({ page }) => {
+    await sketch(page, "sec-add", "secrets-add-sketch.png");
+  });
+
+  test("parity_secrets_delete_sketch", async ({ page }) => {
+    await sketch(page, "sec-del", "secrets-delete-sketch.png");
+  });
+
+  test("parity_secrets_add_app", async ({ page }) => {
     await openScreen(page, "secrets");
     const view = page.locator("nsb-secrets");
-    await view.getByRole("row", { name: /POSTGRES_PASSWORD/ }).waitFor();
-    await view.getByRole("button", { name: "Set secret" }).click();
-    await view.getByRole("combobox", { name: "Sandbox" }).click();
-    await view.getByRole("option", { name: "web-preview" }).click();
-    await view.getByLabel("Secret name").fill("API_TOKEN");
-    await view.getByLabel("Secret value").fill("t0ken123");
+    await view.getByRole("button", { name: "Edit work-openai" }).waitFor();
+    await view.getByRole("button", { name: "Add secret" }).click();
+    await view.getByLabel("Name", { exact: true }).fill("work-openai-2");
+    await view.getByLabel("Variable", { exact: true }).fill("OPENAI_API_KEY");
+    await view.getByLabel("Value", { exact: true }).fill("sk-12345678");
     await page.waitForTimeout(800);
-    await page.screenshot({ path: "design/parity/secrets-set-app.png" });
+    await page.screenshot({ path: "design/parity/secrets-add-app.png" });
+  });
+
+  test("parity_secrets_delete_app", async ({ page }) => {
+    await openScreen(page, "secrets");
+    const view = page.locator("nsb-secrets");
+    await view.getByRole("button", { name: "Delete GITHUB_TOKEN" }).click();
+    await page.getByRole("alertdialog", { name: "Delete GITHUB_TOKEN?" }).waitFor();
+    await page.waitForTimeout(800);
+    await page.screenshot({ path: "design/parity/secrets-delete-app.png" });
   });
 
   // Bulk delete (sketch 2b): three rows ticked, the selection bar, the confirm.

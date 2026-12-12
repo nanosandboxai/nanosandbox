@@ -90,14 +90,18 @@ const CATALOG: ProviderKeys["catalog"] = [
 export const STUB_ENV_FILE = "/Users/me/devdone-labs/nanosandbox/.env";
 
 /** A store entry as the stub keeps it (a secret's value is never here: it stays in "Rust"). */
-type StubEntry = { id: string; kind: StoreKind; name: string; variable: string; value: string | null; default: boolean; changed_ms: number };
+type StubEntry = { id: string; kind: StoreKind; name: string; variable: string; value: string | null; default: boolean; changed_ms: number; missing?: boolean };
 
 /** The Secrets and Environment stores as sketched. */
 function storeEntries(): StubEntry[] {
   return [
     { id: "00000000000000a1", kind: "secret", name: "GITHUB_TOKEN", variable: "GITHUB_TOKEN", value: null, default: true, changed_ms: 0 },
+    { id: "00000000000000a2", kind: "secret", name: "work-openai", variable: "OPENAI_API_KEY", value: null, default: false, changed_ms: 0 },
+    // A secret whose value left the secret store ("Value missing").
+    { id: "00000000000000a3", kind: "secret", name: "personal-openai", variable: "OPENAI_API_KEY", value: null, default: false, changed_ms: 0, missing: true },
     { id: "00000000000000b1", kind: "env", name: "NODE_ENV", variable: "NODE_ENV", value: "development", default: true, changed_ms: 0 },
-    { id: "00000000000000b2", kind: "env", name: "HTTP_PROXY", variable: "HTTP_PROXY", value: "http://proxy.internal:3128", default: true, changed_ms: 0 }
+    { id: "00000000000000b2", kind: "env", name: "HTTP_PROXY", variable: "HTTP_PROXY", value: "http://proxy.internal:3128", default: true, changed_ms: 0 },
+    { id: "00000000000000b3", kind: "env", name: "staging-api", variable: "API_URL", value: "https://staging.internal", default: false, changed_ms: 0 }
   ];
 }
 
@@ -201,7 +205,7 @@ export class SettingsStub {
     return {
       entries: this.entries
         .filter((e) => e.kind === kind)
-        .map((e) => ({ id: e.id, name: e.name, variable: e.variable, value: e.value, default: e.default, changed_ms: e.changed_ms, missing: false, used_by: this.usedBy(e.id) })),
+        .map((e) => ({ id: e.id, name: e.name, variable: e.variable, value: e.value, default: e.default, changed_ms: e.changed_ms, missing: e.missing === true, used_by: this.usedBy(e.id) })),
       store: "encrypted secret store"
     };
   }
@@ -230,7 +234,7 @@ export class SettingsStub {
     } else {
       this.entries = this.entries.map((e) =>
         e.id === input.id
-          ? { ...e, name: input.name, variable: input.variable, default: input.default, value: kind === "secret" ? null : (input.value ?? e.value), changed_ms: Date.now() }
+          ? { ...e, name: input.name, variable: input.variable, default: input.default, value: kind === "secret" ? null : (input.value ?? e.value), missing: kind === "secret" && input.value === null ? e.missing : false, changed_ms: Date.now() }
           : e
       );
     }
@@ -240,7 +244,7 @@ export class SettingsStub {
   private sandboxEnvOf(name: string): SandboxEnv {
     const mine = this.sandboxEnv.get(name) ?? { picks: { picked: [], excluded: [] }, pending: false };
     const used = effective(this.entries, mine.picks);
-    const row = (e: StubEntry) => ({ id: e.id, kind: e.kind, name: e.name, variable: e.variable, value: e.value, default: e.default, ticked: used.includes(e), missing: false });
+    const row = (e: StubEntry) => ({ id: e.id, kind: e.kind, name: e.name, variable: e.variable, value: e.value, default: e.default, ticked: used.includes(e), missing: e.missing === true });
     return {
       sandbox: name,
       entries: [...this.entries.filter((e) => e.kind === "secret"), ...this.entries.filter((e) => e.kind === "env")].map(row),
@@ -367,6 +371,7 @@ export class SettingsStub {
       case "store_list":
         return this.storeList(args.kind as StoreKind);
       case "store_save":
+        (window.__NSB_STORE_SAVES__ ??= []).push({ kind: String(args.kind), input: args.input as EntryInput });
         return this.saveEntry(args.kind as StoreKind, args.input as EntryInput);
       case "store_delete": {
         const ids = Array.isArray(args.ids) ? args.ids.map(String) : [];

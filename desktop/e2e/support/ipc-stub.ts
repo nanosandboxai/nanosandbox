@@ -47,6 +47,7 @@ import type { NsbVolumes } from "../../src/components/nsb-volumes";
 import type { NsbImages } from "../../src/components/nsb-images";
 import { gridDims } from "../../src/workspace";
 import type { StartupProgress } from "../../src/ipc/bindings/StartupProgress";
+import type { EntryInput } from "../../src/ipc/bindings/EntryInput";
 import { BOOT_LOG, LIBKRUNFW_FAILURE, createStepIds, sketchStartup, startStepIds, startupAt } from "./stub-startup";
 
 declare global {
@@ -55,6 +56,8 @@ declare global {
     __NSB_STOPPED_PANE__?: boolean;
     /** `pane_retry` calls, by pane id. */
     __NSB_RETRIES__?: number[];
+    /** `store_save` calls (kind and input), in order. */
+    __NSB_STORE_SAVES__?: { kind: string; input: EntryInput }[];
   }
 }
 

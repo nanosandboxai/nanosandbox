@@ -264,9 +264,9 @@ tr.picked td{background:rgba(var(--accent-rgb),.06)}
 .setA .field .fv{margin-left:auto;color:var(--text)}.setA .field .fp{margin-left:auto}.setA .field .fu{margin-left:2px;font:11.5px var(--mono);color:var(--text-muted)}
 .setA .btn.sm{padding:3px 8px;font-size:11.5px}
 .setA .field.sc{justify-content:flex-start;gap:4px;padding:4px 10px}.setA .field.sc .kbd{color:var(--text);background:var(--bg-elevated);border-color:var(--border-strong);line-height:16px}.setA .field.sc.rec{border-color:rgba(255,107,107,.55);box-shadow:0 0 0 3px rgba(255,107,107,.14)}.setA .field.sc.dis{opacity:.38}.setA .end{width:28px;height:28px;display:inline-grid;place-items:center;color:var(--text-muted)}.setA .conflict{color:var(--err)}
-.setA .tog{width:30px;height:17px;border-radius:9px;background:var(--border);position:relative;display:inline-block;vertical-align:middle}
-.setA .tog::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:var(--text-muted)}
-.setA .tog.on{background:rgba(var(--accent-rgb),.55)}.setA .tog.on::after{left:15px;background:#fff}
+.tog{width:30px;height:17px;border-radius:9px;background:var(--border);position:relative;display:inline-block;vertical-align:middle}
+.tog::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:var(--text-muted)}
+.tog.on{background:rgba(var(--accent-rgb),.55)}.tog.on::after{left:15px;background:#fff}
 .setA .slider{display:inline-flex;align-items:center;gap:10px}.setA .slider .track{flex:1;height:4px;border-radius:2px;background:var(--border);position:relative}
 .setA .slider .track i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:var(--accent)}.setA .slider .track b{position:absolute;top:-5px;width:14px;height:14px;border-radius:50%;background:#fff;border:2px solid var(--accent)}
 .setA .chip{font:10.5px var(--mono);padding:1px 6px;border-radius:4px;border:1px solid var(--border);color:var(--text-subtle);white-space:nowrap}
@@ -308,7 +308,9 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
   <button data-s="img-pull">5c · Pull image</button>
   <button data-s="notify">5d · Notifications</button>
   <button data-s="env">5e · Environment</button>
-  <button data-s="sec-set">5f · Secrets · Set secret</button>
+  <button data-s="sec">5f · Secrets</button>
+  <button data-s="sec-add">5g · Add secret</button>
+  <button data-s="sec-del">5h · Delete in use</button>
   <button data-s="first">6 · First run</button>
   <button data-s="set">7 · Settings</button>
   <button data-s="rt-attn">7b · Runtime needs attention</button>
@@ -841,18 +843,18 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </section>
 
 <!-- 5e ENVIRONMENT -->
-<section class="screen" id="env" data-note="Environment (rail, after Secrets; braces icon): the app-wide variables every new sandbox starts with, laid out like the other pages. The head says how many (“3 variables · 1 secret”) and has Import .env file and Add variable; while rows are ticked the selection bar “N selected · Delete · Clear” comes first (the bulk-delete pattern of 2b). The table: a checkbox column, Name (mono), Value (a secret shows a lock and a mask, never its value; a secret whose value left the secret store says “Value missing — set it again”), Type (Secret / Plain) and the row actions Edit and Delete as icon buttons with tooltips. Add variable and Edit open a dialog (Name, Value — a password field once Secret is on, blank on Edit keeps a secret's value — and a Secret switch); Import .env file opens a file picker, then a preview dialog (each variable with Secret and Add, a name that exists already with Keep | Replace, the skipped lines with their reasons). Delete and bulk delete ask first in the kit's danger dialog; every result is a notification. Secret values go to the app's encrypted secret store and never come back. With nothing yet the page says “No variables yet. Every new sandbox starts with the variables you add here.” with the same two actions. A sandbox's own variables stay in its panel's Env sheet and the New sandbox sheet; the login-shell import of provider keys is in Settings → Provider keys.">
+<section class="screen" id="env" data-note="Environment (rail, after Secrets; braces icon): the store of plain variables. Each entry has a Name (its label in the store, e.g. staging-api), the Variable it sets (API_URL; it follows the Name while the Name is a valid variable name and Variable was not edited), a Value (plain, shown) and Default for all sandboxes. A default reaches every sandbox unless that sandbox unticks it; a stored entry (Default off) is picked per sandbox in the New sandbox sheet or the sandbox panel. The head says how many (“3 variables · 2 default”) and has Import .env file and Add variable; while rows are ticked the selection bar “N selected · Delete · Clear” comes first (the bulk-delete pattern of 2b). The table: a checkbox column, Name and Variable (mono), Value (mono), Default (a switch that saves at once; switching on a second default for one variable is refused with a notification naming the first, and the switch goes back), Used by (how many sandboxes use it; its tooltip lists them; — for none) and the row actions Edit and Delete as icon buttons with tooltips. Add variable and Edit open the store dialog (as 5g, with a text Value). Import .env file opens a file picker, then a preview dialog: Name, Value, Secret (a name that looks secret is ticked and goes to Secrets, its value never shown; untick it to keep it plain here), Save (Add, or Keep | Replace for a name the chosen store has) and the skipped lines with their reasons; imported entries are not defaults. Delete and bulk delete ask first in the kit's danger dialog (5h when sandboxes use it); every result is a notification. With nothing yet the page says “No variables yet. Add one here and choose it for a sandbox, or make it a default for all.” with the same two actions. Secret values live only under Secrets.">
 <div class="win" data-rail="env">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
     <div class="main">
-      <div class="pagehead"><h2>Environment</h2><span class="sub">3 variables · 1 secret</span><div class="r"><span class="btn">Import .env file</span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Add variable</span></div></div>
-      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:30%"><col style="width:45.5%"><col style="width:12%"><col style="width:10%"></colgroup>
-        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Value</th><th>Type</th><th></th></tr></thead>
+      <div class="pagehead"><h2>Environment</h2><span class="sub">3 variables · 2 default</span><div class="r"><span class="btn">Import .env file</span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Add variable</span></div></div>
+      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:22%"><col style="width:22%"><col style="width:26.5%"><col style="width:8%"><col style="width:9%"><col style="width:10%"></colgroup>
+        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Variable</th><th>Value</th><th>Default</th><th>Used by</th><th></th></tr></thead>
         <tbody>
-          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">GITHUB_TOKEN</td><td><span class="muted" style="display:inline-flex;align-items:center;gap:4px"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td><td>Secret</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
-          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">NODE_ENV</td><td class="mono">development</td><td class="muted">Plain</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
-          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">HTTP_PROXY</td><td class="mono">http://proxy.internal:3128</td><td class="muted">Plain</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">NODE_ENV</td><td class="mono">NODE_ENV</td><td><span class="mono">development</span></td><td><span class="tog on"></span></td><td title="claude-a3f9c1">1</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">HTTP_PROXY</td><td class="mono">HTTP_PROXY</td><td><span class="mono">http://proxy.internal:3128</span></td><td><span class="tog on"></span></td><td title="claude-a3f9c1">1</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">staging-api</td><td class="mono">API_URL</td><td><span class="mono">https://staging.internal</span></td><td><span class="tog"></span></td><td class="muted">—</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
         </tbody></table></div>
     </div>
   </div>
@@ -860,31 +862,76 @@ svg.b{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-widt
 </div>
 </section>
 
-<!-- 5f SECRETS · SET SECRET -->
-<section class="screen" id="sec-set" data-note="Secrets (rail, key icon): the secret names in every running sandbox (never a value), laid out like the other pages: the head says how many (“4 secrets · 4 running sandboxes · in memory”), a Refresh icon button and Set secret; the table has a checkbox column (the bulk-delete pattern of 2b), Name (mono), Sandbox and a Remove icon button (asks first in the kit's danger dialog). Set secret opens a dialog, never an inline form under the title: Sandbox (a select of the running sandboxes), Secret name (mono, letters, digits and _, not starting with a digit) and Secret value (a password field, at most 32 KiB); focus starts on the first field, Enter in a field sends, Esc or Cancel closes, and Set stays off while a field breaks its rule. On success the dialog closes, the value is dropped, the list reloads and a notification says “API_TOKEN set in web-preview”; a failure keeps the dialog open with what was typed and is reported as a notification. With no running sandbox Set secret is disabled (its tooltip says to start one first) and the page says “No running sandbox, so no secrets.”">
+<!-- 5f SECRETS -->
+<section class="screen" id="sec" data-note="Secrets (rail, key icon): the store of secret values (the app's encrypted secret store). Same table as Environment (5e): a checkbox column, Name, Variable, Value (always the mask ••••••••, never a value; a secret whose value left the store says “Value missing” in red), Default (switch, saves at once), Used by (count; tooltip lists the sandboxes) and Edit / Delete icon buttons. The head says “3 secrets · 1 default” and has Import .env file and Add secret. Two entries may set the same variable (a work and a personal OPENAI_API_KEY); only one of them can be a default and a sandbox gets one of them. With nothing yet: “No secrets yet. Add one here and choose it for a sandbox, or make it a default for all.” with Import .env file and Add secret. Results and errors are notifications.">
 <div class="win" data-rail="sec">
   <div slot="title"></div>
   <div class="body"><div slot="rail"></div>
     <div class="main">
-      <div class="pagehead"><h2>Secrets</h2><span class="sub">4 secrets · 4 running sandboxes · in memory</span><div class="r"><span class="btn ghost" title="Refresh"><svg class="b"><use href="#b-refresh"/></svg></span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Set secret</span></div></div>
-      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:44%"><col style="width:43.5%"><col style="width:10%"></colgroup>
-        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Sandbox</th><th></th></tr></thead>
+      <div class="pagehead"><h2>Secrets</h2><span class="sub">3 secrets · 1 default</span><div class="r"><span class="btn">Import .env file</span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Add secret</span></div></div>
+      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:22%"><col style="width:22%"><col style="width:26.5%"><col style="width:8%"><col style="width:9%"><col style="width:10%"></colgroup>
+        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Variable</th><th>Value</th><th>Default</th><th>Used by</th><th></th></tr></thead>
         <tbody>
-          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">GITHUB_TOKEN</td><td>claude-a3f9c1</td><td class="rowact"><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
-          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">GITHUB_TOKEN</td><td>codex-7be210</td><td class="rowact"><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
-          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">OPENAI_API_KEY</td><td>codex-7be210</td><td class="rowact"><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
-          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">POSTGRES_PASSWORD</td><td>pg-test</td><td class="rowact"><span class="ib" title="Remove"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">GITHUB_TOKEN</td><td class="mono">GITHUB_TOKEN</td><td><span class="muted" style="display:inline-flex;align-items:center;gap:4px"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td><td><span class="tog on"></span></td><td title="claude-a3f9c1">1</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">work-openai</td><td class="mono">OPENAI_API_KEY</td><td><span class="muted" style="display:inline-flex;align-items:center;gap:4px"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td><td><span class="tog"></span></td><td class="muted">—</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">personal-openai</td><td class="mono">OPENAI_API_KEY</td><td><span style="display:inline-flex;align-items:center;gap:4px;color:var(--err)"><svg class="b s"><use href="#b-lock"/></svg>Value missing</span></td><td><span class="tog"></span></td><td class="muted">—</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 5g SECRETS · ADD SECRET -->
+<section class="screen" id="sec-add" data-note="Add secret / Edit (the store dialog, nsb-store-dialog, also opened by the sandbox picker's New secret / New variable): Name (any label, up to 128 characters, unique in its store), Variable (letters, digits and _, not starting with a digit, not reserved; it copies the Name while you have not edited it and the Name is a valid variable name, else it starts empty), Value (Secrets: a password field, never shown again; on Edit it says “Unchanged” and blank keeps the stored value. Environment: a text field, pre-filled on Edit) and Default for all sandboxes (switch). Focus starts on Name; Enter in a field saves; Esc or Cancel closes and drops what was typed; Add / Save stays off while a field breaks its rule. A refusal from the app (a taken name, a second default for one variable, a Variable change that would give a sandbox two entries for it) stays in the dialog; success closes it and a notification says “work-openai added” / “work-openai saved”.">
+<div class="win" data-rail="sec">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>Secrets</h2><span class="sub">3 secrets · 1 default</span><div class="r"><span class="btn">Import .env file</span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Add secret</span></div></div>
+      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:22%"><col style="width:22%"><col style="width:26.5%"><col style="width:8%"><col style="width:9%"><col style="width:10%"></colgroup>
+        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Variable</th><th>Value</th><th>Default</th><th>Used by</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">GITHUB_TOKEN</td><td class="mono">GITHUB_TOKEN</td><td><span class="muted" style="display:inline-flex;align-items:center;gap:4px"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td><td><span class="tog on"></span></td><td title="claude-a3f9c1">1</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">work-openai</td><td class="mono">OPENAI_API_KEY</td><td><span class="muted" style="display:inline-flex;align-items:center;gap:4px"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td><td><span class="tog"></span></td><td class="muted">—</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">personal-openai</td><td class="mono">OPENAI_API_KEY</td><td><span style="display:inline-flex;align-items:center;gap:4px;color:var(--err)"><svg class="b s"><use href="#b-lock"/></svg>Value missing</span></td><td><span class="tog"></span></td><td class="muted">—</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
         </tbody></table></div>
     </div>
   </div>
   <div class="scrim dlg-scrim"><div class="dlg">
-    <header><h3>Set secret</h3><p>Kept in the sandbox's memory and gone when it stops. The value is never shown again.</p></header>
+    <header><h3>Add secret</h3><p>Stored in the app's encrypted secret store. The value is never shown again.</p></header>
     <div class="bd">
-      <div class="row"><div class="lab"><label>Sandbox</label><span class="help">A running sandbox</span></div><span class="field" style="display:flex;justify-content:space-between;align-items:center;color:var(--text)">web-preview <svg class="b s"><use href="#b-chev"/></svg></span></div>
-      <div class="row"><div class="lab"><label>Secret name</label><span class="help">Letters, digits and _, not starting with a digit</span></div><span class="field mono">API_TOKEN</span></div>
-      <div class="row"><div class="lab"><label>Secret value</label><span class="help">Sent once; this field is cleared</span></div><span class="field mono">••••••••</span></div>
+      <div class="row"><div class="lab"><label>Name</label><span class="help">A label for this secret, e.g. work-openai</span></div><span class="field mono">work-openai</span></div>
+      <div class="row"><div class="lab"><label>Variable</label><span class="help">The environment variable it sets</span></div><span class="field mono">OPENAI_API_KEY</span></div>
+      <div class="row"><div class="lab"><label>Value</label><span class="help">Never shown again</span></div><span class="field mono">••••••••</span></div>
+      <div class="row"><div class="lab"><label>Default for all sandboxes</label><span class="help">Every sandbox gets it unless it unticks it</span></div><span><span class="tog"></span></span></div>
     </div>
-    <footer><span class="btn">Cancel</span><span class="btn primary">Set</span></footer>
+    <footer><span class="btn">Cancel</span><span class="btn primary">Add secret</span></footer>
+  </div></div>
+  <div slot="status"></div>
+</div>
+</section>
+
+<!-- 5h SECRETS · DELETE IN USE -->
+<section class="screen" id="sec-del" data-note="Delete of an entry sandboxes use: the kit's danger dialog names them and says they lose it at their next recreate (running sandboxes keep their copy until then). Bulk delete says the same for every selected entry in use, then removes them one by one and one notification reports the result.">
+<div class="win" data-rail="sec">
+  <div slot="title"></div>
+  <div class="body"><div slot="rail"></div>
+    <div class="main">
+      <div class="pagehead"><h2>Secrets</h2><span class="sub">3 secrets · 1 default</span><div class="r"><span class="btn">Import .env file</span><span class="btn"><svg class="b"><use href="#b-plus"/></svg>Add secret</span></div></div>
+      <div class="tablewrap"><table style="table-layout:fixed"><colgroup><col style="width:2.5%"><col style="width:22%"><col style="width:22%"><col style="width:26.5%"><col style="width:8%"><col style="width:9%"><col style="width:10%"></colgroup>
+        <thead><tr><th class="pk"><span class="cbx"></span></th><th>Name</th><th>Variable</th><th>Value</th><th>Default</th><th>Used by</th><th></th></tr></thead>
+        <tbody>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">GITHUB_TOKEN</td><td class="mono">GITHUB_TOKEN</td><td><span class="muted" style="display:inline-flex;align-items:center;gap:4px"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td><td><span class="tog on"></span></td><td title="claude-a3f9c1">1</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">work-openai</td><td class="mono">OPENAI_API_KEY</td><td><span class="muted" style="display:inline-flex;align-items:center;gap:4px"><svg class="b s"><use href="#b-lock"/></svg>••••••••</span></td><td><span class="tog"></span></td><td class="muted">—</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+          <tr><td class="pk"><span class="cbx"></span></td><td class="mono">personal-openai</td><td class="mono">OPENAI_API_KEY</td><td><span style="display:inline-flex;align-items:center;gap:4px;color:var(--err)"><svg class="b s"><use href="#b-lock"/></svg>Value missing</span></td><td><span class="tog"></span></td><td class="muted">—</td><td class="rowact"><span class="ib" title="Edit"><svg class="b"><use href="#b-edit"/></svg></span><span class="ib" title="Delete"><svg class="b"><use href="#b-x"/></svg></span></td></tr>
+        </tbody></table></div>
+    </div>
+  </div>
+  <div class="scrim dlg-scrim"><div class="dlg confirm">
+    <header><h3>Delete GITHUB_TOKEN?</h3></header>
+    <div class="bd">Removes GITHUB_TOKEN and its value in the encrypted secret store. claude-a3f9c1 uses it and loses it when it is recreated.</div>
+    <footer><span class="btn">Cancel</span><span class="btn dsolid">Delete</span></footer>
   </div></div>
   <div slot="status"></div>
 </div>

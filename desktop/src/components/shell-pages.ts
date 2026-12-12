@@ -45,9 +45,9 @@ export function renderPage(view: ViewKey, ctx: PageContext) {
     case "volumes":
       return html`<nsb-volumes .capabilities=${ctx.capabilities} .sandboxes=${ctx.sandboxes}></nsb-volumes>`;
     case "secrets":
-      return html`<nsb-secrets .capabilities=${ctx.capabilities} .sandboxes=${ctx.sandboxes}></nsb-secrets>`;
+      return html`<nsb-secrets .sandboxes=${ctx.sandboxes}></nsb-secrets>`;
     case "environment":
-      return html`<nsb-environment></nsb-environment>`;
+      return html`<nsb-environment .sandboxes=${ctx.sandboxes}></nsb-environment>`;
     case "settings":
       return html`<nsb-settings .runtimeState=${ctx.runtimeState}></nsb-settings>`;
   }

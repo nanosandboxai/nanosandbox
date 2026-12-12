@@ -1,12 +1,14 @@
-// Environment variables (the Environment page, the New sandbox sheet, a
-// sandbox's panel): the rules the app's Rust core checks (env_vars.rs),
-// the shared copy, and helpers. Pure: no DOM, no IPC.
-import type { EnvRow } from "./ipc/bindings/EnvRow";
+// Environment variables and store entries (the Secrets and Environment
+// pages, the New sandbox sheet, a sandbox's panel): the rules the app's Rust
+// core checks (env_vars.rs, entry_store.rs), the shared copy, and helpers.
+// Pure: no DOM, no IPC.
 
 /** A variable name (env_vars.rs `check_name`). */
 export const ENV_NAME_RULE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** Names reserved for the sandbox or the runtime; `*` = the prefix (keys.rs `RESERVED_NAMES`). */
 export const RESERVED_NAMES = ["PATH", "HOME", "USER", "SHELL", "TERM", "LANG", "PWD", "TMPDIR", "LD_*", "DYLD_*", "NANOSB_*", "KRUN_*"];
+/** An entry's Name: its label in its store (entry_store.rs `ENTRY_NAME_MAX`). */
+export const ENTRY_NAME_MAX = 128;
 /** The largest value in bytes (env_vars.rs `VALUE_MAX`). */
 export const ENV_VALUE_MAX = 32 * 1024;
 
@@ -40,20 +42,15 @@ export function envValueError(value: string): string {
   return "";
 }
 
-/** The inherited rows a sandbox's own variables override (by name). */
-export function overridden(inherited: readonly EnvRow[], own: readonly EnvRow[]): Set<string> {
-  const mine = new Set(own.map((r) => r.name));
-  return new Set(inherited.filter((r) => mine.has(r.name)).map((r) => r.name));
+/** Why an entry's Name cannot be saved ("" when it can; entry_store.rs `check_entry_name`). */
+export function entryNameError(name: string): string {
+  if (name.trim() === "") return "Type a name";
+  if (name.trim() !== name) return "No spaces at the start or end";
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(name)) return "No control characters";
+  return "";
 }
 
-/** Where an inherited variable comes from, as the editor labels it. */
-export function sourceLabel(row: EnvRow): string {
-  switch (row.source) {
-    case "App":
-      return "App-wide";
-    case "File":
-      return "Env file";
-    case "Sandbox":
-      return "This sandbox";
-  }
+/** Whether `name` could be a Variable as it is (so the store dialog copies it into Variable). */
+export function validVariable(name: string): boolean {
+  return name !== "" && envNameError(name, []) === "";
 }
