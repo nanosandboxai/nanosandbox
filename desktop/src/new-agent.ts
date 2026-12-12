@@ -108,6 +108,11 @@ export function knownPicks(rows: readonly PickRow[], picks: EntryPicks): EntryPi
   return { picked: picks.picked.filter(known), excluded: picks.excluded.filter(known) };
 }
 
+/** The note under the picker when prefilled picks of deleted entries were removed. */
+export function droppedPicksNote(n: number): string {
+  return n === 1 ? "1 picked entry no longer exists and was removed" : `${n} picked entries no longer exist and were removed`;
+}
+
 /** The core's pre-Create check messages for one part of the sheet, joined ("" when none). */
 export function checkText(list: readonly CheckMessage[], field: CheckField): string {
   return list

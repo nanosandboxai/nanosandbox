@@ -492,6 +492,8 @@ describe("checks before create", () => {
     stores = { secret: [entry("s1", "work-openai", "OPENAI_API_KEY", true)], env: [] };
     const el = await mount(defaults(), { picks: { picked: ["s1", "gone0000gone0000"], excluded: ["gone1111gone1111"] } });
     await vi.waitFor(() => expect(el.req.picks).toEqual({ picked: ["s1"], excluded: [] }));
+    // Not silently: a note under the picker says so (Create is not blocked by it).
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector(".help.dropped")?.textContent).toBe("1 picked entry no longer exists and was removed"));
     await vi.waitFor(() => expect(alerts(el)).toEqual(["work-openai has no value in the secret store — set it again on the Secrets page"]));
     expect(create(el)?.disabled).toBe(true);
   });
@@ -508,5 +510,19 @@ describe("checks before create", () => {
     await vi.waitFor(() => expect(field<NsbTextField>(el, "nsb-text-field#cpus")?.help).toContain("leave 2 vCPUs free"));
     expect(field<NsbTextField>(el, "nsb-text-field#memory")?.help).toContain("leave 1.5 GB free");
     expect(create(el)?.disabled).toBe(false);
+  });
+});
+
+describe("agent_check timing", () => {
+  it("typing_vcpus_asks_the_core_once_after_a_pause", async () => {
+    const el = await mount(defaults());
+    await new Promise((r) => setTimeout(r, 350));
+    const before = ipcCalls.filter((c) => c === "agent_check").length;
+    const cpus = el.shadowRoot?.querySelector<NsbTextField>("nsb-text-field#cpus");
+    for (const v of ["1", "2", "3", "4"]) cpus?.dispatchEvent(new CustomEvent("input", { detail: { value: v } }));
+    expect(ipcCalls.filter((c) => c === "agent_check").length).toBe(before);
+    await new Promise((r) => setTimeout(r, 350));
+    expect(ipcCalls.filter((c) => c === "agent_check").length).toBe(before + 1);
+    expect(el.req.cpus).toBe(4);
   });
 });

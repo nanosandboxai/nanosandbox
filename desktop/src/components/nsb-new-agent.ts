@@ -34,6 +34,7 @@ import {
   PERMISSIONS,
   agentSubtitle,
   checkText,
+  droppedPicksNote,
   emptyRequest,
   knownPicks,
   missingKeysMessage,
@@ -44,6 +45,9 @@ import {
   visibleAgents
 } from "../new-agent";
 import { RULES, fieldRules, gbToMb, hostLimits, modelNote, normalizeMemory, numberOrNull, problem } from "../validation";
+
+/** How long the sheet waits after a change before `agent_check`. */
+const CHECK_DELAY_MS = 300;
 
 /** The Mode segments. */
 const MODES = [
@@ -88,6 +92,7 @@ export class NsbNewAgent extends LitElement {
     projectInfo: { state: true },
     projectProblem: { state: true },
     check: { state: true },
+    droppedPicks: { state: true },
     envStatus: { state: true },
     error: { state: true },
     busy: { state: true },
@@ -131,6 +136,8 @@ export class NsbNewAgent extends LitElement {
   projectProblem = "";
   /** The core's pre-Create check (`agent_check`): errors block Create, notes do not. */
   check: CreateCheck = { errors: [], notes: [] };
+  /** How many prefilled picks named entries the stores no longer have (removed, said under the picker). */
+  droppedPicks = 0;
   /** Configured flag per picked `use_env` key. */
   envStatus: Record<string, boolean> = {};
   error: string | null = null;
@@ -146,6 +153,7 @@ export class NsbNewAgent extends LitElement {
   private commandSeq = 0;
   private projectSeq = 0;
   private checkSeq = 0;
+  private checkTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
 
   static styles = newAgentStyles;
@@ -173,8 +181,9 @@ export class NsbNewAgent extends LitElement {
     try {
       const [secrets, env] = await Promise.all([storeList("secret"), storeList("env")]);
       const rows = rowsFromStores(secrets.entries, env.entries, this.req.picks);
-      // A prefilled pick of an entry deleted since is not sent.
+      // A prefilled pick of an entry deleted since is not sent (said under the picker).
       const picks = knownPicks(rows, this.req.picks);
+      this.droppedPicks += this.req.picks.picked.length - picks.picked.length;
       this.envRows = rowsFromStores(secrets.entries, env.entries, picks);
       this.envStore = secrets.store;
       if (picks.picked.length !== this.req.picks.picked.length || picks.excluded.length !== this.req.picks.excluded.length) this.set({ picks });
@@ -227,6 +236,8 @@ export class NsbNewAgent extends LitElement {
     window.removeEventListener("keydown", this.onKey, true);
     this.stopWatch?.();
     this.stopWatch = null;
+    if (this.checkTimer !== null) clearTimeout(this.checkTimer);
+    this.checkTimer = null;
   }
 
   private async loadFiles(): Promise<void> {
@@ -373,7 +384,16 @@ export class NsbNewAgent extends LitElement {
       });
     if (!patch || "project" in patch) void this.loadProjectInfo();
     if (!patch || "use_env" in patch) void this.loadEnvStatus();
-    void this.loadCheck();
+    this.scheduleCheck();
+  }
+
+  /** Ask `agent_check` once typing pauses (300 ms), not on every key. */
+  private scheduleCheck(): void {
+    if (this.checkTimer !== null) clearTimeout(this.checkTimer);
+    this.checkTimer = setTimeout(() => {
+      this.checkTimer = null;
+      void this.loadCheck();
+    }, CHECK_DELAY_MS);
   }
 
   /** The core's pre-Create check of the request as it is now (`agent_check`). */
@@ -710,6 +730,7 @@ export class NsbNewAgent extends LitElement {
       ${this.renderSecrets()}
       <label class="top">Secrets &amp; variables</label>
       ${this.renderEnv()}
+      ${this.droppedPicks > 0 ? html`<p class="help dropped" role="note">${droppedPicksNote(this.droppedPicks)}</p>` : nothing}
     </div>`;
   }
 
