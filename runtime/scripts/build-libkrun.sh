@@ -141,7 +141,16 @@ if [ -z "${LIBCLANG_PATH:-}" ]; then
         fi
     fi
 fi
-if [ -z "${LIBCLANG_PATH:-}" ] || { [ ! -e "${LIBCLANG_PATH}/libclang.so" ] && [ ! -e "${LIBCLANG_PATH}/libclang.dylib" ]; }; then
+# The names clang-sys accepts in LIBCLANG_PATH: newer distros (Ubuntu 26.04,
+# LLVM 21) ship only versioned ones such as libclang-21.so.21.
+has_libclang() {
+    local f
+    for f in "$1"/libclang.dylib "$1"/libclang.so "$1"/libclang-*.so "$1"/libclang.so.* "$1"/libclang-*.so.*; do
+        [ -e "$f" ] && return 0
+    done
+    return 1
+}
+if [ -z "${LIBCLANG_PATH:-}" ] || ! has_libclang "${LIBCLANG_PATH}"; then
     err "libclang not found (LIBCLANG_PATH=${LIBCLANG_PATH:-<unset>}).
   The libkrun build needs libclang for bindgen. Install it and set LIBCLANG_PATH:
     Ubuntu/Debian: sudo apt-get install -y libclang-dev && export LIBCLANG_PATH=\$(llvm-config --prefix)/lib
