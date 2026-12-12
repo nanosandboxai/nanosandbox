@@ -141,7 +141,8 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
         with:
-          components: clippy
+          # rustfmt: libkrun-via-libc's build script formats generated code.
+          components: clippy, rustfmt
           # krun-init-blob (nanosb-win-vmm) cross-builds the musl guest init.
           targets: x86_64-unknown-linux-musl
 
