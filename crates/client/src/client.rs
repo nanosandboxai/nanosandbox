@@ -458,8 +458,14 @@ impl Sandbox {
                     ))
                 }
                 Ok(_) => {}
-                // A stopped sandbox's control socket is gone; any transport
-                // failure (direct or proxied by the helper) means it stopped.
+                // A dropped connection mid-teardown (a supervisor still
+                // shutting down) is not stopped yet: keep polling until the
+                // final state is recorded.
+                Err(Error::Protocol(p))
+                    if p.code == nanosb_protocol::ErrorCode::Transport
+                        || p.message.starts_with("transport:") => {}
+                // A stopped sandbox's control socket is gone; any other
+                // failure means it stopped.
                 Err(_) => return Ok(SandboxState::Stopped),
             }
             if Instant::now() >= deadline {
