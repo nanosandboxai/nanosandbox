@@ -28,6 +28,9 @@ use nanosb_protocol::{
 
 type R = std::result::Result<(), String>;
 
+/// Longest a scenario may take before it counts as hung.
+const SCENARIO_TIMEOUT: Duration = Duration::from_secs(240);
+
 struct Daemon {
     child: Child,
     socket: PathBuf,
@@ -507,14 +510,23 @@ fn attach_interactive(c: &Ctx) -> R {
         let mut session = sb.attach_session().map_err(e)?;
         session.resize(120, 40).map_err(e)?;
         session.send_input(b"ls\n").map_err(e)?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok(Some(ev)) = session.read_events() {
+                if tx.send(ev).is_err() {
+                    break;
+                }
+            }
+        });
         let (mut out, mut exit) = (String::new(), None);
         let deadline = Instant::now() + Duration::from_secs(30);
-        while exit.is_none() && Instant::now() < deadline {
-            match session.read_events().map_err(e)? {
-                Some(GuestEvent::Stdout { data }) => out.push_str(&data),
-                Some(GuestEvent::Exit { code }) => exit = Some(code),
-                Some(_) => {}
-                None => break,
+        while exit.is_none() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(GuestEvent::Stdout { data }) => out.push_str(&data),
+                Ok(GuestEvent::Exit { code }) => exit = Some(code),
+                Ok(_) => {}
+                Err(_) => break,
             }
         }
         check(
@@ -872,12 +884,12 @@ fn all_protocol_scenarios_against_the_real_helper() {
                 .hostname("box"),
         )
         .expect("create box");
-    let ctx = Ctx {
+    let ctx = std::sync::Arc::new(Ctx {
         client: client.clone(),
         boxed,
         pid,
         tmp,
-    };
+    });
     sh(&ctx.boxed, "true").expect("box never served exec");
     let mut failed = Vec::new();
     let ids = scenario_ids();
@@ -886,7 +898,16 @@ fn all_protocol_scenarios_against_the_real_helper() {
             continue;
         }
         let t = Instant::now();
-        let r = run(&ctx);
+        // A watchdog per scenario: a hung verb fails its scenario (and is
+        // reported as hung) instead of stalling the whole run.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let shared = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(run(&shared));
+        });
+        let r = rx
+            .recv_timeout(SCENARIO_TIMEOUT)
+            .unwrap_or_else(|_| Err(format!("hung: no result after {SCENARIO_TIMEOUT:?}")));
         let secs = t.elapsed().as_secs_f32();
         match &r {
             Ok(()) => println!("SCENARIO {id:<28} PASS ({secs:.1}s)"),
