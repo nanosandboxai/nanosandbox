@@ -993,7 +993,9 @@ secret's value under `env:<NAME>`) and each sandbox's own variables
 (`sandbox-env/<sandbox>.json` version 1 `vars`, a secret's value under
 `sandbox:<sandbox>:<NAME>`), and pushed Secrets into running sandboxes
 through the runtime. The first launch of this version moves them once
-(`entry_migrate.rs`), after the one-time Keychain import: an app-wide
+(`entry_migrate.rs`), right after the one-time Keychain import, whatever its
+outcome (a value a partial import left only in the Keychain moves without it
+and shows as *Value missing*): an app-wide
 variable becomes an entry of the matching store named after it, default on
 (its secret value moved to `secret:<id>`); a sandbox's own variable becomes
 an entry, default off, picked by that sandbox — sandboxes with the same
@@ -1008,7 +1010,15 @@ Environment: … Nothing was changed; the app tries again next launch"); after
 a crash the next launch finishes or undoes it from the journal. A moved
 secret whose value the secret store did not have is still an entry and the
 notice says "N moved secrets had no stored value; set them again on the
-Secrets page". After the move the Keychain import no longer looks for
+Secrets page". A moved entry whose name an entry added by hand already has
+gets a number, and a moved app-wide variable that such an entry is already
+the default for is not a default; the notice says so for both. Until the move
+has run (no `store.migrated`), a sandbox whose version 1 file still holds
+its own variables can't be changed, created again under its name or
+recreated: the app says "Your variables haven't been moved to the new
+Secrets and Environment pages yet. Restart the app to move them." (a write
+would drop them). A sandbox file deleted since a crashed move is not made
+again when the move finishes. After the move the Keychain import no longer looks for
 `env:*` / `sandbox:*:*` accounts. **Downgrading the app after the move is
 not supported**: an older app sees no app-wide variables and refuses the
 version 2 sandbox files.

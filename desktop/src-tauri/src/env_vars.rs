@@ -14,7 +14,9 @@
 //! files held the sandbox's own variables (`vars`, a secret's value under
 //! `sandbox:<sandbox>:<NAME>` in the secret store); they load with empty
 //! picks and keep `vars` until the one-time migration
-//! ([`crate::entry_migrate`]) converts them. The
+//! ([`crate::entry_migrate`]) converts them; until it has run, every write
+//! to such a file (and a create or recreate under its name) is refused
+//! ([`SandboxEnvStore::refuse_unmoved`]), so none drops them. The
 //! app-wide variables of earlier versions (`settings.json` `env.vars`, a
 //! secret's value under `env:<NAME>`) are still read for that migration. No
 //! DTO carries a secret value, nothing logs one, and no plain file holds
@@ -58,6 +60,11 @@ pub const APPLIES_ON_RECREATE: &str = "Saved. Applies when you recreate the sand
 /// `sandbox.yml`): the stores don't manage it.
 pub const NOT_CREATED_IN_APP: &str =
     "This sandbox wasn't created in the app, so its variables can't be changed here.";
+
+/// A change to a sandbox whose version 1 file still holds its own variables
+/// (`vars`) while the one-time move ([`crate::entry_migrate`]) has not run:
+/// writing the file would lose them.
+pub const NOT_MOVED_YET: &str = "Your variables haven't been moved to the new Secrets and Environment pages yet. Restart the app to move them.";
 
 /// What the panel, the drawer and `/env` say for a sandbox the app did not
 /// create.
@@ -717,6 +724,41 @@ impl SandboxEnvStore {
         out
     }
 
+    /// Refuse ([`NOT_MOVED_YET`]) a change to `sandbox` while its file is
+    /// version 1 with its own variables (`vars`) and the one-time move has
+    /// not run (`$NANOSB_HOME/desktop/store.migrated` is absent): every
+    /// write, and a create or recreate under its name, would drop them. A
+    /// missing or unreadable file, or one without `vars`, is not refused here.
+    pub fn refuse_unmoved(&self, sandbox: &str) -> Result<(), ApiError> {
+        let path = self.path(sandbox)?;
+        let moved = self
+            .dir
+            .parent()
+            .is_some_and(|d| d.join(crate::entry_migrate::MARKER_FILE).exists());
+        if moved {
+            return Ok(());
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            return Ok(());
+        };
+        let Ok(raw) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return Ok(());
+        };
+        let v1 = raw
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1)
+            < 2;
+        let has_vars = raw
+            .get("vars")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|v| !v.is_empty());
+        if v1 && has_vars {
+            return Err(conflict(NOT_MOVED_YET));
+        }
+        Ok(())
+    }
+
     /// The sandbox's file (the defaults when it has none). Never rewrites it.
     pub fn load(&self, sandbox: &str) -> Result<SandboxEnvFile, ApiError> {
         let path = self.path(sandbox)?;
@@ -808,6 +850,7 @@ impl SandboxEnvStore {
     /// Set `sandbox`'s picks (marks it pending).
     pub fn set_picks(&self, sandbox: &str, picks: EntryPicks) -> Result<(), ApiError> {
         let _g = self.guard();
+        self.refuse_unmoved(sandbox)?;
         let mut file = self.load(sandbox)?;
         file.picks = picks;
         file.pending = true;
@@ -826,6 +869,7 @@ impl SandboxEnvStore {
             }
         }
         let _g = self.guard();
+        self.refuse_unmoved(sandbox)?;
         self.patch(
             sandbox,
             serde_json::json!({
@@ -864,6 +908,9 @@ impl SandboxEnvStore {
     /// recreate.
     fn mark_pending(&self, sandboxes: &BTreeSet<String>) -> Result<(), ApiError> {
         let _g = self.guard();
+        for sandbox in sandboxes {
+            self.refuse_unmoved(sandbox)?;
+        }
         let now = epoch_ms();
         for sandbox in sandboxes {
             self.patch(
@@ -1043,6 +1090,7 @@ impl SandboxEnvStore {
         if value.is_empty() {
             return Err(conflict(format!("type a value for {key}")));
         }
+        self.refuse_unmoved(sandbox)?;
         let picks = self.load(sandbox)?.picks;
         let suffixed = format!("{key} ({sandbox})");
         let numbered = format!("{key} ({sandbox}, ");
@@ -1104,6 +1152,7 @@ impl SandboxEnvStore {
     /// locked step; marks it pending when its picks change.
     fn tick_on(&self, settings: &SettingsStore, sandbox: &str, id: &str) -> Result<(), ApiError> {
         let _g = self.guard();
+        self.refuse_unmoved(sandbox)?;
         let mut file = self.load(sandbox)?;
         let s = settings.get();
         let before = file.picks.clone();
@@ -1138,6 +1187,7 @@ impl SandboxEnvStore {
         started_ms: u64,
     ) -> Result<(), ApiError> {
         let _g = self.guard();
+        self.refuse_unmoved(sandbox)?;
         let path = self.path(sandbox)?;
         let old = match self.load(sandbox) {
             Ok(f) => f,
@@ -1193,6 +1243,7 @@ impl SandboxEnvStore {
         if !path.exists() {
             return Ok(());
         }
+        self.refuse_unmoved(sandbox)?;
         let mut file = self.load(sandbox)?;
         file.pending = file.pending && file.changed_ms >= started_ms;
         file.applied_ms = started_ms;

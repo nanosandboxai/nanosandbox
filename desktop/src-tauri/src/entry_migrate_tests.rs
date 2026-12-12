@@ -262,7 +262,8 @@ fn app_vars_become_defaults() {
             env: 2,
             secrets: 3,
             sandboxes: 3,
-            missing: 0
+            missing: 0,
+            ..MigrateReport::default()
         }
     );
 }
@@ -450,7 +451,10 @@ fn a_taken_name_gets_a_number() {
     fx.settings
         .update(&json!({ "env": { "entries": env.entries } }))
         .unwrap();
-    fx.migrate().unwrap();
+    let report = fx.migrate().unwrap();
+    // The user is told (the migration notice).
+    assert_eq!(report.renamed, 1);
+    assert!(report.not_default.is_empty());
     let s = fx.settings.get();
     let foos: Vec<&str> = s
         .env
@@ -461,6 +465,41 @@ fn a_taken_name_gets_a_number() {
         .collect();
     assert_eq!(foos, ["FOO", "FOO 2"]);
     assert!(entry(&s.env.entries, "FOO 2").default);
+}
+
+#[test]
+fn a_default_added_by_hand_keeps_the_moved_one_off_and_says_so() {
+    let fx = fixture();
+    let mut env = fx.settings.get().env;
+    env.entries.push(Entry {
+        id: "0123456789abcdef".into(),
+        name: "my-foo".into(),
+        variable: "FOO".into(),
+        value: Some("x".into()),
+        default: true,
+        ..Default::default()
+    });
+    fx.settings
+        .update(&json!({ "env": { "entries": env.entries } }))
+        .unwrap();
+    let report = fx.migrate().unwrap();
+    assert_eq!(report.not_default, ["FOO"]);
+    assert_eq!(report.renamed, 0);
+    let s = fx.settings.get();
+    assert!(!entry(&s.env.entries, "FOO").default);
+    assert!(entry(&s.env.entries, "my-foo").default);
+}
+
+#[test]
+fn a_resume_skips_a_sandbox_file_deleted_since() {
+    let fx = fixture();
+    fx.crash_after(2);
+    // Sandbox b was removed (its file with it) before the next launch.
+    std::fs::remove_file(fx.file("b")).unwrap();
+    fx.migrate().unwrap();
+    assert!(fx.marker().exists());
+    assert!(!fx.file("b").exists(), "no file is made for a gone sandbox");
+    assert_eq!(fx.sandboxes.load("a").unwrap().version, 2);
 }
 
 #[test]
@@ -580,7 +619,8 @@ fn a_stop_after_settings_is_finished_without_duplicates() {
             env: 2,
             secrets: 3,
             sandboxes: 3,
-            missing: 0
+            missing: 0,
+            ..MigrateReport::default()
         }
     );
     assert_clean_rerun(&fx, &before);

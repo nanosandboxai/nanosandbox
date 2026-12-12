@@ -53,16 +53,20 @@ fn sandbox_env(app: &AppHandle, name: &str) -> Result<SandboxEnv, ApiError> {
     let pane = ws.pane_of(name);
     let clone = pane_clone(&ws, pane.as_ref());
     let repos = pane_repo_branches(&ws, pane.as_ref());
-    env.recreate_blocked = check_recreate(
-        name,
-        saved.request,
-        pane.as_ref(),
-        saved.env_file,
-        clone,
-        repos.as_deref(),
-    )
-    .err()
-    .map(|e| e.message);
+    env.recreate_blocked = store
+        .refuse_unmoved(name)
+        .and_then(|()| {
+            check_recreate(
+                name,
+                saved.request,
+                pane.as_ref(),
+                saved.env_file,
+                clone,
+                repos.as_deref(),
+            )
+        })
+        .err()
+        .map(|e| e.message);
     Ok(env)
 }
 
@@ -349,6 +353,9 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     let store = app.state::<SandboxEnvStore>();
     let keys = app.state::<Keys>().inner().clone();
     let saved = store.load(sandbox)?;
+    // Its own variables (a version 1 file) are not moved yet: the recreate
+    // would start it without them.
+    store.refuse_unmoved(sandbox)?;
     let pane = ws.pane_of(sandbox);
     // Refused before anything is stopped: no saved request, a project
     // whose clone no pane holds (it could not be torn down), a project that is

@@ -188,23 +188,15 @@ pub fn spawn_launch_import(app: &AppHandle) {
         .name("keychain-import".into())
         .spawn(move || match run_import(&handle, &OsKeychain::new()) {
             Ok(outcome) => {
-                if let Some(text) = outcome_notice(&outcome) {
+                let home = nanosb_host::supervisor::nanosb_home();
+                for text in after_launch_import(
+                    &outcome,
+                    &home,
+                    &handle.state::<SettingsStore>(),
+                    &*handle.state::<Vault>(),
+                    &handle.state::<SandboxEnvStore>(),
+                ) {
                     super::app::notify(&handle, text);
-                }
-                // The old variables' values are in the store now: move
-                // them into the entries (only after a complete import, so
-                // no value still in the Keychain loses its name).
-                if outcome.ok() {
-                    let home = nanosb_host::supervisor::nanosb_home();
-                    let moved = crate::entry_migrate::migrate(
-                        &home,
-                        &handle.state::<SettingsStore>(),
-                        &*handle.state::<Vault>(),
-                        &handle.state::<SandboxEnvStore>(),
-                    );
-                    if let Some(text) = store_migration_notice(moved) {
-                        super::app::notify(&handle, text);
-                    }
                 }
             }
             Err(e) => super::app::notify(
@@ -215,6 +207,27 @@ pub fn spawn_launch_import(app: &AppHandle) {
     if let Err(e) = spawned {
         super::app::notify(app, format!("Could not start the Keychain import: {e}"));
     }
+}
+
+/// What follows the launch Keychain import, whatever its outcome: the
+/// one-time move into the stores ([`crate::entry_migrate`]) runs this same
+/// launch, so no ordinary action meets a version 1 sandbox file whose own
+/// variables were not moved yet. A value a partial import left only in the
+/// Keychain is moved without it and shows as "Value missing" (set again on
+/// the Secrets page; the move's notice counts them). Returns the notices:
+/// the import's, then the move's.
+pub fn after_launch_import(
+    outcome: &KeychainImport,
+    home: &std::path::Path,
+    settings: &SettingsStore,
+    store: &dyn crate::keys::SecretStore,
+    sandbox_env: &SandboxEnvStore,
+) -> Vec<String> {
+    let moved = crate::entry_migrate::migrate(home, settings, store, sandbox_env);
+    outcome_notice(outcome)
+        .into_iter()
+        .chain(store_migration_notice(moved))
+        .collect()
 }
 
 /// The notice for a run of the one-time move into the stores
@@ -228,13 +241,37 @@ pub fn store_migration_notice(
         Err(e) => Some(format!(
             "Could not move your environment variables into Secrets and Environment: {e}"
         )),
-        Ok(r) if r.missing > 0 => Some(format!(
-            "{} moved secret{} had no stored value; set {} again on the Secrets page",
-            r.missing,
-            plural(r.missing),
-            if r.missing == 1 { "it" } else { "them" }
-        )),
-        Ok(_) => None,
+        Ok(r) => {
+            let mut lines = Vec::new();
+            if r.missing > 0 {
+                lines.push(format!(
+                    "{} moved secret{} had no stored value; set {} again on the Secrets page",
+                    r.missing,
+                    plural(r.missing),
+                    if r.missing == 1 { "it" } else { "them" }
+                ));
+            }
+            if !r.not_default.is_empty() {
+                let n = r.not_default.len();
+                lines.push(format!(
+                    "{} moved app-wide variable{} ({}) {} not a default, since an entry you added is the default for {}",
+                    n,
+                    plural(n),
+                    r.not_default.join(", "),
+                    if n == 1 { "is" } else { "are" },
+                    if n == 1 { "it" } else { "them" }
+                ));
+            }
+            if r.renamed > 0 {
+                lines.push(format!(
+                    "{} moved entr{} got a number because an entry you added has {} name",
+                    r.renamed,
+                    if r.renamed == 1 { "y" } else { "ies" },
+                    if r.renamed == 1 { "its" } else { "their" }
+                ));
+            }
+            (!lines.is_empty()).then(|| lines.join(". "))
+        }
     }
 }
 
@@ -313,6 +350,60 @@ mod tests {
         };
         let text = store_migration_notice(Ok(missing)).unwrap();
         assert!(text.starts_with("2 moved secrets"), "{text}");
+        // Collisions with entries added by hand are told, not only logged.
+        let clashed = MigrateReport {
+            not_default: vec!["FOO".into()],
+            renamed: 2,
+            ..MigrateReport::default()
+        };
+        assert_eq!(
+            store_migration_notice(Ok(clashed)).as_deref(),
+            Some("1 moved app-wide variable (FOO) is not a default, since an entry you added is the default for it. 2 moved entries got a number because an entry you added has their name")
+        );
+    }
+
+    #[test]
+    fn the_move_runs_after_a_partial_keychain_import() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::open(crate::settings_store::settings_file(tmp.path()));
+        let store = MemoryStore::default();
+        let env = SandboxEnvStore::for_home(tmp.path());
+        let dir = crate::persist::desktop_dir(tmp.path()).join(crate::env_vars::SANDBOX_ENV_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        // DB_PASS's value stayed in the Keychain (the import failed for it).
+        std::fs::write(
+            dir.join("a.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "vars": [
+                    { "name": "DB_URL", "value": "postgres://db", "secret": false },
+                    { "name": "DB_PASS", "value": null, "secret": true }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let partial = KeychainImport {
+            ran: true,
+            failed: vec!["sandbox:a:DB_PASS".into()],
+            error: Some("keychain read: denied".into()),
+            ..KeychainImport::default()
+        };
+        assert!(!partial.ok());
+        let notices = after_launch_import(&partial, tmp.path(), &settings, &store, &env);
+        assert!(crate::persist::desktop_dir(tmp.path())
+            .join(crate::entry_migrate::MARKER_FILE)
+            .exists());
+        assert_eq!(notices.len(), 2, "{notices:?}");
+        assert!(notices[0].starts_with("Could not import"), "{notices:?}");
+        assert!(
+            notices[1].starts_with("1 moved secret had no stored value"),
+            "{notices:?}"
+        );
+        let s = settings.get();
+        assert!(s.env.entries.iter().any(|e| e.variable == "DB_URL"));
+        assert!(s.secrets.entries.iter().any(|e| e.variable == "DB_PASS"));
+        assert_eq!(env.load("a").unwrap().picks.picked.len(), 2);
     }
 
     #[test]

@@ -85,6 +85,12 @@ pub struct MigrateReport {
     pub sandboxes: usize,
     /// Secret entries created without a value (the store did not have it).
     pub missing: usize,
+    /// Moved app-wide variables that are not defaults because an entry
+    /// already there (added by hand) is the default for them, by variable.
+    pub not_default: Vec<String>,
+    /// Moved entries that got a number because an entry already there
+    /// (added by hand) has their name.
+    pub renamed: usize,
 }
 
 fn epoch_ms() -> u64 {
@@ -288,6 +294,10 @@ struct Plan {
     entries: Vec<(StoreKind, Entry, Option<String>)>,
     /// Each old file's picks (indexes into the files).
     picks: Vec<Vec<String>>,
+    /// See [`MigrateReport::not_default`].
+    not_default: Vec<String>,
+    /// See [`MigrateReport::renamed`].
+    renamed: usize,
 }
 
 /// Add `entry` (given a new id) to `out` with `value`: an Environment
@@ -344,6 +354,9 @@ fn plan(
         StoreKind::Env => 0,
         StoreKind::Secret => 1,
     };
+    // The names entries already there have: a moved one that gets a number
+    // because of one of them is reported.
+    let had = names.clone();
     let mut defaults: BTreeSet<String> = cur
         .env
         .entries
@@ -366,6 +379,9 @@ fn plan(
     )
     .unwrap_or(now);
     for v in app {
+        if had[slot(v.kind)].contains(&fit(&v.name, "")) {
+            out.renamed += 1;
+        }
         let name = unique(&mut names[slot(v.kind)], &v.name);
         let default = defaults.insert(v.name.clone());
         if !default {
@@ -373,6 +389,7 @@ fn plan(
                 "nanosb-desktop: a default entry already sets {}; the moved app-wide {} is not a default",
                 v.name, v.name
             );
+            out.not_default.push(v.name.clone());
         }
         let entry = Entry {
             name,
@@ -416,6 +433,9 @@ fn plan(
         } else {
             suffixed(&g.variable, &files[g.files[0]].sandbox)
         };
+        if had[slot(g.kind)].contains(&fit(&base, "")) {
+            out.renamed += 1;
+        }
         let name = unique(taken, &base);
         let changed_ms = earliest(&mut g.files.iter().map(|i| files[*i].applied_ms)).unwrap_or(now);
         let entry = Entry {
@@ -465,6 +485,8 @@ struct JournalReport {
     secrets: usize,
     sandboxes: usize,
     missing: usize,
+    not_default: Vec<String>,
+    renamed: usize,
 }
 
 impl From<&JournalReport> for MigrateReport {
@@ -474,6 +496,8 @@ impl From<&JournalReport> for MigrateReport {
             secrets: r.secrets,
             sandboxes: r.sandboxes,
             missing: r.missing,
+            not_default: r.not_default.clone(),
+            renamed: r.renamed,
         }
     }
 }
@@ -542,7 +566,8 @@ fn complete(
 
 /// A run that stopped (crashed) left `journal`. When its `settings.json`
 /// write happened (a new id is there, or it had no entries) it is finished:
-/// every listed file is made version 2 with its picks, the old accounts
+/// every listed file still there is made version 2 with its picks (a file
+/// deleted since, with its sandbox, is skipped), the old accounts
 /// deleted, the marker written (`Ok(Some(report))`). Otherwise its new
 /// values are removed and the journal deleted (`Ok(None)`): a fresh run
 /// follows.
@@ -570,6 +595,11 @@ fn resume(
         return Ok(None);
     }
     for f in &journal.files {
+        // Its sandbox was deleted since (and its file with it): there is
+        // nothing to finish, and writing would make a file for no sandbox.
+        if !sandboxes.has_file(&f.sandbox) {
+            continue;
+        }
         let mut next = sandboxes
             .load(&f.sandbox)
             .map_err(|e| format!("{}. {HALF_DONE}", e.message))?;
@@ -633,6 +663,8 @@ fn run(
     let new_ids: BTreeSet<String> = plan.entries.iter().map(|(_, e, _)| e.id.clone()).collect();
     let mut report = MigrateReport {
         sandboxes: files.len(),
+        not_default: plan.not_default.clone(),
+        renamed: plan.renamed,
         ..MigrateReport::default()
     };
     for (kind, _, value) in &plan.entries {
@@ -676,6 +708,8 @@ fn run(
             secrets: report.secrets,
             sandboxes: report.sandboxes,
             missing: report.missing,
+            not_default: report.not_default.clone(),
+            renamed: report.renamed,
         },
     };
     let journal_json = serde_json::to_value(&journal)

@@ -183,6 +183,12 @@ fn prepare_create(
             &layers,
         )?
     };
+    // A leftover version 1 file under this name still holds variables the
+    // one-time move has not moved: creating would replace it.
+    if let Some(name) = &req.name {
+        app.state::<env_vars::SandboxEnvStore>()
+            .refuse_unmoved(name)?;
+    }
     let status = super::sandboxes::current_status(app)?;
     if !status.compatible {
         return Err(ApiError::new(

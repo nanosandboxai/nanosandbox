@@ -1563,10 +1563,17 @@ fn v1_file_loads_with_empty_picks() {
         "loading never rewrites"
     );
     assert_eq!(sb.secret_accounts(), vec!["sandbox:box:TOKEN".to_string()]);
-    // Marking it pending (an entry it used was deleted) keeps its `vars`
-    // for the migration.
+    // Before the one-time move: refused, the file untouched.
     let settings = settings_in(dir.path());
     let d = add_entry(&settings, &store, StoreKind::Env, "d", "D", "1", true);
+    let refused = sb
+        .mark_users_pending(&settings, std::slice::from_ref(&d.id))
+        .unwrap_err();
+    assert_eq!(refused.message, NOT_MOVED_YET);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    // A file the move skipped (the marker exists): marking it pending (an
+    // entry it used was deleted) keeps its `vars`.
+    std::fs::write(dir.path().join(crate::entry_migrate::MARKER_FILE), b"{}").unwrap();
     sb.mark_users_pending(&settings, std::slice::from_ref(&d.id))
         .unwrap();
     let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -1584,6 +1591,60 @@ fn v1_file_loads_with_empty_picks() {
         .unwrap();
     assert_eq!(store.get("sandbox:box:TOKEN").unwrap(), None);
     assert_eq!(sb.load("box").unwrap().version, 2);
+}
+
+#[test]
+fn writes_before_the_move_keep_a_v1_files_own_variables() {
+    let dir = tempfile::tempdir().unwrap();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    store.set("sandbox:a:DB_PASS", SECRET).unwrap();
+    let path = sb.path("a").unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bytes = serde_json::to_vec_pretty(&serde_json::json!({
+        "version": 1,
+        "vars": [
+            { "name": "DB_URL", "value": "postgres://db", "secret": false },
+            { "name": "DB_PASS", "value": null, "secret": true }
+        ]
+    }))
+    .unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let e = add_entry(&settings, &store, StoreKind::Env, "e", "E", "1", false);
+    let env_file = dir.path().join("x.env");
+    std::fs::write(&env_file, "A=1\n").unwrap();
+    let refusals = [
+        sb.set_picks("a", picking(&[&e.id])).unwrap_err(),
+        sb.mark_applied("a", 1).unwrap_err(),
+        sb.record_created(&store, "a", &created_req(EntryPicks::default()), 1)
+            .unwrap_err(),
+        sb.set_env_file("a", Some(env_file)).unwrap_err(),
+        sb.set_own_secret(&settings, &store, "a", "TOKEN", "t")
+            .unwrap_err(),
+        sb.refuse_unmoved("a").unwrap_err(),
+    ];
+    for r in refusals {
+        assert_eq!(r.code, ApiErrorCode::Conflict);
+        assert_eq!(r.message, NOT_MOVED_YET);
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "vars kept");
+    assert_eq!(
+        store.get("sandbox:a:DB_PASS").unwrap().as_deref(),
+        Some(SECRET),
+        "its secret's account kept"
+    );
+    assert!(
+        crate::entry_store::list(&settings, StoreKind::Secret).is_empty(),
+        "/env added no entry"
+    );
+    // A version 1 file without vars, and a version 2 file, are not refused.
+    std::fs::write(&path, br#"{"version":1,"vars":[]}"#).unwrap();
+    sb.refuse_unmoved("a").unwrap();
+    // After the move (its marker), a leftover is not refused either.
+    std::fs::write(&path, &bytes).unwrap();
+    std::fs::write(dir.path().join(crate::entry_migrate::MARKER_FILE), b"{}").unwrap();
+    sb.set_picks("a", picking(&[&e.id])).unwrap();
 }
 
 #[test]
