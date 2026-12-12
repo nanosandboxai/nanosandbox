@@ -305,10 +305,7 @@ impl AgentsRegistryClient {
         // Resolve all skills
         let mut skills = Vec::new();
         for name in &skill_names {
-            match self.resolve_skill(name) {
-                Ok(skill) => skills.push(skill),
-                Err(e) => return Err(e),
-            }
+            skills.push(self.resolve_skill(name)?);
         }
 
         // Resolve MCPs into McpServerConfig
@@ -342,10 +339,7 @@ impl AgentsRegistryClient {
     pub fn resolve_skills_only(&self, skills: &[String]) -> Result<ResolvedAgentConfig, String> {
         let mut resolved_skills = Vec::new();
         for name in skills {
-            match self.resolve_skill(name) {
-                Ok(skill) => resolved_skills.push(skill),
-                Err(e) => return Err(e),
-            }
+            resolved_skills.push(self.resolve_skill(name)?);
         }
         Ok(ResolvedAgentConfig {
             agent_name: String::new(),

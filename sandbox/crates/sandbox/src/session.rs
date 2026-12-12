@@ -264,7 +264,7 @@ impl Session {
             sessions.push(SessionListEntry { id, session });
         }
 
-        sessions.sort_by(|a, b| b.session.updated_at.cmp(&a.session.updated_at));
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.session.updated_at));
         sessions
     }
 

@@ -95,7 +95,7 @@ impl ProjectRegistry {
     /// Return all registered projects, sorted by `last_used` descending (MRU first).
     pub fn list(&self) -> Vec<ProjectEntry> {
         let mut entries: Vec<ProjectEntry> = self.entries.values().cloned().collect();
-        entries.sort_by(|a, b| b.last_used.cmp(&a.last_used));
+        entries.sort_by_key(|e| std::cmp::Reverse(e.last_used));
         entries
     }
 
