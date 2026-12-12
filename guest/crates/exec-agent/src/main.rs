@@ -20,6 +20,7 @@ mod fs;
 mod peer;
 mod process;
 mod proto;
+mod relay;
 mod serve;
 mod session;
 #[cfg(target_os = "linux")]
@@ -36,6 +37,11 @@ fn main() {
     #[cfg(target_os = "linux")]
     if args.get(1).map(String::as_str) == Some("boot") {
         boot::main(&args[2..]);
+    }
+    // `exec-agent relay LISTEN TARGET`: guest-side TCP relay (relay.rs).
+    #[cfg(target_os = "linux")]
+    if args.get(1).map(String::as_str) == Some("relay") {
+        relay::main(&args[2..]);
     }
     let port: u32 = args.get(1).and_then(|p| p.parse().ok()).unwrap_or(1024);
 

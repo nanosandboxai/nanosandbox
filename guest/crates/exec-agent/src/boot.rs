@@ -68,6 +68,18 @@ pub fn parse(args: &[String]) -> Result<BootArgs, String> {
 /// Exit code when the root cannot be set up (nothing of the workload ran).
 pub const EXIT_SETUP_FAILED: i32 = 125;
 
+/// The agent's tmpfs in a disk-image root (see `runtime_dir`).
+pub const RUNTIME_DIR: &str = "/.nanosb";
+
+/// `/etc/resolv.conf` for a comma- or space-separated list of DNS servers.
+pub fn resolv_conf(list: &str) -> String {
+    list.split([',', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("nameserver {s}\n"))
+        .collect()
+}
+
 #[cfg(target_os = "linux")]
 pub use linux::main;
 
@@ -182,8 +194,13 @@ mod linux {
             }
         }
         // The init's DHCP client wrote the gateway's DNS server into the boot
-        // disk's /etc/resolv.conf; the image's own file would hide it.
-        if let Ok(resolv) = std::fs::read("/etc/resolv.conf") {
+        // disk's /etc/resolv.conf; the image's own file would hide it. DNS
+        // servers configured for the sandbox (NANOSANDBOX_DNS) replace both.
+        let resolv = match std::env::var("NANOSANDBOX_DNS") {
+            Ok(list) if !list.trim().is_empty() => Ok(super::resolv_conf(&list).into_bytes()),
+            _ => std::fs::read("/etc/resolv.conf"),
+        };
+        if let Ok(resolv) = resolv {
             if !resolv.is_empty() {
                 let dst = format!("{ROOT}/etc/resolv.conf");
                 let _ = mkdir_p(&format!("{ROOT}/etc"));
@@ -251,9 +268,31 @@ mod linux {
         std::process::exit(code)
     }
 
+    /// A private tmpfs at `/.nanosb` in the new root, holding a copy of this
+    /// agent (the host runs `/.nanosb/exec-agent relay ...` over the exec
+    /// channel) and the staging dirs of single-file mounts. Nothing of it
+    /// lands on the sandbox's disk.
+    fn runtime_dir() {
+        let dir = super::RUNTIME_DIR;
+        let _ = mkdir_p(dir);
+        if let Err(e) = mount("tmpfs", dir, Some("tmpfs"), 0, Some("mode=0755")) {
+            diag(&format!("exec-agent: tmpfs on {dir}: {e}"));
+            return;
+        }
+        let dst = format!("{dir}/exec-agent");
+        let copied = std::fs::copy("/proc/self/exe", &dst).and_then(|_| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755))
+        });
+        if let Err(e) = copied {
+            diag(&format!("exec-agent: copy agent to {dst}: {e}"));
+        }
+    }
+
     fn setup(a: &BootArgs) -> Result<(), String> {
         if let (Some(lower), Some(rw)) = (&a.lower, &a.rw) {
             overlay_root(lower, rw)?;
+            runtime_dir();
         }
         enter_workdir(a.workdir.as_deref());
         crate::apply_startup_config();
@@ -349,6 +388,15 @@ mod tests {
             parse(&s(&["--", "/bin/true"])).unwrap().command,
             s(&["/bin/true"])
         );
+    }
+
+    #[test]
+    fn dns_servers_become_resolv_conf() {
+        assert_eq!(
+            resolv_conf("1.1.1.1, 9.9.9.9"),
+            "nameserver 1.1.1.1\nnameserver 9.9.9.9\n"
+        );
+        assert_eq!(resolv_conf(" "), "");
     }
 
     #[test]
