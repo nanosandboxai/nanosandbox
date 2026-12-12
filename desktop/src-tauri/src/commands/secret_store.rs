@@ -191,6 +191,21 @@ pub fn spawn_launch_import(app: &AppHandle) {
                 if let Some(text) = outcome_notice(&outcome) {
                     super::app::notify(&handle, text);
                 }
+                // The old variables' values are in the store now: move
+                // them into the entries (only after a complete import, so
+                // no value still in the Keychain loses its name).
+                if outcome.ok() {
+                    let home = nanosb_host::supervisor::nanosb_home();
+                    let moved = crate::entry_migrate::migrate(
+                        &home,
+                        &handle.state::<SettingsStore>(),
+                        &*handle.state::<Vault>(),
+                        &handle.state::<SandboxEnvStore>(),
+                    );
+                    if let Some(text) = store_migration_notice(moved) {
+                        super::app::notify(&handle, text);
+                    }
+                }
             }
             Err(e) => super::app::notify(
                 &handle,
@@ -200,6 +215,48 @@ pub fn spawn_launch_import(app: &AppHandle) {
     if let Err(e) = spawned {
         super::app::notify(app, format!("Could not start the Keychain import: {e}"));
     }
+}
+
+/// The notice for a run of the one-time move into the stores
+/// ([`crate::entry_migrate`]): its failure, or the secrets it moved without
+/// a value; `None` when there is nothing to say.
+pub fn store_migration_notice(
+    result: Result<crate::entry_migrate::MigrateReport, String>,
+) -> Option<String> {
+    match result {
+        Err(e) => Some(format!(
+            "Could not move your environment variables into Secrets and Environment: {e}. Nothing was changed; the app tries again next launch"
+        )),
+        Ok(r) if r.missing > 0 => Some(format!(
+            "{} moved secret{} had no stored value; set {} again on the Secrets page",
+            r.missing,
+            plural(r.missing),
+            if r.missing == 1 { "it" } else { "them" }
+        )),
+        Ok(_) => None,
+    }
+}
+
+/// Run the one-time move into the stores ([`crate::entry_migrate`]) when
+/// it can run now: the secret store can be read and the one-time Keychain
+/// import has run (its marker exists; else the launch import runs the move
+/// after it, see [`spawn_launch_import`]). Returns the notice to show.
+pub fn migrate_stores_at_launch(
+    home: &std::path::Path,
+    settings: &SettingsStore,
+    store: &Vault,
+    sandbox_env: &SandboxEnvStore,
+) -> Option<String> {
+    let desktop = crate::persist::desktop_dir(home);
+    if store.problem().is_some() || keychain_migrate::read_marker(&desktop).is_none() {
+        return None;
+    }
+    store_migration_notice(crate::entry_migrate::migrate(
+        home,
+        settings,
+        store,
+        sandbox_env,
+    ))
 }
 
 /// The secret store's state (paths, problem, last Keychain import).
@@ -245,6 +302,45 @@ mod tests {
             value: Some("v".into()),
             secret: true,
         }
+    }
+
+    #[test]
+    fn store_migration_notice_names_a_failure_or_missing_values() {
+        use crate::entry_migrate::MigrateReport;
+        assert_eq!(store_migration_notice(Ok(MigrateReport::default())), None);
+        let failed = store_migration_notice(Err("disk full".into())).unwrap();
+        assert!(failed.contains("disk full") && failed.contains("next launch"));
+        let missing = MigrateReport {
+            secrets: 3,
+            missing: 2,
+            ..MigrateReport::default()
+        };
+        let text = store_migration_notice(Ok(missing)).unwrap();
+        assert!(text.starts_with("2 moved secrets"), "{text}");
+    }
+
+    #[test]
+    fn migration_waits_for_the_keychain_import() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::open(crate::settings_store::settings_file(tmp.path()));
+        let store: Vault = Arc::new(VaultStore::for_home(tmp.path()));
+        let env = SandboxEnvStore::for_home(tmp.path());
+        let marker =
+            crate::persist::desktop_dir(tmp.path()).join(crate::entry_migrate::MARKER_FILE);
+        // No Keychain import marker: not now.
+        assert_eq!(
+            migrate_stores_at_launch(tmp.path(), &settings, &store, &env),
+            None
+        );
+        assert!(!marker.exists());
+        let desktop = crate::persist::desktop_dir(tmp.path());
+        std::fs::create_dir_all(&desktop).unwrap();
+        std::fs::write(desktop.join(keychain_migrate::MARKER_FILE), b"{}").unwrap();
+        assert_eq!(
+            migrate_stores_at_launch(tmp.path(), &settings, &store, &env),
+            None
+        );
+        assert!(marker.exists());
     }
 
     #[test]

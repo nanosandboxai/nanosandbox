@@ -13,7 +13,8 @@
 //! atomically, mode 0600. It holds entry ids only, never a value. Version 1
 //! files held the sandbox's own variables (`vars`, a secret's value under
 //! `sandbox:<sandbox>:<NAME>` in the secret store); they load with empty
-//! picks and keep `vars` until the one-time migration converts them. The
+//! picks and keep `vars` until the one-time migration
+//! ([`crate::entry_migrate`]) converts them. The
 //! app-wide variables of earlier versions (`settings.json` `env.vars`, a
 //! secret's value under `env:<NAME>`) are still read for that migration. No
 //! DTO carries a secret value, nothing logs one, and no plain file holds
@@ -1011,6 +1012,27 @@ impl SandboxEnvStore {
         let json = serde_json::to_vec_pretty(&raw)
             .map_err(|e| ApiError::internal(format!("serialize {}: {e}", path.display())))?;
         write_atomic(&path, &json)
+            .map_err(|e| ApiError::internal(format!("could not save {}: {e}", path.display())))
+    }
+
+    /// The sandboxes that have a file, by name (the one-time migration,
+    /// [`crate::entry_migrate`]).
+    pub(crate) fn sandbox_names(&self) -> Vec<String> {
+        self.names()
+    }
+
+    /// Write `file` as `sandbox`'s version 2 file ([`crate::entry_migrate`]).
+    pub(crate) fn write_v2(&self, sandbox: &str, file: &SandboxEnvFile) -> Result<(), ApiError> {
+        let _g = self.guard();
+        self.save(sandbox, file)
+    }
+
+    /// Put `bytes` back as `sandbox`'s file, as they were read (a failed
+    /// migration's undo, [`crate::entry_migrate`]).
+    pub(crate) fn write_raw(&self, sandbox: &str, bytes: &[u8]) -> Result<(), ApiError> {
+        let _g = self.guard();
+        let path = self.path(sandbox)?;
+        write_atomic(&path, bytes)
             .map_err(|e| ApiError::internal(format!("could not save {}: {e}", path.display())))
     }
 

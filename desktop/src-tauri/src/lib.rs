@@ -8,6 +8,7 @@ pub mod backoff;
 pub mod bundled;
 pub mod commands;
 pub mod dto;
+pub mod entry_migrate;
 pub mod entry_store;
 pub mod env_vars;
 pub mod error;
@@ -62,6 +63,15 @@ pub fn run() {
         Box::new(secret_store.clone()),
     ));
     key_resolver.set_custom(settings.get().keys.custom);
+    let sandbox_env = env_vars::SandboxEnvStore::for_home(&home);
+    // The one-time move into the Secrets and Environment stores, before
+    // anything can read them.
+    let migration_notice = commands::secret_store::migrate_stores_at_launch(
+        &home,
+        &settings,
+        &secret_store,
+        &sandbox_env,
+    );
     workspace.seed_created_on_load(&home.join("sandboxes"));
     let load_warning = loaded.warning;
     let builder = tauri::Builder::default();
@@ -77,7 +87,7 @@ pub fn run() {
         .manage(key_resolver)
         .manage(secret_store)
         .manage(commands::secret_store::KeychainImporting::default())
-        .manage(env_vars::SandboxEnvStore::for_home(&home))
+        .manage(sandbox_env)
         .manage(commands::env::Recreating::default())
         .manage(commands::app::Notices::default())
         .manage(commands::logs::LogStreams::default())
@@ -100,7 +110,7 @@ pub fn run() {
             let notices = tauri::Manager::state::<settings_store::SettingsStore>(app)
                 .view()
                 .notices;
-            for notice in notices {
+            for notice in notices.into_iter().chain(migration_notice) {
                 commands::app::notify(app.handle(), notice);
             }
             // Opt-in: provider keys from the login shell (Dock-launched apps
