@@ -7,12 +7,17 @@
 - `dbdc12a3` — next-mode init (extra virtiofs mounts + static network)
 - `a148cff4` — macOS virtiofs raw-FUSE traversal hardening
 - `0a2cfd46` — background workload exec agent (`KRUN_EXEC_AGENT`)
-- `78c8c5b7` — fix CRI app-container VM boot (IRQs, cmdline, GSIs)
+- `78c8c5b7` — fix CRI app-container VM boot (IRQs, cmdline, GSIs); load the workload env from `NANOSB_ENV_FILE`
 - `e43537c1` — fix extra-virtiofs parser so every `KRUN_EXTRA_MOUNTS` entry mounts
 - `a35080e9` — `mkdir -p` extra mount targets (nested agent-state dirs)
+- `9fbc8426` — unlink the `NANOSB_ENV_FILE` boot env file once loaded (truncate
+  on failure) and unset the `KRUN_SCRUB_ENV` names (plus `NANOSB_ENV_FILE` /
+  `KRUN_SCRUB_ENV`) in the PID-1 workload before exec; the exec agent, spawned
+  first, keeps them
 
 `runtime/scripts/build-libkrun.sh` builds that branch at the pinned SHA
-(`a35080e9`) and no longer applies patches at build time. The patch file below
+(`9fbc8426`, the `nanosandbox` tip as of 2026-12-09; it contains `78c8c5b7`)
+and no longer applies patches at build time. The patch file below
 is kept only as a historical record of the original next-mode change.
 
 ## Purpose
@@ -41,7 +46,11 @@ A single canonical patch is maintained:
 ## Integration with `runtime/scripts/build-libkrun.sh`
 
 The build script clones the fork branch `nanosandbox` at the pinned SHA and
-builds it directly; no patch is applied. To build from a local fork checkout:
+builds it directly; no patch is applied. It builds with
+`CARGO_PROFILE_RELEASE_PANIC=abort` (upstream leaves `panic = "abort"`
+commented out): a panic on a vCPU or device thread then ends the
+`internal-boot-vm` process instead of leaving a wedged VMM that keeps the
+sandbox "running". To build from a local fork checkout:
 
 ```bash
 LIBKRUN_CACHE_DIR=/path/to/libkrun ./runtime/scripts/build-libkrun.sh

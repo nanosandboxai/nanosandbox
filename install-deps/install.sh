@@ -42,6 +42,14 @@ header()  { printf '\n%s==>%s %s\n' "$BLUE" "$NC" "$1"; }
 
 # ─── Platform detection ──────────────────────────────────────────────────────
 
+# Replace a file with a new inode (rm, then cp). Copying over an existing
+# Mach-O in place keeps its inode, and macOS kills the next process that maps
+# it with "Code Signature Invalid" (signature cached for the old contents).
+replace_file() {
+    rm -f "$2"
+    cp "$1" "$2"
+}
+
 detect_platform() {
     local raw_os raw_arch
     raw_os="$(uname -s)"
@@ -155,15 +163,27 @@ download_and_install() {
     header "Installing libkrunfw"
     mkdir -p "$LIB_DIR"
     if [ "$OS" = "darwin" ]; then
-        cp "$tmpdir"/lib/libkrunfw*.dylib "$LIB_DIR/"
+        for f in "$tmpdir"/lib/libkrunfw*.dylib; do
+            replace_file "$f" "$LIB_DIR/$(basename "$f")"
+        done
     else
-        cp "$tmpdir"/lib/libkrunfw*.so* "$LIB_DIR/"
+        for f in "$tmpdir"/lib/libkrunfw*.so*; do
+            replace_file "$f" "$LIB_DIR/$(basename "$f")"
+        done
+    fi
+    # Marker proving the firmware has the Docker netfilter overlay (bridge
+    # networking). Optional: older bundles lack it and bridge mode is then
+    # reported as unsupported, so a stale marker from a previous install must
+    # go with the firmware it described.
+    rm -f "$LIB_DIR/libkrunfw.docker-netfilter"
+    if [ -f "$tmpdir/lib/libkrunfw.docker-netfilter" ]; then
+        cp "$tmpdir/lib/libkrunfw.docker-netfilter" "$LIB_DIR/"
     fi
     success "Installed to ${LIB_DIR}/"
 
     header "Installing gvproxy"
     mkdir -p "$BIN_DIR"
-    cp "$tmpdir/bin/gvproxy" "$BIN_DIR/"
+    replace_file "$tmpdir/bin/gvproxy" "$BIN_DIR/gvproxy"
     chmod +x "$BIN_DIR/gvproxy"
     success "Installed to ${BIN_DIR}/gvproxy"
 }

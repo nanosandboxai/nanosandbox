@@ -161,6 +161,9 @@ public final class ManagedRuntime implements AutoCloseable {
       fi
       
       mkdir -p "$home/bin" "$home/libs" "$home/guest-bin"
+      # A stale Docker-netfilter marker would keep bridge networking advertised for
+      # firmware without the overlay; the bundle carries a fresh one when it applies.
+      rm -f "$home/libs/libkrunfw.docker-netfilter"
       tar xzf "$tmp/$asset" -C "$home"
       chmod +x "$home/bin/nanosb-runtime" 2>/dev/null || true
       [ -f "$home/bin/gvproxy" ] && chmod +x "$home/bin/gvproxy" || true

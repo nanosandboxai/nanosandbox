@@ -6,6 +6,7 @@
 #   bin/nanosb-runtime     the slim helper (pre-signed)
 #   bin/gvproxy            networking sidecar
 #   libs/libkrunfw.5.dylib kernel firmware
+#   libs/libkrunfw.docker-netfilter  marker: firmware has Docker bridge netfilter (optional)
 #   guest-bin/exec-agent   in-guest exec agent
 #   sdk/<lang>/            the SDK sources
 #   install.sh             lays the runtime into $NANOSB_HOME (lazy re-sign)
@@ -47,6 +48,7 @@ HELPER="$TARGET_DIR/nanosb-runtime"
 [ -x "$HELPER" ] || { echo "error: helper not built at $HELPER"; exit 1; }
 
 LIBKRUNFW="$(ls "$SRC_HOME"/libs/libkrunfw*.dylib 2>/dev/null | head -1 || true)"
+NETFILTER_MARKER="$SRC_HOME/libs/libkrunfw.docker-netfilter"
 GVPROXY="$SRC_HOME/bin/gvproxy"
 GUEST_BIN="${NANOSB_GUEST_BIN_DIR:-$SRC_HOME/guest-bin}"
 EXEC_AGENT="$GUEST_BIN/exec-agent"
@@ -77,6 +79,7 @@ for sdk in "${SDKS[@]}"; do
 
   cp "$HELPER" "$out/bin/nanosb-runtime"; chmod +x "$out/bin/nanosb-runtime"
   if [ -n "$LIBKRUNFW" ]; then cp "$LIBKRUNFW" "$out/libs/"; fi
+  if [ -f "$NETFILTER_MARKER" ]; then cp "$NETFILTER_MARKER" "$out/libs/"; fi
   if [ -f "$GVPROXY" ]; then cp "$GVPROXY" "$out/bin/gvproxy"; chmod +x "$out/bin/gvproxy"; fi
   if [ -f "$EXEC_AGENT" ]; then cp "$EXEC_AGENT" "$out/guest-bin/exec-agent"; chmod +x "$out/guest-bin/exec-agent"; fi
 
@@ -95,7 +98,7 @@ for sdk in "${SDKS[@]}"; do
 # nanosandbox SDK package — $sdk (macOS arm64)
 
 Self-contained bundle: the \`nanosb-runtime\` helper, \`gvproxy\`, and
-\`libkrunfw.5.dylib\`, plus the \`$sdk\` SDK sources.
+\`libkrunfw.5.dylib\` (with its \`libkrunfw.docker-netfilter\` marker when present), plus the \`$sdk\` SDK sources.
 
 ## Install the bundled runtime
 

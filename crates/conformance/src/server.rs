@@ -273,8 +273,7 @@ fn send_respond(writer: &mut UnixStream, frames: &[Value]) -> bool {
 }
 
 fn write_frame(writer: &mut UnixStream, frame: &Value) -> std::io::Result<()> {
-    let line = serde_json::to_string(frame)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    let line = serde_json::to_string(frame).map_err(|e| std::io::Error::other(e.to_string()))?;
     writer.write_all(line.as_bytes())?;
     writer.write_all(b"\n")?;
     writer.flush()

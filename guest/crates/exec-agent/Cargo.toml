@@ -5,6 +5,10 @@ edition = "2021"
 license = "Apache-2.0"
 description = "Minimal in-guest exec agent for nanosandbox (vsock transport)"
 
+[lib]
+name = "exec_agent"
+path = "src/lib.rs"
+
 [[bin]]
 name = "exec-agent"
 path = "src/main.rs"
@@ -13,6 +17,7 @@ path = "src/main.rs"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 nanosb-protocol = { path = "../../../crates/protocol" }
+runtime-config = { path = "../../../runtime/crates/runtime-config" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

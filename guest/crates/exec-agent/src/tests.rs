@@ -143,6 +143,36 @@ fn v1_exec_roundtrip_unchanged() {
     assert_eq!(h.v1_collect(), ("hi\n".to_string(), 3));
 }
 
+/// A command that finishes early reports `exit` right away, not at its
+/// `timeout_secs` deadline.
+#[test]
+fn exec_with_timeout_returns_when_child_exits() {
+    let mut h = Host::connect(leaked_registry());
+    let start = Instant::now();
+    h.v1_send(&json!({"command": "true", "timeout_secs": 20}));
+    assert_eq!(h.v1_collect(), (String::new(), 0));
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+/// The timeout still kills a command that outlives it.
+#[test]
+fn exec_timeout_kills_a_long_running_child() {
+    let mut h = Host::connect(leaked_registry());
+    let start = Instant::now();
+    h.v1_send(&json!({"command": "sleep", "args": ["30"], "timeout_secs": 1}));
+    let (_, code) = h.v1_collect();
+    assert_ne!(code, 0);
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
 #[test]
 fn v1_output_keeps_utf8_split_across_reads() {
     let mut h = Host::connect(leaked_registry());

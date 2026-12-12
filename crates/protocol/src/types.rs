@@ -526,6 +526,120 @@ impl SecurityContext {
     }
 }
 
+/// Docker runtime engine to run inside the VM (Epic 7 D5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DockerRuntime {
+    #[default]
+    Dockerd,
+    Podman,
+    Containerd,
+}
+
+/// Lifecycle state of the in-VM Docker daemon, as reported by the guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockerState {
+    Starting,
+    Ready,
+    Restarting,
+    Failed,
+    Stopped,
+}
+
+/// Docker daemon status the guest writes to `/run/nanosb/docker-status.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DockerStatus {
+    pub state: DockerState,
+    /// Failure reason when `state` is `failed` (or the last restart cause).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Restarts attempted so far.
+    #[serde(default)]
+    pub restarts: u32,
+    /// Milliseconds since the UNIX epoch at the time of the write.
+    pub updated_ms: u64,
+}
+
+/// Storage driver for the in-VM Docker daemon (Epic 7 D5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DockerStorageDriver {
+    #[default]
+    Overlay2,
+    Vfs,
+    #[serde(rename = "fuse-overlayfs")]
+    FuseOverlayfs,
+}
+
+/// Network mode for the in-VM Docker daemon (Epic 7 D5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DockerNetwork {
+    #[default]
+    Host,
+    None,
+    Bridge,
+}
+
+/// Docker-in-VM configuration (Epic 7 D5 + Epic 8 Tier 2). When `enabled`,
+/// the host provisions a sparse ext4 data disk at `/var/lib/docker` and the
+/// guest exec-agent starts and supervises `dockerd`; progress is reported as
+/// [`DockerStatus`]. See `docs/decisions/docker-in-microvm.md`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DockerConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_docker_runtime")]
+    pub runtime: DockerRuntime,
+    #[serde(default = "default_docker_storage_driver")]
+    pub storage_driver: DockerStorageDriver,
+    #[serde(default = "default_docker_data_size")]
+    pub data_size_bytes: u64,
+    #[serde(default = "default_docker_network")]
+    pub network: DockerNetwork,
+    #[serde(default)]
+    pub daemon_json: HashMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub preload_images: Vec<String>,
+    #[serde(default)]
+    pub rootless: bool,
+    #[serde(default = "default_docker_socket")]
+    pub socket: String,
+}
+
+impl Default for DockerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            runtime: DockerRuntime::Dockerd,
+            storage_driver: DockerStorageDriver::Overlay2,
+            data_size_bytes: default_docker_data_size(),
+            network: DockerNetwork::Host,
+            daemon_json: HashMap::new(),
+            preload_images: Vec::new(),
+            rootless: false,
+            socket: default_docker_socket(),
+        }
+    }
+}
+
+fn default_docker_runtime() -> DockerRuntime {
+    DockerRuntime::Dockerd
+}
+fn default_docker_storage_driver() -> DockerStorageDriver {
+    DockerStorageDriver::Overlay2
+}
+fn default_docker_data_size() -> u64 {
+    20 * 1024 * 1024 * 1024
+}
+fn default_docker_network() -> DockerNetwork {
+    DockerNetwork::Host
+}
+fn default_docker_socket() -> String {
+    "/var/run/docker.sock".to_string()
+}
+
 /// A full sandbox creation specification.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SandboxSpec {
@@ -601,6 +715,9 @@ pub struct SandboxSpec {
     /// create (see [`SecurityContext::unenforced_field`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security: Option<SecurityContext>,
+    /// Docker-in-VM configuration (Epic 7 D5). Absent means disabled; no runtime change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker: Option<DockerConfig>,
     /// Inline agent-native config files. Keys are guest-relative to the guest
     /// home (e.g. `.omo/omo.jsonc`); values are the raw file body. The host
     /// layer writes each file and mounts it at `<home>/<key>`.
@@ -640,6 +757,7 @@ impl SandboxSpec {
             stat_virtualization: None,
             security_profile: SecurityProfile::default(),
             security: None,
+            docker: None,
             agent_config: HashMap::new(),
         }
     }
@@ -800,6 +918,73 @@ mod tests {
         assert!(!spec.enabled);
     }
 
+    #[test]
+    fn sandbox_spec_docker_roundtrips() {
+        let mut daemon_json = HashMap::new();
+        daemon_json.insert(
+            "log-driver".into(),
+            serde_json::Value::String("json-file".into()),
+        );
+        let original = DockerConfig {
+            enabled: true,
+            runtime: DockerRuntime::Podman,
+            storage_driver: DockerStorageDriver::FuseOverlayfs,
+            data_size_bytes: 42 * 1024 * 1024 * 1024,
+            network: DockerNetwork::Bridge,
+            daemon_json,
+            preload_images: vec!["busybox:latest".into()],
+            rootless: true,
+            socket: "/run/docker.sock".to_string(),
+        };
+        let mut spec = SandboxSpec::new("alpine");
+        spec.docker = Some(original.clone());
+        let s = serde_json::to_string(&spec).unwrap();
+        let back: SandboxSpec = serde_json::from_str(&s).unwrap();
+        assert_eq!(back.docker, Some(original));
+    }
+
+    #[test]
+    fn sandbox_spec_docker_partial_json_gets_epic_defaults() {
+        let partial = r#"{"image":"alpine","docker":{"enabled":true}}"#;
+        let spec: SandboxSpec = serde_json::from_str(partial).unwrap();
+        let docker = spec.docker.as_ref().unwrap();
+        assert_eq!(docker.enabled, true);
+        assert_eq!(docker.runtime, DockerRuntime::Dockerd);
+        assert_eq!(docker.storage_driver, DockerStorageDriver::Overlay2);
+        assert_eq!(docker.data_size_bytes, 20 * 1024 * 1024 * 1024);
+        assert_eq!(docker.network, DockerNetwork::Host);
+        assert_eq!(docker.rootless, false);
+        assert_eq!(docker.socket, "/var/run/docker.sock");
+    }
+
+    #[test]
+    fn sandbox_spec_docker_legacy_json_still_parses() {
+        let legacy = r#"{"image":"alpine"}"#;
+        let spec: SandboxSpec = serde_json::from_str(legacy).unwrap();
+        assert_eq!(spec.docker, None);
+    }
+
+    #[test]
+    fn docker_storage_driver_fuse_overlayfs_wire() {
+        assert_eq!(
+            serde_json::to_string(&DockerStorageDriver::FuseOverlayfs).unwrap(),
+            "\"fuse-overlayfs\""
+        );
+    }
+
+    #[test]
+    fn docker_status_round_trips() {
+        let st = DockerStatus {
+            state: DockerState::Ready,
+            error: None,
+            restarts: 0,
+            updated_ms: 1,
+        };
+        let json = serde_json::to_string(&st).unwrap();
+        assert_eq!(json, r#"{"state":"ready","restarts":0,"updated_ms":1}"#);
+        assert_eq!(serde_json::from_str::<DockerStatus>(&json).unwrap(), st);
+    }
+
     /// A spec with every field populated, so nothing is elided by
     /// `skip_serializing_if`. Used by the schema drift guard.
     fn canonical_spec() -> SandboxSpec {
@@ -870,6 +1055,10 @@ mod tests {
         });
         spec.agent_config
             .insert(".omo/omo.jsonc".into(), "{}".into());
+        spec.docker = Some(DockerConfig {
+            enabled: true,
+            ..Default::default()
+        });
         spec
     }
 
@@ -941,6 +1130,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn docker_config_schema_properties_match_struct() {
+        let schema: serde_json::Value = serde_json::from_str(SANDBOX_SPEC_SCHEMA).unwrap();
+        let props = schema["$defs"]["DockerConfig"]["properties"]
+            .as_object()
+            .unwrap();
+        let json = serde_json::to_value(DockerConfig::default()).unwrap();
+        let mut emitted: Vec<&String> = json.as_object().unwrap().keys().collect();
+        let mut declared: Vec<&String> = props.keys().collect();
+        emitted.sort();
+        declared.sort();
+        assert_eq!(
+            emitted, declared,
+            "DockerConfig schema drifted from the struct"
+        );
+        // Defaults in the schema match the serde defaults.
+        for (key, value) in json.as_object().unwrap() {
+            if let Some(default) = props[key].get("default") {
+                assert_eq!(default, value, "schema default for docker.{key} drifted");
+            }
+        }
+    }
+
+    /// Unknown-key convention, shared by every spec object: the published
+    /// schema is strict (`additionalProperties: false`, what clients must
+    /// send) while serde ignores unknown keys (an older helper tolerates a
+    /// newer client). `DockerConfig` follows the same rule as `SandboxSpec`.
+    #[test]
+    fn docker_config_unknown_keys_follow_the_spec_convention() {
+        let schema: serde_json::Value = serde_json::from_str(SANDBOX_SPEC_SCHEMA).unwrap();
+        for def in ["SandboxSpec", "DockerConfig"] {
+            assert_eq!(
+                schema["$defs"][def]["additionalProperties"],
+                serde_json::json!(false),
+                "{def} schema must be strict"
+            );
+        }
+        let spec: SandboxSpec =
+            serde_json::from_str(r#"{"image":"alpine","future_field":1}"#).unwrap();
+        assert_eq!(spec.image, "alpine");
+        let docker: DockerConfig =
+            serde_json::from_str(r#"{"enabled":true,"future_field":1}"#).unwrap();
+        assert!(docker.enabled);
     }
 
     #[test]

@@ -25,7 +25,7 @@ The corpus lives in `scenarios/`; each file is one scenario.
 {
   "id": "<snake_case>",
   "description": "<one line>",
-  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "networking", "handles", "ephemeral"],
+  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "networking", "handles", "ephemeral", "docker", "docker_bridge"],
   "steps": [
     {
       "expect": { "<partial request object>" },
@@ -38,13 +38,15 @@ The corpus lives in `scenarios/`; each file is one scenario.
 }
 ```
 
+`docker` and `docker_bridge` are protocol-declared but no frozen scenario advertises them, so the 35-scenario corpus is unchanged. They belong to protocol revision `1.1.0`: a real helper advertises them only when the client's `hello` offers `protocol_max` >= `1.1.0`, and omits them for a `1.0.0`-only peer (see `docs/protocol/protocol.md`). The harness does not negotiate (it always answers `protocol: "1.0.0"` with the scenario's list, §3), so a scenario that lists them advertises a combination a real helper never sends. The non-Rust SDKs currently send `protocol_max` `1.0.0`, so a real helper never shows them these capabilities.
+
 ### Top-level fields
 
 | Field | Type | Meaning |
 |---|---|---|
 | `id` | string | Unique snake_case identifier. Also used to derive the default socket path, so keep it short enough that `$TMPDIR/nanosb-conf-<pid>-<n>-<id>.sock` stays under the Unix `SUN_LEN` limit (~103 bytes). |
 | `description` | string | One-line human summary. |
-| `capabilities` | string[] | Capabilities the server advertises in the `hello` handshake. |
+| `capabilities` | string[] | Capabilities the server advertises in the `hello` handshake. Names the harness does not know are dropped (never advertised), matching the protocol rule that unknown capabilities are tolerated and treated as unsupported. |
 | `steps` | Step[] | Scripted request/response exchanges, consumed **in order**. |
 | `assert` | object | Free-form SDK-level expectations, interpreted by the driver (see §7). |
 

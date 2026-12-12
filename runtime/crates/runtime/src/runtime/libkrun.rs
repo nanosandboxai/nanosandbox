@@ -19,8 +19,8 @@
 use super::ffi;
 use super::gvproxy::{GvproxyInstance, GvproxyManager};
 use crate::config::{
-    ConsoleSpec, ExtraMount, Mount, MountType, NetworkScope, RootfsPatchConfig, RootfsSource,
-    RuntimeMode, SandboxConfig,
+    ConsoleSpec, DockerConfig, DockerNetwork, ExtraMount, Mount, MountType, NetworkScope,
+    RootfsPatchConfig, RootfsSource, RuntimeMode, SandboxConfig,
 };
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -53,7 +53,8 @@ pub struct BootVmRequest {
     pub network_scope: NetworkScope,
     /// Port mappings (host, guest, protocol)
     pub port_mappings: Vec<(u16, u16, String)>,
-    /// Mount points (host_path, container_path)
+    /// virtiofs shares as `(tag, host_path)` (the guest mount point travels in
+    /// `NANOSB_MOUNTS`).
     pub mounts: Vec<(String, String)>,
     /// DNS servers
     pub dns: Vec<String>,
@@ -125,6 +126,11 @@ pub struct BootVmRequest {
     /// VM-level rlimits passed to the guest init (`RESOURCE=soft:hard`).
     #[serde(default)]
     pub rlimits: Vec<String>,
+    /// Docker-in-VM configuration (Epic 7 D5). Omitted from the wire when
+    /// docker is not configured so a sandbox without docker has a
+    /// byte-identical boot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker: Option<DockerConfig>,
 }
 
 /// libkrun serializes the exec argv (and bootstrap env) into the kernel command
@@ -147,6 +153,108 @@ fn default_rootfs_source() -> String {
 
 fn default_security_profile() -> String {
     "default".to_string()
+}
+
+/// Build the optional `NANOSB_DOCKER` guest env pair. Registry credentials are
+/// never serialized into it: any still on the config move into `env` (the
+/// workload env, i.e. the secrets channel) as `NANOSB_DOCKER_AUTH`.
+fn docker_guest_env(
+    docker: Option<&DockerConfig>,
+    env: &mut HashMap<String, String>,
+) -> Option<(String, String)> {
+    let mut docker = docker.cloned()?;
+    docker.move_registry_auths_into_env(env);
+    match serde_json::to_string(&docker) {
+        Ok(json) => Some(("NANOSB_DOCKER".to_string(), json)),
+        Err(e) => {
+            warn!("Failed to serialize docker config for guest: {}", e);
+            None
+        }
+    }
+}
+
+/// Registry credentials (`NANOSB_DOCKER_AUTH`) may only reach the guest through
+/// the private boot env file (`<agent mount>/env`). Without one (the legacy
+/// runtime mode, or next mode with no `agent` extra mount) the env is placed on
+/// the kernel command line, which is world-readable in the guest
+/// (`/proc/cmdline`), so drop them. Returns why they were dropped, never the
+/// values.
+fn drop_docker_auth_without_env_file(
+    env: &mut HashMap<String, String>,
+    runtime_mode: &str,
+    extra_mounts: &[ExtraMount],
+) -> Option<&'static str> {
+    if !env.contains_key(crate::config::DOCKER_AUTH_ENV) {
+        return None;
+    }
+    let reason = if runtime_mode != "next" {
+        "the legacy runtime mode has no boot env file"
+    } else if !extra_mounts.iter().any(|m| m.tag == "agent") {
+        "no `agent` extra mount carries the boot env file"
+    } else {
+        return None;
+    };
+    env.remove(crate::config::DOCKER_AUTH_ENV);
+    Some(reason)
+}
+
+/// Write the boot env file (it holds sandbox secrets and registry credentials)
+/// owner-only: any previous file is removed and the new one is created 0600, so
+/// it is never readable by others, not even briefly. The guest init unlinks it
+/// once loaded; `remove_boot_env_file` is the host-side fallback on stop.
+fn write_private_env_file(path: &std::path::Path, body: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt;
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(body)
+}
+
+/// Host path of the boot env file: `<agent extra mount host_path>/env`, or
+/// `None` when no `agent` extra mount carries one.
+fn boot_env_file_host_path(extra_mounts: &[ExtraMount]) -> Option<PathBuf> {
+    extra_mounts
+        .iter()
+        .find(|m| m.tag == "agent")
+        .map(|m| Path::new(&m.host_path).join("env"))
+}
+
+/// Remove the boot env file. The guest init unlinks it once loaded; this is
+/// the host-side fallback once the VM has exited, so its secrets never stay at
+/// rest after the sandbox stops.
+fn remove_boot_env_file(path: &Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) => debug!("Removed boot env file {}", path.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => warn!("Failed to remove boot env file {}: {}", path.display(), e),
+    }
+}
+
+/// Build the `KRUN_SCRUB_ENV` init hook: the env names the guest init unsets in
+/// the PID-1 workload before exec. The exec agent is spawned first and keeps
+/// them. Only internal channels are listed (`NANOSB_DOCKER_AUTH`); sandbox
+/// secrets are meant for the workload and stay in its env.
+fn workload_scrub_env(env: &HashMap<String, String>) -> Option<String> {
+    let names: Vec<&str> = [crate::config::DOCKER_AUTH_ENV]
+        .into_iter()
+        .filter(|name| env.contains_key(*name))
+        .collect();
+    (!names.is_empty()).then(|| format!("KRUN_SCRUB_ENV={}", names.join(",")))
+}
+
+/// Build the optional `DOCKER_HOST` guest env pair when Docker is enabled.
+fn docker_host_env(docker: Option<&DockerConfig>) -> Option<(String, String)> {
+    docker
+        .filter(|d| d.enabled)
+        .map(|d| ("DOCKER_HOST".to_string(), format!("unix://{}", d.socket)))
 }
 
 /// Serialize `config.mounts` into the `NANOSB_MOUNTS` guest env value.
@@ -381,6 +489,20 @@ fn create_guest_user(
     std::fs::write(&group_path, &group_data)
         .map_err(|e| format!("write {}: {}", group_path.display(), e))?;
 
+    // A user with no shadow entry fails PAM's account check, so even root
+    // cannot `su`/`runuser` to it. Add a locked entry (no usable password).
+    let shadow_path = etc_dir.join("shadow");
+    if shadow_path.exists() {
+        let mut shadow_data = std::fs::read_to_string(&shadow_path)
+            .map_err(|e| format!("read {}: {}", shadow_path.display(), e))?;
+        if !shadow_data.ends_with('\n') && !shadow_data.is_empty() {
+            shadow_data.push('\n');
+        }
+        shadow_data.push_str(&format!("{}:*:19000:0:99999:7:::\n", name));
+        std::fs::write(&shadow_path, &shadow_data)
+            .map_err(|e| format!("write {}: {}", shadow_path.display(), e))?;
+    }
+
     Ok((uid.to_string(), gid.to_string(), home))
 }
 
@@ -492,9 +614,15 @@ pub fn handle_boot_vm_subprocess() -> ! {
     // Applied before any mount is served. Best-effort — see `sandbox.rs`.
     #[cfg(target_os = "macos")]
     {
-        let firmware_dir = std::env::var("HOME")
-            .ok()
-            .map(|h| format!("{}/.nanosandbox/libs", h));
+        // The directory `preload_libkrunfw` loads the firmware from (honors
+        // NANOSB_HOME); a fixed `~/.nanosandbox/libs` would deny that read.
+        // A symlinked firmware (Homebrew) also needs its target's directory.
+        let firmware_dirs: Vec<String> = crate::firmware::macos_firmware_dir()
+            .map(|d| crate::firmware::firmware_read_dirs(&d, crate::firmware::MACOS_FIRMWARE))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|d| d.to_string_lossy().into_owned())
+            .collect();
         let mut writable: Vec<String> = Vec::new();
         if let Some(sock) = config.gvproxy_socket.as_ref() {
             writable.push(sock.clone());
@@ -502,10 +630,13 @@ pub fn handle_boot_vm_subprocess() -> ! {
         if let Some(sock) = config.vsock_socket.as_ref() {
             writable.push(sock.clone());
         }
-        let mounts = config
-            .mounts
-            .iter()
-            .map(|(host, _container)| (host.clone(), false))
+        let mounts = virtiofs_host_paths(&config.mounts)
+            .chain(
+                config
+                    .disk_mounts
+                    .iter()
+                    .map(|(_id, path, _format, readonly)| (path.clone(), *readonly)),
+            )
             .chain(
                 config
                     .extra_mounts
@@ -515,7 +646,7 @@ pub fn handle_boot_vm_subprocess() -> ! {
         let paths = super::sandbox::VmSandboxPaths::from_parts(
             &config.rootfs_path,
             mounts,
-            firmware_dir,
+            firmware_dirs,
             writable.into_iter(),
         );
         paths.apply();
@@ -597,6 +728,22 @@ pub fn handle_boot_vm_subprocess() -> ! {
         "NANOSB_MOUNTS".to_string(),
         serde_json::to_string(&mounts_env_json(&config.mount_specs)).unwrap_or_default(),
     );
+    if let Some((key, value)) = docker_guest_env(config.docker.as_ref(), &mut env) {
+        env.insert(key, value);
+    }
+    if let Some((key, value)) = docker_host_env(config.docker.as_ref()) {
+        env.insert(key, value);
+    }
+    if let Some(reason) =
+        drop_docker_auth_without_env_file(&mut env, &config.runtime_mode, &config.extra_mounts)
+    {
+        eprintln!(
+            "internal-boot-vm: warning: dropping {} (registry credentials): {}; \
+             the env would land on the kernel command line",
+            crate::config::DOCKER_AUTH_ENV,
+            reason
+        );
+    }
 
     let args_refs: Vec<&str> = config.command_args.iter().map(|s| s.as_str()).collect();
 
@@ -652,6 +799,53 @@ pub fn handle_boot_vm_subprocess() -> ! {
     std::process::exit(1);
 }
 
+/// Host directories behind the virtiofs shares, for the VM-boot confinement
+/// profile. `mounts` holds `(tag, host_path)`: allowing the tag instead of the
+/// path left every user share outside the profile, so the virtiofs server
+/// could not open it (`failed to create worker: Operation not permitted`).
+#[cfg(any(target_os = "macos", test))]
+fn virtiofs_host_paths(mounts: &[(String, String)]) -> impl Iterator<Item = (String, bool)> + '_ {
+    mounts
+        .iter()
+        .map(|(_tag, host_path)| (host_path.clone(), false))
+}
+
+/// `LD_LIBRARY_PATH` for the Linux VM-boot child: libkrun `dlopen`s
+/// `libkrunfw.so.5` by bare name, and the installers put it in
+/// `$NANOSB_HOME/libs` (default `~/.nanosandbox/libs`), outside ld.so's
+/// default path. Those dirs come first, then any existing value.
+#[cfg(any(target_os = "linux", test))]
+fn firmware_ld_library_path(
+    nanosb_home: Option<&str>,
+    home: Option<&str>,
+    existing: Option<&str>,
+) -> String {
+    let mut dirs: Vec<String> = Vec::new();
+    if let Some(base) = nanosb_home.filter(|b| !b.is_empty()) {
+        dirs.push(format!("{base}/libs"));
+    }
+    if let Some(home) = home.filter(|h| !h.is_empty()) {
+        let default = format!("{home}/.nanosandbox/libs");
+        if !dirs.contains(&default) {
+            dirs.push(default);
+        }
+    }
+    if let Some(existing) = existing.filter(|e| !e.is_empty()) {
+        dirs.push(existing.to_string());
+    }
+    dirs.join(":")
+}
+
+/// Shell-style exit code from a raw `waitpid` status: the exit code for a
+/// normal exit, `128 + signal` for a signal death.
+fn decode_wait_status(status: libc::c_int) -> i32 {
+    if libc::WIFSIGNALED(status) {
+        128 + libc::WTERMSIG(status)
+    } else {
+        libc::WEXITSTATUS(status)
+    }
+}
+
 /// Pre-load `libkrunfw.5.dylib` using its full path so that libkrun's internal
 /// `dlopen("libkrunfw.5.dylib")` (bare name) finds it already loaded.
 ///
@@ -670,31 +864,11 @@ pub fn handle_boot_vm_subprocess() -> ! {
 /// function is called in a forked child process that will be consumed by the VM.
 #[cfg(target_os = "macos")]
 fn preload_libkrunfw() {
-    // NANOSB_HOME (default ~/.nanosandbox) is authoritative, then HOME, then system.
-    let mut search_dirs: Vec<String> = Vec::new();
-    let nanosb_home = std::env::var("NANOSB_HOME").ok().or_else(|| {
-        std::env::var("HOME")
-            .ok()
-            .map(|h| format!("{h}/.nanosandbox"))
-    });
-    if let Some(base) = &nanosb_home {
-        search_dirs.push(format!("{base}/libs"));
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        search_dirs.push(format!("{}/.nanosandbox/libs", home));
-    }
-    search_dirs.extend([
-        "/opt/homebrew/lib".to_string(),
-        "/usr/local/lib".to_string(),
-    ]);
-
-    for dir in &search_dirs {
-        let path = format!("{}/libkrunfw.5.dylib", dir);
-        if std::path::Path::new(&path).exists() {
-            if let Ok(cdir) = std::ffi::CString::new(dir.as_str()) {
-                unsafe { libc::chdir(cdir.as_ptr()) };
-            }
-            return;
+    // Shared with `firmware::search_dirs` so the Docker netfilter marker check
+    // looks at the same directories, in the same order.
+    if let Some(dir) = crate::firmware::macos_firmware_dir() {
+        if let Ok(cdir) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) {
+            unsafe { libc::chdir(cdir.as_ptr()) };
         }
     }
 }
@@ -850,6 +1024,8 @@ struct BootConfig {
     stat_virtualization: Option<String>,
     /// VM-level rlimits passed to the guest init (`RESOURCE=soft:hard`).
     rlimits: Vec<String>,
+    /// Docker-in-VM configuration (Epic 7 D5); None means disabled.
+    docker: Option<DockerConfig>,
 }
 
 struct SandboxState {
@@ -896,6 +1072,8 @@ struct SandboxState {
     boot: BootConfig,
     /// VM subprocess exit code (set when the VM exits).
     exit_code: Arc<Mutex<Option<i32>>>,
+    /// Host path of the next-mode boot env file, removed once the VM stops.
+    boot_env_file: Option<PathBuf>,
 }
 
 /// Direct libkrun FFI runtime for macOS and Linux
@@ -1195,7 +1373,8 @@ impl LibkrunRuntime {
         let env_file = extra_mounts
             .iter()
             .find(|m| m.tag == "agent")
-            .map(|agent_mount| {
+            .zip(boot_env_file_host_path(extra_mounts))
+            .map(|(agent_mount, host_path)| {
                 let mut file_env: std::collections::BTreeMap<String, String> =
                     env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
                 if !dns.is_empty() {
@@ -1213,7 +1392,6 @@ impl LibkrunRuntime {
                     .entry("TERM".to_string())
                     .or_insert_with(|| "xterm-256color".to_string());
 
-                let host_path = std::path::Path::new(&agent_mount.host_path).join("env");
                 let mut encoded = Vec::new();
                 for (key, value) in &file_env {
                     encoded.extend_from_slice(key.as_bytes());
@@ -1221,7 +1399,7 @@ impl LibkrunRuntime {
                     encoded.extend_from_slice(value.as_bytes());
                     encoded.push(0);
                 }
-                std::fs::write(&host_path, &encoded)
+                write_private_env_file(&host_path, &encoded)
                     .map_err(|e| format!("failed to write {}: {}", host_path.display(), e))?;
                 Ok::<String, String>(format!("{}/env", agent_mount.target))
             })
@@ -1231,6 +1409,7 @@ impl LibkrunRuntime {
         let mut env_vars: Vec<String> = Vec::new();
         if let Some(ref path) = env_file {
             env_vars.push(format!("NANOSB_ENV_FILE={}", path));
+            env_vars.extend(workload_scrub_env(env));
         } else {
             env_vars.extend(env.iter().map(|(k, v)| format!("{}={}", k, v)));
             if !dns.is_empty() && !env.contains_key("NANOSANDBOX_DNS") {
@@ -1296,7 +1475,7 @@ impl LibkrunRuntime {
         // file named by `KRUN_CONFIG` and applies setgid/setuid before exec.
         // `KRUN_HOME` is applied by init so the dropped-privilege process finds
         // the agent config mounted under its home directory.
-        if let Some(ref user) = user {
+        if let Some(user) = user {
             let (uid, gid, resolved_home) =
                 resolve_guest_user(std::path::Path::new(rootfs_path), user, home)?;
             let guest_config = "/.nanosb_user.json";
@@ -1552,6 +1731,39 @@ impl LibkrunRuntime {
             vec![]
         };
 
+        // Docker bridge mode (Epic 8 Tier 2) needs a real guest NIC to host
+        // docker0/NAT. Pure TSI has no NIC, so bridge mode must use gvproxy.
+        // Fail clearly rather than silently booting without the requested bridge.
+        if let Some(docker) = config.docker.as_ref() {
+            if docker.enabled && docker.network == DockerNetwork::Bridge {
+                if !config.network.enabled {
+                    return Err(Error::SandboxCreationFailed(format!(
+                        "docker.network=bridge requires network.enabled=true for sandbox '{}': \
+                         bridge mode needs a guest NIC (gvproxy/virtio-net), but networking is \
+                         disabled, so the VM would fall back to TSI with no NIC. \
+                         Enable networking or set docker.network=host.",
+                        id
+                    )));
+                }
+                if !crate::firmware::docker_netfilter_supported() {
+                    return Err(Error::SandboxCreationFailed(
+                        "docker.network=bridge requires the netfilter-enabled libkrunfw (marker \
+                         libkrunfw.docker-netfilter not found next to libkrunfw); reinstall \
+                         runtime deps or set docker.network=host"
+                            .to_string(),
+                    ));
+                }
+                if !GvproxyManager::is_available() {
+                    return Err(Error::SandboxCreationFailed(format!(
+                        "docker.network=bridge requires gvproxy (virtio-net) for sandbox '{}': \
+                         TSI has no guest NIC and cannot host docker0. \
+                         Install gvproxy or set docker.network=host.",
+                        id
+                    )));
+                }
+            }
+        }
+
         // Start gvproxy for virtio-net networking if available
         let gvproxy = if config.network.enabled && GvproxyManager::is_available() {
             match GvproxyManager::start(id) {
@@ -1663,8 +1875,10 @@ impl LibkrunRuntime {
                 security_profile: config.security_profile.clone(),
                 stat_virtualization: config.stat_virtualization.clone(),
                 rlimits: config.rlimits.clone(),
+                docker: config.docker.clone(),
             },
             exit_code: Arc::new(Mutex::new(None)),
+            boot_env_file: None,
         };
 
         info!(
@@ -1916,6 +2130,7 @@ impl LibkrunRuntime {
             security_profile: boot.security_profile,
             stat_virtualization: boot.stat_virtualization,
             rlimits: boot.rlimits,
+            docker: boot.docker,
         };
 
         let mut console_dups: Vec<i32> = Vec::new();
@@ -1949,16 +2164,14 @@ impl LibkrunRuntime {
             .stderr(std::process::Stdio::piped());
 
         #[cfg(target_os = "linux")]
-        if let Ok(home) = std::env::var("HOME") {
-            let nanosandbox_libs = format!("{}/.nanosandbox/libs", home);
-            let new_path = match std::env::var("LD_LIBRARY_PATH") {
-                Ok(existing) if !existing.is_empty() => {
-                    format!("{}:{}", nanosandbox_libs, existing)
-                }
-                _ => nanosandbox_libs,
-            };
-            cmd.env("LD_LIBRARY_PATH", new_path);
-        }
+        cmd.env(
+            "LD_LIBRARY_PATH",
+            firmware_ld_library_path(
+                std::env::var("NANOSB_HOME").ok().as_deref(),
+                std::env::var("HOME").ok().as_deref(),
+                std::env::var("LD_LIBRARY_PATH").ok().as_deref(),
+            ),
+        );
 
         unsafe {
             cmd.pre_exec(|| {
@@ -1999,7 +2212,7 @@ impl LibkrunRuntime {
             let stdout_prefix = prefix.clone();
             let stdout_thread = stdout.map(|out| {
                 std::thread::spawn(move || {
-                    for line in BufReader::new(out).lines().flatten() {
+                    for line in BufReader::new(out).lines().map_while(|l| l.ok()) {
                         info!("[vm-{}-stdout] {}", stdout_prefix, line);
                     }
                 })
@@ -2008,7 +2221,7 @@ impl LibkrunRuntime {
             let stderr_prefix = prefix;
             let stderr_thread = stderr.map(|err| {
                 std::thread::spawn(move || {
-                    for line in BufReader::new(err).lines().flatten() {
+                    for line in BufReader::new(err).lines().map_while(|l| l.ok()) {
                         info!("[vm-{}] {}", stderr_prefix, line);
                     }
                 })
@@ -2022,7 +2235,11 @@ impl LibkrunRuntime {
             }
 
             if let Ok(status) = child.wait() {
-                if let Some(code) = status.code() {
+                // A VMM killed by a signal (e.g. SIGABRT from a libkrun panic)
+                // has no exit code; record it shell-style as 128 + signal so a
+                // crash is not mistaken for a clean exit.
+                use std::os::unix::process::ExitStatusExt;
+                if let Some(code) = status.code().or_else(|| status.signal().map(|s| 128 + s)) {
                     if let Ok(mut slot) = exit_code_slot.lock() {
                         *slot = Some(code);
                     }
@@ -2099,6 +2316,7 @@ impl LibkrunRuntime {
             security_profile: boot.security_profile,
             stat_virtualization: boot.stat_virtualization,
             rlimits: boot.rlimits,
+            docker: boot.docker,
         };
 
         let config_json = serde_json::to_string(&request)
@@ -2131,16 +2349,14 @@ impl LibkrunRuntime {
         // search path. Inject LD_LIBRARY_PATH so the child's dlopen finds it.
         // (macOS uses the chdir trick in preload_libkrunfw() instead.)
         #[cfg(target_os = "linux")]
-        if let Ok(home) = std::env::var("HOME") {
-            let nanosandbox_libs = format!("{}/.nanosandbox/libs", home);
-            let new_path = match std::env::var("LD_LIBRARY_PATH") {
-                Ok(existing) if !existing.is_empty() => {
-                    format!("{}:{}", nanosandbox_libs, existing)
-                }
-                _ => nanosandbox_libs,
-            };
-            cmd.env("LD_LIBRARY_PATH", new_path);
-        }
+        cmd.env(
+            "LD_LIBRARY_PATH",
+            firmware_ld_library_path(
+                std::env::var("NANOSB_HOME").ok().as_deref(),
+                std::env::var("HOME").ok().as_deref(),
+                std::env::var("LD_LIBRARY_PATH").ok().as_deref(),
+            ),
+        );
 
         // Create a new process group so the VM can be killed as a group
         // and doesn't become an orphan if the parent crashes.
@@ -2182,7 +2398,7 @@ impl LibkrunRuntime {
             let stdout_prefix = prefix.clone();
             let stdout_thread = stdout.map(|out| {
                 std::thread::spawn(move || {
-                    for line in BufReader::new(out).lines().flatten() {
+                    for line in BufReader::new(out).lines().map_while(|l| l.ok()) {
                         info!("[vm-{}-stdout] {}", stdout_prefix, line);
                     }
                 })
@@ -2191,7 +2407,7 @@ impl LibkrunRuntime {
             let stderr_prefix = prefix;
             let stderr_thread = stderr.map(|err| {
                 std::thread::spawn(move || {
-                    for line in BufReader::new(err).lines().flatten() {
+                    for line in BufReader::new(err).lines().map_while(|l| l.ok()) {
                         info!("[vm-{}] {}", stderr_prefix, line);
                     }
                 })
@@ -2285,6 +2501,7 @@ impl LibkrunRuntime {
             )
         };
 
+        let boot_env_file = boot_env_file_host_path(&extra_mounts);
         let id_owned = id.to_string();
         let pid1_args_refs: Vec<String> = pid1_args;
         let vm_pid = tokio::task::spawn_blocking(move || {
@@ -2322,6 +2539,7 @@ impl LibkrunRuntime {
             let mut sandboxes = self.lock_sandboxes();
             if let Some(state) = sandboxes.get_mut(id) {
                 state.vm_pid = Some(vm_pid);
+                state.boot_env_file = boot_env_file;
             }
         }
 
@@ -2401,22 +2619,39 @@ impl LibkrunRuntime {
         if let Some(pid) = vm_pid {
             info!("Stopping VM for sandbox '{}' (pid: {})", id, pid);
 
-            // Kill the VM process group and wait for exit (with timeout)
+            // Kill the VM process group and wait for exit (with timeout).
+            // Reaping here races the boot thread's `child.wait()`, so record
+            // the status we reap: otherwise the exit code is lost and the
+            // supervisor waits out its exit-code grace period for nothing.
             let pid_c = pid;
+            let exit_code_slot = self.lock_sandboxes().get(id).map(|s| s.exit_code.clone());
             let _ = tokio::task::spawn_blocking(move || {
+                let record = |status: libc::c_int| {
+                    if let Some(slot) = &exit_code_slot {
+                        if let Ok(mut slot) = slot.lock() {
+                            slot.get_or_insert(decode_wait_status(status));
+                        }
+                    }
+                };
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 // Send SIGTERM first for graceful shutdown
                 unsafe { libc::kill(-pid_c, libc::SIGTERM) };
                 loop {
-                    let ret = unsafe { libc::waitpid(pid_c, std::ptr::null_mut(), libc::WNOHANG) };
-                    if ret == pid_c || ret < 0 {
-                        break; // Process exited or error
+                    let mut status: libc::c_int = 0;
+                    let ret = unsafe { libc::waitpid(pid_c, &mut status, libc::WNOHANG) };
+                    if ret == pid_c {
+                        record(status);
+                        break;
+                    }
+                    if ret < 0 {
+                        break; // Already reaped (by the boot thread) or not our child.
                     }
                     if std::time::Instant::now() > deadline {
                         // Force kill the process group if still running
-                        unsafe {
-                            libc::kill(-pid_c, libc::SIGKILL);
-                            libc::waitpid(pid_c, std::ptr::null_mut(), 0);
+                        unsafe { libc::kill(-pid_c, libc::SIGKILL) };
+                        let mut status: libc::c_int = 0;
+                        if unsafe { libc::waitpid(pid_c, &mut status, 0) } == pid_c {
+                            record(status);
                         }
                         break;
                     }
@@ -2434,6 +2669,15 @@ impl LibkrunRuntime {
             }
 
             info!("VM stopped for sandbox '{}'", id);
+        }
+
+        // The VM is gone: drop its boot env file if the guest init left it.
+        let boot_env_file = self
+            .lock_sandboxes()
+            .get_mut(id)
+            .and_then(|state| state.boot_env_file.take());
+        if let Some(path) = boot_env_file {
+            remove_boot_env_file(&path);
         }
 
         Ok(())
@@ -2517,6 +2761,45 @@ fn resolve_rootfs_path(config: &SandboxConfig, bundle_path: Option<&Path>) -> Re
             })?;
             Ok(bundle.join("rootfs"))
         }
+    }
+}
+
+#[cfg(test)]
+mod wait_status_tests {
+    use super::{decode_wait_status, virtiofs_host_paths};
+
+    #[test]
+    fn ld_library_path_honors_nanosb_home() {
+        use super::firmware_ld_library_path as ld;
+        assert_eq!(
+            ld(Some("/opt/nsb"), Some("/home/u"), None),
+            "/opt/nsb/libs:/home/u/.nanosandbox/libs"
+        );
+        assert_eq!(
+            ld(None, Some("/home/u"), Some("/x")),
+            "/home/u/.nanosandbox/libs:/x"
+        );
+        // NANOSB_HOME at the default location is not listed twice.
+        assert_eq!(
+            ld(Some("/home/u/.nanosandbox"), Some("/home/u"), Some("")),
+            "/home/u/.nanosandbox/libs"
+        );
+    }
+
+    #[test]
+    fn confinement_allows_the_share_host_path_not_its_tag() {
+        let mounts = vec![("mount0".to_string(), "/Users/u/project".to_string())];
+        let paths: Vec<_> = virtiofs_host_paths(&mounts).collect();
+        assert_eq!(paths, vec![("/Users/u/project".to_string(), false)]);
+    }
+
+    #[test]
+    fn decode_wait_status_is_shell_style() {
+        // Raw wait(2) statuses: exit code in bits 8-15, signal in bits 0-6.
+        assert_eq!(decode_wait_status(0), 0);
+        assert_eq!(decode_wait_status(3 << 8), 3);
+        assert_eq!(decode_wait_status(libc::SIGABRT), 128 + libc::SIGABRT);
+        assert_eq!(decode_wait_status(libc::SIGKILL), 137);
     }
 }
 
@@ -2691,6 +2974,27 @@ mod tests {
         assert!(passwd.contains(&format!(
             "developer:x:{host_uid}:{host_gid}::/home/developer:/bin/sh"
         )));
+    }
+
+    #[test]
+    fn created_user_gets_a_locked_shadow_entry_when_the_image_has_shadow() {
+        let dir = std::env::temp_dir().join(format!(
+            "nanosb-shadow-{}-{}",
+            std::process::id(),
+            unique_nonce()
+        ));
+        std::fs::create_dir_all(dir.join("etc")).unwrap();
+        std::fs::write(dir.join("etc/shadow"), "root:*:19000:0:99999:7:::").unwrap();
+        resolve_guest_user(&dir, "developer", None).unwrap();
+        let shadow = std::fs::read_to_string(dir.join("etc/shadow")).unwrap();
+        assert!(shadow.starts_with("root:*:19000:0:99999:7:::\n"));
+        assert!(shadow.contains("\ndeveloper:*:"));
+
+        // An image without /etc/shadow is left without one.
+        let bare = dir.join("bare");
+        std::fs::create_dir_all(&bare).unwrap();
+        resolve_guest_user(&bare, "developer", None).unwrap();
+        assert!(!bare.join("etc/shadow").exists());
     }
 
     #[test]
@@ -2900,5 +3204,188 @@ mod tests {
         assert_eq!(disk.get("kind").unwrap().as_str().unwrap(), "disk");
         assert_eq!(disk.get("tag").unwrap().as_str().unwrap(), "disk0");
         assert_eq!(disk.get("fstype").unwrap().as_str().unwrap(), "ext4");
+    }
+
+    #[test]
+    fn private_env_file_is_owner_only_even_when_replacing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("env");
+        std::fs::write(&path, b"OLD=1\0").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private_env_file(&path, b"K=v\0").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), b"K=v\0");
+        std::fs::remove_file(&path).unwrap();
+        write_private_env_file(&path, b"").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn workload_scrub_env_lists_only_docker_auth() {
+        let mut env = HashMap::from([
+            ("API_KEY".to_string(), "secret".to_string()),
+            ("PATH".to_string(), "/bin".to_string()),
+        ]);
+        // Sandbox secrets are meant for the workload: nothing to scrub.
+        assert_eq!(workload_scrub_env(&env), None);
+        env.insert(crate::config::DOCKER_AUTH_ENV.to_string(), "[]".to_string());
+        assert_eq!(
+            workload_scrub_env(&env).as_deref(),
+            Some("KRUN_SCRUB_ENV=NANOSB_DOCKER_AUTH")
+        );
+    }
+
+    #[test]
+    fn boot_env_file_path_comes_from_the_agent_mount() {
+        let mount = |tag: &str, host: &str| ExtraMount {
+            tag: tag.to_string(),
+            host_path: host.to_string(),
+            target: format!("/{tag}"),
+            readonly: false,
+        };
+        assert_eq!(boot_env_file_host_path(&[mount("data", "/d")]), None);
+        assert_eq!(
+            boot_env_file_host_path(&[mount("data", "/d"), mount("agent", "/sb/agent")]),
+            Some(PathBuf::from("/sb/agent/env"))
+        );
+    }
+
+    #[test]
+    fn remove_boot_env_file_tolerates_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("env");
+        write_private_env_file(&path, b"K=v\0").unwrap();
+        remove_boot_env_file(&path);
+        assert!(!path.exists());
+        // Already unlinked by the guest init: still a no-op, no panic.
+        remove_boot_env_file(&path);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn docker_auth_dropped_without_boot_env_file() {
+        let auth_env = || {
+            HashMap::from([
+                (
+                    crate::config::DOCKER_AUTH_ENV.to_string(),
+                    "[{\"password\":\"p\"}]".to_string(),
+                ),
+                ("KEEP".to_string(), "1".to_string()),
+            ])
+        };
+        let agent = ExtraMount {
+            tag: "agent".to_string(),
+            host_path: "/tmp/a".to_string(),
+            target: "/agent".to_string(),
+            readonly: false,
+        };
+
+        // Next mode with the agent mount: the env file carries it; kept.
+        let mut env = auth_env();
+        assert!(drop_docker_auth_without_env_file(&mut env, "next", &[agent.clone()]).is_none());
+        assert!(env.contains_key(crate::config::DOCKER_AUTH_ENV));
+
+        // Next mode without the agent mount: dropped.
+        let mut env = auth_env();
+        assert!(drop_docker_auth_without_env_file(&mut env, "next", &[]).is_some());
+        assert!(!env.contains_key(crate::config::DOCKER_AUTH_ENV));
+        assert!(env.contains_key("KEEP"));
+
+        // Legacy mode: dropped even with an agent mount.
+        let mut env = auth_env();
+        let reason = drop_docker_auth_without_env_file(&mut env, "legacy", &[agent]).unwrap();
+        assert!(reason.contains("legacy"), "{reason}");
+        assert!(!env.contains_key(crate::config::DOCKER_AUTH_ENV));
+
+        // No credentials: nothing to do.
+        let mut env = HashMap::new();
+        assert!(drop_docker_auth_without_env_file(&mut env, "legacy", &[]).is_none());
+    }
+
+    #[test]
+    fn docker_guest_env_none_when_docker_absent() {
+        assert!(docker_guest_env(None, &mut HashMap::new()).is_none());
+    }
+
+    #[test]
+    fn docker_guest_env_routes_registry_auths_out_of_nanosb_docker() {
+        let mut docker = DockerConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        docker
+            .registry_auths
+            .push(crate::config::DockerRegistryAuth {
+                host: "ghcr.io".to_string(),
+                username: "u".to_string(),
+                password: "s3cr3t".to_string(),
+            });
+        let mut env = HashMap::new();
+        let (key, json) = docker_guest_env(Some(&docker), &mut env).expect("docker env pair");
+        assert_eq!(key, "NANOSB_DOCKER");
+        assert!(!json.contains("s3cr3t"), "{json}");
+        assert!(!json.contains("registry_auths"), "{json}");
+        assert!(env
+            .get(crate::config::DOCKER_AUTH_ENV)
+            .is_some_and(|v| v.contains("s3cr3t")));
+        assert_eq!(
+            env.get("DOCKER_CONFIG").map(String::as_str),
+            Some(crate::config::DOCKER_CONFIG_DIR)
+        );
+    }
+
+    #[test]
+    fn docker_guest_env_json_when_docker_present() {
+        let docker = DockerConfig {
+            enabled: true,
+            runtime: crate::config::DockerRuntime::Podman,
+            storage_driver: crate::config::DockerStorageDriver::FuseOverlayfs,
+            data_size_bytes: 42 * 1024 * 1024 * 1024,
+            network: crate::config::DockerNetwork::Bridge,
+            daemon_json: HashMap::from([(
+                "log-driver".to_string(),
+                serde_json::Value::String("json-file".to_string()),
+            )]),
+            preload_images: vec!["busybox:latest".to_string()],
+            rootless: true,
+            socket: "/run/docker.sock".to_string(),
+            registry_auths: Vec::new(),
+        };
+
+        let mut env = HashMap::new();
+        let (key, json) = docker_guest_env(Some(&docker), &mut env).expect("docker env pair");
+        assert!(env.is_empty());
+        assert_eq!(key, "NANOSB_DOCKER");
+        let back: DockerConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, docker);
+    }
+
+    #[test]
+    fn docker_host_env_none_when_disabled() {
+        let docker = DockerConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        assert!(docker_host_env(Some(&docker)).is_none());
+    }
+
+    #[test]
+    fn docker_host_env_none_when_absent() {
+        assert!(docker_host_env(None).is_none());
+    }
+
+    #[test]
+    fn docker_host_env_set_when_enabled() {
+        let docker = DockerConfig {
+            enabled: true,
+            socket: "/run/docker.sock".to_string(),
+            ..Default::default()
+        };
+        let (key, value) = docker_host_env(Some(&docker)).expect("docker host env pair");
+        assert_eq!(key, "DOCKER_HOST");
+        assert_eq!(value, "unix:///run/docker.sock");
     }
 }

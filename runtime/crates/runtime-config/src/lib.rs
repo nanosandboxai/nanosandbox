@@ -257,6 +257,10 @@ pub struct SandboxConfig {
     /// VM-level rlimits passed to the guest init (`RESOURCE=soft:hard`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rlimits: Vec<String>,
+
+    /// Docker-in-VM configuration (Epic 7 D5). None means disabled and changes nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker: Option<DockerConfig>,
 }
 
 fn default_security_profile() -> String {
@@ -321,6 +325,7 @@ impl Default for SandboxConfig {
             stat_virtualization: None,
             security_profile: default_security_profile(),
             rlimits: Vec::new(),
+            docker: None,
         }
     }
 }
@@ -867,6 +872,347 @@ impl NetworkConfig {
     }
 }
 
+/// Docker-in-VM runtime selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DockerRuntime {
+    /// Docker daemon (default)
+    #[default]
+    Dockerd,
+    /// Podman
+    Podman,
+    /// containerd
+    Containerd,
+}
+
+/// Docker storage driver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DockerStorageDriver {
+    /// Overlay2 (default)
+    #[default]
+    Overlay2,
+    /// VFS
+    Vfs,
+    /// FUSE overlayfs
+    #[serde(rename = "fuse-overlayfs")]
+    FuseOverlayfs,
+}
+
+/// Docker network mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DockerNetwork {
+    /// Host networking (default)
+    #[default]
+    Host,
+    /// No networking
+    None,
+    /// Bridge networking
+    Bridge,
+}
+
+/// Docker-in-VM configuration (Epic 7 D5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DockerConfig {
+    /// Whether the Docker daemon is enabled in the VM.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Container runtime to use.
+    #[serde(default = "default_docker_runtime")]
+    pub runtime: DockerRuntime,
+    /// Storage driver for the Docker daemon.
+    #[serde(default = "default_docker_storage_driver")]
+    pub storage_driver: DockerStorageDriver,
+    /// Data volume size in bytes.
+    #[serde(default = "default_docker_data_size")]
+    pub data_size_bytes: u64,
+    /// Docker network mode.
+    #[serde(default = "default_docker_network")]
+    pub network: DockerNetwork,
+    /// Extra daemon.json overrides.
+    #[serde(default)]
+    pub daemon_json: HashMap<String, serde_json::Value>,
+    /// Images to preload into the VM.
+    #[serde(default)]
+    pub preload_images: Vec<String>,
+    /// Whether to run the Docker daemon rootless.
+    #[serde(default)]
+    pub rootless: bool,
+    /// Docker socket path inside the VM.
+    #[serde(default = "default_docker_socket")]
+    pub socket: String,
+    /// Registry credentials for the in-VM daemon, copied from
+    /// `SandboxSpec.registry[]`. Secret: never persisted in `config.json` nor
+    /// sent in `NANOSB_DOCKER`; see [`DockerConfig::move_registry_auths_into_env`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub registry_auths: Vec<DockerRegistryAuth>,
+}
+
+/// One registry login for the in-VM Docker daemon. `Debug` redacts `password`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DockerRegistryAuth {
+    /// Registry host, e.g. `ghcr.io` or `localhost:5050`.
+    pub host: String,
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for DockerRegistryAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DockerRegistryAuth")
+            .field("host", &self.host)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Guest env var carrying `DockerConfig.registry_auths` (JSON array). It rides
+/// the boot env (the sandbox-secrets channel), never `config.json`.
+pub const DOCKER_AUTH_ENV: &str = "NANOSB_DOCKER_AUTH";
+
+/// Guest tmpfs directory holding the Docker client `config.json` with the
+/// registry auths; exported to the workload as `DOCKER_CONFIG`.
+pub const DOCKER_CONFIG_DIR: &str = "/run/nanosb/docker";
+
+fn default_docker_runtime() -> DockerRuntime {
+    DockerRuntime::Dockerd
+}
+
+fn default_docker_storage_driver() -> DockerStorageDriver {
+    DockerStorageDriver::Overlay2
+}
+
+fn default_docker_data_size() -> u64 {
+    20 * 1024 * 1024 * 1024
+}
+
+fn default_docker_network() -> DockerNetwork {
+    DockerNetwork::Host
+}
+
+/// Component-wise socket path check: under `/run/` or `/var/run/`, no empty or
+/// `..` segment, a non-empty final name, and no whitespace.
+fn docker_socket_path_ok(socket: &str) -> bool {
+    let Some(rest) = socket
+        .strip_prefix("/run/")
+        .or_else(|| socket.strip_prefix("/var/run/"))
+    else {
+        return false;
+    };
+    if socket.chars().any(char::is_whitespace) {
+        return false;
+    }
+    rest.split('/').all(|seg| !seg.is_empty() && seg != "..")
+}
+
+fn default_docker_socket() -> String {
+    "/var/run/docker.sock".to_string()
+}
+
+impl Default for DockerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            runtime: default_docker_runtime(),
+            storage_driver: default_docker_storage_driver(),
+            data_size_bytes: default_docker_data_size(),
+            network: default_docker_network(),
+            daemon_json: HashMap::new(),
+            preload_images: Vec::new(),
+            rootless: false,
+            socket: default_docker_socket(),
+            registry_auths: Vec::new(),
+        }
+    }
+}
+
+pub const DAEMON_JSON_ALLOWED_KEYS: &[&str] = &[
+    "log-driver",
+    "log-level",
+    "log-opts",
+    "registry-mirrors",
+    "insecure-registries",
+    "dns",
+    "dns-opts",
+    "dns-search",
+    "mtu",
+    "default-address-pools",
+    "max-concurrent-downloads",
+    "max-concurrent-uploads",
+    "max-download-attempts",
+    "shutdown-timeout",
+    "default-ulimits",
+    "labels",
+    "features",
+    "live-restore",
+];
+
+pub const DAEMON_JSON_FORBIDDEN_KEYS: &[&str] = &[
+    "bridge",
+    "bip",
+    "fixed-cidr",
+    "fixed-cidr-v6",
+    "iptables",
+    "ip6tables",
+    "ip-forward",
+    "ip-masq",
+    "data-root",
+    "storage-driver",
+    "hosts",
+    "tls",
+    "tlsverify",
+    "tlscacert",
+    "tlscert",
+    "tlskey",
+    "authorization-plugins",
+    "default-runtime",
+    "runtimes",
+    "exec-opts",
+    "seccomp-profile",
+    "apparmor-profile",
+    "selinux-enabled",
+    "userland-proxy",
+    "userns-remap",
+    "experimental",
+];
+
+/// Minimum size of the Docker data disk (1 GiB).
+pub const DOCKER_MIN_DATA_SIZE_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Path inside the guest where the Docker bring-up status is published.
+pub const DOCKER_STATUS_PATH: &str = "/run/nanosb/docker-status.json";
+
+impl DockerConfig {
+    /// Move `registry_auths` out of this config into the boot env: the JSON
+    /// array under [`DOCKER_AUTH_ENV`] and `DOCKER_CONFIG` (unless the user
+    /// set it). No-op without auths. Callers serialize the config afterwards,
+    /// so the credentials travel only with the env (the secrets channel).
+    pub fn move_registry_auths_into_env(&mut self, env: &mut HashMap<String, String>) {
+        if self.registry_auths.is_empty() {
+            return;
+        }
+        let auths = std::mem::take(&mut self.registry_auths);
+        // Plain string fields: serialization cannot fail. Never drop the
+        // credentials silently.
+        let json = serde_json::to_string(&auths).expect("registry auths serialize");
+        env.insert(DOCKER_AUTH_ENV.to_string(), json);
+        env.entry("DOCKER_CONFIG".to_string())
+            .or_insert_with(|| DOCKER_CONFIG_DIR.to_string());
+    }
+
+    /// Validate this block against the Tier-1 Docker constraints. Returns a
+    /// human-readable error (prefixed `docker:`) the caller surfaces loudly.
+    /// A disabled block never fails: it has no runtime effect.
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.enabled {
+            return Ok(());
+        }
+        if self.rootless {
+            return Err(
+                "docker: rootless is not supported in Tier 1; set rootless: false (or omit it)"
+                    .to_string(),
+            );
+        }
+        if self.runtime != DockerRuntime::Dockerd {
+            return Err(format!(
+                "docker: runtime '{}' is not supported; only dockerd is supported",
+                match self.runtime {
+                    DockerRuntime::Dockerd => "dockerd",
+                    DockerRuntime::Podman => "podman",
+                    DockerRuntime::Containerd => "containerd",
+                }
+            ));
+        }
+        if self.storage_driver == DockerStorageDriver::FuseOverlayfs {
+            return Err(
+                "docker: storage_driver 'fuse-overlayfs' is not supported (not in the guest image); use overlay2 or vfs"
+                    .to_string(),
+            );
+        }
+        if self.network == DockerNetwork::None {
+            return Err(
+                "docker: network 'none' is not supported; use host or bridge (containers get no network unless started with --network host)"
+                    .to_string(),
+            );
+        }
+        if self.data_size_bytes < DOCKER_MIN_DATA_SIZE_BYTES {
+            return Err(format!(
+                "docker: data_size_bytes {} is below the {} byte (1 GiB) minimum",
+                self.data_size_bytes, DOCKER_MIN_DATA_SIZE_BYTES
+            ));
+        }
+        if !docker_socket_path_ok(&self.socket) {
+            return Err(format!(
+                "docker: socket '{}' must be an absolute path under /run or /var/run with no '..' or whitespace",
+                self.socket
+            ));
+        }
+        for (key, value) in &self.daemon_json {
+            if DAEMON_JSON_FORBIDDEN_KEYS.contains(&key.as_str()) {
+                return Err(format!(
+                    "docker: daemon_json key '{key}' is forbidden in Tier 1 (it would widen or subvert the Tier-1 isolation surface)"
+                ));
+            }
+            if !DAEMON_JSON_ALLOWED_KEYS.contains(&key.as_str()) {
+                return Err(format!(
+                    "docker: daemon_json key '{key}' is not allowed in Tier 1"
+                ));
+            }
+            if key == "registry-mirrors" || key == "insecure-registries" {
+                let Some(entries) = value.as_array() else {
+                    return Err(format!(
+                        "docker: daemon_json '{key}' must be an array of strings"
+                    ));
+                };
+                for entry in entries {
+                    let Some(s) = entry.as_str() else {
+                        return Err(format!(
+                            "docker: daemon_json '{key}' entries must be strings"
+                        ));
+                    };
+                    if url_has_userinfo(s) {
+                        return Err(format!(
+                            "docker: daemon_json '{key}' entry must not embed credentials"
+                        ));
+                    }
+                }
+            }
+        }
+        for image in &self.preload_images {
+            if image.is_empty() {
+                return Err("docker: preload_images entries must not be empty".to_string());
+            }
+            if image.contains("://") {
+                return Err(format!(
+                    "docker: preload image '{image}' must not be a URL or embed credentials"
+                ));
+            }
+            if let Some(at) = image.find('@') {
+                let before_at = &image[..at];
+                let is_before_first_slash = match image.find('/') {
+                    Some(slash) => at < slash,
+                    None => true,
+                };
+                if is_before_first_slash && before_at.contains(':') {
+                    return Err(format!(
+                        "docker: preload image '{image}' must not embed credentials"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// True when a registry URL embeds `userinfo@` (i.e. `scheme://user:pass@host`).
+fn url_has_userinfo(s: &str) -> bool {
+    let rest = s.split_once("://").map(|(_, r)| r).unwrap_or(s);
+    let authority = rest.split('/').next().unwrap_or(rest);
+    authority.contains('@')
+}
+
 /// Network mode
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -1255,6 +1601,343 @@ mod tests {
         assert!(config.extra_mounts.is_empty());
     }
 
+    // ── DockerConfig tests ─────────────────────────────────────────────
+
+    #[test]
+    fn test_docker_config_defaults() {
+        let cfg = DockerConfig::default();
+        assert!(!cfg.enabled);
+        assert_eq!(cfg.runtime, DockerRuntime::Dockerd);
+        assert_eq!(cfg.storage_driver, DockerStorageDriver::Overlay2);
+        assert_eq!(cfg.data_size_bytes, 20 * 1024 * 1024 * 1024);
+        assert_eq!(cfg.network, DockerNetwork::Host);
+        assert!(cfg.daemon_json.is_empty());
+        assert!(cfg.preload_images.is_empty());
+        assert!(!cfg.rootless);
+        assert_eq!(cfg.socket, "/var/run/docker.sock");
+    }
+
+    #[test]
+    fn test_docker_config_serde_roundtrip() {
+        let cfg = DockerConfig {
+            enabled: true,
+            runtime: DockerRuntime::Podman,
+            storage_driver: DockerStorageDriver::Vfs,
+            data_size_bytes: 40 * 1024 * 1024 * 1024,
+            network: DockerNetwork::Bridge,
+            daemon_json: HashMap::from([(
+                "log-level".to_string(),
+                serde_json::from_str::<serde_json::Value>(r#""debug""#).unwrap(),
+            )]),
+            preload_images: vec!["alpine".to_string()],
+            rootless: true,
+            socket: "/run/docker.sock".to_string(),
+            registry_auths: Vec::new(),
+        };
+        let json = serde_json::to_string(&cfg).unwrap();
+        let back: DockerConfig = serde_json::from_str(&json).unwrap();
+        assert!(back.enabled);
+        assert_eq!(back.runtime, DockerRuntime::Podman);
+        assert_eq!(back.storage_driver, DockerStorageDriver::Vfs);
+        assert_eq!(back.data_size_bytes, 40 * 1024 * 1024 * 1024);
+        assert_eq!(back.network, DockerNetwork::Bridge);
+        assert_eq!(
+            serde_json::to_string(back.daemon_json.get("log-level").unwrap()).unwrap(),
+            r#""debug""#,
+        );
+        assert_eq!(back.preload_images, vec!["alpine".to_string()]);
+        assert!(back.rootless);
+        assert_eq!(back.socket, "/run/docker.sock");
+    }
+
+    #[test]
+    fn test_docker_config_storage_driver_fuse_overlayfs_wire() {
+        let mut cfg = DockerConfig::default();
+        cfg.storage_driver = DockerStorageDriver::FuseOverlayfs;
+        let json = serde_json::to_string(&cfg).unwrap();
+        assert!(json.contains(r#""storage_driver":"fuse-overlayfs""#));
+    }
+
+    #[test]
+    fn test_sandbox_config_docker_absent_is_byte_identical() {
+        let config = SandboxConfig::builder().name("t").image("alpine").build();
+        let json = serde_json::to_string(&config).unwrap();
+        assert!(!json.contains("docker"));
+    }
+
+    #[test]
+    fn test_sandbox_config_docker_roundtrip() {
+        let mut config = SandboxConfig::builder().name("t").image("alpine").build();
+        config.docker = Some(DockerConfig {
+            enabled: true,
+            runtime: DockerRuntime::Containerd,
+            storage_driver: DockerStorageDriver::FuseOverlayfs,
+            data_size_bytes: 10 * 1024 * 1024 * 1024,
+            network: DockerNetwork::None,
+            daemon_json: HashMap::new(),
+            preload_images: vec!["busybox".to_string()],
+            rootless: true,
+            socket: "/run/docker.sock".to_string(),
+            registry_auths: Vec::new(),
+        });
+        let json = serde_json::to_string(&config).unwrap();
+        let back: SandboxConfig = serde_json::from_str(&json).unwrap();
+        let docker = back.docker.unwrap();
+        assert!(docker.enabled);
+        assert_eq!(docker.runtime, DockerRuntime::Containerd);
+        assert_eq!(docker.storage_driver, DockerStorageDriver::FuseOverlayfs);
+        assert_eq!(docker.data_size_bytes, 10 * 1024 * 1024 * 1024);
+        assert_eq!(docker.network, DockerNetwork::None);
+        assert_eq!(docker.preload_images, vec!["busybox".to_string()]);
+        assert!(docker.rootless);
+        assert_eq!(docker.socket, "/run/docker.sock");
+    }
+
+    #[test]
+    fn test_docker_validate_disabled_never_fails() {
+        let cfg = DockerConfig {
+            enabled: false,
+            rootless: true,
+            daemon_json: HashMap::from([(
+                "iptables".to_string(),
+                serde_json::from_str::<serde_json::Value>(r#"true"#).unwrap(),
+            )]),
+            ..DockerConfig::default()
+        };
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn test_docker_validate_rejects_rootless_when_enabled() {
+        let cfg = DockerConfig {
+            enabled: true,
+            rootless: true,
+            ..DockerConfig::default()
+        };
+        let err = cfg.validate().unwrap_err();
+        assert!(err.contains("rootless"));
+    }
+
+    #[test]
+    fn test_docker_validate_allows_clean_config() {
+        let cfg = DockerConfig {
+            enabled: true,
+            daemon_json: HashMap::from([
+                (
+                    "log-driver".to_string(),
+                    serde_json::from_str::<serde_json::Value>(r#""json-file""#).unwrap(),
+                ),
+                (
+                    "log-level".to_string(),
+                    serde_json::from_str::<serde_json::Value>(r#""debug""#).unwrap(),
+                ),
+                (
+                    "log-opts".to_string(),
+                    serde_json::from_str::<serde_json::Value>(r#"{"max-size":"10m"}"#).unwrap(),
+                ),
+            ]),
+            preload_images: vec!["alpine".to_string(), "ghcr.io/x/y:latest".to_string()],
+            ..DockerConfig::default()
+        };
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn test_docker_validate_rejects_forbidden_daemon_key() {
+        let cfg = DockerConfig {
+            enabled: true,
+            daemon_json: HashMap::from([(
+                "iptables".to_string(),
+                serde_json::from_str::<serde_json::Value>(r#"true"#).unwrap(),
+            )]),
+            ..DockerConfig::default()
+        };
+        let err = cfg.validate().unwrap_err();
+        assert!(err.contains("iptables"));
+    }
+
+    #[test]
+    fn test_docker_validate_rejects_unknown_daemon_key() {
+        let cfg = DockerConfig {
+            enabled: true,
+            daemon_json: HashMap::from([(
+                "made-up-key".to_string(),
+                serde_json::from_str::<serde_json::Value>(r#""x""#).unwrap(),
+            )]),
+            ..DockerConfig::default()
+        };
+        let err = cfg.validate().unwrap_err();
+        assert!(err.contains("not allowed"));
+    }
+
+    #[test]
+    fn test_docker_validate_rejects_credential_preload() {
+        let cfg = DockerConfig {
+            enabled: true,
+            preload_images: vec!["https://u:p@host/img".to_string()],
+            ..DockerConfig::default()
+        };
+        assert!(cfg.validate().is_err());
+
+        let cfg2 = DockerConfig {
+            enabled: true,
+            preload_images: vec!["u:p@ghcr.io/img".to_string()],
+            ..DockerConfig::default()
+        };
+        assert!(cfg2.validate().is_err());
+    }
+
+    #[test]
+    fn test_docker_validate_rejects_empty_preload() {
+        let cfg = DockerConfig {
+            enabled: true,
+            preload_images: vec!["".to_string()],
+            ..DockerConfig::default()
+        };
+        let err = cfg.validate().unwrap_err();
+        assert!(err.contains("preload"));
+    }
+
+    #[test]
+    fn test_docker_validate_rejects_mirror_userinfo() {
+        let cfg = DockerConfig {
+            enabled: true,
+            daemon_json: HashMap::from([(
+                "registry-mirrors".to_string(),
+                serde_json::from_str::<serde_json::Value>(r#"["https://user:pass@mirror"]"#)
+                    .unwrap(),
+            )]),
+            ..DockerConfig::default()
+        };
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn validate_rejects_unimplemented_runtimes() {
+        for rt in [DockerRuntime::Podman, DockerRuntime::Containerd] {
+            let c = DockerConfig {
+                enabled: true,
+                runtime: rt,
+                ..Default::default()
+            };
+            assert!(c.validate().unwrap_err().contains("only dockerd"));
+        }
+    }
+
+    #[test]
+    fn validate_rejects_fuse_overlayfs() {
+        let c = DockerConfig {
+            enabled: true,
+            storage_driver: DockerStorageDriver::FuseOverlayfs,
+            ..Default::default()
+        };
+        assert!(c.validate().unwrap_err().contains("fuse-overlayfs"));
+    }
+
+    #[test]
+    fn validate_accepts_vfs_and_bridge() {
+        let c = DockerConfig {
+            enabled: true,
+            storage_driver: DockerStorageDriver::Vfs,
+            network: DockerNetwork::Bridge,
+            ..Default::default()
+        };
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn validate_rejects_network_none() {
+        let c = DockerConfig {
+            enabled: true,
+            network: DockerNetwork::None,
+            ..Default::default()
+        };
+        assert!(c.validate().unwrap_err().contains("network"));
+    }
+
+    #[test]
+    fn validate_rejects_small_data_disk() {
+        let c = DockerConfig {
+            enabled: true,
+            data_size_bytes: 4 * 1024 * 1024,
+            ..Default::default()
+        };
+        assert!(c.validate().unwrap_err().contains("data_size_bytes"));
+    }
+
+    #[test]
+    fn validate_socket_must_be_on_run_tmpfs() {
+        for bad in [
+            "relative.sock",
+            "/var/lib/docker.sock",
+            "/run/../etc/x.sock",
+            "/run/a b.sock",
+            "/run/",
+            "/run//docker.sock",
+            "/run/../etc/x",
+        ] {
+            let c = DockerConfig {
+                enabled: true,
+                socket: bad.into(),
+                ..Default::default()
+            };
+            assert!(c.validate().unwrap_err().contains("socket"), "{bad}");
+        }
+        for good in ["/run/docker.sock", "/var/run/docker.sock", "/run/foo..sock"] {
+            let c = DockerConfig {
+                enabled: true,
+                socket: good.into(),
+                ..Default::default()
+            };
+            assert!(c.validate().is_ok(), "{good}");
+        }
+    }
+
+    fn sample_auth() -> DockerRegistryAuth {
+        DockerRegistryAuth {
+            host: "ghcr.io".to_string(),
+            username: "u".to_string(),
+            password: "s3cr3t".to_string(),
+        }
+    }
+
+    #[test]
+    fn registry_auth_debug_redacts_password() {
+        let auth = sample_auth();
+        let dbg = format!("{:?}", auth);
+        assert!(!dbg.contains("s3cr3t"), "{dbg}");
+        assert!(dbg.contains("ghcr.io") && dbg.contains("u"), "{dbg}");
+        let mut cfg = DockerConfig::default();
+        cfg.registry_auths.push(sample_auth());
+        assert!(!format!("{:?}", cfg).contains("s3cr3t"));
+    }
+
+    #[test]
+    fn docker_config_without_auths_serializes_unchanged() {
+        let json = serde_json::to_string(&DockerConfig::default()).unwrap();
+        assert!(!json.contains("registry_auths"), "{json}");
+    }
+
+    #[test]
+    fn move_registry_auths_into_env_strips_config_and_fills_env() {
+        let mut cfg = DockerConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        cfg.registry_auths.push(sample_auth());
+        let mut env = HashMap::new();
+        cfg.move_registry_auths_into_env(&mut env);
+        assert!(cfg.registry_auths.is_empty());
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("s3cr3t"));
+        let auths: Vec<DockerRegistryAuth> =
+            serde_json::from_str(env.get(DOCKER_AUTH_ENV).unwrap()).unwrap();
+        assert_eq!(auths, vec![sample_auth()]);
+        assert_eq!(
+            env.get("DOCKER_CONFIG").map(String::as_str),
+            Some(DOCKER_CONFIG_DIR)
+        );
+    }
+
     #[test]
     fn test_normalize_image_oh_my_agents() {
         assert_eq!(
@@ -1268,6 +1951,57 @@ mod tests {
         assert_eq!(
             normalize_image("oh-my-claude"),
             "ghcr.io/nanosandboxai/nanosandbox/oh-my-claude:latest"
+        );
+    }
+
+    #[test]
+    fn move_registry_auths_into_env_noop_without_auths() {
+        let mut cfg = DockerConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut env = HashMap::new();
+        cfg.move_registry_auths_into_env(&mut env);
+        assert!(env.is_empty());
+    }
+
+    #[test]
+    fn move_registry_auths_into_env_keeps_user_docker_config() {
+        let mut cfg = DockerConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        cfg.registry_auths.push(sample_auth());
+        let mut env = HashMap::from([("DOCKER_CONFIG".to_string(), "/mine".to_string())]);
+        cfg.move_registry_auths_into_env(&mut env);
+        assert_eq!(env.get("DOCKER_CONFIG").map(String::as_str), Some("/mine"));
+        assert!(env.contains_key(DOCKER_AUTH_ENV));
+    }
+
+    #[test]
+    fn validate_ignores_everything_when_disabled() {
+        let c = DockerConfig {
+            enabled: false,
+            runtime: DockerRuntime::Podman,
+            data_size_bytes: 0,
+            ..Default::default()
+        };
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn normalize_image_maps_docker_variants_to_the_agents_registry() {
+        assert_eq!(
+            normalize_image("codex-docker"),
+            "ghcr.io/nanosandboxai/nanosandbox/codex-docker:latest"
+        );
+        assert_eq!(
+            normalize_image("docker-base"),
+            "ghcr.io/nanosandboxai/nanosandbox/docker-base:latest"
+        );
+        assert_eq!(
+            normalize_image("docker-base:1.2"),
+            "ghcr.io/nanosandboxai/nanosandbox/docker-base:1.2"
         );
     }
 
@@ -1286,17 +2020,29 @@ pub const DEFAULT_AGENTS_REGISTRY: &str = "ghcr.io/nanosandboxai/nanosandbox";
 /// Known code-agent image names hosted in the agents registry.
 const AGENT_IMAGES: &[&str] = &[
     "base",
+    "docker-base",
     "claude",
+    "claude-docker",
     "codex",
+    "codex-docker",
     "cursor",
+    "cursor-docker",
     "goose",
+    "goose-docker",
     "opencode",
+    "opencode-docker",
     "aider",
+    "aider-docker",
     "gemini",
+    "gemini-docker",
     "crush",
+    "crush-docker",
     "oh-my-openagent",
+    "oh-my-openagent-docker",
     "oh-my-codex",
+    "oh-my-codex-docker",
     "oh-my-claude",
+    "oh-my-claude-docker",
     "legacy",
 ];
 

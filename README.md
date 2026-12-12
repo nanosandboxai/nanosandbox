@@ -240,7 +240,7 @@ nanosb pause <sandbox>         # Pause a running sandbox (freeze the guest)
 nanosb resume <sandbox>        # Resume a paused sandbox
 nanosb restart <sandbox>       # Restart a sandbox (in place when running)
 nanosb rm [-f] <sandbox>       # Remove a sandbox
-nanosb describe <sandbox>      # Show a sandbox's resolved configuration
+nanosb describe <sandbox>      # Show a sandbox's resolved configuration (and `docker: <state>` when Docker is enabled)
 nanosb apply [-f sandbox.yml]  # Apply sandbox.yml (redeploy); supports --dry-run/--prune
 nanosb doctor                  # Check runtime prerequisites
 nanosb capacity                # Show host capacity, admission budget, and usage
@@ -312,6 +312,11 @@ overridable via the `NANOSB_*` environment variables above.
   supervisor; concurrent spawns are serialized with short-lived reservations.
 - `disk` and `max_pids` are per-sandbox and enforced by the supervisor / guest
   cgroup. `max_inodes` and `io_bps` are reserved and not enforced.
+- The `disk` quota counts allocated bytes in the sandbox dir (and image
+  bundle), not apparent file sizes. With Docker enabled, the sparse
+  `docker-data.img` counts only what the in-VM daemon has written (images,
+  containers, volumes), so its 20 GiB apparent size does not trip the quota,
+  but Docker usage does count toward it.
 
 Full details: <https://nanosandboxai.github.io/docs/architecture/resource-management>.
 
@@ -351,6 +356,13 @@ sandboxes:
       scope: public         # public (default) | private
       ports: ["8080:80"]
       dns: ["1.1.1.1"]
+    docker:
+      enabled: false      # Docker starts a dockerd in the VM when enabled
+      runtime: dockerd    # only dockerd is supported
+      storage_driver: overlay2  # overlay2 (default) | vfs
+      data_size_bytes: 21474836480  # minimum 1 GiB; sparse file, not reserved up front (warns if host free space is lower)
+      network: host       # host (default) | bridge (bridge requires a libkrunfw built with the Docker netfilter overlay; the helper then advertises the docker_bridge capability, only on a protocol 1.1.0 hello)
+      socket: /var/run/docker.sock  # must be under /run or /var/run
     mounts:
       - host: ./data
         container: /data
@@ -598,6 +610,7 @@ snapshots, published ports, and an explicit security context. Design decisions:
 - [Networking & dynamic publish scope](docs/decisions/networking-dynamic-publish-scope.md).
 - [Security context contract](docs/decisions/security-context-contract.md).
 - [Multi-container-per-VM](docs/decisions/multi-container-per-vm.md) — v1 keeps one container per VM.
+- [Docker in microVM](docs/decisions/docker-in-microvm.md) — threat model + config surface (daemon starts when enabled; use `docker run --network host` for outbound; Tier 2 bridge networking ships when the helper advertises the `docker_bridge` capability, which it does only on a protocol `1.1.0` hello (see [protocol.md §3](docs/protocol/protocol.md#3-handshake-hello--version--capability)); `SandboxSpec.registry[]` credentials also authenticate the in-VM daemon via a tmpfs `DOCKER_CONFIG`; like sandbox secrets they travel in the boot env file `<sandbox_dir>/agent/env` (0600, guest `/agent/env`), which the guest init unlinks once loaded, never in `config.json`; the workload command's env never carries them).
 
 ## Packaging
 

@@ -1,6 +1,7 @@
 # Nanosandbox Control Protocol
 
-Version `1.0.0`. This is the wire contract between the `nanosb-runtime` helper
+Version `1.0.0`, with the additive revision `1.1.0` (negotiated in `hello`; it
+only lets the capability list carry `docker` / `docker_bridge`). This is the wire contract between the `nanosb-runtime` helper
 and every language SDK. It is the frozen reference for Epic 1 (Multi-language
 Sandbox SDK). The authoritative implementation lives in
 `crates/protocol/src/`; this document mirrors it and must stay in sync.
@@ -44,26 +45,29 @@ check capabilities before calling an optional verb.
 ```json
 {
   "type": "hello",
-  "client": "nanosb-sdk-python",
-  "sdk_version": "0.1.0",
+  "client": "nanosb-client",
+  "sdk_version": "0.3.0",
   "protocol_min": "1.0.0",
-  "protocol_max": "1.0.0"
+  "protocol_max": "1.1.0"
 }
 ```
 
 - `client` — client identity (informational).
 - `sdk_version` — client version (informational).
 - `protocol_min` / `protocol_max` — inclusive range of protocol versions the
-  client understands. The helper negotiates a version in the intersection.
+  client understands. The helper negotiates the newest version it implements
+  (`1.1.0`, then `1.0.0`) that lies in the range, and answers it in `protocol`;
+  a disjoint range gets an `incompatible_version` error. The Rust client
+  (`HelloRequest::current`) sends `1.0.0`..`1.1.0` and accepts either answer.
 
 ### `hello_ok` response
 
 ```json
 {
   "type": "hello_ok",
-  "protocol": "1.0.0",
+  "protocol": "1.1.0",
   "helper_version": "0.3.0",
-  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty"]
+  "capabilities": ["lifecycle", "exec", "fs", "logs", "metrics", "volumes", "secrets", "snapshots", "pause", "restart", "networking", "handles", "ephemeral", "signal", "wait", "exec_pty", "docker", "docker_bridge"]
 }
 ```
 
@@ -89,6 +93,23 @@ Clients gate optional verbs on these. The full set (`Capability::all()`):
 | `signal` | reserved — never advertised. `kill` accepts only `SIGTERM`/`SIGKILL` |
 | `wait` | blocking `wait` verb |
 | `exec_pty` | tty `exec_stream` + live stdin/`exec_resize` frames |
+| `docker` | helper advertises Docker-in-VM config support; clients gate on it. Container operations use `exec`; bridge networking needs `docker_bridge`. Advertised only on a `1.1.0` hello (see below). |
+| `docker_bridge` | helper advertises Docker-in-VM bridge networking (Epic 8 Tier 2). Clients gate `docker.network: bridge` on it; without it use `host`. Advertised only when the installed libkrunfw carries the `libkrunfw.docker-netfilter` marker. `docker.runtime` must be `dockerd`, `storage_driver` `overlay2`/`vfs`, `network` `host`/`bridge`, `data_size_bytes` >= 1 GiB, `socket` under `/run` or `/var/run`; other values are rejected. Like `docker`, it also needs a `1.1.0` hello (see below). |
+
+**Unknown capabilities.** A helper may advertise capabilities newer than the
+client. Clients MUST tolerate unknown capability strings in `hello_ok` and
+treat them as unsupported (never fail the handshake). The Rust client maps them
+to `Capability::Unknown` (`#[serde(other)]`), which is never advertised, is not
+in `Capability::all()`, never satisfies `supports`/`require`, and is filtered
+out of `SandboxClient::capabilities()`.
+
+**`docker` / `docker_bridge` need protocol `1.1.0`.** Rust consumers built
+against `nanosb-protocol` 1.0.0 (for example an older cloud node agent or
+containerd shim) parse `Capability` strictly. A helper therefore advertises
+`docker` and `docker_bridge` only when the hello negotiates `1.1.0`
+(`protocol_max` >= `1.1.0`); a `1.0.0`-only peer gets `protocol: "1.0.0"` and
+the capability list without them (`nanosb_protocol::capabilities_for`). Old and
+new clients and helpers can be upgraded in any order.
 
 Version comparison is numeric segment-by-segment (`cmp_version`); a client's
 range intersects a server version via `version_in_range`.
@@ -177,7 +198,7 @@ The complete inventory, matching `crates/protocol/src/verbs.rs` 1:1.
 | `pong` | `{ version }` |
 | `ok` | `{ version }` |
 | `error` | `ProtocolError { code, message }` |
-| `status` | `{ state, pid?, exit_code?, started_at?, config_hash? }` |
+| `status` | `{ state, pid?, exit_code?, started_at?, config_hash?, docker? }` — `docker` is `DockerStatus { state, error?, restarts, updated_ms }`, present only when Docker is enabled for the sandbox and the VM is `running` and not paused (`starting` until the guest reports); absent for a stopped, exited, starting or paused sandbox |
 | `wait` | `{ exit_code, exited_at_ms, state }` |
 | `sandbox` | `SandboxInfo` |
 | `list` | `SandboxList` |
@@ -249,7 +270,11 @@ depend on the runtime crate.
 
 - **`SandboxState`** — `starting` | `running` | `stopped` | `error`.
 - **`SandboxInfo`** — `{ name, state, image, pid?, exit_code?, started_at?,
-  config_hash?, detached, ephemeral, labels }`.
+  config_hash?, detached, ephemeral, labels }`. `config_hash` is the SHA-256
+  of the sandbox's effective runtime config (boot env merged back into `env`,
+  serialized with sorted keys); `nanosb apply` compares it to decide
+  `unchanged`/`started` versus `recreated`. Sandboxes started by an older
+  release recorded a different hash and are `recreated` once on the first apply.
 - **`ExecResult`** — `{ exit_code, stdout, stderr, duration_ms }`.
 - **`Stream`** — `stdout` | `stderr`.
 - **`FsEntry`** — `{ name, path, is_dir, is_symlink, size, mode? }`.
@@ -279,7 +304,51 @@ depend on the runtime crate.
 - **`SandboxSpec`** — the full creation spec: `{ name?, image, cpus?,
   memory_mb?, env, mounts, network, workdir?, timeout_secs?, user?, home?,
   command?, command_args, rlimits, labels, ephemeral, pull_policy, scripts,
-  detached, replace, hostname?, secret_env }`.
+  detached, replace, hostname?, secret_env, registry, agent_config, docker? }`
+  (field-by-field: [`sandbox-spec.md`](sandbox-spec.md), including the
+  `docker` block and `DockerStatus`).
+- **`RegistrySpec`** — `{ host, insecure, skip_tls_verify, username?, password? }`.
+  When `docker.enabled` is true, every entry with both `username` and
+  `password` also authenticates the in-VM Docker daemon: the credentials reach
+  the guest through the boot env (the secrets channel, `NANOSB_DOCKER_AUTH`),
+  never `config.json` or `NANOSB_DOCKER`. Like sandbox secrets they travel in
+  plaintext in the boot env file (host `<sandbox_dir>/agent/env`, mode 0600;
+  guest `/agent/env`), which the guest init unlinks as soon as it has loaded
+  it, and the guest writes them to
+  `/run/nanosb/docker/config.json` on the `/run` tmpfs (mode 0640, group
+  `developer`). The workload gets `DOCKER_CONFIG=/run/nanosb/docker`.
+  `auths` is keyed by `host` verbatim, except Docker Hub: `docker.io`,
+  `index.docker.io` and `registry-1.docker.io` are written under
+  `https://index.docker.io/v1/`, the key the Docker CLI looks up for Hub.
+  Exposure and limits:
+  - The boot env file exists only during boot: the guest init unlinks it
+    (truncating it if the unlink fails) right after loading it, before the
+    exec-agent or the workload starts, which removes the host copy through the
+    `agent` share; the runtime also removes any leftover file when the VM
+    stops. Between the host writing it and the init loading it, it sits on the
+    host (0600, in the 0700 sandbox dir).
+  - Neither the workload nor exec sessions inherit `NANOSB_DOCKER_AUTH`: the
+    runtime sets the init hook `KRUN_SCRUB_ENV=NANOSB_DOCKER_AUTH`, so the init
+    unsets it (and `NANOSB_ENV_FILE`) in a workload `command` just before
+    exec, and the exec-agent unsets it in its own env. Sandbox secrets are not
+    scrubbed: they are meant for the workload and exec sessions.
+  - Guest root can still read the credentials from the exec-agent's
+    `/proc/<pid>/environ` (its initial environment) and from
+    `/run/nanosb/docker/config.json`.
+  - The credentials only travel in the boot env file. When there is none (the
+    legacy runtime mode, or next mode without an `agent` extra mount) the
+    runtime drops `NANOSB_DOCKER_AUTH` with a warning rather than put it on the
+    kernel command line.
+  - A spec-origin sandbox cold-restarted through the helper (`start` /
+    `restart` of a stopped sandbox: `start_or_restart` → `restart_sandbox`)
+    boots without registry auths, exactly like its sandbox secrets: the helper
+    records no source to re-resolve them from. Recreate the sandbox with the
+    spec to restore them.
+- **`DockerState`** — `starting` | `ready` | `restarting` | `failed` | `stopped`.
+- **`DockerStatus`** — `{ state, error?, restarts, updated_ms }`. The guest
+  writes it atomically to `/run/nanosb/docker-status.json` (`updated_ms` is
+  epoch milliseconds, `restarts` the restarts attempted so far). `ready` means
+  dockerd answered `GET /_ping`; `failed` carries the reason in `error`.
 - **`SandboxList`** — `{ sandboxes: [SandboxInfo], next_cursor? }`.
 - **`GuestEvent`** — `{ event: started | stdout | stderr | exit | error }`:
   `started { pid }`, `stdout { data }`, `stderr { data }`, `exit { code }`,
@@ -334,7 +403,9 @@ ack), the last with `eof: true`.
 directory). Two paths, chosen by the caller:
 
 - **Running sandbox** — the supervisor answers it in process: it writes
-  `starting`, stops the VM (sending `SIGCONT` first if it was paused), re-boots
+  `starting`, stops the VM (sending `SIGCONT` first if it was paused), grows a
+  Docker data disk back to `docker.data_size_bytes` if a guest discard
+  truncated it, re-boots
   from the same config, swaps the console pipes in place, resets the exec
   session, and writes `running` with a new pid. The supervisor process and the
   control socket stay alive, so an attached client keeps its connection.
@@ -345,6 +416,15 @@ directory). Two paths, chosen by the caller:
 
 In both cases `running → starting → running` is observable; a boot failure
 leaves the sandbox in `error` and the request returns an `internal` error.
+
+The in-place path can take longer than the usual per-request timeout: with
+Docker enabled it first drains dockerd (up to 25 s), then stops, re-boots, and
+waits up to 30 s for the guest exec agent. The supervisor bounds the whole
+restart at 900 s (then answers `timeout`), so clients read the `restart` ack
+without their default 30 s read timeout (`nanosb-client` does). `nanosb
+restart` falls back to respawning the supervisor only when the request was
+never delivered (no endpoint, broken connection, or `restart` unsupported),
+never after a delivered request, so it cannot race an in-place restart.
 `stop` keeps the sandbox directory (and therefore its persisted spec);
 `nanosb gc` may reclaim it, after which `restart`/`start` answer
 `invalid_state` because there is no spec left to boot.

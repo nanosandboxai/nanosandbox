@@ -366,7 +366,7 @@ impl Sandbox {
 
             // Fallback to guest_ip for non-gvproxy backends (e.g. TSI).
             if gateway_addr.is_none() {
-                if let Some(ref rt) = self.inner.runtime_ref() {
+                if let Some(rt) = self.inner.runtime_ref() {
                     if let Some(ip) = rt.guest_ip(self.inner.id()) {
                         gateway_addr = Some(format!("{}:8080", ip));
                         if self.ssh_port.is_none() {

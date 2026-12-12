@@ -169,3 +169,217 @@ and booting a VM on the restored writable layer are out of scope (epic R3).
 All live tests are opt-in / `#[ignore]`-gated so CI stays green without a VM.
 Re-run any of them with the exact command in the matrix above, and re-run the
 packaged-install check with `scripts/test-packaged-boot.sh`.
+
+## Epic 7 — Docker-in-VM (Tier 1)
+
+> Which test proves which Docker behavior (unit vs live, and the open gaps):
+> [docker-in-microvm-test-matrix.md](docker-in-microvm-test-matrix.md).
+
+Verified on macOS arm64 (next mode) on 2026-10-19 with a Docker-enabled agent
+image (`claude-docker`) cached from a local registry.
+
+```bash
+NANOSB_RUNTIME_BIN="$PWD/target/debug/nanosb-runtime" \
+NANOSB_TEST_DOCKER_IMAGE=localhost:5050/claude-docker:latest \
+  cargo test -p nanosb-client --test epic7_docker_live -- --ignored --nocapture
+```
+
+Observed inside the microVM:
+
+- `/dev/vda` (virtio-blk serial `disk0`) formatted ext4 and mounted at
+  `/var/lib/docker`; `df` shows the 4 GiB data disk.
+- `docker info`: `Storage Driver: overlay2`, `Cgroup Version: 2`,
+  `Docker Root Dir: /var/lib/docker`.
+- `docker run --rm --network host hello-world` → exit 0, "Hello from Docker!".
+- As the non-root agent user: `su -s /bin/sh developer -c 'docker info'` and
+  `... 'docker run --rm --network host hello-world'` both succeed;
+  `claude --version` → `2.1.303 (Claude Code)`.
+  (Note, 2026-12-09: this run predates the pure, user-less base images; the
+  `developer` user now exists only when the workload user is `developer`, so
+  the live test sets `user: "developer"` in its spec.)
+
+Tier 1 has no default bridge; use `--network host` for containers that need
+outbound networking. Tier 2 bridge/NAT networking is implemented (Epic 8);
+gate it on the `docker_bridge` capability (advertised only on a protocol `1.1.0`
+hello) and set `docker.network: bridge`.
+A live bridge-mode VM test remains opt-in:
+
+```bash
+NANOSB_RUNTIME_BIN="$PWD/target/debug/nanosb-runtime" \
+NANOSB_TEST_DOCKER_IMAGE=localhost:5050/claude-docker:latest \
+  cargo test -p nanosb-client --test epic8_bridge_live -- --ignored --nocapture
+```
+
+### Bridge mode needs a netfilter-enabled guest firmware
+
+`dockerd`'s default bridge creates an nftables `nat` chain, so the deps-bundle
+`libkrunfw` must be built with the Docker netfilter/bridge/NAT overlay
+(`runtime/scripts/ci/enable-docker-netfilter.py`, applied by
+`runtime/scripts/build-all.sh` and the deps pipeline). A firmware that predates
+the overlay boots Tier 1 fine but fails bridge mode with:
+
+```
+failed to create NAT chain DOCKER: iptables --wait -t nat -N DOCKER:
+iptables v1.8.9 (nf_tables): TABLE_ADD failed (Operation not supported): table nat
+```
+
+**Status (2026-10-28):** the locally installed deps firmware predates the
+overlay, so the bridge live test fails with the NAT-chain error above until the
+deps bundle is rebuilt (`runtime/scripts/build-all.sh libkrunfw`; on macOS,
+`scripts/dev/build-netfilter-firmware-macos.sh`). Tier 1
+(`epic7_docker_live`) passes against the same firmware. Rebuild the firmware
+before treating the bridge test as evidence.
+
+## Docker status / restart / resize / bridge-MTU tests (2026-12-10)
+
+**Host:** macOS 26 (Darwin 25.6), arm64, next mode. **libkrun:** fork pin
+`9fbc8426`, built with `panic=abort`. **Firmware:** libkrunfw built from the
+pinned submodule with the Docker netfilter overlay (including `NFT_COMPAT`),
+kernel 6.12.76, marker `libkrunfw.docker-netfilter` installed next to it.
+**Image:** `localhost:5050/nanosandbox/claude-docker:dev`, built from
+`registries/docker/Dockerfile.docker-base` + `Dockerfile.claude` inside a
+Docker-enabled sandbox (`docker build --network host`) and pushed to a
+registry published from that sandbox. Both the image and the firmware are now
+reproduced by `scripts/dev/build-docker-test-image.sh` and
+`scripts/dev/build-netfilter-firmware-macos.sh` (see
+[runtime-setup.md](runtime-setup.md#building-docker-test-images-and-netfilter-firmware-locally)).
+
+```bash
+NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
+NANOSB_RUNTIME_BIN="$PWD/target/debug/nanosb-runtime" \
+NANOSB_TEST_DOCKER_IMAGE=localhost:5050/nanosandbox/claude-docker:dev \
+  cargo test -p nanosb-client --test epic7_docker_live --test epic8_bridge_live \
+  -- --ignored --nocapture --test-threads=1
+```
+
+| Test | Result |
+|------|--------|
+| `epic7_docker_live` (developer user, overlay2 on ext4, `hello-world`, `claude --version` as developer) | pass |
+| `docker_reaches_ready_status` (blank disk formatted by the guest) | pass |
+| `stale_socket_is_not_running` (graceful stop drains dockerd; images persist) | pass |
+| `status_failed_when_dockerd_missing` (plain `claude` image) | pass |
+| `grown_disk_is_resized` (2 GiB → 4 GiB, `resize2fs` on boot) | pass |
+| `epic8_bridge_live` (default `docker0` bridge, NAT, published port) | pass |
+| `bridge_mtu_from_daemon_json` (MTU 1400 from `daemon_json` only) | pass |
+
+The same run also passed `boot_env_live`, `epic5_live`, `helper_e2e` and the
+TUI `tui::vm_test` (3 tests). A graceful stop of a Docker sandbox took about
+3 s (drain about 2 s), and the next boot mounted the data disk with no ext4
+journal recovery. Linux/KVM was not part of this run.
+
+## Docker lifecycle, registry auth, TUI and apply live tests (2026-12-11)
+
+**Host:** macOS 26.6.2 (Darwin 25.6), arm64, next mode. **libkrun:** fork pin
+`9fbc8426`. **Firmware:** `libkrunfw.5.dylib` (sha256 `52814e9d…3359d`) with the
+Docker netfilter overlay, kernel 6.12.76 (marker
+`libkrunfw.docker-netfilter`). **Image:**
+`localhost:5050/nanosandbox/claude-docker:dev`, manifest digest
+`sha256:70da65f23f2ecad9b22552b8866de0d20172f44186d0ac1a76fe46c513d61b76`
+(cached 2026-12-10; the `localhost:5050` registry was not running, so every
+boot used the cached-image fallback).
+
+```bash
+export NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
+  NANOSB_RUNTIME_BIN="$PWD/target/debug/nanosb-runtime" \
+  NANOSB_TEST_DOCKER_IMAGE=localhost:5050/nanosandbox/claude-docker:dev
+cargo test -p nanosb-client --test docker_lifecycle_live --test registry_auth_live \
+  -- --ignored --nocapture --test-threads=1
+cargo test -p nanosb-cli --lib tui::vm_test::docker_interactive_session_runs_as_developer \
+  -- --ignored --nocapture
+NANOSB_LIVE=1 NANOSB="$PWD/target/debug/nanosb" bash test/test_apply_docker_live.sh
+```
+
+| Test | Result |
+|------|--------|
+| `paused_stop_drains_live` (pause, graceful stop in 4.5–6.0 s, next boot has no ext4 journal recovery on `/dev/vda`) | pass |
+| `in_place_restart_keeps_images_live` (`hello-world` survives `restart`; one `internal-boot-vm` child of the same supervisor) | pass (after the fix below; failed before it) |
+| `vmm_crash_reports_exit_code_live` (`kill -ABRT <state.pid>` → `stopped`, `exit_code` 134, no VM process left, `died from signal 6` logged) | pass |
+| `offline_cached_image_live` (registry unreachable, `pull_policy: never` → starts; `Registry unavailable … using the cached image` logged) | pass |
+| `docker_build_needs_host_network_live` (`--network host` builds; without it `network bridge not found`) | pass |
+| `user_share_is_confined_and_usable_live` (RW `/work` share, 5 boots, host reads each file, no `BadActivate`; stops 5.7–6.9 s) | pass |
+| `authenticated_pull_from_private_registry` (credentialed pull as root and `developer`; anonymous pull refused; password absent from `config.json`, `deploy.json`, `/proc/cmdline`, workload env; `/agent/env` gone) | pass |
+| `tui::vm_test::docker_interactive_session_runs_as_developer` (PTY session `id -un` → `developer`; `docker info` succeeds) | pass |
+| `test/test_apply_docker_live.sh` (apply → `docker: ready`; `--dry-run` and re-apply `unchanged`; `exec -- docker info`; stop in 4–6 s; `rm`) | pass (6/6) |
+
+**Bug found and fixed in this run:** an in-place `restart` of a Docker sandbox
+failed to mount `/var/lib/docker` (ext4 "bad geometry", `EINVAL`). libkrun's
+raw block backend (imago) applies a guest discard that reaches the end of the
+disk as a host `truncate`, and the first boot's `mkfs.ext4` discards the whole
+device, leaving `docker-data.img` 64 KiB short. A fresh supervisor regrew it
+(`create_docker_data_image`), the in-place restart did not; it now does
+(`restore_docker_data_disk` in `src/supervisor/mod.rs`).
+
+**Notes:**
+- From a guest, the host-published registry port is reached through the
+  gvproxy host alias `192.168.127.254`; `192.168.127.1` (the gateway) and
+  `host.containers.internal` did not answer.
+- Inside the guest, dockerd does not resolve `localhost` (it asks the guest
+  DNS), and `docker login` to `127.0.0.1:<port>` needs that address in
+  `insecure-registries`.
+- `SandboxClient::create` reads its ack with the default 30 s request timeout
+  while the helper keeps booting for up to 300 s; on a loaded host one Docker
+  create exceeded 30 s. The tests then wait (bounded) for `running`.
+- Without credentials `docker pull` from the htpasswd registry fails with
+  `no basic auth credentials` (dockerd's wording for a credential-less 401).
+- `offline_cached_image_live` does not touch the user's registry: it clones the
+  cached manifest record under `127.0.0.1:9` (nothing listens there) and
+  removes the clone afterwards.
+
+**Linux/KVM:** pending — no Linux/KVM host was available; these tests have
+not run there.
+
+## Docker-in-microVM full verification (2026-12-11, finishing pass)
+
+Every Docker live suite re-run in one pass, one VM at a time, after the local
+gates. Behavior → test mapping:
+[docker-in-microvm-test-matrix.md](docker-in-microvm-test-matrix.md).
+
+**Host:** macOS 26.6.2 (Darwin 25.6, build 25G83), arm64, next mode.
+**libkrun:** fork pin `9fbc8426`. **Firmware:** `libkrunfw.5.dylib` sha256
+`52814e9d60a1caa48eecc94c6cfbfb0132e9183042b01627a0389d708fe3359d`, Docker
+netfilter overlay, kernel 6.12.76 (marker `libkrunfw.docker-netfilter` =
+`6.12.76`), reproduced today by `scripts/dev/build-netfilter-firmware-macos.sh`.
+**Image:** `localhost:5050/nanosandbox/claude-docker:dev`, manifest digest
+`sha256:2f4a0fdcb5a7e4a56748659a82e902ba705559c5c5ccc42c5a817180206514d9`,
+rebuilt for this run by `scripts/dev/build-docker-test-image.sh` (11 layers,
+432.7 MB) because `test/run_all.sh` had pruned the cache (see note below).
+**Binaries:** debug `target/debug/nanosb` and `target/debug/nanosb-runtime`,
+ad-hoc signed with the hypervisor entitlement.
+
+```bash
+export NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
+  NANOSB_RUNTIME_BIN="$PWD/target/debug/nanosb-runtime" \
+  NANOSB_TEST_DOCKER_IMAGE=localhost:5050/nanosandbox/claude-docker:dev
+for t in epic7_docker_live epic8_bridge_live docker_lifecycle_live registry_auth_live \
+         boot_env_live epic5_live helper_e2e; do
+  cargo test -p nanosb-client --test "$t" -- --ignored --nocapture --test-threads=1
+done
+cargo test -p nanosb-cli --lib tui::vm_test -- --ignored --nocapture --test-threads=1
+NANOSB_LIVE=1 NANOSB="$PWD/target/debug/nanosb" bash test/test_apply_docker_live.sh
+```
+
+| Suite | Result | Wall time |
+|-------|--------|-----------|
+| `epic7_docker_live` | 5 passed | 69 s |
+| `epic8_bridge_live` | 2 passed | 32 s |
+| `docker_lifecycle_live` | 6 passed (paused graceful stop 2.8 s; user-share stops 2.0–3.3 s over 5 boots) | 102 s |
+| `registry_auth_live` | 1 passed | 38 s |
+| `boot_env_live` | 1 passed | 5 s |
+| `epic5_live` | 1 passed | 11 s |
+| `helper_e2e` | 1 passed | 8 s |
+| `tui::vm_test` | 4 passed, including `docker_interactive_session_runs_as_developer`; `test_interactive_launches_agent_command` returns early without `NANOSB_TEST_AGENT_IMAGE` | 23 s |
+| `test/test_apply_docker_live.sh` | 6/6 passed | 11 s |
+
+**Note — `test/run_all.sh` pruned the real image cache (fixed).** At the time of
+this pass its `cache` suite ran `nanosb cache prune --all` against the user's
+`$NANOSB_HOME`, so running the full shell suite before the live suites removed
+the cached Docker test image (the first live attempt in this pass failed with
+`image … is not cached and pull_policy is 'never'`). The `cache` and `cleanup`
+suites now run against a scratch `HOME`/`NANOSB_HOME` under a `mktemp -d`
+directory (`use_scratch_home` in `test/lib.sh`), refuse to prune anywhere else,
+and assert that the real `~/.nanosandbox` cache listing is unchanged.
+
+**Linux/KVM:** pending — no Linux/KVM host (x86_64 or aarch64 with `/dev/kvm`)
+was available. Running the same table there needs libkrun built by
+`runtime/scripts/build-libkrun.sh` and the netfilter libkrunfw from CI. Not
+run; not evidence.

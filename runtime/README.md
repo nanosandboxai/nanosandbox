@@ -139,7 +139,8 @@ v1 for older agents. See
 [`../docs/protocol/exec-channel.md`](../docs/protocol/exec-channel.md) and the
 threat model in
 [`../docs/architecture/terminal-transport-security.md`](../docs/architecture/terminal-transport-security.md).
-The guest agent's tests run with `scripts/guest-test.sh` (aarch64 musl build,
+The guest agent's tests (the `exec_agent` lib's unit tests and the bin's
+connection tests) run with `scripts/guest-test.sh` (aarch64 musl build,
 executed in an `alpine` container on macOS).
 
 ## This Crate Does NOT Contain
@@ -158,6 +159,7 @@ executed in an `alpine` container on macOS).
 - [Language SDKs](../sdk) — Eight protocol clients + conformance harness
 - [Registries](../registries) — Open-source MCP registry sources, agent VM images
 - [CLI](../src) — `nanosb` CLI + TUI
+- [Docker-in-microVM test matrix](../docs/docker-in-microvm-test-matrix.md) — every Docker behavior mapped to its unit/live test, with the open gaps
 
 ## Comparison with Alternatives
 
