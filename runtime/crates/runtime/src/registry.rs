@@ -152,7 +152,7 @@ impl SandboxRegistry {
         }
 
         // Sort by creation time (newest first)
-        sandboxes.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        sandboxes.sort_by_key(|s| std::cmp::Reverse(s.created_at));
 
         Ok(sandboxes)
     }
