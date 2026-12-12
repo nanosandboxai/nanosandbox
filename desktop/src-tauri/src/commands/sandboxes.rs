@@ -191,7 +191,7 @@ pub(crate) fn requested_stop<T>(
 ) -> Result<(T, Vec<(u32, crate::store::PaneStatus)>), ApiError> {
     let ws = app.state::<crate::commands::workspace::Workspace>();
     crate::stopped::requested_stop(&ws, name, &|| super::workspace::emit(app), stop, || {
-        crate::stopped::status_if_stopped(&nanosb_host::supervisor::sandboxes_root(), name)
+        crate::stopped::status_if_stopped(&nanosb_host::supervisor::sandboxes_root(), name, true)
     })
 }
 
@@ -216,6 +216,7 @@ pub(crate) fn settle_in_background(
                 &nanosb_host::supervisor::sandboxes_root(),
                 &name,
                 crate::stopped::REQUESTED_STOP_GRACE,
+                true,
             );
             let ws = app.state::<crate::commands::workspace::Workspace>();
             if crate::stopped::settle(&ws, &name, &panes, stopped) {

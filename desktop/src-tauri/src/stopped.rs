@@ -89,8 +89,13 @@ pub fn settle(
 }
 
 /// The `Stopped` status for `sandbox` (under `sandboxes_root`) when it is
-/// not running; `None` while it runs (or is starting).
-pub fn status_if_stopped(sandboxes_root: &Path, sandbox: &str) -> Option<PaneStatus> {
+/// not running; `None` while it runs (or is starting). `requested`: the app
+/// asked for the stop (see [`status`]).
+pub fn status_if_stopped(
+    sandboxes_root: &Path,
+    sandbox: &str,
+    requested: bool,
+) -> Option<PaneStatus> {
     let dir = sandboxes_root.join(sandbox);
     if !dir.is_dir() {
         return Some(PaneStatus::Stopped {
@@ -110,6 +115,7 @@ pub fn status_if_stopped(sandboxes_root: &Path, sandbox: &str) -> Option<PaneSta
         None,
         &vm_lines(sandboxes_root, sandbox),
         start,
+        requested,
     ))
 }
 
@@ -122,10 +128,15 @@ pub fn startable(dir: &Path) -> bool {
 }
 
 /// [`status_if_stopped`] polled until the sandbox stops or `grace` ends.
-pub fn wait_stopped(sandboxes_root: &Path, sandbox: &str, grace: Duration) -> Option<PaneStatus> {
+pub fn wait_stopped(
+    sandboxes_root: &Path,
+    sandbox: &str,
+    grace: Duration,
+    requested: bool,
+) -> Option<PaneStatus> {
     let deadline = Instant::now() + grace;
     loop {
-        if let Some(s) = status_if_stopped(sandboxes_root, sandbox) {
+        if let Some(s) = status_if_stopped(sandboxes_root, sandbox, requested) {
             return Some(s);
         }
         if Instant::now() >= deadline {
@@ -146,18 +157,23 @@ pub fn stopped_status(sandboxes_root: &Path, sandbox: &str, code: Option<i32>) -
         code,
         &vm_lines(sandboxes_root, sandbox),
         start,
+        false,
     )
 }
 
 /// What a stopped sandbox's `state` (and its VM's last `vm_lines`) say:
 /// a recorded start failure; an `error` state; a non-zero exit with the
 /// VM's last lines; else a plain stop. `code` is used when the state has
-/// none; `startable` as [`startable`] found it.
+/// none; `startable` as [`startable`] found it. `requested`: the app asked
+/// for the stop (Stop, Kill, …): the exit a stop or kill causes (137, 143,
+/// an `error` state) is then a plain stop; only a recorded start failure
+/// counts.
 pub fn status(
     state: Option<&SupervisorState>,
     code: Option<i32>,
     vm_lines: &[String],
     startable: bool,
+    requested: bool,
 ) -> PaneStatus {
     let code = state.and_then(|s| s.exit_code).or(code);
     if let Some(f) = state.and_then(|s| s.failure.as_ref()) {
@@ -168,8 +184,8 @@ pub fn status(
             startable,
         };
     }
-    let errored = state.is_some_and(|s| s.state == SandboxState::Error);
-    let abnormal = errored || code.is_some_and(|c| c != 0);
+    let errored = !requested && state.is_some_and(|s| s.state == SandboxState::Error);
+    let abnormal = errored || (!requested && code.is_some_and(|c| c != 0));
     let quoted = &vm_lines[vm_lines.len().saturating_sub(QUOTED)..];
     let reason = (abnormal && !quoted.is_empty()).then(|| {
         let exit = match code {
@@ -263,7 +279,7 @@ mod tests {
             }),
         );
         assert_eq!(
-            status(Some(&s), None, &[], true),
+            status(Some(&s), None, &[], true, false),
             PaneStatus::Stopped {
                 code: Some(1),
                 failed: true,
@@ -284,7 +300,7 @@ mod tests {
             failed,
             reason,
             ..
-        } = status(Some(&s), None, &lines, true)
+        } = status(Some(&s), None, &lines, true, false)
         else {
             panic!("not stopped");
         };
@@ -301,7 +317,7 @@ mod tests {
         let lines: Vec<String> = LOG.lines().filter_map(vm_line).collect();
         let s = state(SandboxState::Stopped, Some(0), None);
         assert_eq!(
-            status(Some(&s), None, &lines, true),
+            status(Some(&s), None, &lines, true, false),
             PaneStatus::Stopped {
                 code: Some(0),
                 failed: false,
@@ -311,7 +327,7 @@ mod tests {
         );
         // No state file: the probe's code is used.
         assert_eq!(
-            status(None, Some(0), &[], true),
+            status(None, Some(0), &[], true, false),
             PaneStatus::Stopped {
                 code: Some(0),
                 failed: false,
@@ -329,12 +345,97 @@ mod tests {
         let lines = vec!["reboot: Power down".to_string()];
         let s = state(SandboxState::Stopped, Some(0), None);
         assert!(matches!(
-            status(Some(&s), None, &lines, true),
+            status(Some(&s), None, &lines, true, false),
             PaneStatus::Stopped {
                 failed: false,
                 reason: None,
                 ..
             }
+        ));
+    }
+
+    /// A stop the app asked for that the supervisor escalated to a kill
+    /// (or a Kill): exit 137 / 143, even an `error` state, with the VM's
+    /// last lines in the log, is a plain stop, never "the VM exited (code
+    /// 137)". A recorded start failure still counts. Unrequested exits keep
+    /// the rule.
+    #[test]
+    fn a_requested_stop_that_ends_in_a_kill_is_not_failed() {
+        let lines = vec!["reboot: Power down".to_string()];
+        for code in [137, 143] {
+            let s = state(SandboxState::Stopped, Some(code), None);
+            assert_eq!(
+                status(Some(&s), None, &lines, true, true),
+                PaneStatus::Stopped {
+                    code: Some(code),
+                    failed: false,
+                    reason: None,
+                    startable: true,
+                }
+            );
+            // Unrequested: as before, failed with the VM's lines.
+            assert!(matches!(
+                status(Some(&s), None, &lines, true, false),
+                PaneStatus::Stopped {
+                    failed: true,
+                    reason: Some(_),
+                    ..
+                }
+            ));
+        }
+        let errored = state(SandboxState::Error, Some(137), None);
+        assert!(matches!(
+            status(Some(&errored), None, &lines, true, true),
+            PaneStatus::Stopped {
+                failed: false,
+                reason: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            status(Some(&errored), None, &[], true, false),
+            PaneStatus::Stopped { failed: true, .. }
+        ));
+        let recorded = state(
+            SandboxState::Error,
+            Some(1),
+            Some(StartFailure {
+                phase: "guest".into(),
+                reason: "the guest agent never answered".into(),
+            }),
+        );
+        assert!(matches!(
+            status(Some(&recorded), None, &lines, true, true),
+            PaneStatus::Stopped {
+                failed: true,
+                reason: Some(_),
+                ..
+            }
+        ));
+    }
+
+    /// The wait a requested stop uses reads the state the same way.
+    #[test]
+    fn the_wait_after_a_requested_stop_is_not_failed() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("box");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("state.json"),
+            serde_json::to_string(&state(SandboxState::Error, Some(137), None)).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            wait_stopped(root.path(), "box", Duration::from_millis(100), true),
+            Some(PaneStatus::Stopped {
+                failed: false,
+                reason: None,
+                ..
+            })
+        ));
+        assert!(matches!(
+            status_if_stopped(root.path(), "box", false),
+            Some(PaneStatus::Stopped { failed: true, .. })
         ));
     }
 
@@ -476,17 +577,17 @@ mod tests {
             serde_json::to_string(&live).unwrap(),
         )
         .unwrap();
-        assert_eq!(status_if_stopped(root.path(), "live"), None);
+        assert_eq!(status_if_stopped(root.path(), "live", false), None);
 
         let PaneStatus::Stopped { failed, reason, .. } =
-            status_if_stopped(root.path(), "gone").unwrap()
+            status_if_stopped(root.path(), "gone", false).unwrap()
         else {
             panic!("not stopped");
         };
         assert!(failed);
         assert_eq!(reason.as_deref(), Some("gone no longer exists."));
         assert!(matches!(
-            status_if_stopped(root.path(), "gone"),
+            status_if_stopped(root.path(), "gone", false),
             Some(PaneStatus::Stopped {
                 startable: false,
                 ..
@@ -500,7 +601,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            wait_stopped(root.path(), "live", Duration::from_millis(500)),
+            wait_stopped(root.path(), "live", Duration::from_millis(500), false),
             Some(PaneStatus::Stopped { failed: false, .. })
         ));
     }

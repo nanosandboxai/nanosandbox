@@ -1656,8 +1656,14 @@ seconds); a pane that is `Stopping` is never set to `Error` or `Exited` by
 that end (`pty::session_end`), and its terminal's last line is a plain
 "[sandbox stopped]". Once the sandbox has stopped (waited for up to 30 s,
 `REQUESTED_STOP_GRACE`) the pane is `Stopped` — **Stopped**, or **Failed**
-only when `state.json` records a failure or a non-zero exit; a sandbox still
-stopping after 30 s says so. A stop request that fails gives the panes their
+only when `state.json` records a start failure: the exit a requested stop
+causes (137 / 143 when it ends in a kill, an `error` state) is not a failure
+and quotes no VM lines (`stopped::status` with `requested`; an unrequested
+exit keeps the rule above); a sandbox still stopping after 30 s says so.
+`/restart` (and Restart in the panel menu) is not handled this way: the
+sandbox does not end stopped, so waiting for a stop would show *Stopped* for
+a sandbox that is starting again; its stream's end still takes the
+unrequested path. A stop request that fails gives the panes their
 status back (or `Stopped`, when the sandbox did stop) and the error is
 reported as before. Any other stream end without an exit status (the
 sandbox stopped from the TUI or CLI, or crashed) waits up to 5 s

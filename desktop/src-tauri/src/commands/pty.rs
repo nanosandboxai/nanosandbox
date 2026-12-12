@@ -359,12 +359,14 @@ fn open_blocking(
         Ok(_) => PaneStatus::Connected,
         // A sandbox that is not running shows what happened (Start, not a
         // terminal error line); any other failure stays an error.
-        Err(e) => {
-            crate::stopped::status_if_stopped(&nanosb_host::supervisor::sandboxes_root(), &sandbox)
-                .unwrap_or_else(|| PaneStatus::Error {
-                    msg: e.message.clone(),
-                })
-        }
+        Err(e) => crate::stopped::status_if_stopped(
+            &nanosb_host::supervisor::sandboxes_root(),
+            &sandbox,
+            false,
+        )
+        .unwrap_or_else(|| PaneStatus::Error {
+            msg: e.message.clone(),
+        }),
     };
     workspace::report_open_status(&app, pane_id, status);
     res
@@ -517,6 +519,7 @@ fn open_session(
                         &nanosb_host::supervisor::sandboxes_root(),
                         &sandbox,
                         grace,
+                        false,
                     );
                     exit.stopped = stopped.is_some();
                     // Reopened meanwhile (`/reconnect`): the new session
