@@ -295,3 +295,45 @@ test("the_state_view_is_one_column_with_its_log", async ({ page }) => {
   // The log scrolls inside its box, never wider than the column.
   expect(await view.locator(".bootlog").evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
 });
+
+// Stop from the sandbox panel: the pane says Stopping, then Stopped, never
+// Failed, though its terminal's stream ends before the sandbox has stopped
+// (as the core reports it: Stopping, the stream's end, then Stopped).
+test("stop_never_shows_the_pane_as_failed", async ({ page }) => {
+  await openScreen(page, "ws");
+  const ws = page.locator("nsb-workspace");
+  const pane = ws.locator('nsb-pane[aria-label^="claude"]');
+  await expect(pane.locator(".xterm")).toBeVisible();
+  // Every chip and headline the pane shows, sampled each frame.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { __seen: string[] }).__seen = seen;
+    const deep = (root: Document | ShadowRoot, sel: string): Element[] => {
+      const out = [...root.querySelectorAll(sel)];
+      for (const el of root.querySelectorAll("*")) if (el.shadowRoot) out.push(...deep(el.shadowRoot, sel));
+      return out;
+    };
+    const sample = () => {
+      const p = deep(document, 'nsb-pane[aria-label^="claude"]')[0];
+      for (const el of p?.shadowRoot?.querySelectorAll(".ph .chip.state, .startup .head") ?? []) {
+        const t = el.textContent?.trim() ?? "";
+        if (t && seen.at(-1) !== t) seen.push(t);
+      }
+      requestAnimationFrame(sample);
+    };
+    sample();
+  });
+  await ws.locator("nsb-ws-drawer").getByRole("button", { name: /^More actions for / }).click();
+  await page.getByRole("menuitem", { name: "Stop" }).click();
+  await ws.locator('nsb-dialog.confirm[heading="Stop claude-a3f9c1?"]').getByRole("button", { name: "Stop" }).click();
+  await expect(pane.locator(".ph .chip.state")).toHaveText("Stopping");
+  await expect(pane.locator(".ph .chip.state.e")).toHaveCount(0);
+  await expect(pane.locator(".startup .head")).toHaveText("Stopped");
+  // The terminal's last line is plain: no "disconnected", no error.
+  const text = () => pane.locator("nsb-terminal").evaluate((el) => (el as unknown as { bufferText(): string }).bufferText());
+  await expect.poll(text).toContain("[sandbox stopped]");
+  expect(await text()).not.toContain("disconnected");
+  const seen = await page.evaluate(() => (window as unknown as { __seen: string[] }).__seen);
+  expect(seen).not.toContain("Failed");
+  expect(seen).toEqual(expect.arrayContaining(["Stopping", "Stopped"]));
+});

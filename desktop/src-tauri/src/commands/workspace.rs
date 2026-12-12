@@ -437,6 +437,62 @@ impl Workspace {
         }
     }
 
+    /// Pane `id`'s status (`None` when the pane is gone).
+    pub fn status_of(&self, id: u32) -> Option<PaneStatus> {
+        self.lock().store.get(id).map(|p| p.status.clone())
+    }
+
+    /// A session's end ([`crate::commands::pty`]): pane `id` shows `next`
+    /// unless a stop the app asked for is under way (that stop sets what
+    /// comes next). `false` when nothing changed.
+    pub fn end_session(&self, id: u32, next: PaneStatus) -> bool {
+        match self.lock().store.get_mut(id) {
+            Some(p) if p.status != PaneStatus::Stopping => {
+                p.startup = None;
+                p.status = next;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A stop the app asked for: every pane of `sandbox` that shows its
+    /// session (not one being created or started, not one already stopped)
+    /// shows `Stopping`. Returns those panes with the status each had.
+    pub fn begin_stopping(&self, sandbox: &str) -> Vec<(u32, PaneStatus)> {
+        let mut inner = self.lock();
+        let mut changed = Vec::new();
+        for p in inner.store.panes.iter_mut() {
+            let shows_session = p.startup.is_none()
+                && !matches!(p.status, PaneStatus::Stopped { .. } | PaneStatus::Stopping);
+            if p.sandbox == sandbox && shows_session {
+                changed.push((p.id, std::mem::replace(&mut p.status, PaneStatus::Stopping)));
+            }
+        }
+        changed
+    }
+
+    /// The stop of `panes` ([`Workspace::begin_stopping`]) ended: each pane
+    /// still `Stopping` shows `next(its earlier status)`. `true` when any
+    /// changed.
+    pub fn end_stopping(
+        &self,
+        panes: &[(u32, PaneStatus)],
+        next: impl Fn(&PaneStatus) -> PaneStatus,
+    ) -> bool {
+        let mut inner = self.lock();
+        let mut changed = false;
+        for (id, before) in panes {
+            if let Some(p) = inner.store.get_mut(*id) {
+                if p.status == PaneStatus::Stopping {
+                    p.status = next(before);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     /// Show `startup` on creating pane `id`: `Loading` at its active step.
     pub fn set_startup(&self, id: u32, startup: crate::startup::StartupProgress) -> bool {
         match self.lock().store.get_mut(id) {
@@ -2109,7 +2165,13 @@ pub async fn pane_kill(app: AppHandle, id: u32) -> Result<PaneKilled, ApiError> 
     blocking(move || {
         let status = super::sandboxes::current_status(&app)?;
         let killer = ProtocolKiller::new(status.helper_socket);
-        let (sandbox, teardown) = app.state::<Workspace>().kill_pane(id, &killer)?;
+        let ws = app.state::<Workspace>();
+        let name = ws.sandbox_of(id)?;
+        // Its panes show Stopping meanwhile (this one goes with the kill).
+        let ((sandbox, teardown), mut others) =
+            super::sandboxes::requested_stop(&app, &name, || ws.kill_pane(id, &killer))?;
+        others.retain(|(pane, _)| *pane != id);
+        super::sandboxes::settle_in_background(&app, &sandbox, others);
         if killer.forced() {
             super::app::notify(&app, crate::force_stop::forced_notice(&sandbox));
         }

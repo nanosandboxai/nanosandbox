@@ -405,7 +405,10 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     let killer = ProtocolKiller::new(status.helper_socket.clone());
     match &pane {
         Some(p) => {
-            let (_, notes) = ws.stop_for_recreate(p.id, &killer)?;
+            // The pane shows Stopping until it is created again.
+            let ((_, notes), _) = super::sandboxes::requested_stop(app, sandbox, || {
+                ws.stop_for_recreate(p.id, &killer)
+            })?;
             if let Some(notice) = recreate_saved_notice(sandbox, &notes) {
                 super::app::notify(app, notice);
             }

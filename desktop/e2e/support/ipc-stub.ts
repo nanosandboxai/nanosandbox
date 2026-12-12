@@ -23,6 +23,7 @@ import type { FileDiff } from "../../src/ipc/bindings/FileDiff";
 import type { McpServer } from "../../src/ipc/bindings/McpServer";
 import type { MetricsEvent } from "../../src/ipc/bindings/MetricsEvent";
 import type { Pane } from "../../src/ipc/bindings/Pane";
+import type { PtyExit } from "../../src/ipc/bindings/PtyExit";
 import type { PaneKilled } from "../../src/ipc/bindings/PaneKilled";
 import type { SandboxRow } from "../../src/ipc/bindings/SandboxRow";
 import type { WorkspaceSnapshot } from "../../src/ipc/bindings/WorkspaceSnapshot";
@@ -31,7 +32,7 @@ import type { NewAgentReq } from "../../src/ipc/bindings/NewAgentReq";
 import type { PaletteItem } from "../../src/ipc/bindings/PaletteItem";
 import type { LogLineDto } from "../../src/ipc/bindings/LogLineDto";
 import type { RecentProject as RecentProjectEntry } from "../../src/ipc/bindings/RecentProject";
-import { METRICS_EVENT, WORKSPACE_EVENT } from "../../src/ipc/client";
+import { METRICS_EVENT, PTY_EXIT_EVENT, WORKSPACE_EVENT } from "../../src/ipc/client";
 import { VolumesStub, drawerHandle, stalledPull } from "./stub-drawer";
 import { stubCommand, stubConfirm } from "./stub-commands";
 import type { ConfirmAction } from "../../src/ipc/bindings/ConfirmAction";
@@ -589,6 +590,21 @@ class StubBackend {
     return null;
   }
 
+  /**
+   * A Stop the app asked for, in the core's order: the sandbox's panes show
+   * `Stopping`, their terminal's stream ends (without an exit status, as a
+   * stopping VM drops it), and only once the supervisor has finished do
+   * they show `Stopped` (stopped.rs `requested_stop`, pty.rs `session_end`).
+   */
+  private async stopPanes(sandbox: string): Promise<void> {
+    const ids = this.snap.panes.filter((p) => p.sandbox === sandbox && p.status.kind === "Connected").map((p) => p.id);
+    for (const id of ids) await this.updatePane(id, { status: { kind: "Stopping" } });
+    await delay(100);
+    for (const id of ids) await emit<PtyExit>(PTY_EXIT_EVENT, { pane_id: id, code: null, error: "stream closed", bytes: 0, stopped: true });
+    await delay(600);
+    for (const id of ids) await this.updatePane(id, { status: { kind: "Stopped", code: 0, failed: false, reason: null, startable: true } });
+  }
+
   private readonly creating = new Set<number>();
   /** The sandbox of each pane the stub created (`pane_env_list` / `pane_env_set`). */
   private readonly envs = new Map<number, string>();
@@ -677,6 +693,7 @@ class StubBackend {
         }
         if (args.action === "stop") {
           this.rows = this.rows.map((r): SandboxRow => (r.name === args.name ? { ...r, state: "stopped", exit_code: 0 } : r));
+          void this.stopPanes(String(args.name));
         }
         // Remove takes the row away (e2e/confirms.spec.ts); the core stops a
         // running one and waits for it first (`sandbox_stop_and_remove`).

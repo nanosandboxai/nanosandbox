@@ -1646,6 +1646,25 @@ Start action when Start is offered. Reconnect stays for a running sandbox whose 
 A restored pane on a stopped sandbox never opens its terminal, so nothing
 reconnects in a loop.
 
+**Stopping.** A stop the app asks for — Stop (the sandbox panel's menu, the
+Sandboxes page, `/stop`), Kill (`/kill`, the pane's Kill), Remove and
+*Apply and recreate* — first sets the sandbox's panes to `Stopping`
+(`stopped::requested_stop`): the chip says **Stopping** (no error colour), the
+terminal stays as it was. The session's stream then ends while the
+supervisor still tears the VM down (its network and disk take a few
+seconds); a pane that is `Stopping` is never set to `Error` or `Exited` by
+that end (`pty::session_end`), and its terminal's last line is a plain
+"[sandbox stopped]". Once the sandbox has stopped (waited for up to 30 s,
+`REQUESTED_STOP_GRACE`) the pane is `Stopped` — **Stopped**, or **Failed**
+only when `state.json` records a failure or a non-zero exit; a sandbox still
+stopping after 30 s says so. A stop request that fails gives the panes their
+status back (or `Stopped`, when the sandbox did stop) and the error is
+reported as before. Any other stream end without an exit status (the
+sandbox stopped from the TUI or CLI, or crashed) waits up to 5 s
+(`STOP_GRACE`) for the sandbox before it reports anything: a sandbox that
+stopped shows **Stopped** directly, and only one still running after that
+is a dropped terminal (**Failed** / **Disconnected**, with Reconnect).
+
 **Start** (`pane_start`, `desktop/src-tauri/src/commands/start.rs`) starts
 the sandbox again through the existing restart path (the helper starts a
 stopped sandbox from its `deploy.json`; `Restart` with its mount check). The
@@ -1658,7 +1677,7 @@ keeps the pane `Stopped` (failed, the reason) with Start still offered, and
 sends one "Could not start <sandbox>" notification.
 
 The header chip always has short state words — **Starting**, **Live**,
-**Exited 3**, **Disconnected**, **Failed**, **Stopped** — and never shrinks;
+**Exited 3**, **Disconnected**, **Failed**, **Stopping**, **Stopped** — and never shrinks;
 the detail is in the body and the chip's tooltip, never a cut-off message.
 
 ## Import sandbox.yml

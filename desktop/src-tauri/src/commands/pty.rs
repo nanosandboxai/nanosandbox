@@ -58,6 +58,9 @@ pub struct PtyExit {
     pub error: Option<String>,
     #[ts(type = "number")]
     pub bytes: u64,
+    /// The session ended because its sandbox stopped (or a stop the app
+    /// asked for is under way), not because the terminal was lost.
+    pub stopped: bool,
 }
 
 /// The [`PtyExit`] for a finished bridge run. A stream error wins over the
@@ -79,6 +82,7 @@ pub fn exit_event(
         code,
         error: error.or(writer_failure),
         bytes,
+        stopped: false,
     }
 }
 
@@ -401,6 +405,37 @@ pub fn exit_status(exit: &PtyExit) -> PaneStatus {
     }
 }
 
+/// What a session's reader does when its stream ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionEnd {
+    /// A stop the app asked for is under way (the pane is `Stopping`): the
+    /// stop sets what comes next; the end is not reported as a status.
+    StopRequested,
+    /// The process exited with a status: report it now.
+    Report(PaneStatus),
+    /// The stream ended without an exit status: wait this long for the
+    /// sandbox to stop ([`ended_status`]) before calling it a lost terminal.
+    AwaitStop(std::time::Duration),
+}
+
+/// How a session that ended in `exit` is handled, its pane showing
+/// `current` (`None`: the pane is gone).
+pub fn session_end(current: Option<&PaneStatus>, exit: &PtyExit) -> SessionEnd {
+    if current == Some(&PaneStatus::Stopping) {
+        return SessionEnd::StopRequested;
+    }
+    match exit.code {
+        Some(_) => SessionEnd::Report(exit_status(exit)),
+        None => SessionEnd::AwaitStop(crate::stopped::STOP_GRACE),
+    }
+}
+
+/// The status of a session that ended without an exit status: `stopped`
+/// once its sandbox has stopped, else the lost terminal ([`exit_status`]).
+pub fn ended_status(exit: &PtyExit, stopped: Option<PaneStatus>) -> PaneStatus {
+    stopped.unwrap_or_else(|| exit_status(exit))
+}
+
 fn open_session(
     app: AppHandle,
     pane_id: u32,
@@ -465,28 +500,45 @@ fn open_session(
             {
                 return;
             }
-            let exit = exit_event(pane_id, end, failure.take(), bridge.stats().sent);
-            let status = exit_status(&exit);
-            workspace::report_status(&app_for_thread, pane_id, status.clone());
+            let mut exit = exit_event(pane_id, end, failure.take(), bridge.stats().sent);
+            let ws = app_for_thread.state::<workspace::Workspace>();
+            let status = match session_end(ws.status_of(pane_id).as_ref(), &exit) {
+                SessionEnd::StopRequested => {
+                    exit.stopped = true;
+                    None
+                }
+                SessionEnd::Report(status) => Some(status),
+                // A stream that ended without an exit status may mean the
+                // sandbox is stopping (from the TUI or CLI, or it crashed):
+                // once it has, the pane shows that (Start), never the lost
+                // stream as a failure first.
+                SessionEnd::AwaitStop(grace) => {
+                    let stopped = crate::stopped::wait_stopped(
+                        &nanosb_host::supervisor::sandboxes_root(),
+                        &sandbox,
+                        grace,
+                    );
+                    exit.stopped = stopped.is_some();
+                    // Reopened meanwhile (`/reconnect`): the new session
+                    // owns the pane and its terminal; this end is stale.
+                    if app_for_thread
+                        .state::<PtyPanes>()
+                        .lock()
+                        .contains_key(&pane_id)
+                    {
+                        return;
+                    }
+                    Some(ended_status(&exit, stopped))
+                }
+            };
+            // Not over a stop the app asked for meanwhile (it sets what comes next).
+            if let Some(status) = status {
+                if ws.end_session(pane_id, status) {
+                    workspace::emit(&app_for_thread);
+                }
+            }
             if let Err(e) = app_for_thread.emit(PTY_EXIT_EVENT, &exit) {
                 eprintln!("nanosb-desktop: failed to emit {PTY_EXIT_EVENT}: {e}");
-            }
-            // A stream that ended without an exit status (or in an error)
-            // may mean the sandbox stopped: once it has, the pane shows
-            // that (Start), unless something else changed it meanwhile.
-            if exit.code.is_none() {
-                if let Some(stopped) = crate::stopped::wait_stopped(
-                    &nanosb_host::supervisor::sandboxes_root(),
-                    &sandbox,
-                    crate::stopped::STOP_GRACE,
-                ) {
-                    if app_for_thread
-                        .state::<workspace::Workspace>()
-                        .replace_status(pane_id, &status, stopped)
-                    {
-                        workspace::emit(&app_for_thread);
-                    }
-                }
             }
         });
     if let Err(e) = spawned {
@@ -709,6 +761,7 @@ mod tests {
                 code: None,
                 error: Some("terminal input failed: broken pipe".into()),
                 bytes: 1234,
+                stopped: false,
             }
         );
         // A stream error wins over the writer's (it is the root cause).
@@ -726,6 +779,109 @@ mod tests {
         // Bridge failure (flusher panic) is an error too.
         let exit = exit_event(4, Err("pty flusher panicked".into()), None, 0);
         assert_eq!(exit.error.as_deref(), Some("pty flusher panicked"));
+    }
+
+    fn lost(error: Option<&str>) -> PtyExit {
+        PtyExit {
+            pane_id: 1,
+            code: None,
+            error: error.map(String::from),
+            bytes: 0,
+            stopped: false,
+        }
+    }
+
+    fn plain_stop() -> PaneStatus {
+        PaneStatus::Stopped {
+            code: Some(0),
+            failed: false,
+            reason: None,
+            startable: true,
+        }
+    }
+
+    /// A stop the app asked for (Stop, Kill, Remove, Recreate) set the pane
+    /// `Stopping`: the stream's end, with or without an error or a code,
+    /// leaves it so (the stop resolves it), never `Error` / `Exited`.
+    #[test]
+    fn a_stream_end_during_a_requested_stop_leaves_the_pane_stopping() {
+        let stopping = PaneStatus::Stopping;
+        assert_eq!(
+            session_end(Some(&stopping), &lost(Some("stream closed"))),
+            SessionEnd::StopRequested
+        );
+        assert_eq!(
+            session_end(Some(&stopping), &lost(None)),
+            SessionEnd::StopRequested
+        );
+        let mut coded = lost(None);
+        coded.code = Some(137);
+        assert_eq!(
+            session_end(Some(&stopping), &coded),
+            SessionEnd::StopRequested
+        );
+    }
+
+    /// Any other end without an exit status (stopped from the TUI or CLI,
+    /// crashed, or a dropped terminal): the sandbox is waited for first, so
+    /// one that is stopping shows `Stopped` directly; only one still
+    /// running after the grace is a dropped terminal (`Error` / `Exited`).
+    #[test]
+    fn an_unrequested_end_waits_for_the_sandbox_before_an_error() {
+        let live = PaneStatus::Connected;
+        let exit = lost(Some("stream closed"));
+        assert_eq!(
+            session_end(Some(&live), &exit),
+            SessionEnd::AwaitStop(crate::stopped::STOP_GRACE)
+        );
+        assert_eq!(
+            session_end(Some(&live), &lost(None)),
+            SessionEnd::AwaitStop(crate::stopped::STOP_GRACE)
+        );
+        // Stopped within the grace: Stopped, never the stream's error.
+        assert_eq!(ended_status(&exit, Some(plain_stop())), plain_stop());
+        // Still running after it: the dropped terminal.
+        assert_eq!(
+            ended_status(&exit, None),
+            PaneStatus::Error {
+                msg: "stream closed".into()
+            }
+        );
+        assert_eq!(
+            ended_status(&lost(None), None),
+            PaneStatus::Exited { code: None }
+        );
+    }
+
+    #[test]
+    fn an_exit_status_is_reported_at_once() {
+        let mut exit = lost(None);
+        exit.code = Some(3);
+        assert_eq!(
+            session_end(Some(&PaneStatus::Connected), &exit),
+            SessionEnd::Report(PaneStatus::Exited { code: Some(3) })
+        );
+        // A pane that is gone gets nothing to wait for either.
+        assert_eq!(
+            session_end(None, &exit),
+            SessionEnd::Report(PaneStatus::Exited { code: Some(3) })
+        );
+    }
+
+    /// The session's end never replaces a stop in progress (a Stop clicked
+    /// while the reader waited) and is not reported over a newer session.
+    #[test]
+    fn a_session_end_does_not_replace_a_stop_in_progress() {
+        use crate::store::NewPane;
+        let ws = workspace::Workspace::default();
+        let id = ws.add(NewPane::default(), None);
+        ws.set_status(id, PaneStatus::Stopping);
+        assert!(!ws.end_session(id, PaneStatus::Exited { code: None }));
+        assert_eq!(ws.snapshot().panes[0].status, PaneStatus::Stopping);
+        ws.set_status(id, PaneStatus::Connected);
+        assert!(ws.end_session(id, plain_stop()));
+        assert_eq!(ws.snapshot().panes[0].status, plain_stop());
+        assert!(!ws.end_session(99, plain_stop()), "unknown pane");
     }
 
     #[test]

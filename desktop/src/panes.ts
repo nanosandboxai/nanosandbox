@@ -5,7 +5,7 @@ import type { StartupStep } from "./ipc/bindings/StartupStep";
 
 /**
  * The header chip's short state words: "Starting", "Live", "Exited 3",
- * "Disconnected", "Failed", "Stopped". Never a message: the detail goes
+ * "Disconnected", "Failed", "Stopping", "Stopped". Never a message: the detail goes
  * in the body and the chip's tooltip ({@link paneStatusDetail}).
  */
 export function paneStatusText(status: PaneStatus): string {
@@ -18,6 +18,8 @@ export function paneStatusText(status: PaneStatus): string {
       return status.code !== null ? `Exited ${status.code}` : "Disconnected";
     case "Error":
       return "Failed";
+    case "Stopping":
+      return "Stopping";
     case "Stopped":
       return status.failed ? "Failed" : "Stopped";
   }
@@ -34,6 +36,8 @@ export function paneStatusDetail(status: PaneStatus): string {
       return status.code !== null ? `The session exited with code ${status.code}` : "The terminal lost its session";
     case "Error":
       return status.msg;
+    case "Stopping":
+      return "The sandbox is stopping";
     case "Stopped":
       return status.reason ?? (status.code !== null ? `The sandbox stopped (exit code ${status.code})` : "The sandbox stopped");
   }
@@ -62,6 +66,7 @@ export function canOpenTerminal(status: PaneStatus): boolean {
     case "Loading":
       return status.step === ATTACH_STEP || status.step === REATTACH_STEP;
     case "Exited":
+    case "Stopping":
     case "Stopped":
       return false;
     case "Connected":
@@ -82,7 +87,7 @@ export function isAttaching(status: PaneStatus): boolean {
  * is still being created.
  */
 export function canFollowLogs(status: PaneStatus): boolean {
-  if (status.kind === "Stopped") return false;
+  if (status.kind === "Stopped" || status.kind === "Stopping") return false;
   return status.kind !== "Loading" || isAttaching(status);
 }
 
@@ -97,6 +102,8 @@ export function statusDot(status: PaneStatus): string {
       return "i";
     case "Error":
       return "e";
+    case "Stopping":
+      return "w";
     case "Stopped":
       return status.failed ? "e" : "i";
   }

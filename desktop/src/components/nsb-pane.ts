@@ -727,7 +727,7 @@ export class NsbPane extends LitElement {
     // A headless pane shows its exit in the output; an interactive one in the header.
     const failed = pane.status.kind === "Error" || (pane.status.kind === "Stopped" && pane.status.failed);
     const status =
-      pane.status.kind === "Error" || pane.status.kind === "Stopped" || (pane.status.kind === "Exited" && !headless)
+      pane.status.kind === "Error" || pane.status.kind === "Stopping" || pane.status.kind === "Stopped" || (pane.status.kind === "Exited" && !headless)
         ? html`<span class="chip state ${failed ? "e" : ""}" title=${paneStatusDetail(pane.status)}>${paneStatusText(pane.status)}</span>`
         : nothing;
     return html`

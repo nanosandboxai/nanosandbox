@@ -51,6 +51,10 @@ pub enum PaneStatus {
     Error {
         msg: String,
     },
+    /// A stop the app asked for (Stop, Kill, Remove, Recreate, `/stop`,
+    /// `/kill`) is under way: its session's end is not an error, and the
+    /// stop sets what comes next ([`crate::stopped::requested_stop`]).
+    Stopping,
     /// The pane's sandbox is not running (stopped, failed, or gone): the
     /// pane shows what happened and offers Start, not Reconnect
     /// ([`crate::stopped`]). `failed`: it ended in an error; `reason`: why,

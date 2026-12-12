@@ -153,8 +153,16 @@ pub(crate) fn run_action(
         Ok(())
     };
     match action {
-        SandboxAction::Stop => stop_or_force(sb.stop(false))?,
-        SandboxAction::Kill => stop_or_force(sb.kill())?,
+        // The panes show Stopping, then Stopped once it has (not the
+        // session's end as a failure).
+        SandboxAction::Stop => {
+            let ((), panes) = requested_stop(app, name, || stop_or_force(sb.stop(false)))?;
+            settle_in_background(app, name, panes);
+        }
+        SandboxAction::Kill => {
+            let ((), panes) = requested_stop(app, name, || stop_or_force(sb.kill()))?;
+            settle_in_background(app, name, panes);
+        }
         SandboxAction::Pause => sb.pause()?,
         SandboxAction::Resume => sb.resume()?,
         SandboxAction::Restart => {
@@ -171,6 +179,52 @@ pub(crate) fn run_action(
     }
     app.state::<Watchers>().nudge();
     Ok(())
+}
+
+/// [`crate::stopped::requested_stop`] in the app: the UI is told of each
+/// change; a failed `stop` leaves the panes as they were (or `Stopped`
+/// when the sandbox did stop).
+pub(crate) fn requested_stop<T>(
+    app: &AppHandle,
+    name: &str,
+    stop: impl FnOnce() -> Result<T, ApiError>,
+) -> Result<(T, Vec<(u32, crate::store::PaneStatus)>), ApiError> {
+    let ws = app.state::<crate::commands::workspace::Workspace>();
+    crate::stopped::requested_stop(&ws, name, &|| super::workspace::emit(app), stop, || {
+        crate::stopped::status_if_stopped(&nanosb_host::supervisor::sandboxes_root(), name)
+    })
+}
+
+/// A requested stop of `name` was sent: wait for it in the background (up to
+/// [`crate::stopped::REQUESTED_STOP_GRACE`]) and [`crate::stopped::settle`]
+/// its `panes`.
+pub(crate) fn settle_in_background(
+    app: &AppHandle,
+    name: &str,
+    panes: Vec<(u32, crate::store::PaneStatus)>,
+) {
+    if panes.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    let name = name.to_string();
+    let thread_name = format!("stop-wait-{name}");
+    let spawned = std::thread::Builder::new()
+        .name(thread_name)
+        .spawn(move || {
+            let stopped = crate::stopped::wait_stopped(
+                &nanosb_host::supervisor::sandboxes_root(),
+                &name,
+                crate::stopped::REQUESTED_STOP_GRACE,
+            );
+            let ws = app.state::<crate::commands::workspace::Workspace>();
+            if crate::stopped::settle(&ws, &name, &panes, stopped) {
+                super::workspace::emit(&app);
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("nanosb-desktop: cannot wait for a sandbox to stop: {e}");
+    }
 }
 
 /// Stop `name` (unless stopped) and wait for it, save its project work (a
@@ -225,7 +279,10 @@ pub(crate) fn remove_sandbox(
         client,
         forced: std::cell::Cell::new(false),
     };
-    let removed = stop_and_remove(&ops, name, STOP_WAIT, &mut save);
+    // Its panes show Stopping meanwhile (they go once it is removed).
+    let removed = requested_stop(app, name, || {
+        stop_and_remove(&ops, name, STOP_WAIT, &mut save)
+    });
     if ops.forced.get() {
         super::app::notify(app, crate::force_stop::forced_notice(name));
     }

@@ -70,7 +70,7 @@ vi.mock("@tauri-apps/plugin-opener", () => ({
 const ipc = vi.hoisted(() => ({
   opened: [] as { paneId: number; sandbox: string; cols: number; rows: number }[],
   onData: null as ((b: Uint8Array) => void) | null,
-  onExit: null as ((e: { pane_id: number; code: number | null; error: string | null; bytes: number }) => void) | null,
+  onExit: null as ((e: PtyExit) => void) | null,
   inputs: [] as number[][],
   resizes: [] as [number, number][],
   acks: [] as number[],
@@ -286,14 +286,14 @@ describe("nsb-terminal", () => {
     ipc.closed = [];
     const el = await mountPane();
     const paneId = ipc.opened.at(-1)?.paneId ?? -1;
-    ipc.onExit?.({ pane_id: paneId + 1000, code: 1, error: null, bytes: 0 }); // another pane: ignored
+    ipc.onExit?.({ pane_id: paneId + 1000, code: 1, error: null, bytes: 0, stopped: false }); // another pane: ignored
     el.remove();
     await tick();
     expect(ipc.closed).toEqual([paneId]);
 
     const el2 = await mountPane();
     const id2 = ipc.opened.at(-1)?.paneId ?? -1;
-    ipc.onExit?.({ pane_id: id2, code: 3, error: null, bytes: 0 });
+    ipc.onExit?.({ pane_id: id2, code: 3, error: null, bytes: 0, stopped: false });
     expect(writtenText()).toContain("[process exited with code 3]");
     el2.remove();
     await tick();
@@ -362,7 +362,7 @@ describe("nsb-terminal", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const el = await mountPane();
     const paneId = ipc.opened.at(-1)?.paneId ?? -1;
-    ipc.onExit?.({ pane_id: paneId, code: 0, error: null, bytes: 0 });
+    ipc.onExit?.({ pane_id: paneId, code: 0, error: null, bytes: 0, stopped: false });
     release();
     ipc.gate = null;
     await tick();
@@ -382,7 +382,7 @@ describe("nsb-terminal", () => {
     const el = await mountPane();
     const paneId = ipc.opened.at(-1)?.paneId ?? -1;
     feed(enc.encode("12345"));
-    ipc.onExit?.({ pane_id: paneId, code: 7, error: null, bytes: 10 });
+    ipc.onExit?.({ pane_id: paneId, code: 7, error: null, bytes: 10, stopped: false });
     expect(writtenText()).not.toContain("[process");
     feed(enc.encode("67890"));
     expect(writtenText()).toMatch(/1234567890\r\n.*\[process exited with code 7\]/);
@@ -393,8 +393,24 @@ describe("nsb-terminal", () => {
   it("a_writer_failure_is_shown_in_the_exit_line", async () => {
     const el = await mountPane();
     const paneId = ipc.opened.at(-1)?.paneId ?? -1;
-    ipc.onExit?.({ pane_id: paneId, code: null, error: "terminal input failed: broken pipe", bytes: 0 });
+    ipc.onExit?.({ pane_id: paneId, code: null, error: "terminal input failed: broken pipe", bytes: 0, stopped: false });
     expect(writtenText()).toContain("[process disconnected: terminal input failed: broken pipe]");
+    el.remove();
+  });
+
+  // A session ended by its sandbox's stop (asked by the app, or seen by the
+  // core): a plain line, no error, and nothing to reconnect.
+  it("a_stopped_sandbox_ends_the_session_with_a_plain_line", async () => {
+    const el = await mountPane();
+    const paneId = ipc.opened.at(-1)?.paneId ?? -1;
+    const opens = () => ipc.opened.filter((o) => o.paneId === paneId).length;
+    ipc.onExit?.({ pane_id: paneId, code: null, error: "stream closed", bytes: 0, stopped: true });
+    expect(writtenText()).toContain("[sandbox stopped]");
+    expect(writtenText()).not.toContain("disconnected");
+    expect(writtenText()).not.toContain("stream closed");
+    window.dispatchEvent(new Event("nsb-runtime-restarted"));
+    await tick();
+    expect(opens()).toBe(1);
     el.remove();
   });
 
@@ -403,12 +419,12 @@ describe("nsb-terminal", () => {
     const paneId = ipc.opened.at(-1)?.paneId ?? -1;
     const opens = () => ipc.opened.filter((o) => o.paneId === paneId).length;
     // A clean exit is not reopened.
-    ipc.onExit?.({ pane_id: paneId, code: 0, error: null, bytes: 0 });
+    ipc.onExit?.({ pane_id: paneId, code: 0, error: null, bytes: 0, stopped: false });
     window.dispatchEvent(new Event("nsb-runtime-restarted"));
     await tick();
     expect(opens()).toBe(1);
     // A stream lost without an exit status is.
-    ipc.onExit?.({ pane_id: paneId, code: null, error: "connection reset by peer", bytes: 0 });
+    ipc.onExit?.({ pane_id: paneId, code: null, error: "connection reset by peer", bytes: 0, stopped: false });
     window.dispatchEvent(new Event("nsb-runtime-restarted"));
     await vi.waitFor(() => expect(opens()).toBe(2));
     expect(writtenText()).toContain("[reconnecting…]");

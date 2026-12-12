@@ -368,6 +368,23 @@ describe("the state view's alignment", () => {
   });
 });
 
+describe("a stop under way", () => {
+  // Stop, Kill, Remove or Recreate asked by the app: the session's end it
+  // causes is not a failure (pty.rs session_end).
+  it("shows_stopping_never_failed", async () => {
+    const el = await mount(pane({ status: { kind: "Stopping" }, startup: null }));
+    const chip = el.shadowRoot?.querySelector<HTMLElement>(".ph .chip.state");
+    expect(chip?.textContent).toBe("Stopping");
+    expect(chip?.classList.contains("e")).toBe(false);
+    expect(chip?.title).toBe("The sandbox is stopping");
+    expect(el.shadowRoot?.querySelector(".ph .dot")?.classList.contains("e")).toBe(false);
+    expect(el.shadowRoot?.textContent).not.toContain("Failed");
+    // No state view or steps over the terminal yet, and no new session.
+    expect(el.shadowRoot?.querySelector(".startup")).toBeNull();
+    expect(el.shadowRoot?.querySelector("nsb-terminal")?.active).toBe(false);
+  });
+});
+
 describe("a stopped sandbox", () => {
   const LIB = "the VM exited (code 1): Couldn't find or load libkrunfw.5.dylib; internal-boot-vm: configure_and_start_vm failed: krun_start_enter failed with code -2";
 

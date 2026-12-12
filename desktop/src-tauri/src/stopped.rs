@@ -7,7 +7,9 @@
 //! ([`crate::persist::restore_panes`]), when opening the terminal finds it
 //! not running, and when a session's stream ends because the sandbox
 //! stopped ([`crate::commands::pty`]). The pane then offers Start, not
-//! Reconnect ([`crate::commands::start`]).
+//! Reconnect ([`crate::commands::start`]). A stop the app asks for shows
+//! `Stopping` first and `Stopped` once the sandbox has stopped
+//! ([`requested_stop`], [`settle`]).
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -15,6 +17,8 @@ use std::time::{Duration, Instant};
 use nanosb_host::supervisor::client::SupervisorClient;
 use nanosb_host::supervisor::{SandboxState, SupervisorState};
 
+use crate::commands::workspace::Workspace;
+use crate::error::ApiError;
 use crate::store::PaneStatus;
 
 /// Log lines searched for the VM's last words.
@@ -25,6 +29,64 @@ const QUOTED: usize = 2;
 /// How long a session whose stream ended waits for its sandbox to stop
 /// before it is shown as a dropped terminal.
 pub const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// How long a stop the app asked for is waited for before its panes say it
+/// is still under way: a busy VM drains (and its network and disk are torn
+/// down) for longer than [`STOP_GRACE`].
+pub const REQUESTED_STOP_GRACE: Duration = Duration::from_secs(30);
+
+/// A stop the app asked for (Stop, Kill, Remove, Recreate, `/stop`,
+/// `/kill`): `sandbox`'s panes show `Stopping` ([`Workspace::begin_stopping`])
+/// and `changed` tells the UI before `stop` is sent, so the session's end it
+/// causes is never shown as a failure. If `stop` fails the panes show
+/// `stopped_now()` (the sandbox did stop) or their earlier status, and the
+/// error is returned for the caller to report. On success the panes are
+/// returned for [`settle`] (a pane that goes away with its sandbox needs
+/// none).
+pub fn requested_stop<T>(
+    ws: &Workspace,
+    sandbox: &str,
+    changed: &dyn Fn(),
+    stop: impl FnOnce() -> Result<T, ApiError>,
+    stopped_now: impl FnOnce() -> Option<PaneStatus>,
+) -> Result<(T, Vec<(u32, PaneStatus)>), ApiError> {
+    let panes = ws.begin_stopping(sandbox);
+    if !panes.is_empty() {
+        changed();
+    }
+    match stop() {
+        Ok(v) => Ok((v, panes)),
+        Err(e) => {
+            if !panes.is_empty() {
+                let now = stopped_now();
+                if ws.end_stopping(&panes, |before| {
+                    now.clone().unwrap_or_else(|| before.clone())
+                }) {
+                    changed();
+                }
+            }
+            Err(e)
+        }
+    }
+}
+
+/// A requested stop was sent and waited for: the panes still `Stopping`
+/// show `stopped` (the sandbox stopped), else that it is still stopping
+/// after [`REQUESTED_STOP_GRACE`]. `true` when any changed.
+pub fn settle(
+    ws: &Workspace,
+    sandbox: &str,
+    panes: &[(u32, PaneStatus)],
+    stopped: Option<PaneStatus>,
+) -> bool {
+    let next = stopped.unwrap_or_else(|| PaneStatus::Error {
+        msg: format!(
+            "{sandbox} is still stopping after {} s; its terminal was closed.",
+            REQUESTED_STOP_GRACE.as_secs()
+        ),
+    });
+    ws.end_stopping(panes, |_| next.clone())
+}
 
 /// The `Stopped` status for `sandbox` (under `sandboxes_root`) when it is
 /// not running; `None` while it runs (or is starting).
@@ -151,7 +213,11 @@ pub fn vm_line(log_line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::workspace::Workspace;
+    use crate::error::ApiError;
+    use crate::store::NewPane;
     use nanosb_host::supervisor::StartFailure;
+    use std::cell::Cell;
 
     fn state(
         s: SandboxState,
@@ -253,6 +319,148 @@ mod tests {
                 startable: true
             }
         );
+    }
+
+    /// The real case: the supervisor stopped the VM on request and tore it
+    /// down (`state.json` stopped, exit 0, no failure) with the VM's own
+    /// shutdown lines in its log: a plain stop, never failed.
+    #[test]
+    fn an_exit_0_with_no_failure_record_is_never_failed() {
+        let lines = vec!["reboot: Power down".to_string()];
+        let s = state(SandboxState::Stopped, Some(0), None);
+        assert!(matches!(
+            status(Some(&s), None, &lines, true),
+            PaneStatus::Stopped {
+                failed: false,
+                reason: None,
+                ..
+            }
+        ));
+    }
+
+    fn ws_with(panes: &[(&str, PaneStatus)]) -> (Workspace, Vec<u32>) {
+        let ws = Workspace::default();
+        let ids = panes
+            .iter()
+            .map(|(sandbox, status)| {
+                let id = ws.add(
+                    NewPane {
+                        sandbox: sandbox.to_string(),
+                        ..NewPane::default()
+                    },
+                    None,
+                );
+                ws.set_status(id, status.clone());
+                id
+            })
+            .collect();
+        (ws, ids)
+    }
+
+    fn status_of(ws: &Workspace, id: u32) -> PaneStatus {
+        ws.snapshot()
+            .panes
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .status
+    }
+
+    fn plain() -> PaneStatus {
+        PaneStatus::Stopped {
+            code: Some(0),
+            failed: false,
+            reason: None,
+            startable: true,
+        }
+    }
+
+    /// Stop (and Kill, Remove, Recreate, `/stop`, `/kill`): the sandbox's
+    /// panes show `Stopping` before the request is sent, and the UI is told.
+    /// A pane of another sandbox, or one already stopped, is left alone.
+    #[test]
+    fn a_requested_stop_shows_stopping_before_it_is_sent() {
+        let (ws, ids) = ws_with(&[
+            ("box", PaneStatus::Connected),
+            ("other", PaneStatus::Connected),
+            ("box", plain()),
+        ]);
+        let told = Cell::new(0);
+        let (sent, panes) = requested_stop(
+            &ws,
+            "box",
+            &|| told.set(told.get() + 1),
+            || {
+                assert_eq!(status_of(&ws, ids[0]), PaneStatus::Stopping);
+                assert_eq!(told.get(), 1, "the UI saw Stopping first");
+                Ok("sent")
+            },
+            || None,
+        )
+        .unwrap();
+        assert_eq!(sent, "sent");
+        assert_eq!(panes, vec![(ids[0], PaneStatus::Connected)]);
+        assert_eq!(status_of(&ws, ids[0]), PaneStatus::Stopping);
+        assert_eq!(status_of(&ws, ids[1]), PaneStatus::Connected);
+        assert_eq!(status_of(&ws, ids[2]), plain());
+
+        // The sandbox stopped: Stopped (as its state says), told once more.
+        assert!(settle(&ws, "box", &panes, Some(plain())));
+        assert_eq!(status_of(&ws, ids[0]), plain());
+    }
+
+    /// A stop that is still under way after the grace: the pane says so
+    /// (its terminal is gone), not a silent `Stopping` forever.
+    #[test]
+    fn a_stop_that_outlasts_the_grace_says_so() {
+        let (ws, ids) = ws_with(&[("box", PaneStatus::Connected)]);
+        let (_, panes) = requested_stop(&ws, "box", &|| {}, || Ok(()), || None).unwrap();
+        assert!(settle(&ws, "box", &panes, None));
+        let PaneStatus::Error { msg } = status_of(&ws, ids[0]) else {
+            panic!("not an error");
+        };
+        assert!(msg.contains("box is still stopping"), "{msg}");
+        // A pane changed meanwhile (closed, recreated) is not touched.
+        let (ws, ids) = ws_with(&[("box", PaneStatus::Connected)]);
+        let (_, panes) = requested_stop(&ws, "box", &|| {}, || Ok(()), || None).unwrap();
+        ws.set_status(
+            ids[0],
+            PaneStatus::Loading {
+                step: "Booting".into(),
+            },
+        );
+        assert!(!settle(&ws, "box", &panes, Some(plain())));
+        assert!(matches!(status_of(&ws, ids[0]), PaneStatus::Loading { .. }));
+    }
+
+    /// The stop request failed: the panes get their status back (the
+    /// caller reports the error), or `Stopped` when the sandbox did stop.
+    #[test]
+    fn a_failed_stop_request_restores_the_panes() {
+        let (ws, ids) = ws_with(&[("box", PaneStatus::Connected)]);
+        let told = Cell::new(0);
+        let err = requested_stop(
+            &ws,
+            "box",
+            &|| told.set(told.get() + 1),
+            || Err::<(), _>(ApiError::internal("refused")),
+            || None,
+        )
+        .unwrap_err();
+        assert_eq!(err.message, "refused");
+        assert_eq!(status_of(&ws, ids[0]), PaneStatus::Connected);
+        assert_eq!(told.get(), 2, "Stopping, then the restore");
+
+        let (ws, ids) = ws_with(&[("box", PaneStatus::Connected)]);
+        requested_stop(
+            &ws,
+            "box",
+            &|| {},
+            || Err::<(), _>(ApiError::internal("save failed")),
+            || Some(plain()),
+        )
+        .unwrap_err();
+        assert_eq!(status_of(&ws, ids[0]), plain());
     }
 
     #[test]

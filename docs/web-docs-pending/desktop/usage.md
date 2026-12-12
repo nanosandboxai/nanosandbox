@@ -314,8 +314,11 @@ reopened after it stopped — says so (*Stopped*, or *Failed* with the reason,
 centred in the pane) and offers *Start* (starts it again; the steps show as above — only when it
 can be: a sandbox whose project clone is gone is recreated instead), *Recreate*
 (when the sandbox can be recreated; asks first), *Show log* and *Close
-pane*. Its menu offers *Start* instead of *Reconnect*. The pane's header
-shows short state words only: Starting, Live, Exited, Failed, Stopped.
+pane*. Its menu offers *Start* instead of *Reconnect*. When you stop,
+kill, remove or recreate a sandbox, its pane says *Stopping* until the
+sandbox has stopped, then *Stopped*; the stop is never shown as a failure.
+The pane's header shows short state words only: Starting, Live, Exited,
+Failed, Stopping, Stopped.
 
 ## Sandboxes
 

@@ -93,6 +93,7 @@ export function panelTone(pane: Pane, row: SandboxRow | null): StatusTone {
     case "Connected":
       return "ok";
     case "Loading":
+    case "Stopping":
       return "warn";
     case "Error":
       return "error";

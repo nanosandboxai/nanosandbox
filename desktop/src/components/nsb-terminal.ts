@@ -396,7 +396,8 @@ export class NsbTerminal extends LitElement {
     if (exit.pane_id !== this.paneId) return;
     this.opened = false;
     this.exited = true;
-    this.lost = exit.code === null;
+    // A stopped sandbox has nothing to reconnect to (the pane offers Start).
+    this.lost = exit.code === null && !exit.stopped;
     this.dropPendingInput();
     this.pendingExit = exit;
     this.finishExit();
@@ -409,7 +410,8 @@ export class NsbTerminal extends LitElement {
     this.pendingExit = null;
     this.acks.flush();
     const what = exit.code !== null ? `exited with code ${exit.code}` : "disconnected";
-    this.term?.write(`\r\n\x1b[2m[process ${what}${exit.error ? `: ${exit.error}` : ""}]\x1b[0m\r\n`);
+    const line = exit.stopped ? "sandbox stopped" : `process ${what}${exit.error ? `: ${exit.error}` : ""}`;
+    this.term?.write(`\r\n\x1b[2m[${line}]\x1b[0m\r\n`);
     this.dispatchEvent(new CustomEvent<PtyExit>("nsb-pty-exit", { detail: exit, bubbles: true, composed: true }));
   }
 

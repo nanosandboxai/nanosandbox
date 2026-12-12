@@ -8,4 +8,9 @@
  * rendering everything before it (the event and the channel are not ordered
  * with each other).
  */
-export type PtyExit = { pane_id: number, code: number | null, error: string | null, bytes: number, };
+export type PtyExit = { pane_id: number, code: number | null, error: string | null, bytes: number, 
+/**
+ * The session ended because its sandbox stopped (or a stop the app
+ * asked for is under way), not because the terminal was lost.
+ */
+stopped: boolean, };
