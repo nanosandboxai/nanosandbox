@@ -170,6 +170,7 @@ impl Workspace {
             return Ok(());
         };
         if !git_dir.join("HEAD").exists() {
+            std::fs::create_dir_all(git_dir)?;
             let mut c = self.repo.git();
             c.args(["init", "-q"]);
             run(c, "snapshot init")?;

@@ -22,6 +22,12 @@ fn nanosb_bin() -> PathBuf {
     if let Some(p) = std::env::var_os("NANOSB_BIN") {
         return PathBuf::from(p);
     }
+    // Next to the helper the other live tests use.
+    if let Some(p) = std::env::var_os("NANOSB_RUNTIME_BIN") {
+        if let Some(dir) = Path::new(&p).parent() {
+            return dir.join("nanosb.exe");
+        }
+    }
     let exe = std::env::current_exe().unwrap();
     exe.parent()
         .and_then(Path::parent)
@@ -166,7 +172,9 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        let _ = nanosb(&["rm", "-f", &self.name]);
+        let _ = Command::new(nanosb_bin())
+            .args(["rm", "-f", &self.name])
+            .output();
     }
 }
 
