@@ -647,15 +647,28 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
 
     broadcast_exit(&subscribers, exit_code);
 
+    // A caller may have removed the sandbox (and a new supervisor taken the
+    // name) while this teardown ran: then the directory is no longer ours and
+    // the files below belong to the new owner.
+    let owned = owns_sandbox_dir(&sandbox_dir);
+    if !owned {
+        warn!(
+            "sandbox dir {} was taken over during teardown; leaving it alone",
+            sandbox_dir.display()
+        );
+    }
+
     // Teardown is done: only now does the control endpoint go away. The
     // accept thread still holds a handle, so remove the file explicitly.
     drop(listener);
-    let _ = std::fs::remove_file(&control_sock_path);
-    let _ = std::fs::remove_file(sandbox_dir.join("supervisor.pid"));
+    if owned {
+        let _ = std::fs::remove_file(&control_sock_path);
+        let _ = std::fs::remove_file(sandbox_dir.join("supervisor.pid"));
+    }
 
     // A failed restart leaves the real `error` state in place; do not overwrite
     // it with a `stopped` state that would hide the failure.
-    if !restart_failed {
+    if owned && !restart_failed {
         let final_state = SupervisorState {
             sandbox_name: args.sandbox_name.clone(),
             state: SandboxState::Stopped,
@@ -678,9 +691,21 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    cleanup_after_stop(&sandbox_dir, ephemeral);
+    if owned {
+        cleanup_after_stop(&sandbox_dir, ephemeral);
+    }
 
     std::process::exit(exit_code);
+}
+
+/// Whether `sandbox_dir` still belongs to this supervisor: its `state.json`
+/// exists and names no other supervisor process.
+fn owns_sandbox_dir(sandbox_dir: &Path) -> bool {
+    let me = std::process::id() as i32;
+    std::fs::read_to_string(sandbox_dir.join("state.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<SupervisorState>(&s).ok())
+        .is_some_and(|st| st.supervisor_pid.is_none_or(|pid| pid == me))
 }
 
 /// Wait until the in-guest exec agent answers on the exec socket, locking the
@@ -1513,6 +1538,31 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sandbox_dir_ownership_follows_state_json() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!owns_sandbox_dir(dir.path()), "no state: removed, not ours");
+        let mut st = SupervisorState {
+            sandbox_name: "x".into(),
+            state: SandboxState::Running,
+            pid: None,
+            exit_code: None,
+            started_at: String::new(),
+            config_hash: String::new(),
+            exited_at_ms: None,
+            supervisor_pid: Some(std::process::id() as i32),
+            exec_ready: false,
+        };
+        write_state(dir.path(), &st);
+        assert!(owns_sandbox_dir(dir.path()));
+        st.supervisor_pid = None;
+        write_state(dir.path(), &st);
+        assert!(owns_sandbox_dir(dir.path()));
+        st.supervisor_pid = Some(std::process::id() as i32 + 1);
+        write_state(dir.path(), &st);
+        assert!(!owns_sandbox_dir(dir.path()), "another supervisor took it");
+    }
 
     #[test]
     fn dir_size_sums_nested_files() {
