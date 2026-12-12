@@ -1639,19 +1639,38 @@ fn env_list(
         .collect())
 }
 
-/// `/env KEY=VALUE`'s refusal: a sandbox no longer has variables of its
-/// own (it picks store entries), so it points to the Secrets page.
-fn env_set(ws: &Workspace, id: u32, key: &str) -> ApiError {
-    if let Err(e) = ws.sandbox_of(id) {
-        return e;
-    }
-    let msg = match crate::env_vars::check_name(key) {
-        Err(why) => why,
-        Ok(()) => {
-            format!("Add {key} on the Secrets page, then pick it in the sandbox's environment")
-        }
-    };
-    ApiError::new(ApiErrorCode::Conflict, msg)
+/// `/env KEY=VALUE` in pane `id`: a Secret entry for `key` that this
+/// sandbox picks ([`crate::env_vars::SandboxEnvStore::set_own_secret`]).
+/// Applies at the next recreate.
+fn env_set(
+    ws: &Workspace,
+    store: &crate::env_vars::SandboxEnvStore,
+    settings: &crate::settings_store::SettingsStore,
+    secrets: &dyn crate::keys::SecretStore,
+    id: u32,
+    key: &str,
+    value: &str,
+) -> Result<(), ApiError> {
+    let sandbox = ws.sandbox_of(id)?;
+    store
+        .set_own_secret(settings, secrets, &sandbox, key, value)
+        .map(drop)
+}
+
+/// [`env_set`] with the app's stores; the store pages are told.
+fn env_set_in_app(app: &AppHandle, id: u32, key: &str, value: &str) -> Result<(), ApiError> {
+    let keys = app.state::<super::keys::Keys>();
+    let result = env_set(
+        &app.state::<Workspace>(),
+        &app.state::<crate::env_vars::SandboxEnvStore>(),
+        &app.state::<crate::settings_store::SettingsStore>(),
+        keys.secrets(),
+        id,
+        key,
+        value,
+    );
+    super::prefs::emit_settings(app);
+    result
 }
 
 /// The pane's `sandbox.yml` entry (needs a project).
@@ -1789,9 +1808,10 @@ fn execute(app: &AppHandle, plan: Plan) -> Result<CommandOutcome, ApiError> {
                 "No environment variables set.\nUse /env KEY=VALUE to set one.",
             ))
         }
-        Plan::Env(Some((key, _))) => {
+        Plan::Env(Some((key, value))) => {
             let id = target(ws, None)?;
-            return Err(env_set(ws, id, &key));
+            env_set_in_app(app, id, &key, &value)?;
+            message(crate::env_vars::APPLIES_ON_RECREATE)
         }
         Plan::Branches => {
             let id = target(ws, None)?;
@@ -2087,9 +2107,7 @@ pub async fn pane_env_set(
     key: String,
     value: String,
 ) -> Result<(), ApiError> {
-    // The value is not kept anywhere (see `env_set`).
-    drop(value);
-    blocking(move || Err(env_set(&app.state::<Workspace>(), id, &key))).await
+    blocking(move || env_set_in_app(&app, id, &key, &value)).await
 }
 
 #[tauri::command]
@@ -2621,11 +2639,36 @@ mod tests {
             env_list(&ws, &store, &settings, 99).unwrap_err().code,
             ApiErrorCode::NotFound
         );
-        let err = env_set(&ws, id, "TOKEN");
-        assert_eq!(err.code, ApiErrorCode::Conflict);
-        assert!(err.message.contains("Secrets page"), "{}", err.message);
-        assert!(env_set(&ws, id, "A=B").message.contains("not a valid"));
-        assert_eq!(env_set(&ws, 99, "TOKEN").code, ApiErrorCode::NotFound);
+        // `/env KEY=VALUE`: a secret entry this sandbox picks.
+        env_set(&ws, &store, &settings, &secrets, id, "REGION", "us-east-1").unwrap();
+        let list = env_list(&ws, &store, &settings, id).unwrap();
+        assert_eq!(
+            list.iter()
+                .map(|v| (v.key.as_str(), v.masked.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("TOKEN", "****"), ("REGION", "****")],
+            "the new secret replaces the default for REGION"
+        );
+        let made = crate::entry_store::list(&settings, StoreKind::Secret)
+            .into_iter()
+            .find(|e| e.name == "REGION")
+            .expect("a secret entry named REGION");
+        use crate::keys::SecretStore;
+        assert_eq!(
+            secrets
+                .get(&crate::entry_store::secret_account(&made.id))
+                .unwrap()
+                .as_deref(),
+            Some("us-east-1")
+        );
+        let err = env_set(&ws, &store, &settings, &secrets, id, "A=B", "x").unwrap_err();
+        assert!(err.message.contains("not a valid"), "{}", err.message);
+        assert_eq!(
+            env_set(&ws, &store, &settings, &secrets, 99, "TOKEN", "x")
+                .unwrap_err()
+                .code,
+            ApiErrorCode::NotFound
+        );
     }
 
     #[test]

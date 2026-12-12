@@ -1,36 +1,41 @@
-// Typed wrappers for environment variables (env_vars.rs, commands/env.rs).
-// Names, non-secret values and the `secret` flag come back; a secret's value
-// only travels to Rust (sent once, never returned).
+// Typed wrappers for the Secrets and Environment stores and what each
+// sandbox picks from them (entry_store.rs, env_vars.rs, commands/env.rs).
+// Names, Variables and plain values come back; a secret's value only
+// travels to Rust (sent once, never returned).
 import { call } from "./client";
-import type { AppEnv } from "./bindings/AppEnv";
+import type { EntryInput } from "./bindings/EntryInput";
+import type { EntryPicks } from "./bindings/EntryPicks";
 import type { EnvImportPick } from "./bindings/EnvImportPick";
 import type { EnvImportPreview } from "./bindings/EnvImportPreview";
-import type { EnvInput } from "./bindings/EnvInput";
+import type { EnvImportResult } from "./bindings/EnvImportResult";
 import type { SandboxEnv } from "./bindings/SandboxEnv";
+import type { StoreKind } from "./bindings/StoreKind";
+import type { StoreList } from "./bindings/StoreList";
 
-// ── app-wide (the Environment page) ────────────────────────────────────
+// ── store pages (Secrets, Environment) ──────────────────────────────────
 
-export function envVarsGet(): Promise<AppEnv> {
-  return call<AppEnv>("env_vars_get");
+export function storeList(kind: StoreKind): Promise<StoreList> {
+  return call<StoreList>("store_list", { kind });
 }
 
-/** Add or replace an app-wide variable; `value: null` keeps the stored value. */
-export function envVarSet(name: string, value: string | null, secret: boolean): Promise<AppEnv> {
-  return call<AppEnv>("env_var_set", { name, value, secret });
+/** Add (`input.id: null`) or edit an entry; a secret edit with `value: null` keeps the stored value. */
+export function storeSave(kind: StoreKind, input: EntryInput): Promise<StoreList> {
+  return call<StoreList>("store_save", { kind, input });
 }
 
-export function envVarDelete(name: string): Promise<AppEnv> {
-  return call<AppEnv>("env_var_delete", { name });
+/** Delete entries; the sandboxes using them lose them at their next recreate. */
+export function storeDelete(kind: StoreKind, ids: string[]): Promise<StoreList> {
+  return call<StoreList>("store_delete", { kind, ids });
 }
 
-/** What importing the `.env` file at `path` would save (`sandbox`: compared with that sandbox's own variables). */
-export function envImportPreview(path: string, sandbox: string | null = null): Promise<EnvImportPreview> {
-  return call<EnvImportPreview>("env_import_preview", { path, sandbox });
+/** What importing the `.env` file at `path` would save (secret-looking rows are offered for Secrets, their values stay in Rust). */
+export function storeImportPreview(path: string): Promise<EnvImportPreview> {
+  return call<EnvImportPreview>("store_import_preview", { path });
 }
 
-/** Save the picked rows of `path` as app-wide variables (the file is read again in Rust). */
-export function envImportApply(path: string, picks: EnvImportPick[]): Promise<AppEnv> {
-  return call<AppEnv>("env_import_apply", { path, picks });
+/** Import the picked rows of `path`, each into its store (the file is read again in Rust). */
+export function storeImportApply(path: string, picks: EnvImportPick[]): Promise<EnvImportResult> {
+  return call<EnvImportResult>("store_import_apply", { path, picks });
 }
 
 // ── per sandbox ─────────────────────────────────────────────────────────
@@ -39,22 +44,14 @@ export function sandboxEnvGet(name: string): Promise<SandboxEnv> {
   return call<SandboxEnv>("sandbox_env_get", { name });
 }
 
-/** Add or replace one of a sandbox's own variables (applies when it is recreated). */
-export function sandboxEnvSet(name: string, v: EnvInput): Promise<SandboxEnv> {
-  return call<SandboxEnv>("sandbox_env_set", { name, var: v });
-}
-
-export function sandboxEnvDelete(name: string, key: string): Promise<SandboxEnv> {
-  return call<SandboxEnv>("sandbox_env_delete", { name, key });
+/** Set the entries a sandbox picks and the defaults it excludes (applies when it is recreated). */
+export function sandboxPicksSet(name: string, picks: EntryPicks): Promise<SandboxEnv> {
+  return call<SandboxEnv>("sandbox_picks_set", { name, picks });
 }
 
 /** Set (or clear, `null`) a sandbox's env file. */
 export function sandboxEnvFileSet(name: string, path: string | null): Promise<SandboxEnv> {
   return call<SandboxEnv>("sandbox_env_file_set", { name, path });
-}
-
-export function sandboxEnvImportApply(name: string, path: string, picks: EnvImportPick[]): Promise<SandboxEnv> {
-  return call<SandboxEnv>("sandbox_env_import_apply", { name, path, picks });
 }
 
 /** Recreate a sandbox so its saved variables apply; returns its pane id. */

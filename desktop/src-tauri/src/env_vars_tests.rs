@@ -8,14 +8,6 @@ fn settings_in(dir: &Path) -> SettingsStore {
     SettingsStore::open(crate::settings_store::settings_file(dir))
 }
 
-fn input(name: &str, value: Option<&str>, secret: bool) -> EnvInput {
-    EnvInput {
-        name: name.into(),
-        value: value.map(str::to_string),
-        secret,
-    }
-}
-
 /// Every file under `dir`, read as text.
 fn files_text(dir: &Path) -> String {
     let mut out = String::new();
@@ -191,162 +183,125 @@ fn dotenv_files_over_256_kib_are_refused() {
 
 #[test]
 fn preview_withholds_values_of_secret_looking_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    add_entry(
+        &settings,
+        &store,
+        StoreKind::Env,
+        "REGION",
+        "REGION",
+        "us",
+        false,
+    );
+    add_entry(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        "GH_TOKEN",
+        "GH_TOKEN",
+        "t",
+        false,
+    );
     let p = parse_dotenv(&format!("API_KEY={SECRET}\nREGION=eu\nGH_TOKEN=t\n"));
-    let existing = BTreeSet::from(["REGION".to_string()]);
-    let pv = preview(Path::new("/x/.env"), &p, &existing);
+    let s = settings.get();
+    let pv = preview(Path::new("/x/.env"), &p, &s.env.entries, &s.secrets.entries);
     let json = serde_json::to_string(&pv).unwrap();
     assert!(
         !json.contains(SECRET),
         "a secret-looking value stays in Rust"
     );
     assert_eq!(pv.rows[0].value, None);
-    assert!(pv.rows[0].secret);
+    assert_eq!(pv.rows[0].kind, StoreKind::Secret);
+    assert!(pv.rows[0].exists.is_empty());
     assert_eq!(pv.rows[1].value.as_deref(), Some("eu"));
-    assert!(!pv.rows[1].secret);
-    assert!(pv.rows[1].exists);
-    assert!(!pv.rows[0].exists);
-    assert!(pv.rows[2].secret);
+    assert_eq!(pv.rows[1].kind, StoreKind::Env);
+    assert_eq!(pv.rows[1].exists, vec![StoreKind::Env]);
+    assert_eq!(pv.rows[2].kind, StoreKind::Secret);
+    assert_eq!(pv.rows[2].exists, vec![StoreKind::Secret]);
 }
 
-// ── Input ─────────────────────────────────────────────────────────────────
-
 #[test]
-fn inputs_never_serialize_or_print_a_secret_value() {
-    let inputs = vec![
-        input("API_TOKEN", Some(SECRET), true),
-        input("REGION", Some("eu"), false),
-    ];
-    let json = serde_json::to_string(&inputs).unwrap();
-    assert!(!json.contains(SECRET), "{json}");
-    assert!(json.contains("\"REGION\""));
-    assert!(json.contains("\"eu\""), "a plain value is kept");
-    let debug = format!("{inputs:?}");
-    assert!(
-        !debug.contains(SECRET) && !debug.contains("\"eu\""),
-        "{debug}"
-    );
-    // The UI's JSON still deserializes with the value.
-    let back: EnvInput = serde_json::from_str(&format!(
-        r#"{{"name":"A","value":"{SECRET}","secret":true}}"#
-    ))
-    .unwrap();
-    assert_eq!(back.value.as_deref(), Some(SECRET));
-}
-
-// ── App-wide ──────────────────────────────────────────────────────────────
-
-#[test]
-fn app_secrets_live_only_in_the_keychain() {
+fn import_routes_secret_names_and_respects_keep() {
     let dir = tempfile::tempdir().unwrap();
     let settings = settings_in(dir.path());
     let store = MemoryStore::default();
-    app_set(&settings, &store, &input("API_TOKEN", Some(SECRET), true)).unwrap();
-    app_set(&settings, &store, &input("REGION", Some("eu"), false)).unwrap();
-
-    assert_eq!(store.get("env:API_TOKEN").unwrap().as_deref(), Some(SECRET));
-    assert!(
-        !files_text(dir.path()).contains(SECRET),
-        "settings.json has no secret"
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    let host = add_entry(
+        &settings,
+        &store,
+        StoreKind::Env,
+        "HOST",
+        "HOST",
+        "old",
+        false,
     );
-    let rows = app_rows(&settings, &store);
-    let json = serde_json::to_string(&rows).unwrap();
-    assert!(!json.contains(SECRET), "{json}");
-    assert_eq!(rows[0].value, None);
-    assert!(rows[0].secret && !rows[0].missing);
-    assert_eq!(rows[1].value.as_deref(), Some("eu"));
-
-    // Edit keeps the value when only Secret changes; plain → keychain entry gone.
-    app_set(&settings, &store, &input("API_TOKEN", None, false)).unwrap();
-    assert_eq!(store.get("env:API_TOKEN").unwrap(), None);
-    assert_eq!(
-        settings.get().env.vars[0].value.as_deref(),
-        Some(SECRET),
-        "now a plain value"
-    );
-    app_set(&settings, &store, &input("API_TOKEN", None, true)).unwrap();
-    assert_eq!(store.get("env:API_TOKEN").unwrap().as_deref(), Some(SECRET));
-    assert_eq!(settings.get().env.vars[0].value, None);
-
-    app_delete(&settings, &store, "API_TOKEN").unwrap();
-    assert_eq!(store.get("env:API_TOKEN").unwrap(), None);
-    assert_eq!(settings.get().env.vars.len(), 1);
-    assert_eq!(
-        app_delete(&settings, &store, "API_TOKEN").unwrap_err().code,
-        ApiErrorCode::NotFound
-    );
-}
-
-#[test]
-fn app_set_refuses_bad_names_and_missing_values() {
-    let dir = tempfile::tempdir().unwrap();
-    let settings = settings_in(dir.path());
-    let store = MemoryStore::default();
-    assert!(app_set(&settings, &store, &input("PATH", Some("x"), false)).is_err());
-    assert!(app_set(&settings, &store, &input("NEW", None, false)).is_err());
-    assert!(app_set(&settings, &store, &input("S", Some(""), true)).is_err());
-    assert!(settings.get().env.vars.is_empty());
-}
-
-#[test]
-fn app_layer_reads_secrets_and_names_a_missing_one() {
-    let dir = tempfile::tempdir().unwrap();
-    let settings = settings_in(dir.path());
-    let store = MemoryStore::default();
-    app_set(&settings, &store, &input("S", Some(SECRET), true)).unwrap();
-    app_set(&settings, &store, &input("P", Some("p"), false)).unwrap();
-    assert_eq!(
-        app_layer(&settings, &store).unwrap(),
-        vec![("S".into(), SECRET.into()), ("P".into(), "p".into())]
-    );
-    // The New sandbox sheet counts app-wide variables as a key source.
-    let names: Vec<String> = app_names(&settings, &store).into_iter().collect();
-    assert_eq!(names, ["P", "S"]);
-    store.remove("env:S").unwrap();
-    assert!(app_rows(&settings, &store)[0].missing);
-    let names: Vec<String> = app_names(&settings, &store).into_iter().collect();
-    assert_eq!(names, ["P"], "a secret without a value is not found");
-    let err = app_layer(&settings, &store).unwrap_err();
-    assert!(err.message.contains("S has no value"), "{}", err.message);
-}
-
-#[test]
-fn import_saves_picked_rows_reading_values_from_the_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let settings = settings_in(dir.path());
-    let store = MemoryStore::default();
-    let file = dir.path().join("a.env");
-    std::fs::write(&file, format!("API_KEY={SECRET}\nREGION=eu\nSKIP=me\n")).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let file = elsewhere.path().join("a.env");
+    std::fs::write(&file, format!("API_KEY={SECRET}\nHOST=h\n")).unwrap();
     let parsed = read_dotenv(&file).unwrap();
-    let picks = vec![
-        EnvImportPick {
-            name: "API_KEY".into(),
-            secret: true,
-        },
-        EnvImportPick {
-            name: "REGION".into(),
-            secret: false,
-        },
-    ];
-    assert_eq!(app_import(&settings, &store, &parsed, &picks).unwrap(), 2);
-    let names: Vec<String> = settings
-        .get()
-        .env
-        .vars
-        .into_iter()
-        .map(|v| v.name)
+    let s = settings.get();
+    let pv = preview(&file, &parsed, &s.env.entries, &s.secrets.entries);
+    // HOST exists: *Keep* leaves it out of the picks.
+    assert_eq!(pv.rows[1].exists, vec![StoreKind::Env]);
+    let picks: Vec<EnvImportPick> = pv
+        .rows
+        .iter()
+        .filter(|r| r.exists.is_empty())
+        .map(|r| EnvImportPick {
+            name: r.name.clone(),
+            kind: r.kind,
+        })
         .collect();
-    assert_eq!(names, vec!["API_KEY", "REGION"]);
-    assert_eq!(store.get("env:API_KEY").unwrap().as_deref(), Some(SECRET));
-    assert!(
-        !std::fs::read_to_string(crate::settings_store::settings_file(dir.path()))
-            .unwrap()
-            .contains(SECRET)
+    assert_eq!(
+        sb.import_entries(&settings, &store, &parsed, &picks)
+            .unwrap(),
+        1
     );
-    let gone = vec![EnvImportPick {
-        name: "NOT_THERE".into(),
-        secret: false,
+    let secrets = crate::entry_store::list(&settings, StoreKind::Secret);
+    assert_eq!(secrets.len(), 1);
+    assert_eq!(secrets[0].name, "API_KEY");
+    assert_eq!(secrets[0].variable, "API_KEY");
+    assert!(!secrets[0].default);
+    assert_eq!(
+        store
+            .get(&secret_account(&secrets[0].id))
+            .unwrap()
+            .as_deref(),
+        Some(SECRET)
+    );
+    assert_eq!(
+        crate::entry_store::list(&settings, StoreKind::Env),
+        vec![host.clone()],
+        "HOST is kept as it was"
+    );
+    assert!(!files_text(dir.path()).contains(SECRET));
+
+    // *Replace*: the entry keeps its id, Variable and Default.
+    let replace = [EnvImportPick {
+        name: "HOST".into(),
+        kind: StoreKind::Env,
     }];
-    assert!(app_import(&settings, &store, &parsed, &gone).is_err());
+    sb.import_entries(&settings, &store, &parsed, &replace)
+        .unwrap();
+    let env = crate::entry_store::list(&settings, StoreKind::Env);
+    assert_eq!(env.len(), 1);
+    assert_eq!(env[0].id, host.id);
+    assert_eq!(env[0].value.as_deref(), Some("h"));
+
+    let gone = [EnvImportPick {
+        name: "NOT_THERE".into(),
+        kind: StoreKind::Env,
+    }];
+    let err = sb
+        .import_entries(&settings, &store, &parsed, &gone)
+        .unwrap_err();
+    assert!(
+        err.message.contains("no longer in the file"),
+        "{}",
+        err.message
+    );
 }
 
 #[test]
@@ -1702,6 +1657,308 @@ fn record_created_keeps_request_picks_when_only_the_env_file_changed() {
     assert!(file.pending, "the sandbox did not get the env file yet");
 }
 
+// ── /env KEY=VALUE ────────────────────────────────────────────────────────
+
+fn secret_named<'a>(list: &'a [Entry], name: &str) -> &'a Entry {
+    list.iter()
+        .find(|e| e.name == name)
+        .unwrap_or_else(|| panic!("no secret named {name}: {list:?}"))
+}
+
+#[test]
+fn env_set_creates_a_sandbox_entry_and_picks_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    let default = add_entry(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        "KEY",
+        "KEY",
+        "d",
+        true,
+    );
+    sb.record_created(&store, "a", &created_req(EntryPicks::default()), 1)
+        .unwrap();
+    sb.record_created(&store, "b", &created_req(EntryPicks::default()), 1)
+        .unwrap();
+
+    let made = sb
+        .set_own_secret(&settings, &store, "a", "KEY", "v")
+        .unwrap();
+    assert_eq!(made.name, "KEY (a)", "the name KEY is taken");
+    assert_eq!(made.variable, "KEY");
+    assert!(!made.default);
+    assert_eq!(
+        store.get(&secret_account(&made.id)).unwrap().as_deref(),
+        Some("v")
+    );
+    let file = sb.load("a").unwrap();
+    assert_eq!(file.picks.picked, vec![made.id.clone()]);
+    assert_eq!(
+        file.picks.excluded,
+        vec![default.id.clone()],
+        "the default is unticked for a"
+    );
+    assert!(file.pending);
+    assert_eq!(sb.load("b").unwrap().picks, EntryPicks::default());
+    let layers = crate::entry_store::layers(&settings, &store, &file.picks).unwrap();
+    assert_eq!(layers.app, Vec::<(String, String)>::new());
+    assert_eq!(layers.sandbox, vec![("KEY".into(), "v".into())]);
+
+    // Again: the sandbox's own entry is updated, nothing new is added.
+    let again = sb
+        .set_own_secret(&settings, &store, "a", "KEY", "w")
+        .unwrap();
+    assert_eq!(again.id, made.id);
+    let secrets = crate::entry_store::list(&settings, StoreKind::Secret);
+    assert_eq!(secrets.len(), 2);
+    assert_eq!(
+        store.get(&secret_account(&made.id)).unwrap().as_deref(),
+        Some("w")
+    );
+    assert_eq!(
+        store.get(&secret_account(&default.id)).unwrap().as_deref(),
+        Some("d")
+    );
+    assert_eq!(sb.load("a").unwrap().picks, file.picks);
+
+    // A bad name or an empty value is refused before anything is saved.
+    assert!(sb
+        .set_own_secret(&settings, &store, "a", "A=B", "x")
+        .is_err());
+    assert!(sb
+        .set_own_secret(&settings, &store, "a", "PATH", "x")
+        .is_err());
+    let err = sb
+        .set_own_secret(&settings, &store, "a", "NEW", "")
+        .unwrap_err();
+    assert_eq!(err.message, "type a value for NEW");
+    assert_eq!(
+        crate::entry_store::list(&settings, StoreKind::Secret).len(),
+        2
+    );
+}
+
+#[test]
+fn env_set_names_a_free_key_after_its_variable() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    let made = sb
+        .set_own_secret(&settings, &store, "a", "TOKEN", "t")
+        .unwrap();
+    assert_eq!(made.name, "TOKEN");
+    // Its own `TOKEN` entry, used by a alone: updated in place.
+    let again = sb
+        .set_own_secret(&settings, &store, "a", "TOKEN", "u")
+        .unwrap();
+    assert_eq!(again.id, made.id);
+    assert_eq!(again.name, "TOKEN");
+}
+
+#[test]
+fn env_set_never_edits_a_shared_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    add_entry(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        "KEY",
+        "KEY",
+        "d",
+        true,
+    );
+    let shared = add_entry(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        "KEY (a)",
+        "KEY",
+        "s",
+        false,
+    );
+    sb.record_created(&store, "a", &created_req(picking(&[&shared.id])), 1)
+        .unwrap();
+    sb.record_created(&store, "b", &created_req(picking(&[&shared.id])), 1)
+        .unwrap();
+    let b_before = std::fs::read(sb.path("b").unwrap()).unwrap();
+
+    let made = sb
+        .set_own_secret(&settings, &store, "a", "KEY", "w")
+        .unwrap();
+    assert_eq!(made.name, "KEY (a, 2)");
+    assert_ne!(made.id, shared.id);
+    let secrets = crate::entry_store::list(&settings, StoreKind::Secret);
+    assert_eq!(secrets.len(), 3);
+    assert_eq!(
+        store.get(&secret_account(&shared.id)).unwrap().as_deref(),
+        Some("s"),
+        "the shared entry keeps its value"
+    );
+    assert_eq!(
+        secret_named(&secrets, "KEY (a)").changed_ms,
+        shared.changed_ms
+    );
+    assert_eq!(sb.load("a").unwrap().picks.picked, vec![made.id.clone()]);
+    assert_eq!(
+        std::fs::read(sb.path("b").unwrap()).unwrap(),
+        b_before,
+        "b is unchanged"
+    );
+    // Now KEY (a, 2) is a's own: the next /env updates it.
+    let again = sb
+        .set_own_secret(&settings, &store, "a", "KEY", "x")
+        .unwrap();
+    assert_eq!(again.id, made.id);
+}
+
+#[test]
+fn saving_an_entry_marks_sandboxes_that_start_or_stop_using_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    let d = add_entry(&settings, &store, StoreKind::Env, "d", "D", "1", true);
+    let other = add_entry(&settings, &store, StoreKind::Env, "o", "O", "1", false);
+    sb.record_created(&store, "uses", &created_req(EntryPicks::default()), 1)
+        .unwrap();
+    sb.record_created(
+        &store,
+        "skips",
+        &created_req(EntryPicks {
+            picked: Vec::new(),
+            excluded: vec![d.id.clone()],
+        }),
+        1,
+    )
+    .unwrap();
+    let skips_before = std::fs::read(sb.path("skips").unwrap()).unwrap();
+    let edit = |id: &str, name: &str, variable: &str, value: Option<&str>, default: bool| {
+        sb.save_entry(
+            &settings,
+            &store,
+            StoreKind::Env,
+            EntryInput {
+                id: Some(id.into()),
+                name: name.into(),
+                variable: variable.into(),
+                value: value.map(str::to_string),
+                default,
+            },
+        )
+        .unwrap()
+    };
+
+    // Default off: "uses" no longer gets D at its next recreate.
+    edit(&d.id, "d", "D", None, false);
+    assert!(
+        sb.load("uses").unwrap().pending,
+        "turning Default off shows"
+    );
+    assert_eq!(
+        std::fs::read(sb.path("skips").unwrap()).unwrap(),
+        skips_before
+    );
+
+    // A rename alone changes nothing a sandbox gets.
+    let uses = sb.path("uses").unwrap();
+    std::fs::write(
+        &uses,
+        serde_json::to_vec(&SandboxEnvFile {
+            applied_ms: 1,
+            ..SandboxEnvFile::default()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    edit(&other.id, "renamed", "O", None, false);
+    assert!(!sb.load("uses").unwrap().pending);
+
+    // Default on: every sandbox that doesn't exclude it gets it.
+    edit(&other.id, "renamed", "O", None, true);
+    assert!(sb.load("uses").unwrap().pending);
+    assert!(sb.load("skips").unwrap().pending, "it did not exclude O");
+}
+
+#[test]
+fn app_names_are_the_variables_of_default_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    add_entry(&settings, &store, StoreKind::Env, "p", "P", "p", true);
+    let s = add_entry(&settings, &store, StoreKind::Secret, "s", "S", SECRET, true);
+    add_entry(&settings, &store, StoreKind::Secret, "n", "N", "n", false);
+    let names: Vec<String> = app_names(&settings, &store).into_iter().collect();
+    assert_eq!(names, ["P", "S"]);
+    store.remove(&secret_account(&s.id)).unwrap();
+    let names: Vec<String> = app_names(&settings, &store).into_iter().collect();
+    assert_eq!(names, ["P"], "a secret without a value is not found");
+}
+
+#[test]
+fn no_secret_value_in_any_dto() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    let sk = "sk-1";
+    let secret = add_entry(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        "work",
+        "OPENAI_API_KEY",
+        sk,
+        true,
+    );
+    add_entry(
+        &settings,
+        &store,
+        StoreKind::Env,
+        "region",
+        "REGION",
+        "eu",
+        false,
+    );
+    sb.record_created(&store, "a", &created_req(EntryPicks::default()), 1)
+        .unwrap();
+    sb.set_own_secret(&settings, &store, "a", "TOKEN", sk)
+        .unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let file = elsewhere.path().join("a.env");
+    std::fs::write(&file, format!("API_KEY={sk}\nREGION=eu\n")).unwrap();
+    let parsed = read_dotenv(&file).unwrap();
+    let s = settings.get();
+    let preview = preview(&file, &parsed, &s.env.entries, &s.secrets.entries);
+    let label = "encrypted secret store";
+    let list = sb.store_list(&settings, &store, StoreKind::Secret, label);
+    assert_eq!(list.entries.len(), 2);
+    assert_eq!(list.entries[0].id, secret.id);
+    assert_eq!(list.entries[0].used_by, vec!["a".to_string()]);
+    let result = EnvImportResult {
+        env: sb.store_list(&settings, &store, StoreKind::Env, label),
+        secrets: list.clone(),
+    };
+    let view = sb.view(&settings, &store, "a").unwrap();
+    for json in [
+        serde_json::to_string(&list).unwrap(),
+        serde_json::to_string(&result).unwrap(),
+        serde_json::to_string(&preview).unwrap(),
+        serde_json::to_string(&view).unwrap(),
+        serde_json::to_string(&settings.get()).unwrap(),
+    ] {
+        assert!(!json.contains(sk), "{json}");
+    }
+    assert!(!files_text(dir.path()).contains(sk));
+}
+
 #[test]
 fn view_does_not_call_secrets_missing_when_the_store_cannot_be_read() {
     struct Broken;
@@ -1737,4 +1994,16 @@ fn view_does_not_call_secrets_missing_when_the_store_cannot_be_read() {
     let v = sb.view(&settings, &Broken, "box").unwrap();
     assert_eq!(v.entries.len(), 1);
     assert!(!v.entries[0].missing);
+}
+
+#[test]
+fn settings_json_no_longer_writes_an_empty_env_vars() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    add_entry(&settings, &store, StoreKind::Env, "a", "A", "1", false);
+    let text = std::fs::read_to_string(crate::settings_store::settings_file(dir.path())).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(json["env"].get("vars").is_none(), "{text}");
+    assert_eq!(json["env"]["entries"].as_array().map(Vec::len), Some(1));
 }

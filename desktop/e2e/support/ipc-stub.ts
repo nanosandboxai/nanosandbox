@@ -9,8 +9,8 @@
 // command with the same sample data the sketch shows: claude a3f9c1 / codex 7be210 / goose c41d08
 // (loading) / opencode 91aa4e (headless), the six Sandboxes rows, the New
 // agent sheet's four agents, the palette's `/k` completions, and the drawer
-// tabs' / Volumes data (stub-drawer.ts), and the Secrets / Settings
-// pages (settings.json: stub-settings.ts), project switcher and upload progress (stub-pages.ts), and
+// tabs' / Volumes data (stub-drawer.ts), the Secrets / Environment stores
+// and Settings pages (settings.json: stub-settings.ts), project switcher and upload progress (stub-pages.ts), and
 // the slash commands' tables, details and confirms (stub-commands.ts),
 // and Import sandbox.yml's preview and apply (stub-import.ts).
 import { emit } from "@tauri-apps/api/event";
@@ -445,7 +445,7 @@ class StubBackend {
     this.rows = screen === "vol-idle" ? rows.map((r): SandboxRow => ({ ...r, state: "stopped" })) : rows;
     // The sketch's title bar: "◇ nanosandbox · main ▾".
     const running = this.rows.filter((r) => r.state === "running").map((r) => r.name);
-    this.pages = new PagesStub(PROJECT, running, BOOTSTRAP);
+    this.pages = new PagesStub(PROJECT, BOOTSTRAP);
     // `vol-empty` / `vol-new`: no volume yet; `vol-old`: a helper from before `host_volumes`.
     const mode = screen === "vol-old" ? "old" : screen === "vol-empty" || screen === "vol-new" ? "empty" : "sketch";
     this.volumes = new VolumesStub(running, mode);
@@ -463,12 +463,9 @@ class StubBackend {
     }
     const id = this.nextId++;
     const name = `${req.agent}-${id.toString(16).padStart(6, "0")}`;
-    // The sandbox's own variables (as `/env` lists them: a secret is masked).
-    this.envs.set(
-      id,
-      req.env.map((v) => ({ key: v.name, masked: v.secret ? "****" : (v.value ?? "") }))
-    );
-    this.settings.seedSandboxEnv(name, req.env);
+    // The store entries it picks (`/env` lists what it uses: a secret is masked).
+    this.envs.set(id, name);
+    this.settings.seedSandboxEnv(name, req.picks);
     const interactive = req.headless_prompt === null;
     const folder = req.project !== null && req.project_mode === "folder";
     const ids = createStepIds(req.project !== null && !folder, interactive);
@@ -548,8 +545,8 @@ class StubBackend {
   }
 
   private readonly creating = new Set<number>();
-  /** `pane_env_list` for panes the stub created. */
-  private readonly envs = new Map<number, { key: string; masked: string }[]>();
+  /** The sandbox of each pane the stub created (`pane_env_list` / `pane_env_set`). */
+  private readonly envs = new Map<number, string>();
 
   /** `import_apply`: an applied entry's headless pane (apply has no exec PTY). */
   private importPane(sandbox: string, agent: string | null, model: string | null): number {
@@ -656,8 +653,15 @@ class StubBackend {
         return FILES.map((f) => `${f.status}\t${f.path}`).join("\n");
       case "pane_file_diff":
         return fileDiff(String(args.path));
-      case "pane_env_list":
-        return this.envs.get(id) ?? [{ key: "GITHUB_TOKEN", masked: "ghp_****" }];
+      case "pane_env_list": {
+        const sandbox = this.envs.get(id);
+        return sandbox === undefined ? [{ key: "GITHUB_TOKEN", masked: "ghp_****" }] : this.settings.envListOf(sandbox);
+      }
+      case "pane_env_set": {
+        const sandbox = this.envs.get(id);
+        if (sandbox !== undefined) this.settings.envSet(sandbox, String(args.key));
+        return null;
+      }
       case "pane_focus":
         // The response comes before the snapshot event (the order a real
         // invoke can take), so the UI must not rely on the event arriving first.

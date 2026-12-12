@@ -294,16 +294,7 @@ pub async fn secret_store_import_keychain(app: AppHandle) -> Result<SecretStoreS
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::env_vars::EnvInput;
     use crate::keys::{process_env, KeyResolver, MemoryStore};
-
-    fn secret(name: &str) -> EnvInput {
-        EnvInput {
-            name: name.into(),
-            value: Some("v".into()),
-            secret: true,
-        }
-    }
 
     #[test]
     fn store_migration_notice_names_a_failure_or_missing_values() {
@@ -352,14 +343,23 @@ mod tests {
     fn known_accounts_cover_keys_app_secrets_and_sandbox_secrets() {
         let tmp = tempfile::tempdir().unwrap();
         let mem = MemoryStore::default();
-        let settings = SettingsStore::open(crate::settings_store::settings_file(tmp.path()));
-        crate::env_vars::app_set(&settings, &mem, &secret("GH_TOKEN")).unwrap();
-        let plain = EnvInput {
-            name: "NODE_ENV".into(),
-            value: Some("dev".into()),
-            secret: false,
-        };
-        crate::env_vars::app_set(&settings, &mem, &plain).unwrap();
+        // App-wide variables of an earlier version (before the one-time
+        // migration).
+        let file = crate::settings_store::settings_file(tmp.path());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "env": { "vars": [
+                    { "name": "GH_TOKEN", "value": null, "secret": true },
+                    { "name": "NODE_ENV", "value": "dev", "secret": false }
+                ] }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let settings = SettingsStore::open(file);
         let env = SandboxEnvStore::new(tmp.path().join("sandbox-env"));
         // A version 1 sandbox file (before the one-time migration).
         std::fs::create_dir_all(tmp.path().join("sandbox-env")).unwrap();

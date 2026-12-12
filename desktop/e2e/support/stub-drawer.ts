@@ -6,7 +6,6 @@ import type { FsEntryDto } from "../../src/ipc/bindings/FsEntryDto";
 import type { FsPreview } from "../../src/ipc/bindings/FsPreview";
 import type { LogEvent } from "../../src/ipc/bindings/LogEvent";
 import type { LogLineDto } from "../../src/ipc/bindings/LogLineDto";
-import type { SecretName } from "../../src/ipc/bindings/SecretName";
 import type { SnapshotRow } from "../../src/ipc/bindings/SnapshotRow";
 import type { VolumeRow } from "../../src/ipc/bindings/VolumeRow";
 import type { ImagePullEvent } from "../../src/ipc/bindings/ImagePullEvent";
@@ -74,7 +73,6 @@ export const SNAPSHOTS: SnapshotRow[] = [
   { id: "a3f9c1-20261206-1744", sandbox: "claude-a3f9c1", image: "ghcr.io/nanosandboxai/claude:latest", created_at_ms: Date.now() - 26 * 3_600_000, includes_memory: false }
 ];
 
-export const SECRETS: SecretName[] = [{ key: "ANTHROPIC_API_KEY" }, { key: "GITHUB_TOKEN" }];
 
 export const VOLUMES: VolumeRow[] = [
   { name: "pg-data", backing: "disk-image · ext4", host_path: "~/.nanosandbox/volumes/pg-data/disk.raw", used_bytes: 1.8 * GIB, quota_bytes: 10 * GIB, mounted_in: ["pg-test:/var/lib/postgresql"] },
@@ -227,11 +225,7 @@ export function drawerHandle(cmd: string, args: Record<string, unknown>, send: S
       return `${String(args.sandbox)}-fork-1a2b`;
     case "snapshot_restore":
     case "snapshot_remove":
-    case "secret_set":
-    case "secret_remove":
       return null;
-    case "secret_list":
-      return SECRETS;
     case "image_list":
       return images(Date.now()).filter((r) => !removedImages.has(r.reference));
     case "image_pull":

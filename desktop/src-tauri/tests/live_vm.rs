@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use nanosb_client::SandboxClient;
 use nanosb_desktop::commands::pty::{pane_command, pane_request, pty_item};
-use nanosb_desktop::commands::{fs, images, inspect, logs, secrets, snapshots, volumes};
+use nanosb_desktop::commands::{fs, images, inspect, logs, snapshots, volumes};
 use nanosb_desktop::pty_bridge::{Bridge, PtyItem, PtySink};
 
 fn sandbox() -> String {
@@ -74,14 +74,6 @@ fn live_views() {
     println!("snapshots: {}", snaps.len());
     let vols = volumes::list(&client, &caps, &home.join("sandboxes")).expect("volumes");
     println!("volumes: {}", vols.len());
-    let secret_names = secrets::list(&client, &caps, &name).expect("secrets");
-    let overview = secrets::overview(&client, &caps).expect("secrets overview");
-    println!(
-        "secrets: {} in {name}; overview {} rows, {} failed",
-        secret_names.len(),
-        overview.rows.len(),
-        overview.failed.len()
-    );
     let imgs = images::list(&client, &caps).expect("images");
     println!("images: {}", imgs.len());
 

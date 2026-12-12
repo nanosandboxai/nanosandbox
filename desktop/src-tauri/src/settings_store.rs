@@ -148,14 +148,18 @@ fn tolerant_keys(saved: Option<&Value>, notices: &mut Vec<String>) -> Option<Val
     Some(keys)
 }
 
-/// App-wide environment variables (the Environment page): passed to every
-/// new sandbox, below everything else ([`crate::env_vars`]).
+/// The Environment store, and the app-wide variables of earlier versions
+/// (read once, to move them into the stores: [`crate::entry_migrate`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct EnvSettings {
-    /// The variables, in the order they were added. A secret's value lives
-    /// only in the encrypted secret store (account `env:<NAME>`), never here.
+    /// The app-wide variables of earlier versions, in the order they were
+    /// added (a secret's value under `env:<NAME>` in the secret store, never
+    /// here). Only read, by the one-time move into the stores; not written
+    /// once empty, and not in the WebView's type.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(skip)]
     pub vars: Vec<EnvEntry>,
     /// The Environment store's entries ([`crate::entry_store`]): plain
     /// values, in the order they were added.
@@ -892,8 +896,8 @@ pub fn patched(current: &Settings, patch: &Value) -> Result<Settings, ApiError> 
 
 /// `patch` for `settings_set`: added provider keys (`keys.custom`) change
 /// only through `key_add` / `key_delete`, which keep the key resolver in
-/// step, environment variables (`env.vars`) only through the env
-/// commands, and store entries (`env.entries`, `secrets.entries`) only
+/// step, the earlier app-wide variables (`env.vars`) only through the
+/// one-time move into the stores ([`crate::entry_migrate`]), and store entries (`env.entries`, `secrets.entries`) only
 /// through [`crate::entry_store`], which keep the secret store in step; a
 /// generic patch that would change any of them is a `Conflict`.
 pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiError> {
@@ -907,7 +911,7 @@ pub fn generic_patch(current: &Settings, patch: &Value) -> Result<Value, ApiErro
     if next.env.vars != current.env.vars {
         return Err(ApiError::new(
             ApiErrorCode::Conflict,
-            "environment variables change through the Environment page (env_var_set / env_var_delete / env_import_apply), not settings_set",
+            "env.vars is only read to move it into the Secrets and Environment stores, not changed by settings_set",
         ));
     }
     if next.env.entries != current.env.entries || next.secrets.entries != current.secrets.entries {

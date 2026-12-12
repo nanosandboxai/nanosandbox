@@ -33,11 +33,13 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::entry_store::{effective, secret_account, Entry, EntryInput, EntryPicks, StoreKind};
+use crate::entry_store::{
+    effective, secret_account, Entry, EntryInput, EntryPicks, StoreEntry, StoreKind, StoreList,
+};
 use crate::error::{ApiError, ApiErrorCode};
 use crate::keys::{SecretStore, RESERVED_NAMES};
 use crate::new_agent::NewAgentReq;
-use crate::settings_store::{EnvEntry, SettingsStore};
+use crate::settings_store::SettingsStore;
 
 /// The longest variable name.
 pub const NAME_MAX: usize = 128;
@@ -124,86 +126,7 @@ pub fn sandbox_account(sandbox: &str, name: &str) -> String {
     format!("sandbox:{sandbox}:{name}")
 }
 
-// ── Input (UI → Rust only) ────────────────────────────────────────────────
-
-/// An app-wide variable as the UI sends it. A secret's value only ever
-/// travels this way: serializing an `EnvInput` drops a secret's value, and
-/// `Debug` never prints a value.
-#[derive(Clone, Default, PartialEq, Eq, Deserialize, TS)]
-#[ts(export, export_to = "../src/ipc/bindings/")]
-pub struct EnvInput {
-    pub name: String,
-    /// The value (required for a new variable; `null` on an edit keeps the
-    /// stored one).
-    pub value: Option<String>,
-    pub secret: bool,
-}
-
-impl Serialize for EnvInput {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let mut st = s.serialize_struct("EnvInput", 3)?;
-        st.serialize_field("name", &self.name)?;
-        st.serialize_field(
-            "value",
-            &if self.secret {
-                None
-            } else {
-                self.value.as_deref()
-            },
-        )?;
-        st.serialize_field("secret", &self.secret)?;
-        st.end()
-    }
-}
-
-impl std::fmt::Debug for EnvInput {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EnvInput")
-            .field("name", &self.name)
-            .field("value", &self.value.as_ref().map(|_| "<redacted>"))
-            .field("secret", &self.secret)
-            .finish()
-    }
-}
-
-// ── DTOs (names, non-secret values and the secret flag only) ──────────────
-
-/// Where a variable a sandbox gets comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../src/ipc/bindings/")]
-pub enum EnvSource {
-    /// the Environment page (every new sandbox).
-    App,
-    /// The sandbox's env file (names only; the values stay in the file).
-    File,
-    /// The sandbox's own variables.
-    Sandbox,
-}
-
-/// One variable as the UI sees it. `value` is `None` for a secret (and for
-/// a name read from an env file).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../src/ipc/bindings/")]
-pub struct EnvRow {
-    pub name: String,
-    pub value: Option<String>,
-    pub secret: bool,
-    pub source: EnvSource,
-    /// A secret whose value is not in the secret store (set it again).
-    pub missing: bool,
-}
-
-/// the Environment page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../src/ipc/bindings/")]
-pub struct AppEnv {
-    pub vars: Vec<EnvRow>,
-    /// What the store is called ("encrypted secret store").
-    pub store: String,
-    pub import_login_shell: bool,
-    pub login_shell: crate::keys::LoginShellStatus,
-}
+// ── DTOs (names and plain values only) ─────────────────────────────────────
 
 /// A line of a `.env` file the import does not take, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -219,13 +142,17 @@ pub struct EnvSkipped {
 pub struct EnvImportRow {
     pub line: u32,
     pub name: String,
-    /// `None` when the row is secret by default (its name looks like one):
-    /// the value stays in Rust and is read again from the file on save.
+    /// `None` when the row goes to Secrets by default (its name looks like
+    /// a secret): the value stays in Rust and is read again from the file on
+    /// save.
     pub value: Option<String>,
-    /// Suggested: the name looks like a secret.
-    pub secret: bool,
-    /// A variable of that name exists already (keep or replace).
-    pub exists: bool,
+    /// The store it is offered for: Secrets when the name looks like a
+    /// secret ([`looks_secret`]), else Environment. The user may switch it.
+    pub kind: StoreKind,
+    /// The stores that already have an entry of this name: importing the
+    /// row into one of them replaces that entry's value (*Replace*); leaving
+    /// it out keeps the entry (*Keep*).
+    pub exists: Vec<StoreKind>,
 }
 
 /// What an import found in a file, before anything is saved.
@@ -237,12 +164,21 @@ pub struct EnvImportPreview {
     pub skipped: Vec<EnvSkipped>,
 }
 
-/// A row the user chose to save (an existing name is replaced).
+/// A row the user chose to import, and into which store (an entry of that
+/// name in that store has its value replaced).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
 #[ts(export, export_to = "../src/ipc/bindings/")]
 pub struct EnvImportPick {
     pub name: String,
-    pub secret: bool,
+    pub kind: StoreKind,
+}
+
+/// Both stores after an import.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct EnvImportResult {
+    pub env: StoreList,
+    pub secrets: StoreList,
 }
 
 // ── .env parser ───────────────────────────────────────────────────────────
@@ -462,22 +398,37 @@ fn read_with(path: &Path, max: u64, refuse_symlink: bool) -> Result<ParsedEnv, A
     Ok(parse_dotenv(&text))
 }
 
-/// The import's preview of `parsed` (read from `path`); `existing` are the
-/// names already set where it would save.
-pub fn preview(path: &Path, parsed: &ParsedEnv, existing: &BTreeSet<String>) -> EnvImportPreview {
+/// The import's preview of `parsed` (read from `path`), compared with the
+/// entries of the Environment (`env`) and Secrets (`secrets`) stores by
+/// name.
+pub fn preview(
+    path: &Path,
+    parsed: &ParsedEnv,
+    env: &[Entry],
+    secrets: &[Entry],
+) -> EnvImportPreview {
     EnvImportPreview {
         path: path.display().to_string(),
         rows: parsed
             .vars
             .iter()
             .map(|(line, name, value)| {
-                let secret = looks_secret(name);
+                let kind = if looks_secret(name) {
+                    StoreKind::Secret
+                } else {
+                    StoreKind::Env
+                };
+                let exists = [(StoreKind::Env, env), (StoreKind::Secret, secrets)]
+                    .into_iter()
+                    .filter(|(_, list)| list.iter().any(|e| &e.name == name))
+                    .map(|(k, _)| k)
+                    .collect();
                 EnvImportRow {
                     line: *line,
                     name: name.clone(),
-                    value: (!secret).then(|| value.clone()),
-                    secret,
-                    exists: existing.contains(name),
+                    value: (kind == StoreKind::Env).then(|| value.clone()),
+                    kind,
+                    exists,
                 }
             })
             .collect(),
@@ -485,238 +436,35 @@ pub fn preview(path: &Path, parsed: &ParsedEnv, existing: &BTreeSet<String>) -> 
     }
 }
 
-/// `picks` as inputs with their values from `parsed` (a pick the file does
-/// not have is an error).
-fn picked_inputs(parsed: &ParsedEnv, picks: &[EnvImportPick]) -> Result<Vec<EnvInput>, ApiError> {
-    picks
-        .iter()
-        .map(|p| {
-            let value = parsed.get(&p.name).ok_or_else(|| {
-                conflict(format!(
-                    "{} is no longer in the file; preview it again",
-                    p.name
-                ))
-            })?;
-            Ok(EnvInput {
-                name: p.name.clone(),
-                value: Some(value.to_string()),
-                secret: p.secret,
-            })
-        })
-        .collect()
-}
-
-// ── Shared row logic ──────────────────────────────────────────────────────
-
-/// Rows for `entries`; a secret is `missing` when `has_value` says the
-/// secret store has none.
-fn rows(entries: &[EnvEntry], source: EnvSource, has_value: &dyn Fn(&str) -> bool) -> Vec<EnvRow> {
-    entries
-        .iter()
-        .map(|e| EnvRow {
-            name: e.name.clone(),
-            value: if e.secret { None } else { e.value.clone() },
-            secret: e.secret,
-            source,
-            missing: e.secret && !has_value(&e.name),
-        })
-        .collect()
-}
-
-/// Whether the secret store holds `account` (a read error counts as no).
-fn in_store(store: &dyn SecretStore, account: &str) -> bool {
-    matches!(store.get(account), Ok(Some(_)))
-}
-
-/// Check `input` against the entry it replaces (if any) and return the
-/// entry to store and the secret value to put in the secret store (if any).
-fn plan_set(
-    input: &EnvInput,
-    current: Option<&EnvEntry>,
-    current_secret: &dyn Fn() -> Result<Option<String>, ApiError>,
-) -> Result<(EnvEntry, Option<String>), ApiError> {
-    let name = input.name.trim();
-    check_name(name).map_err(conflict)?;
-    let value = match (&input.value, current) {
-        (Some(v), _) => v.clone(),
-        // An edit that keeps the value (e.g. only Secret changed).
-        (None, Some(cur)) if cur.secret => current_secret()?.ok_or_else(|| {
-            conflict(format!(
-                "type a value for {name}: the secret store has none"
-            ))
-        })?,
-        (None, Some(cur)) => cur.value.clone().unwrap_or_default(),
-        (None, None) => return Err(conflict(format!("type a value for {name}"))),
-    };
-    check_value(name, &value).map_err(conflict)?;
-    if input.secret && value.is_empty() {
-        return Err(conflict(format!("type a value for {name}")));
-    }
-    let entry = EnvEntry {
-        name: name.to_string(),
-        value: (!input.secret).then(|| value.clone()),
-        secret: input.secret,
-        ..current.cloned().unwrap_or_default()
-    };
-    Ok((entry, input.secret.then_some(value)))
-}
-
-fn store_err(name: &str, e: String) -> ApiError {
-    conflict(format!("could not save {name} in the secret store: {e}"))
-}
-
-// ── App-wide ──────────────────────────────────────────────────────────────
-
-/// the Environment page's rows.
-pub fn app_rows(settings: &SettingsStore, store: &dyn SecretStore) -> Vec<EnvRow> {
-    rows(&settings.get().env.vars, EnvSource::App, &|n| {
-        in_store(store, &app_account(n))
-    })
-}
-
-/// The names of the app-wide variables a new sandbox gets (a secret only
-/// when the secret store has its value): names only, never values. The New
-/// sandbox sheet counts them as a credential source.
+/// The variables of the default entries every sandbox gets unless it
+/// excludes them (a Secret entry only when the secret store has its value):
+/// names only, never values. The New sandbox sheet counts them as a
+/// credential source.
 pub fn app_names(settings: &SettingsStore, store: &dyn SecretStore) -> BTreeSet<String> {
-    app_rows(settings, store)
-        .into_iter()
-        .filter(|r| !r.missing)
-        .map(|r| r.name)
-        .collect()
-}
-
-/// Add or replace an app-wide variable. A secret's value goes into the
-/// secret store first, then its row into `settings.json`; a variable that stops
-/// being secret loses its secret-store entry after the row is saved.
-pub fn app_set(
-    settings: &SettingsStore,
-    store: &dyn SecretStore,
-    input: &EnvInput,
-) -> Result<(), ApiError> {
-    let name = input.name.trim().to_string();
-    let current = settings.get().env.vars.into_iter().find(|v| v.name == name);
-    let account = app_account(&name);
-    let (entry, secret_value) = plan_set(input, current.as_ref(), &|| {
-        store.get(&account).map_err(|e| store_err(&name, e))
-    })?;
-    if let Some(v) = &secret_value {
-        store.set(&account, v).map_err(|e| store_err(&name, e))?;
-    }
-    let next = entry.clone();
-    settings.update_with(|cur| {
-        let mut vars = cur.env.vars.clone();
-        match vars.iter_mut().find(|v| v.name == next.name) {
-            Some(v) => *v = next.clone(),
-            None => vars.push(next.clone()),
-        }
-        Ok(serde_json::json!({ "env": { "vars": vars } }))
-    })?;
-    if !entry.secret && current.is_some_and(|c| c.secret) {
-        store.remove(&account).map_err(|e| {
-            conflict(format!(
-                "{name} is saved, but its old stored value was not removed: {e}"
-            ))
-        })?;
-    }
-    Ok(())
-}
-
-/// Delete an app-wide variable: its row first, then its stored value.
-pub fn app_delete(
-    settings: &SettingsStore,
-    store: &dyn SecretStore,
-    name: &str,
-) -> Result<(), ApiError> {
-    let Some(current) = settings.get().env.vars.into_iter().find(|v| v.name == name) else {
-        return Err(ApiError::new(
-            ApiErrorCode::NotFound,
-            format!("{name} is not an app-wide variable"),
-        ));
-    };
-    settings.update_with(|cur| {
-        let vars: Vec<EnvEntry> = cur
-            .env
-            .vars
-            .iter()
-            .filter(|v| v.name != name)
-            .cloned()
-            .collect();
-        Ok(serde_json::json!({ "env": { "vars": vars } }))
-    })?;
-    if current.secret {
-        store.remove(&app_account(name)).map_err(|e| {
-            conflict(format!(
-                "{name} was deleted, but its stored value was not: {e}"
-            ))
-        })?;
-    }
-    Ok(())
-}
-
-/// Save `picks` from `parsed` as app-wide variables (one by one; the first
-/// failure stops and is returned with how many were saved).
-pub fn app_import(
-    settings: &SettingsStore,
-    store: &dyn SecretStore,
-    parsed: &ParsedEnv,
-    picks: &[EnvImportPick],
-) -> Result<usize, ApiError> {
-    let inputs = picked_inputs(parsed, picks)?;
-    import_each(&inputs, |i| app_set(settings, store, i))
-}
-
-fn import_each(
-    inputs: &[EnvInput],
-    mut set: impl FnMut(&EnvInput) -> Result<(), ApiError>,
-) -> Result<usize, ApiError> {
-    for (n, input) in inputs.iter().enumerate() {
-        if let Err(e) = set(input) {
-            return Err(ApiError::new(
-                e.code,
-                format!("{} (saved {n} of {} before it)", e.message, inputs.len()),
-            ));
-        }
-    }
-    Ok(inputs.len())
-}
-
-/// The app-wide variables' values for a new sandbox. A secret whose value
-/// is not in the secret store is an error naming it.
-pub fn app_layer(
-    settings: &SettingsStore,
-    store: &dyn SecretStore,
-) -> Result<Vec<(String, String)>, ApiError> {
-    entries_layer(
-        &settings.get().env.vars,
-        |n| {
-            store
-                .get(&app_account(n))
-                .map_err(|e| conflict(format!("could not read {n} from the secret store: {e}")))
-        },
-        "the Environment page",
-    )
-}
-
-fn entries_layer(
-    entries: &[EnvEntry],
-    secret: impl Fn(&str) -> Result<Option<String>, ApiError>,
-    where_: &str,
-) -> Result<Vec<(String, String)>, ApiError> {
-    entries
+    let s = settings.get();
+    let accounts: Vec<String> = s
+        .secrets
+        .entries
         .iter()
-        .map(|e| {
-            let value = if e.secret {
-                secret(&e.name)?.ok_or_else(|| {
-                    conflict(format!(
-                        "{} has no value in the secret store; set it again in {where_}",
-                        e.name
-                    ))
-                })?
-            } else {
-                e.value.clone().unwrap_or_default()
-            };
-            Ok((e.name.clone(), value))
-        })
+        .filter(|e| e.default)
+        .map(|e| secret_account(&e.id))
+        .collect();
+    let present = store.present(&accounts).unwrap_or_else(|e| {
+        eprintln!("nanosb-desktop: could not read from the secret store: {e}");
+        Default::default()
+    });
+    s.env
+        .entries
+        .iter()
+        .filter(|e| e.default)
+        .map(|e| e.variable.clone())
+        .chain(
+            s.secrets
+                .entries
+                .iter()
+                .filter(|e| e.default && present.contains(&secret_account(&e.id)))
+                .map(|e| e.variable.clone()),
+        )
         .collect()
 }
 
@@ -1091,6 +839,20 @@ impl SandboxEnvStore {
             .collect()
     }
 
+    /// Mark `sandboxes` pending: what they get changes at their next
+    /// recreate.
+    fn mark_pending(&self, sandboxes: &BTreeSet<String>) -> Result<(), ApiError> {
+        let _g = self.guard();
+        let now = epoch_ms();
+        for sandbox in sandboxes {
+            self.patch(
+                sandbox,
+                serde_json::json!({ "pending": true, "changed_ms": now }),
+            )?;
+        }
+        Ok(())
+    }
+
     /// Mark every sandbox that uses one of the entries `ids` pending (the
     /// entries are about to be deleted: they lose them at their next
     /// recreate).
@@ -1103,20 +865,17 @@ impl SandboxEnvStore {
         for id in ids {
             users.extend(self.users_of(settings, id));
         }
-        let _g = self.guard();
-        let now = epoch_ms();
-        for sandbox in users {
-            self.patch(
-                &sandbox,
-                serde_json::json!({ "pending": true, "changed_ms": now }),
-            )?;
-        }
-        Ok(())
+        self.mark_pending(&users)
     }
 
     /// Add or edit a store entry ([`crate::entry_store::save`]), refusing a
     /// Variable change that would make a sandbox pick two entries for one
     /// variable ([`Self::pickers_of`]).
+    ///
+    /// When its value, Variable or Default changed, a sandbox that starts or
+    /// stops using it (a default switched on or off, a Variable another of
+    /// its entries now sets) is marked pending; one that uses it before and
+    /// after shows it as "changed since start" ([`Self::view`]).
     pub fn save_entry(
         &self,
         settings: &SettingsStore,
@@ -1124,7 +883,37 @@ impl SandboxEnvStore {
         kind: StoreKind,
         input: EntryInput,
     ) -> Result<Entry, ApiError> {
-        crate::entry_store::save(settings, store, kind, input, &|id| self.pickers_of(id))
+        let before = input.id.as_ref().and_then(|id| {
+            crate::entry_store::list(settings, kind)
+                .into_iter()
+                .find(|e| &e.id == id)
+                .map(|e| {
+                    let users: BTreeSet<String> = self.users_of(settings, id).into_iter().collect();
+                    (e.changed_ms, users)
+                })
+        });
+        let saved =
+            crate::entry_store::save(settings, store, kind, input, &|id| self.pickers_of(id))?;
+        let (changed, before) = match before {
+            Some((changed_ms, users)) => (changed_ms != saved.changed_ms, users),
+            None => (true, BTreeSet::new()),
+        };
+        if changed {
+            let after: BTreeSet<String> = self.users_of(settings, &saved.id).into_iter().collect();
+            let moved: BTreeSet<String> = before.symmetric_difference(&after).cloned().collect();
+            self.mark_pending(&moved).map_err(|e| {
+                ApiError::new(
+                    e.code,
+                    format!(
+                        "{} is saved, but {} could not be marked as changed: {}",
+                        saved.name,
+                        moved.into_iter().collect::<Vec<_>>().join(", "),
+                        e.message
+                    ),
+                )
+            })?;
+        }
+        Ok(saved)
     }
 
     /// Delete store entries ([`crate::entry_store::delete`]); the sandboxes
@@ -1138,6 +927,179 @@ impl SandboxEnvStore {
     ) -> Result<(), ApiError> {
         self.mark_users_pending(settings, ids)?;
         crate::entry_store::delete(settings, store, kind, ids)
+    }
+
+    /// `kind`'s store page: its entries with the sandboxes using each, and
+    /// `label`, the secret store's name.
+    pub fn store_list(
+        &self,
+        settings: &SettingsStore,
+        store: &dyn SecretStore,
+        kind: StoreKind,
+        label: &str,
+    ) -> StoreList {
+        let entries: Vec<StoreEntry> =
+            crate::entry_store::rows(settings, store, kind, &|id| self.users_of(settings, id));
+        StoreList {
+            entries,
+            store: label.to_string(),
+        }
+    }
+
+    /// Import `picks` from `parsed` (a `.env` file read again on apply, so
+    /// no value crosses IPC): each into the store it names. An entry of that
+    /// name in that store has its value replaced (its Variable and Default
+    /// stay); otherwise a new entry, not a default, sets the variable of
+    /// that name. Every pick must still be in the file (checked before
+    /// anything is saved); the first failure stops and says how many were
+    /// saved before it.
+    pub fn import_entries(
+        &self,
+        settings: &SettingsStore,
+        store: &dyn SecretStore,
+        parsed: &ParsedEnv,
+        picks: &[EnvImportPick],
+    ) -> Result<usize, ApiError> {
+        let values: Vec<&str> = picks
+            .iter()
+            .map(|p| {
+                parsed.get(&p.name).ok_or_else(|| {
+                    conflict(format!(
+                        "{} is no longer in the file; preview it again",
+                        p.name
+                    ))
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        for (n, (pick, value)) in picks.iter().zip(values).enumerate() {
+            let existing = crate::entry_store::list(settings, pick.kind)
+                .into_iter()
+                .find(|e| e.name == pick.name);
+            let input = match existing {
+                Some(e) => EntryInput {
+                    id: Some(e.id),
+                    name: e.name,
+                    variable: e.variable,
+                    value: Some(value.to_string()),
+                    default: e.default,
+                },
+                None => EntryInput {
+                    id: None,
+                    name: pick.name.clone(),
+                    variable: pick.name.clone(),
+                    value: Some(value.to_string()),
+                    default: false,
+                },
+            };
+            if let Err(e) = self.save_entry(settings, store, pick.kind, input) {
+                return Err(ApiError::new(
+                    e.code,
+                    format!("{} (saved {n} of {} before it)", e.message, picks.len()),
+                ));
+            }
+        }
+        Ok(picks.len())
+    }
+
+    /// `/env KEY=VALUE` in `sandbox`'s pane. A shared entry is never
+    /// edited: when the sandbox picks a Secret entry for `key` that only it
+    /// uses, is not a default and is named `KEY`, `KEY (<sandbox>)` or
+    /// `KEY (<sandbox>, N)`, its value is replaced. Otherwise a new Secret
+    /// entry (not a default) is added, named `KEY`, else `KEY (<sandbox>)`,
+    /// else `KEY (<sandbox>, 2)`, `… 3`, … (the first name the Secrets store
+    /// does not have), and picked for the sandbox, which unticks any other
+    /// entry for `key` there ([`crate::entry_store::tick`]). Applies at the
+    /// next recreate.
+    pub fn set_own_secret(
+        &self,
+        settings: &SettingsStore,
+        store: &dyn SecretStore,
+        sandbox: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<Entry, ApiError> {
+        check_name(key).map_err(conflict)?;
+        if value.is_empty() {
+            return Err(conflict(format!("type a value for {key}")));
+        }
+        let picks = self.load(sandbox)?.picks;
+        let suffixed = format!("{key} ({sandbox})");
+        let numbered = format!("{key} ({sandbox}, ");
+        let own_name = |name: &str| {
+            name == key
+                || name == suffixed
+                || name
+                    .strip_prefix(&numbered)
+                    .and_then(|rest| rest.strip_suffix(')'))
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+        };
+        let secrets = crate::entry_store::list(settings, StoreKind::Secret);
+        let own = secrets.iter().find(|e| {
+            picks.picked.contains(&e.id)
+                && e.variable == key
+                && !e.default
+                && own_name(&e.name)
+                && self.users_of(settings, &e.id) == [sandbox]
+        });
+        let saved = match own {
+            Some(e) => self.save_entry(
+                settings,
+                store,
+                StoreKind::Secret,
+                EntryInput {
+                    id: Some(e.id.clone()),
+                    name: e.name.clone(),
+                    variable: key.to_string(),
+                    value: Some(value.to_string()),
+                    default: false,
+                },
+            )?,
+            None => {
+                let taken = |name: &str| secrets.iter().any(|e| e.name == name);
+                let name = [key.to_string(), suffixed.clone()]
+                    .into_iter()
+                    .chain((2u32..).map(|n| format!("{key} ({sandbox}, {n})")))
+                    .find(|n| !taken(n))
+                    .ok_or_else(|| ApiError::internal("no free entry name"))?;
+                self.save_entry(
+                    settings,
+                    store,
+                    StoreKind::Secret,
+                    EntryInput {
+                        id: None,
+                        name,
+                        variable: key.to_string(),
+                        value: Some(value.to_string()),
+                        default: false,
+                    },
+                )?
+            }
+        };
+        self.tick_on(settings, sandbox, &saved.id)?;
+        Ok(saved)
+    }
+
+    /// Tick entry `id` for `sandbox` ([`crate::entry_store::tick`]) in one
+    /// locked step; marks it pending when its picks change.
+    fn tick_on(&self, settings: &SettingsStore, sandbox: &str, id: &str) -> Result<(), ApiError> {
+        let _g = self.guard();
+        let mut file = self.load(sandbox)?;
+        let s = settings.get();
+        let before = file.picks.clone();
+        crate::entry_store::tick(
+            &s.env.entries,
+            &s.secrets.entries,
+            &mut file.picks,
+            id,
+            true,
+        );
+        if file.picks == before {
+            return Ok(());
+        }
+        file.pending = true;
+        file.changed_ms = epoch_ms();
+        file.picks_changed_ms = file.changed_ms;
+        self.save(sandbox, &file)
     }
 
     /// A sandbox whose create started at `started_ms` (epoch ms) was

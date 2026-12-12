@@ -9,10 +9,15 @@ import type { Settings } from "../../src/ipc/bindings/Settings";
 import type { SavedSettings } from "../../src/ipc/bindings/SavedSettings";
 import type { SettingsView } from "../../src/ipc/bindings/SettingsView";
 import type { StorageSummary } from "../../src/ipc/bindings/StorageSummary";
-import type { AppEnv } from "../../src/ipc/bindings/AppEnv";
+import type { EntryInput } from "../../src/ipc/bindings/EntryInput";
+import type { EntryPicks } from "../../src/ipc/bindings/EntryPicks";
+import type { EnvImportPick } from "../../src/ipc/bindings/EnvImportPick";
 import type { EnvImportPreview } from "../../src/ipc/bindings/EnvImportPreview";
-import type { EnvRow } from "../../src/ipc/bindings/EnvRow";
+import type { EnvImportResult } from "../../src/ipc/bindings/EnvImportResult";
+import type { EnvVar } from "../../src/ipc/bindings/EnvVar";
 import type { SandboxEnv } from "../../src/ipc/bindings/SandboxEnv";
+import type { StoreKind } from "../../src/ipc/bindings/StoreKind";
+import type { StoreList } from "../../src/ipc/bindings/StoreList";
 import { defaultSettings } from "../../src/settings";
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
@@ -84,21 +89,57 @@ const CATALOG: ProviderKeys["catalog"] = [
 /** The `.env` file the stub's file picker returns for Import / Load .env file. */
 export const STUB_ENV_FILE = "/Users/me/devdone-labs/nanosandbox/.env";
 
-/** The Environment page as sketched (names, non-secret values; a secret is masked). */
-function envRows(): EnvRow[] {
+/** A store entry as the stub keeps it (a secret's value is never here: it stays in "Rust"). */
+type StubEntry = { id: string; kind: StoreKind; name: string; variable: string; value: string | null; default: boolean; changed_ms: number };
+
+/** The Secrets and Environment stores as sketched. */
+function storeEntries(): StubEntry[] {
   return [
-    { name: "GITHUB_TOKEN", value: null, secret: true, source: "App", missing: false },
-    { name: "NODE_ENV", value: "development", secret: false, source: "App", missing: false },
-    { name: "HTTP_PROXY", value: "http://proxy.internal:3128", secret: false, source: "App", missing: false }
+    { id: "00000000000000a1", kind: "secret", name: "GITHUB_TOKEN", variable: "GITHUB_TOKEN", value: null, default: true, changed_ms: 0 },
+    { id: "00000000000000b1", kind: "env", name: "NODE_ENV", variable: "NODE_ENV", value: "development", default: true, changed_ms: 0 },
+    { id: "00000000000000b2", kind: "env", name: "HTTP_PROXY", variable: "HTTP_PROXY", value: "http://proxy.internal:3128", default: true, changed_ms: 0 }
   ];
 }
 
-/** What the stub's `.env` file holds (env_import_preview; a secret-looking value stays in "Rust"). */
+/** What the stub's `.env` file holds (store_import_preview; a secret-looking value stays in "Rust"). */
 const ENV_FILE_ROWS: EnvImportPreview["rows"] = [
-  { line: 1, name: "OPENAI_API_KEY", value: null, secret: true, exists: false },
-  { line: 2, name: "NODE_ENV", value: "production", secret: false, exists: true },
-  { line: 4, name: "LOG_LEVEL", value: "debug", secret: false, exists: false }
+  { line: 1, name: "OPENAI_API_KEY", value: null, kind: "secret", exists: [] },
+  { line: 2, name: "NODE_ENV", value: "production", kind: "env", exists: [] },
+  { line: 4, name: "LOG_LEVEL", value: "debug", kind: "env", exists: [] }
 ];
+
+/** entry_store.rs `effective`: picks first (one per variable), then the defaults not excluded. */
+function effective(entries: readonly StubEntry[], picks: EntryPicks): StubEntry[] {
+  const vars = new Set<string>();
+  const out: StubEntry[] = [];
+  for (const id of picks.picked) {
+    const e = entries.find((x) => x.id === id);
+    if (e && !vars.has(e.variable)) {
+      vars.add(e.variable);
+      out.push(e);
+    }
+  }
+  for (const e of entries) {
+    if (e.default && !picks.excluded.includes(e.id) && !picks.picked.includes(e.id) && !vars.has(e.variable)) {
+      vars.add(e.variable);
+      out.push(e);
+    }
+  }
+  return out;
+}
+
+/** entry_store.rs `tick(.., on: true)`: ticking unticks every other entry for its variable. */
+function tick(entries: readonly StubEntry[], picks: EntryPicks, id: string): EntryPicks {
+  const entry = entries.find((e) => e.id === id);
+  if (!entry) return picks;
+  let picked = picks.picked.filter((p) => p === id || entries.find((e) => e.id === p)?.variable !== entry.variable);
+  const excluded = [...picks.excluded.filter((x) => x !== id)];
+  for (const other of entries) {
+    if (other.id !== id && other.variable === entry.variable && other.default && !excluded.includes(other.id)) excluded.push(other.id);
+  }
+  if (!entry.default && !picked.includes(id)) picked = [...picked, id];
+  return { picked, excluded };
+}
 
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
@@ -122,60 +163,108 @@ export class SettingsStub {
   private keys: ProviderKeyRow[] = keyRows();
   /** Values in the stubbed secret store (paths are made up; no value is ever here). */
   private vaultCount = 2;
-  private env: EnvRow[] = envRows();
-  /** Each sandbox's own variables (sandbox_env_*), and whether they changed since it was created. */
-  private sandboxEnv = new Map<string, { own: EnvRow[]; pending: boolean }>([
-    ["claude-a3f9c1", { own: [{ name: "RUST_LOG", value: "debug", secret: false, source: "Sandbox", missing: false }], pending: false }]
+  private entries: StubEntry[] = storeEntries();
+  private nextEntry = 1;
+  /** Each sandbox's picks (sandbox_picks_set), and whether they changed since it was created. */
+  private sandboxEnv = new Map<string, { picks: EntryPicks; pending: boolean }>([
+    ["claude-a3f9c1", { picks: { picked: [], excluded: [] }, pending: false }]
   ]);
 
-  /** A sandbox the stub created starts with the New sandbox sheet's variables (a secret's value stays in "Rust"). */
-  seedSandboxEnv(name: string, vars: readonly { name: string; value: string | null; secret: boolean }[]): void {
-    this.sandboxEnv.set(name, { own: vars.map((v) => SettingsStub.sandboxRow(v.name, v.value, v.secret)), pending: false });
+  /** A sandbox the stub created starts with the New sandbox sheet's picks. */
+  seedSandboxEnv(name: string, picks: EntryPicks): void {
+    this.sandboxEnv.set(name, { picks, pending: false });
   }
 
-  private sandboxEnvOf(name: string): SandboxEnv {
-    const mine = this.sandboxEnv.get(name) ?? { own: [], pending: false };
-    return { sandbox: name, own: mine.own, inherited: this.env, env_file: null, env_file_error: null, pending: mine.pending, recreate_blocked: null };
+  private picksOf(name: string): EntryPicks {
+    return this.sandboxEnv.get(name)?.picks ?? { picked: [], excluded: [] };
   }
 
-  /** sandbox_env_set / _delete / _import_apply: change the sandbox's own rows (a secret's value stays in "Rust"). */
-  private editSandboxEnv(name: string, f: (own: EnvRow[]) => EnvRow[]): SandboxEnv {
-    const mine = this.sandboxEnv.get(name) ?? { own: [], pending: false };
-    this.sandboxEnv.set(name, { own: f(mine.own), pending: true });
-    return this.sandboxEnvOf(name);
+  /** `/env` (pane_env_list): the variables a sandbox uses, a secret masked. */
+  envListOf(name: string): EnvVar[] {
+    return effective(this.entries, this.picksOf(name)).map((e) => ({ key: e.variable, masked: e.kind === "secret" ? "****" : (e.value ?? "") }));
   }
 
-  private static sandboxRow(name: string, value: unknown, secret: boolean): EnvRow {
-    return { name, value: secret ? null : typeof value === "string" ? value : "", secret, source: "Sandbox", missing: false };
+  /** `/env KEY=VALUE` (pane_env_set): a new secret entry the sandbox picks (the value stays in "Rust"). */
+  envSet(name: string, key: string): void {
+    const taken = (n: string) => this.entries.some((e) => e.kind === "secret" && e.name === n);
+    let entryName = taken(key) ? `${key} (${name})` : key;
+    for (let n = 2; taken(entryName); n++) entryName = `${key} (${name}, ${n})`;
+    const entry = this.addEntry("secret", { id: null, name: entryName, variable: key, value: null, default: false });
+    this.setPicks(name, tick(this.entries, this.picksOf(name), entry.id));
   }
 
-  private appEnv(): AppEnv {
+  private usedBy(id: string): string[] {
+    return [...this.sandboxEnv.entries()].filter(([, s]) => effective(this.entries, s.picks).some((e) => e.id === id)).map(([n]) => n);
+  }
+
+  private storeList(kind: StoreKind): StoreList {
     return {
-      vars: this.env,
-      store: "encrypted secret store",
-      import_login_shell: this.value.keys.import_login_shell,
-      login_shell: { ran: this.value.keys.import_login_shell, imported: this.value.keys.import_login_shell ? ["OPENROUTER_API_KEY"] : [], error: null }
+      entries: this.entries
+        .filter((e) => e.kind === kind)
+        .map((e) => ({ id: e.id, name: e.name, variable: e.variable, value: e.value, default: e.default, changed_ms: e.changed_ms, missing: false, used_by: this.usedBy(e.id) })),
+      store: "encrypted secret store"
     };
   }
 
-  /** env_var_set: add or replace (a secret's value is dropped, as the app keeps it in the secret store). */
-  private setEnv(args: Record<string, unknown>): AppEnv {
-    const name = String(args.name ?? "");
-    const secret = args.secret === true;
-    const was = this.env.find((r) => r.name === name);
-    const value = secret ? null : typeof args.value === "string" ? args.value : (was?.value ?? "");
-    const row: EnvRow = { name, value, secret, source: "App", missing: false };
-    this.env = was ? this.env.map((r) => (r.name === name ? row : r)) : [...this.env, row];
-    return this.appEnv();
+  private addEntry(kind: StoreKind, input: EntryInput): StubEntry {
+    const entry: StubEntry = {
+      id: (this.nextEntry++).toString(16).padStart(16, "c"),
+      kind,
+      name: input.name,
+      variable: input.variable,
+      value: kind === "secret" ? null : (input.value ?? ""),
+      default: input.default,
+      changed_ms: Date.now()
+    };
+    this.entries = [...this.entries, entry];
+    return entry;
   }
 
-  private importEnv(args: Record<string, unknown>): AppEnv {
-    const picks = Array.isArray(args.picks) ? (args.picks as { name: string; secret: boolean }[]) : [];
-    for (const p of picks) {
-      const r = ENV_FILE_ROWS.find((x) => x.name === p.name);
-      this.setEnv({ name: p.name, secret: p.secret, value: r?.value ?? "from-file" });
+  /** store_save: like the app, a taken name or a second default for one variable is refused. */
+  private saveEntry(kind: StoreKind, input: EntryInput): StoreList {
+    if (this.entries.some((e) => e.kind === kind && e.name === input.name && e.id !== input.id)) throw conflict(`${input.name} exists`);
+    const first = input.default ? this.entries.find((e) => e.default && e.variable === input.variable && e.id !== input.id) : undefined;
+    if (first) throw conflict(`${first.name} already sets ${input.variable} for all sandboxes; turn its default off first`);
+    if (input.id === null) {
+      this.addEntry(kind, input);
+    } else {
+      this.entries = this.entries.map((e) =>
+        e.id === input.id
+          ? { ...e, name: input.name, variable: input.variable, default: input.default, value: kind === "secret" ? null : (input.value ?? e.value), changed_ms: Date.now() }
+          : e
+      );
     }
-    return this.appEnv();
+    return this.storeList(kind);
+  }
+
+  private sandboxEnvOf(name: string): SandboxEnv {
+    const mine = this.sandboxEnv.get(name) ?? { picks: { picked: [], excluded: [] }, pending: false };
+    const used = effective(this.entries, mine.picks);
+    const row = (e: StubEntry) => ({ id: e.id, kind: e.kind, name: e.name, variable: e.variable, value: e.value, default: e.default, ticked: used.includes(e), missing: false });
+    return {
+      sandbox: name,
+      entries: [...this.entries.filter((e) => e.kind === "secret"), ...this.entries.filter((e) => e.kind === "env")].map(row),
+      env_file: null,
+      env_file_error: null,
+      pending: mine.pending,
+      changed_since_start: false,
+      recreate_blocked: null
+    };
+  }
+
+  private setPicks(name: string, picks: EntryPicks): SandboxEnv {
+    this.sandboxEnv.set(name, { picks, pending: true });
+    return this.sandboxEnvOf(name);
+  }
+
+  /** store_import_apply: each pick into its store (an entry of that name there has its value replaced). */
+  private importEntries(picks: readonly EnvImportPick[]): EnvImportResult {
+    for (const p of picks) {
+      const value = ENV_FILE_ROWS.find((x) => x.name === p.name)?.value ?? "from-file";
+      const was = this.entries.find((e) => e.kind === p.kind && e.name === p.name);
+      this.saveEntry(p.kind, was ? { id: was.id, name: was.name, variable: was.variable, value, default: was.default } : { id: null, name: p.name, variable: p.name, value, default: false });
+    }
+    return { env: this.storeList("env"), secrets: this.storeList("secret") };
   }
 
   private secretStore(): SecretStoreStatus {
@@ -275,36 +364,27 @@ export class SettingsStub {
         return this.addKey(args);
       case "key_delete":
         return this.deleteKey(args.name);
-      case "env_vars_get":
-        return this.appEnv();
-      case "env_var_set":
-        return this.setEnv(args);
-      case "env_var_delete":
-        this.env = this.env.filter((r) => r.name !== args.name);
-        return this.appEnv();
-      case "env_import_preview": {
-        const names = new Set(this.env.map((r) => r.name));
-        return { path: String(args.path), rows: ENV_FILE_ROWS.map((r) => ({ ...r, exists: names.has(r.name) })), skipped: [{ line: 3, reason: "no = sign" }] } satisfies EnvImportPreview;
+      case "store_list":
+        return this.storeList(args.kind as StoreKind);
+      case "store_save":
+        return this.saveEntry(args.kind as StoreKind, args.input as EntryInput);
+      case "store_delete": {
+        const ids = Array.isArray(args.ids) ? args.ids.map(String) : [];
+        this.entries = this.entries.filter((e) => !ids.includes(e.id));
+        return this.storeList(args.kind as StoreKind);
       }
-      case "env_import_apply":
-        return this.importEnv(args);
+      case "store_import_preview": {
+        const exists = (name: string) => (["env", "secret"] as const).filter((k) => this.entries.some((e) => e.kind === k && e.name === name));
+        return { path: String(args.path), rows: ENV_FILE_ROWS.map((r) => ({ ...r, exists: exists(r.name) })), skipped: [{ line: 3, reason: "no = sign" }] } satisfies EnvImportPreview;
+      }
+      case "store_import_apply":
+        return this.importEntries(Array.isArray(args.picks) ? (args.picks as EnvImportPick[]) : []);
       case "sandbox_env_get":
         return this.sandboxEnvOf(String(args.name));
-      case "sandbox_env_set": {
-        const v = (args.var ?? {}) as { name?: unknown; value?: unknown; secret?: unknown };
-        const key = String(v.name ?? "");
-        const row = SettingsStub.sandboxRow(key, v.value, v.secret === true);
-        return this.editSandboxEnv(String(args.name), (own) => (own.some((r) => r.name === key) ? own.map((r) => (r.name === key ? row : r)) : [...own, row]));
-      }
-      case "sandbox_env_delete":
-        return this.editSandboxEnv(String(args.name), (own) => own.filter((r) => r.name !== args.key));
+      case "sandbox_picks_set":
+        return this.setPicks(String(args.name), args.picks as EntryPicks);
       case "sandbox_env_file_set":
         return this.sandboxEnvOf(String(args.name));
-      case "sandbox_env_import_apply": {
-        const picks = Array.isArray(args.picks) ? (args.picks as { name: string; secret: boolean }[]) : [];
-        const rows = picks.map((p) => SettingsStub.sandboxRow(p.name, ENV_FILE_ROWS.find((x) => x.name === p.name)?.value ?? "from-file", p.secret));
-        return this.editSandboxEnv(String(args.name), (own) => [...own.filter((r) => !rows.some((n) => n.name === r.name)), ...rows]);
-      }
       case "sandbox_recreate": {
         const name = String(args.name);
         const mine = this.sandboxEnv.get(name);

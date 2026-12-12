@@ -18,7 +18,6 @@ pub mod pty;
 pub mod runtime;
 pub mod sandboxes;
 pub mod secret_store;
-pub mod secrets;
 pub mod settings;
 pub mod snapshots;
 pub mod start;
@@ -81,18 +80,6 @@ mod tests {
                 super::snapshots::fork(&c, &caps, "s1", "box-fork"),
             ),
             ("snapshot_remove", super::snapshots::remove(&c, &caps, "s1")),
-            (
-                "secret_list",
-                super::secrets::list(&c, &caps, "box").map(drop),
-            ),
-            (
-                "secret_set",
-                super::secrets::set(&c, &caps, "box", "KEY", "v"),
-            ),
-            (
-                "secret_remove",
-                super::secrets::remove(&c, &caps, "box", "KEY"),
-            ),
             (
                 "volume_list",
                 super::volumes::list(&c, &caps, root.path()).map(drop),

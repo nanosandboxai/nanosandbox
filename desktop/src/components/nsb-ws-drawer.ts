@@ -22,7 +22,7 @@ import {
   snapshotList,
   toApiError
 } from "../ipc/client";
-import { envVarsGet, sandboxEnvGet } from "../ipc/env";
+import { sandboxEnvGet, storeList } from "../ipc/env";
 import { bytes, duration } from "../format";
 import { fileSize, percent, uploadBlocked } from "../drawer";
 import { createFailed } from "../panes";
@@ -109,9 +109,9 @@ export function deltaParts(f: ChangedFile): { add: string | null; del: string | 
   };
 }
 
-/** How many variables the sandbox gets: its own and the inherited ones, each name once. */
+/** How many variables the sandbox gets: the store entries it uses (one per variable). */
 export function envCount(env: SandboxEnv): number {
-  return new Set([...env.own, ...env.inherited].map((r) => r.name)).size;
+  return new Set(env.entries.filter((r) => r.ticked).map((r) => r.variable)).size;
 }
 
 /**
@@ -357,10 +357,10 @@ export class NsbWsDrawer extends LitElement {
 
   private async loadEnv(pane: Pane): Promise<void> {
     try {
-      const [env, app] = await Promise.all([sandboxEnvGet(pane.sandbox), envVarsGet().catch(() => null)]);
+      const [env, secrets] = await Promise.all([sandboxEnvGet(pane.sandbox), storeList("secret").catch(() => null)]);
       if (!this.still(pane.id)) return;
       this.env = env;
-      if (app) this.store = app.store;
+      if (secrets) this.store = secrets.store;
     } catch (err) {
       // The Env chip then shows no count; its sheet says why.
       console.info(`nanosb: no environment for ${pane.sandbox}: ${toApiError(err).message}`);

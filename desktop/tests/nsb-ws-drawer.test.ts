@@ -10,7 +10,6 @@ import { clearIpc, ipcCalls, stubIpc, type IpcHandlers } from "./support/ipc";
 import { HEADLESS_SHELL, NARROW_PANEL, deltaParts, envCount, panelTone, type NsbWsDrawer, type PanelActionDetail } from "../src/components/nsb-ws-drawer";
 import "../src/components/nsb-ws-drawer";
 import type { NsbPanelEnv } from "../src/components/nsb-panel-env";
-import type { EnvChangeDetail } from "../src/components/nsb-env-editor";
 import type { NsbSheet } from "@nanosandbox/ui/sheet";
 import type { NsbMenu } from "@nanosandbox/ui/menu";
 import { noticeStore } from "../src/notices";
@@ -52,15 +51,17 @@ const FILES: ChangedFile[] = [
 
 const ENV: SandboxEnv = {
   sandbox: "claude-3cf31efa",
-  own: [{ name: "RUST_LOG", value: "debug", secret: false, source: "Sandbox", missing: false }],
-  inherited: [
-    { name: "GITHUB_TOKEN", value: null, secret: true, source: "App", missing: false },
-    { name: "NODE_ENV", value: "development", secret: false, source: "App", missing: false },
-    { name: "RUST_LOG", value: "info", secret: false, source: "App", missing: false }
+  entries: [
+    { id: "00000000000000a1", kind: "secret", name: "GITHUB_TOKEN", variable: "GITHUB_TOKEN", value: null, default: true, ticked: true, missing: false },
+    { id: "00000000000000b1", kind: "env", name: "NODE_ENV", variable: "NODE_ENV", value: "development", default: true, ticked: true, missing: false },
+    { id: "00000000000000b2", kind: "env", name: "RUST_LOG", variable: "RUST_LOG", value: "info", default: true, ticked: false, missing: false },
+    { id: "00000000000000b3", kind: "env", name: "RUST_LOG (claude-3cf31efa)", variable: "RUST_LOG", value: "debug", default: false, ticked: true, missing: false },
+    { id: "00000000000000b4", kind: "env", name: "UNUSED", variable: "UNUSED", value: "x", default: false, ticked: false, missing: false }
   ],
   env_file: null,
   env_file_error: null,
   pending: false,
+  changed_since_start: false,
   recreate_blocked: null
 };
 
@@ -71,7 +72,7 @@ function handlers(over: IpcHandlers = {}): IpcHandlers {
     pane_changed_files: () => FILES,
     pane_mcp: () => [{ name: "github", enabled: true, command: "github-mcp" }],
     sandbox_env_get: () => ENV,
-    env_vars_get: () => ({ vars: [], store: "encrypted secret store", import_login_shell: false, login_shell: { ran: false, imported: [], error: null } }),
+    store_list: () => ({ entries: [], store: "encrypted secret store" }),
     snapshot_list: () => [
       { id: "a", sandbox: "claude-3cf31efa", image: "i", created_at_ms: 1, includes_memory: false },
       { id: "b", sandbox: "claude-3cf31efa", image: "i", created_at_ms: 2, includes_memory: false }
@@ -162,7 +163,7 @@ describe("nsb-ws-drawer", () => {
     await el.updateComplete;
     expect(open()).toEqual(["Environment"]);
     const env = r.querySelector<NsbPanelEnv>("nsb-panel-env");
-    expect([env?.sandbox, env?.env?.own.length, env?.store]).toEqual(["claude-3cf31efa", 1, "encrypted secret store"]);
+    expect([env?.sandbox, env?.env?.entries.length, env?.store]).toEqual(["claude-3cf31efa", 5, "encrypted secret store"]);
     el.sheet = null;
     chips[1]?.click();
     await el.updateComplete;
@@ -293,45 +294,6 @@ describe("nsb-ws-drawer", () => {
     await el.onMenu("sandboxes");
     await el.onMenu("kill");
     expect(seen).toEqual(["claude-3cf31efa", { action: "kill", id: 1 }]);
-  });
-
-  it("the_env_sheet_saves_through_the_sandbox_env_commands", async () => {
-    const saved: unknown[] = [];
-    const after: SandboxEnv = { ...ENV, own: [...ENV.own, { name: "API_URL", value: "http://x", secret: false, source: "Sandbox", missing: false }], pending: true };
-    const el = await mount({}, {
-      sandbox_env_set: (a) => {
-        saved.push([a.name, a.var]);
-        return after;
-      },
-      sandbox_recreate: (a) => {
-        saved.push(["recreate", a.name]);
-        return 7;
-      }
-    });
-    el.sheet = "env";
-    await el.updateComplete;
-    const host = root(el).querySelector<NsbPanelEnv>("nsb-panel-env");
-    await host?.updateComplete;
-    const editor = host?.shadowRoot?.querySelector("nsb-env-editor");
-    expect(editor?.hasAttribute("recreate")).toBe(true);
-    let work: Promise<unknown> | null = null;
-    const detail: EnvChangeDetail = { name: "API_URL", value: "http://x", secret: false, respondWith: (p) => (work = p) };
-    editor?.dispatchEvent(new CustomEvent("nsb-env-add", { detail, bubbles: true, composed: true }));
-    await work;
-    expect(saved).toEqual([["claude-3cf31efa", { name: "API_URL", value: "http://x", secret: false }]]);
-    await el.updateComplete;
-    // The chip counts the new variable; the editor shows "applies when recreated".
-    expect(text(root(el).querySelector(".counts"))).toBe("Env 4 MCP 1 Snapshots 2");
-    expect(host?.env?.pending).toBe(true);
-    expect(noticeStore.items[0]).toMatchObject({ tone: "success", title: "API_URL added" });
-    // Apply and recreate (confirmed in the editor) recreates the sandbox.
-    const recreated: unknown[] = [];
-    el.addEventListener("nsb-recreated", (e) => recreated.push((e as CustomEvent).detail));
-    let again: Promise<unknown> | null = null;
-    editor?.dispatchEvent(new CustomEvent("nsb-env-recreate", { detail: { respondWith: (p: Promise<unknown>) => (again = p) }, bubbles: true, composed: true }));
-    await again;
-    expect(saved.at(-1)).toEqual(["recreate", "claude-3cf31efa"]);
-    expect(recreated).toEqual([{ sandbox: "claude-3cf31efa", paneId: 7 }]);
   });
 
   it("a_preview_answer_from_before_a_refresh_is_dropped", async () => {

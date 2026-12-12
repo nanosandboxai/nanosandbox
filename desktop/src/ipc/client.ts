@@ -37,7 +37,6 @@ import type { FsPreview } from "./bindings/FsPreview";
 import type { LogEvent } from "./bindings/LogEvent";
 import type { LogLineDto } from "./bindings/LogLineDto";
 import type { LogsHandle } from "./bindings/LogsHandle";
-import type { SecretName } from "./bindings/SecretName";
 import type { SnapshotRow } from "./bindings/SnapshotRow";
 import type { UploadHandle } from "./bindings/UploadHandle";
 import type { UploadProgress } from "./bindings/UploadProgress";
@@ -50,7 +49,6 @@ import type { ImagePullEvent } from "./bindings/ImagePullEvent";
 import type { ImageRow } from "./bindings/ImageRow";
 import type { PullHandle } from "./bindings/PullHandle";
 import type { ProjectPill } from "./bindings/ProjectPill";
-import type { SecretsOverview } from "./bindings/SecretsOverview";
 import type { SettingsPath } from "./bindings/SettingsPath";
 import type { SettingsSnapshot } from "./bindings/SettingsSnapshot";
 
@@ -354,6 +352,7 @@ export function paneEnvList(id: number): Promise<EnvVar[]> {
   return call<EnvVar[]>("pane_env_list", { id });
 }
 
+/** `/env KEY=VALUE`: a secret entry the pane's sandbox picks (applies when it is recreated). */
 export function paneEnvSet(id: number, key: string, value: string): Promise<void> {
   return call<void>("pane_env_set", { id, key, value });
 }
@@ -403,7 +402,7 @@ export function envKeys(keys: string[]): Promise<ProviderStatus[]> {
   return call<ProviderStatus[]>("env_keys", { keys });
 }
 
-// ── sandbox drawer: logs, files, snapshots, secrets ───────────────────────
+// ── sandbox drawer: logs, files, snapshots ───────────────────────
 
 export const UPLOAD_EVENT = "app://upload";
 
@@ -487,24 +486,6 @@ export function snapshotRemove(snapshot: string): Promise<void> {
 /** Snapshot `sandbox` now and fork it; resolves to the new sandbox's name. */
 export function sandboxFork(sandbox: string): Promise<string> {
   return call<string>("sandbox_fork", { sandbox });
-}
-
-/** Secret names only — the runtime never returns values. */
-/** Secret names across every running sandbox (the Secrets page). */
-export function secretsOverview(): Promise<SecretsOverview> {
-  return call<SecretsOverview>("secrets_overview");
-}
-
-export function secretList(sandbox: string): Promise<SecretName[]> {
-  return call<SecretName[]>("secret_list", { sandbox });
-}
-
-export function secretSet(sandbox: string, key: string, value: string): Promise<void> {
-  return call<void>("secret_set", { sandbox, key, value });
-}
-
-export function secretRemove(sandbox: string, key: string): Promise<void> {
-  return call<void>("secret_remove", { sandbox, key });
 }
 
 // ── volumes ───────────────────────────────────────────────────────────────

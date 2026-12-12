@@ -92,6 +92,15 @@ pub struct StoreEntry {
     pub used_by: Vec<String>,
 }
 
+/// A store page: its entries and what the secret store is called.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct StoreList {
+    pub entries: Vec<StoreEntry>,
+    /// The secret store's name ("encrypted secret store").
+    pub store: String,
+}
+
 /// An entry as the UI sends it (Add / Edit). A secret's value only ever
 /// travels this way, and neither `Serialize` nor `Debug` shows a value.
 #[derive(Clone, Default, PartialEq, Eq, Deserialize, TS)]

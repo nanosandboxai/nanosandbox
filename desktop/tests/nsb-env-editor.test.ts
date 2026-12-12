@@ -1,17 +1,12 @@
 // The environment variable editor (the Environment page's dialogs, the New
-// sandbox sheet, a sandbox's panel) and its rules; plus the sheet's
-// Environment section. The Environment page: nsb-environment.test.ts.
+// sandbox sheet, a sandbox's panel) and its rules.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AppEnv } from "../src/ipc/bindings/AppEnv";
 import type { EnvImportPreview } from "../src/ipc/bindings/EnvImportPreview";
 import type { EnvRow } from "../src/ipc/bindings/EnvRow";
-import type { NewAgentReq } from "../src/ipc/bindings/NewAgentReq";
 import { APPLIES_ON_RECREATE, RECREATE_BODY, SECRET_MASK, envNameError, envValueError, overridden } from "../src/env-vars";
-import { clearIpc, stubIpc } from "./support/ipc";
+import { clearIpc } from "./support/ipc";
 import "../src/components/nsb-env-editor";
 import type { EnvChangeDetail, EnvDeleteDetail, EnvImportDetail, NsbEnvEditor } from "../src/components/nsb-env-editor";
-import "../src/components/nsb-new-agent";
-import type { NsbNewAgent } from "../src/components/nsb-new-agent";
 import type { NsbDialog } from "@nanosandbox/ui/dialog";
 import type { NsbSwitch } from "@nanosandbox/ui/switch";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
@@ -259,48 +254,5 @@ describe("nsb-env-editor", () => {
         { name: "DEBUG", secret: true }
       ]
     });
-  });
-});
-
-function appEnv(vars: EnvRow[] = [], over: Partial<AppEnv> = {}): AppEnv {
-  return { vars, store: "encrypted secret store", import_login_shell: false, login_shell: { ran: false, imported: [], error: null }, ...over };
-}
-
-describe("new sandbox → environment", () => {
-  it("own_variables_and_the_env_file_reach_the_request", async () => {
-    let created: NewAgentReq | null = null;
-    stubIpc({
-      agents_catalog: () => [{ name: "claude", label: "Claude Code", provider: "anthropic", providers: [], models: [], default_model: null, cpus: 2, memory_mb: 2048, interactive_sign_in: true }],
-      agent_add_command: () => "/add claude",
-      project_status: () => "git, clean",
-      env_keys: () => [],
-      env_vars_get: () => appEnv([row("GLOBAL", { value: "g", source: "App" })]),
-      "plugin:dialog|open": () => "/p/agent.env",
-      env_import_preview: () => ({ path: "/p/agent.env", rows: [{ line: 1, name: "FROM_FILE", value: null, secret: true, exists: false }], skipped: [] }),
-      agent_create: (a) => {
-        created = a.req as NewAgentReq;
-        return 7;
-      }
-    });
-    const el = document.createElement("nsb-new-agent") as NsbNewAgent;
-    document.body.append(el);
-    await vi.waitFor(() => expect(el.appEnv).toHaveLength(1));
-    await el.updateComplete;
-    const ed = root(el).querySelector<NsbEnvEditor>("nsb-env-editor");
-    if (!ed) throw new Error("no editor");
-    ed.dispatchEvent(new CustomEvent("nsb-env-add", { bubbles: true, composed: true, detail: { name: "MINE", value: SECRET, secret: true, respondWith: () => {} } }));
-    await el.updateComplete;
-    await ed.updateComplete;
-    // The page shows the row masked: the value stays in the request only.
-    expect(text(root(ed).querySelector("tbody"))).not.toContain(SECRET);
-    btnText(ed, "Load .env file")?.click();
-    await vi.waitFor(() => expect(el.req.env_file).toBe("/p/agent.env"));
-    await ed.updateComplete;
-    expect(ed.inherited.map((r) => [r.name, r.source])).toEqual([
-      ["GLOBAL", "App"],
-      ["FROM_FILE", "File"]
-    ]);
-    await el.submit();
-    expect(created).toMatchObject({ env: [{ name: "MINE", value: SECRET, secret: true }], env_file: "/p/agent.env" });
   });
 });
