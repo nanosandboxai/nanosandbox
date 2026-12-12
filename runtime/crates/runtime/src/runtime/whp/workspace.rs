@@ -1,0 +1,464 @@
+//! The isolated workspace (WIN-43): the sandbox's clone of the project lives
+//! on the guest's own disk, not on a share from NTFS.
+//!
+//! - At boot the guest clones a `git bundle` of the project that the host
+//!   puts in a small per-sandbox share (`<bundle>\ws` at `/.nanosb/ws`), and
+//!   checks out the sandbox branch (`exec-agent`'s `NANOSB_WORKSPACE`).
+//! - Afterwards changes move by git over the exec channel: host commits go
+//!   to the guest as `refs/remotes/host/*` (a fresh bundle the guest
+//!   fetches); the guest's sandbox branch comes back as a bundle the host
+//!   fetches into the project repository.
+//! - `auto_sync` on: a watcher moves changes both ways as they appear and
+//!   once more at stop, so the sandbox branch shows up in the project
+//!   repository. Off: the project repository is never written; a sync
+//!   happens only when asked for ([`super::WhpRuntime::sync_workspace`]).
+//!
+//! A project directory that is not a git work tree is snapshotted into a
+//! git directory of the sandbox's own (`<bundle>\ws-src.git`) and never
+//! modified, like the Unix clone of a non-git project.
+
+use crate::config::ProjectConfig;
+use crate::error::{Error, Result};
+use crate::exec::ExecClient;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tracing::{debug, warn};
+
+/// Share tag and guest path of the bundle exchange directory.
+pub(super) const WS_TAG: &str = "nanosb-ws";
+pub(super) const WS_GUEST_DIR: &str = "/.nanosb/ws";
+const SEED: &str = "seed.bundle";
+const OUT: &str = "out.bundle";
+/// How often the `auto_sync` watcher looks for changes.
+const POLL: Duration = Duration::from_secs(2);
+/// Paths a snapshot of a non-git project leaves out.
+const SNAPSHOT_EXCLUDES: &str = "node_modules/\ntarget/\n.venv/\nvenv/\n__pycache__/\n.env\n";
+
+/// Where the host side of the workspace lives.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum HostRepo {
+    /// The project directory is a git work tree.
+    WorkTree(PathBuf),
+    /// A non-git project, snapshotted into a git dir of the sandbox's own.
+    Snapshot {
+        git_dir: PathBuf,
+        work_tree: PathBuf,
+    },
+}
+
+impl HostRepo {
+    fn git(&self) -> Command {
+        let mut c = Command::new("git");
+        c.args(["-c", "safe.directory=*"]);
+        match self {
+            HostRepo::WorkTree(p) => {
+                c.arg("-C").arg(p);
+            }
+            HostRepo::Snapshot { git_dir, work_tree } => {
+                c.arg("--git-dir").arg(git_dir);
+                c.arg("--work-tree").arg(work_tree);
+            }
+        }
+        c
+    }
+}
+
+/// Run a host git command, failing with its stderr.
+fn run(mut c: Command, what: &str) -> Result<String> {
+    let out = c.output().map_err(|e| {
+        ws_error(format!(
+            "{what}: git: {e} (the isolated workspace needs git)"
+        ))
+    })?;
+    if !out.status.success() {
+        return Err(ws_error(format!(
+            "{what}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn ws_error(msg: String) -> Error {
+    Error::SandboxCreationFailed(format!("workspace: {msg}"))
+}
+
+/// The sandbox branch: the configured one, else `nanosb/<first 8 of id>`.
+pub(super) fn branch_name(project: &ProjectConfig, id: &str) -> String {
+    project.branch.clone().unwrap_or_else(|| {
+        let short: String = id.chars().take(8).collect();
+        format!("nanosb/{short}")
+    })
+}
+
+/// The guest command line of a git call in the clone.
+fn guest_git<'a>(target: &'a str, args: &[&'a str]) -> Vec<&'a str> {
+    let mut v = vec!["-c", "safe.directory=*", "-C", target];
+    v.extend_from_slice(args);
+    v
+}
+
+/// Per-sandbox workspace state.
+#[derive(Debug)]
+pub(super) struct Workspace {
+    pub repo: HostRepo,
+    /// `<bundle>\ws`, shared with the guest at [`WS_GUEST_DIR`].
+    pub dir: PathBuf,
+    pub target: String,
+    pub branch: String,
+    pub auto_sync: bool,
+    /// Last guest branch head moved to the host, and last host refs moved
+    /// to the guest.
+    state: Mutex<(Option<String>, Option<String>)>,
+}
+
+impl Workspace {
+    /// Validate the project and set up the host side.
+    pub fn new(project: &ProjectConfig, id: &str, bundle: &Path) -> Result<Self> {
+        if !project.mount_point.starts_with('/') {
+            return Err(Error::InvalidConfig(format!(
+                "workspace mount point must be an absolute guest path: {:?}",
+                project.mount_point
+            )));
+        }
+        let source = std::fs::canonicalize(&project.path)
+            .map_err(|e| ws_error(format!("project {}: {e}", project.path.display())))?;
+        if !source.is_dir() {
+            return Err(ws_error(format!(
+                "project {} is not a directory",
+                project.path.display()
+            )));
+        }
+        let repo = if source.join(".git").exists() {
+            HostRepo::WorkTree(source)
+        } else {
+            HostRepo::Snapshot {
+                git_dir: bundle.join("ws-src.git"),
+                work_tree: source,
+            }
+        };
+        let branch = branch_name(project, id);
+        let mut check = Command::new("git");
+        check.args(["check-ref-format", "--branch", &branch]);
+        run(check, "branch name")?;
+        Ok(Self {
+            repo,
+            dir: bundle.join("ws"),
+            target: project.mount_point.clone(),
+            branch,
+            auto_sync: project.auto_sync,
+            state: Mutex::new((None, None)),
+        })
+    }
+
+    /// The boot plan for the guest (`NANOSB_WORKSPACE`).
+    pub fn guest_plan(&self) -> String {
+        serde_json::json!({
+            "bundle": format!("{WS_GUEST_DIR}/{SEED}"),
+            "target": self.target,
+            "branch": self.branch,
+        })
+        .to_string()
+    }
+
+    /// Snapshot a non-git project (a new commit when it changed).
+    fn snapshot(&self) -> Result<()> {
+        let HostRepo::Snapshot { git_dir, .. } = &self.repo else {
+            return Ok(());
+        };
+        if !git_dir.join("HEAD").exists() {
+            let mut c = self.repo.git();
+            c.args(["init", "-q"]);
+            run(c, "snapshot init")?;
+            let info = git_dir.join("info");
+            std::fs::create_dir_all(&info)?;
+            std::fs::write(info.join("exclude"), SNAPSHOT_EXCLUDES)?;
+        }
+        let mut add = self.repo.git();
+        add.args(["add", "-A"]);
+        run(add, "snapshot add")?;
+        let mut st = self.repo.git();
+        st.args(["status", "--porcelain"]);
+        let has_head = {
+            let mut h = self.repo.git();
+            h.args(["rev-parse", "-q", "--verify", "HEAD"]);
+            h.output().map(|o| o.status.success()).unwrap_or(false)
+        };
+        if has_head && run(st, "snapshot status")?.trim().is_empty() {
+            return Ok(());
+        }
+        let mut commit = self.repo.git();
+        commit.args([
+            "-c",
+            "user.name=nanosandbox",
+            "-c",
+            "user.email=nanosandbox@localhost",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "project snapshot",
+        ]);
+        run(commit, "snapshot commit")?;
+        Ok(())
+    }
+
+    /// The host refs the guest sees, as one string to compare.
+    fn host_refs(&self) -> Result<String> {
+        let mut c = self.repo.git();
+        c.args([
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            "refs/heads",
+            "refs/tags",
+        ]);
+        let refs = run(c, "list refs")?;
+        let mut h = self.repo.git();
+        h.args(["rev-parse", "HEAD"]);
+        Ok(format!("{}{}", run(h, "HEAD")?, refs))
+    }
+
+    /// Write the seed bundle for the next boot (or a running guest's fetch).
+    pub fn bundle_host(&self) -> Result<()> {
+        self.snapshot()?;
+        std::fs::create_dir_all(&self.dir)?;
+        let mut c = self.repo.git();
+        c.arg("bundle")
+            .arg("create")
+            .arg(self.dir.join(SEED))
+            .args(["HEAD", "--branches", "--tags"]);
+        run(c, "bundle the project (it needs at least one commit)")?;
+        let refs = self.host_refs()?;
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.1 = Some(refs);
+        Ok(())
+    }
+
+    fn exec(client: &ExecClient, args: &[&str], what: &str) -> Result<String> {
+        let r = client
+            .exec("git", args)
+            .map_err(|e| ws_error(format!("{what}: exec: {e}")))?;
+        if r.exit_code != 0 {
+            return Err(ws_error(format!("{what}: {}", r.stderr.trim())));
+        }
+        Ok(r.stdout)
+    }
+
+    /// The guest's sandbox branch head.
+    fn guest_head(&self, client: &ExecClient) -> Result<String> {
+        let r = format!("refs/heads/{}", self.branch);
+        let args = guest_git(&self.target, &["rev-parse", "-q", "--verify", &r]);
+        Ok(Self::exec(client, &args, "guest branch")?
+            .trim()
+            .to_string())
+    }
+
+    /// Host -> guest: refresh the guest's `refs/remotes/host/*`.
+    pub fn push_host(&self, client: &ExecClient) -> Result<()> {
+        self.bundle_host()?;
+        let seed = format!("{WS_GUEST_DIR}/{SEED}");
+        let args = guest_git(
+            &self.target,
+            &[
+                "fetch",
+                "-q",
+                "--force",
+                &seed,
+                "+refs/heads/*:refs/remotes/host/*",
+                "+refs/tags/*:refs/tags/*",
+                "+HEAD:refs/remotes/host/HEAD",
+            ],
+        );
+        Self::exec(client, &args, "guest fetch")?;
+        Ok(())
+    }
+
+    /// Guest -> host: fetch the sandbox branch into the project repository
+    /// (into `refs/nanosb/<branch>` when the project has that branch checked
+    /// out, which git will not overwrite). Returns the ref written.
+    pub fn pull_guest(&self, client: &ExecClient) -> Result<String> {
+        let head = self.guest_head(client)?;
+        let out = format!("{WS_GUEST_DIR}/{OUT}");
+        let r = format!("refs/heads/{}", self.branch);
+        let args = guest_git(&self.target, &["bundle", "create", "-q", &out, &r]);
+        Self::exec(client, &args, "guest bundle")?;
+        let bundle = self.dir.join(OUT);
+        let mut dest = r.clone();
+        let mut c = self.repo.git();
+        c.arg("fetch")
+            .arg("-q")
+            .arg(&bundle)
+            .arg(format!("+{r}:{dest}"));
+        if let Err(e) = run(c, "fetch the sandbox branch") {
+            if !e.to_string().contains("checked out") {
+                return Err(e);
+            }
+            dest = format!("refs/nanosb/{}", self.branch);
+            let mut c = self.repo.git();
+            c.arg("fetch")
+                .arg("-q")
+                .arg(&bundle)
+                .arg(format!("+{r}:{dest}"));
+            run(c, "fetch the sandbox branch")?;
+        }
+        let _ = std::fs::remove_file(&bundle);
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.0 = Some(head);
+        Ok(dest)
+    }
+
+    /// One `auto_sync` round: move whatever changed since the last round.
+    pub fn sync_changes(&self, client: &ExecClient) -> Result<()> {
+        let (last_guest, last_host) = self.state.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if last_host.as_deref() != Some(self.host_refs()?.as_str()) {
+            self.push_host(client)?;
+        }
+        if last_guest.as_deref() != Some(self.guest_head(client)?.as_str()) {
+            self.pull_guest(client)?;
+        }
+        Ok(())
+    }
+
+    /// Both directions, unconditionally.
+    pub fn sync(&self, client: &ExecClient) -> Result<String> {
+        self.push_host(client)?;
+        self.pull_guest(client)
+    }
+}
+
+/// The `auto_sync` watcher: runs until `stop` is set or the VM exits.
+pub(super) fn watch(
+    ws: Arc<Workspace>,
+    sock: PathBuf,
+    exited: Arc<Mutex<Option<i32>>>,
+    stop: Arc<AtomicBool>,
+) {
+    std::thread::spawn(move || {
+        let client = ExecClient::new(&sock).with_io_timeout(Duration::from_secs(30));
+        loop {
+            std::thread::sleep(POLL);
+            if stop.load(Ordering::SeqCst)
+                || exited.lock().unwrap_or_else(|p| p.into_inner()).is_some()
+            {
+                break;
+            }
+            if !client.is_available() {
+                continue;
+            }
+            match ws.sync_changes(&client) {
+                Ok(()) => {}
+                Err(e) => debug!("workspace auto-sync: {e}"),
+            }
+        }
+        if !stop.load(Ordering::SeqCst) {
+            warn!("workspace auto-sync stopped: the VM exited");
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(path: &Path) -> ProjectConfig {
+        ProjectConfig {
+            path: path.to_path_buf(),
+            branch: None,
+            mount_point: "/work".into(),
+            auto_sync: false,
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let mut c = HostRepo::WorkTree(dir.to_path_buf()).git();
+        c.args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args);
+        run(c, "test git").unwrap()
+    }
+
+    #[test]
+    fn branch_defaults_to_the_sandbox_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = project(tmp.path());
+        assert_eq!(branch_name(&p, "0123456789abcdef"), "nanosb/01234567");
+        let named = ProjectConfig {
+            branch: Some("feature/x".into()),
+            ..p
+        };
+        assert_eq!(branch_name(&named, "id"), "feature/x");
+    }
+
+    #[test]
+    fn a_relative_mount_point_or_bad_branch_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut p = project(tmp.path());
+        p.mount_point = "work".into();
+        assert!(Workspace::new(&p, "id", tmp.path()).is_err());
+        let mut p = project(tmp.path());
+        p.branch = Some("bad..name".into());
+        assert!(Workspace::new(&p, "id", tmp.path()).is_err());
+    }
+
+    #[test]
+    fn a_git_project_is_bundled_as_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        git(&src, &["init", "-q"]);
+        std::fs::write(src.join("a.txt"), "a").unwrap();
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-q", "-m", "one"]);
+        let ws = Workspace::new(&project(&src), "abcdef0123", &tmp.path().join("b")).unwrap();
+        assert!(matches!(ws.repo, HostRepo::WorkTree(_)));
+        ws.bundle_host().unwrap();
+        let seed = ws.dir.join(SEED);
+        let heads = git(&src, &["bundle", "list-heads", seed.to_str().unwrap()]);
+        assert!(heads.contains("HEAD"), "{heads}");
+        assert!(ws.guest_plan().contains("\"branch\":\"nanosb/abcdef01\""));
+    }
+
+    #[test]
+    fn a_project_without_commits_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        git(&src, &["init", "-q"]);
+        let ws = Workspace::new(&project(&src), "id", &tmp.path().join("b")).unwrap();
+        assert!(ws.bundle_host().is_err());
+    }
+
+    #[test]
+    fn a_non_git_project_is_snapshotted_without_touching_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(src.join("node_modules")).unwrap();
+        std::fs::write(src.join("a.txt"), "a").unwrap();
+        std::fs::write(src.join("node_modules").join("x.js"), "x").unwrap();
+        let b = tmp.path().join("b");
+        let ws = Workspace::new(&project(&src), "id", &b).unwrap();
+        assert!(matches!(ws.repo, HostRepo::Snapshot { .. }));
+        ws.bundle_host().unwrap();
+        assert!(!src.join(".git").exists());
+        let files = {
+            let mut c = ws.repo.git();
+            c.args(["ls-files"]);
+            run(c, "ls").unwrap()
+        };
+        assert_eq!(files.trim(), "a.txt");
+        // Unchanged project: no new commit.
+        let head = |ws: &Workspace| {
+            let mut c = ws.repo.git();
+            c.args(["rev-parse", "HEAD"]);
+            run(c, "head").unwrap()
+        };
+        let h1 = head(&ws);
+        ws.bundle_host().unwrap();
+        assert_eq!(h1, head(&ws));
+        std::fs::write(src.join("b.txt"), "b").unwrap();
+        ws.bundle_host().unwrap();
+        assert_ne!(h1, head(&ws));
+    }
+}

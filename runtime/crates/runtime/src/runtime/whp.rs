@@ -16,7 +16,9 @@
 //! as long as the sandbox (restarts keep it); `fresh_rootfs` recreates it on
 //! every boot.
 
-use crate::config::{ConsoleSpec, ExtraMount, Mount, MountType, RootfsSource, SandboxConfig};
+use crate::config::{
+    ConsoleSpec, ExtraMount, Mount, MountType, RootfsSource, SandboxConfig, WorkspaceMode,
+};
 use crate::disk_image;
 use crate::error::{Error, Result};
 use nanosb_win_net::{Gvproxy, GvproxyConfig, Protocol};
@@ -26,9 +28,13 @@ use nanosb_win_vmm::{
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tracing::{debug, info, warn};
+use workspace::{Workspace, WS_GUEST_DIR, WS_TAG};
+
+mod workspace;
 
 /// Where the agent sits on the boot disk.
 const GUEST_AGENT: &str = "/.nanosb/exec-agent";
@@ -48,6 +54,11 @@ struct WhpSandbox {
     pid: Option<i32>,
     exit_code: Arc<Mutex<Option<i32>>>,
     gvproxy: Option<Gvproxy>,
+    /// The isolated workspace (WIN-43), when the project is cloned into
+    /// the guest.
+    workspace: Option<Arc<Workspace>>,
+    /// Stops the workspace's `auto_sync` watcher.
+    ws_stop: Arc<AtomicBool>,
 }
 
 /// The Windows driver.
@@ -322,6 +333,47 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
     Ok(l)
 }
 
+/// The project's mounts: an isolated workspace replaces any share at the
+/// mount point (the host layer plans the project dir there) with the
+/// bundle exchange share; a shared one shares the project dir at the mount
+/// point unless the host layer already does.
+fn workspace_mounts(
+    config: &SandboxConfig,
+    ws: Option<&Workspace>,
+    mut extra: Vec<ExtraMount>,
+) -> Vec<ExtraMount> {
+    let Some(p) = &config.project else {
+        return extra;
+    };
+    let norm = |t: &str| t.trim_end_matches('/').to_string();
+    let mp = norm(&p.mount_point);
+    match ws {
+        Some(ws) => {
+            extra.retain(|m| m.tag == "agent" || norm(&m.target) != mp);
+            extra.push(ExtraMount {
+                tag: WS_TAG.into(),
+                host_path: ws.dir.to_string_lossy().into_owned(),
+                target: WS_GUEST_DIR.into(),
+                readonly: false,
+            });
+        }
+        None => {
+            if !extra.iter().any(|m| norm(&m.target) == mp) {
+                extra.insert(
+                    0,
+                    ExtraMount {
+                        tag: "workspace".into(),
+                        host_path: p.path.to_string_lossy().into_owned(),
+                        target: p.mount_point.clone(),
+                        readonly: false,
+                    },
+                );
+            }
+        }
+    }
+    extra
+}
+
 /// The agent copy `exec-agent boot` keeps in the guest's tmpfs (`/.nanosb`).
 const GUEST_RELAY_AGENT: &str = "/.nanosb/exec-agent";
 
@@ -530,9 +582,28 @@ impl WhpRuntime {
                 config.network.scope
             )));
         }
-        if config.project.is_some() {
-            return Err(unsupported("project mounts"));
-        }
+        let workspace = match (&config.project, config.workspace_mode) {
+            (Some(p), WorkspaceMode::Isolated) => {
+                let ws = Workspace::new(p, id, &bundle)?;
+                if ws.auto_sync && config.vsock_socket.is_none() {
+                    return Err(Error::InvalidConfig(
+                        "workspace auto_sync needs the exec channel".into(),
+                    ));
+                }
+                Some(Arc::new(ws))
+            }
+            (Some(p), WorkspaceMode::Shared) => {
+                host_path(&p.path)?;
+                if !p.mount_point.starts_with('/') {
+                    return Err(Error::InvalidConfig(format!(
+                        "workspace mount point must be an absolute guest path: {:?}",
+                        p.mount_point
+                    )));
+                }
+                None
+            }
+            (None, _) => None,
+        };
         std::fs::create_dir_all(&bundle)?;
         info!(
             "Created WHP sandbox '{}' (base {}, dir {})",
@@ -550,6 +621,8 @@ impl WhpRuntime {
                 pid: None,
                 exit_code: Arc::new(Mutex::new(None)),
                 gvproxy: None,
+                workspace,
+                ws_stop: Arc::new(AtomicBool::new(false)),
             },
         );
         Ok(())
@@ -605,6 +678,11 @@ impl WhpRuntime {
         let mut spec = VmSpec::new(&boot_disk, guest_command(&plan, &config.workdir), &run_dir);
         spec.cpus = u8::try_from(config.cpus.max(1)).unwrap_or(u8::MAX);
         spec.memory_mib = config.memory_mb;
+        if let Some(ws) = &sb.workspace {
+            ws.bundle_host()?;
+            spec.env.insert("NANOSB_WORKSPACE".into(), ws.guest_plan());
+        }
+        let extra_mounts = workspace_mounts(&config, sb.workspace.as_deref(), extra_mounts);
         let layout = mount_layout(&config.mounts, &extra_mounts)?;
         spec.disks = vec![Disk::raw(sb.base.clone(), true), Disk::raw(rw_disk, false)];
         spec.disks.extend(layout.disks);
@@ -614,7 +692,7 @@ impl WhpRuntime {
         } else {
             ConsoleMode::Pipes
         };
-        spec.env = guest_env(&config, tty);
+        spec.env.extend(guest_env(&config, tty));
         if config.network.enabled && !config.network.dns.is_empty() {
             spec.env
                 .insert("NANOSANDBOX_DNS".into(), config.network.dns.join(","));
@@ -701,22 +779,55 @@ impl WhpRuntime {
         sb.pid = Some(pid);
         sb.exit_code = Arc::new(Mutex::new(None));
         sb.gvproxy = gvproxy;
+        sb.ws_stop.store(true, Ordering::SeqCst);
+        sb.ws_stop = Arc::new(AtomicBool::new(false));
+        if let (Some(ws), Some(sock)) = (&sb.workspace, &config.vsock_socket) {
+            if ws.auto_sync {
+                workspace::watch(
+                    ws.clone(),
+                    PathBuf::from(sock),
+                    sb.exit_code.clone(),
+                    sb.ws_stop.clone(),
+                );
+            }
+        }
         Ok(())
+    }
+
+    /// Move workspace changes both ways now (the isolated workspace's
+    /// explicit sync, whatever `auto_sync` says). Returns the project ref
+    /// the sandbox branch was written to.
+    pub fn sync_workspace(&self, id: &str) -> Result<String> {
+        let (ws, sock) = {
+            let map = lock(&self.sandboxes);
+            let sb = map
+                .get(id)
+                .ok_or_else(|| Error::SandboxNotFound(id.to_string()))?;
+            (sb.workspace.clone(), sb.config.vsock_socket.clone())
+        };
+        let ws = ws.ok_or_else(|| {
+            Error::InvalidState(format!("sandbox {id} has no isolated workspace"))
+        })?;
+        let sock =
+            sock.ok_or_else(|| Error::InvalidState(format!("sandbox {id} has no exec channel")))?;
+        ws.sync(&crate::exec::ExecClient::new(sock).with_io_timeout(Duration::from_secs(60)))
     }
 
     /// Graceful stop: flush the guest's file systems over the exec channel
     /// (best effort), then ask the boot process to stop (exit 143).
     fn stop_impl(&self, id: &str) -> Result<()> {
-        let (vm, exit_slot, sock) = {
+        let (vm, exit_slot, sock, ws) = {
             let map = lock(&self.sandboxes);
             let sb = map
                 .get(id)
                 .ok_or_else(|| Error::SandboxNotFound(id.to_string()))?;
+            sb.ws_stop.store(true, Ordering::SeqCst);
             match &sb.vm {
                 Some(vm) => (
                     vm.clone(),
                     sb.exit_code.clone(),
                     sb.config.vsock_socket.clone(),
+                    sb.workspace.clone().filter(|w| w.auto_sync),
                 ),
                 None => return Ok(()),
             }
@@ -744,6 +855,14 @@ impl WhpRuntime {
             return Ok(());
         }
         if let Some(sock) = sock {
+            if let Some(ws) = ws {
+                // auto_sync: the guest's last commits reach the project.
+                let client =
+                    crate::exec::ExecClient::new(&sock).with_io_timeout(Duration::from_secs(60));
+                if let Err(e) = ws.sync_changes(&client) {
+                    warn!("workspace sync at stop: {e}");
+                }
+            }
             let client =
                 crate::exec::ExecClient::new(&sock).with_io_timeout(Duration::from_secs(5));
             match client.exec("sync", &[]) {
@@ -875,6 +994,7 @@ impl super::VmDriver for WhpRuntime {
     async fn destroy(&self, id: &str) -> Result<()> {
         let sb = lock(&self.sandboxes).remove(id);
         if let Some(mut sb) = sb {
+            sb.ws_stop.store(true, Ordering::SeqCst);
             if let Some(vm) = sb.vm.take() {
                 let _ = lock(&vm).kill();
             }
@@ -1062,6 +1182,42 @@ mod tests {
         assert_eq!(z[0].name, "db.internal.");
         c.network.dns_zones.insert("bad".into(), "nope".into());
         assert!(dns_zones(&c).is_err());
+    }
+
+    #[test]
+    fn workspace_mounts_follow_the_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = cfg();
+        c.project = Some(crate::config::ProjectConfig {
+            path: tmp.path().to_path_buf(),
+            branch: None,
+            mount_point: "/home/developer".into(),
+            auto_sync: false,
+        });
+        let em = |tag: &str, target: &str| ExtraMount {
+            tag: tag.into(),
+            host_path: tmp.path().to_string_lossy().into_owned(),
+            target: target.into(),
+            readonly: false,
+        };
+        let planned = vec![
+            em("agent", "/agent"),
+            em("nanosb-0", "/home/developer/"),
+            em("nanosb-1", "/home/developer/.claude"),
+        ];
+        // Shared: the host layer's share stays; none is added.
+        let shared = workspace_mounts(&c, None, planned.clone());
+        assert_eq!(shared.len(), 3);
+        // Shared without a planned share: the project dir is shared first.
+        let direct = workspace_mounts(&c, None, vec![em("agent", "/agent")]);
+        assert_eq!(direct[0].tag, "workspace");
+        assert_eq!(direct[0].target, "/home/developer");
+        // Isolated: the project share is replaced by the exchange share.
+        let ws = Workspace::new(c.project.as_ref().unwrap(), "id", &tmp.path().join("b")).unwrap();
+        let iso = workspace_mounts(&c, Some(&ws), planned);
+        let tags: Vec<&str> = iso.iter().map(|m| m.tag.as_str()).collect();
+        assert_eq!(tags, ["agent", "nanosb-1", WS_TAG]);
+        assert_eq!(iso[2].target, WS_GUEST_DIR);
     }
 
     #[test]
