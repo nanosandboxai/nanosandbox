@@ -126,7 +126,16 @@ switch and Used by) re-captured `env-sketch.png`, `env-app.png`,
 `nsb-entry-picker`; the sheet's *Secrets* row is now *Provider keys*) added
 the `new-env-sketch.png` and `panel-env-sketch.png` sketches (screens 3c, 3d)
 and re-captured `new-sketch.png`, `new-app.png`, `new-model-open-app.png`,
-`new-env-app.png` and `panel-env-app.png`.
+`new-env-app.png` and `panel-env-app.png`. The Workspace bar of the
+notification and pane bar pass (Tabs | Grid, Show hidden (n) and the sandbox
+panel icon replace the pane count and the Layout menu) and the stores' Env
+count (Env 3) re-captured, with the whole `parity.spec.ts` run,
+`ws-tabs-app.png`, `ws-app.png`, `toolbar-default-app.png`,
+`toolbar-menu-app.png`, `panel-app.png`, `panel-narrow-app.png`,
+`pane-loading-app.png`, `pane-log-app.png`, `pane-stopped-app.png`,
+`sb-app.png`, `runtime-attention-app.png`, `runtime-outdated-app.png` and the
+sketches `ws-tabs-sketch.png`, `ws-sketch.png`, `pal-sketch.png`,
+`env-sketch.png` (`panel-env-app.png` came out unchanged).
 
 The sketch is served by `npm --prefix desktop run dev` at
 http://localhost:1420/design/sketches/index.html (keys 1–9 switch screens, in
@@ -167,7 +176,7 @@ inconsistency inside the sketch, or a rule of the UI kit
 | Status bar | `CPU 38%` with meter, `admits 3 more` | `CPU —` (empty meter), `admits —` | No runtime verb reports host CPU usage or admission headroom; `app_bootstrap` has core count and memory only. Tooltips say so. RAM is real. |
 | Status bar runtime chip | `● Running` (static) | `● Running` as the kit's ghost `nsb-button` (sm) | Same look; in the app the chip (dot + Starting / Running / Restarting / Needs attention) is the kit button (its hover layer, focus ring and states), in the bar's mono type and text colour, and opens Settings → Runtime & storage. All captures were re-taken for it (Task 42 and its fix). |
 | Settings → Runtime & storage → Runtime | Last restart `14:02 · 2h ago` | `Not since the app started` | The stub runtime has not restarted when the capture is taken; after a restart the row reads like the sketch. |
-| Sandbox panel | `opus-4`, `examples`, `CPU 38 %`, `RAM 1.2 / 4 GB`, `Env 4 MCP 0 Snapshots 2`, 3 files | `opus-4`, `nanosandbox`, `CPU 12 %`, `RAM 812 MB / 4.0 GB`, `Env 4 MCP 2 Snapshots 2`, 3 files with the stub's longer paths | The stub's sample data (the Sandboxes screen's metrics for claude-a3f9c1, the sketch screen 1 project and files); every value is read from IPC. RAM's total is the runtime's `memory_total_bytes` (`MetricsEvent.mem_total_bytes`); without it RAM shows the used size alone. |
+| Sandbox panel | `opus-4`, `examples`, `CPU 38 %`, `RAM 1.2 / 4 GB`, `Env 4 MCP 0 Snapshots 2`, 3 files | `opus-4`, `nanosandbox`, `CPU 12 %`, `RAM 812 MB / 4.0 GB`, `Env 3 MCP 2 Snapshots 2`, 3 files with the stub's longer paths | The stub's sample data (Env: the variables claude-a3f9c1 uses from the stores, GITHUB_TOKEN, NODE_ENV and RUST_LOG; the Sandboxes screen's metrics for claude-a3f9c1, the sketch screen 1 project and files); every value is read from IPC. RAM's total is the runtime's `memory_total_bytes` (`MetricsEvent.mem_total_bytes`); without it RAM shows the used size alone. |
 | Sandbox panel, MCP sheet | MCP count only | MCP `enabled` / `disabled` per server | `pane_mcp` reads `sandbox.yml` (enabled flag); there is no MCP process status. |
 | Workspace splitter | the grip always drawn, `.side` 340 px | the grip only on hover, focus or drag (the kit's `nsb-splitter`); the drawer 340 px by default, 260–560 px by dragging | The sketch draws the grip to show where the handle is; the kit shows it when it can be used. The captures use the default width. |
 | Sandbox panel, changed files | `+18 −2` | `+18 −2`, a long path ends in "…" (full path in its tooltip) | Counts from `git diff --numstat HEAD` in the clone; the sketch's paths are short. |
