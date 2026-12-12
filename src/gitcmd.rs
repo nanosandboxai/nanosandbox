@@ -147,13 +147,31 @@ pub fn clone_namespaced_ref(sandbox_id: &str) -> String {
 // Tests
 // ---------------------------------------------------------------------------
 
-// Unix-only fixtures (symlinks, permission bits).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::symlink;
     use tempfile::TempDir;
+
+    /// Make `link` a directory link to `target`: a symlink on Unix; on
+    /// Windows a junction (`mklink /J`), the reparse point a normal user can
+    /// create without Developer Mode.
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let st = std::process::Command::new("cmd")
+                .arg("/c")
+                .arg("mklink")
+                .arg("/J")
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(st.status.success(), "mklink /J failed: {st:?}");
+        }
+    }
 
     // ── host_git() ──────────────────────────────────────────────────────────
 
@@ -243,7 +261,7 @@ mod tests {
 
         let fake = TempDir::new().unwrap();
         let link = fake.path().join(".git");
-        symlink(&real_git, &link).unwrap();
+        link_dir(&real_git, &link);
 
         assert!(!has_real_git_dir(fake.path()));
     }
@@ -293,8 +311,6 @@ mod tests {
 
     #[test]
     fn diff_no_textconv_blocks_driver_execution() {
-        use std::os::unix::fs::PermissionsExt;
-
         let tmp = TempDir::new().unwrap();
         let repo = tmp.path().join("r");
         let marker = tmp.path().join("PWNED");
@@ -313,17 +329,23 @@ mod tests {
         std::fs::write(repo.join("f.bin"), b"x\0y").unwrap();
         std::fs::write(repo.join(".gitattributes"), "*.bin diff=evil\n").unwrap();
         let driver = tmp.path().join("evil.sh");
+        // Forward slashes: Git for Windows runs the driver with its sh.
+        let sh_path = |p: &Path| p.display().to_string().replace('\\', "/");
         std::fs::write(
             &driver,
-            format!("#!/bin/sh\ntouch {}\ncat \"$1\"\n", marker.display()),
+            format!("#!/bin/sh\ntouch '{}'\ncat \"$1\"\n", sh_path(&marker)),
         )
         .unwrap();
-        let mut perm = std::fs::metadata(&driver).unwrap().permissions();
-        perm.set_mode(0o755);
-        std::fs::set_permissions(&driver, perm).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perm = std::fs::metadata(&driver).unwrap().permissions();
+            perm.set_mode(0o755);
+            std::fs::set_permissions(&driver, perm).unwrap();
+        }
         run(&["add", "-A"]);
         run(&["commit", "-qm", "init"]);
-        run(&["config", "diff.evil.textconv", driver.to_str().unwrap()]);
+        run(&["config", "diff.evil.textconv", &sh_path(&driver)]);
         std::fs::write(repo.join("f.bin"), b"x\0z").unwrap();
 
         // Baseline: plain `git diff` runs the driver (proves the test can fail).
