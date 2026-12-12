@@ -79,6 +79,13 @@ fn deps_dir(exe: &Path) -> PathBuf {
         .unwrap_or_else(|| exe.parent().map(Path::to_path_buf).unwrap_or_default())
 }
 
+/// The support files directory of this process: [`deps_dir`] of the running
+/// executable. libkrunfw.dll is loaded from here, so the Docker netfilter
+/// marker (`runtime::firmware::NETFILTER_MARKER`) is looked up here too.
+pub fn support_dir() -> PathBuf {
+    deps_dir(&std::env::current_exe().unwrap_or_default())
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -87,22 +94,56 @@ fn unsupported(what: &str) -> Error {
     Error::InvalidConfig(format!("{what} is not supported on Windows yet"))
 }
 
-/// Docker-in-microVM (dockerd in the guest, its data disk, bridge networking)
-/// is not wired into the WHP boot path yet: `docker.enabled` is a typed error,
-/// never silently ignored.
-fn reject_docker(config: &SandboxConfig) -> Result<()> {
-    if config.docker.as_ref().is_some_and(|d| d.enabled) {
-        return Err(unsupported("Docker in the sandbox (docker.enabled)"));
+/// Docker-in-microVM (dockerd in the guest on its data disk, `exec-agent`
+/// bootstraps it): the checks the libkrun driver makes at create. Bridge mode
+/// needs the guest NIC (gvproxy, which every networked Windows sandbox has)
+/// and the libkrunfw build with the netfilter overlay (its marker beside
+/// libkrunfw.dll).
+fn check_docker(config: &SandboxConfig, netfilter: bool) -> Result<()> {
+    let Some(docker) = config.docker.as_ref().filter(|d| d.enabled) else {
+        return Ok(());
+    };
+    docker
+        .validate()
+        .map_err(|e| Error::InvalidConfig(e.to_string()))?;
+    if docker.network == crate::config::DockerNetwork::Bridge {
+        if !config.network.enabled {
+            return Err(Error::InvalidConfig(
+                "docker.network=bridge requires network.enabled=true: the bridge needs the \
+                 guest NIC. Enable networking or set docker.network=host."
+                    .into(),
+            ));
+        }
+        if !netfilter {
+            return Err(Error::InvalidConfig(format!(
+                "docker.network=bridge requires the netfilter-enabled libkrunfw (marker {} \
+                 not found next to libkrunfw.dll); reinstall the runtime deps or set \
+                 docker.network=host",
+                crate::firmware::NETFILTER_MARKER
+            )));
+        }
     }
     Ok(())
 }
 
-/// Is `user` root (or unset)?
-fn is_root_user(user: Option<&str>) -> bool {
-    matches!(
-        user,
-        None | Some("") | Some("0") | Some("0:0") | Some("root")
-    )
+/// The guest env of the Docker config, as the libkrun driver sets it:
+/// `NANOSB_DOCKER` (registry credentials moved out of it, into
+/// `NANOSB_DOCKER_AUTH` and `DOCKER_CONFIG`) and, when enabled,
+/// `DOCKER_HOST`.
+fn docker_env(config: &SandboxConfig) -> HashMap<String, String> {
+    let mut env = HashMap::new();
+    let Some(docker) = config.docker.as_ref() else {
+        return env;
+    };
+    let mut docker = docker.clone();
+    docker.move_registry_auths_into_env(&mut env);
+    if let Ok(json) = serde_json::to_string(&docker) {
+        env.insert("NANOSB_DOCKER".into(), json);
+    }
+    if docker.enabled {
+        env.insert("DOCKER_HOST".into(), format!("unix://{}", docker.socket));
+    }
+    env
 }
 
 /// What `exec-agent boot` runs after setting up the root.
@@ -112,6 +153,9 @@ struct BootPlan {
     port: Option<u32>,
     /// The workload (empty: serve only).
     workload: Vec<String>,
+    /// The workload user (`None`: root) and its home.
+    user: Option<String>,
+    home: Option<String>,
 }
 
 /// Map the config's PID-1 command to a boot plan. With the exec channel on
@@ -136,7 +180,19 @@ fn boot_plan(config: &SandboxConfig, agent_guest_path: Option<&str>) -> BootPlan
     } else {
         workload
     };
-    BootPlan { port, workload }
+    let user = config.user.clone().filter(|u| !exec_agent_user_is_root(u));
+    let home = user.as_ref().and(config.home.clone());
+    BootPlan {
+        port,
+        workload,
+        user,
+        home,
+    }
+}
+
+/// Is `user` root? (`exec-agent boot` runs a root workload without `--user`.)
+fn exec_agent_user_is_root(user: &str) -> bool {
+    matches!(user.trim(), "" | "0" | "0:0" | "root" | "root:root")
 }
 
 /// The guest command line: the agent's boot mode over the three disks.
@@ -154,6 +210,12 @@ fn guest_command(plan: &BootPlan, workdir: &str) -> Vec<String> {
     .collect();
     if workdir.starts_with('/') {
         cmd.extend(["--workdir".to_string(), workdir.to_string()]);
+    }
+    if let Some(u) = &plan.user {
+        cmd.extend(["--user".to_string(), u.clone()]);
+        if let Some(h) = plan.home.as_deref().filter(|h| h.starts_with('/')) {
+            cmd.extend(["--home".to_string(), h.to_string()]);
+        }
     }
     if let Some(p) = plan.port {
         cmd.extend(["--port".to_string(), p.to_string()]);
@@ -267,9 +329,19 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
                 read_only: m.readonly,
                 format,
             });
-            let dev = format!("/dev/vd{}", letter as char);
-            l.plans
-                .push(plan(target, "disk", None, Some(&dev), Some(m), m.readonly));
+            // The VMM names each disk `vd<letter>` and libkrun exposes that
+            // id as the device's serial: the tag lets the guest find the
+            // disk by serial (the Docker data disk), as on Unix.
+            let id = format!("vd{}", letter as char);
+            let dev = format!("/dev/{id}");
+            l.plans.push(plan(
+                target,
+                "disk",
+                Some(&id),
+                Some(&dev),
+                Some(m),
+                m.readonly,
+            ));
             continue;
         }
         let host = host_path(&m.host_path)?;
@@ -580,10 +652,7 @@ impl WhpRuntime {
         let bundle = bundle
             .map(Path::to_path_buf)
             .ok_or_else(|| Error::InvalidConfig("Windows sandboxes need a bundle dir".into()))?;
-        if !is_root_user(config.user.as_deref()) {
-            return Err(unsupported("running the workload as a non-root user"));
-        }
-        reject_docker(config)?;
+        check_docker(config, crate::firmware::docker_netfilter_supported())?;
         // Fail at create, not at boot, on a mount or a network setting that
         // cannot be applied.
         mount_layout(&config.mounts, &[])?;
@@ -739,6 +808,7 @@ impl WhpRuntime {
             ConsoleMode::Pipes
         };
         spec.env.extend(guest_env(&config, tty));
+        spec.env.extend(docker_env(&config));
         if config.network.enabled && !config.network.dns.is_empty() {
             spec.env
                 .insert("NANOSANDBOX_DNS".into(), config.network.dns.join(","));
@@ -1102,24 +1172,89 @@ mod tests {
             p,
             BootPlan {
                 port: Some(1024),
-                workload: vec![]
+                workload: vec![],
+                user: None,
+                home: None,
             }
         );
         assert!(!guest_command(&p, "/").contains(&"--".to_string()));
     }
 
     #[test]
-    fn docker_is_rejected_as_unsupported() {
+    fn docker_checks_follow_the_libkrun_driver() {
+        use crate::config::{DockerConfig, DockerNetwork};
         let mut c = cfg();
-        assert!(reject_docker(&c).is_ok());
-        c.docker = Some(crate::config::DockerConfig::default());
-        assert!(reject_docker(&c).is_ok(), "docker present but disabled");
-        c.docker = Some(crate::config::DockerConfig {
+        assert!(check_docker(&c, false).is_ok());
+        c.docker = Some(DockerConfig::default());
+        assert!(
+            check_docker(&c, false).is_ok(),
+            "docker present but disabled"
+        );
+        c.docker = Some(DockerConfig {
             enabled: true,
             ..Default::default()
         });
-        let e = reject_docker(&c).unwrap_err().to_string();
-        assert!(e.contains("not supported on Windows"), "{e}");
+        // Host networking (the default) needs neither a NIC nor netfilter.
+        c.network.enabled = false;
+        assert!(check_docker(&c, false).is_ok());
+        // Bridge: the guest NIC and the netfilter firmware.
+        c.docker.as_mut().unwrap().network = DockerNetwork::Bridge;
+        let e = check_docker(&c, true).unwrap_err().to_string();
+        assert!(e.contains("network.enabled=true"), "{e}");
+        c.network.enabled = true;
+        let e = check_docker(&c, false).unwrap_err().to_string();
+        assert!(e.contains(crate::firmware::NETFILTER_MARKER), "{e}");
+        assert!(check_docker(&c, true).is_ok());
+        // The shared Tier-1 policy applies.
+        c.docker.as_mut().unwrap().data_size_bytes = 0;
+        assert!(check_docker(&c, true).is_err());
+    }
+
+    #[test]
+    fn docker_env_matches_the_libkrun_driver() {
+        use crate::config::{DockerConfig, DockerRegistryAuth};
+        let mut c = cfg();
+        assert!(docker_env(&c).is_empty());
+        c.docker = Some(DockerConfig::default());
+        let env = docker_env(&c);
+        assert!(env.contains_key("NANOSB_DOCKER"));
+        assert!(!env.contains_key("DOCKER_HOST"), "disabled: no DOCKER_HOST");
+        let mut d = DockerConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        d.registry_auths.push(DockerRegistryAuth {
+            host: "r.example".into(),
+            username: "u".into(),
+            password: "s3cr3t".into(),
+        });
+        c.docker = Some(d);
+        let env = docker_env(&c);
+        assert_eq!(env["DOCKER_HOST"], "unix:///var/run/docker.sock");
+        // Credentials ride the secrets env, never NANOSB_DOCKER.
+        assert!(!env["NANOSB_DOCKER"].contains("s3cr3t"));
+        assert!(env[crate::config::DOCKER_AUTH_ENV].contains("s3cr3t"));
+        assert_eq!(env["DOCKER_CONFIG"], crate::config::DOCKER_CONFIG_DIR);
+    }
+
+    #[test]
+    fn a_workload_user_reaches_the_boot_command() {
+        let mut c = cfg();
+        c.user = Some("developer".into());
+        c.home = Some("/home/developer".into());
+        c.command = Some("claude".into());
+        let p = boot_plan(&c, None);
+        let cmd = guest_command(&p, "/home/developer");
+        let at = cmd.iter().position(|a| a == "--user").unwrap();
+        assert_eq!(cmd[at + 1], "developer");
+        assert_eq!(cmd[at + 2], "--home");
+        assert_eq!(cmd[at + 3], "/home/developer");
+        assert!(at < cmd.iter().position(|a| a == "--").unwrap());
+        for root in ["0", "root", "0:0", ""] {
+            c.user = Some(root.into());
+            let cmd = guest_command(&boot_plan(&c, None), "/");
+            assert!(!cmd.contains(&"--user".to_string()), "{root}");
+        }
     }
 
     #[test]
@@ -1192,6 +1327,8 @@ mod tests {
         assert_eq!(p[3]["kind"], "tmpfs");
         assert_eq!(p[4]["kind"], "disk");
         assert_eq!(p[4]["source"], "/dev/vdd");
+        // The disk's serial: the guest finds the Docker data disk by it.
+        assert_eq!(p[4]["tag"], "vdd");
         assert_eq!(p[4]["fstype"], "ext4");
         assert_eq!(p[5]["tag"], "workspace");
         assert_eq!(p.len(), 6);
@@ -1282,11 +1419,11 @@ mod tests {
 
     #[test]
     fn root_users() {
-        assert!(is_root_user(None));
-        assert!(is_root_user(Some("0")));
-        assert!(is_root_user(Some("root")));
-        assert!(!is_root_user(Some("developer")));
-        assert!(!is_root_user(Some("1000:1000")));
+        assert!(exec_agent_user_is_root("0"));
+        assert!(exec_agent_user_is_root("root"));
+        assert!(exec_agent_user_is_root(" "));
+        assert!(!exec_agent_user_is_root("developer"));
+        assert!(!exec_agent_user_is_root("1000:1000"));
     }
 
     #[test]

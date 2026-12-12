@@ -80,12 +80,6 @@ fn exec_configured(ctx: &Ctx) -> bool {
 /// `docker` always, plus `docker_bridge` when the guest kernel carries the
 /// netfilter overlay.
 pub fn docker_capabilities(netfilter: bool) -> Vec<Capability> {
-    // The Windows (WHP) driver rejects `docker.enabled` as unsupported, so a
-    // Windows helper or supervisor never advertises Docker.
-    if cfg!(windows) {
-        let _ = netfilter;
-        return Vec::new();
-    }
     let mut caps = vec![Capability::Docker];
     if netfilter {
         caps.push(Capability::DockerBridge);
@@ -2226,18 +2220,11 @@ mod tests {
             panic!("expected hello_ok: {line}");
         };
         assert_eq!(ok.protocol, nanosb_protocol::PROTOCOL_VERSION_MAX);
-        // Windows has no Docker-in-microVM yet, so it never advertises it.
-        assert_eq!(ok.supports(Capability::Docker), cfg!(unix));
+        assert!(ok.supports(Capability::Docker));
     }
 
     #[test]
     fn docker_capabilities_gate_bridge_on_netfilter() {
-        if cfg!(windows) {
-            // The WHP driver rejects docker.enabled: nothing is advertised.
-            assert!(docker_capabilities(false).is_empty());
-            assert!(docker_capabilities(true).is_empty());
-            return;
-        }
         assert_eq!(docker_capabilities(false), vec![Capability::Docker]);
         assert_eq!(
             docker_capabilities(true),
@@ -2249,7 +2236,7 @@ mod tests {
     fn capabilities_include_docker_and_never_unknown() {
         let h = TestHarness::new();
         let caps = capabilities(&h.ctx());
-        assert_eq!(caps.contains(&Capability::Docker), cfg!(unix));
+        assert!(caps.contains(&Capability::Docker));
         assert!(!caps.contains(&Capability::Unknown));
     }
 

@@ -316,13 +316,6 @@ pub fn deploy_plan_for(
         rc.vsock_socket = Some(sandbox_dir.join("exec.sock").to_string_lossy().into_owned());
         rc.vsock_port = Some(EXEC_VSOCK_PORT);
     }
-    // Windows: Docker-in-microVM is not wired into the WHP driver yet. Fail
-    // before anything is planned or created (the 20 GiB data disk, the agent
-    // staging) with the same typed error the driver gives.
-    #[cfg(windows)]
-    if rc.docker.as_ref().is_some_and(|d| d.enabled) {
-        anyhow::bail!("Docker in the sandbox (docker.enabled) is not supported on Windows yet");
-    }
     let has_agent = config.agent_type.is_some()
         || config.agent.is_some()
         || config.prompt.is_some()
@@ -785,20 +778,6 @@ mod tests {
     /// Serializes the tests that set the process-global `NANOSB_GUEST_BIN_DIR`.
     static GUEST_BIN_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// Windows has no Docker-in-microVM yet: planning a Docker sandbox is a
-    /// typed error, before any file is created.
-    fn assert_docker_unsupported_on_windows() {
-        let tmp = tempfile::tempdir().unwrap();
-        let sandbox_dir = tmp.path().join("sb");
-        let e = apply_plan_for(&docker_agent_config(), &sandbox_dir)
-            .err()
-            .expect("docker must be rejected on Windows")
-            .to_string();
-        assert!(e.contains("not supported on Windows"), "{e}");
-        assert!(!sandbox_dir.join("docker-data.img").exists());
-        assert!(!sandbox_dir.join("agent").exists());
-    }
-
     fn docker_agent_config() -> sandbox::AgentSandboxConfig {
         let mut config = sandbox::AgentSandboxConfig::default();
         config.sandbox.name = "d".to_string();
@@ -817,10 +796,6 @@ mod tests {
     /// guest is executing: planning is pure.
     #[test]
     fn apply_on_unchanged_docker_sandbox_has_no_side_effects() {
-        if cfg!(windows) {
-            assert_docker_unsupported_on_windows();
-            return;
-        }
         let tmp =
             std::env::temp_dir().join(format!("nanosb-apply-unchanged-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -831,13 +806,16 @@ mod tests {
 
         let ap = apply_plan_for(&docker_agent_config(), &sandbox_dir).unwrap();
         // The hash covers the Docker wiring...
-        assert_eq!(ap.rc.exec_agent.as_deref(), Some("/agent/exec-agent"));
         assert!(ap
             .rc
             .mounts
             .iter()
             .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some()));
-        assert!(ap.docker.agent_mount.is_some());
+        // Unix: Docker plans the resident exec agent. Windows: the exec
+        // channel is always wired and the agent boots the disk image.
+        let agent = cfg!(unix).then_some("/agent/exec-agent");
+        assert_eq!(ap.rc.exec_agent.as_deref(), agent);
+        assert_eq!(ap.docker.agent_mount.is_some(), cfg!(unix));
         // ...so a sandbox running that config is `unchanged`, and apply does
         // nothing else for it.
         assert_eq!(
@@ -861,10 +839,6 @@ mod tests {
     /// existing Docker sandbox.
     #[test]
     fn dry_run_and_real_apply_agree_for_docker_sandbox() {
-        if cfg!(windows) {
-            assert_docker_unsupported_on_windows();
-            return;
-        }
         let _env = GUEST_BIN_ENV.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("nanosb-apply-dryrun-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
@@ -883,7 +857,7 @@ mod tests {
         );
         apply_side_effects(&first, &sandbox_dir).unwrap();
         assert!(sandbox_dir.join("docker-data.img").exists());
-        assert!(sandbox_dir.join("agent/exec-agent").exists());
+        assert_eq!(sandbox_dir.join("agent/exec-agent").exists(), cfg!(unix));
         // The supervisor records this hash; a later dry run and real run plan
         // the same config, so both see `unchanged` (running) / `started`.
         let recorded = supervisor_recorded_hash(&first);
@@ -979,10 +953,6 @@ mod tests {
     /// `/var/lib/docker` disk plus a resident exec-agent next to the agent.
     #[test]
     fn deploy_plan_with_docker_wires_data_disk_and_exec_agent() {
-        if cfg!(windows) {
-            assert_docker_unsupported_on_windows();
-            return;
-        }
         let _env = GUEST_BIN_ENV.lock().unwrap_or_else(|e| e.into_inner());
         let tmp =
             std::env::temp_dir().join(format!("nanosb-deploy-test-docker-{}", std::process::id()));
@@ -1006,14 +976,24 @@ mod tests {
         let agent_mount = wire_docker(&mut rc, &sandbox_dir).unwrap();
         std::env::remove_var("NANOSB_GUEST_BIN_DIR");
 
-        assert_eq!(agent_mount.map(|m| m.tag).as_deref(), Some("agent"));
-        assert_eq!(rc.exec_agent.as_deref(), Some("/agent/exec-agent"));
+        // Unix: Docker wires the resident exec agent. Windows: the exec
+        // channel is always wired and the agent boots the disk image.
+        let agent = cfg!(unix).then_some("/agent/exec-agent");
+        assert_eq!(
+            agent_mount.map(|m| m.tag).as_deref(),
+            agent.map(|_| "agent")
+        );
+        assert_eq!(rc.exec_agent.as_deref(), agent);
         assert!(rc.command.is_some_and(|c| c != "/agent/exec-agent"));
         assert!(rc
             .mounts
             .iter()
             .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some()));
-        assert!(sandbox_dir.join("docker-data.img").exists());
+        let image = sandbox_dir.join("docker-data.img");
+        let meta = std::fs::metadata(&image).unwrap();
+        assert_eq!(meta.len(), runtime::config::DOCKER_MIN_DATA_SIZE_BYTES);
+        // Sparse: only what the guest writes takes host space.
+        assert!(nanosb_platform::sys::file_usage_bytes(&image, &meta) < meta.len() / 4);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

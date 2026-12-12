@@ -1042,7 +1042,7 @@ fn stop_sandbox(name: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{capabilities, hello_response, security_rejection};
+    use super::{capabilities, driver_unavailable, hello_response, security_rejection};
     use nanosb_protocol::{
         Capability, ErrorCode, HelloRequest, Response, SandboxSpec, SecurityContext,
     };
@@ -1093,8 +1093,11 @@ mod tests {
             panic!("expected hello_ok");
         };
         assert_eq!(ok.protocol, nanosb_protocol::PROTOCOL_VERSION_MAX);
-        // Windows has no Docker-in-microVM yet, so it never advertises it.
-        assert_eq!(ok.supports(Capability::Docker), cfg!(unix));
+        // A Windows helper without the WHP support files serves no VM verb.
+        assert_eq!(
+            ok.supports(Capability::Docker),
+            cfg!(unix) || driver_unavailable().is_none()
+        );
     }
 
     #[test]
@@ -1106,11 +1109,12 @@ mod tests {
     #[test]
     fn helper_capabilities_advertise_docker_and_never_unknown() {
         let caps = capabilities();
-        assert_eq!(caps.contains(&Capability::Docker), cfg!(unix));
+        let driver = cfg!(unix) || driver_unavailable().is_none();
+        assert_eq!(caps.contains(&Capability::Docker), driver);
         assert!(!caps.contains(&Capability::Unknown));
         assert_eq!(
             caps.contains(&Capability::DockerBridge),
-            cfg!(unix) && runtime::firmware::docker_netfilter_supported()
+            driver && runtime::firmware::docker_netfilter_supported()
         );
     }
 

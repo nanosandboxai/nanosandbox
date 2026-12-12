@@ -31,6 +31,7 @@ fn dir_has_firmware(dir: &Path) -> bool {
 
 /// Directories searched for libkrunfw, in priority order. Mirrors
 /// `preload_libkrunfw()` (macOS), plus the system library dirs on Linux.
+#[cfg(unix)]
 pub fn search_dirs() -> Vec<PathBuf> {
     // The state root (`NANOSB_HOME`, else `~/.nanosandbox`) comes from the
     // platform crate, like every other state path.
@@ -38,6 +39,14 @@ pub fn search_dirs() -> Vec<PathBuf> {
         Some(&nanosb_platform::sys::nanosb_home().to_string_lossy()),
         std::env::var("HOME").ok().as_deref(),
     )
+}
+
+/// Windows: libkrun loads `libkrunfw.dll` from the WHP support files
+/// directory only (`NANOSB_DEPS_DIR`, else the executable's directory; the
+/// release zip ships the marker there, next to the DLL).
+#[cfg(windows)]
+pub fn search_dirs() -> Vec<PathBuf> {
+    vec![crate::runtime::support_dir()]
 }
 
 /// [`search_dirs`] with the `NANOSB_HOME` and `HOME` values passed in.
@@ -227,6 +236,19 @@ mod tests {
         assert_eq!(dirs[0], PathBuf::from("/opt/homebrew/lib"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_searches_the_whp_support_dir() {
+        assert_eq!(search_dirs(), vec![crate::runtime::support_dir()]);
+        let dir = tempfile::tempdir().unwrap();
+        touch(dir.path(), "libkrunfw.dll");
+        let dirs = vec![dir.path().to_path_buf()];
+        assert!(!docker_netfilter_supported_in(&dirs));
+        touch(dir.path(), NETFILTER_MARKER);
+        assert!(docker_netfilter_supported_in(&dirs));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn search_dirs_reads_the_environment() {
         // The wrapper must agree with the pure variant for the live env.
