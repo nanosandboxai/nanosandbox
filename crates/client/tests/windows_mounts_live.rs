@@ -423,3 +423,38 @@ fn exec_agent_unit_tests_in_a_microvm() {
     sb.stop(true).unwrap();
     sb.remove(true).unwrap();
 }
+
+/// Probe: a directory junction inside a share, as `mount_add` would use it.
+#[test]
+#[ignore = "boots a WHP microVM"]
+fn junction_inside_a_share() {
+    let d = start_daemon("junction");
+    let client = SandboxClient::connect(&d.socket).unwrap();
+    let share = d.dir.join("hot");
+    let target = d.dir.join("target dir");
+    std::fs::create_dir_all(&share).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("f.txt"), "through\n").unwrap();
+    let st = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(share.join("m0"))
+        .arg(&target)
+        .status()
+        .unwrap();
+    assert!(st.success(), "mklink /J");
+    let sb = client
+        .create_with(
+            SandboxBuilder::new(image())
+                .name(format!("wjunc-{}", std::process::id()))
+                .mount(share.to_string_lossy(), "/hot"),
+        )
+        .expect("create");
+    let (code, out, err) = sh(
+        &sb,
+        "ls -la /hot; readlink /hot/m0; cat /hot/m0/f.txt; echo w > /hot/m0/g.txt; echo rc=$?",
+    );
+    println!("JUNCTION PROBE code={code}\n{out}\n{err}");
+    println!("host sees guest write: {}", target.join("g.txt").exists());
+    sb.stop(true).unwrap();
+    sb.remove(true).unwrap();
+}
