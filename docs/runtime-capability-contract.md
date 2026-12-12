@@ -8,9 +8,13 @@ Epic 10 (#168).
 
 The wire protocol is versioned and implemented by the `nanosb-protocol` crate:
 
-- **Current version:** `1.0.0` (`nanosb_protocol::PROTOCOL_VERSION`).
+- **Current version:** `1.0.0` (`nanosb_protocol::PROTOCOL_VERSION`), plus the
+  additive revision `1.1.0` (`nanosb_protocol::PROTOCOL_VERSION_MAX`) that lets
+  the capability list carry `docker` / `docker_bridge`.
 - Every connection begins with a **`hello`** handshake. The helper replies with
-  its agreed protocol version and the capability list it implements.
+  the negotiated protocol version (the newest it implements inside the
+  client's `protocol_min`..`protocol_max`) and the capability list it
+  implements for that version.
 - Version compatibility helpers: `nanosb_protocol::{cmp_version, version_in_range}`.
 
 Clients **must** negotiate before issuing any optional verb.
@@ -39,6 +43,17 @@ must check that a capability is present before calling the verbs it gates
 | `signal` | reserved — never advertised. `kill` accepts only SIGTERM/SIGKILL |
 | `wait` | blocking `wait` verb (returns exit code) |
 | `exec_pty` | `exec_stream` with a PTY + live stdin/resize frames |
+| `docker` | helper advertises Docker-in-VM config support; clients gate on it. Container operations use `exec`; bridge networking needs `docker_bridge`. Advertised only on a `1.1.0` hello (see below). |
+| `docker_bridge` | helper advertises Docker-in-VM bridge networking (Epic 8 Tier 2). Clients gate `docker.network: bridge` on it; without it use `host` (`none` is rejected). Advertised only when the installed libkrunfw carries the `libkrunfw.docker-netfilter` marker (the Docker netfilter kernel overlay); `docker` is advertised regardless of the firmware. Both are advertised only on a `1.1.0` hello (see below). |
+
+Clients MUST tolerate capability strings they do not know (a newer helper) and
+treat them as unsupported; the Rust client maps them to `Capability::Unknown`,
+which is never advertised and never satisfies `supports`. Rust clients built
+against `nanosb-protocol` 1.0.0 (an older shim or node agent) parse
+capabilities strictly, so a helper advertises `docker`/`docker_bridge` only when
+the hello negotiates `1.1.0` (`protocol_max` >= `1.1.0`, as
+`HelloRequest::current` sends). A 1.0.0-only peer gets protocol `1.0.0` without
+them; clients and helpers can be upgraded in any order.
 
 `ExecPty`, `Wait` and `Lifecycle`/`Pause`/`Restart` are the shim-facing surface
 used by containerd/CRI integration on Linux/KVM. `Signal` is deliberately not
@@ -126,6 +141,13 @@ PID-1 workload**, so exec works for a normal container that supplies a command
   node agent and the shim reach the guest only through `nanosb supervise`'s
   `ExecClient`, so they get the same negotiation with no change on their
   side.
+- A resident agent runs as root (the init starts it before the drop to the spec
+  `user`). An exec request may set `workload_user: true` to run that session as
+  the workload user instead (the uid/gid in `/.nanosb_user.json`); it is a no-op
+  when the agent is not root or no user is configured. SDK exec does not set it
+  (sessions keep the agent's identity); the TUI's agent PTY does. With Docker
+  enabled and no workload `command`, the agent runs resident with an `idle`
+  placeholder workload, because the Docker bootstrap needs root.
 
 **Workload stdin** (the main process, not `exec`) is fed to the guest console:
 write `attach_input` frames on the `attach` stream — the supervisor forwards them

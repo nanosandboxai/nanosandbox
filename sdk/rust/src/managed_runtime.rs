@@ -258,7 +258,7 @@ fn run_bash(script: &Path) -> Result<()> {
     cmd.arg(script);
     // Pin the runtime version to the SDK's own version unless the user set
     // NANOSB_VERSION, so a 0.2.0 crate provisions the matching runtime v0.2.0.
-    if env::var_os("NANOSB_VERSION").map_or(true, |v| v.is_empty()) {
+    if env::var_os("NANOSB_VERSION").is_none_or(|v| v.is_empty()) {
         cmd.env("NANOSB_VERSION", env!("CARGO_PKG_VERSION"));
     }
     let status = cmd.status()?;

@@ -6,9 +6,10 @@
 use crate::supervisor::client::SupervisorClient;
 
 pub use nanosb_host::deploy::{
-    exec_agent_path, extract_boot_env, guest_bin_dir, prepare_supervisor_spawn, stage_exec_agent,
-    wait_for_exec_channel, wait_for_running, Origin, SupervisorSpawn, EXEC_VSOCK_PORT,
-    SUPERVISOR_START_TIMEOUT_SECS,
+    ensure_docker_data_disk, exec_agent_path, extract_boot_env, guest_bin_dir, materialize_docker,
+    plan_docker, prepare_supervisor_spawn, stage_exec_agent, wait_for_exec_channel,
+    wait_for_running, wire_docker, wire_exec_agent, DockerWiring, Origin, SupervisorSpawn,
+    EXEC_AGENT_IDLE_ARG, EXEC_VSOCK_PORT, SUPERVISOR_START_TIMEOUT_SECS,
 };
 
 /// Spawn a detached supervisor process for `sandbox_name`.
@@ -326,6 +327,104 @@ pub fn deploy_plan_for(
     Ok((plan, rc))
 }
 
+/// Everything `nanosb apply` needs for one sandbox, computed WITHOUT touching
+/// the sandbox dir, so the same plan (and hash) backs `--dry-run`, an
+/// `unchanged` sandbox, and a real (re)spawn.
+pub struct ApplyPlan {
+    pub plan: sandbox::deploy::DeployPlan,
+    /// Final runtime config, Docker wiring included.
+    pub rc: runtime::config::SandboxConfig,
+    pub docker: DockerWiring,
+    /// [`config_hash`] of the config the supervisor will run (compared to the
+    /// `config_hash` it records in `state.json`).
+    pub desired_hash: String,
+    pub config_json: String,
+    pub boot_env_json: String,
+    pub extra_mounts_json: String,
+}
+
+/// Build the [`ApplyPlan`] for one sandbox. Pure: Docker is planned with
+/// [`plan_docker`]; its files are created by [`apply_side_effects`] only when
+/// the sandbox is actually (re)spawned.
+pub fn apply_plan_for(
+    config: &sandbox::AgentSandboxConfig,
+    sandbox_dir: &std::path::Path,
+) -> anyhow::Result<ApplyPlan> {
+    let (plan, mut rc) = deploy_plan_for(config, sandbox_dir)?;
+    let mut extra_mounts = extra_mounts_from_plan(&plan);
+    let docker = plan_docker(&mut rc, sandbox_dir)?;
+    if let Some(agent_mount) = docker.agent_mount.clone() {
+        // The guest init aborts the extra-mount loop on the first failure;
+        // `/agent` always resolves, so mount it first.
+        extra_mounts.insert(0, agent_mount);
+    }
+    let config_json_full = serde_json::to_string(&rc)?;
+    let (config_json, boot_env_json) = extract_boot_env(&config_json_full)?;
+    // Hash exactly what the supervisor will record: the spawn payload with the
+    // boot env merged back in (see `run_supervisor`).
+    let desired_hash = config_hash(&merge_boot_env(&config_json, &boot_env_json)?)?;
+    let extra_mounts_json = serde_json::to_string(&extra_mounts)?;
+    Ok(ApplyPlan {
+        plan,
+        rc,
+        docker,
+        desired_hash,
+        config_json,
+        boot_env_json,
+        extra_mounts_json,
+    })
+}
+
+/// `nanosb apply` action for a sandbox: `created` (no state), `recreated`
+/// (forced or config changed), `unchanged` (running, same config) or
+/// `started` (stopped, same config).
+pub fn apply_action(
+    state_hash: Option<&str>,
+    desired_hash: &str,
+    force: bool,
+    running: bool,
+) -> &'static str {
+    match state_hash {
+        None => "created",
+        Some(h) if force || h != desired_hash => "recreated",
+        Some(_) if running => "unchanged",
+        Some(_) => "started",
+    }
+}
+
+/// Files an [`ApplyPlan`] needs on disk before its supervisor is spawned (the
+/// Docker data disk and, when planned, the staged exec-agent). Call it only for
+/// an action other than `unchanged`, after any running VM has been stopped:
+/// it must never touch a live sandbox's `exec.sock` or staged agent.
+pub fn apply_side_effects(ap: &ApplyPlan, sandbox_dir: &std::path::Path) -> anyhow::Result<()> {
+    materialize_docker(&ap.rc, sandbox_dir, &ap.docker)
+}
+
+/// Rebuild the config a supervisor runs from its spawn payload: `config_json`
+/// (env stripped by `extract_boot_env`) with the boot env merged back into
+/// `env`, exactly as `run_supervisor` does.
+pub fn merge_boot_env(
+    config_json: &str,
+    boot_env_json: &str,
+) -> anyhow::Result<runtime::config::SandboxConfig> {
+    let mut cfg: runtime::config::SandboxConfig = serde_json::from_str(config_json)?;
+    let env: std::collections::HashMap<String, String> = serde_json::from_str(boot_env_json)?;
+    cfg.env.extend(env);
+    Ok(cfg)
+}
+
+/// Canonical SHA-256 of the config a supervisor runs, recorded as
+/// `config_hash` in `state.json` and compared by `nanosb apply`.
+///
+/// The config is serialized through `serde_json::Value`, whose objects are
+/// key-sorted, so the `HashMap` fields (`env`, `labels`, `docker.daemon_json`,
+/// ...) hash identically on every run. The boot env (including secrets) is
+/// part of the hash so an env-only change is still detected; the digest lives
+/// in the owner-only sandbox dir next to the `agent/env` file itself.
+pub fn config_hash(cfg: &runtime::config::SandboxConfig) -> anyhow::Result<String> {
+    Ok(sha256_hex(&serde_json::to_value(cfg)?.to_string()))
+}
+
 /// SHA-256 hex digest of a string (used for deploy config hashing).
 pub fn sha256_hex(data: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -341,6 +440,41 @@ pub fn sha256_hex(data: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_respawns_only_when_the_request_was_not_delivered() {
+        use nanosb_client::Error;
+        use nanosb_protocol::{ErrorCode, ProtocolError};
+        use std::io::{Error as IoError, ErrorKind};
+
+        // Not delivered / not supported: respawn.
+        assert!(restart_should_respawn(&Error::connect("no socket")));
+        assert!(restart_should_respawn(&Error::Unsupported(
+            "restart".into()
+        )));
+        assert!(restart_should_respawn(&Error::Protocol(
+            ProtocolError::new(ErrorCode::Unsupported, "restart")
+        )));
+        assert!(restart_should_respawn(&Error::Io(IoError::from(
+            ErrorKind::BrokenPipe
+        ))));
+
+        // Delivered: the in-place restart may still be running.
+        for kind in [ErrorKind::TimedOut, ErrorKind::WouldBlock] {
+            assert!(!restart_should_respawn(&Error::Io(IoError::from(kind))));
+        }
+        for code in [
+            ErrorCode::InvalidState,
+            ErrorCode::Internal,
+            ErrorCode::Timeout,
+        ] {
+            assert!(!restart_should_respawn(&Error::Protocol(
+                ProtocolError::new(code, "x")
+            )));
+        }
+        assert!(!restart_should_respawn(&Error::unexpected("frame")));
+        assert!(!restart_should_respawn(&Error::Timeout("ack".into())));
+    }
 
     fn cfg_with_env(env: &[(&str, &str)]) -> String {
         let mut c = runtime::config::SandboxConfig::builder()
@@ -419,6 +553,215 @@ mod tests {
         let (_plan, rc) = deploy_plan_for(&config, &dir).unwrap();
         assert_eq!(rc.user.as_deref(), Some("developer"));
         assert_eq!(rc.home.as_deref(), Some("/home/developer"));
+    }
+
+    /// Serializes the tests that set the process-global `NANOSB_GUEST_BIN_DIR`.
+    static GUEST_BIN_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn docker_agent_config() -> sandbox::AgentSandboxConfig {
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "d".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        config.sandbox.docker = Some(runtime::config::DockerConfig {
+            enabled: true,
+            data_size_bytes: runtime::config::DOCKER_MIN_DATA_SIZE_BYTES,
+            ..Default::default()
+        });
+        config
+    }
+
+    /// `nanosb apply` on a running, unchanged Docker sandbox must not touch its
+    /// live `exec.sock` (the libkrun listener) or the staged exec-agent the
+    /// guest is executing: planning is pure.
+    #[test]
+    fn apply_on_unchanged_docker_sandbox_has_no_side_effects() {
+        let tmp =
+            std::env::temp_dir().join(format!("nanosb-apply-unchanged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let sandbox_dir = tmp.join("sb");
+        std::fs::create_dir_all(sandbox_dir.join("agent")).unwrap();
+        std::fs::write(sandbox_dir.join("exec.sock"), b"live listener").unwrap();
+        std::fs::write(sandbox_dir.join("agent/exec-agent"), b"running agent").unwrap();
+
+        let ap = apply_plan_for(&docker_agent_config(), &sandbox_dir).unwrap();
+        // The hash covers the Docker wiring...
+        assert_eq!(ap.rc.exec_agent.as_deref(), Some("/agent/exec-agent"));
+        assert!(ap
+            .rc
+            .mounts
+            .iter()
+            .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some()));
+        assert!(ap.docker.agent_mount.is_some());
+        // ...so a sandbox running that config is `unchanged`, and apply does
+        // nothing else for it.
+        assert_eq!(
+            apply_action(Some(&ap.desired_hash), &ap.desired_hash, false, true),
+            "unchanged"
+        );
+        assert_eq!(
+            std::fs::read(sandbox_dir.join("exec.sock")).unwrap(),
+            b"live listener"
+        );
+        assert_eq!(
+            std::fs::read(sandbox_dir.join("agent/exec-agent")).unwrap(),
+            b"running agent"
+        );
+        assert!(!sandbox_dir.join("docker-data.img").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// `--dry-run` and a real apply use the same pure plan, and materializing
+    /// the Docker files does not change it: both report the same action for an
+    /// existing Docker sandbox.
+    #[test]
+    fn dry_run_and_real_apply_agree_for_docker_sandbox() {
+        let _env = GUEST_BIN_ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!("nanosb-apply-dryrun-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let guest_bin = tmp.join("guest-bin");
+        std::fs::create_dir_all(&guest_bin).unwrap();
+        std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
+        std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+        let sandbox_dir = tmp.join("sb");
+        let config = docker_agent_config();
+
+        // First real apply: plan, then materialize before the spawn.
+        let first = apply_plan_for(&config, &sandbox_dir).unwrap();
+        assert_eq!(
+            apply_action(None, &first.desired_hash, false, false),
+            "created"
+        );
+        apply_side_effects(&first, &sandbox_dir).unwrap();
+        assert!(sandbox_dir.join("docker-data.img").exists());
+        assert!(sandbox_dir.join("agent/exec-agent").exists());
+        // The supervisor records this hash; a later dry run and real run plan
+        // the same config, so both see `unchanged` (running) / `started`.
+        let recorded = supervisor_recorded_hash(&first);
+        assert_eq!(recorded, first.desired_hash);
+        let dry = apply_plan_for(&config, &sandbox_dir).unwrap();
+        let real = apply_plan_for(&config, &sandbox_dir).unwrap();
+        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+        assert_eq!(dry.desired_hash, recorded);
+        assert_eq!(real.desired_hash, recorded);
+        for running in [true, false] {
+            assert_eq!(
+                apply_action(Some(&recorded), &dry.desired_hash, false, running),
+                apply_action(Some(&recorded), &real.desired_hash, false, running)
+            );
+        }
+        assert_eq!(
+            apply_action(Some(&recorded), &dry.desired_hash, false, true),
+            "unchanged"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// What `run_supervisor` records as `config_hash`, rebuilt the way the
+    /// supervisor sees its inputs: `config_json` from the argv, the boot env
+    /// from `NANOSB_BOOT_ENV`, merged into `env`.
+    fn supervisor_recorded_hash(ap: &ApplyPlan) -> String {
+        let mut cfg: runtime::config::SandboxConfig =
+            serde_json::from_str(&ap.config_json).unwrap();
+        let boot_env: std::collections::HashMap<String, String> =
+            serde_json::from_str(&ap.boot_env_json).unwrap();
+        cfg.env.extend(boot_env);
+        config_hash(&cfg).unwrap()
+    }
+
+    /// An agent sandbox always carries env (at least `TMPDIR`), which
+    /// `extract_boot_env` moves out of `config_json`. Apply must still hash
+    /// what the supervisor records, so a running, unchanged agent sandbox is
+    /// `unchanged` rather than restarted on every apply.
+    #[test]
+    fn apply_hash_matches_supervisor_recorded_hash_for_agent_sandbox() {
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "h".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        let dir = std::env::temp_dir().join("nanosb-deploy-test-hash");
+        let ap = apply_plan_for(&config, &dir).unwrap();
+        assert_ne!(ap.boot_env_json, "{}", "agent sandboxes carry boot env");
+        assert!(!ap.config_json.contains("TMPDIR"));
+        let recorded = supervisor_recorded_hash(&ap);
+        assert_eq!(recorded, ap.desired_hash);
+        assert_eq!(
+            apply_action(Some(&recorded), &ap.desired_hash, false, true),
+            "unchanged"
+        );
+        assert_eq!(
+            apply_action(Some(&recorded), &ap.desired_hash, false, false),
+            "started"
+        );
+    }
+
+    /// `config_hash` must not depend on `HashMap` iteration order (`env`,
+    /// `labels`, ...), but must change when a value changes, including an
+    /// env-only change such as a rotated secret.
+    #[test]
+    fn config_hash_is_order_independent_and_value_sensitive() {
+        let keys: Vec<String> = (0..32).map(|i| format!("K{i}")).collect();
+        let mut a = runtime::config::SandboxConfig::default();
+        let mut b = runtime::config::SandboxConfig::default();
+        for k in &keys {
+            a.env.insert(k.clone(), format!("v-{k}"));
+            a.labels.insert(k.clone(), k.clone());
+        }
+        for k in keys.iter().rev() {
+            b.env.insert(k.clone(), format!("v-{k}"));
+            b.labels.insert(k.clone(), k.clone());
+        }
+        assert_eq!(config_hash(&a).unwrap(), config_hash(&b).unwrap());
+        b.env.insert("K3".to_string(), "rotated".to_string());
+        assert_ne!(config_hash(&a).unwrap(), config_hash(&b).unwrap());
+    }
+
+    #[test]
+    fn apply_action_table() {
+        assert_eq!(apply_action(None, "h", false, false), "created");
+        assert_eq!(apply_action(Some("x"), "h", false, true), "recreated");
+        assert_eq!(apply_action(Some("h"), "h", true, true), "recreated");
+        assert_eq!(apply_action(Some("h"), "h", false, true), "unchanged");
+        assert_eq!(apply_action(Some("h"), "h", false, false), "started");
+    }
+
+    /// sandbox.yml `docker:` on the local front doors (`nanosb apply`, TUI):
+    /// `deploy_plan_for` carries the docker block and `wire_docker` adds the
+    /// `/var/lib/docker` disk plus a resident exec-agent next to the agent.
+    #[test]
+    fn deploy_plan_with_docker_wires_data_disk_and_exec_agent() {
+        let _env = GUEST_BIN_ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp =
+            std::env::temp_dir().join(format!("nanosb-deploy-test-docker-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let guest_bin = tmp.join("guest-bin");
+        std::fs::create_dir_all(&guest_bin).unwrap();
+        std::fs::write(guest_bin.join("exec-agent"), b"#!/bin/sh\n").unwrap();
+        std::env::set_var("NANOSB_GUEST_BIN_DIR", &guest_bin);
+
+        let mut config = sandbox::AgentSandboxConfig::default();
+        config.sandbox.name = "d".to_string();
+        config.sandbox.image = "claude".to_string();
+        config.agent_type = Some(sandbox::AgentType::Claude);
+        config.sandbox.docker = Some(runtime::config::DockerConfig {
+            enabled: true,
+            data_size_bytes: runtime::config::DOCKER_MIN_DATA_SIZE_BYTES,
+            ..Default::default()
+        });
+        let sandbox_dir = tmp.join("sb");
+        let (_plan, mut rc) = deploy_plan_for(&config, &sandbox_dir).unwrap();
+        let agent_mount = wire_docker(&mut rc, &sandbox_dir).unwrap();
+        std::env::remove_var("NANOSB_GUEST_BIN_DIR");
+
+        assert_eq!(agent_mount.map(|m| m.tag).as_deref(), Some("agent"));
+        assert_eq!(rc.exec_agent.as_deref(), Some("/agent/exec-agent"));
+        assert!(rc.command.is_some_and(|c| c != "/agent/exec-agent"));
+        assert!(rc
+            .mounts
+            .iter()
+            .any(|m| m.container_path == "/var/lib/docker" && m.disk_image.is_some()));
+        assert!(sandbox_dir.join("docker-data.img").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -766,7 +1109,7 @@ pub fn resolve_boot_env(origin: &Origin) -> anyhow::Result<Option<String>> {
     let mut env: Vec<(String, String)> = Vec::new();
     if origin.source == "cli" {
         for path in &origin.env_files {
-            env.extend(parse_env_vars(&[], &[path.clone()])?);
+            env.extend(parse_env_vars(&[], std::slice::from_ref(path))?);
         }
         let mut missing: Vec<String> = Vec::new();
         for key in &origin.env_keys {
@@ -794,6 +1137,27 @@ pub fn resolve_boot_env(origin: &Origin) -> anyhow::Result<Option<String>> {
     Ok(Some(
         serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string()),
     ))
+}
+
+/// Whether `nanosb restart` should fall back to [`restart_sandbox`] (force-stop
+/// and respawn the supervisor) after the protocol `restart` failed with `err`.
+///
+/// Only when the request could not have been acted on: the endpoint could not
+/// be dialed, the connection broke, or the build does not support `restart`.
+/// A delivered request whose ack failed (protocol error, unexpected frame, or a
+/// read timeout) may still be restarting in place, so respawning would race a
+/// second, concurrent restart; the error is reported instead.
+pub fn restart_should_respawn(err: &nanosb_client::Error) -> bool {
+    use nanosb_client::Error;
+    match err {
+        Error::Connect(_) | Error::Unsupported(_) => true,
+        Error::Protocol(p) => p.code == nanosb_protocol::ErrorCode::Unsupported,
+        Error::Io(e) => !matches!(
+            e.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ),
+        Error::Unexpected(_) | Error::Timeout(_) => false,
+    }
 }
 
 /// Start (or restart) a stopped sandbox from its persisted `deploy.json`.
@@ -890,5 +1254,62 @@ pub fn restart_sandbox(
             anyhow::bail!("timed out waiting for sandbox to start");
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// Render a guest Docker daemon status for `nanosb describe` / `list`.
+pub fn format_docker_status(docker: &nanosb_protocol::DockerStatus) -> String {
+    use nanosb_protocol::DockerState;
+    let state = match docker.state {
+        DockerState::Starting => "starting",
+        DockerState::Ready => "ready",
+        DockerState::Restarting => "restarting",
+        DockerState::Failed => "failed",
+        DockerState::Stopped => "stopped",
+    };
+    match &docker.error {
+        Some(err) => format!("{state} ({err})"),
+        None => state.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod docker_status_tests {
+    use super::format_docker_status;
+    use nanosb_protocol::{DockerState, DockerStatus};
+
+    fn status(state: DockerState, error: Option<&str>) -> DockerStatus {
+        DockerStatus {
+            state,
+            error: error.map(String::from),
+            restarts: 0,
+            updated_ms: 0,
+        }
+    }
+
+    #[test]
+    fn formats_every_state_without_error() {
+        for (state, want) in [
+            (DockerState::Starting, "starting"),
+            (DockerState::Ready, "ready"),
+            (DockerState::Restarting, "restarting"),
+            (DockerState::Failed, "failed"),
+            (DockerState::Stopped, "stopped"),
+        ] {
+            assert_eq!(format_docker_status(&status(state, None)), want);
+        }
+    }
+
+    #[test]
+    fn formats_every_state_with_error() {
+        for (state, want) in [
+            (DockerState::Starting, "starting (x)"),
+            (DockerState::Ready, "ready (x)"),
+            (DockerState::Restarting, "restarting (x)"),
+            (DockerState::Failed, "failed (x)"),
+            (DockerState::Stopped, "stopped (x)"),
+        ] {
+            assert_eq!(format_docker_status(&status(state, Some("x"))), want);
+        }
     }
 }

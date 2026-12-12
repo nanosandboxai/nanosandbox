@@ -25,8 +25,160 @@ use tokio::io::AsyncWriteExt;
 use tracing::{debug, error, info, warn};
 
 /// Unpack a tar archive to `dest`.
+///
+/// The `tar` crate does not unlink an existing destination before creating a
+/// hard link, so OCI layers that replace a file with a hard link fail with
+/// `EEXIST` (seen with Debian's `perl5.36.0`). Remove the destination first,
+/// but only when [`hardlink_unlink_target`] proves it lies inside `dest`: the
+/// entry path is attacker-controlled and the unlink runs before `unpack_in`'s
+/// own path checks.
 fn unpack_archive<R: Read>(archive: &mut Archive<R>, dest: &Path) -> std::io::Result<()> {
-    archive.unpack(dest)
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if entry.header().entry_type().is_hard_link() {
+            if let Ok(path) = entry.path() {
+                if let Some(existing) = hardlink_unlink_target(dest, &path) {
+                    if let Err(e) = std::fs::remove_file(&existing) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+        }
+        entry.unpack_in(dest)?;
+    }
+    Ok(())
+}
+
+/// Resolve the existing file a hard-link entry at `entry_path` would replace,
+/// or `None` when it must not be touched.
+///
+/// Confined by [`confined_entry_target`]; only a regular file or a symlink
+/// (never a directory) is returned.
+fn hardlink_unlink_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
+    let target = confined_entry_target(dest, entry_path)?;
+    let meta = std::fs::symlink_metadata(&target).ok()?;
+    if meta.is_dir() {
+        return None;
+    }
+    Some(target)
+}
+
+/// Upper bound on symlinks followed while resolving one entry's parents, as
+/// Linux's `MAXSYMLINKS`; a cycle is refused once it is exceeded.
+const MAX_SYMLINK_HOPS: usize = 40;
+
+/// Map a tar entry path to a path relative to the unpack root the way `tar`
+/// does: root and prefix components are dropped and `.` is ignored. Any `..`
+/// refuses the path. The result may be empty (the entry is the root itself).
+fn tar_relative_path(entry_path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+
+    let mut rel = PathBuf::new();
+    for component in entry_path.components() {
+        match component {
+            Component::Normal(part) => rel.push(part),
+            Component::RootDir | Component::Prefix(_) | Component::CurDir => {}
+            Component::ParentDir => return None,
+        }
+    }
+    Some(rel)
+}
+
+/// Resolve the existing path under `dest` that a tar entry at `entry_path`
+/// maps to, or `None` when it lies outside `dest`, does not exist, or is
+/// `dest` itself (a root entry such as `./`).
+///
+/// The entry path is mapped by [`tar_relative_path`]. Its parents are then
+/// resolved inside the image, so an entry written through an in-image
+/// symlinked directory (merged-usr `bin -> usr/bin`) maps to the real file,
+/// as `tar` wrote it. Each component is checked with `symlink_metadata`: a
+/// directory is entered; a symlink is read with `read_link` and its target
+/// resolved in its own directory, an absolute target rooted at `dest` (chroot
+/// semantics, as the guest sees it). A `..` that would climb above `dest`, a
+/// missing or non-directory parent, or more than [`MAX_SYMLINK_HOPS`] links
+/// refuses the path. The resolved parent is built only from real directories
+/// under `dest`, so a symlink planted by an earlier entry or layer can never
+/// redirect the caller outside `dest`. The leaf itself is not followed: it is
+/// returned as is (it may be a symlink), and callers that act on it must not
+/// dereference it.
+fn confined_entry_target(dest: &Path, entry_path: &Path) -> Option<PathBuf> {
+    let rel = tar_relative_path(entry_path)?;
+    let file_name = rel.file_name()?.to_os_string();
+    let mut target = resolve_confined_dir(dest, rel.parent().unwrap_or(Path::new("")))?;
+    target.push(file_name);
+
+    std::fs::symlink_metadata(&target).ok()?;
+    if target == dest || !target.starts_with(dest) {
+        return None;
+    }
+    Some(target)
+}
+
+/// Resolve the directory `rel_dir` (relative to `dest`) inside the image,
+/// following in-image symlinks while staying confined to `dest`. See
+/// [`confined_entry_target`] for the rules.
+fn resolve_confined_dir(dest: &Path, rel_dir: &Path) -> Option<PathBuf> {
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::path::Component;
+
+    enum Step {
+        Down(OsString),
+        Up,
+    }
+
+    let mut pending: VecDeque<Step> = rel_dir
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(part) => Some(Step::Down(part.to_os_string())),
+            _ => None,
+        })
+        .collect();
+    let mut resolved = dest.to_path_buf();
+    let mut depth = 0usize;
+    let mut hops = 0usize;
+
+    while let Some(step) = pending.pop_front() {
+        let part = match step {
+            Step::Up => {
+                // Every resolved component is a real directory, so a lexical
+                // pop is the physical parent. Refuse climbing above `dest`.
+                depth = depth.checked_sub(1)?;
+                resolved.pop();
+                continue;
+            }
+            Step::Down(part) => part,
+        };
+        let candidate = resolved.join(&part);
+        let meta = std::fs::symlink_metadata(&candidate).ok()?;
+        if meta.is_dir() {
+            resolved = candidate;
+            depth += 1;
+        } else if meta.file_type().is_symlink() {
+            hops += 1;
+            if hops > MAX_SYMLINK_HOPS {
+                return None;
+            }
+            let link = std::fs::read_link(&candidate).ok()?;
+            if link.has_root() {
+                resolved = dest.to_path_buf();
+                depth = 0;
+            }
+            for component in link.components().rev() {
+                match component {
+                    Component::Normal(p) => pending.push_front(Step::Down(p.to_os_string())),
+                    Component::ParentDir => pending.push_front(Step::Up),
+                    Component::RootDir | Component::Prefix(_) | Component::CurDir => {}
+                }
+            }
+        } else {
+            // A missing or non-directory parent: nothing in `dest` to act on.
+            return None;
+        }
+    }
+    Some(resolved)
 }
 
 /// Set ownership xattrs on all files from a tar archive.
@@ -36,7 +188,13 @@ fn unpack_archive<R: Read>(archive: &mut Archive<R>, dest: &Path) -> std::io::Re
 /// to override file ownership in stat_common(). This function writes that xattr
 /// for every file in the tar, preserving the original UID/GID from the OCI image.
 ///
-/// Called as a second pass after unpack_archive() extracts the files.
+/// Called as a second pass after unpack_archive() extracts the files. Entry
+/// paths are attacker-controlled, so each one is confined to `dest` by
+/// [`confined_entry_target`] (which follows in-image symlinked parents, as
+/// `tar` does when writing) and the xattr is set without following a symlink
+/// leaf (`xattr::set` uses `lsetxattr` / `XATTR_NOFOLLOW`): an in-image symlink
+/// gets its own ownership metadata, never its target's. A root entry (`./`)
+/// marks `dest` itself only when `dest` is a real directory.
 #[cfg(target_os = "macos")]
 fn set_ownership_xattrs<R: Read>(archive: &mut Archive<R>, dest: &Path) {
     const XATTR_KEY: &str = "user.containers.override_stat";
@@ -56,13 +214,20 @@ fn set_ownership_xattrs<R: Read>(archive: &mut Archive<R>, dest: &Path) {
         };
 
         let path = match entry.path() {
-            Ok(p) => dest.join(p),
+            Ok(p) => match confined_entry_target(dest, &p) {
+                Some(path) => path,
+                // A root entry (`./`) carries the image root's ownership:
+                // mark `dest` only when it is a real directory, never a
+                // symlink standing in for it.
+                None if tar_relative_path(&p).is_some_and(|r| r.as_os_str().is_empty())
+                    && std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_dir()) =>
+                {
+                    dest.to_path_buf()
+                }
+                None => continue,
+            },
             Err(_) => continue,
         };
-
-        if !path.exists() {
-            continue;
-        }
 
         let header = entry.header();
         let uid = header.uid().unwrap_or(0);
@@ -215,6 +380,10 @@ pub struct ImageInfo {
     pub layers: Vec<String>,
     /// Config digest
     pub config_digest: String,
+    /// Digest of the OCI image config blob (its `Env`, ...). Lets a cached
+    /// image start without the registry. Absent in records from older pulls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_config_digest: Option<String>,
 }
 
 /// Manages OCI images
@@ -233,6 +402,25 @@ pub struct ImageManager {
     /// Per-image pull coordination: serializes concurrent pulls of the same image
     /// so only the first caller downloads while others wait and use cached blobs.
     inflight: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+}
+
+/// The image cache root (images, extracted layers, bundles): the runtime state
+/// root `$NANOSB_HOME`, else `~/.nanosandbox` (`/tmp/.nanosandbox` without a
+/// home directory).
+pub fn default_cache_dir() -> PathBuf {
+    cache_dir_from(
+        std::env::var_os("NANOSB_HOME").map(PathBuf::from),
+        dirs::home_dir(),
+    )
+}
+
+fn cache_dir_from(nanosb_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    nanosb_home
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| {
+            home.unwrap_or_else(|| PathBuf::from("/tmp"))
+                .join(".nanosandbox")
+        })
 }
 
 impl ImageManager {
@@ -310,21 +498,14 @@ impl ImageManager {
         })
     }
 
-    /// Create with default cache directory (~/.nanosandbox)
+    /// Create with the default cache directory ([`default_cache_dir`]).
     pub fn with_default_cache() -> Result<Self> {
-        let cache_dir = dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join(".nanosandbox");
-
-        Self::new(cache_dir)
+        Self::new(default_cache_dir())
     }
 
     /// Create with default cache and loaded credentials
     pub fn with_default_cache_and_auth() -> Result<Self> {
-        let cache_dir = dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join(".nanosandbox");
-
+        let cache_dir = default_cache_dir();
         let credentials = CredentialStore::load().ok();
         Self::with_options(cache_dir, credentials, Vec::new())
     }
@@ -401,6 +582,7 @@ impl ImageManager {
             pulled_at: chrono::Utc::now(),
             layers: pulled.layers.clone(),
             config_digest: pulled.config_digest.clone(),
+            image_config_digest: pulled.image_config_digest.clone(),
         };
 
         let content = serde_json::to_string_pretty(&info)?;
@@ -532,15 +714,29 @@ impl ImageManager {
                 }
             }
         }
-        let (manifest, manifest_digest) = manifest_result.ok_or_else(|| {
+        let Some((manifest, manifest_digest)) = manifest_result else {
             let msg = last_err.unwrap_or_else(|| "unknown error".to_string());
+            // Registry unreachable or the reference is gone: an image whose
+            // manifest record and every layer are cached can still start.
+            if let Some(cached) = self.cached_pull(&image_ref) {
+                warn!(
+                    "Registry unavailable for {} ({}); using the cached image",
+                    image_ref.full_ref(),
+                    msg
+                );
+                return Ok(cached);
+            }
             error!(
                 "Failed to fetch manifest for {}: {}",
                 image_ref.full_ref(),
                 msg
             );
-            Error::ImagePullFailed(format!("{}: {}", image_ref.full_ref(), msg))
-        })?;
+            return Err(Error::ImagePullFailed(format!(
+                "{}: {}",
+                image_ref.full_ref(),
+                msg
+            )));
+        };
         debug!("Manifest fetched in {:?}", manifest_start.elapsed());
 
         // Step 2: Check which layers are already cached locally
@@ -783,6 +979,7 @@ impl ImageManager {
             config_digest: manifest_digest,
             size: total_size,
             env: self.read_image_env(&config_digest),
+            image_config_digest: Some(config_digest.clone()),
         };
 
         if let Err(e) = self.save_manifest(&pulled) {
@@ -790,6 +987,40 @@ impl ImageManager {
         }
 
         Ok(pulled)
+    }
+
+    /// The cached image for `image_ref`, if its manifest record and every
+    /// layer blob are in the cache. Used when the registry cannot be reached.
+    fn cached_pull(&self, image_ref: &ImageRef) -> Option<PulledImage> {
+        let manifest_path = self
+            .cache_dir
+            .join("manifests")
+            .join(image_ref.registry.replace('/', "_"))
+            .join(image_ref.repository.replace('/', "_"))
+            .join(&image_ref.tag);
+        let info: ImageInfo =
+            serde_json::from_str(&fs::read_to_string(manifest_path).ok()?).ok()?;
+        if info.layers.is_empty() || !info.layers.iter().all(|d| self.layer_exists(d)) {
+            return None;
+        }
+        let env = match &info.image_config_digest {
+            Some(digest) => self.read_image_env(digest),
+            None => {
+                warn!(
+                    "Cached record for {} predates config tracking; starting without the image env",
+                    image_ref.full_ref()
+                );
+                HashMap::new()
+            }
+        };
+        Some(PulledImage {
+            reference: info.reference,
+            layers: info.layers,
+            config_digest: info.config_digest,
+            size: info.size,
+            env,
+            image_config_digest: info.image_config_digest,
+        })
     }
 
     /// Check if an image exists locally (all layers cached)
@@ -1543,11 +1774,571 @@ pub struct PulledImage {
     pub size: u64,
     /// Environment from the image config (`Env`), e.g. `PATH`.
     pub env: HashMap<String, String>,
+    /// Digest of the OCI image config blob, when known.
+    pub image_config_digest: Option<String>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_dir_honors_nanosb_home() {
+        let home = Some(PathBuf::from("/Users/u"));
+        assert_eq!(
+            cache_dir_from(Some(PathBuf::from("/opt/nanosb")), home.clone()),
+            PathBuf::from("/opt/nanosb")
+        );
+        assert_eq!(
+            cache_dir_from(None, home.clone()),
+            PathBuf::from("/Users/u/.nanosandbox")
+        );
+        // An empty NANOSB_HOME is unset, not the current directory.
+        assert_eq!(
+            cache_dir_from(Some(PathBuf::new()), home),
+            PathBuf::from("/Users/u/.nanosandbox")
+        );
+        assert_eq!(
+            cache_dir_from(None, None),
+            PathBuf::from("/tmp/.nanosandbox")
+        );
+    }
+
+    #[test]
+    fn unpack_archive_overwrites_existing_hardlink_destination() {
+        use std::io::Cursor;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("b"), b"stale").unwrap();
+
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(5);
+        header.set_mode(0o644);
+        header.set_entry_type(tar::EntryType::Regular);
+        builder
+            .append_data(&mut header, "a", &b"hello"[..])
+            .unwrap();
+
+        let mut link = tar::Header::new_gnu();
+        link.set_size(0);
+        link.set_mode(0o644);
+        link.set_entry_type(tar::EntryType::Link);
+        builder.append_link(&mut link, "b", "a").unwrap();
+        let bytes = builder.into_inner().unwrap();
+
+        let mut archive = Archive::new(Cursor::new(bytes));
+        archive.set_overwrite(true);
+        unpack_archive(&mut archive, dir.path()).unwrap();
+
+        assert_eq!(std::fs::read(dir.path().join("a")).unwrap(), b"hello");
+        assert_eq!(std::fs::read(dir.path().join("b")).unwrap(), b"hello");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let a = std::fs::metadata(dir.path().join("a")).unwrap();
+            let b = std::fs::metadata(dir.path().join("b")).unwrap();
+            assert_eq!(a.ino(), b.ino(), "expected a hard link");
+        }
+    }
+
+    /// Build a tar holding regular file `a`, then `extra` entries, where each
+    /// extra is `(entry type, raw path bytes, link target)`. Raw header bytes
+    /// are written directly so hostile paths (absolute, `..`) the builder would
+    /// refuse can be crafted.
+    fn hostile_tar(extra: &[(tar::EntryType, &[u8], &str)]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(5);
+        header.set_mode(0o644);
+        header.set_entry_type(tar::EntryType::Regular);
+        builder
+            .append_data(&mut header, "a", &b"hello"[..])
+            .unwrap();
+        for (kind, path, target) in extra {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(0);
+            h.set_mode(0o777);
+            h.set_entry_type(*kind);
+            h.set_link_name(target).unwrap();
+            let name = &mut h.as_old_mut().name;
+            assert!(path.len() < name.len());
+            name.fill(0);
+            name[..path.len()].copy_from_slice(path);
+            h.set_cksum();
+            builder.append(&h, std::io::empty()).unwrap();
+        }
+        builder.into_inner().unwrap()
+    }
+
+    fn unpack_hostile(bytes: Vec<u8>, dest: &Path) {
+        let mut archive = Archive::new(std::io::Cursor::new(bytes));
+        archive.set_overwrite(true);
+        // The result does not matter: what matters is that nothing outside
+        // `dest` was touched.
+        let _ = unpack_archive(&mut archive, dest);
+    }
+
+    #[test]
+    fn unpack_archive_hardlink_absolute_path_does_not_delete_host_file() {
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = tempfile::tempdir().unwrap();
+
+        let abs = sentinel.to_str().unwrap().as_bytes().to_vec();
+        unpack_hostile(
+            hostile_tar(&[(tar::EntryType::Link, &abs, "a")]),
+            dest.path(),
+        );
+
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn unpack_archive_hardlink_parent_dir_path_does_not_delete_host_file() {
+        let root = tempfile::tempdir().unwrap();
+        let sentinel = root.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = root.path().join("dest");
+        std::fs::create_dir(&dest).unwrap();
+
+        unpack_hostile(
+            hostile_tar(&[(tar::EntryType::Link, b"../sentinel", "a")]),
+            &dest,
+        );
+
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn unpack_archive_hardlink_through_symlinked_parent_does_not_delete_host_file() {
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = tempfile::tempdir().unwrap();
+
+        unpack_hostile(
+            hostile_tar(&[
+                (
+                    tar::EntryType::Symlink,
+                    b"evil",
+                    outside.path().to_str().unwrap(),
+                ),
+                (tar::EntryType::Link, b"evil/sentinel", "a"),
+            ]),
+            dest.path(),
+        );
+
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn unpack_archive_hardlink_replaces_nested_file_inside_dest() {
+        let dest = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dest.path().join("usr/bin")).unwrap();
+        std::fs::write(dest.path().join("usr/bin/perl"), b"stale").unwrap();
+
+        unpack_hostile(
+            hostile_tar(&[(tar::EntryType::Link, b"./usr/bin/perl", "a")]),
+            dest.path(),
+        );
+
+        assert_eq!(
+            std::fs::read(dest.path().join("usr/bin/perl")).unwrap(),
+            b"hello"
+        );
+    }
+
+    #[test]
+    fn unpack_archive_hardlink_does_not_remove_existing_directory() {
+        let dest = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dest.path().join("d")).unwrap();
+        std::fs::write(dest.path().join("d").join("inner"), b"keep").unwrap();
+
+        unpack_hostile(
+            hostile_tar(&[(tar::EntryType::Link, b"d", "a")]),
+            dest.path(),
+        );
+
+        assert_eq!(
+            std::fs::read(dest.path().join("d").join("inner")).unwrap(),
+            b"keep"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    const OVERRIDE_STAT: &str = "user.containers.override_stat";
+
+    /// Unpack `bytes` into `dest` (errors ignored), then run the macOS
+    /// ownership-xattr pass over the same archive, as `extract_layer` does.
+    #[cfg(target_os = "macos")]
+    fn unpack_and_xattr_hostile(bytes: Vec<u8>, dest: &Path) {
+        unpack_hostile(bytes.clone(), dest);
+        let mut archive = Archive::new(std::io::Cursor::new(bytes));
+        set_ownership_xattrs(&mut archive, dest);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn has_override_stat(path: &Path) -> bool {
+        xattr::get(path, OVERRIDE_STAT).unwrap().is_some()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_absolute_path_does_not_touch_host_file() {
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = tempfile::tempdir().unwrap();
+
+        let abs = sentinel.to_str().unwrap().as_bytes().to_vec();
+        unpack_and_xattr_hostile(
+            hostile_tar(&[(tar::EntryType::Regular, &abs, "a")]),
+            dest.path(),
+        );
+
+        assert!(!has_override_stat(&sentinel));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_parent_dir_path_does_not_touch_host_file() {
+        let root = tempfile::tempdir().unwrap();
+        let sentinel = root.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = root.path().join("dest");
+        std::fs::create_dir(&dest).unwrap();
+
+        unpack_and_xattr_hostile(
+            hostile_tar(&[(tar::EntryType::Regular, b"../sentinel", "a")]),
+            &dest,
+        );
+
+        assert!(!has_override_stat(&sentinel));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_through_symlinked_parent_does_not_touch_host_file() {
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = tempfile::tempdir().unwrap();
+
+        unpack_and_xattr_hostile(
+            hostile_tar(&[
+                (
+                    tar::EntryType::Symlink,
+                    b"evil",
+                    outside.path().to_str().unwrap(),
+                ),
+                (tar::EntryType::Regular, b"evil/sentinel", "a"),
+            ]),
+            dest.path(),
+        );
+
+        assert!(!has_override_stat(&sentinel));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_symlink_leaf_marks_link_not_target() {
+        let outside = tempfile::tempdir().unwrap();
+        let sentinel = outside.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = tempfile::tempdir().unwrap();
+
+        unpack_and_xattr_hostile(
+            hostile_tar(&[(tar::EntryType::Symlink, b"link", sentinel.to_str().unwrap())]),
+            dest.path(),
+        );
+
+        assert!(!has_override_stat(&sentinel));
+        // The in-image symlink carries its own ownership metadata.
+        let link = dest.path().join("link");
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(has_override_stat(&link));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_marks_entries_inside_dest() {
+        let dest = tempfile::tempdir().unwrap();
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut dir = tar::Header::new_gnu();
+        dir.set_entry_type(tar::EntryType::Directory);
+        dir.set_size(0);
+        dir.set_mode(0o755);
+        dir.set_uid(0);
+        dir.set_gid(0);
+        builder
+            .append_data(&mut dir, "./usr/", std::io::empty())
+            .unwrap();
+        let mut file = tar::Header::new_gnu();
+        file.set_size(5);
+        file.set_mode(0o4755);
+        file.set_uid(1000);
+        file.set_gid(50);
+        builder
+            .append_data(&mut file, "./usr/tool", &b"hello"[..])
+            .unwrap();
+        let bytes = builder.into_inner().unwrap();
+
+        unpack_and_xattr_hostile(bytes, dest.path());
+
+        assert_eq!(
+            xattr::get(dest.path().join("usr/tool"), OVERRIDE_STAT)
+                .unwrap()
+                .unwrap(),
+            b"1000:50:4755"
+        );
+        assert_eq!(
+            xattr::get(dest.path().join("usr"), OVERRIDE_STAT)
+                .unwrap()
+                .unwrap(),
+            b"0:0:755"
+        );
+    }
+
+    #[cfg(unix)]
+    fn symlink(target: &str, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_entry_target_follows_relative_in_image_symlinked_parent() {
+        let dest = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dest.path().join("usr/bin")).unwrap();
+        std::fs::write(dest.path().join("usr/bin/foo"), b"x").unwrap();
+        symlink("usr/bin", &dest.path().join("bin"));
+
+        assert_eq!(
+            confined_entry_target(dest.path(), Path::new("./bin/foo")),
+            Some(dest.path().join("usr/bin/foo"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_entry_target_roots_absolute_in_image_symlink_at_dest() {
+        let dest = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dest.path().join("usr/lib")).unwrap();
+        std::fs::write(dest.path().join("usr/lib/libfoo.so"), b"x").unwrap();
+        symlink("/usr/lib", &dest.path().join("lib"));
+
+        assert_eq!(
+            confined_entry_target(dest.path(), Path::new("lib/libfoo.so")),
+            Some(dest.path().join("usr/lib/libfoo.so"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_entry_target_follows_symlink_chain_inside_dest() {
+        let dest = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dest.path().join("usr/lib/x")).unwrap();
+        std::fs::write(dest.path().join("usr/lib/x/f"), b"x").unwrap();
+        // lib -> usr/../usr/lib2, usr/lib2 -> lib: a chain with an in-image `..`.
+        symlink("usr/../usr/lib2", &dest.path().join("lib"));
+        symlink("lib", &dest.path().join("usr/lib2"));
+
+        assert_eq!(
+            confined_entry_target(dest.path(), Path::new("lib/x/f")),
+            Some(dest.path().join("usr/lib/x/f"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_entry_target_refuses_symlink_chain_escaping_via_parent_dir() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("sentinel"), b"keep").unwrap();
+        let dest = root.path().join("dest");
+        std::fs::create_dir_all(dest.join("sub")).unwrap();
+        // up -> sub/hop, sub/hop -> ../.. : resolves one level above `dest`.
+        symlink("sub/hop", &dest.join("up"));
+        symlink("../..", &dest.join("sub/hop"));
+
+        assert_eq!(confined_entry_target(&dest, Path::new("up/sentinel")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_entry_target_refuses_symlink_cycle() {
+        let dest = tempfile::tempdir().unwrap();
+        symlink("self", &dest.path().join("self"));
+        symlink("b", &dest.path().join("a"));
+        symlink("a", &dest.path().join("b"));
+
+        assert_eq!(
+            confined_entry_target(dest.path(), Path::new("self/x")),
+            None
+        );
+        assert_eq!(confined_entry_target(dest.path(), Path::new("a/x")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_entry_target_never_returns_dest_itself() {
+        let dest = tempfile::tempdir().unwrap();
+        for p in ["./", "/", ".", ""] {
+            assert_eq!(confined_entry_target(dest.path(), Path::new(p)), None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpack_archive_hardlink_root_entry_does_not_unlink_symlinked_dest() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let dest = root.path().join("dest");
+        symlink(real.to_str().unwrap(), &dest);
+
+        unpack_hostile(hostile_tar(&[(tar::EntryType::Link, b"./", "a")]), &dest);
+
+        assert!(std::fs::symlink_metadata(&dest)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unpack_archive_hardlink_through_merged_usr_symlink_replaces_file() {
+        let dest = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dest.path().join("usr/bin")).unwrap();
+        std::fs::write(dest.path().join("usr/bin/perl"), b"stale").unwrap();
+        symlink("usr/bin", &dest.path().join("bin"));
+
+        let mut archive = Archive::new(std::io::Cursor::new(hostile_tar(&[(
+            tar::EntryType::Link,
+            b"bin/perl",
+            "a",
+        )])));
+        archive.set_overwrite(true);
+        unpack_archive(&mut archive, dest.path()).unwrap();
+
+        assert_eq!(
+            std::fs::read(dest.path().join("usr/bin/perl")).unwrap(),
+            b"hello"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_marks_file_written_through_merged_usr_symlink() {
+        let dest = tempfile::tempdir().unwrap();
+        let mut builder = tar::Builder::new(Vec::new());
+        for dir_path in ["./usr/", "./usr/bin/"] {
+            let mut dir = tar::Header::new_gnu();
+            dir.set_entry_type(tar::EntryType::Directory);
+            dir.set_size(0);
+            dir.set_mode(0o755);
+            builder
+                .append_data(&mut dir, dir_path, std::io::empty())
+                .unwrap();
+        }
+        let mut link = tar::Header::new_gnu();
+        link.set_entry_type(tar::EntryType::Symlink);
+        link.set_size(0);
+        link.set_mode(0o777);
+        builder.append_link(&mut link, "./bin", "usr/bin").unwrap();
+        let mut file = tar::Header::new_gnu();
+        file.set_size(5);
+        file.set_mode(0o4755);
+        file.set_uid(1000);
+        file.set_gid(50);
+        builder
+            .append_data(&mut file, "./bin/foo", &b"hello"[..])
+            .unwrap();
+        let bytes = builder.into_inner().unwrap();
+
+        unpack_and_xattr_hostile(bytes, dest.path());
+
+        assert_eq!(
+            std::fs::read(dest.path().join("usr/bin/foo")).unwrap(),
+            b"hello"
+        );
+        assert_eq!(
+            xattr::get(dest.path().join("usr/bin/foo"), OVERRIDE_STAT)
+                .unwrap()
+                .unwrap(),
+            b"1000:50:4755"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_symlink_chain_escape_does_not_touch_host_file() {
+        let root = tempfile::tempdir().unwrap();
+        let sentinel = root.path().join("sentinel");
+        std::fs::write(&sentinel, b"keep").unwrap();
+        let dest = root.path().join("dest");
+        std::fs::create_dir_all(dest.join("sub")).unwrap();
+        symlink("sub/hop", &dest.join("up"));
+        symlink("../..", &dest.join("sub/hop"));
+
+        unpack_and_xattr_hostile(
+            hostile_tar(&[(tar::EntryType::Regular, b"up/sentinel", "a")]),
+            &dest,
+        );
+
+        assert!(!has_override_stat(&sentinel));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_marks_root_entry_on_real_dest_dir() {
+        let dest = tempfile::tempdir().unwrap();
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut dir = tar::Header::new_gnu();
+        dir.set_entry_type(tar::EntryType::Directory);
+        dir.set_size(0);
+        dir.set_mode(0o755);
+        builder
+            .append_data(&mut dir, "./", std::io::empty())
+            .unwrap();
+        let bytes = builder.into_inner().unwrap();
+
+        unpack_and_xattr_hostile(bytes, dest.path());
+
+        assert_eq!(
+            xattr::get(dest.path(), OVERRIDE_STAT).unwrap().unwrap(),
+            b"0:0:755"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn set_ownership_xattrs_root_entry_skips_symlinked_dest() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let dest = root.path().join("dest");
+        symlink(real.to_str().unwrap(), &dest);
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut dir = tar::Header::new_gnu();
+        dir.set_entry_type(tar::EntryType::Directory);
+        dir.set_size(0);
+        dir.set_mode(0o755);
+        builder
+            .append_data(&mut dir, "./", std::io::empty())
+            .unwrap();
+        let bytes = builder.into_inner().unwrap();
+
+        unpack_and_xattr_hostile(bytes, &dest);
+
+        assert!(std::fs::symlink_metadata(&dest)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!has_override_stat(&dest));
+        assert!(!has_override_stat(&real));
+    }
 
     #[test]
     fn test_image_ref_parse() {
@@ -1576,6 +2367,41 @@ mod tests {
         assert_eq!(image_ref.full_ref(), "docker.io/library/alpine:3.19");
     }
 
+    #[test]
+    fn cached_pull_needs_the_record_and_every_layer() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let manager = ImageManager::new(temp_dir.path().to_path_buf()).unwrap();
+        let image_ref = ImageRef::parse("localhost:5050/test/offline:v1").unwrap();
+        assert!(manager.cached_pull(&image_ref).is_none(), "no record yet");
+
+        std::fs::create_dir_all(manager.blobs_dir()).unwrap();
+        std::fs::write(manager.blobs_dir().join("aaa"), b"layer").unwrap();
+        std::fs::write(
+            manager.blobs_dir().join("cfg"),
+            br#"{"config":{"Env":["PATH=/usr/bin"]}}"#,
+        )
+        .unwrap();
+        let pulled = PulledImage {
+            reference: image_ref.clone(),
+            layers: vec!["sha256:aaa".to_string(), "sha256:bbb".to_string()],
+            config_digest: "sha256:manifest".to_string(),
+            size: 5,
+            env: Default::default(),
+            image_config_digest: Some("sha256:cfg".to_string()),
+        };
+        manager.save_manifest(&pulled).unwrap();
+        assert!(
+            manager.cached_pull(&image_ref).is_none(),
+            "a missing layer blob means it is not fully cached"
+        );
+
+        std::fs::write(manager.blobs_dir().join("bbb"), b"layer").unwrap();
+        let cached = manager.cached_pull(&image_ref).expect("fully cached");
+        assert_eq!(cached.layers, pulled.layers);
+        assert_eq!(cached.config_digest, "sha256:manifest");
+        assert_eq!(cached.env.get("PATH").map(String::as_str), Some("/usr/bin"));
+    }
+
     #[tokio::test]
     async fn test_save_manifest_roundtrip() {
         let temp_dir = tempfile::TempDir::new().unwrap();
@@ -1587,6 +2413,7 @@ mod tests {
             config_digest: "sha256:config789".to_string(),
             size: 1024,
             env: Default::default(),
+            image_config_digest: None,
         };
 
         manager.save_manifest(&pulled).unwrap();
@@ -1688,6 +2515,7 @@ mod tests {
             config_digest: "sha256:cfg".to_string(),
             size: 100,
             env: Default::default(),
+            image_config_digest: None,
         };
         manager.save_manifest(&pulled).unwrap();
 

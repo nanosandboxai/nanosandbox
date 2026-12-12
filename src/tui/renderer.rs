@@ -1049,6 +1049,7 @@ fn render_agent_tabs(
 }
 
 /// Render a single agent panel.
+#[allow(clippy::too_many_arguments)]
 fn render_panel(
     frame: &mut Frame,
     area: Rect,
@@ -1312,7 +1313,7 @@ fn render_headless_panel(frame: &mut Frame, area: Rect, panel: &AgentPanel, them
         .lines()
         .map(|l| {
             let len = l.len().max(1); // empty lines count as 1
-            (len + output_width - 1) / output_width
+            len.div_ceil(output_width)
         })
         .sum::<usize>()
         .max(1);

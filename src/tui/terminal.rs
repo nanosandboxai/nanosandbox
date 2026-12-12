@@ -218,6 +218,18 @@ pub fn session_idle_limit_secs() -> u64 {
 /// Open the panel's agent process: re-attach to `resume` when given, else
 /// adopt a detached session left by an earlier TUI, else open a new
 /// persistent session; on a guest that predates sessions, start it plainly.
+/// Exec options for the panel's PTY session: a tty at `cols`x`rows` (min 1),
+/// run as the sandbox workload user (a no-op unless a root agent is resident).
+pub(crate) fn pty_exec_options(cols: u16, rows: u16) -> runtime::exec::ExecOptions {
+    runtime::exec::ExecOptions::new()
+        .tty(true)
+        .workload_user(true)
+        .size(cols.max(1), rows.max(1))
+        .env("TERM", "xterm-256color")
+        .env("COLORTERM", "truecolor")
+        .env("COLORFGBG", "15;0")
+}
+
 fn open_exec_terminal(
     client: &runtime::exec::ExecClient,
     program: &str,
@@ -430,7 +442,7 @@ pub async fn connect_exec_pty_resume(
     tx: mpsc::UnboundedSender<AppEvent>,
     resume: Option<std::sync::Arc<ExecSessionTrack>>,
 ) -> Result<TerminalHandle, String> {
-    use runtime::exec::{ExecClient, ExecOptions, RawExecEvent};
+    use runtime::exec::{ExecClient, RawExecEvent};
 
     if !exec_sock.exists() {
         return Err(format!(
@@ -440,12 +452,10 @@ pub async fn connect_exec_pty_resume(
     }
 
     let client = ExecClient::new(exec_sock);
-    let opts = ExecOptions::new()
-        .tty(true)
-        .size(cols.max(1), rows.max(1))
-        .env("TERM", "xterm-256color")
-        .env("COLORTERM", "truecolor")
-        .env("COLORFGBG", "15;0");
+    // The agent session runs as the sandbox's workload user (e.g. `developer`).
+    // A no-op when the exec agent already runs as that user; with Docker the
+    // agent runs as root and drops this session to it.
+    let opts = pty_exec_options(cols, rows);
     // Opening may retry while the guest agent comes up: keep it off the
     // async workers.
     let (handle, exec_session) = tokio::task::spawn_blocking(move || {
@@ -871,10 +881,7 @@ pub fn is_auth_url(url: &str) -> bool {
         Some(s) => s,
         None => return false,
     };
-    let authority = after_scheme
-        .split(|c: char| c == '/' || c == '?' || c == '#')
-        .next()
-        .unwrap_or("");
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
     // Strip optional port
     let host = authority.split(':').next().unwrap_or(authority);
     AUTH_DOMAINS.iter().any(|d| host.eq_ignore_ascii_case(d))
@@ -903,10 +910,7 @@ pub fn is_device_code_url(url: &str) -> bool {
         Some(pos) => &after_scheme[pos..],
         None => return false,
     };
-    let path = after_host
-        .split(|c: char| c == '?' || c == '#')
-        .next()
-        .unwrap_or(after_host);
+    let path = after_host.split(['?', '#']).next().unwrap_or(after_host);
     DEVICE_CODE_PATHS
         .iter()
         .any(|p| path.eq_ignore_ascii_case(p) || path.starts_with(&format!("{}/", p)))
@@ -1010,13 +1014,13 @@ pub fn url_dedup_key(url: &str) -> String {
         None => {
             // Non-https: fall back to stripping query string.
             return url
-                .find(|c| c == '?' || c == '#')
+                .find(['?', '#'])
                 .map_or_else(|| url.to_string(), |pos| url[..pos].to_string());
         }
     };
 
     let host = after_scheme
-        .split(|c: char| c == '/' || c == '?' || c == '#' || c == ':')
+        .split(['/', '?', '#', ':'])
         .next()
         .unwrap_or(after_scheme);
 
@@ -1026,7 +1030,7 @@ pub fn url_dedup_key(url: &str) -> String {
     }
 
     // Non-auth: keep scheme + host + path, strip query/fragment.
-    if let Some(pos) = url.find(|c| c == '?' || c == '#') {
+    if let Some(pos) = url.find(['?', '#']) {
         url[..pos].to_string()
     } else {
         url.to_string()

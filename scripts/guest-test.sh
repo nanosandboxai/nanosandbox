@@ -3,11 +3,13 @@
 #
 # The exec agent is Linux-only and excluded from the workspace, so `cargo test`
 # on a macOS host cannot run it. This script:
-#   1. mirrors guest/crates/exec-agent + crates/protocol into a temp dir with a
+#   1. mirrors guest/crates/exec-agent + crates/protocol +
+#      runtime/crates/runtime-config into a temp dir with a
 #      stub workspace root (so it also works from git worktrees nested inside
 #      another checkout, where cargo would pick up the outer workspace),
-#   2. builds the test binary for aarch64-unknown-linux-musl (static, rust-lld),
-#   3. runs it in an alpine container (on Linux/aarch64 hosts it runs directly).
+#   2. builds the test binaries (lib + bin) for aarch64-unknown-linux-musl
+#      (static, rust-lld),
+#   3. runs each in an alpine container (on Linux/aarch64 hosts it runs directly).
 #
 # Usage: scripts/guest-test.sh [extra test-binary args, e.g. a test name filter]
 # Needs: rustup target aarch64-unknown-linux-musl; docker on non-Linux hosts.
@@ -22,9 +24,10 @@ if [ "${GUEST_TEST_KEEP:-0}" != "1" ]; then
   trap 'rm -rf "$WORK"' EXIT
 fi
 
-mkdir -p "$WORK/crates" "$WORK/guest/crates"
+mkdir -p "$WORK/crates" "$WORK/guest/crates" "$WORK/runtime/crates"
 # Copy sources only (no target dirs).
 rsync -a --exclude target "$ROOT/crates/protocol" "$WORK/crates/"
+rsync -a --exclude target "$ROOT/runtime/crates/runtime-config" "$WORK/runtime/crates/"
 rsync -a --exclude target "$ROOT/guest/crates/exec-agent" "$WORK/guest/crates/"
 [ -f "$ROOT/rust-toolchain.toml" ] && cp "$ROOT/rust-toolchain.toml" "$WORK/"
 
@@ -33,7 +36,7 @@ rsync -a --exclude target "$ROOT/guest/crates/exec-agent" "$WORK/guest/crates/"
 version="$(cat "$ROOT/VERSION")"
 cat >"$WORK/Cargo.toml" <<EOF
 [workspace]
-members = ["crates/protocol"]
+members = ["crates/protocol", "runtime/crates/runtime-config"]
 exclude = ["guest/crates/exec-agent"]
 resolver = "2"
 
@@ -53,17 +56,22 @@ if [ -x "$HOME/.cargo/bin/cargo" ]; then
 fi
 export RUSTFLAGS="${RUSTFLAGS:-} -C linker=rust-lld"
 cargo build --release --target "$TARGET" >&2
-# Compile first so errors are shown, then ask cargo for the binary path.
+# Compile first so errors are shown, then ask cargo for the binary paths
+# (one per target: the lib's unit tests and the bin's connection tests).
 cargo test --no-run --target "$TARGET" >&2
-bin="$(cargo test --no-run --target "$TARGET" --message-format=json 2>/dev/null \
-  | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -1 || true)"
-if [ -z "$bin" ]; then
-  echo "guest-test: could not locate the test binary" >&2
+bins="$(cargo test --no-run --target "$TARGET" --message-format=json 2>/dev/null \
+  | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' || true)"
+if [ -z "$bins" ]; then
+  echo "guest-test: could not locate the test binaries" >&2
   exit 1
 fi
 
-if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "aarch64" ]; then
-  exec "$bin" "$@"
-fi
-docker run --rm --platform linux/arm64 -v "$(dirname "$bin")":/t:ro "$IMAGE" \
-  "/t/$(basename "$bin")" "$@"
+for bin in $bins; do
+  echo "guest-test: running $(basename "$bin")" >&2
+  if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "aarch64" ]; then
+    "$bin" "$@"
+  else
+    docker run --rm --platform linux/arm64 -v "$(dirname "$bin")":/t:ro "$IMAGE" \
+      "/t/$(basename "$bin")" "$@"
+  fi
+done

@@ -30,16 +30,28 @@ pub use base64::{decode as base64_decode, encode as base64_encode};
 pub use error::{ErrorCode, ProtocolError};
 pub use frame::{read_message, write_message};
 pub use guest_fs::{FsRequest, FsResponse};
-pub use hello::{cmp_version, version_in_range, Capability, HelloRequest, HelloResponse};
+pub use hello::{
+    capabilities_for, cmp_version, version_in_range, Capability, HelloRequest, HelloResponse,
+};
 pub use types::*;
 pub use utf8_carry::Utf8Carry;
 pub use verbs::*;
 
-/// The protocol version implemented by this crate.
+/// The baseline protocol version implemented by this crate.
 ///
 /// Bumped only on a breaking wire change. Additive verbs do not bump it; they
-/// are gated by [`Capability`] instead.
+/// are gated by [`Capability`] instead. Every helper still answers a peer that
+/// speaks only this version.
 pub const PROTOCOL_VERSION: &str = "1.0.0";
+
+/// The newest protocol revision implemented by this crate.
+///
+/// `1.1.0` is additive over [`PROTOCOL_VERSION`]: its `hello_ok` capability
+/// list may carry `docker` / `docker_bridge`. Consumers built against 1.0.0
+/// parse `Capability` strictly, so a helper only advertises those values when
+/// the hello negotiates 1.1.0 ([`HelloRequest::negotiate`],
+/// [`capabilities_for`]).
+pub const PROTOCOL_VERSION_MAX: &str = "1.1.0";
 
 /// Human-readable name of this SDK/client implementation.
 pub const CLIENT_NAME: &str = "nanosb-client";

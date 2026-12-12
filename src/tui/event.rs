@@ -9,6 +9,7 @@ use super::app::SandboxMetrics;
 use super::host_capacity::HostCapacity;
 
 /// Events that the TUI application can handle.
+#[allow(clippy::large_enum_variant)]
 pub enum AppEvent {
     /// A terminal input event (key press, mouse, resize, etc.).
     Terminal(CrosstermEvent),

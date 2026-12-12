@@ -15,9 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::ProtocolError;
 use crate::hello::{HelloRequest, HelloResponse};
 use crate::types::{
-    ExecResult, FsEntry, FsStat, GuestEvent, LogLine, LogSource, Metrics, ModifySpec, MountSpec,
-    Rlimit, SandboxInfo, SandboxList, SandboxSpec, SandboxState, SecretEntry, SnapshotInfo,
-    VolumeInfo, VolumeSpec,
+    DockerStatus, ExecResult, FsEntry, FsStat, GuestEvent, LogLine, LogSource, Metrics, ModifySpec,
+    MountSpec, Rlimit, SandboxInfo, SandboxList, SandboxSpec, SandboxState, SecretEntry,
+    SnapshotInfo, VolumeInfo, VolumeSpec,
 };
 
 /// Client -> helper request.
@@ -235,6 +235,9 @@ pub enum Response {
         started_at: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         config_hash: Option<String>,
+        /// In-VM Docker daemon status; present only when Docker is enabled.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        docker: Option<DockerStatus>,
     },
     /// Answer to `wait`: the terminal exit code, when the sandbox exited, and
     /// the terminal state.
@@ -365,7 +368,7 @@ impl ExecRequest {
 }
 
 /// Execute the sandbox's configured default workload, with optional overrides.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ExecDefaultRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -382,20 +385,6 @@ pub struct ExecDefaultRequest {
     pub timeout_secs: Option<u64>,
     #[serde(default)]
     pub rlimits: Vec<Rlimit>,
-}
-
-impl Default for ExecDefaultRequest {
-    fn default() -> Self {
-        Self {
-            name: None,
-            args: Vec::new(),
-            cwd: None,
-            env: std::collections::HashMap::new(),
-            user: None,
-            timeout_secs: None,
-            rlimits: Vec::new(),
-        }
-    }
 }
 
 /// A shell-script execution request.
@@ -580,6 +569,22 @@ mod tests {
     }
 
     #[test]
+    fn status_without_docker_is_wire_identical() {
+        let resp = Response::Status {
+            state: SandboxState::Running,
+            pid: Some(4242),
+            exit_code: None,
+            started_at: None,
+            config_hash: None,
+            docker: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&resp).unwrap(),
+            r#"{"type":"status","state":"running","pid":4242}"#
+        );
+    }
+
+    #[test]
     fn restart_round_trips_with_and_without_name() {
         assert_eq!(
             serde_json::to_string(&Request::Restart {
@@ -600,6 +605,26 @@ mod tests {
                 name: Some("box".into())
             }
         );
+    }
+
+    #[test]
+    fn status_with_docker_round_trips() {
+        let resp = Response::Status {
+            state: SandboxState::Running,
+            pid: Some(4242),
+            exit_code: None,
+            started_at: None,
+            config_hash: None,
+            docker: Some(DockerStatus {
+                state: crate::types::DockerState::Failed,
+                error: Some("dockerd exited".into()),
+                restarts: 3,
+                updated_ms: 1000,
+            }),
+        };
+        let json = serde_json::to_string(&resp).unwrap();
+        assert!(json.contains(r#""docker":{"state":"failed""#), "{json}");
+        assert_eq!(roundtrip_resp(&resp), resp);
     }
 
     #[test]

@@ -48,7 +48,7 @@ length from the header alone, without allocating.
 
 | Direction | Frame |
 |---|---|
-| host → guest | `ExecRequest` `{command, args, shell, cwd?, env, timeout_secs, rlimits, tty, cols, rows}` starts a command |
+| host → guest | `ExecRequest` `{command, args, shell, cwd?, env, timeout_secs, rlimits, tty, cols, rows, workload_user?}` starts a command (`workload_user: true` runs it as the sandbox's workload user when the agent is root; omitted = `false`) |
 | host → guest | control: `{"type":"stdin","data":…,"data_b64"?:…}`, `stdin_close`, `signal {signal}`, `resize {cols,rows}`, `kill` |
 | host → guest | `FsRequest` (see [`protocol.md` §8](protocol.md#8-guest-filesystem-frames)) |
 | guest → host | `started {pid}`, `stdout {data}`, `stderr {data}`, `exit {code}`, `error {message}`, `FsResponse` |

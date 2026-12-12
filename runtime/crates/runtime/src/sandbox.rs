@@ -106,9 +106,7 @@ impl Sandbox {
             (None, None, None)
         } else {
             // Initialize image manager with per-registry config
-            let cache_dir = dirs::home_dir()
-                .unwrap_or_else(|| PathBuf::from("/tmp"))
-                .join(".nanosandbox");
+            let cache_dir = crate::image::default_cache_dir();
             let image_manager = Arc::new(ImageManager::with_options(
                 cache_dir,
                 None,
@@ -538,28 +536,6 @@ impl Sandbox {
 
         info!("Sandbox {} destroyed", self.id);
         Ok(())
-    }
-
-    /// Create a sandbox in a specific state for testing.
-    #[cfg(test)]
-    fn new_test(id: &str, status: SandboxStatus) -> Self {
-        use std::sync::Arc;
-        let cache_dir = std::env::temp_dir().join(format!("nanosandbox-test-{}", id));
-        let _ = std::fs::create_dir_all(&cache_dir);
-        let image_manager = Arc::new(ImageManager::new(cache_dir).expect("test image manager"));
-        Sandbox {
-            id: id.to_string(),
-            config: SandboxConfig::builder()
-                .name("test")
-                .image("alpine:latest")
-                .build(),
-            status,
-            runtime: None,
-            bundle: None,
-            image_manager,
-            pulled_image: None,
-            created_at: Utc::now(),
-        }
     }
 }
 

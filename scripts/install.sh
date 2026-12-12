@@ -150,6 +150,7 @@ download_binary() {
     if [[ -n "${NANOSB_BINARY:-}" ]]; then
         [[ -f "$NANOSB_BINARY" ]] || error "NANOSB_BINARY not found: $NANOSB_BINARY"
         info "Using local binary: $NANOSB_BINARY"
+        rm -f "${INSTALL_DIR}/nanosb"  # new inode: see the Code Signature note in install-deps
         cp "$NANOSB_BINARY" "${INSTALL_DIR}/nanosb"
         chmod +x "${INSTALL_DIR}/nanosb"
         success "Installed at ${INSTALL_DIR}/nanosb"
@@ -411,6 +412,10 @@ install_runtime_bundle() {
     fi
 
     mkdir -p "$NANOSANDBOX_HOME"
+    # A stale Docker-netfilter marker would keep bridge networking advertised
+    # for firmware without the overlay; the bundle carries a fresh one when it
+    # applies. Do not rely on install_deps for this: it can fail soft.
+    rm -f "$NANOSANDBOX_HOME/libs/libkrunfw.docker-netfilter"
     tar xzf "${tmpdir}/${asset}" -C "$NANOSANDBOX_HOME"
     chmod +x "$NANOSANDBOX_HOME/bin/nanosb-runtime" 2>/dev/null || true
     chmod +x "$NANOSANDBOX_HOME/bin/gvproxy" 2>/dev/null || true

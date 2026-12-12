@@ -246,6 +246,10 @@ impl Proc {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
         }
+        // Before cwd/env: an explicit request env (e.g. HOME) still wins.
+        if req.workload_user {
+            apply_workload_user(&mut cmd);
+        }
         if let Some(cwd) = &req.cwd {
             cmd.current_dir(cwd);
         }
@@ -381,6 +385,29 @@ impl Proc {
             };
             unsafe { libc::ioctl(m.as_raw_fd(), libc::TIOCSWINSZ, &ws) };
         }
+    }
+}
+
+/// Run `cmd` as the sandbox's workload user when this agent is root and the
+/// host recorded one. std's `uid`/`gid` also clear supplementary groups when
+/// dropping from root. HOME/USER/LOGNAME follow the workload's (the init sets
+/// them from `KRUN_HOME`/`USER` in this agent's environment); an explicit
+/// request env still wins because it is applied afterwards.
+fn apply_workload_user(cmd: &mut std::process::Command) {
+    use exec_agent::workload_user::{parse_workload_user, WORKLOAD_USER_FILE};
+    use std::os::unix::process::CommandExt;
+    if unsafe { libc::geteuid() } != 0 {
+        return; // Already the workload user (or unprivileged): nothing to drop.
+    }
+    let Some((uid, gid)) = std::fs::read_to_string(WORKLOAD_USER_FILE)
+        .ok()
+        .and_then(|body| parse_workload_user(&body))
+    else {
+        return; // No workload user configured: run as root, like the workload.
+    };
+    cmd.uid(uid).gid(gid);
+    if let Ok(home) = std::env::var("KRUN_HOME") {
+        cmd.env("HOME", home);
     }
 }
 

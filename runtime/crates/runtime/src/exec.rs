@@ -55,6 +55,10 @@ pub struct ExecOptions {
     pub cols: u16,
     /// Initial PTY rows when `tty` is set.
     pub rows: u16,
+    /// Run as the sandbox's workload user (the spec `user`) instead of the
+    /// agent's own identity. A root exec agent (resident, as with Docker)
+    /// drops to that uid/gid for this session; otherwise it is a no-op.
+    pub workload_user: bool,
 }
 
 impl ExecOptions {
@@ -96,6 +100,12 @@ impl ExecOptions {
     pub fn size(mut self, cols: u16, rows: u16) -> Self {
         self.cols = cols;
         self.rows = rows;
+        self
+    }
+
+    /// Run the command as the sandbox's workload user (see the field).
+    pub fn workload_user(mut self, workload_user: bool) -> Self {
+        self.workload_user = workload_user;
         self
     }
 }
@@ -397,6 +407,8 @@ struct ExecRequestWire<'a> {
     tty: bool,
     cols: u16,
     rows: u16,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    workload_user: bool,
 }
 
 #[derive(Deserialize)]
@@ -423,6 +435,7 @@ enum Open<'a> {
 pub struct ExecClient {
     socket: PathBuf,
     protocol: ExecProtocol,
+    /// Read/write timeout applied to every connection (None = unbounded).
     io_timeout: Option<Duration>,
 }
 
@@ -447,8 +460,9 @@ impl ExecClient {
         self
     }
 
-    /// Bound every blocking read/write of fs calls by `timeout`, so a wedged
-    /// guest surfaces as `Io(TimedOut)` instead of hanging (TTY-5 #293).
+    /// Bound every blocking read and write on this client's connections (fs
+    /// calls and exec alike) by `timeout`, so a wedged guest agent surfaces as
+    /// `Io(TimedOut)` instead of blocking the caller forever (TTY-5 #293).
     pub fn with_io_timeout(mut self, timeout: Duration) -> Self {
         self.io_timeout = Some(timeout);
         self
@@ -541,6 +555,7 @@ impl ExecClient {
             tty: options.tty,
             cols: options.cols,
             rows: options.rows,
+            workload_user: options.workload_user,
         };
         serde_json::to_vec(&req)
             .map_err(|e| ExecError::Protocol(format!("serialize request: {}", e)))
@@ -712,6 +727,12 @@ impl ExecClient {
         let stream = UnixStream::connect(&self.socket).map_err(|e| {
             ExecError::NotAvailable(format!("connect {}: {}", self.socket.display(), e))
         })?;
+        if let Some(timeout) = self.io_timeout {
+            stream
+                .set_read_timeout(Some(timeout))
+                .and_then(|_| stream.set_write_timeout(Some(timeout)))
+                .map_err(|e| ExecError::NotAvailable(format!("set socket timeout: {e}")))?;
+        }
         Ok(stream)
     }
 }
@@ -1187,15 +1208,11 @@ fn fs_call_inner(stream: &mut UnixStream, request: &FsRequest) -> ExecResultT<Fs
 }
 
 impl ExecClient {
-    /// A connection for fs calls, with [`ExecClient::with_io_timeout`] applied.
+    /// A connection for fs calls. [`ExecClient::connect`] already applies
+    /// [`ExecClient::with_io_timeout`] once, on the fresh socket (macOS can
+    /// reject re-applying `SO_RCVTIMEO`).
     fn connect_fs(&self) -> ExecResultT<UnixStream> {
-        let stream = self.connect()?;
-        if let Some(t) = self.io_timeout {
-            // A fresh socket, so setting the timeouts once is safe on macOS.
-            stream.set_read_timeout(Some(t))?;
-            stream.set_write_timeout(Some(t))?;
-        }
-        Ok(stream)
+        self.connect()
     }
 
     fn simple_call(&self, request: &FsRequest) -> ExecResultT<FsResponse> {
@@ -1393,6 +1410,32 @@ impl FsWriteStream {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn io_timeout_bounds_a_silent_agent() {
+        let dir = std::env::temp_dir().join(format!("nsb-exec-to-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let sock = dir.join("exec.sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        // Accept and hold the connection open without ever replying.
+        let holder = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+            drop(s);
+        });
+        let client = ExecClient::new(&sock).with_io_timeout(Duration::from_millis(200));
+        let start = std::time::Instant::now();
+        let res = client.fs_read_to_string("/x");
+        assert!(res.is_err());
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+        holder.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
     use std::io::Write;
     use std::os::unix::net::UnixListener;

@@ -1451,6 +1451,7 @@ fn print_validation_results(validation: &sandbox::validation::ValidationResult) 
 
 /// Kill a panel's sandbox, teardown its project mount, and remove it from the panel list.
 /// Returns the agent name and optional sandbox Arc for background destruction.
+#[allow(clippy::type_complexity)]
 fn kill_panel_at(
     app: &mut App,
     idx: usize,
@@ -1661,10 +1662,7 @@ async fn spawn_supervisor_panel(
             Ok(guest_path) => {
                 let exec_sock = sandbox_dir.join("exec.sock");
                 let _ = std::fs::remove_file(&exec_sock);
-                rc.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
-                rc.vsock_port = Some(deploy::EXEC_VSOCK_PORT);
-                rc.command = Some(guest_path);
-                rc.command_args = vec![deploy::EXEC_VSOCK_PORT.to_string()];
+                wire_interactive_exec(&mut rc, guest_path, &exec_sock);
                 exec_agent_mount = Some(runtime::config::ExtraMount {
                     tag: "agent".to_string(),
                     host_path: agent_dir.to_string_lossy().to_string(),
@@ -1683,6 +1681,24 @@ async fn spawn_supervisor_panel(
                 });
                 return;
             }
+        }
+    }
+
+    // Docker: same wiring as the spec path. Provisions the `/var/lib/docker`
+    // data disk and, when the exec agent is not already PID 1 (interactive),
+    // stages it resident so it can bootstrap dockerd.
+    match deploy::wire_docker(&mut rc, &sandbox_dir) {
+        Ok(Some(mount)) => exec_agent_mount = Some(mount),
+        Ok(None) => {}
+        Err(e) => {
+            if let Some(mut pm) = project_mount {
+                let _ = pm.teardown();
+            }
+            let _ = tx.send(AppEvent::SandboxFailed {
+                panel_id,
+                error: format!("Failed to set up Docker: {}", e),
+            });
+            return;
         }
     }
 
@@ -1767,6 +1783,27 @@ async fn spawn_supervisor_panel(
         project_mount,
         exec_pty,
     });
+}
+
+/// Wire the runtime config for interactive mode: bridge the exec vsock socket
+/// and launch the exec agent. With Docker the agent runs resident (root, started
+/// by init before the drop to the sandbox user) with an idle workload; otherwise
+/// it is PID 1 serving on the vsock port.
+pub(crate) fn wire_interactive_exec(
+    rc: &mut runtime::config::SandboxConfig,
+    guest_path: String,
+    exec_sock: &std::path::Path,
+) {
+    rc.vsock_socket = Some(exec_sock.to_string_lossy().to_string());
+    rc.vsock_port = Some(crate::deploy::EXEC_VSOCK_PORT);
+    if rc.docker.as_ref().is_some_and(|d| d.enabled) {
+        rc.exec_agent = Some(guest_path.clone());
+        rc.command = Some(guest_path);
+        rc.command_args = vec![crate::deploy::EXEC_AGENT_IDLE_ARG.to_string()];
+    } else {
+        rc.command = Some(guest_path);
+        rc.command_args = vec![crate::deploy::EXEC_VSOCK_PORT.to_string()];
+    }
 }
 
 fn spawn_sandbox_destroy(sandbox_arc: Arc<Mutex<Sandbox>>) {
@@ -1861,6 +1898,7 @@ pub(crate) fn plan_reconnect(panel: &AgentPanel) -> ReconnectPlan {
 /// On success it sends `AppEvent::TerminalConnected` (the handler resets the retry
 /// counter); on failure it sends `AppEvent::ConsoleReadError` so the handler
 /// can retry within the bounded budget or give up.
+#[allow(clippy::too_many_arguments)]
 fn spawn_panel_reconnect(
     tx: mpsc::UnboundedSender<AppEvent>,
     panel_id: u64,
@@ -3369,25 +3407,10 @@ fn handle_apply(app: &mut App, force: bool) {
     push_panel_message(app, content);
 }
 
-/// Sum the byte size of a directory tree (best-effort).
+/// On-disk size of a directory tree: allocated bytes, so the sparse Docker
+/// data disk counts only what the guest has written (same as the quota).
 fn dir_size(path: &std::path::Path) -> u64 {
-    let mut total = 0u64;
-    let mut stack = vec![path.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            if let Ok(meta) = e.metadata() {
-                if meta.is_dir() {
-                    stack.push(e.path());
-                } else {
-                    total += meta.len();
-                }
-            }
-        }
-    }
-    total
+    crate::supervisor::dir_size(path)
 }
 
 fn human_size(bytes: u64) -> String {
@@ -4108,6 +4131,7 @@ const KNOWN_AGENTS: &[&str] = &[
 /// - `localhost:5050/agent-claude:latest` → `"claude"`
 /// - `ghcr.io/nanosandboxai/nanosandbox/codex:v1` → `"codex"`
 /// - `nanosb-goose:latest` → `"goose"`
+///
 /// Parse raw terminal bytes as NDJSON and update the headless state.
 ///
 /// Each agent emits NDJSON events in a slightly different schema, but the
@@ -4394,7 +4418,7 @@ fn parse_headless_data(state: &mut super::app::HeadlessState, data: &[u8]) {
                 if !state.agent_text.is_empty() && !state.agent_text.ends_with('\n') {
                     state.agent_text.push('\n');
                 }
-                state.agent_text.push_str("[");
+                state.agent_text.push('[');
                 state.agent_text.push_str(event_type);
                 state.agent_text.push_str("]\n");
             }
@@ -5117,9 +5141,16 @@ fn truncate_str(s: &str, max: usize) -> String {
     }
 }
 
-fn detect_agent_type_from_image(image: &str) -> Option<String> {
+pub(crate) fn detect_agent_type_from_image(image: &str) -> Option<String> {
+    // Get the last path segment first, then strip the tag.
+    // This avoids confusing registry port (localhost:5050) with tag separator.
     let last_segment = image.rsplit('/').next().unwrap_or(image);
     let image_name = last_segment.split(':').next().unwrap_or(last_segment);
+
+    // `<agent>-docker` is the agent image built on docker-base (Docker toolchain
+    // added); detect the agent before the suffix.
+    let image_name = image_name.strip_suffix("-docker").unwrap_or(image_name);
+
     // Exact match wins: "oh-my-codex" must not fall through to "codex" below.
     if let Some(agent) = KNOWN_AGENTS.iter().find(|a| image_name == **a) {
         return Some((*agent).to_string());
@@ -5267,6 +5298,7 @@ fn parse_runtime_env_file(path: &str) -> std::result::Result<Vec<(String, String
 }
 
 /// Add a new agent panel, creating and starting a sandbox in the background.
+#[allow(clippy::too_many_arguments)]
 fn add_agent(
     app: &mut App,
     agent: &str,
@@ -6184,6 +6216,7 @@ async fn handle_mcp_list(app: &mut App) {
 /// 1. `NANOSB_REGISTRY_PATH` environment variable
 /// 2. `~/.nanosandbox/registries/`
 /// 3. `../registries/` (sibling directory — dev setup)
+///
 /// Build a session snapshot from the current TUI application state.
 ///
 /// This replaces `Session::from_app()` which lived in the runtime crate and

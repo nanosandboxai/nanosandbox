@@ -64,6 +64,21 @@ runtime/scripts/build-libkrun.sh
 NANOSB_BINARY_PATH="$PWD/target/debug/nanosb" \
   cargo test -p nanosb-cli tui::vm_test -- --ignored --nocapture
 
+# Docker-only modules must stay at 100% line coverage (CI job `docker-coverage`).
+# Needs cargo-llvm-cov + the llvm-tools component (use rustup's toolchain).
+cargo llvm-cov --lib -p runtime --json --output-path cov-runtime.json
+(cd guest/crates/exec-agent && cargo llvm-cov --lib --json --output-path ../../../cov-guest.json)
+python3 scripts/ci/check-coverage.py --json cov-runtime.json cov-guest.json --require \
+  guest/crates/exec-agent/src/docker_plan.rs \
+  guest/crates/exec-agent/src/workload_user.rs \
+  runtime/crates/runtime/src/firmware.rs
+
+# In-guest exec-agent as CI runs it (job `exec-agent`; excluded from the workspace,
+# so run from its own directory). Needs both musl targets via rustup.
+(cd guest/crates/exec-agent && cargo test --lib --bins)
+(cd guest/crates/exec-agent && RUSTFLAGS="-D warnings -C linker=rust-lld" \
+  cargo build --release --target aarch64-unknown-linux-musl)   # and x86_64-unknown-linux-musl
+
 # Protocol conformance harness
 cargo build -p nanosb-conformance
 
@@ -249,7 +264,8 @@ The runtime boots via a **fork** of libkrun — `nanosandboxai/libkrun`, branch
 [`runtime/scripts/build-libkrun.sh`](runtime/scripts/build-libkrun.sh) and built
 into `libkrun.a` (linked by `runtime/crates/libkrun-sys`). The fork carries
 nanosandbox commits on top of a pinned upstream tag: the guest-init hooks
-(`KRUN_NEXT_MODE`, `KRUN_EXTRA_MOUNTS`, `KRUN_NET_CONFIG`, `KRUN_EXEC_AGENT`) and
+(`KRUN_NEXT_MODE`, `KRUN_EXTRA_MOUNTS`, `KRUN_NET_CONFIG`, `KRUN_EXEC_AGENT`,
+`NANOSB_ENV_FILE`, `KRUN_SCRUB_ENV`) and
 macOS virtiofs hardening. The fork's `main` tracks upstream and has diverged from
 `nanosandbox` — never build from or push customizations to `main`.
 
@@ -273,6 +289,41 @@ or any pinned-libkrun feature, you MUST:
    the new commit in
    [`runtime/scripts/patches/README.md`](runtime/scripts/patches/README.md), and
    re-verify boot/exec on the Linux/KVM host.
+
+### libkrunfw (guest kernel firmware) — upstream submodule + Docker overlay
+
+`runtime/deps/libkrunfw` is the **upstream** `containers/libkrunfw` submodule
+(gitlink-pinned; not a fork). Docker Tier-2 bridge networking needs netfilter/
+bridge/NAT options that upstream disables, so the build carries an idempotent
+config overlay instead of a fork:
+
+- `runtime/scripts/ci/enable-docker-netfilter.py --all` rewrites the five
+  `config-libkrunfw_*` files in the submodule (flips `not set`/`=m` to `=y`,
+  appends absent options).
+- `runtime/scripts/ci/check-docker-netfilter-config.py` proves the overlay took
+  effect: `--configs` checks the five source configs before `make`, and
+  `--built <path>` checks the resolved kernel `.config` after `make`. It fails
+  when any Docker "Generally Necessary" or Epic 8 §5 option is missing or `=m`.
+- Both run in `runtime/scripts/build-all.sh` (`build_libkrunfw`) and in the
+  kernel-bundle steps of `.github/workflows/{deps-build,release}.yml`, around
+  `make kernel.c`.
+- `runtime/scripts/ci/fetch-kernel-tarball.sh` pre-downloads and sha256-verifies
+  the pinned `linux-6.12.76.tar.xz` (the libkrunfw Makefile skips its own
+  download when the tarball already exists), making the build deterministic and
+  offline-capable after the first fetch.
+- `runtime/scripts/ci/write-netfilter-marker.sh <built .config> <marker>` runs
+  right after `--built` passes (in `build-all.sh` and the kernel-bundle steps of
+  the workflows) and writes the `libkrunfw.docker-netfilter` marker (content: the
+  kernel version from the `.config` header). The bundle and `install-deps` copy
+  it next to `libkrunfw*`; `runtime::firmware` (`NETFILTER_MARKER`,
+  `docker_netfilter_supported()`) gates the `docker_bridge` capability, the
+  bridge create-time check, and the guest pre-check on it. Keep the marker name
+  in sync across the script, workflows, installer and `firmware.rs`.
+- The CI cache key includes the submodule tree and the enable/check/marker scripts, so a
+  script change invalidates cached kernels.
+- The submodule working tree is expected to be dirty after a build; never commit
+  those config edits upstream. Re-run `git submodule update` to reset, then
+  rebuild (the script re-applies them).
 
 ## Runtime compatibility: local + cloud MUST always stay compatible (MANDATORY)
 
@@ -324,6 +375,7 @@ Before finishing any runtime change, exercise it through the **local CLI**
 | Install paths / bundles | `scripts/install.sh`, `install-deps/install.sh`, `scripts/package-sdk.sh`, `scripts/sdk/build-runtime-bundle.sh` |
 | Host/shim supervisor entrypoint (`nanosb supervise`) | `src/main.rs` (`cmd_supervise`), `crates/host/src/deploy.rs`, `docs/runtime-capability-contract.md` |
 | libkrun fork (pin, commits, init-hook env) | `runtime/scripts/build-libkrun.sh` (`LIBKRUN_SHA`), `runtime/scripts/patches/README.md`, `nanosandboxai/libkrun`@`nanosandbox` |
+| libkrunfw carry (submodule pin + Docker netfilter overlay + kernel tarball) | `runtime/deps/libkrunfw` gitlink, `runtime/scripts/ci/enable-docker-netfilter.py`, `runtime/scripts/ci/check-docker-netfilter-config.py`, `runtime/scripts/ci/fetch-kernel-tarball.sh`, `runtime/scripts/ci/write-netfilter-marker.sh`, `runtime/crates/runtime/src/firmware.rs`, `.github/workflows/{deps-build,release}.yml` |
 | SDK version (single source of truth) | `VERSION` + `scripts/set-sdk-version.sh` (`--check` = drift gate) |
 | SDK publish pipeline | `.github/workflows/sdk-{ci,release,smoke}.yml` + `scripts/sdk/{check-published,publish,install-smoke}.sh` |
 | SDK runtime provisioner | `scripts/sdk/ensure-runtime.sh` (embedded in each SDK) |
@@ -353,7 +405,8 @@ provisioner to download, verify, and install it. Rules:
 4. **The release MUST publish per-platform runtime bundles.** Every release must
    attach `nanosandbox-runtime-<os>-<arch>.tar.gz` for each supported platform.
    Bundle layout: `bin/nanosb-runtime`, `bin/gvproxy`, `libs/libkrunfw*.dylib`,
-   `guest-bin/exec-agent`, and `entitlements.plist`.
+   `libs/libkrunfw.docker-netfilter` (when the firmware carries the Docker
+   netfilter overlay), `guest-bin/exec-agent`, and `entitlements.plist`.
 5. **macOS: re-sign with the hypervisor entitlement.** After unpacking, the
    provisioner ad-hoc re-signs `nanosb-runtime` with the
    `com.apple.security.hypervisor` entitlement (from `entitlements.plist`) so
