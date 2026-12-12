@@ -58,6 +58,7 @@ const ENV: SandboxEnv = {
     { id: "00000000000000b3", kind: "env", name: "RUST_LOG (claude-3cf31efa)", variable: "RUST_LOG", value: "debug", default: false, ticked: true, missing: false },
     { id: "00000000000000b4", kind: "env", name: "UNUSED", variable: "UNUSED", value: "x", default: false, ticked: false, missing: false }
   ],
+  picks: { picked: ["00000000000000b3"], excluded: [] },
   env_file: null,
   env_file_error: null,
   pending: false,

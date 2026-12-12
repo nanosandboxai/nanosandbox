@@ -248,6 +248,7 @@ export class SettingsStub {
     return {
       sandbox: name,
       entries: [...this.entries.filter((e) => e.kind === "secret"), ...this.entries.filter((e) => e.kind === "env")].map(row),
+      picks: mine.picks,
       env_file: mine.envFile ?? null,
       env_file_error: null,
       pending: mine.pending,

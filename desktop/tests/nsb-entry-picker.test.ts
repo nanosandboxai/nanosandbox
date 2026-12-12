@@ -6,7 +6,7 @@ import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import type { EntryPicks } from "../src/ipc/bindings/EntryPicks";
 import type { PickRow } from "../src/ipc/bindings/PickRow";
 import type { StoreEntry } from "../src/ipc/bindings/StoreEntry";
-import { effectiveIds, picksFromRows, rowsFromStores, tick } from "../src/entry-picks";
+import { effectiveIds, rowsFromStores, tick } from "../src/entry-picks";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => null }));
 
@@ -87,17 +87,12 @@ describe("entry picks (mirror of entry_store::tick / effective)", () => {
     expect(tick(ROWS, NONE, "nope", true)).toEqual(NONE);
   });
 
-  it("a_sandbox_s_rows_give_back_its_picks", () => {
-    // s1 is unticked because s4 sets GITHUB_TOKEN; NODE_ENV (e1) is unticked with no other entry for it.
-    const rows = ROWS.map((r) => ({ ...r, ticked: ["s4", "e2"].includes(r.id) }));
-    expect(picksFromRows(rows)).toEqual({ picked: ["s4", "e2"], excluded: ["e1"] });
-  });
-
   it("a_default_beaten_by_a_pick_comes_back_when_the_pick_is_unticked", () => {
     // P was picked for API_URL; D was made a default for API_URL later: the pick wins, D shows unticked.
     const rows = [row({ id: "p", name: "staging-api", variable: "API_URL", ticked: true }), row({ id: "d", name: "prod-api", variable: "API_URL", default: true })];
-    const picks = picksFromRows(rows);
-    expect(picks).toEqual({ picked: ["p"], excluded: [] });
+    // Its saved picks (`SandboxEnv.picks`).
+    const picks = { picked: ["p"], excluded: [] };
+    expect([...effectiveIds(rows, picks)]).toEqual(["p"]);
     const after = tick(rows, picks, "p", false);
     expect(after).toEqual({ picked: [], excluded: [] });
     expect([...effectiveIds(rows, after)]).toEqual(["d"]);

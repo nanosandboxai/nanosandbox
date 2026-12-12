@@ -978,9 +978,12 @@ Commands: `store_list(kind)` (the entries, each with its *Used by*, and the
 secret store's name), `store_save(kind, input)` (add with `id: null`, or
 edit; a Secret's `value: null` keeps it), `store_delete(kind, ids)`,
 `store_import_preview(path)`, `store_import_apply(path, picks)`; per
-sandbox `sandbox_env_get(name)` (every entry with `ticked`, its env file,
-`pending`, `changed_since_start`, `managed`), `sandbox_picks_set(name,
-picks)`, `sandbox_env_file_set(name, path?)` and `sandbox_recreate(name)`.
+sandbox `sandbox_env_get(name)` (every entry with `ticked`, its saved
+`picks` — ids only; the panel applies a tick to them, never rebuilds them
+from the rows, so a pick of an entry that became a default later stays a
+pick — its env file, `pending`, `changed_since_start`, `managed`),
+`sandbox_picks_set(name, picks)`, `sandbox_env_file_set(name, path?)` and
+`sandbox_recreate(name)`.
 `SandboxEnv.recreate_blocked` is why Apply and recreate would be refused up
 front (below), or `null`; the panel disables the button with it as the
 tooltip. The panel says **Changed since start** when an entry the sandbox

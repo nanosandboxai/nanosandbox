@@ -46,6 +46,7 @@ const ENV: SandboxEnv = {
     { id: "e1", kind: "env", name: "NODE_ENV", variable: "NODE_ENV", value: "development", default: true, ticked: true, missing: false },
     { id: "e2", kind: "env", name: "RUST_LOG", variable: "RUST_LOG", value: "debug", default: false, ticked: true, missing: false }
   ],
+  picks: { picked: ["e2"], excluded: [] },
   env_file: null,
   env_file_error: null,
   pending: false,
@@ -97,7 +98,7 @@ describe("nsb-panel-env", () => {
     expect(el.shadowRoot?.querySelector(".pending")).toBeNull();
     const changed: SandboxEnv[] = [];
     el.addEventListener("nsb-env-changed", (e) => changed.push((e as CustomEvent<SandboxEnv>).detail));
-    const after: SandboxEnv = { ...ENV, pending: true, entries: ENV.entries.map((r) => (r.id === "s2" ? { ...r, ticked: true } : r)) };
+    const after: SandboxEnv = { ...ENV, pending: true, picks: { picked: ["e2", "s2"], excluded: [] }, entries: ENV.entries.map((r) => (r.id === "s2" ? { ...r, ticked: true } : r)) };
     ipc.next = after;
     await toggle(el, "s2");
     expect(ipc.calls).toEqual([["sandboxPicksSet", "claude-a3f9c1", { picked: ["e2", "s2"], excluded: [] }]]);
@@ -106,6 +107,23 @@ describe("nsb-panel-env", () => {
     expect(text(el.shadowRoot?.querySelector(".pending nsb-button"))).toBe("Apply and recreate");
     // An instant save: no "saved" notification.
     expect(noticeStore.items).toEqual([]);
+  });
+
+  it("a_pick_that_became_a_default_stays_picked_after_an_unrelated_tick", async () => {
+    // work-openai (s2) was picked to beat the provider key, then made a default: still in `picked`.
+    const env: SandboxEnv = {
+      ...ENV,
+      entries: ENV.entries.map((r) => (r.id === "s2" ? { ...r, default: true, ticked: true } : r)),
+      picks: { picked: ["s2", "e2"], excluded: [] }
+    };
+    const el = await mount(env);
+    ipc.next = { ...env, pending: true, picks: { picked: ["s2", "e2"], excluded: ["e1"] } };
+    await toggle(el, "e1");
+    expect(ipc.calls).toEqual([["sandboxPicksSet", "claude-a3f9c1", { picked: ["s2", "e2"], excluded: ["e1"] }]]);
+    // The next tick starts from what Rust answered, not from the rows.
+    ipc.calls = [];
+    await toggle(el, "s1");
+    expect(ipc.calls).toEqual([["sandboxPicksSet", "claude-a3f9c1", { picked: ["s2", "e2"], excluded: ["e1", "s1"] }]]);
   });
 
   it("a_refused_save_is_notified_and_the_ticks_go_back", async () => {

@@ -563,6 +563,10 @@ pub struct SandboxEnv {
     /// TUI, CLI or `sandbox.yml` sandbox, which then has no `entries`.
     pub managed: bool,
     pub entries: Vec<PickRow>,
+    /// Its saved picks (ids only): what the panel applies a tick to
+    /// ([`crate::entry_store::tick`]). Rebuilding them from `entries` would
+    /// lose a pick of an entry that became a default later.
+    pub picks: EntryPicks,
     pub env_file: Option<String>,
     /// Why the env file could not be read, when it could not.
     pub env_file_error: Option<String>,
@@ -1297,6 +1301,7 @@ impl SandboxEnvStore {
             sandbox: sandbox.to_string(),
             managed: false,
             entries: Vec::new(),
+            picks: EntryPicks::default(),
             env_file: None,
             env_file_error: None,
             pending: false,
@@ -1367,6 +1372,7 @@ impl SandboxEnvStore {
             sandbox: sandbox.to_string(),
             managed: true,
             entries,
+            picks: file.picks,
             env_file: file.env_file.map(|p| p.display().to_string()),
             env_file_error,
             pending: file.pending,

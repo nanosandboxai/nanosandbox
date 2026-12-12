@@ -3,7 +3,7 @@ import { notify } from "../notices";
 import { notifyError } from "../errors";
 import { boxSizing } from "../styles/shared";
 import { APPLIES_ON_RECREATE, NOT_CREATED_IN_APP, RECREATE_BODY, RECREATE_TITLE } from "../env-vars";
-import { picksFromRows } from "../entry-picks";
+import { NO_PICKS } from "../entry-picks";
 import type { EntryPicks } from "../ipc/bindings/EntryPicks";
 import type { SandboxEnv } from "../ipc/bindings/SandboxEnv";
 import { sandboxEnvFileSet, sandboxPicksSet, sandboxRecreate } from "../ipc/env";
@@ -108,7 +108,8 @@ export class NsbPanelEnv extends LitElement {
   ];
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
-    if (changed.has("env") && this.unsaved === 0) this.picks = picksFromRows(this.env?.entries ?? []);
+    // Its saved picks, never rebuilt from the rows: a pick of an entry that became a default later stays a pick.
+    if (changed.has("env") && this.unsaved === 0) this.picks = this.env?.picks ?? NO_PICKS;
   }
 
   private changed(env: SandboxEnv): void {
@@ -132,7 +133,7 @@ export class NsbPanelEnv extends LitElement {
       if (sandbox !== this.sandbox) return;
       if (env) this.changed(env);
       // A refusal puts back what the sandbox has saved.
-      else if (this.unsaved === 0) this.picks = picksFromRows(this.env?.entries ?? []);
+      else if (this.unsaved === 0) this.picks = this.env?.picks ?? NO_PICKS;
     });
   }
 

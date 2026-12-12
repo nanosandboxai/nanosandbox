@@ -28,6 +28,7 @@ const SANDBOX_ENV: SandboxEnv = {
     { id: "e1", kind: "env", name: "NODE_ENV", variable: "NODE_ENV", value: "development", default: true, ticked: true, missing: false },
     { id: "e2", kind: "env", name: "LOG_LEVEL", variable: "LOG_LEVEL", value: "debug", default: true, ticked: false, missing: false }
   ],
+  picks: { picked: ["s1"], excluded: ["e2"] },
   env_file: "/p/.env",
   env_file_error: null,
   pending: true,

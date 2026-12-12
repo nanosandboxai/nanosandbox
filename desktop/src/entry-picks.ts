@@ -60,21 +60,6 @@ export function tick(rows: readonly PickRow[], picks: EntryPicks, id: string, on
   return { picked, excluded: kept };
 }
 
-/**
- * A sandbox's picks from its rows (`sandbox_env_get`): the ticked entries
- * that are not defaults, and the defaults it does not use and whose variable
- * no ticked entry sets. A default that is unticked only because a pick sets
- * its variable (it became a default after the pick) is not excluded: when
- * the pick is unticked, the default applies again.
- */
-export function picksFromRows(rows: readonly PickRow[]): EntryPicks {
-  const set = new Set(rows.filter((r) => r.ticked).map((r) => r.variable));
-  return {
-    picked: rows.filter((r) => r.ticked && !r.default).map((r) => r.id),
-    excluded: rows.filter((r) => r.default && !r.ticked && !set.has(r.variable)).map((r) => r.id)
-  };
-}
-
 /** One store entry as a picker row (`ticked` false until computed). */
 export function pickRow(kind: StoreKind, e: StoreEntry): PickRow {
   return { id: e.id, kind, name: e.name, variable: e.variable, value: kind === "secret" ? null : e.value, default: e.default, ticked: false, missing: e.missing };

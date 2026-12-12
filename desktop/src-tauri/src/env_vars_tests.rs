@@ -1648,6 +1648,58 @@ fn writes_before_the_move_keep_a_v1_files_own_variables() {
 }
 
 #[test]
+fn sandbox_view_returns_the_saved_picks_even_of_a_later_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = settings_in(dir.path());
+    let store = MemoryStore::default();
+    let sb = SandboxEnvStore::new(dir.path().join("sandbox-env"));
+    let work = add_entry(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        "work-openai",
+        "OPENAI_API_KEY",
+        "w",
+        false,
+    );
+    let other = add_entry(
+        &settings,
+        &store,
+        StoreKind::Env,
+        "region",
+        "REGION",
+        "eu",
+        true,
+    );
+    let picks = EntryPicks {
+        picked: vec![work.id.clone()],
+        excluded: vec![other.id.clone()],
+    };
+    sb.set_picks("a", picks.clone()).unwrap();
+    // work-openai becomes a default later: it is still a pick of `a`.
+    crate::entry_store::save(
+        &settings,
+        &store,
+        StoreKind::Secret,
+        EntryInput {
+            id: Some(work.id.clone()),
+            name: work.name.clone(),
+            variable: work.variable.clone(),
+            value: None,
+            default: true,
+        },
+        &|_| Vec::new(),
+    )
+    .unwrap();
+    let v = sb.view(&settings, &store, "a").unwrap();
+    assert_eq!(v.picks, picks);
+    let unmanaged = sb
+        .view_managed(&settings, &store, "elsewhere", false)
+        .unwrap();
+    assert_eq!(unmanaged.picks, EntryPicks::default());
+}
+
+#[test]
 fn sandbox_view_lists_every_entry_with_what_the_sandbox_uses() {
     let dir = tempfile::tempdir().unwrap();
     let settings = settings_in(dir.path());
