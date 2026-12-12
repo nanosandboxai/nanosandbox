@@ -598,7 +598,17 @@ impl LocalStream {
     /// The server must run as the current user; otherwise (or if that cannot
     /// be established) the connection is dropped with `PermissionDenied`, so
     /// a pipe squatted by another user is never talked to.
+    ///
+    /// As with a Unix socket, an endpoint whose file was removed is gone: the
+    /// connect fails with `NotFound` even while a pipe instance lingers (an
+    /// owner shutting down removes the marker before its last instance).
     pub fn connect(path: &Path) -> io::Result<Self> {
+        if !path.exists() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no local endpoint at {}", path.display()),
+            ));
+        }
         let pipe = endpoint_name(path);
         let name = wide(OsStr::new(&pipe));
         let deadline = Instant::now() + CONNECT_BUSY_WAIT;

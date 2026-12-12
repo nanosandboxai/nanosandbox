@@ -53,6 +53,16 @@ mod tests {
     }
 
     #[test]
+    fn connect_fails_once_the_endpoint_file_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.sock");
+        let _l = LocalListener::bind(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let err = LocalStream::connect(&path).err().expect("connect must fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
+    }
+
+    #[test]
     fn endpoint_removed_on_drop() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.sock");
