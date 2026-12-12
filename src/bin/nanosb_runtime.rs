@@ -719,13 +719,50 @@ fn snapshot_materialize(
     let store = nanosb_cli::supervisor::snapshots::SnapshotStore::new();
     let new_dir = sandboxes_dir().join(&spec.name);
     match store.materialize(&spec.snapshot, &spec.name, &new_dir) {
-        Ok(_) => send(
-            writer,
-            &Response::Ok {
-                version: HELPER_VERSION.to_string(),
-            },
-        ),
+        Ok(info) => {
+            rebind_restored(
+                &new_dir,
+                &sandboxes_dir().join(&info.sandbox),
+                &info.sandbox,
+                &spec.name,
+            );
+            send(
+                writer,
+                &Response::Ok {
+                    version: HELPER_VERSION.to_string(),
+                },
+            )
+        }
         Err(e) => send(writer, &Response::Error(e.to_protocol())),
+    }
+}
+
+/// Make a materialised sandbox its own: it starts stopped (the captured
+/// `state.json` describes the source's supervisor), and its stored spec
+/// names it and points at its own directory (exec socket, state mounts)
+/// instead of the source's.
+fn rebind_restored(new_dir: &Path, old_dir: &Path, old_name: &str, new_name: &str) {
+    let _ = std::fs::remove_file(new_dir.join("state.json"));
+    let esc = |p: &Path| {
+        let s = serde_json::to_string(&p.to_string_lossy()).unwrap_or_default();
+        s.trim_matches('"').to_string()
+    };
+    let (from, to) = (esc(old_dir), esc(new_dir));
+    for file in ["deploy.json", "config.json"] {
+        let path = new_dir.join(file);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        // Paths inside the JSON (and inside the JSON strings it embeds).
+        let mut text = text.replace(&from, &to);
+        let (from2, to2) = (esc(Path::new(&from)), esc(Path::new(&to)));
+        text = text.replace(&from2, &to2);
+        let quoted = |n: &str| format!("\"name\":\"{n}\"");
+        let quoted2 = |n: &str| format!("\\\"name\\\":\\\"{n}\\\"");
+        text = text
+            .replace(&quoted(old_name), &quoted(new_name))
+            .replace(&quoted2(old_name), &quoted2(new_name));
+        let _ = std::fs::write(&path, text);
     }
 }
 
@@ -763,6 +800,26 @@ fn proxy(writer: &mut LocalStream, name: String, req: Request) -> anyhow::Result
     let _hello_ok = read_message::<_, Response>(&mut upstream_reader, &mut scratch)?;
     write_message(&mut upstream_writer, &req)?;
     let streaming = request_streams(&req);
+    // Streams that take client frames after the opening request (attach
+    // input/resize, exec stdin, fs_data chunks): relay those upstream too.
+    if matches!(
+        req,
+        Request::Attach { .. }
+            | Request::AttachDefault { .. }
+            | Request::ExecStream(_)
+            | Request::FsWriteStream(_)
+    ) {
+        let mut client_in = BufReader::new(writer.try_clone()?);
+        let mut upstream = upstream_writer.try_clone()?;
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            while let Ok(Some(frame)) = read_message::<_, Request>(&mut client_in, &mut line) {
+                if write_message(&mut upstream, &frame).is_err() {
+                    break;
+                }
+            }
+        });
+    }
     let mut first = true;
     while let Some(resp) = read_message::<_, Response>(&mut upstream_reader, &mut scratch)? {
         let terminal = if streaming {

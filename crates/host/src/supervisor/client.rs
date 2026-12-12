@@ -78,7 +78,13 @@ impl SupervisorClient {
     /// socket, or a live owner PID for a non-terminal sandbox.
     pub fn is_running(&self) -> bool {
         if LocalStream::connect(&self.control_socket_path()).is_ok() {
-            return true;
+            // The final state (terminal, owner dropped) is written after the
+            // endpoint is closed; a Windows pipe instance can still accept
+            // until the process exits, so it does not count as running.
+            let finished = self
+                .read_state()
+                .is_some_and(|st| !st.state.is_active() && st.supervisor_pid.is_none());
+            return !finished;
         }
         // A terminal (`stopped`/`error`) state means the supervisor finished, so
         // never report it running even if its reaped PID was reused by an
