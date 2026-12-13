@@ -317,6 +317,9 @@ NANOSB_HOME=$HOME/.nanosandbox-dev NANOSB_RUNTIME_BIN=$PWD/target/release/nanosb
   `npm --prefix desktop run tauri -- build --debug --no-bundle`, copy
   `target/debug/nanosb-desktop` and the signed `target/release/nanosb-runtime`
   to `$HOME/.nanosandbox-dev/app/`, then start it with `NANOSB_HOME` and
-  `NANOSB_RUNTIME_BIN` pointing there.
+  `NANOSB_RUNTIME_BIN` pointing there. Replace those copies with
+  `cp` to a temp name + `mv` (a new file), never `cp` over them: a running
+  helper or sandbox supervisor executes that file, and overwriting it in
+  place can make macOS kill it (invalid code signature).
 - After a long test run (`cargo test` across crates) clean again if space is
   low; the next build is cold (~2 min runtime, ~1 min app).
