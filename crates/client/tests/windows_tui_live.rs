@@ -472,7 +472,8 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
     c.text(&t, "/clearhistory", 10, "history cleared");
     command(&t, "/reconnect");
     c.screen(&t, "/reconnect", 30, |s| {
-        s.contains(&tw) && !s.contains("failed")
+        !s.contains("failed")
+            && (s.contains("Select login method") || s.contains("Choose the text style"))
     });
     command(&t, "/pause");
     c.text(&t, "/pause", 20, "Paused '");
