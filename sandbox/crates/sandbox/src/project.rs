@@ -777,9 +777,7 @@ pub fn clones_dir(source_path: &Path) -> PathBuf {
     source_path.to_string_lossy().as_ref().hash(&mut hasher);
     let hash = format!("{:016x}", hasher.finish());
 
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join(".nanosandbox")
+    nanosb_platform::sys::nanosb_home()
         .join("clones")
         .join(hash)
 }

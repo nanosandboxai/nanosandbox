@@ -121,9 +121,7 @@ pub fn session_dir(project_path: &Path) -> PathBuf {
     project_path.to_string_lossy().as_ref().hash(&mut hasher);
     let hash = format!("{:016x}", hasher.finish());
 
-    dirs::home_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join(".nanosandbox")
+    nanosb_platform::sys::nanosb_home()
         .join("sessions")
         .join(hash)
 }

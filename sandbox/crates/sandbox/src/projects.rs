@@ -135,10 +135,7 @@ impl ProjectRegistry {
 
     /// Return the default path: `~/.nanosandbox/projects.json`.
     fn default_path() -> PathBuf {
-        dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join(".nanosandbox")
-            .join("projects.json")
+        nanosb_platform::sys::nanosb_home().join("projects.json")
     }
 
     /// Canonicalize a path, falling back to the absolute version if

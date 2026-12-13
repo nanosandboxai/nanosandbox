@@ -3131,10 +3131,7 @@ mod cli {
     /// Run preflight validation, showing doctor output on failure.
     /// Returns the logs directory: `~/.nanosandbox/logs/` on all platforms.
     fn logs_dir() -> std::path::PathBuf {
-        dirs::home_dir()
-            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
-            .join(".nanosandbox")
-            .join("logs")
+        nanosb_platform::sys::nanosb_home().join("logs")
     }
 
     /// Remove log files older than `retention_days` from the given directory.

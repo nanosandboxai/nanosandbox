@@ -33,10 +33,7 @@ pub struct ModelsRegistry {
 impl ModelsRegistry {
     /// Default config path: `~/.nanosandbox/models.json`.
     pub fn default_path() -> PathBuf {
-        dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".nanosandbox")
-            .join("models.json")
+        nanosb_platform::sys::nanosb_home().join("models.json")
     }
 
     /// Load the models registry from a precedence chain:
@@ -56,14 +53,12 @@ impl ModelsRegistry {
         candidates.push(json_path.with_extension("yaml"));
 
         // 2. Installed/sibling catalog.
-        if let Some(home) = dirs::home_dir() {
-            candidates.push(
-                home.join(".nanosandbox")
-                    .join("registries")
-                    .join("models")
-                    .join("models.json"),
-            );
-        }
+        candidates.push(
+            nanosb_platform::sys::nanosb_home()
+                .join("registries")
+                .join("models")
+                .join("models.json"),
+        );
         if let Ok(cwd) = std::env::current_dir() {
             candidates.push(
                 cwd.join("..")

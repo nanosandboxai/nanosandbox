@@ -3527,6 +3527,7 @@ dependencies = [
  "dirs 7.0.0",
  "gateway",
  "git2",
+ "nanosb-platform",
  "runtime",
  "runtime-config",
  "serde",

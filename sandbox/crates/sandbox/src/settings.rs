@@ -107,10 +107,7 @@ pub struct UserSettings {
 impl UserSettings {
     /// Returns the default config file path: `~/.nanosandbox/config.toml`.
     pub fn config_path() -> PathBuf {
-        dirs::home_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join(".nanosandbox")
-            .join("config.toml")
+        nanosb_platform::sys::nanosb_home().join("config.toml")
     }
 
     /// Load settings from the default config path.

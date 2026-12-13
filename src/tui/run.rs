@@ -3414,8 +3414,7 @@ fn human_size(bytes: u64) -> String {
 
 /// `/disk` — report nanosb state directory sizes.
 fn handle_disk_usage(app: &mut App) {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let root = std::path::PathBuf::from(home).join(".nanosandbox");
+    let root = nanosb_platform::sys::nanosb_home();
     let mut lines = vec!["nanosb state disk usage:".to_string()];
     for (label, sub) in [
         ("clones", "clones"),
@@ -3434,8 +3433,7 @@ fn handle_disk_usage(app: &mut App) {
 
 /// `/gc [--dry-run]` — reclaim dead supervisor dirs + unreferenced clone trees.
 fn handle_gc(app: &mut App, dry_run: bool) {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    let root = std::path::PathBuf::from(home).join(".nanosandbox");
+    let root = nanosb_platform::sys::nanosb_home();
     let sandboxes = root.join("sandboxes");
     let clones = root.join("clones");
 
@@ -6365,8 +6363,8 @@ pub fn load_agents_registry() -> Option<sandbox::AgentsRegistryClient> {
     }
 
     // 2. ~/.nanosandbox/registries/
-    if let Some(home) = dirs::home_dir() {
-        let p = home.join(".nanosandbox").join("registries");
+    {
+        let p = nanosb_platform::sys::nanosb_home().join("registries");
         if p.join("index.json").exists() {
             if let Ok(client) = AgentsRegistryClient::from_path(&p) {
                 return Some(client);
