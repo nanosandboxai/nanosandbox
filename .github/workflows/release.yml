@@ -4,6 +4,11 @@ name: Release
 #
 # On a v* tag this builds and publishes ONE GitHub release containing:
 #   - nanosb CLI binaries (macOS arm64, Linux x86_64)
+#   - windows-amd64: nanosb-windows-amd64.zip (nanosb.exe, nanosb-runtime.exe,
+#     nanosb-win-setup.exe, the exec agent and deps-windows-amd64.zip's
+#     krun.dll/libkrunfw.dll/gvproxy.exe/krun-init), the SDK runtime bundle
+#     nanosandbox-runtime-windows-amd64.zip, install.ps1/uninstall.ps1
+#     (built and install-tested by release-windows.yml)
 #   - CLI install/uninstall scripts + default config
 #   - runtime dependencies (libkrunfw + gvproxy) for Linux/macOS
 #   - the SDK runtime bundle `nanosandbox-runtime-<os>-<arch>.tar.gz` (+ .sha256),
@@ -764,10 +769,23 @@ jobs:
           path: dist-archives/*.tar.gz
           retention-days: 7
 
+  # ─── Job 5c: Windows amd64 (build, package, install test) ───
+  build-windows:
+    name: Windows amd64
+    uses: ./.github/workflows/release-windows.yml
+    permissions:
+      contents: read
+      # Downloads deps-windows-amd64.zip from a nanosanbox-win workflow run.
+      actions: read
+    with:
+      # Empty: the tag's version (refs/tags/vX.Y.Z), else VERSION.
+      version: ${{ github.event.inputs.version }}
+
   # ─── Job 6: Publish — one GitHub release with everything ───
   publish:
     name: Publish release
     needs:
+      - build-windows
       - build-runtime-linux
       - build-runtime-macos
       - build-cli-linux
@@ -821,6 +839,10 @@ jobs:
             find artifacts/sdk-bundles -type f -name '*.tar.gz' -exec cp {} release/ \;
           fi
 
+          # Windows amd64: install zip, SDK runtime bundle (+ .sha256 each),
+          # install.ps1 / uninstall.ps1, checksums-windows-amd64.sha256
+          cp artifacts/release-windows-amd64/* release/
+
           # Runtime deps bundles + standalone runtime/gvproxy archives
           find artifacts/release-linux-amd64 artifacts/release-linux-arm64 artifacts/release-darwin-arm64 \
             -type f \( -name '*.tar.gz' -o -name 'checksums-*.sha256' -o -name 'nanosandbox-runtime-*.tar.gz.sha256' \) -exec cp {} release/ \;
@@ -828,7 +850,7 @@ jobs:
           chmod +x release/install.sh release/uninstall.sh release/install-deps.sh release/uninstall-deps.sh
 
           # Final combined checksums
-          (cd release && sha256sum ./*.tar.gz ./*.sh > checksums.sha256)
+          (cd release && sha256sum ./*.tar.gz ./*.zip ./*.sh ./*.ps1 > checksums.sha256)
 
           echo "=== Release files ==="
           ls -la release/
