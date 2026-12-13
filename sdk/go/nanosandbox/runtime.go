@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -17,7 +18,8 @@ const sdkVersion = "0.3.0"
 
 // embeddedProvisioner is the shared ensure-runtime.sh provisioner, shipped with
 // the SDK so auto-provisioning works from an installed package with no repo
-// present. Kept in sync with scripts/sdk/ensure-runtime.sh.
+// present. Kept in sync with scripts/sdk/ensure-runtime.sh (checked by
+// TestEmbeddedProvisionersMatchScripts).
 const embeddedProvisioner = `#!/usr/bin/env bash
 #
 # ensure-runtime.sh — provision the nanosandbox runtime.
@@ -109,36 +111,118 @@ echo "ensure-runtime: installed $ver into $home" >&2
 exit 0
 `
 
-// FindRuntimeBin locates the nanosb-runtime helper, in order of preference:
-// NANOSB_RUNTIME_BIN -> $NANOSB_HOME/bin -> PATH -> the repo target/debug build.
-func FindRuntimeBin() string {
-	if p := os.Getenv("NANOSB_RUNTIME_BIN"); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
+// runtimeHost holds the OS decisions of ManagedRuntime: where the helper and
+// the provisioner live and how the provisioner runs. Every input is injected so
+// the Windows branch is unit-testable on any OS (and vice versa).
+type runtimeHost struct {
+	goos     string
+	getenv   func(string) string
+	homeDir  func() (string, error)
+	isFile   func(string) bool
+	lookPath func(string) (string, error)
+	getwd    func() (string, error)
+}
+
+// hostRuntime returns the decisions for the running OS.
+func hostRuntime() runtimeHost {
+	return runtimeHost{
+		goos:    runtime.GOOS,
+		getenv:  os.Getenv,
+		homeDir: os.UserHomeDir,
+		isFile: func(p string) bool {
+			st, err := os.Stat(p)
+			return err == nil && !st.IsDir()
+		},
+		lookPath: exec.LookPath,
+		getwd:    os.Getwd,
 	}
-	home := os.Getenv("NANOSB_HOME")
-	if home == "" {
-		if h, err := os.UserHomeDir(); err == nil {
-			home = filepath.Join(h, ".nanosandbox")
-		}
+}
+
+func (h runtimeHost) windows() bool { return h.goos == "windows" }
+
+func (h runtimeHost) sep() string {
+	if h.windows() {
+		return `\`
 	}
-	if cand := filepath.Join(home, "bin", "nanosb-runtime"); home != "" {
-		if _, err := os.Stat(cand); err == nil {
-			return cand
-		}
+	return "/"
+}
+
+// join joins path elements with the target OS's separator (filepath.Join
+// when the target is the running OS).
+func (h runtimeHost) join(elem ...string) string {
+	if h.goos == runtime.GOOS {
+		return filepath.Join(elem...)
 	}
-	if p, err := exec.LookPath("nanosb-runtime"); err == nil {
+	sep := h.sep()
+	out := ""
+	for _, e := range elem {
+		if e == "" {
+			continue
+		}
+		if out == "" {
+			out = e
+			continue
+		}
+		out = strings.TrimRight(out, `/\`) + sep + strings.TrimLeft(e, `/\`)
+	}
+	return out
+}
+
+// parent returns the parent directory (itself at a root).
+func (h runtimeHost) parent(p string) string {
+	if h.goos == runtime.GOOS {
+		return filepath.Dir(p)
+	}
+	trimmed := strings.TrimRight(p, `/\`)
+	idx := strings.LastIndexAny(trimmed, `/\`)
+	if idx < 0 {
 		return p
 	}
-	// Walk up from the working directory looking for the repo dev build.
-	dir, err := os.Getwd()
+	if idx == 0 {
+		return trimmed[:1]
+	}
+	dir := trimmed[:idx]
+	if h.windows() && len(dir) == 2 && dir[1] == ':' {
+		return dir + `\`
+	}
+	return dir
+}
+
+// runtimeExe is the helper's file name.
+func (h runtimeHost) runtimeExe() string {
+	if h.windows() {
+		return "nanosb-runtime.exe"
+	}
+	return "nanosb-runtime"
+}
+
+// nanosbHome is $NANOSB_HOME, defaulting to ~/.nanosandbox
+// (%USERPROFILE%\.nanosandbox on Windows).
+func (h runtimeHost) nanosbHome() string {
+	if home := h.getenv("NANOSB_HOME"); home != "" {
+		return home
+	}
+	if h.windows() {
+		if profile := h.getenv("USERPROFILE"); profile != "" {
+			return h.join(profile, ".nanosandbox")
+		}
+	}
+	if dir, err := h.homeDir(); err == nil && dir != "" {
+		return h.join(dir, ".nanosandbox")
+	}
+	return ""
+}
+
+// findUp walks up from the working directory looking for rel (at most 8
+// levels).
+func (h runtimeHost) findUp(rel ...string) string {
+	dir, err := h.getwd()
 	for i := 0; i < 8 && err == nil; i++ {
-		cand := filepath.Join(dir, "target", "debug", "nanosb-runtime")
-		if _, statErr := os.Stat(cand); statErr == nil {
+		cand := h.join(append([]string{dir}, rel...)...)
+		if h.isFile(cand) {
 			return cand
 		}
-		parent := filepath.Dir(dir)
+		parent := h.parent(dir)
 		if parent == dir {
 			break
 		}
@@ -147,34 +231,81 @@ func FindRuntimeBin() string {
 	return ""
 }
 
-// ManagedRuntime is a running nanosb-runtime helper on a private socket.
+// findRuntimeBin: NANOSB_RUNTIME_BIN -> $NANOSB_HOME/bin -> PATH -> the repo
+// target/debug build.
+func (h runtimeHost) findRuntimeBin() string {
+	if p := h.getenv("NANOSB_RUNTIME_BIN"); p != "" && h.isFile(p) {
+		return p
+	}
+	exe := h.runtimeExe()
+	if home := h.nanosbHome(); home != "" {
+		if cand := h.join(home, "bin", exe); h.isFile(cand) {
+			return cand
+		}
+	}
+	if p, err := h.lookPath(exe); err == nil && p != "" {
+		return p
+	}
+	return h.findUp("target", "debug", exe)
+}
+
+// provisionerScript is the provisioner's file name.
+func (h runtimeHost) provisionerScript() string {
+	if h.windows() {
+		return "ensure-runtime.ps1"
+	}
+	return "ensure-runtime.sh"
+}
+
+// embeddedProvisioner is the SDK's copy of the provisioner for this OS.
+func (h runtimeHost) embeddedProvisioner() string {
+	if h.windows() {
+		return embeddedProvisionerPS1
+	}
+	return embeddedProvisioner
+}
+
+// findProvisioner: NANOSB_PROVISIONER -> the repo scripts/sdk provisioner;
+// "" means the embedded copy.
+func (h runtimeHost) findProvisioner() string {
+	if p := h.getenv("NANOSB_PROVISIONER"); p != "" && h.isFile(p) {
+		return p
+	}
+	return h.findUp("scripts", "sdk", h.provisionerScript())
+}
+
+// provisionerCommand is the program and arguments that run script: bash on
+// macOS/Linux; on Windows the system Windows PowerShell
+// (%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe) with
+// -NoProfile -NonInteractive -ExecutionPolicy Bypass -File.
+func (h runtimeHost) provisionerCommand(script string) (string, []string) {
+	if h.windows() {
+		root := h.getenv("SystemRoot")
+		if root == "" {
+			root = `C:\Windows`
+		}
+		ps := h.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+		return ps, []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script}
+	}
+	return "bash", []string{script}
+}
+
+// FindRuntimeBin locates the nanosb-runtime helper (nanosb-runtime.exe on
+// Windows), in order of preference: NANOSB_RUNTIME_BIN -> $NANOSB_HOME/bin
+// (default ~/.nanosandbox, %USERPROFILE%\.nanosandbox on Windows) -> PATH ->
+// the repo target/debug build. "" when not found.
+func FindRuntimeBin() string {
+	return hostRuntime().findRuntimeBin()
+}
+
+// ManagedRuntime is a running nanosb-runtime helper on a private endpoint.
 type ManagedRuntime struct {
-	cmd    *exec.Cmd
-	Dir    string
+	cmd  *exec.Cmd
+	done chan struct{}
+	Dir  string
+	// Socket is the endpoint path to pass to Connect (on Windows the path
+	// whose named pipe the helper serves).
 	Socket string
-}
-
-// findProvisioner locates the ensure-runtime.sh provisioner, in order of
-// preference: NANOSB_PROVISIONER -> the repo scripts/sdk/ensure-runtime.sh.
-func findProvisioner() string {
-	if p := os.Getenv("NANOSB_PROVISIONER"); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-	}
-	dir, err := os.Getwd()
-	for i := 0; i < 8 && err == nil; i++ {
-		cand := filepath.Join(dir, "scripts", "sdk", "ensure-runtime.sh")
-		if _, statErr := os.Stat(cand); statErr == nil {
-			return cand
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return ""
 }
 
 // provisionerEnv returns the environment for the provisioner child process: the
@@ -182,7 +313,10 @@ func findProvisioner() string {
 // the user has not provided one. A user-provided NANOSB_VERSION is never
 // overridden.
 func provisionerEnv() []string {
-	env := os.Environ()
+	return provisionerEnvFrom(os.Environ())
+}
+
+func provisionerEnvFrom(env []string) []string {
 	for _, kv := range env {
 		if strings.HasPrefix(kv, "NANOSB_VERSION=") && len(kv) > len("NANOSB_VERSION=") {
 			return env
@@ -191,17 +325,22 @@ func provisionerEnv() []string {
 	return append(env, "NANOSB_VERSION="+sdkVersion)
 }
 
-// runProvisioner runs the embedded provisioner (or a located script) to
-// download+verify+install the runtime under $NANOSB_HOME.
+// runProvisioner runs the provisioner (a located script or the embedded copy)
+// to download+verify+install the runtime under $NANOSB_HOME.
 func runProvisioner() error {
-	script := findProvisioner()
+	h := hostRuntime()
+	script := h.findProvisioner()
 	if script == "" {
-		f, err := os.CreateTemp("", "nanosandbox-ensure-*.sh")
+		pattern := "nanosandbox-ensure-*.sh"
+		if h.windows() {
+			pattern = "nanosandbox-ensure-*.ps1"
+		}
+		f, err := os.CreateTemp("", pattern)
 		if err != nil {
 			return err
 		}
 		path := f.Name()
-		if _, werr := f.WriteString(embeddedProvisioner); werr != nil {
+		if _, werr := f.WriteString(h.embeddedProvisioner()); werr != nil {
 			f.Close()
 			os.Remove(path)
 			return werr
@@ -213,7 +352,8 @@ func runProvisioner() error {
 		defer os.Remove(path)
 		script = path
 	}
-	cmd := exec.Command("bash", script)
+	name, args := h.provisionerCommand(script)
+	cmd := exec.Command(name, args...)
 	cmd.Env = provisionerEnv()
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
@@ -235,8 +375,10 @@ func ensureRuntime() (string, error) {
 	return "", fmt.Errorf("nanosb-runtime not found after provisioning")
 }
 
-// StartRuntime locates the helper (provisioning it if missing), serves it on a
-// temp socket, and waits for the socket to appear.
+// StartRuntime locates the helper (provisioning it if missing), serves it on
+// an endpoint in a private temp directory (`serve --socket <dir>/helper.sock`),
+// and waits for the endpoint to appear: the socket file, or on Windows the
+// endpoint file the helper creates once its named pipe is listening.
 func StartRuntime(wait time.Duration) (*ManagedRuntime, error) {
 	bin, err := ensureRuntime()
 	if err != nil {
@@ -256,29 +398,41 @@ func StartRuntime(wait time.Duration) (*ManagedRuntime, error) {
 		os.RemoveAll(dir)
 		return nil, err
 	}
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+	rt := &ManagedRuntime{cmd: cmd, done: done, Dir: dir, Socket: socket}
 	deadline := time.Now().Add(wait)
 	for {
 		if _, err := os.Stat(socket); err == nil {
-			return &ManagedRuntime{cmd: cmd, Dir: dir, Socket: socket}, nil
+			return rt, nil
 		}
-		if cmd.ProcessState != nil && cmd.ProcessState.Exited() {
+		select {
+		case <-done:
 			os.RemoveAll(dir)
-			return nil, fmt.Errorf("nanosb-runtime exited before opening its socket")
+			return nil, fmt.Errorf("nanosb-runtime exited before opening its endpoint (%s)", cmd.ProcessState)
+		default:
 		}
 		if time.Now().After(deadline) {
-			_ = cmd.Process.Kill()
-			os.RemoveAll(dir)
-			return nil, fmt.Errorf("timed out waiting for the helper socket")
+			rt.Close()
+			return nil, fmt.Errorf("timed out waiting for the helper endpoint %s", socket)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 }
 
-// Close kills the helper and removes its temp directory.
+// Close kills the helper, waits for it to exit, and removes its temp
+// directory.
 func (r *ManagedRuntime) Close() {
 	if r.cmd != nil && r.cmd.Process != nil {
 		_ = r.cmd.Process.Kill()
-		_ = r.cmd.Wait()
+		if r.done != nil {
+			<-r.done
+		} else {
+			_ = r.cmd.Wait()
+		}
 	}
 	if r.Dir != "" {
 		_ = os.RemoveAll(r.Dir)

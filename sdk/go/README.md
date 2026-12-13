@@ -1,9 +1,10 @@
 # nanosandbox — Go SDK
 
 A **stdlib-only** Go protocol client for the nanosandbox helper
-(`nanosb-protocol` v1.0.0). It speaks NDJSON over a Unix stream socket using
-only the Go standard library (`net`, `os`, `encoding/base64`, `fmt`, `errors`) —
-no third-party modules. The SDK ships its own minimal RFC 8259 JSON value type
+(`nanosb-protocol` 1.0.0 / 1.1.0). It speaks NDJSON over a Unix stream socket
+(macOS/Linux) or a named pipe (Windows) using only the Go standard library
+(`net`, `os`, `syscall`, `encoding/base64`, `fmt`, `errors`) — no third-party
+modules. The SDK ships its own minimal RFC 8259 JSON value type
 (`nanosandbox/json.go`) rather than `encoding/json`, so the exact wire shape
 (ordered keys, explicit `null`, integral numbers) stays under the SDK's control.
 
@@ -12,8 +13,9 @@ and the driver contract in `sdk/conformance/SPEC.md`.
 
 ## Requirements
 
-- Go ≥ 1.27 (uses `net.Dial("unix", ...)`, `os/exec` for `ManagedRuntime`, and
-  the `go test` runner).
+- Go ≥ 1.27 (uses `net.Dial("unix", ...)` on macOS/Linux, overlapped named
+  pipes through `syscall` + `os.NewFile` on Windows, `os/exec` for
+  `ManagedRuntime`, and the `go test` runner).
 
 ## Layout
 
@@ -23,13 +25,17 @@ sdk/go/
 ├── README.md
 ├── nanosandbox/
 │   ├── json.go            # minimal JSON value type, parser, serializer
-│   ├── conn.go            # NanosbError, Conn, NDJSON line framing
+│   ├── conn.go            # NanosbError, Conn, NDJSON line framing, hello
+│   ├── dial*.go           # Dial (Unix socket / Windows named pipe), WindowsPipeName
 │   ├── client.go          # SandboxClient (stateless, dial-per-call)
 │   ├── builders.go        # SandboxBuilder, VolumeBuilder
 │   ├── sandbox.go         # Sandbox (lifecycle/exec/observability) + AttachSession
-│   └── sandbox_fs.go      # Sandbox fs/storage/secrets/snapshots verbs
+│   ├── sandbox_fs.go      # Sandbox fs/storage/secrets/snapshots verbs
+│   └── runtime.go         # ManagedRuntime (StartRuntime) + provisioners
+├── internal/winpipe/      # pipe name, identity check, Windows pipe dial/listen
 ├── tests/
-│   └── client_test.go     # unit tests + fake NDJSON helper
+│   ├── client_test.go     # unit tests + fake NDJSON helper
+│   └── hello_test.go      # handshake, dial, live-helper check
 └── conformance/
     └── run.go             # conformance driver
 ```
@@ -39,7 +45,8 @@ resolvable from the repository root.
 
 ## Install
 
-Requires Go 1.27 or newer and macOS Apple Silicon or Linux x86_64/aarch64.
+Requires Go 1.27 or newer and macOS Apple Silicon, Linux x86_64/aarch64 or
+Windows 11 x64.
 
 ```bash
 go get github.com/nanosandboxai/nanosandbox/sdk/go
@@ -224,6 +231,37 @@ environment: `NANOSB_HOME`, `NANOSB_VERSION` (required to download),
 `NANOSB_RUNTIME_URL`, `NANOSB_RUNTIME_SHA256`, `NANOSB_OFFLINE=1` to never
 download, and `NANOSB_PROVISIONER`.
 
+## Windows
+
+On Windows the SDK API is unchanged: an endpoint is still a filesystem path
+(`rt.Socket`, `%USERPROFILE%\.nanosandbox\helper.sock`, the path printed by
+`nanosb-conformance`), but it names a **named pipe**
+(docs/protocol/protocol.md §2.1):
+
+- `nanosandbox.WindowsPipeName(path)` maps the path to
+  `\\.\pipe\nanosb-<16 hex>` (SHA-256 of the normalised, full-Unicode
+  lowercased path). It is pure Go and works on every OS.
+- `nanosandbox.Dial` (used by every connection) fails with an error satisfying
+  `errors.Is(err, fs.ErrNotExist)` when no endpoint file exists, opens the pipe
+  with overlapped I/O and identification-level impersonation, waits up to 5 s
+  while all instances are busy, and before sending a byte checks that the
+  server runs as the **same Windows user** (server process token, or the pipe
+  owner when the server runs elevated); otherwise it fails with an error
+  satisfying `errors.Is(err, fs.ErrPermission)` that names the pipe.
+- The connection is a `net.Conn`: reads and writes from different goroutines
+  run concurrently (attach sessions, streaming stdin) and deadlines work.
+
+`StartRuntime` on Windows looks for `nanosb-runtime.exe` via
+`NANOSB_RUNTIME_BIN` → `%NANOSB_HOME%\bin` (default
+`%USERPROFILE%\.nanosandbox`) → `PATH` → the repo `target\debug`. When it is
+missing it runs `ensure-runtime.ps1` (`NANOSB_PROVISIONER` → the repo
+`scripts\sdk\ensure-runtime.ps1` → a copy embedded in the SDK) with
+`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile
+-NonInteractive -ExecutionPolicy Bypass -File`, with the same `NANOSB_*`
+configuration and version pinning, then starts `nanosb-runtime.exe serve
+--socket <temp dir>\helper.sock`, waits for the endpoint file and kills the
+helper on `Close`. No administrator rights are needed.
+
 ## Headless code agents
 
 Run Claude, Codex, or another coding agent in the sandbox instead of Alpine:
@@ -233,7 +271,9 @@ shared example in [`../README.md`](../README.md).
 ## Testing
 
 Unit tests exercise the client against an in-process fake NDJSON helper on a
-temp Unix socket:
+temp Unix socket (on Windows: a named pipe plus its endpoint file). The pipe
+name vectors (`sdk/conformance/windows-endpoint-vectors.json`) and the
+identity-check decision are tested on every OS:
 
 ```bash
 go test ./sdk/go/...
@@ -247,7 +287,17 @@ go run ./sdk/go/conformance/run.go
 # NANOSB_CONFORMANCE_BIN=/path/to/nanosb-conformance go run ./sdk/go/conformance/run.go
 ```
 
-Expected output: `40 passed, 0 failed`, exit code 0.
+Expected output: `40 passed, 0 failed`, exit code 0. On Windows the harness
+default is `target\debug\nanosb-conformance.exe`.
+
+Live helper check (skipped unless `NANOSB_HELPER_SOCKET` is set): connects,
+expects `hello_ok` with `NANOSB_HELPER_PROTOCOL` (default `1.1.0`; the
+conformance harness answers `1.0.0`), the `lifecycle` capability, and a working
+`list`:
+
+```bash
+NANOSB_HELPER_SOCKET=$HOME/.nanosandbox/helper.sock go test ./sdk/go/tests -run TestLiveHelper -v
+```
 
 Live microVM E2E (opt-in; needs the helper + libkrun/gvproxy + a cached image):
 
