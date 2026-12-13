@@ -310,9 +310,17 @@ impl ConPty {
             .set_size(rows, cols);
     }
 
-    /// The rendered screen.
+    /// The rendered screen, one line per row (trailing blanks trimmed).
     pub fn screen(&self) -> String {
-        self.shared.lock().unwrap().parser.screen().contents()
+        let g = self.shared.lock().unwrap();
+        let (_, cols) = g.parser.screen().size();
+        let rows: Vec<String> = g
+            .parser
+            .screen()
+            .rows(0, cols)
+            .map(|r| r.trim_end().to_string())
+            .collect();
+        rows.join("\n")
     }
 
     pub fn size(&self) -> (u16, u16) {
