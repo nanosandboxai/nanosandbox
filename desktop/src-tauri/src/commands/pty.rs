@@ -127,12 +127,26 @@ pub fn pane_command(sandbox_dir: &Path) -> Result<PaneCommand, ApiError> {
 /// Shells a pane command may run instead of an agent (by file name).
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "fish", "dash"];
 
-/// Whether `cmd` runs a shell ([`DEFAULT_PANE_COMMAND`], or any of
-/// [`SHELLS`] with any arguments): a shell pane, no agent to wait for.
-pub fn is_shell(cmd: &PaneCommand) -> bool {
-    Path::new(&cmd.program)
+fn shell_name(program: &str) -> bool {
+    Path::new(program)
         .file_name()
         .is_some_and(|n| SHELLS.contains(&n.to_string_lossy().as_ref()))
+}
+
+/// The program a shell wrapper runs: `sh -c <script> <$0> <program> …`
+/// (how Codex and Goose panes start, `AgentCommandBuilder`), when that
+/// program is not a shell itself.
+pub fn wrapped_program(cmd: &PaneCommand) -> Option<&str> {
+    let a = &cmd.args;
+    (shell_name(&cmd.program) && a.len() >= 4 && a[0] == "-c" && !shell_name(&a[3]))
+        .then(|| a[3].as_str())
+}
+
+/// Whether `cmd` runs a shell ([`DEFAULT_PANE_COMMAND`], or any of
+/// [`SHELLS`] with any arguments) rather than an agent a shell wrapper
+/// starts ([`wrapped_program`]): a shell pane, no agent to wait for.
+pub fn is_shell(cmd: &PaneCommand) -> bool {
+    shell_name(&cmd.program) && wrapped_program(cmd).is_none()
 }
 
 /// The display name of the agent a session running `cmd` starts, for a pane
@@ -143,12 +157,13 @@ pub fn session_agent(cmd: &PaneCommand, agent: Option<&str>) -> Option<String> {
     if is_shell(cmd) {
         return None;
     }
+    let program = wrapped_program(cmd).unwrap_or(&cmd.program);
     Some(match agent {
         Some(name) => super::agents::agent_label(name),
-        None => Path::new(&cmd.program)
+        None => Path::new(program)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| cmd.program.clone()),
+            .unwrap_or_else(|| program.to_string()),
     })
 }
 
@@ -293,8 +308,9 @@ impl PtyPanes {
         self.fresh().contains(&pane_id)
     }
 
-    /// An open of pane `pane_id` worked: a new conversation asked for is done.
-    pub fn consume_fresh(&self, pane_id: u32) {
+    /// Drop pane `pane_id`'s request for a new conversation: an open used
+    /// it (or failed with it), a start failed, or its terminal closed.
+    pub fn clear_fresh(&self, pane_id: u32) {
         self.fresh().remove(&pane_id);
     }
 
@@ -512,19 +528,32 @@ pub fn ended_status(exit: &PtyExit, stopped: Option<PaneStatus>) -> PaneStatus {
     stopped.unwrap_or_else(|| exit_status(exit))
 }
 
-/// The command pane `pane_id` opens with, and whether it continues the
-/// agent's last conversation: [`crate::resume::launch_command`], fresh
-/// when a new conversation was asked for ([`PtyPanes::request_fresh`]); a
-/// shell runs as it is.
+/// The command a pane opens with, and whether it continues the agent's
+/// last conversation: [`crate::resume::launch_command`]; a shell runs as
+/// it is.
 pub fn open_command(
-    panes: &PtyPanes,
-    pane_id: u32,
     cmd: PaneCommand,
     agent: Option<&str>,
+    fresh: bool,
+    folder: bool,
     sandbox_dir: &Path,
 ) -> (PaneCommand, bool) {
     let agent = if is_shell(&cmd) { None } else { agent };
-    crate::resume::launch_command(cmd, agent, panes.wants_fresh(pane_id), sandbox_dir)
+    crate::resume::launch_command(cmd, agent, fresh, folder, sandbox_dir)
+}
+
+/// Run an open of pane `pane_id` with whether it starts a new conversation
+/// ([`PtyPanes::request_fresh`]). The request is used up either way: by the
+/// open that reaches the agent, or dropped by one that fails, so a stale
+/// request never makes a much later open fresh.
+pub fn with_fresh<T, E>(
+    panes: &PtyPanes,
+    pane_id: u32,
+    open: impl FnOnce(bool) -> Result<T, E>,
+) -> Result<T, E> {
+    let res = open(panes.wants_fresh(pane_id));
+    panes.clear_fresh(pane_id);
+    res
 }
 
 fn open_session(
@@ -537,28 +566,30 @@ fn open_session(
 ) -> Result<PtyHandle, ApiError> {
     let sandbox_dir = nanosb_client::sandbox_dir(&sandbox);
     let cmd = pane_command(&sandbox_dir)?;
-    let pane_agent = app
+    let (pane_agent, folder) = app
         .state::<workspace::Workspace>()
         .snapshot()
         .panes
         .into_iter()
         .find(|p| p.id == pane_id)
-        .and_then(|p| p.agent);
+        .map(|p| (p.agent, p.folder))
+        .unwrap_or((None, false));
     let agent = session_agent(&cmd, pane_agent.as_deref());
     let panes = app.state::<PtyPanes>();
-    let (cmd, resumed) = open_command(&panes, pane_id, cmd, pane_agent.as_deref(), &sandbox_dir);
     // Straight to the sandbox's control socket: a failure there means the
     // sandbox is not running, not that the runtime is unreachable.
     let on_sandbox =
         |e| ApiError::from_sandbox(&sandbox, "its terminal opens only while it runs", e);
-    let client = SandboxClient::for_sandbox(&sandbox).map_err(on_sandbox)?;
-    let session = client
-        .sandbox(sandbox.clone())
-        .exec_pty(pane_request(cmd, cols, rows))
-        .map_err(on_sandbox)?;
-    let (mut reader, writer) = session.split().map_err(on_sandbox)?;
-    // The agent runs: a new conversation asked for is under way.
-    panes.consume_fresh(pane_id);
+    let (resumed, mut reader, writer) = with_fresh(&panes, pane_id, |fresh| {
+        let (cmd, resumed) = open_command(cmd, pane_agent.as_deref(), fresh, folder, &sandbox_dir);
+        let client = SandboxClient::for_sandbox(&sandbox).map_err(on_sandbox)?;
+        let session = client
+            .sandbox(sandbox.clone())
+            .exec_pty(pane_request(cmd, cols, rows))
+            .map_err(on_sandbox)?;
+        let (reader, writer) = session.split().map_err(on_sandbox)?;
+        Ok::<_, ApiError>((resumed, reader, writer))
+    })?;
 
     let generation = panes.generation();
     let bridge = Bridge::new();
@@ -703,29 +734,57 @@ pub fn pty_ack(panes: State<'_, PtyPanes>, pane_id: u32, total: u64) {
 #[tauri::command]
 pub fn pty_close(panes: State<'_, PtyPanes>, pane_id: u32) {
     panes.close(pane_id);
+    // A new conversation asked for is not carried to a later pane session.
+    panes.clear_fresh(pane_id);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The interactive pane command `AgentCommandBuilder` writes for `agent`.
+    fn real_pane(agent: &str) -> PaneCommand {
+        let t: sandbox::config::AgentType = agent.parse().unwrap();
+        let c = sandbox::deploy::AgentCommandBuilder::build(
+            &t,
+            "",
+            false,
+            true,
+            sandbox::config::Permissions::Default,
+            None,
+        );
+        PaneCommand {
+            program: c.binary,
+            args: c.args,
+        }
+    }
+
     /// A new conversation asked for (the pane menu, Start new conversation)
-    /// applies to the next open that succeeds, once.
+    /// is consumed by the open that reaches the agent, and dropped by one
+    /// that fails (a stale request never surprises a later open).
     #[test]
-    fn a_new_conversation_is_consumed_once() {
+    fn a_new_conversation_is_consumed_by_the_open_that_works() {
         let panes = PtyPanes::default();
-        assert!(!panes.wants_fresh(7));
+        assert_eq!(with_fresh(&panes, 7, Ok::<_, ()>), Ok(false));
         panes.request_fresh(7);
-        assert!(panes.wants_fresh(7));
         assert!(!panes.wants_fresh(8), "per pane");
-        // A failed open keeps it for the next one.
-        assert!(panes.wants_fresh(7));
-        panes.consume_fresh(7);
-        assert!(!panes.wants_fresh(7), "consumed by the open that worked");
+        // The open runs fresh and works: consumed.
+        assert_eq!(with_fresh(&panes, 7, Ok::<_, ()>), Ok(true));
+        assert_eq!(with_fresh(&panes, 7, Ok::<_, ()>), Ok(false), "once");
+        // The open runs fresh and fails: dropped too.
+        panes.request_fresh(7);
+        assert_eq!(with_fresh(&panes, 7, Err::<(), _>), Err(true));
+        assert!(!panes.wants_fresh(7));
+        // Closing the pane's terminal drops it.
+        panes.request_fresh(7);
+        panes.clear_fresh(7);
+        assert!(!panes.wants_fresh(7));
     }
 
     /// The open path: continue the agent's last conversation by default,
     /// open fresh once a new conversation was asked for, a shell never.
+    /// Codex and Goose run through `sh -c <wrapper> sh <agent>`: still
+    /// their agent, not a shell.
     #[test]
     fn open_continues_unless_a_new_conversation_was_asked_for() {
         let dir = tempfile::tempdir().unwrap();
@@ -737,27 +796,75 @@ mod tests {
         std::fs::create_dir_all(d.join("state/.claude/projects/-home-developer")).unwrap();
         std::fs::write(
             d.join("state/.claude/projects/-home-developer/a.jsonl"),
-            "{}",
+            r#"{"type":"user","message":{"content":"hi"}}"#,
         )
         .unwrap();
-        let panes = PtyPanes::default();
-        let (cmd, resumed) = open_command(&panes, 1, claude.clone(), Some("claude"), d);
+        let (cmd, resumed) = open_command(claude.clone(), Some("claude"), false, false, d);
         assert!(resumed);
         assert_eq!(cmd.args, vec!["--continue", "--model", "opus"]);
-
-        panes.request_fresh(1);
-        let (cmd, resumed) = open_command(&panes, 1, claude.clone(), Some("claude"), d);
-        assert!(!resumed);
-        assert_eq!(cmd, claude);
-
+        assert_eq!(
+            open_command(claude.clone(), Some("claude"), true, false, d),
+            (claude.clone(), false)
+        );
         let shell = PaneCommand {
             program: "/bin/sh".into(),
             args: vec!["-l".into()],
         };
         assert_eq!(
-            open_command(&panes, 2, shell.clone(), Some("claude"), d),
+            open_command(shell.clone(), Some("claude"), false, false, d),
             (shell, false)
         );
+
+        // Codex's real wrapper: resumed with a rollout of this folder.
+        let codex = real_pane("codex");
+        std::fs::create_dir_all(d.join("state/.codex/sessions/2026/12/13")).unwrap();
+        std::fs::write(
+            d.join("state/.codex/sessions/2026/12/13/rollout-2026-12-13T10-00-00-a.jsonl"),
+            r#"{"type":"session_meta","payload":{"id":"a","cwd":"/home/developer"}}"#,
+        )
+        .unwrap();
+        let (cmd, resumed) = open_command(codex.clone(), Some("codex"), false, false, d);
+        assert!(resumed, "codex resumes through its wrapper");
+        assert_eq!(cmd.args[3..6], ["codex", "resume", "--last"]);
+
+        // Goose's real wrapper: the in-guest check is added.
+        let goose = real_pane("goose");
+        std::fs::create_dir_all(d.join("state/.local_share_goose/sessions")).unwrap();
+        std::fs::write(d.join("state/.local_share_goose/sessions/sessions.db"), "x").unwrap();
+        let (cmd, resumed) = open_command(goose.clone(), Some("goose"), false, false, d);
+        assert!(resumed, "goose resumes through its wrapper");
+        assert!(cmd.args[1].starts_with(crate::resume::GOOSE_RESUME_CHECK));
+    }
+
+    /// Codex and Goose panes run `sh -c <wrapper> sh <agent> …`: the agent,
+    /// so the pane waits for it ("Starting Codex"), not a shell.
+    #[test]
+    fn wrapped_agents_are_not_shells() {
+        let codex = real_pane("codex");
+        let goose = real_pane("goose");
+        assert_eq!(codex.program, "sh");
+        assert_eq!(goose.program, "sh");
+        assert!(!is_shell(&codex));
+        assert!(!is_shell(&goose));
+        assert_eq!(
+            session_agent(&codex, Some("codex")).as_deref(),
+            Some("Codex")
+        );
+        assert_eq!(
+            session_agent(&goose, Some("goose")).as_deref(),
+            Some("Goose")
+        );
+        // With no agent named, the program after the `$0` placeholder.
+        assert_eq!(session_agent(&codex, None).as_deref(), Some("codex"));
+        assert_eq!(session_agent(&goose, None).as_deref(), Some("goose"));
+        // A shell wrapping a shell, or a plain script, stays a shell.
+        let cmd = |args: &[&str]| PaneCommand {
+            program: "/bin/sh".into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+        };
+        assert!(is_shell(&cmd(&["-c", "exec \"$@\"", "sh", "bash", "-l"])));
+        assert!(is_shell(&cmd(&["-c", "run-agent"])));
+        assert!(is_shell(&cmd(&["-l"])));
     }
 
     #[test]

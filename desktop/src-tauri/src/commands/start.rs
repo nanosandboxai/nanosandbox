@@ -212,6 +212,8 @@ fn start(app: &AppHandle, id: u32, fresh_conversation: bool) -> Result<(), ApiEr
                 timeout: START_TIMEOUT,
             };
             if let Err(e) = run_start(&env, id, mode, stale, request) {
+                // A failed start drops a new conversation asked for with it.
+                app.state::<super::pty::PtyPanes>().clear_fresh(id);
                 eprintln!("nanosb-desktop: could not start {sandbox}: {}", e.message);
             }
         })

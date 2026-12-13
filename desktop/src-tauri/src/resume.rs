@@ -68,24 +68,68 @@ pub fn claude_project_key(cwd: &str) -> String {
         .collect()
 }
 
-/// Whether `dir` holds a file accepted by `pick`, looking `depth` folders
-/// down at most.
-fn any_file(dir: &Path, depth: usize, pick: &dyn Fn(&str) -> bool) -> bool {
+/// The files under `dir` (at most `depth` folders down) accepted by `pick`.
+fn files(dir: &Path, depth: usize, pick: &dyn Fn(&str) -> bool, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
+        return;
     };
     for entry in entries.flatten() {
         let Ok(kind) = entry.file_type() else {
             continue;
         };
         if kind.is_file() && pick(&entry.file_name().to_string_lossy()) {
-            return true;
-        }
-        if kind.is_dir() && depth > 0 && any_file(&entry.path(), depth - 1, pick) {
-            return true;
+            out.push(entry.path());
+        } else if kind.is_dir() && depth > 0 {
+            files(&entry.path(), depth - 1, pick, out);
         }
     }
-    false
+}
+
+/// How much of a conversation file is read to judge it.
+const PEEK_BYTES: u64 = 64 * 1024;
+/// How many of the newest conversation files are read.
+const PEEK_FILES: usize = 5;
+
+/// The first [`PEEK_BYTES`] of `path` (lossy UTF-8; empty when unreadable).
+fn peek(path: &Path) -> String {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    if let Ok(f) = std::fs::File::open(path) {
+        let _ = f.take(PEEK_BYTES).read_to_end(&mut buf);
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// `paths` newest first (by modification time).
+fn newest_first(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mtime = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    paths.sort_by_key(|p| std::cmp::Reverse(mtime(p)));
+    paths
+}
+
+/// Whether a Claude Code transcript holds a user message (`"type":"user"`)
+/// in its first [`PEEK_BYTES`]: an empty or aborted session is not one to
+/// continue (`--continue` would find nothing and exit).
+fn has_user_message(text: &str) -> bool {
+    text.contains("\"type\":\"user\"") || text.contains("\"type\": \"user\"")
+}
+
+/// Whether a Codex rollout was recorded in `cwd`: its first line is the
+/// session meta (`{"type":"session_meta","payload":{"cwd":…}}`);
+/// `resume --last` picks only sessions of the current folder.
+fn rollout_in(text: &str, cwd: &str) -> bool {
+    let first = text.lines().next().unwrap_or("");
+    serde_json::from_str::<serde_json::Value>(first)
+        .ok()
+        .and_then(|v| v.get("payload")?.get("cwd")?.as_str().map(|c| c == cwd))
+        .unwrap_or(false)
+}
+
+/// Oh My OpenAgent's sessions folder name for `cwd` (its session manager:
+/// the leading separator dropped, `/`, `\\` and `:` as `-`, between `--`).
+pub fn omo_session_key(cwd: &str) -> String {
+    let trimmed = cwd.strip_prefix(['/', '\\']).unwrap_or(cwd);
+    format!("--{}--", trimmed.replace(['/', '\\', ':'], "-"))
 }
 
 /// Whether `dir` has any entry.
@@ -94,38 +138,57 @@ fn non_empty(dir: &Path) -> bool {
 }
 
 /// Whether the agent `agent` (its `/add` name) of the sandbox at
-/// `sandbox_dir` has a conversation to continue. `clone_dir`: the folder
-/// mounted at its workdir (crush keeps its store there).
+/// `sandbox_dir` has a conversation to continue in its working folder.
+/// `clone_dir`: the folder mounted at its workdir (crush keeps its store
+/// there). Goose's file is only a hint: its wrapper asks goose itself
+/// ([`continue_command`]).
 pub fn has_conversation(agent: &str, sandbox_dir: &Path, clone_dir: Option<&Path>) -> bool {
     let state = sandbox_dir.join("state");
-    let jsonl = |n: &str| n.ends_with(".jsonl");
+    let cwd = workdir(sandbox_dir);
+    let mut found = Vec::new();
     match agent {
-        "claude" | "oh-my-claude" => any_file(
-            &state
+        "claude" | "oh-my-claude" => {
+            let dir = state
                 .join(".claude/projects")
-                .join(claude_project_key(&workdir(sandbox_dir))),
-            0,
-            &jsonl,
-        ),
-        "codex" | "oh-my-codex" => any_file(&state.join(".codex/sessions"), 4, &|n| {
-            n.starts_with("rollout-") && n.ends_with(".jsonl")
-        }),
+                .join(claude_project_key(&cwd));
+            files(&dir, 0, &|n| n.ends_with(".jsonl"), &mut found);
+            newest_first(found)
+                .iter()
+                .take(PEEK_FILES)
+                .any(|p| has_user_message(&peek(p)))
+        }
+        "codex" | "oh-my-codex" => {
+            let pick = |n: &str| n.starts_with("rollout-") && n.ends_with(".jsonl");
+            files(&state.join(".codex/sessions"), 4, &pick, &mut found);
+            // Names carry the time (rollout-YYYY-MM-DDThh-mm-ss-…): newest first.
+            found.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+            found.iter().take(20).any(|p| rollout_in(&peek(p), &cwd))
+        }
+        // Gemini CLI names a project's folder by a slug and records the
+        // project in it (`.project_root`).
         "gemini" => std::fs::read_dir(state.join(".gemini/tmp"))
             .into_iter()
             .flatten()
             .flatten()
-            .any(|p| any_file(&p.path().join("chats"), 0, &|_| true)),
+            .any(|p| {
+                let dir = p.path();
+                std::fs::read_to_string(dir.join(".project_root"))
+                    .is_ok_and(|root| root.trim() == cwd)
+                    && non_empty(&dir.join("chats"))
+            }),
         "opencode" => state.join(".local_share_opencode/opencode.db").is_file(),
         "goose" => state
             .join(".local_share_goose/sessions/sessions.db")
             .is_file(),
-        "cursor" => non_empty(
-            &state
-                .join(".cursor/chats")
-                .join(md5_hex(workdir(sandbox_dir).as_bytes())),
-        ),
+        "cursor" => non_empty(&state.join(".cursor/chats").join(md5_hex(cwd.as_bytes()))),
         "crush" => clone_dir.is_some_and(|c| c.join(".crush/crush.db").is_file()),
-        "oh-my-openagent" => any_file(&state.join(".omo/agent/sessions"), 1, &jsonl),
+        "oh-my-openagent" => {
+            let dir = state
+                .join(".omo/agent/sessions")
+                .join(omo_session_key(&cwd));
+            files(&dir, 0, &|n| n.ends_with(".jsonl"), &mut found);
+            !found.is_empty()
+        }
         _ => false,
     }
 }
@@ -195,19 +258,51 @@ pub fn continue_command(agent: &str, cmd: &PaneCommand) -> Option<PaneCommand> {
         ("codex", "codex") if !has("resume") && a.first().is_none_or(|x| x.starts_with('-')) => {
             Some(with(cmd, 0, &["resume", "--last"]))
         }
-        // `sh -c <configure script> sh goose session`: `--resume` follows
-        // `session`, inside the wrapper.
-        ("goose", "sh" | "goose") => {
-            let goose = if prog == "goose" {
-                0
-            } else {
-                (a.len() >= 4 && a[0] == "-c" && a[3] == "goose").then_some(4)?
-            };
-            (a.get(goose).map(String::as_str) == Some("session") && !has("--resume"))
-                .then(|| with(cmd, goose + 1, &["--resume"]))
+        // `sh -c <configure script> sh goose session`: the script first
+        // asks goose whether it has a user session ([`GOOSE_RESUME_CHECK`])
+        // and only then adds `--resume`, which exits when there is none.
+        ("goose", "sh") if !has("--resume") => {
+            let wrapped = a.len() == 5
+                && a[0] == "-c"
+                && a[3] == "goose"
+                && a[4] == "session"
+                && !a[1].starts_with(GOOSE_RESUME_CHECK);
+            wrapped.then(|| {
+                let mut args = a.clone();
+                args[1] = format!("{GOOSE_RESUME_CHECK} {}", a[1]);
+                PaneCommand {
+                    program: cmd.program.clone(),
+                    args,
+                }
+            })
         }
+        ("goose", "goose") if a.len() == 1 && a[0] == "session" => Some(PaneCommand {
+            program: "sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("{GOOSE_RESUME_CHECK} exec \"$@\""),
+                "sh".into(),
+                cmd.program.clone(),
+                "session".into(),
+            ],
+        }),
         _ => None,
     }
+}
+
+/// The start of goose's resume-capable wrapper script (`"$@"` is `goose
+/// session`): `--resume` only when goose lists a user session
+/// (`goose session list --format json` prints `"session_type":"user"` for
+/// one; goose 1.57's `--resume` picks the newest user session and exits
+/// when there is none).
+pub const GOOSE_RESUME_CHECK: &str = "if goose session list --format json 2>/dev/null | grep -q '\"session_type\":\"user\"'; then set -- \"$@\" --resume; fi;";
+
+/// Whether a pane of `agent` running `cmd` can continue a conversation at
+/// all (the agent has a continue flag and `cmd` is its own pane command;
+/// not Crush in a Folder-mode pane, whose store is in the user's folder):
+/// what the UI offers *New conversation* for ([`crate::store::Pane::resumable`]).
+pub fn can_continue(agent: &str, cmd: &PaneCommand, folder: bool) -> bool {
+    !(folder && agent == "crush") && continue_command(agent, cmd).is_some()
 }
 
 /// The command a pane of `agent` opens with to continue its last
@@ -225,18 +320,21 @@ pub fn resume_args(
 }
 
 /// What a pane opens with: `cmd` with the continue flag
-/// ([`resume_args`]) unless `fresh` (a new conversation was asked for) or
-/// the pane has no agent. The flag says whether it continues.
+/// ([`resume_args`]) unless `fresh` (a new conversation was asked for), the
+/// pane has no agent, or it cannot continue ([`can_continue`]: Crush in a
+/// Folder-mode pane never continues a store in the user's own folder). The
+/// flag says whether it continues.
 pub fn launch_command(
     cmd: PaneCommand,
     agent: Option<&str>,
     fresh: bool,
+    folder: bool,
     sandbox_dir: &Path,
 ) -> (PaneCommand, bool) {
     if fresh {
         return (cmd, false);
     }
-    let Some(agent) = agent else {
+    let Some(agent) = agent.filter(|a| !(folder && *a == "crush")) else {
         return (cmd, false);
     };
     match resume_args(agent, &cmd, sandbox_dir, clone_dir(sandbox_dir).as_deref()) {
@@ -299,6 +397,8 @@ pub fn md5_hex(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sandbox::config::{AgentType, Permissions};
+    use sandbox::deploy::AgentCommandBuilder;
 
     fn cmd(program: &str, args: &[&str]) -> PaneCommand {
         PaneCommand {
@@ -307,208 +407,231 @@ mod tests {
         }
     }
 
-    const CODEX_WRAPPER: &str =
-        "command -v ps >/dev/null 2>&1 || set -- \"$@\" --no-daemon; exec \"$@\"";
-    const GOOSE_SCRIPT: &str =
-        "if [ -z \"$GOOSE_PROVIDER\" ]; then goose configure; fi; exec \"$@\"";
-
-    /// One row per agent: its pane command as `AgentCommandBuilder` builds
-    /// it, and the command that continues the last conversation.
-    #[test]
-    fn continue_command_table() {
-        let rows: Vec<(&str, PaneCommand, Option<PaneCommand>)> = vec![
-            (
-                "claude",
-                cmd(
-                    "claude",
-                    &["--dangerously-skip-permissions", "--model", "opus"],
-                ),
-                Some(cmd(
-                    "claude",
-                    &[
-                        "--continue",
-                        "--dangerously-skip-permissions",
-                        "--model",
-                        "opus",
-                    ],
-                )),
-            ),
-            (
-                "codex",
-                cmd(
-                    "sh",
-                    &["-c", CODEX_WRAPPER, "sh", "codex", "-a", "on-request"],
-                ),
-                Some(cmd(
-                    "sh",
-                    &[
-                        "-c",
-                        CODEX_WRAPPER,
-                        "sh",
-                        "codex",
-                        "resume",
-                        "--last",
-                        "-a",
-                        "on-request",
-                    ],
-                )),
-            ),
-            (
-                "codex",
-                cmd("sh", &["-c", CODEX_WRAPPER, "sh", "codex"]),
-                Some(cmd(
-                    "sh",
-                    &["-c", CODEX_WRAPPER, "sh", "codex", "resume", "--last"],
-                )),
-            ),
-            (
-                "codex",
-                cmd("codex", &[]),
-                Some(cmd("codex", &["resume", "--last"])),
-            ),
-            (
-                "gemini",
-                cmd("gemini", &["--skip-trust", "--approval-mode", "yolo"]),
-                Some(cmd(
-                    "gemini",
-                    &[
-                        "--resume",
-                        "latest",
-                        "--skip-trust",
-                        "--approval-mode",
-                        "yolo",
-                    ],
-                )),
-            ),
-            (
-                "opencode",
-                cmd("opencode", &["--auto"]),
-                Some(cmd("opencode", &["--continue", "--auto"])),
-            ),
-            (
-                "goose",
-                cmd("sh", &["-c", GOOSE_SCRIPT, "sh", "goose", "session"]),
-                Some(cmd(
-                    "sh",
-                    &["-c", GOOSE_SCRIPT, "sh", "goose", "session", "--resume"],
-                )),
-            ),
-            (
-                "cursor",
-                cmd("cursor-agent", &["--trust", "--force"]),
-                Some(cmd("cursor-agent", &["--continue", "--trust", "--force"])),
-            ),
-            (
-                "crush",
-                cmd("crush", &["--yolo"]),
-                Some(cmd("crush", &["--continue", "--yolo"])),
-            ),
-            (
-                "oh-my-openagent",
-                cmd("omo", &["--permission-preset", "full-access"]),
-                Some(cmd("omo", &["-c", "--permission-preset", "full-access"])),
-            ),
-            (
-                "oh-my-codex",
-                cmd("omx", &["--direct", "-m", "gpt-5", "--yolo"]),
-                Some(cmd(
-                    "omx",
-                    &["--direct", "resume", "--last", "-m", "gpt-5", "--yolo"],
-                )),
-            ),
-            (
-                "oh-my-claude",
-                cmd("omc", &["launch", "--madmax"]),
-                Some(cmd("omc", &["launch", "--continue", "--madmax"])),
-            ),
-            // No continue flag.
-            (
-                "aider",
-                cmd(
-                    "aider",
-                    &["--read", "/home/developer/.aider/CONVENTIONS.md"],
-                ),
-                None,
-            ),
-            // Not the agent's own command: a custom `sandbox.command`, a shell.
-            ("claude", cmd("/bin/sh", &["-l"]), None),
-            ("codex", cmd("sh", &["-c", "echo hi"]), None),
-            (
-                "goose",
-                cmd("sh", &["-c", GOOSE_SCRIPT, "sh", "goose", "run"]),
-                None,
-            ),
-            ("oh-my-claude", cmd("omc", &["ask", "claude"]), None),
-            ("opencode", cmd("opencode", &["run", "x"]), None),
-            // Already resuming.
-            ("claude", cmd("claude", &["--continue"]), None),
-            (
-                "codex",
-                cmd("sh", &["-c", CODEX_WRAPPER, "sh", "codex", "resume", "abc"]),
-                None,
-            ),
-            ("goose", cmd("goose", &["session", "--resume"]), None),
-            // Unknown agent.
-            ("mystery", cmd("mystery", &[]), None),
-        ];
-        for (agent, pane, want) in rows {
-            assert_eq!(continue_command(agent, &pane), want, "{agent}: {pane:?}");
+    /// The interactive pane command `AgentCommandBuilder` writes for `agent`
+    /// (what `desktop-pane.json` holds).
+    fn pane_of(agent: &str, permissions: Permissions, model: Option<&str>) -> PaneCommand {
+        let t: AgentType = agent.parse().unwrap();
+        let c = AgentCommandBuilder::build(&t, "", false, true, permissions, model);
+        PaneCommand {
+            program: c.binary,
+            args: c.args,
         }
     }
 
-    fn touch(path: &Path) {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, b"x").unwrap();
+    /// `pane` with `extra` inserted at `at`.
+    fn ins(pane: &PaneCommand, at: usize, extra: &[&str]) -> PaneCommand {
+        with(pane, at, extra)
     }
 
-    /// Where each agent's saved conversation is found (and that an empty
-    /// sandbox has none).
+    /// One row per agent, from its real pane command: where the continue
+    /// flag goes.
     #[test]
-    fn detects_each_agents_conversation() {
-        let cursor_key = md5_hex(b"/home/developer");
-        let rows: Vec<(&str, String)> = vec![
+    fn continue_command_table() {
+        use Permissions::{AllowAll, Default as Plain};
+        let claude = pane_of("claude", AllowAll, Some("opus"));
+        let codex = pane_of("codex", Permissions::AcceptEdits, None);
+        assert_eq!(
             (
-                "claude",
-                "state/.claude/projects/-home-developer/0b9c.jsonl".into(),
+                codex.program.as_str(),
+                codex.args[0].as_str(),
+                codex.args[3].as_str()
             ),
-            (
-                "oh-my-claude",
-                "state/.claude/projects/-home-developer/0b9c.jsonl".into(),
-            ),
+            ("sh", "-c", "codex")
+        );
+        let codex_plain = pane_of("codex", Plain, None);
+        let gemini = pane_of("gemini", AllowAll, None);
+        let opencode = pane_of("opencode", AllowAll, None);
+        let cursor = pane_of("cursor", AllowAll, None);
+        let crush = pane_of("crush", AllowAll, None);
+        let omo = pane_of("oh-my-openagent", AllowAll, None);
+        let omx = pane_of("oh-my-codex", AllowAll, Some("gpt-5"));
+        let omc = pane_of("oh-my-claude", AllowAll, None);
+        let aider = pane_of("aider", Plain, None);
+        let rows: Vec<(&str, &PaneCommand, Option<PaneCommand>)> = vec![
+            ("claude", &claude, Some(ins(&claude, 0, &["--continue"]))),
+            // `sh -c <no-ps wrapper> sh codex …`: the subcommand after `codex`.
+            ("codex", &codex, Some(ins(&codex, 4, &["resume", "--last"]))),
             (
                 "codex",
-                "state/.codex/sessions/2026/12/13/rollout-2026-12-13T10-00-00-abc.jsonl".into(),
-            ),
-            (
-                "oh-my-codex",
-                "state/.codex/sessions/2026/12/13/rollout-x.jsonl".into(),
+                &codex_plain,
+                Some(ins(&codex_plain, 4, &["resume", "--last"])),
             ),
             (
                 "gemini",
-                "state/.gemini/tmp/4f2a/chats/session-1.json".into(),
+                &gemini,
+                Some(ins(&gemini, 0, &["--resume", "latest"])),
             ),
-            ("opencode", "state/.local_share_opencode/opencode.db".into()),
+            (
+                "opencode",
+                &opencode,
+                Some(ins(&opencode, 0, &["--continue"])),
+            ),
+            ("cursor", &cursor, Some(ins(&cursor, 0, &["--continue"]))),
+            ("crush", &crush, Some(ins(&crush, 0, &["--continue"]))),
+            ("oh-my-openagent", &omo, Some(ins(&omo, 0, &["-c"]))),
+            (
+                "oh-my-codex",
+                &omx,
+                Some(ins(&omx, 1, &["resume", "--last"])),
+            ),
+            ("oh-my-claude", &omc, Some(ins(&omc, 1, &["--continue"]))),
+            ("aider", &aider, None),
+        ];
+        for (agent, pane, want) in rows {
+            assert_eq!(continue_command(agent, pane), want, "{agent}: {pane:?}");
+        }
+        assert_eq!(omx.args[0], "--direct");
+        assert_eq!(
+            continue_command("codex", &cmd("codex", &[])),
+            Some(cmd("codex", &["resume", "--last"]))
+        );
+    }
+
+    /// Goose: its real wrapper gets the in-guest check before its script;
+    /// `--resume` is added by the script only when goose lists a session.
+    #[test]
+    fn goose_asks_goose_inside_its_wrapper() {
+        let goose = pane_of("goose", Permissions::Default, None);
+        assert_eq!(
+            goose.args[3..],
+            ["goose".to_string(), "session".to_string()]
+        );
+        let resumed = continue_command("goose", &goose).unwrap();
+        assert_eq!(resumed.program, "sh");
+        assert_eq!(resumed.args[0], "-c");
+        assert_eq!(
+            resumed.args[1],
+            format!("{GOOSE_RESUME_CHECK} {}", goose.args[1])
+        );
+        assert_eq!(
+            resumed.args[2..],
+            goose.args[2..],
+            "no --resume on the host side"
+        );
+        assert!(GOOSE_RESUME_CHECK.contains("goose session list --format json"));
+        assert!(GOOSE_RESUME_CHECK.contains(r#"grep -q '"session_type":"user"'"#));
+        assert!(GOOSE_RESUME_CHECK.ends_with(r#"set -- "$@" --resume; fi;"#));
+        assert_eq!(continue_command("goose", &resumed), None, "never twice");
+        // A bare `goose session` is wrapped.
+        let bare = continue_command("goose", &cmd("goose", &["session"])).unwrap();
+        assert_eq!(bare.args[1], format!("{GOOSE_RESUME_CHECK} exec \"$@\""));
+        assert_eq!(bare.args[3..], ["goose".to_string(), "session".to_string()]);
+    }
+
+    #[test]
+    fn other_commands_are_left_alone() {
+        let goose_script = pane_of("goose", Permissions::Default, None).args[1].clone();
+        let rows: Vec<(&str, PaneCommand)> = vec![
+            ("claude", cmd("/bin/sh", &["-l"])),
+            ("codex", cmd("sh", &["-c", "echo hi"])),
             (
                 "goose",
-                "state/.local_share_goose/sessions/sessions.db".into(),
+                cmd("sh", &["-c", &goose_script, "sh", "goose", "run"]),
+            ),
+            ("goose", cmd("goose", &["session", "--resume"])),
+            ("oh-my-claude", cmd("omc", &["ask", "claude"])),
+            ("opencode", cmd("opencode", &["run", "x"])),
+            ("claude", cmd("claude", &["--continue"])),
+            (
+                "codex",
+                cmd("sh", &["-c", "w", "sh", "codex", "resume", "abc"]),
+            ),
+            ("mystery", cmd("mystery", &[])),
+        ];
+        for (agent, pane) in rows {
+            assert_eq!(continue_command(agent, &pane), None, "{agent}: {pane:?}");
+        }
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    const USER_LINE: &str =
+        r#"{"parentUuid":null,"type":"user","message":{"role":"user","content":"hi"}}"#;
+    const CODEX_META: &str = r#"{"timestamp":"2026-12-13T10:00:00Z","type":"session_meta","payload":{"id":"abc","cwd":"/home/developer"}}"#;
+
+    /// Where each agent's saved conversation is found, in the sandbox's
+    /// working folder (and that an empty sandbox has none).
+    #[test]
+    fn detects_each_agents_conversation() {
+        let cursor_key = md5_hex(b"/home/developer");
+        let rows: Vec<(&str, Vec<(String, &str)>)> = vec![
+            (
+                "claude",
+                vec![(
+                    "state/.claude/projects/-home-developer/0b9c.jsonl".into(),
+                    USER_LINE,
+                )],
+            ),
+            (
+                "oh-my-claude",
+                vec![(
+                    "state/.claude/projects/-home-developer/0b9c.jsonl".into(),
+                    USER_LINE,
+                )],
+            ),
+            (
+                "codex",
+                vec![(
+                    "state/.codex/sessions/2026/12/13/rollout-2026-12-13T10-00-00-abc.jsonl".into(),
+                    CODEX_META,
+                )],
+            ),
+            (
+                "oh-my-codex",
+                vec![(
+                    "state/.codex/sessions/2026/12/13/rollout-x.jsonl".into(),
+                    CODEX_META,
+                )],
+            ),
+            (
+                "gemini",
+                vec![
+                    (
+                        "state/.gemini/tmp/home-developer/.project_root".into(),
+                        "/home/developer\n",
+                    ),
+                    (
+                        "state/.gemini/tmp/home-developer/chats/session-1.json".into(),
+                        "{}",
+                    ),
+                ],
+            ),
+            (
+                "opencode",
+                vec![("state/.local_share_opencode/opencode.db".into(), "x")],
+            ),
+            (
+                "goose",
+                vec![("state/.local_share_goose/sessions/sessions.db".into(), "x")],
             ),
             (
                 "cursor",
-                format!("state/.cursor/chats/{cursor_key}/c1/store.db"),
+                vec![(format!("state/.cursor/chats/{cursor_key}/c1/store.db"), "x")],
             ),
             (
                 "oh-my-openagent",
-                "state/.omo/agent/sessions/--home-developer--/s.jsonl".into(),
+                vec![(
+                    "state/.omo/agent/sessions/--home-developer--/s.jsonl".into(),
+                    "{}",
+                )],
             ),
         ];
-        for (agent, file) in rows {
+        for (agent, files) in rows {
             let dir = tempfile::tempdir().unwrap();
             assert!(
                 !has_conversation(agent, dir.path(), None),
                 "{agent}: none yet"
             );
-            touch(&dir.path().join(&file));
-            assert!(has_conversation(agent, dir.path(), None), "{agent}: {file}");
+            for (file, text) in &files {
+                write(&dir.path().join(file), text);
+            }
+            assert!(
+                has_conversation(agent, dir.path(), None),
+                "{agent}: {files:?}"
+            );
         }
     }
 
@@ -516,50 +639,140 @@ mod tests {
     fn near_misses_are_not_conversations() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        // Claude: another cwd's project, or a non-jsonl file.
-        touch(&d.join("state/.claude/projects/-other/a.jsonl"));
-        touch(&d.join("state/.claude/projects/-home-developer/notes.txt"));
+        // Claude: another cwd's project, a non-jsonl file, a transcript with no user message.
+        write(&d.join("state/.claude/projects/-other/a.jsonl"), USER_LINE);
+        write(
+            &d.join("state/.claude/projects/-home-developer/notes.txt"),
+            USER_LINE,
+        );
+        write(
+            &d.join("state/.claude/projects/-home-developer/empty.jsonl"),
+            r#"{"type":"summary","summary":"x"}"#,
+        );
         assert!(!has_conversation("claude", d, None));
-        // Codex: a session file without the rollout prefix.
-        touch(&d.join("state/.codex/sessions/2026/x.jsonl"));
+        // Codex: no rollout prefix; a rollout of another folder.
+        write(&d.join("state/.codex/sessions/2026/x.jsonl"), CODEX_META);
+        write(
+            &d.join("state/.codex/sessions/2026/rollout-y.jsonl"),
+            &CODEX_META.replace("/home/developer", "/work/other"),
+        );
         assert!(!has_conversation("codex", d, None));
-        // Gemini: a project folder without chats.
-        touch(&d.join("state/.gemini/tmp/4f2a/logs.json"));
+        // Gemini: another project's chats; this project without chats.
+        write(
+            &d.join("state/.gemini/tmp/other/.project_root"),
+            "/work/other",
+        );
+        write(
+            &d.join("state/.gemini/tmp/other/chats/session-1.json"),
+            "{}",
+        );
+        write(
+            &d.join("state/.gemini/tmp/home-developer/.project_root"),
+            "/home/developer",
+        );
         assert!(!has_conversation("gemini", d, None));
         // Cursor: another cwd's chats folder; an empty one for this cwd.
-        touch(&d.join("state/.cursor/chats/0000/c1/store.db"));
+        write(&d.join("state/.cursor/chats/0000/c1/store.db"), "x");
         std::fs::create_dir_all(
             d.join("state/.cursor/chats")
                 .join(md5_hex(b"/home/developer")),
         )
         .unwrap();
         assert!(!has_conversation("cursor", d, None));
+        // Oh My OpenAgent: another folder's sessions.
+        write(
+            &d.join("state/.omo/agent/sessions/--work-other--/s.jsonl"),
+            "{}",
+        );
+        assert!(!has_conversation("oh-my-openagent", d, None));
         // Goose's old path is not where goose 1.57 keeps its sessions.
-        touch(&d.join("state/.config_goose/data/sessions/sessions.db"));
+        write(
+            &d.join("state/.config_goose/data/sessions/sessions.db"),
+            "x",
+        );
         assert!(!has_conversation("goose", d, None));
         // Aider keeps no session.
-        touch(&d.join("state/.aider/.aider.chat.history.md"));
+        write(&d.join("state/.aider/.aider.chat.history.md"), "x");
         assert!(!has_conversation("aider", d, None));
     }
 
-    /// The cwd comes from `config.json`; Claude's and Cursor's stores are
-    /// keyed by it.
+    /// Claude: a user message only past the first 64 KB, or only in an
+    /// older file beyond the newest few, is not looked for.
+    #[test]
+    fn claude_reads_a_bounded_part_of_the_newest_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let proj = d.join("state/.claude/projects/-home-developer");
+        let late = format!("{}\n{USER_LINE}", "x".repeat(PEEK_BYTES as usize));
+        write(&proj.join("late.jsonl"), &late);
+        assert!(!has_conversation("claude", d, None));
+        write(&proj.join("old.jsonl"), USER_LINE);
+        assert!(has_conversation("claude", d, None));
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(proj.join("old.jsonl"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        for i in 0..PEEK_FILES {
+            write(&proj.join(format!("new{i}.jsonl")), r#"{"type":"summary"}"#);
+        }
+        assert!(
+            !has_conversation("claude", d, None),
+            "only the newest few are read"
+        );
+    }
+
+    #[test]
+    fn omo_keys_its_sessions_by_folder() {
+        assert_eq!(omo_session_key("/home/developer"), "--home-developer--");
+        assert_eq!(omo_session_key("/work/my app"), "--work-my app--");
+    }
+
+    /// The cwd comes from `config.json`; the stores are keyed by it.
     #[test]
     fn a_custom_workdir_keys_the_store() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        std::fs::write(d.join("config.json"), r#"{"workdir":"/work/app"}"#).unwrap();
+        write(&d.join("config.json"), r#"{"workdir":"/work/app"}"#);
         assert_eq!(workdir(d), "/work/app");
-        touch(&d.join("state/.claude/projects/-home-developer/a.jsonl"));
+        write(
+            &d.join("state/.claude/projects/-home-developer/a.jsonl"),
+            USER_LINE,
+        );
         assert!(!has_conversation("claude", d, None));
-        touch(&d.join("state/.claude/projects/-work-app/a.jsonl"));
+        write(
+            &d.join("state/.claude/projects/-work-app/a.jsonl"),
+            USER_LINE,
+        );
         assert!(has_conversation("claude", d, None));
-        touch(
+        write(
             &d.join("state/.cursor/chats")
                 .join(md5_hex(b"/work/app"))
                 .join("c/store.db"),
+            "x",
         );
         assert!(has_conversation("cursor", d, None));
+        write(
+            &d.join("state/.codex/sessions/2026/rollout-a.jsonl"),
+            &CODEX_META.replace("/home/developer", "/work/app"),
+        );
+        assert!(has_conversation("codex", d, None));
+    }
+
+    fn with_clone(d: &Path) -> PathBuf {
+        let clone = d.join("clone");
+        std::fs::create_dir_all(&clone).unwrap();
+        let mounts = serde_json::json!([
+            {"tag": "agent", "host_path": d.join("agent"), "target": "/agent", "readonly": false},
+            {"tag": "nanosb-0", "host_path": clone, "target": "/home/developer", "readonly": false},
+        ]);
+        write(
+            &d.join("deploy.json"),
+            &serde_json::json!({"extra_mounts_json": mounts.to_string()}).to_string(),
+        );
+        clone
     }
 
     /// Crush keeps its store in the project clone (the folder mounted at
@@ -568,23 +781,41 @@ mod tests {
     fn crush_reads_its_store_in_the_clone() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        let clone = d.join("clone");
-        std::fs::create_dir_all(&clone).unwrap();
-        let mounts = serde_json::json!([
-            {"tag": "agent", "host_path": d.join("agent"), "target": "/agent", "readonly": false},
-            {"tag": "nanosb-0", "host_path": clone, "target": "/home/developer", "readonly": false},
-        ]);
-        std::fs::write(
-            d.join("deploy.json"),
-            serde_json::json!({"extra_mounts_json": mounts.to_string()}).to_string(),
-        )
-        .unwrap();
+        let clone = with_clone(d);
         assert_eq!(clone_dir(d).as_deref(), Some(clone.as_path()));
         assert!(!has_conversation("crush", d, clone_dir(d).as_deref()));
-        touch(&clone.join(".crush/crush.db"));
+        write(&clone.join(".crush/crush.db"), "x");
         assert!(has_conversation("crush", d, clone_dir(d).as_deref()));
-        // Without a clone, nothing to find.
         assert!(!has_conversation("crush", d, None));
+    }
+
+    /// Folder mode: the store would be in the user's own folder, so Crush
+    /// never continues there (and New conversation is not offered).
+    #[test]
+    fn crush_in_a_folder_pane_never_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let clone = with_clone(d);
+        write(&clone.join(".crush/crush.db"), "x");
+        let crush = pane_of("crush", Permissions::Default, None);
+        assert!(launch_command(crush.clone(), Some("crush"), false, false, d).1);
+        assert_eq!(
+            launch_command(crush.clone(), Some("crush"), false, true, d),
+            (crush.clone(), false)
+        );
+        assert!(can_continue("crush", &crush, false));
+        assert!(!can_continue("crush", &crush, true));
+        assert!(can_continue(
+            "claude",
+            &pane_of("claude", Permissions::Default, None),
+            true
+        ));
+        assert!(!can_continue(
+            "aider",
+            &pane_of("aider", Permissions::Default, None),
+            false
+        ));
+        assert!(!can_continue("claude", &cmd("/bin/sh", &["-l"]), false));
     }
 
     #[test]
@@ -593,12 +824,14 @@ mod tests {
         let d = dir.path();
         let pane = cmd("claude", &["--model", "opus"]);
         assert_eq!(resume_args("claude", &pane, d, None), None);
-        touch(&d.join("state/.claude/projects/-home-developer/a.jsonl"));
+        write(
+            &d.join("state/.claude/projects/-home-developer/a.jsonl"),
+            USER_LINE,
+        );
         assert_eq!(
             resume_args("claude", &pane, d, None),
             Some(cmd("claude", &["--continue", "--model", "opus"]))
         );
-        // A custom command never gets the flag.
         assert_eq!(
             resume_args("claude", &cmd("/bin/sh", &["-l"]), d, None),
             None
@@ -606,35 +839,33 @@ mod tests {
     }
 
     /// The open path: continue by default, the pane command as it is for a
-    /// new conversation, a shell pane or no conversation.
+    /// new conversation, no agent or no conversation.
     #[test]
     fn launch_command_chooses_resume_or_fresh() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let pane = cmd("cursor-agent", &["--trust"]);
         assert_eq!(
-            launch_command(pane.clone(), Some("cursor"), false, d),
-            (pane.clone(), false),
-            "no conversation yet"
+            launch_command(pane.clone(), Some("cursor"), false, false, d),
+            (pane.clone(), false)
         );
-        touch(
+        write(
             &d.join("state/.cursor/chats")
                 .join(md5_hex(b"/home/developer"))
                 .join("c/store.db"),
+            "x",
         );
         assert_eq!(
-            launch_command(pane.clone(), Some("cursor"), false, d),
+            launch_command(pane.clone(), Some("cursor"), false, false, d),
             (cmd("cursor-agent", &["--continue", "--trust"]), true)
         );
         assert_eq!(
-            launch_command(pane.clone(), Some("cursor"), true, d),
-            (pane.clone(), false),
-            "a new conversation was asked for"
+            launch_command(pane.clone(), Some("cursor"), true, false, d),
+            (pane.clone(), false)
         );
         assert_eq!(
-            launch_command(pane.clone(), None, false, d),
-            (pane, false),
-            "no agent"
+            launch_command(pane.clone(), None, false, false, d),
+            (pane, false)
         );
     }
 
