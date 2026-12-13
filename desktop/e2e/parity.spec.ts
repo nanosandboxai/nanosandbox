@@ -218,6 +218,29 @@ test.describe("parity", () => {
     await pane.screenshot({ path: "design/parity/pane-stopped-app.png" });
   });
 
+  // A pane's saved conversations (sketch 1f): the sheet over the Workspace.
+  test("parity_conversations_sketch", async ({ page }) => {
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await page.addInitScript(() => window.localStorage.setItem("nsb-sketch", "ws-conv"));
+    await page.goto("/design/sketches/index.html");
+    await page.addStyleTag({ content: ".sk-nav,.sk-note{display:none!important}.sk-stage{padding:0!important}" });
+    await page.waitForTimeout(600);
+    await page.locator(".screen.on .win").screenshot({ path: "design/parity/conversations-sketch.png" });
+  });
+
+  test("parity_conversations_app", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 1180, height: 720 });
+    await openScreen(page, "ws-grid");
+    const pane = page.locator('nsb-pane[aria-label^="claude"]').first();
+    await expect(pane.locator(".loading")).toHaveCount(0, { timeout: 10_000 });
+    await pane.getByRole("button", { name: "More", exact: true }).click();
+    await pane.getByRole("menuitem", { name: "Conversations" }).click();
+    await expect(pane.locator("nsb-conversations nsb-row")).toHaveCount(4);
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: "design/parity/conversations-app.png" });
+  });
+
   test("parity_settings_sketch", async ({ page }) => {
     await sketch(page, "set", "settings-sketch.png");
   });

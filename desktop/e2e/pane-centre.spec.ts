@@ -76,12 +76,13 @@ for (const width of [1600, 900]) {
       expect(await textOffCentre(view, view.locator(sel)), sel).toBeLessThanOrEqual(3);
     }
     expect(await actionsOffCentre(view)).toBeLessThanOrEqual(3);
-    // Start and Start new conversation share one line, one height and one centre (§3a).
+    // Start and its menu button share one line, one height and one centre (§3a), joined.
     const start = await box(view.getByRole("button", { name: "Start", exact: true }));
-    const fresh = await box(view.getByRole("button", { name: "Start new conversation" }));
-    expect(Math.abs(start.height - fresh.height)).toBeLessThanOrEqual(0.5);
-    expect(Math.abs(start.y + start.height / 2 - (fresh.y + fresh.height / 2))).toBeLessThanOrEqual(0.5);
-    expect(fresh.x).toBeGreaterThan(start.x + start.width);
+    const more = await box(view.getByRole("button", { name: "More ways to start" }));
+    expect(Math.abs(start.height - more.height)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(start.y + start.height / 2 - (more.y + more.height / 2))).toBeLessThanOrEqual(0.5);
+    expect(more.x).toBeGreaterThanOrEqual(start.x + start.width);
+    expect(more.x - (start.x + start.width)).toBeLessThanOrEqual(2);
     // Show log opens below without moving the block.
     const before = await box(view.locator(".startup"));
     await view.getByRole("button", { name: "Show log" }).click();

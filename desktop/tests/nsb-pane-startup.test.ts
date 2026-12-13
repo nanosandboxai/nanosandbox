@@ -11,8 +11,12 @@ const ipc = vi.hoisted(() => ({
   starts: [] as number[],
   /** `pane_start`'s `freshConversation`, per start. */
   freshStarts: [] as (boolean | undefined)[],
+  /** `pane_start`'s `sessionId`, per start. */
+  sessionStarts: [] as (string | null | undefined)[],
   /** `pane_new_conversation` calls. */
   newConversations: [] as number[],
+  /** `pane_resume_session` calls. */
+  resumes: [] as [number, string][],
   retries: [] as number[],
   recreates: [] as string[],
   /** `sandbox_env_get`'s `recreate_blocked` (null: allowed). */
@@ -48,9 +52,14 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       ipc.ptyOpens += 1;
       return { pane_id: 0 };
     },
-    paneStart: async (id: number, freshConversation?: boolean) => {
+    paneStart: async (id: number, freshConversation?: boolean, sessionId?: string | null) => {
       ipc.starts.push(id);
       ipc.freshStarts.push(freshConversation);
+      ipc.sessionStarts.push(sessionId);
+    },
+    paneSessions: async () => ({ sessions: [], current: null, supported: true }),
+    paneResumeSession: async (id: number, sessionId: string) => {
+      ipc.resumes.push([id, sessionId]);
     },
     paneNewConversation: async (id: number) => {
       ipc.newConversations.push(id);
@@ -124,7 +133,8 @@ async function mount(p: Pane) {
 const rows = (el: HTMLElement) => [...(el.shadowRoot?.querySelectorAll(".startup .st") ?? [])];
 const row = (el: HTMLElement, id: string) => el.shadowRoot?.querySelector<HTMLElement>(`.st[data-step="${id}"]`) ?? null;
 const logButton = (el: HTMLElement) => el.shadowRoot?.querySelector<HTMLElement>(".startup .foot nsb-button.log") ?? null;
-const buttons = (el: HTMLElement) => [...(el.shadowRoot?.querySelectorAll<HTMLElement>(".startup .foot nsb-button") ?? [])];
+/** The state view's buttons (not Start's menu trigger). */
+const buttons = (el: HTMLElement) => [...(el.shadowRoot?.querySelectorAll<HTMLElement>('.startup .foot nsb-button:not([slot="trigger"])') ?? [])];
 const button = (el: HTMLElement, text: string) => buttons(el).find((b) => b.textContent?.trim() === text) ?? null;
 
 afterEach(() => {
@@ -454,7 +464,7 @@ describe("a stopped sandbox", () => {
     const msg = el.shadowRoot?.querySelector<HTMLElement>(".startup .msg");
     expect(msg?.textContent).toBe("The VM could not start: libkrunfw.5.dylib could not be loaded.");
     expect(msg?.title).toBe(LIB);
-    await vi.waitFor(() => expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Start", "Start new conversation", "Recreate", "Show log", "Close pane"]));
+    await vi.waitFor(() => expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Start", "Recreate", "Show log", "Close pane"]));
     // The chip: short words, the detail in its tooltip.
     const chip = el.shadowRoot?.querySelector<HTMLElement>(".ph .chip.e");
     expect(chip?.textContent).toBe("Failed");
@@ -475,7 +485,7 @@ describe("a stopped sandbox", () => {
     expect(el.shadowRoot?.querySelector(".ph .chip")?.textContent).toBe("Stopped");
     await new Promise((r) => setTimeout(r, 10));
     await el.updateComplete;
-    expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Start", "Start new conversation", "Show log", "Close pane"]);
+    expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Start", "Show log", "Close pane"]);
     ipc.recreateBlocked = null;
   });
 
@@ -518,20 +528,36 @@ describe("a stopped sandbox", () => {
     expect(rows(el).map((r) => r.getAttribute("data-step"))).toEqual(["admission", "image"]);
   });
 
-  // Start continues the agent's last conversation; the secondary action starts a new one.
-  it("start_new_conversation_starts_without_continuing", async () => {
+  // Start continues the agent's last conversation; its menu starts a new one or opens Conversations.
+  it("start_menu_continues_starts_new_or_chooses_a_conversation", async () => {
     ipc.starts = [];
     ipc.freshStarts = [];
+    ipc.sessionStarts = [];
     const el = await mount(stopped());
-    expect(button(el, "Start new conversation")?.getAttribute("variant")).toBe("outline");
+    const menu = () => el.shadowRoot?.querySelector("nsb-menu");
+    expect(menu()?.items.map((i) => ("label" in i ? i.label : ""))).toEqual(["Continue last conversation", "New conversation", "Choose conversation"]);
+    expect(el.shadowRoot?.querySelector('nsb-button[slot="trigger"]')?.getAttribute("label")).toBe("More ways to start");
     button(el, "Start")?.click();
     await vi.waitFor(() => expect(ipc.starts).toEqual([7]));
     expect(ipc.freshStarts).toEqual([false]);
     await new Promise((r) => setTimeout(r, 0));
     await el.updateComplete;
-    button(el, "Start new conversation")?.click();
+    menu()?.dispatchEvent(new CustomEvent("select", { detail: { value: "new" } }));
     await vi.waitFor(() => expect(ipc.starts).toEqual([7, 7]));
     expect(ipc.freshStarts).toEqual([false, true]);
+    await new Promise((r) => setTimeout(r, 0));
+    await el.updateComplete;
+    // Choose conversation: the sheet, for a stopped pane; Resume starts the sandbox on it.
+    menu()?.dispatchEvent(new CustomEvent("select", { detail: { value: "choose" } }));
+    await el.updateComplete;
+    const sheet = el.shadowRoot?.querySelector("nsb-conversations");
+    expect(sheet?.open).toBe(true);
+    expect(sheet?.stopped).toBe(true);
+    sheet?.dispatchEvent(new CustomEvent("nsb-conversation", { detail: { sessionId: "abc" } }));
+    await vi.waitFor(() => expect(ipc.starts).toEqual([7, 7, 7]));
+    expect(ipc.freshStarts).toEqual([false, true, false]);
+    expect(ipc.sessionStarts).toEqual([null, null, "abc"]);
+    expect(sheet?.open).toBe(false);
   });
 
   // The core says which panes can continue (`Pane.resumable`), not the agent's name.
@@ -579,12 +605,37 @@ describe("a new conversation", () => {
     const before = ipc.ptyOpens;
     el.shadowRoot?.querySelector<HTMLElement>('button[aria-label="More"]')?.click();
     await el.updateComplete;
-    expect(menuItems(el).map((b) => b.textContent?.trim())).toEqual(["Reconnect", "New conversation", "Copy output", "Kill"]);
+    expect(menuItems(el).map((b) => b.textContent?.trim())).toEqual(["Reconnect", "New conversation", "Conversations", "Copy output", "Kill"]);
     menuItems(el)
       .find((b) => b.textContent?.trim() === "New conversation")
       ?.click();
     await vi.waitFor(() => expect(ipc.ptyOpens).toBe(before + 1));
     // Asked before the terminal reopens, so that open starts fresh.
+    expect(ipc.newConversations).toEqual([7]);
+  });
+
+  // Conversations: the sheet; a chosen one is asked for, then the terminal reopens on it.
+  it("conversations_reopens_the_agent_on_the_chosen_one", async () => {
+    ipc.resumes = [];
+    ipc.newConversations = [];
+    const el = await mount(pane({ status: { kind: "Connected" }, startup: null }));
+    await vi.waitFor(() => expect(ipc.ptyOpens).toBeGreaterThan(0));
+    const before = ipc.ptyOpens;
+    el.shadowRoot?.querySelector<HTMLElement>('button[aria-label="More"]')?.click();
+    await el.updateComplete;
+    menuItems(el)
+      .find((b) => b.textContent?.trim() === "Conversations")
+      ?.click();
+    await el.updateComplete;
+    const sheet = el.shadowRoot?.querySelector("nsb-conversations");
+    expect(sheet?.open).toBe(true);
+    expect(sheet?.stopped).toBe(false);
+    sheet?.dispatchEvent(new CustomEvent("nsb-conversation", { detail: { sessionId: "s-2" } }));
+    await vi.waitFor(() => expect(ipc.ptyOpens).toBe(before + 1));
+    expect(ipc.resumes).toEqual([[7, "s-2"]]);
+    // New conversation in the sheet is the menu's New conversation.
+    sheet?.dispatchEvent(new CustomEvent("nsb-conversation", { detail: { sessionId: null } }));
+    await vi.waitFor(() => expect(ipc.ptyOpens).toBe(before + 2));
     expect(ipc.newConversations).toEqual([7]);
   });
 
@@ -595,6 +646,9 @@ describe("a new conversation", () => {
       el.shadowRoot?.querySelector<HTMLElement>('button[aria-label="More"]')?.click();
       await el.updateComplete;
       expect(menuItems(el).map((b) => b.textContent?.trim())).not.toContain("New conversation");
+      expect(menuItems(el).map((b) => b.textContent?.trim())).not.toContain("Conversations");
+      // A stopped sandbox keeps the sheet for its Start menu's Choose conversation.
+      if (over.resumable === false) expect(el.shadowRoot?.querySelector("nsb-conversations")).toBeNull();
       el.remove();
     }
   });

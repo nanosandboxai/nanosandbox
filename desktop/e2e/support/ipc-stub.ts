@@ -24,6 +24,8 @@ import type { McpServer } from "../../src/ipc/bindings/McpServer";
 import type { MetricsEvent } from "../../src/ipc/bindings/MetricsEvent";
 import type { Pane } from "../../src/ipc/bindings/Pane";
 import type { PtyExit } from "../../src/ipc/bindings/PtyExit";
+import type { AgentSession } from "../../src/ipc/bindings/AgentSession";
+import type { SessionList } from "../../src/ipc/bindings/SessionList";
 import type { PaneKilled } from "../../src/ipc/bindings/PaneKilled";
 import type { SandboxRow } from "../../src/ipc/bindings/SandboxRow";
 import type { WorkspaceSnapshot } from "../../src/ipc/bindings/WorkspaceSnapshot";
@@ -82,8 +84,14 @@ declare global {
     __NSB_SLOW_STOP__?: number;
     /** The claude pane of `ws` works in a folder (folder mode: no clone). */
     __NSB_FOLDER_PANE__?: boolean;
-    /** `pty_open` calls in order: the pane and whether its agent continued its last conversation (`PtyHandle.resumed`). */
-    __NSB_PTY_OPENS__?: { paneId: number; resumed: boolean }[];
+    /** `pty_open` calls in order: the pane and whether its agent continued its last conversation (`PtyHandle.resumed`), and the conversation it resumed by id. */
+    __NSB_PTY_OPENS__?: { paneId: number; resumed: boolean; sessionId?: string }[];
+    /** `pane_start` calls in order: the pane, a new conversation, the chosen one. */
+    __NSB_STARTS__?: { paneId: number; fresh: boolean; sessionId: string | null }[];
+    /** `pane_sessions` answers after this many ms (the sheet's skeleton). */
+    __NSB_SLOW_SESSIONS__?: number;
+    /** `pane_sessions` lists no conversation. */
+    __NSB_NO_SESSIONS__?: boolean;
   }
 }
 
@@ -214,6 +222,16 @@ function pane(id: number, over: Partial<Pane> & Pick<Pane, "sandbox">): Pane {
   // pane of the stub runs its agent's own command; Aider has no continue
   // flag, Crush none in a Folder-mode pane.
   return { ...p, resumable: over.resumable ?? canContinue(p) };
+}
+
+/** The stub's saved conversations of an agent pane (synthetic), newest first. */
+function stubSessions(now: number): AgentSession[] {
+  return [
+    { id: "s-parser", title: "Parser refactor and tests", updated_ms: now - 3 * 60_000, messages: 24 },
+    { id: "s-upload", title: "Fix the flaky upload test", updated_ms: now - 2 * 3_600_000, messages: 9 },
+    { id: "s-theme", title: "Add a dark theme toggle", updated_ms: now - 26 * 3_600_000, messages: 31 },
+    { id: "s-untitled", title: "Untitled", updated_ms: now - 5 * 86_400_000, messages: null }
+  ];
 }
 
 function canContinue(p: Pane): boolean {
@@ -625,6 +643,28 @@ class StubBackend {
 
   /** Panes whose next `pty_open` starts a new conversation (`pane_new_conversation`, `pane_start` `freshConversation`). */
   private readonly fresh = new Set<number>();
+  /** Panes whose next `pty_open` resumes a conversation by id (`pane_resume_session`, `pane_start` `sessionId`). */
+  private readonly chosen = new Map<number, string>();
+  /** The conversation each pane runs (`pane_sessions` `current`). */
+  private readonly current = new Map<number, string>();
+
+  /** `pane_sessions`: the stub's conversations for an agent pane that can resume one. */
+  private async sessions(id: number): Promise<SessionList> {
+    await delay(window.__NSB_SLOW_SESSIONS__ ?? 0);
+    const p = this.snap.panes.find((x) => x.id === id);
+    if (!p) throw { code: "NotFound", message: `pane ${id} not found` } satisfies ApiError;
+    if (!canContinue(p)) return { sessions: [], current: null, supported: false };
+    const sessions = window.__NSB_NO_SESSIONS__ ? [] : stubSessions(Date.now());
+    return { sessions, current: sessions.length > 0 ? (this.current.get(id) ?? sessions[0].id) : null, supported: true };
+  }
+
+  /** `pane_resume_session` (and `pane_start` `sessionId`): the id must be one the stub lists. */
+  private chooseSession(id: number, sessionId: unknown): void {
+    const sid = String(sessionId);
+    if (!stubSessions(0).some((s) => s.id === sid)) throw { code: "NotFound", message: "That conversation is no longer saved in this sandbox." } satisfies ApiError;
+    this.fresh.delete(id);
+    this.chosen.set(id, sid);
+  }
   /** New sandboxes: no conversation saved before their first open. */
   private readonly unsaved = new Set<number>();
 
@@ -636,17 +676,23 @@ class StubBackend {
    */
   private resumes(p: Pane | undefined, paneId: number): boolean {
     const fresh = this.fresh.delete(paneId);
+    const sessionId = this.chosen.get(paneId);
+    this.chosen.delete(paneId);
     const saved = !this.unsaved.delete(paneId);
-    const resumed = !fresh && saved && p !== undefined && canContinue(p);
-    (window.__NSB_PTY_OPENS__ ??= []).push({ paneId, resumed });
+    const resumed = sessionId !== undefined || (!fresh && saved && p !== undefined && canContinue(p));
+    if (sessionId !== undefined) this.current.set(paneId, sessionId);
+    else this.current.delete(paneId);
+    (window.__NSB_PTY_OPENS__ ??= []).push(sessionId !== undefined ? { paneId, resumed, sessionId } : { paneId, resumed });
     return resumed;
   }
 
   /** `pane_start`: a stopped pane walks the start's steps to "Attaching terminal", then connects. */
-  private start(id: number, freshConversation: boolean): null {
+  private start(id: number, freshConversation: boolean, sessionId: string | null = null): null {
     const p = this.snap.panes.find((x) => x.id === id);
     if (!p || p.status.kind !== "Stopped") throw { code: "Conflict", message: "not stopped, so there is nothing to start" } satisfies ApiError;
-    if (freshConversation) this.fresh.add(id);
+    (window.__NSB_STARTS__ ??= []).push({ paneId: id, fresh: freshConversation, sessionId });
+    if (sessionId !== null) this.chooseSession(id, sessionId);
+    else if (freshConversation) this.fresh.add(id);
     const ids = startStepIds(p.mode === "Interactive");
     const at = (i: number) => startupAt(ids, i, Date.now());
     const loading = (i: number): Pane["status"] => ({ kind: "Loading", step: at(i).steps[i].label });
@@ -784,8 +830,9 @@ class StubBackend {
    * connects — reported before the open answers, as `report_open_status`
    * does in the core.
    */
-  private async ptyOpen(paneId: number, channel: unknown): Promise<{ pane_id: number; agent: string | null; resumed: boolean; resume_uncertain: boolean }> {
+  private async ptyOpen(paneId: number, channel: unknown): Promise<{ pane_id: number; agent: string | null; resumed: boolean; resume_uncertain: boolean; resumed_by_id: boolean }> {
     const p = this.snap.panes.find((x) => x.id === paneId);
+    const byId = this.chosen.has(paneId);
     const resumed = this.resumes(p, paneId);
     if (p) void this.updatePane(paneId, { status: { kind: "Loading", step: "Attaching terminal" }, startup: null });
     const created = this.creating.delete(paneId);
@@ -796,14 +843,14 @@ class StubBackend {
       await delay(window.__NSB_SLOW_OPEN_ANSWER__ ?? 0);
     }
     const slow = window.__NSB_SLOW_AGENT__;
-    if (slow !== undefined && p && p.agent && p.mode === "Interactive") return { ...this.slowAgent(paneId, channel, p.agent, slow), resumed, resume_uncertain: resumed && p.agent === "goose" };
+    if (slow !== undefined && p && p.agent && p.mode === "Interactive") return { ...this.slowAgent(paneId, channel, p.agent, slow), resumed, resume_uncertain: resumed && !byId && p.agent === "goose", resumed_by_id: byId };
     const out = created ? "\x1b[38;2;143;137;153mnanosb-e2e: agent ready\x1b[0m\r\n" : paneId === 1 && this.screen === "pal" ? `${OUTPUT[1]}${SIGN_IN}` : OUTPUT[paneId];
     const ch = channelId(channel);
     if (out && ch !== null) {
       const bytes = new TextEncoder().encode(out);
       setTimeout(() => internals().runCallback(ch, { index: 0, message: bytes.buffer }), 20);
     }
-    return { pane_id: paneId, agent: null, resumed: false, resume_uncertain: false };
+    return { pane_id: paneId, agent: null, resumed: false, resume_uncertain: false, resumed_by_id: false };
   }
 
   /**
@@ -894,9 +941,15 @@ class StubBackend {
       case "pane_boot_log":
         return BOOT_LOG;
       case "pane_start":
-        return this.start(id, args.freshConversation === true);
+        return this.start(id, args.freshConversation === true, typeof args.sessionId === "string" ? args.sessionId : null);
       case "pane_new_conversation":
+        this.chosen.delete(id);
         this.fresh.add(id);
+        return null;
+      case "pane_sessions":
+        return this.sessions(id);
+      case "pane_resume_session":
+        this.chooseSession(id, args.sessionId);
         return null;
       case "pane_retry":
         return this.retry(id);

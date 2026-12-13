@@ -184,16 +184,20 @@ export interface AgentWait {
   resumed?: boolean;
   /** It only may continue (`PtyHandle.resume_uncertain`: Goose's wrapper asks goose). */
   uncertain?: boolean;
+  /** It opens a conversation chosen in *Conversations* (`PtyHandle.resumed_by_id`). */
+  chosen?: boolean;
 }
 
 /** The detail of "Starting <agent>" when the agent continues its last conversation. */
 export const CONTINUING = "Continuing the last conversation";
 /** The same when it only may continue (Goose). */
 export const MAY_CONTINUE = "Continuing the last conversation if there is one";
+/** The same when it opens a conversation chosen in *Conversations*. */
+export const OPENING_CHOSEN = "Opening the chosen conversation";
 
 /** The agent step's detail: its latest line, after what it continues. */
 function continuingDetail(wait: AgentWait): string | null {
-  const lead = wait.uncertain ? MAY_CONTINUE : wait.resumed ? CONTINUING : null;
+  const lead = wait.chosen ? OPENING_CHOSEN : wait.uncertain ? MAY_CONTINUE : wait.resumed ? CONTINUING : null;
   if (lead === null) return wait.detail === "" ? null : wait.detail;
   return wait.detail === "" ? lead : `${lead} · ${wait.detail}`;
 }

@@ -90,6 +90,8 @@ const ipc = vi.hoisted(() => ({
   resumed: false,
   /** It only may continue (`PtyHandle.resume_uncertain`: Goose). */
   uncertain: false,
+  /** It opens a conversation chosen in Conversations (`PtyHandle.resumed_by_id`). */
+  byId: false,
   /** `pane_new_conversation` calls. */
   newConversations: [] as number[]
 }));
@@ -103,7 +105,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       ipc.onData = onData;
       if (ipc.gate) await ipc.gate;
       if (ipc.openError) throw ipc.openError;
-      return { pane_id: paneId, agent: ipc.agent, resumed: ipc.resumed, resume_uncertain: ipc.uncertain };
+      return { pane_id: paneId, agent: ipc.agent, resumed: ipc.resumed, resume_uncertain: ipc.uncertain, resumed_by_id: ipc.byId };
     },
     paneNewConversation: async (id: number) => {
       ipc.newConversations.push(id);
@@ -841,6 +843,36 @@ describe("the agent is ready before its terminal shows", () => {
       expect(ipc.newConversations).toEqual([paneId]);
     } finally {
       ipc.resumed = false;
+    }
+  });
+
+  // A conversation chosen in Conversations that the agent could not open:
+  // the failure is shown (a warning offering a new one), never an automatic
+  // new conversation.
+  it("a_chosen_conversation_that_fails_is_shown_not_replaced", async () => {
+    ipc.resumed = true;
+    ipc.byId = true;
+    ipc.newConversations = [];
+    noticeStore.reset();
+    try {
+      const el = mountAt("codex-chosen", { kind: "Loading", step: "Attaching terminal" });
+      await vi.waitFor(() => expect(opensOf("codex-chosen")).toBe(1));
+      el.pane = { ...el.pane!, status: { kind: "Connected" }, startup: null };
+      await el.updateComplete;
+      await vi.waitFor(() => expect(agentStep(el)?.querySelector(".det")?.textContent).toBe("Opening the chosen conversation"), { timeout: 2000 });
+      const paneId = el.pane!.id;
+      ipc.onExit?.({ pane_id: paneId, code: 1, error: null, bytes: 0, stopped: false });
+      await vi.waitFor(() => expect(noticeStore.items.length).toBe(1));
+      await new Promise((r) => setTimeout(r, 30));
+      expect(opensOf("codex-chosen")).toBe(1);
+      expect(ipc.newConversations).toEqual([]);
+      const notice = noticeStore.items[0];
+      expect(notice.title).toBe("Codex exited (code 1) while opening the chosen conversation");
+      expect(notice.tone).toBe("warning");
+      expect(notice.action?.label).toBe("Start new conversation");
+    } finally {
+      ipc.resumed = false;
+      ipc.byId = false;
     }
   });
 

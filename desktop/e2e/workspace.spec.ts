@@ -232,13 +232,14 @@ test("a_stopped_sandbox_offers_start_and_start_shows_its_steps", async ({ page }
   const chip = pane.locator(".ph .chip.e");
   await expect(chip).toHaveText("Failed");
   await expect(chip).toHaveAttribute("title", /Couldn't find or load libkrunfw\.5\.dylib/);
-  await expect(view.locator(".foot nsb-button")).toHaveText(["Start", "Start new conversation", "Recreate", "Show log", "Close pane"]);
+  await expect(view.locator('.foot nsb-button:not([slot="trigger"])')).toHaveText(["Start", "Recreate", "Show log", "Close pane"]);
+  await expect(view.getByRole("button", { name: "More ways to start" })).toBeVisible();
   // Its terminal never opens (no "is not running" line, no reconnect loop).
   expect(await pane.locator("nsb-terminal").evaluate((el) => (el as HTMLElement & { active: boolean }).active)).toBe(false);
   // The menu offers Start, not Reconnect.
-  await pane.getByRole("button", { name: "More" }).click();
+  await pane.getByRole("button", { name: "More", exact: true }).click();
   await expect(pane.getByRole("menuitem")).toHaveText(["Start", "Copy output", "Kill"]);
-  await pane.getByRole("button", { name: "More" }).click();
+  await pane.getByRole("button", { name: "More", exact: true }).click();
 
   // The steps stay where they are when the log opens below them.
   const steps = view.locator(".startup");

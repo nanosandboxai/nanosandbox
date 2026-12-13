@@ -238,6 +238,8 @@ export class NsbTerminal extends LitElement {
   private agentStartMs = 0;
   /** It only may continue (`PtyHandle.resume_uncertain`): no fallback. */
   private resumeUncertain = false;
+  /** It opens a conversation chosen in *Conversations* (`PtyHandle.resumed_by_id`): a failure is shown, no fallback. */
+  private resumedById = false;
   /** The user typed into this session (not the terminal's own reports). */
   private typed = false;
   private readyTimer: ReturnType<typeof setInterval> | null = null;
@@ -370,6 +372,7 @@ export class NsbTerminal extends LitElement {
     let agent: string | null;
     let resumed = false;
     let uncertain = false;
+    let byId = false;
     try {
       const handle = await ptyOpen(this.paneId, this.sandbox, this.sentSize.cols, this.sentSize.rows, (bytes) => {
         if (session === this.session) this.output(bytes);
@@ -377,6 +380,7 @@ export class NsbTerminal extends LitElement {
       agent = handle?.agent ?? null;
       resumed = handle?.resumed ?? false;
       uncertain = handle?.resume_uncertain ?? false;
+      byId = handle?.resumed_by_id ?? false;
     } catch (err) {
       if (session === this.session) this.fail(toApiError(err));
       return;
@@ -394,7 +398,7 @@ export class NsbTerminal extends LitElement {
     this.opened = true;
     // A login shell is ready now; an agent is watched until it is.
     if (agent === null) this.agentReady();
-    else this.watchAgent(agent, resumed, uncertain);
+    else this.watchAgent(agent, resumed, uncertain, byId);
     if (this.pendingInput.length > 0) {
       const bytes = concat(this.pendingInput);
       this.dropPendingInput();
@@ -435,6 +439,7 @@ export class NsbTerminal extends LitElement {
     this.agentName = "";
     this.resumed = false;
     this.resumeUncertain = false;
+    this.resumedById = false;
     this.typed = false;
     this.opening = true;
     this.sendAgentState();
@@ -444,12 +449,13 @@ export class NsbTerminal extends LitElement {
   private opening = false;
 
   /** The session runs `agent`: its clock starts; readiness is checked on output and every {@link READY_POLL_MS}. */
-  private watchAgent(agent: string, resumed: boolean, uncertain: boolean): void {
+  private watchAgent(agent: string, resumed: boolean, uncertain: boolean, byId = false): void {
     const r = this.readiness;
     if (!r) return;
     this.agentName = agent;
     this.resumed = resumed;
     this.resumeUncertain = uncertain;
+    this.resumedById = byId;
     this.agentStartMs = Date.now();
     this.opening = false;
     r.start(Date.now());
@@ -485,7 +491,7 @@ export class NsbTerminal extends LitElement {
   private sendAgentState(): void {
     const r = this.readiness;
     const now = Date.now();
-    const wait: AgentWait | null = r && this.agentName !== "" ? { agent: this.agentName, startedMs: r.startedAt ?? now, detail: r.detail, show: r.showStep(now), resumed: this.resumed, uncertain: this.resumeUncertain } : null;
+    const wait: AgentWait | null = r && this.agentName !== "" ? { agent: this.agentName, startedMs: r.startedAt ?? now, detail: r.detail, show: r.showStep(now), resumed: this.resumed, uncertain: this.resumeUncertain, chosen: this.resumedById } : null;
     const opening = this.opening && wait === null;
     const key = wait ? JSON.stringify(wait) : opening ? "opening" : "ready";
     if (key === this.lastAgentState) return;
@@ -563,10 +569,13 @@ export class NsbTerminal extends LitElement {
     // (Ctrl-C's 130, or anything typed since the open).
     const code = exit.code;
     const failed = this.resumed && !this.resumeUncertain && code !== null && code !== 0 && code !== SIGINT_EXIT && !exit.stopped;
-    const atStart = failed && !this.typed && this.readiness !== null && Date.now() - this.agentStartMs < RESUME_FALLBACK_MS;
+    // A conversation chosen in Conversations is never swapped for a new one: the failure is shown.
+    const chosen = this.resumedById;
+    const atStart = failed && !chosen && !this.typed && this.readiness !== null && Date.now() - this.agentStartMs < RESUME_FALLBACK_MS;
     const agent = this.agentName || "The agent";
-    const title = `${agent} exited (code ${code ?? "?"}) while continuing the last conversation`;
+    const title = `${agent} exited (code ${code ?? "?"}) while ${chosen ? "opening the chosen conversation" : "continuing the last conversation"}`;
     this.resumed = false;
+    this.resumedById = false;
     this.opened = false;
     this.exited = true;
     // A stopped sandbox has nothing to reconnect to (the pane offers Start).
@@ -579,7 +588,7 @@ export class NsbTerminal extends LitElement {
     if (atStart) void this.newConversation(title);
     else if (failed)
       notify({
-        tone: "info",
+        tone: chosen ? "warning" : "info",
         title,
         action: { label: "Start new conversation", run: () => void this.newConversation(null) },
         source: "pane"

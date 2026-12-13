@@ -8,7 +8,7 @@ import type { ApiError } from "../ipc/bindings/ApiError";
 import type { Pane } from "../ipc/bindings/Pane";
 import type { PtyExit } from "../ipc/bindings/PtyExit";
 import type { StartupStep } from "../ipc/bindings/StartupStep";
-import { paneBootLog, paneNewConversation, paneRetry, paneStart } from "../ipc/client";
+import { paneBootLog, paneNewConversation, paneResumeSession, paneRetry, paneStart } from "../ipc/client";
 import { sandboxEnvGet, sandboxRecreate } from "../ipc/env";
 import {
   canFollowLogs,
@@ -41,10 +41,14 @@ import { agentWaitSteps, type AgentWait } from "../agent-ready";
 import type { NsbLogView } from "./nsb-log-view";
 import "./nsb-terminal";
 import "./nsb-log-view";
+import "./nsb-conversations";
+import type { ConversationChoice } from "./nsb-conversations";
+import type { MenuItem } from "@nanosandbox/ui/menu";
 import { notify } from "../notices";
 import { errorText, notifyError, plainFailure } from "../errors";
 import { renderConfirmDialog, type Confirm } from "./confirm-dialog";
 import "@nanosandbox/ui/button";
+import "@nanosandbox/ui/menu";
 import "@nanosandbox/ui/progress";
 
 /** A `Loading` step label as a start-up step (no times: the core sent none). */
@@ -90,6 +94,7 @@ export class NsbPane extends LitElement {
     // Reactive so a hidden headless pane stops following its logs.
     hidden: { type: Boolean, reflect: true },
     menuOpen: { state: true },
+    conversationsOpen: { state: true },
     steps: { state: true },
     logOpen: { state: true },
     bootLog: { state: true },
@@ -107,6 +112,8 @@ export class NsbPane extends LitElement {
   /** Shown under a tab (Tabs layout): the header leaves the name to the tab. */
   tabbed = false;
   menuOpen = false;
+  /** *Conversations* (the pane's saved conversations sheet) is open. */
+  conversationsOpen = false;
   /** `Loading` steps seen so far, oldest first (the step list's done items). */
   steps: string[] = [];
   /**
@@ -447,6 +454,19 @@ export class NsbPane extends LitElement {
       flex-wrap: wrap;
       gap: 6px;
     }
+    /* Start and its menu (sketch 1f): one split button, a hairline apart. */
+    .split {
+      display: inline-flex;
+      gap: 1px;
+    }
+    .split:has(nsb-menu) .start::part(control) {
+      border-top-right-radius: 0;
+      border-bottom-right-radius: 0;
+    }
+    .split .more::part(control) {
+      border-top-left-radius: 0;
+      border-bottom-left-radius: 0;
+    }
     .bootlog {
       flex: 0 1 auto;
       min-height: 48px;
@@ -623,15 +643,16 @@ export class NsbPane extends LitElement {
   /**
    * Start: start the stopped sandbox again; the pane shows its steps and the
    * outcome. Its agent continues its last conversation unless
-   * `freshConversation` (*Start new conversation*).
+   * `freshConversation` (*New conversation*) or `sessionId` (a conversation
+   * chosen in *Conversations*).
    */
-  async start(freshConversation = false): Promise<void> {
+  async start(freshConversation = false, sessionId: string | null = null): Promise<void> {
     const pane = this.pane;
     if (!pane || !canStart(pane) || this.busy) return;
     this.menuOpen = false;
     this.busy = true;
     try {
-      await paneStart(pane.id, freshConversation);
+      await paneStart(pane.id, freshConversation, sessionId);
     } catch (err) {
       notifyError(`Could not start ${pane.sandbox}`, err, { source: "pane" });
     } finally {
@@ -756,6 +777,53 @@ export class NsbPane extends LitElement {
     await this.reconnect({ fresh: true });
   }
 
+  /** *Conversations*: open the pane's saved conversations. */
+  private openConversations(): void {
+    this.menuOpen = false;
+    this.conversationsOpen = true;
+  }
+
+  /**
+   * A conversation chosen in *Conversations* (`null`: a new one). A running
+   * pane reopens its terminal on it; a stopped one starts its sandbox on it.
+   */
+  private async onConversation(choice: ConversationChoice): Promise<void> {
+    const pane = this.pane;
+    this.conversationsOpen = false;
+    if (!pane) return;
+    const id = choice.sessionId;
+    if (isStopped(pane)) {
+      await (id === null ? this.start(true) : this.start(false, id));
+      return;
+    }
+    if (id === null) {
+      await this.newConversation();
+      return;
+    }
+    try {
+      await paneResumeSession(pane.id, id);
+    } catch (err) {
+      notifyError("Could not open the conversation", err, { source: "pane" });
+      return;
+    }
+    await this.reconnect({ fresh: true });
+  }
+
+  /** The stopped pane's Start menu: what Start does, a new conversation, or one to choose. */
+  private startItems(): MenuItem[] {
+    return [
+      { value: "continue", label: "Continue last conversation" },
+      { value: "new", label: "New conversation" },
+      { value: "choose", label: "Choose conversation" }
+    ];
+  }
+
+  private onStartMenu(value: string): void {
+    if (value === "continue") void this.start();
+    else if (value === "new") void this.start(true);
+    else if (value === "choose") this.openConversations();
+  }
+
   /** `/copy`: copy the terminal's text to the clipboard. */
   async copy(): Promise<void> {
     const text = (this.headless ? this.logView?.text() : this.terminal?.bufferText()) ?? "";
@@ -830,7 +898,8 @@ export class NsbPane extends LitElement {
                 void this.reconnect();
               }}>Reconnect</button>
               ${pane !== null && continuesConversation(pane)
-                ? html`<button role="menuitem" @click=${() => void this.newConversation()}>New conversation</button>`
+                ? html`<button role="menuitem" @click=${() => void this.newConversation()}>New conversation</button>
+                    <button role="menuitem" @click=${() => this.openConversations()}>Conversations</button>`
                 : nothing}`}
       <button role="menuitem" @click=${() => void this.copyOutput()}>Copy output</button>
       <button role="menuitem" class="danger" @click=${() => this.act("kill")}>Kill</button>
@@ -904,10 +973,16 @@ export class NsbPane extends LitElement {
     const recreate = stateView && !failedCreate && this.recreateBlocked === null;
     return html`<div class="foot">
       ${start
-        ? html`<nsb-button variant="filled" size="sm" ?loading=${this.busy} ?disabled=${this.busy} @click=${() => void this.start()}>Start</nsb-button>`
-        : nothing}
-      ${start && continuesConversation(pane)
-        ? html`<nsb-button variant="outline" size="sm" ?disabled=${this.busy} @click=${() => void this.start(true)}>Start new conversation</nsb-button>`
+        ? html`<span class="split"
+            ><nsb-button class="start" variant="filled" size="sm" ?loading=${this.busy} ?disabled=${this.busy} @click=${() => void this.start()}>Start</nsb-button
+            >${continuesConversation(pane)
+              ? html`<nsb-menu label="Start" .items=${this.startItems()} @select=${(e: CustomEvent<{ value: string }>) => this.onStartMenu(e.detail.value)}
+                  ><nsb-button slot="trigger" class="more" variant="filled" size="sm" icon-only label="More ways to start" ?disabled=${this.busy}
+                    >${barIcon("chev")}</nsb-button
+                  ></nsb-menu
+                >`
+              : nothing}</span
+          >`
         : nothing}
       ${failedCreate
         ? html`<nsb-button variant="filled" size="sm" ?loading=${this.busy} ?disabled=${this.busy} @click=${() => void this.retry()}>Retry</nsb-button>`
@@ -1082,6 +1157,15 @@ export class NsbPane extends LitElement {
         ></nsb-terminal>`}
         ${this.renderSteps(pane)}
       </div>
+      ${pane.mode === "Interactive" && continuesConversation(pane)
+        ? html`<nsb-conversations
+            .paneId=${pane.id}
+            .open=${this.conversationsOpen}
+            .stopped=${isStopped(pane)}
+            @close=${() => (this.conversationsOpen = false)}
+            @nsb-conversation=${(e: CustomEvent<ConversationChoice>) => void this.onConversation(e.detail)}
+          ></nsb-conversations>`
+        : nothing}
       ${renderConfirmDialog(this, this.confirm, (ok) => this.confirmClosed(ok))}
     `;
   }

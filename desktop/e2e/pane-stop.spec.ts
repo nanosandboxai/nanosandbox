@@ -89,7 +89,7 @@ test("kill_shows_stopping_with_saving_project_work_then_the_pane_goes", async ({
   });
   const { pane } = await openLive(page);
   const rec = await record(page);
-  await pane.getByRole("button", { name: "More" }).click();
+  await pane.getByRole("button", { name: "More", exact: true }).click();
   await pane.getByRole("menuitem", { name: "Kill" }).click();
   await page.locator("nsb-dialog.confirm").getByRole("button", { name: /^Kill/ }).click();
   const view = pane.locator(".loading.centred");
@@ -111,7 +111,7 @@ test("kill_of_a_folder_pane_never_says_saving", async ({ page }) => {
   });
   const { pane } = await openLive(page);
   const rec = await record(page);
-  await pane.getByRole("button", { name: "More" }).click();
+  await pane.getByRole("button", { name: "More", exact: true }).click();
   await pane.getByRole("menuitem", { name: "Kill" }).click();
   await page.locator("nsb-dialog.confirm").getByRole("button", { name: /^Kill/ }).click();
   await expect(pane.locator(".loading .head")).toHaveText("Stopping claude");
