@@ -103,6 +103,22 @@ fn guest_git<'a>(target: &'a str, args: &[&'a str]) -> Vec<&'a str> {
     v
 }
 
+/// `sh` arguments that run `git args...` in the guest clone at `target` and
+/// then give `.git` back to the clone's owner. The exec channel runs as
+/// root, so a fetch would otherwise leave root-owned objects and refs that
+/// the agent user cannot update when it commits.
+fn guest_git_as_owner<'a>(target: &'a str, args: &[&'a str]) -> Vec<&'a str> {
+    let mut v = vec![
+        "-c",
+        "cd \"$1\" || exit 1; shift; git \"$@\"; r=$?; \
+         chown -R \"$(stat -c %u:%g .)\" .git 2>/dev/null; exit $r",
+        "sh",
+        target,
+    ];
+    v.extend(guest_git(target, args));
+    v
+}
+
 /// Per-sandbox workspace state.
 #[derive(Debug)]
 pub(super) struct Workspace {
@@ -247,8 +263,12 @@ impl Workspace {
     }
 
     fn exec(client: &ExecClient, args: &[&str], what: &str) -> Result<String> {
+        Self::exec_cmd(client, "git", args, what)
+    }
+
+    fn exec_cmd(client: &ExecClient, cmd: &str, args: &[&str], what: &str) -> Result<String> {
         let r = client
-            .exec("git", args)
+            .exec(cmd, args)
             .map_err(|e| ws_error(format!("{what}: exec: {e}")))?;
         if r.exit_code != 0 {
             return Err(ws_error(format!("{what}: {}", r.stderr.trim())));
@@ -273,7 +293,7 @@ impl Workspace {
         let file = format!("push-{n}.bundle");
         let refs = self.write_bundle(&file)?;
         let bundle = format!("{WS_GUEST_DIR}/{file}");
-        let args = guest_git(
+        let args = guest_git_as_owner(
             &self.target,
             &[
                 "fetch",
@@ -285,7 +305,7 @@ impl Workspace {
                 "+HEAD:refs/remotes/host/HEAD",
             ],
         );
-        let fetched = Self::exec(client, &args, "guest fetch");
+        let fetched = Self::exec_cmd(client, "sh", &args, "guest fetch");
         let _ = std::fs::remove_file(self.dir.join(&file));
         fetched?;
         // Recorded only once the guest has them, so a failed push retries.
@@ -395,6 +415,18 @@ mod tests {
         c.args(["-c", "user.name=t", "-c", "user.email=t@t"])
             .args(args);
         run(c, "test git").unwrap()
+    }
+
+    #[test]
+    fn guest_fetch_gives_git_back_to_the_clone_owner() {
+        let v = guest_git_as_owner("/work", &["fetch", "-q", "/b"]);
+        assert_eq!(v[0], "-c");
+        assert!(v[1].contains("chown -R") && v[1].contains(".git"), "{v:?}");
+        assert_eq!(&v[2..4], ["sh", "/work"]);
+        assert_eq!(
+            &v[4..],
+            ["-c", "safe.directory=*", "-C", "/work", "fetch", "-q", "/b"]
+        );
     }
 
     #[test]

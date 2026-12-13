@@ -90,9 +90,38 @@ fn run(argv: &[String]) -> Result<std::process::Output, String> {
     Ok(out)
 }
 
-/// Seed or refresh the clone described by `NANOSB_WORKSPACE`, if set.
+/// Give root-owned entries under `root` (not following symlinks, not
+/// leaving its file system) to `owner` (`uid`, `gid`).
 #[cfg(target_os = "linux")]
-pub fn seed_from_env() -> Result<(), String> {
+fn give_tree(root: &std::path::Path, owner: (u32, u32)) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let dev = std::fs::symlink_metadata(root)?.dev();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(p) = stack.pop() {
+        let m = std::fs::symlink_metadata(&p)?;
+        if m.dev() != dev || m.file_type().is_symlink() {
+            continue;
+        }
+        if m.uid() == 0 && m.gid() == 0 {
+            std::os::unix::fs::lchown(&p, Some(owner.0), Some(owner.1))?;
+        }
+        if m.is_dir() {
+            for e in std::fs::read_dir(&p)? {
+                stack.push(e?.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Seed or refresh the clone described by `NANOSB_WORKSPACE`, if set.
+///
+/// The clone is made as root; with `owner` (the workload user's `uid`,
+/// `gid`) what it created is then given to that user, so the agent can
+/// edit the checkout and commit (`.git` included). On a refresh only `.git`
+/// is walked: the fetch writes nothing else.
+#[cfg(target_os = "linux")]
+pub fn seed_from_env(owner: Option<(u32, u32)>) -> Result<(), String> {
     let Ok(raw) = std::env::var("NANOSB_WORKSPACE") else {
         return Ok(());
     };
@@ -113,6 +142,16 @@ pub fn seed_from_env() -> Result<(), String> {
         ))
         .is_ok();
         run(&checkout(&plan, has))?;
+    }
+    if let Some(owner) = owner {
+        let target = std::path::Path::new(&plan.target);
+        let root = if fresh {
+            target.to_path_buf()
+        } else {
+            target.join(".git")
+        };
+        give_tree(&root, owner)
+            .map_err(|e| format!("give {} to uid {}: {e}", root.display(), owner.0))?;
     }
     Ok(())
 }
@@ -185,7 +224,7 @@ mod tests {
             })
             .to_string(),
         );
-        seed_from_env().unwrap();
+        seed_from_env(None).unwrap();
         assert_eq!(
             std::fs::read_to_string(target.join("a.txt")).unwrap(),
             "one\n"
@@ -208,7 +247,7 @@ mod tests {
             &["bundle", "create", b, "HEAD", "--branches", "--tags"],
         ))
         .unwrap();
-        seed_from_env().unwrap();
+        seed_from_env(None).unwrap();
         std::env::remove_var("NANOSB_WORKSPACE");
         assert_eq!(
             std::fs::read_to_string(target.join("a.txt")).unwrap(),

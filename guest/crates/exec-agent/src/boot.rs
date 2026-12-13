@@ -536,7 +536,8 @@ mod linux {
         }
         limit_pids()?;
         write_hostname();
-        crate::workspace::seed_from_env().map_err(|e| format!("workspace: {e}"))?;
+        crate::workspace::seed_from_env(user.as_ref().map(|u| (u.uid, u.gid)))
+            .map_err(|e| format!("workspace: {e}"))?;
         Ok(Setup { user, docker })
     }
 
