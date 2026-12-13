@@ -38,7 +38,8 @@ guest `exec-agent`, then codesigns the binary on macOS.
   aarch64 uses the same code path but is not yet exercised. Requires `/dev/kvm`.
 - **Windows 11 x64** — native Windows Hypervisor Platform (WHP) microVMs through libkrun, run as the
   normal user; needs virtualization enabled in firmware and the Windows Hypervisor Platform feature
-  (turned on once, as admin). See [`docs/windows.md`](docs/windows.md).
+  (turned on once, as admin). See [`docs/windows.md`](docs/windows.md); live verification of a
+  release install: [`docs/live-verification-windows.md`](docs/live-verification-windows.md).
 
 ### Windows
 

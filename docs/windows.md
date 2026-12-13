@@ -7,6 +7,9 @@ no Hyper-V Manager are involved, and nothing needs administrator rights at run
 time. The only admin step is turning on the Windows Hypervisor Platform
 feature, once per machine.
 
+Every command and capability exercised on a release install, with evidence:
+[`live-verification-windows.md`](live-verification-windows.md).
+
 ## Requirements
 
 | Requirement | Why | Check id |
