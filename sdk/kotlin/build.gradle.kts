@@ -24,7 +24,8 @@ sourceSets {
         java.srcDirs("../java/src/main/java", "src/nanosandbox")
         java.include("**/*.java")
         kotlin.setSrcDirs(emptyList<String>())
-        resources.setSrcDirs(emptyList<String>())
+        // nanosandbox/pipe-identity.ps1 + ensure-runtime.ps1 (Windows checker and provisioner)
+        resources.setSrcDirs(listOf("../java/src/main/resources"))
     }
     named("main") {
         kotlin.srcDirs("src/nanosandbox")
@@ -46,11 +47,18 @@ tasks.named<Jar>("jar") {
     from(sourceSets["javaSdk"].output)
 }
 
+val isWindows = System.getProperty("os.name").lowercase().startsWith("windows")
+val defaultHarness = layout.projectDirectory.dir("../../target/debug")
+    .file(if (isWindows) "nanosb-conformance.exe" else "nanosb-conformance").asFile.absolutePath
+
 tasks.register<JavaExec>("smokeTest") {
     group = "verification"
-    description = "Runs the Kotlin facade smoke test against an in-process fake helper."
+    description = "Runs the Kotlin facade smoke test against a fake helper (in-process on " +
+        "macOS/Linux, plus the nanosb-conformance harness; the harness only on Windows)."
     mainClass.set("nanosandbox.kt.SmokeTestKt")
     classpath = sourceSets["tools"].runtimeClasspath
+    workingDir = layout.projectDirectory.dir("../..").asFile
+    environment("NANOSB_CONFORMANCE_BIN", System.getenv("NANOSB_CONFORMANCE_BIN") ?: defaultHarness)
 }
 
 tasks.register<JavaExec>("conformance") {
@@ -59,8 +67,7 @@ tasks.register<JavaExec>("conformance") {
     mainClass.set("nanosandbox.kt.RunKt")
     classpath = sourceSets["tools"].runtimeClasspath
     workingDir = layout.projectDirectory.dir("../..").asFile
-    val harness = System.getenv("NANOSB_CONFORMANCE_BIN")
-        ?: layout.projectDirectory.dir("../../target/debug").file("nanosb-conformance").asFile.absolutePath
+    val harness = System.getenv("NANOSB_CONFORMANCE_BIN") ?: defaultHarness
     environment("NANOSB_CONFORMANCE_BIN", harness)
 }
 

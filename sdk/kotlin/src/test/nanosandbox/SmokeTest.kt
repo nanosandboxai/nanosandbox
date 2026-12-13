@@ -1,16 +1,26 @@
 // Smoke test for the Kotlin SDK facade.
 //
 // Exercises the KtJson shim (round-trip) and the KotlinClient facade against a
-// tiny scripted NDJSON helper on a temp Unix socket (hello handshake, exec,
-// get-missing). Exits non-zero on any failed assertion.
+// scripted fake helper (hello handshake, exec, kill, restart, wait,
+// get-missing):
+//   * macOS/Linux: an in-process NDJSON helper on a temp Unix socket, and the
+//     same script served by the nanosb-conformance harness when it is built;
+//   * Windows: Java has no named-pipe server API, so the script is served by
+//     the harness (NANOSB_CONFORMANCE_BIN, default target\debug\
+//     nanosb-conformance.exe), which listens on a named pipe; the harness is
+//     required there.
+// With NANOSB_HELPER_SOCKET set it also checks a running helper (hello_ok
+// protocol, "lifecycle", list) and prints first- vs second-connect latency.
+// Exits non-zero on any failed assertion.
 //
-// Usage (from the repository root, after building the jar):
-//     java -cp sdk/kotlin/nanosandbox-kotlin.jar nanosandbox.kt.SmokeTestKt
+// Usage: sdk/kotlin/gradlew -p sdk/kotlin smokeTest
 
 package nanosandbox.kt
 
+import nanosandbox.Connection
 import nanosandbox.Json
 import nanosandbox.NanosbError
+import nanosandbox.WindowsPipe
 import java.io.IOException
 import java.net.StandardProtocolFamily
 import java.net.UnixDomainSocketAddress
@@ -21,6 +31,8 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
 private var failures = 0
@@ -103,6 +115,125 @@ private fun serveFakeHelper(sock: Path) {
     }
 }
 
+/** The fake helper's script for the nanosb-conformance harness. */
+private const val SMOKE_SCENARIO = """
+{"id": "kotlin_smoke", "capabilities": ["lifecycle", "exec", "restart", "wait"], "steps": [
+  {"expect": {"type": "exec", "name": "box", "command": "echo", "args": ["hi"]},
+   "respond": {"type": "exec_result", "exit_code": 0, "stdout": "hi\n", "stderr": "", "duration_ms": 1}},
+  {"expect": {"type": "kill", "name": "box", "signal": 9}, "respond": {"type": "ok"}},
+  {"expect": {"type": "restart", "name": "box"}, "respond": {"type": "ok"}},
+  {"expect": {"type": "wait", "name": "box", "timeout_secs": 5},
+   "respond": {"type": "wait_result", "exit_code": 0, "exited_at_ms": 123, "state": "stopped"}},
+  {"expect": {"type": "wait", "name": "box", "timeout_secs": 5},
+   "respond": {"type": "wait_result", "exit_code": 0, "exited_at_ms": 123, "state": "stopped"}},
+  {"expect": {"type": "get", "name": "missing"},
+   "respond": {"type": "error", "code": "not_found", "message": "sandbox `missing` does not exist"}}
+]}
+"""
+
+/** The facade calls every fake helper must answer. */
+private fun facadeChecks(endpoint: String, label: String) {
+    val client = KotlinClient.connect(endpoint)
+    check(client.supports("lifecycle"), "$label: supports lifecycle")
+    check(client.supports("exec"), "$label: supports exec")
+    check(!client.supports("fs"), "$label: does not support fs")
+    check(client.protocolVersion() == "1.0.0" || client.protocolVersion() == "1.1.0",
+        "$label: protocol ${client.protocolVersion()}")
+
+    val result = client.sandbox("box").exec("echo", arrayOf("hi"))
+    check(result.getInt("exit_code") == 0L, "$label: exec exit code")
+    check(result.getStr("stdout") == "hi\n", "$label: exec stdout")
+
+    val box = client.sandbox("box")
+    box.killWith(9)
+    box.restart()
+    val wr = box.wait(5.seconds)
+    check(wr.exitCode == 0, "$label: wait exit code")
+    check(wr.exitedAtMs == 123L, "$label: wait exitedAtMs")
+    check(wr.state == "stopped", "$label: wait state")
+    check(box.waitUntilStopped(5.seconds) == "stopped", "$label: waitUntilStopped state")
+
+    var errCode = ""
+    try {
+        client.get("missing")
+    } catch (e: NanosbError) {
+        errCode = e.code()
+    }
+    check(errCode == "not_found", "$label: get missing -> not_found")
+}
+
+/** The harness binary, or null when it is not built. */
+private fun findHarness(): String? {
+    val env = System.getenv("NANOSB_CONFORMANCE_BIN")
+    val candidate = if (!env.isNullOrEmpty()) {
+        env
+    } else if (WindowsPipe.isWindows()) {
+        "target\\debug\\nanosb-conformance.exe"
+    } else {
+        "target/debug/nanosb-conformance"
+    }
+    return if (Files.exists(Path.of(candidate))) candidate else null
+}
+
+/** Serves [SMOKE_SCENARIO] with the harness and runs the facade checks against it. */
+private fun harnessChecks(bin: String) {
+    val scenario = Files.createTempFile("nanosb-kotlin-smoke", ".json")
+    Files.writeString(scenario, SMOKE_SCENARIO)
+    val proc = ProcessBuilder(bin, "serve", "--scenario", scenario.toString())
+        .redirectError(ProcessBuilder.Redirect.INHERIT)
+        .start()
+    var endpoint: String? = null
+    try {
+        val lines = LinkedBlockingQueue<String>()
+        val reader = Thread {
+            try {
+                proc.inputStream.bufferedReader(StandardCharsets.UTF_8).forEachLine { lines.add(it) }
+            } catch (e: IOException) {
+                // process died
+            }
+        }
+        reader.isDaemon = true
+        reader.start()
+        val ready = lines.poll(15, TimeUnit.SECONDS)
+        if (ready == null || !ready.startsWith("READY ")) {
+            check(false, "harness did not print READY: $ready")
+            return
+        }
+        endpoint = ready.removePrefix("READY ").trim()
+        facadeChecks(endpoint, "harness")
+    } finally {
+        proc.destroy()
+        proc.waitFor(5, TimeUnit.SECONDS)
+        // A terminated harness cannot remove its endpoint file (Windows).
+        endpoint?.let { Files.deleteIfExists(Path.of(it)) }
+        Files.deleteIfExists(scenario)
+    }
+}
+
+/** NANOSB_HELPER_SOCKET: hello + list against a running helper, with latencies. */
+private fun helperEndpointChecks(endpoint: String) {
+    val want = System.getenv("NANOSB_HELPER_PROTOCOL") ?: "1.1.0"
+    val t0 = System.nanoTime()
+    val conn = Connection(endpoint)
+    try {
+        conn.open()
+        val first = System.nanoTime() - t0
+        check(conn.hello().getStr("type") == "hello_ok", "helper: hello_ok")
+        check(conn.protocol() == "1.0.0" || conn.protocol() == "1.1.0", "helper: protocol ${conn.protocol()}")
+        check(conn.protocol() == want, "helper: protocol ${conn.protocol()}, want $want")
+        check(conn.capabilities().contains("lifecycle"), "helper: lifecycle capability")
+        val t1 = System.nanoTime()
+        val client = KotlinClient.connect(endpoint)
+        val second = System.nanoTime() - t1
+        val boxes = client.list(false)
+        println(String.format(
+            "helper at %s: protocol %s, first connect %.1f ms, second connect %.1f ms, %d sandbox(es)",
+            endpoint, client.protocolVersion(), first / 1e6, second / 1e6, boxes.size))
+    } finally {
+        conn.close()
+    }
+}
+
 fun main(args: Array<String>) {
     // 1. KtJson round-trip (the shim the facade relies on).
     val doc = KtJson.parse(
@@ -119,42 +250,37 @@ fun main(args: Array<String>) {
     check(reparsed.getStr("name") == "box", "json round-trip name")
     check(reparsed.getInt("pid") == 4242L, "json round-trip pid")
 
-    // 2. Facade against a fake NDJSON helper on a temp Unix socket.
-    val sock = Files.createTempFile("nanosb-kotlin-test", ".sock")
-    Files.delete(sock) // the listener binds the path itself
-    val server = Executors.newSingleThreadExecutor()
-    try {
-        server.submit { serveFakeHelper(sock) }
-        Thread.sleep(200L) // wait for the listener to be up
-
-        val client = KotlinClient.connect(sock.toString())
-        check(client.supports("lifecycle"), "supports lifecycle")
-        check(client.supports("exec"), "supports exec")
-        check(!client.supports("fs"), "does not support fs")
-
-        val result = client.sandbox("box").exec("echo", arrayOf("hi"))
-        check(result.getInt("exit_code") == 0L, "exec exit code")
-        check(result.getStr("stdout") == "hi\n", "exec stdout")
-
-        val box = client.sandbox("box")
-        box.killWith(9)
-        box.restart()
-        val wr = box.wait(5.seconds)
-        check(wr.exitCode == 0, "wait exit code")
-        check(wr.exitedAtMs == 123L, "wait exitedAtMs")
-        check(wr.state == "stopped", "wait state")
-        check(box.waitUntilStopped(5.seconds) == "stopped", "waitUntilStopped state")
-
-        var errCode = ""
+    // 2. Facade against an in-process fake helper on a temp Unix socket
+    //    (macOS/Linux; on Windows the SDK dials named pipes, served below).
+    if (!WindowsPipe.isWindows()) {
+        val sock = Files.createTempFile("nanosb-kotlin-test", ".sock")
+        Files.delete(sock) // the listener binds the path itself
+        val server = Executors.newSingleThreadExecutor()
         try {
-            client.get("missing")
-        } catch (e: NanosbError) {
-            errCode = e.code()
+            server.submit { serveFakeHelper(sock) }
+            Thread.sleep(200L) // wait for the listener to be up
+            facadeChecks(sock.toString(), "in-process")
+        } finally {
+            server.shutdownNow()
+            Files.deleteIfExists(sock)
         }
-        check(errCode == "not_found", "get missing -> not_found")
-    } finally {
-        server.shutdownNow()
-        Files.deleteIfExists(sock)
+    }
+
+    // 3. The same script served by the nanosb-conformance harness (a named
+    //    pipe on Windows, where it is required).
+    val harness = findHarness()
+    if (harness != null) {
+        harnessChecks(harness)
+    } else if (WindowsPipe.isWindows()) {
+        check(false, "nanosb-conformance not found (set NANOSB_CONFORMANCE_BIN)")
+    } else {
+        println("note: nanosb-conformance not built; harness checks not run")
+    }
+
+    // 4. A running helper, when NANOSB_HELPER_SOCKET names one.
+    val helper = System.getenv("NANOSB_HELPER_SOCKET")
+    if (!helper.isNullOrEmpty()) {
+        helperEndpointChecks(helper)
     }
 
     if (failures > 0) {

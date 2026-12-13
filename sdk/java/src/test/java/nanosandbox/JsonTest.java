@@ -1,5 +1,6 @@
 package nanosandbox;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -74,8 +75,45 @@ class JsonTest {
         assertTrue(err.getMessage().startsWith("not_found: "));
     }
 
+    /** The fake helper of {@link #connectAndCallAgainstFakeHelper} as a harness scenario. */
+    static final String FAKE_HELPER_SCENARIO = """
+            {"id": "java_fake_helper", "capabilities": ["lifecycle", "exec"], "steps": [
+              {"expect": {"type": "exec", "name": "box", "command": "echo"},
+               "respond": {"type": "exec_result", "exit_code": 0, "stdout": "hi\\n", "stderr": "", "duration_ms": 1}},
+              {"expect": {"type": "get", "name": "missing"},
+               "respond": {"type": "error", "code": "not_found", "message": "sandbox `missing` does not exist"}}
+            ]}
+            """;
+
+    /** The fake helper of {@link #waitKillWithAndRestartFrames} as a harness scenario. */
+    static final String LIFECYCLE_SCENARIO = """
+            {"id": "java_lifecycle", "capabilities": ["lifecycle", "wait", "restart"], "steps": [
+              {"expect": {"type": "wait", "name": "box", "timeout_secs": 30},
+               "respond": {"type": "wait", "exit_code": 137, "exited_at_ms": 1234, "state": "stopped"}},
+              {"expect": {"type": "wait", "name": "box", "timeout_secs": 30},
+               "respond": {"type": "wait", "exit_code": 137, "exited_at_ms": 1234, "state": "stopped"}},
+              {"expect": {"type": "kill", "name": "box", "signal": 15},
+               "respond": {"type": "ok", "version": "1"}},
+              {"expect": {"type": "restart", "name": "box"},
+               "respond": {"type": "ok", "version": "1"}},
+              {"expect": {"type": "wait", "name": "box", "timeout_secs": 1},
+               "respond": {"type": "error", "code": "not_found", "message": "sandbox `box` does not exist"}}
+            ]}
+            """;
+
+    /**
+     * The facade calls against a fake helper: in-process on a Unix socket on
+     * macOS/Linux; on Windows (no named-pipe server API in Java) the same
+     * script served by the nanosb-conformance harness over a named pipe.
+     */
     @Test
     void connectAndCallAgainstFakeHelper() throws Exception {
+        if (WindowsPipe.isWindows()) {
+            try (TestHarness h = TestHarness.serve(FAKE_HELPER_SCENARIO)) {
+                checkFakeHelperCalls(h.socket);
+            }
+            return;
+        }
         Path sock = Files.createTempFile("nanosb-java-test", ".sock");
         Files.delete(sock); // the listener binds the path itself
 
@@ -84,26 +122,53 @@ class JsonTest {
             server.submit(() -> serveFakeHelper(sock));
             // wait for the listener to be up
             Thread.sleep(200);
-
-            SandboxClient client = SandboxClient.connect(sock.toString());
-            assertTrue(client.supports("lifecycle"));
-            assertTrue(client.supports("exec"));
-            assertFalse(client.supports("fs"));
-
-            Json result = client.sandbox("box").exec("echo", new String[]{"hi"});
-            assertEquals(0, result.getInt("exit_code"));
-            assertEquals("hi\n", result.getStr("stdout"));
-
-            NanosbError err = assertThrows(NanosbError.class, () -> client.get("missing"));
-            assertEquals("not_found", err.code());
+            checkFakeHelperCalls(sock.toString());
         } finally {
             server.shutdownNow();
             Files.deleteIfExists(sock);
         }
     }
 
+    /** The same calls against the harness on every OS (required on Windows). */
+    @Test
+    void connectAndCallAgainstHarness() throws Exception {
+        assumeHarness();
+        try (TestHarness h = TestHarness.serve(FAKE_HELPER_SCENARIO)) {
+            checkFakeHelperCalls(h.socket);
+        }
+    }
+
+    /** On Windows the harness is required; elsewhere a test skips without it. */
+    static void assumeHarness() {
+        if (!WindowsPipe.isWindows()) {
+            Assumptions.assumeTrue(TestHarness.findBinary() != null,
+                    "nanosb-conformance not built (set NANOSB_CONFORMANCE_BIN)");
+        }
+    }
+
+    private static void checkFakeHelperCalls(String socket) throws Exception {
+        SandboxClient client = SandboxClient.connect(socket);
+        assertTrue(client.supports("lifecycle"));
+        assertTrue(client.supports("exec"));
+        assertFalse(client.supports("fs"));
+        assertTrue(Connection.SUPPORTED_PROTOCOLS.contains(client.protocolVersion()));
+
+        Json result = client.sandbox("box").exec("echo", new String[]{"hi"});
+        assertEquals(0, result.getInt("exit_code"));
+        assertEquals("hi\n", result.getStr("stdout"));
+
+        NanosbError err = assertThrows(NanosbError.class, () -> client.get("missing"));
+        assertEquals("not_found", err.code());
+    }
+
     @Test
     void waitKillWithAndRestartFrames() throws Exception {
+        if (WindowsPipe.isWindows()) {
+            try (TestHarness h = TestHarness.serve(LIFECYCLE_SCENARIO)) {
+                checkLifecycleCalls(h.socket);
+            }
+            return;
+        }
         Path sock = Files.createTempFile("nanosb-java-lifecycle", ".sock");
         Files.delete(sock);
 
@@ -111,32 +176,43 @@ class JsonTest {
         try {
             server.submit(() -> serveLifecycleHelper(sock));
             Thread.sleep(200);
-
-            SandboxClient client = SandboxClient.connect(sock.toString());
-            Sandbox box = client.sandbox("box");
-
-            // wait frame shape + WaitResult decoding
-            Sandbox.WaitResult wr = box.wait(java.time.Duration.ofSeconds(30));
-            assertEquals(137, wr.exitCode());
-            assertEquals(1234L, wr.exitedAtMs());
-            assertEquals("stopped", wr.state());
-
-            // waitUntilStopped delegates to wait
-            assertEquals("stopped", box.waitUntilStopped(java.time.Duration.ofSeconds(30)));
-
-            // killWith(15) frame contains "signal":15
-            box.killWith(15);
-
-            // restart frame contains "type":"restart"
-            box.restart();
-
-            // an error response throws
-            NanosbError err = assertThrows(NanosbError.class, () -> box.wait(java.time.Duration.ofSeconds(1)));
-            assertEquals("not_found", err.code());
+            checkLifecycleCalls(sock.toString());
         } finally {
             server.shutdownNow();
             Files.deleteIfExists(sock);
         }
+    }
+
+    @Test
+    void waitKillWithAndRestartFramesAgainstHarness() throws Exception {
+        assumeHarness();
+        try (TestHarness h = TestHarness.serve(LIFECYCLE_SCENARIO)) {
+            checkLifecycleCalls(h.socket);
+        }
+    }
+
+    private static void checkLifecycleCalls(String socket) throws Exception {
+        SandboxClient client = SandboxClient.connect(socket);
+        Sandbox box = client.sandbox("box");
+
+        // wait frame shape + WaitResult decoding
+        Sandbox.WaitResult wr = box.wait(java.time.Duration.ofSeconds(30));
+        assertEquals(137, wr.exitCode());
+        assertEquals(1234L, wr.exitedAtMs());
+        assertEquals("stopped", wr.state());
+
+        // waitUntilStopped delegates to wait
+        assertEquals("stopped", box.waitUntilStopped(java.time.Duration.ofSeconds(30)));
+
+        // killWith(15) frame contains "signal":15
+        box.killWith(15);
+
+        // restart frame contains "type":"restart"
+        box.restart();
+
+        // an error response throws
+        NanosbError err = assertThrows(NanosbError.class, () -> box.wait(java.time.Duration.ofSeconds(1)));
+        assertEquals("not_found", err.code());
     }
 
     /** A tiny scripted NDJSON helper: hello, exec, get-missing. */

@@ -5,7 +5,8 @@ import nanosandbox.SandboxClient
 
 /**
  * Kotlin facade over the Java nanosandbox SDK (`sdk/java`). A stateless
- * protocol client bound to one helper socket: each call dials and re-negotiates
+ * protocol client bound to one helper endpoint (a Unix socket; on Windows the
+ * named pipe the endpoint path maps to, see `nanosandbox.WindowsPipe`): each call dials and re-negotiates
  * a fresh connection, so the client holds only the socket path and the
  * capabilities advertised by the helper's handshake.
  *
@@ -39,6 +40,9 @@ class KotlinClient {
 
     /** Reports whether the helper advertises the given capability. */
     fun supports(cap: String?): Boolean = cap != null && caps.contains(cap)
+
+    /** Returns the protocol version negotiated in `hello` (`1.0.0` or `1.1.0`). */
+    fun protocolVersion(): String = delegate.protocolVersion()
 
     /** Returns the socket path this client is bound to. */
     fun socket(): String = socketPath

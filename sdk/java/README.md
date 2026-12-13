@@ -1,10 +1,11 @@
 # nanosandbox — Java SDK
 
 A **JDK-only** Java 21 protocol client for the nanosandbox helper
-(`nanosb-protocol` v1.0.0). It speaks NDJSON over a Unix stream socket using
-only the JDK (`java.net.UnixDomainSocketAddress`, `java.nio.channels.SocketChannel`,
-`java.util.Base64`) — no third-party runtime dependencies. JUnit 5 is used for
-tests only.
+(`nanosb-protocol` 1.0.0 / 1.1.0). It speaks NDJSON over a Unix stream socket
+on macOS/Linux and over a named pipe on Windows, using only the JDK
+(`java.net.UnixDomainSocketAddress`, `java.nio.channels.SocketChannel`,
+`java.nio.channels.AsynchronousFileChannel`, `java.util.Base64`) — no
+third-party runtime dependencies. JUnit 5 is used for tests only.
 
 The client surface mirrors the Go SDK (`sdk/go/nanosandbox/`) and the driver
 contract in `sdk/conformance/SPEC.md`.
@@ -37,14 +38,26 @@ sdk/java/
 │   ├── Json.java                    # minimal JSON value type + serializer
 │   ├── JsonParser.java              # recursive-descent JSON parser
 │   ├── NanosbError.java             # typed protocol error
-│   ├── Connection.java              # Unix socket + NDJSON framing + hello handshake
+│   ├── Connection.java              # Unix socket / named pipe + NDJSON framing + hello handshake
+│   ├── WindowsPipe.java             # Windows: endpoint path -> pipe name, verified dial
+│   ├── PipeChannel.java             # Windows: overlapped pipe I/O (AsynchronousFileChannel)
+│   ├── PipeIdentity.java            # Windows: pinned server identity check (pipe-identity.ps1)
 │   ├── SandboxClient.java           # stateless client (dial-per-call)
 │   ├── SandboxBuilder.java          # fluent create-spec builder
 │   ├── Sandbox.java                 # lifecycle/exec/attach + verb surface
 │   ├── SandboxFs.java               # fs/volumes/secrets/snapshots verbs
 │   └── SandboxObs.java              # logs/metrics verbs
+├── src/main/resources/nanosandbox/
+│   ├── pipe-identity.ps1            # copy of scripts/sdk/pipe-identity.ps1 (Windows checker)
+│   └── ensure-runtime.ps1           # copy of scripts/sdk/ensure-runtime.ps1 (Windows provisioner)
 ├── src/test/java/nanosandbox/
-│   └── JsonTest.java                # unit tests + fake NDJSON helper
+│   ├── JsonTest.java                # unit tests + fake NDJSON helper (in-process / harness)
+│   ├── HandshakeTest.java           # hello negotiation (1.0.0..1.1.0)
+│   ├── WindowsPipeTest.java         # pipe-name vectors (every OS)
+│   ├── PipeIdentityTest.java        # pinned identity cache + checker protocol
+│   ├── ManagedRuntimeTest.java      # helper/provisioner lookup per OS + script sync
+│   ├── HelperEndpointTest.java      # opt-in: NANOSB_HELPER_SOCKET against a running helper
+│   └── TestHarness.java             # fake helpers served by nanosb-conformance
 └── conformance/
     └── Run.java                     # conformance driver (single-file source launch)
 ```
@@ -181,6 +194,42 @@ pinned to the SDK's release version. Config env: `NANOSB_HOME`, `NANOSB_VERSION`
 (required to download), `NANOSB_RUNTIME_URL`, `NANOSB_OFFLINE`,
 `NANOSB_RUNTIME_SHA256`, and `NANOSB_PROVISIONER`.
 
+## Windows
+
+On Windows 11 x64 the same API works unchanged: an endpoint path
+(`helper.sock`, `rt.socket`, the path `nanosb-conformance` prints) names the
+named pipe `\\.\pipe\nanosb-<h>` (`docs/protocol/protocol.md` §2.1;
+`WindowsPipe.pipeName(path)` computes it on any OS). `Connection`:
+
+- fails with the same `java.net.SocketException` as a missing Unix socket when
+  the endpoint file does not exist;
+- opens the pipe with `AsynchronousFileChannel` (overlapped I/O, so a read on
+  one thread never blocks a write on another), retrying a busy pipe for up to
+  5 s;
+- checks, before writing any byte, that the pipe's server runs as the
+  **current Windows user**. JDK 21 cannot call the Win32 functions for that,
+  so the check runs in the embedded `pipe-identity.ps1` through one Windows
+  PowerShell process started on first use (`powershell.exe -NoProfile
+  -NonInteractive -ExecutionPolicy Bypass -File …`), **once per pipe per
+  process**, kept valid by a *pin* connection that stays open (no data) until
+  the helper goes away. The first connection to a helper costs the PowerShell
+  start (a few hundred ms); later ones do not. A pipe served by another user,
+  or a PowerShell that cannot run (missing, Constrained Language Mode), fails
+  closed with `java.nio.file.AccessDeniedException` naming the pipe.
+
+`ManagedRuntime` on Windows looks for `nanosb-runtime.exe` via
+`NANOSB_RUNTIME_BIN` → `%NANOSB_HOME%\bin` (default
+`%USERPROFILE%\.nanosandbox`) → `PATH` → the repo `target\debug`; when it is
+missing it runs `ensure-runtime.ps1` (`NANOSB_PROVISIONER` → the repo
+`scripts\sdk\ensure-runtime.ps1` → the embedded copy) with the PowerShell
+command line above, which downloads `nanosandbox-runtime-windows-amd64.zip`
+pinned to the SDK version. It serves on `<temp dir>\helper.sock` and
+terminates the helper on `close()`. No administrator rights are needed.
+
+Hello: the SDK offers `protocol_min` 1.0.0 / `protocol_max` 1.1.0 and accepts
+either answer (`SandboxClient.protocolVersion()`); anything else is
+`incompatible_version`.
+
 ## Headless code agents
 
 Run Claude, Codex, or another coding agent in the sandbox instead of Alpine:
@@ -190,10 +239,21 @@ shared example in [`../README.md`](../README.md).
 ## Testing
 
 Unit tests exercise the client against an in-process fake NDJSON helper on a
-temp Unix socket:
+temp Unix socket, and the same scripts served by the `nanosb-conformance`
+harness (`NANOSB_CONFORMANCE_BIN`, default `target/debug/nanosb-conformance`).
+Java has no named-pipe server API, so on Windows the fake helpers are served
+by the harness only (`target\debug\nanosb-conformance.exe`, required there):
 
 ```bash
 mvn -q -f sdk/java/pom.xml test
+```
+
+Against a running helper (any OS; on Windows this exercises the pipe dial and
+the identity check, and prints first- vs second-connect latency):
+
+```bash
+NANOSB_HELPER_SOCKET=/path/to/helper.sock mvn -q -f sdk/java/pom.xml test -Dtest=HelperEndpointTest
+# NANOSB_HELPER_PROTOCOL=1.0.0 for the conformance harness or an older helper
 ```
 
 Conformance driver — runs all 40 scenarios in `sdk/conformance/scenarios/`

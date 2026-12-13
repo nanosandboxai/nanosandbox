@@ -23,6 +23,9 @@ mkdir -p classes
   ../java/src/main/java/nanosandbox/*.java \
   src/nanosandbox/KtJson.java
 
+# Windows checker + provisioner (nanosandbox/*.ps1) ship inside the jar.
+cp -R ../java/src/main/resources/. classes/
+
 "$KOTLINC" -cp classes \
   src/nanosandbox/*.kt \
   conformance/Run.kt \
