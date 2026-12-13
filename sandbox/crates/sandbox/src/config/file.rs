@@ -693,6 +693,30 @@ pub fn find_sandbox_file(dir: &Path) -> Option<std::path::PathBuf> {
     None
 }
 
+/// The sandbox file a `--config` entry names: the entry itself when it is a
+/// file, or the `sandbox.yml`/`sandbox.yaml` inside it when it is a
+/// directory; canonicalized so different spellings of one file compare equal.
+fn resolved_sandbox_file(entry: &Path) -> Option<std::path::PathBuf> {
+    let file = if entry.is_dir() {
+        find_sandbox_file(entry)?
+    } else {
+        entry.to_path_buf()
+    };
+    std::fs::canonicalize(&file).ok()
+}
+
+/// Whether the sandbox file auto-detected in `dir` is already among
+/// `config_paths` (given as files or directories, relative or absolute), so
+/// it is not loaded twice.
+pub fn sandbox_file_listed(config_paths: &[std::path::PathBuf], dir: &Path) -> bool {
+    let Some(found) = resolved_sandbox_file(dir) else {
+        return false;
+    };
+    config_paths
+        .iter()
+        .any(|p| resolved_sandbox_file(p).as_deref() == Some(found.as_path()))
+}
+
 /// Load a sandbox config file, parse it, expand env vars, and resolve
 /// into a list of (sandbox_key, AgentSandboxConfig) pairs.
 pub fn load_sandbox_file(path: &Path) -> Result<Vec<(String, AgentSandboxConfig)>, String> {
@@ -2330,6 +2354,44 @@ sandboxes:
         assert_eq!(
             c.sandbox.project.as_ref().unwrap().path,
             Path::new(r"E:\code\my repo")
+        );
+    }
+
+    /// `--config sandbox.yml` run from the directory that holds it names the
+    /// same file the CWD auto-detection finds, however it is spelled.
+    #[test]
+    fn sandbox_file_listed_matches_the_same_file_however_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sandbox.yml");
+        std::fs::write(&file, "sandboxes: {}\n").unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let other_file = other.path().join("sandbox.yml");
+        std::fs::write(&other_file, "sandboxes: {}\n").unwrap();
+
+        // A different spelling of the same file (as `--config` may give it).
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let respelled = dir.path().join("sub").join("..").join("sandbox.yml");
+        assert!(
+            sandbox_file_listed(&[respelled], dir.path()),
+            "respelled path"
+        );
+        assert!(
+            sandbox_file_listed(std::slice::from_ref(&file), dir.path()),
+            "absolute file"
+        );
+        assert!(
+            sandbox_file_listed(&[dir.path().to_path_buf()], dir.path()),
+            "the directory"
+        );
+        assert!(
+            !sandbox_file_listed(&[other_file], dir.path()),
+            "another file"
+        );
+        assert!(!sandbox_file_listed(&[], dir.path()), "nothing listed");
+        let empty = tempfile::tempdir().unwrap();
+        assert!(
+            !sandbox_file_listed(&[file], empty.path()),
+            "no sandbox file in dir"
         );
     }
 }

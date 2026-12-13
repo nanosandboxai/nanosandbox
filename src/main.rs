@@ -583,7 +583,9 @@ mod cli {
 
                 // Auto-detect sandbox.yml in CWD.
                 let cwd = std::env::current_dir()?;
-                if sandbox::find_sandbox_file(&cwd).is_some() && !config_paths.contains(&cwd) {
+                if sandbox::find_sandbox_file(&cwd).is_some()
+                    && !sandbox::sandbox_file_listed(&config_paths, &cwd)
+                {
                     config_paths.insert(0, cwd.clone());
                 }
 
@@ -591,7 +593,7 @@ mod cli {
                 if let Some(ref project) = cli.project {
                     let project_dir = std::path::PathBuf::from(project);
                     if sandbox::find_sandbox_file(&project_dir).is_some()
-                        && !config_paths.contains(&project_dir)
+                        && !sandbox::sandbox_file_listed(&config_paths, &project_dir)
                     {
                         config_paths.push(project_dir);
                     }
