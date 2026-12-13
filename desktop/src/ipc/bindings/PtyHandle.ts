@@ -6,7 +6,7 @@
 export type PtyHandle = { pane_id: number, 
 /**
  * The display name of the agent this session starts (its pane command,
- * [`PANE_COMMAND_FILE`]); `None` for the plain login shell. Every open
+ * [`PANE_COMMAND_FILE`]); `None` for a shell ([`is_shell`]). Every open
  * starts the command anew, so the WebView waits for this agent to be
  * ready before it shows the terminal ([`session_agent`]).
  */

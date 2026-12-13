@@ -924,9 +924,10 @@ get shorter than 160 px: on a window too short for that, the sheet stops
 shrinking and the window behind it scrolls instead. The sheet's Create sends the
 picks (`NewAgentReq.picks`, entry ids). The sheet has no field for
 `--use-env` key names (its *From this computer's environment* group was
-removed); `NewAgentReq.use_env` is unchanged and a request prefilled with
-names (the palette's `/add --use-env`, Retry of a failed create) still sends
-them. The picker's instant feedback
+removed); `NewAgentReq.use_env` is unchanged. Names reach a create without
+the sheet: the palette's `/add … --use-env KEY` creates directly, and Retry
+of a failed create sends its request again (see *`--use-env` names*
+below). The picker's instant feedback
 mirrors `entry_store::{effective, tick}` in `desktop/src/entry-picks.ts`;
 Rust stays authoritative.
 
@@ -1538,11 +1539,17 @@ repository in <folder> — the sandbox works in the folder directly".
   opened with a prefill (a recent project, a pane's project) starts fresh and
   drops it.
 - **`--use-env` names** (`req.use_env`, unchanged): the sheet has no field
-  for them (the *From this computer's environment* group was removed). A
-  request prefilled with names (the palette's `/add … --use-env KEY`, Retry
-  of a failed create) keeps them: they are in the `/add` line and sent by
-  Create, and a name the app can't find (`env_keys`) blocks Create with a
-  plain line above the buttons (Cancel, or the palette without the name).
+  for them (the *From this computer's environment* group was removed), and
+  nothing in the app opens it with names. The palette's `/add …
+  --use-env KEY` creates directly: a name the app can't find refuses the
+  create ("environment key(s) not found in the app's environment, login
+  shell or secret store: KEY"). **Retry** of a failed create sends the
+  same request, names included, so it is refused the same way until the
+  app finds the key (set it in Settings → Provider keys); otherwise close
+  the pane and create the sandbox again without the name. Retry's refusal
+  says so (`commands::agents::retry_refusal`). A request handed to the
+  sheet with names would still send them, its unfound names listed above
+  the buttons.
 - **The `/add` line** stays copyable when the form holds something `/add` has
   no flag for, and a line under it names what is left out: vCPUs or memory
   other than the agent's own, and secrets & variables picked (or left out)
@@ -1676,29 +1683,49 @@ terminal dropped, `/reconnect` and a pane restored after a relaunch
 (*Reattaching terminal*) each start a new agent process (`claude
 --continue` and the like resume its conversation, not its process). So
 every open waits the same way: `pty_open` answers `PtyHandle.agent` (the
-agent's display name, `commands::pty::session_agent`; `null` for the
-plain login shell `/bin/sh -l`, which shows its terminal as soon as it
-opens), and the pane keeps its start-up view over the terminal: the steps
-of that open, all done (the start-up list, or the loading steps such as
-*Restarting* · *Attaching terminal*), then a last step **Starting
-<agent>** (spinner, its time, and the agent's latest output line as its
-detail, so it visibly moves) with **Show terminal**, which reveals the
-terminal at once. This step is the WebView's (`desktop/src/agent-ready.ts`,
-wired in `nsb-terminal.ts` → `nsb-agent-state` → `nsb-pane.ts`), not a
-`Pane.startup` step: the core's list ends at Attaching terminal.
+agent's display name, `commands::pty::session_agent`; `null` for a shell —
+`sh`, `bash`, `zsh`, `fish` or `dash` with any arguments, such as the
+default `/bin/sh -l` — which shows its terminal as soon as the open
+answers; nothing is shown as starting before the open answers with an
+agent), and the pane keeps its start-up view over the terminal: the steps
+of that open, all done, then a last step **Starting <agent>** (spinner,
+its time, and the agent's latest output line as its detail, so it visibly
+moves) with **Show terminal**, which reveals the terminal at once. A click
+on the view focuses the pane and its terminal. This step is the WebView's
+(`desktop/src/agent-ready.ts`, wired in `nsb-terminal.ts` →
+`nsb-agent-state` → `nsb-pane.ts`), not a `Pane.startup` step: the core's
+list ends at Attaching terminal.
+
+The steps of that open: a create, Start, Retry or Recreate lists its
+start-up list with times. `pty_open` itself first sets the pane back to
+*Attaching terminal* and `Workspace::set_status` drops `Pane.startup` for
+any status but `Error` (`reset_for_open`); the WebView keeps the list it
+had (its attach step running) through that attach and lists it done
+under *Starting <agent>*. The core is unchanged (keeping `startup` across
+the attach in Rust would change `set_status` for every caller). Any other
+open (Restart's reattach, a reconnect, a restored pane) lists its loading
+steps by label, e.g. *Restarting* · *Attaching terminal*. The Playwright
+stub's `pty_open` does the same reset.
 
 The agent is ready, and the terminal shows, when:
 
-1. it enters the alternate screen (`\e[?1049h` / `1047h` / `47h` in its
-   output, or xterm's `buffer.active.type === "alternate"` once this
-   session printed something — Claude Code, Codex, Gemini, OpenCode do once
-   their UI is up);
+1. its output enters the alternate screen (`\e[?1049h`, `1047h` or `47h`,
+   read whole across chunks), or xterm's `buffer.active.type` is
+   `alternate` once this session printed something — the usual sign that a
+   full-screen UI is up;
 2. else, after meaningful output — at least 3 different visible lines (a
    leading spinner frame or bullet ignored, so a redrawn spinner stays one
-   line), or a last line that ends like a prompt (`>` `$` `#` `%` `❯` `›`
-   `»`) — nothing visible for 1.5 s; a lone "Starting background server..."
-   banner is not meaningful however long it sits;
+   line), or a last line that ends like a prompt (`>` `$` `#` `%` `:` `?`,
+   an angle quote, or a yes / no choice such as `(y/N)` / `[Y/n]`) —
+   nothing visible for 1.5 s; or after any visible line, nothing visible
+   for 3 s (an agent that waits for input after a line or two);
 3. else after 90 s, with the terminal as it is.
+
+Lines and escapes split across output chunks are read whole. A spinner
+that keeps redrawing never counts as quiet. The quiet rules can reveal an
+agent that is still starting: three lines of banner and then 1.5 s of
+silence, or one banner line and then 3 s of silence, show the terminal
+mid-start (the session is attached, so the rest of the start draws there).
 
 An agent ready within 300 ms never shows the step (no flash): until then
 the view shows the finished steps only. The session is attached all
@@ -1706,10 +1733,11 @@ along: output is drawn under the view, keystrokes pass through to the
 agent (they are not buffered: the terminal keeps focus if it had it),
 and resizes are sent. An exit or a failed open while waiting shows the
 terminal (its exit line). Headless panes are unchanged (their log view).
-Tests: `tests/agent-ready.test.ts`, `tests/nsb-terminal.test.ts` (create,
-Start, Restart, Recreate, reconnect, restore, Show terminal, no flash, a
-login shell, an exit), Playwright `e2e/agent-ready.spec.ts` (stub
-`window.__NSB_SLOW_AGENT__`: create, Restart, Start).
+Tests: `tests/agent-ready.test.ts`, `tests/nsb-terminal.test.ts` (create
+with the attach reset, Start, Restart, Recreate, reconnect, restore, Show
+terminal, no flash, a login shell and its reconnect, a click, an exit),
+Playwright `e2e/agent-ready.spec.ts` (stub `window.__NSB_SLOW_AGENT__`: a
+spinner, then the alternate screen; create, Restart, Start).
 
 The steps come from the host's `CreateProgress` (`nanosb_host::agent`): the
 create path's own steps, and while booting, the supervisor's boot phase, which

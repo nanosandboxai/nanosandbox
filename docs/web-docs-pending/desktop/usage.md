@@ -288,9 +288,11 @@ to its page and tick it; *Load .env file*, in the **Env file** row under
 the lists, sets an env file (it stays where it is and is read when the
 sandbox starts). The choices are not part of the
 `/add` line. To pass a variable the app already has by name, use the
-palette's `/add … --use-env NAME`: a sheet opened from such a line keeps the
-names (they show in its `/add` line), and a name the app can't find is listed
-above the buttons and Create waits.
+palette's `/add … --use-env NAME`: it creates the sandbox directly, and a
+name the app can't find refuses it. If such a create fails and you choose
+*Retry*, it sends the same names again, so it fails the same way until the
+app finds the key (set it in Settings → Provider keys); otherwise close the
+pane and create the sandbox again without that name.
 
 **Credentials** says whether the agent has a provider key for the model you
 chose: the key it uses and where it comes from (this computer's environment,
@@ -332,7 +334,9 @@ and Attaching terminal, each with how long it took. The list stays centred
 in the pane. Once the terminal is attached, the agent itself still needs a
 moment: the list stays with a last step, *Starting <agent>* (for example
 *Starting Codex*), showing the agent's latest output line, until the agent's
-screen is up; then the terminal shows. *Show terminal* shows it at once.
+screen is up, or until it has been quiet for a moment (so an agent still
+starting may show mid-start); then the terminal shows. *Show terminal*
+shows it at once.
 The same happens every time the agent starts again in a pane: Start,
 Restart, Recreate, Retry, a reconnect, and a pane restored when you reopen
 the app. A shell pane and a headless pane show at once. *Show log* opens the last 40 lines of the sandbox's boot log

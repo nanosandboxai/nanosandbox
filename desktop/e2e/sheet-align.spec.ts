@@ -52,6 +52,7 @@ const one = (b: Box | null | (Box | null)[] | undefined, what: string): Box => {
   return b;
 };
 const all = (b: Box | null | (Box | null)[] | undefined, what: string): Box[] => {
+  // Empty is "not drawn" too.
   if (!Array.isArray(b) || b.length === 0 || b.some((x) => x === null)) throw new Error(`${what} not drawn`);
   return b as Box[];
 };
@@ -148,6 +149,10 @@ for (const width of [1180, 560]) {
     });
     const host = b.host;
     if (!host || !b.file || !b.fileButton) throw new Error("picker not drawn");
+    // Both groups and their tables are drawn (an empty picker must not pass).
+    expect(b.titles).toHaveLength(2);
+    expect(b.buttons).toHaveLength(2);
+    expect(b.tables.length).toBeGreaterThan(0);
     b.titles.forEach((t, i) => {
       const btn = b.buttons[i];
       if (!t || !btn) throw new Error("group title not drawn");

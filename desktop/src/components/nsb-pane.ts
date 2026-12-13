@@ -139,6 +139,8 @@ export class NsbPane extends LitElement {
   agentWait: AgentWait | null = null;
   /** The steps of the last `Loading` (the start-up list, else the loading steps): listed above "Starting <agent>". */
   private stepsBefore: StartupStep[] = [];
+  /** The pane is attaching after its start-up list was dropped by `pty_open`: {@link stepsBefore} still shows it. */
+  private keptStartup = false;
 
   static styles = css`
     ${boxSizing}
@@ -469,7 +471,14 @@ export class NsbPane extends LitElement {
     }
     if (status?.kind === "Loading") {
       const startup = this.pane?.startup;
-      this.stepsBefore = startup ? visibleSteps(startup.steps) : loadingSteps(this.steps, status.step).filter((s) => s.state !== "pending").map((s) => loadingStep(s.label, s.state === "now"));
+      const prevPane = changed.get("pane") as Pane | null | undefined;
+      // pty_open goes back to Attaching terminal without the start-up list
+      // (`reset_for_open`): the list the open just finished stays.
+      const keep = !startup && isAttaching(status) && prevPane?.status.kind === "Loading" && prevPane.startup !== null;
+      if (!keep) this.stepsBefore = startup ? visibleSteps(startup.steps) : loadingSteps(this.steps, status.step).filter((s) => s.state !== "pending").map((s) => loadingStep(s.label, s.state === "now"));
+      this.keptStartup = keep || (this.keptStartup && !startup && isAttaching(status));
+    } else {
+      this.keptStartup = false;
     }
     const prev = changed.get("pane") as Pane | null | undefined;
     const pane = this.pane;
@@ -881,15 +890,25 @@ export class NsbPane extends LitElement {
    * that step shows; an agent ready within 300 ms never shows it).
    */
   private renderAgentWait(wait: AgentWait) {
-    const steps = agentWaitSteps(this.stepsBefore, wait);
-    return html`<div class="loading centred agent-wait" role="status">
+    return this.renderStepList(agentWaitSteps(this.stepsBefore, wait), wait.show);
+  }
+
+  /** A list of start-up steps, centred (the start-up view's layout); `showTerminal`: with *Show terminal*. */
+  private renderStepList(steps: StartupStep[], showTerminal: boolean) {
+    // A click on the view focuses the pane and its terminal (the agent gets the keys).
+    return html`<div class="loading centred agent-wait" role="status" @click=${() => this.focusFromView()}>
       <div class="steps startup ${classMap({ bare: steps.length === 0 })}">
         ${steps.length > 0 ? html`<div class="list">${steps.map((s) => this.renderStartupStep(s))}</div>` : nothing}
-        ${wait.show
+        ${showTerminal
           ? html`<div class="foot"><nsb-button variant="ghost" size="sm" title="Show the terminal now; the agent may still be starting" @click=${() => this.showTerminal()}>Show terminal</nsb-button></div>`
           : nothing}
       </div>
     </div>`;
+  }
+
+  private focusFromView(): void {
+    if (!this.focused) this.act("focus");
+    this.terminal?.focusTerminal();
   }
 
   /** Show terminal: reveal it now, the agent ready or not. */
@@ -900,6 +919,8 @@ export class NsbPane extends LitElement {
 
   private renderSteps(pane: Pane) {
     if (this.agentWait && this.waitingForAgent()) return this.renderAgentWait(this.agentWait);
+    // Attaching after pty_open dropped the start-up list: the list it had, its attach step running.
+    if (this.keptStartup && pane.status.kind === "Loading" && !pane.startup) return this.renderStepList(this.stepsBefore, false);
     if (showsStartup(pane) || showsStateView(pane)) return this.renderStartup(pane);
     if (pane.status.kind !== "Loading") return nothing;
     // The log view is already showing: nothing to wait for.

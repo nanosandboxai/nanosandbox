@@ -184,7 +184,10 @@ until the agent's UI is up) added `pane-agent-sketch.png` /
 `pane-agent-app.png`. The sketch's pane is a single Grid pane, as tall as
 the window; the app's capture is the codex pane of the four-pane grid
 after Start, so its list starts at Checking resources (a Start has no
-clone or prepare step).
+clone or prepare step). The stub's `pty_open` drops `Pane.startup` as the
+core's `reset_for_open` does; the pane keeps the list with its times
+(re-captured `pane-agent-app.png` for it). The app's detail line starts
+with the stub agent's spinner frame.
 
 The sketch is served by `npm --prefix desktop run dev` at
 http://localhost:1420/design/sketches/index.html (keys 1–9 switch screens, in

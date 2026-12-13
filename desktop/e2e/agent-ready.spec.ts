@@ -24,7 +24,7 @@ const bufferText = (pane: Locator) => pane.locator("nsb-terminal").evaluate((el)
 async function waitsForTheAgent(pane: Locator, label: string): Promise<void> {
   const step = pane.locator('.loading .st[data-step="agent-ready"]');
   await expect(step).toContainText(`Starting ${label}`, { timeout: 10_000 });
-  await expect(step.locator(".det")).toHaveText("Starting background server...");
+  await expect(step.locator(".det")).toContainText("Starting background server...");
   await expect(pane.locator(".loading").getByRole("button", { name: "Show terminal" })).toBeVisible();
   // The session is attached meanwhile: the banner is already in the terminal.
   await expect.poll(() => bufferText(pane)).toContain("Starting background server...");
@@ -44,6 +44,8 @@ test("create_shows_starting_the_agent_until_its_ui_is_up", async ({ page }) => {
   const step = pane.locator('.loading .st[data-step="agent-ready"]');
   await expect(step).toBeVisible({ timeout: 10_000 });
   await expect(pane.locator(".loading .st").filter({ hasText: "Attaching terminal" })).toHaveClass(/done/);
+  // The create's steps keep their times, though pty_open dropped the list (reset_for_open).
+  await expect(pane.locator(".loading .st").filter({ hasText: "Guest boot" }).locator(".t")).toHaveText(/\d+\.\d s/);
   await waitsForTheAgent(pane, "Codex");
 });
 
@@ -69,7 +71,7 @@ test("start_shows_starting_the_agent_and_show_terminal_reveals_it", async ({ pag
   await view.getByRole("button", { name: "Start" }).click();
   const step = pane.locator('.loading .st[data-step="agent-ready"]');
   await expect(step).toContainText("Starting Codex", { timeout: 10_000 });
-  await expect(step.locator(".det")).toHaveText("Starting background server...");
+  await expect(step.locator(".det")).toContainText("Starting background server...");
   // Show terminal: the terminal at once, the agent still starting.
   await pane.locator(".loading").getByRole("button", { name: "Show terminal" }).click();
   await expect(pane.locator(".loading")).toHaveCount(0);

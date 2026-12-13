@@ -394,12 +394,15 @@ export class NsbTerminal extends LitElement {
     await this.open();
   }
 
-  /** A new session opens: whatever it runs is not ready until the open says (an agent: until it is). */
+  /**
+   * A new session opens: its output is read from the start, but nothing is
+   * said to be starting until the open answers with an agent (a shell then
+   * never shows the start-up view).
+   */
   private beginReadiness(): void {
     this.stopReadyTimer();
     this.readiness = new AgentReadiness();
     this.agentName = "";
-    this.sendAgentState();
   }
 
   /** The session runs `agent`: its clock starts; readiness is checked on output and every {@link READY_POLL_MS}. */
@@ -439,7 +442,7 @@ export class NsbTerminal extends LitElement {
   private sendAgentState(): void {
     const r = this.readiness;
     const now = Date.now();
-    const wait: AgentWait | null = r ? { agent: this.agentName, startedMs: r.startedAt ?? now, detail: r.detail, show: this.agentName !== "" && r.showStep(now) } : null;
+    const wait: AgentWait | null = r && this.agentName !== "" ? { agent: this.agentName, startedMs: r.startedAt ?? now, detail: r.detail, show: r.showStep(now) } : null;
     const key = wait ? JSON.stringify(wait) : "ready";
     if (key === this.lastAgentState) return;
     this.lastAgentState = key;

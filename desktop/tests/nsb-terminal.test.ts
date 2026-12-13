@@ -712,7 +712,7 @@ describe("the agent is ready before its terminal shows", () => {
   const opensOf = (sandbox: string) => ipc.opened.filter((o) => o.sandbox === sandbox).length;
 
   /** The session opened (`opens` in all): the pane connects, the agent starts, then enters its full-screen UI. */
-  async function agentStarts(el: InstanceType<typeof NsbPane>, sandbox: string, opens: number): Promise<void> {
+  async function agentStarts(el: InstanceType<typeof NsbPane>, sandbox: string, opens: number, during?: () => void): Promise<void> {
     await vi.waitFor(() => expect(opensOf(sandbox)).toBe(opens));
     el.pane = { ...el.pane!, status: { kind: "Connected" }, startup: null };
     await el.updateComplete;
@@ -721,6 +721,7 @@ describe("the agent is ready before its terminal shows", () => {
     expect(overlay(el)).not.toBeNull();
     expect(agentStep(el)?.textContent).toContain("Starting Codex");
     await vi.waitFor(() => expect(agentStep(el)?.textContent).toContain("Starting background server..."));
+    during?.();
     // The session is attached the whole time: keystrokes pass through.
     const before = ipc.inputs.length;
     lastTerm().dataHandler?.("y");
@@ -765,6 +766,12 @@ describe("the agent is ready before its terminal shows", () => {
     el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" }, startup: startupAt(["guest", "attach"], 1) };
     await el.updateComplete;
     await vi.waitFor(() => expect(opensOf("codex-create")).toBe(1));
+    // As pty_open does (reset_for_open): Attaching terminal again, its start-up list dropped.
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" }, startup: null };
+    await el.updateComplete;
+    // Meanwhile the list it had stays, its attach step running (not the bare loading labels).
+    expect(el.shadowRoot?.querySelector(".startup .st.now span")?.textContent).toBe("Attaching terminal");
+    expect(el.shadowRoot?.querySelector(".startup .st .t")?.textContent).toBe("0.5 s");
     el.pane = { ...el.pane!, status: { kind: "Connected" }, startup: null };
     await el.updateComplete;
     // The steps of the create stay, all done, then the agent's own step.
@@ -772,6 +779,8 @@ describe("the agent is ready before its terminal shows", () => {
     const labels = [...(el.shadowRoot?.querySelectorAll(".st") ?? [])].map((s) => s.querySelector("span")?.textContent);
     expect(labels).toEqual(["Step guest", "Attaching terminal", "Starting Codex"]);
     expect(el.shadowRoot?.querySelectorAll(".st.done")).toHaveLength(2);
+    // With their times (the create's list, not the attach's bare labels).
+    expect(el.shadowRoot?.querySelector(".st .t")?.textContent).toBe("0.5 s");
     feed(enc.encode("\x1b[?1049h"));
     await vi.waitFor(() => expect(overlay(el)).toBeNull());
   });
@@ -793,8 +802,16 @@ describe("the agent is ready before its terminal shows", () => {
     await el.updateComplete;
     el.pane = { ...el.pane!, status: { kind: "Loading", step: "Attaching terminal" } };
     await el.updateComplete;
-    await agentStarts(el, "codex-restart", 2);
     // The steps before it: the restart and the attach, done.
+    await agentStarts(el, "codex-restart", 2, () => {
+      const steps = [...(el.shadowRoot?.querySelectorAll(".st") ?? [])].map((s) => [s.querySelector("span")?.textContent, s.classList.contains("done")]);
+      expect(steps).toEqual([
+        ["Restarting", true],
+        ["Attaching terminal", true],
+        ["Starting Codex", false]
+      ]);
+    });
+    // The new run started on a clean terminal.
     expect(writtenText()).toContain("\x1bc");
   });
 
@@ -857,6 +874,35 @@ describe("the agent is ready before its terminal shows", () => {
     expect(overlay(el)).toBeNull();
     await new Promise((r) => setTimeout(r, 400));
     expect(agentStep(el)).toBeNull();
+  });
+
+  it("a_login_shell_reconnect_never_shows_the_overlay", async () => {
+    ipc.agent = null;
+    const el = mountAt("shell-b", { kind: "Connected" });
+    await vi.waitFor(() => expect(opensOf("shell-b")).toBe(1));
+    let release = () => {};
+    ipc.gate = new Promise<void>((r) => (release = r));
+    const reconnect = el.reconnect();
+    await tick();
+    await el.updateComplete;
+    // The open has not answered: nothing says an agent starts.
+    expect(overlay(el)).toBeNull();
+    release();
+    ipc.gate = null;
+    await reconnect;
+    await el.updateComplete;
+    expect(overlay(el)).toBeNull();
+  });
+
+  it("clicking_the_starting_view_focuses_the_pane", async () => {
+    const el = mountAt("codex-click", { kind: "Connected" });
+    await vi.waitFor(() => expect(agentStep(el)).not.toBeNull(), { timeout: 2000 });
+    const actions: string[] = [];
+    el.addEventListener("nsb-pane-action", (e) => actions.push((e as CustomEvent<{ action: string }>).detail.action));
+    (overlay(el) as HTMLElement).click();
+    expect(actions).toContain("focus");
+    feed(enc.encode("\x1b[?1049h"));
+    await vi.waitFor(() => expect(overlay(el)).toBeNull());
   });
 
   it("an_agent_that_exits_while_starting_shows_its_terminal", async () => {

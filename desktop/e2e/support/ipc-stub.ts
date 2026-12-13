@@ -695,13 +695,19 @@ class StubBackend {
     }
   }
 
+  /**
+   * `pty_open`, in the core's order: the pane goes back to Attaching terminal
+   * with its start-up list dropped (`reset_for_open`: `set_status` clears
+   * `startup` for any status but Error), the session opens, and the pane
+   * connects.
+   */
   private ptyOpen(paneId: number, channel: unknown): { pane_id: number; agent: string | null } {
-    const slow = window.__NSB_SLOW_AGENT__;
     const p = this.snap.panes.find((x) => x.id === paneId);
-    if (slow !== undefined && p && p.agent && p.mode === "Interactive") return this.slowAgent(paneId, channel, p.agent, slow);
+    if (p) void this.updatePane(paneId, { status: { kind: "Loading", step: "Attaching terminal" }, startup: null });
     const created = this.creating.delete(paneId);
-    // A created pane's terminal attaches: the pane connects (as the PTY bridge does).
-    if (created) setTimeout(() => void this.updatePane(paneId, { status: { kind: "Connected" }, startup: null }), 100);
+    if (p) setTimeout(() => void this.updatePane(paneId, { status: { kind: "Connected" }, startup: null }), 100);
+    const slow = window.__NSB_SLOW_AGENT__;
+    if (slow !== undefined && p && p.agent && p.mode === "Interactive") return this.slowAgent(paneId, channel, p.agent, slow);
     const out = created ? "\x1b[38;2;143;137;153mnanosb-e2e: agent ready\x1b[0m\r\n" : paneId === 1 && this.screen === "pal" ? `${OUTPUT[1]}${SIGN_IN}` : OUTPUT[paneId];
     const ch = channelId(channel);
     if (out && ch !== null) {
@@ -711,18 +717,25 @@ class StubBackend {
     return { pane_id: paneId, agent: null };
   }
 
-  /** {@link Window.__NSB_SLOW_AGENT__}: the agent prints its banner, then enters its full-screen UI after `ms`. */
+  /**
+   * {@link Window.__NSB_SLOW_AGENT__}: the agent prints its banner with a
+   * spinner (redrawn every 400 ms, so never quiet), then enters its
+   * full-screen UI after `ms`.
+   */
   private slowAgent(paneId: number, channel: unknown, agent: string, ms: number): { pane_id: number; agent: string | null } {
-    const created = this.creating.delete(paneId);
-    if (created) setTimeout(() => void this.updatePane(paneId, { status: { kind: "Connected" }, startup: null }), 100);
-    // A reattach after a restart (not a create) connects the same way.
-    else setTimeout(() => void this.updatePane(paneId, { status: { kind: "Connected" } }), 100);
     const label = CATALOG.find((a) => a.name === agent)?.label ?? agent;
     const ch = channelId(channel);
     if (ch !== null) {
-      const send = (index: number, text: string) => internals().runCallback(ch, { index, message: new TextEncoder().encode(text).buffer });
-      setTimeout(() => send(0, "Starting background server...\r\n"), 20);
-      setTimeout(() => send(1, `\x1b[?1049h\x1b[2J\x1b[H${label}: agent ready`), ms);
+      let index = 0;
+      const send = (text: string) => internals().runCallback(ch, { index: index++, message: new TextEncoder().encode(text).buffer });
+      const frames = ["⠋", "⠙", "⠹", "⠸"];
+      let n = 0;
+      setTimeout(() => send(`${frames[0]} Starting background server...`), 20);
+      const spin = setInterval(() => send(`\r${frames[++n % frames.length]} Starting background server...`), 400);
+      setTimeout(() => {
+        clearInterval(spin);
+        send(`\x1b[?1049h\x1b[2J\x1b[H${label}: agent ready`);
+      }, ms);
     }
     return { pane_id: paneId, agent: label };
   }
