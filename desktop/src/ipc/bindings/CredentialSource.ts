@@ -3,4 +3,4 @@
 /**
  * Where a credential key's value comes from (names only, never a value).
  */
-export type CredentialSource = "environment" | "login_shell" | "stored" | "sandbox";
+export type CredentialSource = "environment" | "login_shell" | "stored" | "sandbox" | "default";

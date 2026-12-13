@@ -120,8 +120,13 @@ describe("credentials row", () => {
     expect(credentialState(undefined, false)).toEqual({ kind: "unknown" });
     // Found for the agent, but Rust refuses for this model: the refusal wins.
     const k = (key: string, source: CredentialStatus["keys"][number]["source"]) => ({ key, source });
-    expect(credentialState(st({ keys: [k("OPENAI_API_KEY", null)], missing: "no key" }), false)).toEqual({ kind: "missing", keys: ["OPENAI_API_KEY"] });
-    expect(credentialState(st({ keys: [k("A", null)], missing: "no key", store_problem: "bad" }), false)).toEqual({ kind: "store", problem: "bad" });
+    expect(credentialState(st({ keys: [k("OPENAI_API_KEY", null)], missing: "no key" }), false)).toEqual({ kind: "missing", keys: ["OPENAI_API_KEY"], store: null });
+    // The refusal wins over the store problem (which it then also names);
+    // a found key or a model with no key is not replaced by it.
+    expect(credentialState(st({ keys: [k("A", null)], missing: "no key", store_problem: "bad" }), false)).toEqual({ kind: "missing", keys: ["A"], store: "bad" });
+    expect(credentialState(st({ keys: [k("A", "environment")], store_problem: "bad" }), false)).toEqual({ kind: "found", keys: [k("A", "environment")] });
+    expect(credentialState(st({ store_problem: "bad" }), false)).toEqual({ kind: "none" });
+    expect(credentialState(st({ keys: [k("A", null)], sign_in: true, store_problem: "bad" }), false)).toEqual({ kind: "store", problem: "bad" });
     expect(credentialState(st(), false)).toEqual({ kind: "none" });
     expect(credentialState(st({ keys: [k("A", "login_shell"), k("B", null)] }), false)).toEqual({ kind: "found", keys: [k("A", "login_shell")] });
     expect(credentialState(st({ keys: [k("A", null)], sign_in: true }), false)).toEqual({ kind: "sign-in" });

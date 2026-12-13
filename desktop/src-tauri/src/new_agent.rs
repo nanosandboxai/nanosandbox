@@ -317,8 +317,10 @@ pub enum CredentialSource {
     LoginShell,
     /// The app's encrypted secret store (Settings → Provider keys).
     Stored,
-    /// This sandbox's own variables: a Secrets / Environment entry or its env file.
+    /// This sandbox's own variables: an entry it picks or its env file.
     Sandbox,
+    /// A default entry on the Secrets / Environment page (every sandbox gets it).
+    Default,
 }
 
 /// One key that credentials the agent with its model, and where it is found.
@@ -368,15 +370,30 @@ pub fn credential_status(
     let env = agent_env(&r, host, custom, layers).ok()?;
     let agent = r.agent.trim();
     let model = r.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    // The env file's names (it read above, or was left out).
+    let file_keys: Vec<String> = r
+        .env_file
+        .as_deref()
+        .and_then(|f| crate::env_vars::read_env_file(f).ok())
+        .map(|p| p.vars.into_iter().map(|(_, k, _)| k).collect())
+        .unwrap_or_default();
+    // Where each key's value comes from, in `agent_env`'s order (later wins):
+    // defaults < the key resolver < the env file < picks < --use-env.
     let keys = credential_keys(agent, model)
         .into_iter()
         .map(|key| {
             let source = if !env.contains_key(&key) {
                 None
-            } else if layers.sandbox.iter().any(|(k, _)| *k == key) {
-                Some(CredentialSource::Sandbox)
-            } else {
+            } else if r.use_env.contains(&key) {
                 source(&key).or(Some(CredentialSource::Sandbox))
+            } else if layers.sandbox.iter().any(|(k, _)| *k == key) || file_keys.contains(&key) {
+                Some(CredentialSource::Sandbox)
+            } else if let Some(s) = source(&key).filter(|_| host(&key).is_some()) {
+                Some(s)
+            } else if layers.app.iter().any(|(k, _)| *k == key) {
+                Some(CredentialSource::Default)
+            } else {
+                Some(CredentialSource::Sandbox)
             };
             CredentialKey { key, source }
         })
@@ -387,6 +404,27 @@ pub fn credential_status(
         missing: missing_credentials(agent, model, r.headless(), &env),
         store_problem,
     })
+}
+
+/// The Credentials row when the sandbox's entries can't be resolved but the
+/// secret store can't be read either: the keys that apply (none found) and
+/// the store's problem, so the row says why rather than nothing.
+pub fn credential_status_unresolved(req: &NewAgentReq, store_problem: String) -> CredentialStatus {
+    let agent = req.agent.trim();
+    let model = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty());
+    CredentialStatus {
+        keys: credential_keys(agent, model)
+            .into_iter()
+            .map(|key| CredentialKey { key, source: None })
+            .collect(),
+        sign_in: !req.headless() && INTERACTIVE_SIGN_IN_AGENTS.contains(&agent),
+        missing: None,
+        store_problem: Some(store_problem),
+    }
 }
 
 /// The sheet's credentials check: what Create would answer for `req`, or
@@ -2032,6 +2070,51 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.store_problem.as_deref(), Some("bad key file"));
+        // A default entry on the Secrets / Environment page is not the sandbox's own.
+        let default = EnvLayers {
+            app: vec![("ANTHROPIC_API_KEY".into(), "sk".into())],
+            sandbox: Vec::new(),
+        };
+        let s = credential_status(&claude, &no_env, &[], &default, &src, None).unwrap();
+        assert_eq!(s.keys[0].source, Some(CredentialSource::Default));
+        // An env file of the sandbox's own.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join(".env");
+        std::fs::write(&file, "ANTHROPIC_API_KEY=sk\n").expect("write");
+        let with_file = NewAgentReq {
+            env_file: Some(file),
+            ..claude.clone()
+        };
+        let s = credential_status(
+            &with_file,
+            &anthropic,
+            &[],
+            &EnvLayers::default(),
+            &src,
+            None,
+        )
+        .unwrap();
+        assert_eq!(s.keys[0].source, Some(CredentialSource::Sandbox));
+    }
+
+    #[test]
+    fn an_unreadable_store_is_said_even_when_the_entries_cant_be_resolved() {
+        let headless = NewAgentReq {
+            model: Some("openai/gpt-5".into()),
+            headless_prompt: Some("go".into()),
+            ..req("opencode")
+        };
+        let s = credential_status_unresolved(&headless, "bad key file".into());
+        assert_eq!(
+            s.keys,
+            vec![CredentialKey {
+                key: "OPENAI_API_KEY".into(),
+                source: None
+            }]
+        );
+        assert_eq!(s.store_problem.as_deref(), Some("bad key file"));
+        assert_eq!(s.missing, None);
+        assert!(!s.sign_in);
     }
 
     #[test]

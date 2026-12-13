@@ -14,9 +14,10 @@ use crate::env_vars;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::keys::KeySource;
 use crate::new_agent::{
-    check_new, create_check, credential_status, first_step, name_taken, prepare_with, run_create,
-    CheckContext, CheckField, CheckMessage, CreateCheck, CreateEnv, CredentialSource, EnvLayers,
-    FreeResources, NewAgentReq, Prepared, INTERACTIVE_SIGN_IN_AGENTS,
+    check_new, create_check, credential_status, credential_status_unresolved, first_step,
+    name_taken, prepare_with, run_create, CheckContext, CheckField, CheckMessage, CreateCheck,
+    CreateEnv, CredentialSource, EnvLayers, FreeResources, NewAgentReq, Prepared,
+    INTERACTIVE_SIGN_IN_AGENTS,
 };
 use crate::persist::{desktop_dir, RECENT_FILE};
 use crate::recent::{self, RecentProject};
@@ -499,8 +500,9 @@ pub async fn agent_check(app: AppHandle, req: NewAgentReq) -> Result<CreateCheck
         // The Credentials row and Create's refusal for missing credentials,
         // resolved for the agent, its model and the mode. Values stay in
         // Rust; picks the stores can't resolve have their own message.
-        if let Ok(layers) = env_layers(&app, &req.picks) {
-            let keys = app.state::<super::keys::Keys>().inner().clone();
+        let keys = app.state::<super::keys::Keys>().inner().clone();
+        let store_problem = keys.store_problem();
+        let creds = env_layers(&app, &req.picks).ok().and_then(|layers| {
             let lookup = keys.lookup();
             let status = keys.status();
             let source = |k: &str| match status.source(k) {
@@ -509,23 +511,25 @@ pub async fn agent_check(app: AppHandle, req: NewAgentReq) -> Result<CreateCheck
                 KeySource::Stored => Some(CredentialSource::Stored),
                 KeySource::Missing => None,
             };
-            if let Some(creds) = credential_status(
+            credential_status(
                 &req,
                 &|k: &str| lookup.value(k),
                 &keys.custom(),
                 &layers,
                 &source,
-                keys.store_problem(),
-            ) {
-                if let Some(message) = creds.missing.clone() {
-                    check.errors.push(CheckMessage {
-                        field: CheckField::Credentials,
-                        message,
-                    });
-                }
-                check.credentials = Some(creds);
-            }
+                store_problem.clone(),
+            )
+        });
+        if let Some(message) = creds.as_ref().and_then(|c| c.missing.clone()) {
+            check.errors.push(CheckMessage {
+                field: CheckField::Credentials,
+                message,
+            });
         }
+        // The entries can't be resolved (often because the secret store
+        // can't be read): the row still says why.
+        check.credentials =
+            creds.or_else(|| store_problem.map(|p| credential_status_unresolved(&req, p)));
         Ok(check)
     })
     .await

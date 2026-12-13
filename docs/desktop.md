@@ -1508,21 +1508,28 @@ repository in <folder> — the sandbox works in the folder directly".
   OAuth-only model needs none; each key with where it is found, names only;
   whether the agent signs in in an interactive terminal; Create's refusal;
   why the secret store can't be read). The row renders only that
-  (`credentialState` in `desktop/src/new-agent.ts`), and the refusal wins:
-  "Checking…" right after the agent, model or mode changes and on opening
-  (the last answer is dropped; Create waits); the store can't be read → "The
-  secret store can't be read: <why>. Saved keys show as missing until it is
-  fixed or reset." with **Open Provider keys**; Create would refuse → an
-  error box "Needs one of: <the model's keys>" with **Open Provider keys**
-  and Create blocked with Create's own message; no key applies → "This agent
+  (`credentialState` in `desktop/src/new-agent.ts`), in this order:
+  "Checking…" right after the agent, model or mode changes (also when the
+  catalog changes the model) and on opening (the last answer is dropped;
+  Create and ⌘↵ wait; an answer that takes over 10 s is given up on and the
+  row says "Checked again when you create the sandbox."); Create would
+  refuse → an error box "Needs one of: <the model's keys>" (plus "The secret
+  store can't be read: <why>." when it can't) with **Open Provider keys** and
+  Create blocked with Create's own message; no key applies → "This agent
   needs no provider key with this model."; keys found → "Uses <KEY>" and its
   source: "from this computer's environment", "from your login shell",
   "saved in the app (Settings → Provider keys)", "from this sandbox's
-  variables or env file"; none found, an agent that signs in → "No key set.
-  You sign in, or set a key, inside the terminal.". **Open Provider keys**
-  shows Settings (which replaces the sheet) and keeps the form
-  (`nsb-keep-sheet`): the next New sandbox in this app session starts from
-  it.
+  variables or env file" (an entry it picks, its env file), "from a default
+  on the Secrets / Environment page"; none found and the store can't be read
+  → "The secret store can't be read: <why>. Saved keys show as missing until
+  it is fixed or reset." (also when the sandbox's entries can't be resolved:
+  `credential_status_unresolved`); none found, an agent that signs in → "No
+  key set. You sign in, or set a key, inside the terminal.". **Open Provider
+  keys** shows Settings (which replaces the sheet) and keeps the form
+  (`nsb-keep-sheet`, in Headless with the Interactive permission choice): the
+  next plain New sandbox in this app session starts from it; a New sandbox
+  opened with a prefill (a recent project, a pane's project) starts fresh and
+  drops it.
 - **From this computer's environment** (`--use-env`, `req.use_env`
   unchanged): a group under Secrets and Environment in the picker, "Passes a
   variable the app already has, by name.", a kit combobox *Variable name*

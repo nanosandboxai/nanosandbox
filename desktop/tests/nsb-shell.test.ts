@@ -637,9 +637,22 @@ describe("nsb-shell", () => {
     openSettings("keys");
     await vi.waitFor(() => expect(el.view).toBe("settings"));
     expect(el.sheet).toBeNull();
-    // The next New sandbox starts from it, once.
+    // The next plain New sandbox starts from it, once.
     el.openSheet();
     expect(el.sheet).toEqual(kept);
+    el.sheet = null;
+    el.openSheet();
+    expect(el.sheet).toEqual({ project: "/Users/me/code/app" });
+    el.sheet = null;
+    // A New sandbox opened with a prefill (a recent project) never gets the
+    // kept form, and the kept form is dropped.
+    el.shadowRoot?.querySelector("nsb-new-agent");
+    el.openSheet();
+    el.shadowRoot && (await el.updateComplete);
+    el.shadowRoot?.querySelector("nsb-new-agent")?.dispatchEvent(new CustomEvent("nsb-keep-sheet", { detail: kept, bubbles: true, composed: true }));
+    el.sheet = null;
+    el.openSheet({ project: "/Users/me/code/other" });
+    expect(el.sheet).toEqual({ project: "/Users/me/code/other" });
     el.sheet = null;
     el.openSheet();
     expect(el.sheet).toEqual({ project: "/Users/me/code/app" });

@@ -442,11 +442,13 @@ export class NsbShell extends LitElement {
    */
   openSheet(prefill: Partial<NewAgentReq> = {}): void {
     this.palette = null;
-    // The form New sandbox left for Settings → Provider keys comes back once.
+    // The form New sandbox left for Settings → Provider keys comes back
+    // once, only for the next plain New sandbox: one opened with a prefill
+    // (a recent project, a pane's project) starts fresh and drops it.
     const kept = this.keptSheet;
     this.keptSheet = null;
-    if (kept) {
-      this.sheet = { ...kept, ...prefill };
+    if (kept && Object.keys(prefill).length === 0) {
+      this.sheet = kept;
       return;
     }
     const lastUsed = settings().defaults.project === "last_used" ? (this.focusProject ?? this.recentEntries[0]?.path ?? null) : null;

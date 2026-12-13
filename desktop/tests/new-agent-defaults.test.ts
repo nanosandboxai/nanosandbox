@@ -6,7 +6,8 @@ import type { SandboxDefaults } from "../src/ipc/bindings/SandboxDefaults";
 import type { RuntimeFiles } from "../src/ipc/bindings/RuntimeFiles";
 import { clearIpc, ipcCalls, stubIpc } from "./support/ipc";
 import "../src/components/nsb-new-agent";
-import type { NsbNewAgent } from "../src/components/nsb-new-agent";
+import { NsbNewAgent as NsbNewAgentClass } from "../src/components/nsb-new-agent";
+import type { NewAgentReq } from "../src/ipc/bindings/NewAgentReq";
 import { defaultSettings } from "../src/settings";
 import type { NsbSegmented } from "@nanosandbox/ui/segmented";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
@@ -19,7 +20,7 @@ import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import type { CreateCheck } from "../src/ipc/bindings/CreateCheck";
 import type { CredentialStatus } from "../src/ipc/bindings/CredentialStatus";
 
-type El = InstanceType<typeof NsbNewAgent>;
+type El = NsbNewAgentClass;
 
 const opt = (name: string, models: string[], cpus: number, memory_mb: number): AgentOption => ({
   name,
@@ -51,6 +52,8 @@ const created: { req: Record<string, unknown> | null } = { req: null };
 /** What `agent_check` answers (nothing to say by default), and which keys `env_keys` finds. */
 let check: CreateCheck = { errors: [], notes: [] };
 let foundKeys: string[] = [];
+/** `agent_check` never answers. */
+let hang = false;
 
 /** What `runtime_files` answers (no problem by default). */
 let files: RuntimeFiles = { problems: [], fix: "", can_repair: false };
@@ -62,7 +65,7 @@ async function mount(d: SandboxDefaults | null, initial = {}, status: (project: 
     agent_add_command: () => "/add",
     project_status: (args) => status(String(args.project)),
     env_keys: (args) => (args.keys as string[]).map((key) => ({ key, configured: foundKeys.includes(key) })),
-    agent_check: () => check,
+    agent_check: () => (hang ? new Promise(() => {}) : check),
     store_list: (args) => ({ entries: stores[String(args.kind)] ?? [], store: "encrypted secret store" }),
     agent_create: (args) => {
       created.req = args.req as Record<string, unknown>;
@@ -407,6 +410,7 @@ describe("environment picker", () => {
         await picker()?.updateComplete;
       }
       expect(el.req.picks).toEqual({ picked: ["s2"], excluded: ["e1"] });
+      await vi.waitFor(() => expect(el.checking).toBe(false));
       await el.submit();
       expect(created.req?.picks).toEqual({ picked: ["s2"], excluded: ["e1"] });
       // Ids only: no `env` list and no value crosses to Rust.
@@ -710,7 +714,8 @@ describe("credentials and the environment group (phase 2)", () => {
     for (const [source, words] of [
       ["login_shell", "from your login shell"],
       ["stored", "saved in the app (Settings → Provider keys)"],
-      ["sandbox", "from this sandbox's variables or env file"]
+      ["sandbox", "from this sandbox's variables or env file"],
+      ["default", "from a default on the Secrets / Environment page"]
     ] as const) {
       await answer(el, { errors: [], notes: [], credentials: status({ keys: [{ key: "OPENAI_API_KEY", source }] }) });
       expect(creds(el)).toBe(`Uses OPENAI_API_KEY ${words}`);
@@ -751,8 +756,12 @@ describe("credentials and the environment group (phase 2)", () => {
     await answer(el, { errors: [], notes: [], credentials: status() });
     expect(creds(el)).toBe("This agent needs no provider key with this model.");
     await answer(el, { errors: [{ field: "credentials", message: MISSING }], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: null }], missing: MISSING, store_problem: "the key file is missing" }) });
+    // The refusal wins and names the store problem too.
+    expect(creds(el)).toContain("Needs one of: ANTHROPIC_API_KEY");
     expect(creds(el)).toContain("The secret store can't be read: the key file is missing.");
-    expect(creds(el)).not.toContain("Needs one of");
+    // No key found and none refused: the store problem is the reason.
+    await answer(el, { errors: [], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: null }], sign_in: true, store_problem: "the key file is missing" }) });
+    expect(creds(el)).toContain("The secret store can't be read: the key file is missing.");
   });
 
   it("an_agent_or_mode_switch_shows_checking_and_create_waits_no_stale_answer", async () => {
@@ -891,6 +900,64 @@ describe("review fixes", () => {
     picker?.dispatchEvent(new CustomEvent("change", { detail: { value: "GITHUB_TOKEN" } }));
     await el.updateComplete;
     expect(el.req.picks).toEqual({ picked: [], excluded: [] });
+  });
+});
+
+describe("review fixes, round 2", () => {
+  const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
+  const creds = (el: El) => (q(el, ".creds")?.textContent ?? "").replace(/\s+/g, " ").trim();
+
+  it("cmd_enter_waits_while_checking", async () => {
+    Object.assign(created, { req: null });
+    const el = await mount(defaults());
+    expect(el.checking).toBe(true);
+    await el.submit();
+    expect(created.req).toBeNull();
+    await vi.waitFor(() => expect(el.checking).toBe(false));
+    await el.submit();
+    expect(created.req).not.toBeNull();
+  });
+
+  it("a_hung_check_gives_up_and_lets_create_through", async () => {
+    const before = NsbNewAgentClass.checkTimeoutMs;
+    NsbNewAgentClass.checkTimeoutMs = 60;
+    try {
+      const el = await mount(defaults());
+      hang = true;
+      q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
+      expect(el.checking).toBe(true);
+      await vi.waitFor(() => expect(el.checking).toBe(false), { timeout: 2000 });
+      await el.updateComplete;
+      expect(creds(el)).toBe("Checked again when you create the sandbox.");
+    } finally {
+      hang = false;
+      NsbNewAgentClass.checkTimeoutMs = before;
+    }
+  });
+
+  it("a_headless_form_keeps_and_restores_the_interactive_permissions", async () => {
+    const el = await mount(defaults({ permissions: "accept-edits" }));
+    q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
+    await el.updateComplete;
+    const kept: Partial<NewAgentReq>[] = [];
+    el.addEventListener("nsb-keep-sheet", (e) => kept.push((e as CustomEvent<Partial<NewAgentReq>>).detail));
+    el.keepForSettings();
+    expect(kept[0]).toMatchObject({ headless_prompt: "", permissions: "accept-edits" });
+    // Reopened from it: headless sends no level, Interactive gets it back.
+    const again = await mount(defaults(), kept[0]);
+    expect(again.req.permissions).toBeNull();
+    q<NsbSegmented>(again, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "interactive" } }));
+    await again.updateComplete;
+    expect(again.req.permissions).toBe("accept-edits");
+  });
+
+  it("a_model_the_catalog_changes_asks_again", async () => {
+    const el = await mount(defaults());
+    await vi.waitFor(() => expect(el.checking).toBe(false));
+    el.catalog = CATALOG.map((a) => (a.name === "claude" ? { ...a, models: ["claude-next"], default_model: "claude-next" } : a));
+    await el.updateComplete;
+    expect(el.req.model).toBe("claude-next");
+    expect(el.checking).toBe(true);
   });
 });
 

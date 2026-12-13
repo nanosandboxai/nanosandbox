@@ -215,16 +215,17 @@ export function droppedPicksNote(n: number): string {
 /**
  * The Credentials row, from what Rust resolved for the agent, its model and
  * the mode (`agent_check`'s `credentials`): `checking` while a check for the
- * current agent / model / mode is on its way, `store` when the secret store
- * can't be read, `missing` when Create would refuse (it wins over any key
- * found), `none` when the model takes no key, `found` (the keys found, with
- * where from), `sign-in` (none, and the agent signs in inside its terminal),
+ * current agent / model / mode is on its way, `missing` when Create would
+ * refuse (it wins over everything, and names an unreadable secret store
+ * too), `none` when the model takes no key, `found` (the keys found, with
+ * where from), `store` when no key is found and the secret store can't be
+ * read, `sign-in` (none, and the agent signs in inside its terminal),
  * `unknown` when the check gave no answer (Create checks again).
  */
 export type CredentialState =
   | { kind: "checking" }
   | { kind: "store"; problem: string }
-  | { kind: "missing"; keys: string[] }
+  | { kind: "missing"; keys: string[]; store: string | null }
   | { kind: "none" }
   | { kind: "found"; keys: CredentialKey[] }
   | { kind: "sign-in" }
@@ -233,11 +234,12 @@ export type CredentialState =
 export function credentialState(status: CredentialStatus | undefined, checking: boolean): CredentialState {
   if (checking) return { kind: "checking" };
   if (!status) return { kind: "unknown" };
-  if (status.store_problem) return { kind: "store", problem: status.store_problem };
-  if (status.missing !== null) return { kind: "missing", keys: status.keys.map((k) => k.key) };
+  if (status.missing !== null) return { kind: "missing", keys: status.keys.map((k) => k.key), store: status.store_problem };
   if (status.keys.length === 0) return { kind: "none" };
   const found = status.keys.filter((k) => k.source !== null);
   if (found.length > 0) return { kind: "found", keys: found };
+  // No key found: an unreadable store may be why.
+  if (status.store_problem) return { kind: "store", problem: status.store_problem };
   return status.sign_in ? { kind: "sign-in" } : { kind: "unknown" };
 }
 
@@ -246,7 +248,8 @@ export const SOURCE_TEXT: Readonly<Record<CredentialSource, string>> = {
   environment: "from this computer's environment",
   login_shell: "from your login shell",
   stored: "saved in the app (Settings → Provider keys)",
-  sandbox: "from this sandbox's variables or env file"
+  sandbox: "from this sandbox's variables or env file",
+  default: "from a default on the Secrets / Environment page"
 };
 
 /** Names offered in the environment group: every key the app finds for some agent, not yet passed. */

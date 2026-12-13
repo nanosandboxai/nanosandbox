@@ -194,6 +194,9 @@ export class NsbNewAgent extends LitElement {
 
   static styles = newAgentStyles;
 
+  /** How long the sheet waits for `agent_check` before Create goes ahead without it. */
+  static checkTimeoutMs = 10_000;
+
   /** The launch Keychain import still runs: a saved key may not show as found yet. */
   importing = false;
   private stopWatch: (() => void) | null = null;
@@ -315,7 +318,9 @@ export class NsbNewAgent extends LitElement {
     this.modeTouched = this.initial.project_mode !== undefined;
     this.typed.clear();
     this.resourcesOpen = false;
+    // Headless sends no permission level; a prefilled one is the Interactive choice.
     this.interactivePermissions = this.req.permissions;
+    if (this.req.headless_prompt !== null) this.req = { ...this.req, permissions: null };
     this.markChecking();
     // The saved timeout (seconds) in its best-fitting unit.
     const t = timeoutFromSecs(this.req.timeout_secs);
@@ -384,12 +389,15 @@ export class NsbNewAgent extends LitElement {
       return;
     }
     const d = this.defaults;
+    const before = this.req.model;
     this.req = {
       ...this.req,
       model: this.initial.model ?? (this.req.model && a.models.includes(this.req.model) ? this.req.model : (d?.models[a.name] ?? a.default_model)),
       cpus: this.typed.has("cpus") ? this.req.cpus : (this.initial.cpus ?? d?.cpus ?? a.cpus),
       memory_mb: this.typed.has("memory") ? this.req.memory_mb : (this.initial.memory_mb ?? d?.memory_mb ?? a.memory_mb)
     };
+    // Another model needs other credentials: the last answer is stale.
+    if (this.req.model !== before) this.markChecking();
     if (!this.typed.has("memory")) {
       // The request sends what the field shows: a value off the 0.5 GB step or
       // above this computer's RAM is adjusted, with a note under the field.
@@ -475,13 +483,21 @@ export class NsbNewAgent extends LitElement {
   /** The core's pre-Create check of the request as it is now (`agent_check`). */
   private async loadCheck(): Promise<void> {
     const seq = ++this.checkSeq;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A check that never answers must not keep Create off: give up after a
+    // while (the row then says it is checked again on Create).
+    const late = new Promise<CreateCheck>((resolve) => {
+      timer = setTimeout(() => resolve({ errors: [], notes: [] }), NsbNewAgent.checkTimeoutMs);
+    });
     try {
-      const check = await agentCheck(this.req);
+      const check = await Promise.race([agentCheck(this.req), late]);
+      clearTimeout(timer);
       if (seq === this.checkSeq) {
         this.check = check;
         this.checking = false;
       }
     } catch (err) {
+      clearTimeout(timer);
       // Create checks the same in the core.
       if (seq === this.checkSeq) {
         this.check = { errors: [], notes: [] };
@@ -628,15 +644,26 @@ export class NsbNewAgent extends LitElement {
     }
   }
 
+  /**
+   * Hand the form to the shell (`nsb-keep-sheet`) for the next New sandbox:
+   * in Headless with the Interactive permission choice, which the reopened
+   * sheet keeps aside again.
+   */
+  keepForSettings(): void {
+    const headless = this.req.headless_prompt !== null;
+    const detail: NewAgentReq = { ...this.req, permissions: headless ? this.interactivePermissions : this.req.permissions };
+    this.dispatchEvent(new CustomEvent<NewAgentReq>("nsb-keep-sheet", { detail, bubbles: true, composed: true }));
+  }
+
   /** Open Provider keys: Settings replaces the sheet, so its form is kept for the next New sandbox. */
   private openProviderKeys(): void {
-    this.dispatchEvent(new CustomEvent<NewAgentReq>("nsb-keep-sheet", { detail: this.req, bubbles: true, composed: true }));
+    this.keepForSettings();
     openSettings("keys");
   }
 
   /** Create the agent; on success the sheet's owner closes it. */
   async submit(): Promise<void> {
-    if (this.busy || filesBlock(this.files, this.req.headless_prompt === null) !== null) return;
+    if (this.busy || this.checking || filesBlock(this.files, this.req.headless_prompt === null) !== null) return;
     if (this.fieldErrors().length > 0 || this.blockers().length > 0) {
       // Show each field's reason (also the ones not left yet).
       this.renderRoot.querySelectorAll<NsbTextField | NsbCombobox>("nsb-text-field, nsb-combobox").forEach((f) => f.reportValidity());
@@ -710,7 +737,9 @@ export class NsbNewAgent extends LitElement {
           ${importing}${state.keys.map((k) => html`<span class="uses">Uses <nsb-chip>${k.key}${barIcon("dot", "i sm")}</nsb-chip> <span class="muted">${k.source ? SOURCE_TEXT[k.source] : ""}</span></span>`)}
         </div>`;
       case "missing":
-        return html`<div class="creds missing">${importing}<span class="needs">Needs one of: ${state.keys.join(", ")}</span>${open}</div>`;
+        return html`<div class="creds missing">
+          ${importing}<span class="needs">Needs one of: ${state.keys.join(", ")}${state.store ? html`<br />The secret store can't be read: ${state.store}.` : nothing}</span>${open}
+        </div>`;
       case "store":
         return html`<div class="creds missing">
           ${importing}<span class="needs">The secret store can't be read: ${state.problem}. Saved keys show as missing until it is fixed or reset.</span>${open}
