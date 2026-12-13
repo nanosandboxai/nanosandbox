@@ -139,9 +139,6 @@ jobs:
         run: |
           "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
-      - name: Build nanosb.exe (full CLI + TUI)
-        run: cargo build --release -p nanosb-cli --bin nanosb
-
       - name: Build nanosb-runtime.exe (slim helper)
         run: cargo build --release -p nanosb-cli --no-default-features --features runtime-host --bin nanosb-runtime
 
@@ -171,6 +168,10 @@ jobs:
           $h = (Get-FileHash -Algorithm SHA256 _deps/deps-windows-amd64.zip).Hash.ToLower()
           if ($h -ne $env:WIN_DEPS_SHA256) { throw "deps-windows-amd64.zip sha256 $h != pinned $env:WIN_DEPS_SHA256" }
           Write-Host "deps-windows-amd64.zip $h (pinned)"
+
+      # Last build: the inputs above fail fast and independently of it.
+      - name: Build nanosb.exe (full CLI + TUI)
+        run: cargo build --release -p nanosb-cli --bin nanosb
 
       - uses: actions/download-artifact@v4
         with:
