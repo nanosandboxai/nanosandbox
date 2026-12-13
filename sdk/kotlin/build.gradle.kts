@@ -77,6 +77,14 @@ tasks.register<JavaExec>("conformance") {
     environment("NANOSB_CONFORMANCE_BIN", harness)
 }
 
+tasks.register<JavaExec>("e2e") {
+    group = "verification"
+    description = "Runs the live microVM smoke test (opt-in: NANOSB_E2E=1; needs the helper)."
+    mainClass.set("nanosandbox.kt.E2EKt")
+    classpath = sourceSets["tools"].runtimeClasspath
+    workingDir = layout.projectDirectory.dir("../..").asFile
+}
+
 // Examples: `gradlew exampleQuickstart` / `gradlew exampleDocker`. The helper
 // endpoint is `--args="<socket>"` (an absolute path; or NANOSB_SOCKET); with
 // neither, the example starts its own helper with ManagedRuntime.
