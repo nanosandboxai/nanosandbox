@@ -113,6 +113,30 @@ Wrong (control inline under the label, help below the control, own layout):
 </div>
 ```
 
+## 3a. Alignment (check it every time)
+
+Every change is checked for alignment before it is done, in the app and in
+the sketch, at a wide and a narrow width:
+
+- **Same height on one line.** A control and the buttons beside it (a field
+  and its *Add* / *Choose folder* / *Edit* button, a select and its action)
+  share one height and one vertical centre: use the kit's sizes (`size="sm"`
+  on both, or the default on both), never a button shorter or taller than
+  the field next to it.
+- **One left edge.** Labels, controls, group titles, table columns,
+  checkboxes and help text of one section start on the same left edge; a
+  nested group indents by the token step, never by an ad-hoc margin.
+- **One right edge.** Controls and buttons in a section end on the same right
+  edge (the row rule's right end); a lone button aligns right.
+- **Baselines.** Text next to a control (a unit, a note, a chip) sits on the
+  control's text baseline or vertical centre, never at the top of a taller box.
+- **No magic offsets.** Fix misalignment by using the kit's sizes and the
+  token spacing, not negative margins or pixel nudges; a needed offset is a
+  named token or kit option with a comment.
+- **Prove it.** A layout change gets a Playwright check that compares the
+  bounding boxes (top / bottom / height of a control and its button; left
+  edges of a column) and re-captured parity pairs.
+
 ## 4. Icons
 
 - **Icons are SVG from the shared icon sets, never text glyphs.** No ⟳ ↻ ✕ ×

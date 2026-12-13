@@ -105,6 +105,16 @@ Wrong
 </nsb-row>
 ```
 
+## Alignment
+
+Check alignment on every change, at a wide and a narrow width: a control and
+the button beside it share one height and centre (same kit size); labels,
+controls, group titles, columns and help in a section share one left edge,
+and controls and buttons one right edge; text beside a control sits on its
+baseline or centre. Fix it with kit sizes and token spacing, never negative
+margins or pixel nudges, and prove it with a Playwright bounding-box check
+plus re-captured parity pairs. Full rule: the skill's §3a.
+
 ## Notifications
 
 One place for them (`desktop/design/sketches/toast-variants.html`, variant A;
