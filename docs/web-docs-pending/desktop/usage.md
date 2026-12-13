@@ -346,7 +346,9 @@ one (the step then says *Continuing the last conversation*): Claude Code,
 Codex, Gemini CLI, OpenCode, Goose, Cursor, Crush, Oh My OpenAgent, Oh My
 Codex and Oh My Claude. Aider always starts a new one, and Crush starts a
 new one after a Recreate (it keeps its conversations in the project's
-clone). Removing a sandbox deletes its conversations. To start a new
+clone) and always in a pane that works in your folder (Folder mode). If the
+agent can't open its last conversation, the pane starts a new one and
+tells you. Removing a sandbox deletes its conversations. To start a new
 conversation instead, choose *New conversation* in the pane's menu, or
 *Start new conversation* on a stopped pane; the next start continues
 again. A shell pane and a headless pane show at once. *Show log* opens the last 40 lines of the sandbox's boot log

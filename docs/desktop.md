@@ -1710,25 +1710,37 @@ continues the agent's last conversation when one is saved
 agent's conversation store and, when it holds one, inserts the agent's own
 continue-latest flag where that agent takes it (`resume::resume_args`):
 
-| Agent | Flag | Store looked for |
+| Agent | Flag | Conversation looked for (in the workdir) |
 |---|---|---|
-| Claude Code | `claude --continue …` | `<sandbox>/state/.claude/projects/<cwd key>/*.jsonl` (cwd key: the workdir with every non-alphanumeric character as `-`) |
-| Codex | `sh -c <wrapper> sh codex resume --last …` (the subcommand after `codex`; the wrapper still appends `--no-daemon` last) | `state/.codex/sessions/**/rollout-*.jsonl` |
-| Gemini CLI | `gemini --resume latest …` | `state/.gemini/tmp/*/chats/*` |
-| OpenCode | `opencode --continue …` | `state/.local_share_opencode/opencode.db` (the file only) |
-| Goose | `… sh goose session --resume` (inside the configure wrapper) | `state/.local_share_goose/sessions/sessions.db` (the file only) |
+| Claude Code | `claude --continue …` | `<sandbox>/state/.claude/projects/<cwd key>/*.jsonl` (cwd key: the workdir with every non-alphanumeric character as `-`) with a user message (`"type":"user"`) in the first 64 KB of one of the newest five |
+| Codex | `sh -c <wrapper> sh codex resume --last …` (the subcommand after `codex`; the wrapper still appends `--no-daemon` last) | `state/.codex/sessions/**/rollout-*.jsonl` whose first line (the session meta) has `payload.cwd` = the workdir (the newest 20 read) |
+| Gemini CLI | `gemini --resume latest …` | `state/.gemini/tmp/<slug>/chats/` not empty, for the slug whose `.project_root` is the workdir |
+| OpenCode | `opencode --continue …` | `state/.local_share_opencode/opencode.db` (the file only; with none to continue it starts fresh) |
+| Goose | `sh -c '<check> <configure script>' sh goose session`: the check runs `goose session list --format json` in the guest and adds `--resume` only when it lists a `"session_type":"user"` session | `state/.local_share_goose/sessions/sessions.db` (picks the resume-capable wrapper; goose itself decides) |
 | Cursor | `cursor-agent --continue …` | `state/.cursor/chats/<md5(workdir)>/` not empty |
-| Crush | `crush --continue …` | `<project clone>/.crush/crush.db` (the folder mounted at the workdir, from `deploy.json`) |
-| Oh My OpenAgent | `omo -c …` | `state/.omo/agent/sessions/*/*.jsonl` |
+| Crush | `crush --continue …` (Git-repo panes only) | `<project clone>/.crush/crush.db` (the folder mounted at the workdir, from `deploy.json`) |
+| Oh My OpenAgent | `omo -c …` | `state/.omo/agent/sessions/--<workdir, leading / dropped, / \ : as ->--/*.jsonl` |
 | Oh My Codex | `omx --direct resume --last …` (omx drops `--direct` and passes the rest to codex) | as Codex |
 | Oh My Claude | `omc launch --continue …` | as Claude Code |
 | Aider | none: it keeps no session (only a chat history file) | |
 
 The workdir is `config.json`'s `workdir` (default `/home/developer`). The
 flag is added only with a conversation found: Claude Code, Goose, Cursor
-and Oh My Claude exit when there is none to continue. A custom pane command
-(`sandbox.command`), a shell, or a command that already resumes runs as it
-is. `PtyHandle.resumed` says the open continues.
+and Oh My Claude exit when there is none to continue. Codex and Goose run
+through `sh -c <script> sh <agent> …`; that is their agent, not a shell
+(`commands::pty::wrapped_program`), so they resume and their pane waits
+for them (*Starting Codex*). A custom pane command (`sandbox.command`), a
+shell, or a command that already resumes runs as it is. Crush in a
+Folder-mode pane never continues: its store would be in your own folder,
+not one this sandbox made. `PtyHandle.resumed` says the open continues.
+
+A continued conversation the agent cannot open falls back once: when a
+`resumed` session exits with an error within 10 s, before its agent was
+ready, the terminal asks for a new conversation and reopens fresh, and a
+notification says "Couldn't continue the last conversation" ("Started a
+new one."). That open does not continue, so it never loops. A continued
+agent that exits with an error later is notified with a **Start new
+conversation** action (`nsb-terminal.ts`).
 
 What continues: **Start**, **Restart**, a reconnect (`/reconnect`, after a
 runtime restart or a dropped terminal), a pane restored after a relaunch and
@@ -1736,14 +1748,22 @@ runtime restart or a dropped terminal), a pane restored after a relaunch and
 are kept) continue the last conversation. Crush keeps its conversations in
 the project clone, so a Recreate, which tears the clone down, starts Crush
 on a new one; Aider never continues one. **Remove** deletes the sandbox
-folder and with it every conversation.
+folder and the conversations in its `state/`; Crush's, in the project
+clone, go with the clone (a Folder-mode pane's folder is never touched).
 
-A new conversation instead, once: the pane menu's **New conversation** (an
-agent pane whose sandbox runs, not Aider; `pane_new_conversation`, then the
-terminal reopens on an empty screen) and the stopped view's **Start new
+A new conversation instead, once: the pane menu's **New conversation** (a
+pane whose sandbox runs; `pane_new_conversation`, then the terminal
+reopens on an empty screen) and the stopped view's **Start new
 conversation** (outline, after Start; `pane_start` with
-`freshConversation`). The request is kept per pane (`PtyPanes`) until an
-open succeeds, which consumes it; the next open continues again. The old
+`freshConversation`). Both are offered only where the core can continue a
+conversation: `Pane.resumable` (`resume::can_continue`: the pane command is
+its agent's own with a continue flag; not Aider, a shell, a custom command,
+or Crush in Folder mode), read once per sandbox for the snapshot the
+WebView gets (`Workspace::ui_snapshot`). The request is kept per pane
+(`PtyPanes`) and used up by the next open (`commands::pty::with_fresh`),
+whether it reaches the agent or fails; a failed start and closing the
+pane's terminal (`pty_close`) drop it too, so a stale request never makes a
+later open fresh. The next open continues again. The old
 conversation stays on disk, so the agent's own resume picker still lists
 it.
 
@@ -2283,12 +2303,14 @@ On an Apple M3 Pro (macOS 26.6), with a fresh `NANOSB_HOME`, a release
 
 ## Known limitations
 
-- **Conversation detection is by file, not content, for OpenCode and
-  Goose.** Their stores are SQLite databases; the app checks only that the
-  file exists. A Goose `sessions.db` with no session in it would make
-  `goose session --resume` exit; *New conversation* opens it fresh. Not run
-  against real sandboxes: the store paths and `codex resume --last` with no
-  session were read from the agents' sources and docs.
+- **Conversation resume not run against real agents.** The store paths, the
+  continue flags and the no-session behaviour were read from the agents'
+  sources (goose 1.57 `session list`, gemini-cli 0.70's project registry,
+  omo's session manager, omx 0.22.15) and docs. OpenCode is detected by its
+  database file only (it starts fresh when there is none to continue); a
+  Goose pane reports that it continues when its `sessions.db` exists,
+  though goose's own check may start it fresh. A resume that fails at
+  start falls back to a new conversation once.
 
 - **No downgrade after the move to the stores.** Once a launch has moved
   earlier variables into Secrets and Environment
