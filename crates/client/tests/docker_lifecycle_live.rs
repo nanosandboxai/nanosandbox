@@ -229,9 +229,19 @@ fn offline_cached_image_live() {
     let (registry, rest) = image.split_once('/').expect("image has a registry host");
     let (repo, tag) = rest.rsplit_once(':').unwrap_or((rest, "latest"));
     let manifests = nanosb_client::home().join("manifests");
+    // The image cache's path components (`ImageManager::manifest_dir`): '/'
+    // becomes '_', and on Windows ':' too (a registry port).
+    let component = |c: &str| {
+        let c = c.replace('/', "_");
+        if cfg!(windows) {
+            c.replace(':', "_")
+        } else {
+            c
+        }
+    };
     let record = manifests
-        .join(registry)
-        .join(repo.replace('/', "_"))
+        .join(component(registry))
+        .join(component(repo))
         .join(tag);
     let raw = std::fs::read_to_string(&record)
         .unwrap_or_else(|e| panic!("{image} is not cached ({}): {e}", record.display()));
@@ -247,7 +257,7 @@ fn offline_cached_image_live() {
     );
     let mut info: serde_json::Value = serde_json::from_str(&raw).expect("manifest record");
     info["reference"]["registry"] = offline_registry.into();
-    let offline_dir = manifests.join(offline_registry);
+    let offline_dir = manifests.join(component(offline_registry));
     struct RemoveDir(PathBuf);
     impl Drop for RemoveDir {
         fn drop(&mut self) {
@@ -255,7 +265,7 @@ fn offline_cached_image_live() {
         }
     }
     let _record_guard = RemoveDir(offline_dir.clone());
-    let offline_record = offline_dir.join(repo.replace('/', "_")).join(tag);
+    let offline_record = offline_dir.join(component(repo)).join(tag);
     std::fs::create_dir_all(offline_record.parent().unwrap()).unwrap();
     std::fs::write(&offline_record, serde_json::to_vec_pretty(&info).unwrap()).unwrap();
     let offline_image = format!("{offline_registry}/{repo}:{tag}");
