@@ -47,7 +47,10 @@ fn tui(args: &[&str], cwd: &Path) -> ConPty {
         &nanosb_bin(),
         args,
         cwd,
-        &[("NANOSB_HOME", h.as_os_str()), ("NO_COLOR", OsStr::new(""))],
+        &[
+            ("NANOSB_HOME", h.as_os_str()),
+            ("NANOSB_LOG", OsStr::new("debug")),
+        ],
         140,
         42,
     )
@@ -106,6 +109,11 @@ fn explore_tui() {
     dump(&t, "start");
     std::thread::sleep(Duration::from_secs(60));
     dump(&t, "after 60s");
+    eprintln!(
+        "exit so far: {:?}; raw tail:\n{}",
+        t.exit_code(),
+        tail(&t.raw(), 1500)
+    );
     eprintln!("ps: {}", nanosb(&["ps", "-a"]).out);
     t.send(&ctrl(b'g'));
     std::thread::sleep(Duration::from_secs(1));

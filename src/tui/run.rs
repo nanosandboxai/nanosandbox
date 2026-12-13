@@ -74,6 +74,29 @@ mod stderr_redirect {
     }
 }
 
+/// Puts the terminal and stderr back when the TUI exits early with an error.
+struct TerminalGuard {
+    saved_stderr: stderr_redirect::SavedStderr,
+    armed: bool,
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let _ = disable_raw_mode();
+        let _ = execute!(
+            io::stdout(),
+            SetCursorStyle::DefaultUserShape,
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            LeaveAlternateScreen
+        );
+        stderr_redirect::restore(self.saved_stderr);
+    }
+}
+
 /// Run the TUI application.
 ///
 /// This enables raw mode, enters the alternate screen, and runs the main
@@ -236,6 +259,13 @@ pub async fn run_tui(
     // corrupt the ratatui alternate screen or cause panics when the
     // terminal buffer fills up (EAGAIN / os error 35).
     let saved_stderr = stderr_redirect::save_and_redirect();
+    // Restores the terminal and stderr if run_tui returns early with an
+    // error; otherwise the error would go to the null device and the
+    // terminal would stay in raw mode on the alternate screen.
+    let mut terminal_guard = TerminalGuard {
+        saved_stderr,
+        armed: true,
+    };
 
     // Set up terminal.
     enable_raw_mode()?;
@@ -448,6 +478,7 @@ pub async fn run_tui(
     }
 
     // Restore terminal before cleanup so the user sees progress messages.
+    terminal_guard.armed = false;
     disable_raw_mode()?;
     execute!(
         terminal.backend_mut(),
