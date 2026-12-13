@@ -377,6 +377,7 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
             l.shares.push(Share {
                 tag,
                 host_path: dir,
+                read_only: m.readonly,
             });
         } else {
             l.plans.push(plan(
@@ -390,6 +391,7 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
             l.shares.push(Share {
                 tag,
                 host_path: host,
+                read_only: m.readonly,
             });
         }
     }
@@ -411,6 +413,7 @@ fn mount_layout(mounts: &[Mount], extra: &[ExtraMount]) -> Result<MountLayout> {
         l.shares.push(Share {
             tag: em.tag.clone(),
             host_path: host_path(Path::new(&em.host_path))?,
+            read_only: em.readonly,
         });
     }
     Ok(l)
