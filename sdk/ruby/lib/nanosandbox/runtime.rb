@@ -255,7 +255,8 @@ module Nanosandbox
 
       dir = dir.delete('"') if windows_flag(windows)
       cand = File.join(dir, name)
-      return cand if File.file?(cand) && (windows_flag(windows) || File.executable?(cand))
+      # A Windows host has no execute bit, whatever lookup rules are asked for.
+      return cand if File.file?(cand) && (windows_flag(windows) || Gem.win_platform? || File.executable?(cand))
     end
     nil
   end

@@ -34,8 +34,9 @@ class RuntimeLookupTest < Minitest::Test
   def test_embedded_provisioners_match_scripts
     sh = File.join(REPO, "scripts", "sdk", "ensure-runtime.sh")
     ps1 = File.join(REPO, "scripts", "sdk", "ensure-runtime.ps1")
-    assert_equal File.binread(sh), Nanosandbox::EMBEDDED_PROVISIONER.b
-    assert_equal File.binread(ps1), Nanosandbox::EMBEDDED_PROVISIONER_PS1.b
+    # A Windows checkout may have CRLF line endings.
+    assert_equal File.binread(sh).gsub("\r\n", "\n"), Nanosandbox::EMBEDDED_PROVISIONER.b
+    assert_equal File.binread(ps1).gsub("\r\n", "\n"), Nanosandbox::EMBEDDED_PROVISIONER_PS1.b
   end
 
   def test_bin_and_provisioner_names
@@ -75,9 +76,13 @@ class RuntimeLookupTest < Minitest::Test
   end
 
   def test_find_runtime_bin_posix_path
-    bin = touch("p", "nanosb-runtime")
-    env = { "NANOSB_HOME" => File.join(@tmp, "none"), "PATH" => "/nonexistent:#{File.dirname(bin)}" }
-    assert_equal bin, Nanosandbox.find_runtime_bin(windows: false, env: env)
+    touch("p", "nanosb-runtime")
+    # Relative PATH entries: a `:`-separated PATH cannot carry a drive letter
+    # when this runs on a Windows host.
+    Dir.chdir(@tmp) do
+      env = { "NANOSB_HOME" => "none", "PATH" => "/nonexistent:p" }
+      assert_equal File.join("p", "nanosb-runtime"), Nanosandbox.find_runtime_bin(windows: false, env: env)
+    end
   end
 
   def test_find_provisioner

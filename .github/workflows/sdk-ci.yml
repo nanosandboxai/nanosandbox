@@ -270,7 +270,7 @@ jobs:
     needs: [build-harness-windows]
     runs-on: windows-latest
     env:
-      NANOSB_CONFORMANCE_BIN: target\debug\nanosb-conformance.exe
+      NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -292,7 +292,7 @@ jobs:
     needs: [build-harness-windows]
     runs-on: windows-latest
     env:
-      NANOSB_CONFORMANCE_BIN: target\debug\nanosb-conformance.exe
+      NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v7
@@ -314,7 +314,7 @@ jobs:
     needs: [build-harness-windows]
     runs-on: windows-latest
     env:
-      NANOSB_CONFORMANCE_BIN: target\debug\nanosb-conformance.exe
+      NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v7
@@ -337,7 +337,7 @@ jobs:
     needs: [build-harness-windows]
     runs-on: windows-latest
     env:
-      NANOSB_CONFORMANCE_BIN: target\debug\nanosb-conformance.exe
+      NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
     steps:
       - uses: actions/checkout@v4
       - uses: ruby/setup-ruby@v1
@@ -359,7 +359,7 @@ jobs:
     needs: [build-harness-windows]
     runs-on: windows-latest
     env:
-      NANOSB_CONFORMANCE_BIN: target\debug\nanosb-conformance.exe
+      NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v6
@@ -385,7 +385,7 @@ jobs:
     needs: [build-harness-windows]
     runs-on: windows-latest
     env:
-      NANOSB_CONFORMANCE_BIN: target\debug\nanosb-conformance.exe
+      NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v6
@@ -409,7 +409,7 @@ jobs:
     needs: [build-harness-windows]
     runs-on: windows-latest
     env:
-      NANOSB_CONFORMANCE_BIN: target\debug\nanosb-conformance.exe
+      NANOSB_CONFORMANCE_BIN: ${{ github.workspace }}\target\debug\nanosb-conformance.exe
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v6

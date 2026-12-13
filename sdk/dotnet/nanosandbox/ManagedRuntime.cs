@@ -46,17 +46,13 @@ public sealed class ManagedRuntime : IDisposable {
 
     /// <summary>Join path segments with the separator of the target OS.</summary>
     internal static String join(bool windows, String a, params String[] rest) {
-        if (!windows) {
-            String[] all = new String[rest.Length + 1];
-            all[0] = a;
-            Array.Copy(rest, 0, all, 1, rest.Length);
-            return Path.Combine(all);
-        }
+        // Pure string joins: the result must not depend on the host OS.
+        String sep = windows ? "\\" : "/";
         String r = a;
         foreach (String s in rest) {
-            r = r.Length == 0 || r.EndsWith("\\", StringComparison.Ordinal) || r.EndsWith("/", StringComparison.Ordinal)
-                ? r + s
-                : r + "\\" + s;
+            bool ends = r.EndsWith("/", StringComparison.Ordinal)
+                || (windows && r.EndsWith("\\", StringComparison.Ordinal));
+            r = r.Length == 0 || ends ? r + s : r + sep + s;
         }
         return r;
     }
@@ -64,7 +60,12 @@ public sealed class ManagedRuntime : IDisposable {
     /// <summary>The parent directory on the target OS, or null at a root.</summary>
     internal static String? parentDir(bool windows, String dir) {
         if (!windows) {
-            return Path.GetDirectoryName(dir.Length > 1 ? dir.TrimEnd('/') : dir);
+            String p = dir.Length > 1 ? dir.TrimEnd('/') : dir;
+            int j = p.LastIndexOf('/');
+            if (j < 0 || p == "/") {
+                return null;
+            }
+            return j == 0 ? "/" : p.Substring(0, j);
         }
         String d = dir.TrimEnd('\\', '/');
         int i = d.LastIndexOfAny(new[] { '\\', '/' });
@@ -465,7 +466,7 @@ public sealed class ManagedRuntime : IDisposable {
     /// </summary>
     internal static String endpointDir(bool windows) {
         String name = "nanosb-e2e-" + Guid.NewGuid().ToString("N").Substring(0, 8);
-        return windows ? Path.Combine(Path.GetTempPath(), name) : Path.Combine("/tmp", name);
+        return windows ? Path.Combine(Path.GetTempPath(), name) : "/tmp/" + name;
     }
 
     /// <summary>

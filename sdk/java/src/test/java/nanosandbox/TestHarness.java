@@ -35,14 +35,19 @@ final class TestHarness implements AutoCloseable {
     /** The harness binary, or null when it is not built. */
     static String findBinary() {
         String env = System.getenv("NANOSB_CONFORMANCE_BIN");
-        if (env != null && !env.isEmpty()) {
-            Path p = Path.of(env).toAbsolutePath();
-            return Files.exists(p) ? p.toString() : null;
-        }
         String exe = WindowsPipe.isWindows() ? "nanosb-conformance.exe" : "nanosb-conformance";
+        // A relative NANOSB_CONFORMANCE_BIN (as CI sets it) is relative to the
+        // repository root or any directory above the working directory
+        // (Maven runs the tests in sdk/java).
+        Path rel = (env != null && !env.isEmpty())
+                ? Path.of(env)
+                : Path.of("target", "debug", exe);
+        if (rel.isAbsolute()) {
+            return Files.exists(rel) ? rel.toString() : null;
+        }
         Path d = Path.of("").toAbsolutePath();
         for (int i = 0; i < 8 && d != null; i++) {
-            Path c = d.resolve("target").resolve("debug").resolve(exe);
+            Path c = d.resolve(rel);
             if (Files.exists(c)) {
                 return c.toString();
             }
