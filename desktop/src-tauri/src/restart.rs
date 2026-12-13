@@ -42,6 +42,8 @@ pub struct RestartHooks<'a> {
     /// Panes a failed request that did begin leaves Restarting: watch the
     /// sandbox and [`finish`] them.
     pub watch_later: &'a dyn Fn(Vec<(u32, PaneStatus)>),
+    /// The steps the panes show while it runs ([`crate::stopping::for_restart`]).
+    pub steps: &'a dyn Fn() -> crate::startup::StartupProgress,
 }
 
 /// `sandbox`'s panes show Restarting ([`Workspace::begin_transition`]) and
@@ -58,10 +60,7 @@ pub fn requested_restart<T>(
 ) -> Result<(T, Vec<(u32, PaneStatus)>), ApiError> {
     let panes = ws.begin_transition(sandbox, restarting());
     // Its steps from now on ([`crate::stopping`]).
-    ws.set_stopping(
-        &panes,
-        crate::stopping::for_restart(crate::commands::agents::now_ms()),
-    );
+    ws.set_stopping(&panes, (hooks.steps)());
     if !panes.is_empty() {
         (hooks.changed)();
     }
@@ -139,6 +138,7 @@ mod tests {
         changed: &|| {},
         refused: &|| true,
         watch_later: &|_| {},
+        steps: &|| crate::stopping::for_restart(0, false),
     };
 
     /// A restart that failed after it began (the VM was stopped: its boot

@@ -406,9 +406,10 @@ fn recreate(app: &AppHandle, sandbox: &str) -> Result<u32, ApiError> {
     match &pane {
         Some(p) => {
             // The pane shows Stopping until it is created again.
-            let ((_, notes), _) = super::sandboxes::requested_stop(app, sandbox, true, || {
-                ws.stop_for_recreate(p.id, &killer)
-            })?;
+            let ((_, notes), _) =
+                super::sandboxes::requested_stop(app, sandbox, ws.has_clone(p.id), || {
+                    ws.stop_for_recreate(p.id, &killer)
+                })?;
             if let Some(notice) = recreate_saved_notice(sandbox, &notes) {
                 super::app::notify(app, notice);
             }

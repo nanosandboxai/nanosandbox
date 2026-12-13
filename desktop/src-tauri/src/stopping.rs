@@ -49,29 +49,49 @@ pub fn for_stop(now_ms: u64) -> StartupProgress {
 }
 
 /// The steps of a restart: the old run's stop, the new run's boot phases,
-/// Attaching terminal; Stopping the VM active at `now_ms`.
-pub fn for_restart(now_ms: u64) -> StartupProgress {
-    let mut steps = vec![
-        step(VM_STOP, "Stopping the VM"),
-        step(CLEANUP, "Cleaning up"),
-    ];
+/// Attaching terminal; Stopping the VM active at `now_ms`. `from_stopped`:
+/// the sandbox was not running, so no stop happens: the list starts at the
+/// boot phases.
+pub fn for_restart(now_ms: u64, from_stopped: bool) -> StartupProgress {
+    let mut steps = if from_stopped {
+        Vec::new()
+    } else {
+        vec![
+            step(VM_STOP, "Stopping the VM"),
+            step(CLEANUP, "Cleaning up"),
+        ]
+    };
     steps.extend(
         boot::PHASES
             .iter()
             .map(|id| step(id, boot::phase_label(id).unwrap_or(id))),
     );
     steps.push(step(ATTACH, ATTACH_STEP));
+    let first = steps[0].id.clone();
     let mut p = StartupProgress { steps };
-    p.advance(VM_STOP, None, None, now_ms);
+    p.advance(&first, None, None, now_ms);
     p
 }
 
-/// The step a stop is at, from what is read: the VM process alive, the
-/// supervisor answering, and whether the request saves project work.
-/// `None`: nothing left to show (the stop's own end settles the pane).
-pub fn stop_step(vm_alive: bool, supervisor_running: bool, saves: bool) -> Option<&'static str> {
+/// The step a stop is at, from what is read: `state.json`, the VM process
+/// alive, the supervisor's socket accepting a connection
+/// ([`supervisor_answers`]), and whether the request saves project work.
+/// A run still starting (a stop during a restart: no VM pid yet) is still
+/// Stopping the VM. `None`: nothing left to show (the stop's own end
+/// settles the pane).
+pub fn stop_step(
+    state: Option<&SupervisorState>,
+    vm_alive: bool,
+    supervisor_running: bool,
+    saves: bool,
+) -> Option<&'static str> {
+    let starting = state.is_some_and(|s| s.state == SandboxState::Starting);
     if supervisor_running {
-        Some(if vm_alive { VM_STOP } else { CLEANUP })
+        Some(if vm_alive || starting {
+            VM_STOP
+        } else {
+            CLEANUP
+        })
     } else if saves {
         Some(SAVE)
     } else {
@@ -90,8 +110,10 @@ pub struct Seen {
 /// The step a restart is at, from `state.json` (`vm_alive`: its `pid` is a
 /// live process). The old run (`started_at == before`) still active:
 /// Stopping the VM while its VM lives, else Cleaning up. A new run
-/// starting: its boot phase; running: Attaching terminal. `None` when
-/// nothing can be read, or the run ended (the restart's watcher says so).
+/// starting: its boot phase; running: Attaching terminal (only when the
+/// old run is known: with none, a running state may still be the old
+/// run). `None` when nothing can be read, or the run ended (the restart's
+/// watcher says so).
 pub fn restart_step(
     before: Option<&str>,
     state: Option<&SupervisorState>,
@@ -115,12 +137,14 @@ pub fn restart_step(
             },
             None => seen(boot::ADMISSION),
         }),
-        SandboxState::Running => Some(seen(ATTACH)),
+        SandboxState::Running if before.is_some() => Some(seen(ATTACH)),
+        SandboxState::Running => None,
     }
 }
 
 /// Move `progress` to step `id` at `now_ms` (Saving project work is added
-/// when it first runs). `true` when anything changed.
+/// when it first runs). Never back: an id before the running step (or
+/// unknown) changes nothing. `true` when anything changed.
 pub fn apply(
     progress: &mut StartupProgress,
     id: &str,
@@ -130,6 +154,16 @@ pub fn apply(
 ) -> bool {
     if id == SAVE && !progress.steps.iter().any(|s| s.id == SAVE) {
         progress.steps.push(step(SAVE, "Saving project work"));
+    }
+    let at = progress.steps.iter().position(|s| s.id == id);
+    let running = progress
+        .steps
+        .iter()
+        .position(|s| s.state == StartupStepState::Active);
+    match (at, running) {
+        (None, _) => return false,
+        (Some(at), Some(running)) if at < running => return false,
+        _ => {}
     }
     let before = progress.clone();
     progress.advance(id, detail, bytes, now_ms);
@@ -148,9 +182,62 @@ pub fn vm_alive(state: Option<&SupervisorState>) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
+/// Whether the supervisor of the sandbox in `dir` answers: its control
+/// socket accepts a connection (or is busy accepting others), else a
+/// starting or running `state.json` whose supervisor process is alive (as
+/// `SupervisorClient::is_running`). The connect never blocks: a full
+/// listen backlog reads as answering, not as a stall.
+pub fn supervisor_answers(dir: &std::path::Path, state: Option<&SupervisorState>) -> bool {
+    if socket_answers(&dir.join("control.sock")) {
+        return true;
+    }
+    let Some(pid) = state
+        .filter(|s| s.state.is_active())
+        .and_then(|s| s.supervisor_pid)
+        .filter(|p| *p > 0)
+    else {
+        return false;
+    };
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// A non-blocking connect to the Unix socket at `path`: accepted, or
+/// refused only for a full backlog (`EAGAIN`) or in progress, answers.
+fn socket_answers(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    // SAFETY: a plain socket(2) / connect(2) / close(2) on a zeroed sockaddr_un.
+    unsafe {
+        let mut addr: libc::sockaddr_un = std::mem::zeroed();
+        if bytes.len() >= addr.sun_path.len() {
+            return false;
+        }
+        addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        for (d, s) in addr.sun_path.iter_mut().zip(bytes) {
+            *d = *s as libc::c_char;
+        }
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+        if fd < 0 {
+            return false;
+        }
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        let len = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+        let rc = libc::connect(fd, &addr as *const _ as *const libc::sockaddr, len);
+        let ok = rc == 0 || {
+            let e = std::io::Error::last_os_error().raw_os_error();
+            matches!(e, Some(libc::EAGAIN) | Some(libc::EINPROGRESS))
+        };
+        libc::close(fd);
+        ok
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::workspace::StepKind;
     use nanosb_host::supervisor::BootProgress;
 
     fn ids(p: &StartupProgress, state: StartupStepState) -> Vec<&str> {
@@ -184,11 +271,15 @@ mod tests {
 
     #[test]
     fn a_stop_moves_from_the_vm_to_cleaning_up_to_saving() {
-        assert_eq!(stop_step(true, true, false), Some(VM_STOP));
-        assert_eq!(stop_step(false, true, true), Some(CLEANUP));
-        assert_eq!(stop_step(false, false, true), Some(SAVE));
+        let running = state("t1", SandboxState::Running, None);
+        assert_eq!(stop_step(Some(&running), true, true, false), Some(VM_STOP));
+        assert_eq!(stop_step(Some(&running), false, true, true), Some(CLEANUP));
+        assert_eq!(stop_step(Some(&running), false, false, true), Some(SAVE));
         // Nothing to save: the stop's own end settles the pane.
-        assert_eq!(stop_step(false, false, false), None);
+        assert_eq!(stop_step(Some(&running), false, false, false), None);
+        // A run still booting (a stop during a restart) has no VM pid yet: still Stopping the VM.
+        let booting = state("t2", SandboxState::Starting, Some(boot::IMAGE));
+        assert_eq!(stop_step(Some(&booting), false, true, false), Some(VM_STOP));
 
         let mut p = for_stop(1_000);
         assert_eq!(ids(&p, StartupStepState::Active), vec![VM_STOP]);
@@ -236,7 +327,7 @@ mod tests {
         assert_eq!(restart_step(Some("t1"), Some(&ended), false), None);
         assert_eq!(restart_step(Some("t1"), None, false), None);
 
-        let mut p = for_restart(0);
+        let mut p = for_restart(0, false);
         assert!(apply(&mut p, CLEANUP, None, None, 500));
         assert!(apply(&mut p, boot::IMAGE, Some("cached".into()), None, 900));
         assert!(apply(&mut p, ATTACH, None, None, 2_000));
@@ -281,21 +372,46 @@ mod tests {
         ws.set_status(a, PaneStatus::Connected);
         ws.set_status(b, PaneStatus::Connected);
         ws.begin_stopping("box");
+        let stop = ws.claim_steps("box", StepKind::Stop);
         let steps = pane(&ws, a).stopping.expect("steps while stopping");
         assert_eq!(steps.active_label(), Some("Stopping the VM"));
         assert!(pane(&ws, b).stopping.is_none());
 
-        assert!(ws.advance_stopping("box", CLEANUP, None, None, u64::MAX / 2));
+        assert!(ws.advance_stopping(
+            "box",
+            StepKind::Stop,
+            stop,
+            CLEANUP,
+            None,
+            None,
+            u64::MAX / 2
+        ));
         assert_eq!(
             pane(&ws, a).stopping.unwrap().active_label(),
             Some("Cleaning up")
         );
         assert!(
-            !ws.advance_stopping("box", CLEANUP, None, None, u64::MAX / 2),
+            !ws.advance_stopping(
+                "box",
+                StepKind::Stop,
+                stop,
+                CLEANUP,
+                None,
+                None,
+                u64::MAX / 2
+            ),
             "no change"
         );
         assert!(
-            !ws.advance_stopping("other", CLEANUP, None, None, 0),
+            !ws.advance_stopping(
+                "other",
+                StepKind::Stop,
+                ws.claim_steps("other", StepKind::Stop),
+                CLEANUP,
+                None,
+                None,
+                0
+            ),
             "not stopping"
         );
 
@@ -312,7 +428,7 @@ mod tests {
             pane(&ws, a).stopping.is_none(),
             "Stopped: the steps are gone"
         );
-        assert!(!ws.advance_stopping("box", SAVE, None, None, 0));
+        assert!(!ws.advance_stopping("box", StepKind::Stop, stop, SAVE, None, None, 0));
     }
 
     /// A restart's panes show the restart's steps while Restarting.
@@ -335,15 +451,173 @@ mod tests {
                 step: crate::restart::RESTART_STEP.into(),
             },
         );
-        ws.set_stopping(&marked, for_restart(0));
+        ws.set_stopping(&marked, for_restart(0, false));
+        let restart = ws.claim_steps("box", StepKind::Restart);
         let steps = pane(&ws, a).stopping.expect("restart steps");
         assert_eq!(
             steps.steps.last().map(|s| s.label.as_str()),
             Some(ATTACH_STEP)
         );
-        assert!(ws.advance_stopping("box", boot::IMAGE, Some("cached".into()), None, 10));
+        assert!(ws.advance_stopping(
+            "box",
+            StepKind::Restart,
+            restart,
+            boot::IMAGE,
+            Some("cached".into()),
+            None,
+            10
+        ));
         assert_eq!(pane(&ws, a).stopping.unwrap().active_label(), Some("Image"));
         ws.set_status(a, PaneStatus::Connected);
         assert!(pane(&ws, a).stopping.is_none());
+    }
+
+    /// Steps never move back: an id before the running one changes nothing.
+    #[test]
+    fn steps_never_move_back() {
+        let mut p = for_restart(0, false);
+        assert!(apply(&mut p, boot::IMAGE, None, None, 100));
+        assert!(!apply(&mut p, VM_STOP, None, None, 200));
+        assert!(!apply(&mut p, CLEANUP, None, None, 200));
+        assert_eq!(ids(&p, StartupStepState::Active), vec![boot::IMAGE]);
+    }
+
+    /// A restart with no earlier run known never jumps to Attaching terminal
+    /// on a running state (it cannot tell the old run from the new).
+    #[test]
+    fn a_restart_with_no_earlier_run_does_not_jump_to_the_attach() {
+        let running = state("t1", SandboxState::Running, None);
+        assert_eq!(restart_step(None, Some(&running), true), None);
+        let booting = state("t1", SandboxState::Starting, Some(boot::ROOTFS));
+        assert_eq!(
+            restart_step(None, Some(&booting), false).unwrap().id,
+            boot::ROOTFS
+        );
+    }
+
+    /// A restart of a stopped sandbox starts at its boot phases: no stop happened.
+    #[test]
+    fn a_restart_of_a_stopped_sandbox_lists_no_stop() {
+        let p = for_restart(0, true);
+        assert_eq!(
+            p.steps.first().map(|s| s.id.as_str()),
+            Some(boot::ADMISSION)
+        );
+        assert!(!p.steps.iter().any(|s| s.id == VM_STOP || s.id == CLEANUP));
+        assert_eq!(p.active_label(), Some("Checking resources"));
+    }
+
+    fn ws_with_box() -> (crate::commands::workspace::Workspace, u32) {
+        use crate::commands::workspace::Workspace;
+        use crate::store::{NewPane, PaneStatus};
+        let ws = Workspace::default();
+        let a = ws.add(
+            NewPane {
+                sandbox: "box".into(),
+                ..NewPane::default()
+            },
+            None,
+        );
+        ws.set_status(a, PaneStatus::Connected);
+        (ws, a)
+    }
+
+    fn restarting() -> crate::store::PaneStatus {
+        crate::store::PaneStatus::Loading {
+            step: crate::restart::RESTART_STEP.into(),
+        }
+    }
+
+    /// A Stop refused during a restart gives the pane its restart steps back,
+    /// and the restart's watcher moves them on again.
+    #[test]
+    fn a_refused_stop_during_a_restart_gives_back_the_restart_steps() {
+        let (ws, a) = ws_with_box();
+        let marked = ws.begin_transition("box", restarting());
+        ws.set_stopping(&marked, for_restart(0, false));
+        let restart = ws.claim_steps("box", StepKind::Restart);
+        assert!(ws.advance_stopping(
+            "box",
+            StepKind::Restart,
+            restart,
+            boot::IMAGE,
+            None,
+            None,
+            10
+        ));
+        let stopping = ws.begin_stopping("box");
+        assert_eq!(
+            pane(&ws, a).stopping.unwrap().active_label(),
+            Some("Stopping the VM")
+        );
+        // The restart's watcher does not write over the stop's steps.
+        assert!(!ws.advance_stopping(
+            "box",
+            StepKind::Restart,
+            restart,
+            boot::ROOTFS,
+            None,
+            None,
+            20
+        ));
+        // The stop was refused: Restarting again, with its own steps.
+        ws.end_stopping(&stopping, |before| before.clone());
+        assert_eq!(pane(&ws, a).status, restarting());
+        assert_eq!(pane(&ws, a).stopping.unwrap().active_label(), Some("Image"));
+        assert!(ws.advance_stopping(
+            "box",
+            StepKind::Restart,
+            restart,
+            boot::ROOTFS,
+            None,
+            None,
+            30
+        ));
+        assert_eq!(
+            pane(&ws, a).stopping.unwrap().active_label(),
+            Some("Root filesystem")
+        );
+    }
+
+    /// One watcher owns a sandbox's steps: a newer stop's watcher takes
+    /// over, the older one's writes are refused; a stop watcher never
+    /// writes a restarting pane.
+    #[test]
+    fn a_newer_watcher_owns_the_steps() {
+        let (ws, a) = ws_with_box();
+        let marked = ws.begin_transition("box", restarting());
+        ws.set_stopping(&marked, for_restart(0, false));
+        let stop_old = ws.claim_steps("box", StepKind::Stop);
+        assert!(
+            !ws.advance_stopping("box", StepKind::Stop, stop_old, CLEANUP, None, None, 5),
+            "a stop watcher never writes a restarting pane"
+        );
+        ws.begin_stopping("box");
+        let stop_new = ws.claim_steps("box", StepKind::Stop);
+        assert!(!ws.owns_steps("box", StepKind::Stop, stop_old));
+        assert!(!ws.advance_stopping("box", StepKind::Stop, stop_old, CLEANUP, None, None, 10));
+        assert!(ws.advance_stopping("box", StepKind::Stop, stop_new, CLEANUP, None, None, 10));
+        assert_eq!(
+            pane(&ws, a).stopping.unwrap().active_label(),
+            Some("Cleaning up")
+        );
+    }
+
+    /// Only a pane with a git clone has project work a stop saves.
+    #[test]
+    fn a_pane_without_a_clone_saves_nothing() {
+        let (ws, a) = ws_with_box();
+        assert!(!ws.has_clone(a));
+        assert!(!ws.sandbox_has_clone("box"));
+    }
+
+    /// The poller's supervisor probe: a socket that accepts (or is busy) answers, none does not.
+    #[test]
+    fn the_supervisor_probe_never_blocks_and_reads_a_missing_socket_as_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("control.sock");
+        assert!(!socket_answers(&sock));
+        let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        assert!(socket_answers(&sock));
     }
 }

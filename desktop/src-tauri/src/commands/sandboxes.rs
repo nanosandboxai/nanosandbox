@@ -190,10 +190,14 @@ pub(crate) fn run_action(
                 )
             };
             let watch_later = |panes| watch_restart_in_background(app, name, before.clone(), panes);
+            // A sandbox that was not running has no stop to show: its list starts at the boot.
+            let from_stopped = !state_of.is_running();
+            let steps = || crate::stopping::for_restart(super::agents::now_ms(), from_stopped);
             let hooks = crate::restart::RestartHooks {
                 changed: &|| super::workspace::emit(app),
                 refused: &refused,
                 watch_later: &watch_later,
+                steps: &steps,
             };
             let ((), panes) = crate::restart::requested_restart(
                 &app.state::<crate::commands::workspace::Workspace>(),
@@ -255,23 +259,31 @@ const STEPS_WAIT: std::time::Duration = std::time::Duration::from_secs(150);
 const STEPS_POLL: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// Follow a stop of `name` while its panes show Stopping: move their steps
-/// to what `state.json`, the VM process and the supervisor say
-/// ([`crate::stopping::stop_step`]).
+/// to what `state.json`, the VM process and the supervisor's socket say
+/// ([`crate::stopping::stop_step`]). It owns the stop steps until a newer
+/// stop's watcher claims them.
 fn watch_stop_steps(app: &AppHandle, name: &str, saves: bool) {
+    use crate::commands::workspace::{StepKind, Workspace};
+    let token = app.state::<Workspace>().claim_steps(name, StepKind::Stop);
     let app = app.clone();
     let name = name.to_string();
     let spawned = std::thread::Builder::new()
         .name(format!("stop-steps-{name}"))
         .spawn(move || {
-            let client =
-                SupervisorClient::at(nanosb_host::supervisor::sandboxes_root().join(&name));
-            let ws = app.state::<crate::commands::workspace::Workspace>();
+            let dir = nanosb_host::supervisor::sandboxes_root().join(&name);
+            let client = SupervisorClient::at(dir.clone());
+            let ws = app.state::<Workspace>();
             let deadline = std::time::Instant::now() + STEPS_WAIT;
-            while ws.in_transition(&name) && std::time::Instant::now() < deadline {
+            while ws.in_transition(&name)
+                && ws.owns_steps(&name, StepKind::Stop, token)
+                && std::time::Instant::now() < deadline
+            {
                 let state = client.read_state();
                 let vm = crate::stopping::vm_alive(state.as_ref());
-                if let Some(id) = crate::stopping::stop_step(vm, client.is_running(), saves) {
-                    if ws.advance_stopping(&name, id, None, None, super::agents::now_ms()) {
+                let answers = crate::stopping::supervisor_answers(&dir, state.as_ref());
+                if let Some(id) = crate::stopping::stop_step(state.as_ref(), vm, answers, saves) {
+                    let now = super::agents::now_ms();
+                    if ws.advance_stopping(&name, StepKind::Stop, token, id, None, None, now) {
                         super::workspace::emit(&app);
                     }
                 }
@@ -284,8 +296,13 @@ fn watch_stop_steps(app: &AppHandle, name: &str, saves: bool) {
 }
 
 /// Follow a restart of `name` (whose run started at `before`) while its
-/// panes show Restarting ([`crate::stopping::restart_step`]).
+/// panes show Restarting ([`crate::stopping::restart_step`]); a stop
+/// meanwhile owns its own steps, and if it is refused this one goes on.
 fn watch_restart_steps(app: &AppHandle, name: &str, before: Option<String>) {
+    use crate::commands::workspace::{StepKind, Workspace};
+    let token = app
+        .state::<Workspace>()
+        .claim_steps(name, StepKind::Restart);
     let app = app.clone();
     let name = name.to_string();
     let spawned = std::thread::Builder::new()
@@ -293,20 +310,27 @@ fn watch_restart_steps(app: &AppHandle, name: &str, before: Option<String>) {
         .spawn(move || {
             let client =
                 SupervisorClient::at(nanosb_host::supervisor::sandboxes_root().join(&name));
-            let ws = app.state::<crate::commands::workspace::Workspace>();
+            let ws = app.state::<Workspace>();
             let deadline = std::time::Instant::now() + STEPS_WAIT;
-            while ws.in_transition(&name) && std::time::Instant::now() < deadline {
+            while ws.in_transition(&name)
+                && ws.owns_steps(&name, StepKind::Restart, token)
+                && std::time::Instant::now() < deadline
+            {
                 let state = client.read_state();
                 let vm = crate::stopping::vm_alive(state.as_ref());
                 if let Some(seen) =
                     crate::stopping::restart_step(before.as_deref(), state.as_ref(), vm)
                 {
+                    let now = super::agents::now_ms();
+                    let kind = StepKind::Restart;
                     if ws.advance_stopping(
                         &name,
+                        kind,
+                        token,
                         &seen.id,
                         seen.detail,
                         seen.bytes,
-                        super::agents::now_ms(),
+                        now,
                     ) {
                         super::workspace::emit(&app);
                     }
@@ -428,7 +452,9 @@ pub(crate) fn remove_sandbox(
         .filter(|p| p.sandbox == name)
         .map(|p| p.id)
         .collect();
-    let label_project = rows_from_infos(&client.list(true)?)
+    let rows = rows_from_infos(&client.list(true)?);
+    let saves = has_project_work(&ws, &rows, name);
+    let label_project = rows
         .into_iter()
         .find(|r| r.name == name)
         .and_then(|r| r.project);
@@ -461,7 +487,7 @@ pub(crate) fn remove_sandbox(
         forced: std::cell::Cell::new(false),
     };
     // Its panes show Stopping meanwhile (they go once it is removed).
-    let removed = requested_stop(app, name, true, || {
+    let removed = requested_stop(app, name, saves, || {
         stop_and_remove(&ops, name, STOP_WAIT, &mut save)
     });
     if ops.forced.get() {
@@ -514,43 +540,42 @@ pub async fn sandboxes_project_work(
         let (client, _) = connect(&app)?;
         let rows = rows_from_infos(&client.list(true)?);
         let ws = app.state::<Workspace>();
-        let panes = ws.panes();
-        let referenced = ws.referenced_clones();
-        let root = nanosb_host::supervisor::sandboxes_root();
         Ok(names
             .into_iter()
-            .filter(|name| {
-                let pane_clone = panes.iter().filter(|p| &p.sandbox == name).any(|p| {
-                    ws.with_project(p.id, |pp| {
-                        pp.is_some_and(|pp| pp.mount.worktree_base.is_some())
-                    })
-                    // Err only when the pane closed meanwhile: it holds no clone.
-                    .is_ok_and(|has| has)
-                });
-                pane_clone || {
-                    let label = rows
-                        .iter()
-                        .find(|r| &r.name == name)
-                        .and_then(|r| r.project.clone());
-                    let projects = scan_projects(&ws, label.as_deref());
-                    // An unreadable config counts as having work: say it is saved.
-                    (0..sandbox::project::clones_roots().len()).any(|i| {
-                        crate::remove::clones_of_sandbox(
-                            &root,
-                            name,
-                            &projects,
-                            &referenced,
-                            &|source: &std::path::Path| {
-                                sandbox::project::clones_dirs(source)[i].clone()
-                            },
-                        )
-                        .map_or(true, |c| !c.is_empty())
-                    })
-                }
-            })
+            .filter(|name| has_project_work(&ws, &rows, name))
             .collect())
     })
     .await
+}
+
+/// Whether removing `name` saves project work: a pane's git clone, or a
+/// clone its saved config names (an unreadable config counts: it is
+/// saved). The Remove's steps show Saving project work only then.
+fn has_project_work(
+    ws: &crate::commands::workspace::Workspace,
+    rows: &[SandboxRow],
+    name: &str,
+) -> bool {
+    if ws.sandbox_has_clone(name) {
+        return true;
+    }
+    let referenced = ws.referenced_clones();
+    let root = nanosb_host::supervisor::sandboxes_root();
+    let label = rows
+        .iter()
+        .find(|r| r.name == name)
+        .and_then(|r| r.project.clone());
+    let projects = scan_projects(ws, label.as_deref());
+    (0..sandbox::project::clones_roots().len()).any(|i| {
+        crate::remove::clones_of_sandbox(
+            &root,
+            name,
+            &projects,
+            &referenced,
+            &|source: &std::path::Path| sandbox::project::clones_dirs(source)[i].clone(),
+        )
+        .map_or(true, |c| !c.is_empty())
+    })
 }
 
 /// Remove one sandbox the safe way (bulk delete): see [`remove_sandbox`].

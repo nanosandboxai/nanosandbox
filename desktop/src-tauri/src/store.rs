@@ -96,6 +96,10 @@ pub struct Pane {
     /// `Restarting` step): its steps, moved by what the app reads
     /// ([`crate::stopping`]); null otherwise.
     pub stopping: Option<crate::startup::StartupProgress>,
+    /// A restart's steps while a stop of it runs: back if the stop is refused.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub stopping_before: Option<crate::startup::StartupProgress>,
 }
 
 /// Fields for a new pane; the store assigns the id.
@@ -233,6 +237,7 @@ impl Store {
             },
             startup: None,
             stopping: None,
+            stopping_before: None,
         });
         self.focused = self.panes.len() - 1;
         id

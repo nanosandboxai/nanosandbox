@@ -72,6 +72,18 @@ struct Inner {
     /// Stops the app asked for that are under way, by sandbox
     /// ([`Workspace::begin_stopping`] / [`Workspace::stop_ended`]).
     stops: HashMap<String, usize>,
+    /// The watcher that owns each sandbox's stop or restart steps (the
+    /// latest one [`Workspace::claim_steps`] gave out).
+    step_owners: HashMap<(String, StepKind), u64>,
+}
+
+/// Which steps a watcher writes: a stop's (panes `Stopping`) or a
+/// restart's (panes `Restarting`). A pane is only ever one of them, so the
+/// two watchers of a stop during a restart never write the same pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StepKind {
+    Stop,
+    Restart,
 }
 
 /// A creating pane's request ([`Inner::create_requests`]).
@@ -288,6 +300,7 @@ impl Workspace {
                 },
                 startup: None,
                 stopping: None,
+                stopping_before: None,
             });
         }
         let store = Store::restore(
@@ -492,6 +505,12 @@ impl Workspace {
                 }
                 _ => continue,
             }
+            // A restart's steps come back if this stop is refused (end_transition).
+            p.stopping_before = if crate::restart::is_restarting(&p.status) {
+                p.stopping.take()
+            } else {
+                None
+            };
             changed.push((p.id, std::mem::replace(&mut p.status, PaneStatus::Stopping)));
             // Its steps from now on ([`crate::stopping`]).
             p.stopping = Some(crate::stopping::for_stop(super::agents::now_ms()));
@@ -513,20 +532,52 @@ impl Workspace {
         }
     }
 
-    /// Move the steps of `sandbox`'s panes that are stopping or restarting
-    /// to step `id` ([`crate::stopping::apply`]). `true` when any changed.
+    /// A new watcher of `sandbox`'s `kind` steps: it owns them from now on
+    /// (an older one's writes are refused). Returns its token.
+    pub fn claim_steps(&self, sandbox: &str, kind: StepKind) -> u64 {
+        let mut inner = self.lock();
+        let token = inner
+            .step_owners
+            .entry((sandbox.to_string(), kind))
+            .or_default();
+        *token += 1;
+        *token
+    }
+
+    /// Whether `token` still owns `sandbox`'s `kind` steps.
+    pub fn owns_steps(&self, sandbox: &str, kind: StepKind, token: u64) -> bool {
+        self.lock()
+            .step_owners
+            .get(&(sandbox.to_string(), kind))
+            .is_some_and(|t| *t == token)
+    }
+
+    /// Move the `kind` steps of `sandbox`'s panes (those `Stopping` for a
+    /// stop, `Restarting` for a restart) to step `id`
+    /// ([`crate::stopping::apply`]), if `token` owns them. `true` when any
+    /// changed.
+    #[allow(clippy::too_many_arguments)]
     pub fn advance_stopping(
         &self,
         sandbox: &str,
+        kind: StepKind,
+        token: u64,
         id: &str,
         detail: Option<String>,
         bytes: Option<(u64, u64)>,
         now_ms: u64,
     ) -> bool {
         let mut inner = self.lock();
+        if inner.step_owners.get(&(sandbox.to_string(), kind)) != Some(&token) {
+            return false;
+        }
         let mut changed = false;
         for p in inner.store.panes.iter_mut() {
-            if p.sandbox != sandbox || !crate::store::in_transition(&p.status) {
+            let mine = match kind {
+                StepKind::Stop => p.status == PaneStatus::Stopping,
+                StepKind::Restart => crate::restart::is_restarting(&p.status),
+            };
+            if p.sandbox != sandbox || !mine {
                 continue;
             }
             if let Some(progress) = p.stopping.as_mut() {
@@ -534,6 +585,31 @@ impl Workspace {
             }
         }
         changed
+    }
+
+    /// Whether pane `id` holds a git clone (project work a Kill, Remove or
+    /// Recreate saves). A folder-mode pane or one with no project has none.
+    pub fn has_clone(&self, id: u32) -> bool {
+        self.lock()
+            .projects
+            .get(&id)
+            .is_some_and(|p| p.mount.worktree_base.is_some())
+    }
+
+    /// Whether any pane of `sandbox` holds a git clone ([`Workspace::has_clone`]).
+    pub fn sandbox_has_clone(&self, sandbox: &str) -> bool {
+        let inner = self.lock();
+        inner
+            .store
+            .panes
+            .iter()
+            .filter(|p| p.sandbox == sandbox)
+            .any(|p| {
+                inner
+                    .projects
+                    .get(&p.id)
+                    .is_some_and(|pp| pp.mount.worktree_base.is_some())
+            })
     }
 
     /// Whether any pane of `sandbox` is stopping or restarting.
@@ -587,6 +663,14 @@ impl Workspace {
             if let Some(p) = inner.store.get_mut(*id) {
                 if &p.status == during {
                     p.status = next(before);
+                    // Back to Restarting (a refused stop): its own steps again.
+                    if crate::restart::is_restarting(&p.status) {
+                        if let Some(steps) = p.stopping_before.take() {
+                            p.stopping = Some(steps);
+                        }
+                    } else {
+                        p.stopping_before = None;
+                    }
                     changed = true;
                 }
             }
@@ -2306,7 +2390,9 @@ pub async fn pane_kill(app: AppHandle, id: u32) -> Result<PaneKilled, ApiError> 
         let name = ws.sandbox_of(id)?;
         // Its panes show Stopping meanwhile (this one goes with the kill).
         let ((sandbox, teardown), mut others) =
-            super::sandboxes::requested_stop(&app, &name, true, || ws.kill_pane(id, &killer))?;
+            super::sandboxes::requested_stop(&app, &name, ws.has_clone(id), || {
+                ws.kill_pane(id, &killer)
+            })?;
         others.retain(|(pane, _)| *pane != id);
         super::sandboxes::settle_in_background(&app, &sandbox, others);
         if killer.forced() {

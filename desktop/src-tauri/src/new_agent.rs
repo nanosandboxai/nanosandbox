@@ -3026,6 +3026,7 @@ mod tests {
             status: PaneStatus::Connected,
             startup: None,
             stopping: None,
+            stopping_before: None,
         }
     }
 
