@@ -128,15 +128,19 @@ user, and they reject remote clients. The reference check
    client's token user SID.
 3. Any other failure rejects.
 
-The owner rule alone is equally strong against other non-administrator
-users: no one else can make our SID the owner of an object without
-take-ownership or restore privileges, and the user-only DACL means only the
-owner can add pipe instances. A client runtime that cannot call these Win32
-functions on its own handle (Node.js, Java) checks the owner on a **second**
-connection to the same pipe name, opened *after* and closed *before* its own
-connection is used: while the client's handle is open the pipe object cannot
-be replaced, so every instance shares the owner that was checked. The second
-connection carries no data; servers see it as a client that leaves at once.
+The owner rule is equally strong against other non-administrator users: no
+one else can make our SID the owner of an object without take-ownership or
+restore privileges, and the user-only DACL means only the owner can add pipe
+instances.
+
+A client runtime that cannot call these Win32 functions on its own handle
+(Node.js, Java) runs steps 1–3 on a **second** connection to the same pipe
+name, opened *after* its own connection and closed before its own connection
+carries any data, through the checker [`scripts/sdk/pipe-identity.ps1`](../../scripts/sdk/pipe-identity.ps1)
+(one long-lived Windows PowerShell process per client process; the SDKs embed
+a copy). While the client's handle is open the pipe object cannot be
+replaced, so every instance shares the server that was checked. The second
+connection carries no data; servers see a client that leaves at once.
 
 | SDK | Pipe I/O | Identity check |
 |---|---|---|
@@ -145,8 +149,8 @@ connection carries no data; servers see it as a client that leaves at once.
 | Go | overlapped `CreateFile` via `syscall` | steps 1–3 (`syscall`) |
 | Ruby | `Fiddle` (Win32) | steps 1–3 (`Fiddle`) |
 | C#/.NET | `NamedPipeClientStream` (Identification) | steps 1–3 (P/Invoke) |
-| Java, Kotlin | `AsynchronousFileChannel` | owner, second connection (`Files.getOwner`) |
-| TypeScript/Node | `net.connect` on the pipe name | owner, second connection (PowerShell `NamedPipeClientStream`) |
+| Java, Kotlin | `AsynchronousFileChannel` | steps 1–3, second connection (`pipe-identity.ps1`) |
+| TypeScript/Node | `net.connect` on the pipe name | steps 1–3, second connection (`pipe-identity.ps1`) |
 
 **Helper lifecycle on Windows.** `ManagedRuntime` looks for
 `nanosb-runtime.exe` (`NANOSB_RUNTIME_BIN` → `%NANOSB_HOME%\bin` → `PATH` →
