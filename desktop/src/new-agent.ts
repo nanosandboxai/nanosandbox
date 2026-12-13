@@ -190,6 +190,32 @@ export function droppedPicksNote(n: number): string {
   return n === 1 ? "1 picked entry no longer exists and was removed" : `${n} picked entries no longer exist and were removed`;
 }
 
+/**
+ * The Credentials row for the chosen agent: `configured` (the keys the app
+ * finds), `sign-in` (none, and the agent signs in or takes a key inside its
+ * interactive terminal), `missing` (Create would refuse: the core's
+ * `agent_check` says so, with the keys it accepts), `elsewhere` (none set in
+ * the app, yet Create would start: the env file or a picked variable has
+ * one, or the check is still on its way) or `none` (the agent takes no key).
+ */
+export type CredentialState = { kind: "configured"; keys: string[] } | { kind: "missing"; keys: string[] } | { kind: "sign-in" } | { kind: "elsewhere" } | { kind: "none" };
+
+export function credentialState(agent: AgentOption | undefined, headless: boolean, errors: readonly CheckMessage[]): CredentialState {
+  const providers = agent?.providers ?? [];
+  const configured = providers.filter((p) => p.configured).map((p) => p.key);
+  if (configured.length > 0) return { kind: "configured", keys: configured };
+  if (errors.some((m) => m.field === "credentials")) return { kind: "missing", keys: providers.map((p) => p.key) };
+  if (providers.length === 0) return { kind: "none" };
+  if (!headless && agent?.interactive_sign_in) return { kind: "sign-in" };
+  return { kind: "elsewhere" };
+}
+
+/** Names offered in the environment group: every key the app finds for some agent, not yet passed. */
+export function useEnvSuggestions(catalog: readonly AgentOption[], used: readonly string[]): string[] {
+  const found = new Set(catalog.flatMap((a) => a.providers.filter((p) => p.configured).map((p) => p.key)));
+  return [...found].filter((k) => !used.includes(k)).sort();
+}
+
 /** The core's pre-Create check messages for one part of the sheet, joined ("" when none). */
 export function checkText(list: readonly CheckMessage[], field: CheckField): string {
   return list

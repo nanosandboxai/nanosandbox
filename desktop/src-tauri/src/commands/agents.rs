@@ -13,9 +13,9 @@ use crate::entry_store::{self, EntryPicks};
 use crate::env_vars;
 use crate::error::{ApiError, ApiErrorCode};
 use crate::new_agent::{
-    check_new, create_check, first_step, name_taken, prepare_with, run_create, CheckContext,
-    CreateCheck, CreateEnv, EnvLayers, FreeResources, NewAgentReq, Prepared,
-    INTERACTIVE_SIGN_IN_AGENTS,
+    check_new, create_check, credentials_check, first_step, name_taken, prepare_with, run_create,
+    CheckContext, CheckField, CheckMessage, CreateCheck, CreateEnv, EnvLayers, FreeResources,
+    NewAgentReq, Prepared, INTERACTIVE_SIGN_IN_AGENTS,
 };
 use crate::persist::{desktop_dir, RECENT_FILE};
 use crate::recent::{self, RecentProject};
@@ -485,7 +485,7 @@ pub async fn agent_check(app: AppHandle, req: NewAgentReq) -> Result<CreateCheck
         let s = app.state::<SettingsStore>().get();
         let panes = app.state::<Workspace>().snapshot().panes;
         let root = nanosb_host::supervisor::sandboxes_root();
-        Ok(create_check(
+        let mut check = create_check(
             &req,
             &CheckContext {
                 sandboxes_root: &root,
@@ -494,7 +494,22 @@ pub async fn agent_check(app: AppHandle, req: NewAgentReq) -> Result<CreateCheck
                 secrets: &s.secrets.entries,
                 free: FreeResources::detect(),
             },
-        ))
+        );
+        // Missing provider credentials, as Create answers them. Values stay
+        // in Rust; picks the stores can't resolve have their own message.
+        if let Ok(layers) = env_layers(&app, &req.picks) {
+            let keys = app.state::<super::keys::Keys>().inner().clone();
+            let lookup = keys.lookup();
+            if let Some(message) =
+                credentials_check(&req, &|k: &str| lookup.value(k), &keys.custom(), &layers)
+            {
+                check.errors.push(CheckMessage {
+                    field: CheckField::Credentials,
+                    message,
+                });
+            }
+        }
+        Ok(check)
     })
     .await
 }

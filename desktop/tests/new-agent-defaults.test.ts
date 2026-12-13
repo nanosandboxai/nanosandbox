@@ -190,15 +190,13 @@ describe("new sandbox defaults", () => {
     await el.updateComplete;
     expect(el.req.headless_prompt).toBe("fix the tests");
 
-    root?.querySelector<HTMLButtonElement>("button.chip.add")?.click();
-    await el.updateComplete;
-    const field = root?.querySelector<HTMLElement & { value: string }>("nsb-text-field.addkey");
+    const field = root?.querySelector<HTMLElement & { value: string }>("nsb-combobox#use-env");
     if (!field) throw new Error("no key field");
     field.value = "MY_TOKEN";
     field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await el.updateComplete;
     expect(el.req.use_env).toContain("MY_TOKEN");
-    expect(root?.querySelector("nsb-text-field.addkey")).toBeNull();
+    expect(field.value).toBe("");
   });
 });
 
@@ -638,6 +636,111 @@ describe("sheet behaviour (phase 1)", () => {
     await type(el, "nsb-text-field#cpus", "5");
     await vi.waitFor(() => expect(q(el, ".cmdline .left-out")?.textContent).toBe("Not in the /add line (no flag for it): vCPUs"));
     expect(q<HTMLButtonElement>(el, ".cmdline button")?.disabled).toBe(false);
+  });
+});
+
+describe("credentials and the environment group (phase 2)", () => {
+  const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
+  const creds = (el: El) => (q(el, ".creds")?.textContent ?? "").replace(/\s+/g, " ").trim();
+  const alerts = (el: El) => [...(el.shadowRoot?.querySelectorAll(".error.blockers p") ?? [])].map((p) => p.textContent);
+  const withKeys = (sign: boolean, configured: string[]): AgentOption[] =>
+    CATALOG.map((a) => ({ ...a, interactive_sign_in: sign, providers: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"].map((key) => ({ key, configured: configured.includes(key) })) }));
+  const MISSING = "Agent 'claude' is missing credentials: set one of ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN in Settings → Provider keys (saved in the encrypted secret store), in the environment the app was started from, or in an env file. A headless agent cannot sign in or set up keys inside the agent.";
+
+  afterEach(() => {
+    check = { errors: [], notes: [] };
+    foundKeys = [];
+  });
+
+  it("a_configured_key_says_where_it_is_set", async () => {
+    const el = await mount(defaults());
+    el.catalog = withKeys(true, ["ANTHROPIC_API_KEY"]);
+    await el.updateComplete;
+    expect(q(el, ".form label.creds-label")?.textContent).toBe("Credentials");
+    expect(creds(el)).toBe("Uses ANTHROPIC_API_KEY — set in Settings → Provider keys");
+    expect(el.shadowRoot?.querySelectorAll(".creds nsb-chip").length).toBe(1);
+  });
+
+  it("no_key_with_sign_in_says_you_sign_in_inside_the_terminal", async () => {
+    const el = await mount(defaults());
+    el.catalog = withKeys(true, []);
+    await el.updateComplete;
+    expect(creds(el)).toBe("No key set. You sign in, or set a key, inside the terminal.");
+    expect(q(el, ".creds.missing")).toBeNull();
+  });
+
+  it("no_key_in_headless_needs_one_opens_provider_keys_and_blocks_create", async () => {
+    const el = await mount(defaults());
+    el.catalog = withKeys(true, []);
+    await el.updateComplete;
+    check = { errors: [{ field: "credentials", message: MISSING }], notes: [] };
+    q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
+    await vi.waitFor(() => expect(q(el, ".creds.missing")).not.toBeNull());
+    await el.updateComplete;
+    expect(creds(el)).toContain("Needs one of: ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN");
+    // Create is blocked with the words Create would answer (from agent_check).
+    expect(alerts(el)).toContain(MISSING);
+    expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
+    const seen: unknown[] = [];
+    const on = (e: Event) => seen.push((e as CustomEvent).detail);
+    window.addEventListener("nsb-open-settings", on);
+    try {
+      [...(el.shadowRoot?.querySelectorAll<HTMLElement>(".creds nsb-button") ?? [])].find((b) => b.textContent?.includes("Open Provider keys"))?.click();
+      expect(seen).toEqual(["keys"]);
+    } finally {
+      window.removeEventListener("nsb-open-settings", on);
+    }
+  });
+
+  it("an_agent_without_sign_in_needs_a_key_in_interactive_too", async () => {
+    const el = await mount(defaults());
+    check = { errors: [{ field: "credentials", message: "Agent 'claude' is missing credentials: …" }], notes: [] };
+    el.catalog = withKeys(false, []);
+    await vi.waitFor(() => expect(q(el, ".creds.missing")).not.toBeNull());
+    expect(creds(el)).toContain("Needs one of: ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN");
+  });
+
+  it("the_environment_group_adds_removes_and_flags_unfound_names", async () => {
+    foundKeys = ["GITHUB_TOKEN"];
+    const el = await mount(defaults());
+    el.catalog = withKeys(true, ["ANTHROPIC_API_KEY"]);
+    await el.updateComplete;
+    const group = () => el.shadowRoot?.querySelector("nsb-entry-picker .group.use-env") ?? null;
+    expect(group()?.querySelector("h4")?.textContent).toBe("From this computer's environment");
+    expect(group()?.querySelector(".help")?.textContent).toBe("Passes a variable the app already has, by name.");
+    const field = group()?.querySelector<NsbCombobox>("nsb-combobox#use-env");
+    expect(field?.label).toBe("Variable name");
+    // The keys the app found are suggested.
+    expect(field?.options.map((o) => o.value)).toEqual(["ANTHROPIC_API_KEY"]);
+    // Add button.
+    if (!field) throw new Error("no field");
+    field.value = "GITHUB_TOKEN";
+    [...(group()?.querySelectorAll<HTMLElement>("nsb-button") ?? [])].find((b) => b.textContent?.trim() === "Add")?.click();
+    await el.updateComplete;
+    expect(el.req.use_env).toEqual(["GITHUB_TOKEN"]);
+    expect(field.value).toBe("");
+    // Enter adds too.
+    field.value = "NOPE_KEY";
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true, cancelable: true }));
+    await el.updateComplete;
+    expect(el.req.use_env).toEqual(["GITHUB_TOKEN", "NOPE_KEY"]);
+    // Found / not found.
+    await vi.waitFor(() => expect(el.envStatus).toEqual({ GITHUB_TOKEN: true, NOPE_KEY: false }));
+    await el.updateComplete;
+    const chips = () => [...(group()?.querySelectorAll<HTMLElement & { tone: string }>("nsb-chip") ?? [])].map((c) => [c.textContent?.trim(), c.tone]);
+    expect(chips()).toEqual([
+      ["GITHUB_TOKEN", "neutral"],
+      ["NOPE_KEY", "error"]
+    ]);
+    expect(alerts(el)).toContain("environment key(s) not found in the app's environment, login shell or secret store: NOPE_KEY");
+    expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
+    // Remove.
+    group()?.querySelector<HTMLElement>('nsb-icon-button[label="Remove NOPE_KEY"]')?.click();
+    await el.updateComplete;
+    expect(el.req.use_env).toEqual(["GITHUB_TOKEN"]);
+    expect(alerts(el)).toEqual([]);
+    // The configured provider key is not listed here (it shows under Credentials).
+    expect(chips().map(([k]) => k)).toEqual(["GITHUB_TOKEN"]);
   });
 });
 

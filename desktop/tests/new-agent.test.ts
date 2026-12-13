@@ -8,6 +8,7 @@ import {
   addLineLeavesOut,
   addLineNote,
   agentSubtitle,
+  credentialState,
   emptyRequest,
   namePlaceholder,
   permissionHelp,
@@ -15,6 +16,7 @@ import {
   timeoutFromSecs,
   timeoutToSecs,
   timeoutUnits,
+  useEnvSuggestions,
   visibleAgents
 } from "../src/new-agent";
 import { gbToMb, mbToGb } from "../src/validation";
@@ -103,6 +105,22 @@ describe("new sandbox sheet wording and units", () => {
     expect(namePlaceholder("codex")).toBe("automatic (codex-…)");
     expect(HEADLESS_HELP).toContain("needs a provider key");
     expect(HEADLESS_HELP).toContain("read-only log");
+  });
+});
+
+describe("credentials row", () => {
+  const missing = [{ field: "credentials" as const, message: "Agent 'x' is missing credentials" }];
+  it("says_configured_sign_in_missing_elsewhere_or_none", () => {
+    expect(credentialState(agent("claude", "anthropic", ["OPENAI_API_KEY"]), true, missing)).toEqual({ kind: "configured", keys: ["OPENAI_API_KEY"] });
+    expect(credentialState(agent("claude", "anthropic"), false, [])).toEqual({ kind: "sign-in" });
+    expect(credentialState(agent("claude", "anthropic"), true, missing)).toEqual({ kind: "missing", keys: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"] });
+    expect(credentialState({ ...agent("aider", null), interactive_sign_in: false }, false, [])).toEqual({ kind: "elsewhere" });
+    expect(credentialState({ ...agent("x", null), providers: [] }, false, [])).toEqual({ kind: "none" });
+  });
+
+  it("suggests_the_keys_the_app_found_not_yet_passed", () => {
+    const cat = [agent("claude", "anthropic", ["ANTHROPIC_API_KEY"]), agent("codex", "openai", ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"])];
+    expect(useEnvSuggestions(cat, ["OPENAI_API_KEY"])).toEqual(["ANTHROPIC_API_KEY"]);
   });
 });
 

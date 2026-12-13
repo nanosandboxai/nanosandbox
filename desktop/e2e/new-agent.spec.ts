@@ -534,3 +534,46 @@ test("typed_values_name_timeout_unit_and_permissions", async ({ page }) => {
   await expect(perm).toContainText("Ask first");
   await expect(sheet.locator("nsb-select#permissions")).toContainText("The agent asks before it edits files or runs commands.");
 });
+
+// Phase 2: the Credentials row says whether the agent has a key; one that
+// needs a key and has none blocks Create with Create's own words and opens
+// Settings → Provider keys. Names passed from this computer's environment
+// (--use-env) are the picker's third group.
+test("credentials_row_and_the_environment_group", async ({ page }) => {
+  await openScreen(page, "first");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const create = sheet.getByRole("button", { name: /Create & open terminal/ });
+  const creds = sheet.locator(".creds");
+  await expect(creds).toContainText("Uses");
+  await expect(creds).toContainText("ANTHROPIC_API_KEY");
+  await expect(creds).toContainText("— set in Settings → Provider keys");
+  // Goose has no key the app finds: it signs in inside the terminal...
+  await sheet.getByRole("radio", { name: /Goose/ }).click();
+  await expect(creds).toHaveText("No key set. You sign in, or set a key, inside the terminal.");
+  // ...but a headless run needs one.
+  await sheet.getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Headless (-p)" }).click();
+  await sheet.getByRole("textbox", { name: "Prompt" }).fill("fix the tests");
+  await expect(creds).toContainText("Needs one of: ANTHROPIC_API_KEY, GOOGLE_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY");
+  await expect(sheet.locator(".error.blockers")).toContainText("Agent 'goose' is missing credentials");
+  await expect(create).toBeDisabled();
+  // The environment group: add (button and Enter), found / not found, remove.
+  const group = sheet.locator("nsb-entry-picker .group.use-env");
+  await expect(group.getByRole("heading", { name: "From this computer's environment" })).toBeVisible();
+  const name = group.getByRole("combobox", { name: "Variable name" });
+  await name.fill("GITHUB_TOKEN");
+  await group.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(name).toHaveValue("");
+  await name.fill("NOPE_KEY");
+  await name.press("Enter");
+  await expect(group.locator("nsb-chip")).toHaveText(["GITHUB_TOKEN", "NOPE_KEY"]);
+  await expect(group.locator('nsb-chip[tone="error"]')).toHaveText("NOPE_KEY");
+  await expect(sheet.locator(".error.blockers")).toContainText("environment key(s) not found in the app's environment, login shell or secret store: NOPE_KEY");
+  await expect(sheet.locator(".cmdline")).toContainText("--use-env GITHUB_TOKEN --use-env NOPE_KEY");
+  await group.getByRole("button", { name: "Remove NOPE_KEY" }).click();
+  await expect(group.locator("nsb-chip")).toHaveText(["GITHUB_TOKEN"]);
+  // Open Provider keys: Settings, on that section.
+  await creds.getByRole("button", { name: "Open Provider keys" }).click();
+  await expect(sheet).toBeHidden();
+  await expect(page.locator("nsb-settings-keys")).toBeVisible();
+});

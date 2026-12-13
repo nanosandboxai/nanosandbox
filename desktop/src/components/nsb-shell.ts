@@ -166,7 +166,7 @@ export class NsbShell extends LitElement {
   private reported = "";
   private readonly onKey = (e: KeyboardEvent) => this.handleKey(e);
   private readonly onOpenSettings = (e: Event) => {
-    if (e instanceof CustomEvent && e.detail === "storage") void this.openSettings(e.detail);
+    if (e instanceof CustomEvent && (e.detail === "storage" || e.detail === "keys")) void this.openSettings(e.detail);
   };
   /** A notification's "Repair installation" (`requestRepair` in errors.ts): the banner's flow, confirm included. */
   private readonly onRuntimeAction = (e: Event) => {

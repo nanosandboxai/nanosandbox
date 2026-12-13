@@ -14,8 +14,8 @@ import { RUNTIME_ACTION_EVENT, currentCanRepair, currentRuntimeState } from "./r
 /** Ask the shell to show a Settings section (the "Open storage" action). */
 export const OPEN_SETTINGS_EVENT = "nsb-open-settings";
 
-/** The Settings section an error points at. */
-export type SettingsTarget = "storage";
+/** The Settings section an error (or the New sandbox sheet's Credentials row) points at. */
+export type SettingsTarget = "storage" | "keys";
 
 /** Show Settings → `section` (handled by the shell). */
 export function openSettings(section: SettingsTarget): void {

@@ -216,23 +216,69 @@ export const newAgentStyles = css`
     gap: 6px;
     align-items: center;
   }
-  .chip {
+  nsb-chip .i {
+    width: 10px;
+    height: 10px;
+  }
+  /* Credentials: one line of status for the chosen agent. */
+  .creds {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .creds .importing {
+    flex-basis: 100%;
+  }
+  .creds.missing {
+    padding: 6px 6px 6px 10px;
+    border-radius: 6px;
+    background: rgba(var(--err-rgb), 0.1);
+  }
+  .creds.missing .needs {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--err);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  /* The picker's third group (slotted into nsb-entry-picker): --use-env names. */
+  .group.use-env {
+    margin-top: 8px;
+  }
+  .group.use-env h4 {
+    margin: 0;
+    min-height: 26px;
+    display: flex;
+    align-items: center;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-subtle);
+  }
+  .group.use-env .help {
+    margin: 0 0 6px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+  .group.use-env .add {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    min-width: 0;
+  }
+  .group.use-env .add nsb-combobox {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+  }
+  .group.use-env .chips {
+    margin-top: 6px;
+  }
+  .ue {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    font: 10.5px var(--mono);
-    padding: 0 6px;
-    border-radius: 4px;
-    border: 1px solid var(--border);
-    color: var(--text-subtle);
-    background: transparent;
-    line-height: 1.45;
-  }
-  button.chip {
-    cursor: pointer;
-  }
-  .chip.add {
-    color: var(--text-muted);
+    gap: 2px;
   }
   .cmdline {
     flex: none;

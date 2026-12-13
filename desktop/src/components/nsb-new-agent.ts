@@ -1,9 +1,11 @@
 import { LitElement, html, nothing } from "lit";
-import { errorText } from "../errors";
+import { errorText, openSettings } from "../errors";
 import { live } from "lit/directives/live.js";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import "@nanosandbox/ui/button";
+import "@nanosandbox/ui/chip";
 import "@nanosandbox/ui/combobox";
+import "@nanosandbox/ui/icon-button";
 import "@nanosandbox/ui/segmented";
 import "@nanosandbox/ui/select";
 import "@nanosandbox/ui/text-field";
@@ -39,6 +41,7 @@ import {
   addLineNote,
   agentSubtitle,
   checkText,
+  credentialState,
   droppedPicksNote,
   emptyRequest,
   knownPicks,
@@ -53,6 +56,7 @@ import {
   timeoutFromSecs,
   timeoutToSecs,
   timeoutUnits,
+  useEnvSuggestions,
   visibleAgents
 } from "../new-agent";
 import { RULES, fieldRules, gbToMb, hostLimits, modelNote, normalizeMemory, numberOrNull, problem } from "../validation";
@@ -109,7 +113,6 @@ export class NsbNewAgent extends LitElement {
     error: { state: true },
     busy: { state: true },
     allAgents: { state: true },
-    adding: { state: true },
     envRows: { state: true },
     files: { state: true }
   };
@@ -157,7 +160,6 @@ export class NsbNewAgent extends LitElement {
   error: string | null = null;
   busy = false;
   allAgents = false;
-  adding = false;
   /** Every Secrets and Environment entry, for the picker (Secrets first). */
   envRows: PickRow[] = [];
   private envStore = "encrypted secret store";
@@ -244,7 +246,8 @@ export class NsbNewAgent extends LitElement {
       @nsb-store-saved=${() => void this.loadStores()}
       @nsb-env-load-file=${() => void this.loadEnvFile()}
       @nsb-env-file-clear=${() => this.set({ env_file: null })}
-    ></nsb-entry-picker>`;
+      >${this.renderUseEnv()}</nsb-entry-picker
+    >`;
   }
 
   disconnectedCallback(): void {
@@ -578,25 +581,12 @@ export class NsbNewAgent extends LitElement {
     }
   }
 
-  private async startAdding(): Promise<void> {
-    this.adding = true;
-    await this.updateComplete;
-    this.renderRoot.querySelector<NsbTextField>("nsb-text-field.addkey")?.focus();
-  }
-
-  private addEnvKey(e: KeyboardEvent): void {
-    const input = e.currentTarget as NsbTextField;
-    if (e.key === "Escape") {
-      e.stopPropagation();
-      this.adding = false;
-      return;
-    }
-    if (e.key !== "Enter") return;
-    e.preventDefault();
-    const key = input.value.trim();
-    if (key === "" || !input.reportValidity()) return;
+  /** Pass `key` from this computer's environment (`--use-env`); the field empties. */
+  private addEnvKey(field: NsbCombobox): void {
+    const key = field.value.trim();
+    if (key === "" || !field.reportValidity()) return;
     if (!this.req.use_env.includes(key)) this.set({ use_env: [...this.req.use_env, key] });
-    this.adding = false;
+    field.value = "";
   }
 
   private renderAgents() {
@@ -615,24 +605,72 @@ export class NsbNewAgent extends LitElement {
     </div>`;
   }
 
-  private renderSecrets() {
-    const configured = (this.option()?.providers ?? []).filter((p) => p.configured).map((p) => p.key);
-    const picked = this.req.use_env.filter((k) => !configured.includes(k));
-    return html`${this.importing ? html`<div class="importing" role="status">${IMPORTING_TEXT}</div>` : nothing}<div class="chips">
-      ${configured.map((k) => html`<span class="chip" title="Found by the app (environment, login shell or secret store — Settings → Provider keys)">${k}${barIcon("dot", "i sm")}</span>`)}
-      ${picked.map(
-        (k) => html`<button
-          class="chip"
-          title=${this.envStatus[k] === false ? "Not found in the app's environment, login shell or secret store — click to remove" : "Passed with --use-env — click to remove"}
-          @click=${() => this.set({ use_env: this.req.use_env.filter((x) => x !== k) })}
-        >
-          ${k}${barIcon(this.envStatus[k] === false ? "ring" : "dot", "i sm")}
-        </button>`
-      )}
-      ${this.adding
-        ? html`<nsb-text-field class="addkey" mono label="Environment key" placeholder="KEY_NAME" ${fieldRules(RULES.useEnv)} @keydown=${(e: KeyboardEvent) => this.addEnvKey(e)}></nsb-text-field>`
-        : html`<button class="chip add" @click=${() => void this.startAdding()}>${barIcon("plus", "i sm")}add</button>`}
-    </div>`;
+  /**
+   * Credentials: whether the chosen agent has a provider key, from the
+   * catalog's key status, its sign-in and the mode; a missing key is the
+   * core's `agent_check` (Create's own words, listed above the buttons).
+   */
+  private renderCredentials() {
+    const state = credentialState(this.option(), this.req.headless_prompt !== null, this.check.errors);
+    const importing = this.importing ? html`<div class="importing" role="status">${IMPORTING_TEXT}</div>` : nothing;
+    const chip = (k: string) => html`<nsb-chip title="Found by the app (environment, login shell or secret store — Settings → Provider keys)">${k}${barIcon("dot", "i sm")}</nsb-chip>`;
+    switch (state.kind) {
+      case "configured":
+        return html`<div class="creds">${importing}<span>Uses</span> ${state.keys.map(chip)} <span class="muted">— set in Settings → Provider keys</span></div>`;
+      case "missing":
+        return html`<div class="creds missing">
+          ${importing}<span class="needs">Needs one of: ${state.keys.join(", ")}</span>
+          <nsb-button size="sm" variant="outline" @click=${() => openSettings("keys")}>Open Provider keys</nsb-button>
+        </div>`;
+      case "sign-in":
+        return html`<div class="creds">${importing}<span class="muted">No key set. You sign in, or set a key, inside the terminal.</span></div>`;
+      case "elsewhere":
+        return html`<div class="creds">${importing}<span class="muted">No key set in the app. The env file or a picked variable has to provide one.</span></div>`;
+      case "none":
+        return html`<div class="creds">${importing}<span class="muted">This agent needs no provider key.</span></div>`;
+    }
+  }
+
+  /**
+   * The picker's third group (slotted): variables passed by name from this
+   * computer's environment (`--use-env`), each found or not by the app.
+   */
+  private renderUseEnv() {
+    const keys = this.req.use_env;
+    return html`<section class="group use-env" aria-label="From this computer's environment">
+      <h4>From this computer's environment</h4>
+      <p class="help">Passes a variable the app already has, by name.</p>
+      <div class="add">
+        <nsb-combobox
+          id="use-env"
+          mono
+          label="Variable name"
+          placeholder="KEY_NAME"
+          ${fieldRules(RULES.useEnv)}
+          .options=${useEnvSuggestions(this.catalog, keys).map((k) => ({ value: k }))}
+          @keydown=${(e: KeyboardEvent) => {
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            this.addEnvKey(e.currentTarget as NsbCombobox);
+          }}
+        ></nsb-combobox>
+        <nsb-button size="sm" variant="outline" @click=${(e: Event) => {
+          const field = (e.currentTarget as HTMLElement).parentElement?.querySelector<NsbCombobox>("nsb-combobox");
+          if (field) this.addEnvKey(field);
+        }}>Add</nsb-button>
+      </div>
+      ${keys.length > 0
+        ? html`<div class="chips">
+            ${keys.map((k) => {
+              const missing = this.envStatus[k] === false;
+              return html`<span class="ue">
+                <nsb-chip tone=${missing ? "error" : "neutral"} title=${missing ? "Not found in the app's environment, login shell or secret store" : "Found by the app: passed with --use-env"}>${k}${barIcon(missing ? "ring" : "dot", "i sm")}</nsb-chip>
+                <nsb-icon-button size="sm" label="Remove ${k}" title="Remove ${k}" @click=${() => this.set({ use_env: keys.filter((x) => x !== k) })}>${barIcon("x")}</nsb-icon-button>
+              </span>`;
+            })}
+          </div>`
+        : nothing}
+    </section>`;
   }
 
   /** A grid label: clicking it focuses its control (the control is named by its own `label`). */
@@ -783,8 +821,8 @@ export class NsbNewAgent extends LitElement {
         .value=${r.permissions ?? "default"}
         @change=${(e: Event) => this.set({ permissions: value(e) === "default" ? null : value(e) })}
       ></nsb-select>
-      <label>Provider keys</label>
-      ${this.renderSecrets()}
+      <label class="creds-label">Credentials</label>
+      ${this.renderCredentials()}
       <label class="top">Secrets &amp; variables</label>
       ${this.renderEnv()}
       ${this.droppedPicks > 0 ? html`<p class="help dropped" role="note">${droppedPicksNote(this.droppedPicks)}</p>` : nothing}

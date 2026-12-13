@@ -922,8 +922,10 @@ scroll inside it; its header, the `/add` line, any error (a long one
 scrolls in its own box) and Cancel / Create stay in view. The fields never
 get shorter than 160 px: on a window too short for that, the sheet stops
 shrinking and the window behind it scrolls instead. The sheet's Create sends the
-picks (`NewAgentReq.picks`, entry ids); the sheet's row of `--use-env` key
-names is **Provider keys** (it was *Secrets*). The picker's instant feedback
+picks (`NewAgentReq.picks`, entry ids); the `--use-env` key names are the
+picker's third group, **From this computer's environment** (slotted into
+`nsb-entry-picker` by the sheet only; it was the *Provider keys* row, and
+before that *Secrets*). The picker's instant feedback
 mirrors `entry_store::{effective, tick}` in `desktop/src/entry-picks.ts`;
 Rust stays authoritative.
 
@@ -1477,6 +1479,25 @@ repository in <folder> — the sandbox works in the folder directly".
 - **Project** starts empty when Settings → Sandboxes → Project is *Ask*
   (the shell passes no project, and the sheet's own fallback to the most
   recent project honours it too).
+- **Credentials** (it replaces the *Provider keys* row): for the chosen
+  agent, from `AgentOption.providers`, `interactive_sign_in`, the mode and
+  `agent_check` (`credentialState` in `desktop/src/new-agent.ts`): a key the
+  app finds → "Uses <KEY> — set in Settings → Provider keys" (the found keys
+  as chips); none, interactive, an agent that signs in → "No key set. You
+  sign in, or set a key, inside the terminal."; Create would refuse
+  (headless, or no sign-in) → an error box "Needs one of: <keys>" with
+  **Open Provider keys** (`openSettings("keys")`, which closes the sheet) and
+  Create blocked with Create's own message; none set but Create would start
+  (an env file or a picked variable has one) → "No key set in the app. The
+  env file or a picked variable has to provide one."; an agent with no keys
+  → "This agent needs no provider key."
+- **From this computer's environment** (`--use-env`, `req.use_env`
+  unchanged): a group under Secrets and Environment in the picker, "Passes a
+  variable the app already has, by name.", a kit combobox *Variable name*
+  (rule `RULES.useEnv`; suggestions: the provider keys the app finds for any
+  agent) with **Add** (Enter adds too), and a chip per name with a *Remove*
+  icon button; a name the app can't find is an error chip and blocks Create
+  (`env_keys`).
 - **The `/add` line** stays copyable when the form holds something `/add` has
   no flag for, and a line under it names what is left out: vCPUs or memory
   other than the agent's own, and secrets & variables picked (or left out)
@@ -1515,7 +1536,14 @@ through it too) with the same words:
   (`new_agent::check_branch`; a Retry's own pane is not a clash). A clone
   found only on disk (no pane) is named by its folder, a short id. Git
   behaviour is unchanged.
-- **Provider keys** added with *add* (`--use-env`) the app can't find, the
+- **Credentials**: an agent with no provider key the app finds, run
+  headless or without a sign-in of its own, is refused with
+  `new_agent::missing_credentials`'s words (`agent_check` →
+  `CheckField::Credentials`, from `new_agent::credentials_check`: the
+  environment `agent_env` would build, values kept in Rust; `--use-env`
+  keys not found and an unreadable env file are left out there, they have
+  their own messages).
+- **Environment names** (`--use-env`) the app can't find, the
   **env file** (missing, unreadable, lines that can't be read), a used
   **secret with no stored value** ("Value missing" in the picker) and
   **picks** naming an entry that no longer exists or two entries for one

@@ -527,6 +527,15 @@ class StubBackend {
       if (user) errors.push({ field: "branch", message: `Branch ${req.branch} is used by sandbox ${user.sandbox}` });
       else if (req.branch === "main") notes.push({ field: "branch", message: "Exists — the sandbox will use main-2" });
     }
+    // Missing provider credentials (`new_agent::credentials_check`): no key
+    // the app finds, and a headless run or an agent with no sign-in.
+    const agent = CATALOG.find((a) => a.name === req.agent);
+    if (agent && agent.providers.length > 0 && !agent.providers.some((p) => p.configured) && (req.headless_prompt !== null || !agent.interactive_sign_in)) {
+      errors.push({
+        field: "credentials",
+        message: `Agent '${req.agent}' is missing credentials: set one of ${agent.providers.map((p) => p.key).join(", ")} in Settings → Provider keys (saved in the encrypted secret store), in the environment the app was started from, or in an env file. A headless agent cannot sign in or set up keys inside the agent.`
+      });
+    }
     return { errors, notes };
   }
 

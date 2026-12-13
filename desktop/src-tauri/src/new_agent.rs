@@ -306,6 +306,30 @@ pub fn missing_credentials(
     ))
 }
 
+/// The sheet's credentials check (`agent_check`): what Create would answer
+/// for `req` ([`missing_credentials`] over the environment [`agent_env`]
+/// builds), or `None` when the agent can start. `--use-env` keys the app
+/// can't find and an env file it can't read are left out here (they have
+/// their own messages), so this still answers for the rest.
+pub fn credentials_check(
+    req: &NewAgentReq,
+    host: &dyn Fn(&str) -> Option<String>,
+    custom: &[CustomKey],
+    layers: &EnvLayers,
+) -> Option<String> {
+    let mut r = req.clone();
+    r.use_env.retain(|k| host(k).is_some());
+    if r.env_file
+        .as_deref()
+        .is_some_and(|f| env_file_problem(f).is_some())
+    {
+        r.env_file = None;
+    }
+    let env = agent_env(&r, host, custom, layers).ok()?;
+    let model = r.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    missing_credentials(r.agent.trim(), model, r.headless(), &env)
+}
+
 fn conflict(message: impl Into<String>) -> ApiError {
     ApiError::new(ApiErrorCode::Conflict, message)
 }
@@ -550,6 +574,8 @@ pub enum CheckField {
     Memory,
     EnvFile,
     Picks,
+    /// The agent can't start without a provider key ([`credentials_check`]).
+    Credentials,
 }
 
 /// One message for the sheet (an error blocks Create, a note does not).
@@ -1805,6 +1831,47 @@ mod tests {
             .expect("rejected");
         assert_eq!(err.code, ApiErrorCode::Conflict);
         assert!(err.message.contains("NOPE"));
+    }
+
+    #[test]
+    fn the_sheet_check_gives_creates_missing_credentials_message() {
+        let headless = NewAgentReq {
+            headless_prompt: Some("fix the tests".into()),
+            ..req("claude")
+        };
+        // Word for word what Create answers.
+        let want = missing_credentials("claude", None, true, &HashMap::new()).expect("needs a key");
+        assert_eq!(
+            credentials_check(&headless, &no_env, &[], &EnvLayers::default()),
+            Some(want)
+        );
+        // Interactive Claude signs in inside the agent: nothing to say.
+        assert_eq!(
+            credentials_check(&req("claude"), &no_env, &[], &EnvLayers::default()),
+            None
+        );
+        // A key the app finds, or one a picked entry sets, satisfies it.
+        let key = |k: &str| (k == "ANTHROPIC_API_KEY").then(|| "sk".to_string());
+        assert_eq!(
+            credentials_check(&headless, &key, &[], &EnvLayers::default()),
+            None
+        );
+        let picked = EnvLayers {
+            app: Vec::new(),
+            sandbox: vec![("ANTHROPIC_API_KEY".into(), "sk".into())],
+        };
+        assert_eq!(credentials_check(&headless, &no_env, &[], &picked), None);
+        // A --use-env key the app can't find, or an unreadable env file, has
+        // its own message: the credentials check still answers.
+        let more = NewAgentReq {
+            use_env: vec!["NOPE".into()],
+            env_file: Some("/nonexistent/.env".into()),
+            ..headless.clone()
+        };
+        assert!(
+            credentials_check(&more, &no_env, &[], &EnvLayers::default())
+                .is_some_and(|m| m.contains("ANTHROPIC_API_KEY"))
+        );
     }
 
     #[test]

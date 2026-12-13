@@ -282,8 +282,16 @@ can be ticked, and ticking one unticks any other entry for the same variable
 to its page and tick it; *Load .env file*, in the **Env file** row under
 the lists, sets an env file (it stays where it is and is read when the
 sandbox starts). The choices are not part of the
-`/add` line. The row of key names passed from your environment
-(`--use-env`) is called **Provider keys**.
+`/add` line. A third group, **From this computer's environment**, passes a
+variable the app already has by name (`--use-env`): type its name (the keys
+the app found are suggested) and press **Add** or Enter; a name the app
+can't find is shown in red and Create waits until you remove it.
+
+**Credentials** says whether the agent has a provider key: the key the app
+uses (set in Settings → Provider keys), that you sign in inside the terminal,
+or, for a headless run or an agent with no sign-in, "Needs one of: …" with a
+button that opens Settings → Provider keys; Create waits until a key is
+set.
 
 Changing a running sandbox's variables (its panel, or `/env KEY=VALUE` in the
 palette, which adds a secret named `KEY` for this sandbox and never changes a
