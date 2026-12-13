@@ -3,6 +3,7 @@
 pub mod local;
 pub mod pipe;
 pub mod process;
+pub mod stdio;
 pub mod sys;
 
 #[cfg(unix)]

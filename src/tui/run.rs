@@ -43,52 +43,33 @@ const RECONNECT_BACKOFF_MS: u64 = 300;
 /// How long the initial attach keeps retrying (previously 90 attempts at 1 s).
 const ATTACH_BUDGET: Duration = Duration::from_secs(90);
 
-/// Cross-platform stderr redirection helpers.
+/// Stderr redirection while the TUI owns the terminal.
 ///
-/// On Unix, native C libraries (libkrun, gvproxy) write to stderr via fprintf()
-/// which bypasses Rust's logging and corrupts the ratatui alternate screen.
-/// We redirect stderr to /dev/null while the TUI is active.
+/// Native libraries (libkrun, gvproxy) write straight to stderr, bypassing
+/// Rust's logging, which corrupts the ratatui alternate screen. stderr points
+/// at the null device while the TUI is active (`nanosb_platform::stdio`).
 mod stderr_redirect {
-    pub type SavedStderr = i32;
+    use nanosb_platform::stdio;
+
+    pub type SavedStderr = Option<stdio::SavedStderr>;
 
     pub fn save_and_redirect() -> SavedStderr {
-        use std::io;
-        use std::os::fd::AsRawFd;
-        let saved = unsafe { libc::dup(io::stderr().as_raw_fd()) };
-        let dev_null = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY) };
-        if dev_null >= 0 {
-            unsafe {
-                libc::dup2(dev_null, libc::STDERR_FILENO);
-                libc::close(dev_null);
-            }
-        }
-        saved
+        stdio::silence_stderr_saving().ok()
     }
 
     pub fn restore(saved: SavedStderr) {
-        if saved >= 0 {
-            unsafe {
-                libc::dup2(saved, libc::STDERR_FILENO);
-            }
+        if let Some(saved) = saved {
+            let _ = stdio::restore_stderr(saved);
         }
     }
 
     pub fn redirect_to_null() {
-        let dev_null = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY) };
-        if dev_null >= 0 {
-            unsafe {
-                libc::dup2(dev_null, libc::STDERR_FILENO);
-                libc::close(dev_null);
-            }
-        }
+        let _ = stdio::silence_stderr();
     }
 
     pub fn restore_and_close(saved: SavedStderr) {
-        if saved >= 0 {
-            unsafe {
-                libc::dup2(saved, libc::STDERR_FILENO);
-                libc::close(saved);
-            }
+        if let Some(saved) = saved {
+            let _ = stdio::restore_and_close_stderr(saved);
         }
     }
 }
@@ -163,6 +144,8 @@ pub async fn run_tui(
         println!("Run './scripts/install/macos.sh' to install dependencies.");
         #[cfg(target_os = "linux")]
         println!("Run './scripts/install/linux.sh' to install dependencies.");
+        #[cfg(windows)]
+        println!("Run install.ps1 to install dependencies.");
         println!("Run 'nanosb doctor' for full details.");
         anyhow::bail!("Runtime prerequisites not met.");
     }
@@ -1420,6 +1403,11 @@ fn print_validation_results(validation: &sandbox::validation::ValidationResult) 
     }
 
     // Show passed checks
+    for c in &validation.checks {
+        if c.status == sandbox::validation::CheckStatus::Pass {
+            println!("  [v] {}", c.name);
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         let checks = [
