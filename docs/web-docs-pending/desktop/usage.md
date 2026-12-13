@@ -356,8 +356,9 @@ can be: a sandbox whose project clone is gone is recreated instead), *Recreate*
 pane*. Its menu offers *Start* instead of *Reconnect*. When you stop,
 kill, remove or recreate a sandbox, its pane says *Stopping <agent>* and
 lists what the stop is doing, each with its time: *Stopping the VM*,
-*Cleaning up*, and *Saving project work* when your project's clone is
-saved (kill, remove, recreate); then *Stopped*. The stop is never shown as
+*Cleaning up*, and *Saving project work* when your project's git clone is
+saved (the pane's *Kill* or `/kill`, *Remove*, *Recreate*; not a *Kill*
+from the Sandboxes page, nor a folder-mode pane); then *Stopped*. The stop is never shown as
 a failure, and *Show log* opens the sandbox's log. When you restart a
 sandbox, its pane says *Restarting <agent>* with the stop's steps and then
 the start's, and its terminal reconnects by itself once the sandbox and its

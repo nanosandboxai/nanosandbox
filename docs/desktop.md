@@ -1913,24 +1913,41 @@ the same `StartupProgress` shape as a start-up, sent only while the pane is
 a timer: a poll every 150 ms (`commands::sandboxes::watch_stop_steps` /
 `watch_restart_steps`, up to 150 s) while the panes stop or restart reads
 the sandbox's `state.json`, whether its VM process (`state.json` `pid`) is
-alive and whether its supervisor still answers. A stop: **Stopping the VM**
-(the VM process is alive) · **Cleaning up** (it is gone, the supervisor
-still tears down the network and the disk) · **Saving project work** (the
-supervisor is gone and the request still runs; only Kill, Remove and
-Recreate / Apply and recreate save a clone — a plain Stop never shows it).
-What the agent itself does as it stops is not visible to the app, so it
-has no step. A restart: the old run's Stopping the VM and Cleaning up, the
-new run's boot phases (`state.json` `boot`: Checking resources, Image, …),
-then **Attaching terminal**; the WebView keeps the list (attach running)
-and the heading **Restarting <agent>** through the attach and the agent's
-start (*Agent ready*) until the terminal shows. Each step has its time;
-Show log opens the supervisor log below the list, as for a failed start.
-The heading names the agent by its product name once its terminal said it
-(`PtyHandle.agent`), else as the pane's header does. Tests:
-`stopping.rs` (Rust), `tests/nsb-terminal.test.ts`,
+alive and whether its supervisor still answers — a non-blocking connect to
+its control socket (`stopping::supervisor_answers`; a busy socket counts as
+answering, never a stall), else a live supervisor pid in a starting or
+running `state.json`. A stop: **Stopping the VM** (the VM process is alive,
+or a run is still booting: a stop during a restart) · **Cleaning up** (the
+VM is gone, the supervisor still tears down the network and the disk) ·
+**Saving project work** (the supervisor is gone and the request still runs,
+only when it saves a git clone: `/kill` or the pane's Kill, Remove, and
+Recreate / Apply and recreate of a sandbox whose pane has a clone — or, for
+Remove, whose saved config names one; never a plain Stop, a Kill from the
+Sandboxes page, a folder-mode pane or one with no project). What the agent
+itself does as it stops is not visible to the app, so it has no step. A
+restart: the old run's Stopping the VM and Cleaning up (none when the
+sandbox was not running: its list starts at the boot), the new run's boot
+phases (`state.json` `boot`: Checking resources, Image, …), then
+**Attaching terminal** (only once the old run is known to be gone); the
+WebView keeps the list (attach running) and the heading **Restarting
+<agent>** through the attach and the agent's start (*Agent ready*) until
+the terminal shows. Steps never move back. One watcher owns a sandbox's
+stop steps and one its restart steps (`Workspace::claim_steps`: a newer
+stop's watcher takes over, the older one's writes are refused); a stop
+watcher writes only `Stopping` panes and a restart watcher only
+`Restarting` ones, so a Stop during a restart shows the stop's steps, and
+if that Stop is refused the pane is `Restarting` again with the restart's
+own steps (kept aside meanwhile), which its watcher moves on. Each step has
+its time; Show log opens the supervisor log below the list, as for a failed
+start. The heading names the agent by its product name once its terminal
+said it (`PtyHandle.agent`), else as the pane's header does; it goes when
+the pane is Live again (a refused stop or restart) or its agent is ready.
+Tests: `stopping.rs` (Rust: steps, never back, the refused stop, the
+owners, the socket probe), `tests/nsb-terminal.test.ts`,
 `tests/nsb-pane-startup.test.ts`, Playwright `e2e/pane-stop.spec.ts` (Stop,
-Restart, Kill with a frame sampler: never a blank pane; stub
-`__NSB_SLOW_STOP__`).
+Restart, Kill of a clone with Saving project work and of a folder pane
+without it, with a frame sampler: never a blank pane; stub
+`__NSB_SLOW_STOP__`, `__NSB_FOLDER_PANE__`).
 
 **Start** (`pane_start`, `desktop/src-tauri/src/commands/start.rs`) starts
 the sandbox again through the existing restart path (the helper starts a

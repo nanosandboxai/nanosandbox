@@ -94,9 +94,30 @@ test("kill_shows_stopping_with_saving_project_work_then_the_pane_goes", async ({
   await page.locator("nsb-dialog.confirm").getByRole("button", { name: /^Kill/ }).click();
   const view = pane.locator(".loading.centred");
   await expect(view.locator(".head")).toHaveText("Stopping claude");
+  // Its project is a git clone: it is saved.
   await expect(view.locator(".st.now")).toContainText("Saving project work");
   await expect(pane).toHaveCount(0);
   const seen = await rec();
   expect(seen.blank).toBe(0);
   expect(seen.steps).toEqual(expect.arrayContaining(["Stopping the VM", "Cleaning up", "Saving project work"]));
+});
+
+// A folder-mode pane (or one with no project) has nothing to save: its
+// Kill never says Saving project work.
+test("kill_of_a_folder_pane_never_says_saving", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__NSB_SLOW_STOP__ = 400;
+    window.__NSB_FOLDER_PANE__ = true;
+  });
+  const { pane } = await openLive(page);
+  const rec = await record(page);
+  await pane.getByRole("button", { name: "More" }).click();
+  await pane.getByRole("menuitem", { name: "Kill" }).click();
+  await page.locator("nsb-dialog.confirm").getByRole("button", { name: /^Kill/ }).click();
+  await expect(pane.locator(".loading .head")).toHaveText("Stopping claude");
+  await expect(pane).toHaveCount(0, { timeout: 10_000 });
+  const seen = await rec();
+  expect(seen.blank).toBe(0);
+  expect(seen.steps).toContain("Cleaning up");
+  expect(seen.steps).not.toContain("Saving project work");
 });

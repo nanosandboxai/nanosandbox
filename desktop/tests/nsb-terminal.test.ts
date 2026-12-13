@@ -1106,4 +1106,37 @@ describe("a stopping or restarting pane shows its steps", () => {
     feed(enc.encode("\x1b[?1049h"));
     await vi.waitFor(() => expect(overlay(el)).toBeNull());
   });
+
+  it("an_agent_ready_or_gone_during_a_stop_keeps_the_stopping_heading", async () => {
+    const el = mount("codex-stop-head");
+    await vi.waitFor(() => expect(ipc.onData).not.toBeNull());
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.st[data-step="agent-ready"]')).not.toBeNull(), { timeout: 2000 });
+    el.pane = { ...el.pane!, status: { kind: "Stopping" }, stopping: { steps: [step("vm-stop", "Stopping the VM", "active", Date.now(), null)] } };
+    await el.updateComplete;
+    expect(head(el)).toBe("Stopping Codex");
+    // The session ends (the terminal says ready: nothing to wait for).
+    ipc.onExit?.({ pane_id: el.pane!.id, code: null, error: "stream closed", bytes: 0, stopped: true });
+    await tick();
+    await el.updateComplete;
+    expect(head(el)).toBe("Stopping Codex");
+  });
+
+  it("a_refused_restart_does_not_label_the_next_agent_start", async () => {
+    const el = mount("codex-refused");
+    await vi.waitFor(() => expect(ipc.onData).not.toBeNull());
+    feed(enc.encode("\x1b[?1049h"));
+    await vi.waitFor(() => expect(overlay(el)).toBeNull());
+    el.pane = { ...el.pane!, status: { kind: "Loading", step: "Restarting" }, stopping: { steps: [step("vm-stop", "Stopping the VM", "active", Date.now(), null)] } };
+    await el.updateComplete;
+    expect(head(el)).toBe("Restarting Codex");
+    // Refused: Live again at once.
+    el.pane = { ...el.pane!, status: { kind: "Connected" }, stopping: null };
+    await el.updateComplete;
+    // A later reconnect waits for its agent without the restart's heading.
+    await el.reconnect();
+    await vi.waitFor(() => expect(el.shadowRoot?.querySelector('.st[data-step="agent-ready"]')).not.toBeNull(), { timeout: 2000 });
+    expect(head(el)).toBeNull();
+    feed(enc.encode("\x1b[?1049h"));
+    await vi.waitFor(() => expect(overlay(el)).toBeNull());
+  });
 });

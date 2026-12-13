@@ -499,6 +499,8 @@ export class NsbPane extends LitElement {
     const status = this.pane?.status;
     if (!status) return;
     if (status.kind === "Stopping") this.transitionHeading = `Stopping ${this.headingName()}`;
+    // Live again straight from a stop or restart (refused): its heading goes.
+    else if (status.kind === "Connected" && prev && inTransition(prev.status)) this.transitionHeading = null;
     else if (isRestarting(status)) this.transitionHeading = `Restarting ${this.headingName()}`;
     else if (status.kind === "Loading" && isAttaching(status) && prev && isRestarting(prev.status) && prev.stopping) {
       this.stepsBefore = visibleSteps(advanceSteps(prev.stopping.steps, "attach", Date.now()));
@@ -1049,8 +1051,8 @@ export class NsbPane extends LitElement {
             this.agentWait = e.detail.wait;
             this.agentOpening = e.detail.opening;
             if (e.detail.wait) this.agentLabel = e.detail.wait.agent;
-            // The agent is ready: a restart's heading goes with its view.
-            if (!e.detail.wait && !e.detail.opening) this.transitionHeading = null;
+            // The agent is ready: a restart's heading goes with its view (not while a stop or restart runs).
+            if (!e.detail.wait && !e.detail.opening && !(this.pane && inTransition(this.pane.status))) this.transitionHeading = null;
           }}
         ></nsb-terminal>`}
         ${this.renderSteps(pane)}

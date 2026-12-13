@@ -80,6 +80,8 @@ declare global {
     __NSB_SLOW_OPEN_ANSWER__?: number;
     /** Each step of a stub stop takes this many ms (default 300). */
     __NSB_SLOW_STOP__?: number;
+    /** The claude pane of `ws` works in a folder (folder mode: no clone). */
+    __NSB_FOLDER_PANE__?: boolean;
   }
 }
 
@@ -216,7 +218,8 @@ function workspace(screen: StubScreen): WorkspaceSnapshot {
   }
   return withDims({
     panes: [
-      pane(1, { sandbox: "claude-a3f9c1", agent: "claude", model: "opus-4", branch: "nanosb/a3f9c1" }),
+      // `__NSB_FOLDER_PANE__`: its project is a folder (no clone, nothing a kill saves).
+      pane(1, { sandbox: "claude-a3f9c1", agent: "claude", model: "opus-4", branch: "nanosb/a3f9c1", ...(typeof window !== "undefined" && window.__NSB_FOLDER_PANE__ ? { folder: true, branch: null } : {}) }),
       pane(2, { sandbox: "codex-7be210", agent: "codex", model: "gpt-5", branch: "nanosb/7be210" }),
       // The sketch's starting pane: mid-pull, its start-up steps listed.
       pane(3, { sandbox: "goose-c41d08", agent: "goose", model: "sonnet", branch: "nanosb/c41d08", status: { kind: "Loading", step: "Image" }, startup: sketchStartup(Date.now()) }),
@@ -690,7 +693,8 @@ class StubBackend {
   private async killPane(id: number): Promise<PaneKilled> {
     const p = this.snap.panes.find((x) => x.id === id);
     if (p) {
-      const steps = stopStepIds(p.branch !== null);
+      // As the core: only a git clone is saved (a project, not folder mode).
+      const steps = stopStepIds(p.project !== null && !p.folder);
       const at = (i: number) => startupAt(steps, i, Date.now());
       const step = window.__NSB_SLOW_STOP__ ?? 150;
       await this.updatePane(id, { status: { kind: "Stopping" }, stopping: at(0) });
