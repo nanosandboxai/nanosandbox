@@ -50,6 +50,12 @@ struct Agent {
     /// Credential variables: when any is set, it goes to the headless
     /// sandbox and the prompt must succeed.
     creds: &'static [&'static str],
+    /// The TUI refuses this agent without credentials (no browser sign-in);
+    /// the panel check then passes a placeholder value for this variable.
+    gate_key: Option<&'static str>,
+    /// Without credentials the agent still completes the prompt (a free
+    /// default model), so the headless prompt must succeed either way.
+    works_keyless: bool,
     /// Without credentials, the headless log must contain one of these
     /// (case-insensitive).
     missing_creds: &'static [&'static str],
@@ -67,6 +73,8 @@ const AGENTS: &[Agent] = &[
         commands: &[("claude mcp list", "mcp")],
         first_screen: &["Choose the text style"],
         creds: &[ANTHROPIC, "CLAUDE_CODE_OAUTH_TOKEN"],
+        gate_key: None,
+        works_keyless: false,
         missing_creds: &["Not logged in", "/login", "Invalid API key"],
     },
     Agent {
@@ -74,8 +82,14 @@ const AGENTS: &[Agent] = &[
         image: "codex",
         bin: "codex",
         commands: &[("codex login status", "Not logged in")],
-        first_screen: &["Sign in with ChatGPT", "Welcome to Codex"],
+        first_screen: &[
+            "Sign in with ChatGPT",
+            "Welcome to Codex",
+            "Provide your own API key",
+        ],
         creds: &[OPENAI, "CODEX_API_KEY"],
+        gate_key: None,
+        works_keyless: false,
         missing_creds: &["401 Unauthorized", "Not logged in", "OPENAI_API_KEY"],
     },
     Agent {
@@ -83,40 +97,44 @@ const AGENTS: &[Agent] = &[
         image: "goose",
         bin: "goose",
         commands: &[("goose info", "config")],
-        first_screen: &["goose configure", "No provider configured"],
+        first_screen: &["No provider configured"],
         creds: &[ANTHROPIC, OPENAI, OPENROUTER, "GOOGLE_API_KEY"],
-        missing_creds: &["No provider configured", "goose configure"],
+        gate_key: None,
+        works_keyless: false,
+        missing_creds: &["No provider configured"],
     },
     Agent {
         ty: "cursor",
         image: "cursor",
         bin: "cursor-agent",
         commands: &[("cursor-agent status", "Not logged in")],
-        first_screen: &["Press any key to sign in", "sign in", "Log in"],
+        first_screen: &["Press any key", "Not logged in", "Log in", "Login"],
         creds: &["CURSOR_API_KEY"],
-        missing_creds: &[
-            "Authentication required",
-            "cursor-agent login",
-            "CURSOR_API_KEY",
-        ],
+        gate_key: None,
+        works_keyless: false,
+        missing_creds: &["Authentication required"],
     },
     Agent {
         ty: "opencode",
         image: "opencode",
         bin: "opencode",
         commands: &[("opencode auth list", "credentials")],
-        first_screen: &["opencode"],
+        first_screen: &["Ask anything", "ctrl+p", "tab agents"],
         creds: &[ANTHROPIC, OPENAI, OPENROUTER],
-        missing_creds: &["API key", "auth", "provider"],
+        gate_key: None,
+        works_keyless: true,
+        missing_creds: &[],
     },
     Agent {
         ty: "aider",
         image: "aider",
         bin: "aider",
         commands: &[],
-        first_screen: &["OpenRouter", "API key"],
+        first_screen: &["No LLM model was specified", "Login to OpenRouter"],
         creds: &[ANTHROPIC, OPENAI, OPENROUTER, "GEMINI_API_KEY"],
-        missing_creds: &["No LLM model was specified", "API key"],
+        gate_key: None,
+        works_keyless: false,
+        missing_creds: &["No LLM model was specified and no API keys were provided"],
     },
     Agent {
         ty: "gemini",
@@ -125,10 +143,12 @@ const AGENTS: &[Agent] = &[
         commands: &[("gemini mcp list", "MCP")],
         first_screen: &[
             "How would you like to authenticate",
-            "Get started",
             "Login with Google",
+            "Get started",
         ],
         creds: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        gate_key: None,
+        works_keyless: false,
         missing_creds: &["auth method", "GEMINI_API_KEY"],
     },
     Agent {
@@ -136,8 +156,15 @@ const AGENTS: &[Agent] = &[
         image: "crush",
         bin: "crush",
         commands: &[],
-        first_screen: &["provider", "Choose a model", "API key"],
+        first_screen: &[
+            "Choose a model",
+            "choose a provider",
+            "Select a provider",
+            "Find your fave",
+        ],
         creds: &[ANTHROPIC, OPENAI, OPENROUTER, "GEMINI_API_KEY"],
+        gate_key: None,
+        works_keyless: false,
         missing_creds: &["provider", "API key"],
     },
     Agent {
@@ -145,8 +172,14 @@ const AGENTS: &[Agent] = &[
         image: "oh-my-openagent",
         bin: "omo",
         commands: &[],
-        first_screen: &["omo", "provider", "API key"],
+        first_screen: &[
+            "Invalid API key",
+            "invalid x-api-key",
+            "authentication_error",
+        ],
         creds: &[ANTHROPIC, OPENAI, OPENROUTER],
+        gate_key: Some(ANTHROPIC),
+        works_keyless: false,
         missing_creds: &["API key", "provider", "auth"],
     },
     Agent {
@@ -154,8 +187,10 @@ const AGENTS: &[Agent] = &[
         image: "oh-my-codex",
         bin: "omx",
         commands: &[("codex login status", "Not logged in")],
-        first_screen: &["Sign in with ChatGPT", "Welcome to Codex"],
+        first_screen: &["OpenAI Codex", "To get started"],
         creds: &[OPENAI, "CODEX_API_KEY"],
+        gate_key: Some(OPENAI),
+        works_keyless: false,
         missing_creds: &["401 Unauthorized", "Not logged in", "OPENAI_API_KEY"],
     },
     Agent {
@@ -163,8 +198,10 @@ const AGENTS: &[Agent] = &[
         image: "oh-my-claude",
         bin: "omc",
         commands: &[("claude --version", "Claude Code")],
-        first_screen: &["Choose the text style"],
+        first_screen: &["Choose the text style", "Detected a custom API key"],
         creds: &[ANTHROPIC, "CLAUDE_CODE_OAUTH_TOKEN"],
+        gate_key: Some(ANTHROPIC),
+        works_keyless: false,
         missing_creds: &["Not logged in", "/login", "Invalid API key"],
     },
 ];
@@ -303,6 +340,56 @@ fn wait_screen(t: &ConPty, secs: u64, pred: impl Fn(&str) -> bool) -> (bool, Str
     }
 }
 
+fn wait_for_running(name: &str, secs: u64) -> Option<serde_json::Value> {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    loop {
+        if let Some(r) = ps_row(name).filter(|r| r["status"] == "Running") {
+            return Some(r);
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Terminal output as plain text: escape sequences and control characters
+/// removed.
+fn plain(raw: &str) -> String {
+    let mut out = String::new();
+    let mut it = raw.chars().peekable();
+    while let Some(ch) = it.next() {
+        match ch {
+            '\x1b' => match it.next() {
+                Some('[') => {
+                    for c in it.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    while let Some(c) = it.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' {
+                            it.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\r' => {}
+            '\n' | '\t' => out.push(ch),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn run_agent(ty: &str) {
     let a = AGENTS.iter().find(|a| a.ty == ty).unwrap();
     let mut c = Checks {
@@ -338,38 +425,65 @@ fn run_agent(ty: &str) {
             ty = a.ty
         ),
     );
-    let h = home().as_os_str().to_owned();
-    let t = ConPty::spawn(
-        &nanosb_bin(),
-        &[
+    let tui = |extra: &[&str]| {
+        let h = home().as_os_str().to_owned();
+        let cfg_file = cfg.join("sandbox.yml");
+        let mut args = vec![
             "--config",
-            cfg.join("sandbox.yml").to_str().unwrap(),
+            cfg_file.to_str().unwrap(),
             "--sandbox",
-            &tw,
+            tw.as_str(),
             "--project",
             proj.to_str().unwrap(),
-        ],
-        &cfg,
-        &[
-            ("NANOSB_HOME", h.as_os_str()),
-            ("NANOSB_LOG", OsStr::new("debug")),
-        ],
-        140,
-        42,
-    );
-    let (shown, screen) = wait_screen(&t, 300, |s| {
-        s.contains(&tw) && a.first_screen.iter().any(|n| contains_ci(s, n))
+        ];
+        args.extend_from_slice(extra);
+        ConPty::spawn(
+            &nanosb_bin(),
+            &args,
+            &cfg,
+            &[
+                ("NANOSB_HOME", h.as_os_str()),
+                ("NANOSB_LOG", OsStr::new("debug")),
+            ],
+            140,
+            42,
+        )
+    };
+    let gate_env;
+    let mut extra: Vec<&str> = Vec::new();
+    if let Some(key) = a.gate_key.filter(|_| creds_set(a).is_empty()) {
+        // The TUI refuses to start this agent without credentials (it has
+        // no browser sign-in): check the refusal, then start the panel with
+        // a placeholder key so the agent itself comes up.
+        let t = tui(&[]);
+        let (shown, screen) = wait_screen(&t, 60, |s| s.contains("is missing credentials"));
+        c.ok(
+            "TUI refuses the panel without credentials (no browser sign-in)",
+            shown && ps_row(&tw).is_none(),
+            || format!("{screen}\n{:?}", ps_row(&tw)),
+        );
+        drop(t);
+        gate_env = format!("{key}=nanosb-placeholder-not-a-key");
+        extra = vec!["-e", &gate_env];
+    }
+    let t = tui(&extra);
+    let running = wait_for_running(&tw, 300);
+    c.ok("the panel's sandbox runs", running.is_some(), || {
+        format!("{:?}\n{}", ps_row(&tw), t.screen())
+    });
+    let (shown, screen) = wait_screen(&t, 180, |s| {
+        s.contains(&tw) && a.first_screen.iter().any(|n| s.contains(n))
     });
     c.ok(
         "TUI panel shows the agent's first-run screen",
         shown,
-        || format!("exit={:?}\n{screen}", t.exit_code()),
-    );
-    let row = ps_row(&tw);
-    c.ok(
-        "the panel's sandbox runs",
-        row.as_ref().is_some_and(|r| r["status"] == "Running"),
-        || format!("{row:?}"),
+        || {
+            format!(
+                "exit={:?}\n{screen}\n--- raw output (plain text, tail):\n{}",
+                t.exit_code(),
+                tail(&plain(&t.raw()), 3000)
+            )
+        },
     );
     let bad = broken_in(&screen);
     c.ok("panel shows no crash or OS error", bad.is_empty(), || {
@@ -452,7 +566,13 @@ fn run_agent(ty: &str) {
         format!("{row:?}\n{log}")
     });
     let bad = broken_in(&log);
-    if set.is_empty() {
+    if set.is_empty() && a.works_keyless {
+        c.ok(
+            "headless without credentials: the prompt completes (free default model)",
+            exit.as_ref().is_some_and(|e| *e == 0) && log.contains(ANSWER) && bad.is_empty(),
+            || format!("exit_code={exit:?} broken={bad:?}\n{log}"),
+        );
+    } else if set.is_empty() {
         let hit: Vec<&&str> = a
             .missing_creds
             .iter()
