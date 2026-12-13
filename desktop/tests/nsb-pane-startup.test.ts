@@ -96,6 +96,7 @@ function pane(over: Partial<Pane> = {}): Pane {
     mode: "Interactive",
     status: { kind: "Loading", step: "Image" },
     startup: { steps: pulling() },
+    stopping: null,
     ...over
   };
 }

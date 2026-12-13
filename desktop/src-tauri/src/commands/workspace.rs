@@ -287,6 +287,7 @@ impl Workspace {
                     step: WAITING_STEP.into(),
                 },
                 startup: None,
+                stopping: None,
             });
         }
         let store = Store::restore(
@@ -492,8 +493,56 @@ impl Workspace {
                 _ => continue,
             }
             changed.push((p.id, std::mem::replace(&mut p.status, PaneStatus::Stopping)));
+            // Its steps from now on ([`crate::stopping`]).
+            p.stopping = Some(crate::stopping::for_stop(super::agents::now_ms()));
         }
         changed
+    }
+
+    /// Panes `marked` (by a restart) show `progress` while they are Restarting.
+    pub fn set_stopping(
+        &self,
+        marked: &[(u32, PaneStatus)],
+        progress: crate::startup::StartupProgress,
+    ) {
+        let mut inner = self.lock();
+        for (id, _) in marked {
+            if let Some(p) = inner.store.get_mut(*id) {
+                p.stopping = Some(progress.clone());
+            }
+        }
+    }
+
+    /// Move the steps of `sandbox`'s panes that are stopping or restarting
+    /// to step `id` ([`crate::stopping::apply`]). `true` when any changed.
+    pub fn advance_stopping(
+        &self,
+        sandbox: &str,
+        id: &str,
+        detail: Option<String>,
+        bytes: Option<(u64, u64)>,
+        now_ms: u64,
+    ) -> bool {
+        let mut inner = self.lock();
+        let mut changed = false;
+        for p in inner.store.panes.iter_mut() {
+            if p.sandbox != sandbox || !crate::store::in_transition(&p.status) {
+                continue;
+            }
+            if let Some(progress) = p.stopping.as_mut() {
+                changed |= crate::stopping::apply(progress, id, detail.clone(), bytes, now_ms);
+            }
+        }
+        changed
+    }
+
+    /// Whether any pane of `sandbox` is stopping or restarting.
+    pub fn in_transition(&self, sandbox: &str) -> bool {
+        self.lock()
+            .store
+            .panes
+            .iter()
+            .any(|p| p.sandbox == sandbox && crate::store::in_transition(&p.status))
     }
 
     /// A stop of `sandbox` begun with [`Workspace::begin_stopping`] ended
@@ -2257,7 +2306,7 @@ pub async fn pane_kill(app: AppHandle, id: u32) -> Result<PaneKilled, ApiError> 
         let name = ws.sandbox_of(id)?;
         // Its panes show Stopping meanwhile (this one goes with the kill).
         let ((sandbox, teardown), mut others) =
-            super::sandboxes::requested_stop(&app, &name, || ws.kill_pane(id, &killer))?;
+            super::sandboxes::requested_stop(&app, &name, true, || ws.kill_pane(id, &killer))?;
         others.retain(|(pane, _)| *pane != id);
         super::sandboxes::settle_in_background(&app, &sandbox, others);
         if killer.forced() {

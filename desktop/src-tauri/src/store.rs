@@ -92,6 +92,10 @@ pub struct Pane {
     /// A creating pane's start-up steps (null otherwise); kept when the
     /// create fails, so the failing step stays marked.
     pub startup: Option<crate::startup::StartupProgress>,
+    /// While a stop or restart the app asked for runs (`Stopping`, or the
+    /// `Restarting` step): its steps, moved by what the app reads
+    /// ([`crate::stopping`]); null otherwise.
+    pub stopping: Option<crate::startup::StartupProgress>,
 }
 
 /// Fields for a new pane; the store assigns the id.
@@ -228,6 +232,7 @@ impl Store {
                 step: ATTACH_STEP.into(),
             },
             startup: None,
+            stopping: None,
         });
         self.focused = self.panes.len() - 1;
         id
@@ -438,7 +443,19 @@ impl Store {
         };
         let (rows, cols) = grid_dims(shown);
         WorkspaceSnapshot {
-            panes: self.panes.clone(),
+            // Stop steps only while a stop or restart runs.
+            panes: self
+                .panes
+                .iter()
+                .map(|p| Pane {
+                    stopping: if in_transition(&p.status) {
+                        p.stopping.clone()
+                    } else {
+                        None
+                    },
+                    ..p.clone()
+                })
+                .collect(),
             focused: self.focused_id(),
             zoomed,
             hidden: self.hidden.iter().copied().collect(),
@@ -447,6 +464,11 @@ impl Store {
             layout: self.layout,
         }
     }
+}
+
+/// Whether `status` is a stop or restart under way (its [`Pane::stopping`] applies).
+pub fn in_transition(status: &PaneStatus) -> bool {
+    matches!(status, PaneStatus::Stopping) || crate::restart::is_restarting(status)
 }
 
 #[cfg(test)]

@@ -28,4 +28,10 @@ folder: boolean, mode: PaneMode, status: PaneStatus,
  * A creating pane's start-up steps (null otherwise); kept when the
  * create fails, so the failing step stays marked.
  */
-startup: StartupProgress | null, };
+startup: StartupProgress | null, 
+/**
+ * While a stop or restart the app asked for runs (`Stopping`, or the
+ * `Restarting` step): its steps, moved by what the app reads
+ * ([`crate::stopping`]); null otherwise.
+ */
+stopping: StartupProgress | null, };

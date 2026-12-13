@@ -3025,6 +3025,7 @@ mod tests {
             mode: PaneMode::Interactive,
             status: PaneStatus::Connected,
             startup: None,
+            stopping: None,
         }
     }
 

@@ -200,6 +200,7 @@ function pane(id: number, over: Partial<Pane> & Pick<Pane, "sandbox">): Pane {
     mode: "Interactive",
     status: { kind: "Connected" },
     startup: null,
+    stopping: null,
     ...over
   };
 }

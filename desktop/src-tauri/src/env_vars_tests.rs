@@ -510,6 +510,7 @@ fn pane(mode: crate::store::PaneMode) -> crate::store::Pane {
         mode,
         status: crate::store::PaneStatus::Connected,
         startup: None,
+        stopping: None,
     }
 }
 

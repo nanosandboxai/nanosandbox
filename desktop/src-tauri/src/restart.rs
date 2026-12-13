@@ -57,6 +57,11 @@ pub fn requested_restart<T>(
     restart: impl FnOnce() -> Result<T, ApiError>,
 ) -> Result<(T, Vec<(u32, PaneStatus)>), ApiError> {
     let panes = ws.begin_transition(sandbox, restarting());
+    // Its steps from now on ([`crate::stopping`]).
+    ws.set_stopping(
+        &panes,
+        crate::stopping::for_restart(crate::commands::agents::now_ms()),
+    );
     if !panes.is_empty() {
         (hooks.changed)();
     }

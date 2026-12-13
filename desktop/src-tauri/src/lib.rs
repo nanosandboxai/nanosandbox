@@ -31,6 +31,7 @@ pub mod runtime_sup;
 pub mod settings_store;
 pub mod startup;
 pub mod stopped;
+pub mod stopping;
 pub mod store;
 pub mod timing;
 pub mod validation;

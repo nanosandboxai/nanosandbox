@@ -157,11 +157,11 @@ pub(crate) fn run_action(
         // The panes show Stopping, then Stopped once it has (not the
         // session's end as a failure).
         SandboxAction::Stop => {
-            let ((), panes) = requested_stop(app, name, || stop_or_force(sb.stop(false)))?;
+            let ((), panes) = requested_stop(app, name, false, || stop_or_force(sb.stop(false)))?;
             settle_in_background(app, name, panes);
         }
         SandboxAction::Kill => {
-            let ((), panes) = requested_stop(app, name, || stop_or_force(sb.kill()))?;
+            let ((), panes) = requested_stop(app, name, false, || stop_or_force(sb.kill()))?;
             settle_in_background(app, name, panes);
         }
         SandboxAction::Pause => sb.pause()?,
@@ -199,7 +199,11 @@ pub(crate) fn run_action(
                 &app.state::<crate::commands::workspace::Workspace>(),
                 name,
                 &hooks,
-                || Ok(restarter.restart()?),
+                || {
+                    // The panes' steps follow the restart while it runs.
+                    watch_restart_steps(app, name, before.clone());
+                    Ok(restarter.restart()?)
+                },
             )?;
             watch_restart_in_background(app, name, before, panes);
         }
@@ -213,10 +217,13 @@ pub(crate) fn run_action(
 
 /// [`crate::stopped::requested_stop`] in the app: the UI is told of each
 /// change; a failed `stop` leaves the panes as they were (or `Stopped`
-/// when the sandbox did stop).
+/// when the sandbox did stop). While it runs the panes' steps follow it
+/// ([`watch_stop_steps`]; `saves`: the request saves a project clone once
+/// the sandbox stopped: Kill, Remove, Recreate).
 pub(crate) fn requested_stop<T>(
     app: &AppHandle,
     name: &str,
+    saves: bool,
     stop: impl FnOnce() -> Result<T, ApiError>,
 ) -> Result<(T, Vec<(u32, crate::store::PaneStatus)>), ApiError> {
     let ws = app.state::<crate::commands::workspace::Workspace>();
@@ -233,9 +240,83 @@ pub(crate) fn requested_stop<T>(
         settle_later: &settle_later,
         record: &record,
     };
+    let stop = || {
+        watch_stop_steps(app, name, saves);
+        stop()
+    };
     crate::stopped::requested_stop(&ws, name, &hooks, stop, || {
         crate::stopped::status_if_stopped(&root, name, true)
     })
+}
+
+/// How long the steps of a stop or restart are followed at most.
+const STEPS_WAIT: std::time::Duration = std::time::Duration::from_secs(150);
+/// How often they are read.
+const STEPS_POLL: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Follow a stop of `name` while its panes show Stopping: move their steps
+/// to what `state.json`, the VM process and the supervisor say
+/// ([`crate::stopping::stop_step`]).
+fn watch_stop_steps(app: &AppHandle, name: &str, saves: bool) {
+    let app = app.clone();
+    let name = name.to_string();
+    let spawned = std::thread::Builder::new()
+        .name(format!("stop-steps-{name}"))
+        .spawn(move || {
+            let client =
+                SupervisorClient::at(nanosb_host::supervisor::sandboxes_root().join(&name));
+            let ws = app.state::<crate::commands::workspace::Workspace>();
+            let deadline = std::time::Instant::now() + STEPS_WAIT;
+            while ws.in_transition(&name) && std::time::Instant::now() < deadline {
+                let state = client.read_state();
+                let vm = crate::stopping::vm_alive(state.as_ref());
+                if let Some(id) = crate::stopping::stop_step(vm, client.is_running(), saves) {
+                    if ws.advance_stopping(&name, id, None, None, super::agents::now_ms()) {
+                        super::workspace::emit(&app);
+                    }
+                }
+                std::thread::sleep(STEPS_POLL);
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("nanosb-desktop: cannot follow a stop: {e}");
+    }
+}
+
+/// Follow a restart of `name` (whose run started at `before`) while its
+/// panes show Restarting ([`crate::stopping::restart_step`]).
+fn watch_restart_steps(app: &AppHandle, name: &str, before: Option<String>) {
+    let app = app.clone();
+    let name = name.to_string();
+    let spawned = std::thread::Builder::new()
+        .name(format!("restart-steps-{name}"))
+        .spawn(move || {
+            let client =
+                SupervisorClient::at(nanosb_host::supervisor::sandboxes_root().join(&name));
+            let ws = app.state::<crate::commands::workspace::Workspace>();
+            let deadline = std::time::Instant::now() + STEPS_WAIT;
+            while ws.in_transition(&name) && std::time::Instant::now() < deadline {
+                let state = client.read_state();
+                let vm = crate::stopping::vm_alive(state.as_ref());
+                if let Some(seen) =
+                    crate::stopping::restart_step(before.as_deref(), state.as_ref(), vm)
+                {
+                    if ws.advance_stopping(
+                        &name,
+                        &seen.id,
+                        seen.detail,
+                        seen.bytes,
+                        super::agents::now_ms(),
+                    ) {
+                        super::workspace::emit(&app);
+                    }
+                }
+                std::thread::sleep(STEPS_POLL);
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("nanosb-desktop: cannot follow a restart: {e}");
+    }
 }
 
 /// A restart of `name` (whose run started at `before`) was sent: wait in
@@ -380,7 +461,7 @@ pub(crate) fn remove_sandbox(
         forced: std::cell::Cell::new(false),
     };
     // Its panes show Stopping meanwhile (they go once it is removed).
-    let removed = requested_stop(app, name, || {
+    let removed = requested_stop(app, name, true, || {
         stop_and_remove(&ops, name, STOP_WAIT, &mut save)
     });
     if ops.forced.get() {

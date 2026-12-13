@@ -146,7 +146,8 @@ function paneFixture(sandbox: string): Pane {
     folder: false,
     mode: "Interactive",
     status: { kind: "Connected" },
-    startup: null
+    startup: null,
+    stopping: null
   };
 }
 

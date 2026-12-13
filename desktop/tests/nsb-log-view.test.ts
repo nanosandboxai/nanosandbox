@@ -45,6 +45,7 @@ function pane(over: Partial<Pane> = {}): Pane {
     mode: "Headless",
     status: { kind: "Loading", step: "Attaching terminal" },
     startup: null,
+    stopping: null,
     ...over
   };
 }
