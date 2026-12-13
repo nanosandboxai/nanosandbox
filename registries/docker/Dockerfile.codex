@@ -7,6 +7,13 @@ ARG CODEX_VERSION=0.171.0
 
 LABEL org.opencontainers.image.description="Codex agent for nanosandbox sandboxes"
 
+# Interactive codex starts a background app-server and records its pid with
+# `ps`; without procps it exits 1 ("failed to invoke ps for pid-managed app
+# server"). oh-my-codex installs it for the same reason.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends procps \
+    && rm -rf /var/lib/apt/lists/*
+
 # Install codex CLI plus its platform-specific native binary. The wrapper
 # package @openai/codex depends on @openai/codex-linux-x64 (or -arm64) via
 # optionalDependencies — these are aliases pointing at tagged versions of
@@ -38,4 +45,4 @@ RUN CODEX_JS="/usr/local/lib/node_modules/@openai/codex/bin/codex.js" \
     && printf '#!/bin/sh\nexec node %s "$@"\n' "$CODEX_JS" > /usr/local/bin/codex \
     && chmod +x /usr/local/bin/codex
 
-RUN codex --version && echo "Codex: OK"
+RUN codex --version && ps --version && echo "Codex: OK"
