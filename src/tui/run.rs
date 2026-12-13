@@ -2570,6 +2570,13 @@ pub(crate) async fn handle_key_event(
             }
         }
 
+        // An unbound Ctrl+letter (e.g. Ctrl+G while the global bar already
+        // has focus) is not text. Ctrl+Alt stays text: Windows reports AltGr
+        // as Ctrl+Alt, and AltGr types '@', '\\', '{' on many layouts.
+        KeyCode::Char(_)
+            if key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) => {}
+
         // Character input.
         KeyCode::Char(c) => {
             app.handle_char(c);
@@ -3345,7 +3352,20 @@ async fn handle_command_inner(app: &mut App, cmd: Command, tx: &mpsc::UnboundedS
             }
         }
         Command::Restart { target } => {
-            handle_lifecycle(app, target.as_deref(), LifecycleOp::Restart)
+            // A stopped sandbox has no supervisor to ask: start it again from
+            // the panel's config, as /reconnect does.
+            let stopped = app.resolve_panel_target(target.as_deref()).filter(|&i| {
+                app.panels[i].supervisor_name().is_some_and(|n| {
+                    !crate::supervisor::client::SupervisorClient::new(n).is_running()
+                })
+            });
+            match stopped {
+                Some(idx) => {
+                    app.focused_panel = idx;
+                    Box::pin(handle_command_inner(app, Command::Reconnect, tx)).await;
+                }
+                None => handle_lifecycle(app, target.as_deref(), LifecycleOp::Restart),
+            }
         }
         Command::Pause { target } => handle_lifecycle(app, target.as_deref(), LifecycleOp::Pause),
         Command::Resume { target } => handle_lifecycle(app, target.as_deref(), LifecycleOp::Resume),

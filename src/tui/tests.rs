@@ -2724,3 +2724,19 @@ async fn panel_command_output_shows_over_a_terminal_panel() {
     let text = render_screen(&mut app, 100, 40);
     assert!(text.contains("nanosb state disk usage"), "{text}");
 }
+
+#[tokio::test]
+async fn unbound_ctrl_letter_is_not_text_but_altgr_is() {
+    use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+    let mut app = App::new();
+    let (tx, _rx) = mpsc::unbounded_channel::<AppEvent>();
+    let key = |c, m| AppEvent::Terminal(Event::Key(KeyEvent::new(KeyCode::Char(c), m)));
+    // Ctrl+G with the global bar focused: no 'g' typed.
+    handle_event(&mut app, key('g', KeyModifiers::CONTROL), &tx).await;
+    assert_eq!(app.global_input.text(), "");
+    // AltGr (Ctrl+Alt on Windows) types the character.
+    let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    handle_event(&mut app, key('@', altgr), &tx).await;
+    handle_event(&mut app, key('x', KeyModifiers::NONE), &tx).await;
+    assert_eq!(app.global_input.text(), "@x");
+}
