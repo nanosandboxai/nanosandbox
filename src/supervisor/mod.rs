@@ -301,7 +301,8 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
     // sandbox's supervisor is next started.
     let config_hash = recorded_config_hash(&args.config_json, &config.env, &sandbox_dir);
 
-    let started_at = chrono::Utc::now().to_rfc3339();
+    // The current run's start; an in-place restart starts a new run.
+    let mut started_at = chrono::Utc::now().to_rfc3339();
     let supervisor_pid = Some(std::process::id() as i32);
 
     // The control socket is served from now on, while the sandbox starts too
@@ -656,6 +657,11 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
         }
         if restart_requested.swap(false, Ordering::SeqCst) {
             info!("Restart requested for sandbox '{}'", args.sandbox_name);
+            // A new run: the states written for it (Running, error, the
+            // final stopped) name it as its Starting state does.
+            started_at = restart_run_started_at(&read_current_state(&sandbox_dir), || {
+                chrono::Utc::now().to_rfc3339()
+            });
             {
                 let mut guard = sandbox.lock().unwrap();
                 if let Some(sb) = guard.as_mut() {
@@ -703,7 +709,7 @@ pub fn run_supervisor(args: SuperviseArgs) -> ! {
                             state: SandboxState::Running,
                             pid: booted.vm_pid,
                             exit_code: None,
-                            started_at: chrono::Utc::now().to_rfc3339(),
+                            started_at: started_at.clone(),
                             config_hash: config_hash.clone(),
                             exited_at_ms: None,
                             supervisor_pid,
@@ -1773,6 +1779,16 @@ fn handle_connection(
     }
 }
 
+/// The `started_at` of an in-place restart's run: the one its `Starting`
+/// state (written by the restart handler) names, else `now()`.
+fn restart_run_started_at(written: &SupervisorState, now: impl FnOnce() -> String) -> String {
+    if written.state == SandboxState::Starting && !written.started_at.is_empty() {
+        written.started_at.clone()
+    } else {
+        now()
+    }
+}
+
 fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
     let state_path = sandbox_dir.join("state.json");
     let state = std::fs::read_to_string(&state_path)
@@ -1799,6 +1815,33 @@ fn read_current_state(sandbox_dir: &Path) -> SupervisorState {
 
 #[cfg(test)]
 mod tests {
+    /// An in-place restart is a new run: its `Starting` state (written by
+    /// the restart handler) names it, and the `Running`, `error` and final
+    /// `stopped` states the loop writes for it keep that `started_at`, so a
+    /// client can tell the runs apart and match a run's end to it.
+    #[test]
+    fn a_restart_keeps_the_run_its_starting_state_names() {
+        let mut written = super::read_current_state(tempfile::tempdir().unwrap().path());
+        written.state = super::SandboxState::Starting;
+        written.started_at = "2026-12-13T10:00:00.5Z".into();
+        assert_eq!(
+            super::restart_run_started_at(&written, || "now".into()),
+            "2026-12-13T10:00:00.5Z"
+        );
+        // Nothing usable written: a fresh time.
+        written.started_at.clear();
+        assert_eq!(
+            super::restart_run_started_at(&written, || "now".into()),
+            "now"
+        );
+        written.started_at = "old".into();
+        written.state = super::SandboxState::Running;
+        assert_eq!(
+            super::restart_run_started_at(&written, || "now".into()),
+            "now"
+        );
+    }
+
     #[test]
     fn supervisor_records_the_shared_config_hash() {
         // The hash `nanosb apply` compares against (not the legacy raw one).

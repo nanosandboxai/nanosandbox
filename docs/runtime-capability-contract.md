@@ -142,6 +142,16 @@ in older files. Cloud / shim impact: additive only; the node agent and the
 shim see the same exit code 1 they see for any boot error, only sooner, and
 may read `failure` to report why.
 
+**A restart is a new run.** An in-place `restart` writes `starting` with a
+new `started_at` (the restart handler), and the supervisor keeps that
+`started_at` in every state it then writes for the run: `running`, the
+`error` of a failed boot and the final `stopped` (before, `running` got a
+third timestamp and the final states kept the supervisor's first one). A
+client can so tell the runs apart and match a run's end to it (the desktop
+app's restart wait and its requested-stop record). Cloud / shim impact: none;
+`started_at` is an internal `state.json` field they do not read, and its
+format is unchanged.
+
 **The guest agent must answer.** The guest wait ends `Ready` only when the
 exec agent answers one request (an `fs_exists /` round trip on
 `exec.sock`): libkrun's end of that socket accepts as soon as the VM runs,
