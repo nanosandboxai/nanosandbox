@@ -129,6 +129,62 @@ pub enum AppEvent {
     CommitSyncResult(super::app::CommitSyncResult),
 }
 
+/// Fold a paste that arrived as key presses into one `Paste` event.
+///
+/// crossterm reports no paste events on Windows: the console delivers pasted
+/// text (bracketed or not) as one key press per character, so a multi-line
+/// paste would submit each line. Presses read in one batch arrive faster
+/// than anyone types; a batch of two or more presses that are all plain
+/// characters, Enter or Tab becomes a `Paste` (Enter as `\n`, Tab as `\t`),
+/// as bracketed paste gives on Unix. A single trailing Enter stays a key
+/// press, so typing ahead of a slow frame still submits. Any other batch is
+/// returned as it is.
+pub fn coalesce_paste(batch: Vec<CrosstermEvent>) -> Vec<CrosstermEvent> {
+    use event::{KeyCode, KeyEventKind, KeyModifiers};
+    let presses: Vec<&event::KeyEvent> = batch
+        .iter()
+        .filter_map(|e| match e {
+            CrosstermEvent::Key(k) if k.kind != KeyEventKind::Release => Some(k),
+            _ => None,
+        })
+        .collect();
+    let plain = |k: &event::KeyEvent| match k.code {
+        KeyCode::Char(_) => !k
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT),
+        KeyCode::Enter | KeyCode::Tab => k.modifiers.is_empty(),
+        _ => false,
+    };
+    let only_keys = batch.iter().all(|e| matches!(e, CrosstermEvent::Key(_)));
+    if presses.len() < 2
+        || !only_keys
+        || !presses.iter().all(|k| plain(k))
+        || !presses.iter().any(|k| matches!(k.code, KeyCode::Char(_)))
+    {
+        return batch;
+    }
+    let enters = presses.iter().filter(|k| k.code == KeyCode::Enter).count();
+    let trailing_enter = presses.last().is_some_and(|k| k.code == KeyCode::Enter) && enters == 1;
+    let body = if trailing_enter {
+        &presses[..presses.len() - 1]
+    } else {
+        &presses[..]
+    };
+    let text: String = body
+        .iter()
+        .map(|k| match k.code {
+            KeyCode::Char(c) => c,
+            KeyCode::Enter => '\n',
+            _ => '\t',
+        })
+        .collect();
+    let mut out = vec![CrosstermEvent::Paste(text)];
+    if trailing_enter {
+        out.push(CrosstermEvent::Key(*presses[presses.len() - 1]));
+    }
+    out
+}
+
 /// Spawn a background task that reads terminal events and forwards them to the channel.
 pub fn spawn_terminal_event_reader(tx: mpsc::UnboundedSender<AppEvent>) {
     tokio::spawn(async move {
@@ -153,6 +209,9 @@ pub fn spawn_terminal_event_reader(tx: mpsc::UnboundedSender<AppEvent>) {
                     }
                 }
 
+                // Windows delivers a paste as key presses (see `coalesce_paste`).
+                #[cfg(windows)]
+                let batch = coalesce_paste(batch);
                 (has_first, batch)
             })
             .await;
@@ -171,4 +230,71 @@ pub fn spawn_terminal_event_reader(tx: mpsc::UnboundedSender<AppEvent>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+    fn key(code: KeyCode, m: KeyModifiers) -> CrosstermEvent {
+        CrosstermEvent::Key(KeyEvent::new(code, m))
+    }
+    fn release(code: KeyCode) -> CrosstermEvent {
+        CrosstermEvent::Key(KeyEvent::new_with_kind(
+            code,
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        ))
+    }
+    fn chars(s: &str) -> Vec<CrosstermEvent> {
+        s.chars()
+            .flat_map(|c| {
+                let code = if c == '\n' {
+                    KeyCode::Enter
+                } else {
+                    KeyCode::Char(c)
+                };
+                [key(code, KeyModifiers::NONE), release(code)]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn multi_line_burst_becomes_one_paste() {
+        let out = coalesce_paste(chars("ab c\nd\te"));
+        assert_eq!(out.len(), 1);
+        assert!(matches!(&out[0], CrosstermEvent::Paste(t) if t == "ab c\nd\te"));
+    }
+
+    #[test]
+    fn trailing_enter_still_submits() {
+        let out = coalesce_paste(chars("/q\n"));
+        assert_eq!(out.len(), 2);
+        assert!(matches!(&out[0], CrosstermEvent::Paste(t) if t == "/q"));
+        assert!(matches!(&out[1], CrosstermEvent::Key(k) if k.code == KeyCode::Enter));
+    }
+
+    #[test]
+    fn typing_and_shortcuts_stay_keys() {
+        // One key (with its release) is typing.
+        assert_eq!(coalesce_paste(chars("a")).len(), 2);
+        // Ctrl+F, arrows and Enter alone are never a paste.
+        let b = vec![
+            key(KeyCode::Char('f'), KeyModifiers::CONTROL),
+            key(KeyCode::Char('x'), KeyModifiers::NONE),
+        ];
+        assert_eq!(coalesce_paste(b).len(), 2);
+        let b = vec![
+            key(KeyCode::Down, KeyModifiers::NONE),
+            key(KeyCode::Enter, KeyModifiers::NONE),
+        ];
+        assert_eq!(coalesce_paste(b).len(), 2);
+        // Upper case (Shift) is still text.
+        let b = vec![
+            key(KeyCode::Char('A'), KeyModifiers::SHIFT),
+            key(KeyCode::Char('b'), KeyModifiers::NONE),
+        ];
+        assert!(matches!(&coalesce_paste(b)[0], CrosstermEvent::Paste(t) if t == "Ab"));
+    }
 }
