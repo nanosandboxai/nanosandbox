@@ -1,7 +1,7 @@
 // The agent readiness rule (desktop/src/agent-ready.ts): a pane keeps its
 // start-up view over the terminal until the agent it started is ready.
 import { describe, expect, it } from "vitest";
-import { AgentReadiness, READY_CAP_MS, READY_QUIET_MS, SHOW_AFTER_MS, agentWaitSteps, visibleLines } from "../src/agent-ready";
+import { AgentReadiness, READY_CAP_MS, READY_QUIET_ANY_MS, READY_QUIET_MS, SHOW_AFTER_MS, agentWaitSteps, visibleLines } from "../src/agent-ready";
 import type { StartupStep } from "../src/ipc/bindings/StartupStep";
 
 const enc = new TextEncoder();
@@ -42,14 +42,48 @@ describe("AgentReadiness", () => {
     expect(r.check(100 + READY_QUIET_MS, false)).toBe("quiet");
   });
 
-  it("a_starting_banner_alone_is_not_ready_however_quiet", () => {
+  it("a_starting_banner_alone_needs_the_longer_quiet", () => {
     const r = new AgentReadiness();
     r.start(0);
     r.output(bytes("Starting background server...\r\n"), 50);
-    expect(r.check(30_000, false)).toBeNull();
-    // A spinner redrawing the same line is still one line.
-    for (let t = 100; t < 2000; t += 100) r.output(bytes(`\r\x1b[2K${"⠋⠙⠹"[t % 3]} Starting background server...`), t);
-    expect(r.check(10_000, false)).toBeNull();
+    expect(r.check(50 + READY_QUIET_MS, false)).toBeNull();
+    expect(r.check(50 + READY_QUIET_ANY_MS - 1, false)).toBeNull();
+    // Any visible line, then nothing for 3 s: ready (an agent waiting for input after one line).
+    expect(r.check(50 + READY_QUIET_ANY_MS, false)).toBe("quiet");
+  });
+
+  it("a_spinner_redrawing_one_line_keeps_it_waiting", () => {
+    const r = new AgentReadiness();
+    r.start(0);
+    // A spinner redrawing the same line is still one line, and never quiet.
+    for (let t = 100; t < 20_000; t += 100) {
+      r.output(bytes(`\r\x1b[2K${"⠋⠙⠹"[(t / 100) % 3]} Starting background server...`), t);
+      expect(r.check(t + 50, false)).toBeNull();
+    }
+  });
+
+  it("question_colon_and_yes_no_prompts_are_meaningful", () => {
+    for (const prompt of ["Enter your API key:", "Trust this folder?", "Continue (y/N)", "Overwrite [Y/n]"]) {
+      const r = new AgentReadiness();
+      r.start(0);
+      r.output(bytes(`${prompt} `), 10);
+      expect(r.check(10 + READY_QUIET_MS, false), prompt).toBe("quiet");
+    }
+  });
+
+  it("lines_and_escapes_split_across_chunks_are_read_whole", () => {
+    const r = new AgentReadiness();
+    r.start(0);
+    // An escape split across chunks leaves no junk in the detail.
+    r.output(bytes("\x1b[3"), 10);
+    expect(r.detail).toBe("");
+    r.output(bytes("2mHello"), 20);
+    expect(r.detail).toBe("Hello");
+    // A line split mid-word is one line: two lines in all, not meaningful.
+    r.output(bytes(" wor"), 30);
+    r.output(bytes("ld\r\nnext\r\n"), 40);
+    expect(r.detail).toBe("next");
+    expect(r.check(40 + READY_QUIET_MS, false)).toBeNull();
   });
 
   it("a_prompt_like_last_line_is_meaningful", () => {
@@ -62,7 +96,8 @@ describe("AgentReadiness", () => {
   it("output_keeps_it_waiting_and_the_cap_reveals_anyway", () => {
     const r = new AgentReadiness();
     r.start(0);
-    r.output(bytes("Starting...\r\n"), 10);
+    // A spinner that never stops: never quiet, so only the cap reveals it.
+    for (let t = 10; t < READY_CAP_MS; t += 500) r.output(bytes(`\r${"⠋⠙"[(t / 10) % 2 ? 1 : 0]} Starting...`), t);
     expect(r.check(READY_CAP_MS - 1, false)).toBeNull();
     expect(r.check(READY_CAP_MS, false)).toBe("cap");
   });

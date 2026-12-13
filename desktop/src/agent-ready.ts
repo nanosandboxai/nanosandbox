@@ -10,17 +10,22 @@
 // 1. it enters the alternate screen (its full-screen UI is up), or
 // 2. it printed meaningful output — at least MIN_LINES different visible
 //    lines (a leading spinner frame or bullet ignored), or a last line that
-//    looks like a prompt (ends in > $ # %, or a heavy or single angle
-//    quote) — and then no visible output for READY_QUIET_MS, or
+//    looks like a prompt (ends in > $ # % : ?, an angle quote, or a yes / no
+//    choice such as "(y/N)") — and then no visible output for
+//    READY_QUIET_MS, or any visible output and then none for
+//    READY_QUIET_ANY_MS, or
 // 3. READY_CAP_MS passed: the terminal is shown as it is.
 //
-// A lone "Starting…" banner (one line), or a spinner redrawing it, is not
-// meaningful. The step is drawn only once SHOW_AFTER_MS passed, so an agent
+// Lines and escapes are read whole across chunks. A spinner redrawing one
+// line keeps it waiting (never quiet). A quiet rule can reveal an agent
+// still starting (a banner, then a long silence). The step is drawn only once SHOW_AFTER_MS passed, so an agent
 // ready sooner never flashes it. The session stays attached throughout.
 import type { StartupStep } from "./ipc/bindings/StartupStep";
 
 /** Quiet time after meaningful output that counts as ready. */
 export const READY_QUIET_MS = 1500;
+/** Quiet time after any visible output that counts as ready (an agent waiting for input after a line or two). */
+export const READY_QUIET_ANY_MS = 3000;
 /** The longest the terminal is hidden: then it is shown as it is. */
 export const READY_CAP_MS = 90_000;
 /** The step "Starting <agent>" is drawn only after this (no flash for a fast agent). */
@@ -43,8 +48,14 @@ const CONTROLS = /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f]/g;
 const ALT_ENTER = /\x1b\[\?(?:1049|1047|47)h/;
 /** A spinner frame, bullet or box edge before a line's words (a redrawn spinner line stays one line). */
 const LEAD = /^[^\p{L}\p{N}]+/u;
-/** A prompt-like line end. */
-const PROMPT = /[>$#%\u276f\u203a\u00bb]$/;
+/** A prompt-like line end: > $ # % : ?, a heavy or single angle quote, or a yes / no choice ("(y/N)", "[Y/n]"). */
+const PROMPT = /(?:[>$#%:?\u276f\u203a\u00bb]|\([yn]\/[yn]\)|\[[yn]\/[yn]\])$/i;
+/** Where a line ends: a line break or a cursor move. */
+const BREAKS = /\r|\n|\x1b\[[0-9;?]*[ABEFGHdf]/g;
+/** An escape cut off at the end of the output so far (its rest comes in the next chunk). */
+const PARTIAL_ESCAPE = /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*|[P^_][^\x1b]*|[()*+])?$/;
+/** The longest unfinished line kept between chunks. */
+const PENDING_MAX = 4096;
 
 /** The visible lines of a chunk of terminal output, trimmed, blank ones dropped. */
 export function visibleLines(text: string): string[] {
@@ -62,6 +73,8 @@ export class AgentReadiness {
   private readonly decoder = new TextDecoder();
   /** The end of the previous chunk, so an escape split across chunks is still seen. */
   private tail = "";
+  /** The output since the last line end (an unfinished line, perhaps an escape cut off): read again with the next chunk. */
+  private pending = "";
   private startMs: number | null = null;
   private bytes = 0;
   private altSeen = false;
@@ -92,14 +105,23 @@ export class AgentReadiness {
     const joined = this.tail + text;
     if (ALT_ENTER.test(joined)) this.altSeen = true;
     this.tail = joined.slice(-8);
-    const lines = visibleLines(text);
-    if (lines.length === 0) return;
-    for (const l of lines) {
+    // Lines are read whole: what follows the last line end waits for the next chunk.
+    const before = this.pending;
+    const all = before + text;
+    let end = 0;
+    for (const m of all.matchAll(BREAKS)) end = (m.index ?? 0) + m[0].length;
+    const done = visibleLines(all.slice(0, end));
+    this.pending = all.slice(end).slice(-PENDING_MAX);
+    const open = visibleLines(this.pending.replace(PARTIAL_ESCAPE, ""));
+    for (const l of done) {
       const key = l.replace(LEAD, "");
       if (key !== "" && this.distinct.size < 64) this.distinct.add(key);
     }
-    this.lastLine = lines[lines.length - 1];
-    this.lastVisibleMs = nowMs;
+    const last = open.at(-1) ?? done.at(-1);
+    if (last !== undefined) this.lastLine = last;
+    // Something new to see (not only escapes): the quiet time starts over.
+    const seen = (s: string) => visibleLines(s.replace(PARTIAL_ESCAPE, "")).join("").length;
+    if (seen(all) > seen(before)) this.lastVisibleMs = nowMs;
   }
 
   /**
@@ -117,7 +139,8 @@ export class AgentReadiness {
   private reason(nowMs: number, altScreen: boolean): ReadyReason | null {
     if (this.altSeen || (altScreen && this.bytes > 0)) return "alt-screen";
     const meaningful = this.distinct.size >= MIN_LINES || PROMPT.test(this.lastLine);
-    if (meaningful && this.lastVisibleMs !== null && nowMs - this.lastVisibleMs >= READY_QUIET_MS) return "quiet";
+    const quiet = this.lastVisibleMs === null ? 0 : nowMs - this.lastVisibleMs;
+    if (this.lastVisibleMs !== null && quiet >= (meaningful ? READY_QUIET_MS : READY_QUIET_ANY_MS)) return "quiet";
     if (this.startMs !== null && nowMs - this.startMs >= READY_CAP_MS) return "cap";
     return null;
   }
