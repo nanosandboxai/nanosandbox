@@ -74,15 +74,37 @@ impl Checks {
     /// Wait (up to `secs`) for the screen to satisfy `pred`.
     fn screen(&mut self, t: &ConPty, step: &str, secs: u64, pred: impl Fn(&str) -> bool) -> bool {
         let deadline = Instant::now() + Duration::from_secs(secs);
+        // Lines that showed up while waiting (popups and status messages
+        // are gone again by the time a step times out).
+        let mut seen: Vec<String> = Vec::new();
         loop {
             let s = t.screen();
             if pred(&s) {
                 self.ok(step, true, String::new);
                 return true;
             }
+            for l in s.lines() {
+                let l = l.trim().to_string();
+                if !l.is_empty() && !seen.contains(&l) && seen.len() < 400 {
+                    seen.push(l);
+                }
+            }
             if Instant::now() > deadline || t.exit_code().is_some() {
+                let last: Vec<&str> = s.lines().map(str::trim).collect();
+                let transient: Vec<&String> = seen
+                    .iter()
+                    .filter(|l| !last.contains(&l.as_str()))
+                    .collect();
                 self.ok(step, false, || {
-                    format!("exit={:?} screen:\n{s}", t.exit_code())
+                    format!(
+                        "exit={:?} lines seen while waiting:\n{}\nscreen:\n{s}",
+                        t.exit_code(),
+                        transient
+                            .iter()
+                            .map(|l| l.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    )
                 });
                 return false;
             }
@@ -307,11 +329,11 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
         !s.contains("Choose the text style")
     });
 
-    // Ctrl+F maximizes the panel (sidebar hidden) and restores it.
+    // Ctrl+F maximizes the panel and restores it.
     t.send(&ctrl(b'f'));
-    c.screen(&t, "Ctrl+F maximizes", 10, |s| !s.contains("Sandboxes"));
+    c.text(&t, "Ctrl+F maximizes", 10, "^F restore");
     t.send(&ctrl(b'f'));
-    c.text(&t, "Ctrl+F restores", 10, "Sandboxes");
+    c.text(&t, "Ctrl+F restores", 10, "^F maximize");
 
     // Resize: the screen and the agent's PTY follow.
     t.resize(112, 34);
@@ -342,22 +364,22 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
         t.bracketed_paste_enabled(),
         String::new,
     );
-    t.paste("/exec echo pasted-one");
+    t.paste("/exec printf %s-%s pasted one");
     c.text(
         &t,
         "single-line paste lands in the bar",
         10,
-        "> /exec echo pasted-one",
+        "> /exec printf %s-%s pasted one",
     );
     t.send(ENTER);
-    c.text(&t, "pasted command runs", 30, "pasted-one\n");
+    c.text(&t, "pasted command runs", 30, "pasted-one");
     focus_global(&t);
-    t.paste("/exec echo first-line\n/exec echo second-line");
+    t.paste("/exec printf %s-%s first line\n/exec printf %s-%s second line");
     std::thread::sleep(Duration::from_secs(3));
     let s = t.screen();
     c.ok(
         "multi-line paste stays in the bar (no line submitted)",
-        s.contains("/exec echo first-line") && !s.lines().any(|l| l.trim() == "first-line"),
+        s.contains("/exec printf %s-%s first line") && !s.contains("first-line"),
         || s.clone(),
     );
     for _ in 0..80 {
@@ -366,9 +388,9 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
 
     // ---- Slash commands without credentials.
     command(&t, "/help");
-    c.text(&t, "/help", 10, "Toggle sandbox sidebar");
-    command(&t, "/exec sh -c 'echo exec-$((6*7))'");
-    c.text(&t, "/exec", 30, "exec-42");
+    c.text(&t, "/help", 10, "Available commands");
+    command(&t, "/exec printf %s-%s exec ok");
+    c.text(&t, "/exec", 30, "exec-ok");
     command(&t, "/logs 5");
     c.screen(&t, "/logs", 15, |s| s.contains("log") || s.contains("Log"));
     command(&t, "/mounts");
@@ -389,7 +411,7 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
     });
     command(&t, "/env TUI_SET=v1");
     command(&t, "/env");
-    c.text(&t, "/env set and list", 15, "TUI_SET");
+    c.text(&t, "/env set and list", 15, "TUI_SET=****");
     command(&t, "/theme");
     c.text(&t, "/theme lists", 10, "Available themes");
     command(&t, "/agent");
@@ -422,9 +444,11 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
     command(&t, "/sb");
     c.text(&t, "/sb shows the sidebar", 10, "Sandboxes");
     command(&t, "/zoom");
-    c.screen(&t, "/zoom", 10, |s| !s.contains("Sandboxes"));
+    t.send(TAB);
+    c.text(&t, "/zoom maximizes", 10, "^F restore");
     command(&t, "/zoom");
-    c.text(&t, "/zoom again", 10, "Sandboxes");
+    t.send(TAB);
+    c.text(&t, "/zoom again restores", 10, "^F maximize");
     command(&t, "/focus 0");
     c.text(&t, "/focus 0", 10, "Terminal");
     command(&t, "/copy");
