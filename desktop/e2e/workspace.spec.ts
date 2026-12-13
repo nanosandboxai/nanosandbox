@@ -369,7 +369,9 @@ test("restart_reattaches_the_terminal_and_never_shows_failed", async ({ page }) 
   await expect(pane.locator(".ph .chip.state")).toHaveText("Restarting");
   const text = () => pane.locator("nsb-terminal").evaluate((el) => (el as unknown as { bufferText(): string }).bufferText());
   await expect.poll(text).toContain("agent ready");
-  expect(await text()).toContain("[reconnecting…]");
+  // The new run starts on a clean terminal: nothing from the earlier session is left.
+  expect(await text()).not.toContain("[reconnecting…]");
+  expect((await text()).trim()).toBe("nanosb-e2e: agent ready");
   await expect(pane.locator(".ph .chip.state")).toHaveCount(0);
   const seen = await page.evaluate(() => (window as unknown as { __seen: string[] }).__seen);
   expect(seen).not.toContain("Failed");
