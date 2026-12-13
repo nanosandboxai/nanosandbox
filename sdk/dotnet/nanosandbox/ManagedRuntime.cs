@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
@@ -8,10 +9,12 @@ using System.Threading;
 ///
 /// Lets a .NET SDK user manage real sandboxes without starting the helper by
 /// hand. The helper (<c>nanosb-runtime serve</c>) owns the microVM lifecycle;
-/// SDK calls are protocol messages over its Unix socket.
+/// SDK calls are protocol messages over its endpoint (a Unix socket, or on
+/// Windows the named pipe of the endpoint path).
 ///
 /// If the helper is not installed, <c>start()</c> provisions it: it runs the
-/// shared <c>ensure-runtime.sh</c> provisioner, which downloads the
+/// shared provisioner (<c>ensure-runtime.sh</c> with bash, or on Windows
+/// <c>ensure-runtime.ps1</c> with Windows PowerShell), which downloads the
 /// per-platform runtime bundle (nanosb-runtime + libkrunfw + gvproxy +
 /// exec-agent) from the release, verifies it, and installs it under
 /// <c>$NANOSB_HOME</c>. This makes <c>dotnet add package Nanosandbox.Sdk</c>
@@ -34,44 +37,148 @@ public sealed class ManagedRuntime : IDisposable {
         Socket = socket;
     }
 
-    /// <summary>Locate the nanosb-runtime helper, in order of preference.</summary>
-    public static String findRuntimeBin() {
-        var env = Environment.GetEnvironmentVariable("NANOSB_RUNTIME_BIN");
-        if (!String.IsNullOrEmpty(env) && File.Exists(env)) {
-            return env;
+    // OS decisions (pure; the `windows` flag makes them testable anywhere) ----
+
+    /// <summary>The helper's file name: <c>nanosb-runtime.exe</c> on Windows.</summary>
+    internal static String runtimeBinName(bool windows) {
+        return windows ? "nanosb-runtime.exe" : "nanosb-runtime";
+    }
+
+    /// <summary>Join path segments with the separator of the target OS.</summary>
+    internal static String join(bool windows, String a, params String[] rest) {
+        if (!windows) {
+            String[] all = new String[rest.Length + 1];
+            all[0] = a;
+            Array.Copy(rest, 0, all, 1, rest.Length);
+            return Path.Combine(all);
         }
-        var home = Environment.GetEnvironmentVariable("NANOSB_HOME")
-            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nanosandbox");
-        var bundled = Path.Combine(home, "bin", "nanosb-runtime");
-        if (File.Exists(bundled)) {
+        String r = a;
+        foreach (String s in rest) {
+            r = r.Length == 0 || r.EndsWith("\\", StringComparison.Ordinal) || r.EndsWith("/", StringComparison.Ordinal)
+                ? r + s
+                : r + "\\" + s;
+        }
+        return r;
+    }
+
+    /// <summary>The parent directory on the target OS, or null at a root.</summary>
+    internal static String? parentDir(bool windows, String dir) {
+        if (!windows) {
+            return Path.GetDirectoryName(dir.Length > 1 ? dir.TrimEnd('/') : dir);
+        }
+        String d = dir.TrimEnd('\\', '/');
+        int i = d.LastIndexOfAny(new[] { '\\', '/' });
+        if (i < 0) {
+            return null;
+        }
+        if (i == 2 && d.Length > 1 && d[1] == ':') {
+            return d.Length == 3 ? null : d.Substring(0, 3);
+        }
+        if (i <= 1) {
+            return null; // \\server or \x
+        }
+        return d.Substring(0, i);
+    }
+
+    private static String? envOf(Func<String, String?> env, String key) {
+        String? v = env(key);
+        return String.IsNullOrEmpty(v) ? null : v;
+    }
+
+    /// <summary>
+    /// The install root: <c>NANOSB_HOME</c>, else <c>%USERPROFILE%\.nanosandbox</c>
+    /// on Windows and <c>~/.nanosandbox</c> elsewhere.
+    /// </summary>
+    internal static String nanosbHome(bool windows, Func<String, String?> env) {
+        String? home = envOf(env, "NANOSB_HOME");
+        if (home != null) {
+            return home;
+        }
+        if (windows) {
+            String profile = envOf(env, "USERPROFILE")
+                ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return join(true, profile, ".nanosandbox");
+        }
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nanosandbox");
+    }
+
+    /// <summary>
+    /// Locate the helper: <c>NANOSB_RUNTIME_BIN</c> → <c>$NANOSB_HOME/bin</c> →
+    /// <c>PATH</c> → the repo <c>target/debug</c> above <paramref name="cwd"/>.
+    /// </summary>
+    internal static String? findRuntimeBin(bool windows, Func<String, String?> env, Func<String, bool> exists, String cwd) {
+        String? explicitBin = envOf(env, "NANOSB_RUNTIME_BIN");
+        if (explicitBin != null && exists(explicitBin)) {
+            return explicitBin;
+        }
+        String name = runtimeBinName(windows);
+        String bundled = join(windows, nanosbHome(windows, env), "bin", name);
+        if (exists(bundled)) {
             return bundled;
         }
-        var path = Environment.GetEnvironmentVariable("PATH");
-        if (!String.IsNullOrEmpty(path)) {
-            foreach (var p in path.Split(Path.PathSeparator)) {
-                var c = Path.Combine(p, "nanosb-runtime");
-                if (File.Exists(c)) {
+        String? path = envOf(env, "PATH");
+        if (path != null) {
+            foreach (String raw in path.Split(windows ? ';' : ':')) {
+                String p = windows ? raw.Trim().Trim('"') : raw;
+                if (p.Length == 0) {
+                    continue;
+                }
+                String c = join(windows, p, name);
+                if (exists(c)) {
                     return c;
                 }
             }
         }
-        var dir = Directory.GetCurrentDirectory();
+        String? dir = cwd;
         for (int i = 0; i < 8 && dir != null; i++) {
-            var candidate = Path.Combine(dir, "target", "debug", "nanosb-runtime");
-            if (File.Exists(candidate)) {
+            String candidate = join(windows, dir, "target", "debug", name);
+            if (exists(candidate)) {
                 return candidate;
             }
-            dir = Path.GetDirectoryName(dir);
+            dir = parentDir(windows, dir);
         }
         return null;
     }
 
+    /// <summary>Locate the nanosb-runtime helper, in order of preference.</summary>
+    public static String? findRuntimeBin() {
+        return findRuntimeBin(OperatingSystem.IsWindows(), Environment.GetEnvironmentVariable, File.Exists,
+            Directory.GetCurrentDirectory());
+    }
+
+    /// <summary><c>%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe</c>.</summary>
+    internal static String windowsPowerShell(Func<String, String?> env) {
+        String root = envOf(env, "SystemRoot") ?? envOf(env, "SYSTEMROOT") ?? "C:\\Windows";
+        return root.TrimEnd('\\', '/') + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    }
+
+    /// <summary>The command line (program + arguments) that runs a provisioner script.</summary>
+    internal static List<String> provisionerCommand(String script, bool windows, Func<String, String?> env) {
+        if (windows) {
+            return new List<String> {
+                windowsPowerShell(env), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+            };
+        }
+        return new List<String> { "bash", script };
+    }
+
+    /// <summary>The provisioner's file name: <c>ensure-runtime.ps1</c> on Windows.</summary>
+    internal static String provisionerName(bool windows) {
+        return windows ? "ensure-runtime.ps1" : "ensure-runtime.sh";
+    }
+
+    /// <summary>The embedded provisioner for the target OS.</summary>
+    internal static String embeddedProvisioner(bool windows) {
+        return windows ? EmbeddedProvisionerPs1 : EmbeddedProvisioner;
+    }
+
     /// <summary>
-    /// Embedded provisioner — shipped with the SDK so auto-provisioning works
+    /// Embedded provisioners — shipped with the SDK so auto-provisioning works
     /// from an installed package with no repo present. Kept in sync with
-    /// scripts/sdk/ensure-runtime.sh.
+    /// scripts/sdk/ensure-runtime.sh and scripts/sdk/ensure-runtime.ps1
+    /// (checked by the unit tests).
     /// </summary>
-    private const String EmbeddedProvisioner = """
+    internal const String EmbeddedProvisioner = """
         #!/usr/bin/env bash
         #
         # ensure-runtime.sh — provision the nanosandbox runtime.
@@ -164,43 +271,138 @@ public sealed class ManagedRuntime : IDisposable {
 
         """;
 
-    /// <summary>
-    /// Resolve the ensure-runtime.sh provisioner. Preference: the
-    /// NANOSB_PROVISIONER env var, then scripts/sdk/ensure-runtime.sh relative
-    /// to the enclosing package/repo, then an embedded copy.
-    /// </summary>
-    private static String findProvisioner() {
-        var env = Environment.GetEnvironmentVariable("NANOSB_PROVISIONER");
-        if (!String.IsNullOrEmpty(env) && File.Exists(env)) {
-            return env;
+    internal const String EmbeddedProvisionerPs1 = """
+        # ensure-runtime.ps1 - provision the nanosandbox runtime on Windows.
+        #
+        # The Windows counterpart of ensure-runtime.sh. Ensures the runtime
+        # (nanosb-runtime.exe helper + krun.dll + libkrunfw.dll + krun-init +
+        # gvproxy.exe + exec-agent, all in bin\) is present under $NANOSB_HOME,
+        # downloading and verifying nanosandbox-runtime-windows-amd64.zip from the
+        # release if necessary. Idempotent: exits 0 silently when the helper exists.
+        # Invoked by each SDK's ManagedRuntime on Windows when the helper is not found:
+        #
+        #   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ensure-runtime.ps1
+        #
+        # Config (env):
+        #   NANOSB_HOME              install root (default %USERPROFILE%\.nanosandbox)
+        #   NANOSB_VERSION           runtime version to install (required to download)
+        #   NANOSB_RUNTIME_URL       release base URL (default the GitHub release)
+        #   NANOSB_RUNTIME_SHA256    expected sha256 of the bundle (optional, verified)
+        #   NANOSB_OFFLINE=1         never download (fail if missing)
+        #
+        # Needs no administrator rights; works on Windows PowerShell 5.1 and 7.
+        $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
+
+        function Fail([string]$msg) {
+          [Console]::Error.WriteLine("ensure-runtime: $msg")
+          exit 1
         }
-        var baseDir = AppContext.BaseDirectory;
-        for (int i = 0; i < 8 && baseDir != null; i++) {
-            var candidate = Path.Combine(baseDir, "scripts", "sdk", "ensure-runtime.sh");
-            if (File.Exists(candidate)) {
+
+        $home_ = $env:NANOSB_HOME
+        if ([string]::IsNullOrEmpty($home_)) {
+          $profileDir = $env:USERPROFILE
+          if ([string]::IsNullOrEmpty($profileDir)) { $profileDir = [IO.Path]::GetTempPath() }
+          $home_ = Join-Path $profileDir '.nanosandbox'
+        }
+        $binDir = Join-Path $home_ 'bin'
+        $bin = Join-Path $binDir 'nanosb-runtime.exe'
+
+        # Already installed -> done.
+        if (Test-Path -LiteralPath $bin -PathType Leaf) { exit 0 }
+
+        $ver = $env:NANOSB_VERSION
+        if ([string]::IsNullOrEmpty($ver)) {
+          Fail "runtime missing at $bin and NANOSB_VERSION is not set"
+        }
+        if ($env:NANOSB_OFFLINE -eq '1') {
+          Fail 'runtime missing and NANOSB_OFFLINE=1'
+        }
+
+        $arch = $env:PROCESSOR_ARCHITEW6432
+        if ([string]::IsNullOrEmpty($arch)) { $arch = $env:PROCESSOR_ARCHITECTURE }
+        if ($arch -ne 'AMD64') { Fail "unsupported architecture $arch (windows-amd64 only)" }
+
+        $base = $env:NANOSB_RUNTIME_URL
+        if ([string]::IsNullOrEmpty($base)) { $base = 'https://github.com/nanosandboxai/nanosandbox/releases/download' }
+        $asset = 'nanosandbox-runtime-windows-amd64.zip'
+        $url = "$($base.TrimEnd('/'))/v$ver/$asset"
+
+        $tmp = Join-Path ([IO.Path]::GetTempPath()) ("nanosb-ensure-" + [Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmp | Out-Null
+        try {
+          $zip = Join-Path $tmp $asset
+          [Console]::Error.WriteLine("ensure-runtime: downloading $url")
+          try {
+            # TLS 1.2 for Windows PowerShell 5.1 on older .NET defaults.
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+          } catch {
+            Fail "download failed: $($_.Exception.Message)"
+          }
+
+          if (-not [string]::IsNullOrEmpty($env:NANOSB_RUNTIME_SHA256)) {
+            $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+            if ($got -ne $env:NANOSB_RUNTIME_SHA256.Trim().ToLowerInvariant()) {
+              Fail "sha256 mismatch (got $got)"
+            }
+          }
+
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          # A stale Docker-netfilter marker would keep bridge networking advertised for
+          # firmware without the overlay; the bundle carries a fresh one when it applies.
+          Remove-Item -LiteralPath (Join-Path $binDir 'libkrunfw.docker-netfilter') -Force -ErrorAction SilentlyContinue
+          Expand-Archive -LiteralPath $zip -DestinationPath $home_ -Force
+        } finally {
+          Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+
+        if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { Fail "install failed ($bin missing)" }
+        [Console]::Error.WriteLine("ensure-runtime: installed $ver into $home_")
+        exit 0
+
+        """;
+
+    /// <summary>
+    /// Resolve the provisioner script. Preference: the NANOSB_PROVISIONER env
+    /// var, then scripts/sdk/ensure-runtime.{sh,ps1} above
+    /// <paramref name="baseDir"/> (the enclosing package/repo); null means
+    /// "use the embedded copy".
+    /// </summary>
+    internal static String? findProvisioner(bool windows, Func<String, String?> env, Func<String, bool> exists, String? baseDir) {
+        String? explicitScript = envOf(env, "NANOSB_PROVISIONER");
+        if (explicitScript != null && exists(explicitScript)) {
+            return explicitScript;
+        }
+        String? dir = baseDir;
+        for (int i = 0; i < 8 && dir != null; i++) {
+            String candidate = join(windows, dir, "scripts", "sdk", provisionerName(windows));
+            if (exists(candidate)) {
                 return candidate;
             }
-            baseDir = Path.GetDirectoryName(baseDir);
+            dir = parentDir(windows, dir);
         }
         return null;
     }
 
     /// <summary>
-    /// Run the provisioner (repo copy if found, else the embedded copy) to
-    /// download+verify+install the runtime under $NANOSB_HOME. Inherits the
-    /// process environment, so NANOSB_HOME / NANOSB_VERSION / NANOSB_RUNTIME_URL
-    /// / NANOSB_OFFLINE / NANOSB_RUNTIME_SHA256 flow through to the script.
+    /// Run the provisioner (repo copy if found, else the embedded copy written
+    /// to a temp file) to download+verify+install the runtime under
+    /// $NANOSB_HOME. Inherits the process environment, so NANOSB_HOME /
+    /// NANOSB_VERSION / NANOSB_RUNTIME_URL / NANOSB_OFFLINE /
+    /// NANOSB_RUNTIME_SHA256 flow through to the script. <paramref name="run"/>
+    /// executes a command line and returns its exit code.
     /// </summary>
-    private static void runProvisioner() {
-        var script = findProvisioner();
+    internal static void runProvisioner(bool windows, String? script, Func<List<String>, int> run) {
         if (script != null) {
-            runBash(script);
+            check(run(provisionerCommand(script, windows, Environment.GetEnvironmentVariable)), windows);
             return;
         }
-        var tmp = Path.Combine(Path.GetTempPath(), "nanosandbox-ensure-" + Guid.NewGuid().ToString("N") + ".sh");
+        String ext = windows ? ".ps1" : ".sh";
+        String tmp = Path.Combine(Path.GetTempPath(), "nanosandbox-ensure-" + Guid.NewGuid().ToString("N") + ext);
         try {
-            File.WriteAllText(tmp, EmbeddedProvisioner);
-            runBash(tmp);
+            File.WriteAllText(tmp, embeddedProvisioner(windows));
+            check(run(provisionerCommand(tmp, windows, Environment.GetEnvironmentVariable)), windows);
         } finally {
             try {
                 File.Delete(tmp);
@@ -210,41 +412,71 @@ public sealed class ManagedRuntime : IDisposable {
         }
     }
 
+    private static void check(int exitCode, bool windows) {
+        if (exitCode != 0) {
+            throw new InvalidOperationException(
+                "nanosb-runtime provisioning failed (" + provisionerName(windows) + " exited " + exitCode + ")");
+        }
+    }
+
     /// <summary>
     /// The SDK's own release version, read from the assembly. Used to pin the
     /// runtime version when the user has not set NANOSB_VERSION, so a 0.3.0
     /// package provisions the matching runtime v0.3.0.
     /// </summary>
-    private static String sdkVersion() {
+    internal static String sdkVersion() {
         var v = typeof(ManagedRuntime).Assembly.GetName().Version;
         return v == null ? "0.3.0" : v.ToString(3);
     }
 
-    private static void runBash(String script) {
-        var psi = new ProcessStartInfo("bash") { UseShellExecute = false };
-        psi.ArgumentList.Add(script);
+    /// <summary>Start a command line, pinning NANOSB_VERSION, and return its exit code.</summary>
+    private static int runCommand(List<String> cmd) {
+        var psi = new ProcessStartInfo(cmd[0]) { UseShellExecute = false };
+        for (int i = 1; i < cmd.Count; i++) {
+            psi.ArgumentList.Add(cmd[i]);
+        }
         if (!psi.Environment.TryGetValue("NANOSB_VERSION", out var v) || String.IsNullOrEmpty(v)) {
             psi.Environment["NANOSB_VERSION"] = sdkVersion();
         }
-        using var proc = Process.Start(psi);
+        using var proc = Process.Start(psi)
+            ?? throw new InvalidOperationException("cannot start " + cmd[0]);
         proc.WaitForExit();
-        if (proc.ExitCode != 0) {
-            throw new InvalidOperationException(
-                "nanosb-runtime provisioning failed (ensure-runtime.sh exited " + proc.ExitCode + ")");
-        }
+        return proc.ExitCode;
     }
 
     /// <summary>Return the helper path, provisioning it (download+verify) if missing.</summary>
-    private static String ensureRuntime() {
+    private static String? ensureRuntime() {
         var found = findRuntimeBin();
         if (found != null) {
             return found;
         }
-        runProvisioner();
+        bool windows = OperatingSystem.IsWindows();
+        runProvisioner(windows,
+            findProvisioner(windows, Environment.GetEnvironmentVariable, File.Exists, AppContext.BaseDirectory),
+            runCommand);
         return findRuntimeBin();
     }
 
-    /// <summary>Start the helper on a private socket and wait for it to listen.</summary>
+    /// <summary>
+    /// The private directory the helper's endpoint lives in. POSIX keeps it
+    /// under /tmp (a Unix socket path must fit in sun_path, ~104 bytes);
+    /// Windows uses the user's temp directory (the endpoint is a named pipe
+    /// plus a marker file, with no length limit).
+    /// </summary>
+    internal static String endpointDir(bool windows) {
+        String name = "nanosb-e2e-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        return windows ? Path.Combine(Path.GetTempPath(), name) : Path.Combine("/tmp", name);
+    }
+
+    /// <summary>
+    /// Stop the helper. On Windows only the helper itself is terminated (it
+    /// owns and stops its VM processes); elsewhere the whole process tree.
+    /// </summary>
+    internal static bool killEntireTree(bool windows) {
+        return !windows;
+    }
+
+    /// <summary>Start the helper on a private endpoint and wait for it to listen.</summary>
     public static ManagedRuntime start() {
         var bin = ensureRuntime();
         if (bin == null) {
@@ -252,24 +484,36 @@ public sealed class ManagedRuntime : IDisposable {
                 "nanosb-runtime not found and could not be provisioned; set " +
                 "NANOSB_RUNTIME_BIN, or NANOSB_VERSION to allow auto-download");
         }
-        // Keep the path short: a Unix socket path must fit in sun_path (~104).
-        var dir = Path.Combine("/tmp", "nanosb-e2e-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        bool windows = OperatingSystem.IsWindows();
+        var dir = endpointDir(windows);
         Directory.CreateDirectory(dir);
         var socket = Path.Combine(dir, "helper.sock");
         var psi = new ProcessStartInfo(bin) { UseShellExecute = false };
         psi.ArgumentList.Add("serve");
         psi.ArgumentList.Add("--socket");
         psi.ArgumentList.Add(socket);
-        var proc = Process.Start(psi);
+        Process proc;
+        try {
+            proc = Process.Start(psi) ?? throw new InvalidOperationException("cannot start " + bin);
+        } catch {
+            tryDelete(dir);
+            throw;
+        }
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+        // On Windows the endpoint file appears once the pipe exists (§2.1).
         while (!File.Exists(socket)) {
             if (proc.HasExited) {
-                Directory.Delete(dir, true);
+                tryDelete(dir);
                 throw new InvalidOperationException("nanosb-runtime exited before opening its socket");
             }
             if (DateTime.UtcNow > deadline) {
-                proc.Kill(true);
-                Directory.Delete(dir, true);
+                try {
+                    proc.Kill(killEntireTree(windows));
+                    proc.WaitForExit(5000);
+                } catch {
+                    // best effort
+                }
+                tryDelete(dir);
                 throw new InvalidOperationException("timed out waiting for the helper socket");
             }
             Thread.Sleep(50);
@@ -277,19 +521,23 @@ public sealed class ManagedRuntime : IDisposable {
         return new ManagedRuntime(proc, dir, socket);
     }
 
+    private static void tryDelete(String dir) {
+        try {
+            Directory.Delete(dir, true);
+        } catch {
+            // best effort
+        }
+    }
+
     public void Dispose() {
         try {
             if (!Proc.HasExited) {
-                Proc.Kill(true);
+                Proc.Kill(killEntireTree(OperatingSystem.IsWindows()));
                 Proc.WaitForExit(5000);
             }
         } catch {
             // best effort
         }
-        try {
-            Directory.Delete(Dir, true);
-        } catch {
-            // best effort
-        }
+        tryDelete(Dir);
     }
 }

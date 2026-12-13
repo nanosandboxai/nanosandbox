@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 using System;
-using System.Net.Sockets;
+using System.IO;
 using System.Threading;
 
 [TestClass]
@@ -107,19 +107,26 @@ public class JsonTest {
 
 /// A minimal fake helper: accepts one connection per call, answers the hello
 /// handshake, and replies to each request with the next scripted frame.
+/// Listens on a Unix socket, or on Windows on the named pipe of the endpoint
+/// path plus the endpoint file (TestEndpoint).
 class FakeHelper : IDisposable {
-    private Socket listener;
+    private TestEndpoint listener;
     private String path;
     private Queue<String> responses = new Queue<String>();
     private List<String> requestList = new List<String>();
+    private List<String> helloList = new List<String>();
     private Thread thread;
     private volatile bool running = true;
+    private String helloFrame;
 
-    public FakeHelper() {
-        path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nsb-" + Guid.NewGuid().ToString("N") + ".sock");
-        listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-        listener.Bind(new UnixDomainSocketEndPoint(path));
-        listener.Listen(16);
+    public FakeHelper() : this("{\"type\":\"hello_ok\",\"protocol\":\"1.0.0\",\"capabilities\":[\"exec\",\"lifecycle\",\"wait\",\"restart\"]}") {
+    }
+
+    /// A fake helper that answers every hello with `helloFrame`.
+    public FakeHelper(String helloFrame) {
+        this.helloFrame = helloFrame;
+        path = TestEndpoint.TempEndpointPath();
+        listener = TestEndpoint.Listen(path);
         thread = new Thread(AcceptLoop);
         thread.IsBackground = true;
         thread.Start();
@@ -135,12 +142,13 @@ class FakeHelper : IDisposable {
         lock (requestList) { return new List<String>(requestList); }
     }
 
+    public List<String> hellos() {
+        lock (helloList) { return new List<String>(helloList); }
+    }
+
     private void AcceptLoop() {
         while (running) {
-            if (!listener.Poll(100000, SelectMode.SelectRead)) {
-                continue;
-            }
-            Socket conn;
+            Stream conn;
             try { conn = listener.Accept(); } catch { break; }
             Thread t = new Thread(() => Handle(conn));
             t.IsBackground = true;
@@ -148,10 +156,12 @@ class FakeHelper : IDisposable {
         }
     }
 
-    private void Handle(Socket conn) {
+    private void Handle(Stream conn) {
         try {
-            ReadLine(conn); // hello
-            Send(conn, "{\"type\":\"hello_ok\",\"protocol\":\"1.0.0\",\"capabilities\":[\"exec\",\"lifecycle\",\"wait\",\"restart\"]}");
+            String hello = ReadLine(conn);
+            if (hello == null) return;
+            lock (helloList) { helloList.Add(hello); }
+            Send(conn, helloFrame);
             String line = ReadLine(conn);
             if (line == null) return;
             lock (requestList) { requestList.Add(line); }
@@ -162,31 +172,29 @@ class FakeHelper : IDisposable {
             }
             Send(conn, resp);
         } catch { } finally {
-            try { conn.Close(); } catch { }
+            try { conn.Dispose(); } catch { }
         }
     }
 
-    private static void Send(Socket conn, String line) {
+    private static void Send(Stream conn, String line) {
         byte[] bytes = System.Text.Encoding.UTF8.GetBytes(line + "\n");
-        conn.Send(bytes);
+        conn.Write(bytes, 0, bytes.Length);
+        conn.Flush();
     }
 
-    private static String ReadLine(Socket conn) {
-        var buf = new byte[4096];
-        var sb = new System.Text.StringBuilder();
+    private static String ReadLine(Stream conn) {
+        var buf = new byte[1];
+        var bytes = new List<byte>();
         while (true) {
-            int n = conn.Receive(buf);
+            int n = conn.Read(buf, 0, 1);
             if (n <= 0) return null;
-            for (int i = 0; i < n; i++) {
-                if (buf[i] == (byte) '\n') return sb.ToString();
-                sb.Append((char) buf[i]);
-            }
+            if (buf[0] == (byte) '\n') return System.Text.Encoding.UTF8.GetString(bytes.ToArray());
+            bytes.Add(buf[0]);
         }
     }
 
     public void Dispose() {
         running = false;
-        try { listener.Close(); } catch { }
-        try { System.IO.File.Delete(path); } catch { }
+        listener.Dispose();
     }
 }
