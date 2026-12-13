@@ -8,7 +8,7 @@
 //! supervisor kills the guest process, and the reader thread emits
 //! [`PTY_EXIT_EVENT`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -47,6 +47,9 @@ pub struct PtyHandle {
     /// starts the command anew, so the WebView waits for this agent to be
     /// ready before it shows the terminal ([`session_agent`]).
     pub agent: Option<String>,
+    /// The agent continues its last conversation ([`crate::resume`]): the
+    /// pane says so while it starts.
+    pub resumed: bool,
 }
 
 /// Payload of [`PTY_EXIT_EVENT`]. `code` is `None` when the stream closed
@@ -269,9 +272,32 @@ struct Pane {
 pub struct PtyPanes {
     panes: Mutex<HashMap<u32, Pane>>,
     next_generation: AtomicU64,
+    /// Panes whose next open starts a new conversation
+    /// ([`PtyPanes::request_fresh`]).
+    fresh: Mutex<HashSet<u32>>,
 }
 
 impl PtyPanes {
+    fn fresh(&self) -> MutexGuard<'_, HashSet<u32>> {
+        self.fresh.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Pane `pane_id`'s next open starts its agent on a new conversation
+    /// (no continue flag), once.
+    pub fn request_fresh(&self, pane_id: u32) {
+        self.fresh().insert(pane_id);
+    }
+
+    /// Whether pane `pane_id`'s next open starts a new conversation.
+    pub fn wants_fresh(&self, pane_id: u32) -> bool {
+        self.fresh().contains(&pane_id)
+    }
+
+    /// An open of pane `pane_id` worked: a new conversation asked for is done.
+    pub fn consume_fresh(&self, pane_id: u32) {
+        self.fresh().remove(&pane_id);
+    }
+
     fn lock(&self) -> MutexGuard<'_, HashMap<u32, Pane>> {
         self.panes.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -486,6 +512,21 @@ pub fn ended_status(exit: &PtyExit, stopped: Option<PaneStatus>) -> PaneStatus {
     stopped.unwrap_or_else(|| exit_status(exit))
 }
 
+/// The command pane `pane_id` opens with, and whether it continues the
+/// agent's last conversation: [`crate::resume::launch_command`], fresh
+/// when a new conversation was asked for ([`PtyPanes::request_fresh`]); a
+/// shell runs as it is.
+pub fn open_command(
+    panes: &PtyPanes,
+    pane_id: u32,
+    cmd: PaneCommand,
+    agent: Option<&str>,
+    sandbox_dir: &Path,
+) -> (PaneCommand, bool) {
+    let agent = if is_shell(&cmd) { None } else { agent };
+    crate::resume::launch_command(cmd, agent, panes.wants_fresh(pane_id), sandbox_dir)
+}
+
 fn open_session(
     app: AppHandle,
     pane_id: u32,
@@ -494,7 +535,8 @@ fn open_session(
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
 ) -> Result<PtyHandle, ApiError> {
-    let cmd = pane_command(&nanosb_client::sandbox_dir(&sandbox))?;
+    let sandbox_dir = nanosb_client::sandbox_dir(&sandbox);
+    let cmd = pane_command(&sandbox_dir)?;
     let pane_agent = app
         .state::<workspace::Workspace>()
         .snapshot()
@@ -503,6 +545,8 @@ fn open_session(
         .find(|p| p.id == pane_id)
         .and_then(|p| p.agent);
     let agent = session_agent(&cmd, pane_agent.as_deref());
+    let panes = app.state::<PtyPanes>();
+    let (cmd, resumed) = open_command(&panes, pane_id, cmd, pane_agent.as_deref(), &sandbox_dir);
     // Straight to the sandbox's control socket: a failure there means the
     // sandbox is not running, not that the runtime is unreachable.
     let on_sandbox =
@@ -513,8 +557,9 @@ fn open_session(
         .exec_pty(pane_request(cmd, cols, rows))
         .map_err(on_sandbox)?;
     let (mut reader, writer) = session.split().map_err(on_sandbox)?;
+    // The agent runs: a new conversation asked for is under way.
+    panes.consume_fresh(pane_id);
 
-    let panes = app.state::<PtyPanes>();
     let generation = panes.generation();
     let bridge = Bridge::new();
     let (tx, rx) = mpsc::channel();
@@ -611,7 +656,18 @@ fn open_session(
         panes.close_generation(pane_id, generation);
         return Err(ApiError::internal(format!("spawn terminal reader: {e}")));
     }
-    Ok(PtyHandle { pane_id, agent })
+    Ok(PtyHandle {
+        pane_id,
+        agent,
+        resumed,
+    })
+}
+
+/// The pane's next open starts its agent on a new conversation (the pane
+/// menu's *New conversation*); the WebView then reopens the terminal.
+#[tauri::command]
+pub fn pane_new_conversation(panes: State<'_, PtyPanes>, id: u32) {
+    panes.request_fresh(id);
 }
 
 /// Keystrokes (UTF-8 from xterm.js) for a pane.
@@ -652,6 +708,57 @@ pub fn pty_close(panes: State<'_, PtyPanes>, pane_id: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new conversation asked for (the pane menu, Start new conversation)
+    /// applies to the next open that succeeds, once.
+    #[test]
+    fn a_new_conversation_is_consumed_once() {
+        let panes = PtyPanes::default();
+        assert!(!panes.wants_fresh(7));
+        panes.request_fresh(7);
+        assert!(panes.wants_fresh(7));
+        assert!(!panes.wants_fresh(8), "per pane");
+        // A failed open keeps it for the next one.
+        assert!(panes.wants_fresh(7));
+        panes.consume_fresh(7);
+        assert!(!panes.wants_fresh(7), "consumed by the open that worked");
+    }
+
+    /// The open path: continue the agent's last conversation by default,
+    /// open fresh once a new conversation was asked for, a shell never.
+    #[test]
+    fn open_continues_unless_a_new_conversation_was_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let claude = PaneCommand {
+            program: "claude".into(),
+            args: vec!["--model".into(), "opus".into()],
+        };
+        std::fs::create_dir_all(d.join("state/.claude/projects/-home-developer")).unwrap();
+        std::fs::write(
+            d.join("state/.claude/projects/-home-developer/a.jsonl"),
+            "{}",
+        )
+        .unwrap();
+        let panes = PtyPanes::default();
+        let (cmd, resumed) = open_command(&panes, 1, claude.clone(), Some("claude"), d);
+        assert!(resumed);
+        assert_eq!(cmd.args, vec!["--continue", "--model", "opus"]);
+
+        panes.request_fresh(1);
+        let (cmd, resumed) = open_command(&panes, 1, claude.clone(), Some("claude"), d);
+        assert!(!resumed);
+        assert_eq!(cmd, claude);
+
+        let shell = PaneCommand {
+            program: "/bin/sh".into(),
+            args: vec!["-l".into()],
+        };
+        assert_eq!(
+            open_command(&panes, 2, shell.clone(), Some("claude"), d),
+            (shell, false)
+        );
+    }
 
     #[test]
     fn reconnect_closes_the_old_session_before_loading() {

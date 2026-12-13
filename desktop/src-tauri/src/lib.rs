@@ -26,6 +26,7 @@ pub mod recent;
 pub mod reconcile;
 pub mod remove;
 pub mod restart;
+pub mod resume;
 pub mod runtime_mgr;
 pub mod runtime_sup;
 pub mod settings_store;
@@ -164,6 +165,7 @@ pub fn run() {
             commands::pty::pty_resize,
             commands::pty::pty_ack,
             commands::pty::pty_close,
+            commands::pty::pane_new_conversation,
             commands::workspace::workspace_snapshot,
             commands::workspace::pane_attach,
             commands::workspace::pane_focus,

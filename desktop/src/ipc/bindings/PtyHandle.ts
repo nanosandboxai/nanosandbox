@@ -10,4 +10,9 @@ export type PtyHandle = { pane_id: number,
  * starts the command anew, so the WebView waits for this agent to be
  * ready before it shows the terminal ([`session_agent`]).
  */
-agent: string | null, };
+agent: string | null, 
+/**
+ * The agent continues its last conversation ([`crate::resume`]): the
+ * pane says so while it starts.
+ */
+resumed: boolean, };

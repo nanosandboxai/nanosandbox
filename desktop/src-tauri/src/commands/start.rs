@@ -149,13 +149,19 @@ fn boot(
 }
 
 /// Start pane `id`'s stopped sandbox again (see the module doc). Returns at
-/// once; the pane shows the steps and the outcome.
+/// once; the pane shows the steps and the outcome. Its agent continues its
+/// last conversation ([`crate::resume`]) unless `fresh_conversation`
+/// (*Start new conversation*).
 #[tauri::command]
-pub async fn pane_start(app: AppHandle, id: u32) -> Result<(), ApiError> {
-    blocking(move || start(&app, id)).await
+pub async fn pane_start(
+    app: AppHandle,
+    id: u32,
+    fresh_conversation: Option<bool>,
+) -> Result<(), ApiError> {
+    blocking(move || start(&app, id, fresh_conversation.unwrap_or(false))).await
 }
 
-fn start(app: &AppHandle, id: u32) -> Result<(), ApiError> {
+fn start(app: &AppHandle, id: u32, fresh_conversation: bool) -> Result<(), ApiError> {
     let ws = app.state::<Workspace>();
     let interactive = ws
         .snapshot()
@@ -166,7 +172,11 @@ fn start(app: &AppHandle, id: u32) -> Result<(), ApiError> {
     let now = super::agents::now_ms();
     let (sandbox, mode) = ws.begin_start(id, StartupProgress::for_start(interactive, now))?;
     // The old session (if any) is over; the terminal reopens on attach.
-    app.state::<super::pty::PtyPanes>().close(id);
+    let panes = app.state::<super::pty::PtyPanes>();
+    panes.close(id);
+    if fresh_conversation {
+        panes.request_fresh(id);
+    }
     emit(app);
     let dir = nanosb_host::supervisor::sandboxes_root().join(&sandbox);
     let client = nanosb_host::supervisor::client::SupervisorClient::at(dir.clone());
