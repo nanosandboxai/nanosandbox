@@ -146,7 +146,8 @@ describe("palette groups", () => {
     mode: "Interactive",
     status,
     startup: null,
-    stopping: null
+    stopping: null,
+    resumable: false
   });
   const items: PaletteItem[] = [
     { group: "Command", insert: "/kill", label: "/kill [n|name]", detail: "Kill sandbox & remove panel", command: null, pane_id: null },

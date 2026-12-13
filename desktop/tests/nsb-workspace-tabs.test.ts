@@ -125,6 +125,7 @@ function pane(id: number, extra: Partial<Pane> = {}): Pane {
     status: { kind: "Connected" },
     startup: null,
     stopping: null,
+    resumable: false,
     ...extra
   };
 }

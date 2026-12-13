@@ -247,16 +247,14 @@ export function canStart(pane: Pick<Pane, "status">): boolean {
   return pane.status.kind === "Stopped" && pane.status.startable;
 }
 
-/** Agents that keep no conversation to continue (aider); the core adds no continue flag for them (resume.rs). */
-const NO_CONVERSATION = new Set(["aider"]);
-
 /**
- * Whether a new conversation can be asked for: an interactive agent pane
- * whose agent continues its last conversation on every open (resume.rs);
- * not a shell (no agent), not aider.
+ * Whether a new conversation can be asked for: an interactive pane whose
+ * agent continues its last conversation on every open, as the core says
+ * (`Pane.resumable`, resume.rs `can_continue`): not a shell, not Aider, not
+ * a custom command, not Crush in a Folder-mode pane.
  */
-export function continuesConversation(pane: Pick<Pane, "agent" | "mode">): boolean {
-  return pane.mode === "Interactive" && pane.agent !== null && !NO_CONVERSATION.has(pane.agent);
+export function continuesConversation(pane: Pick<Pane, "resumable" | "mode">): boolean {
+  return pane.mode === "Interactive" && pane.resumable;
 }
 
 /**

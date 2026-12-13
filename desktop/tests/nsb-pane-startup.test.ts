@@ -105,6 +105,7 @@ function pane(over: Partial<Pane> = {}): Pane {
     status: { kind: "Loading", step: "Image" },
     startup: { steps: pulling() },
     stopping: null,
+    resumable: true,
     ...over
   };
 }
@@ -533,10 +534,11 @@ describe("a stopped sandbox", () => {
     expect(ipc.freshStarts).toEqual([false, true]);
   });
 
-  it("an_agent_without_a_conversation_to_continue_offers_no_new_conversation", async () => {
+  // The core says which panes can continue (`Pane.resumable`), not the agent's name.
+  it("a_pane_that_cannot_continue_offers_no_new_conversation", async () => {
     ipc.recreateBlocked = "No saved request";
-    for (const agent of ["aider", null]) {
-      const el = await mount(stopped({ agent }));
+    for (const over of [{ resumable: false }, { agent: "aider", resumable: false }]) {
+      const el = await mount(stopped(over));
       await new Promise((r) => setTimeout(r, 10));
       await el.updateComplete;
       expect(buttons(el).map((b) => b.textContent?.trim())).toEqual(["Start", "Show log", "Close pane"]);
@@ -587,7 +589,8 @@ describe("a new conversation", () => {
   });
 
   it("is_not_offered_for_aider_a_shell_or_a_stopped_sandbox", async () => {
-    for (const over of [{ agent: "aider" }, { agent: null }, { status: { kind: "Stopped", code: 0, failed: false, reason: null, startable: true }, startup: null }] as Partial<Pane>[]) {
+    // A custom command (`resumable` false although the agent is claude), Aider, a stopped sandbox.
+    for (const over of [{ agent: "claude", resumable: false }, { agent: "aider", resumable: false }, { status: { kind: "Stopped", code: 0, failed: false, reason: null, startable: true }, startup: null }] as Partial<Pane>[]) {
       const el = await mount(pane({ status: { kind: "Connected" }, startup: null, ...over }));
       el.shadowRoot?.querySelector<HTMLElement>('button[aria-label="More"]')?.click();
       await el.updateComplete;

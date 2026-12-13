@@ -26,7 +26,8 @@ const PANE: Pane = {
   mode: "Interactive",
   status: { kind: "Connected" },
   startup: null,
-  stopping: null
+  stopping: null,
+  resumable: false
 };
 
 const ROW: SandboxRow = {

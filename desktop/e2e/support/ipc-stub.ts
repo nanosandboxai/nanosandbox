@@ -195,7 +195,7 @@ function withDims(s: Omit<WorkspaceSnapshot, "rows" | "cols">): WorkspaceSnapsho
 }
 
 function pane(id: number, over: Partial<Pane> & Pick<Pane, "sandbox">): Pane {
-  return {
+  const p: Pane = {
     id,
     agent: null,
     display_name: null,
@@ -207,8 +207,17 @@ function pane(id: number, over: Partial<Pane> & Pick<Pane, "sandbox">): Pane {
     status: { kind: "Connected" },
     startup: null,
     stopping: null,
+    resumable: false,
     ...over
   };
+  // As the core says (resume.rs `can_continue`): every interactive agent
+  // pane of the stub runs its agent's own command; Aider has no continue
+  // flag, Crush none in a Folder-mode pane.
+  return { ...p, resumable: over.resumable ?? canContinue(p) };
+}
+
+function canContinue(p: Pane): boolean {
+  return p.mode === "Interactive" && p.agent !== null && p.agent !== "aider" && !(p.agent === "crush" && p.folder);
 }
 
 function workspace(screen: StubScreen): WorkspaceSnapshot {
@@ -628,7 +637,7 @@ class StubBackend {
   private resumes(p: Pane | undefined, paneId: number): boolean {
     const fresh = this.fresh.delete(paneId);
     const saved = !this.unsaved.delete(paneId);
-    const resumed = !fresh && saved && p !== undefined && p.mode === "Interactive" && p.agent !== null && p.agent !== "aider";
+    const resumed = !fresh && saved && p !== undefined && canContinue(p);
     (window.__NSB_PTY_OPENS__ ??= []).push({ paneId, resumed });
     return resumed;
   }
