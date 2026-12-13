@@ -72,9 +72,10 @@ the SHA-256 of the UTF-8 bytes of the *normalised path*:
    `i̇` (`i` U+0069 + U+0307), and a capital sigma `Σ` becomes final `ς` only
    when it ends a word (preceded by a cased letter and not followed by one,
    skipping case-ignorable characters such as `.` and `'`), else `σ`.
-   Python `str.lower`, JavaScript `toLowerCase`, Java
-   `toLowerCase(Locale.ROOT)` and Ruby `downcase` do exactly this; Go and
-   .NET lowercase per code point and must add the two special cases.
+   Python `str.lower`, JavaScript `toLowerCase` and Java
+   `toLowerCase(Locale.ROOT)` do exactly this. Ruby `downcase` maps `İ` but
+   has no final-sigma rule, and Go and .NET lowercase per code point; those
+   three SDKs add the missing cases themselves.
 5. **Hash.** SHA-256 over the UTF-8 encoding; hex-encode the first 8 bytes.
 
 Test vectors: [`sdk/conformance/windows-endpoint-vectors.json`](../../sdk/conformance/windows-endpoint-vectors.json)
@@ -167,7 +168,7 @@ switch to the foreign-function API and drop the checker.
 | Rust (`nanosb-client`) | overlapped `CreateFileW` (`nanosb_platform::local`) | steps 1–3 |
 | Python | overlapped `CreateFileW` via `ctypes`/`_winapi` | steps 1–3 (`ctypes`) |
 | Go | overlapped `CreateFile` via `syscall` | steps 1–3 (`syscall`) |
-| Ruby | `Fiddle` (Win32) | steps 1–3 (`Fiddle`) |
+| Ruby | overlapped `CreateFileW` via `Fiddle` | steps 1–3 (`Fiddle`) |
 | C#/.NET | `NamedPipeClientStream` (Identification) | steps 1–3 (P/Invoke) |
 | Java, Kotlin | `AsynchronousFileChannel` | steps 1–3 once per endpoint, pinned (`pipe-identity.ps1`) |
 | TypeScript/Node | `net.connect` on the pipe name | steps 1–3 once per endpoint, pinned (`pipe-identity.ps1`) |
@@ -209,8 +210,9 @@ check capabilities before calling an optional verb.
 - `protocol_min` / `protocol_max` — inclusive range of protocol versions the
   client understands. The helper negotiates the newest version it implements
   (`1.1.0`, then `1.0.0`) that lies in the range, and answers it in `protocol`;
-  a disjoint range gets an `incompatible_version` error. The Rust client
-  (`HelloRequest::current`) sends `1.0.0`..`1.1.0` and accepts either answer.
+  a disjoint range gets an `incompatible_version` error. Every SDK (the Rust
+  client via `HelloRequest::current`) sends `1.0.0`..`1.1.0` and accepts
+  either answer.
 
 ### `hello_ok` response
 
