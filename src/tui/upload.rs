@@ -560,8 +560,23 @@ mod tests {
         let link = dir.path().join("link_file");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        #[cfg(not(unix))]
-        std::fs::soft_link(&target, &link).unwrap();
+        // A file symlink needs Developer Mode or admin on Windows; a junction
+        // (the reparse point a normal user can create) must be rejected the
+        // same way.
+        #[cfg(windows)]
+        {
+            let target = dir.path().join("real_dir");
+            std::fs::create_dir(&target).unwrap();
+            let st = std::process::Command::new("cmd")
+                .arg("/c")
+                .arg("mklink")
+                .arg("/J")
+                .arg(&link)
+                .arg(&target)
+                .output()
+                .unwrap();
+            assert!(st.status.success(), "mklink /J failed: {st:?}");
+        }
 
         let mount_root = dir.path().to_path_buf();
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -627,25 +642,25 @@ mod tests {
 
     #[tokio::test]
     async fn exec_upload_sends_base64_then_closes_stdin() {
+        use nanosb_platform::local::{LocalListener, LocalStream};
         use std::io::{Read, Write};
-        use std::os::unix::net::UnixListener;
 
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("exec.sock");
         let out = dir.path().join("out.bin");
-        let listener = UnixListener::bind(&sock).unwrap();
+        let listener = LocalListener::bind(&sock).unwrap();
 
         let out_c = out.clone();
         let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let read_frame = |s: &mut std::os::unix::net::UnixStream| -> Option<Vec<u8>> {
+            let mut stream = listener.accept().unwrap();
+            let read_frame = |s: &mut LocalStream| -> Option<Vec<u8>> {
                 let mut len = [0u8; 4];
                 s.read_exact(&mut len).ok()?;
                 let mut buf = vec![0u8; u32::from_le_bytes(len) as usize];
                 s.read_exact(&mut buf).ok()?;
                 Some(buf)
             };
-            let write_frame = |s: &mut std::os::unix::net::UnixStream, body: &[u8]| {
+            let write_frame = |s: &mut LocalStream, body: &[u8]| {
                 s.write_all(&(body.len() as u32).to_le_bytes()).unwrap();
                 s.write_all(body).unwrap();
                 s.flush().unwrap();

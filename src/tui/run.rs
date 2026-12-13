@@ -1987,10 +1987,11 @@ pub(crate) async fn handle_key_event(
                     KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                         app.focus_global();
                     }
-                    KeyCode::Char('f') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        if !app.panels.is_empty() {
-                            app.zoomed = !app.zoomed;
-                        }
+                    KeyCode::Char('f')
+                        if key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !app.panels.is_empty() =>
+                    {
+                        app.zoomed = !app.zoomed;
                     }
                     _ => {} // Swallow everything else
                 }
@@ -4826,10 +4827,10 @@ fn parse_headless_data(state: &mut super::app::HeadlessState, data: &[u8]) {
                         }
                         state.status = "thinking".to_string();
                     }
-                    "completed" => {
-                        if !state.agent_text.is_empty() && !state.agent_text.ends_with('\n') {
-                            state.agent_text.push('\n');
-                        }
+                    "completed"
+                        if !state.agent_text.is_empty() && !state.agent_text.ends_with('\n') =>
+                    {
+                        state.agent_text.push('\n');
                     }
                     _ => {}
                 }
