@@ -626,6 +626,26 @@ describe("nsb-shell", () => {
     el.remove();
   });
 
+  it("open_provider_keys_from_new_sandbox_keeps_the_form_for_the_next_open", async () => {
+    boot.next = bootstrapFixture();
+    const el = await mount();
+    await vi.waitFor(() => expect(el.recentEntries.length).toBe(1));
+    el.openSheet();
+    await el.updateComplete;
+    const kept = { agent: "goose", model: "gpt-5", name: "deps-bump", project: "/Users/me/code/app" };
+    el.shadowRoot?.querySelector("nsb-new-agent")?.dispatchEvent(new CustomEvent("nsb-keep-sheet", { detail: kept, bubbles: true, composed: true }));
+    openSettings("keys");
+    await vi.waitFor(() => expect(el.view).toBe("settings"));
+    expect(el.sheet).toBeNull();
+    // The next New sandbox starts from it, once.
+    el.openSheet();
+    expect(el.sheet).toEqual(kept);
+    el.sheet = null;
+    el.openSheet();
+    expect(el.sheet).toEqual({ project: "/Users/me/code/app" });
+    el.remove();
+  });
+
   it("opens_new_sandbox_and_the_palette_from_the_title_bar_and_keys", async () => {
     boot.next = bootstrapFixture();
     const el = await mount();

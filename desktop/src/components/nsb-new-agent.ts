@@ -41,7 +41,9 @@ import {
   addLineNote,
   agentSubtitle,
   checkText,
+  convertTimeout,
   credentialState,
+  SOURCE_TEXT,
   droppedPicksNote,
   emptyRequest,
   knownPicks,
@@ -108,6 +110,7 @@ export class NsbNewAgent extends LitElement {
     timeoutText: { state: true },
     timeoutUnit: { state: true },
     resourcesOpen: { state: true },
+    checking: { state: true },
     command: { state: true },
     commandNote: { state: true },
     projectInfo: { state: true },
@@ -146,8 +149,16 @@ export class NsbNewAgent extends LitElement {
   timeoutText = "";
   /** The timeout field's unit (the request takes seconds). */
   timeoutUnit: TimeoutUnit = "minutes";
-  /** Resources opened with Edit (they also open by themselves: {@link resourcesShown}). */
+  /**
+   * Resources are open: by Edit, by a value typed in them, or once they
+   * opened by themselves ({@link resourcesShown}); they stay open for this
+   * sheet, so a field never hides while it is being typed in.
+   */
   resourcesOpen = false;
+  /** An `agent_check` for the current agent / model / mode is on its way: Credentials says Checking… and Create waits. */
+  checking = true;
+  /** The Interactive permission level, kept while the mode is Headless. */
+  private interactivePermissions: string | null = null;
   /** The `/add …` preview. */
   command = "";
   /**
@@ -249,7 +260,11 @@ export class NsbNewAgent extends LitElement {
       .picks=${this.req.picks}
       .envFile=${this.req.env_file}
       .store=${this.envStore}
-      @change=${(e: CustomEvent<EntryPicks>) => this.set({ picks: e.detail })}
+      @change=${(e: CustomEvent<EntryPicks>) => {
+        // Only the picker's own change carries picks (a kit control slotted into it fires its own).
+        if (e.target !== e.currentTarget || !e.detail || !("picked" in e.detail)) return;
+        this.set({ picks: e.detail });
+      }}
       @nsb-store-saved=${() => void this.loadStores()}
       @nsb-env-load-file=${() => void this.loadEnvFile()}
       @nsb-env-file-clear=${() => this.set({ env_file: null })}
@@ -300,6 +315,8 @@ export class NsbNewAgent extends LitElement {
     this.modeTouched = this.initial.project_mode !== undefined;
     this.typed.clear();
     this.resourcesOpen = false;
+    this.interactivePermissions = this.req.permissions;
+    this.markChecking();
     // The saved timeout (seconds) in its best-fitting unit.
     const t = timeoutFromSecs(this.req.timeout_secs);
     this.timeoutText = t.text;
@@ -385,6 +402,11 @@ export class NsbNewAgent extends LitElement {
     this.refresh();
   }
 
+  /** Resources that opened by themselves stay open (latched before the render). */
+  protected willUpdate(): void {
+    if (!this.resourcesOpen && this.resourcesShown()) this.resourcesOpen = true;
+  }
+
   protected updated(changed: Map<PropertyKey, unknown>): void {
     if (changed.has("catalog") && changed.get("catalog") !== undefined) {
       // A saved default agent the catalog does not offer falls back to the first.
@@ -400,6 +422,9 @@ export class NsbNewAgent extends LitElement {
     // A new project's kind picks Project as again, until it is picked by hand.
     if ("project_mode" in patch) this.modeTouched = true;
     else if ("project" in patch) this.modeTouched = false;
+    // A new model or mode changes the credentials that apply: the last answer is stale.
+    const modeChanged = "headless_prompt" in patch && (patch.headless_prompt === null) !== (this.req.headless_prompt === null);
+    if ("model" in patch || modeChanged) this.markChecking();
     this.req = { ...this.req, ...patch };
     this.error = null;
     this.refresh(patch);
@@ -435,15 +460,33 @@ export class NsbNewAgent extends LitElement {
     }, CHECK_DELAY_MS);
   }
 
+  /**
+   * The last `agent_check` answer no longer fits (another agent, model or
+   * mode): drop it, so the Credentials row says Checking… and Create waits
+   * instead of showing the previous answer; an answer still on its way is
+   * ignored.
+   */
+  private markChecking(): void {
+    this.checkSeq++;
+    this.checking = true;
+    this.check = { errors: [], notes: [] };
+  }
+
   /** The core's pre-Create check of the request as it is now (`agent_check`). */
   private async loadCheck(): Promise<void> {
     const seq = ++this.checkSeq;
     try {
       const check = await agentCheck(this.req);
-      if (seq === this.checkSeq) this.check = check;
+      if (seq === this.checkSeq) {
+        this.check = check;
+        this.checking = false;
+      }
     } catch (err) {
       // Create checks the same in the core.
-      if (seq === this.checkSeq) this.check = { errors: [], notes: [] };
+      if (seq === this.checkSeq) {
+        this.check = { errors: [], notes: [] };
+        this.checking = false;
+      }
       console.warn(`nanosb: agent_check failed: ${toApiError(err).message}`);
     }
   }
@@ -503,6 +546,7 @@ export class NsbNewAgent extends LitElement {
   }
 
   private chooseAgent(name: string): void {
+    this.markChecking();
     this.req = { ...this.req, agent: name, model: null };
     this.initial = { ...this.initial, model: undefined, cpus: undefined, memory_mb: undefined };
     this.error = null;
@@ -535,6 +579,7 @@ export class NsbNewAgent extends LitElement {
    * passes its rule (else the field shows why and Create is disabled).
    */
   private setNumber(which: "cpus" | "memory" | "timeout", text: string): void {
+    this.resourcesOpen = true;
     if (which === "cpus") {
       this.cpusText = text;
       this.typed.add("cpus");
@@ -555,10 +600,38 @@ export class NsbNewAgent extends LitElement {
     if (problem(this.timeoutText, RULES.timeoutIn(UNIT_SECS[this.timeoutUnit])) === "") this.set({ timeout_secs: timeoutToSecs(this.timeoutText, this.timeoutUnit) });
   }
 
+  /**
+   * Another unit: the same time when it converts exactly (90 seconds → 1.5
+   * minutes), else the number is kept and the unit is what changes.
+   */
   private setTimeoutUnit(unit: string): void {
     if (unit !== "seconds" && unit !== "minutes" && unit !== "hours") return;
+    const same = problem(this.timeoutText, RULES.timeoutIn(UNIT_SECS[this.timeoutUnit])) === "" ? convertTimeout(this.timeoutText, this.timeoutUnit, unit) : null;
+    if (same !== null) this.timeoutText = same;
     this.timeoutUnit = unit;
     this.setTimeoutSecs();
+  }
+
+  /**
+   * Mode: Headless sends no permission level (the runtime allows everything
+   * there; the `/add` line has no --permissions) and keeps the Interactive
+   * choice, which comes back with Interactive.
+   */
+  private setMode(headless: boolean): void {
+    const r = this.req;
+    if (headless === (r.headless_prompt !== null)) return;
+    if (headless) {
+      this.interactivePermissions = r.permissions;
+      this.set({ headless_prompt: "", permissions: null });
+    } else {
+      this.set({ headless_prompt: null, permissions: this.interactivePermissions });
+    }
+  }
+
+  /** Open Provider keys: Settings replaces the sheet, so its form is kept for the next New sandbox. */
+  private openProviderKeys(): void {
+    this.dispatchEvent(new CustomEvent<NewAgentReq>("nsb-keep-sheet", { detail: this.req, bubbles: true, composed: true }));
+    openSettings("keys");
   }
 
   /** Create the agent; on success the sheet's owner closes it. */
@@ -614,28 +687,34 @@ export class NsbNewAgent extends LitElement {
   }
 
   /**
-   * Credentials: whether the chosen agent has a provider key, from the
-   * catalog's key status, its sign-in and the mode; a missing key is the
-   * core's `agent_check` (Create's own words, listed above the buttons).
+   * Credentials: what Rust resolved for the agent, its model and the mode
+   * (`agent_check`'s `credentials`, {@link credentialState}); Create's
+   * refusal is also listed above the buttons in its own words.
    */
   private renderCredentials() {
-    const state = credentialState(this.option(), this.req.headless_prompt !== null, this.check.errors);
+    const state = credentialState(this.check.credentials, this.checking);
     const importing = this.importing ? html`<div class="importing" role="status">${IMPORTING_TEXT}</div>` : nothing;
-    const chip = (k: string) => html`<nsb-chip title="Found by the app (environment, login shell or secret store — Settings → Provider keys)">${k}${barIcon("dot", "i sm")}</nsb-chip>`;
+    const open = html`<nsb-button size="sm" variant="outline" @click=${() => this.openProviderKeys()}>Open Provider keys</nsb-button>`;
+    const muted = (text: string) => html`<div class="creds">${importing}<span class="muted">${text}</span></div>`;
     switch (state.kind) {
-      case "configured":
-        return html`<div class="creds">${importing}<span>Uses</span> ${state.keys.map(chip)} <span class="muted">— set in Settings → Provider keys</span></div>`;
-      case "missing":
-        return html`<div class="creds missing">
-          ${importing}<span class="needs">Needs one of: ${state.keys.join(", ")}</span>
-          <nsb-button size="sm" variant="outline" @click=${() => openSettings("keys")}>Open Provider keys</nsb-button>
-        </div>`;
-      case "sign-in":
-        return html`<div class="creds">${importing}<span class="muted">No key set. You sign in, or set a key, inside the terminal.</span></div>`;
-      case "elsewhere":
-        return html`<div class="creds">${importing}<span class="muted">No key set in the app. The env file or a picked variable has to provide one.</span></div>`;
+      case "checking":
+        return muted("Checking…");
+      case "unknown":
+        return muted("Checked again when you create the sandbox.");
       case "none":
-        return html`<div class="creds">${importing}<span class="muted">This agent needs no provider key.</span></div>`;
+        return muted("This agent needs no provider key with this model.");
+      case "sign-in":
+        return muted("No key set. You sign in, or set a key, inside the terminal.");
+      case "found":
+        return html`<div class="creds">
+          ${importing}${state.keys.map((k) => html`<span class="uses">Uses <nsb-chip>${k.key}${barIcon("dot", "i sm")}</nsb-chip> <span class="muted">${k.source ? SOURCE_TEXT[k.source] : ""}</span></span>`)}
+        </div>`;
+      case "missing":
+        return html`<div class="creds missing">${importing}<span class="needs">Needs one of: ${state.keys.join(", ")}</span>${open}</div>`;
+      case "store":
+        return html`<div class="creds missing">
+          ${importing}<span class="needs">The secret store can't be read: ${state.problem}. Saved keys show as missing until it is fixed or reset.</span>${open}
+        </div>`;
     }
   }
 
@@ -740,7 +819,7 @@ export class NsbNewAgent extends LitElement {
             ${fieldRules(RULES.model)}
             help=${modelNote(r.model ?? "", this.option()?.models ?? [])}
             .options=${models}
-            .value=${live(r.model ?? "")}
+            .value=${r.model ?? ""}
             @change=${(e: Event) => this.set({ model: optional(eventValue(e)) })}></nsb-combobox>
         </div>`
     );
@@ -764,7 +843,7 @@ export class NsbNewAgent extends LitElement {
             ${fieldRules(RULES.project)}
             .error=${this.projectMissing()}
             .options=${this.recent.map((p) => ({ value: p.path }))}
-            .value=${live(r.project ?? "")}
+            .value=${r.project ?? ""}
             @change=${(e: Event) => this.set({ project: optional(eventValue(e)) })}
             >${this.projectInfo ? html`<span slot="suffix" class="info">(${this.projectInfo})</span>` : nothing}</nsb-combobox
           >
@@ -781,7 +860,7 @@ export class NsbNewAgent extends LitElement {
                 ${fieldRules(RULES.branch)}
                 .error=${checkText(this.check.errors, "branch")}
                 help=${checkText(this.check.notes, "branch")}
-                .value=${live(r.branch ?? "")}
+                .value=${r.branch ?? ""}
                 @change=${(e: Event) => this.set({ branch: optional(eventValue(e)) })}
               ></nsb-text-field>`}
       </div>`
@@ -802,7 +881,7 @@ export class NsbNewAgent extends LitElement {
           label="Mode"
           .options=${MODES}
           .value=${headless ? "headless" : "interactive"}
-          @change=${(e: Event) => this.set({ headless_prompt: eventValue(e) === "headless" ? (r.headless_prompt ?? "") : null })}
+          @change=${(e: Event) => this.setMode(eventValue(e) === "headless")}
         ></nsb-segmented>
         ${headless
           ? html`<p class="help headless">${HEADLESS_HELP}</p>
@@ -813,7 +892,7 @@ export class NsbNewAgent extends LitElement {
                 label="Prompt"
                 placeholder="the task for the agent"
                 ${fieldRules(RULES.prompt)}
-                .value=${live(r.headless_prompt ?? "")}
+                .value=${r.headless_prompt ?? ""}
                 @change=${(e: Event) => this.set({ headless_prompt: eventValue(e) })}
               ></nsb-text-field>`
           : nothing}
@@ -825,8 +904,8 @@ export class NsbNewAgent extends LitElement {
           placeholder=${namePlaceholder(r.agent)}
           ${fieldRules(RULES.name)}
           .error=${checkText(this.check.errors, "name")}
-          .value=${live(r.name ?? "")}
-          @change=${(e: Event) => this.set({ name: optional(eventValue(e)) })}
+          .value=${r.name ?? ""}
+          @input=${(e: Event) => this.set({ name: optional(eventValue(e)) })}
         ></nsb-text-field>
         ${this.lab("Permissions", "permissions")}
         <nsb-select
@@ -835,7 +914,7 @@ export class NsbNewAgent extends LitElement {
           .options=${permissionOptions()}
           help=${permissionHelp(r.permissions, headless)}
           ?disabled=${headless}
-          .value=${r.permissions ?? "default"}
+          .value=${headless ? "allow-all" : (r.permissions ?? "default")}
           @change=${(e: Event) => this.set({ permissions: eventValue(e) === "default" ? null : eventValue(e) })}
         ></nsb-select>
       </div>`
@@ -897,13 +976,18 @@ export class NsbNewAgent extends LitElement {
               .value=${live(this.timeoutText)}
               @input=${(e: Event) => this.setNumber("timeout", eventValue(e))}
             ></nsb-text-field>
-            <nsb-select id="timeout-unit" label="Timeout unit" .options=${timeoutUnits(this.timeoutUnit)} .value=${this.timeoutUnit} @change=${(e: Event) => this.setTimeoutUnit(eventValue(e))}></nsb-select>
+            <nsb-select id="timeout-unit" label="Timeout unit" .options=${timeoutUnits()} .value=${this.timeoutUnit} @change=${(e: Event) => this.setTimeoutUnit(eventValue(e))}></nsb-select>
           </div>
         </div>`
     );
   }
 
-  /** Every group of the form, top to bottom (the Tab order follows). */
+  /**
+   * Every group of the form, top to bottom (the Tab order follows). The text
+   * fields that commit on `change` bind their value plainly, not with
+   * `live()`: a render while one is being typed in (an `agent_check` answer
+   * arriving) must not put the last committed value back over the typing.
+   */
   private renderForm() {
     return html`${this.renderAgentGroup()} ${this.renderProjectGroup()} ${this.renderRunGroup()} ${this.renderResourcesGroup()}
     ${this.group("credentials", "Credentials", this.renderCredentials())}
@@ -939,7 +1023,7 @@ export class NsbNewAgent extends LitElement {
       ${blockers.length > 0 && !this.error ? html`<div class="error blockers" role="alert">${blockers.map((m) => html`<p>${m}</p>`)}</div>` : nothing}
       <footer>
         <button class="btn ghost" @click=${() => this.close()}>Cancel</button>
-        <button class="btn primary" ?disabled=${this.busy || !chosen || invalid.length > 0 || blocked !== null} title=${invalid[0] ?? blocked ?? nothing} @click=${() => void this.submit()}>
+        <button class="btn primary" ?disabled=${this.busy || !chosen || invalid.length > 0 || blocked !== null || this.checking} title=${invalid[0] ?? blocked ?? (this.checking ? "Checking…" : nothing)} @click=${() => void this.submit()}>
           ${this.busy ? "Creating…" : `Create & open terminal ${shortcut("↵")}`}
         </button>
       </footer>

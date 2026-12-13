@@ -389,6 +389,12 @@ impl KeyResolver {
         }
     }
 
+    /// Why the secret store can't be read now (`None` when it can).
+    pub fn store_problem(&self) -> Option<String> {
+        let names: Vec<String> = self.names().into_iter().collect();
+        self.store.present(&names).err()
+    }
+
     pub fn store_label(&self) -> &'static str {
         self.store.label()
     }

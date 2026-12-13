@@ -17,6 +17,7 @@ import type { StoreEntry } from "../src/ipc/bindings/StoreEntry";
 import type { NsbEntryPicker } from "../src/components/nsb-entry-picker";
 import type { NsbCheckbox } from "@nanosandbox/ui/checkbox";
 import type { CreateCheck } from "../src/ipc/bindings/CreateCheck";
+import type { CredentialStatus } from "../src/ipc/bindings/CredentialStatus";
 
 type El = InstanceType<typeof NsbNewAgent>;
 
@@ -232,6 +233,7 @@ describe("missing runtime files", () => {
     try {
       const el = await mount(defaults());
       await vi.waitFor(() => expect(el.files).not.toBeNull());
+      await vi.waitFor(() => expect(el.checking).toBe(false));
       await el.updateComplete;
       expect(el.shadowRoot?.querySelector(".error.files")).toBeNull();
       expect(create(el)?.disabled).toBe(false);
@@ -576,13 +578,33 @@ describe("sheet behaviour (phase 1)", () => {
     expect(q<NsbTextField>(el, "nsb-text-field#timeout")?.placeholder).toBe("No timeout");
     await type(el, "nsb-text-field#timeout", "45");
     expect(el.req.timeout_secs).toBe(45 * 3600);
+    // Another unit keeps the same time when it converts exactly.
     q<NsbSelect>(el, "nsb-select#timeout-unit")?.dispatchEvent(new CustomEvent("change", { detail: { value: "minutes" } }));
     await el.updateComplete;
-    expect(el.req.timeout_secs).toBe(45 * 60);
+    expect([el.timeoutText, el.req.timeout_secs]).toEqual(["2700", 45 * 3600]);
     await type(el, "nsb-text-field#timeout", "");
     expect(el.req.timeout_secs).toBeNull();
     const odd = await mount(defaults({ timeout_secs: 90 }));
     expect([odd.timeoutText, odd.timeoutUnit]).toEqual(["90", "seconds"]);
+    // Seconds are always offered; a unit change converts when it is exact…
+    const unit = () => q<NsbSelect>(odd, "nsb-select#timeout-unit");
+    expect(unit()?.options.map((o) => o.value)).toEqual(["seconds", "minutes", "hours"]);
+    unit()?.dispatchEvent(new CustomEvent("change", { detail: { value: "minutes" } }));
+    await odd.updateComplete;
+    expect([odd.timeoutText, odd.timeoutUnit, odd.req.timeout_secs]).toEqual(["1.5", "minutes", 90]);
+    unit()?.dispatchEvent(new CustomEvent("change", { detail: { value: "seconds" } }));
+    await odd.updateComplete;
+    expect([odd.timeoutText, odd.req.timeout_secs]).toEqual(["90", 90]);
+    // …and keeps the number when it is not (7 s is no whole number of thousandths of an hour).
+    await type(odd, "nsb-text-field#timeout", "7");
+    unit()?.dispatchEvent(new CustomEvent("change", { detail: { value: "hours" } }));
+    await odd.updateComplete;
+    expect([odd.timeoutText, odd.req.timeout_secs]).toEqual(["7", 7 * 3600]);
+    // A decimal is fine when it comes to whole seconds, else the field says why.
+    await type(odd, "nsb-text-field#timeout", "0.5");
+    expect(odd.req.timeout_secs).toBe(1800);
+    await type(odd, "nsb-text-field#timeout", "0.0003");
+    expect(odd.fieldErrors()).toContain("Timeout: Use a value that comes to whole seconds");
   });
 
   it("permissions_show_plain_labels_and_help_and_headless_says_it_allows_everything", async () => {
@@ -598,6 +620,14 @@ describe("sheet behaviour (phase 1)", () => {
     await el.updateComplete;
     expect(perm()?.help).toBe("Headless runs always allow everything: no one is there to answer.");
     expect(perm()?.disabled).toBe(true);
+    // It shows what applies, and sends nothing (the /add line has no --permissions).
+    expect(perm()?.value).toBe("allow-all");
+    expect(el.req.permissions).toBeNull();
+    // Back to Interactive: the choice comes back.
+    q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "interactive" } }));
+    await el.updateComplete;
+    expect(el.req.permissions).toBe("accept-edits");
+    expect(perm()?.value).toBe("accept-edits");
   });
 
   it("headless_says_it_needs_a_key_and_shows_a_read_only_log", async () => {
@@ -624,8 +654,15 @@ describe("sheet behaviour (phase 1)", () => {
       document.body.append(el);
       return el;
     };
-    expect(make("ask").req.project).toBeNull();
-    expect(make("last_used").req.project).toBe("/code/recent");
+    const ask = make("ask");
+    const last = make("last_used");
+    try {
+      expect(ask.req.project).toBeNull();
+      expect(last.req.project).toBe("/code/recent");
+    } finally {
+      ask.remove();
+      last.remove();
+    }
   });
 
   it("the_add_line_names_what_it_leaves_out_and_copy_still_works", async () => {
@@ -652,52 +689,85 @@ describe("credentials and the environment group (phase 2)", () => {
     foundKeys = [];
   });
 
-  it("a_configured_key_says_where_it_is_set", async () => {
+  const status = (over: Partial<CredentialStatus> = {}): CredentialStatus => ({ keys: [], sign_in: false, missing: null, store_problem: null, ...over });
+  const answer = async (el: El, c: CreateCheck) => {
+    check = c;
+    // Switching the mode asks again (the last answer is dropped).
+    const next = el.req.headless_prompt === null ? "headless" : "interactive";
+    el.shadowRoot?.querySelector<NsbSegmented>("nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: next } }));
+    expect(el.checking).toBe(true);
+    await vi.waitFor(() => expect(el.checking).toBe(false));
+    await el.updateComplete;
+  };
+
+  it("a_found_key_says_where_it_really_comes_from", async () => {
+    check = { errors: [], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: "environment" }, { key: "CLAUDE_CODE_OAUTH_TOKEN", source: null }], sign_in: true }) };
     const el = await mount(defaults());
-    el.catalog = withKeys(true, ["ANTHROPIC_API_KEY"]);
+    await vi.waitFor(() => expect(el.checking).toBe(false));
     await el.updateComplete;
     expect(q(el, "section.grp.credentials > h4")?.textContent).toBe("Credentials");
-    expect(creds(el)).toBe("Uses ANTHROPIC_API_KEY — set in Settings → Provider keys");
-    expect(el.shadowRoot?.querySelectorAll(".creds nsb-chip").length).toBe(1);
+    expect(creds(el)).toBe("Uses ANTHROPIC_API_KEY from this computer's environment");
+    for (const [source, words] of [
+      ["login_shell", "from your login shell"],
+      ["stored", "saved in the app (Settings → Provider keys)"],
+      ["sandbox", "from this sandbox's variables or env file"]
+    ] as const) {
+      await answer(el, { errors: [], notes: [], credentials: status({ keys: [{ key: "OPENAI_API_KEY", source }] }) });
+      expect(creds(el)).toBe(`Uses OPENAI_API_KEY ${words}`);
+    }
   });
 
   it("no_key_with_sign_in_says_you_sign_in_inside_the_terminal", async () => {
+    check = { errors: [], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: null }], sign_in: true }) };
     const el = await mount(defaults());
-    el.catalog = withKeys(true, []);
-    await el.updateComplete;
-    expect(creds(el)).toBe("No key set. You sign in, or set a key, inside the terminal.");
+    await vi.waitFor(() => expect(creds(el)).toBe("No key set. You sign in, or set a key, inside the terminal."));
     expect(q(el, ".creds.missing")).toBeNull();
   });
 
-  it("no_key_in_headless_needs_one_opens_provider_keys_and_blocks_create", async () => {
+  it("the_refusal_wins_lists_the_models_keys_opens_provider_keys_and_blocks_create", async () => {
     const el = await mount(defaults());
-    el.catalog = withKeys(true, []);
-    await el.updateComplete;
-    check = { errors: [{ field: "credentials", message: MISSING }], notes: [] };
-    q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
-    await vi.waitFor(() => expect(q(el, ".creds.missing")).not.toBeNull());
-    await el.updateComplete;
-    expect(creds(el)).toContain("Needs one of: ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN");
-    // Create is blocked with the words Create would answer (from agent_check).
+    // A key is found for the agent, but not the one this model needs: the refusal wins.
+    await answer(el, { errors: [{ field: "credentials", message: MISSING }], notes: [], credentials: status({ keys: [{ key: "OPENAI_API_KEY", source: null }], missing: MISSING }) });
+    expect(creds(el)).toContain("Needs one of: OPENAI_API_KEY");
     expect(alerts(el)).toContain(MISSING);
     expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
     const seen: unknown[] = [];
+    const kept: unknown[] = [];
     const on = (e: Event) => seen.push((e as CustomEvent).detail);
     window.addEventListener("nsb-open-settings", on);
+    el.addEventListener("nsb-keep-sheet", (e) => kept.push((e as CustomEvent).detail));
     try {
       [...(el.shadowRoot?.querySelectorAll<HTMLElement>(".creds nsb-button") ?? [])].find((b) => b.textContent?.includes("Open Provider keys"))?.click();
       expect(seen).toEqual(["keys"]);
+      // The form is kept for the next New sandbox in this session.
+      expect(kept).toEqual([el.req]);
     } finally {
       window.removeEventListener("nsb-open-settings", on);
     }
   });
 
-  it("an_agent_without_sign_in_needs_a_key_in_interactive_too", async () => {
+  it("an_oauth_only_model_needs_no_key_and_an_unreadable_store_says_so", async () => {
     const el = await mount(defaults());
-    check = { errors: [{ field: "credentials", message: "Agent 'claude' is missing credentials: …" }], notes: [] };
-    el.catalog = withKeys(false, []);
-    await vi.waitFor(() => expect(q(el, ".creds.missing")).not.toBeNull());
-    expect(creds(el)).toContain("Needs one of: ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN");
+    await answer(el, { errors: [], notes: [], credentials: status() });
+    expect(creds(el)).toBe("This agent needs no provider key with this model.");
+    await answer(el, { errors: [{ field: "credentials", message: MISSING }], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: null }], missing: MISSING, store_problem: "the key file is missing" }) });
+    expect(creds(el)).toContain("The secret store can't be read: the key file is missing.");
+    expect(creds(el)).not.toContain("Needs one of");
+  });
+
+  it("an_agent_or_mode_switch_shows_checking_and_create_waits_no_stale_answer", async () => {
+    check = { errors: [], notes: [], credentials: status({ keys: [{ key: "ANTHROPIC_API_KEY", source: "stored" }] }) };
+    const el = await mount(defaults());
+    // On first mount: Checking…, never a guess.
+    expect(creds(el)).toBe("Checking…");
+    expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
+    await vi.waitFor(() => expect(creds(el)).toContain("Uses ANTHROPIC_API_KEY"));
+    expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(false);
+    [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])].find((b) => b.textContent?.includes("codex"))?.click();
+    await el.updateComplete;
+    expect(creds(el)).toBe("Checking…");
+    expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
+    await vi.waitFor(() => expect(el.checking).toBe(false));
   });
 
   it("the_environment_group_adds_removes_and_flags_unfound_names", async () => {
@@ -792,6 +862,35 @@ describe("layout in titled groups (phase 3)", () => {
     } finally {
       setHostLimits(null);
     }
+  });
+});
+
+describe("review fixes", () => {
+  const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
+
+  it("resources_that_opened_by_themselves_stay_open_while_typing", async () => {
+    setHostLimits({ cpu_count: 10, memory_total_bytes: 16 * 2 ** 30, memory_available_bytes: null, disk_free_bytes: null });
+    try {
+      // 64 GB saved on a 16 GB computer: adjusted with a note, so Resources open.
+      const el = await mount(defaults({ memory_mb: 64 * 1024 }));
+      expect(q<HTMLElement>(el, ".res-fields")?.hidden).toBe(false);
+      const mem = q<NsbTextField>(el, "nsb-text-field#memory");
+      mem?.dispatchEvent(new CustomEvent("input", { detail: { value: "16" } }));
+      await el.updateComplete;
+      // The note is gone and the value is the default again: still open.
+      expect(el.memoryNote).toBe("");
+      expect(q<HTMLElement>(el, ".res-fields")?.hidden).toBe(false);
+    } finally {
+      setHostLimits(null);
+    }
+  });
+
+  it("only_the_pickers_own_change_sets_picks", async () => {
+    const el = await mount(defaults());
+    const picker = q<NsbEntryPicker>(el, "nsb-entry-picker");
+    picker?.dispatchEvent(new CustomEvent("change", { detail: { value: "GITHUB_TOKEN" } }));
+    await el.updateComplete;
+    expect(el.req.picks).toEqual({ picked: [], excluded: [] });
   });
 });
 

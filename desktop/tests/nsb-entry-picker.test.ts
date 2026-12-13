@@ -184,7 +184,7 @@ describe("nsb-entry-picker", () => {
     expect(el.shadowRoot?.querySelector('tr[data-id="e1"] td.value .mono')).not.toBeNull();
     // The env file: a row of its own after the groups, label and help, the button at its end.
     const file = el.shadowRoot?.querySelector(".picker > .file");
-// Between them, a slot for the host's own group (the sheet's environment names).
+    // Between them, a slot for the host's own group (the sheet's environment names).
     expect(file?.previousElementSibling?.localName).toBe("slot");
     expect(file?.previousElementSibling?.previousElementSibling?.classList.contains("group")).toBe(true);
     expect(text(file?.querySelector(".lab .label"))).toBe("Env file");

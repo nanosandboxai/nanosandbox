@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentOption } from "../src/ipc/bindings/AgentOption";
+import type { CredentialStatus } from "../src/ipc/bindings/CredentialStatus";
 import type { Pane } from "../src/ipc/bindings/Pane";
 import type { PaletteItem } from "../src/ipc/bindings/PaletteItem";
 import {
@@ -16,6 +17,7 @@ import {
   timeoutFromSecs,
   timeoutToSecs,
   timeoutUnits,
+  convertTimeout,
   useEnvSuggestions,
   visibleAgents
 } from "../src/new-agent";
@@ -86,8 +88,11 @@ describe("new sandbox sheet wording and units", () => {
     expect(timeoutToSecs("2", "hours")).toBe(7200);
     expect(timeoutToSecs("90", "seconds")).toBe(90);
     expect(timeoutToSecs(" ", "hours")).toBeNull();
-    expect(timeoutUnits("minutes").map((u) => u.value)).toEqual(["minutes", "hours"]);
-    expect(timeoutUnits("seconds").map((u) => u.value)).toEqual(["seconds", "minutes", "hours"]);
+    expect(timeoutUnits().map((u) => u.value)).toEqual(["seconds", "minutes", "hours"]);
+    expect(timeoutToSecs("1.5", "hours")).toBe(5400);
+    expect(convertTimeout("90", "seconds", "minutes")).toBe("1.5");
+    expect(convertTimeout("7", "seconds", "hours")).toBeNull();
+    expect(convertTimeout("", "seconds", "hours")).toBe("");
   });
 
   it("the_add_line_note_names_what_it_leaves_out", () => {
@@ -109,13 +114,17 @@ describe("new sandbox sheet wording and units", () => {
 });
 
 describe("credentials row", () => {
-  const missing = [{ field: "credentials" as const, message: "Agent 'x' is missing credentials" }];
-  it("says_configured_sign_in_missing_elsewhere_or_none", () => {
-    expect(credentialState(agent("claude", "anthropic", ["OPENAI_API_KEY"]), true, missing)).toEqual({ kind: "configured", keys: ["OPENAI_API_KEY"] });
-    expect(credentialState(agent("claude", "anthropic"), false, [])).toEqual({ kind: "sign-in" });
-    expect(credentialState(agent("claude", "anthropic"), true, missing)).toEqual({ kind: "missing", keys: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"] });
-    expect(credentialState({ ...agent("aider", null), interactive_sign_in: false }, false, [])).toEqual({ kind: "elsewhere" });
-    expect(credentialState({ ...agent("x", null), providers: [] }, false, [])).toEqual({ kind: "none" });
+  const st = (over: Partial<CredentialStatus> = {}): CredentialStatus => ({ keys: [], sign_in: false, missing: null, store_problem: null, ...over });
+  it("renders_only_what_rust_resolved_and_the_refusal_wins", () => {
+    expect(credentialState(undefined, true)).toEqual({ kind: "checking" });
+    expect(credentialState(undefined, false)).toEqual({ kind: "unknown" });
+    // Found for the agent, but Rust refuses for this model: the refusal wins.
+    const k = (key: string, source: CredentialStatus["keys"][number]["source"]) => ({ key, source });
+    expect(credentialState(st({ keys: [k("OPENAI_API_KEY", null)], missing: "no key" }), false)).toEqual({ kind: "missing", keys: ["OPENAI_API_KEY"] });
+    expect(credentialState(st({ keys: [k("A", null)], missing: "no key", store_problem: "bad" }), false)).toEqual({ kind: "store", problem: "bad" });
+    expect(credentialState(st(), false)).toEqual({ kind: "none" });
+    expect(credentialState(st({ keys: [k("A", "login_shell"), k("B", null)] }), false)).toEqual({ kind: "found", keys: [k("A", "login_shell")] });
+    expect(credentialState(st({ keys: [k("A", null)], sign_in: true }), false)).toEqual({ kind: "sign-in" });
   });
 
   it("suggests_the_keys_the_app_found_not_yet_passed", () => {

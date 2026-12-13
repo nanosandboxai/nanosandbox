@@ -158,6 +158,8 @@ export class NsbShell extends LitElement {
   metrics: Record<string, MetricsEvent> = {};
   /** The Workspace panel's sandbox, whose metrics the panel's meters want. */
   private panelSandbox: string | null = null;
+  /** New sandbox's form while Settings → Provider keys is open from it (`nsb-keep-sheet`), for the next New sandbox. */
+  private keptSheet: Partial<NewAgentReq> | null = null;
   /** Why the last `sandboxes_list` failed, shown in a banner. */
   sandboxesError: ApiError | null = null;
 
@@ -440,6 +442,13 @@ export class NsbShell extends LitElement {
    */
   openSheet(prefill: Partial<NewAgentReq> = {}): void {
     this.palette = null;
+    // The form New sandbox left for Settings → Provider keys comes back once.
+    const kept = this.keptSheet;
+    this.keptSheet = null;
+    if (kept) {
+      this.sheet = { ...kept, ...prefill };
+      return;
+    }
     const lastUsed = settings().defaults.project === "last_used" ? (this.focusProject ?? this.recentEntries[0]?.path ?? null) : null;
     const project = prefill.project ?? this.project?.path ?? lastUsed;
     this.sheet = { project, ...prefill };
@@ -554,6 +563,7 @@ export class NsbShell extends LitElement {
           .defaults=${settings().defaults}
           .recent=${this.recentEntries}
           @nsb-close=${() => (this.sheet = null)}
+          @nsb-keep-sheet=${(e: CustomEvent<NewAgentReq>) => (this.keptSheet = e.detail)}
           @nsb-created=${() => this.onCreated()}
         ></nsb-new-agent>
       </div>`;

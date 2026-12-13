@@ -99,6 +99,17 @@ export function promptError(v: string): string {
   return "";
 }
 
+/** The timeout's rule in seconds: integer ≥ 1; blank = none. */
+const RULES_TIMEOUT: FieldRules = { kind: "integer", min: 1, max: TIMEOUT_MAX };
+
+/** A timeout in a unit of `unitSecs` seconds must come to at least 1, and whole, seconds. */
+export function wholeSecondsError(v: string, unitSecs: number): string {
+  if (v.trim() === "") return "";
+  const secs = Number(v) * unitSecs;
+  if (secs < 1) return "Use at least 1 second";
+  return Number.isInteger(Number(secs.toFixed(6))) ? "" : "Use a value that comes to whole seconds";
+}
+
 /** The rule table: one entry per kind of field. */
 export const RULES = {
   /** vCPUs: integer 1 … host CPUs. */
@@ -106,9 +117,15 @@ export const RULES = {
   /** Memory (GB): decimal, step 0.5, 0.5 … host RAM. */
   memoryGb: (): FieldRules => ({ kind: "decimal", min: 0.5, step: 0.5, max: host.memoryGb ?? undefined }),
   /** Timeout (s): integer ≥ 1; blank = none. */
-  timeout: { kind: "integer", min: 1, max: TIMEOUT_MAX } satisfies FieldRules,
-  /** Timeout in a unit of `unitSecs` seconds (the New sandbox sheet's minutes / hours): the same rule, its maximum in that unit. */
-  timeoutIn: (unitSecs: number): FieldRules => ({ kind: "integer", min: 1, max: Math.floor(TIMEOUT_MAX / unitSecs) }),
+  timeout: RULES_TIMEOUT,
+  /**
+   * Timeout in a unit of `unitSecs` seconds (the New sandbox sheet's seconds
+   * / minutes / hours): seconds are the timeout's own rule; minutes and hours
+   * take a decimal that comes to whole seconds, at least 1 second, the
+   * maximum in that unit (step 0: no step message; the stepper moves by 1).
+   */
+  timeoutIn: (unitSecs: number): FieldRules =>
+    unitSecs === 1 ? RULES_TIMEOUT : { kind: "decimal", step: 0, max: Math.floor(TIMEOUT_MAX / unitSecs), validate: (v) => wholeSecondsError(v, unitSecs) },
   /** Terminal scrollback lines (the stepper moves by 1,000). */
   scrollback: { kind: "integer", min: SCROLLBACK.min, max: SCROLLBACK.max, step: 1000 } satisfies FieldRules,
   /** Volume quota (GB), integer ≥ 1 (the field is off in this build). */

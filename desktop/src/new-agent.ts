@@ -2,6 +2,9 @@
 import type { AgentOption } from "./ipc/bindings/AgentOption";
 import type { NewAgentReq } from "./ipc/bindings/NewAgentReq";
 import type { CheckField } from "./ipc/bindings/CheckField";
+import type { CredentialKey } from "./ipc/bindings/CredentialKey";
+import type { CredentialSource } from "./ipc/bindings/CredentialSource";
+import type { CredentialStatus } from "./ipc/bindings/CredentialStatus";
 import type { CheckMessage } from "./ipc/bindings/CheckMessage";
 import type { EntryPicks } from "./ipc/bindings/EntryPicks";
 import type { PickRow } from "./ipc/bindings/PickRow";
@@ -46,7 +49,7 @@ export function namePlaceholder(agent: string): string {
   return `automatic (${agent}-…)`;
 }
 
-/** Timeout units; Seconds only shows for a saved value that is not whole minutes. */
+/** Timeout units (the request takes seconds). */
 export type TimeoutUnit = "seconds" | "minutes" | "hours";
 export const UNIT_SECS: Readonly<Record<TimeoutUnit, number>> = { seconds: 1, minutes: 60, hours: 3600 };
 
@@ -58,18 +61,31 @@ export function timeoutFromSecs(secs: number | null): { text: string; unit: Time
   return { text: String(secs), unit: "seconds" };
 }
 
-/** Seconds for the timeout field's text in `unit` (blank: null = no timeout). The text passed its rule. */
+/** Seconds for the timeout field's text in `unit` (blank: null = no timeout). The text passed its rule (whole seconds). */
 export function timeoutToSecs(text: string, unit: TimeoutUnit): number | null {
-  return text.trim() === "" ? null : Number(text) * UNIT_SECS[unit];
+  return text.trim() === "" ? null : Math.round(Number(text) * UNIT_SECS[unit]);
 }
 
-/** The unit select's options: minutes, hours, and seconds only while `unit` is seconds. */
-export function timeoutUnits(unit: TimeoutUnit): { value: TimeoutUnit; label: string }[] {
-  const all: { value: TimeoutUnit; label: string }[] = [
+/** The unit select's options. */
+export function timeoutUnits(): { value: TimeoutUnit; label: string }[] {
+  return [
+    { value: "seconds", label: "seconds" },
     { value: "minutes", label: "minutes" },
     { value: "hours", label: "hours" }
   ];
-  return unit === "seconds" ? [{ value: "seconds", label: "seconds" }, ...all] : all;
+}
+
+/**
+ * The timeout field's text in unit `to` for the same time, when it converts
+ * exactly (at most 3 decimals: 90 seconds → "1.5" minutes); null when it does
+ * not (7 seconds in hours): the number is then kept and the unit change is
+ * what changes the timeout. Blank stays blank.
+ */
+export function convertTimeout(text: string, from: TimeoutUnit, to: TimeoutUnit): string | null {
+  if (text.trim() === "") return "";
+  const secs = Number(text) * UNIT_SECS[from];
+  const v = Math.round((secs / UNIT_SECS[to]) * 1000) / 1000;
+  return Math.abs(v * UNIT_SECS[to] - secs) < 1e-6 ? String(v) : null;
 }
 
 /** The Resources group's one line while it is closed: "2 vCPU · 4 GB · no timeout". */
@@ -197,24 +213,41 @@ export function droppedPicksNote(n: number): string {
 }
 
 /**
- * The Credentials row for the chosen agent: `configured` (the keys the app
- * finds), `sign-in` (none, and the agent signs in or takes a key inside its
- * interactive terminal), `missing` (Create would refuse: the core's
- * `agent_check` says so, with the keys it accepts), `elsewhere` (none set in
- * the app, yet Create would start: the env file or a picked variable has
- * one, or the check is still on its way) or `none` (the agent takes no key).
+ * The Credentials row, from what Rust resolved for the agent, its model and
+ * the mode (`agent_check`'s `credentials`): `checking` while a check for the
+ * current agent / model / mode is on its way, `store` when the secret store
+ * can't be read, `missing` when Create would refuse (it wins over any key
+ * found), `none` when the model takes no key, `found` (the keys found, with
+ * where from), `sign-in` (none, and the agent signs in inside its terminal),
+ * `unknown` when the check gave no answer (Create checks again).
  */
-export type CredentialState = { kind: "configured"; keys: string[] } | { kind: "missing"; keys: string[] } | { kind: "sign-in" } | { kind: "elsewhere" } | { kind: "none" };
+export type CredentialState =
+  | { kind: "checking" }
+  | { kind: "store"; problem: string }
+  | { kind: "missing"; keys: string[] }
+  | { kind: "none" }
+  | { kind: "found"; keys: CredentialKey[] }
+  | { kind: "sign-in" }
+  | { kind: "unknown" };
 
-export function credentialState(agent: AgentOption | undefined, headless: boolean, errors: readonly CheckMessage[]): CredentialState {
-  const providers = agent?.providers ?? [];
-  const configured = providers.filter((p) => p.configured).map((p) => p.key);
-  if (configured.length > 0) return { kind: "configured", keys: configured };
-  if (errors.some((m) => m.field === "credentials")) return { kind: "missing", keys: providers.map((p) => p.key) };
-  if (providers.length === 0) return { kind: "none" };
-  if (!headless && agent?.interactive_sign_in) return { kind: "sign-in" };
-  return { kind: "elsewhere" };
+export function credentialState(status: CredentialStatus | undefined, checking: boolean): CredentialState {
+  if (checking) return { kind: "checking" };
+  if (!status) return { kind: "unknown" };
+  if (status.store_problem) return { kind: "store", problem: status.store_problem };
+  if (status.missing !== null) return { kind: "missing", keys: status.keys.map((k) => k.key) };
+  if (status.keys.length === 0) return { kind: "none" };
+  const found = status.keys.filter((k) => k.source !== null);
+  if (found.length > 0) return { kind: "found", keys: found };
+  return status.sign_in ? { kind: "sign-in" } : { kind: "unknown" };
 }
+
+/** Where a found key comes from, as the Credentials row says it. */
+export const SOURCE_TEXT: Readonly<Record<CredentialSource, string>> = {
+  environment: "from this computer's environment",
+  login_shell: "from your login shell",
+  stored: "saved in the app (Settings → Provider keys)",
+  sandbox: "from this sandbox's variables or env file"
+};
 
 /** Names offered in the environment group: every key the app finds for some agent, not yet passed. */
 export function useEnvSuggestions(catalog: readonly AgentOption[], used: readonly string[]): string[] {

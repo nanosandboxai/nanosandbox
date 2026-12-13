@@ -527,16 +527,28 @@ class StubBackend {
       if (user) errors.push({ field: "branch", message: `Branch ${req.branch} is used by sandbox ${user.sandbox}` });
       else if (req.branch === "main") notes.push({ field: "branch", message: "Exists — the sandbox will use main-2" });
     }
-    // Missing provider credentials (`new_agent::credentials_check`): no key
-    // the app finds, and a headless run or an agent with no sign-in.
+    // The Credentials row (`new_agent::credential_status`): the stub has no
+    // model-to-provider map, so the agent's keys apply; a configured key is
+    // "saved in the app". Create refuses a headless run, or an agent with no
+    // sign-in, when none is found.
     const agent = CATALOG.find((a) => a.name === req.agent);
-    if (agent && agent.providers.length > 0 && !agent.providers.some((p) => p.configured) && (req.headless_prompt !== null || !agent.interactive_sign_in)) {
-      errors.push({
-        field: "credentials",
-        message: `Agent '${req.agent}' is missing credentials: set one of ${agent.providers.map((p) => p.key).join(", ")} in Settings → Provider keys (saved in the encrypted secret store), in the environment the app was started from, or in an env file. A headless agent cannot sign in or set up keys inside the agent.`
-      });
+    let credentials: CreateCheck["credentials"];
+    if (agent) {
+      const headless = req.headless_prompt !== null;
+      const found = agent.providers.some((p) => p.configured);
+      const missing =
+        agent.providers.length > 0 && !found && (headless || !agent.interactive_sign_in)
+          ? `Agent '${req.agent}' is missing credentials: set one of ${agent.providers.map((p) => p.key).join(", ")} in Settings → Provider keys (saved in the encrypted secret store), in the environment the app was started from, or in an env file. A headless agent cannot sign in or set up keys inside the agent.`
+          : null;
+      if (missing) errors.push({ field: "credentials", message: missing });
+      credentials = {
+        keys: agent.providers.map((p) => ({ key: p.key, source: p.configured ? "stored" : null })),
+        sign_in: !headless && agent.interactive_sign_in,
+        missing,
+        store_problem: null
+      };
     }
-    return { errors, notes };
+    return { errors, notes, credentials };
   }
 
   /** Walk pane `id` through `ids` from the second step; at `failAt` (≥ 0) the create fails there instead. */

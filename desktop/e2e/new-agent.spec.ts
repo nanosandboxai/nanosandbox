@@ -550,9 +550,7 @@ test("credentials_row_and_the_environment_group", async ({ page }) => {
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   const create = sheet.getByRole("button", { name: /Create & open terminal/ });
   const creds = sheet.locator(".creds");
-  await expect(creds).toContainText("Uses");
-  await expect(creds).toContainText("ANTHROPIC_API_KEY");
-  await expect(creds).toContainText("— set in Settings → Provider keys");
+  await expect(creds).toHaveText("Uses ANTHROPIC_API_KEY saved in the app (Settings → Provider keys)");
   // Goose has no key the app finds: it signs in inside the terminal...
   await sheet.getByRole("radio", { name: /Goose/ }).click();
   await expect(creds).toHaveText("No key set. You sign in, or set a key, inside the terminal.");
@@ -581,6 +579,13 @@ test("credentials_row_and_the_environment_group", async ({ page }) => {
   await creds.getByRole("button", { name: "Open Provider keys" }).click();
   await expect(sheet).toBeHidden();
   await expect(page.locator("nsb-settings-keys")).toBeVisible();
+  // The next New sandbox comes back with what was typed.
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  await expect(sheet.getByRole("radio", { name: /Goose/ })).toHaveAttribute("aria-checked", "true");
+  await expect(sheet.getByRole("textbox", { name: "Prompt" })).toHaveValue("fix the tests");
+  // Headless shows what applies and sends no --permissions.
+  await expect(sheet.getByRole("combobox", { name: "Permissions" })).toContainText("Allow everything");
+  await expect(sheet.locator(".cmdline")).not.toContainText("--permissions");
 });
 
 // Phase 3: titled groups top to bottom; Resources a one-line summary with

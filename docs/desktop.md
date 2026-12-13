@@ -1415,8 +1415,13 @@ in view, and ⌘↵ creates, Esc closes. **Resources** is one line ("2 vCPU ·
 2 GB · no timeout") with **Edit** (which opens the fields and focuses vCPUs)
 until it is opened, and opens by itself when a value breaks its rule, has a
 note (an adjusted saved memory, less free than asked) or differs from the
-defaults (Settings → Sandboxes, else the agent's own); closed, its fields
-stay in the page, hidden and out of the Tab order. **Project** is
+defaults (Settings → Sandboxes, else the agent's own); once open (by Edit,
+by itself, or by typing in it) it stays open for this sheet, so a field
+never hides while it is typed in; closed, its fields stay in the page,
+hidden and out of the Tab order. The text fields that commit on `change`
+(Model, Project, Branch, Prompt, Name) bind their value without `live()`, so
+a render while one is typed in (an `agent_check` answer) never puts the last
+committed value back. **Project** is
 an `nsb-combobox` (recent projects as suggestions) with **Choose folder** next
 to it: the system folder picker (`@tauri-apps/plugin-dialog`
 `open({ directory: true })`, starting at the current project); the chosen path
@@ -1472,36 +1477,52 @@ repository in <folder> — the sandbox works in the folder directly".
 - **vCPUs / Memory** start at Settings → Sandboxes, else the agent's own.
   Switching the agent moves only the fields not typed in this sheet: a value
   typed here (valid or not) stays as typed.
-- **Timeout**: a number with a unit (*minutes* / *hours*; placeholder "No
-  timeout" = none). The request still sends seconds (`timeout_secs`); a saved
-  default shows in the largest unit it is a whole number of (7200 → 2 hours),
-  and one that is not whole minutes shows in *seconds* (that unit is offered
-  only then). The rule is the timeout's (integer ≥ 1) with its maximum in the
-  unit (`RULES.timeoutIn`).
+- **Timeout**: a number with a unit (*seconds* / *minutes* / *hours*;
+  placeholder "No timeout" = none). The request still sends seconds
+  (`timeout_secs`); a saved default shows in the largest unit it is a whole
+  number of (7200 → 2 hours, 90 → 90 seconds). Another unit keeps the same
+  time when it converts exactly (90 seconds → 1.5 minutes, `convertTimeout`),
+  else the number stays and the unit is what changes. Seconds take the
+  timeout's rule (integer ≥ 1); minutes and hours take a decimal that comes
+  to whole seconds, at least 1 second, the maximum in that unit
+  (`RULES.timeoutIn`, `wholeSecondsError`; Rust checks the seconds).
 - **Permissions** in plain words, with one line of help for the selected
   level: *Ask first* (`default`), *Accept edits* (`accept-edits`), *Allow
   everything* (`allow-all`). In Headless the runtime always allows everything
   (`Permissions::effective(auto_mode)`; `prepare` also sets `AllowAll` when
-  none is picked), so the select is off and its help says "Headless runs
-  always allow everything: no one is there to answer."
+  none is picked), so the select is off and shows *Allow everything*, its
+  help says "Headless runs always allow everything: no one is there to
+  answer.", the request sends no level (the `/add` line has no
+  `--permissions`), and the Interactive choice comes back with Interactive.
 - **Mode → Headless** says under it that the run needs a provider key (there
   is no sign-in) and that its output shows in the pane as a read-only log.
 - **Branch** (Git repo) placeholder: "new branch, named automatically".
 - **Project** starts empty when Settings → Sandboxes → Project is *Ask*
   (the shell passes no project, and the sheet's own fallback to the most
   recent project honours it too).
-- **Credentials** (it replaces the *Provider keys* row): for the chosen
-  agent, from `AgentOption.providers`, `interactive_sign_in`, the mode and
-  `agent_check` (`credentialState` in `desktop/src/new-agent.ts`): a key the
-  app finds → "Uses <KEY> — set in Settings → Provider keys" (the found keys
-  as chips); none, interactive, an agent that signs in → "No key set. You
-  sign in, or set a key, inside the terminal."; Create would refuse
-  (headless, or no sign-in) → an error box "Needs one of: <keys>" with
-  **Open Provider keys** (`openSettings("keys")`, which closes the sheet) and
-  Create blocked with Create's own message; none set but Create would start
-  (an env file or a picked variable has one) → "No key set in the app. The
-  env file or a picked variable has to provide one."; an agent with no keys
-  → "This agent needs no provider key."
+- **Credentials** (it replaces the *Provider keys* row): what the core
+  resolved for the agent, its model and the mode — `agent_check`'s
+  `CreateCheck.credentials` (`new_agent::credential_status`:
+  `credential_keys(agent, model)`, so OpenCode with `openai/…` needs
+  `OPENAI_API_KEY`, Goose's bare model collapses to `OPENROUTER_API_KEY`, an
+  OAuth-only model needs none; each key with where it is found, names only;
+  whether the agent signs in in an interactive terminal; Create's refusal;
+  why the secret store can't be read). The row renders only that
+  (`credentialState` in `desktop/src/new-agent.ts`), and the refusal wins:
+  "Checking…" right after the agent, model or mode changes and on opening
+  (the last answer is dropped; Create waits); the store can't be read → "The
+  secret store can't be read: <why>. Saved keys show as missing until it is
+  fixed or reset." with **Open Provider keys**; Create would refuse → an
+  error box "Needs one of: <the model's keys>" with **Open Provider keys**
+  and Create blocked with Create's own message; no key applies → "This agent
+  needs no provider key with this model."; keys found → "Uses <KEY>" and its
+  source: "from this computer's environment", "from your login shell",
+  "saved in the app (Settings → Provider keys)", "from this sandbox's
+  variables or env file"; none found, an agent that signs in → "No key set.
+  You sign in, or set a key, inside the terminal.". **Open Provider keys**
+  shows Settings (which replaces the sheet) and keeps the form
+  (`nsb-keep-sheet`): the next New sandbox in this app session starts from
+  it.
 - **From this computer's environment** (`--use-env`, `req.use_env`
   unchanged): a group under Secrets and Environment in the picker, "Passes a
   variable the app already has, by name.", a kit combobox *Variable name*
@@ -1550,7 +1571,7 @@ through it too) with the same words:
 - **Credentials**: an agent with no provider key the app finds, run
   headless or without a sign-in of its own, is refused with
   `new_agent::missing_credentials`'s words (`agent_check` →
-  `CheckField::Credentials`, from `new_agent::credentials_check`: the
+  `CheckField::Credentials`, from `new_agent::credential_status`: the
   environment `agent_env` would build, values kept in Rust; `--use-env`
   keys not found and an unreadable env file are left out there, they have
   their own messages).

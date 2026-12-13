@@ -232,7 +232,7 @@ themselves when a value is wrong or differs from your defaults.
 
 **Name** is optional: leave it blank and the sandbox is named after the
 agent with a short id. vCPUs and memory you type stay when you switch to
-another agent (untouched ones follow the agent). **Timeout** takes minutes or
+another agent (untouched ones follow the agent). **Timeout** takes seconds, minutes or
 hours (blank: no timeout). **Permissions** are *Ask first*, *Accept edits*
 and *Allow everything*, each with a line saying what it does; a **Headless**
 run always allows everything (no one is there to answer), needs a provider
@@ -292,11 +292,14 @@ variable the app already has by name (`--use-env`): type its name (the keys
 the app found are suggested) and press **Add** or Enter; a name the app
 can't find is shown in red and Create waits until you remove it.
 
-**Credentials** says whether the agent has a provider key: the key the app
-uses (set in Settings → Provider keys), that you sign in inside the terminal,
-or, for a headless run or an agent with no sign-in, "Needs one of: …" with a
-button that opens Settings → Provider keys; Create waits until a key is
-set.
+**Credentials** says whether the agent has a provider key for the model you
+chose: the key it uses and where it comes from (this computer's environment,
+your login shell, saved in the app, or this sandbox's variables), that you
+sign in inside the terminal, that the model needs no key, or, for a headless
+run or an agent with no sign-in, "Needs one of: …" with a button that opens
+Settings → Provider keys (the next New sandbox starts with what you typed);
+Create waits until a key is set. Right after you change the agent, model or
+mode it says "Checking…".
 
 Changing a running sandbox's variables (its panel, or `/env KEY=VALUE` in the
 palette, which adds a secret named `KEY` for this sandbox and never changes a

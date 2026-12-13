@@ -306,17 +306,57 @@ pub fn missing_credentials(
     ))
 }
 
-/// The sheet's credentials check (`agent_check`): what Create would answer
-/// for `req` ([`missing_credentials`] over the environment [`agent_env`]
-/// builds), or `None` when the agent can start. `--use-env` keys the app
-/// can't find and an env file it can't read are left out here (they have
-/// their own messages), so this still answers for the rest.
-pub fn credentials_check(
+/// Where a credential key's value comes from (names only, never a value).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub enum CredentialSource {
+    /// The environment the app was started with.
+    Environment,
+    /// The login-shell import.
+    LoginShell,
+    /// The app's encrypted secret store (Settings → Provider keys).
+    Stored,
+    /// This sandbox's own variables: a Secrets / Environment entry or its env file.
+    Sandbox,
+}
+
+/// One key that credentials the agent with its model, and where it is found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct CredentialKey {
+    pub key: String,
+    /// `None`: not found.
+    pub source: Option<CredentialSource>,
+}
+
+/// The sheet's Credentials row, resolved in Rust for the agent, its model and
+/// the mode: the keys that apply ([`credential_keys`]; empty = none needed),
+/// whether the agent can sign in inside an interactive terminal, Create's
+/// refusal when it would refuse ([`missing_credentials`]) and why the
+/// secret store can't be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, export_to = "../src/ipc/bindings/")]
+pub struct CredentialStatus {
+    pub keys: Vec<CredentialKey>,
+    pub sign_in: bool,
+    pub missing: Option<String>,
+    pub store_problem: Option<String>,
+}
+
+/// [`CredentialStatus`] for `req` over the environment [`agent_env`] builds
+/// (`source` is the key resolver's source of a key, names only). `--use-env`
+/// keys the app can't find and an env file it can't read are left out here
+/// (they have their own messages); `None` when the environment can't be
+/// built at all.
+pub fn credential_status(
     req: &NewAgentReq,
     host: &dyn Fn(&str) -> Option<String>,
     custom: &[CustomKey],
     layers: &EnvLayers,
-) -> Option<String> {
+    source: &dyn Fn(&str) -> Option<CredentialSource>,
+    store_problem: Option<String>,
+) -> Option<CredentialStatus> {
     let mut r = req.clone();
     r.use_env.retain(|k| host(k).is_some());
     if r.env_file
@@ -326,8 +366,38 @@ pub fn credentials_check(
         r.env_file = None;
     }
     let env = agent_env(&r, host, custom, layers).ok()?;
+    let agent = r.agent.trim();
     let model = r.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
-    missing_credentials(r.agent.trim(), model, r.headless(), &env)
+    let keys = credential_keys(agent, model)
+        .into_iter()
+        .map(|key| {
+            let source = if !env.contains_key(&key) {
+                None
+            } else if layers.sandbox.iter().any(|(k, _)| *k == key) {
+                Some(CredentialSource::Sandbox)
+            } else {
+                source(&key).or(Some(CredentialSource::Sandbox))
+            };
+            CredentialKey { key, source }
+        })
+        .collect();
+    Some(CredentialStatus {
+        keys,
+        sign_in: !r.headless() && INTERACTIVE_SIGN_IN_AGENTS.contains(&agent),
+        missing: missing_credentials(agent, model, r.headless(), &env),
+        store_problem,
+    })
+}
+
+/// The sheet's credentials check: what Create would answer for `req`, or
+/// `None` when the agent can start ([`credential_status`]'s `missing`).
+pub fn credentials_check(
+    req: &NewAgentReq,
+    host: &dyn Fn(&str) -> Option<String>,
+    custom: &[CustomKey],
+    layers: &EnvLayers,
+) -> Option<String> {
+    credential_status(req, host, custom, layers, &|_| None, None).and_then(|s| s.missing)
 }
 
 fn conflict(message: impl Into<String>) -> ApiError {
@@ -593,6 +663,10 @@ pub struct CheckMessage {
 pub struct CreateCheck {
     pub errors: Vec<CheckMessage>,
     pub notes: Vec<CheckMessage>,
+    /// The Credentials row ([`credential_status`]); `agent_check` fills it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub credentials: Option<CredentialStatus>,
 }
 
 /// What running sandboxes leave of the admission budget (`None`: not
@@ -1872,6 +1946,92 @@ mod tests {
             credentials_check(&more, &no_env, &[], &EnvLayers::default())
                 .is_some_and(|m| m.contains("ANTHROPIC_API_KEY"))
         );
+    }
+
+    /// The resolver's source of `k` for these tests: everything found is "environment".
+    fn env_source(k: &str, found: &[&str]) -> Option<CredentialSource> {
+        found.contains(&k).then_some(CredentialSource::Environment)
+    }
+
+    #[test]
+    fn the_credential_status_follows_the_model_not_the_agents_whole_list() {
+        let anthropic = |k: &str| (k == "ANTHROPIC_API_KEY").then(|| "sk".to_string());
+        let src = |k: &str| env_source(k, &["ANTHROPIC_API_KEY"]);
+        // OpenCode with an OpenAI model, only ANTHROPIC_API_KEY set: the key
+        // that applies is OPENAI_API_KEY, not found, and Create refuses.
+        let opencode = NewAgentReq {
+            model: Some("openai/gpt-5".into()),
+            headless_prompt: Some("go".into()),
+            ..req("opencode")
+        };
+        let s = credential_status(
+            &opencode,
+            &anthropic,
+            &[],
+            &EnvLayers::default(),
+            &src,
+            None,
+        )
+        .expect("answers");
+        assert_eq!(
+            s.keys,
+            vec![CredentialKey {
+                key: "OPENAI_API_KEY".into(),
+                source: None
+            }]
+        );
+        assert!(!s.sign_in);
+        assert!(s
+            .missing
+            .as_deref()
+            .is_some_and(|m| m.contains("OPENAI_API_KEY")));
+        // Goose collapses a bare model to OpenRouter: one key, not four.
+        let goose = NewAgentReq {
+            model: Some("gpt-5".into()),
+            ..req("goose")
+        };
+        let s = credential_status(&goose, &no_env, &[], &EnvLayers::default(), &src, None).unwrap();
+        assert_eq!(
+            s.keys.iter().map(|k| k.key.as_str()).collect::<Vec<_>>(),
+            ["OPENROUTER_API_KEY"]
+        );
+        // Interactive Goose signs in inside the terminal: nothing missing.
+        assert!(s.sign_in);
+        assert_eq!(s.missing, None);
+        // An OAuth-only model needs no key, also headless.
+        let crush = NewAgentReq {
+            model: Some("copilot/gpt-4o".into()),
+            headless_prompt: Some("go".into()),
+            ..req("crush")
+        };
+        let s = credential_status(&crush, &no_env, &[], &EnvLayers::default(), &src, None).unwrap();
+        assert!(s.keys.is_empty());
+        assert_eq!(s.missing, None);
+        // A found key says where it comes from; a picked entry is the sandbox's own.
+        let claude = NewAgentReq {
+            headless_prompt: Some("go".into()),
+            ..req("claude")
+        };
+        let s =
+            credential_status(&claude, &anthropic, &[], &EnvLayers::default(), &src, None).unwrap();
+        assert_eq!(s.keys[0].source, Some(CredentialSource::Environment));
+        let picked = EnvLayers {
+            app: Vec::new(),
+            sandbox: vec![("ANTHROPIC_API_KEY".into(), "sk".into())],
+        };
+        let s = credential_status(&claude, &no_env, &[], &picked, &src, None).unwrap();
+        assert_eq!(s.keys[0].source, Some(CredentialSource::Sandbox));
+        // An unreadable secret store is said as such.
+        let s = credential_status(
+            &claude,
+            &no_env,
+            &[],
+            &EnvLayers::default(),
+            &src,
+            Some("bad key file".into()),
+        )
+        .unwrap();
+        assert_eq!(s.store_problem.as_deref(), Some("bad key file"));
     }
 
     #[test]

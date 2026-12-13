@@ -12,10 +12,11 @@ use crate::commands::workspace::{emit, Workspace};
 use crate::entry_store::{self, EntryPicks};
 use crate::env_vars;
 use crate::error::{ApiError, ApiErrorCode};
+use crate::keys::KeySource;
 use crate::new_agent::{
-    check_new, create_check, credentials_check, first_step, name_taken, prepare_with, run_create,
-    CheckContext, CheckField, CheckMessage, CreateCheck, CreateEnv, EnvLayers, FreeResources,
-    NewAgentReq, Prepared, INTERACTIVE_SIGN_IN_AGENTS,
+    check_new, create_check, credential_status, first_step, name_taken, prepare_with, run_create,
+    CheckContext, CheckField, CheckMessage, CreateCheck, CreateEnv, CredentialSource, EnvLayers,
+    FreeResources, NewAgentReq, Prepared, INTERACTIVE_SIGN_IN_AGENTS,
 };
 use crate::persist::{desktop_dir, RECENT_FILE};
 use crate::recent::{self, RecentProject};
@@ -495,18 +496,34 @@ pub async fn agent_check(app: AppHandle, req: NewAgentReq) -> Result<CreateCheck
                 free: FreeResources::detect(),
             },
         );
-        // Missing provider credentials, as Create answers them. Values stay
-        // in Rust; picks the stores can't resolve have their own message.
+        // The Credentials row and Create's refusal for missing credentials,
+        // resolved for the agent, its model and the mode. Values stay in
+        // Rust; picks the stores can't resolve have their own message.
         if let Ok(layers) = env_layers(&app, &req.picks) {
             let keys = app.state::<super::keys::Keys>().inner().clone();
             let lookup = keys.lookup();
-            if let Some(message) =
-                credentials_check(&req, &|k: &str| lookup.value(k), &keys.custom(), &layers)
-            {
-                check.errors.push(CheckMessage {
-                    field: CheckField::Credentials,
-                    message,
-                });
+            let status = keys.status();
+            let source = |k: &str| match status.source(k) {
+                KeySource::Environment => Some(CredentialSource::Environment),
+                KeySource::LoginShell => Some(CredentialSource::LoginShell),
+                KeySource::Stored => Some(CredentialSource::Stored),
+                KeySource::Missing => None,
+            };
+            if let Some(creds) = credential_status(
+                &req,
+                &|k: &str| lookup.value(k),
+                &keys.custom(),
+                &layers,
+                &source,
+                keys.store_problem(),
+            ) {
+                if let Some(message) = creds.missing.clone() {
+                    check.errors.push(CheckMessage {
+                        field: CheckField::Credentials,
+                        message,
+                    });
+                }
+                check.credentials = Some(creds);
             }
         }
         Ok(check)
