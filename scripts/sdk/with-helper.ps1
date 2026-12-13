@@ -8,6 +8,7 @@
 # windows-latest for each SDK's live-helper handshake test.
 #
 #   pwsh scripts/sdk/with-helper.ps1 [-Helper target\debug\nanosb-runtime.exe] -- python -m unittest ...
+[CmdletBinding(PositionalBinding = $false)]
 param(
   [string]$Helper = 'target\debug\nanosb-runtime.exe',
   [switch]$WithDeps,
@@ -15,7 +16,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Command -or $Command.Count -eq 0) { throw 'usage: with-helper.ps1 [-Helper path] -- command args...' }
-if ($Command[0] -eq '--') { $Command = $Command[1..($Command.Count - 1)] }
+if ($Command[0] -eq '--') { $Command = @($Command | Select-Object -Skip 1) }
 
 $dir = Join-Path ([IO.Path]::GetTempPath()) ("nsb-sdk-ci-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
