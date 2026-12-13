@@ -50,6 +50,9 @@ pub struct PtyHandle {
     /// The agent continues its last conversation ([`crate::resume`]): the
     /// pane says so while it starts.
     pub resumed: bool,
+    /// The agent only *may* continue (Goose: its wrapper asks goose in the
+    /// guest and may start fresh, [`crate::resume::resume_is_certain`]).
+    pub resume_uncertain: bool,
 }
 
 /// Payload of [`PTY_EXIT_EVENT`]. `code` is `None` when the stream closed
@@ -133,12 +136,33 @@ fn shell_name(program: &str) -> bool {
         .is_some_and(|n| SHELLS.contains(&n.to_string_lossy().as_ref()))
 }
 
-/// The program a shell wrapper runs: `sh -c <script> <$0> <program> …`
-/// (how Codex and Goose panes start, `AgentCommandBuilder`), when that
-/// program is not a shell itself.
+/// The agents' programs (`AgentCommandBuilder`, one per `/add` agent).
+const AGENT_PROGRAMS: &[&str] = &[
+    "claude",
+    "codex",
+    "goose",
+    "cursor-agent",
+    "opencode",
+    "aider",
+    "gemini",
+    "crush",
+    "omo",
+    "omx",
+    "omc",
+];
+
+/// The agent a shell wrapper runs: `sh -c <script> <$0> <agent> …` (how
+/// Codex and Goose panes start, `AgentCommandBuilder`), when `<agent>` is
+/// one of [`AGENT_PROGRAMS`]; anything else (`bash -c … bash node`) stays a
+/// shell pane.
 pub fn wrapped_program(cmd: &PaneCommand) -> Option<&str> {
     let a = &cmd.args;
-    (shell_name(&cmd.program) && a.len() >= 4 && a[0] == "-c" && !shell_name(&a[3]))
+    let agent = |p: &str| {
+        Path::new(p)
+            .file_name()
+            .is_some_and(|n| AGENT_PROGRAMS.contains(&n.to_string_lossy().as_ref()))
+    };
+    (shell_name(&cmd.program) && a.len() >= 4 && a[0] == "-c" && agent(&a[3]))
         .then(|| a[3].as_str())
 }
 
@@ -309,7 +333,7 @@ impl PtyPanes {
     }
 
     /// Drop pane `pane_id`'s request for a new conversation: an open used
-    /// it (or failed with it), a start failed, or its terminal closed.
+    /// it, a start failed, or its terminal closed.
     pub fn clear_fresh(&self, pane_id: u32) {
         self.fresh().remove(&pane_id);
     }
@@ -543,16 +567,19 @@ pub fn open_command(
 }
 
 /// Run an open of pane `pane_id` with whether it starts a new conversation
-/// ([`PtyPanes::request_fresh`]). The request is used up either way: by the
-/// open that reaches the agent, or dropped by one that fails, so a stale
-/// request never makes a much later open fresh.
+/// ([`PtyPanes::request_fresh`]). The open that reaches the agent uses the
+/// request up; one that fails keeps it, so an automatic reconnect (a lost
+/// terminal, a runtime restart) still opens fresh. A failed start and
+/// `pty_close` drop it.
 pub fn with_fresh<T, E>(
     panes: &PtyPanes,
     pane_id: u32,
     open: impl FnOnce(bool) -> Result<T, E>,
 ) -> Result<T, E> {
     let res = open(panes.wants_fresh(pane_id));
-    panes.clear_fresh(pane_id);
+    if res.is_ok() {
+        panes.clear_fresh(pane_id);
+    }
     res
 }
 
@@ -691,6 +718,10 @@ fn open_session(
         pane_id,
         agent,
         resumed,
+        resume_uncertain: resumed
+            && pane_agent
+                .as_deref()
+                .is_some_and(|a| !crate::resume::resume_is_certain(a)),
     })
 }
 
@@ -760,22 +791,22 @@ mod tests {
     }
 
     /// A new conversation asked for (the pane menu, Start new conversation)
-    /// is consumed by the open that reaches the agent, and dropped by one
-    /// that fails (a stale request never surprises a later open).
+    /// is consumed by the open that reaches the agent and kept by one that
+    /// fails (an automatic reconnect after a lost terminal or a runtime
+    /// restart still opens fresh); a failed start and `pty_close` drop it.
     #[test]
     fn a_new_conversation_is_consumed_by_the_open_that_works() {
         let panes = PtyPanes::default();
         assert_eq!(with_fresh(&panes, 7, Ok::<_, ()>), Ok(false));
         panes.request_fresh(7);
         assert!(!panes.wants_fresh(8), "per pane");
-        // The open runs fresh and works: consumed.
+        // The open fails: kept for the next one.
+        assert_eq!(with_fresh(&panes, 7, Err::<(), _>), Err(true));
+        assert!(panes.wants_fresh(7));
+        // The next open runs fresh and works: consumed.
         assert_eq!(with_fresh(&panes, 7, Ok::<_, ()>), Ok(true));
         assert_eq!(with_fresh(&panes, 7, Ok::<_, ()>), Ok(false), "once");
-        // The open runs fresh and fails: dropped too.
-        panes.request_fresh(7);
-        assert_eq!(with_fresh(&panes, 7, Err::<(), _>), Err(true));
-        assert!(!panes.wants_fresh(7));
-        // Closing the pane's terminal drops it.
+        // Closing the pane's terminal (or a failed start) drops it.
         panes.request_fresh(7);
         panes.clear_fresh(7);
         assert!(!panes.wants_fresh(7));
@@ -857,7 +888,18 @@ mod tests {
         // With no agent named, the program after the `$0` placeholder.
         assert_eq!(session_agent(&codex, None).as_deref(), Some("codex"));
         assert_eq!(session_agent(&goose, None).as_deref(), Some("goose"));
-        // A shell wrapping a shell, or a plain script, stays a shell.
+        // A shell wrapping something that is not a known agent, a shell
+        // wrapping a shell, or a plain script, stays a shell.
+        let bash = PaneCommand {
+            program: "bash".into(),
+            args: ["-c", "exec \"$@\"", "bash", "node", "server.js"]
+                .iter()
+                .map(|a| a.to_string())
+                .collect(),
+        };
+        assert!(is_shell(&bash));
+        assert_eq!(wrapped_program(&bash), None);
+        assert_eq!(session_agent(&bash, Some("claude")), None);
         let cmd = |args: &[&str]| PaneCommand {
             program: "/bin/sh".into(),
             args: args.iter().map(|a| a.to_string()).collect(),

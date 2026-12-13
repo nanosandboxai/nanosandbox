@@ -15,4 +15,9 @@ agent: string | null,
  * The agent continues its last conversation ([`crate::resume`]): the
  * pane says so while it starts.
  */
-resumed: boolean, };
+resumed: boolean, 
+/**
+ * The agent only *may* continue (Goose: its wrapper asks goose in the
+ * guest and may start fresh, [`crate::resume::resume_is_certain`]).
+ */
+resume_uncertain: boolean, };
