@@ -107,6 +107,8 @@ export const RULES = {
   memoryGb: (): FieldRules => ({ kind: "decimal", min: 0.5, step: 0.5, max: host.memoryGb ?? undefined }),
   /** Timeout (s): integer ≥ 1; blank = none. */
   timeout: { kind: "integer", min: 1, max: TIMEOUT_MAX } satisfies FieldRules,
+  /** Timeout in a unit of `unitSecs` seconds (the New sandbox sheet's minutes / hours): the same rule, its maximum in that unit. */
+  timeoutIn: (unitSecs: number): FieldRules => ({ kind: "integer", min: 1, max: Math.floor(TIMEOUT_MAX / unitSecs) }),
   /** Terminal scrollback lines (the stepper moves by 1,000). */
   scrollback: { kind: "integer", min: SCROLLBACK.min, max: SCROLLBACK.max, step: 1000 } satisfies FieldRules,
   /** Volume quota (GB), integer ≥ 1 (the field is off in this build). */

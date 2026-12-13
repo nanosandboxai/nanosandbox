@@ -100,13 +100,13 @@ test("new_sandbox_form_controls_share_one_left_and_right_edge", async ({ page })
   const sheet = page.getByRole("dialog", { name: "New sandbox" });
   await expect(sheet).toBeVisible();
   const boxes = await page.locator("nsb-new-agent").evaluate((el) =>
-    [...(el.shadowRoot?.querySelectorAll(".form > nsb-combobox, .form > .pick, .form > nsb-text-field, .form > nsb-segmented, .form > .res, .form > nsb-select") ?? [])].map((c) => {
+    [...(el.shadowRoot?.querySelectorAll(".form > nsb-combobox, .form > .pick, .form > nsb-text-field, .form > nsb-segmented, .form > .res, .form > .unit, .form > nsb-select") ?? [])].map((c) => {
       const r = c.getBoundingClientRect();
       return [r.left, r.right];
     })
   );
-  // Model, Project (field + Choose folder), Project as, Branch, Mode, Resources, Permissions.
-  expect(boxes).toHaveLength(7);
+  // Model, Project (field + Choose folder), Project as, Branch, Mode, Name, Resources, Timeout (number + unit), Permissions.
+  expect(boxes).toHaveLength(9);
   for (const [left, right] of boxes) {
     expect(Math.abs(left - boxes[0][0])).toBeLessThanOrEqual(1);
     expect(Math.abs(right - boxes[0][1])).toBeLessThanOrEqual(1);
@@ -498,4 +498,39 @@ test("a_branch_another_sandbox_is_on_blocks_create_and_an_existing_one_gets_a_no
   await branch.press("Tab");
   await expect(sheet.getByText("Exists — the sandbox will use main-2", { exact: true })).toBeVisible();
   await expect(create).toBeEnabled();
+});
+
+// Phase 1 of the sheet review: typed resources survive an agent switch, the
+// optional Name is checked against sandboxes in use, the timeout has a unit
+// (the request still sends seconds), and Permissions speak plain words.
+test("typed_values_name_timeout_unit_and_permissions", async ({ page }) => {
+  await openScreen(page, "ws");
+  await page.getByRole("button", { name: "New sandbox", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "New sandbox" });
+  const create = sheet.getByRole("button", { name: /Create & open terminal/ });
+  const cpus = sheet.getByRole("spinbutton", { name: "vCPUs" });
+  await cpus.fill("3");
+  await sheet.getByRole("radio", { name: /Codex/ }).click();
+  await expect(cpus).toHaveValue("3");
+  const name = sheet.getByRole("textbox", { name: "Name" });
+  await expect(name).toHaveAttribute("placeholder", "automatic (codex-…)");
+  await name.fill("claude-a3f9c1");
+  await name.press("Tab");
+  await expect(sheet.getByText("A sandbox named claude-a3f9c1 already exists", { exact: true })).toBeVisible();
+  await expect(create).toBeDisabled();
+  await name.fill("review-1");
+  await name.press("Tab");
+  await expect(create).toBeEnabled();
+  await expect(sheet.locator(".cmdline")).toContainText("--name review-1");
+  const timeout = sheet.getByRole("spinbutton", { name: "Timeout", exact: true });
+  await expect(timeout).toHaveAttribute("placeholder", "No timeout");
+  await timeout.fill("2");
+  await sheet.getByRole("combobox", { name: "Timeout unit" }).click();
+  await page.getByRole("option", { name: "hours" }).click();
+  await expect(sheet.locator(".cmdline")).toContainText("--timeout 7200");
+  // vCPUs other than the agent's own have no /add flag: said under the line.
+  await expect(sheet.locator(".cmdline .left-out")).toHaveText("Not in the /add line (no flag for it): vCPUs");
+  const perm = sheet.getByRole("combobox", { name: "Permissions" });
+  await expect(perm).toContainText("Ask first");
+  await expect(sheet.locator("nsb-select#permissions")).toContainText("The agent asks before it edits files or runs commands.");
 });

@@ -30,8 +30,13 @@ import { rowsFromStores } from "../entry-picks";
 import { pickEnvFile } from "./nsb-env-editor";
 import "./nsb-entry-picker";
 import {
+  BRANCH_PLACEHOLDER,
   FOLDER_HELP,
-  PERMISSIONS,
+  HEADLESS_HELP,
+  type TimeoutUnit,
+  UNIT_SECS,
+  addLineLeavesOut,
+  addLineNote,
   agentSubtitle,
   checkText,
   droppedPicksNote,
@@ -39,9 +44,15 @@ import {
   knownPicks,
   missingKeysMessage,
   missingSecretMessage,
+  namePlaceholder,
   optional,
+  permissionHelp,
+  permissionOptions,
   projectIsGit,
   projectModes,
+  timeoutFromSecs,
+  timeoutToSecs,
+  timeoutUnits,
   visibleAgents
 } from "../new-agent";
 import { RULES, fieldRules, gbToMb, hostLimits, modelNote, normalizeMemory, numberOrNull, problem } from "../validation";
@@ -87,6 +98,7 @@ export class NsbNewAgent extends LitElement {
     memoryNote: { state: true },
     cpusText: { state: true },
     timeoutText: { state: true },
+    timeoutUnit: { state: true },
     command: { state: true },
     commandNote: { state: true },
     projectInfo: { state: true },
@@ -124,6 +136,8 @@ export class NsbNewAgent extends LitElement {
   /** The vCPUs and timeout fields' text (the request takes them once valid). */
   cpusText = "";
   timeoutText = "";
+  /** The timeout field's unit (the request takes seconds). */
+  timeoutUnit: TimeoutUnit = "minutes";
   /** The `/add …` preview. */
   command = "";
   /**
@@ -150,6 +164,8 @@ export class NsbNewAgent extends LitElement {
 
   /** Project as was picked by hand (or prefilled): the folder's kind no longer picks it. */
   private modeTouched = false;
+  /** vCPUs / memory typed in this sheet: an agent switch keeps them (untouched ones follow the agent). */
+  private typed = new Set<"cpus" | "memory">();
   private commandSeq = 0;
   private projectSeq = 0;
   private checkSeq = 0;
@@ -265,20 +281,25 @@ export class NsbNewAgent extends LitElement {
     const agent = this.initial.agent ?? saved ?? this.catalog[0]?.name ?? "claude";
     this.req = {
       ...emptyRequest(agent),
-      project: this.recent[0]?.path ?? null,
+      // Settings → Sandboxes → Project "Ask": no project until one is chosen.
+      project: d?.project === "ask" ? null : (this.recent[0]?.path ?? null),
       timeout_secs: d?.timeout_secs ?? null,
       permissions: d?.permissions ?? null,
       ...this.initial
     };
     this.modeTouched = this.initial.project_mode !== undefined;
+    this.typed.clear();
+    // The saved timeout (seconds) in its best-fitting unit.
+    const t = timeoutFromSecs(this.req.timeout_secs);
+    this.timeoutText = t.text;
+    this.timeoutUnit = t.unit;
     this.syncNumbers();
     this.applyAgentDefaults();
   }
 
-  /** The vCPUs and timeout fields show the request's values. */
+  /** The vCPUs field shows the request's value, unless it was typed here (kept as typed). */
   private syncNumbers(): void {
-    this.cpusText = this.req.cpus === null ? "" : String(this.req.cpus);
-    this.timeoutText = this.req.timeout_secs === null ? "" : String(this.req.timeout_secs);
+    if (!this.typed.has("cpus")) this.cpusText = this.req.cpus === null ? "" : String(this.req.cpus);
   }
 
   /**
@@ -294,9 +315,10 @@ export class NsbNewAgent extends LitElement {
       ["Project", problem(r.project ?? "", RULES.project) || this.projectMissing()],
       ["Branch", folder ? "" : problem(r.branch ?? "", RULES.branch) || checkText(this.check.errors, "branch")],
       ["Prompt", r.headless_prompt === null ? "" : problem(r.headless_prompt, RULES.prompt)],
+      ["Name", problem(r.name ?? "", RULES.name) || checkText(this.check.errors, "name")],
       ["vCPUs", problem(this.cpusText, RULES.cpus())],
       ["Memory", problem(this.memoryGb, RULES.memoryGb()) || (r.memory_mb === null ? "" : problem(String(r.memory_mb / 1024), RULES.memoryGb()))],
-      ["Timeout", problem(this.timeoutText, RULES.timeout)]
+      ["Timeout", problem(this.timeoutText, RULES.timeoutIn(UNIT_SECS[this.timeoutUnit]))]
     ];
     return all.filter(([, m]) => m !== "").map(([f, m]) => `${f}: ${m}`);
   }
@@ -309,7 +331,8 @@ export class NsbNewAgent extends LitElement {
    */
   blockers(): string[] {
     const keys = this.req.use_env.filter((k) => this.envStatus[k] === false);
-    const core = this.check.errors.filter((m) => m.field !== "branch").map((m) => m.message);
+    // A branch or name in use shows under its own field.
+    const core = this.check.errors.filter((m) => m.field !== "branch" && m.field !== "name").map((m) => m.message);
     return [missingKeysMessage(keys), missingSecretMessage(this.envRows, this.req.picks), ...core].filter((m) => m !== "");
   }
 
@@ -322,7 +345,10 @@ export class NsbNewAgent extends LitElement {
     return this.catalog.find((a) => a.name === this.req.agent);
   }
 
-  /** Model, cpus and memory follow the chosen agent unless set explicitly. */
+  /**
+   * Model, cpus and memory follow the chosen agent unless set explicitly:
+   * prefilled, or typed in this sheet (a typed value is kept as typed).
+   */
   private applyAgentDefaults(): void {
     const a = this.option();
     if (!a) {
@@ -333,15 +359,17 @@ export class NsbNewAgent extends LitElement {
     this.req = {
       ...this.req,
       model: this.initial.model ?? (this.req.model && a.models.includes(this.req.model) ? this.req.model : (d?.models[a.name] ?? a.default_model)),
-      cpus: this.initial.cpus ?? d?.cpus ?? a.cpus,
-      memory_mb: this.initial.memory_mb ?? d?.memory_mb ?? a.memory_mb
+      cpus: this.typed.has("cpus") ? this.req.cpus : (this.initial.cpus ?? d?.cpus ?? a.cpus),
+      memory_mb: this.typed.has("memory") ? this.req.memory_mb : (this.initial.memory_mb ?? d?.memory_mb ?? a.memory_mb)
     };
-    // The request sends what the field shows: a value off the 0.5 GB step or
-    // above this computer's RAM is adjusted, with a note under the field.
-    const mem = normalizeMemory(this.req.memory_mb ?? a.memory_mb, hostLimits().memoryGb);
-    this.req = { ...this.req, memory_mb: mem.mb };
-    this.memoryGb = mem.text;
-    this.memoryNote = mem.note;
+    if (!this.typed.has("memory")) {
+      // The request sends what the field shows: a value off the 0.5 GB step or
+      // above this computer's RAM is adjusted, with a note under the field.
+      const mem = normalizeMemory(this.req.memory_mb ?? a.memory_mb, hostLimits().memoryGb);
+      this.req = { ...this.req, memory_mb: mem.mb };
+      this.memoryGb = mem.text;
+      this.memoryNote = mem.note;
+    }
     this.syncNumbers();
     this.refresh();
   }
@@ -498,15 +526,28 @@ export class NsbNewAgent extends LitElement {
   private setNumber(which: "cpus" | "memory" | "timeout", text: string): void {
     if (which === "cpus") {
       this.cpusText = text;
+      this.typed.add("cpus");
       if (problem(text, RULES.cpus()) === "") this.set({ cpus: numberOrNull(text) });
     } else if (which === "memory") {
       this.memoryGb = text;
       this.memoryNote = "";
+      this.typed.add("memory");
       if (problem(text, RULES.memoryGb()) === "") this.set({ memory_mb: text.trim() === "" ? null : gbToMb(text) });
     } else {
       this.timeoutText = text;
-      if (problem(text, RULES.timeout) === "") this.set({ timeout_secs: numberOrNull(text) });
+      this.setTimeoutSecs();
     }
+  }
+
+  /** The request's timeout in seconds, once the field passes its rule in its unit. */
+  private setTimeoutSecs(): void {
+    if (problem(this.timeoutText, RULES.timeoutIn(UNIT_SECS[this.timeoutUnit])) === "") this.set({ timeout_secs: timeoutToSecs(this.timeoutText, this.timeoutUnit) });
+  }
+
+  private setTimeoutUnit(unit: string): void {
+    if (unit !== "seconds" && unit !== "minutes" && unit !== "hours") return;
+    this.timeoutUnit = unit;
+    this.setTimeoutSecs();
   }
 
   /** Create the agent; on success the sheet's owner closes it. */
@@ -655,7 +696,7 @@ export class NsbNewAgent extends LitElement {
             <nsb-text-field
               id="branch"
               label="Branch"
-              placeholder="nanosb/<auto>"
+              placeholder=${BRANCH_PLACEHOLDER}
               ${fieldRules(RULES.branch)}
               .error=${checkText(this.check.errors, "branch")}
               help=${checkText(this.check.notes, "branch")}
@@ -670,6 +711,7 @@ export class NsbNewAgent extends LitElement {
         .value=${headless ? "headless" : "interactive"}
         @change=${(e: Event) => this.set({ headless_prompt: value(e) === "headless" ? (r.headless_prompt ?? "") : null })}
       ></nsb-segmented>
+      ${headless ? html`<p class="help headless">${HEADLESS_HELP}</p>` : nothing}
       ${headless
         ? html`${this.lab("Prompt", "prompt")}
             <nsb-text-field
@@ -682,6 +724,17 @@ export class NsbNewAgent extends LitElement {
               @change=${(e: Event) => this.set({ headless_prompt: value(e) })}
             ></nsb-text-field>`
         : nothing}
+      ${this.lab("Name", "name")}
+      <nsb-text-field
+        id="name"
+        mono
+        label="Name"
+        placeholder=${namePlaceholder(r.agent)}
+        ${fieldRules(RULES.name)}
+        .error=${checkText(this.check.errors, "name")}
+        .value=${live(r.name ?? "")}
+        @change=${(e: Event) => this.set({ name: optional(value(e)) })}
+      ></nsb-text-field>
       ${this.lab("Resources", "cpus")}
       <div class="res">
         <nsb-text-field
@@ -706,23 +759,27 @@ export class NsbNewAgent extends LitElement {
           @input=${(e: Event) => this.setNumber("memory", value(e))}
           ><span slot="suffix">GB</span></nsb-text-field
         >
+      </div>
+      ${this.lab("Timeout", "timeout")}
+      <div class="unit">
         <nsb-text-field
           id="timeout"
           type="number"
-          label="Timeout (seconds)"
-          title="Timeout in seconds (blank: none)"
-          placeholder="no timeout"
-          ${fieldRules(RULES.timeout)}
+          label="Timeout"
+          placeholder="No timeout"
+          ${fieldRules(RULES.timeoutIn(UNIT_SECS[this.timeoutUnit]))}
           .value=${live(this.timeoutText)}
           @input=${(e: Event) => this.setNumber("timeout", value(e))}
-          >${this.timeoutText === "" ? nothing : html`<span slot="suffix">s</span>`}</nsb-text-field
-        >
+        ></nsb-text-field>
+        <nsb-select id="timeout-unit" label="Timeout unit" .options=${timeoutUnits(this.timeoutUnit)} .value=${this.timeoutUnit} @change=${(e: Event) => this.setTimeoutUnit(value(e))}></nsb-select>
       </div>
       ${this.lab("Permissions", "permissions")}
       <nsb-select
         id="permissions"
         label="Permissions"
-        .options=${PERMISSIONS.map((p) => ({ value: p, label: p }))}
+        .options=${permissionOptions()}
+        help=${permissionHelp(r.permissions, headless)}
+        ?disabled=${headless}
         .value=${r.permissions ?? "default"}
         @change=${(e: Event) => this.set({ permissions: value(e) === "default" ? null : value(e) })}
       ></nsb-select>
@@ -740,6 +797,8 @@ export class NsbNewAgent extends LitElement {
     const blockers = this.blockers();
     // A missing runtime file: the sandbox could not start, so Create waits (the reason above the buttons).
     const blocked = filesBlock(this.files, this.req.headless_prompt === null);
+    // What the /add line can't say (it stays copyable: the rest is the same request).
+    const leftOut = addLineNote(addLineLeavesOut(this.req, this.option()));
     return html`<div role="dialog" aria-modal="true" aria-labelledby="new-title">
       <header>
         <h3 id="new-title">New sandbox</h3>
@@ -750,7 +809,7 @@ export class NsbNewAgent extends LitElement {
       </header>
       <div class="body">${this.renderAgents()} ${this.renderForm()}</div>
       ${this.commandNote === null
-        ? html`<div class="cmdline"><code>$ ${this.command.split(" ").map((t) => html`<span class="tok">${t}</span> `)}</code><button @click=${() => void this.copyCommand()}>${barIcon("copy", "i sm")}copy</button></div>`
+        ? html`<div class="cmdline"><code>$ ${this.command.split(" ").map((t) => html`<span class="tok">${t}</span> `)}</code><button @click=${() => void this.copyCommand()}>${barIcon("copy", "i sm")}copy</button>${leftOut ? html`<p class="left-out">${leftOut}</p>` : nothing}</div>`
         : html`<div class="cmdline note" role="note">${this.commandNote} <button disabled title="Nothing to copy">${barIcon("copy", "i sm")}copy</button></div>`}
       ${this.error ? html`<div class="error" role="alert">${this.error}</div>` : nothing}
       ${blocked && !this.error ? html`<div class="error files" role="alert">${blocked}</div>` : nothing}

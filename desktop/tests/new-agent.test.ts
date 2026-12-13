@@ -2,7 +2,21 @@ import { describe, expect, it } from "vitest";
 import type { AgentOption } from "../src/ipc/bindings/AgentOption";
 import type { Pane } from "../src/ipc/bindings/Pane";
 import type { PaletteItem } from "../src/ipc/bindings/PaletteItem";
-import { agentSubtitle, emptyRequest, visibleAgents } from "../src/new-agent";
+import {
+  BRANCH_PLACEHOLDER,
+  HEADLESS_HELP,
+  addLineLeavesOut,
+  addLineNote,
+  agentSubtitle,
+  emptyRequest,
+  namePlaceholder,
+  permissionHelp,
+  permissionOptions,
+  timeoutFromSecs,
+  timeoutToSecs,
+  timeoutUnits,
+  visibleAgents
+} from "../src/new-agent";
 import { gbToMb, mbToGb } from "../src/validation";
 import { appActions, paletteGroups } from "../src/palette";
 import { ago } from "../src/format";
@@ -43,6 +57,52 @@ describe("new agent sheet helpers", () => {
     expect(ago(0, 1)).toBeNull();
     expect(ago(1_000, 1_000 + 3 * 86_400_000)).toBe("3d ago");
     expect(ago(1_000, 1_000 + 30 * 3_600_000)).toBe("yesterday");
+  });
+});
+
+describe("new sandbox sheet wording and units", () => {
+  it("permissions_have_plain_labels_and_one_line_of_help", () => {
+    expect(permissionOptions()).toEqual([
+      { value: "default", label: "Ask first" },
+      { value: "accept-edits", label: "Accept edits" },
+      { value: "allow-all", label: "Allow everything" }
+    ]);
+    expect(permissionHelp(null, false)).toBe("The agent asks before it edits files or runs commands.");
+    expect(permissionHelp("accept-edits", false)).toBe("File edits go ahead without asking; commands still ask.");
+    expect(permissionHelp("allow-all", false)).toContain("without asking");
+    // Headless: the runtime always allows everything (Permissions::effective).
+    expect(permissionHelp("default", true)).toBe("Headless runs always allow everything: no one is there to answer.");
+  });
+
+  it("timeout_converts_between_seconds_and_the_best_unit_both_ways", () => {
+    expect(timeoutFromSecs(null)).toEqual({ text: "", unit: "minutes" });
+    expect(timeoutFromSecs(900)).toEqual({ text: "15", unit: "minutes" });
+    expect(timeoutFromSecs(7200)).toEqual({ text: "2", unit: "hours" });
+    expect(timeoutFromSecs(5400)).toEqual({ text: "90", unit: "minutes" });
+    expect(timeoutFromSecs(90)).toEqual({ text: "90", unit: "seconds" });
+    expect(timeoutToSecs("15", "minutes")).toBe(900);
+    expect(timeoutToSecs("2", "hours")).toBe(7200);
+    expect(timeoutToSecs("90", "seconds")).toBe(90);
+    expect(timeoutToSecs(" ", "hours")).toBeNull();
+    expect(timeoutUnits("minutes").map((u) => u.value)).toEqual(["minutes", "hours"]);
+    expect(timeoutUnits("seconds").map((u) => u.value)).toEqual(["seconds", "minutes", "hours"]);
+  });
+
+  it("the_add_line_note_names_what_it_leaves_out", () => {
+    const a = agent("claude", "anthropic");
+    const req = { ...emptyRequest("claude"), cpus: 2, memory_mb: 2048 };
+    expect(addLineLeavesOut(req, a)).toEqual([]);
+    expect(addLineNote([])).toBe("");
+    const more = { ...req, cpus: 4, memory_mb: 4096, picks: { picked: ["s1"], excluded: [] } };
+    expect(addLineLeavesOut(more, a)).toEqual(["vCPUs", "memory", "secrets & variables picked here"]);
+    expect(addLineNote(addLineLeavesOut(more, a))).toBe("Not in the /add line (no flag for it): vCPUs, memory, secrets & variables picked here");
+  });
+
+  it("names_branches_and_headless_in_plain_words", () => {
+    expect(BRANCH_PLACEHOLDER).toBe("new branch, named automatically");
+    expect(namePlaceholder("codex")).toBe("automatic (codex-…)");
+    expect(HEADLESS_HELP).toContain("needs a provider key");
+    expect(HEADLESS_HELP).toContain("read-only log");
   });
 });
 

@@ -225,6 +225,17 @@ out of range (vCPUs above this computer's CPUs, memory above its RAM or not
 in 0.5 GB steps) shows the reason under the field, and **Create** stays
 disabled until it is fixed; nothing is silently replaced by a default.
 
+**Name** is optional: leave it blank and the sandbox is named after the
+agent with a short id. vCPUs and memory you type stay when you switch to
+another agent (untouched ones follow the agent). **Timeout** takes minutes or
+hours (blank: no timeout). **Permissions** are *Ask first*, *Accept edits*
+and *Allow everything*, each with a line saying what it does; a **Headless**
+run always allows everything (no one is there to answer), needs a provider
+key, and shows its output in the pane as a read-only log. When the form holds
+something the `/add` line can't say (vCPUs, memory, picked secrets and
+variables), a line under it names what is left out; the line can still be
+copied.
+
 Type a project path, pick a recent project from the field's suggestions, or
 click **Choose folder** to pick one with your system's folder picker; a picked
 folder is checked like a typed one. The home folder itself, a sandbox's own

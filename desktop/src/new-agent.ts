@@ -13,6 +13,83 @@ export const FEATURED_AGENTS: readonly string[] = ["claude", "codex", "goose", "
 /** Permission levels `/add --permissions` accepts. */
 export const PERMISSIONS: readonly string[] = ["default", "accept-edits", "allow-all"];
 
+/** Permissions in plain words: the label the select shows and one line of help for it. */
+export const PERMISSION_TEXT: Readonly<Record<string, { label: string; help: string }>> = {
+  default: { label: "Ask first", help: "The agent asks before it edits files or runs commands." },
+  "accept-edits": { label: "Accept edits", help: "File edits go ahead without asking; commands still ask." },
+  "allow-all": { label: "Allow everything", help: "Edits and commands run without asking. The sandbox keeps them off your computer." }
+};
+
+/** The Permissions select's options (value = the `/add --permissions` id). */
+export function permissionOptions(): { value: string; label: string }[] {
+  return PERMISSIONS.map((p) => ({ value: p, label: PERMISSION_TEXT[p]?.label ?? p }));
+}
+
+/**
+ * Help under Permissions. A headless run has no one to answer, so the
+ * runtime always allows everything there (`Permissions::effective`): said
+ * instead of the level's own help.
+ */
+export function permissionHelp(value: string | null, headless: boolean): string {
+  if (headless) return "Headless runs always allow everything: no one is there to answer.";
+  return PERMISSION_TEXT[value ?? "default"]?.help ?? "";
+}
+
+/** Help under Mode in Headless. */
+export const HEADLESS_HELP = "Runs the prompt with no terminal. It needs a provider key (there is no sign-in), and its output shows in the pane as a read-only log.";
+
+/** The Branch field's placeholder (Git repo). */
+export const BRANCH_PLACEHOLDER = "new branch, named automatically";
+
+/** The Name field's placeholder: blank names the sandbox `<agent>-<id>`. */
+export function namePlaceholder(agent: string): string {
+  return `automatic (${agent}-…)`;
+}
+
+/** Timeout units; Seconds only shows for a saved value that is not whole minutes. */
+export type TimeoutUnit = "seconds" | "minutes" | "hours";
+export const UNIT_SECS: Readonly<Record<TimeoutUnit, number>> = { seconds: 1, minutes: 60, hours: 3600 };
+
+/** The timeout field and unit for `secs` (null: no timeout, shown blank in minutes): the largest unit it is a whole number of. */
+export function timeoutFromSecs(secs: number | null): { text: string; unit: TimeoutUnit } {
+  if (secs === null) return { text: "", unit: "minutes" };
+  if (secs % 3600 === 0) return { text: String(secs / 3600), unit: "hours" };
+  if (secs % 60 === 0) return { text: String(secs / 60), unit: "minutes" };
+  return { text: String(secs), unit: "seconds" };
+}
+
+/** Seconds for the timeout field's text in `unit` (blank: null = no timeout). The text passed its rule. */
+export function timeoutToSecs(text: string, unit: TimeoutUnit): number | null {
+  return text.trim() === "" ? null : Number(text) * UNIT_SECS[unit];
+}
+
+/** The unit select's options: minutes, hours, and seconds only while `unit` is seconds. */
+export function timeoutUnits(unit: TimeoutUnit): { value: TimeoutUnit; label: string }[] {
+  const all: { value: TimeoutUnit; label: string }[] = [
+    { value: "minutes", label: "minutes" },
+    { value: "hours", label: "hours" }
+  ];
+  return unit === "seconds" ? [{ value: "seconds", label: "seconds" }, ...all] : all;
+}
+
+/**
+ * What the form holds that the `/add` line can't say (it has no flag for
+ * it): vCPUs or memory other than the agent's own, and picked or left-out
+ * store entries. Empty when the line is the whole request.
+ */
+export function addLineLeavesOut(req: NewAgentReq, agent: AgentOption | undefined): string[] {
+  const out: string[] = [];
+  if (agent && req.cpus !== null && req.cpus !== agent.cpus) out.push("vCPUs");
+  if (agent && req.memory_mb !== null && req.memory_mb !== agent.memory_mb) out.push("memory");
+  if (req.picks.picked.length > 0 || req.picks.excluded.length > 0) out.push("secrets & variables picked here");
+  return out;
+}
+
+/** The note under the `/add` line naming what it leaves out ("" when nothing). */
+export function addLineNote(parts: readonly string[]): string {
+  return parts.length === 0 ? "" : `Not in the /add line (no flag for it): ${parts.join(", ")}`;
+}
+
 /** A request for `agent` with every option at its default. */
 export function emptyRequest(agent: string): NewAgentReq {
   return {

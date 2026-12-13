@@ -11,6 +11,7 @@ import { defaultSettings } from "../src/settings";
 import type { NsbSegmented } from "@nanosandbox/ui/segmented";
 import type { NsbTextField } from "@nanosandbox/ui/text-field";
 import type { NsbCombobox } from "@nanosandbox/ui/combobox";
+import type { NsbSelect } from "@nanosandbox/ui/select";
 import { setHostLimits } from "../src/validation";
 import type { StoreEntry } from "../src/ipc/bindings/StoreEntry";
 import type { NsbEntryPicker } from "../src/components/nsb-entry-picker";
@@ -476,12 +477,13 @@ describe("checks before create", () => {
     };
     foundKeys = ["GITHUB_TOKEN"];
     const el = await mount(defaults(), { name: "claude-1", use_env: ["GITHUB_TOKEN", "NOPE_KEY"], env_file: "/code/.env" });
-    await vi.waitFor(() => expect(alerts(el)).toHaveLength(3));
+    await vi.waitFor(() => expect(alerts(el)).toHaveLength(2));
     expect(alerts(el)).toEqual([
       "environment key(s) not found in the app's environment, login shell or secret store: NOPE_KEY",
-      "A sandbox named claude-1 already exists",
       "could not read /code/.env: No such file or directory (os error 2)"
     ]);
+    // A name in use shows under the Name field (like a branch in use).
+    expect(el.fieldErrors()).toContain("Name: A sandbox named claude-1 already exists");
     expect(create(el)?.disabled).toBe(true);
     Object.assign(created, { req: null });
     await el.submit();
@@ -510,6 +512,132 @@ describe("checks before create", () => {
     await vi.waitFor(() => expect(field<NsbTextField>(el, "nsb-text-field#cpus")?.help).toContain("leave 2 vCPUs free"));
     expect(field<NsbTextField>(el, "nsb-text-field#memory")?.help).toContain("leave 1.5 GB free");
     expect(create(el)?.disabled).toBe(false);
+  });
+});
+
+describe("sheet behaviour (phase 1)", () => {
+  const q = <T extends Element>(el: El, sel: string) => el.shadowRoot?.querySelector<T>(sel) ?? null;
+  const type = async (el: El, sel: string, v: string) => {
+    q<NsbTextField>(el, sel)?.dispatchEvent(new CustomEvent("input", { detail: { value: v } }));
+    q<NsbTextField>(el, sel)?.dispatchEvent(new CustomEvent("change", { detail: { value: v } }));
+    await el.updateComplete;
+  };
+  const pickAgent = async (el: El, name: string) => {
+    [...(el.shadowRoot?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])].find((b) => b.textContent?.includes(name))?.click();
+    await el.updateComplete;
+  };
+
+  afterEach(() => {
+    check = { errors: [], notes: [] };
+  });
+
+  it("typed_vcpus_and_memory_survive_an_agent_switch_and_untouched_ones_follow", async () => {
+    const el = await mount(defaults());
+    await type(el, "nsb-text-field#cpus", "3");
+    await pickAgent(el, "codex");
+    // vCPUs typed here stay; memory was not touched: codex's own 4 GB.
+    expect(el.req).toMatchObject({ agent: "codex", cpus: 3, memory_mb: 4096 });
+    expect(el.cpusText).toBe("3");
+    await type(el, "nsb-text-field#memory", "1.5");
+    await pickAgent(el, "claude");
+    expect(el.req).toMatchObject({ agent: "claude", cpus: 3, memory_mb: 1536 });
+    expect(el.memoryGb).toBe("1.5");
+    // A typed value that breaks its rule stays as typed through a switch.
+    await type(el, "nsb-text-field#cpus", "0");
+    await pickAgent(el, "codex");
+    expect(el.cpusText).toBe("0");
+    expect(el.fieldErrors().some((e) => e.startsWith("vCPUs: "))).toBe(true);
+  });
+
+  it("an_optional_name_uses_the_name_rule_and_the_duplicate_check", async () => {
+    const el = await mount(defaults());
+    const name = q<NsbTextField>(el, "nsb-text-field#name");
+    expect(name?.label).toBe("Name");
+    expect(name?.placeholder).toBe("automatic (claude-…)");
+    expect(el.req.name).toBeNull();
+    await type(el, "nsb-text-field#name", "-bad");
+    expect(el.fieldErrors()).toContain("Name: Start with a letter or digit");
+    expect(el.req.name).toBe("-bad");
+    check = { errors: [{ field: "name", message: "A sandbox named review already exists" }], notes: [] };
+    await type(el, "nsb-text-field#name", "review");
+    await vi.waitFor(() => expect(el.fieldErrors()).toContain("Name: A sandbox named review already exists"));
+    await el.updateComplete;
+    expect(q<NsbTextField>(el, "nsb-text-field#name")?.error).toBe("A sandbox named review already exists");
+    expect(q<HTMLButtonElement>(el, "footer .btn.primary")?.disabled).toBe(true);
+    // Blank again: automatic, nothing to check.
+    check = { errors: [], notes: [] };
+    await type(el, "nsb-text-field#name", "");
+    expect(el.req.name).toBeNull();
+  });
+
+  it("timeout_takes_a_unit_and_sends_seconds", async () => {
+    const el = await mount(defaults({ timeout_secs: 7200 }));
+    // The saved default (seconds) shows in its best unit.
+    expect(el.timeoutText).toBe("2");
+    expect(el.timeoutUnit).toBe("hours");
+    expect(q<NsbTextField>(el, "nsb-text-field#timeout")?.placeholder).toBe("No timeout");
+    await type(el, "nsb-text-field#timeout", "45");
+    expect(el.req.timeout_secs).toBe(45 * 3600);
+    q<NsbSelect>(el, "nsb-select#timeout-unit")?.dispatchEvent(new CustomEvent("change", { detail: { value: "minutes" } }));
+    await el.updateComplete;
+    expect(el.req.timeout_secs).toBe(45 * 60);
+    await type(el, "nsb-text-field#timeout", "");
+    expect(el.req.timeout_secs).toBeNull();
+    const odd = await mount(defaults({ timeout_secs: 90 }));
+    expect([odd.timeoutText, odd.timeoutUnit]).toEqual(["90", "seconds"]);
+  });
+
+  it("permissions_show_plain_labels_and_help_and_headless_says_it_allows_everything", async () => {
+    const el = await mount(defaults());
+    const perm = () => q<NsbSelect>(el, "nsb-select#permissions");
+    expect(perm()?.options.map((o) => o.label)).toEqual(["Ask first", "Accept edits", "Allow everything"]);
+    expect(perm()?.help).toBe("The agent asks before it edits files or runs commands.");
+    perm()?.dispatchEvent(new CustomEvent("change", { detail: { value: "accept-edits" } }));
+    await el.updateComplete;
+    expect(el.req.permissions).toBe("accept-edits");
+    expect(perm()?.help).toBe("File edits go ahead without asking; commands still ask.");
+    q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
+    await el.updateComplete;
+    expect(perm()?.help).toBe("Headless runs always allow everything: no one is there to answer.");
+    expect(perm()?.disabled).toBe(true);
+  });
+
+  it("headless_says_it_needs_a_key_and_shows_a_read_only_log", async () => {
+    const el = await mount(defaults());
+    expect(q(el, ".help.headless")).toBeNull();
+    q<NsbSegmented>(el, "nsb-segmented#mode")?.dispatchEvent(new CustomEvent("change", { detail: { value: "headless" } }));
+    await el.updateComplete;
+    const help = q(el, ".help.headless")?.textContent ?? "";
+    expect(help).toContain("needs a provider key");
+    expect(help).toContain("read-only log");
+  });
+
+  it("the_branch_placeholder_is_plain_words", async () => {
+    const el = await mount(defaults(), { project: "/code/app" });
+    expect(q<NsbTextField>(el, "nsb-text-field#branch")?.placeholder).toBe("new branch, named automatically");
+  });
+
+  it("project_ask_starts_with_no_project_even_with_recent_ones", async () => {
+    stubIpc({ agents_catalog: () => CATALOG, agent_add_command: () => "/add", agent_check: () => check, store_list: () => ({ entries: [], store: "s" }), runtime_files: () => files });
+    const make = (project: "ask" | "last_used") => {
+      const el = document.createElement("nsb-new-agent") as El;
+      el.defaults = defaults({ project });
+      el.recent = [{ path: "/code/recent", last_used_ms: 1 }];
+      document.body.append(el);
+      return el;
+    };
+    expect(make("ask").req.project).toBeNull();
+    expect(make("last_used").req.project).toBe("/code/recent");
+  });
+
+  it("the_add_line_names_what_it_leaves_out_and_copy_still_works", async () => {
+    const el = await mount(defaults());
+    await vi.waitFor(() => expect(el.command).toBe("/add"));
+    await el.updateComplete;
+    expect(q(el, ".cmdline .left-out")).toBeNull();
+    await type(el, "nsb-text-field#cpus", "5");
+    await vi.waitFor(() => expect(q(el, ".cmdline .left-out")?.textContent).toBe("Not in the /add line (no flag for it): vCPUs"));
+    expect(q<HTMLButtonElement>(el, ".cmdline button")?.disabled).toBe(false);
   });
 });
 

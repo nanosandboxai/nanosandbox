@@ -1449,6 +1449,41 @@ choose Folder", `new_agent::check_new`). The one exception is the palette's
 (`new_agent::add_line_mode`), and says so with an info notification "No git
 repository in <folder> — the sandbox works in the folder directly".
 
+#### Fields
+
+- **Name** (optional, `NewAgentReq.name`, `/add --name`): blank names the
+  sandbox `<agent>-<8 hex>` (the placeholder says "automatic (claude-…)");
+  a typed name follows the name rule (`RULES.name` / `validation::name`) and
+  one in use shows "A sandbox named <name> already exists" under the field
+  (from `agent_check`).
+- **vCPUs / Memory** start at Settings → Sandboxes, else the agent's own.
+  Switching the agent moves only the fields not typed in this sheet: a value
+  typed here (valid or not) stays as typed.
+- **Timeout**: a number with a unit (*minutes* / *hours*; placeholder "No
+  timeout" = none). The request still sends seconds (`timeout_secs`); a saved
+  default shows in the largest unit it is a whole number of (7200 → 2 hours),
+  and one that is not whole minutes shows in *seconds* (that unit is offered
+  only then). The rule is the timeout's (integer ≥ 1) with its maximum in the
+  unit (`RULES.timeoutIn`).
+- **Permissions** in plain words, with one line of help for the selected
+  level: *Ask first* (`default`), *Accept edits* (`accept-edits`), *Allow
+  everything* (`allow-all`). In Headless the runtime always allows everything
+  (`Permissions::effective(auto_mode)`; `prepare` also sets `AllowAll` when
+  none is picked), so the select is off and its help says "Headless runs
+  always allow everything: no one is there to answer."
+- **Mode → Headless** says under it that the run needs a provider key (there
+  is no sign-in) and that its output shows in the pane as a read-only log.
+- **Branch** (Git repo) placeholder: "new branch, named automatically".
+- **Project** starts empty when Settings → Sandboxes → Project is *Ask*
+  (the shell passes no project, and the sheet's own fallback to the most
+  recent project honours it too).
+- **The `/add` line** stays copyable when the form holds something `/add` has
+  no flag for, and a line under it names what is left out: vCPUs or memory
+  other than the agent's own, and secrets & variables picked (or left out)
+  here ("Not in the /add line (no flag for it): vCPUs, memory"). A form with
+  no `/add` line at all (Folder, a value with spaces) still shows only its
+  note, with Copy off.
+
 #### Checks before Create
 
 Everything the sheet can know is checked before **Create** (which stays off

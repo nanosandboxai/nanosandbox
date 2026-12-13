@@ -181,6 +181,29 @@ export const newAgentStyles = css`
     width: auto;
     min-width: 0;
   }
+  /* Timeout: the number and its unit share the field column. */
+  .form > .unit {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+  }
+  .unit nsb-text-field {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+  }
+  .unit nsb-select {
+    flex: none;
+    width: 120px;
+  }
+  /* What the /add line leaves out: a line under the command, Copy still works. */
+  .cmdline .left-out {
+    clear: both;
+    margin: 4px 0 0;
+    font: 11.5px var(--sans);
+    color: var(--text-muted);
+  }
   /* The launch Keychain import still runs (status text, not an action). */
   .importing {
     margin: 0 0 6px;
