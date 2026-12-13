@@ -784,7 +784,7 @@ class StubBackend {
    * connects — reported before the open answers, as `report_open_status`
    * does in the core.
    */
-  private async ptyOpen(paneId: number, channel: unknown): Promise<{ pane_id: number; agent: string | null; resumed: boolean }> {
+  private async ptyOpen(paneId: number, channel: unknown): Promise<{ pane_id: number; agent: string | null; resumed: boolean; resume_uncertain: boolean }> {
     const p = this.snap.panes.find((x) => x.id === paneId);
     const resumed = this.resumes(p, paneId);
     if (p) void this.updatePane(paneId, { status: { kind: "Loading", step: "Attaching terminal" }, startup: null });
@@ -796,14 +796,14 @@ class StubBackend {
       await delay(window.__NSB_SLOW_OPEN_ANSWER__ ?? 0);
     }
     const slow = window.__NSB_SLOW_AGENT__;
-    if (slow !== undefined && p && p.agent && p.mode === "Interactive") return { ...this.slowAgent(paneId, channel, p.agent, slow), resumed };
+    if (slow !== undefined && p && p.agent && p.mode === "Interactive") return { ...this.slowAgent(paneId, channel, p.agent, slow), resumed, resume_uncertain: resumed && p.agent === "goose" };
     const out = created ? "\x1b[38;2;143;137;153mnanosb-e2e: agent ready\x1b[0m\r\n" : paneId === 1 && this.screen === "pal" ? `${OUTPUT[1]}${SIGN_IN}` : OUTPUT[paneId];
     const ch = channelId(channel);
     if (out && ch !== null) {
       const bytes = new TextEncoder().encode(out);
       setTimeout(() => internals().runCallback(ch, { index: 0, message: bytes.buffer }), 20);
     }
-    return { pane_id: paneId, agent: null, resumed: false };
+    return { pane_id: paneId, agent: null, resumed: false, resume_uncertain: false };
   }
 
   /**

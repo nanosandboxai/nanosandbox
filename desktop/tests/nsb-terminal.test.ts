@@ -88,6 +88,8 @@ const ipc = vi.hoisted(() => ({
   agent: null as string | null,
   /** The agent continues its last conversation (`PtyHandle.resumed`). */
   resumed: false,
+  /** It only may continue (`PtyHandle.resume_uncertain`: Goose). */
+  uncertain: false,
   /** `pane_new_conversation` calls. */
   newConversations: [] as number[]
 }));
@@ -101,7 +103,7 @@ vi.mock("../src/ipc/client", async (importOriginal) => {
       ipc.onData = onData;
       if (ipc.gate) await ipc.gate;
       if (ipc.openError) throw ipc.openError;
-      return { pane_id: paneId, agent: ipc.agent, resumed: ipc.resumed };
+      return { pane_id: paneId, agent: ipc.agent, resumed: ipc.resumed, resume_uncertain: ipc.uncertain };
     },
     paneNewConversation: async (id: number) => {
       ipc.newConversations.push(id);
@@ -830,7 +832,7 @@ describe("the agent is ready before its terminal shows", () => {
       ipc.onExit?.({ pane_id: paneId, code: 1, error: null, bytes: 35, stopped: false });
       await vi.waitFor(() => expect(opensOf("codex-fallback")).toBe(2));
       expect(ipc.newConversations).toEqual([paneId]);
-      expect(noticeStore.items.map((n) => n.title)).toEqual(["Couldn't continue the last conversation"]);
+      expect(noticeStore.items.map((n) => n.title)).toEqual(["Codex exited (code 1) while continuing the last conversation"]);
       expect(noticeStore.items[0].detail).toBe("Started a new one.");
       // The fresh session fails too: no second fallback (never a loop).
       ipc.onExit?.({ pane_id: paneId, code: 1, error: null, bytes: 0, stopped: false });
@@ -866,6 +868,73 @@ describe("the agent is ready before its terminal shows", () => {
       expect(ipc.newConversations).toEqual([paneId]);
     } finally {
       ipc.resumed = false;
+    }
+  });
+
+  /** A continued session that connected; returns its pane id. */
+  async function resumedSession(sandbox: string): Promise<{ el: InstanceType<typeof NsbPane>; paneId: number }> {
+    const el = mountAt(sandbox, { kind: "Loading", step: "Attaching terminal" });
+    await vi.waitFor(() => expect(opensOf(sandbox)).toBe(1));
+    el.pane = { ...el.pane!, status: { kind: "Connected" }, startup: null };
+    await el.updateComplete;
+    return { el, paneId: el.pane!.id };
+  }
+
+  // Ctrl-C (exit 130) or anything typed since the open: the user ended it, no fallback.
+  it("no_fallback_after_ctrl_c_or_typing", async () => {
+    ipc.resumed = true;
+    ipc.newConversations = [];
+    try {
+      const a = await resumedSession("codex-ctrlc");
+      ipc.onExit?.({ pane_id: a.paneId, code: 130, error: null, bytes: 0, stopped: false });
+      const b = await resumedSession("codex-typed");
+      lastTerm().dataHandler?.("\x03");
+      await tick();
+      ipc.onExit?.({ pane_id: b.paneId, code: 1, error: null, bytes: 0, stopped: false });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(opensOf("codex-ctrlc")).toBe(1);
+      expect(opensOf("codex-typed")).toBe(1);
+      expect(ipc.newConversations).toEqual([]);
+    } finally {
+      ipc.resumed = false;
+    }
+  });
+
+  // The terminal's own replies (a device-attributes report) are not typing.
+  it("terminal_reports_are_not_typing", async () => {
+    ipc.resumed = true;
+    ipc.newConversations = [];
+    try {
+      const { paneId } = await resumedSession("codex-report");
+      lastTerm().dataHandler?.("\x1b[?1;2c");
+      await tick();
+      ipc.resumed = false;
+      ipc.onExit?.({ pane_id: paneId, code: 1, error: null, bytes: 0, stopped: false });
+      await vi.waitFor(() => expect(opensOf("codex-report")).toBe(2));
+      expect(ipc.newConversations).toEqual([paneId]);
+    } finally {
+      ipc.resumed = false;
+    }
+  });
+
+  // Goose only may continue (its wrapper asks goose): the step says so and no fallback is armed.
+  it("goose_may_continue_and_has_no_fallback", async () => {
+    ipc.resumed = true;
+    ipc.uncertain = true;
+    ipc.newConversations = [];
+    noticeStore.reset();
+    try {
+      const { el, paneId } = await resumedSession("goose-maybe");
+      await vi.waitFor(() => expect(agentStep(el)).not.toBeNull(), { timeout: 2000 });
+      expect(agentStep(el)?.querySelector(".det")?.textContent).toBe("Continuing the last conversation if there is one");
+      ipc.onExit?.({ pane_id: paneId, code: 1, error: null, bytes: 0, stopped: false });
+      await new Promise((r) => setTimeout(r, 30));
+      expect(opensOf("goose-maybe")).toBe(1);
+      expect(ipc.newConversations).toEqual([]);
+      expect(noticeStore.items).toHaveLength(0);
+    } finally {
+      ipc.resumed = false;
+      ipc.uncertain = false;
     }
   });
 

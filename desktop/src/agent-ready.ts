@@ -182,10 +182,21 @@ export interface AgentWait {
   show: boolean;
   /** The agent continues its last conversation (`PtyHandle.resumed`): the detail says so first. */
   resumed?: boolean;
+  /** It only may continue (`PtyHandle.resume_uncertain`: Goose's wrapper asks goose). */
+  uncertain?: boolean;
 }
 
 /** The detail of "Starting <agent>" when the agent continues its last conversation. */
 export const CONTINUING = "Continuing the last conversation";
+/** The same when it only may continue (Goose). */
+export const MAY_CONTINUE = "Continuing the last conversation if there is one";
+
+/** The agent step's detail: its latest line, after what it continues. */
+function continuingDetail(wait: AgentWait): string | null {
+  const lead = wait.uncertain ? MAY_CONTINUE : wait.resumed ? CONTINUING : null;
+  if (lead === null) return wait.detail === "" ? null : wait.detail;
+  return wait.detail === "" ? lead : `${lead} · ${wait.detail}`;
+}
 
 /**
  * The start-up list while the agent starts: the steps before it (those of
@@ -206,7 +217,7 @@ export function agentWaitSteps(before: readonly StartupStep[], wait: AgentWait):
       state: "active",
       started_ms: wait.startedMs,
       elapsed_ms: null,
-      detail: wait.resumed ? (wait.detail === "" ? CONTINUING : `${CONTINUING} · ${wait.detail}`) : wait.detail === "" ? null : wait.detail,
+      detail: continuingDetail(wait),
       bytes_done: null,
       bytes_total: null
     }

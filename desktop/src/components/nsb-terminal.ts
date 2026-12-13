@@ -26,6 +26,15 @@ const READY_POLL_MS = 200;
  * on a new conversation (once: that open does not continue one).
  */
 export const RESUME_FALLBACK_MS = 10_000;
+/** Exit status of a process ended by Ctrl-C (128 + SIGINT). */
+const SIGINT_EXIT = 130;
+/** Escape sequences (the terminal's own reports, keys such as arrows): not counted as typing. */
+const ESCAPE_SEQ = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|O.|.)/g;
+
+/** Whether input is the user's typing: anything left once escape sequences are dropped (Ctrl-C included). */
+function isTyping(bytes: Uint8Array): boolean {
+  return new TextDecoder().decode(bytes).replace(ESCAPE_SEQ, "").length > 0;
+}
 
 /**
  * Detail of `nsb-agent-state`: `opening` while an open has not answered
@@ -227,6 +236,10 @@ export class NsbTerminal extends LitElement {
   private resumed = false;
   /** Epoch ms the session's agent started (its open answered). */
   private agentStartMs = 0;
+  /** It only may continue (`PtyHandle.resume_uncertain`): no fallback. */
+  private resumeUncertain = false;
+  /** The user typed into this session (not the terminal's own reports). */
+  private typed = false;
   private readyTimer: ReturnType<typeof setInterval> | null = null;
   /** The last state sent ("ready" before any), so an unchanged one is not sent again. */
   private lastAgentState = "ready";
@@ -356,12 +369,14 @@ export class NsbTerminal extends LitElement {
     this.beginReadiness();
     let agent: string | null;
     let resumed = false;
+    let uncertain = false;
     try {
       const handle = await ptyOpen(this.paneId, this.sandbox, this.sentSize.cols, this.sentSize.rows, (bytes) => {
         if (session === this.session) this.output(bytes);
       });
       agent = handle?.agent ?? null;
       resumed = handle?.resumed ?? false;
+      uncertain = handle?.resume_uncertain ?? false;
     } catch (err) {
       if (session === this.session) this.fail(toApiError(err));
       return;
@@ -379,7 +394,7 @@ export class NsbTerminal extends LitElement {
     this.opened = true;
     // A login shell is ready now; an agent is watched until it is.
     if (agent === null) this.agentReady();
-    else this.watchAgent(agent, resumed);
+    else this.watchAgent(agent, resumed, uncertain);
     if (this.pendingInput.length > 0) {
       const bytes = concat(this.pendingInput);
       this.dropPendingInput();
@@ -419,6 +434,8 @@ export class NsbTerminal extends LitElement {
     this.readiness = new AgentReadiness();
     this.agentName = "";
     this.resumed = false;
+    this.resumeUncertain = false;
+    this.typed = false;
     this.opening = true;
     this.sendAgentState();
   }
@@ -427,11 +444,12 @@ export class NsbTerminal extends LitElement {
   private opening = false;
 
   /** The session runs `agent`: its clock starts; readiness is checked on output and every {@link READY_POLL_MS}. */
-  private watchAgent(agent: string, resumed: boolean): void {
+  private watchAgent(agent: string, resumed: boolean, uncertain: boolean): void {
     const r = this.readiness;
     if (!r) return;
     this.agentName = agent;
     this.resumed = resumed;
+    this.resumeUncertain = uncertain;
     this.agentStartMs = Date.now();
     this.opening = false;
     r.start(Date.now());
@@ -467,7 +485,7 @@ export class NsbTerminal extends LitElement {
   private sendAgentState(): void {
     const r = this.readiness;
     const now = Date.now();
-    const wait: AgentWait | null = r && this.agentName !== "" ? { agent: this.agentName, startedMs: r.startedAt ?? now, detail: r.detail, show: r.showStep(now), resumed: this.resumed } : null;
+    const wait: AgentWait | null = r && this.agentName !== "" ? { agent: this.agentName, startedMs: r.startedAt ?? now, detail: r.detail, show: r.showStep(now), resumed: this.resumed, uncertain: this.resumeUncertain } : null;
     const opening = this.opening && wait === null;
     const key = wait ? JSON.stringify(wait) : opening ? "opening" : "ready";
     if (key === this.lastAgentState) return;
@@ -494,6 +512,7 @@ export class NsbTerminal extends LitElement {
 
   private input(bytes: Uint8Array): void {
     if (this.exited || this.closed) return;
+    if (isTyping(bytes)) this.typed = true;
     if (!this.opened) {
       if (this.pendingInputBytes + bytes.length > MAX_PENDING_INPUT) return;
       this.pendingInput.push(bytes);
@@ -540,9 +559,13 @@ export class NsbTerminal extends LitElement {
   private handleExit(exit: PtyExit): void {
     if (exit.pane_id !== this.paneId) return;
     // A continued conversation that failed: decided before the exit ends the wait.
-    const failed = this.resumed && exit.code !== null && exit.code !== 0 && !exit.stopped;
-    const atStart = failed && this.readiness !== null && Date.now() - this.agentStartMs < RESUME_FALLBACK_MS;
-    const agent = this.agentName;
+    // Not Goose's may-continue (its wrapper decides), not the user's own end
+    // (Ctrl-C's 130, or anything typed since the open).
+    const code = exit.code;
+    const failed = this.resumed && !this.resumeUncertain && code !== null && code !== 0 && code !== SIGINT_EXIT && !exit.stopped;
+    const atStart = failed && !this.typed && this.readiness !== null && Date.now() - this.agentStartMs < RESUME_FALLBACK_MS;
+    const agent = this.agentName || "The agent";
+    const title = `${agent} exited (code ${code ?? "?"}) while continuing the last conversation`;
     this.resumed = false;
     this.opened = false;
     this.exited = true;
@@ -553,29 +576,29 @@ export class NsbTerminal extends LitElement {
     // Nothing left to wait for: the terminal shows the exit.
     this.agentReady();
     this.finishExit();
-    if (atStart) void this.newConversation(true);
+    if (atStart) void this.newConversation(title);
     else if (failed)
       notify({
         tone: "info",
-        title: `${agent || "The agent"} exited`,
-        detail: "It was continuing the last conversation.",
-        action: { label: "Start new conversation", run: () => void this.newConversation(false) },
+        title,
+        action: { label: "Start new conversation", run: () => void this.newConversation(null) },
         source: "pane"
       });
   }
 
   /**
    * Reopen the session on a new conversation (`pane_new_conversation`, then a
-   * fresh open). `fallback`: the continued one could not be opened, so say so.
+   * fresh open). `fallback`: the title of the automatic fallback's notice
+   * (the continued session ended at once), null when the user asked.
    */
-  private async newConversation(fallback: boolean): Promise<void> {
+  private async newConversation(fallback: string | null): Promise<void> {
     try {
       await paneNewConversation(this.paneId);
     } catch (err) {
       notifyError("Could not start a new conversation", err, { source: "pane" });
       return;
     }
-    if (fallback) notify({ tone: "info", title: "Couldn't continue the last conversation", detail: "Started a new one.", source: "pane" });
+    if (fallback !== null) notify({ tone: "info", title: fallback, detail: "Started a new one.", source: "pane" });
     await this.reconnect({ fresh: true });
   }
 
