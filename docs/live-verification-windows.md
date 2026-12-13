@@ -5,9 +5,9 @@
 "Release (Windows)" run
 [49143681761](https://github.com/nanosandboxai/nanosandbox/actions/runs/49143681761)
 on `feat/windows-platform-seam` at `c13f800` (PR #359), `nanosb 0.3.0`
-**Result:** **NOT FINISHED: 1 item OPEN** (`--config <file>` started from the
-directory that holds the file, [section 9](#9-open-items)); every other item
-PASS; Claude sign-in BLOCKED on credentials.
+**Result:** every item PASS. The one failure this run found (`--config <file>`
+started from the directory that holds the file, [section 9](#9-found-and-fixed)) was
+fixed and re-verified; Claude sign-in BLOCKED on credentials.
 
 This is the Windows counterpart of [`live-verification.md`](live-verification.md)
 (macOS) and [`live-verification-linux.md`](live-verification-linux.md) (Linux):
@@ -184,7 +184,7 @@ Image `alpine:latest` unless noted.
 | `--format` | transcript | `--format json` on `doctor`, `pull`, `images`, `run`, `ps`, `apply`, `capacity` | PASS |
 | `-v`, `--verbose` | transcript | `nanosb -v run --name v-verbose alpine:latest true` -> stderr `sandbox 'v-verbose' finished` | PASS |
 | `--config`, `--sandbox` | TUI suite | `--config/--sandbox: the named sandbox runs`; `the other config sandbox is not started` | PASS |
-| `--config` started from the file's own directory | transcript `config-cwd` | `Error: Sandbox name 'v-cfg' defined in both ...` | **FAIL (OPEN, [section 9](#9-open-items))** |
+| `--config` started from the file's own directory | transcript `config-cwd` | first run: `Error: Sandbox name 'v-cfg' defined in both ...`; after the fix the TUI starts with `v-cfg` (ConPTY test) | **PASS after fix ([section 9](#9-found-and-fixed))** |
 | `--project` | TUI suite | `--project is mounted and writable for the agent user`; `--project registers the project` | PASS |
 | `--cpus`, `--memory` | TUI suite | `describe`: `CPUs: 3`, `Memory: 2048 MB`; `--cpus reaches the guest` | PASS |
 | `--timeout`, `--disk`, `--max-pids` | TUI suite | `--timeout 900 / --disk 4000 / --max-pids 300 in the config`; disk and pids reach the guest | PASS |
@@ -375,7 +375,7 @@ agent panel rendered; the TUI then exited 0 on `/destroy`:
  ^G global bar  Tab next tab  Terminal  ^F maximize
 ```
 
-## 9. OPEN items
+## 9. Found and fixed
 
 ### `--config <file>` started from the directory that holds the file
 
@@ -394,9 +394,17 @@ Expected: the TUI starts with `v-cfg` (the file is loaded once). Root cause:
 directory when `!config_paths.contains(&cwd)`; the comparison is between the
 directory and the given file path, so a `--config` naming the `sandbox.yml`
 inside the current directory is loaded twice and `load_sandbox_files` rejects
-the duplicate name. The code is not Windows-specific. Status: **OPEN**,
-reported for a fix (dedupe by the resolved file path). `--config` from any
-other directory passes (TUI suite).
+the duplicate name. The code is not Windows-specific. `--config` from any other directory
+passed (TUI suite).
+
+**Fixed** in `fix(cli): --config naming the sandbox.yml in the current
+directory loads it once`: the auto-detection now compares the resolved,
+canonical files (`sandbox::sandbox_file_listed`, unit-tested), for the CWD and
+for `--project`. Re-verified on the VM as the normal user with
+`windows_tui_screen::config_file_named_from_its_own_directory_loads_once`,
+which starts `nanosb --config sandbox.yml` and `nanosb --config <absolute
+path>` from the file's own directory in a ConPTY: both render the sandbox in
+the TUI and exit 0 after `/destroy` (`1 passed`). Status: **PASS**.
 
 ## 10. Uninstall
 
@@ -415,7 +423,8 @@ other directory passes (TUI suite).
 | Transcript: CLI | 91 | 0 |
 | Transcript: Docker | 15 | 0 |
 | Transcript: uninstall | 8 | 0 |
-| Transcript: `--config` from the file's directory | 0 | 2 (one bug, [section 9](#9-open-items)) |
+| Transcript: `--config` from the file's directory | 0 | 2 (one bug, fixed, [section 9](#9-found-and-fixed)) |
+| `--config` from the file's directory after the fix (ConPTY, both forms) | 1 | 0 |
 | Helper hello (16 capabilities) | 1 | 0 |
 | `caps-handles-ephemeral.py` | 9 | 0 |
 | Python SDK examples | 3 | 0 |
@@ -432,7 +441,7 @@ other directory passes (TUI suite).
 a Claude account. The TUI runs reach Claude's first-run screens (theme picker,
 driven by keys) and stop there; nothing past sign-in was exercised.
 
-The work is **not finished** while the `--config` item is OPEN.
+Every item passes; the only failure found was fixed and re-verified (section 9).
 
 ## Re-running
 
