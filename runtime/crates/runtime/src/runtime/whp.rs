@@ -536,6 +536,11 @@ fn guest_env(config: &SandboxConfig, tty: bool) -> BTreeMap<String, String> {
         "NANOSB_RLIMITS".into(),
         serde_json::to_string(&config.rlimits).unwrap_or_else(|_| "[]".into()),
     );
+    // The guest's process limit (`exec-agent boot` puts everything it starts
+    // in a pids cgroup); 0 = no limit.
+    if config.max_pids > 0 {
+        env.insert("NANOSB_PIDS_MAX".into(), config.max_pids.to_string());
+    }
     env
 }
 
@@ -1274,6 +1279,9 @@ mod tests {
         assert_eq!(e["TERM"], "xterm-256color");
         assert_eq!(e["NANOSB_HOSTNAME"], "box");
         assert_eq!(e["NANOSB_RLIMITS"], "[]");
+        assert!(!e.contains_key("NANOSB_PIDS_MAX"), "no limit unless asked");
+        c.max_pids = 64;
+        assert_eq!(guest_env(&c, true)["NANOSB_PIDS_MAX"], "64");
     }
 
     #[test]

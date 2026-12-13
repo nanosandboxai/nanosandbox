@@ -88,6 +88,29 @@ pub fn resolv_conf(list: &str) -> String {
         .collect()
 }
 
+/// Where cgroup2 is mounted in the guest.
+pub const CGROUP_ROOT: &str = "/sys/fs/cgroup";
+/// The cgroup that carries the sandbox's process limit.
+pub const PIDS_CGROUP: &str = "nanosb";
+
+/// Enable the pids controller under `root`, create the sandbox's cgroup
+/// with `pids.max = max` and move the calling process into it.
+pub fn write_pids_cgroup(root: &str, max: u32) -> std::io::Result<()> {
+    let ctl = format!("{root}/cgroup.subtree_control");
+    let enabled = std::fs::read_to_string(&ctl).unwrap_or_default();
+    if !enabled.split_whitespace().any(|c| c == "pids") {
+        std::fs::write(&ctl, "+pids")?;
+    }
+    let dir = format!("{root}/{PIDS_CGROUP}");
+    match std::fs::create_dir(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    std::fs::write(format!("{dir}/pids.max"), max.to_string())?;
+    std::fs::write(format!("{dir}/cgroup.procs"), std::process::id().to_string())
+}
+
 #[cfg(target_os = "linux")]
 pub use linux::main;
 
@@ -397,6 +420,24 @@ mod linux {
         }
     }
 
+    /// `NANOSB_PIDS_MAX`: put this process (and so the workload, the exec
+    /// server and every exec session) in a pids cgroup with that limit.
+    fn limit_pids() -> Result<(), String> {
+        let Some(max) = std::env::var("NANOSB_PIDS_MAX")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|n| *n > 0)
+        else {
+            return Ok(());
+        };
+        let root = super::CGROUP_ROOT;
+        if !std::path::Path::new(&format!("{root}/cgroup.controllers")).exists() {
+            mount("cgroup2", root, Some("cgroup2"), 0, None)
+                .map_err(|e| format!("pids limit: mount cgroup2 at {root}: {e}"))?;
+        }
+        super::write_pids_cgroup(root, max).map_err(|e| format!("pids limit {max}: {e}"))
+    }
+
     /// What `setup` leaves for `main`: the workload user and the Docker
     /// config to bootstrap in the serving process.
     struct Setup {
@@ -415,6 +456,7 @@ mod linux {
         };
         enter_workdir(a.workdir.as_deref(), user.as_ref());
         let docker = crate::apply_startup_config();
+        limit_pids()?;
         write_hostname();
         crate::workspace::seed_from_env().map_err(|e| format!("workspace: {e}"))?;
         Ok(Setup { user, docker })
@@ -485,6 +527,30 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pids_cgroup_files() {
+        let d = std::env::temp_dir().join(format!("nanosb-pids-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let root = d.to_str().unwrap();
+        std::fs::write(d.join("cgroup.subtree_control"), "").unwrap();
+        write_pids_cgroup(root, 64).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(d.join("cgroup.subtree_control")).unwrap(),
+            "+pids"
+        );
+        let g = d.join(PIDS_CGROUP);
+        assert_eq!(std::fs::read_to_string(g.join("pids.max")).unwrap(), "64");
+        assert_eq!(
+            std::fs::read_to_string(g.join("cgroup.procs")).unwrap(),
+            std::process::id().to_string()
+        );
+        // Again (restart in the same root): no error.
+        write_pids_cgroup(root, 32).unwrap();
+        assert_eq!(std::fs::read_to_string(g.join("pids.max")).unwrap(), "32");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
