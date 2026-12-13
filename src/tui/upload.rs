@@ -677,10 +677,7 @@ mod tests {
             }
             let _ = req;
             let mut b64 = String::new();
-            loop {
-                let Some(frame) = read_frame(&mut stream) else {
-                    break;
-                };
+            while let Some(frame) = read_frame(&mut stream) {
                 let v: serde_json::Value = serde_json::from_slice(&frame).unwrap();
                 match v.get("type").and_then(|t| t.as_str()) {
                     Some("stdin") => b64.push_str(v.get("data").and_then(|d| d.as_str()).unwrap()),
