@@ -100,6 +100,12 @@ pub struct Pane {
     #[serde(skip)]
     #[ts(skip)]
     pub stopping_before: Option<crate::startup::StartupProgress>,
+    /// Its agent continues its last conversation on every open, so the UI
+    /// offers *New conversation* / *Start new conversation*: the pane
+    /// command is that agent's own and the agent has a continue flag
+    /// ([`crate::resume::can_continue`]). Set for the WebView only
+    /// ([`crate::commands::workspace::Workspace::ui_snapshot`]).
+    pub resumable: bool,
 }
 
 /// Fields for a new pane; the store assigns the id.
@@ -238,6 +244,7 @@ impl Store {
             startup: None,
             stopping: None,
             stopping_before: None,
+            resumable: false,
         });
         self.focused = self.panes.len() - 1;
         id

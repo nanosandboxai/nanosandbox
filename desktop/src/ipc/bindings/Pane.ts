@@ -34,4 +34,12 @@ startup: StartupProgress | null,
  * `Restarting` step): its steps, moved by what the app reads
  * ([`crate::stopping`]); null otherwise.
  */
-stopping: StartupProgress | null, };
+stopping: StartupProgress | null, 
+/**
+ * Its agent continues its last conversation on every open, so the UI
+ * offers *New conversation* / *Start new conversation*: the pane
+ * command is that agent's own and the agent has a continue flag
+ * ([`crate::resume::can_continue`]). Set for the WebView only
+ * ([`crate::commands::workspace::Workspace::ui_snapshot`]).
+ */
+resumable: boolean, };

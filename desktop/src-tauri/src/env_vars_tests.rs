@@ -512,6 +512,7 @@ fn pane(mode: crate::store::PaneMode) -> crate::store::Pane {
         startup: None,
         stopping: None,
         stopping_before: None,
+        resumable: false,
     }
 }
 

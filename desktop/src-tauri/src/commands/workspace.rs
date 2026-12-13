@@ -101,6 +101,22 @@ pub struct CreateRecord {
 #[derive(Default)]
 pub struct Workspace {
     inner: Mutex<Inner>,
+    /// [`Pane::resumable`] by sandbox, once its pane command was read (it is
+    /// written once, at create).
+    resumable: Mutex<HashMap<String, bool>>,
+}
+
+/// Whether a pane of `agent` in the sandbox at `sandbox_dir` can continue
+/// a conversation ([`crate::resume::can_continue`]); `None` while the
+/// sandbox has no pane command yet (not cached then).
+pub fn pane_resumable(agent: Option<&str>, folder: bool, sandbox_dir: &Path) -> Option<bool> {
+    if !sandbox_dir.join(super::pty::PANE_COMMAND_FILE).is_file() {
+        return None;
+    }
+    let cmd = super::pty::pane_command(sandbox_dir).ok()?;
+    Some(agent.is_some_and(|a| {
+        !super::pty::is_shell(&cmd) && crate::resume::can_continue(a, &cmd, folder)
+    }))
 }
 
 impl Workspace {
@@ -110,6 +126,33 @@ impl Workspace {
 
     pub fn snapshot(&self) -> WorkspaceSnapshot {
         self.lock().store.snapshot()
+    }
+
+    /// [`Self::snapshot`] with [`Pane::resumable`] filled in from each
+    /// sandbox's pane command under `sandboxes_root` (what the WebView gets).
+    pub fn ui_snapshot(&self, sandboxes_root: &Path) -> WorkspaceSnapshot {
+        let mut snap = self.snapshot();
+        let mut cache = self.resumable.lock().unwrap_or_else(|p| p.into_inner());
+        for pane in &mut snap.panes {
+            if pane.mode != crate::store::PaneMode::Interactive {
+                continue;
+            }
+            pane.resumable = match cache.get(&pane.sandbox) {
+                Some(r) => *r,
+                None => {
+                    let r = pane_resumable(
+                        pane.agent.as_deref(),
+                        pane.folder,
+                        &sandboxes_root.join(&pane.sandbox),
+                    );
+                    if let Some(r) = r {
+                        cache.insert(pane.sandbox.clone(), r);
+                    }
+                    r.unwrap_or(false)
+                }
+            };
+        }
+        snap
     }
 
     /// Add a pane (with its project clone, if the creator made one).
@@ -301,6 +344,7 @@ impl Workspace {
                 startup: None,
                 stopping: None,
                 stopping_before: None,
+                resumable: false,
             });
         }
         let store = Store::restore(
@@ -324,6 +368,7 @@ impl Workspace {
                     .collect(),
                 ..Inner::default()
             }),
+            resumable: Mutex::default(),
         }
     }
 
@@ -1160,7 +1205,9 @@ pub(crate) fn clone_head(clone: &Path) -> Option<String> {
 
 /// Broadcast the workspace and schedule it to be saved.
 pub(crate) fn emit(app: &AppHandle) {
-    let snap = app.state::<Workspace>().snapshot();
+    let snap = app
+        .state::<Workspace>()
+        .ui_snapshot(&nanosb_host::supervisor::sandboxes_root());
     if let Err(e) = app.emit(WORKSPACE_EVENT, &snap) {
         eprintln!("nanosb-desktop: failed to emit {WORKSPACE_EVENT}: {e}");
     }
@@ -2290,7 +2337,7 @@ pub struct PaneKilled {
 
 #[tauri::command]
 pub fn workspace_snapshot(ws: tauri::State<'_, Workspace>) -> WorkspaceSnapshot {
-    ws.snapshot()
+    ws.ui_snapshot(&nanosb_host::supervisor::sandboxes_root())
 }
 
 /// Show `req.sandbox` in a pane: focuses the existing pane for it, else adds
@@ -2475,6 +2522,67 @@ pub async fn pane_skills(app: AppHandle, id: u32) -> Result<Vec<String>, ApiErro
 mod tests {
     use super::*;
     use nanosb_commands::HELP_ENTRIES;
+
+    /// The WebView learns which panes can start a new conversation from the
+    /// core (their pane command), not from the agent's name: an imported
+    /// sandbox with its own command, a shell, Aider and a pane whose
+    /// command is not written yet never offer it.
+    #[test]
+    fn ui_snapshot_says_which_panes_can_continue() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |sandbox: &str, program: &str, args: &[&str]| {
+            let dir = root.path().join(sandbox);
+            std::fs::create_dir_all(&dir).unwrap();
+            let cmd = serde_json::json!({"program": program, "args": args});
+            std::fs::write(
+                dir.join(super::super::pty::PANE_COMMAND_FILE),
+                cmd.to_string(),
+            )
+            .unwrap();
+        };
+        write("claude-a", "claude", &["--model", "opus"]);
+        write("claude-custom", "/usr/local/bin/my-agent", &[]);
+        write("aider-a", "aider", &["--read", "x"]);
+        write("crush-folder", "crush", &[]);
+        let ws = Workspace::default();
+        let add = |sandbox: &str, agent: &str, folder: bool| {
+            ws.add(
+                NewPane {
+                    sandbox: sandbox.into(),
+                    agent: Some(agent.into()),
+                    folder,
+                    ..NewPane::default()
+                },
+                None,
+            )
+        };
+        add("claude-a", "claude", false);
+        add("claude-custom", "claude", false);
+        add("aider-a", "aider", false);
+        add("crush-folder", "crush", true);
+        add("claude-new", "claude", false);
+        let snap = ws.ui_snapshot(root.path());
+        let got: Vec<(&str, bool)> = snap
+            .panes
+            .iter()
+            .map(|p| (p.sandbox.as_str(), p.resumable))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("claude-a", true),
+                ("claude-custom", false),
+                ("aider-a", false),
+                ("crush-folder", false),
+                ("claude-new", false),
+            ]
+        );
+        // The plain snapshot (internal use) does not read the disk.
+        assert!(ws.snapshot().panes.iter().all(|p| !p.resumable));
+        // Once its command is written, the new pane can.
+        write("claude-new", "claude", &[]);
+        assert!(ws.ui_snapshot(root.path()).panes[4].resumable);
+    }
 
     /// A concrete invocation for every advertised command pattern, keyed by
     /// the pattern's leading literal words.

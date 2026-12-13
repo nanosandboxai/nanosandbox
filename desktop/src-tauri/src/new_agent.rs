@@ -3027,6 +3027,7 @@ mod tests {
             startup: None,
             stopping: None,
             stopping_before: None,
+            resumable: false,
         }
     }
 
