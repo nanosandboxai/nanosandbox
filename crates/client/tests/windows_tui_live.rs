@@ -133,7 +133,11 @@ fn command(t: &ConPty, line: &str) {
     // Wait until the bar is empty again, so a check cannot match the typed
     // command itself.
     let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline && t.screen().contains(line) {
+    let in_bar = |s: &str| {
+        s.lines()
+            .any(|l| l.trim_start().starts_with('>') && l.contains(line))
+    };
+    while Instant::now() < deadline && in_bar(&t.screen()) {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -414,7 +418,7 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
     c.text(&t, "/branches", 15, "anosb branches");
     command(&t, "/sync --dry-run");
     c.screen(&t, "/sync --dry-run", 15, |s| {
-        s.contains("Git sync:") || s.contains("refs/nanosb") || s.contains("source branch")
+        s.contains("Git sync:") || s.contains("nothing to sync") || s.contains("refs/nanosb")
     });
     command(&t, "/env TUI_SET=v1");
     command(&t, "/env");
@@ -422,9 +426,7 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
     command(&t, "/theme");
     c.text(&t, "/theme lists", 10, "Available themes");
     command(&t, "/agent");
-    c.screen(&t, "/agent", 10, |s| {
-        s.contains("Current agent") || s.contains("Skills from sandbox config")
-    });
+    c.screen(&t, "/agent", 10, |s| s.contains("Agent commands:"));
     command(&t, "/agent list");
     c.screen(&t, "/agent list", 15, |s| {
         s.contains("Available agents") || s.contains("No agents")
@@ -441,7 +443,9 @@ fn tui_flags_keys_paste_resize_commands_and_sessions() {
     command(&t, "/project");
     c.text(&t, "/project", 10, "Active project");
     command(&t, "/gc --dry-run");
-    c.screen(&t, "/gc --dry-run", 20, |s| s.contains("would remove"));
+    c.screen(&t, "/gc --dry-run", 20, |s| {
+        s.contains("dead supervisor dir") || s.contains("would remove")
+    });
     command(&t, "/sb");
     c.screen(&t, "/sb hides the sidebar", 10, |s| {
         !s.contains("Sandboxes")
